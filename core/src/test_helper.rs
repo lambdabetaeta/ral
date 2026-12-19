@@ -6,7 +6,7 @@ pub mod subprocess;
 #[cfg(all(test, unix))]
 pub(crate) mod terminal;
 
-use crate::authority::grant::freeze::{Anchor, Place};
+use crate::authority::grant::freeze::{PathBase, WrittenPath};
 use crate::authority::grant::value::Grant;
 use crate::environ::EnvVars;
 use std::time::{Duration, Instant};
@@ -42,10 +42,12 @@ pub fn site() -> crate::source::CallSite {
     }
 }
 
-/// `context` as data, its handlers aside: what two contexts are compared by.
+/// Dynamic environment encoded without handler frames.
 #[cfg(test)]
-pub(crate) fn context_json<H>(context: &crate::shell::runtime::Context<H>) -> crate::data::FOValue {
-    crate::data::datum::Datum::encode(context.with_handlers(()))
+pub(crate) fn dynamic_env_datum<H>(
+    dynamic_env: &crate::shell::runtime::DynamicEnv<H>,
+) -> crate::data::FOValue {
+    crate::data::datum::Datum::encode(dynamic_env.with_handlers(()))
 }
 
 /// `record` with its field `key` replaced.
@@ -112,11 +114,10 @@ pub fn layer(grant: Grant) -> crate::authority::policy::Grant<crate::authority::
     decoded(grant).expect("a test grant resolves")
 }
 
-/// `grant` frozen anchored at [`process_cwd`], finding a bare name on the
-/// host's `PATH`.
+/// Resolve `grant` at [`process_cwd`] using the host's `PATH`.
 ///
 /// # Errors
-/// What the freeze refuses of the grant.
+/// Grant resolution failed.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "tests write the grant in place"
@@ -125,15 +126,15 @@ pub fn decoded(
     grant: Grant,
 ) -> Result<crate::authority::policy::Grant<crate::authority::policy::Resolved>, crate::error::Error>
 {
-    grant.freeze(
+    grant.resolve(
         "test grant",
-        &crate::authority::grant::freeze::FreezeCtx::at(EnvVars::new(), process_cwd()),
+        &crate::authority::grant::freeze::GrantResolver::at(EnvVars::new(), process_cwd()),
     )
 }
 
-/// The `absolute` place spelling `path`.
-pub fn absolute(path: impl Into<String>) -> Place {
-    Anchor::Absolute.place(path)
+/// A test path written with the `absolute` base.
+pub fn absolute(path: impl Into<String>) -> WrittenPath {
+    PathBase::Absolute.path(path)
 }
 
 /// The stack of `layers` over the ambient root.
@@ -357,7 +358,9 @@ pub(crate) fn reason_families() -> Vec<crate::fact::Reason> {
         ))),
         Reason::State(Box::new(StateFailure::CaptureLimit(u64::MAX.into()))),
         Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
-        Reason::Protocol(Box::new(ProtocolFailure::UnknownInstaller("recipe".into()))),
+        Reason::Protocol(Box::new(ProtocolFailure::UnknownDefinition(
+            "example".into(),
+        ))),
         Reason::host(&TestCause::Plain("plain host failure".into())),
         Reason::Invariant(Box::new(InvariantFailure::UnappliedFunction)),
         Reason::host(&TestCause::Advised {

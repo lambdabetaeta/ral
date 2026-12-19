@@ -4,8 +4,8 @@ use super::syntax::{JsonKind, JsonMember};
 use super::{JsonRef, RawFOValue, on_json_stack};
 use crate::data::FOValue;
 use crate::fact::{
-    Count, CountRule, DataStep, DecodeCause, DecodeFailure, JsonNumberFault, JsonNumberTarget,
-    JsonShape, JsonStringFailure,
+    Count, CountRule, DecodeCause, DecodeFailure, JsonNumberFault, JsonNumberTarget, JsonShape,
+    JsonStringFailure, Projection,
 };
 use serde::de::{self, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -21,7 +21,7 @@ enum Cause {
 
 #[derive(Debug)]
 struct Error {
-    path: Vec<DataStep>,
+    path: Vec<Projection>,
     cause: Cause,
 }
 
@@ -34,7 +34,7 @@ impl Error {
             cause: Cause::Ready(Box::new(cause)),
         }
     }
-    fn at(mut self, step: DataStep) -> Self {
+    fn at(mut self, step: Projection) -> Self {
         self.path.insert(0, step);
         self
     }
@@ -431,7 +431,7 @@ impl<'a> SeqAccess<'a> for &mut Sequence<'_, 'a> {
         self.at += 1;
         on_json_stack(|| seed.deserialize(Decoder(self.parent.child(*id))))
             .map(Some)
-            .map_err(|e| e.at(DataStep::Index(Count::from(index))))
+            .map_err(|e| e.at(Projection::Index(Count::from(index))))
     }
     fn size_hint(&self) -> Option<usize> {
         Some(self.items.len() - self.at)
@@ -458,7 +458,7 @@ impl<'a> MapAccess<'a> for &mut Object<'_, 'a> {
             if matches!(&e.cause, Cause::Ready(cause) if matches!(cause.as_ref(), DecodeCause::UnknownField { .. })) {
                 e
             } else {
-                e.at(DataStep::Field(member.name.to_string()))
+                e.at(Projection::Field(member.name.to_string()))
             }
         })
     }
@@ -466,7 +466,7 @@ impl<'a> MapAccess<'a> for &mut Object<'_, 'a> {
         let member = &self.members[self.at];
         self.at += 1;
         on_json_stack(|| seed.deserialize(Decoder(self.parent.child(member.value))))
-            .map_err(|e| e.at(DataStep::Field(member.name.to_string())))
+            .map_err(|e| e.at(Projection::Field(member.name.to_string())))
     }
     fn size_hint(&self) -> Option<usize> {
         Some(self.members.len() - self.at)
@@ -494,7 +494,7 @@ impl<'a> VariantAccess<'a> for Enumeration<'_, 'a> {
         match self.payload {
             None => Ok(()),
             Some(value) => <()>::deserialize(Decoder(value))
-                .map_err(|e| e.at(DataStep::Payload(self.tag.to_string()))),
+                .map_err(|e| e.at(Projection::Payload(self.tag.to_string()))),
         }
     }
     fn newtype_variant_seed<T: DeserializeSeed<'a>>(self, seed: T) -> Result<T::Value> {
@@ -502,7 +502,7 @@ impl<'a> VariantAccess<'a> for Enumeration<'_, 'a> {
             .payload
             .ok_or_else(|| Error::ready(DecodeCause::MissingPayload(self.tag.to_string())))?;
         on_json_stack(|| seed.deserialize(Decoder(value)))
-            .map_err(|e| e.at(DataStep::Payload(self.tag.to_string())))
+            .map_err(|e| e.at(Projection::Payload(self.tag.to_string())))
     }
     fn tuple_variant<V: Visitor<'a>>(self, len: usize, visitor: V) -> Result<V::Value> {
         let value = self
@@ -510,7 +510,7 @@ impl<'a> VariantAccess<'a> for Enumeration<'_, 'a> {
             .ok_or_else(|| Error::ready(DecodeCause::MissingPayload(self.tag.to_string())))?;
         Decoder(value)
             .sequence(visitor, Some(len))
-            .map_err(|e| e.at(DataStep::Payload(self.tag.to_string())))
+            .map_err(|e| e.at(Projection::Payload(self.tag.to_string())))
     }
     fn struct_variant<V: Visitor<'a>>(
         self,
@@ -522,7 +522,7 @@ impl<'a> VariantAccess<'a> for Enumeration<'_, 'a> {
             .ok_or_else(|| Error::ready(DecodeCause::MissingPayload(self.tag.to_string())))?;
         Decoder(value)
             .deserialize_struct("", fields, visitor)
-            .map_err(|e| e.at(DataStep::Payload(self.tag.to_string())))
+            .map_err(|e| e.at(Projection::Payload(self.tag.to_string())))
     }
 }
 
@@ -640,7 +640,7 @@ mod tests {
     #[test]
     fn ready_cause_keeps_its_allocation_through_finish_and_portable() {
         let cause = DecodeCause::MissingField("required".into());
-        let error = Error::ready(cause.clone()).at(DataStep::Field("outer".into()));
+        let error = Error::ready(cause.clone()).at(Projection::Field("outer".into()));
         let Cause::Ready(ready) = &error.cause else {
             panic!("ready cause")
         };
@@ -648,6 +648,6 @@ mod tests {
         let failure = error.finish(&[JsonShape::Object], None).portable();
         assert_eq!(std::ptr::from_ref(failure.cause.as_ref()), address);
         assert_eq!(*failure.cause, cause);
-        assert_eq!(failure.path, [DataStep::Field("outer".into())]);
+        assert_eq!(failure.path, [Projection::Field("outer".into())]);
     }
 }

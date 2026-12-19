@@ -28,7 +28,7 @@ impl JsonDecode for RefreshResponse {
 mod tests {
     use super::*;
     use ral_core::data::json::from_slice;
-    use ral_core::fact::{DataStep, DecodeCause, JsonInputFailure};
+    use ral_core::fact::{DecodeCause, JsonInputFailure, Projection};
 
     #[test]
     fn refresh_response_preserves_defaults_unknowns_and_exact_u64() {
@@ -57,7 +57,7 @@ mod tests {
                 panic!("structural failure")
             };
             assert_eq!(failure.cause.as_ref(), &expected);
-            assert_eq!(failure.path, Vec::<DataStep>::new());
+            assert_eq!(failure.path, Vec::<Projection>::new());
         }
         let JsonInputFailure::Decode(failure) =
             from_slice::<RefreshResponse>(br#"{"access_token":{"secret":"do-not-retain"}}"#)
@@ -66,7 +66,7 @@ mod tests {
         else {
             panic!("structural failure")
         };
-        assert_eq!(failure.path, [DataStep::Field("access_token".into())]);
+        assert_eq!(failure.path, [Projection::Field("access_token".into())]);
         assert!(matches!(*failure.cause, DecodeCause::JsonShape { .. }));
         assert!(!failure.describe().contains("do-not-retain"));
         assert!(matches!(
@@ -80,7 +80,7 @@ mod tests {
         let JsonInputFailure::Decode(failure) = from_slice::<RawStore>(br#"{"accounts":{"account":{"service":"xai-grok","issued":"id","access_token":false,"refresh_token":"r","expires_at":0}}}"#).err().unwrap() else { panic!("structural failure") };
         assert_eq!(
             failure.path,
-            ["accounts", "account", "access_token"].map(|key| DataStep::Field(key.into()))
+            ["accounts", "account", "access_token"].map(|key| Projection::Field(key.into()))
         );
         assert!(matches!(*failure.cause, DecodeCause::JsonShape { .. }));
         let JsonInputFailure::Decode(failure) =

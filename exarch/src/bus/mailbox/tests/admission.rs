@@ -207,7 +207,7 @@ fn waiting_for_input_and_busy_distinguish_human_wait_from_pending_helpers() {
         let mailbox = configured_mailbox(
             Admission::Free,
             Recorder::none(),
-            DurableRoot::default().child(),
+            SessionScope::default().child(),
             None,
             schedules,
         );

@@ -57,7 +57,7 @@ fn a_returned_helper_accepts_a_second_human_message_without_focus() {
 fn helper_idle_limits_rest_not_work() {
     let mut parent = Agent::for_test_with(TestLaunch {
         helper_idle: Duration::from_millis(25),
-        installers: dressed(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS)),
+        definitions: dressed(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS)),
         ..TestLaunch::new("system")
     })
     .unwrap();
@@ -700,7 +700,7 @@ fn an_uncertified_helper_end_is_recorded_once_and_travels_in_parent_teardown() {
     let _release = worker.release_on_drop();
     let builtins = worker.builtins();
     let mut parent = Agent::for_test_with(TestLaunch {
-        installers: dressed(move |runtime| runtime.install_captured_builtins(&builtins)),
+        definitions: dressed(move |runtime| runtime.install_captured_builtins(&builtins)),
         ..TestLaunch::new("system")
     })
     .unwrap();
@@ -709,7 +709,7 @@ fn an_uncertified_helper_end_is_recorded_once_and_travels_in_parent_teardown() {
     let log = child.log_dir().path().join(RECORD);
     let (emit, _rx) = emitter(&parent);
     let result = child.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "let h = spawn \"held\" { test-uncertified-helper-worker }",
         5,
         &emit,
@@ -749,7 +749,7 @@ fn an_uncertified_helper_end_is_recorded_once_and_travels_in_parent_teardown() {
 #[test]
 fn a_job_settles_when_an_ended_helper_has_no_debt() {
     let mut parent = trunk(false);
-    let home = DurableRoot::default().child();
+    let home = SessionScope::default().child();
     let helper = test_agent(
         &parent.fleet,
         TestAgentSpec::child("helper", &parent.handle(), home.clone()),
@@ -804,7 +804,7 @@ fn read_uses_a_helpers_published_status_even_before_its_report_is_taken_up() {
     );
     let (emit, _rx) = emitter(&parent);
     let working = parent.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "exarch-agents `read 'helper'",
         5,
         &emit,
@@ -817,7 +817,7 @@ fn read_uses_a_helpers_published_status_even_before_its_report_is_taken_up() {
         }))
         .unwrap();
     let answer = parent.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "exarch-agents `read 'helper'",
         5,
         &emit,
@@ -864,7 +864,7 @@ fn a_helper_writer_failure_at_teardown_failed_reaches_died_and_parent() {
     let _release = worker.release_on_drop();
     let builtins = worker.builtins();
     let mut parent = Agent::for_test_with(TestLaunch {
-        installers: dressed(move |runtime| runtime.install_captured_builtins(&builtins)),
+        definitions: dressed(move |runtime| runtime.install_captured_builtins(&builtins)),
         ..TestLaunch::new("system")
     })
     .unwrap();
@@ -872,7 +872,7 @@ fn a_helper_writer_failure_at_teardown_failed_reaches_died_and_parent() {
     let mut child = parent.fresh_child_named("helper").unwrap();
     let (emit, rx) = emitter(&parent);
     let result = child.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "let h = spawn \"held\" { test-uncertified-writer-worker }",
         5,
         &emit,
@@ -952,7 +952,7 @@ fn a_parent_messaging_at_the_idle_deadline_gets_a_report_or_a_refusal_never_sile
 #[test]
 fn dropping_an_unrun_parent_joins_its_working_helper_before_ending_its_engine() {
     let root = Agent::for_test_with(TestLaunch {
-        installers: dressed(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS)),
+        definitions: dressed(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS)),
         ..TestLaunch::new("system")
     })
     .unwrap();

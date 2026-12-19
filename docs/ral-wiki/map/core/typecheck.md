@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 4acbde62
+generated_at_commit: e7f8f874
 generated_at_date: 2026-12-19
 covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 ---
@@ -10,7 +10,7 @@ covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 
 - `typecheck.rs` — entry. `typecheck(phrases, SessionSchemes, Unit) -> Result<Toplevel, Vec<TypeError>>` seeds a `Generator`, runs the phrases, and only on success snapshots `Define` schemes, fills `Toplevel.admits` and seals boundary sites through `ir::SiteMap` ([[map/core/ir|ir]]). `Unit::{Script, Host(&'static Table), Module}` selects what is checked; `bake_prelude` checks `prelude.ral` against a `Manifest` ([[map/core/prelude|prelude]]). `SessionSchemes` carries the live bindings, the handled names (diagnostics only) and the `Manifest`.
 - `generate.rs`, `generate/` — `Generator` owns the `Unifier`, `TyEnv` and the unit's pending state; `comp_in(comp, Expected)` is the one judgement, synthesising or checking.
-  - `call.rs` — application (`apply_args`), `head_class` (binding, value builtin, base frame, external), boundary calls.
+  - `call.rs` — application (`apply_args`), `head_class` (binding, value builtin, argv builtin, external), boundary calls.
   - `data.rs` — values, records, maps, primitives, updates, indexing.
   - `control.rs` — `if`, `case`, `try`, `guard`, pipelines, redirects, capture, linked `use`; `if_` and `case` check `Arc<Comp>` arms directly against one target (`join_target`), while `check_arm` checks `Val`-arm forms.
   - `scope.rs` — `within`, `grant`, options, `audit`, `spawn`, `gather`, and the typing of a host file's tail against its `Table`.
@@ -20,7 +20,7 @@ covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
   - `unify/store.rs` — ranked union-find arenas per sort (`Rank`, `Slot`), the grade watch table and the undo trail; `transactional` and `probe`.
   - `unify/graph.rs` — the representation boundary: `embed_ty`, `import_scheme`, `snapshot_scheme`, `snapshot_site`, and `show_tys`/`show_comps` for diagnostics.
   - `MAX_UNIFY_DEPTH` is defined in `ty/site.rs`; the unifier enforces it as `TypeTooDeep`.
-- `builtins.rs` — `Decl`, `Manifest`, `Convention::{Value, Argv}`: each builtin's declared scheme, closed once without a live unifier; `builtin_type_hint`.
+- `builtins.rs` — `Decl`, `Manifest`, `Convention::{Value, Argv}`: builtin declarations and their closed schemes; `Manifest::argv_builtins` enumerates argv declarations; `builtin_type_hint` shows their types.
 - `table.rs`, `table/` — `Table`, `Key`, `Holds`, `Vocab`, `declared(Form)` with `Form::{Within, Grant, Rc}`: the declared shape of an option record. A total table is a closed record type, a partial one is only written ([[design/records-and-maps|records-and-maps]]). `table/grant.rs` holds `GRANT`, `EXEC`, `FS`; `table/manifest.rs` holds the plugin `MANIFEST` (reading `fact::hook` rather than `shell` or `protocol`, [[invariants/core-is-layered|core-is-layered]]).
 - `error.rs` — `TypeError`, `TypeErrorKind`, `Reason`, `Standing`, `Collection`; kinds that show types hold a multi-root `Graph`, never a `Ty` tree.
 - `explain.rs` — pure rendering of errors and hints from those graphs through `ty::show`.

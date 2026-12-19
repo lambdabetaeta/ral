@@ -8,7 +8,7 @@ On Linux a program can stop its supervisor before it says `started`, leaving the
 
 ## Where
 
-- `Testimony::awaited` (`core/src/process/report.rs`) loops: `Scope::poll`, then `io::poll_slice`. `Testimony::first` and `Testimony::group` both wait through it.
+- `ReportReader::awaited` (`core/src/process/report.rs`) loops: `Scope::poll`, then `io::poll_slice`. `ReportReader::first` and `ReportReader::group` both wait through it.
 - Pinned by `a_stop_ends_the_wait_on_an_open_silent_report` and `a_wait_for_a_group_ends_as_a_wait_for_a_start_does` (`core/src/process/report.rs`) and `no_program_runs_when_cancelled_before_the_group_is_handed_over` (`core/src/process/launch/identity_tests.rs`).
 
 ## See also

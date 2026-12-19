@@ -110,7 +110,7 @@ mod tests {
         let mut child = cmd
             .spawn(
                 Placement::Inherit,
-                &crate::process::DurableRoot::default().child(),
+                &crate::process::SessionScope::default().child(),
             )
             .unwrap()
             .child;

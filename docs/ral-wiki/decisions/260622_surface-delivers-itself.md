@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
 anchors: [DeferredSink, DeferredSurface, CompletionPermit, DoneEvent, SessionEvent::DeferredSurface, Mooring::for_thread, SurfacePoster, Input::Surface, Agent::admit]
 ---
 
@@ -22,7 +22,7 @@ anchors: [DeferredSink, DeferredSurface, CompletionPermit, DoneEvent, SessionEve
 - **The worker buffers and delivers once.** A session worker's surface is a `DeferredSurface`: a bounded buffer (an overflow marker past the cap) over the session's sink. Its thread flushes the buffer plus a `DoneEvent` `{id, title, elapsed-ms, outcome}` after its completion permit has published the terminal state, on every exit: return, raise or panic. A host woken by the batch therefore never sees the worker still `running` or `stopping`.
 - **No sink, no surface.** A mooring without a deferred sink gives its session workers no surface; what they would have surfaced is dropped.
 - **`watch` streams on the same channel.** Each line leaves as a one-value `` `watch `` delivery as it arrives, deferred and rendered at a boundary.
-- **Thread moorings are rebuilt.** `Mooring::for_thread` carries the session sink into every worker and stage thread and denies the desk and the terminal, so a nested session `spawn` delivers at its own completion. A gather's child takes the run's live surface instead and flushes no `done`.
+- **Thread moorings are rebuilt.** `Mooring::for_thread` carries the session sink into every worker and stage thread and denies the enquiry handler and terminal access, so a nested session `spawn` delivers at its own completion. A gather's child takes the run's live surface instead and flushes no `done`.
 - **The host announces only unclaimed completions.** A batch carries the engine generation that produced it; exarch drops a batch from a replaced engine and replays the rest into the agent's record as a live run's values are. It wakes the model with the completion notice only if the worker's row is still unclaimed when the batch arrives, so a worker already awaited, raced or cancelled does not wake it again.
 
 ## Rejected
@@ -33,7 +33,7 @@ anchors: [DeferredSink, DeferredSurface, CompletionPermit, DoneEvent, SessionEve
 
 ## Consequences
 
-- A worker can neither render at once nor enquire, because nothing it holds can: its mooring has no live sink and no desk.
+- A worker can neither render at once nor enquire, because nothing it holds can: its mooring has neither a live sink nor an enquiry handler.
 - A late card cannot splice: the deferred channel renders only at a boundary, as fresh scrollback.
 - A batch is first-order data, so it crosses the wire and lands in the session record without special cases ([[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]]).
 

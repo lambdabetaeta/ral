@@ -24,7 +24,7 @@
 mod handoff;
 mod trampoline;
 
-pub(super) use handoff::{Handoff, Slot, Slots, parcel, parcel_io};
+pub(super) use handoff::{FdPlan, FdSlot, Slots, parcel, parcel_io};
 pub(crate) use trampoline::serve_warrant;
 
 use super::launch::Image;
@@ -74,7 +74,7 @@ impl Confinement {
         Ok(Self(field.to_owned()))
     }
 
-    fn enter(&self, keep: Slot) -> Result<(), LaunchFailure> {
+    fn enter(&self, keep: FdSlot) -> Result<(), LaunchFailure> {
         close_inherited(keep)?;
         super::macos::apply_profile(&self.0).map_err(LaunchFailure::Seatbelt)
     }
@@ -106,11 +106,11 @@ impl Confinement {
         };
         Ok(Self(Some(Landlocked {
             refer_root,
-            at: Slot::parse(at, HandoffField::Ruleset)?,
+            at: FdSlot::parse(at, HandoffField::Ruleset)?,
         })))
     }
 
-    fn enter(&self, keep: Slot) -> Result<(), LaunchFailure> {
+    fn enter(&self, keep: FdSlot) -> Result<(), LaunchFailure> {
         self.0
             .as_ref()
             .map_or(Ok(()), Landlocked::enter)
@@ -158,7 +158,7 @@ impl<'a> Warrant<'a> {
         }
     }
 
-    /// This warrant, parcelled for a [`Handoff`].
+    /// This warrant, parcelled for a [`FdPlan`].
     pub(super) fn parcel(&self) -> Result<OwnedFd, LaunchFailure> {
         parcel(
             "ral-warrant",
@@ -233,7 +233,7 @@ impl Warrant<'static> {
     }
 
     /// The warrant the launch left at `at`, which this takes and closes.
-    fn receive(at: Slot) -> Result<Self, WarrantFailure> {
+    fn receive(at: FdSlot) -> Result<Self, WarrantFailure> {
         let fd = at.take().ok_or_else(|| WarrantFailure::MissingDescriptor {
             field: HandoffField::Warrant,
             fd: at.fd(),
@@ -672,10 +672,10 @@ mod tests {
         let mut warrant = file(b"/bin/echo", b"echo", &[b"warrant-arrived"]);
         warrant.confinement = Confinement(super::super::macos::build_profile(&projection).unwrap());
         let prepare = |warrant: &Warrant<'_>| {
-            let mut handoff = Handoff::default();
-            let (slots, report) = super::super::launch::issue(warrant, &mut handoff)?;
+            let mut fds = FdPlan::default();
+            let (slots, report) = super::super::launch::issue(warrant, &mut fds)?;
             let own = super::super::reexec::own().unwrap();
-            let mut launch = super::super::launch::trampoline(own, handoff, slots, report);
+            let mut launch = super::super::launch::trampoline(own, fds, slots, report);
             launch.stdin(crate::process::StdioSpec::Null);
             Ok::<_, crate::error::Error>(launch)
         };

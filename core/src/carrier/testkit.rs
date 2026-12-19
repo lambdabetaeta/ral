@@ -1,7 +1,7 @@
 //! Engines for core's own tests, booted as every engine is.
 
 use super::IdentityTransport;
-use crate::engine::EngineInstaller;
+use crate::engine::EngineDefinition;
 use crate::error::Error;
 use crate::io::terminal::TerminalState;
 use crate::path::EnginePath;
@@ -9,17 +9,17 @@ use crate::protocol::{Attach, EngineSpec, Report, Run};
 use crate::shell::runtime::Runtime;
 use crate::source::SourceOrigin;
 
-/// An installer with no grant lexicon: it refuses every Base grant.
-pub(crate) const fn installer(
+/// An engine definition that refuses child grant profiles.
+pub(crate) const fn definition(
     tag: &'static str,
     runtime: fn(&EngineSpec) -> Result<Runtime, Error>,
-    recipe: crate::engine::Boot,
-) -> EngineInstaller {
-    EngineInstaller {
+    boot: crate::engine::Boot,
+) -> EngineDefinition {
+    EngineDefinition {
         tag,
         runtime,
-        recipe,
-        narrow: |_, _| {
+        boot,
+        resolve_profile: |_, _| {
             Err(Error::new(crate::fact::Reason::State(Box::new(
                 crate::fact::StateFailure::NoChildEngines,
             ))))
@@ -28,17 +28,17 @@ pub(crate) const fn installer(
 }
 
 /// A runtime with no prelude and no surface.
-pub(crate) static BARE: [EngineInstaller; 1] = [installer(
+pub(crate) static BARE: [EngineDefinition; 1] = [definition(
     "bare",
     |_| crate::HostSurface::default().runtime(TerminalState::default()),
     |_, _| Ok(None),
 )];
 
-/// An attach to `installers`' first recipe, seated in the temp dir.
-pub(crate) fn attach(installers: &[EngineInstaller]) -> Attach {
+/// Attach the first definition, in the temporary directory.
+pub(crate) fn attach(definitions: &[EngineDefinition]) -> Attach {
     let temp = std::env::temp_dir();
     Attach::new(
-        installers[0].tag,
+        definitions[0].tag,
         EnginePath::Host(temp.clone()),
         EnginePath::Host(temp),
     )
@@ -46,15 +46,14 @@ pub(crate) fn attach(installers: &[EngineInstaller]) -> Attach {
 
 /// Boot `attach` in this process.
 pub(crate) fn boot_at(
-    installers: &'static [EngineInstaller],
+    definitions: &'static [EngineDefinition],
     attach: &Attach,
 ) -> IdentityTransport {
-    IdentityTransport::boot(installers, attach).expect("a test recipe boots")
+    IdentityTransport::boot(definitions, attach).expect("a test engine boots")
 }
 
-/// Boot `installers`' first recipe, seated in the temp dir.
-pub(crate) fn boot(installers: &'static [EngineInstaller]) -> IdentityTransport {
-    boot_at(installers, &attach(installers))
+pub(crate) fn boot(definitions: &'static [EngineDefinition]) -> IdentityTransport {
+    boot_at(definitions, &attach(definitions))
 }
 
 /// Dispatch `src` under the mute host.
@@ -79,7 +78,7 @@ pub(crate) fn host_error(reason: crate::fact::Reason) -> Error {
         .with_witness(Some(span))
         .abandoning_tail()
         .discarded(17);
-    error.prov = Some(crate::error::Prov::live("host", span));
+    error.provenance = Some(crate::error::Provenance::live("host", span));
     error
 }
 
@@ -97,7 +96,7 @@ pub(crate) fn assert_normalized(original: &Error, received: &Error) {
     assert_eq!(received.failure_code(), original.failure_code());
     assert_eq!(received.context(), original.context());
     assert_eq!(received.hints(), original.hints());
-    assert!(received.prov.is_none());
+    assert!(received.provenance.is_none());
     assert!(received.witness().is_none());
     assert_eq!(received.unwound(), crate::error::Unwound::default());
 }

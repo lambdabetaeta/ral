@@ -11,8 +11,8 @@
 ## Where
 
 - `SPAWN_FUEL = 3` (`exarch/src/agent.rs`); `Parent::terms` gives an agent child `parent.0.fuel.saturating_sub(1)` and a human child the launch's fuel (`exarch/src/agent/build.rs`).
-- `ExarchDesk::launch` refuses a zero-fuel `` exarch-agents `start `` with `AgentFailure::NoFuel`; the prompt index omits the spawn section for such an agent (`exarch/src/agent/desk/agents.rs`, `exarch/src/agent/index.rs`).
-- Tests: `fork_fans_out_without_spending_the_parents_fuel` (`exarch/src/agent/build/tests.rs`); `agent_start_refuses_at_zero_fuel_with_the_exhaustion_text`, `fuel_bounds_depth_not_fanout` (`exarch/src/agent/desk/tests/agents.rs`).
+- `AgentEnquiries::launch` refuses a zero-fuel `` exarch-agents `start `` with `AgentFailure::NoFuel`; the prompt index omits the spawn section for such an agent (`exarch/src/agent/enquiry/agents.rs`, `exarch/src/agent/index.rs`).
+- Tests: `fork_fans_out_without_spending_the_parents_fuel` (`exarch/src/agent/build/tests.rs`); `agent_start_refuses_at_zero_fuel_with_the_exhaustion_text`, `fuel_bounds_depth_not_fanout` (`exarch/src/agent/enquiry/tests/agents.rs`).
 
 ## See also
 

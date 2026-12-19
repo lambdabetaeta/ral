@@ -1,20 +1,12 @@
-//! The envelope's processes as the host numbers them.  A kernel deny line
-//! carries the host pid of the process it denied, which no process inside
-//! the pid namespace can name, so the chain is read from the host's `/proc`
-//! while it runs.
+//! Payload process IDs in the host namespace, for denial reporting.
 
 use crate::site::{Silent, site};
 use std::collections::HashSet;
 
-/// The host pids beneath `envelope`, bwrap's monitor and ral's unreaped
-/// child, that live now: its descendants are exactly the envelope's
-/// processes, the pid namespace's init, the supervisor and its program (with
-/// no namespace, the supervisor is the monitor's child), and whatever each
-/// has forked. The monitor, which no deny-set confines, is not among them. A
-/// process already gone adds nothing.
-pub(crate) fn pids(envelope: u32) -> HashSet<u32> {
+/// The monitor's descendants as seen by the host, excluding the monitor itself.
+pub(crate) fn pids(monitor: u32) -> HashSet<u32> {
     let mut seen = HashSet::new();
-    let mut frontier = vec![envelope];
+    let mut frontier = vec![monitor];
     while let Some(pid) = frontier.pop() {
         for child in children(pid) {
             if seen.insert(child) {
@@ -28,7 +20,7 @@ pub(crate) fn pids(envelope: u32) -> HashSet<u32> {
 /// `pid`'s children, from each of its threads' own list.
 fn children(pid: u32) -> Vec<u32> {
     let Ok(tasks) = site!(
-        Silent::EnvelopeChain,
+        Silent::WrapperDescendants,
         std::fs::read_dir(format!("/proc/{pid}/task"))
     ) else {
         return Vec::new();
@@ -37,7 +29,7 @@ fn children(pid: u32) -> Vec<u32> {
         .flatten()
         .filter_map(|task| {
             site!(
-                Silent::EnvelopeChain,
+                Silent::WrapperDescendants,
                 std::fs::read_to_string(task.path().join("children"))
             )
             .ok()

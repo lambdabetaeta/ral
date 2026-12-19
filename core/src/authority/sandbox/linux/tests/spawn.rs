@@ -2,7 +2,7 @@ use super::*;
 use crate::environ::EnvVars;
 
 /// `sh -c script` confined under `unrestricted()` through the path a
-/// real command takes, `EnvelopedLaunch::spawn` and then the collector, and a
+/// real command takes, `WrappedLaunch::spawn` and then the collector, and a
 /// shell whose current scope is `scope`, for the collector to read.  Callers
 /// skip first where no envelope builds.
 fn spawn_confined(
@@ -19,15 +19,15 @@ fn spawn_confined(
             &Image::of(&sh()),
             &["-c".into(), script.into()],
             Ownership::Kept,
-            shell.context.cwd(),
+            shell.dynamic_env.cwd(),
         )
         .expect("build confined launch");
     let spawned = launch
         .spawn(crate::process::Placement::Inherit, scope)
         .expect("spawn confined sh");
     assert!(
-        spawned.group.enveloped().is_some(),
-        "a projected Linux launch is enveloped"
+        spawned.group.wrapped_payload().is_some(),
+        "a projected Linux launch is wrapped"
     );
     (spawned, shell)
 }
@@ -47,7 +47,7 @@ fn an_absent_deny_under_a_read_only_bind_still_lets_the_body_run() {
     let denied = config.join("gcloud");
 
     let policy = |deny: &[&std::path::Path]| restricted(&[&config], &[&work], deny);
-    let Some(env) = envelope_launches(&policy(&[])) else {
+    let Some(env) = live_wrapper(&policy(&[])) else {
         return;
     };
 
@@ -84,11 +84,11 @@ fn an_absent_deny_under_a_read_only_bind_still_lets_the_body_run() {
 /// options were well-formed, and the mount was correct inside the
 /// namespace.
 #[test]
-fn building_an_envelope_never_creates_a_denied_name_on_the_host() {
+fn building_a_wrapper_never_creates_a_denied_name_on_the_host() {
     let dir = workdir("deny-absent-spawn-rw");
     let denied = dir.join("not-yet");
 
-    let Some(env) = envelope_launches(&deny_within(&dir, &[])) else {
+    let Some(env) = live_wrapper(&deny_within(&dir, &[])) else {
         return;
     };
     let out =
@@ -119,7 +119,7 @@ fn a_denied_path_refuses_every_access_while_the_body_still_runs() {
     std::fs::write(git.join("config"), "GIT-CONFIG-BYTES").unwrap();
     std::fs::write(&readable, "README-BYTES").unwrap();
 
-    let Some(env) = envelope_launches(&deny_within(&dir, &[])) else {
+    let Some(env) = live_wrapper(&deny_within(&dir, &[])) else {
         return;
     };
     let script = format!(
@@ -194,7 +194,7 @@ fn a_linked_image_runs_through_the_read_that_shows_its_real_path() {
     let elsewhere = workdir("image-link-spawn-elsewhere");
     let tool = || Program::file(dir.join("linkdir/tool")).expect("the tool exists");
     let reading = restricted(&[&dir.join("real")], &[], &[]);
-    let Some(env) = envelope_launches(&reading) else {
+    let Some(env) = live_wrapper(&reading) else {
         return;
     };
     let out = run_admitted(&env, &reading, &admitted(tool()), &[]).expect("spawn bwrap");
@@ -225,7 +225,7 @@ fn a_prefix_swapped_for_a_symlink_after_the_open_shows_what_was_opened() {
         std::fs::write(at.join("f"), bytes).unwrap();
     }
     let policy = restricted(&[&data], &[], &[]);
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let script = format!("echo READY\ncat '{}'\n", data.join("f").display());
@@ -256,7 +256,7 @@ fn a_destination_turned_into_a_symlink_after_the_open_runs_nothing() {
     let (outer, inner) = (dir.join("outer"), dir.join("outer/inner"));
     std::fs::create_dir_all(&inner).unwrap();
     let policy = restricted(&[&outer], &[&inner], &[]);
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let ran = run_after(&env, &policy, &sh(), &sh_args("echo READY"), || {
@@ -276,12 +276,12 @@ fn a_destination_turned_into_a_symlink_after_the_open_runs_nothing() {
 fn the_by_hand_dev_serves_a_confined_body() {
     let dir = workdir("dev-by-hand");
     let policy = deny_within(&dir, &[]);
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
 
-    let by_hand = Envelope {
-        host: HostEnvelope {
+    let by_hand = Wrapper {
+        host: SandboxFeatures {
             virtual_dev: false,
             ..env.host
         },
@@ -351,10 +351,10 @@ impl HostPty {
 /// A selected owned tty must still be visible to bwrap's console discovery,
 /// even when the test runner's own stdout is a pipe or a file.
 #[test]
-fn an_owned_stdout_terminal_remains_the_envelopes_console() {
+fn an_owned_stdout_terminal_remains_the_wrappers_console() {
     use crate::process::{Placement, StdioSpec, WaitOutcome};
-    pin_envelope();
-    let env = match Envelope::of_process() {
+    pin_bwrap();
+    let env = match Wrapper::of_process() {
         Ok(env) => env,
         Err(why) => {
             skip(why.describe());
@@ -368,7 +368,7 @@ fn an_owned_stdout_terminal_remains_the_envelopes_console() {
     } else {
         "test -t 1"
     };
-    let mut launch = enveloped(
+    let mut launch = wrapped(
         &env,
         &policy,
         &Image::of(&sh()),
@@ -386,14 +386,14 @@ fn an_owned_stdout_terminal_remains_the_envelopes_console() {
     let spawned = launch
         .spawn(
             Placement::Inherit,
-            &crate::process::DurableRoot::default().child(),
+            &crate::process::SessionScope::default().child(),
         )
         .expect("spawn with owned tty stdout");
     let (tx, rx) = std::sync::mpsc::channel();
     let watch = spawned.child.into_watch(tx, std::convert::identity);
     let outcome = rx.recv_timeout(std::time::Duration::from_secs(5));
     if outcome.is_err() {
-        if let Some(payload) = spawned.group.enveloped() {
+        if let Some(payload) = spawned.group.wrapped_payload() {
             payload.kill();
         }
         watch.kill();
@@ -412,12 +412,12 @@ fn the_by_hand_dev_reaches_no_host_terminal() {
     let early = HostPty::open();
     let dir = tempfile::tempdir().unwrap();
     let policy = deny_within(dir.path(), &[]);
-    pin_envelope();
-    let mut env = Envelope::of_process().expect("confinement requires bwrap");
+    pin_bwrap();
+    let mut env = Wrapper::of_process().expect("confinement requires bwrap");
     env.host.virtual_dev = false;
     let invoke = |args: &dyn Fn(&str) -> Vec<String>| -> Output {
         let program = admitted(Program::file(std::env::current_exe().unwrap()).unwrap());
-        let mut launch = enveloped(
+        let mut launch = wrapped(
             &env,
             &policy,
             &Image::of(&program),
@@ -469,7 +469,7 @@ fn a_confined_program_reads_its_own_cgroup_and_none_of_the_hosts_interfaces() {
         ("unrestricted", &unrestricted()),
         ("restricted", &restricted),
     ] {
-        let Some(env) = envelope_launches(policy) else {
+        let Some(env) = live_wrapper(policy) else {
             continue;
         };
         let host = &env.host;
@@ -513,7 +513,7 @@ fn a_confined_program_reads_its_own_cgroup_and_none_of_the_hosts_interfaces() {
 
 /// The grace signal must reach the confined payload's
 /// own session, not bwrap's mortal monitor.  Spawns through the same
-/// `EnvelopedLaunch` + collector path a real command takes, so the group the
+/// `WrappedLaunch` + collector path a real command takes, so the group the
 /// trampoline hands over is exercised end to end, then cancels with
 /// `Explicit` and checks the trap ran well inside `TEARDOWN_GRACE`.
 ///
@@ -522,9 +522,9 @@ fn a_confined_program_reads_its_own_cgroup_and_none_of_the_hosts_interfaces() {
 /// there being an envelope, not on which axis was attenuated.
 #[test]
 fn a_confined_payload_gets_its_grace_signal_not_the_monitors() {
-    use crate::process::{CancelCause, DurableRoot};
+    use crate::process::{CancelCause, SessionScope};
 
-    if envelope_launches(&unrestricted()).is_none() {
+    if live_wrapper(&unrestricted()).is_none() {
         return;
     }
 
@@ -537,7 +537,7 @@ fn a_confined_payload_gets_its_grace_signal_not_the_monitors() {
         ready.display()
     );
 
-    let striker = DurableRoot::default().child();
+    let striker = SessionScope::default().child();
     let (spawned, shell) = spawn_confined(&script, &striker);
 
     let canceller = std::thread::spawn(move || {
@@ -583,12 +583,12 @@ fn a_confined_payload_gets_its_grace_signal_not_the_monitors() {
 /// wait, ends a confined `sleep 30` at once.
 #[test]
 fn a_confined_payloads_group_exists_when_its_spawn_returns() {
-    use crate::process::{CancelCause, DurableRoot};
+    use crate::process::{CancelCause, SessionScope};
 
-    if envelope_launches(&unrestricted()).is_none() {
+    if live_wrapper(&unrestricted()).is_none() {
         return;
     }
-    let scope = DurableRoot::default().child();
+    let scope = SessionScope::default().child();
     let (spawned, shell) = spawn_confined("sleep 30", &scope);
 
     scope.cancel(CancelCause::Aborted);
@@ -612,14 +612,14 @@ fn a_confined_payloads_group_exists_when_its_spawn_returns() {
 /// signal.
 #[test]
 fn a_stray_writer_cannot_hide_a_supervisors_death() {
-    use crate::process::{CancelCause, DurableRoot, Forked, fork, reap};
+    use crate::process::{CancelCause, Forked, SessionScope, fork, reap};
     use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::time::Duration;
 
-    if envelope_launches(&unrestricted()).is_none() {
+    if live_wrapper(&unrestricted()).is_none() {
         return;
     }
-    let scope = DurableRoot::default().child();
+    let scope = SessionScope::default().child();
     let (stop, stopped) = channel::<()>();
     let outcome = std::thread::scope(|threads| {
         threads.spawn(move || {
@@ -654,21 +654,20 @@ fn a_stray_writer_cannot_hide_a_supervisors_death() {
     );
 }
 
-/// An enveloped start claims its program by the host pid a deny line would
-/// carry, read beneath the envelope as it runs, and the leader of the
-/// payload's group; never bwrap's monitor, which no deny-set confines.
+/// The PID set for a wrapped launch includes the payload and its group leader,
+/// but excludes the bwrap monitor.
 #[test]
-fn an_enveloped_start_claims_its_running_program_and_not_the_monitor() {
+fn a_wrapped_launch_claims_its_program_and_not_the_monitor() {
     use std::time::Duration;
 
-    if envelope_launches(&unrestricted()).is_none() {
+    if live_wrapper(&unrestricted()).is_none() {
         return;
     }
     start_granted("exec sleep 30", |started, shell| {
         let Some(pids) = &started.denial_pids else {
             panic!("a launch under a grant is confined");
         };
-        let crate::process::Group::Enveloped(payload) = &started.spawned.group else {
+        let crate::process::Group::Wrapped(payload) = &started.spawned.group else {
             panic!("a kept launch lands on its payload's group");
         };
         let comm = |pid: &u32| std::fs::read_to_string(format!("/proc/{pid}/comm"));
@@ -699,7 +698,7 @@ fn signaled(signal: i32) -> crate::process::WaitOutcome {
 /// waiter sees it: a signal death and an exit of `128 + n` stay apart.
 fn ended(program: &Admitted, args: &[String]) -> Option<crate::process::WaitOutcome> {
     use crate::process::{Placement, Spawned};
-    envelope_launches(&unrestricted())?;
+    live_wrapper(&unrestricted())?;
     let shell = crate::test_helper::core_shell();
     let mut launch = crate::authority::sandbox::Confinement::Projected(Box::new(unrestricted()))
         .launch(
@@ -709,7 +708,7 @@ fn ended(program: &Admitted, args: &[String]) -> Option<crate::process::WaitOutc
                 .map(|arg| arg.as_str().into())
                 .collect::<Vec<_>>(),
             Ownership::Kept,
-            shell.context.cwd(),
+            shell.dynamic_env.cwd(),
         )
         .expect("build confined launch");
     launch.launch_mut().stdin(crate::process::StdioSpec::Null);
@@ -757,8 +756,8 @@ fn a_confined_tools_exec_of_a_program_exiting_128_plus_n_is_an_exit() {
 /// acknowledgement. EOF and EPIPE must arrive before that acknowledgement,
 /// not only when either the supervisor or bwrap finishes waiting.
 fn assert_program_releases_its_streams(program: &Admitted, prefix: &[&str]) {
-    pin_envelope();
-    let env = match Envelope::of_process() {
+    pin_bwrap();
+    let env = match Wrapper::of_process() {
         Ok(env) => env,
         Err(why) => {
             skip(why.describe());
@@ -782,7 +781,7 @@ fn assert_program_releases_its_streams(program: &Admitted, prefix: &[&str]) {
 }
 
 fn assert_stream_closure(
-    env: &Envelope<'_>,
+    env: &Wrapper<'_>,
     program: &Admitted,
     prefix: &[&str],
     open_files: Option<u64>,
@@ -819,12 +818,12 @@ fn assert_stream_closure(
     fcntl_setfl(&stdout, OFlags::NONBLOCK).expect("nonblocking stdout reader");
     fcntl_setfl(&stderr, OFlags::NONBLOCK).expect("nonblocking stderr reader");
     let shell = crate::test_helper::core_shell();
-    let mut launch = enveloped(
+    let mut launch = wrapped(
         env,
         &unrestricted(),
         &Image::of(program),
         &args,
-        Some(shell.context.cwd()),
+        Some(shell.dynamic_env.cwd()),
         Ownership::Kept,
     )
     .expect("build confined launch");
@@ -888,7 +887,7 @@ fn assert_stream_closure(
     // Both waits are bounded; kill before reaping on any failure so the
     // regression itself cannot leave a test hanging on the acknowledgement.
     if outcome.is_none() {
-        if let Some(payload) = group.enveloped() {
+        if let Some(payload) = group.wrapped_payload() {
             payload.kill();
         }
         watch.kill();
@@ -934,7 +933,7 @@ fn a_confined_tool_releases_its_streams_before_it_exits() {
 /// Where the host cannot build the namespace, the shared table is
 /// asserted rather than skipped, so a masked host cannot read as a pass.
 #[test]
-fn no_host_pid_is_nameable_inside_the_envelope() {
+fn no_host_pid_is_nameable_inside_the_wrappers_pid_namespace() {
     let restricted = deny_within(&workdir("pidns"), &[]);
     let mut sleeper = std::process::Command::new("sleep")
         .arg("30")
@@ -953,7 +952,7 @@ fn no_host_pid_is_nameable_inside_the_envelope() {
         sleeper = sleeper.id(),
     );
     for policy in [&unrestricted(), &restricted] {
-        let Some(env) = envelope_launches(policy) else {
+        let Some(env) = live_wrapper(policy) else {
             continue;
         };
         let host = &env.host;
@@ -1004,7 +1003,7 @@ fn proc_self_is_the_payloads_own_on_every_projection() {
                   read pid _ < /proc/self/stat; echo STAT=$pid\n\
                   echo EXE=$(readlink /proc/$$/exe)\n";
     for policy in [&unrestricted(), &restricted] {
-        let Some(env) = envelope_launches(policy) else {
+        let Some(env) = live_wrapper(policy) else {
             continue;
         };
         let host = &env.host;
@@ -1047,7 +1046,7 @@ fn moved_fs_exclusions_are_masked_and_absent_tails_leave_the_directory_visible()
     std::fs::write(private.join("key"), "PRIVATE-BYTES").unwrap();
     std::fs::write(work.join("ok"), "ALLOWED-BYTES").unwrap();
     let policy = restricted(&[&work], &[], &[&secret, &private, &absent.join(".env")]);
-    let Some(env) = envelope_launches(&restricted(&[&work], &[], &[])) else {
+    let Some(env) = live_wrapper(&restricted(&[&work], &[], &[])) else {
         return;
     };
     std::fs::copy(&secret, work.join("copy")).unwrap();

@@ -1,7 +1,7 @@
 use super::*;
 use crate::record::{Control, Forensic, RECORD, Record, Started, read_records};
 use ral_core::own::OwnDir;
-use ral_core::process::DurableRoot;
+use ral_core::process::SessionScope;
 use ral_core::test_helper::eventually;
 use std::sync::{Barrier, mpsc};
 
@@ -27,7 +27,7 @@ fn recorded_mailbox(admission: Admission, record: Recorder) -> AgentMailbox {
     configured_mailbox(
         admission,
         record,
-        DurableRoot::default().child(),
+        SessionScope::default().child(),
         None,
         matches!(admission, Admission::Parent { .. }),
     )
@@ -52,7 +52,7 @@ fn configured_mailbox(
             selected: Selected::for_test("test-model"),
             log_dir: std::path::PathBuf::default(),
             at_unix_ms: 0,
-            grants: ral_core::protocol::SealedGrants::default(),
+            grants: ral_core::protocol::RecordedGrants::default(),
         })
         .unwrap();
     AgentMailbox::new(

@@ -3,11 +3,11 @@ use crate::bus::{Admission, AgentMailbox, Command, Input, Next, Rest, Rewrite};
 use crate::record::Commit;
 use crate::schedule::{ScheduleRegistry, Trigger};
 use genai::chat::Binary;
-use ral_core::process::DurableRoot;
+use ral_core::process::SessionScope;
 use std::time::Duration;
 
 fn cell(log: &AgentLog, folds: (Mail, Schedules, Model)) -> AgentMailbox {
-    let home = DurableRoot::default().child();
+    let home = SessionScope::default().child();
     let journal = log.record_emitter();
     journal.bind(home.clone());
     AgentMailbox::new(
@@ -33,7 +33,7 @@ fn live_root(tag: &str, returns: bool, selected: &Selected) -> (TestDir, AgentLo
             selected,
             system: "sys",
             inherited: None,
-            grants: ral_core::protocol::SealedGrants::default(),
+            grants: ral_core::protocol::RecordedGrants::default(),
         },
     )
     .unwrap();

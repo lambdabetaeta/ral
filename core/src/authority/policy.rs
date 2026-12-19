@@ -31,7 +31,7 @@ pub use fs::{Baseline, FsDeny, FsOp, LocateError, ReadRegion, Refused, Ungoverne
 pub(crate) use fs::{FsAllow, FsLayer, FsRules, region};
 pub(crate) use lattice::Axis;
 pub use lattice::{
-    EditorVerb, Evidence, Extent, Flag, Fragment, Gpu, GrantPath, GrantStack, Join, Meet, Net,
+    EditorVerb, Evidence, Extension, Extent, Flag, Gpu, GrantPath, GrantStack, Join, Meet, Net,
     ShellVerb,
 };
 pub use table::Withheld;

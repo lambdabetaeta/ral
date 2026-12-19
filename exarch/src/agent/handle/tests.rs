@@ -64,8 +64,8 @@ fn the_scope_climb_refuses_self_and_non_descendants() {
         parent.descendant(&grandchild).unwrap().id(),
         grandchild.id()
     );
-    assert_eq!(grandchild.founder().id(), parent.id());
-    assert_eq!(parent.founder().id(), parent.id());
+    assert_eq!(grandchild.root().id(), parent.id());
+    assert_eq!(parent.root().id(), parent.id());
 }
 
 #[test]

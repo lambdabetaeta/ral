@@ -1,6 +1,6 @@
 ---
-generated_at_commit: a31af0f9
-generated_at_date: 2026-12-18
+generated_at_commit: e7f8f874
+generated_at_date: 2026-12-19
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 ---
 
@@ -59,7 +59,7 @@ Machines and media; the crate root is the public facade.
 - `dial.rs` — `DialBackend`, `DialError`; `error.rs` — the data-only `Error`, worded at the boundary by `Error::worded`, and `GuestConsole`.
 - `vz/{mod,config,queue}.rs` — macOS arm64 over Virtualization.framework.
 - `openvmm/` — Windows x86_64 ([[decisions/261124_windows-runs-openvmm|windows-runs-openvmm]]): `hypervisor.rs` (`OpenVmm`, `Devices`), `proto.rs` and `ttrpc.rs` (hand-encoded RPC), `relay.rs` (`CONNECT`/`OK`), `process.rs` (job and spawn), `afunix.rs`, `console.rs`, `win.rs`.
-- `examples/boot-smoke.rs` — boots empty, reads the `Serial` prologue, exercises `FACTORY` + `ports::INIT` `Reap`, shares folders, and shuts down via explicit `Request::Halt`.
+- `examples/boot-smoke.rs` — boots an empty guest, reads the `Serial` prologue and starts an engine session with `Attach::fresh`; exercises sharing, `Reap` and `Halt`.
 
 ## vm-image/
 
@@ -68,5 +68,5 @@ Guest media and the packaging gate; `README.md` records the pipeline.
 - `common.sh` — shared by `build-rootfs.sh` and `build-boot.sh`.
 - `build-rootfs.sh [office|dev]`, `packages-{office,dev}.txt` — a flavour's raw ext4 rootfs in `out/rootfs-<flavor>/`.
 - `build-boot.sh` — static `ral-guest` as `/init`, the engine, kernel, initramfs and `boot-manifest.txt`.
-- `build-tools/src/manifest.rs`, `build-tools/src/bin/{media-manifest,check-media}.rs` — `lines`, `read`, `check`; `check-media` is each GUI product's `beforeBuildCommand`.
+- `build-tools/src/manifest.rs`, `build-tools/src/bin/{media-manifest,check-media}.rs` — `lines`, `read`, `check` record and verify `boot::CONTRACT` and the engine's `PROTOCOL_VERSION` separately; `check-media` runs before GUI packaging.
 - `mod.just` — the `just vm::` recipes.

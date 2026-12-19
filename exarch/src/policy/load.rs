@@ -3,8 +3,8 @@
 //! `super::for_invocation` calls around it.
 
 use crate::failure::{EscapedLoad, ExarchFailure, PolicyFailure};
-use ral_core::authority::grant::freeze::FreezeCtx;
-use ral_core::authority::policy::{Fragment, Grant, Resolved};
+use ral_core::authority::grant::freeze::GrantResolver;
+use ral_core::authority::policy::{Extension, Grant, Resolved};
 use ral_core::error::Error;
 use ral_core::fact::Reason;
 use ral_core::shell::load::LoadError;
@@ -16,7 +16,7 @@ use ral_core::path;
 
 /// Read a capabilities profile from `path` as a resolved [`Grant<Resolved>`].
 ///
-/// Sigils freeze against `ctx` here, so a bad `xdg:` fails at the profile that
+/// Sigils resolve against `resolver` here, so a bad `xdg:` fails at the profile that
 /// names it even where a later `meet` would have discarded the grant, and an
 /// `exit` inside the profile flattens into an error: a profile is
 /// configuration, not control flow.
@@ -25,24 +25,24 @@ pub(super) fn load_capabilities_ral(
     shell: &mut Shell,
     path: &Path,
     flag: &str,
-    ctx: &FreezeCtx,
+    resolver: &GrantResolver,
 ) -> Result<Grant<Resolved>, LoadError> {
     load(flag, || {
-        ral_core::shell::load::profile::load_capabilities_from_path(mooring, shell, path, ctx)
+        ral_core::shell::load::profile::load_capabilities_from_path(mooring, shell, path, resolver)
     })
 }
 
 /// [`load_capabilities_ral`] for an extension file, which only
 /// [`Grant::<Resolved>::extend`] may consume.
-pub(super) fn load_fragment_ral(
+pub(super) fn load_extension_ral(
     mooring: &Mooring,
     shell: &mut Shell,
     path: &Path,
     flag: &str,
-    ctx: &FreezeCtx,
-) -> Result<Fragment, LoadError> {
+    resolver: &GrantResolver,
+) -> Result<Extension, LoadError> {
     load(flag, || {
-        ral_core::shell::load::profile::load_fragment_from_path(mooring, shell, path, ctx)
+        ral_core::shell::load::profile::load_extension_from_path(mooring, shell, path, resolver)
     })
 }
 
@@ -82,7 +82,7 @@ mod tests {
 
     #[test]
     fn load_keeps_an_existing_reason_and_report_facts() {
-        let error = Error::new(Reason::State(Box::new(StateFailure::NoDesk)))
+        let error = Error::new(Reason::State(Box::new(StateFailure::NoEnquiryHandler)))
             .with_hint("situational first")
             .with_hint("situational second");
         let reason = error.reason.clone();
@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn policy_source_failure_keeps_its_compile_report_through_plain() {
         let mut shell = ral_core::test_helper::core_shell();
-        let ctx = FreezeCtx::at(EnvVars::new(), ral_core::test_helper::process_cwd());
+        let resolver = GrantResolver::at(EnvVars::new(), ral_core::test_helper::process_cwd());
         let origin = SourceOrigin::named("<broken-policy>");
         for (source, code) in [("let = ", "P0001"), ("return [net: 1]", "T0010")] {
             let error = load("--restrict", || {
@@ -111,15 +111,15 @@ mod tests {
                     &mut shell,
                     source,
                     &origin,
-                    &ctx,
+                    &resolver,
                 )
             })
             .unwrap_err();
             assert!(
                 matches!(
                     &error,
-                    LoadError::Compile { context: Some(ctx), .. }
-                        if ctx == "--restrict: capability file <broken-policy>"
+                    LoadError::Compile { context: Some(resolver), .. }
+                        if resolver == "--restrict: capability file <broken-policy>"
                 ),
                 "{error:?}"
             );

@@ -386,7 +386,7 @@ pub fn seed_host_env(shell: &mut Shell) {
             .chain(facts),
     )
     .expect("no seeded name is reserved");
-    shell.context.overlay_env(&seeded);
+    shell.dynamic_env.overlay_env(&seeded);
 }
 
 /// The host's `key`, else `default()` where the host binds nothing. A value
@@ -430,7 +430,7 @@ mod tests {
         with_var("SHELL", None, || {
             let mut shell = crate::test_helper::core_shell();
             super::seed_host_env(&mut shell);
-            assert!(shell.context.env_overrides.get("SHELL").is_none());
+            assert!(shell.dynamic_env.env_overrides.get("SHELL").is_none());
         });
     }
 

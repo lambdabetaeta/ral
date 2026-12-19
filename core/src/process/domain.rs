@@ -17,9 +17,9 @@ pub(crate) use linux::{Admission, Domain, Session, enclosing};
 #[cfg(seccomp)]
 pub(in crate::process) use linux::{cgroup_dir, cgroup_name, write_control};
 
-/// One adopted command's remnants: data, never a capability to end them.
+/// Probe data for a retained command cgroup.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemnantRow {
+pub struct RetainedCgroupRow {
     pub command: String,
     /// `pids.current` at the probe: threads count.
     pub tasks: u64,
@@ -27,7 +27,7 @@ pub struct RemnantRow {
     pub unkilled: bool,
 }
 
-crate::record!(RemnantRow {
+crate::record!(RetainedCgroupRow {
     command: "command",
     tasks: "tasks",
     unkilled: "unkilled",
@@ -36,23 +36,20 @@ crate::record!(RemnantRow {
 /// What a session's next ready boundary reports.
 #[cfg_attr(
     not(any(test, target_os = "linux")),
-    expect(
-        dead_code,
-        reason = "only a session makes news, and one exists on Linux alone"
-    )
+    expect(dead_code, reason = "cgroup notices are raised only on Linux")
 )]
-pub(crate) enum News {
-    /// What a command's remnants were at adoption.
+pub(crate) enum CgroupNotice {
+    /// Processes in the cgroup when the session adopted it.
     Adopted {
         command: String,
         /// At most three, with `comm`, for display only.
         processes: Vec<(u32, String)>,
         total: u64,
-        /// The captured streams a remnant still held at the cut.
+        /// Captured streams still open when output was cut.
         held: Vec<StandardStream>,
     },
     /// ral's cleanup failure, which the command's exit or stop outranked.
-    Failed {
+    CleanupFailed {
         command: String,
         failure: DomainFailure,
     },
@@ -145,15 +142,15 @@ impl Domain {
     reason = "uninhabited: no body runs"
 )]
 impl Session {
-    pub(crate) fn take_news(&self) -> Vec<News> {
+    pub(crate) fn take_notices(&self) -> Vec<CgroupNotice> {
         match *self {}
     }
 
-    pub(crate) fn queue_failure(&self, _: String, _: DomainFailure) {
+    pub(crate) fn queue_cleanup_failure(&self, _: String, _: DomainFailure) {
         match *self {}
     }
 
-    pub(crate) fn remnants(&self) -> Vec<RemnantRow> {
+    pub(crate) fn retained_cgroups(&self) -> Vec<RetainedCgroupRow> {
         match *self {}
     }
 }

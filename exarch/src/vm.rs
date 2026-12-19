@@ -389,7 +389,7 @@ impl Guest {
     /// of `folders` under its name.
     ///
     /// # Errors
-    /// Fails if reading the control prologue, adopting the control wire, founding the host,
+    /// Fails if reading the control prologue, adopting the control wire, starting the host,
     /// starting `netgate`, or sharing a folder fails. The machine is then ended, and any failure
     /// to end it follows the cause.
     pub fn start<'a>(
@@ -417,11 +417,16 @@ impl Guest {
             &GuestPath::from_static(guest_abi::layout::SCRATCH),
             ceiling,
         );
-        let host = match Host::found(config, launch_engine, provider) {
+        let host = match Host::start(
+            config,
+            launch_engine,
+            provider,
+            ral_core::protocol::RecordedGrants::default(),
+        ) {
             Ok(host) => host,
             Err(why) => {
                 let why = start_failed(&factory, &why);
-                // `Host::found` dropped `first`; guest PID 1 buries it at its wire's EOF.
+                // `Host::start` dropped `first`; guest PID 1 buries it at its wire's EOF.
                 let unrecovered = recover(factory).and_then(|machine| halt(machine).err());
                 return Err(amid(why, unrecovered));
             }
@@ -567,7 +572,6 @@ fn capture(run_dir: &OwnDir, why: &str, console: &GuestConsole) -> Option<()> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::port::Ended;
     use crate::provider::scripted::{Reply, Script};
     use guest_abi::init::{read_request, write_answer};
     use std::io::{Read, Write};
@@ -653,7 +657,7 @@ mod tests {
         use crate::app::{EXARCH, Scratch};
         use crate::host::WireLaunch;
         use ral_core::path::EnginePath;
-        use ral_core::protocol::{EngineSpec, Recipe};
+        use ral_core::protocol::{EngineSpec, FreshSession};
 
         let scratch = Arc::new(Scratch::for_test(EXARCH, "vm-host").expect("engine scratch"));
         let first = factory.engine().expect("fake machine dials first engine");
@@ -666,31 +670,38 @@ mod tests {
         drop(guest);
         let cwd = ral_core::host::cwd().expect("test cwd");
         let spec = EngineSpec::new(
-            crate::INSTALLERS[0].tag,
+            crate::ENGINE_DEFINITIONS[0].tag,
             EnginePath::Host(cwd.as_path().to_path_buf()),
         );
-        let recipe = Recipe {
+        let session = FreshSession {
             env: scratch.env().clone(),
-            ..Recipe::new(EnginePath::Host(cwd.into_inner()))
+            ..FreshSession::new(EnginePath::Host(cwd.into_inner()))
         };
         let engine = LaunchEngine::Wire(Box::new(WireLaunch {
             first,
             factory: Arc::clone(factory) as Arc<dyn Factory>,
             spec,
-            recipe,
+            session,
         }));
         let provider = Arc::new(Provider::scripted(
             "test-model",
             Script::new().then(Reply::text("done")),
         ));
-        let host = Host::found(LaunchConfig::for_test(run_dir), engine, provider)
-            .expect("host launches its root");
+        let host = Host::start(
+            LaunchConfig::for_test(run_dir),
+            engine,
+            provider,
+            ral_core::protocol::RecordedGrants::default(),
+        )
+        .expect("host launches its root");
         (host, scratch, child)
     }
 
     #[cfg(unix)]
     #[test]
     fn host_end_joins_the_root_and_makes_the_machine_factory_unique() {
+        use crate::port::Ended;
+
         let run_dir = OwnDir::for_test("guest-factory-join").expect("run directory");
         let machine = FakeMachine::default();
         let factory = MachineFactory::new(Box::new(machine.clone()));
@@ -787,8 +798,9 @@ mod tests {
     fn the_console_is_captured_at_the_first_loss_only() {
         let run_dir = OwnDir::for_test("guest-capture-once").expect("run directory");
         let factory = MachineFactory::new(Box::new(FakeMachine::default()));
-        let cause =
-            ral_core::carrier::Severed::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
+        let cause = ral_core::carrier::Disconnect::Closed(
+            ral_core::fact::ConnectionClosed::TransportDropped,
+        );
         factory.lost(&EngineLost::running(&cause, &run_dir));
         factory.lost(&EngineLost::starting(&cause, &run_dir));
         let log = std::fs::read_to_string(run_dir.path().join(FILE)).expect("captured loss");

@@ -1,4 +1,4 @@
-//! The agents family of the desk.
+//! The agents family of the enquiries.
 
 use crate::agent::build::Parent;
 use crate::agent::roster::summary;
@@ -14,15 +14,15 @@ use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{IoOperation, IoSubject};
 use ral_core::protocol::Origin;
-use ral_core::shell::runtime::no_desk;
+use ral_core::shell::runtime::no_enquiry_handler;
 use std::sync::Arc;
 
-use super::{DeskAct, ExarchDesk};
+use super::{AgentEnquiries, EnquiryAction};
 
-impl ExarchDesk {
+impl AgentEnquiries {
     /// Child construction runs on the parent's thread.
     pub(super) fn launch(&self, Start { spec, parent }: Start) -> Result<FOValue, Error> {
-        let mut body = self.loan.get().ok_or_else(no_desk)?;
+        let mut body = self.loan.get().ok_or_else(no_enquiry_handler)?;
         let call = &self.call;
         body.log
             .check_available()
@@ -100,7 +100,13 @@ impl ExarchDesk {
             text: prompt.clone(),
         });
         let thread = child.launch(born, Some(task), &call.emit);
-        call.commit_act(body, DeskAct::Spawn, Some(name), prompt, thread.is_err());
+        call.commit_act(
+            body,
+            EnquiryAction::Spawn,
+            Some(name),
+            prompt,
+            thread.is_err(),
+        );
         let thread = thread.map_err(|error| {
             body.failures.extend(error.failures);
             Error::io(
@@ -118,7 +124,7 @@ impl ExarchDesk {
     }
 
     pub(super) fn agent_stop(&self, name: &str) -> Result<FOValue, Error> {
-        let body = self.loan.get().ok_or_else(no_desk)?;
+        let body = self.loan.get().ok_or_else(no_enquiry_handler)?;
         let call = &self.call;
         let verdict = match call.fleet.registry.resolve(name) {
             None => Ok(Said::new(
@@ -139,11 +145,11 @@ impl ExarchDesk {
                 None => Err(AgentFailure::NotDescendant(name.into())),
             },
         };
-        self.conclude(&body, DeskAct::Stop, name, verdict)
+        self.conclude(&body, EnquiryAction::Stop, name, verdict)
     }
 
     pub(super) fn agent_dismiss(&self, name: &str) -> Result<FOValue, Error> {
-        let mut body = self.loan.get().ok_or_else(no_desk)?;
+        let mut body = self.loan.get().ok_or_else(no_enquiry_handler)?;
         let verdict = match body.nursery.named(name).cloned() {
             Some(helper) => {
                 let ended = !body.nursery.holds(helper.id());
@@ -159,11 +165,11 @@ impl ExarchDesk {
             }
             None => Err(AgentFailure::NotOwned(name.into())),
         };
-        self.conclude(&body, DeskAct::Dismiss, name, verdict)
+        self.conclude(&body, EnquiryAction::Dismiss, name, verdict)
     }
 
     pub(super) fn message(&self, Message { to: name, text }: Message) -> Result<FOValue, Error> {
-        let body = self.loan.get().ok_or_else(no_desk)?;
+        let body = self.loan.get().ok_or_else(no_enquiry_handler)?;
         let call = &self.call;
         let verdict = match call.fleet.registry.resolve(&name) {
             None => Err(AgentFailure::NoLiveAgent(name.clone())),
@@ -181,7 +187,7 @@ impl ExarchDesk {
                         let message = error.plain();
                         call.commit_act(
                             &body,
-                            DeskAct::Message,
+                            EnquiryAction::Message,
                             Some(&name),
                             message.clone(),
                             false,
@@ -202,7 +208,7 @@ impl ExarchDesk {
                 }
             }
         };
-        self.conclude(&body, DeskAct::Message, &name, verdict)
+        self.conclude(&body, EnquiryAction::Message, &name, verdict)
     }
 
     /// Commit `verdict`, `Err` being a refusal, and answer: the summary for an
@@ -211,7 +217,7 @@ impl ExarchDesk {
     fn conclude(
         &self,
         body: &Body,
-        act: DeskAct,
+        act: EnquiryAction,
         subject: &str,
         verdict: Result<Said, AgentFailure>,
     ) -> Result<FOValue, Error> {
@@ -233,7 +239,7 @@ impl ExarchDesk {
 
     /// The loop takes the staged reply after this batch returns.
     pub(super) fn agent_reply(&self, value: FOValue) -> Result<FOValue, Error> {
-        let mut body = self.loan.get().ok_or_else(no_desk)?;
+        let mut body = self.loan.get().ok_or_else(no_enquiry_handler)?;
         let s = &self.call;
         let returns = s
             .handle
@@ -251,13 +257,13 @@ impl ExarchDesk {
             display
         };
         // No subject: a returning agent has exactly one recipient.
-        s.commit_act(&body, DeskAct::Reply, None, payload, false);
+        s.commit_act(&body, EnquiryAction::Reply, None, payload, false);
         body.reply = Some(value);
         Ok(self.summary())
     }
 
     pub(super) fn agent_read(&self, name: String) -> Result<FOValue, Error> {
-        let body = self.loan.get().ok_or_else(no_desk)?;
+        let body = self.loan.get().ok_or_else(no_enquiry_handler)?;
         let content = match body.nursery.named(&name) {
             None => Err(agent_failure(AgentFailure::NotOwned(name.clone()))),
             Some(helper) => {

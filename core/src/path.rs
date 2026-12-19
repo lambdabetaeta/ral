@@ -10,7 +10,7 @@
 //!   `basedir`, the XDG bases an `xdg:` head reads.
 //! - `device`: the discard sink, and the DOS names no file may take.
 //! - `forms`: the normal forms the grant pipeline trusts ([`CwdPath`],
-//!   [`LexicalPath`], [`FrozenPath`]); `namespace`, whose machine a path
+//!   [`LexicalPath`], [`GrantSpelling`]); `namespace`, whose machine a path
 //!   names ([`GuestPath`], [`EnginePath`]).
 //! - `resolver`: the lexical stages composed, the sole maker of a
 //!   [`LexicalPath`] ([`Resolver`]).
@@ -69,19 +69,20 @@ pub(crate) use basedir::resolve_xdg_in;
 pub use basedir::{XdgKind, app_dir};
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use canon::twins;
-pub use forms::{CwdPath, FrozenPath, LexicalPath, NotACwd};
+pub use forms::{CwdPath, GrantSpelling, LexicalPath, NotACwd};
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use handle::Installing;
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use handle::steps_taken;
 pub(crate) use handle::{
-    Access, Seen, StagedWrite, Streamed, Streaming, dangling, failure_trace, io_failure, is_loop,
-    open_discard, sync_dir, sync_dir_chain, unsynced, walk_dir_made, walk_dir_made_synced,
+    Access, ObjectStat, StagedWrite, Streamed, Streaming, dangling, failure_trace, io_failure,
+    is_loop, open_discard, sync_dir, sync_dir_chain, unsynced, walk_dir_made, walk_dir_made_synced,
 };
 pub use handle::{
-    Authority, Dir, DirEntry, EntryName, Excluded, Handle, Hold, Kind, LeafMode, Listing, Located,
-    NotAnEntryName, ObjectId, Op, Reading, RealPath, RootName, ScopedDir, Stat, Step, Trace,
-    Unjudged, Visibility, Vouched, Walked, Writing, exists, kind_of, walk, walk_dir, walk_lenient,
+    Authority, Dir, DirEntry, EntryName, Excluded, ExclusionEvidence, Handle, Kind, LeafMode,
+    Listing, Located, NotAnEntryName, ObjectId, Op, Reading, RealPath, RootName, ScopedDir, Stat,
+    Step, Trace, Unjudged, Visibility, Vouched, Walked, Writing, exists, kind_of, walk, walk_dir,
+    walk_lenient,
 };
 #[cfg(unix)]
 pub(crate) use handle::{Vetted, walk_with};

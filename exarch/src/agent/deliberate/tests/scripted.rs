@@ -22,7 +22,7 @@ use crate::record::{AgentId, AgentState};
 use crate::record::{Display, Forensic, Record, Transcript, Transient};
 use crate::record::{EditAuthority, Eviction};
 use genai::chat::{ChatRole, ContentPart, ToolCall};
-use ral_core::process::DurableRoot;
+use ral_core::process::SessionScope;
 use std::sync::Arc;
 
 /// The provider snapshot one exchange reads before deliberating.
@@ -45,7 +45,7 @@ fn drive_deliberate(session: &mut Agent, prompt: &str) -> Drive {
     let (tx, rx) = channel();
     let emit = Emitter::new(tx, id);
     let outcome = session.deliberate(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         Prompt::human(prompt.to_string()),
         &emit,
     );

@@ -1,7 +1,6 @@
 use super::*;
 
-// The filter is projection-independent (`seccomp::ENVELOPE` is
-// keyed on nothing in the grant), so the open exec projection is the
+// The filter is independent of the grant, so the open exec projection is the
 // right one to prove it on — these tests are not about exec at all.
 
 fn on_path(tool: &str) -> bool {
@@ -13,13 +12,13 @@ fn on_path(tool: &str) -> bool {
 /// missing `CAP_SYS_ADMIN`) would mean the filter never ran and only the
 /// lack of capability refused the mount.  Requires `mount`.
 #[test]
-fn a_mount_inside_the_envelope_is_killed() {
+fn a_mount_inside_the_wrapper_is_killed() {
     if !on_path("mount") {
         eprintln!("skipping: no `mount` on this host's PATH");
         return;
     }
     let policy = exec_policy(ExecProjection::Unrestricted);
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let out = run_confined(
@@ -46,7 +45,7 @@ fn a_user_namespace_is_refused_not_killed() {
         return;
     }
     let policy = exec_policy(ExecProjection::Unrestricted);
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let out = run_confined(&env, &policy, "unshare -U true 2>&1; echo RC=$?").expect("spawn bwrap");
@@ -75,7 +74,7 @@ fn a_confined_program_killed_by_the_deny_set_is_hinted() {
         eprintln!("skipping: no `mount` on this host's PATH");
         return;
     }
-    if envelope_launches(&exec_policy(ExecProjection::Unrestricted)).is_none() {
+    if live_wrapper(&exec_policy(ExecProjection::Unrestricted)).is_none() {
         return;
     }
     let since = std::time::Instant::now();
@@ -114,7 +113,7 @@ fn a_confined_ptrace_is_killed_and_named() {
         return;
     }
     let policy = exec_policy(ExecProjection::Unrestricted);
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let out = run_confined(

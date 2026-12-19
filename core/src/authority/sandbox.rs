@@ -30,7 +30,7 @@ mod linux;
 #[cfg(all(target_os = "linux", any(test, feature = "test-util")))]
 pub(crate) use linux::landlock::{BASELINE_ABI, probe_abi};
 #[cfg(seccomp)]
-pub(crate) use linux::seccomp::envelope_programs;
+pub(crate) use linux::seccomp::confinement_programs;
 #[cfg(all(test, seccomp))]
 pub(crate) use linux::seccomp::in_child;
 #[cfg(target_os = "macos")]
@@ -64,7 +64,7 @@ pub(crate) use warrant::serve_warrant;
 pub(crate) use diag::denial_hint;
 #[cfg(unix)]
 pub(crate) use diag::interpreter_hint;
-// Read by `start` as an enveloped program begins, for the pids its deny
+// Read by `start` as a wrapped program begins, for the pids its deny
 // lines may name.
 #[cfg(target_os = "linux")]
 pub(crate) use linux::payload::pids as payload_pids;
@@ -99,7 +99,7 @@ pub(crate) const EXEC_ENFORCED: bool = false;
 pub(super) fn protected_images() -> Vec<(ObjectId, crate::fact::PinnedBinary)> {
     let images: [Option<(ObjectId, crate::fact::PinnedBinary)>; _] = [
         #[cfg(target_os = "linux")]
-        linux::envelope()
+        linux::pinned_bwrap()
             .ok()
             .map(|e| (e.object_id(), crate::fact::PinnedBinary::Bwrap)),
         #[cfg(unix)]
@@ -127,7 +127,7 @@ static TOKEN: InstallToken = InstallToken(());
 pub(crate) fn pin() {
     reexec::pin_self();
     #[cfg(target_os = "linux")]
-    linux::pin_envelope();
+    linux::pin_bwrap();
 }
 
 /// All sandbox startup work for a primary session, before any shell exists:

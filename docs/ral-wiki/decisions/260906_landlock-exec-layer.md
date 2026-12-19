@@ -1,8 +1,8 @@
 ---
 status: active
 amended_by: [decisions/261027_unix-sockets-follow-writes]
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
 anchors: [plan, build, Landlocked::enter, ParcelRole::Ruleset, Rights::REFER, Scoped::ENVELOPE, expand, vetoes_walk, lowered, admit_sockets]
 ---
 
@@ -37,6 +37,6 @@ Four facts about Landlock shape the layer:
 ## Where
 
 - `core/src/authority/sandbox/linux/landlock.rs`: `plan` decides handled rights and scopes from the exec projection and probed ABI; `build` creates the ruleset, admits exec (`expand`, `vetoes_walk`, `lowered`) and sockets (`admit_sockets`), and lends it; `Landlocked::enter` runs in the payload.
-- The lend: `Handoff::lend` with `ParcelRole::Ruleset` (`core/src/authority/sandbox/warrant/handoff.rs`).
+- The lend: `FdPlan::lend` with `ParcelRole::Ruleset` (`core/src/authority/sandbox/warrant/handoff.rs`).
 - Pinned by `a_cross_directory_rename_inside_the_write_prefix_still_works` and the other spawning tests in `core/src/authority/sandbox/linux/tests/exec.rs`.
 - See also [[internals/linux-envelope|linux-envelope]], [[design/two-enforcers|two-enforcers]].

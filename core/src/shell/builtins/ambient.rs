@@ -1,4 +1,4 @@
-//! The ambient reads — the dynamic `Context` and the machine — as nullary natives.
+//! The ambient reads — the dynamic `DynamicEnv` and the machine — as nullary natives.
 
 use crate::fact::{AmbientSetting, Reason, StateFailure};
 use crate::shell::runtime::{Error, Mooring, Settled, Shell, Value};
@@ -16,7 +16,7 @@ pub(super) fn cwd(shell: &Shell) -> Settled<Value> {
 /// ([`crate::path::TildePath::shown`]), so `~/x` and `"!{home}/x"` are
 /// the same string on every host.
 pub(super) fn home(shell: &Shell) -> Result<Value, Error> {
-    let home = shell.context.require_home()?;
+    let home = shell.dynamic_env.require_home()?;
     Ok(Value::string(crate::path::shown(home)))
 }
 
@@ -25,7 +25,7 @@ pub(super) fn home(shell: &Shell) -> Result<Value, Error> {
 pub(super) fn env(shell: &Shell) -> Value {
     Value::map(
         shell
-            .context
+            .dynamic_env
             .env_overrides()
             .visible()
             .map(|(k, v)| (k, Value::string(v))),
@@ -44,7 +44,7 @@ pub(super) fn builtin_env(
 pub(super) fn args(shell: &Shell) -> Value {
     Value::list(
         shell
-            .context
+            .dynamic_env
             .args
             .iter()
             .cloned()
@@ -90,7 +90,7 @@ mod tests {
     fn env_reads_the_override() {
         let mut shell = new_shell();
         shell
-            .context
+            .dynamic_env
             .set_env_var("RAL_AMBIENT_TEST_KEY", "v")
             .unwrap();
         let value = env(&shell);

@@ -1,26 +1,6 @@
-//! What a host's `surface` sink observes.  The `surface` builtin forwards a
-//! value to the host-installed sink unchanged, and with no sink installed it is
-//! the identity; both tests drive the public `Shell::run` entry the same way
-//! `ral` and `exarch` do, including installing the name, which core withholds
-//! for each host to carry.
-//!
-//! Core pushes a plain `Value` onto the run's `surface` sink at every redirect
-//! read/write and every external command completion — a builtin dispatch never
-//! reaches the rail.  Those tests assert the emitted observation records, each
-//! fact tagged by its `what` variant; decoding them into cards is exarch's job
-//! and out of scope — only the wire shape is checked.
-//!
-//! One external command is one fact, whether it ran alone or as a pipeline
-//! stage.  Both paths mint their `Observed::Command` through one
-//! `CommandRecord` and both leave the emission to the one gated recorder, so
-//! the two must agree on the argv they spell *and* on whether anything is
-//! emitted at all under a given sink/trail configuration.  Every assertion
-//! about them compares the staged run against the standalone one rather than
-//! against a literal: the test's job is to fail when either path diverges,
-//! whatever it spells.
-//!
-//! The observation tests are Unix-only: they need a real external, and the
-//! paths named are `/bin`.
+//! `surface` forwards values unchanged. Redirects and external commands emit
+//! observation records. Pipeline and standalone commands must agree on when
+//! they emit a record and how it represents argv.
 
 use crate::common::prelude;
 #[cfg(unix)]
@@ -41,8 +21,7 @@ use ral_core::test_helper::fresh_shell;
 use ral_core::{EventSink, SurfaceSink, Value};
 use std::sync::{Arc, Mutex};
 
-/// A shell booted the way a host with a rail boots one: core's surface plus
-/// the withheld `surface` name.
+/// Install the host's `surface` builtin.
 fn host_shell() -> Shell {
     boot_shell(
         TerminalState::default(),

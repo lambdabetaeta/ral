@@ -115,38 +115,27 @@ impl HandlerFrame {
     }
 }
 
-/// One [`HandlerStack::lookup`] hit: a user frame, masked by depth and run
-/// through the ordinary handler calling convention, or a base frame, called
-/// directly with no masking and no adapter.
+/// Only a matched user frame is masked while its body runs.
 #[derive(Debug, Clone)]
 pub(crate) enum HandlerLookup {
     Frame(Box<HandlerEntry>, usize),
-    Base(BuiltinEntry),
+    ArgvBuiltin(BuiltinEntry),
 }
 
-/// The handler stack: the innermost frame sits at the highest index, each
-/// beside the handle this stack minted for it.
-///
-/// No `Serialize` / `Deserialize`: `marshal` writes frames and their captures.
-///
-/// `base` is a permanent layer below every run frame — manifest rows, not
-/// `HandlerFrame`s, so [`Self::strip_matched`] and [`Self::remove_handler`],
-/// which index `frames` alone, cannot reach it.  It never crosses the wire:
-/// the wire form is a `Vec` of frames, and a receiving shell's own boot
-/// installs its base layer.
+/// Frames run outermost to innermost. Only frames are mutable and marshalled;
+/// argv builtins are supplied by the receiving runtime.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HandlerStack {
     frames: Vec<(FrameHandle, HandlerFrame)>,
-    base: Vec<BuiltinEntry>,
+    argv_builtins: Vec<BuiltinEntry>,
     next_handle: u64,
 }
 
 impl HandlerStack {
-    /// A stack over `base`, each of `frames` pushed through
-    /// [`Self::push_frame`], so the handles are this stack's.
-    pub(crate) fn over(base: Vec<BuiltinEntry>, frames: Vec<HandlerFrame>) -> Self {
+    /// Rebuild inherited frames with fresh handles.
+    pub(crate) fn over(argv_builtins: Vec<BuiltinEntry>, frames: Vec<HandlerFrame>) -> Self {
         let mut stack = Self {
-            base,
+            argv_builtins,
             ..Self::default()
         };
         for frame in frames {
@@ -199,20 +188,16 @@ impl HandlerStack {
         Some(self.frames.remove(pos).1)
     }
 
-    /// The winning handler for `name`: a run-frame per-name entry (with its
-    /// depth from the top, what [`Self::strip_matched`] masks by); else a
-    /// base frame; else a run-frame catch-all.  So any per-name handler
-    /// beats any catch-all whatever their relative depth, and a catch-all
-    /// never sees a base frame's name.  `None` falls through to external
-    /// command lookup.
+    /// Named handlers take precedence over argv builtins, then catch-alls.
+    /// Each pass over the frames starts at the innermost frame.
     pub(crate) fn lookup(&self, name: &str) -> Option<HandlerLookup> {
         for (depth, (_, frame)) in self.frames.iter().rev().enumerate() {
             if let Some(entry) = frame.entries.iter().find(|e| e.name == name) {
                 return Some(HandlerLookup::Frame(Box::new(entry.clone()), depth + 1));
             }
         }
-        if let Some(entry) = self.base.iter().find(|e| e.decl.name == name) {
-            return Some(HandlerLookup::Base(entry.clone()));
+        if let Some(entry) = self.argv_builtins.iter().find(|e| e.decl.name == name) {
+            return Some(HandlerLookup::ArgvBuiltin(entry.clone()));
         }
         for (depth, (_, frame)) in self.frames.iter().rev().enumerate() {
             if let Some(thunk) = &frame.catch_all {
@@ -274,7 +259,7 @@ impl HandlerStack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::{DataStep, InvalidCause};
+    use crate::fact::{InvalidCause, Projection};
 
     #[test]
     fn a_handler_closure_expectation_excludes_natives() {
@@ -288,7 +273,7 @@ mod tests {
             panic!("invalid handler closure")
         };
         assert_eq!(failure.operation, "handler");
-        assert_eq!(failure.located.path, [DataStep::Field("length".into())]);
+        assert_eq!(failure.located.path, [Projection::Field("length".into())]);
         assert_eq!(
             failure.located.cause,
             InvalidCause::Decode(DecodeCause::Shape {

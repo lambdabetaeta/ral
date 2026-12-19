@@ -131,7 +131,7 @@ enum Unreadable {
 }
 
 /// Where every turn a read names lies, owned outright: the read borrows
-/// nothing from the structure, so the desk can drop the session lock before
+/// nothing from the structure, so the enquiries can drop the session lock before
 /// it touches a file.
 ///
 /// A fork can leave consecutive turns in two files, so placement is per turn.
@@ -262,7 +262,7 @@ impl Context {
     /// recorded in an ancestor's.
     ///
     /// Both halves in one call — [`Self::locate_read`] then
-    /// [`TranscriptRead::turns`] — for a test; the desk keeps them apart so
+    /// [`TranscriptRead::turns`] — for a test; the enquiries keeps them apart so
     /// only the first runs under the session lock.
     ///
     /// # Errors
@@ -323,7 +323,7 @@ impl Context {
     /// over when the whole transcript was searched.
     ///
     /// Both halves in one call — [`Self::locate_grep`] then
-    /// [`TranscriptSearch::grep`] — for a test; the desk keeps them apart so
+    /// [`TranscriptSearch::grep`] — for a test; the enquiries keeps them apart so
     /// only the first runs under the session lock.
     ///
     /// # Errors

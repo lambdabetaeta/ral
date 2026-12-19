@@ -1,16 +1,14 @@
 //! Running an external command: launch, process-group placement, cancellation,
 //! and the outcome the OS reports.
 //!
-//! Cancellation is the subsystem's common currency — a signal its host
-//! forwards, a terminal interrupt, and an elapsed deadline all arrive as a
-//! [`CancelCause`] on a [`Scope`], observed at the evaluator's poll points via
-//! [`Shell::poll`](crate::shell::runtime::Shell::poll).
+//! Signals, terminal interrupts and deadlines raise a [`CancelCause`] on a
+//! [`Scope`], observed at evaluator and wait polls.
 
 pub mod cancel;
 pub(crate) mod child;
 pub mod deadline;
 pub(crate) mod domain;
-mod fatal;
+mod first_failure;
 #[cfg(unix)]
 mod fork;
 pub(crate) mod group;
@@ -33,17 +31,17 @@ pub(crate) use outcome::{Signal, WaitOutcome};
 pub(crate) use launch::{Launch, Ownership, Spawned, StdioSpec, Unstarted};
 pub use terminal::RequestedTerminalAccess;
 pub(crate) use terminal::{
-    GroupOwner, PreparedTerminalLoan, TerminalAccess, TerminalHold, TerminalInput, TerminalLease,
-    TerminalPermit,
+    GroupOwner, TerminalAccess, TerminalGuard, TerminalInput, TerminalLease, TerminalPermit,
+    TerminalSnapshot,
 };
 
 pub use deadline::{Deadline, arm_callback, arm_lifetime};
-pub use fatal::Fatal;
+pub use first_failure::FirstFailure;
 pub(crate) use reaper::Watch;
 
 pub use cancel::{
-    Ambient, AmbientForward, CancelCause, Cancellation, DurableRoot, RootCause, Scope, ScopeId,
-    ScopeNode, forward_ambient, interrupt_epoch, request_interrupt, request_root_cancel,
+    Ambient, AmbientForward, CancelCause, Cancellation, RootCause, Scope, ScopeId, ScopeNode,
+    SessionScope, forward_ambient, interrupt_epoch, request_interrupt, request_root_cancel,
 };
 pub(crate) use cancel::{DEFAULT_CLEANUP_GRACE, POLL_SLICE, TEARDOWN_GRACE, wait_ended};
 
@@ -54,7 +52,7 @@ pub(crate) use group::{Group, GroupHandle, LeaderGroup, Membership, Placement};
 pub use limits::ChildLimit;
 pub use limits::ChildLimits;
 pub use signal::{clear, escalation_pending};
-pub(crate) use signal::{grace_signal, signals_of};
+pub(crate) use signal::{signal_before_kill, signals_of};
 
 #[cfg(unix)]
 pub use spawn_lock::cloexec_socketpair;

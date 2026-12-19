@@ -2,7 +2,7 @@
 
 **Only words cross into `execve(2)`: the shapes that are not words are declared once, and both the checker and the spawn read that one declaration.**
 
-At the boundary `()`, a list, a map or record, a block or native, a handle and bytes are refused; a tagged value renders. Inside the shell every value but `()` renders, so a base frame, a handler arm and the trail take every shape (`echo [a: 1]` prints a map).
+At the boundary `()`, a list, a map or record, a block or native, a handle and bytes are refused; a tagged value renders. Inside the shell every value but `()` renders, so an argv builtin, a handler arm and the trail take every shape (`echo [a: 1]` prints a map).
 
 ## Why
 

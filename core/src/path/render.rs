@@ -1,5 +1,4 @@
-//! The names an OS sandbox rule may mention, rendered from the positions a
-//! frozen grant holds.
+//! Rendering resolved grant paths as names for OS sandbox rules.
 //!
 //! A rule denotes a set of VFS objects; a path is one name for such an
 //! object, and on macOS one object answers to several.  Splicing a raw
@@ -81,9 +80,8 @@ impl AsRef<str> for Rendered {
     }
 }
 
-/// One object a frozen allowance names: its real path, and the other names
-/// the kernel presents it by or it is shown at: its firmlink twin on macOS,
-/// the surface spelling it was granted by on Linux, a destination there.
+/// An allowed object and its rendered names: the firmlink twin on macOS,
+/// or the grant spelling as a mount destination on Linux.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Object {
     /// The position the allowance holds, for the renderer that opens it.
@@ -103,10 +101,9 @@ impl Object {
     }
 }
 
-/// Each frozen allowance as its object, one entry per object.  The object is
-/// the frozen real path through [`render_real`], never re-resolved; the
-/// surface a prefix was granted by is only where Linux shows it, and what its
-/// walk passed is only what macOS lets a lookup traverse.
+/// Render the resolved positions without walking them again. Linux uses the
+/// grant spelling as a mount destination; macOS uses the recorded traversal
+/// paths for lookup.
 ///
 /// # Errors
 ///
@@ -115,7 +112,7 @@ pub(crate) fn render_objects<'a>(
     grants: impl IntoIterator<
         Item = (
             &'a super::RealPath,
-            Option<&'a super::FrozenPath>,
+            Option<&'a super::GrantSpelling>,
             &'a [super::RealPath],
         ),
     >,
@@ -151,8 +148,7 @@ pub(crate) fn render_objects<'a>(
         .collect())
 }
 
-/// `real` and its firmlink twin, never re-resolved: a frozen grant names
-/// what it named, not what a symlink since put there reaches.
+/// Render `real` and its firmlink twin without walking them again.
 ///
 /// # Errors
 ///
@@ -328,8 +324,6 @@ mod tests {
         ));
     }
 
-    /// A frozen real path whose name has since become a symlink renders to
-    /// that name alone, never to where the link now leads.
     #[test]
     fn a_real_path_since_symlinked_never_renders_its_new_target() {
         let tmp = tempfile::tempdir().expect("temp dir");
@@ -350,25 +344,22 @@ mod tests {
         }
     }
 
-    /// A prefix granted through a symlink is the object its frozen real path
-    /// names, shown at the spelling it was granted by, however many grants
-    /// name the object.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_frozen_prefix_is_its_real_object_shown_at_its_surface() {
+    fn an_allowed_object_renders_with_its_grant_spelling_as_a_destination() {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().join("usr-bin");
         std::fs::create_dir(&dir).expect("dir");
         let link = tmp.path().join("bin");
         std::os::unix::fs::symlink(&dir, &link).expect("symlink");
-        let link = super::super::FrozenPath::from_surface(link.to_str().expect("UTF-8"));
+        let spelling = super::super::GrantSpelling::from_path(&link).expect("UTF-8");
         let real = crate::test_helper::real(&dir);
         let shown = |name: &std::path::Path| Rendered(name.to_str().expect("UTF-8").to_owned());
         let none: &[super::super::RealPath] = &[];
         let objects = render_objects([
-            (&real, Some(&link), none),
+            (&real, Some(&spelling), none),
             (&real, None, none),
-            (&real, Some(&link), none),
+            (&real, Some(&spelling), none),
         ])
         .expect("ASCII paths render");
         assert_eq!(
@@ -376,7 +367,7 @@ mod tests {
             [Object {
                 real: shown(real.as_path()),
                 position: real,
-                spellings: vec![Rendered(link.as_str().to_owned())],
+                spellings: vec![Rendered(spelling.as_str().to_owned())],
                 walk: Vec::new(),
             }]
         );

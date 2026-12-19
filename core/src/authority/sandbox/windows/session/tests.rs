@@ -6,7 +6,7 @@ use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::host::test_support::env_guard;
 use crate::host::test_support::with_var;
-use crate::path::{CwdPath, Dir, Excluded, FrozenPath, RealPath, Trace};
+use crate::path::{CwdPath, Dir, Excluded, GrantSpelling, RealPath, Trace};
 use crate::process::Unstarted;
 use crate::test_helper::{place, real as walked};
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ fn prefixes(paths: &[&str]) -> Vec<FsAllow> {
         .iter()
         .map(|p| {
             FsAllow::Prefix(
-                GrantPath::<Trace>::walk(FrozenPath::from_surface(p)).expect("a prefix walks"),
+                GrantPath::<Trace>::walk(GrantSpelling::from_surface(p)).expect("a prefix walks"),
             )
         })
         .collect()
@@ -37,7 +37,7 @@ fn rules(read: &[&str], write: &[&str], deny: &[&str]) -> FsLists {
             .iter()
             .map(|d| {
                 FsDeny(
-                    GrantPath::<Excluded>::walk(FrozenPath::from_surface(d))
+                    GrantPath::<Excluded>::walk(GrantSpelling::from_surface(d))
                         .expect("an exclusion walks"),
                 )
             })
@@ -126,7 +126,7 @@ fn an_exclusion_apart_from_every_whole_grant_is_kept() {
 #[test]
 fn a_contained_launch_started_under_a_stop_makes_no_child() {
     use crate::authority::sandbox::{ExecProjection, FsProjection, SandboxProjection};
-    use crate::process::{CancelCause, DurableRoot, Launch, Placement};
+    use crate::process::{CancelCause, Launch, Placement, SessionScope};
     let _env = env_guard();
     let root = tempfile::tempdir().unwrap();
     let projection = SandboxProjection {
@@ -136,7 +136,7 @@ fn a_contained_launch_started_under_a_stop_makes_no_child() {
         exec: ExecProjection::default(),
     };
     let _session = SessionGuard;
-    let stopped = DurableRoot::default().child();
+    let stopped = SessionScope::default().child();
     stopped.cancel(CancelCause::Cancelled);
     let launch = ProgramLaunch::Contained {
         launch: Launch::new(r"C:\Windows\System32\cmd.exe"),
@@ -154,7 +154,7 @@ fn a_contained_launch_started_under_a_stop_makes_no_child() {
 #[test]
 fn a_redirected_allowance_refuses_the_launch_before_the_memo_is_consulted() {
     use crate::authority::sandbox::{ExecProjection, FsProjection, SandboxProjection};
-    use crate::process::cancel::DurableRoot;
+    use crate::process::cancel::SessionScope;
     let _env = env_guard();
     let root = tempfile::tempdir().unwrap();
     let (granted, outside) = (root.path().join("granted"), root.path().join("outside"));
@@ -167,7 +167,7 @@ fn a_redirected_allowance_refuses_the_launch_before_the_memo_is_consulted() {
         exec: ExecProjection::default(),
     };
     let _session = SessionGuard;
-    let confine = || super::confine(&projection, None, &DurableRoot::default().child()).map(drop);
+    let confine = || super::confine(&projection, None, &SessionScope::default().child()).map(drop);
     confine().expect("a real directory is granted");
     std::fs::remove_dir(&granted).unwrap();
     let junction = std::process::Command::new("cmd")
@@ -222,7 +222,7 @@ fn carving_meets_a_junction_and_a_symlink_as_links() {
     let real = |at: PathBuf| walked(&at);
     let allowance = real(cfg.clone());
     let excluded =
-        GrantPath::<Excluded>::walk(FrozenPath::freeze(&cfg.join("gh")).unwrap()).unwrap();
+        GrantPath::<Excluded>::walk(GrantSpelling::from_path(&cfg.join("gh")).unwrap()).unwrap();
     let carved = carve(std::slice::from_ref(&allowance), &[&excluded.real]).unwrap();
     assert!(carved.whole.is_empty(), "only examined entries are granted");
     let mut held: Vec<_> = carved
@@ -313,7 +313,7 @@ fn confined_child_writes_inside_the_grant_and_not_outside() {
         }
         .spawn(
             Placement::Inherit,
-            &crate::process::DurableRoot::default().child(),
+            &crate::process::SessionScope::default().child(),
         )
         .expect("CreateProcessW must accept the derived capability SIDs")
         .child;
@@ -451,7 +451,7 @@ fn confined(
     cwd: &Path,
     line: &str,
 ) -> Result<ProgramLaunch, Unstarted> {
-    use crate::process::cancel::DurableRoot;
+    use crate::process::cancel::SessionScope;
     use crate::process::{Launch, StdioSpec};
     let mut launch = Launch::new(cmd());
     launch.args(["/d", "/s", "/c", line]);
@@ -461,7 +461,7 @@ fn confined(
     launch.stdout(StdioSpec::Piped);
     launch.stderr(StdioSpec::Piped);
     let image = walked(cmd());
-    super::confine(projection, Some(&image), &DurableRoot::default().child())?;
+    super::confine(projection, Some(&image), &SessionScope::default().child())?;
     Ok(ProgramLaunch::Contained {
         launch,
         projection: Box::new(projection.clone()),
@@ -499,7 +499,7 @@ fn spawn_after_confinement<T: Send>(
         test_phase::install(reached_tx, release_rx);
         let spawned = launch.spawn(
             crate::process::Placement::Inherit,
-            &crate::process::DurableRoot::default().child(),
+            &crate::process::SessionScope::default().child(),
         );
         (spawned, observer.join().expect("spawn observer"))
     })
@@ -523,7 +523,7 @@ fn assert_launch_reads(launch: ProgramLaunch, relative: &str, readable: bool) {
     let child = launch
         .spawn(
             crate::process::Placement::Inherit,
-            &crate::process::DurableRoot::default().child(),
+            &crate::process::SessionScope::default().child(),
         )
         .unwrap()
         .child;
@@ -781,7 +781,7 @@ fn an_image_is_granted_to_its_own_launch_alone() {
             }
             .spawn(
                 Placement::Inherit,
-                &crate::process::DurableRoot::default().child(),
+                &crate::process::SessionScope::default().child(),
             )
             .unwrap()
             .child;
@@ -824,7 +824,7 @@ fn a_read_write_folder_every_sandbox_may_write_admits_a_create() {
         let mut child = launch
             .spawn(
                 Placement::Inherit,
-                &crate::process::DurableRoot::default().child(),
+                &crate::process::SessionScope::default().child(),
             )
             .unwrap()
             .child;

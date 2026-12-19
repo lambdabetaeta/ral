@@ -10,8 +10,8 @@
 
 ## Where
 
-- `Cradle::owning` and `Cradle::loose` (`core/src/shell/concurrency/brood.rs`); `spawn_child` (`core/src/shell/concurrency/birth.rs`).
-- The run's wall is `arm_lifetime` over the run's foreground scope (`core/src/process/deadline.rs`, armed in `core/src/shell/run.rs`); `DurableRoot` is the session root (`core/src/process/cancel.rs`).
+- `WorkerParent::owning` and `WorkerParent::loose` (`core/src/shell/concurrency/group.rs`); `spawn_child` (`core/src/shell/concurrency/birth.rs`).
+- The run's wall is `arm_lifetime` over the run's foreground scope (`core/src/process/deadline.rs`, armed in `core/src/shell/run.rs`); `SessionScope` is the session root (`core/src/process/cancel.rs`).
 - Tests: `cancelling_a_worker_cancels_its_children`, `foreground_cancel_spares_worker`, `root_cancel_reaches_the_worker`, `await_unwinds_on_foreground_cancel_sparing_the_worker` (`core/src/shell/builtins/concurrency/tests.rs`); `the_wall_names_the_workers_that_survived_it` (`exarch/src/agent/shell/tests.rs`).
 
 ## See also

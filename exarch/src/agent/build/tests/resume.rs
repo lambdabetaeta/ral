@@ -14,7 +14,7 @@ fn resumed_agent_adds_only_the_fresh_shell_note() {
             selected: &Selected::for_test("old-model"),
             system: "system",
             inherited: None,
-            grants: ral_core::protocol::SealedGrants::default(),
+            grants: ral_core::protocol::RecordedGrants::default(),
         },
     )
     .unwrap();
@@ -77,7 +77,7 @@ fn resume_seeds_child_ids_past_existing_session_directories() {
             selected: &Selected::for_test("old-model"),
             system: "system",
             inherited: None,
-            grants: ral_core::protocol::SealedGrants::default(),
+            grants: ral_core::protocol::RecordedGrants::default(),
         },
     )
     .unwrap();
@@ -114,12 +114,12 @@ fn resumed_roots_keep_their_recorded_report_without_reporting_again() {
                 selected: &Selected::for_test("old-model"),
                 system: "system",
                 inherited: None,
-                grants: ral_core::protocol::SealedGrants::default(),
+                grants: ral_core::protocol::RecordedGrants::default(),
             },
         )
         .unwrap();
         let status = ChildStatus::Replied(FOValue::Int { value: 1 });
-        let home = ral_core::process::DurableRoot::default().child();
+        let home = ral_core::process::SessionScope::default().child();
         let mailbox = crate::bus::AgentMailbox::new(
             log.id(),
             home,

@@ -285,7 +285,7 @@ mod tests {
     use super::*;
 
     fn deny() -> &'static Programs {
-        crate::authority::sandbox::envelope_programs().expect("the deny-set compiles")
+        crate::authority::sandbox::confinement_programs().expect("the deny-set compiles")
     }
 
     mod confinement {
@@ -414,7 +414,7 @@ mod tests {
             let Some(tree) = Delegated::open("jail") else {
                 return;
             };
-            let unstopped = crate::process::DurableRoot::default().child();
+            let unstopped = crate::process::SessionScope::default().child();
             let detached = tree.detached();
             let mut jail = tree.jail(JailLimits::default());
             let zero_cpu = |cgroup: String| {
@@ -577,7 +577,7 @@ mod tests {
                 )
                 .unwrap();
             std::fs::write(tree.leaf(0).join("cgroup.subtree_control"), "+memory").unwrap();
-            let Err(why) = launch.spawn_leader(&crate::process::DurableRoot::default().child())
+            let Err(why) = launch.spawn_leader(&crate::process::SessionScope::default().child())
             else {
                 panic!("a child that cannot join its domain is not born");
             };
@@ -608,7 +608,7 @@ mod tests {
                 return;
             };
             let jail = tree.jail(JailLimits::default());
-            let scope = crate::process::DurableRoot::default().child();
+            let scope = crate::process::SessionScope::default().child();
             let waiter = |stdin: std::os::fd::OwnedFd, ownership: Ownership, command: &str| {
                 let mut launch = Launch::new("/usr/bin/timeout");
                 launch

@@ -1,23 +1,22 @@
-//! An envelope's mandatory resources and payload placement.
+//! Wrapped launch resources and payload placement.
 
 #[cfg(test)]
 use super::StdioSpec;
 use super::{Launch, Launcher, Spawned, Unstarted};
 use crate::process::group::Step;
 use crate::process::report::Report;
-use crate::process::{Group, Ownership, Placement, Scope, TerminalHold};
+use crate::process::{Group, Ownership, Placement, Scope, TerminalGuard};
 use std::process::Command;
 
-/// Reserved payload slots and independent envelope stdio, allocated before
-/// spawning, never over an exec-error pipe.
-pub(crate) struct EnvelopeStreams {
+/// Payload fd slots are reserved before the spawn allocates its exec-error pipe.
+pub(crate) struct WrapperStdio {
     pub(crate) payload: [std::os::fd::OwnedFd; 3],
     pub(crate) null: std::os::fd::OwnedFd,
     pub(crate) error: std::os::fd::OwnedFd,
 }
 
-impl EnvelopeStreams {
-    /// Save the final payload streams, then give the envelope its endpoints.
+impl WrapperStdio {
+    /// Save the payload streams before installing the wrapper's endpoints.
     ///
     /// # Safety
     /// Only between fork and exec: replaces this child's fds and reserved slots.
@@ -49,26 +48,24 @@ impl EnvelopeStreams {
     }
 }
 
-/// A launch run through an envelope, a separate binary that runs the target
-/// in a session of its own. Its payload leads that session, whatever placement
-/// is asked.
-pub(crate) struct EnvelopedLaunch {
+/// The wrapped payload leads its own session independently of requested placement.
+pub(crate) struct WrappedLaunch {
     launch: Launch,
 }
 
-impl EnvelopedLaunch {
+impl WrappedLaunch {
     /// `role` identifies the launcher, never the payload.
     pub(crate) fn new(
         cmd: Command,
-        streams: EnvelopeStreams,
+        streams: WrapperStdio,
         diagnostics: std::fs::File,
         role: crate::fact::LauncherRole,
         ownership: Ownership,
         report: Report,
     ) -> Self {
-        let mut enveloped = Self::unslotted(cmd, role, ownership, report, diagnostics);
-        enveloped.launch.setup.streams = Some(streams);
-        enveloped
+        let mut wrapped = Self::without_payload_fds(cmd, role, ownership, report, diagnostics);
+        wrapped.launch.setup.streams = Some(streams);
+        wrapped
     }
 
     /// A stand-in keeping the command's stdio, without payload slots.
@@ -79,11 +76,11 @@ impl EnvelopedLaunch {
         ownership: Ownership,
         report: Report,
     ) -> Self {
-        let diagnostics = tempfile::tempfile().expect("empty envelope diagnostics");
-        Self::unslotted(cmd, role, ownership, report, diagnostics)
+        let diagnostics = tempfile::tempfile().expect("empty wrapper diagnostics");
+        Self::without_payload_fds(cmd, role, ownership, report, diagnostics)
     }
 
-    fn unslotted(
+    fn without_payload_fds(
         cmd: Command,
         role: crate::fact::LauncherRole,
         ownership: Ownership,
@@ -130,16 +127,15 @@ impl EnvelopedLaunch {
     ) -> Result<Spawned<Group>, Unstarted> {
         assert!(
             self.kept(),
-            "a surrendered envelope hands over no group to land on: spawn it detached"
+            "a surrendered wrapper transfers no group: spawn it detached"
         );
         self.launch.born(
             &Step::NewLeader,
             placement,
             scope,
-            |placement, _envelope, payload| {
-                let payload =
-                    payload.expect("a kept envelope is heard only after it hands over its group");
-                Ok((Group::Enveloped(payload), placement.into_guard()))
+            |placement, _, payload| {
+                let payload = payload.expect("a kept wrapper transfers its group before startup");
+                Ok((Group::Wrapped(payload), placement.into_guard()))
             },
         )
     }
@@ -150,7 +146,7 @@ impl EnvelopedLaunch {
     ) -> Result<crate::process::group::Survivor, Unstarted> {
         assert!(
             !self.kept(),
-            "a kept envelope must not be detached: its trampoline would await a handover nobody hears"
+            "a kept wrapper must not be detached: its trampoline waits for group acknowledgment"
         );
         self.launch.spawn_detached(scope)
     }
@@ -160,23 +156,22 @@ impl EnvelopedLaunch {
         self.launch_mut()
             .stdout(StdioSpec::Piped)
             .stderr(StdioSpec::Piped);
-        let unstopped = crate::process::DurableRoot::default().child();
+        let unstopped = crate::process::SessionScope::default().child();
         Ok(super::output(self.spawn(Placement::Inherit, &unstopped)?))
     }
 }
 
 impl Placement {
-    fn into_guard(self) -> TerminalHold {
+    fn into_guard(self) -> TerminalGuard {
         match self {
-            Self::Tenant(prepared) => prepared.guard(),
-            _ => TerminalHold::default(),
+            Self::Tenant(snapshot) => snapshot.guard(),
+            _ => TerminalGuard::default(),
         }
     }
 }
 
-/// Startup diagnostics from an envelope's anonymous file. `read_at` leaves
-/// the shared writer offset alone, even while a descendant is still writing.
-pub(super) fn file_said(file: &std::fs::File) -> Option<String> {
+/// Read startup diagnostics without moving the shared writer offset.
+pub(super) fn read_diagnostics(file: &std::fs::File) -> Option<String> {
     use std::os::unix::fs::FileExt;
     let mut bytes = [0; 4096];
     let count = loop {
@@ -193,19 +188,16 @@ pub(super) fn file_said(file: &std::fs::File) -> Option<String> {
 #[cfg(test)]
 pub(crate) use stand_in::{Misspoken, StandIn};
 
-/// A kept envelope standing in for bwrap: this test binary as monitor, run
-/// again as a trampoline that leads a group of its own, as bwrap's payload
-/// does without `--unshare-pid`, around the real `Witness::hand_over_group`.
-/// Its program is a marker file, made only once its group is acknowledged;
-/// a failed handover is written beside it. Checkpoints ride its stdin.
+/// The stand-in trampoline writes the run marker only after its process group
+/// is acknowledged; checkpoints use stdin.
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod stand_in {
-    use super::EnvelopedLaunch;
+    use super::WrappedLaunch;
     use crate::data::json::{from_datum_slice, to_datum_vec};
     use crate::fact::LaunchFailure;
     use crate::process::Ownership;
-    use crate::process::report::{Report, Witness};
+    use crate::process::report::{Report, StartupReporter};
     use crate::test_helper::REFUSAL;
     use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
@@ -343,8 +335,8 @@ mod stand_in {
         }
     }
 
-    impl EnvelopedLaunch {
-        /// A kept stand-in envelope that acts `then` in `dir`, its stdin `cue`.
+    impl WrappedLaunch {
+        /// A kept wrapper fixture with checkpoint socket `cue` on stdin.
         pub(crate) fn stand_in(then: StandIn, cue: Stdio, dir: &Path) -> Self {
             let (reader, writer) = crate::process::cloexec_socketpair().expect("report socket");
             let mut cmd = then.reentered(MONITOR, writer.as_fd(), dir);
@@ -363,7 +355,7 @@ mod stand_in {
         let mut cmd = Command::new(std::env::current_exe().expect("own path"));
         cmd.args([
             "--exact",
-            "process::launch::envelope::stand_in::reentry",
+            "process::launch::wrapper::stand_in::reentry",
             "--nocapture",
             "--test-threads=1",
         ])
@@ -413,37 +405,37 @@ mod stand_in {
         if let StandIn::Misspeaks(how) = act {
             misspeak(report.as_fd(), how);
         }
-        let mut witness = Witness::new(report).expect("the report is a socket");
+        let mut startup = StartupReporter::new(report).expect("the report is a socket");
         match act {
-            StandIn::RefusesFirst => return witness.refused(REFUSAL),
+            StandIn::RefusesFirst => return startup.refused(REFUSAL),
             StandIn::Cued | StandIn::Misspeaks(_) => {
                 say(StandIn::READY);
                 heed();
             }
             _ => {}
         }
-        if let Err(why) = witness.hand_over_group() {
+        if let Err(why) = startup.hand_over_group() {
             std::fs::write(dir.join(SAID), to_datum_vec(why.clone()))
                 .expect("the failure is written");
-            return witness.refused(why);
+            return startup.refused(why);
         }
         match act {
             StandIn::Refuses => {
                 say(StandIn::HELD);
-                witness.refused(REFUSAL);
+                startup.refused(REFUSAL);
                 heed();
             }
             StandIn::Holds => {
                 say(StandIn::HELD);
                 heed();
             }
-            StandIn::FailsToStart(errno) => witness.unstarted(
+            StandIn::FailsToStart(errno) => startup.unstarted(
                 &std::io::Error::from_raw_os_error(errno),
                 crate::fact::LaunchImageSubject::File("stand-in".into()),
             ),
             _ => {
                 std::fs::write(dir.join(RAN), b"").expect("the program runs");
-                let running = witness.started();
+                let exit_reporter = startup.started();
                 if matches!(act, StandIn::Leaves | StandIn::Stays) {
                     // Unwaited: it outlives this process.
                     let mut member = Command::new("/bin/sh");
@@ -460,7 +452,7 @@ mod stand_in {
                 if act == StandIn::Stays {
                     heed();
                 }
-                drop(running);
+                drop(exit_reporter);
             }
         }
     }
@@ -506,7 +498,7 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn envelope_diagnostics_read_from_zero_without_moving_the_writer() {
+    fn wrapper_diagnostics_read_from_zero_without_moving_the_writer() {
         use std::io::Seek;
         let mut writer = std::fs::File::from(
             rustix::fs::memfd_create("diagnostics-test", rustix::fs::MemfdFlags::CLOEXEC)
@@ -514,10 +506,10 @@ mod tests {
         );
         writer.write_all(b"REFUSED").unwrap();
         let reader = writer.try_clone().unwrap();
-        assert_eq!(super::file_said(&reader).as_deref(), Some("REFUSED"));
+        assert_eq!(super::read_diagnostics(&reader).as_deref(), Some("REFUSED"));
         assert_eq!(writer.stream_position().unwrap(), 7);
         writer.write_all(&[b'x'; 4096]).unwrap();
-        assert_eq!(super::file_said(&reader).unwrap().len(), 4096);
+        assert_eq!(super::read_diagnostics(&reader).unwrap().len(), 4096);
         assert_eq!(writer.stream_position().unwrap(), 4103);
         // Reading/dropping the parent's owner does not break later writes.
         drop(reader);

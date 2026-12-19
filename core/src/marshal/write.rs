@@ -12,14 +12,14 @@ use std::num::NonZeroUsize;
 pub(super) fn wire(image: Image, grant: &SpawnGrant) -> Wire<RuntimeData> {
     let Image {
         env,
-        context,
+        dynamic_env,
         sources,
         terms,
         fixings,
     } = image;
     let mut writer = Writer::default();
     writer.visit(Node::Env(&env));
-    for frame in &context.handlers {
+    for frame in &dynamic_env.handlers {
         for value in frame
             .entries
             .iter()
@@ -31,7 +31,9 @@ pub(super) fn wire(image: Image, grant: &SpawnGrant) -> Wire<RuntimeData> {
             }
         }
     }
-    let handlers = (context.handlers.iter())
+    let handlers = dynamic_env
+        .handlers
+        .iter()
         .map(|frame| Frame {
             entries: frame
                 .entries
@@ -45,7 +47,7 @@ pub(super) fn wire(image: Image, grant: &SpawnGrant) -> Wire<RuntimeData> {
     Wire {
         env: writer.env_id(&env),
         rows: writer.rows,
-        context: RawDatum::from_datum(context.map_handlers(drop)),
+        context: RawDatum::from_datum(dynamic_env.map_handlers(drop)),
         handlers,
         sources,
         terms,

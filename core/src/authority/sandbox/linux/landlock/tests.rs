@@ -2,7 +2,7 @@ use super::*;
 use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, Extent, GrantPath, Rule};
 use crate::authority::sandbox::{FsLists, FsProjection};
 use crate::environ::EnvVars;
-use crate::path::{Excluded, FrozenPath, render_objects, utf8};
+use crate::path::{Excluded, GrantSpelling, render_objects, utf8};
 use crate::test_helper::confinement::skip;
 use crate::test_helper::{Tree, place, real};
 use rustix::fs::FileType;
@@ -144,7 +144,7 @@ fn landlock() -> Option<Landlock> {
 }
 
 fn rule(real: RealPath, dir: bool, allow: bool) -> Rule {
-    let written = FrozenPath::from_surface(utf8(real.as_path()).unwrap());
+    let written = GrantSpelling::from_surface(utf8(real.as_path()).unwrap());
     match (dir, allow) {
         (true, true) => Rule::Allow(ExecAllow::Dir(GrantPath {
             written,
@@ -203,7 +203,7 @@ fn an_absent_admit_and_a_file_admit_now_a_directory_are_dropped() {
         &FsProjection::Unrestricted,
         &unmasked(),
         landlock,
-        &mut Handoff::default(),
+        &mut FdPlan::default(),
     )
     .expect("builds");
     assert!(built.is_some(), "a restricted projection is entered");
@@ -230,7 +230,7 @@ fn an_admit_now_reached_through_a_symlink_refuses_the_launch() {
         &FsProjection::Unrestricted,
         &unmasked(),
         landlock,
-        &mut Handoff::default(),
+        &mut FdPlan::default(),
     ) else {
         panic!("a symlink would admit its target");
     };
@@ -406,7 +406,7 @@ fn a_link_exclusion_keeps_its_targets_spine_and_identity() {
     let (_tmp, d) = tree();
     let link = d.join("link");
     std::os::unix::fs::symlink("s/f", &link).unwrap();
-    let excluded = GrantPath::<Excluded>::walk(FrozenPath::freeze(&link).unwrap()).unwrap();
+    let excluded = GrantPath::<Excluded>::walk(GrantSpelling::from_path(&link).unwrap()).unwrap();
     let rules = [
         allow(&d, true),
         Rule::Deny(Box::new(ExecDeny::File(excluded))),
@@ -679,7 +679,7 @@ fn moved_exclusions_are_judged_when_enumerated_and_at_exact_allowances() {
 
 #[test]
 fn a_socket_write_grant_admits_only_its_opened_file() {
-    use crate::authority::grant::freeze::FreezeCtx;
+    use crate::authority::grant::freeze::GrantResolver;
     use crate::authority::policy::Baseline;
     use crate::authority::sandbox::SandboxProjection;
     use crate::shell::runtime::Value;
@@ -702,8 +702,8 @@ fn a_socket_write_grant_admits_only_its_opened_file() {
             )]),
         )]),
     )]);
-    let ctx = FreezeCtx::at(EnvVars::default(), crate::test_helper::process_cwd());
-    let layer = crate::shell::grant::decode_capability_map(&grant, "test", &ctx).unwrap();
+    let resolver = GrantResolver::at(EnvVars::default(), crate::test_helper::process_cwd());
+    let layer = crate::shell::grant::decode_capability_map(&grant, "test", &resolver).unwrap();
     let stack = crate::test_helper::stack([layer]);
     let projection = SandboxProjection::of(&stack, &Baseline::default(), None)
         .unwrap()

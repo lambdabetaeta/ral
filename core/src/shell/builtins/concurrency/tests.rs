@@ -4,10 +4,10 @@ use crate::data::FOValue;
 use crate::fact::{DecodeCause, InvalidCause, Reason, StateFailure};
 use crate::fact::{ExitCode as _, FailureCode as _};
 use crate::io::{ByteBuffer, CapturedBytes, Streams, new_buffer};
-use crate::process::{CancelCause, DurableRoot, Scope, ScopeNode};
+use crate::process::{CancelCause, Scope, ScopeNode, SessionScope};
 use crate::shell::concurrency::{
-    Birth, BroodGuard, BroodOwner, Cradle, HandleInner, Sample, await_handle, exit_brood,
-    first_ready, legible_title, spawn_child,
+    Birth, HandleInner, Sample, WorkerGroupGuard, WorkerGroupOwner, WorkerParent, await_handle,
+    exit_worker_group, first_ready, legible_title, spawn_child,
 };
 use crate::shell::runtime::{
     Break, DeferredSink, End, Error, Escape, MapRef, Owner, ReapCause, Stop, TitlePolicy, View,
@@ -79,7 +79,7 @@ fn handle_with_panicked_worker(stdout: &[u8], stderr: &[u8]) -> HandleInner {
     let (handle, _) = HandleInner::new(
         WorkerId::mint(),
         "<test>",
-        DurableRoot::default().child(),
+        SessionScope::default().child(),
         buffers,
     );
     handle
@@ -314,7 +314,7 @@ fn root_cancel_reaches_the_worker() {
 }
 
 /// A foreground cancel spares a worker: it parents under the
-/// durable root, so a run timeout cannot reap work meant to outlive the run.
+/// session scope, so a run timeout cannot stop it.
 #[test]
 fn foreground_cancel_spares_worker() {
     let shell = crate::test_helper::core_shell();
@@ -440,8 +440,8 @@ fn wait_ended(handle: &HandleInner) {
     panic!("worker never ended: {:?}", handle.sample());
 }
 
-struct EchoDesk;
-impl crate::shell::runtime::EnquiryDesk for EchoDesk {
+struct EchoEnquiry;
+impl crate::shell::runtime::EnquiryHandler for EchoEnquiry {
     fn enquire(
         &self,
         req: crate::data::FOValue,
@@ -451,13 +451,11 @@ impl crate::shell::runtime::EnquiryDesk for EchoDesk {
     }
 }
 
-/// Containment: a worker's own `enquire` answers the absence
-/// error rather than reach the run's desk.
 #[test]
-fn spawned_worker_never_receives_the_enquiry_desk() {
+fn spawned_worker_cannot_use_the_runs_enquiry_handler() {
     let mut shell = crate::test_helper::core_shell();
     let mut m = Mooring::adrift();
-    m.desk = Some(Arc::new(EchoDesk) as crate::shell::runtime::Desk);
+    m.enquiry = Some(Arc::new(EchoEnquiry));
     let (tx, rx) = mpsc::channel::<Settled<crate::data::FOValue>>();
     let handle = spawn_child(&m, &mut shell, spawned("<test>"), move |mooring, child| {
         let outcome = child.enquire(mooring, crate::data::FOValue::Unit);
@@ -470,9 +468,12 @@ fn spawned_worker_never_receives_the_enquiry_desk() {
         .recv_timeout(std::time::Duration::from_secs(1))
         .expect("worker must send its enquire outcome before settling");
     match outcome {
-        Err(Break::Error(e)) => assert_eq!(e.reason, Reason::State(Box::new(StateFailure::NoDesk))),
+        Err(Break::Error(e)) => assert_eq!(
+            e.reason,
+            Reason::State(Box::new(StateFailure::NoEnquiryHandler))
+        ),
         Err(other) => panic!("expected the absence error, got {other:?}"),
-        Ok(_) => panic!("a worker must never reach the spawning run's desk"),
+        Ok(_) => panic!("a worker cannot use the spawning run's enquiry handler"),
     }
 }
 
@@ -873,7 +874,7 @@ fn await_replays_a_cut_stream_then_notes_the_cut() {
     let (handle, permit) = HandleInner::new(
         WorkerId::mint(),
         "<chatty>",
-        DurableRoot::default().child(),
+        SessionScope::default().child(),
         buffers,
     );
     permit.finish(End::Ok(Value::UNIT));
@@ -1194,7 +1195,7 @@ fn detach_rejects_an_illegible_description() {
     assert_eq!(status(multiline), 1);
 }
 
-/// The command is always a program: handlers and base frames are skipped.
+/// Program lookup bypasses handlers and argv builtins.
 #[cfg(unix)]
 #[test]
 fn detach_starts_the_program_past_handlers_and_base_frames() {
@@ -1335,7 +1336,7 @@ fn an_unlocated_worker_error_is_completed_before_any_observer_sees_it() {
     let End::Err(error) = settled.end else {
         panic!("worker error")
     };
-    assert_eq!(error.prov, Some(base));
+    assert_eq!(error.provenance, Some(base));
     let expected = error.fact(&shell);
     let (_, observer) =
         shell.register_root(&crate::source::SourceOrigin::named("observer.ral"), "poll");
@@ -2109,9 +2110,9 @@ fn a_foreign_stop_is_reraised_by_await_and_poll() {
 #[test]
 fn a_worker_converts_a_cancel_from_inside_the_session_and_passes_a_root_stop() {
     use crate::shell::concurrency::convert_own_stop;
-    let root = DurableRoot::default();
+    let root = SessionScope::default();
     let parent = root.child();
-    let at = crate::shell::runtime::Prov::resolved(
+    let at = crate::shell::runtime::Provenance::resolved(
         "worker-op",
         crate::source::CallSite {
             script: "worker.ral".into(),
@@ -2130,7 +2131,7 @@ fn a_worker_converts_a_cancel_from_inside_the_session_and_passes_a_root_stop() {
     ) {
         End::Err(e) => {
             assert_eq!(e.reason, crate::fact::Reason::Cancelled);
-            assert_eq!(e.prov, Some(at.clone()));
+            assert_eq!(e.provenance, Some(at.clone()));
         }
         other => panic!("expected the worker's error, got {other:?}"),
     }
@@ -2148,7 +2149,7 @@ fn a_worker_converts_a_cancel_from_inside_the_session_and_passes_a_root_stop() {
 #[test]
 fn a_stage_inside_a_worker_names_the_worker() {
     use crate::shell::concurrency::convert_own_stop;
-    let root = DurableRoot::default();
+    let root = SessionScope::default();
     let node = root.child();
     node.cancel(CancelCause::TimedOut);
     let inner = node.child();
@@ -2163,7 +2164,7 @@ fn a_stage_inside_a_worker_names_the_worker() {
 /// A worker failing in the parent's own file (`own` false) or in one it
 /// registers itself after the fork.
 fn spawn_failing_in(shell: &mut Shell, own: bool) -> Error {
-    use crate::shell::runtime::Prov;
+    use crate::shell::runtime::Provenance;
     use crate::source::{SourceFile, SourceOrigin, Span};
     let origin = |name: &str| SourceOrigin::File(SourceFile::new(name).expect("UTF-8"));
     let parent_file = shell.install_script_context(&origin("parent.ral"), "one\ntwo\n");
@@ -2179,7 +2180,7 @@ fn spawn_failing_in(shell: &mut Shell, own: bool) -> Error {
             };
             let mut error = Error::new(crate::fact::Reason::raised("inner boom"))
                 .with_witness(Some(Span::new(file, 0, 3)));
-            error.prov = Some(Prov::live("fail", Span::new(file, 10, 10)));
+            error.provenance = Some(Provenance::live("fail", Span::new(file, 10, 10)));
             Err(error.into())
         },
     )
@@ -2201,8 +2202,8 @@ fn a_worker_publishes_a_failure_in_its_own_file_resolved() {
     let mut shell = crate::test_helper::core_shell();
     let error = spawn_failing_in(&mut shell, true);
     assert!(matches!(
-        error.prov,
-        Some(crate::shell::runtime::Prov {
+        error.provenance,
+        Some(crate::shell::runtime::Provenance {
             place: crate::shell::runtime::Place::Resolved(_),
             ..
         })
@@ -2232,8 +2233,8 @@ fn a_worker_keeps_a_failure_in_the_parents_file_live() {
     let mut shell = crate::test_helper::core_shell();
     let error = spawn_failing_in(&mut shell, false);
     assert!(matches!(
-        error.prov,
-        Some(crate::shell::runtime::Prov {
+        error.provenance,
+        Some(crate::shell::runtime::Provenance {
             place: crate::shell::runtime::Place::Live(_),
             ..
         })
@@ -2250,7 +2251,7 @@ fn a_worker_keeps_a_failure_in_the_parents_file_live() {
     );
 }
 
-// ── ownership: the cradle and the brood ──────────────────────────────
+// Worker ownership
 
 /// Spin until `done` holds, for at most `secs` seconds.
 fn within(secs: u64, done: impl Fn() -> bool) -> bool {
@@ -2415,12 +2416,11 @@ fn a_halting_worker_ends_its_children_within_the_grace() {
     assert_eq!(Arc::strong_count(&shell.session.workers.live_ticket()), 2);
 }
 
-/// A run has no brood: its loose births hang at the session root, owned by
-/// the session.
+/// An ungrouped worker is owned by the session.
 #[test]
 fn a_top_level_birth_hangs_at_the_root() {
     let mut shell = crate::test_helper::core_shell();
-    assert!(shell.local.cradle.brood.is_none());
+    assert!(shell.local.worker_parent.group.is_none());
     let handle = spawn_child(
         &Mooring::adrift(),
         &mut shell,
@@ -2626,8 +2626,8 @@ fn retention_spares_a_running_workers_settled_child() {
 fn retention_spares_a_gathers_settled_child() {
     let mut shell = crate::test_helper::core_shell();
     shell.arm_worker_retention(1);
-    let owner = BroodGuard::new(BroodOwner::Gather);
-    shell.local.cradle = Cradle::owning(shell.scope.clone(), owner.brood());
+    let owner = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
+    shell.local.worker_parent = WorkerParent::owning(shell.scope.clone(), owner.group());
     let child = spawn_child(
         &Mooring::adrift(),
         &mut shell,
@@ -2650,7 +2650,7 @@ fn retention_spares_a_gathers_settled_child() {
         "nothing is reaped"
     );
 
-    exit_brood(
+    exit_worker_group(
         &owner,
         Ok(Value::UNIT),
         std::time::Duration::ZERO,
@@ -2738,8 +2738,8 @@ fn a_gather_cancels_its_children_on_an_interrupt() {
     let mut shell = crate::test_helper::core_shell();
     let m = Mooring::adrift();
     shell.scope = Scope::clone(&m.home);
-    let owner = BroodGuard::new(BroodOwner::Gather);
-    shell.local.cradle = Cradle::owning(shell.scope.clone(), owner.brood());
+    let owner = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
+    shell.local.worker_parent = WorkerParent::owning(shell.scope.clone(), owner.group());
     let child = spawn_child(&m, &mut shell, spawned("<parked>"), check_loop).unwrap();
     let run = m.home.clone();
     let striker = std::thread::spawn(move || {
@@ -2764,8 +2764,8 @@ fn a_gather_cancels_its_children_on_an_interrupt() {
 #[test]
 fn a_cancelled_child_is_drained_at_the_gathers_exit() {
     let mut shell = crate::test_helper::core_shell();
-    let owner = BroodGuard::new(BroodOwner::Gather);
-    shell.local.cradle = Cradle::owning(shell.scope.clone(), owner.brood());
+    let owner = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
+    shell.local.worker_parent = WorkerParent::owning(shell.scope.clone(), owner.group());
     let child = spawn_child(
         &Mooring::adrift(),
         &mut shell,
@@ -2781,7 +2781,7 @@ fn a_cancelled_child_is_drained_at_the_gathers_exit() {
     .unwrap();
     builtin_cancel(&[Value::handle(child.clone())]).unwrap();
     let started = std::time::Instant::now();
-    exit_brood(
+    exit_worker_group(
         &owner,
         Ok(Value::UNIT),
         std::time::Duration::from_secs(5),
@@ -2831,22 +2831,22 @@ fn a_spawn_inside_a_worker_is_not_announced() {
 /// A claimed, running (`stopping`) child stays enrolled so the exit waits for it; a claimed,
 /// ended (`consumed`) one is pruned when the owner closes (or compacts).
 #[test]
-fn a_brood_prunes_only_a_claimed_and_ended_child() {
-    let owner = BroodGuard::new(BroodOwner::Gather);
-    let brood = owner.brood();
+fn a_worker_group_prunes_only_a_claimed_and_ended_child() {
+    let owner = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
+    let group = owner.group();
     let (running, _settler) = HandleInner::new(
         WorkerId::mint(),
         "<running>",
-        DurableRoot::default().child(),
+        SessionScope::default().child(),
         Streams::default(),
     );
     let ended = handle_with_panicked_worker(b"", b"");
     for child in [&running, &ended] {
         child.claim_and_stop();
-        brood.enrol(child.clone()).unwrap();
+        group.enrol(child.clone()).unwrap();
     }
     let next = handle_with_panicked_worker(b"", b"");
-    brood.enrol(next.clone()).unwrap();
+    group.enrol(next.clone()).unwrap();
     owner.close();
     assert_eq!(owner.children(), [running, next]);
 }
@@ -2881,16 +2881,16 @@ fn first_of_takes_the_winner_and_drains_losers() {
 
 // ── lifecycle & ownership regressions (§11.1–11.4) ───────────────────
 
-/// When `exit_brood` panics while joining a panicked child, `BroodGuard::drop`
-/// still stops every remaining sibling — both in a top-level `gather` and in a
+/// If joining a panicked child unwinds, dropping the group guard stops its
+/// siblings — both in a top-level `gather` and in a
 /// nested `gather` inside a worker.
 #[test]
 fn gather_exit_join_panic_cancels_remaining_siblings_top_level_and_nested() {
     // 1. Top-level gather join panic with a gated sibling.
     {
         let mut shell = crate::test_helper::core_shell();
-        let owner = BroodGuard::new(BroodOwner::Gather);
-        shell.local.cradle = Cradle::owning(shell.scope.clone(), owner.brood());
+        let owner = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
+        shell.local.worker_parent = WorkerParent::owning(shell.scope.clone(), owner.group());
         let m = Mooring::adrift();
 
         let panicked = spawn_child(&m, &mut shell, spawned("<panicked>"), |_, _| {
@@ -2909,7 +2909,7 @@ fn gather_exit_join_panic_cancels_remaining_siblings_top_level_and_nested() {
 
         let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let owner = owner;
-            exit_brood(
+            exit_worker_group(
                 &owner,
                 Ok(Value::UNIT),
                 std::time::Duration::from_secs(1),
@@ -2920,7 +2920,7 @@ fn gather_exit_join_panic_cancels_remaining_siblings_top_level_and_nested() {
         assert_eq!(
             sibling.sample(),
             Sample::Stopping,
-            "BroodGuard::drop must claim and stop the remaining sibling on unwind"
+            "dropping the group guard must claim and stop the remaining sibling on unwind"
         );
         assert!(sibling.home.is_cancelled());
 
@@ -2938,10 +2938,10 @@ fn gather_exit_join_panic_cancels_remaining_siblings_top_level_and_nested() {
         let (mut gate, gate_rx) = GateGuard::new();
 
         let outer = spawn_child(&m, &mut shell, spawned("<outer>"), move |mooring, child| {
-            let gather_owner = BroodGuard::new(BroodOwner::Gather);
-            let prev = std::mem::replace(
-                &mut child.local.cradle,
-                Cradle::owning(child.scope.clone(), gather_owner.brood()),
+            let gather = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
+            let parent = std::mem::replace(
+                &mut child.local.worker_parent,
+                WorkerParent::owning(child.scope.clone(), gather.group()),
             );
             let p = spawn_child(mooring, child, spawned("<nested-panic>"), |_, _| {
                 panic!("nested child boom")
@@ -2952,8 +2952,8 @@ fn gather_exit_join_panic_cancels_remaining_siblings_top_level_and_nested() {
                 Ok(Value::UNIT)
             })?;
             sib_tx.send(s).unwrap();
-            child.local.cradle = prev;
-            exit_brood(&gather_owner, Ok(Value::UNIT), mooring.cleanup_grace, child)
+            child.local.worker_parent = parent;
+            exit_worker_group(&gather, Ok(Value::UNIT), mooring.cleanup_grace, child)
         })
         .unwrap();
 
@@ -2962,7 +2962,7 @@ fn gather_exit_join_panic_cancels_remaining_siblings_top_level_and_nested() {
         assert_eq!(
             sibling.sample(),
             Sample::Stopping,
-            "nested gather's BroodGuard::drop must stop its gated sibling when join unwinds"
+            "the nested gather must stop the gated sibling on unwind"
         );
         assert!(sibling.home.is_cancelled());
 
@@ -2978,8 +2978,7 @@ fn gather_exit_join_panic_cancels_remaining_siblings_top_level_and_nested() {
     }
 }
 
-/// If the `gather` body itself panics before reaching `exit_brood`, dropping
-/// `BroodGuard` closes membership and stops every enrolled child.
+/// Dropping the group guard stops enrolled children even if the body panics.
 #[test]
 fn gather_body_panic_cancels_enrolled_children_via_scope_owner_drop() {
     let mut shell = crate::test_helper::core_shell();
@@ -2988,8 +2987,8 @@ fn gather_body_panic_cancels_enrolled_children_via_scope_owner_drop() {
     let mut child_slot: Option<HandleInner> = None;
 
     let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let owner = BroodGuard::new(BroodOwner::Gather);
-        shell.local.cradle = Cradle::owning(shell.scope.clone(), owner.brood());
+        let owner = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
+        shell.local.worker_parent = WorkerParent::owning(shell.scope.clone(), owner.group());
         let child = spawn_child(&m, &mut shell, spawned("<gated>"), move |_, _| {
             let _ = gate_rx.recv();
             Ok(Value::UNIT)
@@ -3129,7 +3128,7 @@ fn watch_flushes_partial_lines_on_body_panic_and_child_join_panic() {
         );
     }
 
-    // 2. Child join panics during `exit_brood` after the parent wrote a partial line.
+    // 2. Joining a child panics after the parent wrote a partial line.
     {
         let mut shell = crate::test_helper::core_shell();
         let batches = Arc::new(Mutex::new(Vec::new()));
@@ -3324,11 +3323,11 @@ fn watch_flush_panic_isolation_and_precedence_and_no_duplicate_flush() {
     );
 }
 
-/// `spawn_child` on a closed brood refuses the birth before any thread exists:
+/// `spawn_child` rejects workers in a closed group before starting a thread:
 /// the body never runs, no row is filed, no birth or `done` is announced, and
 /// the error is `<form>: the gather scope is closed`.
 #[test]
-fn a_birth_into_a_closed_brood_runs_nothing() {
+fn a_closed_worker_group_starts_no_worker() {
     for (birth, title) in [
         (spawned("<late-spawn>"), "<late-spawn>"),
         (
@@ -3339,9 +3338,9 @@ fn a_birth_into_a_closed_brood_runs_nothing() {
         ),
     ] {
         let mut shell = crate::test_helper::core_shell();
-        let owner = BroodGuard::new(BroodOwner::Gather);
+        let owner = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
         owner.close();
-        shell.local.cradle = Cradle::owning(shell.scope.clone(), owner.brood());
+        shell.local.worker_parent = WorkerParent::owning(shell.scope.clone(), owner.group());
 
         let batches = Arc::new(Mutex::new(Vec::new()));
         let mut m = Mooring::adrift();
@@ -3357,7 +3356,7 @@ fn a_birth_into_a_closed_brood_runs_nothing() {
             flag.store(true, Ordering::SeqCst);
             Ok(Value::UNIT)
         });
-        let Break::Error(err) = res.expect_err("closed brood must refuse birth") else {
+        let Break::Error(err) = res.expect_err("a closed group must refuse the worker") else {
             panic!("expected Break::Error");
         };
         assert_eq!(
@@ -3386,10 +3385,10 @@ fn a_birth_into_a_closed_brood_runs_nothing() {
         let has_birth = observations
             .iter()
             .any(|o| matches!(o.what, crate::fact::Observed::Worker { .. }));
-        assert!(!has_birth, "closed-brood birth is not session-owned");
+        assert!(!has_birth, "a refused worker emits no birth event");
         assert!(
             batches.lock().unwrap().is_empty(),
-            "closed-brood birth emits no deferred DoneEvent"
+            "a refused worker emits no deferred DoneEvent"
         );
     }
 }
@@ -3420,10 +3419,8 @@ fn a_worker_finds_its_own_row() {
     }
 }
 
-/// Both `exit_brood` on a halting body and `builtin_race` wait for children
-/// that were already `Stopping` before the halt or race drain began.
 #[test]
-fn exit_brood_and_race_wait_for_already_stopping_children() {
+fn worker_group_exit_and_race_wait_for_already_stopping_children() {
     let slow_body = |_: &Mooring, child: &mut Shell| loop {
         if let Err(stop) = child.poll() {
             std::thread::sleep(std::time::Duration::from_millis(80));
@@ -3432,17 +3429,17 @@ fn exit_brood_and_race_wait_for_already_stopping_children() {
         std::thread::yield_now();
     };
 
-    // 1. `exit_brood` on a halting gather body waits for a pre-cancelled child.
+    // A halting gather waits for a pre-cancelled child.
     {
         let mut shell = crate::test_helper::core_shell();
-        let owner = BroodGuard::new(BroodOwner::Gather);
-        shell.local.cradle = Cradle::owning(shell.scope.clone(), owner.brood());
+        let owner = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
+        shell.local.worker_parent = WorkerParent::owning(shell.scope.clone(), owner.group());
         let child =
             spawn_child(&Mooring::adrift(), &mut shell, spawned("<slow>"), slow_body).unwrap();
         builtin_cancel(&[Value::handle(child.clone())]).unwrap();
         assert_eq!(child.sample(), Sample::Stopping);
 
-        let err = exit_brood(
+        let err = exit_worker_group(
             &owner,
             Err(Error::new(crate::fact::Reason::raised("gather halted")).into()),
             std::time::Duration::from_secs(5),
@@ -3452,7 +3449,7 @@ fn exit_brood_and_race_wait_for_already_stopping_children() {
         assert_eq!(status(err), 1);
         assert!(
             child.sample().has_ended(),
-            "exit_brood on halt must drain an already-stopping child"
+            "a halting gather must drain an already-stopping child"
         );
     }
 

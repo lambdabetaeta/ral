@@ -30,7 +30,7 @@ pub(crate) fn answer(shell: &Shell, probe: &Probe) -> FOValue {
             .ok()
             .map(str::to_owned)
             .encode(),
-        Probe::Home => shell.context.home().encode(),
+        Probe::Home => shell.dynamic_env.home().encode(),
         Probe::BuiltinNames => shell
             .builtin_names()
             .map(str::to_string)
@@ -50,11 +50,13 @@ pub(crate) fn answer(shell: &Shell, probe: &Probe) -> FOValue {
             .encode(),
         Probe::CompletionNames => completion_names(shell).encode(),
         Probe::PathEntries(dir) => fs::entries(shell, dir).encode(),
-        Probe::Grants => Grants::of(&shell.context.grants).encode(),
-        Probe::Remnants => domain::session()
-            .map_or_else(Vec::new, Session::remnants)
+        Probe::Grants => Grants::of(&shell.dynamic_env.grants).encode(),
+        Probe::RetainedCgroups => domain::session()
+            .map_or_else(Vec::new, Session::retained_cgroups)
             .encode(),
-        Probe::GrantStack => crate::protocol::SealedGrants::seal(&shell.recorded_grants()).encode(),
+        Probe::RecordedGrants => {
+            crate::protocol::RecordedGrants::seal(&shell.recorded_grants()).encode()
+        }
     }
 }
 

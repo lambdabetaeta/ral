@@ -369,17 +369,17 @@ fn live_support(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod rendered_tests {
     use super::*;
-    use crate::path::{Excluded, FrozenPath, Trace, utf8};
+    use crate::path::{Excluded, GrantSpelling, Trace, utf8};
 
     fn prefix(path: &str) -> FsAllow {
         FsAllow::Prefix(
-            GrantPath::<Trace>::walk(FrozenPath::from_surface(path)).expect("a prefix walks"),
+            GrantPath::<Trace>::walk(GrantSpelling::from_surface(path)).expect("a prefix walks"),
         )
     }
 
     fn excluding(path: &str) -> FsDeny {
         FsDeny(
-            GrantPath::<Excluded>::walk(FrozenPath::from_surface(path))
+            GrantPath::<Excluded>::walk(GrantSpelling::from_surface(path))
                 .expect("an exclusion walks"),
         )
     }
@@ -440,7 +440,7 @@ mod rendered_tests {
         std::fs::create_dir(&real).unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let linked = FsAllow::Prefix(
-            GrantPath::<Trace>::walk(FrozenPath::from_surface(utf8(&link).unwrap()))
+            GrantPath::<Trace>::walk(GrantSpelling::from_surface(utf8(&link).unwrap()))
                 .expect("a link walks"),
         );
         let projection = SandboxProjection {
@@ -464,10 +464,10 @@ mod rendered_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::{ExecProjection, FsProjection};
-    use crate::authority::grant::freeze::Place;
+    use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
     use crate::authority::policy::{Baseline, Gpu};
-    use crate::path::{FrozenPath, utf8};
+    use crate::path::{GrantSpelling, utf8};
     use crate::test_access::fs_read_paths;
     use crate::test_helper::{absolute, layer, stack};
 
@@ -544,13 +544,13 @@ mod tests {
     fn the_baselines_live_reads_alone_are_tolerated() {
         let tmp = tempfile::tempdir().unwrap();
         let tree = crate::test_helper::Tree::lay(tmp.path(), &["/w/f", "/sys/f", "/etc/f"]);
-        let at = |p: &str| FrozenPath::from_surface(&tree.at(p));
+        let at = |p: &str| GrantSpelling::from_surface(&tree.at(p));
         let walked = |p: &str| {
             crate::authority::policy::FsAllow::Prefix(
                 crate::authority::policy::GrantPath::<crate::path::Trace>::walk(at(p)).unwrap(),
             )
         };
-        let place = |p: &str| Place::from(&at(p));
+        let place = |p: &str| WrittenPath::from(&at(p));
         let baseline: Baseline = [walked("/sys"), walked("/etc")].into_iter().collect();
         let grants = stack([layer(Grant {
             fs: Some(FsTable {
@@ -602,8 +602,8 @@ mod tests {
             return;
         };
         let only_script = ExecTable {
-            allow: vec![Target::File(Place::from(
-                &FrozenPath::freeze(script.as_path()).expect("a Unicode path"),
+            allow: vec![Target::File(WrittenPath::from(
+                &GrantSpelling::from_path(script.as_path()).expect("a Unicode path"),
             ))],
             ..ExecTable::default()
         };
@@ -641,7 +641,7 @@ mod tests {
         );
         assert!(super::live_support(None, None, Some(&admitted)).contains(&interpreter));
         for by_exec in [true, false] {
-            let written = Place::from(&FrozenPath::freeze(script.as_path()).unwrap());
+            let written = WrittenPath::from(&GrantSpelling::from_path(script.as_path()).unwrap());
             let caps = if by_exec {
                 Grant {
                     exec: Some(ExecTable {

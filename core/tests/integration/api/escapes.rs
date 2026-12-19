@@ -18,7 +18,7 @@ const HOST: &str = "a test host resolves its baseline";
 // dynamic extent of the body (so a same-name call from inside reaches
 // the next outer match), then re-inserts it via an RAII guard whose
 // `Drop` runs on any exit, panic or otherwise.  A stripped persistent frame
-// is a permanently deleted user handler, the one piece of dynamic context
+// is a permanently deleted user handler, the one part of the dynamic environment
 // with no save elsewhere to rebuild from, and exarch `catch_unwind`s
 // evaluation and continues the session on the same `Shell`, so a caught
 // panic must not silently delete the user's handler.

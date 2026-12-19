@@ -1,4 +1,4 @@
-use crate::fact::{DataStep, DecodeCause, DecodeFailure, ProtocolData, ProtocolFailure, Reason};
+use crate::fact::{DecodeCause, DecodeFailure, Projection, ProtocolData, ProtocolFailure, Reason};
 use crate::ir::{
     CaseArm, CommandName, CommandWord, Comp, CompKind, Exec, Fields, Key, MapEntryV, Mentions,
     Module, Node, Phrase, Prim, Toplevel, Val, ValListElem,
@@ -15,16 +15,16 @@ use crate::ty::{Binders, CompTy, RawGraph, RawSite, Scheme, Site, Ty, UnitId, Va
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
-fn field(name: &str) -> DataStep {
-    DataStep::Field(name.into())
+fn field(name: &str) -> Projection {
+    Projection::Field(name.into())
 }
 
-fn payload(name: &str) -> DataStep {
-    DataStep::Payload(name.into())
+fn payload(name: &str) -> Projection {
+    Projection::Payload(name.into())
 }
 
-fn index(n: usize) -> DataStep {
-    DataStep::Index(n.into())
+fn index(n: usize) -> Projection {
+    Projection::Index(n.into())
 }
 
 /// A valid two-field record whose pair array can be reversed in JSON to trigger
@@ -86,7 +86,7 @@ fn envelope(body: &Comp) -> Json {
     document
 }
 
-fn comp_path() -> Vec<DataStep> {
+fn comp_path() -> Vec<Projection> {
     vec![
         field("rows"),
         index(0),
@@ -100,14 +100,15 @@ fn comp_path() -> Vec<DataStep> {
     ]
 }
 
-fn target_mut<'a>(document: &'a mut Json, path: &[DataStep]) -> &'a mut Json {
-    path.iter().fold(document, |value, step| match step {
-        DataStep::Field(name) | DataStep::Payload(name) => value.get_mut(name).unwrap(),
-        DataStep::Index(n) => value.get_mut(usize::try_from(n.to_u64()).unwrap()).unwrap(),
-    })
+fn target_mut<'a>(document: &'a mut Json, path: &[Projection]) -> &'a mut Json {
+    path.iter()
+        .fold(document, |value, projection| match projection {
+            Projection::Field(name) | Projection::Payload(name) => value.get_mut(name).unwrap(),
+            Projection::Index(n) => value.get_mut(usize::try_from(n.to_u64()).unwrap()).unwrap(),
+        })
 }
 
-fn replace(document: &mut Json, path: &[DataStep], value: Json) {
+fn replace(document: &mut Json, path: &[Projection], value: Json) {
     *target_mut(document, path) = value;
 }
 
@@ -132,7 +133,7 @@ fn refused(document: &Json) -> DecodeFailure {
     cause
 }
 
-fn refuses_comp_probe(item: CompKind, inside: Vec<DataStep>) {
+fn refuses_comp_probe(item: CompKind, inside: Vec<Projection>) {
     let body = comp(item);
     let mut document = envelope(&body);
     assert_eq!(round_trip(body.clone()), body);
@@ -154,7 +155,7 @@ fn refuses_comp_probe(item: CompKind, inside: Vec<DataStep>) {
     );
 }
 
-fn refuses_val_probe(value: Val, inside: Vec<DataStep>) {
+fn refuses_val_probe(value: Val, inside: Vec<Projection>) {
     let mut path = vec![payload("Return")];
     path.extend(inside);
     refuses_comp_probe(CompKind::Return(value), path);
@@ -685,7 +686,7 @@ fn redirects_admit_both_owners_and_preserve_nested_enum_tuple_paths() {
     }
 }
 
-fn use_path() -> Vec<DataStep> {
+fn use_path() -> Vec<Projection> {
     vec![
         payload("Use"),
         field("top"),
@@ -1031,7 +1032,7 @@ fn syntactic_value_nesting_is_bounded_at_the_parser_limit() {
     }
 
     type ValAt = fn(usize) -> Val;
-    let cases: [(ValAt, Vec<DataStep>, DataStep); 4] = [
+    let cases: [(ValAt, Vec<Projection>, Projection); 4] = [
         (
             nested_variant,
             vec![payload("Variant"), field("payload")],
@@ -1053,7 +1054,7 @@ fn syntactic_value_nesting_is_bounded_at_the_parser_limit() {
             payload("Map"),
         ),
     ];
-    for (build, step, leaf) in cases {
+    for (build, projections, leaf) in cases {
         let at_limit = ret(build(NESTING_DEPTH_LIMIT));
         assert_eq!(round_trip(at_limit.clone()), at_limit);
 
@@ -1061,7 +1062,7 @@ fn syntactic_value_nesting_is_bounded_at_the_parser_limit() {
         let mut path = comp_path();
         path.extend([field("item"), payload("Return")]);
         for _ in 0..NESTING_DEPTH_LIMIT {
-            path.extend(step.iter().cloned());
+            path.extend(projections.iter().cloned());
         }
         path.push(leaf);
         assert_eq!(

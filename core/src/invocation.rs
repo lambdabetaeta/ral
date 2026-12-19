@@ -11,11 +11,11 @@ use std::ffi::OsString;
 /// Serve `role`, returning its exit code or leaving normal startup to the caller.
 #[cfg_attr(
     not(unix),
-    allow(unused_variables, reason = "only a Unix engine reads its installers")
+    allow(unused_variables, reason = "only a Unix engine reads its definitions")
 )]
 pub fn serve(
     role: &Invocation<'_>,
-    installers: &'static [crate::engine::EngineInstaller],
+    definitions: &'static [crate::engine::EngineDefinition],
 ) -> Option<u8> {
     match *role {
         #[cfg(unix)]
@@ -26,7 +26,7 @@ pub fn serve(
         #[cfg(unix)]
         Invocation::Engine => {
             authority::sandbox::boot();
-            crate::carrier::run_engine(installers)
+            crate::carrier::run_engine(definitions)
         }
         #[cfg(seccomp)]
         Invocation::GuestEngine(args) => {
@@ -35,7 +35,7 @@ pub fn serve(
                 terminal::cmd_error("ral", &error);
                 return Some(126);
             }
-            crate::carrier::run_engine(installers)
+            crate::carrier::run_engine(definitions)
         }
         Invocation::BundledTool(args) => {
             authority::sandbox::pin();
@@ -57,9 +57,9 @@ pub fn exit_if_served(code: Option<u8>) {
 }
 
 /// Serve this process's role from `main`, using std's argv without requiring `/proc`.
-pub fn serve_process(installers: &'static [crate::engine::EngineInstaller]) -> Option<u8> {
+pub fn serve_process(definitions: &'static [crate::engine::EngineDefinition]) -> Option<u8> {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
-    serve(&classify(&argv), installers)
+    serve(&classify(&argv), definitions)
 }
 
 /// Serve a test re-exec before libtest can reject its role flag.
@@ -68,7 +68,7 @@ pub fn serve_process(installers: &'static [crate::engine::EngineInstaller]) -> O
 /// supplies the role, but cannot initialise std's argv for uucore; bundled-tool
 /// tests are therefore ignored under `cfg(ctor_without_argv)`.
 pub fn serve_process_before_main(
-    installers: &'static [crate::engine::EngineInstaller],
+    definitions: &'static [crate::engine::EngineDefinition],
 ) -> Option<u8> {
     let args = argv_before_main();
     let invocation = classify(&args);
@@ -78,7 +78,7 @@ pub fn serve_process_before_main(
     {
         return Some(code);
     }
-    serve(&invocation, installers)
+    serve(&invocation, definitions)
 }
 
 /// Read argv without `argv[0]` before std captures it on non-glibc Linux.

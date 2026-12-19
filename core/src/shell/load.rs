@@ -210,7 +210,7 @@ pub(crate) fn load_module(
     chain: &[SourceOrigin],
     shell: &mut Shell,
 ) -> Result<Arc<Module>, UseRefusal> {
-    let resolver = shell.context.resolver();
+    let resolver = shell.dynamic_env.resolver();
     let path = match script {
         Some(script) => resolver
             .resolve_in_script(written, script)
@@ -305,7 +305,7 @@ pub(crate) fn compile_source(
     let chain = origin
         .file()
         .map(|path| {
-            let path = shell.context.resolver().anchor(path);
+            let path = shell.dynamic_env.resolver().anchor(path);
             walk_lenient(&path, LeafMode::Follow)
                 .ok()
                 .and_then(|trace| SourceFile::new(trace.real().as_path().to_path_buf()).ok())
@@ -444,10 +444,10 @@ mod tests {
 
     #[test]
     fn missing_and_denied_modules_keep_structured_reasons_and_advice() {
-        use crate::authority::grant::freeze::Place;
+        use crate::authority::grant::freeze::WrittenPath;
         use crate::authority::grant::value::{FsTable, Grant};
         use crate::fact::{IoKind, IoLeaf};
-        use crate::path::FrozenPath;
+        use crate::path::GrantSpelling;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("missing.ral");
@@ -461,7 +461,7 @@ mod tests {
             if matches!(io.cause.leaf.as_ref(), IoLeaf::Os(os) if os.kind == IoKind::NotFound)));
         shell.push_session_capabilities(crate::test_helper::layer(Grant {
             fs: Some(FsTable {
-                deny: vec![Place::from(&FrozenPath::freeze(&path).unwrap())],
+                deny: vec![WrittenPath::from(&GrantSpelling::from_path(&path).unwrap())],
                 ..FsTable::default()
             }),
             ..Grant::default()
@@ -580,9 +580,9 @@ mod tests {
 
     #[test]
     fn checking_already_read_root_text_does_not_request_root_read_authority() {
-        use crate::authority::grant::freeze::Place;
+        use crate::authority::grant::freeze::WrittenPath;
         use crate::authority::grant::value::{FsTable, Grant};
-        use crate::path::FrozenPath;
+        use crate::path::GrantSpelling;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("root.ral");
@@ -591,7 +591,7 @@ mod tests {
         let mut shell = crate::test_helper::core_shell();
         shell.push_session_capabilities(crate::test_helper::layer(Grant {
             fs: Some(FsTable {
-                deny: vec![Place::from(&FrozenPath::freeze(&path).unwrap())],
+                deny: vec![WrittenPath::from(&GrantSpelling::from_path(&path).unwrap())],
                 ..FsTable::default()
             }),
             ..Grant::default()

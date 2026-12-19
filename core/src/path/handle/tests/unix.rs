@@ -345,7 +345,7 @@ fn a_directory_spelling_is_the_directory_entered() {
         };
         assert_eq!(stat.kind, Kind::Dir);
         assert_eq!(
-            ObjectId::of(&node.held.file).unwrap(),
+            ObjectId::of(&node.directory.file).unwrap(),
             id(&leaf),
             "{spelling:?}"
         );
@@ -357,7 +357,7 @@ fn a_directory_spelling_is_the_directory_entered() {
 
         let held = entered(&spelling).unwrap();
         assert_eq!(held.trace(), loc.trace(), "{spelling:?}");
-        assert_eq!(ObjectId::of(&held.node.held.file).unwrap(), id(&leaf));
+        assert_eq!(ObjectId::of(&held.node.directory.file).unwrap(), id(&leaf));
         assert_eq!(held.stat().kind, Kind::Dir);
     }
     assert_eq!(
@@ -749,11 +749,11 @@ fn an_identity_agrees_across_handle_and_name() {
     assert_eq!(ObjectId::of(&file).unwrap(), ObjectId::from(&named));
     assert_eq!(
         ObjectId::of(&file).unwrap(),
-        host::seen_at(&held, OsStr::new("f")).unwrap().id
+        host::stat_at(&held, OsStr::new("f")).unwrap().id
     );
     let meta = file.metadata().unwrap();
-    assert_eq!(host::seen(&file).unwrap().stat.len, meta.len());
-    assert_eq!(host::seen(&file).unwrap().stat.mode, meta.mode() & 0o7777);
+    assert_eq!(host::stat(&file).unwrap().stat.len, meta.len());
+    assert_eq!(host::stat(&file).unwrap().stat.mode, meta.mode() & 0o7777);
 }
 
 /// A walk through an untriggered autofs mount point enters it: the step asks
@@ -878,7 +878,7 @@ fn a_relative_target_continues_from_the_held_directory() {
     symlink("other", dir.join("d/l")).unwrap();
 
     let entered = held.open_dir_via_link(&name("l")).unwrap();
-    assert_eq!(ObjectId::of(&entered.node.held.file).unwrap(), wanted);
+    assert_eq!(ObjectId::of(&entered.node.directory.file).unwrap(), wanted);
     assert_eq!(entered.trace().real().as_path(), dir.join("d/original"));
     assert_eq!(writable(entered).stat().kind, Kind::Dir);
 }
@@ -904,7 +904,7 @@ fn a_dotdot_in_a_target_climbs_the_directories_the_walk_opened() {
     let up = below.open_dir_via_link(&name("up")).unwrap();
     assert_eq!(up.real().as_path(), dir.join("a/c"));
     assert_eq!(
-        ObjectId::of(&up.node.held.file).unwrap(),
+        ObjectId::of(&up.node.directory.file).unwrap(),
         id(&dir.join("a/c"))
     );
     let far = below.open_dir_via_link(&name("far")).unwrap();
@@ -938,11 +938,11 @@ fn a_dotdot_climbs_the_held_directory_not_the_name() {
 
     let up = below.open_dir_via_link(&name("up")).unwrap();
     assert_eq!(
-        ObjectId::of(&up.node.held.file).unwrap(),
+        ObjectId::of(&up.node.directory.file).unwrap(),
         id(&dir.join("moved/c"))
     );
     assert_ne!(
-        ObjectId::of(&up.node.held.file).unwrap(),
+        ObjectId::of(&up.node.directory.file).unwrap(),
         id(&dir.join("a/c"))
     );
 }
@@ -975,7 +975,7 @@ fn a_followed_link_splices_dotdot_from_where_it_landed() {
     assert_eq!(located.real().as_path(), dir.join("a/c"));
     assert_eq!(located.observed().unwrap().kind, Kind::Dir);
     for found in [
-        ObjectId::of(&opened.node.held.file).unwrap(),
+        ObjectId::of(&opened.node.directory.file).unwrap(),
         located.trace().last_id(),
     ] {
         assert_ne!(found, id(&dir.join("c")));
@@ -1036,7 +1036,7 @@ fn open_dir_enters_a_directory_and_nothing_else() {
     let entered = held.open_dir(&name("d")).unwrap();
     assert_eq!(entered.real().as_path(), dir.join("d"));
     assert_eq!(
-        ObjectId::of(&entered.node.held.file).unwrap(),
+        ObjectId::of(&entered.node.directory.file).unwrap(),
         id(&dir.join("d"))
     );
     for refused in ["f", "l"] {
@@ -1070,7 +1070,7 @@ fn a_listing_is_sorted_and_stated_as_it_is_yielded() {
         .map(|e| {
             (
                 e.name().as_os_str().to_str().unwrap().to_owned(),
-                e.seen().unwrap().stat.kind,
+                e.stat().unwrap().stat.kind,
             )
         })
         .collect();
@@ -1093,7 +1093,7 @@ fn a_listing_is_sorted_and_stated_as_it_is_yielded() {
     std::fs::remove_file(dir.join("b")).unwrap();
     let second = entries.next().unwrap();
     assert_eq!(second.name().as_os_str(), "b");
-    assert_eq!(second.seen().err().unwrap().kind(), io::ErrorKind::NotFound);
+    assert_eq!(second.stat().err().unwrap().kind(), io::ErrorKind::NotFound);
     assert!(second.listed().is_none(), "an unseen entry has no identity");
     assert_eq!(entries.next().unwrap().name().as_os_str(), "c");
 }
@@ -1707,7 +1707,7 @@ fn a_vet_is_offered_every_object_the_walk_relies_on() {
         seen.push((v.name.to_str().unwrap().to_owned(), v.step.map(Step::kind)));
         assert_eq!(
             ObjectId::of(v.child.unwrap()).unwrap(),
-            host::seen_at(v.dir, v.name).unwrap().id
+            host::stat_at(v.dir, v.name).unwrap().id
         );
         true
     })

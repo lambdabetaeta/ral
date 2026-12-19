@@ -5,8 +5,7 @@
 //! [`IdentityTransport`] calls the engine in one address space: frames move,
 //! never encode. [`WireTransport`] encodes the same frames as length-prefixed
 //! JSON over a socket, answered by the engine process in `wire/serve.rs`. Both
-//! hold their front-end side in one [`Ends`], so the severance law, the event
-//! stream and the session sink are stated once.
+//! use [`ClientEndpoint`] to receive events and record disconnects.
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, Weak};
@@ -20,14 +19,16 @@ use crate::fact::{
     ConnectionClosed, ConnectionFailure, ConnectionFault, ConnectionOperation, Probe, ProbeFailure,
     WorkerRow,
 };
-use crate::process::domain::RemnantRow;
-use crate::process::{Ambient, CancelCause, Fatal, POLL_SLICE, RootCause, Scope, interrupt_epoch};
-use crate::protocol::channel::{WireChannel, WriteError, write_or_sever};
+use crate::process::domain::RetainedCgroupRow;
+use crate::process::{
+    Ambient, CancelCause, FirstFailure, POLL_SLICE, RootCause, Scope, interrupt_epoch,
+};
+use crate::protocol::channel::{WireChannel, WriteError, write_or_disconnect};
 use crate::protocol::probe::{CompletionNames, Grants, PathEntry};
 use crate::protocol::{
-    Control, DispatchId, EnquiryId, Event, Frame, Report, Run, SealedGrants, WireError,
+    Control, DispatchId, EnquiryId, Event, Frame, RecordedGrants, Report, Run, WireError,
 };
-use crate::shell::runtime::{DeferredSink, no_desk};
+use crate::shell::runtime::{DeferredSink, no_enquiry_handler};
 use crate::sync::LockExt as _;
 use crate::variant;
 
@@ -45,14 +46,13 @@ pub use wire::WireTransport;
 #[cfg(unix)]
 pub use wire::run_engine;
 
-// ── Severance ──────────────────────────────────────────────────────────
+// ── Disconnect ─────────────────────────────────────────────────────────
 
-/// Why no further frame will cross the protocol. Terminal: a severed transport
-/// never recovers.
+/// Why no further frame will cross the protocol.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Severed {
+pub enum Disconnect {
     /// The engine refused `Attach`, in its own words: a protocol version
-    /// mismatch, an unknown installer, a parent it could not read.
+    /// mismatch, an unknown definition, or a parent it could not read.
     Refused(WireError),
     /// The stream closed or a frame failed to cross.
     Closed(ConnectionClosed),
@@ -64,14 +64,14 @@ pub enum Severed {
     Faulted(ConnectionFault),
 }
 
-variant!(Severed {
+variant!(Disconnect {
     Refused(WireError): "refused",
     Closed(ConnectionClosed): "closed",
     Silent(Duration): "silent",
     Faulted(ConnectionFault): "faulted",
 });
 
-impl Severed {
+impl Disconnect {
     /// The connection's portable evidence.
     ///
     /// # Errors
@@ -85,16 +85,7 @@ impl Severed {
         }
     }
 
-    /// A short, stable name for *why* the engine went, meant to be shown to a
-    /// person and quoted back — in a bug report, in a support mail, in a
-    /// search of this tree.  The variant's own [`Display`](std::fmt::Display)
-    /// is a sentence written for a log; this is the handle a reader holds on
-    /// to when the sentence has scrolled away.
-    ///
-    /// Stability is the whole point: these strings are part of what a
-    /// front-end shows, so renaming one silently reclassifies every failure a
-    /// user has already learnt to recognise.  Add a variant and add a name;
-    /// never repurpose a name that has shipped.
+    /// Stable diagnostic code for front-ends and support reports.
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
@@ -106,7 +97,7 @@ impl Severed {
     }
 }
 
-impl std::fmt::Display for Severed {
+impl std::fmt::Display for Disconnect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(why) => write!(
@@ -139,30 +130,28 @@ pub enum ProbeError {
     /// the frame fuse.
     Rejected { probe: Probe, cause: ProbeFailure },
     /// No answer will ever come.
-    Severed(Severed),
+    Disconnected(Disconnect),
 }
 
 /// How a dispatch failed to reach a [`Report`]: refused before any frame left,
 /// or lost after crossing began.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DispatchLoss {
-    NotSent(Severed),
-    InFlight(Severed),
+    NotSent(Disconnect),
+    InFlight(Disconnect),
 }
 
 impl DispatchLoss {
-    pub fn into_severed(self) -> Severed {
+    pub fn into_disconnect(self) -> Disconnect {
         match self {
-            Self::NotSent(s) | Self::InFlight(s) => s,
+            Self::NotSent(cause) | Self::InFlight(cause) => cause,
         }
     }
 }
 
 // ── The host ───────────────────────────────────────────────────────────
 
-/// The host's side of one run: where its surfaced values go, and who answers
-/// its enquiries. One object, so the rails a run speaks on can never be bound
-/// to two hosts.
+/// Receives a run's surfaced values and answers its enquiries.
 pub trait Host: Send + Sync {
     fn surface(&self, val: &FOValue);
 
@@ -178,7 +167,7 @@ impl Host for () {
     fn surface(&self, _val: &FOValue) {}
 
     fn enquire(&self, _req: FOValue) -> Result<FOValue, Error> {
-        Err(no_desk())
+        Err(no_enquiry_handler())
     }
 }
 
@@ -187,31 +176,31 @@ impl Host for () {
 /// What both carriers hold of the front-end's side of one connection: its
 /// control sender, the events it drains, the cause that ended it, and the
 /// session sink.
-pub struct Ends {
+pub struct ClientEndpoint {
     control: ControlSender,
     events: Arc<EventReceiver>,
-    severance: Arc<Fatal<Severed>>,
-    /// `None` until a host installs one, and while it is `None` a settling
-    /// worker's batch is dropped: a front-end declining session events, not a
-    /// loss the carrier owes anyone.
+    disconnected: Arc<FirstFailure<Disconnect>>,
+    /// Settled workers' batches are dropped until a sink is installed.
     deferred_sink: Arc<Mutex<Option<Arc<dyn DeferredSink>>>>,
 }
 
-impl Ends {
-    /// Ends over `control` and `events`, whose severance is `severance`: the
-    /// severance `control`'s own route records into, if it writes a wire.
-    fn new(control: ControlSender, events: EventReceiver, severance: Arc<Fatal<Severed>>) -> Self {
+impl ClientEndpoint {
+    /// The wire control route and the endpoint share the disconnect latch.
+    fn new(
+        control: ControlSender,
+        events: EventReceiver,
+        disconnected: Arc<FirstFailure<Disconnect>>,
+    ) -> Self {
         Self {
             control,
             events: Arc::new(events),
-            severance,
+            disconnected,
             deferred_sink: Arc::default(),
         }
     }
 
-    /// The cause that stands: the first one recorded.
-    fn sever(&self, cause: Severed) -> Severed {
-        self.severance.latch(cause)
+    fn disconnect(&self, cause: Disconnect) -> Disconnect {
+        self.disconnected.latch(cause)
     }
 }
 
@@ -220,13 +209,13 @@ impl Ends {
 /// The front-end side of the engine protocol. Construction is attach: a
 /// transport in hand is one its engine accepted.
 ///
-/// A carrier supplies its [`Ends`] and the two verbs that differ in
+/// A carrier supplies its [`ClientEndpoint`] and the two verbs that differ in
 /// carriage; everything the front-end does with them is provided.
 ///
 /// A session ends when its transport drops.
 pub trait Transport: Send + Sync {
     /// This carrier's front-end state.
-    fn ends(&self) -> &Ends;
+    fn endpoint(&self) -> &ClientEndpoint;
 
     /// Run a dispatch synchronously. The `Report` arrives as the final `Event`,
     /// after any `Surface` events, which may be drained concurrently. `host`
@@ -235,10 +224,8 @@ pub trait Transport: Send + Sync {
     /// dispatch loop carries its cancellation as controls.
     ///
     /// # Errors
-    /// [`DispatchLoss::NotSent`] when a standing severance refused the run
-    /// before any frame left; [`DispatchLoss::InFlight`] when writing severed
-    /// mid-dispatch. `Ok` promises the event stream `id`'s `Report`, or its
-    /// disconnect if the transport severs first.
+    /// [`DispatchLoss::NotSent`] if the dispatch was refused before writing;
+    /// [`DispatchLoss::InFlight`] if writing failed after it began.
     fn dispatch(
         &self,
         id: DispatchId,
@@ -255,49 +242,45 @@ pub trait Transport: Send + Sync {
     /// `probe` is legal only at a run boundary, so a caller that could see it
     /// has already broken that rule. A wire caller cannot extend that trust
     /// to the far side, and treats a `Rejected` there as the protocol fault
-    /// it would then be. [`ProbeError::Severed`] is the engine's death, never
-    /// a program error.
+    /// it would then be. [`ProbeError::Disconnected`] reports loss of the connection.
     fn probe(&self, probe: &Probe) -> Result<FOValue, ProbeError>;
 
     /// Answer one enquiry the engine raised on `Event::Enquiry`. A no-op under
-    /// the identity transport, whose enquiry is a direct call through the
-    /// installed `Desk` and never a frame.
+    /// the identity transport, which calls the enquiry handler directly.
     fn answer(&self, _eid: EnquiryId, _answer: Result<FOValue, Error>) {}
 
     /// The out-of-band control sender: writable while a dispatch is in
     /// flight.
     fn control(&self) -> &ControlSender {
-        &self.ends().control
+        &self.endpoint().control
     }
 
     /// The event stream the front-end drains.
     fn events(&self) -> &EventReceiver {
-        &self.ends().events
+        &self.endpoint().events
     }
 
     /// Why no further frame will cross the protocol, if that has happened: a
     /// write error, a read EOF, a refused `Attach`, or a silence deadline.
-    fn severed(&self) -> Option<Severed> {
-        self.ends().severance.cause()
+    fn disconnect_cause(&self) -> Option<Disconnect> {
+        self.endpoint().disconnected.cause()
     }
 
-    /// Declare the engine dead for a cause the front-end observed itself — an
-    /// answer outside the protocol, say — and answer the cause that stands,
-    /// which is the first one recorded.
-    fn sever(&self, cause: Severed) -> Severed {
-        self.ends().sever(cause)
+    /// Disconnect and return the first recorded cause.
+    fn disconnect(&self, cause: Disconnect) -> Disconnect {
+        self.endpoint().disconnect(cause)
     }
 
     /// Install the session sink a `Frame::Session` batch is delivered to.
     fn set_deferred_sink(&self, sink: Arc<dyn DeferredSink>) {
-        *self.ends().deferred_sink.lock_ignore_poison() = Some(sink);
+        *self.endpoint().deferred_sink.lock_ignore_poison() = Some(sink);
     }
 
     /// The engine's logical cwd, or `None` when it cannot travel as text: the
     /// same reading as a failed probe.
     ///
     /// # Errors
-    /// [`ProbeError`]: a refusal, or the severance an ill-shaped answer causes.
+    /// [`ProbeError`]: a refusal or a disconnect, including for a malformed answer.
     fn cwd(&self) -> Result<Option<PathBuf>, ProbeError> {
         read::<Option<String>>(self, &Probe::Cwd).map(|cwd| cwd.map(PathBuf::from))
     }
@@ -329,13 +312,12 @@ pub trait Transport: Send + Sync {
         read(self, &Probe::Grants)
     }
 
-    /// The narrowings pushed above this session's launch ceiling, sealed;
-    /// empty when none were pushed.
+    /// The narrowings recorded above this session's launch ceiling.
     ///
     /// # Errors
     /// As [`Self::cwd`].
-    fn grant_stack(&self) -> Result<SealedGrants, ProbeError> {
-        read(self, &Probe::GrantStack)
+    fn recorded_grants(&self) -> Result<RecordedGrants, ProbeError> {
+        read(self, &Probe::RecordedGrants)
     }
 
     /// Every builtin the engine's shell resolves, internals included.
@@ -387,8 +369,7 @@ pub trait Transport: Send + Sync {
         read(self, &Probe::Workers)
     }
 
-    /// The exit status of whatever ended the session — its durable root's
-    /// cancel cause — or `None` while it lives.
+    /// The exit status of the session scope's cancel cause, if any.
     ///
     /// # Errors
     /// As [`Self::cwd`].
@@ -409,8 +390,8 @@ pub trait Transport: Send + Sync {
     ///
     /// # Errors
     /// As [`Self::cwd`].
-    fn remnants(&self) -> Result<Vec<RemnantRow>, ProbeError> {
-        read(self, &Probe::Remnants)
+    fn retained_cgroups(&self) -> Result<Vec<RetainedCgroupRow>, ProbeError> {
+        read(self, &Probe::RetainedCgroups)
     }
 
     /// The entries of `dir`, the engine's own spelling, in its own
@@ -424,17 +405,19 @@ pub trait Transport: Send + Sync {
 }
 
 /// Ask `probe` of `t`, and decode its answer as a `T`; an answer outside that
-/// shape severs `t`.
+/// shape disconnects `t`.
 pub(crate) fn read<T: Datum>(
     t: &(impl Transport + ?Sized),
     probe: &Probe,
 ) -> Result<T, ProbeError> {
     let answer = t.probe(probe)?;
     T::decode(&answer).map_err(|cause| {
-        ProbeError::Severed(t.sever(Severed::Faulted(ConnectionFault::ProbeAnswer {
-            probe: probe.clone(),
-            cause,
-        })))
+        ProbeError::Disconnected(
+            t.disconnect(Disconnect::Faulted(ConnectionFault::ProbeAnswer {
+                probe: probe.clone(),
+                cause,
+            })),
+        )
     })
 }
 
@@ -483,28 +466,16 @@ impl Drop for Dispatching {
 /// Mint a dispatch id, send `run` down `transport`, and drain events to the
 /// run's terminal [`Report`](Event::Report).
 ///
-/// `host` is the host's side of this run. Under the identity transport it
-/// rides straight onto the dispatch as the run's desk (`IdentityDesk`), so an
-/// enquiry never appears on this loop at all; under the wire, where an
-/// enquiry crosses as a frame on `events()`, this loop is what answers it,
-/// through [`Transport::answer`]. With `within`, the run belongs to that scope;
-/// cancellation is polled and struck by this dispatch's id.
-///
-/// The `did != id` filter rejects a cancelled predecessor's late run frames,
-/// and nothing else: every `Event` belongs to some dispatch, and this is the
-/// one whose Report is awaited. A session-lived batch never reaches here at
-/// all — it rides `Frame::Session`, delivered to whatever sink
-/// `Transport::set_deferred_sink` installed.
+/// The identity transport calls `host` from `dispatch`; the wire transport
+/// delivers enquiries here to be answered via [`Transport::answer`]. Late
+/// events from a cancelled predecessor carry a different dispatch id.
 ///
 /// # Errors
-/// [`DispatchLoss::NotSent`] if `transport` was already severed before the
-/// `Dispatch` frame was written; [`DispatchLoss::InFlight`] if writing or
-/// draining severed afterwards.
+/// [`DispatchLoss::NotSent`] before writing the dispatch, or
+/// [`DispatchLoss::InFlight`] if writing or draining disconnects.
 ///
 /// # Panics
-/// If a `Host` handler reaches back into `transport` from inside this
-/// dispatch. The `expect` on a closed event stream never fires: a severed
-/// cause is always recorded before `event_tx` drops.
+/// If a `Host` handler re-enters `transport` during this dispatch.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "an owned Arc mirrors Transport::dispatch's own host handoff; the body only ever borrows it"
@@ -516,7 +487,7 @@ pub fn dispatch_to_report(
     within: Option<&Scope>,
 ) -> Result<Report, DispatchLoss> {
     let _dispatching = Dispatching::enter(transport);
-    if let Some(cause) = transport.severed() {
+    if let Some(cause) = transport.disconnect_cause() {
         return Err(DispatchLoss::NotSent(cause));
     }
     let id = mint_dispatch_id();
@@ -555,12 +526,14 @@ pub fn dispatch_to_report(
                 None
             }
             Ok((_, Event::Reading(_))) => Some(Err(DispatchLoss::InFlight(
-                transport.sever(Severed::Faulted(ConnectionFault::ReadingForDispatch)),
+                transport.disconnect(Disconnect::Faulted(ConnectionFault::ReadingForDispatch)),
             ))),
             Ok((_, Event::Report(report))) => Some(Ok(report)),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => Some(Err(DispatchLoss::InFlight(
-                transport.severed().expect(READER_SEVERS_FIRST),
+                transport
+                    .disconnect_cause()
+                    .expect(READER_RECORDS_DISCONNECT),
             ))),
         };
         if let Some(outcome) = outcome {
@@ -570,9 +543,8 @@ pub fn dispatch_to_report(
     }
 }
 
-/// A closed event stream always has a cause: every reader exit path severs
-/// before it drops the sender.
-const READER_SEVERS_FIRST: &str = "the reader severs before it closes the event stream";
+const READER_RECORDS_DISCONNECT: &str =
+    "the reader records its disconnect cause before closing the event stream";
 
 /// Dispatches and probes share this mint: both are answered by an [`Event`]
 /// under a [`DispatchId`], so two counters would let a probe's reading be
@@ -584,31 +556,30 @@ fn mint_dispatch_id() -> DispatchId {
 
 // ── Senders and receivers ─────────────────────────────────────────────
 
-/// A wire connection's front-end write end, and the severance its failures record
-/// into. Its transport alone owns it; every other holder is weak.
+/// The wire connection's front-end writer and disconnect latch.
+/// The transport owns it; other holders are weak.
 struct Line {
     channel: Mutex<WireChannel>,
     /// Never locked, so a shutdown never parks behind a stalled write.
     shutdown: WireChannel,
-    severance: Arc<Fatal<Severed>>,
+    disconnected: Arc<FirstFailure<Disconnect>>,
 }
 
 impl Line {
-    /// The severance law's front-end half: [`write_or_sever`], recording a
-    /// `Closed` cause.
     fn write(&self, frame: Frame) -> Result<(), WriteError> {
-        write_or_sever(&self.channel, frame, |e| {
-            self.severance.latch(Severed::Closed(ConnectionClosed::Io {
-                operation: ConnectionOperation::Write,
-                cause: crate::io::failure(e),
-            }));
+        write_or_disconnect(&self.channel, frame, |e| {
+            self.disconnected
+                .latch(Disconnect::Closed(ConnectionClosed::Io {
+                    operation: ConnectionOperation::Write,
+                    cause: crate::io::failure(e),
+                }));
         })
     }
 
     /// Latch `cause`, first cause winning, and shut the socket down: the
     /// engine reads EOF and the reader wakes.
-    fn sever(&self, cause: Severed) -> Severed {
-        let standing = self.severance.latch(cause);
+    fn disconnect(&self, cause: Disconnect) -> Disconnect {
+        let standing = self.disconnected.latch(cause);
         self.shutdown.shutdown();
         standing
     }
@@ -733,19 +704,11 @@ impl Drop for Aimed<'_> {
 /// The front-end drains this while a dispatch is outstanding; `Surface` events
 /// are ordered before the `Report`.
 ///
-/// Admits exactly one drainer at a time — [`dispatch_to_report`]'s loop and a
-/// desk's own pre-drain (`IdentityDesk::enquire`) never run together, because
-/// the desk call happens synchronously inside `Transport::dispatch`, on the
-/// same thread, strictly before the loop's own first `recv`. The `stash` and
-/// `rx` mutexes exist only to make
-/// `mpsc::Receiver` `Sync` across that single drainer; they do not arbitrate
-/// between two, and nothing here enforces the invariant — it is a scheduling
-/// fact about the callers, not a property of the locks.
+/// Callers serialize drains. The identity enquiry handler drains synchronously
+/// inside [`Transport::dispatch`], before [`dispatch_to_report`] starts receiving.
 pub struct EventReceiver {
     rx: std::sync::Mutex<mpsc::Receiver<(DispatchId, Event)>>,
-    /// Events a probe's drain read past on its way to its own Report — a
-    /// deferred worker's batch settling mid-probe, say. Handed back to the
-    /// next `recv` in arrival order rather than dropped.
+    /// Events passed over by a selective drain, kept in arrival order.
     stash: std::sync::Mutex<std::collections::VecDeque<(DispatchId, Event)>>,
 }
 
@@ -785,10 +748,7 @@ impl EventReceiver {
     ///
     /// This is non-blocking only with respect to the channel, not the lock:
     /// [`Self::recv`] holds the same `rx` mutex across its own blocking
-    /// receive, so a `try_recv` that ran concurrently with an outstanding
-    /// `recv` would park on the mutex for as long as that `recv` blocks.
-    /// Nothing here makes that safe — see the type's own doc for why no two
-    /// callers may drain at once.
+    /// receive; callers must still serialize drains.
     pub(crate) fn try_recv(&self) -> Option<(DispatchId, Event)> {
         let stashed = self.stash.lock_ignore_poison().pop_front();
         if let Some(item) = stashed {

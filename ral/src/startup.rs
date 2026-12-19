@@ -7,7 +7,7 @@
 //! the same dispatch.
 
 use crate::cli::Mode;
-use crate::engine::INSTALLERS;
+use crate::engine::ENGINE_DEFINITIONS;
 #[cfg(unix)]
 use crate::site::{Silent, site};
 use ral_core::errln;
@@ -45,7 +45,8 @@ pub(crate) fn adopt_process_dispositions() {
 /// invocation.
 pub(crate) fn identify() -> Invocation {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if let Some(code) = ral_core::invocation::serve(&ral_core::classify(&argv), &INSTALLERS) {
+    if let Some(code) = ral_core::invocation::serve(&ral_core::classify(&argv), &ENGINE_DEFINITIONS)
+    {
         return Invocation::Exit(ExitCode::from(code));
     }
     match text_args(argv) {

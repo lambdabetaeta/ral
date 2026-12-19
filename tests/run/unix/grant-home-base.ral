@@ -1,5 +1,5 @@
-# A `home` anchor freezes where the grant is decoded and stays fixed
-# after HOME changes inside the body.  The scripts name their interpreter.
+# A `home` target resolves when the grant is decoded; changes to HOME inside
+# the body do not affect it.
 let t = temp-dir
 mkdir -p "$t/home/tools" "$t/other/tools"
 to-string "#!/bin/sh\nexit 0\n" > "$t/home/tools/a"
@@ -9,11 +9,11 @@ within [dir: $t, env: [:, HOME: "$t/home"]] {
     grant [exec: [allow: [`home tools/a, `absolute /bin/sh]]] {
         within [env: [:, HOME: "$t/other"]] {
             ./home/tools/a
-            echo 'frozen home admitted'
+            echo 'original home admitted'
             try { ./other/tools/a } { |_| echo 'moved home admits nothing new' }
         }
     }
 }
 rm -rf $t
 
-echo 'grant home anchor tests done'
+echo 'grant home base tests done'

@@ -1,12 +1,6 @@
 //! Terminal capabilities, probed once at shell start and never re-queried.
 //!
-//! Each capability is a pure probe over a `TerminalEnv` record, so tests can
-//! drive it as data, paired with a `ui_*_ok` predicate that mixes the raw bit
-//! with the active mode and `NO_COLOR` policy.  Each frontend [`seat`]s its
-//! probe once; every colour decision in the process reads that one seat, via
-//! [`stderr_color`] or [`ui_color`].
-//!
-//! [`seat`]: TerminalState::seat
+//! The frontend's [`TerminalState`] supplies capability and colour policy.
 
 use crate::data::FOValue;
 use crate::host;
@@ -22,8 +16,7 @@ static SEATED: OnceLock<TerminalState> = OnceLock::new();
 
 /// Whether stderr (diagnostics, errors, warnings) may carry colour.
 ///
-/// Before any seat, one `Auto` probe of this process's own fds answers, so an
-/// early-startup error still colours; it is kept apart so a later seat wins.
+/// Early diagnostics probe in `Auto` until the frontend installs its snapshot.
 pub fn stderr_color() -> bool {
     static UNSEATED: OnceLock<TerminalState> = OnceLock::new();
     SEATED
@@ -130,7 +123,7 @@ crate::record!(TerminalState {
 });
 
 impl TerminalState {
-    /// Seat this snapshot as the process's one terminal.  The first call wins.
+    /// Install the frontend's snapshot. The first call wins.
     pub fn seat(self) {
         let _ = SEATED.set(self);
     }

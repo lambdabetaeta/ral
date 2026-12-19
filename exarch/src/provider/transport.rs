@@ -430,7 +430,7 @@ mod tests {
     #[tokio::test]
     async fn cancellation_does_not_wait_for_the_store_lease() {
         use super::super::error::CancelSite;
-        use ral_core::process::{CancelCause, DurableRoot};
+        use ral_core::process::{CancelCause, SessionScope};
         use std::time::Duration;
         let state = ral_core::own::OwnDir::for_test("cancel-prepare").unwrap();
         let store = (*state).clone();
@@ -446,7 +446,7 @@ mod tests {
         );
         let lock = state.open_write("oauth.lock").unwrap();
         lock.try_lock().unwrap();
-        let cancel = DurableRoot::default().child();
+        let cancel = SessionScope::default().child();
         let preparation = transport.prepare(&cancel);
         tokio::pin!(preparation);
         assert!(futures_util::poll!(&mut preparation).is_pending());
@@ -491,7 +491,7 @@ mod tests {
             file.set_len(0).unwrap();
             file.write_all(b"{").unwrap();
         }
-        let cancel = ral_core::process::DurableRoot::default().child();
+        let cancel = ral_core::process::SessionScope::default().child();
         assert!(matches!(
             transport.prepare(&cancel).await,
             Err(super::super::ProviderError::Credential(ref failure))

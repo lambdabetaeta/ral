@@ -1,9 +1,9 @@
-//! The sentences every edge and tool notice says about a severed engine.
+//! The sentences every edge and tool notice says about a disconnected engine.
 
-use ral_core::carrier::Severed;
+use ral_core::carrier::Disconnect;
 use ral_core::own::OwnDir;
 
-/// When the engine severed: before the session started, mid-session and being
+/// When the engine disconnected: before the session started, mid-session and being
 /// replaced, or terminally ending the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnginePhase {
@@ -18,32 +18,32 @@ pub enum EnginePhase {
 
 /// A short fixed sentence for the window, plus the run directory to read.
 ///
-/// The engine's own words and [`Severed::code`] go to the log through
-/// [`Self::logged`].  An [`Error`](std::error::Error), so `Fleet::found` can
+/// The engine's own words and [`Disconnect::code`] go to the log through
+/// [`Self::logged`].  An [`Error`](std::error::Error), so `Fleet::start` can
 /// carry it whole inside an [`io::Error`](std::io::Error) for a front-end to
 /// downcast.
 #[derive(Debug)]
 pub struct EngineLost {
     phase: EnginePhase,
-    cause: Severed,
+    cause: Disconnect,
     /// The run's directory, not the session's: a start failure has no session.
     log_dir: OwnDir,
 }
 
 impl EngineLost {
-    pub fn starting(cause: &Severed, log_dir: &OwnDir) -> Self {
+    pub fn starting(cause: &Disconnect, log_dir: &OwnDir) -> Self {
         Self::new(EnginePhase::Starting, cause, log_dir)
     }
 
-    pub fn replacing(cause: &Severed, log_dir: &OwnDir) -> Self {
+    pub fn replacing(cause: &Disconnect, log_dir: &OwnDir) -> Self {
         Self::new(EnginePhase::Replacing, cause, log_dir)
     }
 
-    pub fn running(cause: &Severed, log_dir: &OwnDir) -> Self {
+    pub fn running(cause: &Disconnect, log_dir: &OwnDir) -> Self {
         Self::new(EnginePhase::Running, cause, log_dir)
     }
 
-    fn new(phase: EnginePhase, cause: &Severed, log_dir: &OwnDir) -> Self {
+    fn new(phase: EnginePhase, cause: &Disconnect, log_dir: &OwnDir) -> Self {
         Self {
             phase,
             cause: cause.clone(),
@@ -62,7 +62,7 @@ impl EngineLost {
     }
 
     #[must_use]
-    pub fn cause(&self) -> &Severed {
+    pub fn cause(&self) -> &Disconnect {
         &self.cause
     }
 
@@ -72,7 +72,7 @@ impl EngineLost {
         format!("{self}\n\n({}) {}", self.cause.code(), self.cause)
     }
 
-    pub(crate) fn replaced_before_run(cause: &Severed) -> String {
+    pub(crate) fn replaced_before_run(cause: &Disconnect) -> String {
         replaced(
             "before this command ran",
             cause,
@@ -80,7 +80,7 @@ impl EngineLost {
         )
     }
 
-    pub(crate) fn replaced_mid_run(cause: &Severed) -> String {
+    pub(crate) fn replaced_mid_run(cause: &Disconnect) -> String {
         replaced(
             "while this command was running",
             cause,
@@ -88,7 +88,7 @@ impl EngineLost {
         )
     }
 
-    pub(crate) fn replaced_at_rest(cause: &Severed) -> String {
+    pub(crate) fn replaced_at_rest(cause: &Disconnect) -> String {
         replaced("between commands", cause, "")
     }
 
@@ -98,7 +98,7 @@ impl EngineLost {
 }
 
 /// The model's notice of an engine lost `when` and replaced in place.
-fn replaced(when: &str, cause: &Severed, aftermath: &str) -> String {
+fn replaced(when: &str, cause: &Disconnect, aftermath: &str) -> String {
     format!(
         "[EXARCH // The ral engine was lost {when} ({}): {cause}. {aftermath}\
          A fresh shell has replaced it under your grants: \
@@ -115,7 +115,9 @@ impl std::fmt::Display for EngineLost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let sentence = match (self.phase, &self.cause) {
             // A refusal is deterministic: trying again meets it again.
-            (EnginePhase::Starting, Severed::Refused(_)) => "The assistant could not be started.",
+            (EnginePhase::Starting, Disconnect::Refused(_)) => {
+                "The assistant could not be started."
+            }
             (EnginePhase::Starting, _) => "The assistant could not be started. Try again.",
             (EnginePhase::Replacing, _) => "The assistant's shell stopped and is being replaced.",
             (EnginePhase::Running, _) => {

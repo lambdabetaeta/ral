@@ -13,7 +13,7 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
-    DataStep, DecodeCause, Expected, FailureCode as _, InvalidCause, InvalidFailure, Located,
+    DecodeCause, Expected, FailureCode as _, InvalidCause, InvalidFailure, Located, Projection,
     ProtocolData, ProtocolFailure, Reason, ValueShape,
 };
 use ral_core::shell::runtime::{Break, CommandAt, Mooring, Settled};
@@ -66,7 +66,7 @@ pub fn builtin_ed_get(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> 
 
 // ─── State write ─────────────────────────────────────────────────────────────
 
-fn invalid(operation: &str, path: Vec<DataStep>, cause: impl Into<InvalidCause>) -> Error {
+fn invalid(operation: &str, path: Vec<Projection>, cause: impl Into<InvalidCause>) -> Error {
     Error::new(Reason::Invalid(Box::new(InvalidFailure::located(
         operation.into(),
         Located {
@@ -76,7 +76,7 @@ fn invalid(operation: &str, path: Vec<DataStep>, cause: impl Into<InvalidCause>)
     ))))
 }
 
-fn shape(operation: &str, path: Vec<DataStep>, value: &Value, expected: Expected) -> Error {
+fn shape(operation: &str, path: Vec<Projection>, value: &Value, expected: Expected) -> Error {
     invalid(
         operation,
         path,
@@ -91,7 +91,7 @@ fn shape(operation: &str, path: Vec<DataStep>, value: &Value, expected: Expected
 fn set_op(arg: &Value) -> Settled<EditorOp> {
     let map = arg.as_map("_ed-set")?;
     let choice = |key: &str| {
-        let path = vec![DataStep::Field(key.into())];
+        let path = vec![Projection::Field(key.into())];
         let Some(value) = map.get(key) else {
             return Err(invalid(
                 "_ed-set",
@@ -141,8 +141,8 @@ fn set_op(arg: &Value) -> Settled<EditorOp> {
             _ => Err(shape(
                 "_ed-set",
                 vec![
-                    DataStep::Field("text".into()),
-                    DataStep::Payload("set".into()),
+                    Projection::Field("text".into()),
+                    Projection::Payload("set".into()),
                 ],
                 v,
                 Expected::Shape(ValueShape::String),
@@ -155,8 +155,8 @@ fn set_op(arg: &Value) -> Settled<EditorOp> {
             _ => Err(shape(
                 "_ed-set",
                 vec![
-                    DataStep::Field("cursor".into()),
-                    DataStep::Payload("set".into()),
+                    Projection::Field("cursor".into()),
+                    Projection::Payload("set".into()),
                 ],
                 v,
                 Expected::Shape(ValueShape::Int),
@@ -276,7 +276,7 @@ pub fn builtin_ed_history(args: &[Value], mooring: &Mooring, shell: &mut Shell) 
         _ => {
             return Err(shape(
                 "_ed-history",
-                vec![DataStep::Index(1_usize.into())],
+                vec![Projection::Index(1_usize.into())],
                 &args[1],
                 Expected::Shape(ValueShape::Int),
             )
@@ -381,7 +381,10 @@ fn highlight_req(index: usize, v: &Value) -> Settled<HighlightReq> {
         View::Int(n) => Ok(offset(n)),
         _ => Err(shape(
             "_ed-highlight",
-            vec![DataStep::Index(index.into()), DataStep::Field(field.into())],
+            vec![
+                Projection::Index(index.into()),
+                Projection::Field(field.into()),
+            ],
             v,
             Expected::Shape(ValueShape::Int),
         )),
@@ -389,7 +392,7 @@ fn highlight_req(index: usize, v: &Value) -> Settled<HighlightReq> {
     let View::Map(m) = v.view() else {
         return Err(shape(
             "_ed-highlight",
-            vec![DataStep::Index(index.into())],
+            vec![Projection::Index(index.into())],
             v,
             Expected::Shape(ValueShape::Map),
         )
@@ -644,14 +647,14 @@ mod tests {
         assert_eq!(boundaries, ["_ed-state"]);
     }
 
-    /// A desk keeping the plugin's cell: it answers `StateGet` with what an
+    /// An enquiry handler for the plugin's cell: it answers `StateGet` with what an
     /// earlier session stored and counts every request it is asked.
     struct Cell {
         stored: FOValue,
         asked: std::sync::atomic::AtomicUsize,
     }
 
-    impl ral_core::shell::runtime::EnquiryDesk for Cell {
+    impl ral_core::shell::runtime::EnquiryHandler for Cell {
         fn enquire(
             &self,
             req: FOValue,
@@ -682,7 +685,7 @@ mod tests {
             ral_core::Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
         shell.set_interactive(true);
         let report = shell.run(ral_core::shell::run::RunRequest {
-            desk: Some(cell.clone()),
+            enquiry: Some(cell.clone()),
             ..ral_core::shell::run::RunRequest::from(run)
         });
         let ral_core::shell::run::RunReport::Ran { ending, .. } = report else {
@@ -710,7 +713,10 @@ mod tests {
             panic!("expected admission failure")
         };
         assert_eq!(failure.operation, "_ed-state");
-        assert_eq!(failure.located.path, Vec::<ral_core::fact::DataStep>::new());
+        assert_eq!(
+            failure.located.path,
+            Vec::<ral_core::fact::Projection>::new()
+        );
         assert!(
             matches!(&failure.located.cause, InvalidCause::Admission(ral_core::fact::AdmissionFailure { pointer, cause: ral_core::fact::AdmissionCause::Decode(DecodeCause::Shape { found: ral_core::fact::Found::Text(preview), .. }) }) if pointer.is_empty() && preview.preview() == "stale" && !preview.truncated())
         );
@@ -748,7 +754,7 @@ mod tests {
     #[test]
     fn ed_state_non_data_refusal_attaches_hint() {
         struct EmptyCell;
-        impl ral_core::shell::runtime::EnquiryDesk for EmptyCell {
+        impl ral_core::shell::runtime::EnquiryHandler for EmptyCell {
             fn enquire(
                 &self,
                 req: FOValue,
@@ -780,7 +786,7 @@ mod tests {
         runtime.install_builtins(&ENTRIES);
         let mut shell = Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
         let report = shell.run(ral_core::shell::run::RunRequest {
-            desk: Some(Arc::new(EmptyCell)),
+            enquiry: Some(Arc::new(EmptyCell)),
             ..ral_core::shell::run::RunRequest::from(line_run(
                 "_ed-state-test { return 1 } { |f| return $f }",
             ))
@@ -857,8 +863,8 @@ mod tests {
     }
     #[test]
     fn editor_answer_decoding_and_existing_refusals_stay_distinct() {
-        struct Desk(Settled<FOValue>);
-        impl ral_core::shell::runtime::EnquiryDesk for Desk {
+        struct FixedAnswer(Settled<FOValue>);
+        impl ral_core::shell::runtime::EnquiryHandler for FixedAnswer {
             fn enquire(&self, _: FOValue, _: &ral_core::process::Scope) -> Settled<FOValue> {
                 self.0.clone()
             }
@@ -870,7 +876,7 @@ mod tests {
                 Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
             let ral_core::shell::run::RunReport::Ran { ending, .. } =
                 shell.run(ral_core::shell::run::RunRequest {
-                    desk: Some(Arc::new(Desk(answer))),
+                    enquiry: Some(Arc::new(FixedAnswer(answer))),
                     ..ral_core::shell::run::RunRequest::from(line_run("_ed-parse"))
                 })
             else {
@@ -894,7 +900,7 @@ mod tests {
         assert_eq!(error.hints(), []);
         assert!(error.context().is_none());
         let original = Error::new(Reason::State(Box::new(
-            ral_core::fact::StateFailure::NoDesk,
+            ral_core::fact::StateFailure::NoEnquiryHandler,
         )))
         .with_context("host transaction")
         .with_hints(["first", "second"]);
@@ -922,8 +928,8 @@ mod tests {
         assert_eq!(
             failure.located.path,
             vec![
-                DataStep::Field("cursor".into()),
-                DataStep::Payload("set".into())
+                Projection::Field("cursor".into()),
+                Projection::Payload("set".into())
             ]
         );
         assert_eq!(
@@ -943,8 +949,8 @@ mod tests {
         assert_eq!(
             failure.located.path,
             vec![
-                DataStep::Index(2_usize.into()),
-                DataStep::Field("end".into())
+                Projection::Index(2_usize.into()),
+                Projection::Field("end".into())
             ]
         );
         assert_eq!(

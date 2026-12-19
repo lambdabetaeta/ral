@@ -63,7 +63,7 @@ pub(super) fn image(
         .environment(wire.env)
         .map_err(|error| error.field("env"))?;
     wire.env.map_or(Ok(()), |root| schemed(&wire.rows, root))?;
-    let context = wire
+    let dynamic_env = wire
         .context
         .validate()
         .map_err(|error| error.field("context"))?;
@@ -77,16 +77,16 @@ pub(super) fn image(
                 .map_err(|error| error.index(index.into()).field("handlers"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let mut context = context.map_handlers(|()| handlers);
-    if wire.terms.ceiling_len > context.grants.len() {
+    let mut dynamic_env = dynamic_env.map_handlers(|()| handlers);
+    if wire.terms.ceiling_len > dynamic_env.grants.len() {
         return Err(DecodeFailure::new(DecodeCause::CeilingOverrun {
             ceiling_len: wire.terms.ceiling_len.into(),
-            grants: context.grants.len().into(),
+            grants: dynamic_env.grants.len().into(),
         })
         .field("ceiling_len")
         .field("terms"));
     }
-    context.grants.rehold();
+    dynamic_env.grants.rehold();
     let grant = wire
         .grant
         .validate()
@@ -94,7 +94,7 @@ pub(super) fn image(
     Ok((
         Image {
             env,
-            context,
+            dynamic_env,
             sources: wire.sources,
             terms: wire.terms,
             fixings: wire.fixings,

@@ -1,7 +1,7 @@
 ---
-verified_at_commit: a31af0f9
-verified_at_date: 2026-12-18
-anchors: [Scope::poll, ScopeNode::cancel, DurableRoot, CancelCause, ScopeId, POLL_SLICE, Shell::poll, Shell::shield, final_poll, Break::stopped, grace_signal, WaitOutcome::cancelled_by]
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
+anchors: [Scope::poll, ScopeNode::cancel, SessionScope, CancelCause, ScopeId, POLL_SLICE, Shell::poll, Shell::shield, final_poll, Break::stopped, signal_before_kill, WaitOutcome::cancelled_by]
 ---
 
 # Cancellation
@@ -32,11 +32,11 @@ The causes escalate in one order, `CancelCause`:
 
 ### Where nodes are minted and who writes them
 
-Every node descends from a session's `DurableRoot`, which hands out no node of its own. Each minting point is a frame or a base.
+Every node descends from a session's `SessionScope`, which hands out no node of its own. Each minting point is a frame or a base.
 
 - The session anchor is the root's one child, minted at construction; a run's frame nests under it, so cancelling a run never reaches a session worker while cancelling the root reaches both.
 - A host's dispatch scope hangs under the anchor, and a run's node under the frame it displaces, so a nested run observes what encloses it: its outer run's interrupt and its outer run's wall.
-- A worker's node hangs under its shell's cradle: the session root for a run outside any gather, else the gather's entry scope. A loose worker is therefore off every run's chain, and a foreground cancel never reaches it.
+- A worker's node hangs under its `WorkerParent` scope: the session root for a run outside any gather, else the gather's entry scope. A loose worker is therefore off every run's chain, and a foreground cancel never reaches it.
 - A pipeline mints one node per thread stage under the *current* scope, so a pipeline inside a cleanup is masked with it.
 - A guard's acquisition and release each mint a shield, a view nothing writes.
 
@@ -48,7 +48,7 @@ A gather is a scope over its births. On return it closes enrolment and joins eac
 
 - **`Scope`** reads (`poll`, `cause`, `child`, `shielded`) and has no write.
 - **`ScopeNode`** writes (`cancel`) and derefs to its view.
-- **`DurableRoot`** is minted once per `Shell`, and exarch holds one per fleet. In exarch an agent's life `ScopeNode` is bound only to its log recorder's `Fatal<Unavailable>` (`Emitter::bind`), never to its engine transport's `Fatal<Severed>`: transport severance stops the wire engine's own runs on EOF and unblocks in-flight wire calls, while leaving the host's provider stream, helpers and schedules untouched so the owner can replace the engine at its next touch ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
+- **`SessionScope`** is minted once per `Shell`, and exarch holds one per fleet. In exarch an agent's life `ScopeNode` is bound only to its log recorder's `FirstFailure<Unavailable>` (`Emitter::bind`), never to its engine transport's `FirstFailure<Disconnect>`: a disconnect stops the wire engine's own runs on EOF and unblocks in-flight wire calls, while leaving the host's provider stream, helpers and schedules untouched so the owner can replace the engine at its next touch ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
 
 The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; writes aim at it: the key a terminal tenant heard, a stage's group membership, a `cancel`. The current scope is a descendant swapped by frames and lives on `Shell::scope`, a `Scope`; reads consult it: `poll`, every sliced wait, a child's attribution, the collector's loop. At a base they coincide; inside acquisition or release the scope is a shield under the node. A write never aims at the current scope.
 
@@ -69,7 +69,7 @@ Returning a value is not a poll boundary: delivering a returned value to a frame
 
 - The operations are a pipe write and read, a child's wait and its pumps' drain, the collector's receive, the enquiry park, and the `await`, `race` and `first-settled` sweep. The sweep polls the caller's scope before inspecting any handle, so a pending cancellation is never lost to an already-ready worker.
 - The slice is a sampling period, not a bound: the latency to a stop is the slice plus the step in progress plus the scheduler.
-- **Teardown waits read no scope**, since the waiter's own may be what was cancelled. `wait_ended(deadline, ended)` re-reads a witness each slice: a brood's drain and `race`'s losers wait on published handles; the registry's `cancel_all` waits on live-thread tickets, which outlive the handle's publish.
+- **Teardown waits read no scope**, since the waiter's own may be what was cancelled. `wait_ended(deadline, ended)` re-reads a witness each slice: a worker group and `race`'s losers wait on published handles; the registry's `cancel_all` waits on live-thread tickets, which outlive the handle's publish.
 - On Windows a pipe cannot be waited on with a timeout, so a blocked thread stage or pump is interrupted (`CancelSynchronousIo`) and the aborted call re-reads its scope. An aborted read took nothing and is retried; an aborted write may have delivered an unknown prefix, so it is never retried: under the scope's cause it is that stop, under a shield an error naming the unknown delivery. Any scoped read, `ask`'s terminal read included, ends on Windows only when something interrupts it.
 
 A computation that reaches neither a step nor a slice, a tight Rust loop inside one builtin or a host wait outside the sliced rule (a stopped tty, an inherited terminal stdin, a file read), is not interruptible by this path: the contract is cooperative.
@@ -92,7 +92,7 @@ A computation that reaches neither a step nor a slice, a tight Rust loop inside 
 
 ## External children: teardown by cause
 
-The process-wide reaper posts a child's exit onto its collector's channel, a lone command's included; the collector receives a slice at a time, reading the current scope between slices. A cause in force starts the teardown, and the grace wait inside it is sliced too, ending at once under `Aborted`. `grace_signal(cause)` is the one table that directs it:
+The process-wide reaper posts a child's exit onto its collector's channel, a lone command's included; the collector receives a slice at a time, reading the current scope between slices. A cause in force starts the teardown, and the grace wait inside it is sliced too, ending at once under `Aborted`. `signal_before_kill(cause)` determines whether teardown first delivers a signal and waits:
 
 - **`Interrupted`** opens with SIGINT, waits `TEARDOWN_GRACE` (500 ms), then kills the group (or, ungrouped, the pid): a child that traps SIGINT still dies, with its grandchildren.
 - **`Cancelled`, `TimedOut`, `Terminated`** open with SIGTERM, with the same grace and kill; a `Terminated` hands the tree the very signal the supervisor sent ral.
@@ -105,13 +105,13 @@ A collector signals only the group it owns and addresses every other child by pi
 
 A child's death passes through `command::ending`, which asks `WaitOutcome::cancelled_by(cause)` whether it was a cancellation; if so `Break::cancelled` makes it a stop carrying the join of the current scope, exactly as a poll point does, and otherwise it is the child's own failure. `cause` is the strongest in force on the current scope when the death is observed, not only what ral sent: under a shield a key the tenant heard is no cause, and the death is a failure. A death is a cancellation only by a signal of a cause in force; with no cause in force every death is the child's own ([[invariants/a-death-is-a-cancellation-only-by-its-causes-signal|a-death-is-a-cancellation-only-by-its-causes-signal]]).
 
-**Only a terminal ral lent can report a key pressed on it** ([[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]]). While lent, the key reaches the tenant's group and never ral, so the loan hears it back and strikes it on the node it was lent for, `Mooring::home`, as it hears:
+**A terminal signal can cancel the run through a foreground loan** ([[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]]). The terminal signals the foreground group. Its report lets the `TerminalGuard` raise the cause on `Mooring::home`:
 
 - a lone command is heard when the terminal is reclaimed, the instant the command is dead and before its pumps are joined ([[invariants/the-terminal-returns-before-the-pumps|the-terminal-returns-before-the-pumps]]); its collector then reads the current scope once, so Ctrl-C ends the command stopped with `Interrupted`, unless a shield masks it, when the death is the command's own `signaled 2` failure and the stop follows at the cleanup's first poll after the grace;
-- a pipeline's loan is held by its collector: the anchor reports each signal it swallowed as `Event::Heard`, which strikes the node, and the teardown follows from the scope read at the next slice, which lets a shield hold it off;
+- a pipeline's loan is held by its collector: the anchor reports each terminal signal as `Event::Heard`, which raises the cause, and the teardown follows from the scope read at the next slice, which lets a shield hold it off;
 - an external inside a stage body is the one case the loan cannot settle: its collector reads the scope as the reaper posts its death, racing the strike. If it loses, the stage reads `signaled 2`, a failure ranking under the stop the run's own poll then raises, so the run stops either way.
 
-Without a loan (exarch, a capture without explicit access, a stage thread, a worker's pipeline) a heard signal is inert, so `try` stays total over everything else a child can do, a child that kills itself with SIGINT included. On Windows ral already hears Ctrl-C itself, so no loan attributes a key and a Windows teardown ends every process it kills with one fixed exit code.
+Without a foreground loan (exarch, a capture without explicit access, a stage thread, a worker's pipeline), a reported signal raises no new cause. A child's self-inflicted SIGINT is then a failure unless there is already a matching cause in force. On Windows ral already hears Ctrl-C itself, so no loan attributes a key and a Windows teardown ends every process it kills with one fixed exit code.
 
 ## See also
 

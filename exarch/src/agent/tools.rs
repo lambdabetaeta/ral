@@ -3,7 +3,7 @@
 //!
 //! Everything else the model reaches — spawning a sub-agent, messaging one,
 //! scheduling a wakeup, replying — is an ordinary ral builtin in
-//! `shell_eval/builtins/harness.rs`, answered by [`crate::agent::desk`].
+//! `shell_eval/builtins/harness.rs`, answered by [`crate::agent::enquiry`].
 
 use crate::agent::Agent;
 use crate::bus::Emitter;

@@ -1,10 +1,6 @@
-//! A grant as written: the first-order record a profile states or one host
-//! hands another.
-//!
-//! Where it lands it is frozen ([`Grant::freeze`]); a layer shows itself as
-//! one ([`LayerValue`]), which ral's value printer prints.
+//! First-order grant syntax and the stages of a grant.
 
-use super::freeze::{Anchor, Place, Selector};
+use super::freeze::{PathBase, Selector, WrittenPath};
 use crate::authority::policy::{EditorVerb, ExecRules, FsLayer, Gpu, Net, ShellVerb};
 use crate::data::FOValue;
 use crate::data::datum::{
@@ -23,9 +19,9 @@ pub enum Target {
     /// A bare command name: `` `name git ``.
     Name(String),
     /// One program.
-    File(Place),
+    File(WrittenPath),
     /// Every program beneath a directory: `` `dir `absolute /opt/bin ``.
-    Dir(Place),
+    Dir(WrittenPath),
     /// Every program beneath the directories a selector names: `` `dir `path ``.
     Select(Selector),
 }
@@ -40,9 +36,9 @@ pub struct ExecTable {
 /// `fs: [read: [...], write: [...], deny: [...]]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FsTable {
-    pub read: Vec<Place>,
-    pub write: Vec<Place>,
-    pub deny: Vec<Place>,
+    pub read: Vec<WrittenPath>,
+    pub write: Vec<WrittenPath>,
+    pub deny: Vec<WrittenPath>,
 }
 
 /// The stage of a grant's two axes that name paths.
@@ -51,7 +47,7 @@ pub trait Stage {
     type Fs: Clone + Debug + Eq + Datum;
 }
 
-/// A grant as written: places and selectors, spellings not yet walked.
+/// A grant as written, with unresolved paths and selectors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Written {}
 
@@ -62,11 +58,8 @@ impl Stage for Written {
 
 /// A grant resolved.
 ///
-/// Every spelling was walked where it was frozen, so what it holds are
-/// positions and the objects its exclusions name.  Its exec and fs axes
-/// ([`ExecRules`], [`FsLayer`]) are built only by resolution or decoding.  It
-/// crosses a wire as its traces, unheld, for `rehold` to take hold of again on
-/// the receiving host.
+/// Allowances name resolved positions; exclusions also retain object evidence.
+/// Decoding preserves the traces; `rehold` reacquires their handles.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolved {}
 
@@ -156,25 +149,20 @@ impl<S: Stage> Grant<S> {
     }
 }
 
-/// A layer as data, decode's inverse on the host that decoded it.
-///
-/// The grant that freezes to it, then, where the layer runs every program,
-/// which no grant spells, the fragment that extends that grant to it:
-/// `grant.freeze(..) ◁ fragment.fragment(..)`.
+/// Resolving `grant` and extending it by the resolved `extension`, if present,
+/// recovers the layer on the same host.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LayerValue {
+pub struct ExtendedGrant {
     pub grant: Grant,
-    pub fragment: Option<Grant>,
+    pub extension: Option<Grant>,
 }
 
-record!(LayerValue {
+record!(ExtendedGrant {
     grant: "grant",
-    fragment: "fragment",
+    extension: "extension",
 });
 
-/// As `grant` writes it, or, where no grant spells it, its grant extended by
-/// its fragment.
-impl std::fmt::Display for LayerValue {
+impl std::fmt::Display for ExtendedGrant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // `grant`'s bracket is the form's: the empty grant is `[]`.
         let grant = match self.grant.clone().encode() {
@@ -182,9 +170,9 @@ impl std::fmt::Display for LayerValue {
             grant => printed(&grant),
         };
         write!(f, "grant {grant}")?;
-        match &self.fragment {
+        match &self.extension {
             None => Ok(()),
-            Some(fragment) => write!(f, " extended by {}", printed(&fragment.clone().encode())),
+            Some(extension) => write!(f, " extended by {}", printed(&extension.clone().encode())),
         }
     }
 }
@@ -214,9 +202,8 @@ impl std::fmt::Display for Target {
 impl Target {
     /// Every tag a target is written with.
     fn tags() -> Vec<String> {
-        let places = Anchor::tags();
         std::iter::once("name".to_owned())
-            .chain(places)
+            .chain(PathBase::tags())
             .chain(["dir".to_owned()])
             .collect()
     }
@@ -226,8 +213,8 @@ impl Datum for Target {
     fn encode(self) -> FOValue {
         match self {
             Self::Name(name) => tag("name", Some(name.encode())),
-            Self::File(place) => place.encode(),
-            Self::Dir(place) => tag("dir", Some(place.encode())),
+            Self::File(path) => path.encode(),
+            Self::Dir(path) => tag("dir", Some(path.encode())),
             Self::Select(selector) => tag("dir", Some(selector.encode())),
         }
     }
@@ -238,19 +225,18 @@ impl Datum for Target {
         match label {
             "name" => payload(label, rest).map(Self::Name),
             "dir" => decode_dir(carried(label, rest)?).map_err(|why| why.payload(label)),
-            _ if Anchor::of_tag(label).is_some() => Place::decode(v).map(Self::File),
+            _ if PathBase::of_tag(label).is_some() => WrittenPath::decode(v).map(Self::File),
             _ => Err(unknown_tag(label, &tags)),
         }
     }
 }
 
-/// `dir`'s payload: a place or a selector.
 fn decode_dir(v: &FOValue) -> Result<Target, DecodeFailure> {
     let selectors = Selector::names().map(str::to_owned);
-    let tags: Vec<_> = Anchor::tags().into_iter().chain(selectors).collect();
+    let tags: Vec<_> = PathBase::tags().into_iter().chain(selectors).collect();
     let (label, _) = tagged(v, &tags)?;
-    match (Anchor::of_tag(label), label.parse::<Selector>()) {
-        (Some(_), _) => Place::decode(v).map(Target::Dir),
+    match (PathBase::of_tag(label), label.parse::<Selector>()) {
+        (Some(_), _) => WrittenPath::decode(v).map(Target::Dir),
         (None, Ok(_)) => Selector::decode(v).map(Target::Select),
         (None, Err(_)) => Err(unknown_tag(label, &tags)),
     }
@@ -313,29 +299,27 @@ impl Datum for FsTable {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::freeze::FreezeCtx;
+    use crate::authority::grant::freeze::GrantResolver;
     use crate::authority::grant::toolchains::Toolchain;
     use crate::authority::policy::{EditorVerb, Flag, FsOp, Gpu, Net, ShellVerb};
     use crate::environ::EnvVars;
     use crate::test_helper::Tree;
     use strum::VariantArray;
 
-    /// Every axis a grant writes is read back, and anchored places resolve
-    /// against the freezing host's own anchor.
     #[test]
     fn every_axis_written_is_read() {
         let tmp = tempfile::tempdir().unwrap();
         let tree = Tree::lay(tmp.path(), ["/work/", "/bin/tool"]);
         let cwd = crate::path::CwdPath::new(tree.path("/work")).unwrap();
-        let ctx = FreezeCtx::at(EnvVars::new(), cwd);
-        let tool = Anchor::Absolute.place(tree.at("/bin/tool"));
+        let resolver = GrantResolver::at(EnvVars::new(), cwd);
+        let tool = PathBase::Absolute.path(tree.at("/bin/tool"));
         let written = Grant {
             exec: Some(ExecTable {
                 allow: vec![Target::File(tool), Target::Name("ral-no-such-tool".into())],
-                deny: vec![Target::Dir(Anchor::Cwd.place("."))],
+                deny: vec![Target::Dir(PathBase::Cwd.path("."))],
             }),
             fs: Some(FsTable {
-                read: vec![Anchor::Cwd.place(".")],
+                read: vec![PathBase::Cwd.path(".")],
                 ..FsTable::default()
             }),
             net: Some(Net::Offline),
@@ -345,7 +329,7 @@ mod tests {
         };
         let read = Grant::decode(&written.clone().encode()).unwrap();
         assert_eq!(read, written);
-        let layer = read.freeze("test", &ctx).unwrap();
+        let layer = read.resolve("test", &resolver).unwrap();
         let exec = layer.exec().expect("an exec axis");
         assert_eq!((exec.0.allows().count(), exec.0.denies().count()), (1, 1));
         let fs = layer.fs().expect("an fs axis");
@@ -358,12 +342,10 @@ mod tests {
         assert!(!stack.permits(Flag::Shell(ShellVerb::Chdir)));
     }
 
-    /// Programs, directories and, on Unix, a link, under one root, and an
-    /// anchor in it: `cwd`, `home` and `scratch` there, the `PATH` its `bin`.
     struct Host {
         _tmp: tempfile::TempDir,
         tree: Tree,
-        ctx: FreezeCtx,
+        resolver: GrantResolver,
     }
 
     impl Host {
@@ -386,28 +368,28 @@ mod tests {
             let (home, path) = (tree.at("/home"), tree.at("/bin"));
             let env = [("HOME", home.as_str()), ("PATH", path.as_str())];
             let cwd = crate::path::CwdPath::new(tree.path("/work")).unwrap();
-            let ctx = FreezeCtx::at(EnvVars::from_pairs(env).unwrap(), cwd)
+            let resolver = GrantResolver::at(EnvVars::from_pairs(env).unwrap(), cwd)
                 .with_scratch(Some(tree.at("/scratch")));
             Self {
                 _tmp: tmp,
                 tree,
-                ctx,
+                resolver,
             }
         }
 
-        /// Directories, the root first, which no exclusion names.
-        fn dirs(&self) -> Vec<Place> {
-            let absolute = |p: &str| Anchor::Absolute.place(self.tree.at(p));
+        /// The root is first so exclusions can skip it.
+        fn dirs(&self) -> Vec<WrittenPath> {
+            let absolute = |p: &str| PathBase::Absolute.path(self.tree.at(p));
             let mut dirs = vec![
-                Anchor::Absolute.place("/"),
+                PathBase::Absolute.path("/"),
                 absolute("/opt"),
                 absolute("/opt/sub"),
                 absolute("/WORK"),
                 absolute("/absent/dir"),
-                Anchor::Cwd.place("."),
-                Anchor::Cwd.place("src"),
-                Anchor::Home.place("."),
-                Anchor::Scratch.place("."),
+                PathBase::Cwd.path("."),
+                PathBase::Cwd.path("src"),
+                PathBase::Home.path("."),
+                PathBase::Scratch.path("."),
             ];
             if cfg!(unix) {
                 dirs.push(absolute("/link"));
@@ -415,46 +397,46 @@ mod tests {
             dirs
         }
 
-        fn files(&self) -> Vec<Place> {
+        fn files(&self) -> Vec<WrittenPath> {
             let tool = format!("/bin/tool{}", std::env::consts::EXE_SUFFIX);
             vec![
-                Anchor::Absolute.place(self.tree.at(&tool)),
-                Anchor::Absolute.place(self.tree.at("/work/absent")),
-                Anchor::Cwd.place("notes"),
+                PathBase::Absolute.path(self.tree.at(&tool)),
+                PathBase::Absolute.path(self.tree.at("/work/absent")),
+                PathBase::Cwd.path("notes"),
             ]
         }
 
-        fn freeze(&self, grant: &Grant) -> Grant<Resolved> {
+        fn resolve(&self, grant: &Grant) -> Grant<Resolved> {
             grant
-                .freeze("property", &self.ctx)
-                .unwrap_or_else(|e| panic!("{grant:?} freezes: {e}"))
+                .resolve("property", &self.resolver)
+                .unwrap_or_else(|e| panic!("resolving {grant:?}: {e}"))
         }
 
-        /// `value`, read as a grant and frozen.
         fn decode(&self, value: &FOValue) -> Grant<Resolved> {
             let grant = Grant::decode(value).unwrap_or_else(|e| panic!("{value:?} decodes: {e}"));
-            self.freeze(&grant)
+            self.resolve(&grant)
         }
 
-        /// What `value` is the value of: its grant, extended by its fragment.
-        fn rebuilt(&self, value: &LayerValue) -> Grant<Resolved> {
-            let grant = self.freeze(&value.grant);
-            match &value.fragment {
+        fn rebuilt(&self, written: &ExtendedGrant) -> Grant<Resolved> {
+            let grant = self.resolve(&written.grant);
+            match &written.extension {
                 None => grant,
-                Some(fragment) => grant.extend(fragment.fragment("property", &self.ctx).unwrap()),
+                Some(extension) => grant.extend(
+                    extension
+                        .resolve_extension("property", &self.resolver)
+                        .unwrap(),
+                ),
             }
         }
 
-        /// A grant drawn from this host's places, names and selectors, a
-        /// name spelled apart from its folded key among them.
         fn grant(&self, rng: &mut fastrand::Rng) -> Grant {
             let some = |rng: &mut fastrand::Rng| rng.usize(..3) != 0;
-            let draw = |rng: &mut fastrand::Rng, items: Vec<Place>| -> Vec<Place> {
+            let draw = |rng: &mut fastrand::Rng, items: Vec<WrittenPath>| -> Vec<WrittenPath> {
                 items.into_iter().filter(|_| rng.usize(..3) == 0).collect()
             };
             let (dirs, files) = (self.dirs(), self.files());
             let unrooted = || dirs[1..].iter().chain(&files).cloned().collect::<Vec<_>>();
-            let targets = |rng: &mut fastrand::Rng, dirs: &[Place]| {
+            let targets = |rng: &mut fastrand::Rng, dirs: &[WrittenPath]| {
                 let names = ["tool", "Tool", "OTHER", "ls", "ral-no-such-tool"];
                 let names = names.into_iter().filter(|_| rng.usize(..3) == 0);
                 let names: Vec<_> = names.map(|n| Target::Name(n.into())).collect();
@@ -520,33 +502,35 @@ mod tests {
         }
     }
 
-    /// `decode(value(l)) == l` for every decoded layer `l`, and for every
-    /// extension of one by a decoded fragment: an anchored place is read
-    /// back as the absolute spelling it froze to, on the host that froze it.
-    /// A list the encoder leaves out decodes as the empty list it stands for.
     #[test]
-    fn a_layers_value_decodes_back_to_it() {
+    fn a_layer_resolves_back_from_its_written_form() {
         let host = Host::new();
         let mut rng = fastrand::Rng::with_seed(0x6772_616e);
         for _ in 0..200 {
             let (base, extension) = (host.grant(&mut rng), host.grant(&mut rng));
-            let layer = host.freeze(&base);
+            let layer = host.resolve(&base);
             let omitted = "a list left out is read as an empty one";
             assert_eq!(
                 host.decode(&explicit(&base.clone().encode())),
                 layer,
                 "{omitted}"
             );
-            let value = layer.value();
-            assert_eq!(value.fragment, None, "a decoded layer is a grant: {base:?}");
-            assert_eq!(host.rebuilt(&value), layer, "{base:?}");
-            let grant = explicit(&value.grant.encode());
+            let written = layer.written();
+            assert_eq!(
+                written.extension, None,
+                "a decoded layer is a grant: {base:?}"
+            );
+            assert_eq!(host.rebuilt(&written), layer, "{base:?}");
+            let grant = explicit(&written.grant.encode());
             assert_eq!(host.decode(&grant), layer, "{omitted}");
 
-            let fragment = extension.fragment("property", &host.ctx).unwrap();
-            let extended = layer.extend(fragment);
+            let extended = layer.extend(
+                extension
+                    .resolve_extension("property", &host.resolver)
+                    .unwrap(),
+            );
             assert_eq!(
-                host.rebuilt(&extended.value()),
+                host.rebuilt(&extended.written()),
                 extended,
                 "{base:?} extended by {extension:?}"
             );
@@ -565,16 +549,15 @@ mod tests {
         }
     }
 
-    /// Every program has no grant spelling: an extension of an omitted exec
-    /// shows as the grant of the rest, extended by the fragment as written.
     #[test]
-    fn every_program_shows_as_the_fragment_that_extends_to_it() {
+    fn an_exec_axis_admitting_every_program_is_written_as_an_extension() {
         let host = Host::new();
         let carve = |grant: &Grant| {
-            Grant::<Resolved>::root().extend(grant.fragment("carve", &host.ctx).unwrap())
+            Grant::<Resolved>::root()
+                .extend(grant.resolve_extension("carve", &host.resolver).unwrap())
         };
         let tool = format!("/bin/tool{}", std::env::consts::EXE_SUFFIX);
-        let tool = Anchor::Absolute.place(crate::path::shown(host.tree.path(&tool)));
+        let tool = PathBase::Absolute.path(crate::path::shown(host.tree.path(&tool)));
         let exec = Grant {
             exec: Some(ExecTable {
                 deny: vec![Target::File(tool)],
@@ -583,24 +566,24 @@ mod tests {
             ..Grant::default()
         };
         assert_eq!(
-            carve(&exec).value(),
-            LayerValue {
+            carve(&exec).written(),
+            ExtendedGrant {
                 grant: Grant::default(),
-                fragment: Some(exec),
+                extension: Some(exec),
             }
         );
         let reads = carve(&Grant {
             fs: Some(FsTable {
-                deny: vec![Anchor::Cwd.place("notes")],
+                deny: vec![PathBase::Cwd.path("notes")],
                 ..FsTable::default()
             }),
             ..Grant::default()
         });
         assert_eq!(
-            reads.value().fragment,
+            reads.written().extension,
             None,
-            "everywhere less a path is spelled"
+            "everywhere less a path is written as a plain grant"
         );
-        assert_eq!(host.rebuilt(&reads.value()), reads);
+        assert_eq!(host.rebuilt(&reads.written()), reads);
     }
 }

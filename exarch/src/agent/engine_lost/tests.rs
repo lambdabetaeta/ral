@@ -2,11 +2,11 @@
 //! death, and both things a debugger needs.
 
 use super::EngineLost;
-use ral_core::carrier::Severed;
+use ral_core::carrier::Disconnect;
 use ral_core::own::{OwnDir, TestDir};
 
-fn closed() -> Severed {
-    Severed::Closed(ral_core::fact::ConnectionClosed::Eof(
+fn closed() -> Disconnect {
+    Disconnect::Closed(ral_core::fact::ConnectionClosed::Eof(
         ral_core::fact::ProtocolPeer::Engine,
     ))
 }
@@ -65,7 +65,7 @@ fn the_logged_form_keeps_what_the_sentence_drops() {
     )))
     .with_hint("upgrade the engine");
     let lost = EngineLost::running(
-        &Severed::Refused(ral_core::protocol::WireError::of(&refused)),
+        &Disconnect::Refused(ral_core::protocol::WireError::of(&refused)),
         &run_dir(),
     );
     let logged = lost.logged();

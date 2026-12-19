@@ -67,13 +67,13 @@ impl WithinScope {
             handlers,
         } = self;
         let saved_env = env_overrides.map(|overrides| {
-            let saved = shell.context.env_overrides.clone();
-            shell.context.overlay_env(&overrides);
+            let saved = shell.dynamic_env.env_overrides.clone();
+            shell.dynamic_env.overlay_env(&overrides);
             saved
         });
         let saved_cwd = cwd.map(|dir| shell.enter_cwd(dir));
-        let handlers =
-            handlers.map(|(entries, catch_all)| shell.context.handlers.push(entries, catch_all));
+        let handlers = handlers
+            .map(|(entries, catch_all)| shell.dynamic_env.handlers.push(entries, catch_all));
         WithinUndo {
             saved_env,
             saved_cwd,
@@ -107,7 +107,7 @@ fn parse_dir(v: &Value, shell: &mut Shell) -> Settled<CwdPath> {
 
 /// The undo token `WithinScope::enter` returns: what to put back, and in
 /// what order, once `within`'s body has run.  Frames hold this, never a
-/// `Context` clone.
+/// `DynamicEnv` clone.
 pub(crate) struct WithinUndo {
     saved_env: Option<EnvVars>,
     /// The whole cell, so a `cd` in the body is undone with the entry.
@@ -119,13 +119,13 @@ impl WithinUndo {
     /// Undo in the reverse of install order: handlers, then cwd, then env.
     pub(crate) fn apply(self, shell: &mut Shell) {
         if let Some(handle) = self.handlers {
-            shell.context.handlers.remove_by_handle(handle);
+            shell.dynamic_env.handlers.remove_by_handle(handle);
         }
         if let Some(saved) = self.saved_cwd {
             shell.restore_cwd(saved);
         }
         if let Some(saved) = self.saved_env {
-            shell.context.env_overrides = saved;
+            shell.dynamic_env.env_overrides = saved;
         }
     }
 }
@@ -249,8 +249,8 @@ mod tests {
         );
     }
 
-    /// A panic mid-run rolls back to the checkpoint `Shell::enter` takes at
-    /// the top of the run: `env` and `context` (cwd included) read exactly as
+    /// A panic mid-run rolls back the checkpoint taken at run entry:
+    /// `env` and `dynamic_env` (cwd included) read exactly as
     /// they did before the run started, even though the panicking phrase's
     /// own `let` and `cd` ran first.  Only a panic restores this way — an
     /// ordinary error leaves whatever `let`s landed before it (`docs/SPEC.md` §5.6).
@@ -311,9 +311,7 @@ mod tests {
         );
     }
 
-    /// A builtin application is not an observation: `echo` is a base frame
-    /// and `length` a native, and neither leaves a `` `command `` behind.
-    /// Only the external does.
+    /// Neither argv nor value builtins produce `` `command `` observations.
     #[test]
     fn builtins_leave_no_command_observation() {
         let mut shell = crate::test_helper::core_shell();
@@ -328,7 +326,7 @@ mod tests {
         assert_eq!(command_argv0s(&report), ["/bin/echo"]);
     }
 
-    /// `audit { }`'s report envelope: a body that returned gives `` `ok ``,
+    /// The `audit { }` report: a body that returned gives `` `ok ``,
     /// over a flat `trail` naming the one command it ran.
     #[test]
     #[cfg(unix)]
@@ -389,7 +387,7 @@ mod tests {
     }
     #[test]
     fn within_input_failures_keep_field_paths_and_reserved_names() {
-        use crate::fact::{DataStep, Expected, ReservedVar, ValueShape};
+        use crate::fact::{Expected, Projection, ReservedVar, ValueShape};
         let failure = |value: Value| {
             let Err(Error {
                 reason: Reason::Invalid(f),
@@ -402,7 +400,7 @@ mod tests {
         };
         assert_eq!(
             failure(Value::int(1)).located.path,
-            vec![DataStep::Field("env".into())]
+            vec![Projection::Field("env".into())]
         );
         let entry = Value::int(3);
         let found = entry.found();
@@ -410,7 +408,10 @@ mod tests {
         assert_eq!(refused.operation, "within");
         assert_eq!(
             refused.located.path,
-            vec![DataStep::Field("env".into()), DataStep::Field("X".into())]
+            vec![
+                Projection::Field("env".into()),
+                Projection::Field("X".into())
+            ]
         );
         assert_eq!(
             refused.located.cause,
@@ -434,7 +435,7 @@ mod tests {
             panic!("empty directory")
         };
         assert!(
-            matches!(error.reason, Reason::Invalid(f) if f.located.path == [DataStep::Field("dir".into())] && f.located.cause == InvalidCause::EmptyPath)
+            matches!(error.reason, Reason::Invalid(f) if f.located.path == [Projection::Field("dir".into())] && f.located.cause == InvalidCause::EmptyPath)
         );
     }
 }

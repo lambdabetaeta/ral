@@ -1,11 +1,11 @@
 //! Typed record representations, separate from the log's byte envelope.
 
 use super::{
-    AgentId, BlockId, Card, Change, ChatMessage, ChildFailure, ChildStatus, Control, Display,
-    EditAuthority, Eviction, FOValue, Forensic, HelperFailure, ItemKind, JobId, Linked, Location,
-    Locus, NonEmpty, PathBuf, Pointer, Post, PostId, ProviderError, Range, Record, Role, Schedule,
-    Selected, Seq, Settlement, Severed, Span, SpanRow, Spent, Started, Sum, ToolResult, Transcript,
-    Tuning, TurnKind, TurnRow, Verdict, Via, Voice, WireError,
+    AgentId, BlockId, Card, Change, ChatMessage, ChildFailure, ChildStatus, Control, Disconnect,
+    Display, EditAuthority, Eviction, FOValue, Forensic, HelperFailure, ItemKind, JobId, Linked,
+    Location, Locus, NonEmpty, PathBuf, Pointer, Post, PostId, ProviderError, Range, Record, Role,
+    Schedule, Selected, Seq, Settlement, Span, SpanRow, Spent, Started, Sum, ToolResult,
+    Transcript, Tuning, TurnKind, TurnRow, Verdict, Via, Voice, WireError,
 };
 use crate::card::{Diff, Hunk, Row};
 use crate::failure::{
@@ -24,7 +24,7 @@ use ral_core::fact::{
     Count, CountRule, DecodeCause, DecodeFailure, Done, JsonEncodeCause, JsonEncodeFailure,
     JsonShape, WriteOutcome,
 };
-use ral_core::protocol::SealedGrants;
+use ral_core::protocol::RecordedGrants;
 use serde::Serialize;
 
 // Selected raw fields never invoke semantic serde validators.

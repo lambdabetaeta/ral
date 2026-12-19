@@ -3,13 +3,13 @@
 //! [`ThreadStage`] is the collector's handle onto the running thread.
 
 use super::collect::{SettleOnDrop, Slot, StageObservation};
-use super::launch::LaunchCx;
+use super::launch::PipelineLaunch;
 use super::route::{ByteIn, ByteOut, HeldEdge};
 use crate::io::{Io, Sink};
 use crate::ir::Comp;
 use crate::process::{CancelCause, POLL_SLICE, ScopeId, ScopeNode};
 #[cfg(test)]
-use crate::process::{DurableRoot, Scope};
+use crate::process::{Scope, SessionScope};
 use crate::shell::runtime::{Mooring, Settled};
 use std::sync::Arc;
 
@@ -57,7 +57,7 @@ impl ThreadStage {
     /// transition-table tests, and the scope it was built over.
     #[cfg(test)]
     pub(super) fn fake() -> (Self, Scope) {
-        let node = DurableRoot::default().child();
+        let node = SessionScope::default().child();
         let view = Scope::clone(&node);
         (
             Self {
@@ -94,15 +94,19 @@ pub(super) fn launch_thread_stage(
     stage: &Arc<Comp>,
     stdin: ByteIn,
     stdout: ByteOut,
-    cx: &LaunchCx<'_>,
+    pipeline: &PipelineLaunch<'_>,
     slot: Slot,
 ) -> Settled<(ThreadStage, Option<HeldEdge>)> {
-    let node = cx.shell.scope.child();
-    let stdin = super::launch::stage_stdin(stdin, cx.shell, &node, cx.input)?;
-    let mooring = Mooring::for_thread(cx.mooring, node.clone(), cx.mooring.surface.clone());
+    let node = pipeline.shell.scope.child();
+    let stdin = super::launch::stage_stdin(stdin, pipeline.shell, &node, pipeline.input)?;
+    let mooring = Mooring::for_thread(
+        pipeline.mooring,
+        node.clone(),
+        pipeline.mooring.surface.clone(),
+    );
 
     let (stdout, held) = match stdout {
-        ByteOut::Parent => (cx.shell.io.stdout.clone(), None),
+        ByteOut::Parent => (pipeline.shell.io.stdout.clone(), None),
         ByteOut::Downstream { writer, held } => (
             Sink::Pipe {
                 writer: Arc::new(writer),
@@ -116,16 +120,16 @@ pub(super) fn launch_thread_stage(
     let io = Io {
         stdin,
         stdout,
-        stderr: cx.shell.io.stderr.clone(),
+        stderr: pipeline.shell.io.stderr.clone(),
     };
-    let membership = cx.group.membership(&node);
+    let membership = pipeline.group.membership(&node);
 
-    let policy = cx.shell.local.audit.active_policy();
-    let env = cx.env.clone();
-    let eval = cx.eval;
+    let policy = pipeline.shell.local.audit.active_policy();
+    let env = pipeline.env.clone();
+    let eval = pipeline.eval;
     let comp = Arc::clone(stage);
 
-    let join = cx
+    let join = pipeline
         .shell
         .spawn_stage(mooring, io, membership, move |mooring, child| {
             // Armed by the thread it guards: a spawn that fails posts nothing.
@@ -219,7 +223,7 @@ mod tests {
             let env = shell.env.clone();
             let group = prepared_group();
             let mooring = Mooring::adrift();
-            let cx = LaunchCx {
+            let pipeline = PipelineLaunch {
                 mooring: &mooring,
                 shell: &mut shell,
                 env: &env,
@@ -244,7 +248,7 @@ mod tests {
                 &compile_one("echo unused"),
                 ByteIn::Parent,
                 ByteOut::Parent,
-                &cx,
+                &pipeline,
                 Slot { ix: 0, tx },
             )
             .expect("launch");
@@ -286,7 +290,7 @@ mod tests {
         let stage = compile_one("!{ let go = { |n| go $[$n + 1] }; go 0 }");
         let (reader, writer) = crate::process::cloexec_pipe().expect("route pipe");
         let mooring = Mooring::adrift();
-        let cx = LaunchCx {
+        let pipeline = PipelineLaunch {
             mooring: &mooring,
             shell: &mut shell,
             env: &env,
@@ -299,7 +303,7 @@ mod tests {
             &stage,
             ByteIn::Parent,
             downstream(writer, &reader),
-            &cx,
+            &pipeline,
             Slot { ix: 0, tx },
         )
         .expect("launch");
@@ -336,7 +340,7 @@ mod tests {
         let group = prepared_group();
         let (reader, writer) = crate::process::cloexec_pipe().expect("route pipe");
         let mooring = Mooring::adrift();
-        let cx = LaunchCx {
+        let pipeline = PipelineLaunch {
             mooring: &mooring,
             shell: &mut shell,
             env: &env,
@@ -352,7 +356,7 @@ mod tests {
             &compile_one("echo unused"),
             ByteIn::Parent,
             downstream(writer, &reader),
-            &cx,
+            &pipeline,
             Slot { ix: 0, tx },
         )
         .expect("launch");

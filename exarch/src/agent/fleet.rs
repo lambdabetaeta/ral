@@ -10,11 +10,11 @@ use crate::enquiry::check_name;
 use crate::failure::{AgentFailure, describe_invalid_agent_name};
 use crate::provider::{Bureau, Toolset, roles::Roles};
 use crate::record::AgentId;
-use ral_core::carrier::Severed;
+use ral_core::carrier::Disconnect;
 use ral_core::own::OwnDir;
 #[cfg(test)]
 use ral_core::own::TestDir;
-use ral_core::process::{DurableRoot, RootCause};
+use ral_core::process::{RootCause, SessionScope};
 use ral_core::sync::LockExt;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -56,7 +56,7 @@ pub(crate) struct Launch {
 pub(crate) struct Recipe {
     /// The system prompt, its scratch and grant placeholders unfilled.
     pub template: Arc<str>,
-    pub(crate) engine: ral_core::protocol::Recipe,
+    pub(crate) engine: ral_core::protocol::FreshSession,
 }
 
 impl Launch {
@@ -79,7 +79,7 @@ impl Launch {
         parent: Option<&AgentHandle>,
         returns: bool,
         fuel: u32,
-    ) -> Result<String, Severed> {
+    ) -> Result<String, Disconnect> {
         let own = crate::prompt::with_grant(
             &template.replace(crate::prompt::SCRATCH_PLACEHOLDER, &self.scratch),
             &engine.read(|t| t.grants())?,
@@ -122,7 +122,7 @@ impl Launch {
             scratch: Arc::from(""),
             recipe: Mutex::new(Recipe {
                 template: Arc::from(""),
-                engine: ral_core::protocol::Recipe::new(ral_core::path::EnginePath::Host(
+                engine: ral_core::protocol::FreshSession::new(ral_core::path::EnginePath::Host(
                     cwd.into_inner(),
                 )),
             }),
@@ -143,7 +143,7 @@ impl Launch {
 
 /// The fleet's root scope and its named agents: all a port may reach.
 pub(crate) struct Registry {
-    pub(crate) root: DurableRoot,
+    pub(crate) root: SessionScope,
     directory: Mutex<Directory>,
 }
 
@@ -187,7 +187,7 @@ impl Fleet {
     pub(crate) fn new(launch: Launch) -> Arc<Self> {
         Arc::new(Self {
             registry: Arc::new(Registry {
-                root: DurableRoot::default(),
+                root: SessionScope::default(),
                 directory: Mutex::default(),
             }),
             launch,

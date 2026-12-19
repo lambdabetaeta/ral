@@ -4,10 +4,10 @@
 //! [`landlock`](super::landlock) ruleset is built against it.
 
 use super::super::reexec::Pinned;
-use super::super::warrant::{Handoff, Slot};
+use super::super::warrant::{FdPlan, FdSlot};
 use super::super::{FsProjection, RenderedProjection, TOKEN};
-use super::host::HostEnvelope;
-use super::{Envelope, Options};
+use super::host::SandboxFeatures;
+use super::{Options, Wrapper};
 use crate::authority::policy::FsOp;
 use crate::fact::{
     BinaryRole, IoKind, IoLeaf, LaunchFailure, ParcelRole, PathIoLeaf, PinCause, PinFailure,
@@ -116,7 +116,7 @@ impl Bind {
 /// The binds, each with the slot its handle was lent at, and the denies
 /// [`Shown`] planned over them.
 pub(crate) struct Binds {
-    pub(super) lent: Vec<(Slot, Bind)>,
+    pub(super) lent: Vec<(FdSlot, Bind)>,
     pub(super) denies: Vec<Deny>,
 }
 
@@ -126,9 +126,9 @@ impl Binds {
     /// opened once, and each bind lends its own copy, bwrap closing a
     /// descriptor after the one mount it serves.
     pub(super) fn open(
-        env: &Envelope<'_>,
+        wrapper: &Wrapper<'_>,
         shown: Shown,
-        handoff: &mut Handoff,
+        fds: &mut FdPlan,
     ) -> Result<Self, LaunchFailure> {
         let Shown {
             binds: mut planned,
@@ -136,7 +136,7 @@ impl Binds {
             denies,
             ..
         } = shown;
-        if let Some(tree) = cgroup_tree(&env.host)
+        if let Some(tree) = cgroup_tree(&wrapper.host)
             && let (Some(object), Some((_, dest))) = (
                 object(&tree).map_err(LaunchFailure::Projection)?,
                 object(CGROUP).map_err(LaunchFailure::Projection)?,
@@ -163,17 +163,15 @@ impl Binds {
                     })
                 })?;
                 lent.push((
-                    handoff
-                        .lend(source, ParcelRole::Bind(bind.dest.as_str().to_owned()))
+                    fds.lend(source, ParcelRole::Bind(bind.dest.as_str().to_owned()))
                         .map_err(LaunchFailure::Parcel)?,
                     bind,
                 ));
             }
         }
-        for (bind, pin) in pinned([env.bwrap, env.trampoline])? {
+        for (bind, pin) in pinned([wrapper.bwrap, wrapper.trampoline])? {
             lent.push((
-                handoff
-                    .lend(pin, ParcelRole::Bind(bind.dest.as_str().to_owned()))
+                fds.lend(pin, ParcelRole::Bind(bind.dest.as_str().to_owned()))
                     .map_err(LaunchFailure::Parcel)?,
                 bind,
             ));
@@ -181,7 +179,7 @@ impl Binds {
         Ok(Self { lent, denies })
     }
 
-    pub(super) fn layer(&self, layer: Layer) -> impl Iterator<Item = &(Slot, Bind)> {
+    pub(super) fn layer(&self, layer: Layer) -> impl Iterator<Item = &(FdSlot, Bind)> {
         self.lent
             .iter()
             .filter(move |(_, bind)| bind.layer == layer)
@@ -441,7 +439,7 @@ pub(super) const CGROUP: &str = "/sys/fs/cgroup";
 /// Without the namespace the host's tree is the true one.  Over the
 /// projection's binds, so a grant reading `/sys` wholesale still gets the
 /// tree its `/proc` describes.
-fn cgroup_tree(host: &HostEnvelope) -> Option<String> {
+fn cgroup_tree(host: &SandboxFeatures) -> Option<String> {
     if host.private_cgroup {
         own_cgroup().map(|own| format!("{CGROUP}{own}"))
     } else {

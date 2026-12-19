@@ -15,9 +15,9 @@
 //! event sink) cannot be swept by a pure reducer call and are listed in
 //! `RESOURCE_BACKED` with their reason.
 //!
-//! The roster is `CORE_BUILTINS`, the manifest's value half: a reducer taking
+//! `CORE_BUILTINS` is the manifest's value half: a reducer taking
 //! its arguments is what a generated inhabitant can be applied to.  The argv
-//! half, `CORE_BASE_FRAMES`, is not swept here — each frame writes to a byte
+//! half, `CORE_ARGV_BUILTINS`, is not swept here — each argv builtin writes to a byte
 //! channel no pure call supplies, which is the same reason `RESOURCE_BACKED`
 //! exists — and is covered by `core/tests/integration/api/argv.rs`.
 
@@ -160,7 +160,7 @@ fn every_scheme_reducer_inhabits_its_return_type() {
 #[test]
 fn every_scheme_pairs_a_grade_with_one_value_type() {
     let table = crate::HostSurface::default().builtin_table();
-    let echo = table.get("echo").expect("the base frame `echo`");
+    let echo = table.get("echo").expect("the argv builtin `echo`");
     let rows = CORE_BUILTINS
         .iter()
         .chain(BOUNDARY_BUILTINS)
@@ -277,7 +277,7 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
 
 #[test]
 fn byte_list_validation_keeps_the_element_path() {
-    use crate::fact::{DataStep, InvalidCause, Reason};
+    use crate::fact::{InvalidCause, Projection, Reason};
     for (item, range) in [(Value::int(256), true), (Value::string("1"), false)] {
         let Err(Break::Error(error)) =
             super::util::as_byte_list(&Value::list(vec![Value::int(0), item]), "ints-to-bytes")
@@ -287,7 +287,7 @@ fn byte_list_validation_keeps_the_element_path() {
         let Reason::Invalid(failure) = error.reason else {
             panic!("invalid input")
         };
-        assert_eq!(failure.located.path, vec![DataStep::Index(1usize.into())]);
+        assert_eq!(failure.located.path, vec![Projection::Index(1usize.into())]);
         assert_eq!(
             matches!(failure.located.cause, InvalidCause::Range { .. }),
             range

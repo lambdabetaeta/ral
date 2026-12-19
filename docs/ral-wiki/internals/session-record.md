@@ -1,7 +1,7 @@
 ---
-verified_at_commit: a31af0f9
-verified_at_date: 2026-12-18
-anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, Fatal, Folds, Replay, Blocks::try_step, Delta, BLOCKS_WINDOW, Scrollback::commit, context::resume]
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
+anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, FirstFailure, Folds, Replay, Blocks::try_step, Delta, BLOCKS_WINDOW, Scrollback::commit, context::resume]
 ---
 
 # Session record: one seam, one log
@@ -27,7 +27,7 @@ anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, Fatal, Fo
 **Append publishes provisionally; a sync certifies a prefix; the first failure ends the life.**
 
 - **Append and publish are one critical section** ([[invariants/a-commit-is-published-under-its-append|a-commit-is-published-under-its-append]]). The publisher is attached, weak and replaceable, because the log outlives any one bus; with none attached a record is published nowhere and a mirror reads it with `Reader::since`.
-- **One latch holds the writer's first failure** ([[invariants/a-failed-append-ends-the-session|a-failed-append-ends-the-session]]). `Fatal<Unavailable>` is a leaf lock beside the append mutex; latching ends the home bound by `Emitter::bind`. Producers do not announce it. The owner's terminus syncs once more, which fails with the latched cause, announces it once as `Transient::Fault` on the independent fleet sink and returns it in `Died { failures }`.
+- **One latch holds the writer's first failure** ([[invariants/a-failed-append-ends-the-session|a-failed-append-ends-the-session]]). `FirstFailure<Unavailable>` is a leaf lock beside the append mutex; latching ends the home bound by `Emitter::bind`. Producers do not announce it. The owner's terminus syncs once more, which fails with the latched cause, announces it once as `Transient::Fault` on the independent fleet sink and returns it in `Died { failures }`.
 - **A sync certifies a prefix** ([[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]]). `Log::sync` notes the last commit under the append lock, releases it, and runs `sync_data` under a separate sync mutex. It rechecks the latch, then publishes `Signal::Synced` under the append lock. Adjacent syncs coalesce, and appends never wait for disk IO. The sync mutex stays held through latching and publication, so concurrent syncs cannot miss a one-shot write-back error.
 - A new writer's watermark starts at zero: surviving bytes prove no earlier sync. Attach publishes the current watermark before any later commit, and `Reader::since` returns it beside the cursor.
 - `Log::create` syncs the session directory, and a quarantine syncs its sidecar and directory before it trims the live file. `App::own` opens the application's directories with `OwnDir::xdg_synced`, which syncs created entries and writable held ancestors.
@@ -40,7 +40,7 @@ anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, Fatal, Fo
 - `Transcript` is the provider-facing history: the system prompt, prompts and steering lines tagged by `Voice`, harness `Import`s, a fork's `Inherited` link, assistant messages, tool results, and the context edits `Evicted`, `Rewound` and `Cleared`. The model fold acts on this class alone; the view fold reads it for the few facts a screen draws.
 - `Control` is the agent's state: `SessionStarted` (the head; its `grants` are the narrowings above the launch ceiling that the agent's first engine held, sealed, which every later engine of the agent boots under and exarch never reads, [[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]), `SessionResumed`, `JobOpened` and `JobSettled`, `Status`, `Posted`, `Taken` and `Withdrawn`, `Scheduled` and `Unscheduled`, `ModelChanged` and `WindowNarrowed`. `Mail`, `Schedules` and `Model` fold it.
 - `Display` is presentation data with no protocol form: `Answer` and `Thinking` lines, `ToolCall`, `Verdict`, `HarnessCall`, `Observation`, `Change`, `Card`, `Done`, `SubagentDone`, `Context`. Some cover ground a `Transcript` record also covers, because they are recorded at a different moment: `Answer` and `Thinking` land line by line while the model streams, before any `AssistantMessage` exists; `ToolCall` lands before the call runs and `Verdict` as it finishes, where `ToolResults` lands when the batch ends. Cards and observations carry data, not rendered marks.
-- `Forensic` is evidence no state fold reads: `SessionEnded`, request shape (`TurnStarted`), usage, cancellation, provider errors and retries, nudges, notes, `EngineReplacing` (drawn as a system note, and on synod's trunk as a warning), `EngineSevered` and `TeardownFailed`.
+- `Forensic` records observations without changing the session folds: `SessionEnded`, request shape (`TurnStarted`), usage, cancellation, provider errors and retries, nudges, notes, `EngineReplacing` (drawn as a system note, and on synod's trunk as a warning), `EngineDisconnected` and `TeardownFailed`. The record encodes the two engine events under distinct tags: `engine_replacing` and `engine_severed`.
 
 ## Folds and replay
 

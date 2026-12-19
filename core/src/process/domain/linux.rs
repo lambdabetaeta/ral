@@ -6,7 +6,7 @@
 //! `populated 0` stays empty. An `ENOENT` under a held directory means the
 //! cgroup was removed, so it holds nothing.
 
-use super::{News, RemnantRow};
+use super::{CgroupNotice, RetainedCgroupRow};
 use crate::fact::{Count, DomainFailure, DomainStep, OsFailure, StandardStream};
 use crate::process::site::Silent;
 use crate::site::site;
@@ -28,8 +28,8 @@ pub(crate) struct Session {
     dir: OwnedFd,
     name: String,
     next: AtomicU64,
-    remnants: Mutex<Vec<Remnant>>,
-    news: Mutex<Vec<News>>,
+    retained: Mutex<Vec<RetainedCgroup>>,
+    notices: Mutex<Vec<CgroupNotice>>,
 }
 
 /// One launch's `exec-<k>`: only its command may kill it.
@@ -47,15 +47,15 @@ pub(crate) struct Admission(OwnedFd);
 
 /// A leaf the session holds after its command: adopted, or left populated
 /// by a kill.
-struct Remnant {
+struct RetainedCgroup {
     domain: Domain,
-    fate: Fate,
+    reason: RetentionReason,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Fate {
+enum RetentionReason {
     Adopted,
-    Unkilled,
+    TeardownFailed,
 }
 
 const DIRECTORY: OFlags = OFlags::DIRECTORY.union(OFlags::CLOEXEC);
@@ -72,8 +72,8 @@ impl Session {
                 dir,
                 name,
                 next: AtomicU64::new(0),
-                remnants: Mutex::default(),
-                news: Mutex::default(),
+                retained: Mutex::default(),
+                notices: Mutex::default(),
             }),
             Err(e) => Err(failure(name, DomainStep::Open, &e)),
         }
@@ -134,53 +134,52 @@ impl Session {
         }
     }
 
-    pub(crate) fn take_news(&self) -> Vec<News> {
-        std::mem::take(&mut *self.news.lock_ignore_poison())
+    pub(crate) fn take_notices(&self) -> Vec<CgroupNotice> {
+        std::mem::take(&mut *self.notices.lock_ignore_poison())
     }
 
-    /// Queue ral's cleanup failure that the command's own ending outranked.
-    pub(crate) fn queue_failure(&self, command: String, failure: DomainFailure) {
-        self.news
+    /// Queue a cleanup failure outranked by the command's ending.
+    pub(crate) fn queue_cleanup_failure(&self, command: String, failure: DomainFailure) {
+        self.notices
             .lock_ignore_poison()
-            .push(News::Failed { command, failure });
+            .push(CgroupNotice::CleanupFailed { command, failure });
     }
 
-    /// The remnants still running, by `pids.current`. Reads; never prunes.
-    pub(crate) fn remnants(&self) -> Vec<RemnantRow> {
-        self.remnants
+    /// Read task counts for populated retained cgroups without pruning.
+    pub(crate) fn retained_cgroups(&self) -> Vec<RetainedCgroupRow> {
+        self.retained
             .lock_ignore_poison()
             .iter()
-            .filter_map(|remnant| {
-                let tasks = tasks(remnant.domain.controls()).ok().filter(|&n| n > 0)?;
-                Some(RemnantRow {
-                    command: remnant.domain.command.clone(),
+            .filter_map(|RetainedCgroup { domain, reason }| {
+                let tasks = tasks(domain.controls()).ok().filter(|&n| n > 0)?;
+                Some(RetainedCgroupRow {
+                    command: domain.command.clone(),
                     tasks,
-                    unkilled: remnant.fate == Fate::Unkilled,
+                    unkilled: *reason == RetentionReason::TeardownFailed,
                 })
             })
             .collect()
     }
 
-    fn keep(&self, domain: Domain, fate: Fate) {
-        self.remnants
+    fn retain(&self, domain: Domain, reason: RetentionReason) {
+        self.retained
             .lock_ignore_poison()
-            .push(Remnant { domain, fate });
+            .push(RetainedCgroup { domain, reason });
     }
 
-    /// Release every remnant observed empty. A release's failure reaches the
-    /// notices; an unreadable remnant stays.
+    /// Release only cgroups observed empty.
     fn prune(&self) {
-        let emptied: Vec<Remnant> = self
-            .remnants
+        let emptied: Vec<RetainedCgroup> = self
+            .retained
             .lock_ignore_poison()
-            .extract_if(.., |remnant| {
-                matches!(remnant.domain.populated(), Ok(false))
+            .extract_if(.., |retained| {
+                matches!(retained.domain.populated(), Ok(false))
             })
             .collect();
-        for Remnant { domain, .. } in emptied {
+        for RetainedCgroup { domain, .. } in emptied {
             let command = domain.command.clone();
             if let Err(failure) = domain.release() {
-                self.queue_failure(command, failure);
+                self.queue_cleanup_failure(command, failure);
             }
         }
     }
@@ -250,7 +249,7 @@ impl Domain {
         match self.settle(grace) {
             Ok(()) => self.release(),
             Err(failure) => {
-                self.session.keep(self, Fate::Unkilled);
+                self.session.retain(self, RetentionReason::TeardownFailed);
                 Err(failure)
             }
         }
@@ -320,7 +319,7 @@ impl Domain {
             Ok(pids) => pids,
             Err(e) => {
                 let failure = self.failure(DomainStep::Observe, &e);
-                session.keep(self, Fate::Adopted);
+                session.retain(self, RetentionReason::Adopted);
                 return Err(failure);
             }
         };
@@ -329,13 +328,16 @@ impl Domain {
             .filter_map(|&pid| comm(pid).map(|comm| (pid, comm)))
             .take(3)
             .collect();
-        session.news.lock_ignore_poison().push(News::Adopted {
-            command: self.command.clone(),
-            processes,
-            total: u64::try_from(pids.len()).expect("a pid count fits in u64"),
-            held,
-        });
-        session.keep(self, Fate::Adopted);
+        session
+            .notices
+            .lock_ignore_poison()
+            .push(CgroupNotice::Adopted {
+                command: self.command.clone(),
+                processes,
+                total: u64::try_from(pids.len()).expect("a pid count fits in u64"),
+                held,
+            });
+        session.retain(self, RetentionReason::Adopted);
         Ok(())
     }
 
@@ -344,7 +346,7 @@ impl Domain {
     pub(crate) fn abandon(self) {
         let (session, command) = (self.session, self.command.clone());
         if let Err(failure) = self.finish(crate::process::TEARDOWN_GRACE) {
-            session.queue_failure(command, failure);
+            session.queue_cleanup_failure(command, failure);
         }
     }
 }

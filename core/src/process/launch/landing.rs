@@ -3,7 +3,7 @@
 use super::{Launch, Spawned, Unstarted};
 
 use crate::process::group::Step;
-use crate::process::{Group, LeaderGroup, Placement, Scope, TerminalHold};
+use crate::process::{Group, LeaderGroup, Placement, Scope, TerminalGuard};
 
 impl Launch {
     /// Spawn under the requested placement, hearing any report before lending.
@@ -28,7 +28,7 @@ impl Launch {
     /// unreaped child pins.
     pub(crate) fn spawn_leader(self, scope: &Scope) -> Result<Spawned<()>, Unstarted> {
         self.born(&Step::NewLeader, (), scope, |(), _, _| {
-            Ok(((), TerminalHold::default()))
+            Ok(((), TerminalGuard::default()))
         })
     }
 }
@@ -38,22 +38,22 @@ impl Placement {
         clippy::result_large_err,
         reason = "the request retains captured terminal state until the failed child is reaped"
     )]
-    fn land(self, leader: LeaderGroup<'_>) -> Result<(Group, TerminalHold), (Self, Unstarted)> {
+    fn land(self, leader: LeaderGroup<'_>) -> Result<(Group, TerminalGuard), (Self, Unstarted)> {
         let group = match self {
             Self::Inherit => Group::Shares,
             Self::NewSession => Group::Owns,
             Self::Join(membership) => Group::Joins(membership),
-            Self::Tenant(prepared) => {
-                return match prepared.lend(leader) {
+            Self::Tenant(snapshot) => {
+                return match snapshot.lend(leader) {
                     Ok(terminal) => Ok((Group::Owns, terminal)),
-                    Err((prepared, error)) => Err((
-                        Self::Tenant(prepared),
+                    Err((snapshot, error)) => Err((
+                        Self::Tenant(snapshot),
                         Unstarted::Refused(super::handover_refused(leader, &error)),
                     )),
                 };
             }
         };
-        Ok((group, TerminalHold::default()))
+        Ok((group, TerminalGuard::default()))
     }
 }
 
@@ -61,7 +61,7 @@ impl Placement {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::process::{DurableRoot, Membership, StdioSpec};
+    use crate::process::{Membership, SessionScope, StdioSpec};
     use std::io::{Read, Write};
     use std::sync::mpsc;
     use std::time::Duration;
@@ -154,7 +154,7 @@ mod tests {
         crate::test_helper::subprocess::isolated(
             "process::launch::landing::tests::placement_lands_the_group_its_step_implies",
             || {
-                let scope = DurableRoot::default().child();
+                let scope = SessionScope::default().child();
                 let (launch, mut leader_release) = launch();
                 let mut leader = Pending::new(launch.spawn_leader(&scope).unwrap(), true);
                 leader.ready();
@@ -190,7 +190,9 @@ mod tests {
                                 joined.as_raw()
                             }
                             #[cfg(target_os = "linux")]
-                            Group::Enveloped(_) => panic!("a direct launch cannot land enveloped"),
+                            Group::Wrapped(_) => {
+                                panic!("a direct launch cannot have a wrapped payload group")
+                            }
                         };
                         assert_eq!(unsafe { libc::getpgid(pid) }, expected);
                         let session = unsafe { libc::getsid(pid) };
@@ -215,7 +217,7 @@ mod tests {
         crate::test_helper::subprocess::isolated(
             "process::launch::landing::tests::spawn_leader_heads_a_group_in_ral_s_session",
             || {
-                let scope = DurableRoot::default().child();
+                let scope = SessionScope::default().child();
                 let (launch, mut release) = launch();
                 let mut child = Pending::new(launch.spawn_leader(&scope).unwrap(), true);
                 child.ready();
@@ -228,7 +230,7 @@ mod tests {
                 }
                 #[cfg(windows)]
                 assert!(spawned.child.group().is_some(), "a leader holds its Job");
-                assert_eq!(spawned.terminal.pressed(), None);
+                assert_eq!(spawned.terminal.reported_cause(), None);
                 release.write_all(b"G").unwrap();
             },
         );

@@ -19,7 +19,7 @@ use crate::shell::runtime::{
 };
 
 use crate::data::FOValue;
-use crate::data::json::write::Spelling;
+use crate::data::json::write::JsonDialect;
 use crate::data::json::{self, JsonDocument, JsonRef, user};
 use crate::ty::Site;
 use serde_json::ser::CompactFormatter;
@@ -444,7 +444,7 @@ pub(super) fn builtin_to_lines(args: &[Value], shell: &mut Shell) -> Settled<Val
 /// If `v` or anything nested within it is a block or handle.
 fn value_to_json(v: &Value) -> Result<String, CodecFailure> {
     FOValue::try_from(v)
-        .map(|fo| json::write(&fo, CompactFormatter, Spelling::Codec))
+        .map(|fo| json::write(&fo, CompactFormatter, JsonDialect::Codec))
         .map_err(CodecFailure::NotJson)
 }
 
@@ -474,8 +474,8 @@ mod tests {
     use super::*;
     use crate::data::datum::Datum;
     use crate::fact::{
-        CodecJsonNumberFailure, DataStep, Found, JsonCategory, JsonShape, JsonSyntaxFailure,
-        JsonValueNumberCause,
+        CodecJsonNumberFailure, Found, JsonCategory, JsonShape, JsonSyntaxFailure,
+        JsonValueNumberCause, Projection,
     };
     use crate::shell::runtime::{Break, Env, block_over};
     use crate::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
@@ -581,8 +581,8 @@ mod tests {
         assert_eq!(
             failure.located.path,
             vec![
-                DataStep::Index(0usize.into()),
-                DataStep::Index(0usize.into())
+                Projection::Index(0usize.into()),
+                Projection::Index(0usize.into())
             ]
         );
         assert!(matches!(
@@ -657,7 +657,7 @@ mod tests {
             &[Value::list(vec![Value::int(1), block])],
             &mut shell,
         ));
-        assert_eq!(failure.located.path, vec![DataStep::Index(1usize.into())]);
+        assert_eq!(failure.located.path, vec![Projection::Index(1usize.into())]);
         assert!(matches!(
             failure.located.cause,
             InvalidCause::Codec(CodecFailure::NotJson(crate::data::NotData {
@@ -753,7 +753,7 @@ mod tests {
             &Mooring::adrift(),
             &mut shell,
         ));
-        assert_eq!(failure.located.path, vec![DataStep::Index(1usize.into())]);
+        assert_eq!(failure.located.path, vec![Projection::Index(1usize.into())]);
         assert_eq!(
             failure.advice(),
             [crate::ty::RefusedArg::Unit.remedy("echo")]
@@ -788,10 +788,10 @@ mod tests {
 
     #[test]
     fn cancelled_scope_stops_read_stdin_bytes_and_decoders() {
-        use crate::process::{CancelCause, DurableRoot, Scope};
+        use crate::process::{CancelCause, Scope, SessionScope};
         use crate::shell::runtime::{Escape, Stop};
 
-        let scope = DurableRoot::default().child();
+        let scope = SessionScope::default().child();
         scope.cancel(CancelCause::Interrupted);
         let assert_stopped = |result: Settled<Value>| {
             assert!(matches!(
@@ -845,7 +845,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn mid_read_cancellation_stops_json_and_jsonl_instead_of_codec_failure() {
-        use crate::process::{CancelCause, DurableRoot, Scope};
+        use crate::process::{CancelCause, Scope, SessionScope};
         use crate::shell::runtime::{Escape, Stop};
         use std::io::Write;
         use std::time::{Duration, Instant};
@@ -855,7 +855,7 @@ mod tests {
             w.write_all(payload).expect("write");
 
             let mut shell = crate::test_helper::core_shell();
-            let scope = DurableRoot::default().child();
+            let scope = SessionScope::default().child();
             shell.scope = Scope::clone(&scope);
             shell.io.stdin = crate::io::Source::Reader(crate::io::SourceReader::pipe(r));
 

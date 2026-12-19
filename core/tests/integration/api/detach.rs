@@ -1,25 +1,4 @@
-//! `detach` (`docs/SPEC.md` §13.7): the one concurrency verb whose work the
-//! session stops owning.
-//!
-//! Everything here is checked from outside the mechanism — through the
-//! public `run` entry, the receipt it hands back, and the kernel — because
-//! the whole point of the verb is that nothing inside this process can name
-//! what it started.  The crown jewel is
-//! [`a_detached_process_outlives_the_full_exit_of_the_host_that_birthed_it`]:
-//! a host that is a whole process, gone, and a survivor still working.
-//!
-//! Confinement is tested from two sides.  Whether a frame *permits* the
-//! verb is ordinary capability behaviour, checked here through the same
-//! public entry as everything else.  What the survivor is confined *to* is
-//! not: it is one flag in a bwrap argv, so it is checked where that argv is
-//! built (`core/src/authority/sandbox/linux.rs`) rather than by birthing a process
-//! and interrogating a namespace this test cannot enter.
-//!
-//! Three properties the ADR argues about are deliberately *not* tested
-//! here, and none of them is faked: macOS reparenting, which `/proc` cannot
-//! answer; the teardown footrace, which by construction has no determinate
-//! outcome, so a test asserting either side would be exactly the flake the
-//! ADR warns of; and pid recycling, which no test can provoke on demand.
+//! Integration tests for `detach` admission, receipts, and process lifetime.
 
 #![cfg(unix)]
 
@@ -54,10 +33,7 @@ fn with_detach() -> Shell {
     .expect("a test host resolves its baseline")
 }
 
-/// Birth one process through `call` and return the receipt as JSON — via
-/// `to-json` rather than the `Value`, so what the model would read is what
-/// the test reads.
-fn birth(shell: &mut Shell, call: &str) -> serde_json::Value {
+fn detach_receipt(shell: &mut Shell, call: &str) -> serde_json::Value {
     let report = shell.run(Run {
         io: RunIo::Capture,
         ..Run::foreground(
@@ -81,9 +57,7 @@ fn birth(shell: &mut Shell, call: &str) -> serde_json::Value {
     }
 }
 
-/// `birth`'s negative: run `source` and return the message it was refused
-/// with, insisting the run reached evaluation so a refusal is never
-/// confused with a compile failure.
+/// Return the refusal raised during evaluation.
 fn refusal(shell: &mut Shell, source: &str) -> String {
     let report = shell.run(Run {
         io: RunIo::Capture,
@@ -100,14 +74,11 @@ fn refusal(shell: &mut Shell, source: &str) -> String {
     }
 }
 
-/// Names the trace file [`detach_host`] births into; unset, it does nothing.
+/// Trace file for the process started by [`detach_host`].
 const HOST_TRACE: &str = "RAL_DETACH_HOST_TRACE";
 
-/// Run [`detach_host`] alone in a fresh copy of this test binary, wait for it
-/// to exit *completely*, and return the survivor it left behind.  `host_out`
-/// and `host_err` take the host's own two streams, so a caller can also ask
-/// where the survivor's bytes did *not* go.
-fn host_that_births_and_exits(trace: &Path, host_out: &Path, host_err: &Path) -> Survivor {
+/// Run [`detach_host`] in a subprocess and reap it before returning the survivor.
+fn detach_in_subprocess(trace: &Path, host_out: &Path, host_err: &Path) -> Survivor {
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .arg("--exact")
         .arg(ral_core::test_helper::subprocess::exact_name(
@@ -119,20 +90,19 @@ fn host_that_births_and_exits(trace: &Path, host_out: &Path, host_err: &Path) ->
         .stderr(std::fs::File::create(host_err).unwrap())
         .status()
         .expect("the test binary can re-exec itself");
-    assert!(status.success(), "the birthing host exited {status}");
+    assert!(status.success(), "the host exited {status}");
     let receipt = std::fs::read(trace.with_extension("receipt")).unwrap();
     Survivor::of(&serde_json::from_slice(&receipt).expect("the host wrote its receipt"))
 }
 
-/// The host [`host_that_births_and_exits`] runs: birth one `detach` that
-/// writes [`MARKER`] to its trace and to both its streams until killed, and
-/// leave its receipt beside the trace, since libtest owns stdout.
+/// Start a detached process writing [`MARKER`] to its trace and both streams.
+/// Write the receipt beside the trace because libtest owns stdout.
 #[test]
 fn detach_host() {
     let Some(trace) = std::env::var_os(HOST_TRACE).map(std::path::PathBuf::from) else {
         return;
     };
-    let receipt = birth(
+    let receipt = detach_receipt(
         &mut with_detach(),
         &format!(
             "detach #'the survivor a test outlives'# /bin/sh ['-c', 'while :; do \
@@ -178,13 +148,10 @@ impl Drop for Survivor {
     }
 }
 
-/// The receipt is the whole of what a birth leaves this session: the
-/// description the caller gave and the pid the kernel gave.  There is
-/// nothing else, and nothing to look up.
 #[test]
-fn a_birth_hands_back_a_pid_and_a_desc_and_leaves_nothing_else() {
+fn a_detach_receipt_contains_only_the_pid_and_description() {
     let mut shell = with_detach();
-    let receipt = birth(&mut shell, "detach #'a long sleep'# /bin/sleep ['300']");
+    let receipt = detach_receipt(&mut shell, "detach #'a long sleep'# /bin/sleep ['300']");
     let survivor = Survivor::of(&receipt);
 
     let mut fields: Vec<&str> = receipt
@@ -202,53 +169,40 @@ fn a_birth_hands_back_a_pid_and_a_desc_and_leaves_nothing_else() {
     );
 }
 
-/// The intermediate is reaped inside the birth, so nothing of ours is left
-/// waiting to be collected — and, the survivor never having been ours, this
-/// process ends the birth with no children at all.
 #[test]
-fn a_birth_leaves_no_zombie_because_the_intermediate_is_reaped_inside_it() {
-    ral_core::isolated!(
-        a_birth_leaves_no_zombie_because_the_intermediate_is_reaped_inside_it,
-        || {
-            let mut shell = with_detach();
-            let receipt = birth(&mut shell, "detach #'a long sleep'# /bin/sleep ['300']");
-            let survivor = Survivor::of(&receipt);
+fn detach_reaps_the_intermediate_child_before_returning() {
+    ral_core::isolated!(detach_reaps_the_intermediate_child_before_returning, || {
+        let mut shell = with_detach();
+        let receipt = detach_receipt(&mut shell, "detach #'a long sleep'# /bin/sleep ['300']");
+        let survivor = Survivor::of(&receipt);
 
-            let mut status = 0;
-            let swept = unsafe { libc::waitpid(-1, &raw mut status, libc::WNOHANG) };
-            assert_eq!(
-                swept, -1,
-                "a `waitpid(-1, WNOHANG)` sweep answered {swept}: after a birth this process must have no children at all"
-            );
-            assert_eq!(
-                std::io::Error::last_os_error().raw_os_error(),
-                Some(libc::ECHILD),
-                "the sweep must fail with ECHILD — the intermediate was reaped inside the birth, and the survivor was never ours"
-            );
-            assert!(survivor.alive(), "the sweep must not have touched it");
-        }
-    );
+        let mut status = 0;
+        let swept = unsafe { libc::waitpid(-1, &raw mut status, libc::WNOHANG) };
+        assert_eq!(
+            swept, -1,
+            "waitpid returned {swept}: after detach this process must have no children"
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD),
+            "waitpid must return ECHILD after detach reaps the intermediate child"
+        );
+        assert!(survivor.alive(), "the sweep must not have touched it");
+    });
 }
 
-/// The verb's negative: a detached process is not a worker.  It files
-/// nothing in the registry (SPEC §13.3) and appears in no `` `workers ``
-/// listing, because neither has anything to hold for it — there is no live
-/// handle, and `await`/`poll`/`race`/`cancel` do not apply.
 #[test]
-fn a_detached_process_is_in_no_worker_registry_and_no_workers_listing() {
+fn a_detached_process_is_not_registered_as_a_worker() {
     let mut shell = with_detach();
-    let receipt = birth(&mut shell, "detach #'a long sleep'# /bin/sleep ['300']");
+    let receipt = detach_receipt(&mut shell, "detach #'a long sleep'# /bin/sleep ['300']");
     let survivor = Survivor::of(&receipt);
     assert!(
         survivor.alive(),
         "the survivor must be running to be missed"
     );
 
-    assert_eq!(shell.worker_count(), 0, "a birth occupies no worker seat");
-    assert!(
-        shell.workers().is_empty(),
-        "a birth files nothing in the worker registry"
-    );
+    assert_eq!(shell.worker_count(), 0);
+    assert!(shell.workers().is_empty());
     match ral_core::test_access::answer_probe(&shell, &Probe::Workers) {
         FOValue::List { items } => assert!(
             items.is_empty(),
@@ -258,7 +212,7 @@ fn a_detached_process_is_in_no_worker_registry_and_no_workers_listing() {
     }
 }
 
-/// A frame that withholds the verb refuses the call and births nothing.
+/// A frame that withholds `detach` refuses the call.
 #[test]
 fn a_frame_that_withholds_detach_refuses_the_call() {
     let mut shell = with_detach();
@@ -293,7 +247,6 @@ fn a_launch_whose_interpreter_is_missing_says_so() {
     );
 }
 
-/// A birth that fails is still one `detach` record, carrying its failure.
 #[test]
 fn a_detach_of_a_missing_program_leaves_one_record_carrying_its_failure() {
     let mut shell = with_detach();
@@ -302,7 +255,7 @@ fn a_detach_of_a_missing_program_leaves_one_record_carrying_its_failure() {
         "detach #'never born'# /nonexistent/ral-test-program []",
         true,
     );
-    assert!(result.is_err(), "a missing program is not born");
+    assert!(result.is_err(), "a missing program cannot start");
     let commands = crate::common::commands(&events);
     let [command] = commands.as_slice() else {
         panic!("one record, got {commands:?}");
@@ -312,8 +265,6 @@ fn a_detach_of_a_missing_program_leaves_one_record_carrying_its_failure() {
     assert!(command.error.is_some(), "{command:?}");
 }
 
-/// A program the grant refuses is its check record alone: nothing was
-/// launched, so no `detach` record claims a birth was attempted.
 #[test]
 fn a_detach_the_grant_refuses_leaves_its_check_and_no_command_record() {
     let mut shell = with_detach();
@@ -329,24 +280,16 @@ fn a_detach_the_grant_refuses_leaves_its_check_and_no_command_record() {
     assert_eq!(checks.len(), 1, "the refusal is one check: {events:?}");
 }
 
-/// The survivor's three streams are `/dev/null`, never the host's own.  The
-/// birth points them there by handing `Command` its stdio and forking a
-/// second time from a `pre_exec` hook — which works only because `std` dup2s
-/// the stdio *before* it runs those hooks.  If that order ever flips, the
-/// second fork happens first and the survivor keeps the host's streams: a
-/// pipe whose read end dies with the host, which is the hazard the whole
-/// arrangement exists to avoid.  This test is what notices — the survivor
-/// writes its marker to both streams, and neither of the host's may carry
-/// it.
+/// Standard streams are set before the `pre_exec` hook forks the survivor.
 #[test]
-fn the_survivor_writes_to_dev_null_because_std_dup2s_stdio_before_pre_exec_runs() {
+fn detached_output_does_not_reach_the_hosts_streams() {
     let dir = tempfile::tempdir().unwrap();
     let (trace, host_out, host_err) = (
         dir.path().join("trace"),
         dir.path().join("host.out"),
         dir.path().join("host.err"),
     );
-    let _survivor = host_that_births_and_exits(&trace, &host_out, &host_err);
+    let _survivor = detach_in_subprocess(&trace, &host_out, &host_err);
     assert!(
         settles(|| std::fs::read_to_string(&trace).is_ok_and(|t| t.contains(MARKER))),
         "the survivor never ran: it wrote nothing to the file it keeps for itself"
@@ -384,25 +327,22 @@ fn a_bound_stub_stands_in_for_detach() {
         commands
             .iter()
             .all(|command| command.origin != CommandOrigin::Detached),
-        "a stub births nothing: {commands:?}"
+        "the binding must not launch a detached process: {commands:?}"
     );
 }
 
-/// The single property the whole verb exists for.  The host is a real
-/// process, it is fully gone — waited for, not merely told to leave — and
-/// its survivor is not only alive but still working.
 #[test]
-fn a_detached_process_outlives_the_full_exit_of_the_host_that_birthed_it() {
+fn a_detached_process_keeps_running_after_its_host_is_reaped() {
     let dir = tempfile::tempdir().unwrap();
     let (trace, host_out, host_err) = (
         dir.path().join("trace"),
         dir.path().join("host.out"),
         dir.path().join("host.err"),
     );
-    let survivor = host_that_births_and_exits(&trace, &host_out, &host_err);
+    let survivor = detach_in_subprocess(&trace, &host_out, &host_err);
     assert!(
         survivor.alive(),
-        "the host exited and took its survivor with it — the verb bought nothing"
+        "the detached process must outlive the host"
     );
 
     let so_far = std::fs::metadata(&trace).map_or_default(|m| m.len());

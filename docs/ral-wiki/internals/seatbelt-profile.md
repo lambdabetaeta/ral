@@ -1,12 +1,12 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
 anchors: [apply_profile, build_profile, Profile, emit_fs_restricted, emit_exec_rules, emit_lookups, emit_pins, socket_clauses, gpu_caches, WITHHELD_SERVICES, rendered_ancestors, RESOLVER_SOCKET]
 ---
 
 # The Seatbelt profile: an object policy in a name language
 
-**Seatbelt judges names, so the profile spells ral's object policy as names: both firmlink spellings, ancestor lookups, frozen parents, and every deny after the allows it carves.** ral judges objects ([[decisions/261021_one-path|one-path]]); every line of `core/src/authority/sandbox/macos.rs` that is not a straight rendering of a grant is the cost of saying the second in the first. Where the profile and ral disagree, first ask whether ral asks for more than the kernel's resolver would, before making the profile say more.
+**Seatbelt judges names, so the profile spells ral's object policy as names: both firmlink spellings, ancestor lookups, pinned parents, and every deny after the allows it carves.** ral judges objects ([[decisions/261021_one-path|one-path]]); every line of `core/src/authority/sandbox/macos.rs` that is not a straight rendering of a grant is the cost of saying the second in the first. Where the profile and ral disagree, first ask whether ral asks for more than the kernel's resolver would, before making the profile say more.
 
 ## What names need
 
@@ -15,7 +15,7 @@ anchors: [apply_profile, build_profile, Profile, emit_fs_restricted, emit_exec_r
 - **Ancestor lookups.** `(allow file-read* (subpath P))` does not make `P` reachable, because Seatbelt gates each directory lookup on the way. Every proper ancestor of every granted name gets `(allow file-read-metadata (literal …))` (`emit_lookups`, the one emitter for the fs, exec and GPU sections). Metadata suffices, since search is all a resolver holds on an ancestor, ral's own walk included; a readable ancestor would be a listable one.
 - **Intermediate links.** Holding a symlink needs `file-read-data` where traversing a directory needs only metadata. Each name the granted walk passed (`Trace::passed`: each link followed, a chain's middle ones included, each directory a `..` climbed out of) is allowed as a `file-read-metadata` literal and a `file-read-data` literal guarded by `(vnode-type SYMLINK)`. A directory or file replacing that link gains no data access, and the spelling reaches the object while it leads there and nothing beneath it once retargeted.
 - **Spellings that fold.** Seatbelt's matchers fold case and normalisation themselves, so an exclusion is rendered once under its stored name ([[internals/name-identity|name-identity]], [[decisions/261006_denies-hold-under-every-spelling|denies-hold-under-every-spelling]]). The residual is on the allow side: on a case-sensitive volume an allow on `Work` also admits the distinct `work`, and SBPL has no exact match to say otherwise.
-- **Frozen parents.** Every proper ancestor of a deny within a write prefix is `(deny file-write-unlink (literal …))`, `literal` and never `subpath`, so its entries stay mutable ([[invariants/a-denys-ancestors-cannot-move|a-denys-ancestors-cannot-move]], [[internals/holding-a-deny|holding-a-deny]]). ral's own file is write-denied and its ancestors unlink-denied in every profile, whatever the grant, so a command cannot swap the ral that confines its children.
+- **Pinned parents.** Every proper ancestor of a deny within a write prefix is `(deny file-write-unlink (literal …))`, `literal` and never `subpath`, so its entries stay mutable ([[invariants/a-denys-ancestors-cannot-move|a-denys-ancestors-cannot-move]], [[internals/holding-a-deny|holding-a-deny]]). ral's own file is write-denied and its ancestors unlink-denied in every profile, whatever the grant, so a command cannot swap the ral that confines its children.
 
 ## Order is the policy
 
@@ -25,7 +25,7 @@ anchors: [apply_profile, build_profile, Profile, emit_fs_restricted, emit_exec_r
 2. exec rules, every positive clause then every negative one;
 3. exec ancestors, the lookups the exec allows need;
 4. fs denies: each exclusion, and the refusal of every program the fs does not read;
-5. pins: the frozen parents and ral's own file;
+5. pins: the parents and ral's own file;
 6. the `net` and `gpu` sections, only where the frame leaves them on.
 
 `mac_profile_exec_denies_follow_their_allow_and_deny_no_reads` pins the exec order and `mac_fs_deny_withholds_unix_sockets_after_write_allows` the socket order. The `net` and `gpu` allows grant IP endpoints, Mach services and IOKit classes, no path an fs deny covers, with one exception: the resolver socket, a literal path allowed after the denies. Depth grants no exception within a group, so an exclusion beats every allowance exactly as the guard does ([[invariants/an-exclusion-beats-every-allowance|an-exclusion-beats-every-allowance]]).

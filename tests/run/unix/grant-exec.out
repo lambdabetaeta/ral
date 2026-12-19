@@ -12,9 +12,9 @@ deny beats allow
 under the dir
 outside the dir denied
 inner layer denies what it omits
-anchored sibling refused
-anchored target admitted, anchor fixed
-anchored file deny keeps its verdict
+sibling executable refused
+target still admitted after changing cwd
+cwd-relative file deny still applies
 name admits host and bundled tools
 name deny vetoes the path
 target shapes run

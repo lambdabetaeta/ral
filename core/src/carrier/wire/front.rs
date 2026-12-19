@@ -7,17 +7,18 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::time::Duration;
 
-use crate::carrier::{ControlRoute, ControlSender, DispatchLoss, EventReceiver, forbid_reentry};
 use crate::carrier::{
-    Ends, Host, Line, ProbeError, READER_SEVERS_FIRST, Severed, Transport, mint_dispatch_id,
+    ClientEndpoint, Disconnect, Host, Line, ProbeError, READER_RECORDS_DISCONNECT, Transport,
+    mint_dispatch_id,
 };
+use crate::carrier::{ControlRoute, ControlSender, DispatchLoss, EventReceiver, forbid_reentry};
 use crate::data::FOValue;
 use crate::error::Error;
 use crate::fact::{
     ConnectionClosed, ConnectionFault, ConnectionOperation, Probe, ProbeFailure, ProtocolFailure,
     ProtocolOperation, ProtocolPeer, ProtocolPhase, Reason,
 };
-use crate::process::{Fatal, Scope};
+use crate::process::{FirstFailure, Scope};
 use crate::protocol::channel::{Liveness, WireChannel, WireStream, WriteError, ticks};
 use crate::protocol::{
     Attach, DispatchId, EnquiryId, Event, Frame, Report, Run, SessionEvent, WireError,
@@ -32,14 +33,9 @@ use crate::sync::{CondvarExt as _, LockExt};
 /// virtual socket into a guest VM, whose failure mode is silence rather than
 /// EOF, and so runs a ticker.
 ///
-/// A reader thread forwards `Event` frames into the `EventReceiver`, swallows
-/// `Pong`s, and timestamps every frame it reads. All writes go through its
-/// [`Line`], the ticker's `Ping` included.
+/// The reader forwards events and counts any frame as a heartbeat response.
 pub struct WireTransport {
-    /// The severance is shared with the reader and the line; the reader
-    /// and the ticker check it to break early; the sink with the reader, so
-    /// `set_deferred_sink` takes effect on the next batch.
-    ends: Ends,
+    endpoint: ClientEndpoint,
     /// Owned here alone; see [`Line`].
     line: Arc<Line>,
     /// Never joined: the thread exits when the channel closes. `Mutex` only
@@ -53,7 +49,7 @@ pub struct WireTransport {
     pending_heartbeat: Mutex<Option<Liveness>>,
     session: Arc<(Mutex<SessionState>, Condvar)>,
     /// How long [`WireTransport::await_attached`] waits for the verdict before
-    /// declaring the engine [`Severed::Silent`].
+    /// declaring the engine [`Disconnect::Silent`].
     patience: Duration,
 }
 
@@ -64,48 +60,34 @@ enum SessionState {
     Ended,
 }
 
-/// The transport's reader loop. *Every* frame read clears
-/// `unanswered`, not just a `Pong` — any frame is proof of life. On EOF, a read
-/// error, a refused `Attach`, or a frame only a front-end sends it severs
-/// before exiting, so `severed()` is
-/// honest under every teardown path and the dropped `event_tx` closes the
-/// channel whose `recv` is what fails the in-flight dispatch — the reader
-/// severs *before* it drops `event_tx`, on every exit path.
-///
-/// `Frame::Event` goes onto the per-run channel; `Frame::Session` goes to
-/// whichever sink `deferred_sink` holds at the moment it arrives, or is
-/// dropped if none is installed; `SessionEvent::Attached` wakes
-/// [`WireTransport::await_attached`].
+/// On every exit, record a disconnect cause before dropping `event_tx`.
 fn spawn_wire_reader(
     mut reader_ch: WireChannel,
     event_tx: mpsc::Sender<(DispatchId, Event)>,
     deferred_sink: Arc<Mutex<Option<Arc<dyn DeferredSink>>>>,
-    severance: Arc<Fatal<Severed>>,
+    disconnected: Arc<FirstFailure<Disconnect>>,
     unanswered: Arc<AtomicU32>,
     session: Arc<(Mutex<SessionState>, Condvar)>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        // Severs on every exit, panics included (e.g. from `DeferredSink::deliver`),
-        // so `dispatch_to_report`'s `expect` always finds a cause. Declared first so
-        // it drops after the loop's own locals but before the captured `event_tx`.
-        struct SeverOnExit<'a> {
-            severance: &'a Fatal<Severed>,
+        struct RecordDisconnectOnExit<'a> {
+            disconnected: &'a FirstFailure<Disconnect>,
             session: &'a (Mutex<SessionState>, Condvar),
         }
-        impl Drop for SeverOnExit<'_> {
+        impl Drop for RecordDisconnectOnExit<'_> {
             fn drop(&mut self) {
-                self.severance
-                    .latch(Severed::Closed(ConnectionClosed::ReaderThreadEnded));
+                self.disconnected
+                    .latch(Disconnect::Closed(ConnectionClosed::ReaderThreadEnded));
                 self.session.1.notify_all();
             }
         }
-        let _sever_on_exit = SeverOnExit {
-            severance: &severance,
+        let _record_disconnect = RecordDisconnectOnExit {
+            disconnected: &disconnected,
             session: &session,
         };
 
         loop {
-            if severance.cause().is_some() {
+            if disconnected.cause().is_some() {
                 break;
             }
             match reader_ch.read_frame() {
@@ -134,7 +116,7 @@ fn spawn_wire_reader(
                             break;
                         }
                         Frame::Session(SessionEvent::Refused(msg)) => {
-                            severance.latch(Severed::Refused(msg));
+                            disconnected.latch(Disconnect::Refused(msg));
                             break;
                         }
                         Frame::Pong(_) => {}
@@ -146,21 +128,25 @@ fn spawn_wire_reader(
                                     ProtocolPhase::Attached
                                 }
                             };
-                            severance.latch(Severed::Faulted(ConnectionFault::UnexpectedFrame {
-                                receiver: ProtocolPeer::Frontend,
-                                phase,
-                                actual: other.kind(),
-                            }));
+                            disconnected.latch(Disconnect::Faulted(
+                                ConnectionFault::UnexpectedFrame {
+                                    receiver: ProtocolPeer::Frontend,
+                                    phase,
+                                    actual: other.kind(),
+                                },
+                            ));
                             break;
                         }
                     }
                 }
                 Ok(None) => {
-                    severance.latch(Severed::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine)));
+                    disconnected.latch(Disconnect::Closed(ConnectionClosed::Eof(
+                        ProtocolPeer::Engine,
+                    )));
                     break;
                 }
                 Err(error) => {
-                    severance.latch(Severed::Closed(ConnectionClosed::Frame(error.cause)));
+                    disconnected.latch(Disconnect::Closed(ConnectionClosed::Frame(error.cause)));
                     match error.dump {
                         Some(crate::protocol::FrameDump::Written(path)) => {
                             crate::errln!(
@@ -180,19 +166,8 @@ fn spawn_wire_reader(
     })
 }
 
-/// The heartbeat ticker of an adopted stream, spawned by the first
-/// [`WireTransport::attach`] once the `Attach` frame is through the write lock —
-/// never at [`WireTransport::adopt`] — so no `Ping` precedes the handshake by
-/// construction. On declaring death, from silence or a failed write, it shuts
-/// the wire down too, waking the parked reader so the event channel closes.
-/// Never joined.
-///
-/// The deadline arm never takes the line's write lock: severing from silence must
-/// not itself be capable of parking behind a write some other thread is
-/// stalled on, so a severed transport always implies `shutdown` runs in
-/// bounded time. The `Ping` arm goes through [`Line::write`], which severs
-/// on failure the same way any other front-end write does. It holds the line
-/// weakly and ends at the first tick after its transport is gone.
+/// Heartbeats start after `Attach` is written. A silence disconnect shuts down
+/// the socket without waiting for the write lock, waking the reader.
 fn spawn_heartbeat(line: Weak<Line>, unanswered: Arc<AtomicU32>, liveness: Liveness) {
     let patience = liveness.probes();
     std::thread::spawn(move || {
@@ -201,18 +176,18 @@ fn spawn_heartbeat(line: Weak<Line>, unanswered: Arc<AtomicU32>, liveness: Liven
             std::thread::sleep(liveness.interval);
             // Held for one tick, never across the sleep.
             let Some(line) = line.upgrade() else { break };
-            if line.severance.cause().is_some() {
+            if line.disconnected.cause().is_some() {
                 break;
             }
             // Only probes this thread actually sent can condemn the peer, so a
             // host that was asleep — sending none — wakes accusing nobody.
             if unanswered.load(Ordering::Relaxed) >= patience {
-                line.sever(Severed::Silent(liveness.deadline));
+                line.disconnect(Disconnect::Silent(liveness.deadline));
                 break;
             }
             seq += 1;
             match line.write(Frame::Ping(seq)) {
-                Err(WriteError::Severed) => break,
+                Err(WriteError::Disconnected) => break,
                 Err(WriteError::Unencodable(e)) => {
                     unreachable!("a ping is a few bytes: {}", e.describe())
                 }
@@ -242,26 +217,24 @@ impl WireTransport {
         // ticker and the front-end write on the same socket.
         let writer = reader_ch.try_clone()?;
         let deadline = writer.set_write_deadline(liveness.deadline);
-        // A second duplicate, held back from ever taking the write lock, so
-        // `Drop` can sever the connection without parking behind a write in
-        // progress.
+        // Shutdown must not wait for a blocked writer.
         let shutdown = writer.try_clone()?;
 
-        let severance = Arc::new(Fatal::default());
+        let disconnected = Arc::new(FirstFailure::default());
         let unanswered = Arc::new(AtomicU32::new(0));
         let (event_tx, event_rx) = mpsc::channel();
         let session = Arc::new((Mutex::new(SessionState::Opening), Condvar::new()));
         let line = Arc::new(Line {
             channel: Mutex::new(writer),
             shutdown,
-            severance: severance.clone(),
+            disconnected: disconnected.clone(),
         });
         let control = ControlSender::new(ControlRoute::Wire(Arc::downgrade(&line)));
-        let ends = Ends::new(control, EventReceiver::new(event_rx), severance);
+        let endpoint = ClientEndpoint::new(control, EventReceiver::new(event_rx), disconnected);
         // Darwin refuses options on a socket whose peer is already gone:
         // the death Linux learns at the first read, learnt here.
         if let Err(e) = deadline {
-            line.sever(Severed::Closed(ConnectionClosed::Io {
+            line.disconnect(Disconnect::Closed(ConnectionClosed::Io {
                 operation: ConnectionOperation::SetWriteDeadline,
                 cause: crate::io::failure(&e),
             }));
@@ -269,14 +242,14 @@ impl WireTransport {
         let reader = spawn_wire_reader(
             reader_ch,
             event_tx,
-            ends.deferred_sink.clone(),
-            ends.severance.clone(),
+            endpoint.deferred_sink.clone(),
+            endpoint.disconnected.clone(),
             unanswered.clone(),
             session.clone(),
         );
 
         Ok(Self {
-            ends,
+            endpoint,
             line,
             _reader: Mutex::new(Some(reader)),
             unanswered,
@@ -292,7 +265,7 @@ impl WireTransport {
     pub fn attach(&self, attach: Attach) {
         // No session yet to refuse into: the refusal is the attach's verdict.
         if let Err(WriteError::Unencodable(e)) = self.write(Frame::Attach(attach)) {
-            self.sever(Severed::Refused(WireError::of(&Error::new(
+            self.disconnect(Disconnect::Refused(WireError::of(&Error::new(
                 Reason::Protocol(Box::new(ProtocolFailure::Unencodable {
                     operation: ProtocolOperation::Attach,
                     cause: e,
@@ -322,29 +295,31 @@ impl WireTransport {
     /// the thousands its clock ran through. Same law as [`Liveness::probes`].
     ///
     /// # Errors
-    /// The transport's severance — a refused `Attach`, a closed connection, or
-    /// [`Severed::Silent`] once no verdict arrives within `self.patience`.
-    pub fn await_attached(&self) -> Result<(), Severed> {
+    /// A refused `Attach`, a closed connection, or
+    /// [`Disconnect::Silent`] once no verdict arrives within `self.patience`.
+    pub fn await_attached(&self) -> Result<(), Disconnect> {
         self.await_state(SessionState::Attached)
     }
 
     /// End the remote session and await proof that its workers have torn down.
     ///
     /// # Errors
-    /// A severed connection or missing teardown acknowledgment.
-    pub fn end(&self) -> Result<(), Severed> {
+    /// A disconnected transport or missing teardown acknowledgment.
+    pub fn end(&self) -> Result<(), Disconnect> {
         forbid_reentry(self);
         if *self.session.0.lock_ignore_poison() == SessionState::Ended {
             return Ok(());
         }
-        if let Some(cause) = self.severed() {
+        if let Some(cause) = self.disconnect_cause() {
             return Err(cause);
         }
         if let Err(WriteError::Unencodable(e)) = self.write(Frame::Detach) {
-            return Err(self.sever(Severed::Faulted(ConnectionFault::Unencodable {
-                operation: ProtocolOperation::Detach,
-                cause: e,
-            })));
+            return Err(
+                self.disconnect(Disconnect::Faulted(ConnectionFault::Unencodable {
+                    operation: ProtocolOperation::Detach,
+                    cause: e,
+                })),
+            );
         }
         self.await_state(SessionState::Ended)
     }
@@ -353,7 +328,7 @@ impl WireTransport {
         clippy::significant_drop_tightening,
         reason = "the guard is the loop's own state, retaken by every wait"
     )]
-    fn await_state(&self, wanted: SessionState) -> Result<(), Severed> {
+    fn await_state(&self, wanted: SessionState) -> Result<(), Disconnect> {
         const TICK: Duration = Duration::from_millis(100);
         let mut left = ticks(self.patience, TICK);
         let mut guard = self.session.0.lock_ignore_poison();
@@ -362,14 +337,14 @@ impl WireTransport {
             if wanted == SessionState::Ended && *guard == wanted {
                 return Ok(());
             }
-            if let Some(cause) = self.severed() {
+            if let Some(cause) = self.disconnect_cause() {
                 return Err(cause);
             }
             if *guard == wanted {
                 return Ok(());
             }
             if left == 0 {
-                return Err(self.line.sever(Severed::Silent(self.patience)));
+                return Err(self.line.disconnect(Disconnect::Silent(self.patience)));
             }
             let (next, timed_out) = self.session.1.wait_timeout_ignore_poison(guard, TICK);
             guard = next;
@@ -379,11 +354,6 @@ impl WireTransport {
         }
     }
 
-    /// Any I/O error is fatal, `ECONNRESET` no less than `BrokenPipe`: a
-    /// dropped frame means no `Report` will ever arrive, so the host's `recv`
-    /// must learn of the severance rather than block forever. A frame the fuse
-    /// refuses never reached the wire: each caller answers that refusal where
-    /// it stands.
     fn write(&self, frame: Frame) -> Result<(), WriteError> {
         self.line.write(frame)
     }
@@ -393,13 +363,13 @@ impl Drop for WireTransport {
     /// The session's end: the engine reads EOF.
     fn drop(&mut self) {
         self.line
-            .sever(Severed::Closed(ConnectionClosed::TransportDropped));
+            .disconnect(Disconnect::Closed(ConnectionClosed::TransportDropped));
     }
 }
 
 impl Transport for WireTransport {
-    fn ends(&self) -> &Ends {
-        &self.ends
+    fn endpoint(&self) -> &ClientEndpoint {
+        &self.endpoint
     }
 
     fn dispatch(
@@ -409,15 +379,10 @@ impl Transport for WireTransport {
         _host: &Arc<dyn Host>,
         _within: Option<&Scope>,
     ) -> Result<(), DispatchLoss> {
-        // A severance the reader latched leaves the socket open: a frame
-        // written now could still run, unreported, on a live engine.
-        if let Some(cause) = self.severed() {
+        // The reader may have recorded a disconnect while the socket is still writable.
+        if let Some(cause) = self.disconnect_cause() {
             return Err(DispatchLoss::NotSent(cause));
         }
-        // The host is consulted by the drain loop, not here: an enquiry
-        // crossing a wire is a frame on `events()`, answered by whoever drains
-        // it — `dispatch_to_report`. A failed write severs and closes the
-        // event stream.
         match self.write(Frame::Dispatch {
             id,
             run: Box::new(run),
@@ -429,24 +394,24 @@ impl Transport for WireTransport {
                         operation: ProtocolOperation::Dispatch,
                         cause: e,
                     })));
-                self.ends
+                self.endpoint
                     .events
                     .stash
                     .lock_ignore_poison()
                     .push_back((id, Event::Report(report)));
                 Ok(())
             }
-            Err(WriteError::Severed) => Err(DispatchLoss::InFlight(
-                self.severed()
-                    .expect("a severed write latches its cause before returning"),
+            Err(WriteError::Disconnected) => Err(DispatchLoss::InFlight(
+                self.disconnect_cause()
+                    .expect("a failed write records the disconnect before returning"),
             )),
         }
     }
 
     fn probe(&self, probe: &Probe) -> Result<FOValue, ProbeError> {
         forbid_reentry(self);
-        if let Some(cause) = self.severed() {
-            return Err(ProbeError::Severed(cause));
+        if let Some(cause) = self.disconnect_cause() {
+            return Err(ProbeError::Disconnected(cause));
         }
         let id = mint_dispatch_id();
         let rejected = |cause| ProbeError::Rejected {
@@ -459,34 +424,32 @@ impl Transport for WireTransport {
         }) {
             return Err(rejected(ProbeFailure::Unencodable(e)));
         }
-        // Foreign events read past on the way to this probe's own reading are
-        // held here rather than restashed mid-loop: `recv`'s stash-first law
-        // would hand a mid-loop stash straight back on the next iteration,
-        // spinning forever on a foreign event.
+        // `recv` drains the stash first, so restore unrelated events after the loop.
         let mut carried = VecDeque::new();
         let outcome = loop {
-            match self.ends.events.recv() {
+            match self.endpoint.events.recv() {
                 Some((did, Event::Reading(answer))) if did == id => {
                     break answer.map_err(rejected);
                 }
                 Some(item) => carried.push_back(item),
                 None => {
-                    break Err(ProbeError::Severed(
-                        self.severed().expect(READER_SEVERS_FIRST),
+                    break Err(ProbeError::Disconnected(
+                        self.disconnect_cause().expect(READER_RECORDS_DISCONNECT),
                     ));
                 }
             }
         };
-        // Anything that was not this probe's reading — another dispatch's, a
-        // worker's batch settling mid-probe — is stashed for the ordinary
-        // drain rather than dropped.
-        self.ends.events.stash.lock_ignore_poison().extend(carried);
+        self.endpoint
+            .events
+            .stash
+            .lock_ignore_poison()
+            .extend(carried);
         outcome
     }
 
     /// Also shuts the connection, so the engine sees EOF.
-    fn sever(&self, cause: Severed) -> Severed {
-        self.line.sever(cause)
+    fn disconnect(&self, cause: Disconnect) -> Disconnect {
+        self.line.disconnect(cause)
     }
 
     /// An answer the fuse refuses is replaced by its refusal, so the parked

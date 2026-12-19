@@ -1,7 +1,7 @@
 ---
-verified_at_commit: b94ee5fd
-verified_at_date: 2026-12-14
-anchors: [collision_fold, encoded_collision_key, starts_with_collision, Excluded::matches, RealPath::contains, MatchedBy, command_name_key, windows_stored_components, firmlink_toggle, reserved_device_refusal]
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
+anchors: [collision_fold, encoded_collision_key, starts_with_collision, Excluded::matches, ExclusionEvidence, RealPath::contains, MatchedBy, command_name_key, windows_stored_components, firmlink_toggle, reserved_device_refusal]
 ---
 
 # Name identity
@@ -11,7 +11,7 @@ anchors: [collision_fold, encoded_collision_key, starts_with_collision, Excluded
 ## Two readings
 
 - **An allowance holds by position, names as stored** (`RealPath::contains`). A name that folded would over-grant on every case-sensitive volume, a grant on `Work` admitting `work`; held as stored it errs only towards refusing.
-- **An exclusion holds by position under the collision key, or by the object its walk held** (`Excluded::matches`). Under-merging is the hole, since the create of a spelling the key missed slips through; over-merging refuses a sibling nobody meant. Each polarity takes the identity whose error is a refusal.
+- **An exclusion matches by position under the collision key or by object identity** (`Excluded::matches` over its `ExclusionEvidence`). Under-merging is the hole, since the create of a spelling the key missed slips through; over-merging refuses a sibling nobody meant. Each polarity takes the identity whose error is a refusal.
 - The key is applied per path component, so no fold crosses a component boundary: `/w/secretsx` is not within `/w/Secrets`.
 - Across layers the split carries on: exclusions join and allowances meet by stored name, so two layers that spell one directory differently grant it to neither.
 - An existing name is already spelled as stored: `realpath(3)` and `F_GETPATH` return the directory's spelling on macOS, the walk spells each component as stored (`getattrlistat`), and Windows reads each step's name from the handle it just opened. Only an absent name keeps the spelling it was written in, and that is the write an exclusion exists to stop: `echo key > .ENV` against an absent denied `.env`.

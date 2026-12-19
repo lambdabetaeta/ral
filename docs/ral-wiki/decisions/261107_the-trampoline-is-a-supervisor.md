@@ -1,8 +1,8 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [Confined, supervise, start_file, start_tool, tool_child, begin, Dawn, Unbegun, outlive_group_signals, die_with, Witness, Running, Testimony, serve_warrant]
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
+anchors: [Confined, supervise, start_file, start_tool, tool_child, begin, SetupStatus, Unbegun, outlive_group_signals, die_with, StartupReporter, ExitReporter, ReportReader, serve_warrant]
 ---
 
 # The trampoline is a supervisor
@@ -36,4 +36,4 @@ anchors: [Confined, supervise, start_file, start_tool, tool_child, begin, Dawn, 
 
 ## Where
 
-`core/src/authority/sandbox/warrant/trampoline.rs` (`serve_warrant`, `Confined::run`, `start_file`, `start_tool`, `supervise`, `tool_child`, `begin`, `outlive_group_signals`, `die_with`), `core/src/process/report.rs` (`Testimony`, `Witness`, `Running`, `Record`), `core/src/process/fork.rs` (`fork`, `reap`), `core/src/process/child.rs` (`ChildHandle::into_watch`). The narrative is [[internals/an-external-end-to-end|an-external-end-to-end]] and [[internals/confined-launch|confined-launch]].
+`core/src/authority/sandbox/warrant/trampoline.rs` (`serve_warrant`, `Confined::run`, `start_file`, `start_tool`, `supervise`, `tool_child`, `begin`, `outlive_group_signals`, `die_with`), `core/src/process/report.rs` (`ReportReader`, `StartupReporter`, `ExitReporter`, `Record`), `core/src/process/fork.rs` (`fork`, `reap`), `core/src/process/child.rs` (`ChildHandle::into_watch`). The narrative is [[internals/an-external-end-to-end|an-external-end-to-end]] and [[internals/confined-launch|confined-launch]].

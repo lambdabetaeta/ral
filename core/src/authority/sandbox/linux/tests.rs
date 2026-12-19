@@ -1,18 +1,18 @@
 use super::landlock::{Abi, Landlock, Landlocked};
 use super::shown::{Bind, CGROUP, open_object, own_cgroup};
 use super::{
-    Binds, Builds, Envelope, GpuNodes, HostEnvelope, Layer, Pinned, Shown, bwrap_argv,
-    bwrap_command, pin_envelope,
+    Binds, Builds, GpuNodes, Layer, Pinned, SandboxFeatures, Shown, Wrapper, bwrap_argv,
+    bwrap_command, pin_bwrap,
 };
 use crate::Role;
-use crate::authority::grant::freeze::Place;
+use crate::authority::grant::freeze::WrittenPath;
 use crate::authority::grant::value::{FsTable, Grant};
 use crate::authority::policy::{Admitted, Baseline, FsAllow, FsOp, Gpu, Net, Program};
 use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, FsDeny, GrantPath, Rule};
-use crate::authority::sandbox::launch::{Image, admitted, enveloped};
-use crate::authority::sandbox::warrant::{Handoff, Slot, Slots};
+use crate::authority::sandbox::launch::{Image, admitted, wrapped};
+use crate::authority::sandbox::warrant::{FdPlan, FdSlot, Slots};
 use crate::authority::sandbox::{ExecProjection, FsLists, FsProjection, SandboxProjection};
-use crate::path::{CwdPath, Excluded, FrozenPath, RealPath, Trace};
+use crate::path::{CwdPath, Excluded, GrantSpelling, RealPath, Trace};
 use crate::process::{Ownership, Unstarted};
 use crate::test_helper::confinement::skip;
 
@@ -30,7 +30,7 @@ fn host_system_reads() -> Baseline {
 }
 
 fn dir_rule(path: &RealPath, allow: bool) -> Rule {
-    let written = FrozenPath::from_surface(crate::path::utf8(path.as_path()).unwrap());
+    let written = GrantSpelling::from_surface(crate::path::utf8(path.as_path()).unwrap());
     if allow {
         Rule::Allow(ExecAllow::Dir(
             GrantPath::<Trace>::walk(written).expect("a directory walks"),
@@ -48,7 +48,7 @@ fn kernel(rules: impl IntoIterator<Item = Rule>) -> ExecProjection {
 }
 
 /// A bare Linux host.
-const WHOLE: HostEnvelope = HostEnvelope {
+const WHOLE: SandboxFeatures = SandboxFeatures {
     private_pids: true,
     virtual_dev: true,
     private_cgroup: true,
@@ -79,8 +79,8 @@ fn stand_in() -> Pinned {
 }
 
 /// `pin` as both bwrap and the trampoline, on `host`.
-fn on(pin: &Pinned, host: HostEnvelope) -> Envelope<'_> {
-    Envelope {
+fn on(pin: &Pinned, host: SandboxFeatures) -> Wrapper<'_> {
+    Wrapper {
         bwrap: pin,
         trampoline: pin,
         host,
@@ -108,7 +108,7 @@ fn linked_tool(tag: &str) -> (std::path::PathBuf, String) {
 }
 
 /// The `absolute` place of a host path.
-fn place(path: &std::path::Path) -> Place {
+fn place(path: &std::path::Path) -> WrittenPath {
     crate::test_helper::absolute(crate::path::utf8(path).unwrap())
 }
 
@@ -154,9 +154,9 @@ fn start_granted<R>(
     shell.with_layer(layer, |shell| {
         let command = Command::from_name(
             &crate::ir::CommandName::Path("/bin/sh".into()),
-            &shell.context,
+            &shell.dynamic_env,
         )
-        .lookup(&shell.context.grants, shell.baseline())
+        .lookup(&shell.dynamic_env.grants, shell.baseline())
         .admit(&crate::shell::runtime::Mooring::adrift(), shell)
         .expect("the grant admits /bin/sh");
         let args = ["-c", script].map(crate::shell::runtime::Value::string);
@@ -176,13 +176,13 @@ fn start_granted<R>(
 }
 
 /// `/bin/sh -c script`, through [`run_admitted`].
-fn run_confined(env: &Envelope<'_>, policy: &SandboxProjection, script: &str) -> Ran {
+fn run_confined(env: &Wrapper<'_>, policy: &SandboxProjection, script: &str) -> Ran {
     run_admitted(env, policy, &sh(), &sh_args(script))
 }
 
 /// `script` confined, its launch asserted; `(stdout, stderr)`.
 #[track_caller]
-fn confined(env: &Envelope<'_>, policy: &SandboxProjection, script: &str) -> (String, String) {
+fn confined(env: &Wrapper<'_>, policy: &SandboxProjection, script: &str) -> (String, String) {
     let out = run_confined(env, policy, &format!("echo READY\n{script}")).expect("spawn bwrap");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -206,7 +206,7 @@ fn sh_args(script: &str) -> [String; 2] {
 /// program.  A broken trampoline is exactly what these tests exist to
 /// catch, so even the positive control goes this way.
 fn run_admitted(
-    env: &Envelope<'_>,
+    env: &Wrapper<'_>,
     policy: &SandboxProjection,
     admitted: &Admitted,
     args: &[String],
@@ -226,13 +226,13 @@ fn trampoline_refused(ran: &Ran) -> bool {
 /// [`run_admitted`], built now and spawned after `between`: the window in
 /// which a same-uid writer races the launch.
 fn run_after(
-    env: &Envelope<'_>,
+    env: &Wrapper<'_>,
     policy: &SandboxProjection,
     admitted: &Admitted,
     args: &[String],
     between: impl FnOnce(),
 ) -> Ran {
-    let mut launch = enveloped(
+    let mut launch = wrapped(
         env,
         policy,
         &Image::of(admitted),
@@ -249,13 +249,10 @@ fn run_after(
     launch.output()
 }
 
-/// This host's pinned bwrap running ral's own pin, where it can build an
-/// envelope at all.  Where it cannot — bwrap absent, or user namespaces
-/// unavailable — a spawning test proves nothing either way: it says so and
-/// stops, or fails where the sandbox is required.
-fn envelope_launches(policy: &SandboxProjection) -> Option<Envelope<'static>> {
-    pin_envelope();
-    let env = match Envelope::of_process() {
+/// A wrapper whose control launch has succeeded under `policy`.
+fn live_wrapper(policy: &SandboxProjection) -> Option<Wrapper<'static>> {
+    pin_bwrap();
+    let env = match Wrapper::of_process() {
         Ok(env) => env,
         Err(why) => {
             skip(why.describe());

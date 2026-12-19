@@ -29,9 +29,9 @@ fn transcript_grep_request(pattern: &str, turns: Option<&[u64]>) -> Request {
 /// the turns no eviction covers.
 #[test]
 fn context_survey_rows_every_item_in_the_context() {
-    with_desk(|desk, _agent| {
+    with_enquiries(|enquiries, _agent| {
         {
-            let mut body = desk.loan.get().unwrap();
+            let mut body = enquiries.loan.get().unwrap();
             let log = &mut body.log;
             append_prompt_and_answer(log, "closed\nturn", "answer");
             append_prompt_and_answer(log, "evicted", "answer");
@@ -46,9 +46,9 @@ fn context_survey_rows_every_item_in_the_context() {
             log.append_user("live".into(), None, Voice::Human, None)
                 .expect("live prompt");
         }
-        let expected_bytes = desk.loan.get().unwrap().log.context().history_bytes();
+        let expected_bytes = enquiries.loan.get().unwrap().log.context().history_bytes();
 
-        let answer = desk
+        let answer = enquiries
             .ask(Request::Context(Context::Survey))
             .expect("context survey");
         let rows = survey_rows(&answer)
@@ -83,14 +83,15 @@ fn context_survey_rows_every_item_in_the_context() {
 /// sayable.  A read is a listing, so it commits no act and draws no row.
 #[test]
 fn transcript_answers_one_record_per_turn_without_committing_an_act() {
-    with_desk(|mut desk, _agent| {
+    with_enquiries(|mut enquiries, _agent| {
         {
-            let mut body = desk.loan.get().unwrap();
+            let mut body = enquiries.loan.get().unwrap();
             let log = &mut body.log;
             append_prompt_and_answer(log, "first prompt", "first answer");
         }
         let (tx, rx) = channel();
-        desk.loan
+        enquiries
+            .loan
             .get()
             .unwrap()
             .log
@@ -100,9 +101,9 @@ fn transcript_answers_one_record_per_turn_without_committing_an_act() {
                 tx: tx.downgrade(),
                 meter: crate::bus::UsageMeter::default(),
             }));
-        desk.call.emit = Emitter::new(tx, AgentId::new(0));
+        enquiries.call.emit = Emitter::new(tx, AgentId::new(0));
 
-        let FOValue::List { items } = desk
+        let FOValue::List { items } = enquiries
             .ask(transcript_read_request(&[1, 2]))
             .expect("exarch-transcript `read")
         else {
@@ -130,9 +131,10 @@ fn transcript_answers_one_record_per_turn_without_committing_an_act() {
             2,
             "the second record is the turn asked for after it"
         );
-        assert!(desk.call.audit().is_none(), "a read has no act");
+        assert!(enquiries.call.audit().is_none(), "a read has no act");
 
-        desk.ask(transcript_read_request(&[]))
+        enquiries
+            .ask(transcript_read_request(&[]))
             .expect_err("a read that names no turn is not meaningful");
         let drawn = crate::bus::drain_records(&rx)
             .into_iter()
@@ -150,14 +152,14 @@ fn transcript_answers_one_record_per_turn_without_committing_an_act() {
 /// being written, are refused by the state they meet.
 #[test]
 fn transcript_read_names_the_role_of_every_turn_it_answers() {
-    with_desk(|desk, _agent| {
+    with_enquiries(|enquiries, _agent| {
         {
-            let mut body = desk.loan.get().unwrap();
+            let mut body = enquiries.loan.get().unwrap();
             let log = &mut body.log;
             append_prompt_and_answer(log, "first prompt", "first answer");
             append_prompt_and_answer(log, "second prompt", "second answer");
         }
-        let FOValue::List { items } = desk
+        let FOValue::List { items } = enquiries
             .ask(transcript_read_request(&[2, 3]))
             .expect("closed turns are readable")
         else {
@@ -178,7 +180,7 @@ fn transcript_read_names_the_role_of_every_turn_it_answers() {
             "an answer and the prompt after it, each naming its own role"
         );
 
-        let error = desk
+        let error = enquiries
             .ask(transcript_read_request(&[9]))
             .expect_err("a read must not reach past what is recorded");
         assert_eq!(
@@ -187,13 +189,14 @@ fn transcript_read_names_the_role_of_every_turn_it_answers() {
         );
         assert_eq!(error.hints(), []);
 
-        desk.loan
+        enquiries
+            .loan
             .get()
             .unwrap()
             .log
             .append_user("live".into(), None, Voice::Human, None)
             .expect("live prompt");
-        let error = desk
+        let error = enquiries
             .ask(transcript_read_request(&[5]))
             .expect_err("the turn being written is not readable");
         assert_eq!(
@@ -226,11 +229,11 @@ fn transcript_read_names_the_role_of_every_turn_it_answers() {
 )]
 fn grep_refuses_a_bad_regex_with_the_crate_message() {
     const UNCLOSED: &str = "(unclosed";
-    with_desk(|desk, _agent| {
+    with_enquiries(|enquiries, _agent| {
         let expected = Regex::new(UNCLOSED)
             .expect_err("an unclosed group is not a regex")
             .to_string();
-        let error = desk
+        let error = enquiries
             .handle(&family_req(
                 "transcript",
                 "grep",
@@ -251,13 +254,13 @@ fn grep_refuses_a_bad_regex_with_the_crate_message() {
 /// reader accepted the payload and no one ever asked for that field.
 #[test]
 fn transcript_grep_refuses_a_field_it_does_not_read() {
-    with_desk(|desk, _agent| {
+    with_enquiries(|enquiries, _agent| {
         {
-            let mut body = desk.loan.get().unwrap();
+            let mut body = enquiries.loan.get().unwrap();
             let log = &mut body.log;
             append_prompt_and_answer(log, "first prompt", "first answer");
         }
-        let err = desk
+        let err = enquiries
             .handle(&family_req(
                 "transcript",
                 "grep",
@@ -286,7 +289,8 @@ fn transcript_grep_refuses_a_field_it_does_not_read() {
                 .payload("transcript")
             )
         );
-        desk.ask(transcript_grep_request("answer", Some(&[1, 2])))
+        enquiries
+            .ask(transcript_grep_request("answer", Some(&[1, 2])))
             .expect("the spelt field still narrows the search");
     });
 }
@@ -294,22 +298,22 @@ fn transcript_grep_refuses_a_field_it_does_not_read() {
 /// The edit's answer is the survey the transition leaves behind, not a
 /// receipt for the transition: the number that decides the next edit is
 /// `total-bytes` now, against the budget. The act it commits is
-/// [`DeskAct::ContextEvict`], and the audit sentence names it.
+/// [`EnquiryAction::ContextEvict`], and the audit sentence names it.
 #[test]
 fn context_evict_answers_the_survey_it_leaves_behind_and_commits_the_act() {
-    with_desk(|desk, _agent| {
+    with_enquiries(|enquiries, _agent| {
         {
-            let mut body = desk.loan.get().unwrap();
+            let mut body = enquiries.loan.get().unwrap();
             let log = &mut body.log;
             append_prompt_and_answer(log, "one", "a longer answer");
             append_prompt_and_answer(log, "two", "another answer");
         }
-        let answer = desk
+        let answer = enquiries
             .ask(context_evict_request(1, 2, "the parser is fixed"))
             .expect("context evict");
         assert_eq!(
             int_field(&answer, "total-bytes"),
-            i64::try_from(desk.loan.get().unwrap().log.context().history_bytes()).unwrap(),
+            i64::try_from(enquiries.loan.get().unwrap().log.context().history_bytes()).unwrap(),
             "the survey's total is the context's own weight"
         );
         let rows = survey_rows(&answer);
@@ -327,7 +331,10 @@ fn context_evict_answers_the_survey_it_leaves_behind_and_commits_the_act() {
         assert_eq!(str_field(&rows[0], "kind"), Some("eviction"));
         assert_eq!(str_field(&rows[0], "label"), Some("the parser is fixed"));
         assert_eq!(str_field(&rows[1], "kind"), Some("own"));
-        let audit = desk.call.audit().expect("a landed eviction leaves an act");
+        let audit = enquiries
+            .call
+            .audit()
+            .expect("a landed eviction leaves an act");
         assert!(
             audit.contains("evicted context"),
             "the audit sentence must name the act, got: {audit}"
@@ -348,9 +355,9 @@ fn survey_rows(answer: &FOValue) -> &[FOValue] {
 /// at decode rather than drawn.
 #[test]
 fn context_evict_refuses_a_note_that_is_not_one_short_line() {
-    with_desk(|desk, _agent| {
+    with_enquiries(|enquiries, _agent| {
         {
-            let mut body = desk.loan.get().unwrap();
+            let mut body = enquiries.loan.get().unwrap();
             let log = &mut body.log;
             append_prompt_and_answer(log, "one", "answer");
             append_prompt_and_answer(log, "two", "answer");
@@ -370,7 +377,7 @@ fn context_evict_refuses_a_note_that_is_not_one_short_line() {
             ("line one\rline two", NoteFailure::Multiline),
         ];
         for (note, refusal) in cases {
-            let err = desk
+            let err = enquiries
                 .ask(context_evict_request(1, 1, note))
                 .expect_err("a note that is not one short line is refused");
             assert_eq!(
@@ -390,14 +397,14 @@ fn context_evict_refuses_a_note_that_is_not_one_short_line() {
 /// ignored `through` would cut turns the model never named.
 #[test]
 fn context_evict_refuses_a_field_it_does_not_read() {
-    with_desk(|desk, _agent| {
+    with_enquiries(|enquiries, _agent| {
         {
-            let mut body = desk.loan.get().unwrap();
+            let mut body = enquiries.loan.get().unwrap();
             let log = &mut body.log;
             append_prompt_and_answer(log, "one", "answer");
             append_prompt_and_answer(log, "two", "answer");
         }
-        let err = desk
+        let err = enquiries
             .handle(&family_req(
                 "context",
                 "evict",
@@ -421,7 +428,8 @@ fn context_evict_refuses_a_field_it_does_not_read() {
                 .payload("context")
             )
         );
-        desk.ask(context_evict_request(1, 2, "the parser is fixed"))
+        enquiries
+            .ask(context_evict_request(1, 2, "the parser is fixed"))
             .expect("the fields the tag does read still evict");
     });
 }
@@ -431,16 +439,17 @@ fn context_evict_refuses_a_field_it_does_not_read() {
 /// names the eviction's whole span.
 #[test]
 fn the_index_and_grep_name_items_by_span() {
-    with_desk(|desk, _agent| {
+    with_enquiries(|enquiries, _agent| {
         {
-            let mut body = desk.loan.get().unwrap();
+            let mut body = enquiries.loan.get().unwrap();
             let log = &mut body.log;
             append_prompt_and_answer(log, "one", "answer");
             append_prompt_and_answer(log, "two", "answer");
         }
-        desk.ask(context_evict_request(3, 4, "the parser is fixed"))
+        enquiries
+            .ask(context_evict_request(3, 4, "the parser is fixed"))
             .expect("context evict");
-        let index = desk
+        let index = enquiries
             .ask(Request::Transcript(Transcript::Index))
             .expect("exarch-transcript `index");
         let index = index.as_list().expect("the index is a list");
@@ -476,7 +485,7 @@ fn the_index_and_grep_name_items_by_span() {
             ))
         );
 
-        let hits = desk
+        let hits = enquiries
             .ask(transcript_grep_request("parser", None))
             .expect("exarch-transcript `grep");
         let hits = hits
@@ -502,8 +511,8 @@ fn the_index_and_grep_name_items_by_span() {
 fn context_requests_keep_refusal_separate_from_recording_unavailability() {
     use crate::failure::{ContextFailure, ExarchFailure};
     use ral_core::fact::Reason;
-    with_desk(|desk, _| {
-        let error = desk
+    with_enquiries(|enquiries, _| {
+        let error = enquiries
             .locate_then_read(
                 None,
                 |log| log.context().locate_read(&[]),
@@ -530,7 +539,7 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
                 "`!{range a b}` builds a run of ids",
             ),
         ] {
-            let error = desk.ask(request).unwrap_err();
+            let error = enquiries.ask(request).unwrap_err();
             assert_eq!(
                 error.reason,
                 Reason::host(&ExarchFailure::Context(ContextFailure::EmptySelection))
@@ -540,13 +549,13 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
             assert_eq!(error.plain().matches(advice).count(), 1);
             assert!(!error.plain().contains(other_advice));
         }
-        let mut body = desk.loan.get().unwrap();
+        let mut body = enquiries.loan.get().unwrap();
         append_prompt_and_answer(&mut body.log, "complete", "answer");
         body.log
             .append_user("currently written".into(), None, Voice::Human, None)
             .unwrap();
         drop(body);
-        let uncontextualized = desk
+        let uncontextualized = enquiries
             .locate_then_read(
                 None,
                 |log| log.context().locate_read(&[3]),
@@ -581,7 +590,7 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
                 "it is the one turn the transcript cannot read back yet",
             ),
         ] {
-            let error = desk.ask(request).unwrap_err();
+            let error = enquiries.ask(request).unwrap_err();
             assert_eq!(
                 error.reason,
                 Reason::host(&ExarchFailure::Context(ContextFailure::CurrentlyWritten(
@@ -603,17 +612,17 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
                 "exarch-context `evict",
             ),
         ] {
-            let error = desk.ask(request).unwrap_err();
+            let error = enquiries.ask(request).unwrap_err();
             assert_eq!(error.context(), Some(context));
             assert_eq!(error.hints(), []);
         }
-        let recorder = desk.loan.get().unwrap().log.record_emitter();
+        let recorder = enquiries.loan.get().unwrap().log.record_emitter();
         recorder.fail_after(0);
         let Request::Context(Context::Evict(evict)) = context_evict_request(1, 2, "cannot append")
         else {
             unreachable!()
         };
-        let error = desk.context_evict(evict).unwrap_err();
+        let error = enquiries.context_evict(evict).unwrap_err();
         assert_eq!(
             error.reason,
             Reason::host(&ExarchFailure::Recording(
@@ -628,7 +637,7 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
             transcript_grep_request("answer", Some(&[])),
             context_evict_request(1, 2, "unavailable"),
         ] {
-            let unavailable = desk.ask(request).unwrap_err();
+            let unavailable = enquiries.ask(request).unwrap_err();
             assert_eq!(unavailable.reason, error.reason);
             assert_eq!(unavailable.context(), None);
             assert_eq!(unavailable.hints(), []);
@@ -637,18 +646,18 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
 }
 
 #[test]
-fn context_requests_preserve_no_desk_after_the_loan_returns() {
-    let desk = with_desk(|desk, _| desk);
-    let original = no_desk();
+fn context_requests_preserve_no_enquiries_after_the_loan_returns() {
+    let enquiries = with_enquiries(|enquiries, _| enquiries);
+    let original = no_enquiry_handler();
     for request in [
         transcript_read_request(&[]),
         transcript_grep_request("answer", Some(&[])),
-        context_evict_request(1, 2, "no desk"),
+        context_evict_request(1, 2, "no enquiries"),
     ] {
         let request = request.encode();
         for error in [
-            desk.dispatch(&request).unwrap_err(),
-            desk.handle(&request).unwrap_err(),
+            enquiries.dispatch(&request).unwrap_err(),
+            enquiries.handle(&request).unwrap_err(),
         ] {
             assert_eq!(error.reason, original.reason);
             assert_eq!(error.context(), original.context());

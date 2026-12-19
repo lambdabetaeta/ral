@@ -5,7 +5,7 @@ use crate::carrier::{Dispatching, dispatch_to_report};
 use crate::error::Error;
 use crate::path::EnginePath;
 use crate::process::CancelCause;
-use crate::protocol::{Ending, Ran, Recipe, Report};
+use crate::protocol::{Ending, FreshSession, Ran, Report};
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::Shell;
 
@@ -183,31 +183,28 @@ mod identity_cancel_tests {
     }
 }
 
-// Core installs no builtin that enquires, so these install a test builtin
-// that does — the shape a real enquiring host runs under.
 mod enquiry_tests {
     use super::*;
     use crate::shell::run::tests::install_act;
     use crate::shell::run::{RunReport, RunRequest};
-    use crate::shell::runtime::{Break, Desk, Mooring};
+    use crate::shell::runtime::{Break, EnquiryHandler, Mooring};
     use crate::source::SourceOrigin;
     use std::sync::Mutex;
 
-    /// The absent-desk refusal carries its hint.
     #[test]
-    fn absent_desk_carries_its_hint() {
+    fn absent_enquiry_handler_carries_its_hint() {
         let shell = crate::test_helper::core_shell();
         let Break::Error(err) = shell
             .enquire(&Mooring::adrift(), FOValue::Unit)
-            .expect_err("no desk is installed")
+            .expect_err("no enquiry handler is installed")
         else {
-            panic!("an absent desk is an error, not a stop");
+            panic!("expected an error for a missing enquiry handler");
         };
         assert_eq!(err.hints(), []);
-        assert_eq!(err.reason.advice(), [crate::shell::runtime::NO_DESK_HINT]);
+        assert_eq!(err.reason.advice().len(), 1);
+        assert!(err.reason.advice()[0].contains("in the foreground"));
     }
 
-    /// Identity uses exactly the wire's reason/report normalization.
     #[test]
     fn a_host_refusal_reads_as_over_the_wire() {
         use crate::carrier::testkit::{assert_normalized, host_error};
@@ -221,14 +218,14 @@ mod enquiry_tests {
         }
         for reason in reason_families() {
             let original = host_error(reason);
-            let desk = IdentityDesk {
+            let enquiries = IdentityEnquiries {
                 host: Arc::new(Refuser(original.clone())),
                 events: no_events(),
             };
-            let Err(Break::Error(err)) = crate::shell::runtime::EnquiryDesk::enquire(
-                &desk,
+            let Err(Break::Error(err)) = EnquiryHandler::enquire(
+                &enquiries,
                 FOValue::Unit,
-                &crate::process::DurableRoot::default().child(),
+                &crate::process::SessionScope::default().child(),
             ) else {
                 panic!("a refusal is an error, not a stop");
             };
@@ -236,15 +233,14 @@ mod enquiry_tests {
         }
     }
 
-    /// A no-op receiver, for a desk built without a real dispatch behind it.
     fn no_events() -> Arc<EventReceiver> {
         let (_tx, rx) = mpsc::channel();
         Arc::new(EventReceiver::new(rx))
     }
 
     /// A stub host that maps `Int{n}` to `Int{n+1}`, otherwise echoes.
-    struct IncrementSeam;
-    impl Host for IncrementSeam {
+    struct IncrementHost;
+    impl Host for IncrementHost {
         fn surface(&self, _val: &FOValue) {}
         fn enquire(&self, req: FOValue) -> Result<FOValue, Error> {
             match req {
@@ -254,28 +250,27 @@ mod enquiry_tests {
         }
     }
 
-    /// The host's transform reaches `enquire`'s caller, not just `IdentityDesk`.
     #[test]
-    fn enquire_round_trips_through_a_stub_desk() {
+    fn an_identity_enquiry_returns_the_hosts_answer() {
         let mut runtime = crate::test_helper::core_runtime();
         let answer = std::sync::Arc::new(Mutex::new(None));
         let asked = answer.clone();
-        install_act(&mut runtime, "ask-desk", move |mooring, shell| {
+        install_act(&mut runtime, "ask-host", move |mooring, shell| {
             *asked.lock().unwrap() = Some(shell.enquire(mooring, FOValue::Int { value: 41 }));
         });
         let mut shell =
             crate::Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
-        let desk: Desk = Arc::new(IdentityDesk {
-            host: Arc::new(IncrementSeam),
+        let enquiries: Arc<dyn EnquiryHandler> = Arc::new(IdentityEnquiries {
+            host: Arc::new(IncrementHost),
             events: no_events(),
         });
 
         match shell.run(RunRequest {
-            desk: Some(desk),
-            ..RunRequest::from(Run::captured("ask-desk", SourceOrigin::named("<test>")))
+            enquiry: Some(enquiries),
+            ..RunRequest::from(Run::captured("ask-host", SourceOrigin::named("<test>")))
         }) {
             RunReport::Ran { .. } => {}
-            RunReport::Static { .. } => panic!("`ask-desk` must reach evaluation"),
+            RunReport::Static { .. } => panic!("`ask-host` must reach evaluation"),
             RunReport::Checked { .. } => panic!("a source run must not report check-only success"),
         }
 
@@ -283,22 +278,19 @@ mod enquiry_tests {
             .lock()
             .unwrap()
             .take()
-            .expect("`ask-desk` must enquire");
+            .expect("`ask-host` must enquire");
         match answer {
             Ok(v) => assert_eq!(
                 v,
                 FOValue::Int { value: 42 },
                 "enquire must return the host's transformed answer"
             ),
-            Err(e) => panic!("enquire must succeed through the stub desk, got {e:?}"),
+            Err(e) => panic!("the stub host must answer the enquiry, got {e:?}"),
         }
     }
 
-    /// A handler reaching back into `probe` would take the session lock its
-    /// own stack already holds. Lacking a core builtin that enquires, the test
-    /// enters `dispatch_to_report`'s claim by hand and exercises the same guard.
-    struct ReentrantProbeSeam(std::sync::Arc<IdentityTransport>);
-    impl Host for ReentrantProbeSeam {
+    struct ReentrantProbeHost(std::sync::Arc<IdentityTransport>);
+    impl Host for ReentrantProbeHost {
         fn surface(&self, _val: &FOValue) {}
         fn enquire(&self, req: FOValue) -> Result<FOValue, Error> {
             let _ = self.0.cwd();
@@ -308,28 +300,26 @@ mod enquiry_tests {
 
     #[test]
     #[should_panic(expected = "reentrant session access")]
-    fn desk_reentering_probe_panics_never_hangs() {
-        reenter(|transport| Arc::new(ReentrantProbeSeam(transport)));
+    fn enquiry_handler_cannot_reenter_probe() {
+        reenter(|transport| Arc::new(ReentrantProbeHost(transport)));
     }
 
-    /// Enquire, from inside a dispatch's claim, of the host `seam` builds.
-    fn reenter(seam: impl FnOnce(Arc<IdentityTransport>) -> Arc<dyn Host>) {
+    fn reenter(host: impl FnOnce(Arc<IdentityTransport>) -> Arc<dyn Host>) {
         let transport = Arc::new(crate::carrier::testkit::boot(
             &crate::carrier::testkit::BARE,
         ));
         let _dispatching = Dispatching::enter(&*transport);
         let shell = crate::test_helper::core_shell();
         let mut mooring = Mooring::adrift();
-        mooring.desk = Some(Arc::new(IdentityDesk {
-            host: seam(transport),
+        mooring.enquiry = Some(Arc::new(IdentityEnquiries {
+            host: host(transport),
             events: no_events(),
-        }) as Desk);
+        }));
         let _ = shell.enquire(&mooring, FOValue::Unit);
     }
 
-    /// The same guard on the other path.
-    struct ReentrantDispatchSeam(std::sync::Arc<IdentityTransport>);
-    impl Host for ReentrantDispatchSeam {
+    struct ReentrantDispatchHost(std::sync::Arc<IdentityTransport>);
+    impl Host for ReentrantDispatchHost {
         fn surface(&self, _val: &FOValue) {}
         fn enquire(&self, req: FOValue) -> Result<FOValue, Error> {
             let _ = dispatch_to_report(
@@ -344,8 +334,8 @@ mod enquiry_tests {
 
     #[test]
     #[should_panic(expected = "reentrant session access")]
-    fn desk_reentering_dispatch_panics_never_hangs() {
-        reenter(|transport| Arc::new(ReentrantDispatchSeam(transport)));
+    fn enquiry_handler_cannot_reenter_dispatch() {
+        reenter(|transport| Arc::new(ReentrantDispatchHost(transport)));
     }
 }
 
@@ -374,7 +364,7 @@ mod durability_tests {
             crate::builtin::BuiltinBody::Static(builtin_panic_now),
         )];
 
-    static PANICKY: [EngineInstaller; 1] = [crate::carrier::testkit::installer(
+    static PANICKY: [EngineDefinition; 1] = [crate::carrier::testkit::definition(
         "panicky",
         |_| {
             let mut runtime = crate::HostSurface::default()
@@ -480,9 +470,9 @@ mod probe_tests {
     fn at(dir: &std::path::Path) -> IdentityTransport {
         boot_at(
             &BARE,
-            &Attach::recipe(
+            &Attach::fresh(
                 attach(&BARE).engine,
-                Recipe::new(EnginePath::Host(dir.to_path_buf())),
+                FreshSession::new(EnginePath::Host(dir.to_path_buf())),
             ),
         )
     }
@@ -493,12 +483,12 @@ mod probe_tests {
     #[test]
     fn the_grant_stack_counts_the_root_layer_and_every_frame() {
         use crate::authority::policy::{Grant, Resolved};
-        assert_eq!(fresh().inspect(|shell| shell.context.grants.len()), 1);
+        assert_eq!(fresh().inspect(|shell| shell.dynamic_env.grants.len()), 1);
         let mut shell = crate::test_helper::core_shell();
         shell.with_layer(Grant::<Resolved>::root(), |sh| {
-            assert_eq!(sh.context.grants.len(), 2);
+            assert_eq!(sh.dynamic_env.grants.len(), 2);
         });
-        assert_eq!(shell.context.grants.len(), 1);
+        assert_eq!(shell.dynamic_env.grants.len(), 1);
     }
 
     /// A layer that withholds the net and reads one folder.
@@ -516,22 +506,19 @@ mod probe_tests {
         })
     }
 
-    /// An engine seated under [`granted`].
-    static GRANTED: [crate::engine::EngineInstaller; 1] = [crate::carrier::testkit::installer(
+    static GRANTED: [crate::engine::EngineDefinition; 1] = [crate::carrier::testkit::definition(
         "granted",
         |_| crate::HostSurface::default().runtime(crate::io::terminal::TerminalState::default()),
         |_, _| Ok(Some(granted())),
     )];
 
-    /// `Probe::Grants` answers the session's layers as their values, not the
-    /// stack.
     #[test]
-    fn grants_answer_the_values_of_the_sessions_layers() {
+    fn grants_answers_the_sessions_written_layers() {
         let transport = boot(&GRANTED);
         let shown = transport.grants().expect("the probe answers");
         assert_eq!(
             shown.layers,
-            [granted().value()],
+            [granted().written()],
             "the ambient root states nothing"
         );
         assert_eq!(
@@ -542,11 +529,11 @@ mod probe_tests {
 
     #[test]
     fn env_var_reads_the_overlay() {
-        let attach = Attach::recipe(
+        let attach = Attach::fresh(
             attach(&BARE).engine,
-            Recipe {
+            FreshSession {
                 env: EnvVars::from_pairs([("PROBE_TEST_VAR", "42")]).unwrap(),
-                ..Recipe::new(EnginePath::Host(std::env::temp_dir()))
+                ..FreshSession::new(EnginePath::Host(std::env::temp_dir()))
             },
         );
         let transport = boot_at(&BARE, &attach);
@@ -567,9 +554,8 @@ mod probe_tests {
         assert_eq!(transport.path_bytes("."), Ok(5));
     }
 
-    /// Ended only once its durable root is cancelled, with that cause's status.
     #[test]
-    fn session_ended_reads_the_root_cause() {
+    fn session_ended_reads_the_session_scope_cause() {
         let transport = fresh();
         assert_eq!(transport.session_ended(), Ok(None));
         transport
@@ -617,19 +603,21 @@ mod probe_tests {
         );
     }
 
-    /// First cause wins, and a severed identity is as over as a wire.
     #[test]
-    fn a_severed_identity_refuses_what_follows() {
+    fn an_identity_disconnect_keeps_the_first_cause() {
         let transport = fresh();
-        let first = Severed::Faulted(crate::fact::ConnectionFault::ReadingForDispatch);
-        assert_eq!(transport.sever(first.clone()), first);
+        let first = Disconnect::Faulted(crate::fact::ConnectionFault::ReadingForDispatch);
+        assert_eq!(transport.disconnect(first.clone()), first);
         assert_eq!(
-            transport.sever(Severed::Closed(
+            transport.disconnect(Disconnect::Closed(
                 crate::fact::ConnectionClosed::TransportDropped
             )),
             first
         );
-        assert_eq!(transport.cwd(), Err(ProbeError::Severed(first.clone())));
+        assert_eq!(
+            transport.cwd(),
+            Err(ProbeError::Disconnected(first.clone()))
+        );
         let refused = dispatch_to_report(
             &transport,
             Run::captured("$[1 + 1]", SourceOrigin::named("<test>")),
@@ -639,15 +627,13 @@ mod probe_tests {
         assert_eq!(refused, Err(DispatchLoss::NotSent(first)));
     }
 
-    /// A scoped drain polls rather than blocks, so a refused dispatch must say
-    /// so itself: it answers the cause and queues no event to wait on.
     #[test]
-    fn a_severed_identity_refuses_a_scoped_dispatch_outright() {
+    fn a_disconnected_identity_refuses_a_scoped_dispatch_outright() {
         let transport = fresh();
-        let cause = transport.sever(Severed::Faulted(
+        let cause = transport.disconnect(Disconnect::Faulted(
             crate::fact::ConnectionFault::ReadingForDispatch,
         ));
-        let within = crate::process::DurableRoot::default().child();
+        let within = crate::process::SessionScope::default().child();
         assert_eq!(
             transport.dispatch(
                 DispatchId(1),
@@ -660,24 +646,22 @@ mod probe_tests {
         assert!(transport.events().try_recv().is_none());
     }
 
-    /// A child is narrowed under the installer it is built with, which here
-    /// has no base lexicon.
     #[test]
-    fn a_child_is_narrowed_under_its_installer() {
+    fn a_childs_profile_is_resolved_by_its_definition() {
         let runtime = bare_runtime();
         let shell = crate::test_helper::core_shell();
         let parent = shell.marshal(&SpawnGrant::Inherit);
         IdentityTransport::make(Arc::clone(&runtime), &BARE[0], &Origin::Child(parent))
             .expect("an inheriting child");
-        let based = IdentityTransport::make(
+        let refusal = IdentityTransport::make(
             runtime,
             &BARE[0],
-            &Origin::Child(shell.marshal(&SpawnGrant::Base("confined".into()))),
+            &Origin::Child(shell.marshal(&SpawnGrant::Profile("confined".into()))),
         )
         .err()
-        .expect("a bare engine has no base lexicon");
+        .expect("the bare definition refuses profiles");
         assert_eq!(
-            based.reason,
+            refusal.reason,
             crate::fact::Reason::State(Box::new(crate::fact::StateFailure::NoChildEngines))
         );
     }
@@ -696,7 +680,7 @@ mod probe_tests {
             .into_settled()
             .unwrap();
         let arm = shell.env.get("arm").unwrap().clone();
-        shell.context.handlers.push(
+        shell.dynamic_env.handlers.push(
             vec![
                 HandlerEntry::ral_per_name("first".into(), arm.clone()),
                 HandlerEntry::ral_per_name("second".into(), arm.clone()),
@@ -704,11 +688,11 @@ mod probe_tests {
             Some(arm.clone()),
         );
         shell
-            .context
+            .dynamic_env
             .handlers
             .push_handler(vec![HandlerEntry::ral_per_name("persistent".into(), arm)]);
-        shell.context.set_env_var("CHILD_CONTEXT", "kept").unwrap();
-        shell.context.args = vec!["first".into(), String::new()];
+        shell.dynamic_env.set_env_var("CHILD_ENV", "kept").unwrap();
+        shell.dynamic_env.args = vec!["first".into(), String::new()];
         shell.seed_cwd(crate::path::CwdPath::new(std::env::temp_dir()).unwrap());
         let parent = shell.marshal(&SpawnGrant::Inherit);
         let child =
@@ -753,11 +737,11 @@ mod probe_tests {
             assert_eq!(binding.scheme, b.env.binding(name).unwrap().scheme);
         }
         assert_eq!(
-            crate::test_helper::context_json(&a.context),
-            crate::test_helper::context_json(&b.context)
+            crate::test_helper::dynamic_env_datum(&a.dynamic_env),
+            crate::test_helper::dynamic_env_datum(&b.dynamic_env)
         );
-        let af = a.context.handlers.iter().collect::<Vec<_>>();
-        let bf = b.context.handlers.iter().collect::<Vec<_>>();
+        let af = a.dynamic_env.handlers.iter().collect::<Vec<_>>();
+        let bf = b.dynamic_env.handlers.iter().collect::<Vec<_>>();
         assert_eq!(af.len(), bf.len());
         for (a, b) in af.into_iter().zip(bf) {
             assert_eq!(a.kind, b.kind);
@@ -784,17 +768,17 @@ mod typed_refusal_reports {
     use crate::fact::Reason;
     use crate::test_helper::reason_families;
 
-    static ASK: [EngineInstaller; 1] = [crate::carrier::testkit::installer(
+    static ASK: [EngineDefinition; 1] = [crate::carrier::testkit::definition(
         "ask",
         crate::carrier::testkit::enquiring_runtime,
         |_, _| Ok(None),
     )];
-    static REFUSE: [EngineInstaller; 1] = [crate::carrier::testkit::installer(
+    static REFUSE: [EngineDefinition; 1] = [crate::carrier::testkit::definition(
         "refuse",
         crate::carrier::testkit::enquiring_runtime,
-        |recipe, _| {
+        |session, _| {
             Err(host_error(
-                Reason::decode(&recipe.config).expect("fixture reason"),
+                Reason::decode(&session.host_config).expect("fixture reason"),
             ))
         },
     )];
@@ -811,12 +795,12 @@ mod typed_refusal_reports {
     fn every_identity_attach_refusal_family_has_the_wire_normalization() {
         for reason in reason_families() {
             let mut request = crate::carrier::testkit::attach(&REFUSE);
-            let crate::protocol::Origin::Recipe(recipe) = &mut request.origin else {
+            let crate::protocol::Origin::Fresh(session) = &mut request.origin else {
                 unreachable!()
             };
-            recipe.config = reason.clone().encode();
-            let Err(Severed::Refused(wire)) = IdentityTransport::boot(&REFUSE, &request) else {
-                panic!("the installer refuses before evaluation");
+            session.host_config = reason.clone().encode();
+            let Err(Disconnect::Refused(wire)) = IdentityTransport::boot(&REFUSE, &request) else {
+                panic!("host boot refuses before evaluation");
             };
             crate::carrier::testkit::assert_normalized(&host_error(reason), &wire.to_error());
         }

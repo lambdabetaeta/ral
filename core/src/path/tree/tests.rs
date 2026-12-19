@@ -5,7 +5,7 @@ use super::*;
 use crate::authority::grant::value::{FsTable, Grant};
 use crate::authority::policy::{Baseline, GrantStack};
 use crate::path::{shown, utf8};
-use crate::process::{CancelCause, DurableRoot};
+use crate::process::{CancelCause, SessionScope};
 use crate::test_helper::{absolute, layer, stack};
 use std::path::PathBuf;
 
@@ -62,7 +62,7 @@ fn reading(allow: &Path, deny: &[&Path]) -> ReadRegion {
 }
 
 pub(super) fn scope() -> Scope {
-    Scope::clone(&DurableRoot::default())
+    Scope::clone(&SessionScope::default())
 }
 
 fn run<F: Filter>(walk: Walk<F>, region: ReadRegion) -> Vec<WalkEntry> {
@@ -723,7 +723,7 @@ fn an_entry_removed_between_the_listing_and_its_stat_is_unseen() {
     std::fs::remove_file(root.join("gone")).unwrap();
     let (items, _) = entries.admit(listing).unwrap();
     let kinds: Vec<_> = (items.iter())
-        .map(|(_, seen)| seen.as_ref().map_err(io::Error::kind).map(|_| ()))
+        .map(|(_, stat)| stat.as_ref().map_err(io::Error::kind).map(|_| ()))
         .collect();
     assert_eq!(kinds, [Err(io::ErrorKind::NotFound), Ok(())]);
 }
@@ -757,7 +757,7 @@ fn a_listing_states_the_live_length_before_its_writer_closes() {
 fn a_cancelled_scope_stops_the_walk_at_the_next_entry() {
     let (_tmp, root) = tmp();
     lay(&root, &[("a", ""), ("b", "")]);
-    let node = DurableRoot::default().child();
+    let node = SessionScope::default().child();
     let mut entries = (Walk::all(&lexical(&root)).readable_by(open())).entries(Scope::clone(&node));
     assert!(entries.next().expect("the root").is_ok());
     node.cancel(CancelCause::Interrupted);
@@ -775,7 +775,7 @@ fn a_cancelled_scope_stops_the_walk_at_the_next_entry() {
 fn a_cancelled_scope_stops_a_listing_between_its_entries() {
     let (_tmp, root) = tmp();
     lay(&root, &[("a", ""), ("b", "")]);
-    let node = DurableRoot::default().child();
+    let node = SessionScope::default().child();
     let entries = (Walk::all(&lexical(&root)).readable_by(open())).entries(Scope::clone(&node));
     let dir = entries.region.judge(walk_dir(&lexical(&root)).unwrap());
     let dir = dir.unwrap_or_else(|_| panic!("the root is readable"));

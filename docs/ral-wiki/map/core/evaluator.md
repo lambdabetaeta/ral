@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 4acbde62
+generated_at_commit: e7f8f874
 generated_at_date: 2026-12-19
 covers_paths: [core/src/shell/evaluator.rs, core/src/shell/evaluator/]
 ---
@@ -16,7 +16,7 @@ covers_paths: [core/src/shell/evaluator.rs, core/src/shell/evaluator/]
   - `spawn`, beside `evaluate`, is the `CompKind::Spawn` arm: it refuses an untitled `spawn` under `TitlePolicy::Required` and hands `shell::concurrency::spawn_child` the body `evaluate` runs ([[map/core/shell-state|shell-state]], [[internals/workers|workers]]).
   - `shell/exec/` pipeline stages re-enter the machine through `machine::evaluate`, handed in as the `StageEval` ([[map/core/exec|exec]]).
   - `NESTED_MACHINE_LIMIT` (24) bounds nested machines on one host stack (`fold-lines` callbacks, host re-entry and `use`). Recursion through [[map/core/prelude|prelude]] list combinators uses the ordinary frame stack, capped by `session.stack_limit` before any effect is installed.
-  - `Frame` holds the continuation forms (`To`, `Seq`, `Arg`, `CallSite`) and the frames of the scoped forms (`Capture`, `Redirect`, `Try`, `Acquire`, `Guard`, `Cleanup`, `Unmask`, `Within`, `Grant`, `Audit`, `Gather`); `use` runs its linked module through `shell::load::run_module`; `Exec` resolves its head to a binding, handler, base handler or external ([[internals/handler-dispatch|handler-dispatch]]).
+  - `Frame` holds the continuation forms (`To`, `Seq`, `Arg`, `CallSite`) and the frames of the scoped forms (`Capture`, `Redirect`, `Try`, `Acquire`, `Guard`, `Cleanup`, `Unmask`, `Within`, `Grant`, `Audit`, `Gather`); `use` runs its linked module through `shell::load::run_module`; `Exec` resolves its head to a binding, handler, argv builtin or external program ([[internals/handler-dispatch|handler-dispatch]]).
 - `evaluator/expr.rs` — `eval_prim` interprets every `Prim` on values; `field`, `position` and `lookup` read `Key::{Label, Position, Data}`.
 - `evaluator/assemble.rs` — `eval_list` (direct `cons` on `[head, ...$tail]`, `snoc`/`concat`), `eval_update` (`MapRef::insert_many`), `eval_map` (left-to-right operand evaluation, first spread wins, explicit beats spreads).
 - `evaluator/pattern.rs` — `destructure` stages every binding of a `Pattern` before `bind` installs any.

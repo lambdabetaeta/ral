@@ -49,7 +49,7 @@ pub(super) fn opening(card: &Card, width: u16) -> Vec<Line<'static>> {
 }
 
 /// The startup metadata matrix.  Hue is spent only where it names something:
-/// paths carry Path, a `dangerous` base alarms, quantities stay plain ink.
+/// paths carry Path, a `dangerous` profile alarms, quantities stay plain ink.
 pub(super) fn session_card(s: &SessionInfo<'_>) -> Card {
     let mut rows = vec![
         meta_field("version", vec![CardSpan::new(Role::Strong, VERSION)]),
@@ -61,12 +61,15 @@ pub(super) fn session_card(s: &SessionInfo<'_>) -> Card {
 
     // Provider, model and context window are absent by design: the status bar
     // carries them live and repaints on `/model` (`render::draw`).
-    let base_role = if s.base == "dangerous" {
+    let profile_role = if s.profile == "dangerous" {
         Role::Bad
     } else {
         Role::Strong
     };
-    rows.push(meta_field("base", vec![CardSpan::new(base_role, s.base)]));
+    rows.push(meta_field(
+        "profile",
+        vec![CardSpan::new(profile_role, s.profile)],
+    ));
 
     rows.push(meta_field(
         "extend",

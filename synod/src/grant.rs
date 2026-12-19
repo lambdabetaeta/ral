@@ -2,7 +2,7 @@
 
 use desktop::Shared;
 use exarch::app::Scratch;
-use ral_core::authority::grant::freeze::{Anchor, FreezeCtx, Place, host_absolute};
+use ral_core::authority::grant::freeze::{GrantResolver, PathBase, WrittenPath, host_absolute};
 use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
 use ral_core::authority::policy::{Gpu, GrantStack, Net, ShellVerb};
 use ral_core::environ::EnvVars;
@@ -92,7 +92,7 @@ const TOOLBOX: &[&str] = &[
 pub fn vm_ceiling() -> Grant {
     let places = || {
         [guest_abi::layout::WORK, guest_abi::layout::SCRATCH]
-            .map(|p| Anchor::Absolute.place(p.to_owned()))
+            .map(|p| PathBase::Absolute.path(p.to_owned()))
             .to_vec()
     };
     Grant {
@@ -117,17 +117,19 @@ pub fn vm_ceiling() -> Grant {
 /// withheld GPU, and withheld `ShellVerb::Detach` so withdrawals account for every child.
 ///
 /// # Errors
-/// Fails if resolving any host path or freezing/sealing the capability stack fails.
+/// Fails if resolving any host path or resolving/sealing the capability stack fails.
 pub fn host_stack(shared: &Shared, scratch: &Scratch) -> Result<(GrantStack, CwdPath), String> {
     let cwd = CwdPath::new(scratch.path().to_path_buf())
         .map_err(|e| format!("synod scratch directory cannot be used as cwd: {e}"))?;
-    let ctx = FreezeCtx::at(EnvVars::new(), cwd.clone()).with_scratch(Some(scratch.spelling()));
+    let resolver =
+        GrantResolver::at(EnvVars::new(), cwd.clone()).with_scratch(Some(scratch.spelling()));
 
-    let scratch_place = Place::from(&host_absolute(scratch.path()).map_err(|e| e.to_string())?);
+    let scratch_place =
+        WrittenPath::from(&host_absolute(scratch.path()).map_err(|e| e.to_string())?);
     let mut read_places = vec![scratch_place.clone()];
     let mut write_places = vec![scratch_place];
     for share in shared.values() {
-        let place = Place::from(&host_absolute(&share.folder).map_err(|e| e.to_string())?);
+        let place = WrittenPath::from(&host_absolute(&share.folder).map_err(|e| e.to_string())?);
         read_places.push(place.clone());
         if !share.read_only {
             write_places.push(place);
@@ -155,10 +157,13 @@ pub fn host_stack(shared: &Shared, scratch: &Scratch) -> Result<(GrantStack, Cwd
         shell: Some([ShellVerb::Chdir].into()),
     };
 
-    let layer = grant.freeze("synod", &ctx).map_err(|e| e.to_string())?;
+    let layer = grant
+        .resolve("synod", &resolver)
+        .map_err(|e| e.to_string())?;
     let mut stack = GrantStack::default();
     stack.push(layer);
-    let secured = exarch::policy::secure_host_stack(stack, &[], &ctx).map_err(|e| e.to_string())?;
+    let secured =
+        exarch::policy::secure_host_stack(stack, &[], &resolver).map_err(|e| e.to_string())?;
     Ok((secured, cwd))
 }
 
@@ -201,8 +206,9 @@ mod tests {
     #[test]
     fn the_policy_admits_the_guest_namespace_and_denies_the_host_one() {
         let mut shell = ral_core::test_helper::core_shell();
-        let layer =
-            (shell.freeze_grant(&vm_ceiling(), "the ceiling")).expect("the ceiling resolves");
+        let layer = shell
+            .resolve_grant(&vm_ceiling(), "the ceiling")
+            .expect("the ceiling resolves");
         shell.with_layer(layer, |sh| {
             let admits = |op, path: &Path| sh.admits_fs(op, &ral_core::test_helper::trace(path));
             for root in [guest_abi::layout::WORK, guest_abi::layout::SCRATCH] {
@@ -235,8 +241,9 @@ mod tests {
         let bin =
             ral_core::test_helper::Tree::lay(tmp.path(), cuts.map(|cut| format!("/usr/bin/{cut}")));
         let mut shell = ral_core::test_helper::core_shell();
-        let layer =
-            (shell.freeze_grant(&vm_ceiling(), "the ceiling")).expect("the ceiling resolves");
+        let layer = shell
+            .resolve_grant(&vm_ceiling(), "the ceiling")
+            .expect("the ceiling resolves");
         shell.with_layer(layer, |sh| {
             for cut in cuts {
                 let path = bin.at(&format!("/usr/bin/{cut}"));
@@ -251,7 +258,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_ceilings_grant_section_reads_as_pinned() {
-        use ral_core::authority::grant::freeze::FreezeCtx;
+        use ral_core::authority::grant::freeze::GrantResolver;
         use ral_core::authority::policy::GrantStack;
         use ral_core::protocol::probe::Grants;
         use std::os::unix::fs::PermissionsExt;
@@ -265,9 +272,9 @@ mod tests {
         let cwd = ral_core::path::CwdPath::new(std::path::PathBuf::from(guest_abi::layout::WORK))
             .unwrap();
         let env = EnvVars::from_pairs([("PATH", path)]).unwrap();
-        let ctx = FreezeCtx::at(env, cwd).with_scratch(Some(guest_abi::layout::SCRATCH));
+        let resolver = GrantResolver::at(env, cwd).with_scratch(Some(guest_abi::layout::SCRATCH));
         let layer = vm_ceiling()
-            .freeze("the ceiling", &ctx)
+            .resolve("the ceiling", &resolver)
             .expect("the ceiling resolves");
         let mut stack = GrantStack::root();
         stack.push(layer);

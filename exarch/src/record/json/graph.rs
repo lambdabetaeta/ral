@@ -1,10 +1,10 @@
 //! Complete serialization mirrors; domain checks precede semantic hydration.
 use super::{
     AgentId, BlockId, ChildFailure, ChildStatus, Control, Count, CountRule, DecodeCause,
-    DecodeFailure, Display, Done, Fields, Forensic, HelperFailure, JobId, JsonEncodeFailure,
-    JsonRef, Mirror, Post, PostId, RawCard, RawChange, RawChatMessage, RawDatum, RawEviction,
-    RawFOValue, RawLinked, RawNonEmpty, RawPath, RawProviderError, RawSelected, RawSettlement,
-    RawSpanRow, RawVia, Record, Schedule, SealedGrants, Serialize, Severed, Spent, Started,
+    DecodeFailure, Disconnect, Display, Done, Fields, Forensic, HelperFailure, JobId,
+    JsonEncodeFailure, JsonRef, Mirror, Post, PostId, RawCard, RawChange, RawChatMessage, RawDatum,
+    RawEviction, RawFOValue, RawLinked, RawNonEmpty, RawPath, RawProviderError, RawSelected,
+    RawSettlement, RawSpanRow, RawVia, Record, RecordedGrants, Schedule, Serialize, Spent, Started,
     ToolResult, Transcript, Tuning, Usage, Verdict, Voice, WireError, duplicate, external, length,
     missing, on_json_stack, required_payload, unit,
 };
@@ -17,13 +17,13 @@ pub(crate) struct RawStarted {
     selected: RawSelected,
     log_dir: RawPath,
     at_unix_ms: u64,
-    grants: RawDatum<SealedGrants>,
+    grants: RawDatum<RecordedGrants>,
 }
 impl Mirror for RawStarted {
     type Value = Started;
     fn read(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
         let fields = Fields::product(value)?;
-        read_fields!(fields, true, Self, { session_id: AgentId => required, name: String => required, parent: Option<AgentId> => optional, returns: bool => required, selected: RawSelected => required, log_dir: RawPath => required, at_unix_ms: u64 => required, grants: RawDatum<SealedGrants> => required })
+        read_fields!(fields, true, Self, { session_id: AgentId => required, name: String => required, parent: Option<AgentId> => optional, returns: bool => required, selected: RawSelected => required, log_dir: RawPath => required, at_unix_ms: u64 => required, grants: RawDatum<RecordedGrants> => required })
     }
     fn check(&self) -> Result<(), DecodeFailure> {
         self.session_id.check().map_err(|e| e.field("session_id"))?;
@@ -63,7 +63,7 @@ impl Mirror for RawStarted {
                 .map_err(|e| e.field("log_dir"))?,
             at_unix_ms: <u64 as Mirror>::from_value(&value.at_unix_ms)
                 .map_err(|e| e.field("at_unix_ms"))?,
-            grants: <RawDatum<SealedGrants> as Mirror>::from_value(&value.grants)
+            grants: <RawDatum<RecordedGrants> as Mirror>::from_value(&value.grants)
                 .map_err(|e| e.field("grants"))?,
         })
     }
@@ -1276,11 +1276,12 @@ impl Mirror for RawDisplay {
 pub(crate) enum RawForensic {
     SessionEnded,
     SessionClosed,
-    EngineSevered {
-        cause: RawDatum<Severed>,
+    #[serde(rename = "engine_severed")]
+    EngineDisconnected {
+        cause: RawDatum<Disconnect>,
     },
     EngineReplacing {
-        cause: RawDatum<Severed>,
+        cause: RawDatum<Disconnect>,
     },
     TeardownFailed {
         failure: String,
@@ -1367,12 +1368,12 @@ impl Mirror for RawForensic {
                 "engine_severed" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
-                    (|| read_fields!(fields, true, Self::EngineSevered, { cause: RawDatum<Severed> => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                    (|| read_fields!(fields, true, Self::EngineDisconnected, { cause: RawDatum<Disconnect> => required }))().map_err(|e: DecodeFailure| e.payload(tag))
                 }
                 "engine_replacing" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
-                    (|| read_fields!(fields, true, Self::EngineReplacing, { cause: RawDatum<Severed> => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                    (|| read_fields!(fields, true, Self::EngineReplacing, { cause: RawDatum<Disconnect> => required }))().map_err(|e: DecodeFailure| e.payload(tag))
                 }
                 "teardown_failed" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
@@ -1452,7 +1453,7 @@ impl Mirror for RawForensic {
     fn check(&self) -> Result<(), DecodeFailure> {
         on_json_stack(|| match self {
             Self::SessionEnded | Self::SessionClosed | Self::Cancelled => Ok(()),
-            Self::EngineSevered { cause } => (|| {
+            Self::EngineDisconnected { cause } => (|| {
                 cause.check().map_err(|e| e.field("cause"))?;
                 Ok(())
             })()
@@ -1544,7 +1545,7 @@ impl Mirror for RawForensic {
         on_json_stack(|| match self {
             Self::SessionEnded => Forensic::SessionEnded,
             Self::SessionClosed => Forensic::SessionClosed,
-            Self::EngineSevered { cause } => Forensic::EngineSevered {
+            Self::EngineDisconnected { cause } => Forensic::EngineDisconnected {
                 cause: cause.hydrate(),
             },
             Self::EngineReplacing { cause } => Forensic::EngineReplacing {
@@ -1603,16 +1604,16 @@ impl Mirror for RawForensic {
         on_json_stack(|| match value {
             Forensic::SessionEnded => Ok(Self::SessionEnded),
             Forensic::SessionClosed => Ok(Self::SessionClosed),
-            Forensic::EngineSevered { cause } => (|| {
-                Ok(Self::EngineSevered {
-                    cause: <RawDatum<Severed> as Mirror>::from_value(cause)
+            Forensic::EngineDisconnected { cause } => (|| {
+                Ok(Self::EngineDisconnected {
+                    cause: <RawDatum<Disconnect> as Mirror>::from_value(cause)
                         .map_err(|e| e.field("cause"))?,
                 })
             })()
             .map_err(|e: JsonEncodeFailure| e.payload("engine_severed")),
             Forensic::EngineReplacing { cause } => (|| {
                 Ok(Self::EngineReplacing {
-                    cause: <RawDatum<Severed> as Mirror>::from_value(cause)
+                    cause: <RawDatum<Disconnect> as Mirror>::from_value(cause)
                         .map_err(|e| e.field("cause"))?,
                 })
             })()

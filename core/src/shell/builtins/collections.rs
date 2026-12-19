@@ -196,7 +196,7 @@ mod tests {
                 panic!("invalid range operand")
             };
             assert!(
-                matches!(error.reason, Reason::Invalid(f) if f.located.path == [crate::fact::DataStep::Index(index.into())] && matches!(&f.located.cause, InvalidCause::Decode(DecodeCause::Shape { .. })))
+                matches!(error.reason, Reason::Invalid(f) if f.located.path == [crate::fact::Projection::Index(index.into())] && matches!(&f.located.cause, InvalidCause::Decode(DecodeCause::Shape { .. })))
             );
         }
     }

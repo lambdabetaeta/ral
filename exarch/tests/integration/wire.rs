@@ -28,7 +28,7 @@ use ral_core::environ::EnvVars;
 use ral_core::fact::ExitCode as _;
 use ral_core::path::EnginePath;
 use ral_core::protocol::channel::Liveness;
-use ral_core::protocol::{Attach, DispatchId, EngineSpec, Event, Ran, Recipe, Report, Run};
+use ral_core::protocol::{Attach, DispatchId, EngineSpec, Event, FreshSession, Ran, Report, Run};
 use ral_core::source::SourceOrigin;
 
 /// Kills and reaps the engine child on drop, so no engine — and no `sleep`
@@ -48,21 +48,21 @@ fn engine_over_socketpair(liveness: Liveness) -> (WireTransport, EngineChild) {
 }
 
 /// Attach the session to a fresh tempdir as cwd/home, tagging the engine's
-/// builtin installer with exarch's own [`exarch::INSTALLERS`] tag.
+/// definition with exarch's own [`exarch::ENGINE_DEFINITIONS`] tag.
 fn attach(transport: &WireTransport) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
-    let attach = Attach::recipe(
+    let attach = Attach::fresh(
         EngineSpec::new(
-            exarch::INSTALLERS[0].tag,
+            exarch::ENGINE_DEFINITIONS[0].tag,
             EnginePath::Host(dir.path().to_path_buf()),
         ),
-        Recipe {
+        FreshSession {
             env: EnvVars::from_pairs([(
                 exarch::app::SCRATCH_VAR.to_owned(),
                 dir.path().to_string_lossy().into_owned(),
             )])
             .unwrap(),
-            ..Recipe::new(EnginePath::Host(dir.path().to_path_buf()))
+            ..FreshSession::new(EnginePath::Host(dir.path().to_path_buf()))
         },
     );
     transport.attach(attach);
@@ -110,7 +110,7 @@ fn an_idle_session_stays_alive_on_the_heartbeat_alone() {
     std::thread::sleep(Duration::from_secs(3));
 
     assert!(
-        transport.severed().is_none(),
+        transport.disconnect_cause().is_none(),
         "an idle session must stay alive on the heartbeat past its deadline"
     );
 }

@@ -180,7 +180,7 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    use crate::process::{CancelCause, DurableRoot, ScopeNode};
+    use crate::process::{CancelCause, ScopeNode, SessionScope};
 
     fn cancel_after(scope: &ScopeNode, ms: u64) -> std::thread::JoinHandle<()> {
         let scope = scope.clone();
@@ -193,7 +193,7 @@ mod tests {
     #[test]
     fn a_blocked_read_returns_eof_once_the_cause_lands() {
         let (r, _w) = crate::process::cloexec_pipe().expect("data pipe");
-        let scope = DurableRoot::default().child();
+        let scope = SessionScope::default().child();
         let mut reader = SourceReader::pipe(r).interruptible(Scope::clone(&scope));
         let canceller = cancel_after(&scope, 20);
 
@@ -208,7 +208,7 @@ mod tests {
     #[test]
     fn data_written_before_the_cause_is_still_delivered() {
         let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
-        let scope = DurableRoot::default().child();
+        let scope = SessionScope::default().child();
         let mut reader = SourceReader::pipe(r).interruptible(Scope::clone(&scope));
 
         use std::io::Write;
@@ -232,7 +232,7 @@ mod tests {
     fn a_ready_read_under_a_cause_is_eof() {
         use std::io::Write;
         let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
-        let scope = DurableRoot::default().child();
+        let scope = SessionScope::default().child();
         let mut reader = SourceReader::pipe(r).interruptible(Scope::clone(&scope));
         w.write_all(b"pending").expect("write");
         scope.cancel(CancelCause::Interrupted);
@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn a_scoped_read_to_end_stops_at_the_cause_with_what_arrived() {
         let (r, mut w) = crate::process::cloexec_pipe().expect("data pipe");
-        let scope = DurableRoot::default().child();
+        let scope = SessionScope::default().child();
         let mut reader = SourceReader::pipe(r).interruptible(Scope::clone(&scope));
         let canceller = cancel_after(&scope, 20);
 

@@ -121,8 +121,8 @@ static LANGUAGE_DOCS: &[(&str, &str)] = &[
     ),
     (
         "within",
-        "within [options] { body }  — run a block with temporary shell context.\n\n\
-         Options are `dir: path`, `env: [:, NAME: 'value', ...]`, `handlers: [:, name: handler, ...]`, and `handler: catch-all`. `dir` changes the logical working directory; `env` overlays variables, each a string. Named handlers receive the command's argument list. The catch-all receives the unresolved command name and then its argument list. Options compose, and the previous context returns when the body finishes.\n\n\
+        "within [options] { body }  — run a block with a temporary dynamic environment.\n\n\
+         Options are `dir: path`, `env: [:, NAME: 'value', ...]`, `handlers: [:, name: handler, ...]`, and `handler: catch-all`. `dir` changes the logical working directory; `env` overlays variables, each a string. Named handlers receive the command's argument list. The catch-all receives the unresolved command name and then its argument list. Options compose, and the previous dynamic environment is restored when the body finishes.\n\n\
          The outer brackets are syntax: write option names in place, with computed values such as `within [dir: $d] { ... }`. A bound option bundle or spread is a parse error; a misspelled option is a static error. `[]` and `[:]` both name no options.\n\n\
          `handlers:` is an ordinary map value: write `[:, name: handler]`, pass a bound map, or spread another map into it. Each entry is a one-argument block or a name holding one. The catch-all `handler:` is ordinary data: a two-argument function, written inline or bound, that intercepts every external command reached by a bare name. `^name` bypasses handlers and runs the binary. A handler is a stub, not a sandbox.\n\n\
          Example:\n  within [\n    dir: project,\n    env: [:, MODE: test],\n    handlers: [:, notify: { |args| echo ...$args }],\n  ] {\n    notify building\n    make check\n  }",
@@ -452,7 +452,7 @@ enum Where {
     Session,
     Prelude,
     Handler,
-    BaseFrame,
+    ArgvBuiltin,
     Builtin,
     Bundled,
     Path(PathBuf),
@@ -465,11 +465,7 @@ impl fmt::Display for Where {
             Self::Session => f.write_str("session"),
             Self::Prelude => f.write_str("prelude"),
             Self::Handler => f.write_str("handler"),
-            // A base frame reads as the builtin it is: that it answers through
-            // the stack rather than the manifest is what keeps it from
-            // reporting as a handler someone installed, and its own doc and
-            // argv type say the rest.  The reader needs no third word.
-            Self::BaseFrame | Self::Builtin => f.write_str("builtin"),
+            Self::ArgvBuiltin | Self::Builtin => f.write_str("builtin"),
             Self::Bundled => f.write_str("bundled"),
             Self::Path(path) => write!(f, "{}", shown(path)),
             Self::DeniedByGrant(at) => write!(f, "denied by grant ({at})"),
@@ -506,26 +502,24 @@ fn locate_all(name: &str, shell: &Shell) -> Vec<Where> {
     }
     let stacked = shell.lookup_handler(name).map(|found| match found {
         HandlerLookup::Frame(..) => Where::Handler,
-        HandlerLookup::Base(..) => Where::BaseFrame,
+        HandlerLookup::ArgvBuiltin(..) => Where::ArgvBuiltin,
     });
-    let seen_as_frame = matches!(stacked, Some(Where::BaseFrame));
+    let found_argv_builtin = matches!(stacked, Some(Where::ArgvBuiltin));
     sites.extend(stacked);
-    // An arm stacked over a base frame shadows it in the stack's own lookup,
-    // which returns only the winner — so the frame underneath is named here,
-    // by its own argv-half manifest row, independently of the stack's answer.
-    if !seen_as_frame
+    // Include argv builtins shadowed by a handler.
+    if !found_argv_builtin
         && shell
             .session
             .runtime
             .builtins
             .manifest()
-            .base_frames()
+            .argv_builtins()
             .any(|e| e.name == name)
     {
         sites.push(Where::Builtin);
     }
-    match Command::from_name(&CommandName::of(name), &shell.context)
-        .lookup(&shell.context.grants, shell.baseline())
+    match Command::from_name(&CommandName::of(name), &shell.dynamic_env)
+        .lookup(&shell.dynamic_env.grants, shell.baseline())
         .state()
     {
         Ok(admitted) => sites.push(match admitted.program() {
@@ -554,7 +548,7 @@ mod tests {
         let candidate = dir.join(name);
         let at = shown(&candidate);
         let mut shell = crate::test_helper::core_shell();
-        shell.context.set_env_var("PATH", shown(&dir)).unwrap();
+        shell.dynamic_env.set_env_var("PATH", shown(&dir)).unwrap();
         let layer = crate::test_helper::layer(Grant {
             fs: Some(FsTable::default()),
             ..Grant::default()
@@ -585,7 +579,7 @@ mod tests {
         let at = shown(root.as_path().join(name));
         let mut shell = crate::test_helper::core_shell();
         shell
-            .context
+            .dynamic_env
             .set_env_var("PATH", shown(root.as_path()))
             .unwrap();
         for name in [name, &at] {

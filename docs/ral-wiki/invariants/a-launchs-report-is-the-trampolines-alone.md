@@ -10,9 +10,9 @@
 
 ## Where
 
-- The socketpair is made in `issue` (`core/src/authority/sandbox/launch.rs`) and the child's writer is lent at a fixed slot; the trampoline refuses a descriptor that is not a socket (`Witness::new`, `core/src/process/report.rs`).
+- The socketpair is made in `issue` (`core/src/authority/sandbox/launch.rs`) and the child's writer is lent at a fixed slot; the trampoline refuses a descriptor that is not a socket (`StartupReporter::new`, `core/src/process/report.rs`).
 - `Report::forked` (`core/src/process/report.rs`) drops the parent's writer right after the fork, called from `Launcher::heard` (`core/src/process/launch.rs`) for every kept and detached launch. A launch holds exactly one launcher and so one report; no configuration method adds another.
-- After confinement the trampoline sweeps every descriptor above stderr but the report's and marks that one close-on-exec (`close_inherited` in `core/src/authority/sandbox/warrant/handoff.rs`), so no program, and no descendant of one, holds the writer. The parent receives with `recvmsg` and `MSG_CMSG_CLOEXEC` (`Testimony::next`), so a descriptor riding a record is never inherited either.
+- After confinement the trampoline sweeps every descriptor above stderr but the report's and marks that one close-on-exec (`close_inherited` in `core/src/authority/sandbox/warrant/handoff.rs`), so no program, and no descendant of one, holds the writer. The parent receives with `recvmsg` and `MSG_CMSG_CLOEXEC` (`ReportReader::next`), so a descriptor riding a record is never inherited either.
 - Pinned by `a_confined_file_inherits_only_stdio_even_above_a_lowered_soft_limit` (`core/tests/integration/assurance/warrants.rs`) and `a_stray_writer_cannot_hide_a_supervisors_death` (`core/src/authority/sandbox/linux/tests/spawn.rs`).
 
 ## See also

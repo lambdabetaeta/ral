@@ -14,7 +14,7 @@ fn call(session: &mut Agent, input: &Value, emit: &Emitter) -> SessionToolResult
         "paired".into(),
         input,
         session,
-        &ral_core::process::DurableRoot::default().child(),
+        &ral_core::process::SessionScope::default().child(),
         emit,
     )
 }

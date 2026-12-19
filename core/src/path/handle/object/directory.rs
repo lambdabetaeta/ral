@@ -10,8 +10,8 @@ use std::sync::Arc;
 #[cfg(any(target_os = "linux", windows))]
 use super::Installing;
 use super::{
-    Dir, DirEntry, EntryName, Kind, Leaf, LeafMode, Listed, Listing, Located, Node, RealPath, Seen,
-    Sharing, Stamp, Stat, Step, Trace, Vouched, host, step_into,
+    Dir, DirEntry, EntryName, Kind, Leaf, LeafMode, Listed, Listing, Located, Node, ObjectStat,
+    RealPath, Sharing, Stamp, Stat, Step, Trace, Vouched, host, step_into,
 };
 use crate::text::quote_native;
 
@@ -21,7 +21,7 @@ use crate::text::quote_native;
 #[cfg(target_os = "linux")]
 impl AsFd for Dir<Installing> {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.node.held.file.as_fd()
+        self.node.directory.file.as_fd()
     }
 }
 
@@ -34,7 +34,7 @@ impl Dir<Installing> {
     /// # Errors
     /// The reopen's.
     pub(crate) fn reopen(&self, access: u32) -> io::Result<File> {
-        host::reopen_shared(&self.node.held.file, access)
+        host::reopen_shared(&self.node.directory.file, access)
     }
 }
 
@@ -57,7 +57,7 @@ impl<A: Vouched> Dir<A> {
     pub fn read_dir(&self) -> io::Result<Listing<'_>> {
         Ok(Listing {
             parent: &self.trace,
-            lister: host::list(&self.node.held.file)?,
+            lister: host::list(&self.node.directory.file)?,
         })
     }
 
@@ -69,13 +69,13 @@ impl<A: Vouched> Dir<A> {
     /// # Errors
     /// The open's; `NotADirectory` for a link or anything else but a directory.
     pub fn open_dir(&self, name: &EntryName) -> io::Result<Dir<A::Child>> {
-        let child = step_into(&self.node.held, name, Sharing::Directory)?;
+        let child = step_into(&self.node.directory, name, Sharing::Directory)?;
         match child.step.kind {
             Kind::Dir => {
-                let (held, step, stat) = child.held()?;
+                let (directory, step, stat) = child.into_open()?;
                 Ok(Dir {
                     node: Arc::new(Node {
-                        held,
+                        directory,
                         above: Some(Arc::clone(&self.node)),
                     }),
                     trace: self.trace.extended([step], Vec::new()),
@@ -111,11 +111,11 @@ impl<'a> Iterator for Listing<'a> {
     type Item = DirEntry<'a>;
 
     fn next(&mut self) -> Option<DirEntry<'a>> {
-        let (name, seen) = self.lister.next()?;
+        let (name, stat) = self.lister.next()?;
         Some(DirEntry {
             parent: self.parent,
             name,
-            seen,
+            stat,
         })
     }
 }
@@ -131,26 +131,25 @@ impl DirEntry<'_> {
         self.parent.real().child(&self.name)
     }
 
-    pub(crate) fn seen(&self) -> Result<&Seen, &io::Error> {
-        self.seen.as_ref()
+    pub(crate) fn stat(&self) -> Result<&ObjectStat, &io::Error> {
+        self.stat.as_ref()
     }
 
-    /// The name and [`seen`](Self::seen), owned.
-    pub(crate) fn into_parts(self) -> (EntryName, io::Result<Seen>) {
-        (self.name, self.seen)
+    pub(crate) fn into_parts(self) -> (EntryName, io::Result<ObjectStat>) {
+        (self.name, self.stat)
     }
 
     /// What the listing saw of this entry, for judging the name shown, never
     /// an object used; an object used is walked.  `None` where the entry was
     /// not seen, since it has no identity to record.
     pub(crate) fn listed(&self) -> Option<Listed<'_>> {
-        let seen = self.seen.as_ref().ok()?;
+        let object = self.stat.as_ref().ok()?;
         Some(Listed {
             parent: self.parent,
             step: Step {
                 name: self.name.clone(),
-                id: seen.id,
-                kind: seen.stat.kind,
+                id: object.id,
+                kind: object.stat.kind,
             },
         })
     }

@@ -15,7 +15,7 @@ fn human_prompts_repeatedly_create_debt_only_for_returning_agents() {
         let mailbox = configured_mailbox(
             Admission::Free,
             Recorder::none(),
-            DurableRoot::default().child(),
+            SessionScope::default().child(),
             None,
             returns,
         );

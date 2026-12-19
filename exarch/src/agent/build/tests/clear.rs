@@ -10,16 +10,16 @@ use std::time::Instant;
 thread_local! {
     static REFUSE_BOOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BOOTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    static BOOT_ROOTS: std::cell::RefCell<Vec<DurableRoot>> = const { std::cell::RefCell::new(Vec::new()) };
+    static BOOT_ROOTS: std::cell::RefCell<Vec<SessionScope>> = const { std::cell::RefCell::new(Vec::new()) };
 }
-static INSTALLERS: [EngineInstaller; 1] = [EngineInstaller {
-    tag: crate::shell_eval::builtins::INSTALLER_TAG,
+static ENGINE_DEFINITIONS: [EngineDefinition; 1] = [EngineDefinition {
+    tag: crate::shell_eval::builtins::ENGINE_TAG,
     runtime: |spec| {
         let mut runtime = crate::boot::engine_runtime(spec)?;
         runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS);
         Ok(runtime)
     },
-    recipe: |recipe, shell| {
+    boot: |session, shell| {
         BOOTS.set(BOOTS.get() + 1);
         if REFUSE_BOOT.replace(false) {
             return Err(ral_core::error::Error::new(ral_core::fact::Reason::State(
@@ -28,11 +28,11 @@ static INSTALLERS: [EngineInstaller; 1] = [EngineInstaller {
                 )),
             )));
         }
-        let ceiling = crate::boot::engine_recipe(recipe, shell)?;
+        let ceiling = crate::boot::boot_engine(session, shell)?;
         BOOT_ROOTS.with_borrow_mut(|roots| roots.push(shell.cancel_handle()));
         Ok(ceiling)
     },
-    narrow: crate::policy::base_layer,
+    resolve_profile: crate::policy::resolve_profile,
 }];
 
 fn identity(agent: &Agent) -> Arc<ral_core::carrier::IdentityTransport> {
@@ -132,13 +132,13 @@ struct Seeded {
 fn seeded(pending_call: bool) -> Seeded {
     use genai::chat::{ContentPart, ToolCall};
     let mut agent = Agent::for_test_with(TestLaunch {
-        installers: &INSTALLERS,
+        definitions: &ENGINE_DEFINITIONS,
         ..TestLaunch::new("system")
     })
     .unwrap();
     let (emit, _rx) = crate::bus::dummy_emitter();
     let result = agent.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         r#"let keep = 1
 spawn "blocker" { test-clear-block-forever }
 exarch-pins `set [key: "goal", body: `text [spans: [[text: "keep this pin"]]]]"#,
@@ -311,7 +311,7 @@ fn a_clear_after_the_record_fails_keeps_state_but_ends_the_helper() {
 #[test]
 fn failed_clear_commit_keeps_the_outgoing_engine_and_ends_the_life() {
     let mut agent = Agent::for_test_with(TestLaunch {
-        installers: &INSTALLERS,
+        definitions: &ENGINE_DEFINITIONS,
         ..TestLaunch::new("system")
     })
     .unwrap();
@@ -459,7 +459,7 @@ fn clear_cancels_workers_and_ends_the_agent_when_outgoing_retirement_is_uncertif
     let outgoing = identity(&agent);
     let (emit, _rx) = crate::bus::dummy_emitter();
     let result = agent.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "let h = spawn \"held\" { test-held }",
         5,
         &emit,
@@ -539,7 +539,7 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
     close_exchange(&mut session, "old context", "old answer");
     let (emit, rx) = crate::bus::dummy_emitter();
     let result = session.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "let held = spawn \"held\" { test-held }",
         5,
         &emit,
@@ -619,7 +619,7 @@ fn clear_resets_pins_schedules_and_readings_without_resetting_the_address() {
     let handle = agent.handle();
     let (emit, _rx) = crate::bus::dummy_emitter();
     let result = agent.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         r#"exarch-pins `set [key: "goal", body: `text [spans: [[text: "old goal"]]]]"#,
         5,
         &emit,
@@ -716,7 +716,7 @@ fn clear_on_wire_reaps_outgoing_dials_replacement_and_resets_session() {
     assert_eq!(agent.generation(), 1);
     assert!(agent.rendered_messages().is_empty());
     let (emit, _rx) = crate::bus::dummy_emitter();
-    let check = agent.ral(&DurableRoot::default().child(), "$[1 + 1]", 5, &emit);
+    let check = agent.ral(&SessionScope::default().child(), "$[1 + 1]", 5, &emit);
     assert!(
         !check.failed && check.text.contains("VALUE:\n2"),
         "{}",

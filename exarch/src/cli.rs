@@ -137,12 +137,12 @@ pub struct Cli {
     /// file. Use it only inside another trusted boundary. The default is
     /// `reasonable`.
     #[arg(long = "base", value_name = "NAME", default_value = "reasonable")]
-    pub base: String,
+    pub profile: String,
     /// Join one ral file's allowances and exclusions to the starting permission set.
     ///
     /// Exarch applies this file before any `--restrict` files. An allowance
     /// never removes permission, and an exclusion always wins. An area the
-    /// base leaves unrestricted stays so, less the file's exclusions. Exarch
+    /// profile leaves unrestricted stays so, less the file's exclusions. Exarch
     /// never discovers this file automatically; you must name it explicitly.
     #[arg(long = "extend", value_name = "FILE")]
     pub extend: Option<std::path::PathBuf>,

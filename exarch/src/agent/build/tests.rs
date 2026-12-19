@@ -2,26 +2,26 @@ use super::*;
 use crate::agent::testkit::*;
 use crate::bus::Emitter;
 use crate::provider::scripted::Script;
-use crate::record::read_records;
-use crate::record::{AgentId, AgentLog, Forensic, Memory, RECORD, Record, Selected, Voice};
+use crate::record::{AgentId, AgentLog, Memory, RECORD, Selected, Voice};
+#[cfg(unix)]
+use crate::record::{Forensic, Record, read_records};
 #[cfg(unix)]
 use crate::test_helper::{FakeFactory, Guest};
 use genai::chat::ChatMessage;
-use ral_core::fact::ConnectionClosed;
-use ral_core::process::DurableRoot;
+use ral_core::process::SessionScope;
 use ral_core::protocol::probe::Grants;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 mod clear;
-mod founding;
 mod resume;
 mod resume_refusals;
+mod startup;
 
 /// The `absolute` place of the existing `path`.
-fn place(path: &Path) -> ral_core::authority::grant::freeze::Place {
-    ral_core::authority::grant::freeze::Place::from(
-        &ral_core::path::FrozenPath::freeze(path).unwrap(),
+fn place(path: &Path) -> ral_core::authority::grant::freeze::WrittenPath {
+    ral_core::authority::grant::freeze::WrittenPath::from(
+        &ral_core::path::GrantSpelling::from_path(path).unwrap(),
     )
 }
 
@@ -191,7 +191,7 @@ fn agent_drop_cancels_its_own_unclosed_workers() {
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, agent.id());
     agent.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "spawn \"blocker\" { test-clear-block-forever }",
         30,
         &emit,
@@ -209,7 +209,7 @@ fn clear_reseals_baseline_and_forgets_ledger() {
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
     session.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "let pre_clear_x = 1",
         5,
         &emit,
@@ -224,7 +224,7 @@ fn fork_child_inherited_scratch_is_baseline() {
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
     session.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "let parent_scratch = 1",
         5,
         &emit,
@@ -235,7 +235,7 @@ fn fork_child_inherited_scratch_is_baseline() {
     let emit = Emitter::new(tx, child.id());
     for _ in 0..(crate::shell_eval::BINDING_IDLE_CALLS + 5) {
         child.ral(
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             "let _child_spin = 0",
             5,
             &emit,
@@ -273,14 +273,14 @@ fn a_root_runs_under_its_launch_grants() {
         );
         let (emit, _rx) = crate::bus::dummy_emitter();
         for _ in 0..2 {
-            let result = session.ral(&DurableRoot::default().child(), "cd .", 5, &emit);
+            let result = session.ral(&SessionScope::default().child(), "cd .", 5, &emit);
             assert!(
                 result.failed && result.text.contains("denied"),
                 "{}",
                 result.text
             );
         }
-        let result = session.ral(&DurableRoot::default().child(), "$[1 + 1]", 5, &emit);
+        let result = session.ral(&SessionScope::default().child(), "$[1 + 1]", 5, &emit);
         assert!(
             !result.failed && result.text.contains("VALUE:\n2"),
             "{}",
@@ -373,7 +373,7 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
     );
     let (emit, _rx) = crate::bus::dummy_emitter();
     let result = child.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         &format!("view-text '{}' 1 2", shown(&b)),
         5,
         &emit,
@@ -438,7 +438,7 @@ fn failed_inherited_opening_never_assembles_or_binds_a_child() {
     let engine = fleet
         .launch
         .location
-        .make(Origin::Recipe(ral_core::protocol::Recipe {
+        .make(Origin::Fresh(ral_core::protocol::FreshSession {
             console: false,
             ..recipe.engine
         }))
@@ -519,11 +519,12 @@ fn two_dirs() -> (tempfile::TempDir, [PathBuf; 2]) {
 
 /// A helper that may read only `files[0]`'s dir, marshalled from `parent`
 /// once it has moved into `files[1]`'s.
+#[cfg(unix)]
 fn narrowed_helper(parent: &mut Agent, files: &[PathBuf; 2]) -> Agent {
     let dir = |file: &PathBuf| ral_core::path::shown(file.parent().unwrap());
     let (emit, _rx) = crate::bus::dummy_emitter();
     let cd = parent.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         &format!("cd {}", ral_core::syntax::quote_word(&dir(&files[1]))),
         5,
         &emit,
@@ -534,6 +535,7 @@ fn narrowed_helper(parent: &mut Agent, files: &[PathBuf; 2]) -> Agent {
 }
 
 /// How many forensics in the record at `path` pass `test`.
+#[cfg(unix)]
 fn forensics(path: &Path, test: impl Fn(&Forensic) -> bool) -> usize {
     read_records(path)
         .unwrap()
@@ -542,11 +544,14 @@ fn forensics(path: &Path, test: impl Fn(&Forensic) -> bool) -> usize {
         .count()
 }
 
-fn sever(agent: &Agent) -> Severed {
+#[cfg(unix)]
+fn disconnect(agent: &Agent) -> Disconnect {
+    use ral_core::fact::ConnectionClosed;
+
     agent
         .engine()
         .transport()
-        .sever(Severed::Closed(ConnectionClosed::TransportDropped))
+        .disconnect(Disconnect::Closed(ConnectionClosed::TransportDropped))
 }
 
 #[cfg(unix)]
@@ -567,7 +572,7 @@ fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_gra
     close_exchange(&mut helper, "kept-question", "kept-answer");
     let (emit, _rx) = crate::bus::dummy_emitter();
     let pin = helper.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         r#"exarch-pins `set [key: "goal", body: `text [spans: [[text: "wire-pin"]]]]"#,
         5,
         &emit,
@@ -588,7 +593,7 @@ fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_gra
         );
     });
 
-    helper.replace_engine(sever(&helper)).unwrap();
+    helper.replace_engine(disconnect(&helper)).unwrap();
 
     assert_eq!(factory.reaped(), 1);
     assert_eq!(helper.generation(), 1);
@@ -618,19 +623,21 @@ fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
     let record = root.log_dir().path().join(RECORD);
 
     let _ = root
-        .replace_engine(sever(&root))
+        .replace_engine(disconnect(&root))
         .expect_err("an uncertified reap refuses replacement");
 
     assert_eq!(factory.dialled(), 1, "a successor was booted");
     assert!(
         matches!(
             root.state,
-            EngineState::Lost(crate::agent::Loss::Severed(_))
+            EngineState::Lost(crate::agent::Loss::Disconnected(_))
         ),
         "and never installed"
     );
     drop(root);
     let teardown = forensics(&record, |f| matches!(f, Forensic::TeardownFailed { .. }));
-    let severed = forensics(&record, |f| matches!(f, Forensic::EngineSevered { .. }));
-    assert_eq!((teardown, severed), (1, 1));
+    let disconnected = forensics(&record, |f| {
+        matches!(f, Forensic::EngineDisconnected { .. })
+    });
+    assert_eq!((teardown, disconnected), (1, 1));
 }

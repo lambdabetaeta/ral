@@ -15,7 +15,7 @@ use ral_core::Runtime;
 use ral_core::Shell;
 use ral_core::Value;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
-use ral_core::engine::EngineInstaller;
+use ral_core::engine::EngineDefinition;
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::process::ScopeNode;
 use ral_core::shell::runtime::{Mooring, Settled};
@@ -46,41 +46,40 @@ fn dressed_runtime(
 
 #[allow(
     clippy::unnecessary_wraps,
-    reason = "must match EngineInstaller::recipe's signature, which can genuinely refuse"
+    reason = "must match EngineDefinition::boot's signature, which can genuinely refuse"
 )]
-fn dressed_recipe(
-    recipe: &ral_core::protocol::Recipe,
+fn boot_dressed(
+    session: &ral_core::protocol::FreshSession,
     shell: &mut Shell,
 ) -> Result<
     Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>,
     ral_core::error::Error,
 > {
-    let ceiling = crate::boot::engine_recipe(recipe, shell)?;
+    let ceiling = crate::boot::boot_engine(session, shell)?;
     if let Some(dress) = DRESS.take() {
         dress(shell);
     }
     Ok(ceiling)
 }
 
-static DRESSED: [EngineInstaller; 1] = [EngineInstaller {
-    tag: crate::shell_eval::builtins::INSTALLER_TAG,
+static DRESSED: [EngineDefinition; 1] = [EngineDefinition {
+    tag: crate::shell_eval::builtins::ENGINE_TAG,
     runtime: dressed_runtime,
-    recipe: dressed_recipe,
-    narrow: crate::policy::base_layer,
+    boot: boot_dressed,
+    resolve_profile: crate::policy::resolve_profile,
 }];
 
-/// Exarch's recipe over a runtime `runtime` fits out, for the next boot on
-/// this thread: a recipe is a `fn`, and `boot` runs it on the calling thread.
+/// Engine definitions for the next boot on this thread, with a customized runtime.
 /// Spent on that boot, so a `/clear` reboots undressed.
-pub(crate) fn dressed(runtime: impl FnOnce(&mut Runtime) + 'static) -> &'static [EngineInstaller] {
+pub(crate) fn dressed(runtime: impl FnOnce(&mut Runtime) + 'static) -> &'static [EngineDefinition] {
     dressed_over(runtime, |_| {})
 }
 
-/// [`dressed`], with `shell` also fitting out the root after its recipe.
+/// [`dressed`], also customizing the root shell after boot.
 pub(crate) fn dressed_over(
     runtime: impl FnOnce(&mut Runtime) + 'static,
     shell: impl FnOnce(&mut Shell) + 'static,
-) -> &'static [EngineInstaller] {
+) -> &'static [EngineDefinition] {
     RUNTIME_DRESS.set(Some(Box::new(runtime)));
     DRESS.set(Some(Box::new(shell)));
     &DRESSED
@@ -102,7 +101,7 @@ pub(crate) fn dressed_trunk_over(
     shell: impl FnOnce(&mut Shell) + 'static,
 ) -> Agent {
     Agent::for_test_with(crate::agent::TestLaunch {
-        installers: dressed_over(runtime, shell),
+        definitions: dressed_over(runtime, shell),
         ..crate::agent::TestLaunch::new("system")
     })
     .expect("dressed test trunk")
@@ -203,7 +202,7 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
             selected: crate::provider::Selected::for_test("test-model"),
             log_dir: fleet.launch.run_dir().path().to_path_buf(),
             at_unix_ms: 0,
-            grants: ral_core::protocol::SealedGrants::default(),
+            grants: ral_core::protocol::RecordedGrants::default(),
         })
         .expect("a synthetic agent's head");
     let mailbox = AgentMailbox::new(
@@ -242,7 +241,7 @@ pub(crate) fn shown_grant_layers(session: &Agent) -> usize {
         .engine()
         .identity()
         .grants()
-        .expect("an identity engine never severs")
+        .expect("an identity engine never disconnects")
         .layers
         .len()
 }
@@ -275,7 +274,7 @@ pub(crate) fn scope_has(session: &mut Agent, name: &str) -> bool {
 pub(crate) fn view_text(session: &mut Agent, path: &std::path::Path) -> Result<String, String> {
     let (emit, _rx) = crate::bus::dummy_emitter();
     let viewed = session.ral(
-        &ral_core::process::DurableRoot::default().child(),
+        &ral_core::process::SessionScope::default().child(),
         &format!(
             "view-text {} 1 5",
             ral_core::syntax::quote_word(&ral_core::path::shown(path))
@@ -466,8 +465,8 @@ pub(crate) fn human_child(
         .fleet
         .launch
         .location
-        .make(ral_core::protocol::Origin::Recipe(
-            ral_core::protocol::Recipe {
+        .make(ral_core::protocol::Origin::Fresh(
+            ral_core::protocol::FreshSession {
                 console: true,
                 ..recipe.engine
             },

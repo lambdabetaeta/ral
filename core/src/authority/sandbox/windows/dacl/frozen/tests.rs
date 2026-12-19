@@ -1,7 +1,7 @@
 use super::super::ensure_frozen_grant;
 use super::super::tests::{junction, labelled, mklink, pin, real, with_scoped_state_dir};
 use super::*;
-use crate::process::cancel::DurableRoot;
+use crate::process::cancel::SessionScope;
 use crate::test_helper::place;
 use std::path::PathBuf;
 
@@ -131,7 +131,7 @@ fn a_grant_since_replaced_by_a_junction_is_refused_on_the_next_launch() {
                 &pin,
                 CAP_SID,
                 GrantKind::ReadOnly,
-                &DurableRoot::default().child(),
+                &SessionScope::default().child(),
             )
             .unwrap();
         }
@@ -154,7 +154,7 @@ fn a_read_write_grant_stamps_dacl_and_label_through_the_held_handle() {
             &pin,
             CAP_SID,
             GrantKind::ReadWrite,
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
         )
         .unwrap();
         assert!(labelled(&sub));

@@ -5,9 +5,9 @@ use crate::bus::{Input, Signal};
 use crate::provider::Refusal;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Display, Memory, Record, Transcript, Voice};
-use ral_core::carrier::{Severed, Transport};
+use ral_core::carrier::{Disconnect, Transport};
 use ral_core::data::FOValue;
-use ral_core::process::{CancelCause, DurableRoot};
+use ral_core::process::{CancelCause, SessionScope};
 use std::time::{Duration, Instant};
 
 fn emitter(session: &Agent) -> (Emitter, crate::bus::BusReceiver) {
@@ -243,7 +243,7 @@ fn reply_is_refused_identically_for_every_conversing_root() {
     let refusal = "you converse with the human; you do not return";
     let result = root
         .ral(
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             "exarch-agents `reply 1",
             5,
             &emit,
@@ -254,7 +254,7 @@ fn reply_is_refused_identically_for_every_conversing_root() {
         crate::agent::testkit::human_child(&root, Memory::Amnemon, Some("other".into())).unwrap();
     let result = other
         .ral(
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             "exarch-agents `reply 1",
             5,
             &emit,
@@ -338,7 +338,7 @@ fn pinned_state_reminder_reads_the_live_register_and_continues_the_prompt() {
     let mut session = Agent::for_test("system").unwrap();
     let (emit, rx) = emitter(&session);
     session.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         r#"exarch-pins `set [key: "goal", body: `text [spans: [[text: "ship the reminder"]]]]"#,
         5,
         &emit,
@@ -379,7 +379,7 @@ fn pin_reminder_does_not_relivelock_a_conversing_root() {
     let mut session = trunk(false);
     let (emit, rx) = emitter(&session);
     session.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         r#"exarch-pins `set [key: "goal", body: `text [spans: [[text: "keep going"]]]]"#,
         5,
         &emit,
@@ -483,7 +483,7 @@ fn ready_workers_and_non_done_surfaces_are_admitted_but_stale_batches_are_not() 
             .is_none()
     );
     let result = session.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "let h = spawn \"ready-job\" { 42 }",
         10,
         &emit,
@@ -532,7 +532,7 @@ fn ready_workers_and_non_done_surfaces_are_admitted_but_stale_batches_are_not() 
         })
         .unwrap();
     assert!(prompt.text.contains("errand finished."), "{}", prompt.text);
-    session.engine().transport().sever(Severed::Closed(
+    session.engine().transport().disconnect(Disconnect::Closed(
         ral_core::fact::ConnectionClosed::TransportDropped,
     ));
     assert!(session.admit(batch()).is_none());

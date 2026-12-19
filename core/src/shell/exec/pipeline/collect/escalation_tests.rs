@@ -1,7 +1,7 @@
 //! A cause that rises while a teardown waits out its grace.
 
 use super::*;
-use crate::process::{DurableRoot, Launch, Placement};
+use crate::process::{Launch, Placement, SessionScope};
 use crate::test_helper::eventually;
 use std::path::Path;
 
@@ -29,11 +29,11 @@ fn escalated(first: CancelCause, then: CancelCause) -> Vec<String> {
         .arg(&hits)
         .arg(&ready);
     let spawned = launch
-        .spawn(Placement::NewSession, &DurableRoot::default().child())
+        .spawn(Placement::NewSession, &SessionScope::default().child())
         .expect("spawn trapper");
     eventually(PATIENCE, || ready.exists().then_some(())).expect("the traps are set");
 
-    let scope = DurableRoot::default().child();
+    let scope = SessionScope::default().child();
     let (tx, rx) = std::sync::mpsc::channel();
     let slot = Slot { ix: 0, tx };
     let started = Started {
@@ -48,7 +48,7 @@ fn escalated(first: CancelCause, then: CancelCause) -> Vec<String> {
         rx,
         Group::Owns,
         Some(owned),
-        TerminalHold::default(),
+        TerminalGuard::default(),
         Scope::clone(&scope),
         Duration::ZERO,
         Instant::now(),

@@ -15,7 +15,7 @@ use crate::process::Signal;
 use crate::process::site::Silent;
 use crate::site::site;
 
-/// An envelope's payload group, held by a pidfd on its original leader.
+/// A wrapped payload group pinned by its original leader's pidfd.
 pub(crate) struct PayloadGroup(OwnedFd);
 
 impl PayloadGroup {

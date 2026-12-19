@@ -543,14 +543,14 @@ mod tests {
 
     /// An engine whose `PATH` is exactly `path` and whose logical cwd is `cwd`.
     fn engine_at(path: &str, cwd: &Path) -> IdentityTransport {
-        let attach = ral_core::protocol::Attach::recipe(
+        let attach = ral_core::protocol::Attach::fresh(
             ral_core::protocol::EngineSpec::new(
                 crate::testkit::TEST_TAG,
                 EnginePath::Host(cwd.into()),
             ),
-            ral_core::protocol::Recipe {
+            ral_core::protocol::FreshSession {
                 env: EnvVars::from_pairs([("PATH", path)]).unwrap(),
-                ..ral_core::protocol::Recipe::new(EnginePath::Host(cwd.into()))
+                ..ral_core::protocol::FreshSession::new(EnginePath::Host(cwd.into()))
             },
         );
         let runtime = ral_core::HostSurface::default()

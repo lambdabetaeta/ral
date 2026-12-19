@@ -29,7 +29,7 @@ fn write_sink_preserves_a_tee_prefix_and_a_typed_stream_io_failure() {
     let read_only = std::fs::File::open(file.path()).unwrap();
     let (prefix, written) = new_buffer();
     let mut sink = Sink::Tee(Box::new(prefix), Box::new(Sink::File(Arc::new(read_only))));
-    let scope = crate::process::DurableRoot::default().child();
+    let scope = crate::process::SessionScope::default().child();
     let Err(Break::Error(error)) =
         Shell::write_sink(&mut sink, &scope, b"prefix", StandardStream::Stdout)
     else {
@@ -47,7 +47,7 @@ fn write_sink_preserves_a_tee_prefix_and_a_typed_stream_io_failure() {
 #[test]
 fn write_sink_keeps_cancellation_owner_instead_of_turning_it_into_io() {
     use crate::fact::StandardStream;
-    let owner = crate::process::DurableRoot::default().child();
+    let owner = crate::process::SessionScope::default().child();
     let scope = owner.child();
     owner.cancel(CancelCause::Cancelled);
     let (_reader, writer) = crate::process::cloexec_pipe().unwrap();
@@ -85,13 +85,17 @@ fn at_site_restores_the_site_on_unwind() {
 fn with_layer_pops_its_layer_on_unwind() {
     use crate::authority::policy::{Grant, Resolved};
     let mut shell = crate::test_helper::core_shell();
-    let depth = shell.context.grants.len();
+    let depth = shell.dynamic_env.grants.len();
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         shell.with_layer(Grant::<Resolved>::root(), |shell| {
-            assert_eq!(shell.context.grants.len(), depth + 1, "the layer is pushed");
+            assert_eq!(
+                shell.dynamic_env.grants.len(),
+                depth + 1,
+                "the layer is pushed"
+            );
             panic!("a checked body panicked");
         })
     }));
     assert!(unwound.is_err());
-    assert_eq!(shell.context.grants.len(), depth);
+    assert_eq!(shell.dynamic_env.grants.len(), depth);
 }

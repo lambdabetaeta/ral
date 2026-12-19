@@ -1,5 +1,4 @@
-//! The laws every carrier shares: the event stream's stash and the
-//! severance codes.
+//! Shared endpoint behavior and disconnect codes.
 use super::*;
 
 mod event_receiver_tests {
@@ -24,19 +23,14 @@ mod event_receiver_tests {
     }
 }
 
-/// The severance codes are load-bearing text: a front-end prints them beside
-/// its one-sentence failure so that a person who cannot read a log still has
-/// something exact to quote.  These assertions exist to make a rename a
-/// deliberate act with a failing test attached, rather than a tidy-up nobody
-/// notices until a support thread stops matching.
-mod severance_codes {
+mod disconnect_codes {
     use super::*;
 
     #[test]
-    fn every_severance_has_its_own_settled_code() {
+    fn disconnect_codes_are_stable_and_distinct() {
         let codes = [
             (
-                Severed::Refused(WireError::of(&Error::new(crate::fact::Reason::Protocol(
+                Disconnect::Refused(WireError::of(&Error::new(crate::fact::Reason::Protocol(
                     Box::new(crate::fact::ProtocolFailure::VersionMismatch {
                         front: 9,
                         engine: 10,
@@ -46,25 +40,29 @@ mod severance_codes {
                 "engine-refused",
             ),
             (
-                Severed::Closed(ConnectionClosed::Eof(crate::fact::ProtocolPeer::Engine)).code(),
+                Disconnect::Closed(ConnectionClosed::Eof(crate::fact::ProtocolPeer::Engine)).code(),
                 "engine-closed",
             ),
             (
-                Severed::Silent(Duration::from_secs(30)).code(),
+                Disconnect::Silent(Duration::from_secs(30)).code(),
                 "engine-silent",
             ),
             (
-                Severed::Faulted(ConnectionFault::ReadingForDispatch).code(),
+                Disconnect::Faulted(ConnectionFault::ReadingForDispatch).code(),
                 "engine-faulted",
             ),
         ];
         for (got, want) in codes {
-            assert_eq!(got, want, "a severance code may not be renamed in place");
+            assert_eq!(got, want, "disconnect codes must remain stable");
         }
         let mut distinct: Vec<_> = codes.iter().map(|(got, _)| *got).collect();
         distinct.sort_unstable();
         distinct.dedup();
-        assert_eq!(distinct.len(), codes.len(), "two severances share a code");
+        assert_eq!(
+            distinct.len(),
+            codes.len(),
+            "two variants share a disconnect code"
+        );
     }
 }
 
@@ -73,7 +71,7 @@ mod typed_readings {
     use crate::fact::DecodeFailure;
 
     struct ReadingTransport {
-        ends: Ends,
+        endpoint: ClientEndpoint,
         answer: FOValue,
     }
 
@@ -81,7 +79,7 @@ mod typed_readings {
         fn new(answer: FOValue) -> Self {
             let (_tx, rx) = mpsc::channel();
             Self {
-                ends: Ends::new(
+                endpoint: ClientEndpoint::new(
                     ControlSender::new(ControlRoute::Wire(Weak::new())),
                     EventReceiver::new(rx),
                     Arc::default(),
@@ -92,8 +90,8 @@ mod typed_readings {
     }
 
     impl Transport for ReadingTransport {
-        fn ends(&self) -> &Ends {
-            &self.ends
+        fn endpoint(&self) -> &ClientEndpoint {
+            &self.endpoint
         }
         fn dispatch(
             &self,
@@ -102,7 +100,7 @@ mod typed_readings {
             _: &Arc<dyn Host>,
             _: Option<&Scope>,
         ) -> Result<(), DispatchLoss> {
-            self.ends
+            self.endpoint
                 .events
                 .stash
                 .lock_ignore_poison()
@@ -119,15 +117,15 @@ mod typed_readings {
         let value = FOValue::Int { value: -1 };
         let expected: DecodeFailure = Option::<String>::decode(&value).unwrap_err();
         let transport = ReadingTransport::new(value);
-        let cause = Severed::Faulted(ConnectionFault::ProbeAnswer {
+        let cause = Disconnect::Faulted(ConnectionFault::ProbeAnswer {
             probe: Probe::EnvVar("HOME".into()),
             cause: expected,
         });
         assert_eq!(
             transport.env_var("HOME"),
-            Err(ProbeError::Severed(cause.clone()))
+            Err(ProbeError::Disconnected(cause.clone()))
         );
-        assert_eq!(transport.severed(), Some(cause));
+        assert_eq!(transport.disconnect_cause(), Some(cause));
     }
 
     #[test]
@@ -141,30 +139,29 @@ mod typed_readings {
         );
         assert_eq!(
             report,
-            Err(DispatchLoss::InFlight(Severed::Faulted(
+            Err(DispatchLoss::InFlight(Disconnect::Faulted(
                 ConnectionFault::ReadingForDispatch
             )))
         );
     }
 }
 
-/// A severance crosses as its `Datum`, in the transport spelling.
-mod severed_datum {
+mod disconnect_datum {
     use super::*;
     use crate::carrier::testkit::{assert_normalized, host_error};
     use crate::data::datum::{record_map, tag};
     use crate::data::json;
     use crate::fact::{
-        DataStep, DecodeCause, DecodeFailure, FrameFailure, FrameKind, FramePart, FrameTooLarge,
-        JsonInputFailure, ProbeFailure, ProtocolOperation, ProtocolPeer, ProtocolPhase,
+        DecodeCause, DecodeFailure, FrameFailure, FrameKind, FramePart, FrameTooLarge,
+        JsonInputFailure, ProbeFailure, Projection, ProtocolOperation, ProtocolPeer, ProtocolPhase,
     };
     use crate::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
     use crate::test_helper::reason_families;
 
-    fn severances() -> Vec<Severed> {
+    fn disconnects() -> Vec<Disconnect> {
         let mut values: Vec<_> = reason_families()
             .into_iter()
-            .map(|reason| Severed::Refused(WireError::of(&host_error(reason))))
+            .map(|reason| Disconnect::Refused(WireError::of(&host_error(reason))))
             .collect();
         values.extend(
             [
@@ -182,7 +179,7 @@ mod severed_datum {
                     expected: u64::MAX.into(),
                 }),
             ]
-            .map(Severed::Closed),
+            .map(Disconnect::Closed),
         );
         values.extend(
             [
@@ -209,9 +206,9 @@ mod severed_datum {
                     },
                 },
             ]
-            .map(Severed::Faulted),
+            .map(Disconnect::Faulted),
         );
-        values.push(Severed::Silent(Duration::new(u64::MAX, 999_999_999)));
+        values.push(Disconnect::Silent(Duration::new(u64::MAX, 999_999_999)));
         values
     }
 
@@ -237,19 +234,19 @@ mod severed_datum {
     }
 
     #[test]
-    fn every_severance_round_trips_as_a_value_and_as_transport_json() {
-        for value in severances() {
+    fn every_disconnect_round_trips_as_a_value_and_as_transport_json() {
+        for value in disconnects() {
             assert_eq!(
-                Severed::decode(&value.clone().encode()).as_ref(),
+                Disconnect::decode(&value.clone().encode()).as_ref(),
                 Ok(&value)
             );
             let bytes = json::to_datum_vec(value.clone());
-            let back: Severed = json::from_datum_slice(&bytes).unwrap();
+            let back: Disconnect = json::from_datum_slice(&bytes).unwrap();
             assert_eq!(back, value);
             assert_eq!(back.code(), value.code());
             assert_eq!(back.to_string(), value.to_string());
             assert_eq!(back.connection_failure(), value.connection_failure());
-            if let Severed::Refused(wire) = back {
+            if let Disconnect::Refused(wire) = back {
                 assert_normalized(&host_error(wire.reason.clone()), &wire.to_error());
                 assert!(value.connection_failure().is_err());
             }
@@ -257,7 +254,7 @@ mod severed_datum {
     }
 
     #[test]
-    fn malformed_severance_facts_keep_logical_datum_paths() {
+    fn malformed_disconnect_facts_keep_logical_datum_paths() {
         let unexpected_frame = tag(
             "unexpected-frame",
             Some(record_map(vec![
@@ -270,29 +267,29 @@ mod severed_datum {
             (
                 tag("closed", Some(tag("eof", Some(tag("not-a-peer", None))))),
                 vec![
-                    DataStep::Payload("closed".into()),
-                    DataStep::Payload("eof".into()),
+                    Projection::Payload("closed".into()),
+                    Projection::Payload("eof".into()),
                 ],
             ),
             (
                 tag("faulted", Some(unexpected_frame)),
                 vec![
-                    DataStep::Payload("faulted".into()),
-                    DataStep::Payload("unexpected-frame".into()),
-                    DataStep::Field("receiver".into()),
+                    Projection::Payload("faulted".into()),
+                    Projection::Payload("unexpected-frame".into()),
+                    Projection::Field("receiver".into()),
                 ],
             ),
             (
                 refusal(tag("not-a-reason", None)),
                 vec![
-                    DataStep::Payload("refused".into()),
-                    DataStep::Field("reason".into()),
+                    Projection::Payload("refused".into()),
+                    Projection::Field("reason".into()),
                 ],
             ),
         ] {
             let bytes = json::to_datum_vec(value);
             let JsonInputFailure::Decode(error) =
-                json::from_datum_slice::<Severed>(&bytes).unwrap_err()
+                json::from_datum_slice::<Disconnect>(&bytes).unwrap_err()
             else {
                 panic!("valid syntax")
             };
@@ -302,8 +299,8 @@ mod severed_datum {
 
     #[test]
     fn a_silence_that_overflows_a_duration_is_refused_and_one_that_carries_is_not() {
-        let error = Severed::decode(&silent(u64::MAX, 1_000_000_000)).unwrap_err();
-        assert_eq!(error.path, [DataStep::Payload("silent".into())]);
+        let error = Disconnect::decode(&silent(u64::MAX, 1_000_000_000)).unwrap_err();
+        assert_eq!(error.path, [Projection::Payload("silent".into())]);
         assert_eq!(
             *error.cause,
             DecodeCause::DurationOverflow {
@@ -312,13 +309,13 @@ mod severed_datum {
             }
         );
         assert_eq!(
-            Severed::decode(&silent(2, 1_000_000_001)),
-            Ok(Severed::Silent(Duration::new(3, 1)))
+            Disconnect::decode(&silent(2, 1_000_000_001)),
+            Ok(Disconnect::Silent(Duration::new(3, 1)))
         );
     }
 
     #[test]
-    fn sentence_only_severances_and_message_only_refusals_are_refused() {
+    fn sentence_only_disconnects_and_message_only_refusals_are_refused() {
         for value in [
             tag("closed", None),
             tag("faulted", None),
@@ -330,7 +327,7 @@ mod severed_datum {
                 ])),
             ),
         ] {
-            assert!(Severed::decode(&value).is_err());
+            assert!(Disconnect::decode(&value).is_err());
         }
     }
 
@@ -339,15 +336,15 @@ mod severed_datum {
         on_a_small_stack(|| {
             let bytes = json::to_datum_vec(refusal(deep_list(DEPTH)));
             let JsonInputFailure::Decode(error) =
-                json::from_datum_slice::<Severed>(&bytes).unwrap_err()
+                json::from_datum_slice::<Disconnect>(&bytes).unwrap_err()
             else {
                 panic!("valid syntax")
             };
             assert_eq!(
                 error.path,
                 [
-                    DataStep::Payload("refused".into()),
-                    DataStep::Field("reason".into())
+                    Projection::Payload("refused".into()),
+                    Projection::Field("reason".into())
                 ]
             );
             assert!(matches!(*error.cause, DecodeCause::Shape { .. }));

@@ -162,7 +162,7 @@ fn forensic(role: Role, forensic: &Forensic) -> Option<DesktopEvent> {
         | Forensic::Unpin { .. }
         | Forensic::SessionEnded
         | Forensic::SessionClosed
-        | Forensic::EngineSevered { .. }
+        | Forensic::EngineDisconnected { .. }
         | Forensic::TeardownFailed { .. }
         | Forensic::Retried { .. }
         | Forensic::UsageDelta { .. }
@@ -625,7 +625,9 @@ mod tests {
     fn engine_replacing_warns_only_for_the_trunk() {
         use ral_core::fact::{ConnectionClosed, ProtocolPeer};
         let replacing = Forensic::EngineReplacing {
-            cause: ral_core::carrier::Severed::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine)),
+            cause: ral_core::carrier::Disconnect::Closed(ConnectionClosed::Eof(
+                ProtocolPeer::Engine,
+            )),
         };
         assert!(forensic(Role::Helper, &replacing).is_none());
         assert!(matches!(

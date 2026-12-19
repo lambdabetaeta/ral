@@ -76,16 +76,15 @@ pub(super) fn remove_tree(l: Located<Writing>) -> std::io::Result<()> {
     removed.map_err(|(_, e)| e)
 }
 
-/// What `excluded` holds at its name.
 fn named(excluded: &Excluded) -> &Trace {
-    (excluded.holds().next())
-        .expect("an exclusion holds its name")
+    (excluded.evidence().next())
+        .expect("an exclusion has evidence for its named object")
         .trace()
 }
 
 #[cfg(unix)]
-#[path = "tests/holds.rs"]
-mod holds;
+#[path = "tests/exclusion.rs"]
+mod exclusion;
 #[cfg(target_os = "macos")]
 #[path = "tests/macos.rs"]
 mod macos;

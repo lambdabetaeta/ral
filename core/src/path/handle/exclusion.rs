@@ -18,16 +18,15 @@ use crate::path::LexicalPath;
 use crate::path::RealPath;
 use crate::record;
 
-/// An exclusion's trace and its Unix handle, kept for the hold's lifetime.
-/// Crosses a wire as its trace and arrives unheld.
+/// An exclusion's trace and optional Unix handle. The wire carries only the trace.
 #[derive(Clone, Debug)]
-pub struct Hold {
+pub struct ExclusionEvidence {
     trace: Trace,
     #[cfg(unix)]
     handle: Option<Arc<File>>,
 }
 
-impl Hold {
+impl ExclusionEvidence {
     pub(super) fn new(trace: Trace, #[cfg(unix)] handle: Option<Arc<File>>) -> Self {
         Self {
             trace,
@@ -53,9 +52,8 @@ impl Hold {
         }
     }
 
-    /// Keep a hold that still reports its recorded identity (macOS revokes on
-    /// unmount); otherwise reacquire the held object at its recorded position,
-    /// refusing any symlink along the spine.
+    /// Keep a handle that still reports the recorded identity; otherwise reopen
+    /// the recorded position without following symlinks and verify its identity.
     #[cfg(unix)]
     pub(crate) fn rehold(&mut self) {
         if self
@@ -77,7 +75,7 @@ impl Hold {
         .filter(|found| {
             found.trace().real() == &held && found.trace().leaf_id() == Some(self.trace.last_id())
         })
-        .and_then(|found| found.into_hold().handle);
+        .and_then(|found| found.into_exclusion_evidence().handle);
     }
 
     /// Walk the kernel's current name, verify identity, then append the tail.
@@ -107,7 +105,7 @@ impl Hold {
     pub(crate) fn rehold(&mut self) {}
 }
 
-impl Datum for Hold {
+impl Datum for ExclusionEvidence {
     fn encode(self) -> FOValue {
         self.trace.encode()
     }
@@ -117,32 +115,31 @@ impl Datum for Hold {
     }
 }
 
-impl PartialEq for Hold {
+impl PartialEq for ExclusionEvidence {
     fn eq(&self, other: &Self) -> bool {
         self.trace == other.trace
     }
 }
 
-impl Eq for Hold {}
+impl Eq for ExclusionEvidence {}
 
-impl PartialOrd for Hold {
+impl PartialOrd for ExclusionEvidence {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Ord for Hold {
+impl Ord for ExclusionEvidence {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.trace.cmp(&other.trace)
     }
 }
 
-/// What an exclusion holds: the object at the name as named and, where that
-/// was a link, what the link reached.
+/// Evidence for the named object and, if it was a symlink, its target.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Excluded {
-    pub(super) named: Hold,
-    pub(super) target: Option<Hold>,
+    pub(super) named: ExclusionEvidence,
+    pub(super) target: Option<ExclusionEvidence>,
 }
 
 record!(Excluded {
@@ -151,15 +148,17 @@ record!(Excluded {
 });
 
 impl Excluded {
-    pub(super) fn new(named: Hold, target: Option<Hold>) -> Self {
+    pub(super) fn new(named: ExclusionEvidence, target: Option<ExclusionEvidence>) -> Self {
         Self { named, target }
     }
 
     /// Recorded and current positions, deduplicated.
     #[cfg(unix)]
     pub(crate) fn positions(&self) -> Vec<RealPath> {
-        self.holds()
-            .flat_map(|hold| std::iter::once(hold.trace().real().clone()).chain(hold.current()))
+        self.evidence()
+            .flat_map(|evidence| {
+                std::iter::once(evidence.trace().real().clone()).chain(evidence.current())
+            })
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect()
@@ -167,26 +166,30 @@ impl Excluded {
 
     pub(crate) fn rehold(&mut self) {
         self.named.rehold();
-        self.target.iter_mut().for_each(Hold::rehold);
+        self.target.iter_mut().for_each(ExclusionEvidence::rehold);
     }
 
     /// The identity of each object held, the name's first, `None` where
     /// unheld.
     #[cfg(all(test, unix))]
     pub(crate) fn held_ids(&self) -> Vec<Option<ObjectId>> {
-        let held = |hold: &Hold| hold.handle.as_deref().map(|f| ObjectId::of(f).unwrap());
-        self.holds().map(held).collect()
+        self.evidence()
+            .map(|evidence| {
+                evidence
+                    .handle
+                    .as_deref()
+                    .map(|file| ObjectId::of(file).unwrap())
+            })
+            .collect()
     }
 
-    /// The holds, the name's first.
-    pub(crate) fn holds(&self) -> impl Iterator<Item = &Hold> {
+    /// The named object's evidence, then the target's if present.
+    pub(crate) fn evidence(&self) -> impl Iterator<Item = &ExclusionEvidence> {
         std::iter::once(&self.named).chain(&self.target)
     }
 }
 
-/// What a grant spelling's walk makes, by the polarity of the rule that
-/// names it: the transcript an allowance reads, or the holds an exclusion
-/// keeps.
+/// A grant spelling's walk produces a trace for an allowance or exclusion evidence.
 pub trait Walked: Sized {
     /// The spelling walked, as far as the disk goes.
     ///

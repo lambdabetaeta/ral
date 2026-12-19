@@ -2,12 +2,12 @@ use super::{
     SessionGuard, Tree, cmd, confined, projection, rules, spawn_after_confinement,
     with_scoped_state,
 };
-use crate::authority::grant::freeze::Place;
+use crate::authority::grant::freeze::WrittenPath;
 use crate::authority::grant::value::{FsTable, Grant};
 use crate::authority::policy::Baseline;
 use crate::authority::sandbox::{ExecProjection, FsProjection, SandboxProjection};
 use crate::fact::{DaclFailure, LaunchFailure, Reason, RedirectedTargetKind};
-use crate::path::FrozenPath;
+use crate::path::GrantSpelling;
 use crate::process::{Placement, Unstarted};
 use crate::test_helper::confinement::{Output, admitted, denied};
 use crate::test_helper::{layer, real, stack};
@@ -41,7 +41,7 @@ fn run(projection: &SandboxProjection, cwd: &Path, line: &str) -> Output {
             .expect("confine the matrix probe")
             .spawn(
                 Placement::Inherit,
-                &crate::process::DurableRoot::default().child(),
+                &crate::process::SessionScope::default().child(),
             ),
     )
     .expect("spawn and capture the matrix probe")
@@ -101,7 +101,7 @@ fn fs_layer(
     let freeze = |paths: &[&Path]| {
         paths
             .iter()
-            .map(|path| Place::from(&FrozenPath::freeze(path).unwrap()))
+            .map(|path| WrittenPath::from(&GrantSpelling::from_path(path).unwrap()))
             .collect()
     };
     layer(Grant {

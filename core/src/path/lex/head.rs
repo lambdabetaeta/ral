@@ -20,7 +20,7 @@ use crate::site::site;
 /// [`HeadKind::Malformed`]); every path opening with two separators, of
 /// either spelling, is UNC or device to Windows, so device and malformed
 /// heads count as absolute there too.  Whether such a head is eligible as a
-/// grant is a separate question, which `authority::grant::freeze` asks first.
+/// grant is checked separately by grant resolution.
 ///
 /// [`anchor`], through [`is_absolute`], and [`join_under`], rely on a
 /// [`HeadKind::Device`] or [`HeadKind::Malformed`] path counting as absolute

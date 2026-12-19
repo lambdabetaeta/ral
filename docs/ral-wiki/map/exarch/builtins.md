@@ -1,12 +1,12 @@
 ---
-generated_at_commit: a31af0f9
-generated_at_date: 2026-12-18
+generated_at_commit: e7f8f874
+generated_at_date: 2026-12-19
 covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins/, exarch/src/skill.rs, exarch/src/skill/, exarch/src/enquiry.rs, exarch/src/library.rs, exarch/data/agent.ral]
 ---
 
 # Map: exarch / builtins
 
-**exarch's builtins are one host surface: Rust atoms in `shell_eval/builtins.rs` and harness verbs in `shell_eval/builtins/harness.rs` that the desk answers; this page names where each family lives.** Core never inspects these entries ([[design/builtins|builtins]]); each verb's type and refusals are its `help` and `explain` text.
+**exarch's builtins are one host surface: Rust atoms in `shell_eval/builtins.rs` and harness verbs in `shell_eval/builtins/harness.rs` answered by the enquiry handler; this page names where each family lives.** Core never inspects these entries ([[design/builtins|builtins]]); each verb's type and refusals are its `help` and `explain` text.
 
 - `shell_eval/builtins.rs`: `host_surface()` returns the `HostSurface` carrying `EXARCH_BUILTINS` and `HARNESS_BUILTINS`. `boot::engine_runtime` installs it on either carrier, `INSTALLER_TAG` (`"exarch-agent"`) names it in the wire `EngineSpec`, and the prompt's builtin index reads the same surface.
 - Atoms in `builtins.rs`, by family:
@@ -17,8 +17,8 @@ covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins
   - skills: `skill-list`, `skill`.
 - Each atom reads through `Shell::locate` or `locate_if_admitted` and writes through `Shell::atomic_write`, under the run's [[design/grant|grant]], attaching its own situational hints via `Error::with_hint` and raising `crate::failure::*` via `Reason::host` / `DecodeCause::host` ([[invariants/core-names-no-host|core-names-no-host]]). Its file I/O sits below the redirect frame and surfaces one observation per logical operation ([[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]], [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]); the editors surface one diff card ([[map/exarch/cards|cards]]).
 - `skill.rs`: `roots(cwd)` gives the skill roots, `discover_metadata` serves the prompt's `Skills` section and `discover_all` the builtins, both judging reads by the same grant stack; `BUILTIN` holds the compiled-in skill.
-- `library.rs` and `data/agent.ral`: `install_agent_library` sources the helper library (`view-text-around`, `view-hash-around`, `exarch-tasks`, `exarch-goal`) into the session from `boot::engine_recipe`; `agent_library_docs` gives `help` their entries.
-- `shell_eval/builtins/harness.rs`: `exarch-agents`, `exarch-schedules`, `exarch-pins`, `exarch-context`, `exarch-transcript`. A verb decodes the model's argument as a `Request`, enquires through the mooring's desk, and admits the answer only in the shape `Request::owed` names. `exarch-agents`, `exarch-pins` and `exarch-transcript` are boundary builtins ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]).
-- `enquiry.rs`: the one vocabulary both sides speak: `Request` has five classes, each a `Family` with its tags, and a `Datum` codec decodes strictly by key. The builtin decodes so the model sees the decoder's message, and the desk decodes again because a guest may send anything.
-- The desk that answers the verbs is on [[map/exarch/tools|tools]]. The behaviour behind them: [[design/agents|agents]], [[design/pins|pins]], [[design/context|context]], [[internals/context-fold|context-fold]].
+- `library.rs` and `data/agent.ral`: `install_agent_library` sources the helper library (`view-text-around`, `view-hash-around`, `exarch-tasks`, `exarch-goal`) into the session from `boot::boot_engine`; `agent_library_docs` gives `help` their entries.
+- `shell_eval/builtins/harness.rs`: `exarch-agents`, `exarch-schedules`, `exarch-pins`, `exarch-context`, `exarch-transcript`. A verb decodes the model's argument as a `Request`, enquires through `Mooring`'s enquiry handler, and admits the answer only in the shape `Request::owed` names. `exarch-agents`, `exarch-pins` and `exarch-transcript` are boundary builtins ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]).
+- `enquiry.rs`: the one vocabulary both sides speak: `Request` has five classes, each a `Family` with its tags, and a `Datum` codec decodes strictly by key. The builtin decodes so the model sees the decoder's message, and the handler decodes again because a guest may send anything.
+- The handler that answers the verbs is on [[map/exarch/tools|tools]]. The behaviour behind them: [[design/agents|agents]], [[design/pins|pins]], [[design/context|context]], [[internals/context-fold|context-fold]].
 - `workers` is core's ([[map/core/builtins|core builtins]]); exarch adds no builtin that reaches the network.

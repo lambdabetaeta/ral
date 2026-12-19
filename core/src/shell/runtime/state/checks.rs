@@ -25,7 +25,7 @@ impl Shell {
     /// # Errors
     /// `Err` if a layer of the active stack withholds it.
     pub fn check(&self, flag: Flag, who: &str) -> Settled<()> {
-        check_flag(&self.context.grants, flag, who).map_err(|denial| denied(denial).into())
+        check_flag(&self.dynamic_env.grants, flag, who).map_err(|denial| denied(denial).into())
     }
 
     fn record_refusal(&mut self, mooring: Option<&Mooring>, denial: Denial) -> Error {
@@ -56,13 +56,14 @@ impl Shell {
     }
 
     fn judge_named<O: Op>(&mut self, located: Located, path: &LexicalPath) -> Settled<Located<O>> {
-        (self.context.grants)
+        self.dynamic_env
+            .grants
             .judge::<O, _>(self.baseline(), located)
             .map_err(|refused| self.refuse_fs::<O>(path, refused).into())
     }
 
     fn refuse_fs<O: Op>(&mut self, path: &LexicalPath, refused: Refused) -> Error {
-        let denial = fs_denial(&self.context.grants, refused, O::FS, path);
+        let denial = fs_denial(&self.dynamic_env.grants, refused, O::FS, path);
         self.record_refusal(None, denial)
     }
 
@@ -100,7 +101,10 @@ impl Shell {
         path: &LexicalPath,
     ) -> Result<H::As<O>, Error> {
         check_device_name(path).map_err(denied)?;
-        let verdict = (self.context.grants).locate::<O, H>(self.baseline(), path);
+        let verdict = self
+            .dynamic_env
+            .grants
+            .locate::<O, H>(self.baseline(), path);
         self.raised::<O, _>(operation, path, verdict)
     }
 
@@ -149,7 +153,10 @@ impl Shell {
         let located = match walk(path, leaf) {
             Ok(located) => located,
             Err(e) => {
-                let verdict = (self.context.grants).judge_failure(self.baseline(), O::FS, path, &e);
+                let verdict =
+                    self.dynamic_env
+                        .grants
+                        .judge_failure(self.baseline(), O::FS, path, &e);
                 self.raised::<O, _>(IoOperation::Walk, path, verdict)?;
                 return if is_loop(&e) {
                     Err(Self::io_failure(IoOperation::Walk, path, &e).into())
@@ -169,7 +176,8 @@ impl Shell {
     pub fn locate_if_admitted<O: Op>(&mut self, path: &LexicalPath) -> Option<Located<O>> {
         check_device_name(path).ok()?;
         let located = walk(path, LeafMode::Follow).ok()?;
-        (self.context.grants)
+        self.dynamic_env
+            .grants
             .judge::<O, _>(self.baseline(), located)
             .ok()
     }
@@ -178,24 +186,26 @@ impl Shell {
     /// audit, no refusal: the question an fs check asks about a *side* read it
     /// may simply forgo, such as a write's before-image.
     pub fn admits_fs(&self, op: FsOp, trace: &Trace) -> bool {
-        self.context.grants.admits_fs(self.baseline(), op, trace)
+        self.dynamic_env
+            .grants
+            .admits_fs(self.baseline(), op, trace)
     }
 
     /// The OS-renderable projection of the live capability stack; `None` when
     /// no layer restricts enough to need an OS sandbox at all.
     pub fn sandbox_projection(&self) -> Option<SandboxProjection> {
-        SandboxProjection::of(&self.context.grants, self.baseline(), None)
+        SandboxProjection::of(&self.dynamic_env.grants, self.baseline(), None)
     }
 
     /// Run `f` with `layer` pushed on the caller's stack, then pop it, on
     /// unwind too: `f`'s authority is the caller's ∩ `layer`.  A `grant` block
     /// pushes the machine's `Frame::Grant` instead.
     pub fn with_layer<R>(&mut self, layer: Grant<Resolved>, f: impl FnOnce(&mut Self) -> R) -> R {
-        let at = self.context.grants.len();
-        self.context.grants.push(layer);
+        let at = self.dynamic_env.grants.len();
+        self.dynamic_env.grants.push(layer);
         self.audit_deputy_prefixes();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
-        self.context.grants.remove(at);
+        self.dynamic_env.grants.remove(at);
         match result {
             Ok(value) => value,
             Err(payload) => std::panic::resume_unwind(payload),
@@ -207,20 +217,20 @@ impl Shell {
     /// [`Grant::<Resolved>::root`] layer [`Shell::fresh`] installs.  Lexical
     /// attenuation (`grant {}`) is the machine's `Frame::Grant`.
     pub fn push_session_capabilities(&mut self, layer: Grant<Resolved>) {
-        self.context.grants.push(layer);
+        self.dynamic_env.grants.push(layer);
         self.audit_deputy_prefixes();
     }
 
     /// Meet `grants` with the session's as independent chains: like
     /// [`Shell::push_session_capabilities`], they survive to process exit.
     pub(crate) fn meet_session_capabilities(&mut self, grants: GrantStack) {
-        self.context.grants = std::mem::take(&mut self.context.grants).meet(grants);
+        self.dynamic_env.grants = std::mem::take(&mut self.dynamic_env.grants).meet(grants);
         self.audit_deputy_prefixes();
     }
 
     /// The narrowings pushed above this session's launch ceiling.
     pub(crate) fn recorded_grants(&self) -> GrantStack {
-        self.context.grants.slice_from(self.session.ceiling_len)
+        self.dynamic_env.grants.slice_from(self.session.ceiling_len)
     }
 
     /// Observe a `deputy` capability check per flagged prefix of the stack
@@ -233,7 +243,7 @@ impl Shell {
             return;
         }
         let prefixes =
-            crate::authority::policy::deputy_prefixes(&self.context.grants, self.baseline());
+            crate::authority::policy::deputy_prefixes(&self.dynamic_env.grants, self.baseline());
         for prefix in prefixes {
             let fields = BTreeMap::from([("prefix".to_string(), prefix.shown())]);
             self.record_check(None, Check::new(Resource::Deputy, fields));
@@ -242,7 +252,7 @@ impl Shell {
 
     /// True when a non-root capabilities layer is active.
     pub(crate) fn has_active_capabilities(&self) -> bool {
-        self.context.grants.is_restrictive()
+        self.dynamic_env.grants.is_restrictive()
     }
 }
 
@@ -250,12 +260,12 @@ impl Shell {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::freeze::Place;
+    use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::value::{FsTable, Grant};
     use crate::path::Reading;
     use crate::test_helper::layer;
 
-    fn place(p: &std::path::Path) -> Place {
+    fn place(p: &std::path::Path) -> WrittenPath {
         crate::test_helper::absolute(crate::path::utf8(p).unwrap())
     }
 

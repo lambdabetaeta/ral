@@ -1,5 +1,4 @@
-//! The one error type: a record (`reason`, `prov`) plus the report of one
-//! unwinding.  Rendering lives in `shell::runtime::error`.
+//! A failure's reason, provenance, and unwind information.
 
 use crate::fact::{
     FailureCode, InvalidCause, InvalidFailure, IoFailure, IoOperation, IoSubject, Reason,
@@ -16,7 +15,7 @@ use std::sync::Arc;
 #[derive(Debug, Clone)]
 pub struct Error {
     pub reason: Reason,
-    pub prov: Option<Prov>,
+    pub provenance: Option<Provenance>,
     hints: Box<[Box<str>]>,
     witness: Option<Box<Place>>,
     context: Option<Box<str>>,
@@ -33,7 +32,7 @@ pub enum Place {
 
 /// Where a failure was claimed: its frame name and [`Place`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Prov {
+pub struct Provenance {
     pub name: FrameName,
     pub place: Place,
 }
@@ -118,7 +117,7 @@ impl Place {
     }
 }
 
-impl Prov {
+impl Provenance {
     pub fn live(name: impl Into<FrameName>, span: Span) -> Self {
         Self {
             name: name.into(),
@@ -179,8 +178,8 @@ impl Error {
     /// use ral_core::error::Error;
     /// use ral_core::fact::{Reason, StateFailure};
     ///
-    /// let error = Error::new(Reason::State(Box::new(StateFailure::NoDesk)));
-    /// assert!(matches!(error.reason, Reason::State(cause) if *cause == StateFailure::NoDesk));
+    /// let error = Error::new(Reason::State(Box::new(StateFailure::NoEnquiryHandler)));
+    /// assert!(matches!(error.reason, Reason::State(cause) if *cause == StateFailure::NoEnquiryHandler));
     /// ```
     ///
     /// Neither borrowed nor owned strings are reasons:
@@ -209,7 +208,7 @@ impl Error {
     pub fn new(reason: Reason) -> Self {
         Self {
             reason,
-            prov: None,
+            provenance: None,
             hints: Box::default(),
             witness: None,
             context: None,
@@ -235,8 +234,8 @@ impl Error {
     }
 
     /// The failure's own provenance, else the register's frame.
-    pub(crate) fn prov_or<'a>(&'a self, register: &'a Prov) -> &'a Prov {
-        self.prov.as_ref().unwrap_or(register)
+    pub(crate) fn provenance_or<'a>(&'a self, register: &'a Provenance) -> &'a Provenance {
+        self.provenance.as_ref().unwrap_or(register)
     }
 
     pub fn describe(&self) -> Cow<'_, str> {
@@ -274,7 +273,9 @@ impl Error {
 
     /// Resolve local provenance and witnesses before leaving `sources`.
     pub(crate) fn leaving(mut self, sources: &SourceDb) -> Self {
-        self.prov = self.prov.map(|prov| prov.leaving(sources));
+        self.provenance = self
+            .provenance
+            .map(|provenance| provenance.leaving(sources));
         self.witness = self.witness.map(|place| Box::new(place.leaving(sources)));
         self
     }

@@ -16,7 +16,7 @@ fn child_failures_keep_original_refusals_separate_from_portable_causes_and_panic
     assert_eq!(WireError::of(&error).hints, Vec::<String>::new());
     let error = error.with_hint("first").with_hint("second");
     let wire = WireError::of(&error);
-    let failure = ChildFailure::severed(&Severed::Refused(wire.clone()));
+    let failure = ChildFailure::disconnected(&Disconnect::Refused(wire.clone()));
     assert_eq!(failure, ChildFailure::Refused(wire));
     let ChildFailure::Refused(refusal) = &failure else {
         panic!("original refusal")
@@ -68,7 +68,8 @@ fn child_failures_keep_original_refusals_separate_from_portable_causes_and_panic
             status
         );
     }
-    let failure = ChildFailure::severed(&Severed::Closed(ConnectionClosed::TransportDropped));
+    let failure =
+        ChildFailure::disconnected(&Disconnect::Closed(ConnectionClosed::TransportDropped));
     assert!(matches!(
         failure,
         ChildFailure::Cause(HelperFailure::Connection(

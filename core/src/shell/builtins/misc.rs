@@ -5,7 +5,7 @@ use crate::data::{
     FOValue,
     datum::{self, Datum},
 };
-use crate::error::{Error, Prov};
+use crate::error::{Error, Provenance};
 use crate::fact::{
     CountRule, Expected, InvalidCause, InvalidFailure, IoOperation, IoSubject, Number, Reason,
     StateFailure, ValueShape,
@@ -61,7 +61,7 @@ fn raise(args: &[Value]) -> Result<Break, Error> {
         site,
         witness: _,
     } = claimed_fact(value)?;
-    Ok(Break::from(Error::new(reason)).claimed_by(|| Prov::resolved(frame, site)))
+    Ok(Break::from(Error::new(reason)).claimed_by(|| Provenance::resolved(frame, site)))
 }
 
 /// A record is plain data: whatever its origin, raising it is the program's
@@ -342,7 +342,7 @@ mod tests {
             Reason::Evaluation(Box::new(crate::fact::EvalFailure::MissingBinding(
                 "x".into(),
             ))),
-            Reason::State(Box::new(StateFailure::NoDesk)),
+            Reason::State(Box::new(StateFailure::NoEnquiryHandler)),
             Reason::Denied(Box::new(Denial::exec_run(
                 "tool".into(),
                 Withholding::MissingAllowance(SingleOrNested::Nested),
@@ -354,7 +354,9 @@ mod tests {
             )
             .reason,
             Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
-            Reason::Protocol(Box::new(ProtocolFailure::UnknownInstaller("recipe".into()))),
+            Reason::Protocol(Box::new(ProtocolFailure::UnknownDefinition(
+                "example".into(),
+            ))),
             Reason::host(&TestCause::Plain("host failure".into())),
             Reason::Invariant(Box::new(
                 crate::fact::InvariantFailure::AppliedUnforcedValue(ValueShape::Int),
@@ -508,13 +510,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_answer_wait_ends_with_the_scope() {
-        use crate::process::{CancelCause, DurableRoot};
+        use crate::process::{CancelCause, SessionScope};
         use std::os::fd::OwnedFd;
         use std::time::{Duration, Instant};
 
         // The write end stays open: only the scope can end the wait.
         let (r, _w) = crate::process::cloexec_pipe().expect("pipe");
-        let scope = DurableRoot::default().child();
+        let scope = SessionScope::default().child();
         let canceller = {
             let scope = scope.clone();
             std::thread::spawn(move || {

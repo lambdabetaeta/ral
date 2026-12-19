@@ -58,7 +58,7 @@ impl Drop for ReapedChild {
 fn raw_child(launch: Launch) -> io::Result<ReapedChild> {
     match launch.spawn(
         Placement::Inherit,
-        &crate::process::DurableRoot::default().child(),
+        &crate::process::SessionScope::default().child(),
     ) {
         Ok(spawned) => Ok(ReapedChild(spawned.child)),
         Err(crate::process::Unstarted::Program(e)) => Err(e),

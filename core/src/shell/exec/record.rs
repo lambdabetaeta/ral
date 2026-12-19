@@ -74,7 +74,7 @@ impl CommandRecord {
             site,
             time,
             epoch_us(),
-            shell.context.principal(),
+            shell.dynamic_env.principal(),
             Observed::Command(command),
         ))
     }

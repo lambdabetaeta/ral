@@ -1,8 +1,8 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [PreparedTerminalLoan, KeyAttribution, TerminalHold, WaitOutcome::cancelled_by, Placement::command]
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
+anchors: [TerminalSnapshot, TerminalCancellation, TerminalGuard::reported_cause, WaitOutcome::cancelled_by, Placement::command]
 ---
 
 # The lent terminal returns the gesture
@@ -30,14 +30,14 @@ anchors: [PreparedTerminalLoan, KeyAttribution, TerminalHold, WaitOutcome::cance
 
 - A child's own `kill -INT $$` is its own failure (`` `signaled 2 ``) unless the terminal is lent to it; a lent tenant's `kill -INT $$` is the documented way a program hands the key back.
 - A command that catches the key and carries on, or exits, has handled it; a pipeline hears the key whatever its stages do with it.
-- An external inside a stage body may report `` `signaled 2 `` for the key its pipeline heard: its waiter reads its scope as the reaper posts its death, racing the anchor's report. The exit is 130 and the frame is struck either way; only a direct stage settles under `pressed`.
+- An external inside a stage body may report `` `signaled 2 `` for the key its pipeline heard: its waiter reads its scope as the reaper posts its death, racing the anchor's report. The exit is 130 and the frame is struck either way; only a direct stage settles under the terminal's reported cause.
 - A failing verdict still outranks the struck frame in what a pipeline reports. The anchor's own death reads `` `cancelled `terminated ``, and a key landing before the anchor's handler is installed is that death, not a key: the one Ctrl-C `try` can still absorb.
 
 ## Where
 
-- `core/src/process/terminal/loan.rs`: `Hold::Lent`, `TerminalHold::hear`, `reclaim`; `terminal/keys.rs`: `KeyAttribution`; `process/signal/unix.rs`: `gesture`.
+- `core/src/process/terminal/loan.rs`: `RestoreTerminal::Foreground`, `TerminalGuard::hear`, `reclaim`; `terminal/keys.rs`: `TerminalCancellation`; `process/signal/unix.rs`: `terminal_cancel_cause`.
 - `core/src/process/outcome.rs`: `WaitOutcome::cancelled_by`.
 - `core/src/process/terminal/job_control.rs`: `Placement::command`; `core/src/shell/exec/pipeline/collect.rs`: `CollectState::hear`, `hear_out`.
-- Pinned by `a_reported_key_strikes_its_home_and_keeps_the_strongest` and, on Windows, `a_console_death_reports_no_new_key` in `terminal/keys.rs`.
+- Pinned by `a_terminal_signal_cancels_the_run_and_keeps_the_strongest_cause` and, on Windows, `a_console_death_reports_no_cancellation` in `terminal/keys.rs`.
 
 See [[internals/cancellation|cancellation]], [[internals/pipeline-execution|pipeline-execution]], [[decisions/260905_one-delivery-path|one-delivery-path]] and [[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]].

@@ -1,9 +1,9 @@
 //! The boot request and its answer, and the tags and root config the two
-//! engine installers are named by.
+//! engine definitions are named by.
 
 use super::BOOT_HOOK;
 use super::rc::RcSettings;
-use ral_core::carrier::Severed;
+use ral_core::carrier::Disconnect;
 use ral_core::data::datum::Datum as _;
 use ral_core::environ::EnvVars;
 use ral_core::path::{Resolver, is_absolute, shown, utf8};
@@ -16,7 +16,7 @@ use std::path::PathBuf;
 pub(crate) const REPL: &str = "repl";
 pub(crate) const BATCH: &str = "batch";
 
-/// The `batch` installer's `Recipe.config`.
+/// The `batch` definition's `FreshSession.config`.
 pub(crate) struct BatchConfig {
     pub(crate) args: Vec<String>,
 }
@@ -97,11 +97,11 @@ impl Boot {
 }
 
 /// Decode the boot answer; only the host chooses capability refusals' exit 2.
-pub(crate) fn settle(report: Result<Report, Severed>) -> Result<RcSettings, u8> {
+pub(crate) fn settle(report: Result<Report, Disconnect>) -> Result<RcSettings, u8> {
     let report = match report {
         Ok(report) => report,
-        Err(severed) => {
-            errln!("ral: {severed}");
+        Err(cause) => {
+            errln!("ral: {cause}");
             return Err(1);
         }
     };

@@ -1,9 +1,7 @@
 //! Run-time expansion of the path-prefix sigils `~[/sub]` and `xdg:NAME[/sub]`
 //! at the head of a path.  Anything else passes through unchanged.
 //!
-//! They expand only here, at run time (stage 1 of
-//! [`crate::path::Resolver`]): a grant names its places with tags, which
-//! `authority::grant::freeze` owns, and refuses these prefixes.
+//! Runtime paths expand these sigils; grant paths use tags for their bases.
 //! XDG uses the Linux defaults on every platform, macOS included
 //! ([`crate::host`]).
 
@@ -92,9 +90,7 @@ pub(crate) fn literal_relative(name: &str) -> String {
 /// would re-root the join, leaves the whole path as written: under Windows,
 /// a drive component (`xdg:config/C:\x`) or a share or namespace head
 /// opening the sub-path (`xdg:config/\\?\UNC\srv\sh`, `xdg:config///x`).
-/// The unexpanded literal is then anchored against `cwd` (`<cwd>/~/x`) rather
-/// than fabricating a root-anchored `/.gitconfig`.  A grant refuses the gap
-/// instead, in `authority::grant::freeze::FreezeCtx::place`.
+/// The resolver anchors an unexpanded literal against its cwd.
 pub fn expand_path_prefix(input: &str, env: &EnvVars) -> String {
     let expanded = match SigilHead::of(input) {
         Some(SigilHead::Xdg(kind, sub)) => {
@@ -140,8 +136,6 @@ mod tests {
 
     #[test]
     fn unknown_xdg_token_passes_through_unchanged() {
-        // Runtime is permissive: the freeze turns a typo into an error; here
-        // it only must not be silently rewritten.
         assert_eq!(expand_path_prefix("xdg:cofnig", &home("/h")), "xdg:cofnig");
     }
 

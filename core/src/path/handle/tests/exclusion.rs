@@ -2,7 +2,7 @@
 //! name the object takes, by the walk's own descriptor against the
 //! identity's reuse, and by position where the object is gone.
 
-use super::super::super::exclusion::{Excluded, Hold, Walked};
+use super::super::super::exclusion::{Excluded, ExclusionEvidence, Walked};
 use super::super::super::trace::Trace;
 use super::super::resolve::{LeafMode, walk_excluded, walk_lenient};
 use super::unix::{entered, root, spelled};
@@ -372,13 +372,13 @@ fn the_held_identity_is_not_reused_while_the_deny_stands() {
     let (_tmp, dir, excluded) = secret();
     let old = named(&excluded).last_id();
     std::fs::remove_file(dir.join("d/secret")).unwrap();
-    let held = excluded
-        .holds()
+    let handle = excluded
+        .evidence()
         .next()
         .unwrap()
         .handle_for_test()
         .expect("the leaf is held");
-    assert_eq!(held.metadata().unwrap().nlink(), 0, "the inode is kept");
+    assert_eq!(handle.metadata().unwrap().nlink(), 0, "the inode is kept");
     std::fs::write(dir.join("d/secret"), "new").unwrap();
 
     let met = trace(&dir.join("d/secret"), LeafMode::Follow);
@@ -420,12 +420,12 @@ fn rehold_of_an_absent_name_keeps_its_directory_after_the_name_is_made() {
 }
 
 #[test]
-fn an_unheld_hold_is_reacquired_only_at_its_recorded_identity() {
+fn reopening_exclusion_evidence_requires_its_recorded_identity() {
     let (_tmp, dir, excluded) = secret();
     let wire = excluded.clone().encode();
     let mut present = Excluded::decode(&wire).unwrap();
     assert_eq!(present.held_ids(), [None]);
-    assert!(present.holds().next().unwrap().current().is_none());
+    assert!(present.evidence().next().unwrap().current().is_none());
     present.rehold();
     assert_eq!(present.held_ids(), excluded.held_ids());
     std::fs::rename(dir.join("d/secret"), dir.join("elsewhere/x")).unwrap();
@@ -441,19 +441,22 @@ fn an_unheld_hold_is_reacquired_only_at_its_recorded_identity() {
 #[test]
 fn current_follows_a_held_file_within_and_across_directories() {
     let (_tmp, dir, excluded) = secret();
-    let held = excluded.holds().next().unwrap();
-    assert_eq!(held.current().unwrap().as_path(), dir.join("d/secret"));
+    let evidence = excluded.evidence().next().unwrap();
+    assert_eq!(evidence.current().unwrap().as_path(), dir.join("d/secret"));
     assert_eq!(excluded.positions(), [named(&excluded).real().clone()]);
     std::fs::rename(dir.join("d/secret"), dir.join("d/x")).unwrap();
-    assert_eq!(held.current().unwrap().as_path(), dir.join("d/x"));
+    assert_eq!(evidence.current().unwrap().as_path(), dir.join("d/x"));
     std::fs::rename(dir.join("d/x"), dir.join("elsewhere/x")).unwrap();
-    assert_eq!(held.current().unwrap().as_path(), dir.join("elsewhere/x"));
+    assert_eq!(
+        evidence.current().unwrap().as_path(),
+        dir.join("elsewhere/x")
+    );
     let positions = excluded.positions();
     assert_eq!(positions.len(), 2);
     assert!(positions.contains(named(&excluded).real()));
-    assert!(positions.contains(&held.current().unwrap()));
+    assert!(positions.contains(&evidence.current().unwrap()));
     std::fs::remove_file(dir.join("elsewhere/x")).unwrap();
-    assert_eq!(held.current(), None);
+    assert_eq!(evidence.current(), None);
 }
 
 #[test]
@@ -461,7 +464,7 @@ fn current_does_not_find_a_hard_link_after_the_held_name_is_unlinked() {
     let (_tmp, dir, excluded) = secret();
     std::fs::hard_link(dir.join("d/secret"), dir.join("elsewhere/h")).unwrap();
     std::fs::remove_file(dir.join("d/secret")).unwrap();
-    assert_eq!(excluded.holds().next().unwrap().current(), None);
+    assert_eq!(excluded.evidence().next().unwrap().current(), None);
 }
 
 #[test]
@@ -474,7 +477,7 @@ fn current_follows_a_directory_and_preserves_an_absent_tail() {
     std::fs::rename(dir.join("d"), dir.join("e")).unwrap();
     assert_eq!(
         directory
-            .holds()
+            .evidence()
             .next()
             .unwrap()
             .current()
@@ -483,7 +486,13 @@ fn current_follows_a_directory_and_preserves_an_absent_tail() {
         dir.join("e")
     );
     assert_eq!(
-        absent.holds().next().unwrap().current().unwrap().as_path(),
+        absent
+            .evidence()
+            .next()
+            .unwrap()
+            .current()
+            .unwrap()
+            .as_path(),
         dir.join("e/.env")
     );
 }
@@ -496,7 +505,7 @@ fn current_keeps_a_literal_deleted_suffix_and_rejects_a_deleted_objects_namesake
     std::fs::rename(dir.join("d/secret"), &name).unwrap();
     assert_eq!(
         excluded
-            .holds()
+            .evidence()
             .next()
             .unwrap()
             .current()
@@ -506,7 +515,7 @@ fn current_keeps_a_literal_deleted_suffix_and_rejects_a_deleted_objects_namesake
     );
     std::fs::remove_file(&name).unwrap();
     std::fs::write(dir.join("d/x (deleted) (deleted)"), "namesake").unwrap();
-    assert_eq!(excluded.holds().next().unwrap().current(), None);
+    assert_eq!(excluded.evidence().next().unwrap().current(), None);
 }
 
 #[test]
@@ -545,14 +554,13 @@ fn rehold_refuses_a_spliced_ancestor_symlink() {
     }
 }
 
-/// A hold crosses the wire as its trace and arrives unheld.
 #[test]
-fn a_hold_round_trips_as_its_trace_and_arrives_unheld() {
+fn exclusion_evidence_round_trips_as_its_trace_without_its_handle() {
     let (_tmp, _dir, excluded) = secret();
-    let named = excluded.holds().next().unwrap();
+    let named = excluded.evidence().next().unwrap();
     let wire = named.clone().encode();
     assert_eq!(wire, named.trace().clone().encode());
-    let back = Hold::decode(&wire).unwrap();
+    let back = ExclusionEvidence::decode(&wire).unwrap();
     assert!(back.handle_for_test().is_none());
     assert_eq!(&back, named);
     assert!(named.handle_for_test().is_some());

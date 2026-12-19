@@ -3,36 +3,35 @@
 use super::{Launch, Unstarted};
 use crate::authority::sandbox::ProgramLaunch;
 use crate::fact::FailureCode as _;
-use crate::process::report::{Report, Witness};
-use crate::process::{CancelCause, DurableRoot, Ownership, Placement, Scope, ScopeNode};
+use crate::process::report::{Report, StartupReporter};
+use crate::process::{CancelCause, Ownership, Placement, Scope, ScopeNode, SessionScope};
 use crate::test_helper::terminal::{self, Mode, PrivatePty};
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::sync::mpsc;
 
-fn report() -> (Report, Witness) {
+fn report() -> (Report, StartupReporter) {
     let (reader, writer) = crate::process::cloexec_socketpair().unwrap();
-    let witness = Witness::new(writer.try_clone().unwrap().into()).unwrap();
-    (Report::new(reader, writer.into()), witness)
+    let startup = StartupReporter::new(writer.try_clone().unwrap().into()).unwrap();
+    (Report::new(reader, writer.into()), startup)
 }
 
-/// `cmd` under a launcher that reports on `report`: a synthetic envelope,
-/// kept or surrendered as `envelope` says, or else a direct trampoline.
+/// Use a synthetic wrapper when the test specifies a wrapped lifetime.
 fn reported(
     cmd: std::process::Command,
     report: Report,
-    envelope: Option<Ownership>,
+    wrapped: Option<Ownership>,
 ) -> ProgramLaunch {
     #[cfg(target_os = "linux")]
-    if let Some(ownership) = envelope {
-        return ProgramLaunch::Enveloped(super::EnvelopedLaunch::synthetic(
+    if let Some(ownership) = wrapped {
+        return ProgramLaunch::Wrapped(super::WrappedLaunch::synthetic(
             cmd,
             crate::fact::LauncherRole::Bwrap,
             ownership,
             report,
         ));
     }
-    assert!(envelope.is_none(), "only Linux builds an envelope");
+    assert!(wrapped.is_none(), "wrapped launches require Linux");
     ProgramLaunch::Direct(Launch::trampolined(cmd, report))
 }
 
@@ -51,10 +50,10 @@ fn detached(launch: ProgramLaunch, scope: &Scope) -> Unstarted {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn an_envelopes_failed_exec_is_refused_kept_and_detached() {
+fn a_wrappers_failed_exec_is_refused_kept_and_detached() {
     for surrender in [false, true] {
-        let (report, _witness) = report();
-        let mut cmd = std::process::Command::new("/ral-no-such-envelope-exists");
+        let (report, _startup) = report();
+        let mut cmd = std::process::Command::new("/ral-no-such-wrapper-exists");
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -63,20 +62,20 @@ fn an_envelopes_failed_exec_is_refused_kept_and_detached() {
         } else {
             Ownership::Kept
         };
-        let launch = super::EnvelopedLaunch::synthetic(
+        let launch = super::WrappedLaunch::synthetic(
             cmd,
             crate::fact::LauncherRole::Bwrap,
             ownership,
             report,
         );
-        let scope = DurableRoot::default().child();
+        let scope = SessionScope::default().child();
         let why = if surrender {
             launch.spawn_detached(&scope).err()
         } else {
             launch.spawn(Placement::Inherit, &scope).err()
         };
         let Some(Unstarted::Refused(why)) = why else {
-            panic!("the envelope's exec failure must be a refusal: {why:?}");
+            panic!("the wrapper's exec failure must be a refusal: {why:?}");
         };
         assert!(matches!(&why.reason, crate::fact::Reason::Launch(failure)
             if matches!(**failure, crate::fact::LaunchFailure::Launcher(crate::fact::LauncherFailure::Exec { .. }))));
@@ -85,13 +84,13 @@ fn an_envelopes_failed_exec_is_refused_kept_and_detached() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn an_envelopes_unstarted_report_preserves_the_programs_errno_kept_and_detached() {
+fn a_wrappers_unstarted_report_preserves_the_programs_errno_kept_and_detached() {
     for surrender in [false, true] {
         for errno in [libc::ENOENT, libc::EACCES, libc::ENOEXEC] {
-            let scope = DurableRoot::default().child();
+            let scope = SessionScope::default().child();
             let why = if surrender {
-                let (report, witness) = report();
-                witness.unstarted(
+                let (report, startup) = report();
+                startup.unstarted(
                     &io::Error::from_raw_os_error(errno),
                     crate::fact::LaunchImageSubject::File("test".into()),
                 );
@@ -103,12 +102,12 @@ fn an_envelopes_unstarted_report_preserves_the_programs_errno_kept_and_detached(
                 detached(reported(cmd, report, Some(Ownership::Surrendered)), &scope)
             } else {
                 let dir = tempfile::tempdir().unwrap();
-                let launch = super::EnvelopedLaunch::stand_in(
+                let launch = super::WrappedLaunch::stand_in(
                     super::StandIn::FailsToStart(errno),
                     std::process::Stdio::null(),
                     dir.path(),
                 );
-                kept(ProgramLaunch::Enveloped(launch), Placement::Inherit, &scope)
+                kept(ProgramLaunch::Wrapped(launch), Placement::Inherit, &scope)
             };
             assert!(
                 matches!(why, Unstarted::Program(ref e) if e.raw_os_error() == Some(errno)),
@@ -175,13 +174,17 @@ fn assert_reaped(pid: i32) {
     assert!(reaped(pid), "spawn must reap, not merely kill");
 }
 
-fn hear_failure(witness: Witness, scope: &ScopeNode, stop: bool) -> Option<Witness> {
+fn interrupt_startup(
+    startup: StartupReporter,
+    scope: &ScopeNode,
+    stop: bool,
+) -> Option<StartupReporter> {
     if stop {
         scope.cancel(CancelCause::Cancelled);
-        // Keep the writer open until cancellation is set: EOF is not the cue.
-        Some(witness)
+        // Keep the writer open so the reader sees the cancellation before EOF.
+        Some(startup)
     } else {
-        witness.refused(crate::test_helper::REFUSAL);
+        startup.refused(crate::test_helper::REFUSAL);
         None
     }
 }
@@ -200,20 +203,20 @@ fn assert_failure(why: Unstarted, stop: bool) {
     }
 }
 
-fn tenant_report_failure(pty: &PrivatePty, enveloped: bool) {
+fn tenant_report_failure(pty: &PrivatePty, wrapped: bool) {
     let before = pty.cooked_modes();
     let (cmd, pid, mut ready) = waiting_child(Some(pty));
-    let (report, witness) = report();
-    let scope = DurableRoot::default().child();
+    let (report, startup) = report();
+    let scope = SessionScope::default().child();
     let lease = crate::process::TerminalLease::mint_at_startup(true).unwrap();
     let permit = crate::process::TerminalAccess::ExplicitLoan
         .reach(Some(&lease), &scope, false)
         .unwrap();
-    let prepared = crate::process::PreparedTerminalLoan::capture(permit);
-    let launch = reported(cmd, report, enveloped.then_some(Ownership::Kept));
+    let snapshot = crate::process::TerminalSnapshot::capture(permit);
+    let launch = reported(cmd, report, wrapped.then_some(Ownership::Kept));
     let (finished, finish) = mpsc::channel();
     let worker = std::thread::spawn(move || {
-        let why = kept(launch, Placement::Tenant(prepared), &scope);
+        let why = kept(launch, Placement::Tenant(snapshot), &scope);
         finished.send(why).unwrap();
     });
     ready.expect(b'R').unwrap();
@@ -223,7 +226,7 @@ fn tenant_report_failure(pty: &PrivatePty, enveloped: bool) {
             .local_modes
             .intersects(rustix::termios::LocalModes::ECHO | rustix::termios::LocalModes::ICANON)
     );
-    witness.refused(crate::test_helper::REFUSAL);
+    startup.refused(crate::test_helper::REFUSAL);
     let why = finish
         .recv_timeout(terminal::WAIT)
         .expect("failed birth must settle");
@@ -268,12 +271,15 @@ fn a_failed_birth_releases_its_request_only_after_reaping() {
                 child: None,
                 reaped,
             },
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             |mut request, leader, _| {
                 request.child = Some(leader.label().as_raw());
                 let refusal =
                     super::handover_refused(leader, &io::Error::from_raw_os_error(libc::EIO));
-                Err::<((), crate::process::TerminalHold), _>((request, Unstarted::Refused(refusal)))
+                Err::<((), crate::process::TerminalGuard), _>((
+                    request,
+                    Unstarted::Refused(refusal),
+                ))
             },
         )
         .err()
@@ -291,13 +297,11 @@ fn a_failed_birth_releases_its_request_only_after_reaping() {
     assert_eq!(released.try_recv(), Ok(true), "released before the reap");
 }
 
-/// A report that fails after the trampoline handed its group over kills that
-/// group, which neither the envelope's own group nor its death reaches.
 #[cfg(target_os = "linux")]
 #[test]
-fn an_envelopes_refused_or_stopped_report_kills_the_payload_group_it_handed_over() {
+fn wrapped_startup_failure_kills_the_transferred_payload_group() {
     crate::test_helper::subprocess::isolated(
-        "process::launch::regression_tests::an_envelopes_refused_or_stopped_report_kills_the_payload_group_it_handed_over",
+        "process::launch::regression_tests::wrapped_startup_failure_kills_the_transferred_payload_group",
         || {
             for stop in [false, true] {
                 let dir = tempfile::tempdir().unwrap();
@@ -307,12 +311,12 @@ fn an_envelopes_refused_or_stopped_report_kills_the_payload_group_it_handed_over
                 } else {
                     super::StandIn::Refuses
                 };
-                let launch = ProgramLaunch::Enveloped(super::EnvelopedLaunch::stand_in(
+                let launch = ProgramLaunch::Wrapped(super::WrappedLaunch::stand_in(
                     then,
                     theirs.into_stdio(),
                     dir.path(),
                 ));
-                let scope = DurableRoot::default().child();
+                let scope = SessionScope::default().child();
                 let worker_scope = Scope::clone(&scope);
                 let (finished, finish) = mpsc::channel();
                 let worker = std::thread::spawn(move || {
@@ -327,7 +331,7 @@ fn an_envelopes_refused_or_stopped_report_kills_the_payload_group_it_handed_over
                 }
                 let why = finish
                     .recv_timeout(terminal::WAIT)
-                    .expect("envelope cleanup must settle");
+                    .expect("wrapper cleanup must settle");
                 worker.join().unwrap();
                 assert_failure(why, stop);
                 // Nothing here ends the trampoline's stdin: only the kill ends it.
@@ -348,9 +352,9 @@ fn a_direct_tenants_refused_report_reaps_and_restores_modes() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn an_enveloped_tenants_refused_report_reaps_and_restores_modes() {
+fn a_wrapped_tenants_refused_report_reaps_and_restores_modes() {
     terminal::isolated(
-        "process::launch::regression_tests::an_enveloped_tenants_refused_report_reaps_and_restores_modes",
+        "process::launch::regression_tests::a_wrapped_tenants_refused_report_reaps_and_restores_modes",
         Mode::NonControlling,
         |pty| tenant_report_failure(pty, true),
     );
@@ -358,14 +362,14 @@ fn an_enveloped_tenants_refused_report_reaps_and_restores_modes() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn an_envelopes_refused_or_stopped_report_kills_and_reaps() {
+fn failed_wrapped_startup_kills_and_reaps_the_wrapper() {
     crate::test_helper::subprocess::isolated(
-        "process::launch::regression_tests::an_envelopes_refused_or_stopped_report_kills_and_reaps",
+        "process::launch::regression_tests::failed_wrapped_startup_kills_and_reaps_the_wrapper",
         || {
             for stop in [false, true] {
                 let (cmd, pid, mut ready) = waiting_child(None);
-                let (report, witness) = report();
-                let scope = DurableRoot::default().child();
+                let (report, startup) = report();
+                let scope = SessionScope::default().child();
                 let worker_scope = Scope::clone(&scope);
                 let launch = reported(cmd, report, Some(Ownership::Kept));
                 let (finished, finish) = mpsc::channel();
@@ -375,10 +379,10 @@ fn an_envelopes_refused_or_stopped_report_kills_and_reaps() {
                         .unwrap();
                 });
                 ready.expect(b'R').unwrap();
-                let _silent = hear_failure(witness, &scope, stop);
+                let _open_report = interrupt_startup(startup, &scope, stop);
                 let why = finish
                     .recv_timeout(terminal::WAIT)
-                    .expect("envelope cleanup must settle");
+                    .expect("wrapper cleanup must settle");
                 worker.join().unwrap();
                 assert_failure(why, stop);
                 assert_reaped(child_pid(pid.as_file()));
@@ -387,19 +391,19 @@ fn an_envelopes_refused_or_stopped_report_kills_and_reaps() {
     );
 }
 
-fn detached_report_failure(enveloped: bool) {
+fn detached_report_failure(wrapped: bool) {
     for stop in [false, true] {
         let (cmd, pid, mut ready) = waiting_child(None);
-        let (report, witness) = report();
-        let scope = DurableRoot::default().child();
+        let (report, startup) = report();
+        let scope = SessionScope::default().child();
         let worker_scope = Scope::clone(&scope);
-        let launch = reported(cmd, report, enveloped.then_some(Ownership::Surrendered));
+        let launch = reported(cmd, report, wrapped.then_some(Ownership::Surrendered));
         let (finished, finish) = mpsc::channel();
         let worker = std::thread::spawn(move || {
             finished.send(detached(launch, &worker_scope)).unwrap();
         });
         ready.expect(b'R').unwrap();
-        let _silent = hear_failure(witness, &scope, stop);
+        let _open_report = interrupt_startup(startup, &scope, stop);
         let why = finish
             .recv_timeout(terminal::WAIT)
             .expect("detached report wait must settle");
@@ -434,9 +438,9 @@ fn a_direct_detached_refused_or_stopped_report_leaves_its_survivor_alive() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn an_enveloped_detached_refused_or_stopped_report_leaves_its_survivor_alive() {
+fn detached_wrapped_startup_failure_leaves_the_survivor_alive() {
     crate::test_helper::subprocess::isolated(
-        "process::launch::regression_tests::an_enveloped_detached_refused_or_stopped_report_leaves_its_survivor_alive",
+        "process::launch::regression_tests::detached_wrapped_startup_failure_leaves_the_survivor_alive",
         || detached_report_failure(true),
     );
 }
@@ -449,7 +453,7 @@ fn a_nonexistent_cwd_is_spawn_before_setup_not_stdio_or_program_failure() {
     let why = kept(
         ProgramLaunch::Direct(Launch::from_command(command)),
         Placement::Inherit,
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
     );
     let Unstarted::Refused(error) = why else {
         panic!("missing cwd is not a program exec error: {why:?}");
@@ -496,7 +500,7 @@ fn a_detached_setup_failure_retains_the_failed_session_limit() {
         ..Default::default()
     });
     let why = launch
-        .spawn_detached(&DurableRoot::default().child())
+        .spawn_detached(&SessionScope::default().child())
         .unwrap_err();
     let Unstarted::Refused(error) = why else {
         panic!("failed setup must refuse the launch");

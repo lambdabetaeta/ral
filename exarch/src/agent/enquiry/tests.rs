@@ -1,4 +1,4 @@
-//! The desk's own tests.
+//! The enquiries's own tests.
 
 use super::*;
 use crate::agent::loan::Loanable;
@@ -39,10 +39,10 @@ fn fresh_log() -> AgentLog {
         .0
 }
 
-fn with_fleet_desk<R>(
+fn with_fleet_enquiries<R>(
     fuel: u32,
     launch: crate::agent::fleet::Launch,
-    f: impl FnOnce(ExarchDesk, Arc<Fleet>, TestAgent) -> R,
+    f: impl FnOnce(AgentEnquiries, Arc<Fleet>, TestAgent) -> R,
 ) -> R {
     let fleet = Fleet::new(launch);
     let mut spec = crate::agent::testkit::TestAgentSpec::new("parent");
@@ -61,7 +61,7 @@ fn with_fleet_desk<R>(
     });
     let (emit, _rx) = crate::bus::dummy_emitter();
     owner.lend(|loan| {
-        let desk = ExarchDesk {
+        let enquiries = AgentEnquiries {
             loan: loan.clone(),
             call: Call {
                 handle: (*agent).clone(),
@@ -71,7 +71,7 @@ fn with_fleet_desk<R>(
                 acts: AtomicRefCell::new(Vec::new()),
             },
         };
-        let answer = f(desk, fleet, agent);
+        let answer = f(enquiries, fleet, agent);
         let mut body = loan.get().expect("the test still owns its dispatch");
         let failures = body.nursery.dismiss_all();
         assert!(failures.is_empty(), "helper teardown failed: {failures:?}");
@@ -79,11 +79,11 @@ fn with_fleet_desk<R>(
     })
 }
 
-fn with_desk<R>(f: impl FnOnce(ExarchDesk, TestAgent) -> R) -> R {
-    with_fleet_desk(
+fn with_enquiries<R>(f: impl FnOnce(AgentEnquiries, TestAgent) -> R) -> R {
+    with_fleet_enquiries(
         3,
         crate::agent::fleet::Launch::for_test(),
-        |desk, _, agent| f(desk, agent),
+        |enquiries, _, agent| f(enquiries, agent),
     )
 }
 
@@ -98,7 +98,7 @@ fn append_prompt_and_answer(log: &mut AgentLog, prompt: &str, answer: &str) {
     .expect("answer");
 }
 
-impl ExarchDesk {
+impl AgentEnquiries {
     /// `request` as a wire peer sends it: encoded by the vocabulary, and
     /// decoded again on arrival.
     pub(super) fn ask(&self, request: Request) -> Result<FOValue, Error> {
@@ -108,9 +108,9 @@ impl ExarchDesk {
 
 #[test]
 fn enquiry_answers_certify_both_success_and_recorded_error_exits() {
-    with_desk(|desk, _| {
-        let recorder = desk.loan.get().unwrap().log.record_emitter();
-        desk.ask(Request::Agents(Agents::List)).unwrap();
+    with_enquiries(|enquiries, _| {
+        let recorder = enquiries.loan.get().unwrap().log.record_emitter();
+        enquiries.ask(Request::Agents(Agents::List)).unwrap();
         let last = || {
             recorder
                 .reader()
@@ -124,7 +124,8 @@ fn enquiry_answers_certify_both_success_and_recorded_error_exits() {
         };
         recorder.assert_synced_through(last());
         assert!(
-            desk.ask(message_req("no-such-agent", "not delivered"))
+            enquiries
+                .ask(message_req("no-such-agent", "not delivered"))
                 .is_err()
         );
         recorder.assert_synced_through(last());
@@ -134,7 +135,7 @@ fn enquiry_answers_certify_both_success_and_recorded_error_exits() {
                 text: "new prerequisite".into(),
             })
             .unwrap();
-        let error = desk.ask(Request::Agents(Agents::List)).unwrap_err();
+        let error = enquiries.ask(Request::Agents(Agents::List)).unwrap_err();
         assert!(error.describe().contains("answer sync failed"));
     });
 }
@@ -193,8 +194,8 @@ pub(super) fn summary_counts(answer: &FOValue) -> (usize, usize) {
 
 /// The rows `` `list `` answers, for a test whose transition no longer
 /// carries them.
-pub(super) fn listed(desk: &ExarchDesk) -> Vec<AgentInfo> {
-    let rows = desk
+pub(super) fn listed(enquiries: &AgentEnquiries) -> Vec<AgentInfo> {
+    let rows = enquiries
         .ask(Request::Agents(Agents::List))
         .expect("`list answers the rows");
     Vec::decode(&rows).expect("`list answers roster rows")
@@ -208,25 +209,25 @@ fn table(answer: FOValue) -> Vec<FOValue> {
     Vec::from(items)
 }
 
-fn with_granted_desk<R>(f: impl FnOnce(ExarchDesk, TestAgent) -> R) -> R {
-    with_fleet_desk(
+fn with_granted_enquiries<R>(f: impl FnOnce(AgentEnquiries, TestAgent) -> R) -> R {
+    with_fleet_enquiries(
         3,
         crate::agent::fleet::Launch {
             allow_schedule: true,
             ..crate::agent::fleet::Launch::for_test()
         },
-        |desk, _, agent| f(desk, agent),
+        |enquiries, _, agent| f(enquiries, agent),
     )
 }
 
-fn with_spawnable_desk<R>(
+fn with_spawnable_enquiries<R>(
     fuel: u32,
-    f: impl FnOnce(Arc<ExarchDesk>, Arc<Fleet>, TestAgent) -> R,
+    f: impl FnOnce(Arc<AgentEnquiries>, Arc<Fleet>, TestAgent) -> R,
 ) -> R {
-    with_fleet_desk(
+    with_fleet_enquiries(
         fuel,
         crate::agent::fleet::Launch::for_test(),
-        |desk, fleet, agent| f(Arc::new(desk), fleet, agent),
+        |enquiries, fleet, agent| f(Arc::new(enquiries), fleet, agent),
     )
 }
 
@@ -256,11 +257,11 @@ fn wait_at_rest(helper: &crate::agent::AgentHandle) {
     }
 }
 
-type WithParent<R> = Box<dyn FnOnce(&ExarchDesk, Marshalled) -> R + Send>;
+type WithParent<R> = Box<dyn FnOnce(&AgentEnquiries, Marshalled) -> R + Send>;
 
 /// Hands the parent bytes from a real run's `start` enquiry to `f`.
 struct Capture<R> {
-    desk: Arc<ExarchDesk>,
+    enquiries: Arc<AgentEnquiries>,
     f: Mutex<Option<WithParent<R>>>,
     out: Mutex<Option<R>>,
 }
@@ -273,17 +274,17 @@ impl<R: Send> Host for Capture<R> {
             panic!("a start request carries its marshalled parent")
         };
         let f = self.f.lock().unwrap().take().expect("one enquiry per run");
-        *self.out.lock().unwrap() = Some(f(&self.desk, parent));
+        *self.out.lock().unwrap() = Some(f(&self.enquiries, parent));
         Ok(FOValue::Unit)
     }
 }
 
 fn with_parent<R: Send + 'static>(
-    desk: &Arc<ExarchDesk>,
-    f: impl FnOnce(&ExarchDesk, Marshalled) -> R + Send + 'static,
+    enquiries: &Arc<AgentEnquiries>,
+    f: impl FnOnce(&AgentEnquiries, Marshalled) -> R + Send + 'static,
 ) -> R {
     parent_by(
-        desk,
+        enquiries,
         r"exarch-agents `start [prompt: #'go'#, name: 'capture', type: `amnemon, grant: `inherit, model: `inherit]",
         f,
     )
@@ -291,24 +292,24 @@ fn with_parent<R: Send + 'static>(
 
 /// [`with_parent`], with the parent marshalled by running `source`.
 fn parent_by<R: Send + 'static>(
-    desk: &Arc<ExarchDesk>,
+    enquiries: &Arc<AgentEnquiries>,
     source: &str,
-    f: impl FnOnce(&ExarchDesk, Marshalled) -> R + Send + 'static,
+    f: impl FnOnce(&AgentEnquiries, Marshalled) -> R + Send + 'static,
 ) -> R {
-    let (out, report) = run_start(desk, source, f);
+    let (out, report) = run_start(enquiries, source, f);
     out.unwrap_or_else(|| panic!("the run never enquired: {report:?}"))
 }
 
 /// Runs `source` as a `start` enquiry: what `f` made of it, if the run reached
 /// the host, and the run's report.
 fn run_start<R: Send + 'static>(
-    desk: &Arc<ExarchDesk>,
+    enquiries: &Arc<AgentEnquiries>,
     source: &str,
-    f: impl FnOnce(&ExarchDesk, Marshalled) -> R + Send + 'static,
+    f: impl FnOnce(&AgentEnquiries, Marshalled) -> R + Send + 'static,
 ) -> (Option<R>, ral_core::protocol::Report) {
     let parent = crate::boot::test_transport();
     let host = Arc::new(Capture {
-        desk: desk.clone(),
+        enquiries: enquiries.clone(),
         f: Mutex::new(Some(Box::new(f))),
         out: Mutex::default(),
     });
@@ -318,13 +319,13 @@ fn run_start<R: Send + 'static>(
         host.clone(),
         None,
     )
-    .expect("an identity engine never severs");
+    .expect("an identity engine never disconnects");
     let out = host.out.lock().unwrap().take();
     (out, report)
 }
 
 /// Nesting the tag under the family must not open a silent hole one level
-/// down: a tag extends a family the way a class extends the desk.
+/// down: a tag extends a family the way a class extends the enquiries.
 #[test]
 fn unknown_tag_answers_the_extension_error_too() {
     for (class, tags) in [
@@ -334,8 +335,8 @@ fn unknown_tag_answers_the_extension_error_too() {
         ("context", <Context as crate::enquiry::Family>::TAGS),
         ("transcript", <Transcript as crate::enquiry::Family>::TAGS),
     ] {
-        with_desk(|desk, _agent| {
-            let err = desk
+        with_enquiries(|enquiries, _agent| {
+            let err = enquiries
                 .handle(&family_req(class, "no-such-tag", None))
                 .expect_err("an unrecognised tag must not answer Ok");
             assert_eq!(
@@ -356,18 +357,21 @@ fn unknown_tag_answers_the_extension_error_too() {
 /// must name every committed act, in the order the call committed them.
 #[test]
 fn the_fragment_keeps_committed_acts_in_the_order_they_landed() {
-    with_granted_desk(|desk, _agent| {
-        desk.ask(add_req("2h", "nightly", "wake"))
+    with_granted_enquiries(|enquiries, _agent| {
+        enquiries
+            .ask(add_req("2h", "nightly", "wake"))
             .expect("a valid schedule must succeed");
-        desk.ask(remove_req("nightly"))
+        enquiries
+            .ask(remove_req("nightly"))
             .expect("unscheduling the label just armed must remove it");
-        desk.ask(reply_req(FOValue::String {
-            value: "done".into(),
-        }))
-        .expect("a returning agent's reply must succeed");
+        enquiries
+            .ask(reply_req(FOValue::String {
+                value: "done".into(),
+            }))
+            .expect("a returning agent's reply must succeed");
 
         assert_eq!(
-            desk.call.audit().as_deref(),
+            enquiries.call.audit().as_deref(),
             Some(
                 "audit: this call had already armed the wakeup 'nightly'; removed the wakeup \
              'nightly'; staged your reply; that work stands; do not repeat it.\n"
@@ -382,8 +386,9 @@ fn the_fragment_keeps_committed_acts_in_the_order_they_landed() {
 #[test]
 fn rail_draws_every_attempt_the_fragment_holds_only_what_landed() {
     let (tx, rx) = channel();
-    with_granted_desk(|mut desk, _agent| {
-        desk.loan
+    with_granted_enquiries(|mut enquiries, _agent| {
+        enquiries
+            .loan
             .get()
             .unwrap()
             .log
@@ -393,11 +398,13 @@ fn rail_draws_every_attempt_the_fragment_holds_only_what_landed() {
                 tx: tx.downgrade(),
                 meter: crate::bus::UsageMeter::default(),
             }));
-        desk.call.emit = Emitter::new(tx, AgentId::new(0));
+        enquiries.call.emit = Emitter::new(tx, AgentId::new(0));
 
-        desk.ask(add_req("1s", "nightly", "wake"))
+        enquiries
+            .ask(add_req("1s", "nightly", "wake"))
             .expect("a valid schedule must land");
-        desk.ask(message_req("nobody", "hi"))
+        enquiries
+            .ask(message_req("nobody", "hi"))
             .expect_err("a message to an unknown name must be refused");
 
         let rows: Vec<(String, bool)> = crate::bus::drain_records(&rx)
@@ -415,7 +422,7 @@ fn rail_draws_every_attempt_the_fragment_holds_only_what_landed() {
             "the rail draws one row per attempt, landed or refused"
         );
 
-        let audit = desk
+        let audit = enquiries
             .call
             .audit()
             .expect("the landed schedule owes an audit");
@@ -450,7 +457,7 @@ mod schedules;
 mod wire;
 
 #[test]
-fn a_desk_dispatch_returns_its_state_and_retained_enquiries_answer_no_desk() {
+fn a_enquiries_dispatch_returns_its_state_and_retained_enquiries_answer_no_enquiries() {
     let mut agent = crate::agent::Agent::for_test("system").unwrap();
     let transport = Arc::clone(agent.engine().identity());
     let recorder = agent.recorder();
@@ -463,7 +470,7 @@ fn a_desk_dispatch_returns_its_state_and_retained_enquiries_answer_no_desk() {
     };
     let (report, host) = agent.body.lend(|loan| {
         let host = Arc::new(RunHost {
-            desk: ExarchDesk {
+            enquiries: AgentEnquiries {
                 loan: loan.clone(),
                 call,
             },
@@ -487,8 +494,8 @@ fn a_desk_dispatch_returns_its_state_and_retained_enquiries_answer_no_desk() {
     let error = host
         .enquire(Request::Agents(Agents::List).encode())
         .unwrap_err();
-    assert_eq!(error.reason, no_desk().reason);
-    assert_eq!(error.hints(), no_desk().hints());
+    assert_eq!(error.reason, no_enquiry_handler().reason);
+    assert_eq!(error.hints(), no_enquiry_handler().hints());
 }
 
 fn request_failure(cause: DecodeFailure) -> Reason {

@@ -129,7 +129,7 @@ async fn refresh_success_transport_syntax_and_local_shape_failures_remain_ambigu
     };
     assert_eq!(
         failure.path,
-        [ral_core::fact::DataStep::Field("access_token".into())]
+        [ral_core::fact::Projection::Field("access_token".into())]
     );
     assert!(matches!(
         *failure.cause,

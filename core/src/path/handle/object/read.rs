@@ -14,7 +14,7 @@ use super::{
 impl ObjectId {
     /// The identity of the object `f` holds, read from the handle.
     pub(crate) fn of(f: &File) -> io::Result<Self> {
-        host::seen(f).map(|seen| seen.id)
+        host::stat(f).map(|object| object.id)
     }
 }
 

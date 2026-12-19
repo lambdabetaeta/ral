@@ -18,8 +18,8 @@ use crate::process::domain::Session;
 use crate::process::{Deadline, Scope, ScopeNode, arm_lifetime};
 use crate::protocol::{Program, Run};
 use crate::shell::runtime::{
-    DeferredSink, Desk, DisplacedSite, End, Error, Mooring, Notice, Observation, Prov, Settled,
-    Shell, SurfaceSink, TrailScope, Value, panic_text,
+    DeferredSink, DisplacedSite, End, EnquiryHandler, Error, Mooring, Notice, Observation,
+    Provenance, Settled, Shell, SurfaceSink, TrailScope, Value, panic_text,
 };
 use crate::source::FileId;
 use crate::typecheck::Unit;
@@ -75,20 +75,17 @@ pub struct RunRequest {
     /// Session-lived destination a settling worker delivers its surface batch
     /// to; `None` drops a worker's surface.
     pub deferred: Option<Arc<dyn DeferredSink>>,
-    /// Run-local enquiry desk. Same-thread children inherit it; deferred
-    /// workers do not.
-    pub desk: Option<Desk>,
+    /// Enquiries are available only on the run's thread.
+    pub enquiry: Option<Arc<dyn EnquiryHandler>>,
 }
 
 impl From<Run> for RunRequest {
-    /// A request lending the host's run nothing: no surface, deferred sink,
-    /// or desk.
     fn from(run: Run) -> Self {
         Self {
             run,
             surface: None,
             deferred: None,
-            desk: None,
+            enquiry: None,
         }
     }
 }
@@ -107,7 +104,7 @@ pub enum RunReport {
     Ran {
         ending: End,
         /// The run's origin at 1:1, siting the wire's data-boundary refusal.
-        base: Prov,
+        base: Provenance,
         compact: Option<FileId>,
         captured: Option<Captured>,
         /// This dispatch's own trail, filled in by [`Shell::run_under`] once
@@ -142,13 +139,8 @@ impl Shell {
     /// Run one whole [`Run`] synchronously and report it — the run entry for a
     /// host with no run in hand and nothing to cancel it with but the session.
     ///
-    /// Completion is *this call returning*, never a channel disconnecting: a
-    /// worker may hold a clone of the surface sink forever without keeping the
-    /// run alive. It is also the durability boundary — a panic anywhere in the
-    /// run restores the checkpoint taken at entry (the environment, the
-    /// context, and the binding ledger that annotates the environment), so the
-    /// shell restores itself and no snapshot crosses the engine protocol. A
-    /// panicked source run still counts as a run on both session clocks.
+    /// A panic restores `env`, `dynamic_env` and the binding ledger, but
+    /// still counts as a run on both session clocks.
     pub fn run(&mut self, req: impl Into<RunRequest>) -> RunReport {
         let anchor = self.session.anchor.clone();
         self.run_under(&anchor, req.into())
@@ -169,9 +161,6 @@ impl Shell {
     /// here, and reported one way: the trail closes and is discarded, never
     /// attached.
     ///
-    /// The checkpoint is the environment, the context, and the binding ledger.
-    /// The clocks tick first, outside it: a source run ages the ledgers'
-    /// scratch whether or not it compiles or panics. Both no-op when unarmed.
     pub(crate) fn run_under(&mut self, under: &Scope, req: RunRequest) -> RunReport {
         // A run is the extent of ral's picture of `PATH`: whatever happened to
         // the filesystem between runs is admitted here, and within a run a
@@ -183,7 +172,7 @@ impl Shell {
         }
         let checkpoint = (
             self.env.clone(),
-            self.context.clone(),
+            self.dynamic_env.clone(),
             self.session.bindings.clone(),
         );
         let base = resolved_base(&req.run);
@@ -210,7 +199,7 @@ impl Shell {
             }
             Err(payload) => panic_text(payload.as_ref()),
         };
-        (self.env, self.context, self.session.bindings) = checkpoint;
+        (self.env, self.dynamic_env, self.session.bindings) = checkpoint;
         RunReport::Ran {
             ending: End::Panic(text),
             base,
@@ -315,7 +304,7 @@ impl Shell {
         req: RunRequest,
         foreground: ScopeNode,
         wall: Option<Deadline>,
-        root: Option<Prov>,
+        root: Option<Provenance>,
         compact: Option<FileId>,
         body: impl FnOnce(&Mooring, &mut Self) -> Settled<Value>,
     ) -> RunReport {
@@ -325,7 +314,7 @@ impl Shell {
             run,
             surface,
             deferred,
-            desk,
+            enquiry,
         } = req;
 
         let (sinks, buffers) = (run.io == RunIo::Capture)
@@ -352,7 +341,7 @@ impl Shell {
         let mooring = Mooring {
             surface,
             deferred,
-            desk,
+            enquiry,
             home: foreground,
             cleanup_grace: run.cleanup_grace,
             worker_cap: run.worker_cap,
@@ -389,7 +378,7 @@ struct IoLoan<'s> {
 }
 
 impl<'s> IoLoan<'s> {
-    fn install(shell: &'s mut Shell, next: Io, scope: Scope, base: Prov) -> Self {
+    fn install(shell: &'s mut Shell, next: Io, scope: Scope, base: Provenance) -> Self {
         let saved = std::mem::replace(&mut shell.io, next);
         let saved_scope = std::mem::replace(&mut shell.scope, scope);
         let saved_site = Some(shell.local.audit.enter_site(base));
@@ -440,7 +429,7 @@ pub(crate) fn compile_run(
     shell: &mut Shell,
     src: &str,
     origin: &crate::source::SourceOrigin,
-) -> Result<(Arc<crate::ir::Toplevel>, Prov), Box<StaticDiagnostics>> {
+) -> Result<(Arc<crate::ir::Toplevel>, Provenance), Box<StaticDiagnostics>> {
     crate::process::clear();
     let (file, root) = shell.register_root(origin, src);
 
@@ -478,8 +467,8 @@ pub(crate) fn compile_run(
 }
 
 /// A run's root register: its origin at 1:1.
-fn resolved_base(run: &Run) -> Prov {
-    Prov::resolved(
+fn resolved_base(run: &Run) -> Provenance {
+    Provenance::resolved(
         match &run.program {
             Program::Source(_) | Program::Check(_) => run.origin.to_string(),
             Program::Hook { name, .. } => name.fault_label(),
@@ -501,7 +490,7 @@ pub(crate) fn run_framed(
     next: Io,
     run: &Run,
     wall: Option<Deadline>,
-    site: Prov,
+    site: Provenance,
     body: impl FnOnce(&Mooring, &mut Shell) -> Settled<Value>,
 ) -> End {
     let boundary = site.span().is_some();
@@ -560,9 +549,10 @@ impl Shell {
         for notice in self.session.bindings.take_large_binding_notices() {
             let _ = self.write_stderr(format!("{notice}\n").as_bytes());
         }
-        let news = crate::process::domain::session().map_or_else(Vec::new, Session::take_news);
-        if !news.is_empty() {
-            let _ = self.write_stderr(news::lines(&news).as_bytes());
+        let notices =
+            crate::process::domain::session().map_or_else(Vec::new, Session::take_notices);
+        if !notices.is_empty() {
+            let _ = self.write_stderr(news::lines(&notices).as_bytes());
         }
         if mooring.surface.is_none() {
             return;

@@ -117,8 +117,8 @@ pub(super) fn step(
     let (report, _) = host.dispatch(t, line_run(&src), None);
     let report = match report {
         Ok(report) => report,
-        Err(severed) => {
-            errln!("ral: {severed}");
+        Err(cause) => {
+            errln!("ral: {cause}");
             return Step::Exit(1);
         }
     };

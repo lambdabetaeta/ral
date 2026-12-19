@@ -15,7 +15,7 @@ pub mod surface;
 use crate::bus::{AgentAddress, Input};
 use ral_core::Shell;
 use ral_core::data::FOValue;
-use ral_core::data::json::write::Spelling;
+use ral_core::data::json::write::JsonDialect;
 use ral_core::data::print::{PrintParams, pretty_print};
 use ral_core::shell::runtime::{CapturePolicy, DeferredSink, TitlePolicy};
 use std::sync::Arc;
@@ -92,8 +92,8 @@ pub(crate) fn deferred_sink(address: &AgentAddress, generation: u64) -> Arc<dyn 
 /// `source` names the call's text wherever a position is shown — a
 /// diagnostic, a trail site, a worker spawned from it.  `host` is the host's
 /// side of this run — the test harness's bare `IdentityTransport` hands a
-/// pin-less, desk-less [`surface::SurfaceApplier`], every real
-/// caller a [`crate::agent::desk::RunHost`].
+/// pin-less, enquiries-less [`surface::SurfaceApplier`], every real
+/// caller a [`crate::agent::enquiry::RunHost`].
 pub(crate) fn run_shell(
     transport: &dyn ral_core::carrier::Transport,
     source: &str,
@@ -159,12 +159,16 @@ pub(crate) fn ral_value_to_text(value: &FOValue) -> Option<String> {
 }
 
 /// Project a `reply`'s first-order payload to the JSON a user-facing edge (the
-/// headless `result`) reads: [`Spelling::Conventional`], a variant keyed by
+/// headless `result`) reads: [`JsonDialect::Conventional`], a variant keyed by
 /// its label and bytes in base64 — deliberately **not**
-/// [`Spelling::Transport`], which would hand the user a
+/// [`JsonDialect::Transport`], which would hand the user a
 /// `{"string":{"value":…}}` wrapper where a bare JSON string was promised.
 pub(crate) fn user_json(v: &FOValue) -> String {
-    ral_core::data::json::write(v, serde_json::ser::CompactFormatter, Spelling::Conventional)
+    ral_core::data::json::write(
+        v,
+        serde_json::ser::CompactFormatter,
+        JsonDialect::Conventional,
+    )
 }
 
 #[cfg(test)]

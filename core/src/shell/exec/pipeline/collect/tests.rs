@@ -7,7 +7,7 @@ use crate::io::child::Drains;
 use crate::io::{Sink, Source, child::Connection};
 #[cfg(unix)]
 use crate::process::Membership;
-use crate::process::{DurableRoot, Scope};
+use crate::process::{Scope, SessionScope};
 use crate::shell::runtime::{Error, Escape, Observed, Stop};
 use crate::source::{FileId, Span};
 use std::num::NonZeroU8;
@@ -17,24 +17,24 @@ use std::time::Duration;
 #[cfg(unix)]
 fn joining(group: &PipelineGroup) -> crate::process::Placement {
     crate::process::Placement::Join(
-        group.membership(&Scope::clone(&DurableRoot::default().child())),
+        group.membership(&Scope::clone(&SessionScope::default().child())),
     )
 }
 
 /// Capture only from an isolated helper; the result stays opaque to the test.
 #[cfg(unix)]
-fn assumed_terminal(home: &crate::process::ScopeNode) -> TerminalHold {
+fn assumed_terminal(home: &crate::process::ScopeNode) -> TerminalGuard {
     let lease = crate::process::TerminalLease::mint_at_startup(true).expect("lease");
     let permit = crate::process::TerminalAccess::Leased
         .reach(Some(&lease), home, true)
         .expect("permit");
-    crate::process::PreparedTerminalLoan::capture(permit).assumed()
+    crate::process::TerminalSnapshot::capture(permit).assumed()
 }
 
 /// A pipeline stage's frame at the current site, keeping `record`.
 fn stage_frame(shell: &Shell, record: CommandRecord) -> StageFrame {
     StageFrame {
-        prov: shell.local.audit.call_site().clone(),
+        provenance: shell.local.audit.call_site().clone(),
         record,
     }
 }
@@ -77,7 +77,7 @@ fn stopped_at(cause: CancelCause, at: u32) -> Break {
     Break::Escape(Escape::Stopped(Stop {
         cause,
         owner: None,
-        at: Some(crate::shell::runtime::Prov::live(
+        at: Some(crate::shell::runtime::Provenance::live(
             "pipeline",
             Span::new(FileId::DUMMY, at, at),
         )),
@@ -94,7 +94,7 @@ fn stop_of(br: &Break) -> Option<(CancelCause, Option<u32>)> {
         Break::Escape(Escape::Stopped(Stop { cause, at, .. })) => Some((
             *cause,
             at.as_ref()
-                .and_then(crate::shell::runtime::Prov::span)
+                .and_then(crate::shell::runtime::Provenance::span)
                 .map(|s| s.start),
         )),
         _ => None,
@@ -150,7 +150,7 @@ fn breaks_join_by_rank_earlier_stage_breaking_ties() {
         Some((interrupted, Some(1))),
         "equal stops keep the earlier"
     );
-    let root = DurableRoot::default().child();
+    let root = SessionScope::default().child();
     assert!(is_error(&stronger(cut(&root.id()), error_break(7)), 7));
     assert!(is_error(&stronger(error_break(7), cut(&root.id())), 7));
     assert!(matches!(
@@ -176,7 +176,7 @@ fn owning_pipeline(
         rx,
         group.group(),
         group.owned(),
-        TerminalHold::default(),
+        TerminalGuard::default(),
         shell.scope.clone(),
         mooring.cleanup_grace,
         Instant::now(),
@@ -245,7 +245,7 @@ fn spawn_stage_with_grandchild(
     launch.args(["-c", script]);
     launch.stdout(crate::process::StdioSpec::Piped);
     let mut child = launch
-        .spawn(joining(group), &DurableRoot::default().child())
+        .spawn(joining(group), &SessionScope::default().child())
         .expect("spawn /bin/sh under the group's pgid")
         .child;
     let mut stdout = child.take_stdout().expect("stdout piped");
@@ -330,12 +330,12 @@ fn a_joining_collector_cancel_all_kills_its_externals_and_returns() {
     let (owner, _) =
         PipelineGroup::prepare(std::sync::mpsc::channel().0, None).expect("anchor spawns");
     let joiner =
-        PipelineGroup::joining(owner.membership(&crate::process::DurableRoot::default().child()));
+        PipelineGroup::joining(owner.membership(&crate::process::SessionScope::default().child()));
 
     let mut launch = crate::process::Launch::new("/bin/sh");
     launch.args(["-c", "sleep 30"]);
     let child = launch
-        .spawn(joining(&owner), &DurableRoot::default().child())
+        .spawn(joining(&owner), &SessionScope::default().child())
         .expect("spawn /bin/sh under the owner's pgid")
         .child;
 
@@ -344,8 +344,8 @@ fn a_joining_collector_cancel_all_kills_its_externals_and_returns() {
         rx,
         joiner.group(),
         joiner.owned(),
-        TerminalHold::default(),
-        Scope::clone(&DurableRoot::default().child()),
+        TerminalGuard::default(),
+        Scope::clone(&SessionScope::default().child()),
         Duration::ZERO,
         Instant::now(),
     );
@@ -498,8 +498,7 @@ fn settling_a_stage_arms_its_still_running_writers_edge_but_spares_a_finished_on
     );
 }
 
-/// The sentinel's news is what cuts a stage: `Wrote` emits the one kill,
-/// which records the cause against it.
+/// `Wrote` cuts a live writer and records the cause.
 #[test]
 fn a_write_to_a_dead_edge_kills_its_writer() {
     let mut state = state_with(2);
@@ -511,8 +510,7 @@ fn a_write_to_a_dead_edge_kills_its_writer() {
     assert_eq!(sent_to(&state, 0), Some(CancelCause::ReaderGone));
 }
 
-/// A stage that ended on its own account before the sentinel was heard
-/// keeps its outcome: the news is dropped.
+/// A writer that already ended keeps its outcome.
 #[test]
 fn a_write_heard_after_its_writer_was_filed_is_ignored() {
     let mut state = state_with(2);
@@ -533,7 +531,7 @@ fn a_heard_key_strikes_the_node_and_tears_nothing_down() {
     crate::test_helper::subprocess::isolated(
         "shell::exec::pipeline::collect::tests::a_heard_key_strikes_the_node_and_tears_nothing_down",
         || {
-            let frame = crate::process::DurableRoot::new().child();
+            let frame = crate::process::SessionScope::new().child();
             let mut state = state_with(1);
             state.terminal = assumed_terminal(&frame);
             let heard = |n| Event::Heard(crate::process::Signal::new(n));
@@ -564,7 +562,7 @@ fn a_settled_stage_records_one_command_only_if_it_was_listened_to() {
             outcome: WaitOutcome::Exited(3),
             sent: None,
         }
-        .settle(&shell, window(&DurableRoot::default().child()))
+        .settle(&shell, window(&SessionScope::default().child()))
         .audit
     };
     assert_eq!(settle(CommandRecord::silent()).len(), 0);
@@ -601,7 +599,7 @@ fn a_stage_dead_of_the_key_is_cancelled_only_if_it_was_pressed() {
         sent: None,
     };
     let settled = |scope: &Scope| end().settle(&shell, window(scope)).end.into_settled();
-    let pressed = DurableRoot::default().child();
+    let pressed = SessionScope::default().child();
     pressed.cancel(CancelCause::Interrupted);
     match settled(&pressed) {
         Err(Break::Escape(Escape::Stopped(Stop { cause, .. }))) => {
@@ -609,7 +607,7 @@ fn a_stage_dead_of_the_key_is_cancelled_only_if_it_was_pressed() {
         }
         other => panic!("expected the key's stop, got {other:?}"),
     }
-    match settled(&DurableRoot::default().child()) {
+    match settled(&SessionScope::default().child()) {
         Err(Break::Error(e)) => assert!(
             matches!(
                 e.reason.failure(),
@@ -705,7 +703,7 @@ fn a_stage_kill_is_forgiven_by_sent_and_kept_without_it() {
 
     // An ancestor's reader-gone stop forgives nothing this collector did not send.
     let mut ancestors = state_with(1);
-    let above = DurableRoot::default().child();
+    let above = SessionScope::default().child();
     ancestors.scope = Scope::clone(&above);
     above.cancel(CancelCause::ReaderGone);
     let _ = step(&mut ancestors, Event::Ended(0, kill));
@@ -785,7 +783,7 @@ fn a_foreign_reader_gone_is_forwarded() {
     let (mut state, _scopes, _tx) = threads_with(1);
     let _ = step(
         &mut state,
-        returned(0, halted(cut(&DurableRoot::default().child().id()))),
+        returned(0, halted(cut(&SessionScope::default().child().id()))),
     );
     match fold_of(state) {
         Err(Break::Escape(Escape::Stopped(Stop { cause, .. }))) => {
@@ -799,7 +797,7 @@ fn a_foreign_reader_gone_is_forwarded() {
 #[test]
 fn an_armed_stage_that_ends_interrupted_is_kept() {
     let (mut state, _scopes, _tx) = threads_with(1);
-    let root = DurableRoot::default().child().id();
+    let root = SessionScope::default().child().id();
     let stop = Break::stopped(CancelCause::Interrupted, Some(root));
     let _ = step(&mut state, returned(0, halted(stop)));
     match fold_of(state) {
@@ -1082,7 +1080,7 @@ fn a_panic_mid_teardown_escalates_to_abort() {
 #[test]
 fn a_stronger_cause_mid_teardown_is_written_on_the_stages() {
     let (mut state, scopes, tx) = threads_with(2);
-    let held = DurableRoot::default().child();
+    let held = SessionScope::default().child();
     state.scope = Scope::clone(&held);
     let survivors = scopes.clone();
     let helper = std::thread::spawn(move || {
@@ -1166,7 +1164,7 @@ fn a_dropped_collector_writes_terminated_on_its_stages() {
 #[test]
 fn a_cancelled_scope_is_read_between_slices() {
     let (mut state, _tx) = CollectState::for_step_test();
-    let held = DurableRoot::default().child();
+    let held = SessionScope::default().child();
     state.scope = Scope::clone(&held);
     let striker = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(50));
@@ -1298,7 +1296,7 @@ fn lone_shell(scope: &Scope) -> Shell {
     shell
 }
 
-/// A leader's birth, collected as the group it owns.
+/// Spawn a group leader.
 fn owned(spawned: Spawned<()>) -> Spawned<Group> {
     let Spawned {
         child,
@@ -1318,7 +1316,7 @@ fn owned(spawned: Spawned<()>) -> Spawned<Group> {
 fn spawned(launch: crate::process::Launch) -> Spawned<Group> {
     owned(
         launch
-            .spawn_leader(&DurableRoot::default().child())
+            .spawn_leader(&SessionScope::default().child())
             .expect("spawn"),
     )
 }
@@ -1373,7 +1371,7 @@ fn captured_descendant(
     (spawned, drains, observer)
 }
 
-/// `spawned`, born of an unconfined start: it claims no deny line.
+/// Unconfined launches claim no sandbox denial records.
 fn unconfined(spawned: Spawned<Group>, name: &str, drains: Drains) -> Started {
     Started {
         shown: name.into(),
@@ -1383,13 +1381,9 @@ fn unconfined(spawned: Spawned<Group>, name: &str, drains: Drains) -> Started {
     }
 }
 
-/// A lone envelope's payload is the group its collector owns, so a teardown
-/// addresses that group once and the envelope not at all.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_lone_envelopes_payload_is_addressed_once() {
-    // A leader stands in for the payload; the addressing, not confinement
-    // itself, is the witness here.
+fn a_lone_wrapped_commands_payload_group_is_addressed_once() {
     let mut payload = crate::process::Launch::new("/bin/sh");
     payload.args(["-c", "exec sleep 30"]);
     let payload = Arc::new(
@@ -1397,14 +1391,14 @@ fn a_lone_envelopes_payload_is_addressed_once() {
             .child
             .into_watch(std::sync::mpsc::channel().0, std::convert::identity),
     );
-    let mut envelope = crate::process::Launch::new("/bin/sh");
-    envelope.args(["-c", "exit 0"]);
-    let mut envelope = spawned(envelope);
-    envelope.group = Group::Enveloped(GroupHandle::led_by(Arc::clone(&payload)));
+    let mut wrapper = crate::process::Launch::new("/bin/sh");
+    wrapper.args(["-c", "exit 0"]);
+    let mut wrapper = spawned(wrapper);
+    wrapper.group = Group::Wrapped(GroupHandle::led_by(Arc::clone(&payload)));
 
-    let shell = lone_shell(&DurableRoot::default().child());
+    let shell = lone_shell(&SessionScope::default().child());
     let mut lone = CollectState::lone(
-        unconfined(envelope, "envelope", Drains::default()),
+        unconfined(wrapper, "wrapper", Drains::default()),
         Instant::now(),
         &shell,
     );
@@ -1610,7 +1604,7 @@ fn interrupt_tears_down_external_subprocess_tree() {
         domain,
     };
 
-    let striker = DurableRoot::default().child();
+    let striker = SessionScope::default().child();
     let shell = lone_shell(&striker);
     let canceller = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(200));
@@ -1663,7 +1657,7 @@ fn wait_revives_an_ownerless_sigstopped_child() {
     let pid = rustix::process::Pid::from_raw(lone.child.id().cast_signed()).expect("a live pid");
     rustix::process::kill_process(pid, rustix::process::Signal::STOP).expect("SIGSTOP the sleep");
 
-    let scope = DurableRoot::default().child();
+    let scope = SessionScope::default().child();
     let shell = lone_shell(&scope);
     let t0 = Instant::now();
     let _ = lone_end(lone, &shell);
@@ -1701,7 +1695,7 @@ fn a_members_waiter_signals_only_what_its_owner_does_not_deliver() {
             ..
         } = spawned(cmd);
         let label = crate::process::Pgid::from_raw(child.id().cast_signed()).expect("a pid");
-        let stage = DurableRoot::default().child();
+        let stage = SessionScope::default().child();
         let own = stage.child();
         let lone = Spawned {
             child,
@@ -1749,11 +1743,11 @@ fn a_child_sharing_rals_group_is_sent_no_second_interrupt() {
         let lone = cmd
             .spawn(
                 crate::process::Placement::Inherit,
-                &DurableRoot::default().child(),
+                &SessionScope::default().child(),
             )
             .expect("spawn");
 
-        let scope = DurableRoot::default().child();
+        let scope = SessionScope::default().child();
         let shell = lone_shell(&scope);
         let striker = std::thread::spawn(move || {
             crate::test_helper::eventually(Duration::from_secs(5), || ready.exists().then_some(()))
@@ -1804,7 +1798,7 @@ fn a_stopped_member_of_a_lone_group_hears_its_grace_signal() {
     ]);
     let lone = spawned(cmd);
 
-    let scope = DurableRoot::default().child();
+    let scope = SessionScope::default().child();
     let shell = lone_shell(&scope);
     let striker = std::thread::spawn(move || {
         let pid = ready_pid(&ready);
@@ -1831,7 +1825,7 @@ fn a_dropped_lone_collector_never_joins_its_pumps() {
         "-c",
         &format!("sleep 30 & echo $! > {}; exec sleep 30", pidfile.display()),
     ]);
-    let scope = DurableRoot::default().child();
+    let scope = SessionScope::default().child();
     let shell = lone_shell(&scope);
     let (lone, drains) = captured(
         cmd,
@@ -1864,7 +1858,7 @@ fn a_lone_leader_is_reaped_only_once_settled() {
     let pid = lone.child.id();
     let alive = || unsafe { libc::kill(pid.cast_signed(), 0) } == 0;
 
-    let scope = DurableRoot::default().child();
+    let scope = SessionScope::default().child();
     let shell = lone_shell(&scope);
     let mut collect = CollectState::lone(
         unconfined(lone, "sh", Drains::default()),
@@ -1903,7 +1897,7 @@ fn an_external_is_hinted_from_its_own_pids() {
             denial_pids: denial_pids(confined),
             drains: Drains::default(),
         };
-        let scope = DurableRoot::default().child();
+        let scope = SessionScope::default().child();
         let shell = lone_shell(&scope);
         let mut lone = CollectState::lone(started, Instant::now(), &shell);
         lone.drive();
@@ -1938,15 +1932,14 @@ fn an_external_is_hinted_from_its_own_pids() {
     }
 }
 
-/// A lone tenant's death by a key is heard as the terminal comes back,
-/// before its pumps are joined: the strike lets the join kill the pipe holder.
+/// The terminal cancellation lets the drain join kill the remaining pipe holder.
 #[cfg(unix)]
 #[test]
-fn a_lone_tenants_key_is_struck_before_its_pumps_are_joined() {
+fn a_lone_foreground_childs_terminal_cancellation_precedes_drain_joins() {
     crate::test_helper::subprocess::isolated(
-        "shell::exec::pipeline::collect::tests::a_lone_tenants_key_is_struck_before_its_pumps_are_joined",
+        "shell::exec::pipeline::collect::tests::a_lone_foreground_childs_terminal_cancellation_precedes_drain_joins",
         || {
-            let frame = DurableRoot::default().child();
+            let frame = SessionScope::default().child();
             let shell = lone_shell(&frame);
             let terminal = assumed_terminal(&frame);
             let (mut lone, drains, mut descendant) = captured_descendant(None, &shell.scope, true);
@@ -1975,8 +1968,7 @@ fn a_lone_tenants_key_is_struck_before_its_pumps_are_joined() {
     );
 }
 
-/// A pipeline's terminal, like a lone tenant's, comes back once its stages are
-/// dead and before their pumps are joined. A subsequent key ends the pipe holder.
+/// A terminal interrupt after reclamation ends the remaining pipe holder.
 #[cfg(unix)]
 #[test]
 fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
@@ -1984,7 +1976,7 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
         "shell::exec::pipeline::collect::tests::a_pipelines_terminal_returns_before_its_pumps_are_joined",
         crate::test_helper::terminal::Mode::Controlling,
         |pty| {
-            let frame = DurableRoot::default().child();
+            let frame = SessionScope::default().child();
             let shell = lone_shell(&frame);
             let (tx, rx) = std::sync::mpsc::channel();
             let (mut group, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor spawns");

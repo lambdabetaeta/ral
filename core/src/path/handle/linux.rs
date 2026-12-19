@@ -2,7 +2,9 @@
 //! from the descriptor it returns.
 
 use super::unix::oflags;
-use super::{Access, Child, EntryName, Held, ObjectId, RootName, Seen, Sharing, Stat, Step};
+use super::{
+    Access, Child, EntryName, ObjectId, ObjectStat, OpenDirectory, RootName, Sharing, Stat, Step,
+};
 use crate::path::site::{Silent, Surface};
 use crate::site::site;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawMode, Statx, StatxFlags, StatxTimestamp};
@@ -35,7 +37,7 @@ impl From<&rustix::fs::Stat> for ObjectId {
 }
 
 /// `/`, held as a search handle.
-pub(super) fn open_root(_root: &RootName) -> io::Result<Held> {
+pub(super) fn open_root(_root: &RootName) -> io::Result<OpenDirectory> {
     let file = File::from(site!(
         Silent::WalkRoot,
         rustix::fs::open(
@@ -44,7 +46,7 @@ pub(super) fn open_root(_root: &RootName) -> io::Result<Held> {
             Mode::empty(),
         )
     )?);
-    Ok(Held {
+    Ok(OpenDirectory {
         file: Arc::new(file),
         info: DirInfo,
     })
@@ -58,7 +60,11 @@ pub(super) fn open_root(_root: &RootName) -> io::Result<Held> {
 /// `ENOTDIR` is a file or a link, opened again without it.  The name stored
 /// is the name asked: `openat` made it an entry of `parent`, and Linux cannot be
 /// asked for more of a casefolded one.  Sharing is a Windows matter.
-pub(super) fn step(parent: &Held, name: &EntryName, _sharing: Sharing) -> io::Result<Child> {
+pub(super) fn step(
+    parent: &OpenDirectory,
+    name: &EntryName,
+    _sharing: Sharing,
+) -> io::Result<Child> {
     let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let open = |flags| {
         site!(
@@ -71,7 +77,7 @@ pub(super) fn step(parent: &Held, name: &EntryName, _sharing: Sharing) -> io::Re
         opened => opened,
     }?;
     let handle = File::from(fd);
-    let Seen { stat, id } = seen(&handle)?;
+    let ObjectStat { stat, id } = stat(&handle)?;
     let step = Step {
         name: name.clone(),
         id,
@@ -86,24 +92,24 @@ pub(super) fn step(parent: &Held, name: &EntryName, _sharing: Sharing) -> io::Re
 }
 
 /// What `f` is, by `statx` of the descriptor itself.
-pub(super) fn seen(f: &File) -> io::Result<Seen> {
-    stated(f, "", AtFlags::EMPTY_PATH)
+pub(super) fn stat(f: &File) -> io::Result<ObjectStat> {
+    statx(f, "", AtFlags::EMPTY_PATH)
 }
 
-/// What the entry `name` of `dir` is, not followed.
-pub(super) fn seen_at(dir: &File, name: &OsStr) -> io::Result<Seen> {
-    stated(dir, name, AtFlags::SYMLINK_NOFOLLOW)
+/// Stats the directory entry without following it.
+pub(super) fn stat_at(dir: &File, name: &OsStr) -> io::Result<ObjectStat> {
+    statx(dir, name, AtFlags::SYMLINK_NOFOLLOW)
 }
 
-fn stated(at: &File, name: impl rustix::path::Arg, flags: AtFlags) -> io::Result<Seen> {
+fn statx(at: &File, name: impl rustix::path::Arg, flags: AtFlags) -> io::Result<ObjectStat> {
     let want = StatxFlags::BASIC_STATS | StatxFlags::BTIME;
-    Ok(seen_of(&site!(
+    Ok(from_statx(&site!(
         Silent::WalkStat,
         rustix::fs::statx(at, name, flags, want)
     )?))
 }
 
-fn seen_of(sx: &Statx) -> Seen {
+fn from_statx(sx: &Statx) -> ObjectStat {
     let kind = match FileType::from_raw_mode(RawMode::from(sx.stx_mode)) {
         FileType::Symlink => super::Kind::Symlink,
         FileType::Directory => super::Kind::Dir,
@@ -112,7 +118,7 @@ fn seen_of(sx: &Statx) -> Seen {
     };
     let mode = u32::from(sx.stx_mode) & 0o7777;
     let btime = (sx.stx_mask & StatxFlags::BTIME.bits() != 0).then_some(&sx.stx_btime);
-    Seen {
+    ObjectStat {
         id: ObjectId {
             dev: rustix::fs::makedev(sx.stx_dev_major, sx.stx_dev_minor),
             ino: sx.stx_ino,

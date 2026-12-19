@@ -25,7 +25,7 @@ use ral_core::fact::{IoOperation, IoSubject, Reason};
 use ral_core::own::TestDir;
 use ral_core::own::{Entry, OwnDir};
 use ral_core::path::Kind;
-use ral_core::protocol::SealedGrants;
+use ral_core::protocol::RecordedGrants;
 use std::path::Path;
 use std::{fmt, io};
 
@@ -114,7 +114,7 @@ pub struct Resumed {
 pub struct AgentLog {
     id: AgentId,
     dir: OwnDir,
-    grants: SealedGrants,
+    grants: RecordedGrants,
     #[cfg(test)]
     sessions_root: OwnDir,
     /// The directory a test's log has to itself, dropped with the log.
@@ -176,7 +176,7 @@ pub(crate) struct Opening<'a> {
     pub selected: &'a Selected,
     pub system: &'a str,
     pub inherited: Option<Inherited>,
-    pub grants: SealedGrants,
+    pub grants: RecordedGrants,
 }
 
 impl AgentLog {
@@ -221,7 +221,7 @@ impl AgentLog {
                 selected: &selected,
                 system: "",
                 inherited: None,
-                grants: SealedGrants::default(),
+                grants: RecordedGrants::default(),
             },
         )?;
         Ok((
@@ -355,7 +355,7 @@ impl AgentLog {
         self.id
     }
 
-    pub fn grants(&self) -> &SealedGrants {
+    pub fn grants(&self) -> &RecordedGrants {
         &self.grants
     }
 
@@ -385,7 +385,7 @@ impl AgentLog {
     /// skipping it would resume the others as if it had never been open.
     pub fn human_children(
         sessions_root: &OwnDir,
-    ) -> io::Result<Vec<(AgentId, String, SealedGrants)>> {
+    ) -> io::Result<Vec<(AgentId, String, RecordedGrants)>> {
         Self::session_ids(sessions_root)?
             .into_iter()
             .filter_map(|id| {
@@ -700,7 +700,7 @@ impl AgentLog {
         Ok(Self {
             id: session_id,
             dir,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
             context: Context::new(session_id, sessions_root.clone()),
             #[cfg(test)]
             sessions_root: sessions_root.clone(),
@@ -810,7 +810,7 @@ fn withdrawn_note(pending: &[&Post]) -> Forensic {
     }
 }
 
-fn started_grants(dir: &OwnDir, record_path: &Path) -> io::Result<SealedGrants> {
+fn started_grants(dir: &OwnDir, record_path: &Path) -> io::Result<RecordedGrants> {
     let mut records = super::log::Log::read(dir.open(RECORD)?, record_path)?;
     let Some(head) = records.next().transpose()? else {
         return Err(io::Error::other(format!(
@@ -833,7 +833,7 @@ fn started_grants(dir: &OwnDir, record_path: &Path) -> io::Result<SealedGrants> 
 /// # Errors
 /// The record exists but cannot be opened, or holds a line that is not a
 /// record.
-fn human_child(sessions: &OwnDir, id: AgentId) -> io::Result<Option<(String, SealedGrants)>> {
+fn human_child(sessions: &OwnDir, id: AgentId) -> io::Result<Option<(String, RecordedGrants)>> {
     let opened = sessions
         .dir(&id.to_string())
         .and_then(|session| session.open(RECORD).map(|file| (session, file)));

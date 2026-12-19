@@ -2,7 +2,7 @@
 
 **A peer is declared dead only by EOF or by unanswered probes this process sent; elapsed time is never evidence of death.**
 
-A configured deadline is turned into a count of probes, and the front-end's heartbeat severs only when that many `Ping`s have gone unanswered; every frame received clears the count. The engine, which sends no probes, counts the silent polls it ran.
+A configured deadline is turned into a count of probes, and the front-end's heartbeat disconnects only when that many `Ping`s have gone unanswered; every frame received clears the count. The engine, which sends no probes, counts the silent polls it ran.
 
 ## Why
 
@@ -12,7 +12,7 @@ A configured deadline is turned into a count of probes, and the front-end's hear
 
 ## Where
 
-- `spawn_heartbeat` (`core/src/carrier/wire/front.rs`) severs `Severed::Silent` on `unanswered >= Liveness::probes()` (`core/src/protocol/channel.rs`); the engine's silent-tick count is in `core/src/carrier/wire/serve.rs`.
+- `spawn_heartbeat` (`core/src/carrier/wire/front.rs`) disconnects `Disconnect::Silent` on `unanswered >= Liveness::probes()` (`core/src/protocol/channel.rs`); the engine's silent-tick count is in `core/src/carrier/wire/serve.rs`.
 - Pinned by `a_peer_is_condemned_by_unanswered_probes_not_by_elapsed_time` (`core/src/carrier/wire/front/tests.rs`).
 
 ## See also

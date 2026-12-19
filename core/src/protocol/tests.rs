@@ -39,40 +39,40 @@ fn json_refusal<T: Datum + Debug>(bytes: &[u8]) -> DecodeFailure {
 }
 
 /// The transport steps into a map's `index`th entry's value.
-fn entry(index: u64) -> Vec<DataStep> {
+fn entry(index: u64) -> Vec<Projection> {
     vec![
-        DataStep::Payload("map".into()),
-        DataStep::Field("entries".into()),
-        DataStep::Index(Count::from_u64(index)),
-        DataStep::Index(Count::from_u64(1)),
+        Projection::Payload("map".into()),
+        Projection::Field("entries".into()),
+        Projection::Index(Count::from_u64(index)),
+        Projection::Index(Count::from_u64(1)),
     ]
 }
 
-fn list_item(index: u64) -> Vec<DataStep> {
+fn list_item(index: u64) -> Vec<Projection> {
     vec![
-        DataStep::Payload("list".into()),
-        DataStep::Field("items".into()),
-        DataStep::Index(Count::from_u64(index)),
+        Projection::Payload("list".into()),
+        Projection::Field("items".into()),
+        Projection::Index(Count::from_u64(index)),
     ]
 }
 
-fn variant_payload() -> Vec<DataStep> {
+fn variant_payload() -> Vec<Projection> {
     vec![
-        DataStep::Payload("variant".into()),
-        DataStep::Field("payload".into()),
+        Projection::Payload("variant".into()),
+        Projection::Field("payload".into()),
     ]
 }
 
-fn leaf(kind: &str) -> Vec<DataStep> {
+fn leaf(kind: &str) -> Vec<Projection> {
     vec![
-        DataStep::Payload(kind.into()),
-        DataStep::Field("value".into()),
+        Projection::Payload(kind.into()),
+        Projection::Field("value".into()),
     ]
 }
 
 fn attach() -> Attach {
     Attach::new(
-        "recipe",
+        "test",
         EnginePath::Host("work".into()),
         EnginePath::Host("home".into()),
     )
@@ -181,7 +181,7 @@ fn every_reason_family_keeps_reason_description_code_and_ordered_report_facts() 
 
 #[test]
 fn wire_normalization_discards_only_host_provenance_witness_and_unwind() {
-    let mut error = Error::new(Reason::State(Box::new(StateFailure::NoDesk)))
+    let mut error = Error::new(Reason::State(Box::new(StateFailure::NoEnquiryHandler)))
         .with_context("enquire")
         .with_hints(["first", "second"])
         .with_witness(Some(crate::source::Span::new(
@@ -191,7 +191,7 @@ fn wire_normalization_discards_only_host_provenance_witness_and_unwind() {
         )))
         .abandoning_tail()
         .discarded(17);
-    error.prov = Some(crate::error::Prov::live(
+    error.provenance = Some(crate::error::Provenance::live(
         "host",
         crate::source::Span::new(crate::source::FileId::DUMMY, 0, 1),
     ));
@@ -199,7 +199,7 @@ fn wire_normalization_discards_only_host_provenance_witness_and_unwind() {
     assert_eq!(back.reason, error.reason);
     assert_eq!(back.context(), error.context());
     assert_eq!(back.hints(), error.hints());
-    assert!(back.prov.is_none());
+    assert!(back.provenance.is_none());
     assert!(back.witness().is_none());
     assert_eq!(back.unwound(), crate::error::Unwound::default());
     assert_eq!(WireError::of(&back).message(), back.to_string());
@@ -208,7 +208,7 @@ fn wire_normalization_discards_only_host_provenance_witness_and_unwind() {
 #[test]
 fn a_wire_error_is_exactly_its_reason_context_and_hints() {
     let timed_out = tag("timed-out", None);
-    let envelope = |entries: Vec<(&str, FOValue)>| FOValue::Map {
+    let record = |entries: Vec<(&str, FOValue)>| FOValue::Map {
         entries: entries
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v))
@@ -216,21 +216,21 @@ fn a_wire_error_is_exactly_its_reason_context_and_hints() {
     };
     let hints = || Vec::<String>::new().encode();
     assert_eq!(
-        refusal::<WireError>(&envelope(vec![("message", "old".to_owned().encode())])),
+        refusal::<WireError>(&record(vec![("message", "old".to_owned().encode())])),
         DecodeFailure::new(DecodeCause::UnknownField {
             field: "message".into(),
             offered: vec!["reason".into(), "context".into(), "hints".into()],
         })
     );
     assert_eq!(
-        refusal::<WireError>(&envelope(vec![
+        refusal::<WireError>(&record(vec![
             ("reason", timed_out.clone()),
             ("reason", timed_out.clone()),
         ])),
         DecodeFailure::new(DecodeCause::DuplicateField("reason".into()))
     );
     assert_eq!(
-        refusal::<WireError>(&envelope(vec![
+        refusal::<WireError>(&record(vec![
             ("reason", timed_out.clone()),
             ("context", None::<String>.encode()),
         ])),
@@ -241,7 +241,7 @@ fn a_wire_error_is_exactly_its_reason_context_and_hints() {
         payload: Some(FOValue::Unit.into()),
     };
     for reason in [timed_out, explicit_unit] {
-        let value = envelope(vec![
+        let value = record(vec![
             ("reason", reason),
             ("context", None::<String>.encode()),
             ("hints", hints()),
@@ -300,14 +300,14 @@ fn malformed_reason_retains_logical_datum_paths() {
     assert_eq!(
         error.path,
         [
-            DataStep::Payload("answer".into()),
-            DataStep::Field("answer".into()),
-            DataStep::Payload("err".into()),
-            DataStep::Field("reason".into()),
-            DataStep::Payload("state".into()),
-            DataStep::Payload("depth".into()),
-            DataStep::Field("limit".into()),
-            DataStep::Field("high".into()),
+            Projection::Payload("answer".into()),
+            Projection::Field("answer".into()),
+            Projection::Payload("err".into()),
+            Projection::Field("reason".into()),
+            Projection::Payload("state".into()),
+            Projection::Payload("depth".into()),
+            Projection::Field("limit".into()),
+            Projection::Field("high".into()),
         ]
     );
     assert_eq!(
@@ -330,24 +330,24 @@ fn duplicate_reason_fields_survive_the_transport_until_datum_validation() {
         panic!("record")
     };
     entries.push(("program".into(), "duplicate".to_owned().encode()));
-    let envelope = record_map(vec![
+    let wire_error = record_map(vec![
         ("reason".into(), tag("process", Some(value))),
         ("context".into(), None::<String>.encode()),
         ("hints".into(), Vec::<String>::new().encode()),
     ]);
-    let error = json_refusal::<WireError>(&json::to_datum_vec(envelope));
+    let error = json_refusal::<WireError>(&json::to_datum_vec(wire_error));
     assert_eq!(
         error.path,
         [
-            DataStep::Field("reason".into()),
-            DataStep::Payload("process".into())
+            Projection::Field("reason".into()),
+            Projection::Payload("process".into())
         ]
     );
     assert_eq!(*error.cause, DecodeCause::DuplicateField("program".into()));
 }
 
 #[test]
-fn error_record_and_wire_envelopes_preserve_the_same_reason_but_not_the_same_provenance() {
+fn wire_errors_preserve_the_reason_without_host_provenance() {
     for reason in reason_families() {
         let record = ErrorFact::new(
             reason.clone(),
@@ -372,7 +372,7 @@ fn error_record_and_wire_envelopes_preserve_the_same_reason_but_not_the_same_pro
         assert_eq!(back.reason().advice(), reason.advice());
         assert_eq!(back.frame(), "supplied-frame");
         assert_eq!(back.site(), record.site());
-        assert!(wire(reason).to_error().prov.is_none());
+        assert!(wire(reason).to_error().provenance.is_none());
     }
 }
 
@@ -497,10 +497,10 @@ fn a_capture_keeping_more_than_its_total_is_refused() {
     assert_eq!(
         error.path,
         [
-            DataStep::Payload("ran".into()),
-            DataStep::Field("captured".into()),
-            DataStep::Payload("some".into()),
-            DataStep::Field("stdout".into()),
+            Projection::Payload("ran".into()),
+            Projection::Field("captured".into()),
+            Projection::Payload("some".into()),
+            Projection::Field("stdout".into()),
         ]
     );
     assert_eq!(
@@ -522,7 +522,7 @@ fn a_capture_keeping_more_than_its_total_is_refused() {
 #[test]
 fn every_frame_and_event_arm_round_trips() {
     let refusal = wire(Reason::Protocol(Box::new(
-        ProtocolFailure::UnknownInstaller("recipe".into()),
+        ProtocolFailure::UnknownDefinition("test".into()),
     )));
     let frames = vec![
         Frame::Attach(attach()),
@@ -655,7 +655,7 @@ fn malformed_frame_shape_tag_and_missing_fields_are_typed() {
         JsonInputFailure::Syntax(_)
     ));
     let error = refusal::<Frame>(&tag("ping", Some((-1_i64).encode())));
-    assert_eq!(error.path, [DataStep::Payload("ping".into())]);
+    assert_eq!(error.path, [Projection::Payload("ping".into())]);
     assert_eq!(
         *error.cause,
         DecodeCause::IntegerRange {
@@ -692,18 +692,21 @@ fn records_refuse_unknown_and_duplicate_fields() {
 }
 
 #[test]
-fn recipe_environment_reserved_names_and_duplicate_replacement_keep_typed_paths() {
-    let recipe = Recipe::new(EnginePath::Host("work".into())).encode();
+fn fresh_session_env_keeps_typed_paths_for_reserved_names_and_duplicate_replacement() {
+    let session = FreshSession::new(EnginePath::Host("work".into())).encode();
     let env = |entries: &[(&str, &str)]| FOValue::Map {
         entries: entries
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned().encode()))
             .collect(),
     };
-    let error = refusal::<Recipe>(&replacing(&recipe, "env", env(&[("PWD", "forbidden")])));
+    let error = refusal::<FreshSession>(&replacing(&session, "env", env(&[("PWD", "forbidden")])));
     assert_eq!(
         error.path,
-        [DataStep::Field("env".into()), DataStep::Field("PWD".into())]
+        [
+            Projection::Field("env".into()),
+            Projection::Field("PWD".into())
+        ]
     );
     assert_eq!(
         *error.cause,
@@ -712,8 +715,8 @@ fn recipe_environment_reserved_names_and_duplicate_replacement_keep_typed_paths(
             reserved: ReservedVar::Pwd
         }
     );
-    let replaced = replacing(&recipe, "env", env(&[("A", "first"), ("A", "last")]));
-    let back = Recipe::decode(&replacing(&replaced, "console", false.encode())).unwrap();
+    let replaced = replacing(&session, "env", env(&[("A", "first"), ("A", "last")]));
+    let back = FreshSession::decode(&replacing(&replaced, "console", false.encode())).unwrap();
     assert!(!back.console);
     assert_eq!(
         back.env
@@ -792,8 +795,8 @@ fn report_failure_status_outside_one_to_two_fifty_five_is_refused_at_its_field()
             assert_eq!(
                 error.path,
                 [
-                    DataStep::Payload(label.into()),
-                    DataStep::Field("status".into())
+                    Projection::Payload(label.into()),
+                    Projection::Field("status".into())
                 ]
             );
             assert_eq!(
@@ -832,8 +835,8 @@ fn run_duration_normalization_overflow_and_strict_unknown_field_policy_survive()
     assert_eq!(
         error.path,
         [
-            DataStep::Field("wall".into()),
-            DataStep::Payload("some".into())
+            Projection::Field("wall".into()),
+            Projection::Payload("some".into())
         ]
     );
     assert_eq!(
@@ -849,7 +852,7 @@ fn run_duration_normalization_overflow_and_strict_unknown_field_policy_survive()
     };
     entries.push(("unknown".into(), true.encode()));
     let error = refusal::<Run>(&replacing(&value, "cleanup-grace", grace));
-    assert_eq!(error.path, [DataStep::Field("cleanup-grace".into())]);
+    assert_eq!(error.path, [Projection::Field("cleanup-grace".into())]);
     assert_eq!(
         *error.cause,
         DecodeCause::UnknownField {
@@ -861,6 +864,8 @@ fn run_duration_normalization_overflow_and_strict_unknown_field_policy_survive()
 
 #[test]
 fn every_probe_crosses_a_frame_whole() {
+    assert_eq!(Probe::RecordedGrants.encode(), tag("recorded-grants", None));
+    assert_eq!(Probe::RetainedCgroups.encode(), tag("remnants", None));
     for probe in [
         Probe::BindingCount,
         Probe::LeasedBindingCount,
@@ -875,8 +880,8 @@ fn every_probe_crosses_a_frame_whole() {
         Probe::CompletionNames,
         Probe::PathEntries("a/b".into()),
         Probe::Grants,
-        Probe::Remnants,
-        Probe::GrantStack,
+        Probe::RetainedCgroups,
+        Probe::RecordedGrants,
     ] {
         round_trips(&Frame::Probe {
             id: DispatchId(1),
@@ -904,8 +909,8 @@ fn typed_probe_refusals_keep_all_causes_in_the_existing_datum_convention() {
     assert_eq!(
         error.path,
         [
-            DataStep::Payload("reading".into()),
-            DataStep::Payload("err".into())
+            Projection::Payload("reading".into()),
+            Projection::Payload("err".into())
         ]
     );
     assert!(matches!(*error.cause, DecodeCause::UnknownTag { .. }));
@@ -925,26 +930,26 @@ fn a_child_parent_stays_opaque_until_the_child_reads_it() {
     };
     assert!(crate::marshal::read(&crate::test_helper::core_runtime(), &parent).is_err());
     let error = refusal::<Origin>(&tag("child", Some("!".to_owned().encode())));
-    assert_eq!(error.path, [DataStep::Payload("child".into())]);
+    assert_eq!(error.path, [Projection::Payload("child".into())]);
     assert!(matches!(*error.cause, DecodeCause::Shape { .. }));
 }
 
 #[test]
-fn a_sealed_stack_opens_to_the_stack_and_an_empty_stack_seals_to_the_default() {
+fn recorded_grants_round_trip_and_default_to_an_empty_stack() {
     let stack = GrantStack::root();
-    let sealed = SealedGrants::seal(&stack);
-    round_trips(&sealed);
-    assert_eq!(sealed.open().unwrap(), stack);
-    assert!(!sealed.is_empty());
-    let empty = SealedGrants::seal(&GrantStack::default());
+    let recorded = RecordedGrants::seal(&stack);
+    round_trips(&recorded);
+    assert_eq!(recorded.open().unwrap(), stack);
+    assert!(!recorded.is_empty());
+    let empty = RecordedGrants::seal(&GrantStack::default());
     assert!(empty.is_empty());
-    assert_eq!(empty, SealedGrants::default());
+    assert_eq!(empty, RecordedGrants::default());
     assert_eq!(empty.open().unwrap(), GrantStack::default());
 }
 
 #[test]
 fn a_malformed_seal_is_refused_at_open_under_recorded_grants() {
-    let Err(error) = SealedGrants(FOValue::Unit).open() else {
+    let Err(error) = RecordedGrants(FOValue::Unit).open() else {
         panic!("a unit is no stack")
     };
     let Reason::Protocol(failure) = &error.reason else {
@@ -1020,10 +1025,10 @@ fn an_error_record_refuses_a_misshapen_field_at_its_path() {
     assert_eq!(
         error.path,
         [
-            DataStep::Payload("ran".into()),
-            DataStep::Field("ending".into()),
-            DataStep::Payload("err".into()),
-            DataStep::Field("frame".into())
+            Projection::Payload("ran".into()),
+            Projection::Field("ending".into()),
+            Projection::Payload("err".into()),
+            Projection::Field("frame".into())
         ]
     );
     assert_eq!(
@@ -1047,7 +1052,7 @@ fn every_admitted_root_refuses_a_wrong_datum_shape() {
     shape::<Attach>();
     shape::<EngineSpec>();
     shape::<Origin>();
-    shape::<Recipe>();
+    shape::<FreshSession>();
     shape::<Run>();
     shape::<Program>();
     shape::<Event>();
@@ -1070,9 +1075,9 @@ fn a_non_unicode_host_path_crosses_every_path_slot_losslessly() {
     home.engine.home = bad();
     round_trips(&home);
     let mut cwd = attach();
-    let Origin::Recipe(recipe) = &mut cwd.origin else {
-        panic!("recipe")
+    let Origin::Fresh(session) = &mut cwd.origin else {
+        panic!("expected a fresh session")
     };
-    recipe.cwd = bad();
+    session.cwd = bad();
     round_trips(&cwd);
 }

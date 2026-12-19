@@ -3,9 +3,9 @@ use crate::agent::testkit::{HeldWorker, WORKER_REGISTRY_TEST_BUILTINS, dressed_t
 use crate::bus::Emitter;
 use crate::card::testkit::card_value;
 use crate::record::{ChildStatus, Display, Record};
-use ral_core::carrier::Severed;
+use ral_core::carrier::Disconnect;
 use ral_core::fact::WorkerState;
-use ral_core::process::DurableRoot;
+use ral_core::process::SessionScope;
 use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
 use std::time::{Duration, Instant};
 
@@ -139,7 +139,7 @@ fn a_claimed_workers_done_is_neither_recorded_nor_woken() {
     session.couple(&emit);
 
     session.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "let h = spawn \"claimed\" { 7 }\nawait $h",
         10,
         &emit,
@@ -183,7 +183,7 @@ fn stopping_suppresses_wakeup_while_ready_and_running_deliver() {
     session.couple(&emit);
 
     session.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "let h_run = spawn \"running\" { test-clear-block-forever }\n\
          let h_stop = spawn \"stopping\" { test-arrival-hold }\n\
          let h_ready = spawn \"ready\" { 42 }",
@@ -191,7 +191,12 @@ fn stopping_suppresses_wakeup_while_ready_and_running_deliver() {
         &emit,
     );
     held.wait_entered();
-    session.ral(&DurableRoot::default().child(), "cancel $h_stop", 10, &emit);
+    session.ral(
+        &SessionScope::default().child(),
+        "cancel $h_stop",
+        10,
+        &emit,
+    );
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let (run_id, stop_id, ready_id) = loop {
@@ -273,21 +278,21 @@ fn stopping_suppresses_wakeup_while_ready_and_running_deliver() {
     }
 }
 
-/// A severed probe replays other cards, declines the done and wake,
+/// A disconnected probe replays other cards, declines the done and wake,
 /// and leaves the engine loss observable.
 #[test]
-fn severed_worker_probe_declines_after_replaying_cards() {
+fn worker_probe_disconnect_declines_after_replaying_cards() {
     let session = Agent::for_test("system").unwrap();
     let rx = attach_sink(&session);
-    let cause = Severed::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
-    session.engine().transport().sever(cause.clone());
+    let cause = Disconnect::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
+    session.engine().transport().disconnect(cause.clone());
 
     let item = Input::Surface {
         generation: session.generation(),
         values: vec![card_value(vec![]), done_surface(9, "orphaned")],
     };
     assert!(session.admit(item).is_none());
-    assert_eq!(session.severance(), Some(cause));
+    assert_eq!(session.disconnect_cause(), Some(cause));
     assert!(session.handle().is_live());
     assert_eq!(session.generation(), 0);
 

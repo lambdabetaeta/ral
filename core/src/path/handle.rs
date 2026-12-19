@@ -17,7 +17,7 @@ mod object;
 mod trace;
 
 pub(crate) use error::{dangling, failure_trace, io_failure, is_loop, unsynced};
-pub use exclusion::{Excluded, Hold, Walked};
+pub use exclusion::{Excluded, ExclusionEvidence, Walked};
 pub use names::{EntryName, NotAnEntryName, RootName};
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use object::Installing;
@@ -33,5 +33,5 @@ pub use object::{
 };
 #[cfg(unix)]
 pub(crate) use object::{Vetted, walk_with};
-pub(crate) use trace::Seen;
+pub(crate) use trace::ObjectStat;
 pub use trace::{Kind, ObjectId, RealPath, Stat, Step, Trace};

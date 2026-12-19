@@ -4,7 +4,7 @@
 
 use clipboard::{Clipboard, Copied};
 use ral_core::RequestedTerminalAccess;
-use ral_core::carrier::{DispatchLoss, Host, Severed, Transport, dispatch_to_report};
+use ral_core::carrier::{Disconnect, DispatchLoss, Host, Transport, dispatch_to_report};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
@@ -119,10 +119,10 @@ impl ReplHost {
         t: &dyn Transport,
         run: Run,
         ctx: Option<PluginContext>,
-    ) -> (Result<Report, Severed>, Option<PluginContext>) {
+    ) -> (Result<Report, Disconnect>, Option<PluginContext>) {
         *self.editor.lock_ignore_poison() = ctx;
         let report =
-            dispatch_to_report(t, run, self.clone(), None).map_err(DispatchLoss::into_severed);
+            dispatch_to_report(t, run, self.clone(), None).map_err(DispatchLoss::into_disconnect);
         (report, self.editor.lock_ignore_poison().take())
     }
 
@@ -154,7 +154,7 @@ impl ReplHost {
     ) -> HookResult {
         let (report, ctx) = self.dispatch(t, hook_run(Program::Hook { name, args }, wall), ctx);
         let mut outcome = match report {
-            Err(severed) => Outcome::Faulted(format!("ral: {severed}")),
+            Err(cause) => Outcome::Faulted(format!("ral: {cause}")),
             Ok(Report::Checked { .. }) => {
                 Outcome::Faulted("ral: expected a hook result, received a check report".into())
             }

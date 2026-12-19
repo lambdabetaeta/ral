@@ -2,7 +2,7 @@
 //! failing command, which `crate::diagnostic` renders for whichever host is
 //! driving.
 //!
-//! Seatbelt and the seccomp filter inside the bwrap envelope report denials into
+//! Seatbelt and the seccomp filter inside the Linux sandbox report denials into
 //! a system log keyed by `(comm, pid)`, while the caller sees only an opaque
 //! `EPERM` or nonzero exit.  So [`denial_hint`] reads that log over the
 //! call's wall window and keeps the records whose pid the call's start
@@ -797,10 +797,11 @@ mod tests {
     ) -> super::super::SandboxProjection {
         use crate::authority::policy::{FsAllow, FsDeny, GrantPath};
         use crate::authority::sandbox::{FsLists, FsProjection, SandboxProjection};
-        use crate::path::{Excluded, FrozenPath, Trace};
-        let frozen = |p: &&std::path::Path| FrozenPath::from_surface(crate::path::utf8(p).unwrap());
-        let read = read.iter().map(frozen).map(GrantPath::<Trace>::walk);
-        let deny = deny.iter().map(frozen).map(GrantPath::<Excluded>::walk);
+        use crate::path::{Excluded, GrantSpelling, Trace};
+        let spelling =
+            |p: &&std::path::Path| GrantSpelling::from_surface(crate::path::utf8(p).unwrap());
+        let read = read.iter().map(spelling).map(GrantPath::<Trace>::walk);
+        let deny = deny.iter().map(spelling).map(GrantPath::<Excluded>::walk);
         SandboxProjection {
             fs: FsProjection::Restricted(FsLists {
                 read: read.map(|p| FsAllow::Prefix(p.unwrap())).collect(),

@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::error::unsynced_error;
-use super::exclusion::Hold;
+use super::exclusion::ExclusionEvidence;
 use super::names::{EntryName, RootName};
-use super::trace::{Kind, ObjectId, RealPath, Seen, Stat, Step, Trace};
+use super::trace::{Kind, ObjectId, ObjectStat, RealPath, Stat, Step, Trace};
 // Inverted edge, deliberate: `Verdict`'s field is private to its module.
 use crate::authority::policy::{FsOp, Verdict};
 use crate::path::LexicalPath;
@@ -57,7 +57,7 @@ use windows as host;
 
 /// Sync the held directory, never its spelling.
 pub(crate) fn sync_dir<A: Authority>(dir: &Dir<A>) -> io::Result<()> {
-    host::sync_dir(&dir.node.held.file)
+    host::sync_dir(&dir.node.directory.file)
 }
 
 /// Sync writable held directories, including an XDG cache winner, stopping at
@@ -66,21 +66,21 @@ pub(crate) fn sync_dir<A: Authority>(dir: &Dir<A>) -> io::Result<()> {
 pub(crate) fn sync_dir_chain<A: Authority>(dir: &Dir<A>) -> io::Result<()> {
     #[cfg(windows)]
     {
-        host::sync_dir(&dir.node.held.file).map_err(|e| unsynced_error(e, dir.real().clone()))
+        host::sync_dir(&dir.node.directory.file).map_err(|e| unsynced_error(e, dir.real().clone()))
     }
     #[cfg(unix)]
     {
         let mut node = Some(&dir.node);
         let mut hops = 0;
-        while let Some(held) = node {
+        while let Some(ancestor) = node {
             let failed = |e| unsynced_error(e, above(dir.real(), hops));
-            if unix::effective_write_access(&held.held.file).map_err(failed)? {
-                host::sync_dir(&held.held.file).map_err(failed)?;
+            if unix::effective_write_access(&ancestor.directory.file).map_err(failed)? {
+                host::sync_dir(&ancestor.directory.file).map_err(failed)?;
             } else if hops > 0 {
                 break;
             }
             hops += 1;
-            node = held.above.as_ref();
+            node = ancestor.above.as_ref();
         }
         Ok(())
     }
@@ -125,7 +125,7 @@ fn counted() {
 }
 
 /// [`host::step`], counted under test.
-fn step_into(parent: &Held, name: &EntryName, sharing: Sharing) -> io::Result<Child> {
+fn step_into(parent: &OpenDirectory, name: &EntryName, sharing: Sharing) -> io::Result<Child> {
     counted();
     host::step(parent, name, sharing)
 }
@@ -315,11 +315,9 @@ enum Sharing {
     Leaf,
 }
 
-/// A directory the walk holds: its handle, shared by the node and by the
-/// leaves found in it, and what the host recorded of it as it opened it
-/// (`host::DirInfo`: Windows keeps the normalized path and volume the next
-/// step checks its child against, Unix nothing).
-struct Held {
+/// The shared handle and host data for a walk step. The walker also uses this
+/// for an opened symlink while reading its target.
+struct OpenDirectory {
     file: Arc<File>,
     #[cfg_attr(
         unix,
@@ -337,7 +335,7 @@ struct Held {
 /// beneath holds this one by reference, so a walk of depth d holds d handles
 /// whatever it hands out.
 struct Node {
-    held: Held,
+    directory: OpenDirectory,
     above: Option<Arc<Self>>,
 }
 
@@ -362,20 +360,19 @@ struct Child {
 }
 
 impl Child {
-    /// The child as a held directory, with its step and stat; an error for
-    /// one that could not be held.
-    fn held(self) -> io::Result<(Held, Step, Stat)> {
+    /// Requires a handle for the child; its kind is checked by the caller.
+    fn into_open(self) -> io::Result<(OpenDirectory, Step, Stat)> {
         let file = self.handle.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 crate::fact::PathIoLeaf::NotHeld,
             )
         })?;
-        let held = Held {
+        let opened = OpenDirectory {
             file: Arc::new(file),
             info: self.info,
         };
-        Ok((held, self.step, self.stat))
+        Ok((opened, self.step, self.stat))
     }
 }
 
@@ -444,7 +441,7 @@ pub struct Listing<'a> {
 pub struct DirEntry<'a> {
     parent: &'a Trace,
     name: EntryName,
-    seen: io::Result<Seen>,
+    stat: io::Result<ObjectStat>,
 }
 
 /// A listing's record of one entry: the parent's trace and one step made from
@@ -563,8 +560,8 @@ impl<A: Authority> Located<A> {
     /// root.
     fn dir(&self) -> &File {
         match &self.leaf {
-            Leaf::Absent { dir } => &dir.held.file,
-            Leaf::Dir { node, .. } => &node.container().held.file,
+            Leaf::Absent { dir } => &dir.directory.file,
+            Leaf::Dir { node, .. } => &node.container().directory.file,
             Leaf::Held { dir, .. } | Leaf::Stated { dir, .. } => dir,
         }
     }
@@ -573,23 +570,21 @@ impl<A: Authority> Located<A> {
     fn handle(&self) -> Option<&File> {
         match &self.leaf {
             Leaf::Held { file, .. } => Some(file),
-            Leaf::Dir { node, .. } => Some(&node.held.file),
+            Leaf::Dir { node, .. } => Some(&node.directory.file),
             Leaf::Absent { .. } | Leaf::Stated { .. } => None,
         }
     }
 
-    /// The object the walk ended on, as an exclusion holds it: its trace and,
-    /// on Unix, the one handle the walk opened on the deepest object it
-    /// reached, which an absent leaf's is its directory; a hold keeps nothing
-    /// above it.  A `Stated` leaf has none.
-    pub(super) fn into_hold(self) -> Hold {
-        Hold::new(
+    /// Keep the trace and, on Unix, the deepest handle reached. For an absent
+    /// leaf that is its directory; a `Stated` leaf has no retained handle.
+    pub(super) fn into_exclusion_evidence(self) -> ExclusionEvidence {
+        ExclusionEvidence::new(
             self.trace,
             #[cfg(unix)]
             match self.leaf {
                 Leaf::Held { file, .. } => Some(Arc::new(file)),
                 Leaf::Dir { node, .. } | Leaf::Absent { dir: node } => {
-                    Some(Arc::clone(&node.held.file))
+                    Some(Arc::clone(&node.directory.file))
                 }
                 Leaf::Stated { .. } => None,
             },

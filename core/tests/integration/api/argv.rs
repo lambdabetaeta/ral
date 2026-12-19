@@ -1,24 +1,6 @@
-//! The argv convention at run time: what a name taking an argv actually
-//! receives, and where an argv stops being text the shell may render freely.
-//!
-//! A handler arm, a base frame and an external are variadic over an argv, and
-//! one renderer serves all three inside the shell — `Value::render_argv`, total
-//! by construction, so a map, a lambda and a block all have a text form.  The
-//! exec boundary is the one place that is *not* total: heading for `execve(2)`,
-//! it refuses the shapes an operating system has no argument for.  Total
-//! rendering inside, gated at the OS call; a rule uniform across both would be
-//! wrong in one direction.
-//!
-//! That gate is read twice.  A shape is what a type states, so wherever an
-//! argument's type is concrete the checker refuses it before the run (T0057);
-//! where polymorphism hides it, the pre-spawn refusal is still there to catch it.
-//! One refused set, two moments.  The run-time half — what an arm receives,
-//! total rendering, the refusal at the exec boundary — is the golden
-//! `tests/run/lang/argv.ral`; the tests below keep what a golden cannot say, the
-//! hint on the refusal and the absence of a static diagnostic.
-//!
-//! Everything here drives the public `run` entry, so each test is the session a
-//! user has.
+//! Handler arms, argv builtins and externals take variadic arguments.
+//! The checker rejects known invalid external argument types; launch also
+//! checks argument shapes hidden by polymorphism.
 
 #[cfg(unix)]
 use crate::common::under_grant;

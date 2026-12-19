@@ -1,8 +1,8 @@
 ---
 status: active
 amended_by: [decisions/261020_gather, decisions/261105_the-error-record]
-verified_at_commit: f0f06629
-verified_at_date: 2026-12-17
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
 anchors: [Escape, Stop, Break::stopped, Break::rank, final_poll, Shell::poll, Shell::scope, Mooring::home, convert_own_stop, StageObservation::names, Frame::Try, Frame::Cleanup, ExitCode]
 ---
 
@@ -19,7 +19,7 @@ A cancellation is a fact about the environment, not a value a computation return
 - **Two sorts of halt.** An error is unlabelled and the nearest `try` takes it. An escape is consumed by one owner and passed by every other frame. `Break` is `Error | Escape`; `Escape` is `Exit n | Stopped { cause, owner, at }`, and a stop is minted only by `Break::stopped`. The cause chooses the stop's message and status and nothing else; the owner is the scope node that attains the join. `try`, `?`, `attempt`, `retry` and `succeeds` catch errors only ([[invariants/a-try-never-sees-a-stop|a try never sees a stop]]).
 - **`poll` is one operation read at step boundaries and in sliced waits.** The delimiters that interpret it are a worker's base, a pipeline's collector, a guard's shield and the top of a run; `try` and `audit` pass a stop ([[design/effects-handlers|effects-handlers]], [[internals/cancellation|cancellation]]). `Shell::poll` reads `Shell::scope`, the current scope; writes aim at `Mooring::home`, the run-invariant node. They are two cells because a shield replaces the current scope inside a cleanup and nothing may write a shield.
 - **The owner is the outermost node whose own flag attains the join.** This is a declared tie-break, not a record of who struck first, so a cause a collector writes on a stage an ancestor already carries renames nothing ([[decisions/260706_signals-are-causes|signals are causes]]).
-- **Owners are base frames.** A run's top, a worker and a stage each run their body under one base whose return clause opens with a closing poll (`final_poll`): the owner's node is read once more after the body settled, so a stop that landed after the last poll is not lost. The join supersedes what the body ended in unless that ending outranks it or is the join itself.
+- **Owners are argv builtins.** A run's top, a worker and a stage each run their body under one base whose return clause opens with a closing poll (`final_poll`): the owner's node is read once more after the body settled, so a stop that landed after the last poll is not lost. The join supersedes what the body ended in unless that ending outranks it or is the join itself.
 - **Consumption is by name.**
   - A worker converts a `Cancelled` or `TimedOut` stop whose owner is any node but the session root into the handle's error (`Reason::Cancelled`, `Reason::TimedOut`); every other stop passes.
   - A pipeline's collector consumes every stop naming one of its stages (`StageObservation::names`): the reader-gone stop and the teardown it ran itself. It forgives by name, never by the shape of the break.

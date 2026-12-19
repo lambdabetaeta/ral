@@ -4,7 +4,7 @@ use crate::agent::Reaper;
 use crate::bus::AgentAddress;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};
 use crate::shell_eval::deferred_sink;
-use ral_core::carrier::{IdentityTransport, ProbeError, Severed, Transport, WireTransport};
+use ral_core::carrier::{Disconnect, IdentityTransport, ProbeError, Transport, WireTransport};
 use ral_core::error::Error;
 use ral_core::fact::{ConnectionFault, Reason};
 use std::sync::Arc;
@@ -38,19 +38,19 @@ impl Engine {
             .set_deferred_sink(deferred_sink(address, generation));
     }
 
-    pub(crate) fn severed(&self) -> Option<Severed> {
-        self.transport().severed()
+    pub(crate) fn disconnect_cause(&self) -> Option<Disconnect> {
+        self.transport().disconnect_cause()
     }
 
     pub(crate) fn read<T>(
         &self,
         probe: impl FnOnce(&dyn Transport) -> Result<T, ProbeError>,
-    ) -> Result<T, Severed> {
+    ) -> Result<T, Disconnect> {
         let transport = self.transport();
         probe(transport).map_err(|e| match e {
-            ProbeError::Severed(cause) => cause,
+            ProbeError::Disconnected(cause) => cause,
             ProbeError::Rejected { probe, cause } => {
-                transport.sever(Severed::Faulted(ConnectionFault::ProbeRejected {
+                transport.disconnect(Disconnect::Faulted(ConnectionFault::ProbeRejected {
                     probe,
                     cause,
                 }))
@@ -71,7 +71,7 @@ impl Engine {
     }
 }
 
-pub(crate) fn failure(step: EngineStep, lost: &Severed) -> Error {
+pub(crate) fn failure(step: EngineStep, lost: &Disconnect) -> Error {
     match lost.connection_failure() {
         Ok(cause) => Error::new(Reason::host(&ExarchFailure::Engine(
             EngineFailure::Helper {

@@ -8,7 +8,7 @@ A group kill must address a group the child actually leads, and a terminal loan 
 
 ## Where
 
-- `Placement::land` (`core/src/process/launch/landing.rs`), called inside `Launch::born` (`core/src/process/launch.rs`), derives every direct landing from the request: `Inherit` shares ral's group, `NewSession` owns a fresh one, `Join` carries its membership, `Tenant` lends the terminal and owns the group. A Linux envelope's landing is the group handle of its payload, computed in `EnvelopedLaunch::spawn` (`core/src/process/launch/envelope.rs`). The result travels in `Spawned`.
+- `Placement::land` (`core/src/process/launch/landing.rs`), called inside `Launch::born` (`core/src/process/launch.rs`), derives every direct landing from the request: `Inherit` shares ral's group, `NewSession` owns a fresh one, `Join` carries its membership, `Tenant` lends the terminal and owns the group. A Linux wrapper's landing is the group handle of its payload, computed in `WrappedLaunch::spawn` (`core/src/process/launch/wrapper.rs`). The result travels in `Spawned`.
 - Pinned by `placement_lands_the_group_its_step_implies` and `spawn_leader_heads_a_group_in_ral_s_session` (`core/src/process/launch/landing.rs`).
 
 ## See also

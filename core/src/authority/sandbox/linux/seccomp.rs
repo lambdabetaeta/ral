@@ -127,7 +127,7 @@ struct Rule {
 
 /// The envelope's deny-set. A `const`, not a `OnceLock`: nothing in it is
 /// probed, so it can be rendered and consulted without touching the kernel.
-const ENVELOPE: &[Rule] = &[
+const DENY_RULES: &[Rule] = &[
     Rule {
         calls: &[
             syscall!(SYS_ptrace),
@@ -346,12 +346,12 @@ const fn check(rules: &[Rule]) {
     }
 }
 
-const _: () = check(ENVELOPE);
+const _: () = check(DENY_RULES);
 
 /// What the envelope's deny-set says about syscall `nr`, for a `type=1326`
 /// record. Only a matching syscall and action can belong to it.
 pub(crate) fn explain(nr: i64, action: &seccompiler::SeccompAction) -> Option<Denied> {
-    ENVELOPE.iter().find_map(|rule| {
+    DENY_RULES.iter().find_map(|rule| {
         if &rule.verdict.action() != action {
             return None;
         }
@@ -483,18 +483,14 @@ impl Verdict {
     }
 }
 
-/// The compiled envelope deny-set: one program per distinct [`Verdict`], then the
-/// x32 guard on x86-64.
-///
-/// Cached on first success.  A failure is not cached: it is a static bug in
-/// the deny-set, so each call recompiles and fails again.
+/// One program per distinct [`Verdict`], with an x32 guard on x86-64.
 #[cfg(seccomp)]
-pub(crate) fn envelope_programs() -> Result<&'static Programs, FilterFailure> {
+pub(crate) fn confinement_programs() -> Result<&'static Programs, FilterFailure> {
     static PROGRAMS: std::sync::OnceLock<Programs> = std::sync::OnceLock::new();
     if let Some(programs) = PROGRAMS.get() {
         return Ok(programs);
     }
-    let compiled = compile(ENVELOPE)?;
+    let compiled = compile(DENY_RULES)?;
     Ok(PROGRAMS.get_or_init(|| compiled))
 }
 

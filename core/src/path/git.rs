@@ -1,15 +1,7 @@
-//! Git directory discovery, for the `gitdir:` sigil that `authority::grant::freeze`
-//! expands at policy freeze, and the working tree's directory chain, for the
-//! files a tool reads at every level of it.
+//! Git directory discovery for `gitdir` grant paths and working-tree walks.
 //!
-//! A `.git` *file* names its git directory in the working tree's own words, so
-//! following it asks the other direction too: the git directory must name this
-//! working tree back ([`claims`]), which is settled by walking both names and
-//! comparing the positions the walks reached, never their identities.  A
-//! pointer that does not, or cannot be read, is a [`BadPointer`]; why that is a
-//! refusal and not a wider grant, and how it is worded, is the freeze's.  Every
-//! file is read through the caller's `read`, which judges it: the freeze's
-//! reads nothing governs, the tree walk's refuses what its region refuses.
+//! A `.git` file is accepted only if the git directory claims the working tree
+//! by resolved position ([`claims`]). Files are read through the caller's `read`.
 
 use crate::path::lex::{anchor_on, fold_dots, parent_or_cwd};
 use crate::path::site::Silent;
@@ -139,9 +131,7 @@ fn not_absolute(path: &Path) -> io::Error {
 }
 
 /// A worktree's `.git` is a file whose body is `gitdir: <path>`, relative to
-/// the file's own directory when it is not absolute.  Folded through the same
-/// kernel that mints a `FrozenPath`, so what comes back can be matched
-/// against grant prefixes.
+/// the file's own directory when it is not absolute.
 fn read_pointer(
     dot_git: &Path,
     read: &mut impl FnMut(&LexicalPath) -> io::Result<String>,

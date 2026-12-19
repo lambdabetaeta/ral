@@ -6,7 +6,7 @@
 
 [[design/cbpv|Call-by-push-value]] divides terms into values, which *are*, and computations, which *do* ([[related/call-by-push-value|Levy]]). The principle says what the doing consists of.
 
-- **The effect signature has one operation, `exec`.** A bare name that no value binding or base frame declares is an open name for it, whether or not a user handler reinterprets it ([[design/name-resolution|name-resolution]]).
+- **The effect signature has one operation, `exec`.** A bare name that no value binding or argv builtin declares is an open name for it, whether or not a user handler reinterprets it ([[design/name-resolution|name-resolution]]).
 - **The rest of the language does not touch the world on its own account.** `$name` dereferences a binding; a value never runs; bindings, the prelude and most builtins compute values ([[design/builtins|builtins]]).
 - **Not every kernel call is an operation.** Structured queries (`list-dir`, `file-info`, `glob`), redirects and ral's own writes reach the kernel, but they are primitives of the shell, not open names: no handler can reinterpret them. The effect boundary is the external *process*, the `exec`/`wait` surface that defines a shell.
 - **Handlers are a layer on top.** An external is an operation whether or not any frame reinterprets it. A handler is deep, self-masking and tail-resumptive: its returned value is substituted for the operation and the body resumes exactly once. There is no first-class `resume`: ral never *reifies* the continuation ([[design/effects-handlers|effects-handlers]], [[related/handlers-of-algebraic-effects|handlers-of-algebraic-effects]]).
@@ -50,7 +50,7 @@ A *failure* `↯` is an error record that `try` can catch; a *stop* `⇑` is an 
 | path | `./build`, `/usr/bin/env` | nothing | that file, anchored at the logical cwd |
 | tilde path | `~/bin/tool` | nothing | that file under `HOME`; with no `HOME`, not found |
 
-- **The lookup order for a bare name is [[design/name-resolution|name-resolution]]'s.** `^name` and path heads skip bindings and the whole handler stack, base frames included, so `^echo` is the system's `echo`. They remain subject to the grant.
+- **The lookup order for a bare name is [[design/name-resolution|name-resolution]]'s.** `^name` and path heads skip bindings and the whole handler stack, argv builtins included, so `^echo` is the system's `echo`. They remain subject to the grant.
 - **A bundled tool wins over a host file of the same bare name**, and `^` does not change that: `^ls` is the bundled `ls`; only a path head reaches `/bin/ls`. A bundled tool is a child process like any external, so it shares an external's pipes, failures, audit and confinement ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]).
 - **A handled command is not a performance of the operation.** A named arm receives the rendered argument list and the catch-all receives the name as well ([[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]]). While the arm runs its frame is masked, so a same-name call inside it reaches the next frame or the OS. No process starts for the handled call itself, and audit records only the externals the arm runs. A handler cannot widen the head's argument gate: `ls [1, 2]` is refused even when `ls` is handled (`docs/SPEC.md` §6).
 

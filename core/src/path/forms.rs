@@ -1,15 +1,5 @@
-//! The normal-form path types the grant pipeline trusts: [`CwdPath`], what a
-//! relative spelling is read against; [`LexicalPath`] on the access side; and
-//! [`FrozenPath`] on the grant side.
-//!
-//! A [`FrozenPath`] is a spelling and nothing else: folded, shown, ordered.
-//! What it names is the walk's to say, once, when the grant is made
-//! (`GrantPath { written, real }`); no containment or resolution is asked of
-//! the spelling.  There is no `From<&str>` sugar: the constructors, [`from_surface`]
-//! and [`freeze`], keep the fold in one place.
-//!
-//! [`from_surface`]: FrozenPath::from_surface
-//! [`freeze`]: FrozenPath::freeze
+//! Path forms for anchoring ([`CwdPath`]), walking ([`LexicalPath`]), and
+//! storing a grant's spelling ([`GrantSpelling`]).
 
 use super::PathRules;
 use super::handle::EntryName;
@@ -118,7 +108,7 @@ impl Datum for CwdPath {
 }
 
 /// The spelling as it stands, not folded again.
-impl Datum for FrozenPath {
+impl Datum for GrantSpelling {
     fn encode(self) -> FOValue {
         self.surface.encode()
     }
@@ -273,24 +263,16 @@ impl LexicalPath {
     }
 }
 
-/// A frozen grant prefix: the author's spelling, in the normal form
-/// [`LexicalPath::folded`] gives.
-///
-/// That form is absolute, `.`/`..`-collapsed, and on Windows spelled with
-/// `\` wherever its head allows (`C:/a/b` is frozen as `C:\a\b`).  The
-/// derived `Ord` is by spelling, so a `BTreeSet` dedups by the string the
-/// author wrote, and the wire form is that string.
+/// A grant's path spelling. Construction folds `.` and `..` under the host's
+/// rules; wire decoding preserves the string verbatim. Ordering is by the
+/// stored string.
 #[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
-pub struct FrozenPath {
+pub struct GrantSpelling {
     surface: String,
 }
 
-impl FrozenPath {
-    /// Mint a prefix from a surface form: fold it.  Idempotent on a normal
-    /// form, such as the OS-sandbox renderer emits.
-    ///
-    /// The root is one spelling, `/`, on every host: it is the universal
-    /// prefix, and Windows has no `/` to walk (a drive's root is one drive's).
+impl GrantSpelling {
+    /// Fold the surface form. The universal prefix is stored as `/` on every host.
     pub fn from_surface(surface: &str) -> Self {
         let folded = super::lex::fold_dots_under(surface, PathRules::HOST);
         let surface = if super::lex::is_bare_root(&folded, PathRules::HOST) {
@@ -301,13 +283,11 @@ impl FrozenPath {
         Self { surface }
     }
 
-    /// [`from_surface`](Self::from_surface) for a path held natively, as a
-    /// grant is serialized as text.
+    /// Fold a native path as in [`Self::from_surface`].
     ///
     /// # Errors
-    /// The refusal to hold `path` as a grant, saying why: it is not valid
-    /// Unicode.
-    pub fn freeze(path: &Path) -> Result<Self, super::NotUtf8> {
+    /// The path is not valid Unicode.
+    pub fn from_path(path: &Path) -> Result<Self, super::NotUtf8> {
         utf8(path).map(Self::from_surface)
     }
 
@@ -323,9 +303,7 @@ impl FrozenPath {
         site!(Silent::SurfaceLift, Path::new(&self.surface))
     }
 
-    /// This spelling as the walk takes one: absolute and folded already, as
-    /// every frozen spelling is.  Never the root, which no host walks as one
-    /// spelling (Windows has no `/`).
+    /// Callers validate absoluteness and handle the universal prefix before walking.
     pub(crate) fn lexical(&self) -> LexicalPath {
         LexicalPath::from_lexed(PathBuf::from(&self.surface))
     }
@@ -351,32 +329,31 @@ impl FrozenPath {
         self.surface
     }
 
-    /// True iff this prefix is absolute; `authority::grant::freeze` rejects a
-    /// frozen entry that is not.
+    /// Whether the stored spelling is absolute under the host's rules.
     pub fn is_absolute(&self) -> bool {
         is_absolute(self.surface_path())
     }
 }
 
-impl AsRef<str> for FrozenPath {
+impl AsRef<str> for GrantSpelling {
     fn as_ref(&self) -> &str {
         &self.surface
     }
 }
 
-impl PartialEq<str> for FrozenPath {
+impl PartialEq<str> for GrantSpelling {
     fn eq(&self, other: &str) -> bool {
         self.surface == other
     }
 }
 
-impl PartialEq<&str> for FrozenPath {
+impl PartialEq<&str> for GrantSpelling {
     fn eq(&self, other: &&str) -> bool {
         self.surface == *other
     }
 }
 
-impl PartialEq<String> for FrozenPath {
+impl PartialEq<String> for GrantSpelling {
     fn eq(&self, other: &String) -> bool {
         &self.surface == other
     }
@@ -386,14 +363,14 @@ impl PartialEq<String> for FrozenPath {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     #[cfg(unix)]
-    use super::FrozenPath;
+    use super::GrantSpelling;
     #[cfg(unix)]
     use crate::authority::policy::GrantPath;
     #[cfg(unix)]
     use crate::path::{Depth, Excluded, Subject, Walked as _, utf8};
 
     #[test]
-    fn a_decoded_cwd_is_checked_and_a_frozen_path_keeps_its_spelling() {
+    fn decoding_checks_the_cwd_and_preserves_the_grant_spelling() {
         use crate::data::datum::Datum;
         use crate::fact::{DecodeCause, LexicalPathFailure};
         let error =
@@ -406,9 +383,9 @@ mod tests {
             }
         ));
         let spelled = "relative/../literal".to_owned().encode();
-        let frozen = super::FrozenPath::decode(&spelled).unwrap();
-        assert_eq!(frozen.as_str(), "relative/../literal");
-        assert_eq!(frozen.encode(), spelled);
+        let spelling = super::GrantSpelling::decode(&spelled).unwrap();
+        assert_eq!(spelling.as_str(), "relative/../literal");
+        assert_eq!(spelling.encode(), spelled);
     }
 
     /// An exclusion's walk keeps a name that is not Unicode byte-exact, so it
@@ -423,23 +400,23 @@ mod tests {
         let dir = crate::test_helper::real(tmp.path());
         let link = dir.as_path().join("dlink");
         std::os::unix::fs::symlink(dir.as_path().join("tgt"), &link).unwrap();
-        let prefix = FrozenPath::from_surface(utf8(&link).unwrap());
+        let prefix = GrantSpelling::from_surface(utf8(&link).unwrap());
         let before = GrantPath::<Excluded>::walk(prefix.clone()).unwrap();
 
         let target = dir.as_path().join(OsStr::from_bytes(b"tgt\xFF"));
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let walked = GrantPath::<Excluded>::walk(prefix).unwrap().real;
-        let holds = |excluded: &Excluded, path: &std::path::Path| {
+        let matches = |excluded: &Excluded, path: &std::path::Path| {
             let trace = crate::test_helper::trace(path);
             excluded.matches(Subject::Access(&trace), Depth::Within)
         };
 
         assert_eq!(walked.followed().real().as_path(), target);
-        assert!(holds(&walked, &target.join("child")).is_some());
+        assert!(matches(&walked, &target.join("child")).is_some());
         let lossy = dir.as_path().join("tgt\u{FFFD}");
-        assert!(holds(&walked, &lossy.join("child")).is_none());
-        assert!(holds(&before.real, &target.join("child")).is_none());
+        assert!(matches(&walked, &lossy.join("child")).is_none());
+        assert!(matches(&before.real, &target.join("child")).is_none());
     }
 
     /// The universal prefix is one separator alone, read by the rules: `\`
@@ -471,7 +448,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_backslash_mints_no_universal_authority_under_posix_rules() {
-        let prefix = FrozenPath::from_surface("\\/.");
+        let prefix = GrantSpelling::from_surface("\\/.");
         assert!(!prefix.is_root(), "{prefix:?}");
         assert_eq!(prefix.as_str(), "\\");
     }

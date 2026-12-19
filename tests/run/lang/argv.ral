@@ -27,7 +27,7 @@ cat ...$none << #'
 reads its stdin
 '#
 
-# echo is a base frame: a handler stacked on it intercepts the bare name,
+# echo is an argv builtin: a handler intercepts its bare name,
 # and the frame returns at the brace
 within [handlers: [:, echo: { |args| echo 'mocked' ...$args }]] { echo hi there }
 within [handlers: [:, echo: { |args| echo 'mocked' }]] { echo hi }

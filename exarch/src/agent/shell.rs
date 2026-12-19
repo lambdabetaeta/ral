@@ -1,13 +1,13 @@
 //! One shell call borrows the body and returns it before reading the report.
 
-use crate::agent::desk::{Call, ExarchDesk, RunHost};
 use crate::agent::digest::render;
+use crate::agent::enquiry::{AgentEnquiries, Call, RunHost};
 use crate::agent::{Agent, EngineLost};
 use crate::bus::Emitter;
 use crate::record::{AgentState, EditAuthority, Forensic, Span, Transient};
 use crate::shell_eval;
 use atomic_refcell::AtomicRefCell;
-use ral_core::carrier::{DispatchLoss, Severed};
+use ral_core::carrier::{Disconnect, DispatchLoss};
 use ral_core::process::Scope;
 use ral_core::protocol::Report;
 use std::fmt::Write;
@@ -26,9 +26,9 @@ fn finish_evaluated(mut text: String, failed: bool, turn: Option<u64>) -> Evalua
 }
 
 impl Agent {
-    /// Replace the engine `cause` severed, told as `notice` says; else the
+    /// Replace the engine `cause` disconnected, told as `notice` says; else the
     /// agent's end.
-    fn replaced(&mut self, cause: &Severed, notice: fn(&Severed) -> String) -> String {
+    fn replaced(&mut self, cause: &Disconnect, notice: fn(&Disconnect) -> String) -> String {
         match self.replace_engine(cause.clone()) {
             Ok(()) => notice(cause),
             Err(lost) => EngineLost::running(&lost, self.run_dir()).to_string(),
@@ -92,7 +92,7 @@ impl Agent {
         recorder.transient(Transient::State(AgentState::Evaluating));
         let (report, host) = self.body.lend(|loan| {
             let host = Arc::new(RunHost {
-                desk: ExarchDesk {
+                enquiries: AgentEnquiries {
                     loan: loan.clone(),
                     call,
                 },
@@ -111,7 +111,7 @@ impl Agent {
         if report.is_ok() {
             self.losses = 0;
         }
-        let audit = host.desk.call.audit();
+        let audit = host.enquiries.call.audit();
         let (text, failed) = match report {
             Ok(Report::Ran(ran)) => {
                 // The worker probe is legal only at a run boundary, i.e. now.

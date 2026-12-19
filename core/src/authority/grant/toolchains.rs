@@ -665,7 +665,7 @@ fn system_reads<'a>(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::freeze::Anchor;
+    use crate::authority::grant::freeze::PathBase;
     use crate::fact::{GrantFailure, InvalidCause, Reason, WorldRelation};
     use crate::path::{Depth, Excluded, Subject};
     use std::path::Path;
@@ -799,7 +799,7 @@ mod tests {
             panic!("a typed grant refusal");
         };
         assert_eq!(failure.operation, "grant");
-        assert_eq!(failure.located.path, [] as [crate::fact::DataStep; 0]);
+        assert_eq!(failure.located.path, [] as [crate::fact::Projection; 0]);
         assert_eq!(
             failure.located.cause,
             InvalidCause::Grant(GrantFailure::WorldSelector {
@@ -929,8 +929,8 @@ mod tests {
             allowed[0].real.real(),
             Some(&crate::test_helper::real(&target))
         );
-        let holds: Vec<_> = (excluded[0].real.holds())
-            .map(crate::path::Hold::trace)
+        let holds: Vec<_> = (excluded[0].real.evidence())
+            .map(crate::path::ExclusionEvidence::trace)
             .collect();
         let [named, linked] = &holds[..] else {
             panic!("the name and its link's target: {holds:?}");
@@ -1013,7 +1013,7 @@ mod tests {
         for &t in Toolchain::VARIANTS {
             let name = <&str>::from(t);
             assert_eq!(name.parse(), Ok(t));
-            assert_eq!(Anchor::of_tag(name), None, "{name} is a place tag");
+            assert_eq!(PathBase::of_tag(name), None, "{name} is a place tag");
             assert_ne!(name, "path");
         }
     }
@@ -1147,7 +1147,7 @@ mod tests {
                 Some(&home),
             )
             .unwrap_err();
-            let requested = crate::path::FrozenPath::from_surface(&value).shown();
+            let requested = crate::path::GrantSpelling::from_surface(&value).shown();
             assert_eq!(
                 err.context(),
                 Some(format!("RUSTUP_HOME is {value}").as_str())
@@ -1161,7 +1161,7 @@ mod tests {
                 panic!("a typed grant refusal");
             };
             assert_eq!(failure.operation, "grant");
-            assert_eq!(failure.located.path, [] as [crate::fact::DataStep; 0]);
+            assert_eq!(failure.located.path, [] as [crate::fact::Projection; 0]);
             assert_eq!(
                 failure.located.cause,
                 InvalidCause::Grant(GrantFailure::WorldSelector {

@@ -618,7 +618,7 @@ fn log_checksum_uses_original_commit_ranges_not_raw_reencoding() {
 
 #[test]
 fn log_unsealed_projection_preserves_syntax_envelope_seal_records_precedence() {
-    use ral_core::fact::{DataStep, DecodeCause, JsonShape};
+    use ral_core::fact::{DecodeCause, JsonShape, Projection};
 
     let fault = line_fault(br#"{"sum":false,"commit":[}"#);
     assert!(fault.damaged());
@@ -635,7 +635,7 @@ fn log_unsealed_projection_preserves_syntax_envelope_seal_records_precedence() {
     assert!(!fault.damaged());
     assert!(
         matches!(fault.failure(), RecordLineFailure::InvalidEnvelope(cause)
-        if cause.path == vec![DataStep::Field("sum".into())]
+        if cause.path == vec![Projection::Field("sum".into())]
         && matches!(cause.cause.as_ref(), DecodeCause::JsonShape { found: JsonShape::Bool, .. }))
     );
 
@@ -697,7 +697,7 @@ fn locus_reader_reports_typed_records_only_after_both_seals_agree() {
 fn log_encoding_failure_is_typed_latched_and_never_appended_or_published() {
     use crate::provider::Selected;
     use crate::record::{AgentId, Started};
-    use ral_core::fact::{DataStep, IoLeaf, JsonEncodeCause};
+    use ral_core::fact::{IoLeaf, JsonEncodeCause, Projection};
     use std::os::unix::ffi::OsStringExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -724,7 +724,7 @@ fn log_encoding_failure_is_typed_latched_and_never_appended_or_published() {
         selected: Selected::for_test("fixture-model"),
         log_dir: std::ffi::OsString::from_vec(vec![b'/', 0xff]).into(),
         at_unix_ms: 0,
-        grants: ral_core::protocol::SealedGrants::default(),
+        grants: ral_core::protocol::RecordedGrants::default(),
     };
     let failure = log
         .append(NonEmpty::one(Record::Control(Control::SessionStarted(
@@ -741,11 +741,11 @@ fn log_encoding_failure_is_typed_latched_and_never_appended_or_published() {
     assert_eq!(
         cause.path,
         vec![
-            DataStep::Field("records".into()),
-            DataStep::Index(0u64.into()),
-            DataStep::Payload("Control".into()),
-            DataStep::Payload("session_started".into()),
-            DataStep::Field("log_dir".into())
+            Projection::Field("records".into()),
+            Projection::Index(0u64.into()),
+            Projection::Payload("Control".into()),
+            Projection::Payload("session_started".into()),
+            Projection::Field("log_dir".into())
         ]
     );
     assert!(matches!(cause.cause, JsonEncodeCause::NonUnicodePath(_)));

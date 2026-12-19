@@ -187,7 +187,7 @@ fn short_name(path: &Path) -> Option<PathBuf> {
 }
 
 /// M4b: a *file* reached by its short alias locates at its long name, so
-/// a deny frozen on the long name meets it.
+/// an exclusion resolved on the long name matches it.
 #[test]
 fn a_file_reached_by_its_short_alias_locates_at_its_long_name() {
     let tmp = tempfile::tempdir().unwrap();
@@ -222,7 +222,7 @@ fn an_identity_is_the_file_id_of_the_handle() {
     let dir = entered(tmp.path());
     for entry in dir.read_dir().unwrap() {
         let name = entry.name().as_os_str().to_owned();
-        assert_eq!(entry.seen().unwrap().id, ids(&name.to_string_lossy()));
+        assert_eq!(entry.stat().unwrap().id, ids(&name.to_string_lossy()));
     }
 }
 
@@ -245,12 +245,12 @@ fn a_reopened_directory_is_the_held_object_after_its_name_is_replaced() {
 
     let reopened = host::reopen_shared(&handle, READ_CONTROL | FILE_READ_ATTRIBUTES).unwrap();
     assert_eq!(ObjectId::of(&reopened).unwrap(), id);
-    assert_eq!(host::seen(&reopened).unwrap().stat.kind, Kind::Dir);
+    assert_eq!(host::stat(&reopened).unwrap().stat.kind, Kind::Dir);
     assert_ne!(ObjectId::of(&attributes_of(&original)).unwrap(), id);
     let listed: Vec<_> = host::list(&reopened)
         .unwrap()
-        .map(|(entry, seen)| {
-            assert_eq!(seen.unwrap().stat.kind, Kind::File);
+        .map(|(entry, stat)| {
+            assert_eq!(stat.unwrap().stat.kind, Kind::File);
             entry
         })
         .collect();
@@ -312,7 +312,7 @@ fn a_listing_uses_the_handles_64_bit_identity_on_a_volume_without_128_bit_ids() 
     let mut listed = 0;
     for entry in dir.read_dir().unwrap() {
         let file = attributes_of(&at(&entry.name().as_os_str().to_string_lossy()));
-        assert_eq!(entry.seen().unwrap().id, ObjectId::of(&file).unwrap());
+        assert_eq!(entry.stat().unwrap().id, ObjectId::of(&file).unwrap());
         listed += 1;
     }
     assert_eq!(listed, 2);
@@ -343,7 +343,7 @@ fn a_directory_step_holds_by_traverse_and_a_leaf_step_by_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir(tmp.path().join("d")).unwrap();
     let parent = entered(tmp.path());
-    let step = |sharing| host::step(&parent.node.held, &name("d"), sharing).map(|_| ());
+    let step = |sharing| host::step(&parent.node.directory, &name("d"), sharing).map(|_| ());
 
     let deleter = std::fs::OpenOptions::new()
         .access_mode(DELETE)
@@ -467,7 +467,7 @@ fn streaming_an_existing_file_keeps_metadata_access_and_append_semantics() {
         std::fs::write(&path, b"12345").unwrap();
         let mut streamed = walked(&path).open_streaming(mode).unwrap();
         assert!(!streamed.created());
-        assert_eq!(host::seen(streamed.file()).unwrap().stat.len, 5);
+        assert_eq!(host::stat(streamed.file()).unwrap().stat.len, 5);
         let expected = match mode {
             Streaming::Append => "12345x",
             Streaming::Truncate => {
@@ -569,17 +569,17 @@ fn a_component_renamed_is_adopted_and_one_moved_is_refused() {
     std::fs::create_dir(tmp.path().join("e")).unwrap();
     std::fs::write(tmp.path().join("d/old"), b"x").unwrap();
     let parent = entered(&tmp.path().join("d"));
-    let child = host::step(&parent.node.held, &name("old"), Sharing::Leaf).unwrap();
+    let child = host::step(&parent.node.directory, &name("old"), Sharing::Leaf).unwrap();
     let file = child.handle.as_ref().unwrap();
     let volume = child.step.id.volume;
 
     std::fs::rename(tmp.path().join("d/old"), tmp.path().join("d/new")).unwrap();
     let (stored, _) =
-        host::stored_name(&parent.node.held.info, &name("old"), file, volume).unwrap();
+        host::stored_name(&parent.node.directory.info, &name("old"), file, volume).unwrap();
     assert_eq!(stored, name("new"));
 
     std::fs::rename(tmp.path().join("d/new"), tmp.path().join("e/new")).unwrap();
-    let err = host::stored_name(&parent.node.held.info, &name("new"), file, volume)
+    let err = host::stored_name(&parent.node.directory.info, &name("new"), file, volume)
         .map(|_| ())
         .unwrap_err();
     assert!(matches!(

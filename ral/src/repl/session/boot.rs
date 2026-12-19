@@ -20,9 +20,9 @@ use crate::protocol::rc::{RcSettings, Surface};
 ///
 /// Unix disposition table:
 /// - SIGINT  → `Interrupt` (no-op when idle; raises the foreground interrupt)
-/// - SIGQUIT → `Abort` (Ctrl+\ ends the durable root with `Aborted` — reaping
+/// - SIGQUIT → `Abort` (Ctrl+\ ends the session scope with `Aborted` — reaping
 ///   the foreground run and every worker — instead of core-dumping)
-/// - SIGTERM/SIGHUP → `Shutdown` (ends the durable root with `Terminated`;
+/// - SIGTERM/SIGHUP → `Shutdown` (ends the session scope with `Terminated`;
 ///   the third delivery force-exits via the escalation ladder)
 /// - SIGTSTP → `Ignore`  (the shell never suspends; a stop is answered with
 ///   `SIGCONT` by the reaper)
@@ -60,7 +60,7 @@ pub(super) fn setup_signals() -> std::io::Result<TerminalClaim> {
         // commands, and a cancel of the foreground scope — whence the
         // pipeline's own teardown — during a run.
         install(libc::SIGINT, Disposition::Interrupt)?;
-        // Ctrl-\ ends the durable root — the reap-everything gesture.
+        // Ctrl-\ ends the session scope — the reap-everything gesture.
         install(libc::SIGQUIT, Disposition::Abort)?;
         install(libc::SIGTERM, Disposition::Shutdown)?;
         install(libc::SIGHUP, Disposition::Shutdown)?;

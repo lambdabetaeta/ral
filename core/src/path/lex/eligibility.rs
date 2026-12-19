@@ -31,8 +31,7 @@ pub enum AbsolutePathRefusal {
     NtObject,
     Driveless,
     DriveRelative,
-    /// Relative under both platforms' rules, or (in `authority::grant::freeze::host_absolute`) a held
-    /// path whose head is live only on the other platform.
+    /// Relative on both platforms, or a native path absolute only on the other platform.
     ForeignOrRelative,
 }
 

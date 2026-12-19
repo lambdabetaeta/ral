@@ -43,7 +43,7 @@ pub(super) fn stage_stdin(
     Ok(Source::Reader(reader.interruptible(scope.clone())))
 }
 
-pub(super) struct LaunchCx<'a> {
+pub(super) struct PipelineLaunch<'a> {
     pub(super) mooring: &'a Mooring,
     pub(super) shell: &'a mut Shell,
     /// The pipeline node's own lexical environment — a thread stage's captured
@@ -55,15 +55,12 @@ pub(super) struct LaunchCx<'a> {
     pub(super) input: TerminalInput,
 }
 
-/// Dispatch one stage per its resolve-time [`StageLaunch`], which a direct
-/// stage's command leaves by value: nothing holds the program after it launches.
-/// Each launch consumes its route: an edge's writer goes to the process or
-/// thread, its hold returns to the stage's handle.
+/// The stage takes its pipe writer; its handle keeps the read end.
 pub(super) fn spawn_stage(
     stage: &Arc<crate::ir::Comp>,
     launch: StageLaunch,
     (stdin, stdout): (ByteIn, ByteOut),
-    cx: &mut LaunchCx<'_>,
+    pipeline: &mut PipelineLaunch<'_>,
     slot: Slot,
 ) -> Result<StageHandle, StartFailure> {
     let name = match &stage.item {
@@ -73,36 +70,36 @@ pub(super) fn spawn_stage(
     let span = stage.span;
     let (kind, held) = match launch {
         StageLaunch::Direct { command, args } => {
-            launch_external_stage_direct(command, &args, span, stdin, stdout, cx, &slot)
+            launch_external_stage(command, &args, span, stdin, stdout, pipeline, &slot)
                 .map(|(stage, held)| (StageKind::External(stage), held))
         }
-        StageLaunch::Thread => launch_thread_stage(stage, stdin, stdout, cx, slot.clone())
+        StageLaunch::Thread => launch_thread_stage(stage, stdin, stdout, pipeline, slot.clone())
             .map(|(stage, held)| (StageKind::Thread(stage), held))
             .map_err(StartFailure::from),
     }
     .map_err(|mut failure| {
-        failure.reason = Box::new(failure.reason.locate(&name, span, cx.shell));
+        failure.reason = Box::new(failure.reason.locate(&name, span, pipeline.shell));
         failure
     })?;
     Ok(StageHandle::new(kind, held, slot))
 }
 
-/// Spawn an external stage with no thread hosting it.
-fn launch_external_stage_direct(
+fn launch_external_stage(
     command: Command<Request>,
     args: &[Value],
     span: Option<Span>,
     stdin: ByteIn,
     stdout: ByteOut,
-    cx: &mut LaunchCx<'_>,
+    pipeline: &mut PipelineLaunch<'_>,
     slot: &Slot,
 ) -> Result<(LiveExternal, Option<HeldEdge>), StartFailure> {
-    let mooring = cx.mooring;
-    let group = cx.group;
-    let input = cx.input;
-    cx.shell.at_site(command.shown.clone(), span, |shell| {
+    let mooring = pipeline.mooring;
+    let group = pipeline.group;
+    let input = pipeline.input;
+    let shell = &mut *pipeline.shell;
+    shell.at_site(command.shown.clone(), span, |shell| {
         let command = command
-            .lookup(&shell.context.grants, shell.baseline())
+            .lookup(&shell.dynamic_env.grants, shell.baseline())
             .admit(mooring, shell)?;
         let record = CommandRecord::begin(&command, args, CommandOrigin::External, mooring, shell);
         let launched = (|| -> Result<_, StartFailure> {
@@ -135,11 +132,11 @@ fn launch_external_stage_direct(
         match launched {
             Ok((started, held)) => {
                 let frame = StageFrame {
-                    prov: shell.local.audit.call_site().clone(),
+                    provenance: shell.local.audit.call_site().clone(),
                     record,
                 };
-                let payload = started.spawned.group.enveloped().cloned();
-                let (stage, _joined) = started.register(slot, payload, Some(Box::new(frame)));
+                let payload = started.spawned.group.wrapped_payload().cloned();
+                let (stage, _terminal) = started.register(slot, payload, Some(Box::new(frame)));
                 Ok((stage, held))
             }
             Err(broke) => {

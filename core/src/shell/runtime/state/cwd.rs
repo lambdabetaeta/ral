@@ -1,10 +1,4 @@
-//! Logical working directory and path-resolution verbs.
-//!
-//! `cd` moves the shell-owned [`CwdPath`] on `context.cwd`, never the process cwd:
-//! that one is OS-global, and a worker (`spawn`, `watch`) or a pipeline
-//! stage would see a sibling's `cd` as a sudden reorder.  Children still land right —
-//! `apply_env` in `core/src/shell/exec/command.rs` passes [`Shell::cwd`]
-//! as `Command::current_dir` and exports it as `PWD`.
+//! Working-directory changes apply to the shell, not its host process.
 
 use super::Shell;
 use crate::fact::{InvalidCause, IoOperation};
@@ -13,30 +7,30 @@ use crate::shell::runtime::Error;
 use std::path::PathBuf;
 
 impl Shell {
-    /// The logical cwd, [`Context::launch_cwd`](super::Context::launch_cwd).
+    /// The logical cwd, [`DynamicEnv::launch_cwd`](super::DynamicEnv::launch_cwd).
     ///
     /// Every path-resolving builtin routes through here, so a `within` scope or
     /// a prior `cd` binds the whole interpreter, not just spawned children.
     pub fn cwd(&self) -> PathBuf {
-        self.context.launch_cwd()
+        self.dynamic_env.launch_cwd()
     }
 
     /// State the logical cwd outright, overriding the one the shell was
     /// constructed at, for a host that never `chdir`s the process.
     pub fn seed_cwd(&mut self, cwd: CwdPath) {
-        self.context.cwd = cwd;
+        self.dynamic_env.cwd = cwd;
     }
 
     /// `within [dir: …]`'s entry: the cell becomes `dir`, and the prior cell
     /// comes back for [`Self::restore_cwd`].  Not a `cd`, so no `chdir`
     /// authority is asked.
     pub(crate) fn enter_cwd(&mut self, dir: CwdPath) -> CwdPath {
-        std::mem::replace(&mut self.context.cwd, dir)
+        std::mem::replace(&mut self.dynamic_env.cwd, dir)
     }
 
     /// Put back a cell [`Self::enter_cwd`] saved, undoing every `cd` since.
     pub(crate) fn restore_cwd(&mut self, saved: CwdPath) {
-        self.context.cwd = saved;
+        self.dynamic_env.cwd = saved;
     }
 
     /// Move the cwd to the directory `target` names, resolved as every path
@@ -52,7 +46,7 @@ impl Shell {
         let dir = self.locate_for::<Reading, Dir>(IoOperation::Chdir, &resolved)?;
         let cwd = CwdPath::new(dir.real().as_path().to_path_buf())
             .map_err(|e| Error::invalid("cd", InvalidCause::Path((&e).into())))?;
-        self.context.cwd = cwd;
+        self.dynamic_env.cwd = cwd;
         Ok(())
     }
 
@@ -60,13 +54,13 @@ impl Shell {
     /// [`crate::path::LexicalPath`] that the fs guards consume directly; a
     /// caller that opens the file takes `.into_inner()` / `.as_path()`.
     pub fn resolve(&self, path: &str) -> crate::path::LexicalPath {
-        self.context.resolver().resolve(path)
+        self.dynamic_env.resolver().resolve(path)
     }
 
     /// [`Self::resolve`] for a path the host already holds, taken as it is:
     /// see [`crate::path::Resolver::anchor`].
     pub fn anchor(&self, path: &std::path::Path) -> crate::path::LexicalPath {
-        self.context.resolver().anchor(path)
+        self.dynamic_env.resolver().anchor(path)
     }
 }
 
@@ -74,7 +68,7 @@ impl Shell {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::freeze::Place;
+    use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::value::{FsTable, Grant};
     use crate::fact::{IoKind, IoLeaf, IoSubject, Observed, Reason, Resource};
     use crate::path::utf8;
@@ -82,7 +76,7 @@ mod tests {
     use crate::test_helper::{layer, real};
     use crate::text::quote_native;
 
-    fn place(path: &std::path::Path) -> Place {
+    fn place(path: &std::path::Path) -> WrittenPath {
         crate::test_helper::absolute(utf8(path).unwrap())
     }
 

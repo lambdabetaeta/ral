@@ -2,7 +2,7 @@
 
 use desktop::{Product, RuntimeMode, Runtimes, StartOptions, TerritoryPolicy};
 use exarch::app::EXARCH;
-use exarch::policy::Base;
+use exarch::policy::Profile;
 use exarch::prompt::EditScheme;
 use exarch::provider::identity::Login;
 use ral_core::io::terminal::TerminalState;
@@ -24,26 +24,26 @@ pub const PRODUCT: Product = Product {
         default: RuntimeMode::Host,
     },
     profiles: &[
-        Base::Reasonable,
-        Base::EditOnly,
-        Base::ReadOnly,
-        Base::Minimal,
-        Base::Confined,
-        Base::Dangerous,
+        Profile::Reasonable,
+        Profile::EditOnly,
+        Profile::ReadOnly,
+        Profile::Minimal,
+        Profile::Confined,
+        Profile::Dangerous,
     ],
     logins: &Login::ALL,
-    vm_ceiling: |opts| exarch::policy::base_value(base(*opts)?).map_err(|e| e.to_string()),
-    net_policy: |opts| exarch::net_policy::for_base(base(*opts)?),
+    vm_ceiling: |opts| exarch::policy::profile_grant(profile(*opts)?).map_err(|e| e.to_string()),
+    net_policy: |opts| exarch::net_policy::for_profile(profile(*opts)?),
     vm_prompt: |opts, shared| {
         let host_paths: Vec<PathBuf> = shared.values().map(|s| s.folder.clone()).collect();
-        exarch::prompt::assemble_guest(&[], &host_paths, true, EditScheme::Hash, base(*opts)?)
+        exarch::prompt::assemble_guest(&[], &host_paths, true, EditScheme::Hash, profile(*opts)?)
     },
     host_workspace: |opts, shared, scratch| {
         let folders: Vec<(PathBuf, bool)> = shared
             .values()
             .map(|s| (s.folder.clone(), s.read_only))
             .collect();
-        exarch::policy::for_workspace(base(*opts)?, &folders, scratch).map_err(|e| e.to_string())
+        exarch::policy::for_workspace(profile(*opts)?, &folders, scratch).map_err(|e| e.to_string())
     },
     host_prompt: |_, shared, grants, cwd| {
         let floor = ral_core::Runtime::bare(TerminalState::default()).map_err(|e| {
@@ -72,7 +72,7 @@ pub fn product() -> &'static Product {
 }
 
 /// The profile `opts` runs under: options reach a product normalized, so it is always chosen.
-fn base(opts: StartOptions) -> Result<Base, String> {
+fn profile(opts: StartOptions) -> Result<Profile, String> {
     opts.profile.ok_or_else(|| {
         "exarch-gui was handed start options without a capability profile; \
          desktop must normalize them before a session starts"
@@ -118,14 +118,14 @@ mod tests {
                 assert!((p.vm_ceiling)(&opts).is_ok(), "vm_ceiling failed for {id}");
 
                 let net = (p.net_policy)(&opts).expect("net_policy succeeds");
-                if id == Base::Confined {
+                if id == Profile::Confined {
                     assert!(net.hosts.is_empty());
                     assert!(!net.search);
                 }
 
                 let (grants, cwd) =
                     (p.host_workspace)(&opts, &shared, &scratch).expect("host_workspace succeeds");
-                if id != Base::Dangerous {
+                if id != Profile::Dangerous {
                     assert!(
                         !grants.permits(Flag::Shell(ShellVerb::Detach)),
                         "{id} must withhold Detach in host workspace"
@@ -135,14 +135,14 @@ mod tests {
                         "{id} must keep credential isolation"
                     );
                 }
-                if id == Base::Confined {
+                if id == Profile::Confined {
                     assert_eq!(grants.net(), Some(Net::Offline));
                 }
                 let trace = ral_core::test_helper::trace(repo.join("file.rs"));
                 assert!(grants.admits_fs(runtime_floor.baseline(), FsOp::Read, &trace));
                 assert_eq!(
                     grants.admits_fs(runtime_floor.baseline(), FsOp::Write, &trace),
-                    id != Base::ReadOnly,
+                    id != Profile::ReadOnly,
                     "{id} write expectation mismatch"
                 );
 

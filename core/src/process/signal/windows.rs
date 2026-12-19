@@ -50,7 +50,7 @@ pub(crate) const KILL: Signal = Signal::new(crate::process::outcome::KILL_EXIT_C
 
 /// Ctrl-Break, named by the death it leaves, opens every graceful teardown:
 /// an owned group is the only address that takes it.
-pub(crate) fn grace_signal(cause: CancelCause) -> Option<Signal> {
+pub(crate) fn signal_before_kill(cause: CancelCause) -> Option<Signal> {
     match cause {
         CancelCause::Interrupted
         | CancelCause::Cancelled
@@ -60,14 +60,12 @@ pub(crate) fn grace_signal(cause: CancelCause) -> Option<Signal> {
     }
 }
 
-/// Every console process hears Ctrl-C itself, including ral: a tenant's death
-/// reports no key that ral has not already heard. Unlike Unix, this is not
-/// the inverse of `gesture_signal`.
-pub(crate) fn gesture(_signal: Signal) -> Option<CancelCause> {
+/// The console delivers Ctrl-C to ral directly.
+pub(crate) fn terminal_cancel_cause(_signal: Signal) -> Option<CancelCause> {
     None
 }
 
 /// The death status a console's Ctrl-C leaves, standing for the interrupt.
-pub(crate) fn gesture_signal(cause: CancelCause) -> Option<Signal> {
+pub(crate) fn terminal_cancel_signal(cause: CancelCause) -> Option<Signal> {
     (cause == CancelCause::Interrupted).then_some(CONSOLE_EVENT)
 }

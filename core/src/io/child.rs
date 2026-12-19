@@ -161,26 +161,25 @@ const CHUNK: usize = 8 * 1024;
 
 impl PendingDrain {
     #[cfg(target_os = "linux")]
-    fn start(self, scope: Scope) -> io::Result<Running> {
+    fn start(self, scope: Scope) -> io::Result<DrainThread> {
         let cut = Arc::new(rustix::event::eventfd(0, EventfdFlags::CLOEXEC)?);
         let (answer, held) = mpsc::channel();
         let ours = Arc::clone(&cut);
         std::thread::Builder::new()
             .spawn(move || self.run(scope, ours, answer))
-            .map(|thread| Running { thread, cut, held })
+            .map(|thread| DrainThread { thread, cut, held })
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn start(self, scope: Scope) -> io::Result<Running> {
+    fn start(self, scope: Scope) -> io::Result<DrainThread> {
         std::thread::Builder::new()
             .spawn(move || self.run(&scope))
-            .map(|thread| Running { thread })
+            .map(|thread| DrainThread { thread })
     }
 
-    /// Drain until EOF or the cut. At the cut, deliver exactly what the pipe
-    /// holds, flush watch tails, let the sink go, and answer with the stream
-    /// if a writer still holds it. Then discard to EOF, holding nothing else:
-    /// closing the pipe under a remnant would kill it with `EPIPE`.
+    /// At the cut, flush buffered output and release the sink before reporting
+    /// which stream is still open. Discard later writes so surviving processes
+    /// don't receive EPIPE.
     #[cfg(target_os = "linux")]
     fn run(self, scope: Scope, cut: Arc<OwnedFd>, answer: mpsc::Sender<StandardStream>) {
         let Self {
@@ -215,9 +214,8 @@ impl PendingDrain {
     }
 }
 
-/// Carry one read to the sink: `false` at EOF or on a failed read. A failed
-/// or stopped write is not fatal: closing the pipe under the child would
-/// change its ending.
+/// End on EOF or a failed read. Keep draining after sink errors so the
+/// child's ending is unaffected.
 fn carry(reader: &mut impl Read, sink: &mut Sink, scope: &Scope, buf: &mut [u8]) -> bool {
     match reader.read(buf) {
         Ok(0) => false,
@@ -259,8 +257,8 @@ fn deliver_cut(
     buf: &mut [u8],
 ) -> bool {
     let held = !hung_up(reader);
-    let mut owed = reader.take(rustix::io::ioctl_fionread(reader).unwrap_or(0));
-    while carry(&mut owed, sink, scope, buf) {}
+    let mut buffered = reader.take(rustix::io::ioctl_fionread(reader).unwrap_or(0));
+    while carry(&mut buffered, sink, scope, buf) {}
     held
 }
 
@@ -279,18 +277,14 @@ fn hung_up(reader: &os_pipe::PipeReader) -> bool {
     }
 }
 
-/// Running drains. Ordinary settlement joins them after owner teardown and
-/// before reporting success or failure, including a failed start; an adopted
-/// command's settlement hands them off instead.
-/// Dropping stays non-blocking for unwinding: it detaches rather than waiting
-/// for descendants that may still hold a pipe.
+/// Drain threads detach on drop because descendants may still hold the pipes.
 #[derive(Debug, Default)]
-pub(crate) struct Drains(Vec<Running>);
+pub(crate) struct Drains(Vec<DrainThread>);
 
 /// A drain's thread; on Linux also the eventfd that cuts it and the channel
 /// on which it answers the cut.
 #[derive(Debug)]
-struct Running {
+struct DrainThread {
     thread: JoinHandle<()>,
     #[cfg(target_os = "linux")]
     cut: Arc<OwnedFd>,
@@ -320,9 +314,7 @@ impl Drains {
         }
     }
 
-    /// Deliver what each pipe holds now, then discard to EOF holding no sink.
-    /// Returns the streams still open at the cut. Waits for each drain's
-    /// delivery, never for EOF: a remnant's discarding drain ends on its own.
+    /// Cut delivery to the sinks and return the streams still open at the cut.
     #[cfg(target_os = "linux")]
     pub(crate) fn hand_off(self) -> Vec<StandardStream> {
         for drain in &self.0 {

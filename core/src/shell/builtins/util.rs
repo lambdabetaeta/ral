@@ -246,7 +246,7 @@ mod stdin_tests {
 
     #[test]
     fn stdin_lines_propagates_cancellation_instead_of_eof() {
-        use crate::process::{CancelCause, DurableRoot, Scope};
+        use crate::process::{CancelCause, Scope, SessionScope};
         use crate::shell::runtime::{Break, Escape, Stop};
 
         for source in [
@@ -256,7 +256,7 @@ mod stdin_tests {
             ),
         ] {
             let mut shell = crate::test_helper::core_shell();
-            let scope = DurableRoot::default().child();
+            let scope = SessionScope::default().child();
             scope.cancel(CancelCause::Interrupted);
             shell.scope = Scope::clone(&scope);
             shell.io.stdin = source;
@@ -277,7 +277,7 @@ mod stdin_tests {
     #[cfg(unix)]
     #[test]
     fn stdin_lines_stops_mid_stream_cancellation_without_yielding_partial_line() {
-        use crate::process::{CancelCause, DurableRoot, Scope};
+        use crate::process::{CancelCause, Scope, SessionScope};
         use crate::shell::runtime::{Break, Escape, Stop};
         use std::io::Write;
         use std::time::{Duration, Instant};
@@ -286,7 +286,7 @@ mod stdin_tests {
         w.write_all(b"first\npartial").expect("write");
 
         let mut shell = crate::test_helper::core_shell();
-        let scope = DurableRoot::default().child();
+        let scope = SessionScope::default().child();
         shell.scope = Scope::clone(&scope);
         shell.io.stdin = Source::Reader(crate::io::SourceReader::pipe(r));
 

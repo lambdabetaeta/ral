@@ -7,7 +7,7 @@ use crate::agent::testkit::*;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::Voice;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
-use ral_core::process::DurableRoot;
+use ral_core::process::SessionScope;
 use ral_core::shell::runtime::{Mooring, Settled};
 use ral_core::ty::{Binders, Ty};
 use ral_core::typecheck::builtins::{pure, thunk};
@@ -58,7 +58,7 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
         Ok(())
     });
     let (emit, _) = crate::bus::dummy_emitter();
-    let result = session.ral(&DurableRoot::default().child(), &command, 5, &emit);
+    let result = session.ral(&SessionScope::default().child(), &command, 5, &emit);
     assert!(!result.failed, "{}", result.text);
     recorder.assert_synced_through(call.locus().seq().commit());
     assert_eq!(dir.read("certified").unwrap(), b"dispatched");
@@ -82,7 +82,7 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
         );
         Err(std::io::Error::other("dispatch sync failed"))
     });
-    let result = session.ral(&DurableRoot::default().child(), &command, 5, &emit);
+    let result = session.ral(&SessionScope::default().child(), &command, 5, &emit);
     assert!(result.failed);
     assert!(result.text.contains("dispatch sync failed"));
     assert!(
@@ -114,7 +114,7 @@ fn let_bound_context_read_does_not_echo_the_transcript() {
     let emit = Emitter::new(tx, session.id());
     let result = session
         .ral(
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             "let ctx = exarch-transcript `read [turns: [1, 2]]",
             5,
             &emit,
@@ -166,7 +166,7 @@ fn worker_panic_preserves_completed_bindings_and_clean_context() {
     let provider = scripted("test-model", Script::new().then(Reply::text("ok")));
     set_provider(&mut session, provider);
     let outcome = session.deliberate(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         Prompt::human("continue".into()),
         &emit,
     );
@@ -191,7 +191,7 @@ fn large_binding_install_warns_on_its_own_run_stderr() {
     let emit = Emitter::new(tx, session.id());
     let result = session
         .ral(
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             "let large_binding_x = 'well over eight bytes long'",
             5,
             &emit,
@@ -201,7 +201,7 @@ fn large_binding_install_warns_on_its_own_run_stderr() {
     let (tx2, _rx2) = crate::bus::channel();
     let emit2 = Emitter::new(tx2, session.id());
     let result2 = session
-        .ral(&DurableRoot::default().child(), "return 1", 5, &emit2)
+        .ral(&SessionScope::default().child(), "return 1", 5, &emit2)
         .text;
     assert!(!result2.contains("large binding"));
 }
@@ -214,7 +214,7 @@ fn a_non_zero_exit_carries_the_audit_of_what_already_stands() {
     let emit = Emitter::new(tx, session.id());
     let result = session
         .ral(
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             "exarch-agents `reply 'the work stands'\n/bin/sh -c 'exit 3'",
             10,
             &emit,
@@ -237,7 +237,7 @@ fn the_wall_names_the_workers_that_survived_it() {
     let emit = Emitter::new(tx, session.id());
     let result = session
         .ral(
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             "let sleeper = spawn \"sleeper\" { /bin/sleep 20 }\n/bin/sleep 20",
             2,
             &emit,
@@ -264,7 +264,7 @@ fn panic_after_prune_does_not_resurrect_binding() {
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
     for command in ["let panic_prune_x = 1", "let _spin1 = 0", "let _spin2 = 0"] {
-        session.ral(&DurableRoot::default().child(), command, 5, &emit);
+        session.ral(&SessionScope::default().child(), command, 5, &emit);
     }
     assert!(!scope_has(&mut session, "panic_prune_x"));
     set_provider(
@@ -305,7 +305,7 @@ fn boot_names_survive_past_the_idle_bound() {
         .expect("boot seeds at least one binding");
     for _ in 0..(shell_eval::BINDING_IDLE_CALLS + 5) {
         session.ral(
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             "let _boot_spin = 0",
             5,
             &emit,
@@ -318,17 +318,17 @@ fn boot_names_survive_past_the_idle_bound() {
 }
 
 #[test]
-fn pre_dispatch_severance_answers_replaced_before_run_without_partial_effects() {
+fn pre_dispatch_disconnect_answers_replaced_before_run_without_partial_effects() {
     let mut session = Agent::for_test("system").unwrap();
     let (emit, _rx) = crate::bus::dummy_emitter();
     session
         .engine()
         .transport()
-        .sever(ral_core::carrier::Severed::Closed(
+        .disconnect(ral_core::carrier::Disconnect::Closed(
             ral_core::fact::ConnectionClosed::TransportDropped,
         ));
 
-    let evaluated = session.ral(&DurableRoot::default().child(), "$[1 + 1]", 5, &emit);
+    let evaluated = session.ral(&SessionScope::default().child(), "$[1 + 1]", 5, &emit);
     let text = &evaluated.text;
     assert!(evaluated.failed && text.contains("did not run"), "{text}");
     assert!(!text.contains("Partial effects"), "{text}");
@@ -336,20 +336,20 @@ fn pre_dispatch_severance_answers_replaced_before_run_without_partial_effects() 
 }
 
 #[test]
-fn post_ran_worker_probe_severance_preserves_output_and_appends_replacement_notice() {
-    use ral_core::carrier::{IdentityTransport, Severed, Transport as _};
+fn post_ran_worker_probe_disconnect_preserves_output_and_appends_replacement_notice() {
+    use ral_core::carrier::{Disconnect, IdentityTransport, Transport as _};
     use std::sync::{Arc, Mutex};
 
     let engine: Arc<Mutex<Option<Arc<IdentityTransport>>>> = Arc::default();
-    let severs = Arc::clone(&engine);
+    let disconnects = Arc::clone(&engine);
     let builtins: Arc<[BuiltinEntry]> = Arc::new([BuiltinEntry::new(
-        Cow::Borrowed("test-sever-after-value"),
+        Cow::Borrowed("test-disconnect-after-value"),
         |_| thunk(pure(Ty::string())),
-        "test-only: sever the engine, then return a value.",
+        "test-only: disconnect the engine, then return a value.",
         BuiltinBody::Captured(Arc::new(move |_, _, _| {
-            let transport = severs.lock().unwrap().take();
+            let transport = disconnects.lock().unwrap().take();
             if let Some(transport) = transport {
-                transport.sever(Severed::Closed(
+                transport.disconnect(Disconnect::Closed(
                     ral_core::fact::ConnectionClosed::TransportDropped,
                 ));
             }
@@ -361,8 +361,8 @@ fn post_ran_worker_probe_severance_preserves_output_and_appends_replacement_noti
     let (emit, _rx) = crate::bus::dummy_emitter();
 
     let evaluated = session.ral(
-        &DurableRoot::default().child(),
-        "test-sever-after-value",
+        &SessionScope::default().child(),
+        "test-disconnect-after-value",
         5,
         &emit,
     );

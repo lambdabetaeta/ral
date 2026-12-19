@@ -32,22 +32,22 @@ impl AgentInfo {
     }
 }
 pub(crate) fn listing(reader: &AgentHandle, fleet: &Fleet) -> Vec<AgentInfo> {
-    let founder = reader.founder().id();
+    let root = reader.root().id();
     fleet
         .registry
         .live()
         .iter()
-        .filter(|node| node.founder().id() == founder)
+        .filter(|node| node.root().id() == root)
         .filter_map(AgentInfo::of)
         .collect()
 }
 pub(crate) fn summary(reader: &AgentHandle, fleet: &Fleet) -> Summary {
-    let founder = reader.founder().id();
+    let root = reader.root().id();
     let counted: Vec<_> = fleet
         .registry
         .live()
         .into_iter()
-        .filter(|node| node.founder().id() == founder)
+        .filter(|node| node.root().id() == root)
         .filter_map(|node| {
             let status = node.status().ok()?;
             Some((node, status))

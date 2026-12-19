@@ -1,6 +1,6 @@
 ---
-generated_at_commit: a31af0f9
-generated_at_date: 2026-12-18
+generated_at_commit: e7f8f874
+generated_at_date: 2026-12-19
 covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 ---
 
@@ -25,14 +25,14 @@ covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 ## Pipelines (`pipeline.rs`, `pipeline/`)
 
 - `pipeline.rs` — `PipeNode::run` resolves the plan, prepares or joins the group, launches each stage onto the collector, rolls back a part-way failed launch, then joins.
-- `pipeline/resolve.rs` — `StageLaunch`, each stage's launch decision (`Direct` external or `Thread`), frozen once ([[decisions/260902_stages-are-threads|stages-are-threads]]).
+- `pipeline/resolve.rs` — `StageLaunch`, the selected launch for each stage (`Direct` external or `Thread`) ([[decisions/260902_stages-are-threads|stages-are-threads]]).
 - `pipeline/route.rs` — `open_stage_routes` allocates the interior byte pipes from stage position alone; `HeldEdge` is the parent's duplicate of a read end.
-- `pipeline/launch.rs` — wires one stage's endpoints and starts it (`LaunchCx`).
+- `pipeline/launch.rs` — `PipelineLaunch` supplies the shared inputs to `spawn_stage`.
 - `pipeline/thread.rs` — `launch_thread_stage` and `ThreadStage`.
 - `pipeline/stage.rs` — `StageHandle` over `External` or `Thread` stages: `cancel`, `cut`, `listen`.
 - `pipeline/group.rs` — `PipelineGroup` is `Owns(AnchorProcess)` or `Joins(Membership)`.
 - `pipeline/anchor.rs` — the `--ral-pipeline-anchor` child that holds the group's pgid open.
 - `pipeline/sentinel.rs` — the collector's reader on an interior edge, which hears the dead write ([[invariants/a-dead-reader-is-felt-at-the-write|a-dead-reader-is-felt-at-the-write]]).
-- `pipeline/collect.rs`, `pipeline/collect/` — `CollectState`: one event channel, the pure `step` fold, `cancel_all`, `fold`; `Started::register` files an external, lone or staged, with the reaper and hands back its launch's terminal hold ([[internals/pipeline-collector|pipeline-collector]], [[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]], [[invariants/a-collector-forgives-only-what-it-caused|a-collector-forgives-only-what-it-caused]]).
+- `pipeline/collect.rs`, `pipeline/collect/` — `CollectState`: one event channel, the pure `step` fold, `cancel_all`, `fold`; `Started::register` files an external, lone or staged, with the reaper and returns the launch's `TerminalGuard` ([[internals/pipeline-collector|pipeline-collector]], [[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]], [[invariants/a-collector-forgives-only-what-it-caused|a-collector-forgives-only-what-it-caused]]).
 
 The process layer under these files is [[map/core/process|process]]; the byte layer is [[map/core/io|io]].

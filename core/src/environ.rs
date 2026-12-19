@@ -457,7 +457,7 @@ mod datum_tests {
     fn a_reserved_name_is_refused_at_its_key() {
         for key in ["PWD", "OLDPWD"] {
             let error = <EnvVars as Datum>::decode(&entries(&[(key, "x")])).unwrap_err();
-            assert_eq!(error.path, vec![crate::fact::DataStep::Field(key.into())]);
+            assert_eq!(error.path, vec![crate::fact::Projection::Field(key.into())]);
             assert!(
                 matches!(*error.cause, DecodeCause::ReservedEnvironment { name, .. } if name == key)
             );

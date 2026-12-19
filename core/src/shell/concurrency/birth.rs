@@ -1,14 +1,13 @@
-//! A worker's birth, the one path `spawn` and `watch` share, and the exit
-//! rule a gather and a worker's base share: join the brood, or end it.
+//! Worker startup and structured exit.
 
-use super::brood::{BroodGuard, BroodOwner, Cradle, EnrolClosed};
+use super::group::{EnrolClosed, WorkerGroupGuard, WorkerGroupOwner, WorkerParent};
 use super::handle::HandleInner;
 use super::join::join;
 use super::surface::DeferredSurface;
 use crate::error::Error;
 use crate::fact::{Reason, StateFailure, Worker};
 use crate::io::{Sink, Streams, new_buffer};
-use crate::process::{DurableRoot, Scope};
+use crate::process::{Scope, SessionScope};
 use crate::shell::runtime::{
     DoneEvent, End, Mooring, Observed, Owner, Settled, Shell, SurfaceSink, Value, WatchEvent,
     WorkerEntry, WorkerId,
@@ -44,15 +43,12 @@ where
         .reserve(mooring.worker_cap)
         .map_err(|failure| Error::new(Reason::State(Box::new(failure))))?;
 
-    let Cradle { under, brood } = &shell.local.cradle;
-    let node = under.child();
-    // A gather's brood enrols the worker, joins or drains it and hears its
-    // surface live; the session is told of it and gets its surface buffered,
-    // flushed with one `done`, taken from the spawning run's mooring so the
-    // destination outlives that run's teardown.
-    let gather = brood.clone();
-    let (owner, surface, flushed) = if let Some(brood) = &gather {
-        (brood.owner.into(), mooring.surface.clone(), None)
+    let WorkerParent { scope, group } = &shell.local.worker_parent;
+    let node = scope.child();
+    // Session workers buffer events for the deferred sink, which outlives the run.
+    let group = group.clone();
+    let (owner, surface, flushed) = if let Some(group) = &group {
+        (group.owner.into(), mooring.surface.clone(), None)
     } else {
         let deferred = (mooring.deferred.clone()).map(|d| Arc::new(DeferredSurface::new(d)));
         (
@@ -100,8 +96,8 @@ where
     // A worker's row and enrolment exist before its thread does: a closed
     // gather refuses the birth, and no `done` outruns its row. A birth is
     // observed only once its thread has started.
-    if let Some(brood) = &gather {
-        brood.enrol(handle.clone()).map_err(|EnrolClosed| {
+    if let Some(group) = &group {
+        group.enrol(handle.clone()).map_err(|EnrolClosed| {
             Error::new(Reason::State(Box::new(StateFailure::GatherClosed)))
         })?;
     }
@@ -118,10 +114,11 @@ where
         .spawn_worker(worker_mooring, sinks, move |mooring, child| {
             let end = child.base(&mooring.home, |child| {
                 // A panic drops the owner and stops accepted children.
-                let owner = BroodGuard::new(BroodOwner::Worker(id));
-                child.local.cradle = Cradle::owning(Scope::clone(&mooring.home), owner.brood());
+                let group = WorkerGroupGuard::new(WorkerGroupOwner::Worker(id));
+                child.local.worker_parent =
+                    WorkerParent::owning(Scope::clone(&mooring.home), group.group());
                 let body = work(mooring, child);
-                exit_brood(&owner, body, mooring.cleanup_grace, child)
+                exit_worker_group(&group, body, mooring.cleanup_grace, child)
             });
             let end = end.flush_streams(&mut child.io);
             let end = convert_own_stop(end, &child.session.root).leaving(&child.session.sources);
@@ -151,7 +148,7 @@ where
             .as_bytes(),
         );
     }
-    if gather.is_none() {
+    if group.is_none() {
         shell.observe(mooring, Observed::Worker(Worker { id, title }));
     }
     Ok(handle)
@@ -161,13 +158,13 @@ where
 /// timeout raised anywhere inside the session becomes the handle's error,
 /// carrying the stop's cause and caret.  A stop the host owns (a root cause,
 /// an interrupt) passes as the stop it is.
-pub(crate) fn convert_own_stop(end: End, root: &DurableRoot) -> End {
+pub(crate) fn convert_own_stop(end: End, root: &SessionScope) -> End {
     match end {
         End::Stopped(stop) if stop.owner.as_ref().is_some_and(|owner| *owner != root.id()) => {
             match Reason::stopped(stop.cause) {
                 Some(reason) => {
                     let mut error = Error::new(reason);
-                    error.prov = stop.at;
+                    error.provenance = stop.at;
                     End::Err(error)
                 }
                 None => End::Stopped(stop),
@@ -182,8 +179,8 @@ pub(crate) fn convert_own_stop(end: End, root: &DurableRoot) -> End {
 /// every accepted child to reach a terminal state; a body that halted, or a
 /// child that failed under the join, stops and drains them all.  The `Err` is
 /// the body's, the child's, or the stop that cut the join.
-pub(crate) fn exit_brood(
-    owner: &BroodGuard,
+pub(crate) fn exit_worker_group(
+    owner: &WorkerGroupGuard,
     body: Settled<Value>,
     grace: Duration,
     shell: &mut Shell,

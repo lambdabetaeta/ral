@@ -270,7 +270,7 @@ fn run_json(host: &Host, provider: &Provider) -> Value {
             &SessionInfo {
                 system_size: 0,
                 system_files: &[],
-                base: "dangerous",
+                profile: "dangerous",
                 extend: None,
                 restrict_files: &[],
                 cwd: &ral_core::host::cwd().unwrap(),
@@ -360,10 +360,11 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         let provider = server.provider(Billing::Metered);
         let scratch = Arc::new(Scratch::for_test(EXARCH, "signed-stream").unwrap());
         let run_dir = scratch.test_sibling("run").unwrap();
-        let host = Host::found(
+        let host = Host::start(
             config(run_dir.clone()),
             engine(scratch.clone()),
             provider.clone(),
+            ral_core::protocol::RecordedGrants::default(),
         )
         .unwrap();
         let id = host.children()[0];

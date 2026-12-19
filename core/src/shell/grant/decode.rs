@@ -1,19 +1,13 @@
-//! A written grant read from data, in the words a grant author is refused in,
-//! and frozen against an anchor ([`Grant::freeze`]).
-//!
-//! The record's refusals are [`Datum::decode`]'s, at the path where they
-//! stood; the vocabulary of the declared `grant` table words them here: its
-//! own sentence for a tag it does not know, and its advice for a value that is
-//! no tag or a tag with the wrong payload.
+//! Decode written grants and report failures in the vocabulary of `grant`.
 
-use crate::authority::grant::freeze::FreezeCtx;
+use crate::authority::grant::freeze::GrantResolver;
 use crate::authority::grant::value::Grant;
 use crate::authority::policy::Resolved;
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::error::Error;
 use crate::fact::{
-    DataStep, DecodeCause, DecodeFailure, Expected, InvalidCause, InvalidFailure, Located, Reason,
+    DecodeCause, DecodeFailure, Expected, InvalidCause, InvalidFailure, Located, Projection, Reason,
 };
 use crate::shell::runtime::Value;
 use crate::typecheck::Reason as Clash;
@@ -22,12 +16,12 @@ use crate::typecheck::table::{Form as TableForm, Holds, Vocab, declared};
 /// The vocabulary of the value at `path`, as the declared `grant` table has
 /// it: a list's items are members of its key's vocabulary, and a payload of
 /// one of the member's own.
-fn vocab_at(path: &[DataStep]) -> Option<&'static Vocab> {
+fn vocab_at(path: &[Projection]) -> Option<&'static Vocab> {
     let mut table = declared(TableForm::Grant);
     let mut vocab = None;
     for step in path {
         match step {
-            DataStep::Field(label) => {
+            Projection::Field(label) => {
                 let key = table.keys.iter().find(|key| key.label == label)?;
                 match (&key.holds, &key.reason) {
                     (Holds::Table(inner), _) => (table, vocab) = (*inner, None),
@@ -35,8 +29,8 @@ fn vocab_at(path: &[DataStep]) -> Option<&'static Vocab> {
                     _ => vocab = None,
                 }
             }
-            DataStep::Index(_) => {}
-            DataStep::Payload(tag) => vocab = vocab.map(|own| within(own, tag).unwrap_or(own)),
+            Projection::Index(_) => {}
+            Projection::Payload(tag) => vocab = vocab.map(|own| within(own, tag).unwrap_or(own)),
         }
     }
     vocab
@@ -54,7 +48,7 @@ fn within(vocab: &'static Vocab, tag: &str) -> Option<&'static Vocab> {
 /// a value that is no tag of it, or a tag whose payload is missing or wrong,
 /// and what an `exec` or `fs` that is no table is written as.
 fn hint(failure: &DecodeFailure, vocab: Option<&'static Vocab>) -> Option<String> {
-    let in_payload = matches!(failure.path.last(), Some(DataStep::Payload(_)));
+    let in_payload = matches!(failure.path.last(), Some(Projection::Payload(_)));
     match (&*failure.cause, vocab) {
         (DecodeCause::Shape { expected, .. }, Some(vocab)) => match expected {
             Expected::Tags(_) => Some(vocab.untagged.into()),
@@ -73,7 +67,7 @@ fn hint(failure: &DecodeFailure, vocab: Option<&'static Vocab>) -> Option<String
             },
             _,
         ) => match (&failure.path[..], keys.first()) {
-            ([DataStep::Field(axis)], Some(first)) => Some(format!(
+            ([Projection::Field(axis)], Some(first)) => Some(format!(
                 "for a table that admits nothing write `{axis}: [{first}: []]`"
             )),
             _ => None,
@@ -88,7 +82,7 @@ fn refusal(failure: DecodeFailure, err_prefix: &str) -> Error {
     let vocab = vocab_at(&failure.path);
     let hint = hint(&failure, vocab);
     let context = match failure.path.first() {
-        Some(DataStep::Field(axis)) => format!("{err_prefix} {axis}"),
+        Some(Projection::Field(axis)) => format!("{err_prefix} {axis}"),
         _ => err_prefix.to_owned(),
     };
     let unknown = match (&*failure.cause, vocab) {
@@ -132,30 +126,26 @@ pub fn read_profile(value: &FOValue, err_prefix: &str) -> Result<Grant, Error> {
     }
 }
 
-/// A capability `Value` (the argument of `grant [...]` or a `--capabilities`
-/// profile) read as a written grant and frozen against `ctx`, so "a
-/// [`Grant<Resolved>`] has every spelling already resolved" holds whoever comes
-/// through.
+/// Read and resolve a grant in the receiving shell's environment.
 ///
 /// # Errors
-/// As [`read_grant`], then as [`Grant::freeze`]; a value that is not
-/// data names the block or handle in it.
+/// As [`read_grant`] and [`Grant::resolve`]. Blocks and handles are refused.
 pub(crate) fn decode_capability_map(
     value: &Value,
     err_prefix: &str,
-    ctx: &FreezeCtx,
+    resolver: &GrantResolver,
 ) -> Result<Grant<Resolved>, Error> {
     let data = FOValue::try_from(value).map_err(|opaque| {
         Error::invalid("grant", InvalidCause::NonData(opaque)).with_context(err_prefix)
     })?;
-    read_grant(&data, err_prefix)?.freeze(err_prefix, ctx)
+    read_grant(&data, err_prefix)?.resolve(err_prefix, resolver)
 }
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::freeze::Anchor;
+    use crate::authority::grant::freeze::PathBase;
     use crate::authority::grant::name_rules;
     #[cfg(unix)]
     use crate::authority::policy::{Baseline, ExecDenial, Program, Withheld};
@@ -164,13 +154,13 @@ mod tests {
     };
     use crate::environ::EnvVars;
     use crate::fact::{
-        DataStep, Found, GrantFailure, InvalidCause, Located, Reason, TextPreview, ValueShape,
+        Found, GrantFailure, InvalidCause, Located, Projection, Reason, TextPreview, ValueShape,
     };
     use crate::path::{Excluded, Trace, utf8};
     use crate::shell::runtime::View;
     #[cfg(unix)]
     use crate::test_helper::{located, stack, trace};
-    use crate::typecheck::table::{DIR_TARGET, NET, PLACE, SHELL, Table};
+    use crate::typecheck::table::{DIR_TARGET, NET, SHELL, Table, WRITTEN_PATH};
     use std::collections::BTreeSet;
 
     /// The declared table of a nested grant key, whose words refuse an unknown
@@ -208,37 +198,37 @@ mod tests {
 
     /// Host-absolute anchors: `/work` is drive-relative on Windows, which
     /// `anchored` refuses.
-    fn ctx() -> FreezeCtx {
+    fn resolver() -> GrantResolver {
         let (home, cwd) = if cfg!(windows) {
             (r"C:\h", r"C:\work")
         } else {
             ("/h", "/work")
         };
-        FreezeCtx::at(
+        GrantResolver::at(
             EnvVars::from_pairs([("HOME", home)]).unwrap(),
             crate::path::CwdPath::new(cwd.into()).expect("a fixture cwd is absolute"),
         )
     }
 
     fn decode(value: &Value) -> Result<Grant<Resolved>, Error> {
-        decode_capability_map(value, "test", &ctx())
+        decode_capability_map(value, "test", &resolver())
     }
 
     fn rules_of(exec_value: Value) -> Result<ExecRules, Error> {
         decode(&rec(&[("exec", exec_value)])).map(|layer| layer.exec().cloned().unwrap())
     }
 
-    /// Read as a fragment, a grant value leaves what it omits to the base:
-    /// over the top, an exclusion is every program less it, the fs silent.
     #[test]
-    fn a_fragment_over_the_top_is_every_program_less_its_exclusions() {
+    fn an_extension_of_the_top_admits_every_program_less_its_exclusions() {
         let veto = exec(vec![], vec![tagged("name", "ral-no-such-tool")]);
         let record = FOValue::try_from(&rec(&[("exec", veto)])).unwrap();
         let any = |rules: &ExecRules| rules.0.allows().any(|a| *a == ExecAllow::Any);
         let grant = read_grant(&record, "test").unwrap();
-        let policy = grant.freeze("test", &ctx()).unwrap();
+        let resolver = resolver();
+        let policy = grant.resolve("test", &resolver).unwrap();
         assert!(!any(policy.exec().unwrap()), "{policy:?}");
-        let carved = Grant::<Resolved>::root().extend(grant.fragment("test", &ctx()).unwrap());
+        let carved =
+            Grant::<Resolved>::root().extend(grant.resolve_extension("test", &resolver).unwrap());
         let rules = carved.exec().expect("an exec axis");
         assert!(any(rules) && vetoed(rules, "ral-no-such-tool"), "{rules:?}");
         assert!(carved.fs().is_none());
@@ -296,7 +286,7 @@ mod tests {
         decode(value).unwrap_err()
     }
 
-    fn assert_invalid(error: &Error, path: Vec<DataStep>, cause: impl Into<InvalidCause>) {
+    fn assert_invalid(error: &Error, path: Vec<Projection>, cause: impl Into<InvalidCause>) {
         assert_eq!(
             error.reason,
             Reason::Invalid(Box::new(crate::fact::InvalidFailure::located(
@@ -309,7 +299,7 @@ mod tests {
         );
     }
 
-    fn assert_shape(error: &Error, path: Vec<DataStep>, expected: Expected, found: Found) {
+    fn assert_shape(error: &Error, path: Vec<Projection>, expected: Expected, found: Found) {
         let description = format!("expected {}, got {}", expected.describe(), found.describe());
         assert!(error.describe().ends_with(&description), "{error}");
         assert_invalid(
@@ -433,7 +423,7 @@ mod tests {
         let on = |path: &std::path::Path| {
             let env = [("HOME", "/h"), ("PATH", utf8(path).unwrap())];
             let cwd = crate::path::CwdPath::new(root.clone()).unwrap();
-            FreezeCtx::at(EnvVars::from_pairs(env).unwrap(), cwd)
+            GrantResolver::at(EnvVars::from_pairs(env).unwrap(), cwd)
         };
         let layer = decode_capability_map(
             &rec(&[(
@@ -485,14 +475,14 @@ mod tests {
         std::fs::create_dir(&bin).unwrap();
         std::fs::write(bin.join("tool"), "").unwrap();
         std::fs::set_permissions(bin.join("tool"), PermissionsExt::from_mode(0o755)).unwrap();
-        let ctx = anchored_at(&root, &root, &[("PATH", &bin)]);
+        let resolver = resolver_at(&root, &root, &[("PATH", &bin)]);
         let layer = decode_capability_map(
             &rec(&[(
                 "exec",
                 exec(vec![tagged("name", "tool"), dir(bare("path"))], vec![]),
             )]),
             "test",
-            &ctx,
+            &resolver,
         )
         .unwrap();
         let mut allowed = written(layer.exec().unwrap());
@@ -569,10 +559,10 @@ mod tests {
         ] {
             let e = exec_refusal(exec(vec![dir(payload.clone())], vec![]));
             let path = vec![
-                DataStep::Field("exec".into()),
-                DataStep::Field("allow".into()),
-                DataStep::Index(0usize.into()),
-                DataStep::Payload("dir".into()),
+                Projection::Field("exec".into()),
+                Projection::Field("allow".into()),
+                Projection::Index(0usize.into()),
+                Projection::Payload("dir".into()),
             ];
             if let View::Variant { label, .. } = payload.view() {
                 assert_invalid(&e, path, InvalidCause::Grant(DIR_TARGET.refuse(label)));
@@ -587,9 +577,9 @@ mod tests {
         assert_invalid(
             &e,
             vec![
-                DataStep::Field("exec".into()),
-                DataStep::Field("allow".into()),
-                DataStep::Index(0usize.into()),
+                Projection::Field("exec".into()),
+                Projection::Field("allow".into()),
+                Projection::Index(0usize.into()),
             ],
             DecodeCause::MissingPayload("dir".into()),
         );
@@ -606,7 +596,7 @@ mod tests {
             let e = exec_refusal(value.clone());
             assert_shape(
                 &e,
-                vec![DataStep::Field("exec".into())],
+                vec![Projection::Field("exec".into())],
                 Expected::Record(vec!["allow".into(), "deny".into()]),
                 value.found(),
             );
@@ -623,7 +613,7 @@ mod tests {
     /// A key no table declares is an unknown key, whatever it once meant.
     #[test]
     fn a_retired_spelling_is_an_unknown_key() {
-        let exec = vec![DataStep::Field("exec".into())];
+        let exec = vec![Projection::Field("exec".into())];
         for (value, path, table, key) in [
             (
                 rec(&[("detach", Value::bool(true))]),
@@ -662,7 +652,7 @@ mod tests {
         )]));
         assert_invalid(
             &e,
-            vec![DataStep::Field("fs".into())],
+            vec![Projection::Field("fs".into())],
             nested("fs").unknown_key("raed"),
         );
         assert!(e.describe().contains("unknown field \"raed\""), "{e}");
@@ -710,11 +700,11 @@ mod tests {
             assert_invalid(
                 &e,
                 vec![
-                    DataStep::Field("fs".into()),
-                    DataStep::Field("read".into()),
-                    DataStep::Index(0usize.into()),
+                    Projection::Field("fs".into()),
+                    Projection::Field("read".into()),
+                    Projection::Index(0usize.into()),
                 ],
-                InvalidCause::Grant(PLACE.refuse(label)),
+                InvalidCause::Grant(WRITTEN_PATH.refuse(label)),
             );
             assert!(e.to_string().contains("is not a place"), "{e}");
             assert!(e.reason.advice()[0].contains("fs lists take places"));
@@ -723,11 +713,11 @@ mod tests {
         assert_shape(
             &e,
             vec![
-                DataStep::Field("fs".into()),
-                DataStep::Field("read".into()),
-                DataStep::Index(0usize.into()),
+                Projection::Field("fs".into()),
+                Projection::Field("read".into()),
+                Projection::Index(0usize.into()),
             ],
-            tags(&PLACE),
+            tags(&WRITTEN_PATH),
             Found::Text(TextPreview::new("/tmp")),
         );
         assert!(e.hints()[0].contains("`absolute /tmp"));
@@ -746,14 +736,14 @@ mod tests {
         assert_invalid(
             &e,
             vec![
-                DataStep::Field("fs".into()),
-                DataStep::Field("read".into()),
-                DataStep::Index(0usize.into()),
+                Projection::Field("fs".into()),
+                Projection::Field("read".into()),
+                Projection::Index(0usize.into()),
             ],
             DecodeCause::MissingPayload("cwd".into()),
         );
         assert!(e.describe().contains("tag \"cwd\" requires a value"), "{e}");
-        assert_eq!(e.hints(), [Box::<str>::from(PLACE.payload)]);
+        assert_eq!(e.hints(), [Box::<str>::from(WRITTEN_PATH.payload)]);
     }
 
     #[test]
@@ -779,20 +769,19 @@ mod tests {
         assert_eq!(layer.fs(), Some(&FsLayer::default()));
     }
 
-    /// A freeze anchor at the real `home` and `root`, binding `extra` too.
     #[cfg(unix)]
-    fn anchored_at(
+    fn resolver_at(
         home: &std::path::Path,
         root: &std::path::Path,
         extra: &[(&str, &std::path::Path)],
-    ) -> FreezeCtx {
+    ) -> GrantResolver {
         let env = EnvVars::from_pairs(
             std::iter::once(("HOME", home))
                 .chain(extra.iter().copied())
                 .map(|(k, v)| (k, utf8(v).unwrap())),
         )
         .unwrap();
-        FreezeCtx::at(env, crate::path::CwdPath::new(root.to_path_buf()).unwrap())
+        GrantResolver::at(env, crate::path::CwdPath::new(root.to_path_buf()).unwrap())
     }
 
     /// A tempdir and the real path of its root.
@@ -831,7 +820,7 @@ mod tests {
                 ]),
             )]),
             "test",
-            &anchored_at(&root, &root, &[]),
+            &resolver_at(&root, &root, &[]),
         );
         std::fs::set_permissions(&locked, PermissionsExt::from_mode(0o700)).unwrap();
         let grants = stack([decoded.expect("an unenterable directory is no refusal")]);
@@ -864,7 +853,7 @@ mod tests {
             rec(&[("fs", rec(&[("deny", list(vec![place.clone()]))]))]),
             rec(&[("exec", exec(vec![dir(place)], vec![]))]),
         ] {
-            let why = decode_capability_map(&value, "test", &anchored_at(&root, &root, &[]))
+            let why = decode_capability_map(&value, "test", &resolver_at(&root, &root, &[]))
                 .expect_err("a link cycle cannot be walked");
             assert!(why.to_string().contains(utf8(&looped).unwrap()), "{why}");
         }
@@ -910,7 +899,7 @@ mod tests {
         let why = decode_capability_map(
             &rec(&[("fs", rec(&[("deny", list(vec![alias]))]))]),
             "test",
-            &anchored_at(&root, &root, &[]),
+            &resolver_at(&root, &root, &[]),
         )
         .expect_err("a link to the root excludes every path");
         assert!(why.to_string().contains("filesystem root"), "{why}");
@@ -938,7 +927,7 @@ mod tests {
                     rec(&[("read", list(vec![tagged("xdg-config", ".")]))]),
                 )]),
                 "test",
-                &anchored_at(&home, &root, &[("XDG_CONFIG_HOME", base)]),
+                &resolver_at(&home, &root, &[("XDG_CONFIG_HOME", base)]),
             )
         };
         let why = read(&leaves).expect_err("a base linked out of HOME");
@@ -957,12 +946,12 @@ mod tests {
     #[test]
     fn net_offline_decodes_and_nothing_else_does() {
         let layer = decode(&rec(&[("net", bare("offline"))])).unwrap();
-        assert_eq!(layer.thaw().net, Some(Net::Offline));
+        assert_eq!(layer.net, Some(Net::Offline));
         for value in [Value::bool(true), Value::bool(false)] {
             let e = refusal(&rec(&[("net", value.clone())]));
             assert_shape(
                 &e,
-                vec![DataStep::Field("net".into())],
+                vec![Projection::Field("net".into())],
                 tags(&NET),
                 value.found(),
             );
@@ -992,7 +981,8 @@ mod tests {
             ("shell", list(vec![])),
         ]))
         .unwrap()
-        .thaw();
+        .written()
+        .grant;
         assert_eq!(
             grant.editor,
             Some([EditorVerb::Read, EditorVerb::Tui].into())
@@ -1006,7 +996,7 @@ mod tests {
             let e = refusal(&rec(&[(key, rec(&[("read", Value::bool(true))]))]));
             assert_shape(
                 &e,
-                vec![DataStep::Field(key.into())],
+                vec![Projection::Field(key.into())],
                 Expected::Shape(ValueShape::List),
                 Found::Map,
             );
@@ -1016,8 +1006,8 @@ mod tests {
         assert_shape(
             &e,
             vec![
-                DataStep::Field("shell".into()),
-                DataStep::Index(0usize.into()),
+                Projection::Field("shell".into()),
+                Projection::Index(0usize.into()),
             ],
             tags(&SHELL),
             Found::Text(TextPreview::new("chdir")),
@@ -1079,16 +1069,16 @@ mod tests {
     #[test]
     fn the_written_record_is_keyed_as_grant_declares() {
         use crate::authority::grant::value::{ExecTable, FsTable, Target};
-        let place = Anchor::Cwd.place(".");
+        let path = PathBase::Cwd.path(".");
         let grant: Grant = Grant {
             exec: Some(ExecTable {
                 allow: vec![Target::Name("git".into())],
                 deny: vec![Target::Name("sh".into())],
             }),
             fs: Some(FsTable {
-                read: vec![place.clone()],
-                write: vec![place.clone()],
-                deny: vec![place],
+                read: vec![path.clone()],
+                write: vec![path.clone()],
+                deny: vec![path],
             }),
             ..Grant::deny_all()
         };
@@ -1132,7 +1122,7 @@ mod tests {
                 let e = refusal(&rec(&[(key.label, rec(&[("bogus", list(vec![]))]))]));
                 assert_invalid(
                     &e,
-                    vec![DataStep::Field(key.label.into())],
+                    vec![Projection::Field(key.label.into())],
                     sub.unknown_key("bogus"),
                 );
                 assert_eq!(e.context(), Some(format!("test {}", key.label).as_str()));
@@ -1145,14 +1135,14 @@ mod tests {
         assert_invalid(
             &error,
             vec![
-                DataStep::Field("exec".into()),
-                DataStep::Field("allow".into()),
-                DataStep::Index(0usize.into()),
-                DataStep::Payload("dir".into()),
-                DataStep::Payload("cwd".into()),
+                Projection::Field("exec".into()),
+                Projection::Field("allow".into()),
+                Projection::Index(0usize.into()),
+                Projection::Payload("dir".into()),
+                Projection::Payload("cwd".into()),
             ],
             InvalidCause::Grant(GrantFailure::Subpath {
-                anchor: Anchor::Cwd,
+                base: PathBase::Cwd,
                 raw: "/x".into(),
                 cause: crate::path::RelativeSubpathRefusal::Rooted,
             }),
@@ -1172,7 +1162,7 @@ mod tests {
                     expected: Expected::Shape(ValueShape::String),
                     found: Found::Bool(true),
                 }),
-                vec![DataStep::Payload("cwd".into())],
+                vec![Projection::Payload("cwd".into())],
             ),
             (
                 bare("cwd"),
@@ -1181,15 +1171,15 @@ mod tests {
             ),
             (
                 bare("unknown"),
-                InvalidCause::Grant(PLACE.refuse("unknown")),
+                InvalidCause::Grant(WRITTEN_PATH.refuse("unknown")),
                 vec![],
             ),
         ] {
             let error = fs_refusal(vec![value]);
             let mut path = vec![
-                DataStep::Field("fs".into()),
-                DataStep::Field("read".into()),
-                DataStep::Index(0usize.into()),
+                Projection::Field("fs".into()),
+                Projection::Field("read".into()),
+                Projection::Index(0usize.into()),
             ];
             path.extend(payload_path);
             assert_invalid(&error, path, cause);
@@ -1201,7 +1191,7 @@ mod tests {
                     expected: Expected::Shape(ValueShape::String),
                     found: Found::Bool(true),
                 }),
-                vec![DataStep::Payload("cwd".into())],
+                vec![Projection::Payload("cwd".into())],
             ),
             (
                 bare("cwd"),
@@ -1224,15 +1214,15 @@ mod tests {
         ] {
             let error = exec_refusal(exec(vec![dir(inner)], vec![]));
             let mut path = vec![
-                DataStep::Field("exec".into()),
-                DataStep::Field("allow".into()),
-                DataStep::Index(0usize.into()),
-                DataStep::Payload("dir".into()),
+                Projection::Field("exec".into()),
+                Projection::Field("allow".into()),
+                Projection::Index(0usize.into()),
+                Projection::Payload("dir".into()),
             ];
             path.extend(payload_path);
             assert_invalid(&error, path, cause);
         }
-        let context = FreezeCtx::at(
+        let resolver = GrantResolver::at(
             EnvVars::from_pairs([
                 ("PATH", ""),
                 ("HOME", if cfg!(windows) { r"C:\h" } else { "/h" }),
@@ -1248,16 +1238,16 @@ mod tests {
         let error = decode_capability_map(
             &rec(&[("exec", exec(vec![dir(bare("path"))], vec![]))]),
             "test",
-            &context,
+            &resolver,
         )
         .unwrap_err();
         assert_invalid(
             &error,
             vec![
-                DataStep::Field("exec".into()),
-                DataStep::Field("allow".into()),
-                DataStep::Index(0usize.into()),
-                DataStep::Payload("dir".into()),
+                Projection::Field("exec".into()),
+                Projection::Field("allow".into()),
+                Projection::Index(0usize.into()),
+                Projection::Payload("dir".into()),
             ],
             InvalidCause::Grant(GrantFailure::EmptyPathSelector),
         );

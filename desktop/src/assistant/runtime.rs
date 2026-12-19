@@ -7,7 +7,7 @@ use exarch::port::{BusReceiver, Port};
 use exarch::record::AgentId;
 use exarch::vm::Guest;
 use ral_core::authority::policy::{Baseline, FsOp, GrantStack};
-use ral_core::carrier::Severed;
+use ral_core::carrier::Disconnect;
 use ral_core::path::{LeafMode, shown, spelled, walk_lenient};
 use std::path::Path;
 use std::sync::Arc;
@@ -91,7 +91,7 @@ impl Runtime {
     }
 
     /// A machine's console was captured as its factory heard the loss; this only words it.
-    pub(crate) fn engine_lost(&self, cause: &Severed) -> String {
+    pub(crate) fn engine_lost(&self, cause: &Disconnect) -> String {
         EngineLost::running(cause, self.host().run_dir()).to_string()
     }
 
@@ -245,7 +245,7 @@ mod tests {
     use super::*;
     use crate::test_fixture::workshop;
     use exarch::app::{EXARCH, Scratch};
-    use exarch::policy::{Base, for_workspace};
+    use exarch::policy::{Profile, for_workspace};
 
     #[test]
     fn a_withdrawn_folder_is_unread_only_where_the_new_stack_says_so() {
@@ -255,16 +255,16 @@ mod tests {
             std::fs::create_dir(folder).expect("fixture folder");
         }
         let scratch = Scratch::for_test(EXARCH, "runtime-reads").expect("scratch");
-        let stack = |base| {
-            for_workspace(base, &[(kept.clone(), false)], &scratch)
+        let stack = |profile| {
+            for_workspace(profile, &[(kept.clone(), false)], &scratch)
                 .expect("a workspace stack")
                 .0
         };
         let baseline = Baseline::default();
-        let confined = stack(Base::Confined);
+        let confined = stack(Profile::Confined);
         assert!(reads(&confined, &baseline, &kept));
         assert!(!reads(&confined, &baseline, &gone));
-        assert!(reads(&stack(Base::Dangerous), &baseline, &gone));
+        assert!(reads(&stack(Profile::Dangerous), &baseline, &gone));
     }
 
     #[test]

@@ -66,7 +66,7 @@ pub fn to_datum_vec<T: Datum>(value: T) -> Vec<u8> {
     write(
         &value.encode(),
         CompactFormatter,
-        write::Spelling::Transport,
+        write::JsonDialect::Transport,
     )
     .into_bytes()
 }

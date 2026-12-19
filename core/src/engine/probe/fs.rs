@@ -17,10 +17,9 @@ use std::path::PathBuf;
 /// beneath it; `None` where it cannot be entered or read.
 fn open(shell: &Shell, dir: &str) -> Option<(ReadRegion, Dir<Reading>)> {
     let entered = walk_dir(&shell.anchor(&PathBuf::from(dir))).ok()?;
-    let judged = (shell.context.grants)
-        .judge::<Reading, _>(shell.baseline(), entered)
-        .ok()?;
-    Some((shell.context.grants.read_region(shell.baseline()), judged))
+    let grants = &shell.dynamic_env.grants;
+    let judged = grants.judge::<Reading, _>(shell.baseline(), entered).ok()?;
+    Some((grants.read_region(shell.baseline()), judged))
 }
 
 /// `dir`'s entries with a UTF-8 name; none, if it cannot be read. `exec`
@@ -34,7 +33,7 @@ pub(super) fn entries(shell: &Shell, dir: &str) -> Vec<PathEntry> {
     };
     listing
         .filter_map(|entry| {
-            let seen = entry.seen().ok()?;
+            let object_stat = entry.stat().ok()?;
             // Shown is read: an entry the region withholds is not listed.
             if !region.admits(&entry) {
                 return None;
@@ -43,7 +42,7 @@ pub(super) fn entries(shell: &Shell, dir: &str) -> Vec<PathEntry> {
                 .and_then(|found| region.judge(found).ok())
                 .is_some_and(|found| found.is_executable());
             Some(PathEntry {
-                dir: seen.stat.kind == Kind::Dir,
+                dir: object_stat.stat.kind == Kind::Dir,
                 exec,
                 name: entry.name().as_os_str().to_owned().into_string().ok()?,
             })
@@ -56,7 +55,7 @@ pub(super) fn entries(shell: &Shell, dir: &str) -> Vec<PathEntry> {
 /// what it withholds or cannot be read counts zero.
 pub(super) fn bytes(shell: &Shell, root: &str) -> u64 {
     Walk::all(&shell.anchor(&PathBuf::from(root)))
-        .readable_by(shell.context.grants.read_region(shell.baseline()))
+        .readable_by(shell.dynamic_env.grants.read_region(shell.baseline()))
         .bytes()
 }
 
@@ -64,7 +63,7 @@ pub(super) fn bytes(shell: &Shell, root: &str) -> u64 {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::freeze::Place;
+    use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::value::{FsTable, Grant};
     use crate::test_helper::{core_shell, layer};
 
@@ -87,7 +86,7 @@ mod tests {
         ] {
             std::fs::write(t.join(file), vec![b'x'; len]).unwrap();
         }
-        let spelled = |p: &std::path::Path| -> Place {
+        let spelled = |p: &std::path::Path| -> WrittenPath {
             crate::test_helper::absolute(crate::path::utf8(p).unwrap())
         };
         let dir = crate::path::utf8(&t).unwrap();

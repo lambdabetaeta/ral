@@ -175,10 +175,10 @@ pub(crate) fn evaluate_no_authority(
     label: &str,
 ) -> Result<Value, String> {
     // No run is in hand — a throwaway shell computing a value — so nothing is
-    // installed: no surface, no desk.
+    // installed: no surface, no enquiries.
     let mooring = Mooring::adrift();
     let nothing = shell
-        .freeze_grant(&Grant::deny_all(), "deny_all")
+        .resolve_grant(&Grant::deny_all(), "deny_all")
         .map_err(|e| e.with_context(format!("{label} {origin}")).plain())?;
     shell
         .with_layer(nothing, |sh| {

@@ -15,8 +15,8 @@ pub(crate) fn write(image: Image, grant: &SpawnGrant) -> Marshalled {
     Marshalled(serialize_structural(&write::wire(image, grant), JsonFormat::Compact).into())
 }
 
-/// Read against the receiving runtime. The grant stays unfrozen; the grant
-/// stack is held again.
+/// Reacquire the grant stack's exclusions in the receiving runtime.
+/// The spawn grant is returned unresolved.
 ///
 /// # Errors
 /// A decode failure at the refusing path, wrapped as a malformed parent.

@@ -67,5 +67,11 @@ pub(crate) fn scripted_host(
         terminal: ral_core::io::terminal::TerminalState::default(),
     };
     let provider = Arc::new(Provider::scripted("test-model", script));
-    exarch::host::Host::found(config, engine, provider).expect("host launches its root")
+    exarch::host::Host::start(
+        config,
+        engine,
+        provider,
+        ral_core::protocol::RecordedGrants::default(),
+    )
+    .expect("host launches its root")
 }

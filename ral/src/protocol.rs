@@ -1,5 +1,5 @@
 //! What the binary's engine half and its front-ends say to each other over
-//! core's protocol: the installer tags and the boot request and answer, the
+//! core's protocol: the definition tags and the boot request and answer, the
 //! rc's settings, the REPL's enquiry classes, and a plugin's manifest with
 //! its key notation.
 //!

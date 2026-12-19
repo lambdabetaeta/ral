@@ -1,9 +1,7 @@
-//! The one session constructor.  A shell's state has three sources: the
-//! binary ([`Runtime`]), the parent or nothing ([`Image`]), and the process
-//! itself, made inside [`Shell::construct`].
+//! Runtime installation and session construction.
 
 use super::bindings::{BindingLease, BindingLedger};
-use super::{Context, DEFAULT_STACK_LIMIT, LocalState, SessionState, Shell};
+use super::{DEFAULT_STACK_LIMIT, DynamicEnv, LocalState, SessionState, Shell};
 use crate::authority::policy::{Baseline, GrantStack};
 use crate::builtin::{BuiltinEntry, BuiltinTable, Set};
 use crate::environ::EnvVars;
@@ -11,9 +9,9 @@ use crate::fact::{IoOperation, IoSubject, StandardStream};
 use crate::io::terminal::TerminalState;
 use crate::io::{Io, Source, SourceReader};
 use crate::path::CwdPath;
-use crate::process::{DurableRoot, Scope, TerminalLease};
-use crate::shell::concurrency::{Cradle, Roster};
-use crate::shell::grant::{GrantNarrower, SpawnGrant};
+use crate::process::{Scope, SessionScope, TerminalLease};
+use crate::shell::concurrency::{WorkerParent, WorkerRegistryHandle};
+use crate::shell::grant::{ProfileResolver, SpawnGrant};
 use crate::shell::runtime::handler::{HandlerFrame, HandlerStack};
 use crate::shell::runtime::{Audit, Convention, Env, Error, ExitHints, Signature, Value};
 use crate::source::SourceDb;
@@ -22,15 +20,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// The process half of a session: what the binary supplies through the
-/// installer.  Shared through its `Arc`s by every session an engine
-/// constructs in process; a child engine derives its own.
+/// Process-local runtime shared by the engine's sessions.
 #[derive(Clone)]
 pub struct Runtime {
     pub(crate) sig: Arc<Signature>,
     pub(crate) builtins: BuiltinTable,
-    /// The base handler layer the builtin table's argv half installs.
-    pub(crate) base: Vec<BuiltinEntry>,
+    argv_builtins: Vec<BuiltinEntry>,
     pub(crate) library_docs: HashMap<String, String>,
     pub(crate) terminal: TerminalState,
     /// fd 0 as the process found it: `Terminal` at a tty, else a reader over
@@ -65,7 +60,7 @@ impl Runtime {
         Self {
             sig: Arc::default(),
             builtins: BuiltinTable::default(),
-            base: Vec::new(),
+            argv_builtins: Vec::new(),
             library_docs: HashMap::new(),
             terminal,
             stdin: Arc::new(stdin),
@@ -98,13 +93,11 @@ impl Runtime {
         self.install_set(&Set::Captured(Arc::clone(entries)));
     }
 
-    /// Install `set`, then its natives into Σ and its argv half into `base`,
-    /// unless it was already here.
     pub(crate) fn install_set(&mut self, set: &Set) {
         if self.builtins.install(set.clone()) {
-            let (natives, base) = natives_and_base(set);
+            let (natives, argv_builtins) = split_builtins(set);
             Arc::make_mut(&mut self.sig).install_natives(natives);
-            self.base.extend(base);
+            self.argv_builtins.extend(argv_builtins);
         }
     }
 
@@ -167,12 +160,8 @@ fn dup_stdin() -> std::io::Result<std::fs::File> {
         .map(std::fs::File::from)
 }
 
-/// Freshly installed `entries` split by the manifest's two halves: a value
-/// row is a native for Σ, an argv row a base handler.  Each row says which it
-/// is ([`Convention`]); the one place either is populated.
-pub(super) fn natives_and_base(
-    entries: &[BuiltinEntry],
-) -> (Vec<(String, Value)>, Vec<BuiltinEntry>) {
+/// Value builtins enter Σ; argv builtins enter the handler stack.
+fn split_builtins(entries: &[BuiltinEntry]) -> (Vec<(String, Value)>, Vec<BuiltinEntry>) {
     let natives = entries
         .iter()
         .filter(|entry| matches!(entry.decl.convention, Convention::Value(_)))
@@ -183,16 +172,15 @@ pub(super) fn natives_and_base(
             )
         })
         .collect();
-    let base = entries
+    let argv_builtins = entries
         .iter()
         .filter(|entry| matches!(entry.decl.convention, Convention::Argv))
         .cloned()
         .collect();
-    (natives, base)
+    (natives, argv_builtins)
 }
 
-/// Session policy: one type in memory and on the wire, so a term added here
-/// reaches both seats or the build fails.
+/// Session policy inherited across marshalling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Terms {
     pub(crate) stack_limit: usize,
@@ -207,8 +195,6 @@ pub(crate) struct Terms {
 }
 
 impl Terms {
-    /// A fresh session's: the compile-time stack cap, the ambient root as its
-    /// ceiling, and nothing armed; the recipe arms what it wants.
     fn fresh() -> Self {
         Self {
             stack_limit: DEFAULT_STACK_LIMIT,
@@ -239,8 +225,8 @@ impl Terms {
 /// session starts from empty.
 pub(crate) struct Image {
     pub(crate) env: Env,
-    /// Handler frames only; the base layer is the runtime's.
-    pub(crate) context: Context<Vec<HandlerFrame>>,
+    /// Inherited handlers exclude argv builtins, which come from the runtime.
+    pub(crate) dynamic_env: DynamicEnv<Vec<HandlerFrame>>,
     pub(crate) sources: SourceDb,
     pub(crate) terms: Terms,
     pub(crate) fixings: Fixings,
@@ -252,7 +238,7 @@ impl Image {
     fn empty(cwd: CwdPath) -> Self {
         Self {
             env: Env::new(),
-            context: Context {
+            dynamic_env: DynamicEnv {
                 env_overrides: EnvVars::default(),
                 cwd,
                 grants: GrantStack::root(),
@@ -267,13 +253,12 @@ impl Image {
 }
 
 impl Shell {
-    /// The one session literal, written without `..`.  A `console` session
-    /// owns an empty hook table, the lease the terminal's startup foreground
-    /// mints, and inherited stdin.
+    /// A console session gets a hook table, inherited stdin and any startup
+    /// terminal lease.
     fn construct(runtime: Arc<Runtime>, image: Image, console: bool) -> Self {
         let Image {
             env,
-            context,
+            dynamic_env,
             sources,
             terms,
             fixings,
@@ -290,8 +275,8 @@ impl Shell {
         let hooks = console.then(HashMap::new);
         let terminal_lease =
             TerminalLease::mint_at_startup(console && runtime.terminal.startup_foreground);
-        let durable = DurableRoot::new();
-        let workers = Roster::default();
+        let root = SessionScope::new();
+        let workers = WorkerRegistryHandle::default();
         if let Some(retention) = retention {
             workers.arm_retention(retention);
         }
@@ -303,17 +288,17 @@ impl Shell {
                 .map(|(name, _)| name);
             bindings.arm(lease, baseline);
         }
-        let anchor = Scope::clone(&durable.child());
-        let cradle = Cradle::loose(Scope::clone(&durable));
+        let anchor = Scope::clone(&root.child());
+        let worker_parent = WorkerParent::loose(Scope::clone(&root));
         Self {
             env,
-            context: context
-                .map_handlers(|frames| HandlerStack::over(runtime.base.clone(), frames)),
+            dynamic_env: dynamic_env
+                .map_handlers(|frames| HandlerStack::over(runtime.argv_builtins.clone(), frames)),
             io: Io::default(),
             scope: anchor.clone(),
             session: SessionState {
                 anchor,
-                root: durable,
+                root,
                 sources,
                 exit_hints: Arc::new(exit_hints),
                 scratch,
@@ -330,7 +315,7 @@ impl Shell {
             },
             local: LocalState {
                 audit: Audit::default(),
-                cradle,
+                worker_parent,
                 machine_depth: 0,
                 interactive: false,
                 stage: None,
@@ -342,9 +327,13 @@ impl Shell {
     pub fn marshal(&self, grant: &SpawnGrant) -> crate::protocol::Marshalled {
         let image = Image {
             env: self.env.clone(),
-            context: self
-                .context
-                .with_handlers(self.context.handlers.iter().cloned().collect::<Vec<_>>()),
+            dynamic_env: self.dynamic_env.with_handlers(
+                self.dynamic_env
+                    .handlers
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            ),
             sources: self.session.sources.clone(),
             terms: Terms::of(self),
             fixings: self.session.fixings.snapshot(),
@@ -352,23 +341,22 @@ impl Shell {
         crate::marshal::write(image, grant)
     }
 
-    /// A child on either seat: no recipe runs; the grant's layer is pushed last,
-    /// frozen against the child's own cwd.
+    /// The child's grant is resolved at its inherited cwd, then pushed last.
     ///
     /// # Errors
-    /// The parent does not read back, or the grant's narrowing refuses it.
+    /// The parent image cannot be decoded or the child's grant cannot be resolved.
     pub(crate) fn child_of(
         runtime: Arc<Runtime>,
         parent: &crate::protocol::Marshalled,
-        narrow: GrantNarrower,
+        resolve_profile: ProfileResolver,
     ) -> Result<Self, Error> {
         let (image, grant) = crate::marshal::read(&runtime, parent)?;
         let mut child = Self::construct(runtime, image, false);
-        grant.narrow_onto(&mut child, narrow)?;
+        grant.push_onto(&mut child, resolve_profile)?;
         Ok(child)
     }
 
-    /// A parentless session over `runtime` at `cwd`: no env, no recipe.
+    /// Construct an empty session at `cwd`.
     ///
     /// `console` lends inherited stdin, the hook table, and any startup
     /// foreground terminal lease; `false` withholds all three.

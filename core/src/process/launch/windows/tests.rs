@@ -11,7 +11,7 @@ fn only_create_process_s_failure_is_the_program_s() {
         matches!(
             launch.spawn(
                 Placement::Inherit,
-                &crate::process::DurableRoot::default().child()
+                &crate::process::SessionScope::default().child()
             ),
             Err(Unstarted::Refused(_))
         )
@@ -23,7 +23,7 @@ fn only_create_process_s_failure_is_the_program_s() {
     assert!(matches!(
         Launch::new(r"C:\ral-no-such-dir\tool.exe").spawn(
             Placement::Inherit,
-            &crate::process::DurableRoot::default().child()
+            &crate::process::SessionScope::default().child()
         ),
         Err(Unstarted::Program(_))
     ));

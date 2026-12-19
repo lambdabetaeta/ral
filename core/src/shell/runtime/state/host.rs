@@ -12,7 +12,7 @@ use crate::environ::Reserved;
 use crate::fact::unix_secs;
 use crate::io::Sink;
 use crate::io::terminal::TerminalState;
-use crate::process::{DurableRoot, GroupOwner, ScopeNode};
+use crate::process::{GroupOwner, ScopeNode, SessionScope};
 use crate::protocol::probe::{WorkerRow, WorkerState};
 use crate::shell::concurrency::Sample;
 use crate::shell::runtime::ExitHints;
@@ -28,12 +28,12 @@ impl Shell {
         &self.session.sources
     }
 
-    /// The session's durable cancel root, under which every run and worker
+    /// The session scope, under which every run and worker
     /// hangs, as a clonable handle: cancelling it unwinds the in-flight run at
     /// the evaluator's poll points and stops the session's workers.  No
     /// session folds the process's signals, so this — or a `Control` over it —
     /// is how a host stops a running eval.
-    pub fn cancel_handle(&self) -> DurableRoot {
+    pub fn cancel_handle(&self) -> SessionScope {
         self.session.root.clone()
     }
 
@@ -222,13 +222,13 @@ impl Shell {
     /// The invocation positionals (`args`) a CLI host passes after
     /// the program path.
     pub fn set_args(&mut self, args: Vec<String>) {
-        self.context.args = args;
+        self.dynamic_env.args = args;
     }
 
     /// The acting principal: `USER` from the dynamic env, with no host-env
     /// fallback, so it names nobody until a front end seeds it.
     pub fn principal(&self) -> Option<String> {
-        self.context.principal()
+        self.dynamic_env.principal()
     }
 
     /// Set a dynamic env-var override for the rest of the session — how a host
@@ -243,24 +243,24 @@ impl Shell {
         k: impl Into<String>,
         v: impl Into<String>,
     ) -> Result<(), Reserved> {
-        self.context.set_env_var(k, v)
+        self.dynamic_env.set_env_var(k, v)
     }
 
     /// Merge `over` into the session's env-var overrides; its bindings win.
     pub fn overlay_env(&mut self, over: &EnvVars) {
-        self.context.overlay_env(over);
+        self.dynamic_env.overlay_env(over);
     }
 
     /// Read an env var through the dynamic overlay, falling back to the host
     /// process environment — the overlay-on-process rule `within [env: …]`
     /// obeys.  A host driving command completion reads `PATH` here.
     pub fn env_var(&self, name: &str) -> Option<String> {
-        self.context.env_overrides().get_or_host(name)
+        self.dynamic_env.env_overrides().get_or_host(name)
     }
 
     /// The dynamic overlay itself, for an overlay-aware host helper.
     pub fn env_overrides(&self) -> &EnvVars {
-        self.context.env_overrides()
+        self.dynamic_env.env_overrides()
     }
 }
 
@@ -276,7 +276,7 @@ mod tests {
         parent.io.stdout = Sink::Stdout;
         let outer = Mooring {
             terminal_access: TerminalAccess::Leased,
-            home: DurableRoot::default().child(),
+            home: SessionScope::default().child(),
             ..Mooring::adrift()
         };
         assert!(
@@ -292,7 +292,7 @@ mod tests {
 
         let stage_mooring = Mooring::for_thread(
             &outer,
-            DurableRoot::default().child(),
+            SessionScope::default().child(),
             outer.surface.clone(),
         );
         assert!(
@@ -385,7 +385,7 @@ mod tests {
             HandleInner::new(
                 WorkerId(id),
                 title,
-                DurableRoot::default().child(),
+                SessionScope::default().child(),
                 Streams::default(),
             )
         };

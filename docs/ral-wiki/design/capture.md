@@ -13,7 +13,7 @@ A *grade* says how a computation produces its result, not whether it writes.
 
 ## Where grades come from
 
-- **`w`: commands.** Externals, base frames such as `echo`, and builtins declared to write.
+- **`w`: commands.** Externals, argv builtins such as `echo`, and builtins declared to write.
 - **`p`: value demands and boundaries.** A parameter such as `filter`'s predicate demands a value. Checked boundaries (`from-json`, `from-csv`, `env`) supply data, so their grade is `p` and joining one with a command does not turn the data into `()` ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]).
 - **A `let` fixes an undecided grade to `p`.** A payload whose type excludes `Unit` already entails `p`.
 - **Fresh grades: every other producer.** `return`, primitives, `~`, `spawn`, `audit`, ordinary builtin results, the text and byte decoders (`from-bytes`, `from-string`, `from-line`, `from-lines`), and a stdout redirect `M > f : F^ν A`.

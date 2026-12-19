@@ -110,10 +110,10 @@ impl<'a> Headless<'a> {
         let via = p.via().map_or_default(|via| format!(" via={via}"));
         let _ = writeln!(
             self.err,
-            "exarch: provider={} model={}{via} base={}",
+            "exarch: provider={} model={}{via} profile={}",
             p.account().id,
             p.model(),
-            info.base
+            info.profile
         );
         let log_dir = match feed.recv() {
             Ok(Signal::Born(id, born)) if id == root => born.log_dir,

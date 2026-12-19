@@ -79,7 +79,7 @@ fn writing<H: Handle>(h: H) -> H::As<Writing> {
 pub enum OwnError {
     /// No base for `kind`: no absolute `XDG_<KIND>_HOME`, no home bound, and
     /// none in the user database.
-    NoBase(XdgKind),
+    NoXdgBaseDir(XdgKind),
     /// A relative name, in a process with no cwd to read it against.
     NoCwd(PathBuf),
     /// A link where the program keeps a file of its own.
@@ -111,7 +111,9 @@ impl OwnError {
     /// JSON that is not the value's.
     pub fn kind(&self) -> io::ErrorKind {
         match self {
-            Self::NoBase(_) | Self::NoCwd(_) | Self::Dangling { .. } => io::ErrorKind::NotFound,
+            Self::NoXdgBaseDir(_) | Self::NoCwd(_) | Self::Dangling { .. } => {
+                io::ErrorKind::NotFound
+            }
             Self::Linked(_) | Self::Outside { .. } => io::ErrorKind::InvalidInput,
             Self::Io { error, .. } => error.kind(),
             Self::Json { .. } => io::ErrorKind::InvalidData,
@@ -174,7 +176,7 @@ impl std::error::Error for OwnError {
         match self {
             Self::Io { error, .. } => Some(error),
             Self::Json { .. }
-            | Self::NoBase(_)
+            | Self::NoXdgBaseDir(_)
             | Self::NoCwd(_)
             | Self::Linked(_)
             | Self::Dangling { .. }
@@ -193,7 +195,7 @@ impl From<OwnError> for io::Error {
 impl From<&OwnError> for IoCause {
     fn from(error: &OwnError) -> Self {
         let leaf = match error {
-            OwnError::NoBase(kind) => OwnLeaf::NoBase(*kind),
+            OwnError::NoXdgBaseDir(kind) => OwnLeaf::NoXdgBaseDir(*kind),
             OwnError::NoCwd(path) => OwnLeaf::NoCwd(crate::text::quote_native(path.as_os_str())),
             OwnError::Linked(path) => OwnLeaf::Linked(crate::text::quote_native(path.as_os_str())),
             OwnError::Dangling { at, to } => OwnLeaf::Dangling {
@@ -332,7 +334,7 @@ impl OwnDir {
     /// first's handle, and a host whose base has changed resolves a new root.
     ///
     /// # Errors
-    /// [`OwnError::NoBase`] where the host names no `kind` base and the user
+    /// [`OwnError::NoXdgBaseDir`] where the host names no `kind` base and the user
     /// database no home; [`OwnError::Dangling`] where a link on the way leads
     /// nowhere; the walk's, or a make's.
     pub fn xdg(app: &'static str, kind: XdgKind) -> Result<Self, OwnError> {
@@ -350,7 +352,7 @@ impl OwnDir {
     }
 
     fn xdg_with(app: &'static str, kind: XdgKind, synced: bool) -> Result<Self, OwnError> {
-        let path = app_dir(kind, app).ok_or(OwnError::NoBase(kind))?;
+        let path = app_dir(kind, app).ok_or(OwnError::NoXdgBaseDir(kind))?;
         let known = ROOTS.lock_ignore_poison().get(&path).cloned();
         let resolved = if let Some(resolved) = known {
             resolved
@@ -466,7 +468,7 @@ impl OwnDir {
             let Ok(name) = listed.name().as_os_str().to_owned().into_string() else {
                 continue;
             };
-            match listed.seen() {
+            match listed.stat() {
                 Ok(seen) => entries.push(Entry {
                     name,
                     stat: seen.stat.clone(),
@@ -857,9 +859,9 @@ impl UserFile {
     /// `name` in `app`'s directory under the host's `kind` base.
     ///
     /// # Errors
-    /// [`OwnError::NoBase`].
+    /// [`OwnError::NoXdgBaseDir`].
     pub fn xdg(app: &'static str, kind: XdgKind, name: &'static str) -> Result<Self, OwnError> {
-        let dir = app_dir(kind, app).ok_or(OwnError::NoBase(kind))?;
+        let dir = app_dir(kind, app).ok_or(OwnError::NoXdgBaseDir(kind))?;
         Ok(Self {
             path: dir.join(name),
         })
@@ -1095,7 +1097,7 @@ mod typed_failure_tests {
     #[test]
     fn own_projection_retains_every_terminal_variant_and_io_context() {
         let errors = [
-            OwnError::NoBase(XdgKind::State),
+            OwnError::NoXdgBaseDir(XdgKind::State),
             OwnError::NoCwd("relative".into()),
             OwnError::Linked("link".into()),
             OwnError::Dangling {

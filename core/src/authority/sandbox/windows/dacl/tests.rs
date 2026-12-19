@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::host::test_support::with_var;
-use crate::process::cancel::{CancelCause, DurableRoot};
+use crate::process::cancel::{CancelCause, SessionScope};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -19,7 +19,7 @@ use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 /// An uncancelled scope: every test here exercises the stamp itself, while
 /// the cancel path has its own test below.
 fn live() -> Scope {
-    Scope::clone(&DurableRoot::default())
+    Scope::clone(&SessionScope::default())
 }
 
 /// A syntactically valid capability SID no real token carries: stamps for
@@ -187,7 +187,7 @@ fn a_cancel_in_force_stops_the_stamp_before_it_applies() {
     with_scoped_state_dir(|| {
         let td = tempfile::tempdir().unwrap();
         let canonical = real(td.path());
-        let cancel = DurableRoot::default().child();
+        let cancel = SessionScope::default().child();
         cancel.cancel(CancelCause::TimedOut);
 
         let err = grant(&canonical, CAP_SID, GrantKind::ReadWrite, &cancel);

@@ -50,8 +50,8 @@ try {
     grant [exec: [allow: [`dir `absolute /bin]]] { grant [exec: [allow: [`absolute /usr/bin/env]]] { /bin/echo hi } }
 } { |_| echo 'inner layer denies what it omits' }
 
-# Anchored targets name one executable: its sibling is refused, and the anchor
-# is frozen where the grant is decoded.  The scripts name their interpreter.
+# A `cwd` target resolves when the grant is decoded. It admits the executable
+# it names, even if the body changes the working directory.
 let t = temp-dir
 mkdir -p "$t/tools" "$t/elsewhere"
 to-string "#!/bin/sh\nexit 0\n" > "$t/tools/a"
@@ -59,10 +59,10 @@ to-string "#!/bin/sh\nexit 0\n" > "$t/tools/b"
 chmod +x "$t/tools/a" "$t/tools/b"
 within [dir: $t] {
     grant [exec: [allow: [`cwd tools/a, `absolute /bin/sh]]] { ./tools/a }
-    try { grant [exec: [allow: [`cwd tools/a, `absolute /bin/sh]]] { ./tools/b } } { |_| echo 'anchored sibling refused' }
+    try { grant [exec: [allow: [`cwd tools/a, `absolute /bin/sh]]] { ./tools/b } } { |_| echo 'sibling executable refused' }
     grant [exec: [allow: [`cwd tools/a, `absolute /bin/sh]]] { within [dir: "$t/elsewhere"] { ../tools/a } }
-    echo 'anchored target admitted, anchor fixed'
-    try { grant [exec: [allow: [`dir `cwd tools, `absolute /bin/sh], deny: [`cwd tools/b]]] { ./tools/b } } { |_| echo 'anchored file deny keeps its verdict' }
+    echo 'target still admitted after changing cwd'
+    try { grant [exec: [allow: [`dir `cwd tools, `absolute /bin/sh], deny: [`cwd tools/b]]] { ./tools/b } } { |_| echo 'cwd-relative file deny still applies' }
     grant [exec: [allow: [`dir `cwd tools, `absolute /bin/sh], deny: [`cwd tools/b]]] { ./tools/a }
 }
 rm -rf $t

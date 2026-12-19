@@ -64,9 +64,8 @@ pub(in crate::process) enum Silent {
     /// while any member lives, so it raises no card: teardown, not model I/O.
     #[cfg(target_os = "linux")]
     DomainRemove,
-    /// `/proc/self/cgroup`, read for the domain this ral runs in, and a
-    /// remnant's `/proc/<pid>/comm`, read for its report.  It raises no card:
-    /// ral's own placement, not model I/O.
+    /// `/proc/self/cgroup` for ral's placement and `/proc/<pid>/comm` for
+    /// retained-process notices.
     #[cfg(target_os = "linux")]
     DomainProc,
     /// `pidfd_send_signal` with `PIDFD_SIGNAL_PROCESS_GROUP`, which rustix's

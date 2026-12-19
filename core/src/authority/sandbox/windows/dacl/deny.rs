@@ -259,7 +259,7 @@ pub(crate) fn ensure_unreachable(
             .map_err(|e| walk_error(dir.real().as_path(), &e))?;
         for entry in listing {
             let at = entry.real();
-            let kind = match entry.seen() {
+            let kind = match entry.stat() {
                 Ok(seen) => seen.stat.kind,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(walk_error(at.as_path(), e)),

@@ -1,4 +1,4 @@
-use super::write::Spelling;
+use super::write::JsonDialect;
 use super::*;
 use crate::data::{Bytes, Entries, FOValue, Finite, Items};
 use crate::fact::*;
@@ -90,7 +90,7 @@ fn struct_destination_owns_duplicate_unknown_default_and_sequence_policy() {
         DecodeCause::MissingField("required".into())
     );
     let unknown = structural::<Strict>(br#"{"flag":true,"other":false}"#).unwrap_err();
-    assert_eq!(unknown.path, [] as [DataStep; 0]);
+    assert_eq!(unknown.path, [] as [Projection; 0]);
     assert_eq!(
         *unknown.cause,
         DecodeCause::UnknownField {
@@ -139,10 +139,10 @@ fn nested_failures_have_field_index_and_payload_steps() {
     assert_eq!(
         error.path,
         [
-            DataStep::Field("choices".into()),
-            DataStep::Index(Count::from_u64(0)),
-            DataStep::Payload("Product".into()),
-            DataStep::Field("enabled".into())
+            Projection::Field("choices".into()),
+            Projection::Index(Count::from_u64(0)),
+            Projection::Payload("Product".into()),
+            Projection::Field("enabled".into())
         ]
     );
     assert_eq!(
@@ -153,7 +153,7 @@ fn nested_failures_have_field_index_and_payload_steps() {
         }
     );
     let missing = structural::<Choice>(br#"{"Product":{}}"#).unwrap_err();
-    assert_eq!(missing.path, [DataStep::Payload("Product".into())]);
+    assert_eq!(missing.path, [Projection::Payload("Product".into())]);
     assert_eq!(*missing.cause, DecodeCause::MissingField("enabled".into()));
 }
 
@@ -314,7 +314,7 @@ fn numeric_map_keys_preserve_the_original_escaped_token_rules() {
         }
     }
     let error = structural::<BTreeMap<u8, ()>>(br#"{"256":null}"#).unwrap_err();
-    assert_eq!(error.path, [DataStep::Field("256".into())]);
+    assert_eq!(error.path, [Projection::Field("256".into())]);
     assert_eq!(
         *error.cause,
         DecodeCause::JsonMapKey {
@@ -433,7 +433,7 @@ fn datum_boundary_keeps_logical_paths_and_unit_normalization() {
     else {
         panic!("semantic failure")
     };
-    assert_eq!(error.path, [DataStep::Field("enabled".into())]);
+    assert_eq!(error.path, [Projection::Field("enabled".into())]);
     assert!(matches!(*error.cause, DecodeCause::Shape { .. }));
     let count = Count::from_u64(u64::MAX);
     assert_eq!(
@@ -520,7 +520,7 @@ fn every_kind() -> FOValue {
 #[test]
 fn the_transport_spelling_is_serdes() {
     assert_eq!(
-        write(&every_kind(), CompactFormatter, Spelling::Transport),
+        write(&every_kind(), CompactFormatter, JsonDialect::Transport),
         concat!(
             r#"{"list":{"items":["unit",{"bool":{"value":true}},{"int":{"value":-7}},"#,
             r#"{"float":{"value":4602678819172646912}},{"string":{"value":"s"}},"#,
@@ -549,8 +549,8 @@ fn deep_values_cross_the_wire() {
 
 #[test]
 fn a_malformed_wire_value_is_refused_where_it_is() {
-    let payload = |kind: &str| DataStep::Payload(kind.into());
-    let field = |name: &str| DataStep::Field(name.into());
+    let payload = |kind: &str| Projection::Payload(kind.into());
+    let field = |name: &str| Projection::Field(name.into());
     let nan = f64::NAN.to_bits();
     let cases = [
         (
@@ -613,7 +613,7 @@ fn a_malformed_wire_value_is_refused_where_it_is() {
             let level = [
                 payload("list"),
                 field("items"),
-                DataStep::Index(Count::from_u64(0)),
+                Projection::Index(Count::from_u64(0)),
             ];
             for depth in [0, DEPTH] {
                 let text = format!(
@@ -651,18 +651,21 @@ fn the_user_spellings_are_exact() {
         ]
         .into(),
     };
-    for (spelling, text) in [
+    for (dialect, text) in [
         (
-            Spelling::Codec,
+            JsonDialect::Codec,
             r#"[{"tag":"some","payload":null},{"tag":"none"},[104,105,255]]"#,
         ),
         (
-            Spelling::Legible,
+            JsonDialect::Legible,
             r#"[{"tag":"some","payload":null},{"tag":"none"},"hi�"]"#,
         ),
-        (Spelling::Conventional, r#"[{"some":null},"none","aGn/"]"#),
+        (
+            JsonDialect::Conventional,
+            r#"[{"some":null},"none","aGn/"]"#,
+        ),
     ] {
-        assert_eq!(write(&value, CompactFormatter, spelling), text);
+        assert_eq!(write(&value, CompactFormatter, dialect), text);
     }
 }
 
@@ -713,13 +716,13 @@ fn user_text_is_serde_jsons_compact_and_pretty() {
         .into(),
     };
     let json = serde_json::json!({"a": [1, 2.5, false, null], "b": "x\n\"y", "c": {"some": 3}, "d": [], "e": {}});
-    let spelling = Spelling::Conventional;
+    let dialect = JsonDialect::Conventional;
     assert_eq!(
-        write(&value, CompactFormatter, spelling),
+        write(&value, CompactFormatter, dialect),
         serde_json::to_string(&json).unwrap()
     );
     assert_eq!(
-        write(&value, PrettyFormatter::new(), spelling),
+        write(&value, PrettyFormatter::new(), dialect),
         serde_json::to_string_pretty(&json).unwrap()
     );
 }

@@ -245,7 +245,7 @@ fn dropping_the_mailbox_ends_retained_addresses_and_their_exchange() {
 
 #[test]
 fn a_parked_owner_observes_ancestor_cancellation() {
-    let root = DurableRoot::default();
+    let root = SessionScope::default();
     let mailbox = configured_mailbox(Admission::Free, Recorder::none(), root.child(), None, false);
     let address = mailbox.address();
     let worker = std::thread::spawn(move || mailbox.next(QUIET));

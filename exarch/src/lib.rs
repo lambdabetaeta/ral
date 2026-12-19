@@ -54,19 +54,18 @@ use ral_core::own::OwnDir;
 use ral_core::path::XdgKind;
 use std::sync::Arc;
 
-/// The one boot recipe table, for the identity engine and the `--engine` child
-/// alike.
-pub static INSTALLERS: [ral_core::engine::EngineInstaller; 1] =
-    [ral_core::engine::EngineInstaller {
-        tag: shell_eval::builtins::INSTALLER_TAG,
+/// Engine definitions for local and `--engine` sessions.
+pub static ENGINE_DEFINITIONS: [ral_core::engine::EngineDefinition; 1] =
+    [ral_core::engine::EngineDefinition {
+        tag: shell_eval::builtins::ENGINE_TAG,
         runtime: boot::engine_runtime,
-        recipe: boot::engine_recipe,
-        narrow: policy::base_layer,
+        boot: boot::boot_engine,
+        resolve_profile: policy::resolve_profile,
     }];
 
 /// The full pre-`main` dispatch for a `main`: core's
 /// [`serve_process`](ral_core::invocation::serve_process) over exarch's
-/// [`INSTALLERS`], and the exit its answer calls for
+/// [`ENGINE_DEFINITIONS`], and the exit its answer calls for
 /// ([`exit_if_served`](ral_core::invocation::exit_if_served)).
 ///
 /// Returns only when this process is no re-exec child, so a `main` calls it as
@@ -74,12 +73,12 @@ pub static INSTALLERS: [ral_core::engine::EngineInstaller; 1] =
 /// [`exit_if_re_exec_child_before_main`] instead, which differs only in where
 /// it reads argv.
 pub fn exit_if_re_exec_child() {
-    ral_core::invocation::exit_if_served(ral_core::invocation::serve_process(&INSTALLERS));
+    ral_core::invocation::exit_if_served(ral_core::invocation::serve_process(&ENGINE_DEFINITIONS));
 }
 
 /// [`exit_if_re_exec_child`] for a `#[ctor]`: core's
 /// [`serve_process_before_main`](ral_core::invocation::serve_process_before_main)
-/// over the same [`INSTALLERS`], and the same exit.
+/// over the same [`ENGINE_DEFINITIONS`], and the same exit.
 ///
 /// The pipeline anchor re-execs the running binary, which under `cargo test` is
 /// the libtest harness, so its flag must be served before libtest sees argv and
@@ -89,7 +88,7 @@ pub fn exit_if_re_exec_child() {
 #[doc(hidden)]
 pub fn exit_if_re_exec_child_before_main() {
     ral_core::invocation::exit_if_served(ral_core::invocation::serve_process_before_main(
-        &INSTALLERS,
+        &ENGINE_DEFINITIONS,
     ));
 }
 
@@ -114,7 +113,7 @@ pre_main_ctor!();
 pub struct SessionInfo<'a> {
     pub system_size: usize,
     pub system_files: &'a [std::path::PathBuf],
-    pub base: &'a str,
+    pub profile: &'a str,
     pub extend: Option<&'a std::path::Path>,
     pub restrict_files: &'a [std::path::PathBuf],
     pub cwd: &'a ral_core::path::CwdPath,
@@ -192,13 +191,13 @@ pub fn run() -> Result<(), String> {
     let prepared = prepare_provider(&c, &state_dir)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
 
-    // Before the policy freezes: a `scratch` place in a profile anchors to it.
+    // Profile resolution needs the session's scratch path.
     let scratch =
         Arc::new(app::Scratch::new(app::EXARCH).map_err(|e| format!("scratch dir: {e}"))?);
     let invocation = policy::for_invocation(
         &launch_cwd,
         scratch.spelling(),
-        &c.base,
+        &c.profile,
         c.extend.as_deref(),
         &c.restrict,
         ral_core::authority::sandbox::pinned_arg0(),
@@ -258,14 +257,19 @@ pub fn run() -> Result<(), String> {
     let host = if resumes {
         Host::resume(config, engine, &opened.provider)
     } else {
-        Host::found(config, engine, Arc::clone(&opened.provider))
+        Host::start(
+            config,
+            engine,
+            Arc::clone(&opened.provider),
+            ral_core::protocol::RecordedGrants::default(),
+        )
     }
     .map_err(|e| format!("session init: {e}"))?;
 
     let info = SessionInfo {
         system_size,
         system_files: &c.system_files,
-        base: &c.base,
+        profile: &c.profile,
         extend: c.extend.as_deref(),
         restrict_files: &invocation.restricts,
         cwd: &launch_cwd,
@@ -414,14 +418,14 @@ fn report_and_combine(
 fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
     let shown: vm_manager::Spelling = |path| ral_core::path::shown(path);
     let headless = c.is_headless();
-    let base = policy::parse_base(&c.base).map_err(|e| e.plain())?;
+    let profile = policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
     let flavor = vm_manager::RootfsFlavor::Dev;
     // First, so a host that cannot run a machine refuses before anything is set up.
     vm::available(app::EXARCH, flavor)?;
     let launch_cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-    let folders = opening_shares(&c.folders, launch_cwd.as_path(), base)?;
-    let ceiling = policy::base_value(base).map_err(|e| e.plain())?;
-    let net_policy = net_policy::for_base(base)?;
+    let folders = opening_shares(&c.folders, launch_cwd.as_path(), profile)?;
+    let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
+    let net_policy = net_policy::for_profile(profile)?;
     let state_dir = app::EXARCH
         .project(launch_cwd.as_path())
         .map_err(|error| error.to_string())?;
@@ -440,7 +444,8 @@ fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
     let (run, _run_lock, _) = resolve_run(launch_cwd.as_path(), None)?;
     let host_folders: Vec<std::path::PathBuf> =
         folders.values().map(|share| share.folder.clone()).collect();
-    let system = prompt::assemble_guest(&c.system_files, &host_folders, !headless, c.edit, base)?;
+    let system =
+        prompt::assemble_guest(&c.system_files, &host_folders, !headless, c.edit, profile)?;
     let system_size = system.len();
     let (opened, roles) = prepared.open(c, (!headless).then_some(&run))?;
     let config = launch_config(
@@ -471,7 +476,7 @@ fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
     let info = SessionInfo {
         system_size,
         system_files: &c.system_files,
-        base: &c.base,
+        profile: &c.profile,
         extend: None,
         restrict_files: &[],
         cwd: &launch_cwd,
@@ -482,7 +487,7 @@ fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
 }
 
 /// The folders a `--vm` launch opens with: each of `chosen`, else the launch directory, as
-/// [`vm::opening_folders`] admits them, read-only wherever `base` confines writes.
+/// [`vm::opening_folders`] admits them, read-only wherever `profile` confines writes.
 ///
 /// # Errors
 /// [`vm::opening_folders`]'s.
@@ -490,7 +495,7 @@ fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
 fn opening_shares(
     chosen: &[(std::path::PathBuf, bool)],
     launch_cwd: &std::path::Path,
-    base: policy::Base,
+    profile: policy::Profile,
 ) -> Result<std::collections::BTreeMap<vm_manager::FolderName, vm_manager::Share>, String> {
     let chosen: Vec<_> = if chosen.is_empty() {
         vec![(launch_cwd, false)]
@@ -500,7 +505,7 @@ fn opening_shares(
             .collect()
     };
     Ok(
-        vm::opening_folders(chosen, vm::Folder::admit, base.confines_writes())?
+        vm::opening_folders(chosen, vm::Folder::admit, profile.confines_writes())?
             .into_iter()
             .map(|(name, folder, read_only)| {
                 let share = vm_manager::Share {
@@ -695,7 +700,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn the_parsed_helper_idle_reaches_the_founded_fleet() {
+    fn the_fleet_starts_with_the_parsed_helper_idle() {
         let dir = ral_core::own::OwnDir::for_test("launch-config").unwrap();
         let found = |args: &[&str]| {
             let c = crate::cli::Cli::try_parse_from(
@@ -718,7 +723,13 @@ mod tests {
                 terminal: ral_core::io::terminal::TerminalState::default(),
             };
             let provider = Arc::new(Provider::scripted("test-model", Script::new()));
-            Host::found(cfg, engine, provider).unwrap()
+            Host::start(
+                cfg,
+                engine,
+                provider,
+                ral_core::protocol::RecordedGrants::default(),
+            )
+            .unwrap()
         };
         for (args, idle) in [
             (&[][..], crate::agent::fleet::HELPER_IDLE),
@@ -734,7 +745,7 @@ mod tests {
     #[test]
     fn opening_folders_are_admitted_named_in_order_and_kept_apart() {
         use super::opening_shares;
-        use crate::policy::Base;
+        use crate::policy::Profile;
         let tmp = tempfile::tempdir().unwrap();
         let alpha = tmp.path().join("alpha");
         let beta = tmp.path().join("beta");
@@ -742,8 +753,8 @@ mod tests {
         for dir in [&alpha.join("sub"), &beta, &other_beta] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        let named = |chosen: &[(std::path::PathBuf, bool)], launch: &std::path::Path, base| {
-            opening_shares(chosen, launch, base).map(|folders| {
+        let named = |chosen: &[(std::path::PathBuf, bool)], launch: &std::path::Path, profile| {
+            opening_shares(chosen, launch, profile).map(|folders| {
                 (folders.iter())
                     .map(|(name, share)| (name.as_str().to_owned(), share.read_only))
                     .collect::<Vec<_>>()
@@ -751,7 +762,7 @@ mod tests {
         };
         let chosen = [(alpha.clone(), false), (beta, true), (other_beta, false)];
         assert_eq!(
-            named(&chosen, tmp.path(), Base::Reasonable).unwrap(),
+            named(&chosen, tmp.path(), Profile::Reasonable).unwrap(),
             [
                 ("alpha".to_owned(), false),
                 ("beta".to_owned(), true),
@@ -759,16 +770,16 @@ mod tests {
             ]
         );
         assert_eq!(
-            named(&[], &alpha, Base::ReadOnly).unwrap(),
+            named(&[], &alpha, Profile::ReadOnly).unwrap(),
             [("alpha".to_owned(), true)],
-            "the launch directory is shared, and a confining base makes it read-only"
+            "the launch directory is shared, and a confining profile makes it read-only"
         );
         let nested = [(alpha.clone(), false), (alpha.join("sub"), false)];
-        assert!(named(&nested, tmp.path(), Base::Reasonable).is_err());
+        assert!(named(&nested, tmp.path(), Profile::Reasonable).is_err());
         let many: Vec<_> = (0..=vm_manager::MAX_FOLDERS)
             .map(|i| (tmp.path().join(format!("extra-{i}")), false))
             .collect();
-        let why = named(&many, tmp.path(), Base::Reasonable).unwrap_err();
+        let why = named(&many, tmp.path(), Profile::Reasonable).unwrap_err();
         assert!(why.starts_with("Nothing was shared"), "{why}");
     }
 
@@ -798,7 +809,7 @@ mod tests {
                 selected: &Selected::for_test("test-model"),
                 system: "system",
                 inherited: None,
-                grants: ral_core::protocol::SealedGrants::default(),
+                grants: ral_core::protocol::RecordedGrants::default(),
             },
         )
         .expect("an open session");

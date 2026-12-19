@@ -69,4 +69,4 @@ echo !{case !{poll $hc} [
     `ready: { |_| return "ready" }
 ]}
 
-echo 'spawn context tests done'
+echo 'spawn dynamic environment tests done'

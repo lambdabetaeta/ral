@@ -1,35 +1,26 @@
-//! Moving state from a parent shell into a child computation.
-//!
-//! Spawned worker, pipeline stage and REPL aside share a session's memory, and
-//! all three are built by the one literal in [`Shell::child`]: a field added to
-//! [`Shell`] cannot reach a child by defaulting, and each birth states its
-//! child's streams and place in a [`Seat`].  (A sub-agent is a session of
-//! its own, built by `Shell::child_of`.)  No child mints a
-//! [`TerminalLease`](crate::process::TerminalLease): the foreground gate wants
-//! the run's access *and* the session's lease, so a fork fails the second half
-//! whatever [`Mooring`] it later runs under.
+//! In-process shell inheritance for workers, pipeline stages and REPL asides.
 
 use super::bindings::BindingLedger;
 use super::{LocalState, Mooring, SessionState, Shell};
 use crate::fact::{IoOperation, IoSubject};
 use crate::io::{Io, Sink, Source, Streams};
-use crate::process::{DurableRoot, Membership, Scope};
-use crate::shell::concurrency::{Cradle, Roster};
+use crate::process::{Membership, Scope, SessionScope};
+use crate::shell::concurrency::{WorkerParent, WorkerRegistryHandle};
 use crate::shell::runtime::{Audit, Error};
 use std::sync::Arc;
 
 /// What the three kinds of child differ in.
 struct Holding {
-    root: DurableRoot,
+    root: SessionScope,
     /// The child's session anchor and its current scope: one node at birth.
     scope: Scope,
-    workers: Roster,
-    cradle: Cradle,
-    seat: Seat,
+    workers: WorkerRegistryHandle,
+    worker_parent: WorkerParent,
+    child_io: ChildIo,
 }
 
 /// A child's streams and its place among the session's processes.
-struct Seat {
+struct ChildIo {
     io: Io,
     console_stdin: bool,
     interactive: bool,
@@ -37,21 +28,15 @@ struct Seat {
 }
 
 impl Shell {
-    /// This shell's child, built on the parent's thread: it inherits the
-    /// lexical scope, context, Σ, builtin table, source registry, call site,
-    /// and the session's exit hints and scratch, so it resolves, renders and
-    /// describes as the parent does, and differs from its siblings only in its
-    /// [`Holding`].  Everything else is fresh: control counters, since a child
-    /// continues no call stack; no hooks, since a worker or a stage dispatches
-    /// none.
+    /// Children start with fresh control state and no hooks or terminal lease.
     fn child(&self, holding: Holding) -> Self {
         let Holding {
             root,
             scope,
             workers,
-            cradle,
-            seat:
-                Seat {
+            worker_parent,
+            child_io:
+                ChildIo {
                     io,
                     console_stdin,
                     interactive,
@@ -60,7 +45,7 @@ impl Shell {
         } = holding;
         Self {
             env: self.env.clone(),
-            context: self.context.clone(),
+            dynamic_env: self.dynamic_env.clone(),
             io,
             scope: scope.clone(),
             session: SessionState {
@@ -82,7 +67,7 @@ impl Shell {
             },
             local: LocalState {
                 audit: Audit::dispatched_from(self.local.audit.call_site().clone()),
-                cradle,
+                worker_parent,
                 machine_depth: 0,
                 interactive,
                 stage,
@@ -90,28 +75,17 @@ impl Shell {
         }
     }
 
-    /// Join this session as an *aside*: a second [`Shell`] the host runs
-    /// beside it rather than as one — the REPL's hook shell, evaluating
-    /// arbitrary plugin code while the session sits at its prompt.
-    ///
-    /// It *shares* this session's durable root and anchor rather than minting
-    /// fresh ones, so it is inside the session for cancellation.  An interrupt
-    /// aimed at a command the session was already running struck that run's
-    /// frame, a sibling of every frame the aside will mint under the anchor,
-    /// so the aside can neither absorb it nor keep it from the run it was aimed
-    /// at.
-    ///
-    /// It writes where the session does and reads nothing, so it cannot
-    /// `tcgetpgrp` whoever owns the real terminal.
+    /// An aside shares the session scope and anchor. Its runs are siblings of
+    /// the parent's runs, so a run-local interrupt does not cross between them.
     pub fn join_session(&self) -> Self {
         let root = self.session.root.clone();
-        let cradle = Cradle::loose(Scope::clone(&root));
+        let worker_parent = WorkerParent::loose(Scope::clone(&root));
         self.child(Holding {
             root,
             scope: self.session.anchor.clone(),
             workers: self.session.workers.fresh(),
-            cradle,
-            seat: Seat {
+            worker_parent,
+            child_io: ChildIo {
                 io: Io {
                     stdin: Source::Empty,
                     stdout: self.io.stdout.clone(),
@@ -141,7 +115,7 @@ impl Shell {
         R: Send + 'static,
     {
         let Streams { stdout, stderr } = out;
-        let seat = Seat {
+        let child_io = ChildIo {
             io: Io {
                 stdin: Source::Empty,
                 stdout,
@@ -151,7 +125,7 @@ impl Shell {
             interactive: false,
             stage: None,
         };
-        self.spawn_thread(mooring, seat, "worker", f)
+        self.spawn_thread(mooring, child_io, "worker", f)
     }
 
     /// A pipeline stage's thread, on `io`, its externals joining `membership`.
@@ -169,29 +143,20 @@ impl Shell {
         F: FnOnce(&Mooring, &mut Self) -> R + Send + 'static,
         R: Send + 'static,
     {
-        let seat = Seat {
+        let child_io = ChildIo {
             io,
             console_stdin: false,
             interactive: self.local.interactive,
             stage: Some(membership),
         };
-        self.spawn_thread(mooring, seat, "pipeline stage", f)
+        self.spawn_thread(mooring, child_io, "pipeline stage", f)
     }
 
-    /// The one and only thread-spawn primitive: `f` runs on a fresh OS thread
-    /// with a child shell built here, on the parent's thread. `mooring` is
-    /// minted by the caller, since only it has the parent mooring to rebuild
-    /// from; the caller minted its node too, and keeps it.  `kind` names the
-    /// thread and its refusal.
-    ///
-    /// The worker registry is `Arc`-shared, not copied, so a nested `spawn`
-    /// registers alongside its parent, and the worker's shell dropping cancels
-    /// nothing of the parent's.  The cradle is the parent's too: a stage keeps
-    /// it, a worker's body replaces it with its own.
+    /// Thread children share the session registry without owning its teardown.
     fn spawn_thread<F, R>(
         &self,
         mooring: Mooring,
-        seat: Seat,
+        child_io: ChildIo,
         kind: &str,
         f: F,
     ) -> Result<std::thread::JoinHandle<R>, Error>
@@ -203,8 +168,8 @@ impl Shell {
             root: self.session.root.clone(),
             scope: Scope::clone(&mooring.home),
             workers: self.session.workers.share(),
-            cradle: self.local.cradle.clone(),
-            seat,
+            worker_parent: self.local.worker_parent.clone(),
+            child_io,
         });
         let live = self.session.workers.live_ticket();
         std::thread::Builder::new()
@@ -335,7 +300,7 @@ mod tests {
             .spawn_worker(Mooring::adrift(), inherited(), move |_, child| {
                 let mut error =
                     crate::shell::runtime::Error::new(crate::fact::Reason::raised("boom"));
-                error.prov = Some(crate::shell::runtime::Prov::live("fail", span));
+                error.provenance = Some(crate::shell::runtime::Provenance::live("fail", span));
                 error.render(&child.session.sources, None, child.exit_hints())
             })
             .expect("spawn_worker");

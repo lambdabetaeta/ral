@@ -1,17 +1,13 @@
-//! `impl Context`: verbs over the dynamic context — env overrides, `HOME` /
-//! `USER`, and the [`Resolver`] bound to the live home/cwd pair.
-//!
-//! [`Context`] is the `Shell::context` field that [`Shell::child`](super::Shell)
-//! clones into a child.  `PWD` is `context.cwd`, not an override.
+//! Environment overrides and path resolution for the dynamic environment.
 
-use super::Context;
+use super::DynamicEnv;
 use crate::environ::{EnvVars, Reserved};
 use crate::fact::{AmbientSetting, Reason, StateFailure};
 use crate::path::{CwdPath, Resolver};
 use crate::record;
 use std::path::PathBuf;
 
-impl Context {
+impl DynamicEnv {
     /// Read-only borrow; mutation goes through [`Self::set_env_var`] and
     /// [`Self::overlay_env`].
     pub fn env_overrides(&self) -> &EnvVars {
@@ -63,7 +59,7 @@ impl Context {
             .cloned()
     }
 
-    /// Where a child launched from this context starts: the cell's directory.
+    /// Working directory inherited by a child process.
     pub(crate) fn launch_cwd(&self) -> PathBuf {
         self.cwd().as_path().to_path_buf()
     }
@@ -75,8 +71,8 @@ impl Context {
     }
 }
 
-// The handlers cross beside the context, so only their unit stub is encoded here.
-record!(Context<()> {
+// Marshalling encodes handler frames separately.
+record!(DynamicEnv<()> {
     env_overrides: "env-overrides",
     cwd: "cwd",
     grants: "grants",
@@ -85,9 +81,8 @@ record!(Context<()> {
 });
 
 #[cfg(test)]
-impl Context {
-    /// A context under `grants` and nothing else, at the test process's cwd:
-    /// a fixture for the decisions that read a context alone.
+impl DynamicEnv {
+    /// Test environment with `grants` at the process's cwd.
     pub(crate) fn under_grants(grants: crate::authority::policy::GrantStack) -> Self {
         Self {
             env_overrides: EnvVars::default(),
@@ -99,14 +94,13 @@ impl Context {
     }
 }
 
-impl<H> Context<H> {
+impl<H> DynamicEnv<H> {
     /// The cwd cell's directory.
     pub(crate) fn cwd(&self) -> &CwdPath {
         &self.cwd
     }
 
-    /// The same context over other handlers.
-    pub(crate) fn map_handlers<G>(self, f: impl FnOnce(H) -> G) -> Context<G> {
+    pub(crate) fn map_handlers<G>(self, f: impl FnOnce(H) -> G) -> DynamicEnv<G> {
         let Self {
             env_overrides,
             cwd,
@@ -114,7 +108,7 @@ impl<H> Context<H> {
             handlers,
             args,
         } = self;
-        Context {
+        DynamicEnv {
             env_overrides,
             cwd,
             grants,
@@ -123,9 +117,8 @@ impl<H> Context<H> {
         }
     }
 
-    /// A copy of this context over `handlers`.
-    pub(crate) fn with_handlers<G>(&self, handlers: G) -> Context<G> {
-        Context {
+    pub(crate) fn with_handlers<G>(&self, handlers: G) -> DynamicEnv<G> {
+        DynamicEnv {
             env_overrides: self.env_overrides.clone(),
             cwd: self.cwd.clone(),
             grants: self.grants.clone(),
@@ -142,17 +135,17 @@ mod tests {
     #[test]
     fn require_home_is_a_missing_ambient_fact_without_stored_advice() {
         let shell = crate::test_helper::core_shell();
-        let mut context = shell.context;
-        context.env_overrides = EnvVars::default();
+        let mut dynamic_env = shell.dynamic_env;
+        dynamic_env.env_overrides = EnvVars::default();
         for key in crate::host::HOME_VARS {
-            context.set_env_var(key, "").unwrap();
+            dynamic_env.set_env_var(key, "").unwrap();
         }
-        let error = context.require_home().unwrap_err();
+        let error = dynamic_env.require_home().unwrap_err();
         assert_eq!(
             error.reason,
             Reason::State(Box::new(StateFailure::MissingAmbient(AmbientSetting::Home)))
         );
-        context.set_env_var("HOME", "/effective/home").unwrap();
-        assert_eq!(context.require_home().unwrap(), "/effective/home");
+        dynamic_env.set_env_var("HOME", "/effective/home").unwrap();
+        assert_eq!(dynamic_env.require_home().unwrap(), "/effective/home");
     }
 }

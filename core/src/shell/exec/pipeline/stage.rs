@@ -11,7 +11,7 @@ use crate::io::child::Drains;
 use crate::process::Scope;
 use crate::process::domain::Domain;
 use crate::process::{CancelCause, GroupHandle, WaitOutcome, Watch};
-use crate::shell::runtime::Prov;
+use crate::shell::runtime::Provenance;
 use std::sync::Arc;
 
 pub(super) struct StageHandle {
@@ -29,8 +29,7 @@ pub(super) struct StageHandle {
 /// watch and hands the rest on as an [`ExternalEnd`].
 pub(super) struct LiveExternal {
     pub(super) watch: Arc<Watch>,
-    /// Apart from its collector's group, behind a confining envelope: its
-    /// payload's own.
+    /// A wrapped stage's payload group, outside the collector's group.
     pub(super) payload: Option<GroupHandle>,
     pub(super) end: ExternalEnd,
 }
@@ -48,7 +47,7 @@ pub(super) struct ExternalEnd {
 /// A stage's launch frame, outlived: the site that claims the stage's
 /// failure, and the record its settlement ends.
 pub(super) struct StageFrame {
-    pub(super) prov: Prov,
+    pub(super) provenance: Provenance,
     pub(super) record: CommandRecord,
 }
 
@@ -108,9 +107,8 @@ impl StageHandle {
         }
     }
 
-    /// The group this stage leads apart from its collector's: an envelope's
-    /// payload's, which no signal to the collector's group reaches.
-    pub(super) fn own_group(&self) -> Option<&GroupHandle> {
+    /// The payload group of a wrapped stage.
+    pub(super) fn payload_group(&self) -> Option<&GroupHandle> {
         match &self.kind {
             StageKind::External(e) => e.payload.as_ref(),
             StageKind::Thread(_) => None,
@@ -231,8 +229,8 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn cut_kills_an_envelopes_payload_group() {
-        let scope = crate::process::DurableRoot::default().child();
+    fn cut_kills_a_wrapped_stages_payload_group() {
+        let scope = crate::process::SessionScope::default().child();
         let spawn_sleep = || {
             let mut launch = crate::process::Launch::new("/bin/sleep");
             launch.arg("30");
@@ -241,47 +239,47 @@ mod tests {
                 .expect("spawn sleep")
                 .child
         };
-        let (env_tx, env_rx) = std::sync::mpsc::channel();
-        let (pay_tx, pay_rx) = std::sync::mpsc::channel();
-        let env_watch = Arc::new(spawn_sleep().into_watch(env_tx, std::convert::identity));
-        let pay_watch = Arc::new(spawn_sleep().into_watch(pay_tx, std::convert::identity));
+        let (wrapper_tx, wrapper_rx) = std::sync::mpsc::channel();
+        let (payload_tx, payload_rx) = std::sync::mpsc::channel();
+        let wrapper = Arc::new(spawn_sleep().into_watch(wrapper_tx, std::convert::identity));
+        let payload = Arc::new(spawn_sleep().into_watch(payload_tx, std::convert::identity));
         let mut handle = StageHandle::test_external(
             Slot {
                 ix: 0,
                 tx: std::sync::mpsc::channel().0,
             },
-            Arc::clone(&env_watch),
-            Some(GroupHandle::led_by(Arc::clone(&pay_watch))),
+            Arc::clone(&wrapper),
+            Some(GroupHandle::led_by(Arc::clone(&payload))),
             "test",
         );
 
         handle.cut();
-        let env_ended = env_rx.recv_timeout(Duration::from_secs(5));
-        let pay_ended = pay_rx.recv_timeout(Duration::from_secs(5));
-        if env_ended.is_err() {
-            env_watch.kill();
+        let wrapper_ended = wrapper_rx.recv_timeout(Duration::from_secs(5));
+        let payload_ended = payload_rx.recv_timeout(Duration::from_secs(5));
+        if wrapper_ended.is_err() {
+            wrapper.kill();
         }
-        if pay_ended.is_err() {
-            pay_watch.kill();
+        if payload_ended.is_err() {
+            payload.kill();
         }
         let sent = handle.sent;
         drop(handle);
-        if let Ok(watch) = Arc::try_unwrap(env_watch) {
-            watch.reap().expect("reap envelope");
+        if let Ok(watch) = Arc::try_unwrap(wrapper) {
+            watch.reap().expect("reap wrapper");
         }
-        if let Ok(watch) = Arc::try_unwrap(pay_watch) {
+        if let Ok(watch) = Arc::try_unwrap(payload) {
             watch.reap().expect("reap payload");
         }
 
         assert_eq!(sent, Some(CancelCause::ReaderGone));
         assert_eq!(
-            env_ended,
+            wrapper_ended,
             Ok(WaitOutcome::Signaled(crate::process::Signal::new(
                 libc::SIGKILL
             )))
         );
         assert_eq!(
-            pay_ended,
+            payload_ended,
             Ok(WaitOutcome::Signaled(crate::process::Signal::new(
                 libc::SIGKILL
             )))

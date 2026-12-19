@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn a_saved_via_is_checked_as_the_flag_is() {
         use crate::failure::ViaFailure;
-        use ral_core::fact::{DataStep, OwnJsonCause};
+        use ral_core::fact::{OwnJsonCause, Projection};
         use ral_core::own::OwnError;
         let dir = tmp_dir();
         std::fs::write(
@@ -294,7 +294,7 @@ mod tests {
             *failure.cause,
             DecodeCause::host(&DecodeRefusal::Via(repeated))
         );
-        assert_eq!(failure.path, [DataStep::Field("via".into())]);
+        assert_eq!(failure.path, [Projection::Field("via".into())]);
         assert!(load(&dir).is_none());
     }
 

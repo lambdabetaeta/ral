@@ -1,7 +1,7 @@
 use super::*;
 
 fn file_rule(path: &RealPath, allow: bool) -> Rule {
-    let written = FrozenPath::from_surface(crate::path::utf8(path.as_path()).unwrap());
+    let written = GrantSpelling::from_surface(crate::path::utf8(path.as_path()).unwrap());
     if allow {
         Rule::Allow(ExecAllow::File {
             written,
@@ -22,7 +22,7 @@ fn veto_rule(name: &str) -> Rule {
 }
 
 /// The command directories, plus whatever a test adds, by their real
-/// paths as a grant freezes them, and the directory coreutils really live
+/// paths as a grant resolves them, and the directory coreutils really live
 /// in (`cat`'s), which a distribution may link `/usr/bin` into from a
 /// multi-call image elsewhere, and the linkers a launch's support
 /// supplies: nothing else is admitted, ral's own binary included.
@@ -47,7 +47,7 @@ fn admitting_rules(dirs: &[&str], paths: &[&str]) -> Vec<Rule> {
     dirs.chain(files).chain(linkers).collect()
 }
 
-/// Landlock's own precondition, alongside `envelope_launches`: without a
+/// Landlock's own precondition, alongside `live_wrapper`: without a
 /// layer to enter there is nothing here to prove either way, so the test
 /// stops; below ral's own minimum ABI it fails where the sandbox is required.
 fn landlock_at_least(need: Abi) -> bool {
@@ -71,7 +71,7 @@ fn an_interpreter_cannot_exec_a_binary_outside_the_admits() {
     let dir = workdir("exec-bypass");
     let copy = planted_binary(&dir);
     let policy = exec_policy(admitting(&[], &[]));
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let script = format!(
@@ -137,7 +137,7 @@ fn an_exec_block_inside_an_allowed_directory_holds_for_grandchildren() {
         ),
         ..deny_within(&work, &[])
     };
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let script = format!(
@@ -192,7 +192,7 @@ fn a_program_added_after_launch_runs_only_under_a_hierarchy_admit() {
         ),
         ..restricted(&[], &[&expanded, &whole], &[])
     };
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let script = format!(
@@ -256,7 +256,7 @@ fn a_run_place_is_readable_outside_every_fs_prefix() {
                 .read
                 .extend(placed.then(|| FsAllow::RunPlace(crate::test_helper::real(&tools))));
         }
-        let Some(env) = envelope_launches(&policy) else {
+        let Some(env) = live_wrapper(&policy) else {
             return;
         };
         let (stdout, _) = confined(&env, &policy, &script);
@@ -285,7 +285,7 @@ fn authoring(dir: &std::path::Path) -> String {
 /// `authoring`'s output under `policy`, `None` where this host builds no
 /// envelope.
 fn authored(policy: &SandboxProjection, dir: &std::path::Path) -> Option<String> {
-    let env = envelope_launches(policy)?;
+    let env = live_wrapper(policy)?;
     let (stdout, _) = confined(&env, policy, &authoring(dir));
     assert!(
         emitted(&stdout, "TOOL-RAN"),
@@ -335,7 +335,7 @@ fn a_covered_file_is_as_writable_as_the_write_that_covers_it() {
             exec: admitting(&[], &[&tool.to_string_lossy()]),
             ..restricted(&[], &writes, &[])
         };
-        let Some(env) = envelope_launches(&policy) else {
+        let Some(env) = live_wrapper(&policy) else {
             return;
         };
         let script = format!(
@@ -379,7 +379,7 @@ fn a_confined_script_sees_its_real_path_and_its_siblings() {
         exec: admitting(&[], &[&script.to_string_lossy()]),
         ..restricted(&[&dir], &[], &[])
     };
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let out = run_admitted(&env, &policy, &program, &[]).unwrap();
@@ -402,7 +402,7 @@ fn a_masked_script_does_not_run() {
         exec: admitting(&[], &[&script.to_string_lossy()]),
         ..restricted(&[&dir], &[], &[&script])
     };
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let ran = run_admitted(&env, &policy, &program, &[]);
@@ -466,7 +466,7 @@ fn every_program_is_lowered_onto_each_bind_less_the_exclusions() {
         ]),
         ..restricted(&[&bind], &[], &[])
     };
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let script = format!(
@@ -510,7 +510,7 @@ fn a_directory_admission_reaches_the_binds_inside_it() {
             exec: exec.clone(),
             ..restricted(&[&read], &[], &[])
         };
-        let Some(env) = envelope_launches(&policy) else {
+        let Some(env) = live_wrapper(&policy) else {
             return;
         };
         let script = format!("'{}' && echo PROG-RAN\n", run.display());
@@ -538,7 +538,7 @@ fn an_admitted_dynamic_binary_and_shebang_script_both_run() {
     std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
         .expect("make the script runnable");
     let policy = exec_policy(admitting(&[&dir.to_string_lossy()], &[]));
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let script = format!(
@@ -568,7 +568,7 @@ fn a_cross_directory_rename_inside_the_write_prefix_still_works() {
     std::fs::create_dir_all(&to).unwrap();
     std::fs::write(from.join("x"), "MOVED-BYTES").unwrap();
     let policy = exec_policy(admitting(&[], &[]));
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let script = format!(
@@ -618,7 +618,7 @@ fn a_binary_written_to_tmp_runs_only_where_tmp_is_admitted() {
     let script = script.as_str();
     for (admits_tmp, dirs) in [(false, &[][..]), (true, &["/tmp"][..])] {
         let policy = exec_policy(admitting(dirs, &[]));
-        let Some(env) = envelope_launches(&policy) else {
+        let Some(env) = live_wrapper(&policy) else {
             return;
         };
         let (stdout, stderr) = confined(&env, &policy, script);
@@ -658,7 +658,7 @@ fn a_confined_child_cannot_signal_a_host_process() {
     let bare = kernel([Rule::Allow(ExecAllow::Any), veto_rule("rm")]);
     for exec in [ExecProjection::Unrestricted, admitting(&[], &[]), bare] {
         let policy = exec_policy(exec);
-        let Some(env) = envelope_launches(&policy) else {
+        let Some(env) = live_wrapper(&policy) else {
             break;
         };
         let (stdout, _) = confined(&env, &policy, &script);
@@ -685,7 +685,7 @@ fn an_unrestricted_exec_projection_leaves_every_binary_runnable() {
     let dir = workdir("exec-open");
     let copy = planted_binary(&dir);
     let policy = exec_policy(ExecProjection::Unrestricted);
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let script = format!(
@@ -726,7 +726,7 @@ fn ral_runs_only_where_the_table_admits_it() {
         ("by path", admitting(&[], &[&own_path]), true),
     ] {
         let policy = exec_policy(exec);
-        let Some(env) = envelope_launches(&policy) else {
+        let Some(env) = live_wrapper(&policy) else {
             return;
         };
         let (stdout, _) = confined(&env, &policy, &script);
@@ -821,7 +821,7 @@ fn an_fs_excluded_linker_candidate_is_not_admitted() {
         return;
     };
     let sh = std::path::Path::new("/bin/sh");
-    let fs = |deny: Vec<Place>| FsTable {
+    let fs = |deny: Vec<WrittenPath>| FsTable {
         read: vec![place(std::path::Path::new("/"))],
         deny,
         ..FsTable::default()
@@ -904,7 +904,7 @@ fn a_script_whose_interpreter_is_excluded_fails_in_the_kernel_naming_it() {
         ("fs", Some((&[dir.as_path()][..], &[][..])), Some(fs)),
     ] {
         let (policy, admitted) = folded(exec, fs, &script);
-        let Some(env) = envelope_launches(&policy) else {
+        let Some(env) = live_wrapper(&policy) else {
             return;
         };
         let ran = run_admitted(&env, &policy, &admitted, &[]);
@@ -947,7 +947,7 @@ fn a_script_whose_interpreter_is_unread_is_absent_and_the_hint_names_the_read() 
         ..FsTable::default()
     };
     let (unread, admitted) = folded(None, Some(reads(&[&shown])), &script);
-    let Some(env) = envelope_launches(&unread) else {
+    let Some(env) = live_wrapper(&unread) else {
         return;
     };
     let ran = run_admitted(&env, &unread, &admitted, &[]);
@@ -997,7 +997,7 @@ fn a_trusted_script_starts_through_live_supports_reads() {
         ("exec omitted", None),
     ] {
         let (policy, admitted) = folded(exec, Some(reads()), script.as_path());
-        let Some(env) = envelope_launches(&policy) else {
+        let Some(env) = live_wrapper(&policy) else {
             return;
         };
         let ran = run_admitted(&env, &policy, &admitted, &["--help".into()]);
@@ -1046,7 +1046,7 @@ fn a_descendant_cannot_start_ral() {
         name = name.to_string_lossy(),
     );
     for (label, policy, self_ran) in ral_exec_policies(&work) {
-        let Some(env) = envelope_launches(&policy) else {
+        let Some(env) = live_wrapper(&policy) else {
             return;
         };
         let (stdout, _) = confined(&env, &policy, &script);
@@ -1076,7 +1076,7 @@ fn a_link_under_an_admitted_folder_to_a_file_outside_it_does_not_run() {
         None,
         std::path::Path::new("/bin/sh"),
     );
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let script = format!(
@@ -1110,7 +1110,7 @@ fn a_bundled_tool_runs_where_a_descendant_cannot_start_ral() {
     let work = workdir("exec-ral-tool");
     let tool = admitted(Program::Tool("basename"));
     for (label, policy, _) in ral_exec_policies(&work) {
-        let Some(env) = envelope_launches(&policy) else {
+        let Some(env) = live_wrapper(&policy) else {
             return;
         };
         let out = run_admitted(&env, &policy, &tool, &["/x/TOOL-RAN".to_string()]).expect("spawn");
@@ -1142,7 +1142,7 @@ fn an_exact_allowance_does_not_admit_a_preexisting_excluded_hard_link() {
             file_rule(&crate::test_helper::real(&linked), false),
         ],
     ));
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let script = format!(
@@ -1167,12 +1167,12 @@ fn an_exact_allowance_does_not_admit_a_preexisting_excluded_hard_link() {
 /// envelope would run this test binary if it were.
 #[test]
 fn an_exec_restricting_launch_without_landlock_spawns_nothing() {
-    let host = HostEnvelope {
+    let host = SandboxFeatures {
         landlock: Landlock::Absent,
         ..WHOLE
     };
     let sh = Program::file("/bin/sh".into()).expect("/bin/sh exists");
-    let launch = enveloped(
+    let launch = wrapped(
         &on(&stand_in(), host),
         &exec_policy(admitting(&[], &[])),
         &Image::of(&admitted(sh)),
@@ -1196,7 +1196,7 @@ fn a_promised_ruleset_that_never_arrived_runs_nothing() {
     let own = crate::authority::sandbox::reexec::own().expect("ral pins itself");
     let sh = Program::file("/bin/sh".into()).expect("/bin/sh exists");
     let null = std::fs::File::open("/dev/null").expect("open /dev/null");
-    let mut withheld = Handoff::default();
+    let mut withheld = FdPlan::default();
     let at = withheld
         .lend(null.as_fd(), crate::fact::ParcelRole::Ruleset)
         .expect("lends");
@@ -1208,13 +1208,13 @@ fn a_promised_ruleset_that_never_arrived_runs_nothing() {
     let args = ["-c".into(), "echo RAN".into()];
     // Run in this test's own group: nothing here may hand that group over.
     let warrant = Warrant::new(Confinement(promise), Ownership::Surrendered, &image, &args);
-    let mut handoff = Handoff::default();
+    let mut fds = FdPlan::default();
     let (slots, report) =
-        crate::authority::sandbox::launch::issue(&warrant, &mut handoff).expect("issues");
+        crate::authority::sandbox::launch::issue(&warrant, &mut fds).expect("issues");
     let mut cmd = own.command();
     cmd.args(slots.argv());
     let mut evidence = crate::process::launch::setup::Evidence::new().unwrap();
-    handoff.install(&mut cmd, &mut evidence);
+    fds.install(&mut cmd, &mut evidence);
     let mut launch = crate::process::Launch::trampolined(cmd, report).with_setup_evidence(evidence);
     launch.stdin(crate::process::StdioSpec::Null);
     let ran = launch.output();
@@ -1245,7 +1245,7 @@ fn a_moved_exec_exclusion_is_refused_only_where_landlock_judges_it() {
         exec_policy(admitting_less(&[], [exact, exclusion.clone()])),
         exec_policy(with(vec![exclusion])),
     ];
-    let Some(env) = envelope_launches(&policies[0]) else {
+    let Some(env) = live_wrapper(&policies[0]) else {
         return;
     };
     std::fs::rename(&evil, &x).unwrap();
@@ -1274,11 +1274,13 @@ fn a_refused_exec_hint_keeps_the_interpreter_read_before_spawn() {
     let (script, interpreter) = scripted(tmp.path());
     let other = copy_true(tmp.path(), "other");
     let fs = FsTable {
-        read: vec![Place::from(&FrozenPath::freeze(tmp.path()).unwrap())],
+        read: vec![WrittenPath::from(
+            &GrantSpelling::from_path(tmp.path()).unwrap(),
+        )],
         ..FsTable::default()
     };
     let (policy, admitted) = folded(Some((&[script.as_path()], &[])), Some(fs), &script);
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let read = crate::authority::sandbox::interpreter_of(&admitted)

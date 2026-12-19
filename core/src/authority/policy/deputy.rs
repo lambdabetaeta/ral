@@ -15,7 +15,7 @@ use super::exec::{ExecAllow, ExecDeny, ExecRules};
 use super::fs::{FsAllow, FsDeny, FsRules};
 use super::lattice::GrantPath;
 use super::{Baseline, FsOp, GrantStack, Meet, region};
-use crate::path::FrozenPath;
+use crate::path::GrantSpelling;
 
 /// The prefixes that are both exec-admitted and fs-writable under `stack`,
 /// the live part of the meet of the two tables, each folded as the guard
@@ -29,7 +29,7 @@ use crate::path::FrozenPath;
 ///
 /// # Panics
 /// Never: past `exec_is_top`, some layer restricts exec.
-pub fn deputy_prefixes(stack: &GrantStack, baseline: &Baseline) -> Vec<FrozenPath> {
+pub fn deputy_prefixes(stack: &GrantStack, baseline: &Baseline) -> Vec<GrantSpelling> {
     if stack.exec_is_top() {
         return Vec::new();
     }
@@ -67,10 +67,10 @@ fn runnable(exec: &ExecRules) -> FsRules {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::deputy_prefixes;
-    use crate::authority::grant::freeze::Place;
+    use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
     use crate::authority::policy::{Baseline, GrantStack, Resolved};
-    use crate::path::{FrozenPath, shown, utf8};
+    use crate::path::{GrantSpelling, shown, utf8};
     use crate::test_helper::{Tree, layer, stack};
 
     /// A tempdir, whose real path the `/`-rooted names of a test lie under:
@@ -88,11 +88,11 @@ mod tests {
         }
 
         /// The spelling of `/`-rooted `p`; `/` itself is the universal prefix.
-        fn lit(&self, p: &str) -> Place {
-            Place::from(&if p == "/" {
-                FrozenPath::root()
+        fn lit(&self, p: &str) -> WrittenPath {
+            WrittenPath::from(&if p == "/" {
+                GrantSpelling::root()
             } else {
-                FrozenPath::from_surface(&self.tree.at(p))
+                GrantSpelling::from_surface(&self.tree.at(p))
             })
         }
 
@@ -138,7 +138,7 @@ mod tests {
     /// The finding as the audit shows it.
     fn report(stack: &GrantStack) -> Vec<String> {
         (deputy_prefixes(stack, &Baseline::default()).iter())
-            .map(FrozenPath::shown)
+            .map(GrantSpelling::shown)
             .collect()
     }
 
@@ -152,8 +152,11 @@ mod tests {
         std::os::unix::fs::symlink(root.join("bin/sub"), root.join("data")).unwrap();
         #[cfg(windows)]
         std::os::windows::fs::symlink_dir(root.join("bin/sub"), root.join("data")).unwrap();
-        let spelled =
-            |name: &str| Place::from(&FrozenPath::from_surface(utf8(&root.join(name)).unwrap()));
+        let spelled = |name: &str| {
+            WrittenPath::from(&GrantSpelling::from_surface(
+                utf8(&root.join(name)).unwrap(),
+            ))
+        };
         let data = spelled("data");
         let stack = stack([layer(Grant {
             exec: Some(ExecTable {

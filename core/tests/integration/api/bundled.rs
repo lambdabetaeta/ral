@@ -50,19 +50,14 @@ fn bundled_uutils_capture_completes_with_buffer_sink() {
     }
 }
 
-/// A bundled byte stage runs as a direct `ral --ral-bundled-tool` child
-/// (no helper eval) and produces correct bytes and a success status.
-/// `printf … | wc -l` spawns both `printf` and `wc` as direct bundled
-/// children; capturing the count through `from-string` recovers `wc`'s
-/// bytes (`"4\n"` for four lines) and proves the pipeline succeeded — a
-/// non-zero `wc` would fail the `from-string` capture instead.
+/// Capture the bytes emitted by bundled `wc -l` in a pipeline.
 #[cfg(unix)]
 #[cfg_attr(
     ctor_without_argv,
     ignore = "a test binary serves bundled tools before main, where musl gives std no argv"
 )]
 #[test]
-fn bundled_byte_stage_runs_as_direct_child_and_produces_bytes() {
+fn captures_output_from_a_bundled_pipeline_stage() {
     assert_eq!(
         must_succeed("!{printf 'a\\nb\\nc\\nd\\n' | wc -l | from-string}"),
         Value::string("4\n"),
@@ -71,15 +66,12 @@ fn bundled_byte_stage_runs_as_direct_child_and_produces_bytes() {
     );
 }
 
-/// A failing bundled tool in a process-staged pipeline surfaces a
-/// failure rather than swallowing the non-zero status: `wc` on a missing
-/// path exits non-zero, and the pipeline must fail-fast.
 #[cfg(unix)]
 #[cfg_attr(
     ctor_without_argv,
     ignore = "a test binary serves bundled tools before main, where musl gives std no argv"
 )]
 #[test]
-fn failing_bundled_byte_stage_surfaces_failure() {
+fn a_bundled_pipeline_stage_propagates_a_failed_exit() {
     must_fail("printf 'a\\nb\\n' | wc /nonexistent/path");
 }

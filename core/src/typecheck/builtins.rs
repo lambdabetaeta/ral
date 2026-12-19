@@ -30,16 +30,13 @@ pub(crate) enum BuiltinDiagnostic {
     Decoder,
 }
 
-/// Which of ral's two argument conventions a manifest row uses.  The manifest
-/// is authored as two, and what a name can do follows from which half it is in
-/// rather than from its arity.
+/// The builtin's argument convention.
 #[derive(Debug, Clone, Copy)]
 pub enum Convention {
     /// First-class as `$name`; curried application leaves an η residual while partial.
     Value(TypeRule),
-    /// An argv base frame: `[String] → Command`, intercepted, stacked, and
-    /// never a value. `^name` bypasses it. Its argv words are gated, not
-    /// unified with `String`; the body receives the values themselves.
+    /// An argv builtin is available to bare command heads; `^name` bypasses it.
+    /// Arguments pass argv validation, and the body receives their original values.
     Argv,
 }
 
@@ -249,21 +246,18 @@ impl Manifest {
         self.rows().find(|decl| decl.name == name)
     }
 
-    /// The *value* row for `name`: the half an application and a `$name`
-    /// reference reach. `None` for a base frame, reached only in bare command
-    /// position through the handler stack; `^name` bypasses it.
+    /// The value builtin reached by an application or `$name` reference.
     pub fn value(&self, name: &str) -> Option<&Decl> {
         self.rows()
             .find(|decl| decl.name == name && matches!(decl.convention, Convention::Value(_)))
     }
 
-    /// The base-frame row for `name`, independent of installed handlers.
-    pub(crate) fn base_frame(&self, name: &str) -> Option<&Decl> {
-        self.base_frames().find(|decl| decl.name == name)
+    /// The argv builtin for `name`, independent of installed handlers.
+    pub(crate) fn argv_builtin(&self, name: &str) -> Option<&Decl> {
+        self.argv_builtins().find(|decl| decl.name == name)
     }
 
-    /// Every base-frame row in Σ.
-    pub(crate) fn base_frames(&self) -> impl Iterator<Item = &Decl> {
+    pub(crate) fn argv_builtins(&self) -> impl Iterator<Item = &Decl> {
         self.rows()
             .filter(|decl| matches!(decl.convention, Convention::Argv))
     }
@@ -618,7 +612,7 @@ pub mod scheme {
 
 /// The formatted type of any manifest row, either half.
 ///
-/// What `help` and `explain` print: a base frame's argv type is worth printing
+/// What `help` and `explain` print: an argv builtin's type is worth printing
 /// even though no `$name` can hold it.  `None` only for a name the manifest
 /// does not carry.
 pub fn builtin_type_hint(manifest: &Manifest, name: &str) -> Option<String> {

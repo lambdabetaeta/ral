@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
 anchors: [test_access, test-util, scheme!]
 ---
 
@@ -23,7 +23,7 @@ What stays `pub` is one of five things:
 - **A public enum's variant payload or a public struct's field type.** A variant field's visibility is its enum's, so `ir::Val::List(Vec<ValListElem>)` keeps `ValListElem` public. `private_interfaces`, denied with all warnings, enforces this and bounds how far narrowing can go.
 - **A path inside a `#[macro_export]` body** (`dbg_trace!`, `baked_prelude!`), since it expands in the host crate.
 - **A name used by an example or build script** (`ral/build.rs` and `exarch/build.rs` call `boot::bake_prelude`). CI compiles both, so a narrowing checked on libraries alone breaks the build.
-- **The `scheme!` family**, whose arms expand to `pub fn`. Per-arm visibility would thread a `$vis` through every call site, and a base frame's row names each member, so none can be stranded silently.
+- **The `scheme!` family**, whose arms expand to `pub fn`. Per-arm visibility would thread a `$vis` through every call site, and an argv builtin's row names each member, so none can be stranded silently.
 
 **Tests reach internals only through `core::test_access`**, gated on the `test-util` feature, which core's self-dev-dependency turns on for its own test targets. Core's integration tests link `ral-core` as an external crate, so an internal a test asserts on would otherwise be public to every embedder. Each entry reaches a `pub(crate)` item behaviourally, never by handing out core's representation ([[design/exarch-architecture|exarch-architecture]]). With the feature off the module does not exist, and `dead_code` still sees the items behind it.
 

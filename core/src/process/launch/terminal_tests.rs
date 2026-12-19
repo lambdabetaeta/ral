@@ -1,11 +1,11 @@
-//! Real bwrap settlement, not a synthetic Envelope or a guard-only stand-in.
+//! Terminal restoration after a bwrap launch.
 
 use crate::authority::sandbox::{
     Confinement, ExecProjection, FsProjection, Image, SandboxProjection,
 };
 use crate::process::{
-    CancelCause, DurableRoot, Group, Ownership, Placement, PreparedTerminalLoan, Signal, Spawned,
-    StdioSpec, TerminalAccess, TerminalLease,
+    CancelCause, Group, Ownership, Placement, SessionScope, Signal, Spawned, StdioSpec,
+    TerminalAccess, TerminalLease, TerminalSnapshot,
 };
 use crate::shell::runtime::{Break, Escape, Stop};
 use crate::test_helper::terminal::{self, Mode, PrivatePty};
@@ -19,34 +19,32 @@ struct Pending(Option<Spawned<Group>>);
 impl Drop for Pending {
     fn drop(&mut self) {
         if let Some(mut spawned) = self.0.take() {
-            if let Some(payload) = spawned.group.enveloped() {
+            if let Some(payload) = spawned.group.wrapped_payload() {
                 payload.kill();
             }
             let _ = spawned.child.kill();
             let _ = spawned.child.reap();
-            // The terminal hold drops only after teardown and reap.
+            // The guard restores the terminal after reap.
         }
     }
 }
 
-fn envelope_restores_modes(pty: &PrivatePty, cancel: bool) {
-    // A missing backend is not a verified regression.
+fn bwrap_restores_modes(pty: &PrivatePty, cancel: bool) {
     crate::test_helper::confinement::confinement().unwrap_or_else(|why| {
         panic!("real Linux envelope backend unavailable; terminal restoration NOT VERIFIED: {why}")
     });
     let mut shell = crate::test_helper::core_shell();
-    let scope = DurableRoot::default().child();
+    let scope = SessionScope::default().child();
     shell.scope = crate::process::Scope::clone(&scope);
     let original = pty.cooked_modes();
     let foreground = rustix::termios::tcgetpgrp(pty.slave()).unwrap();
-    // Keep attribution independent of the collection scope, so cancellation
-    // cannot conceal an erroneous strike by this restoration-only hold.
-    let home = DurableRoot::default().child();
+    // A separate node exposes any erroneous cancellation by the guard.
+    let home = SessionScope::default().child();
     let lease = TerminalLease::mint_at_startup(true).unwrap();
     let permit = TerminalAccess::ExplicitLoan
         .reach(Some(&lease), &home, false)
         .unwrap();
-    let prepared = PreparedTerminalLoan::capture(permit);
+    let snapshot = TerminalSnapshot::capture(permit);
     let confinement = Confinement::Projected(Box::new(SandboxProjection {
         fs: FsProjection::Unrestricted,
         net: None,
@@ -65,7 +63,7 @@ fn envelope_restores_modes(pty: &PrivatePty, cancel: bool) {
                 "set -e; stty -echo -icanon; printf M; IFS= read -r release <&1; exit 0".into(),
             ],
             Ownership::Kept,
-            shell.context.cwd(),
+            shell.dynamic_env.cwd(),
         )
         .unwrap_or_else(|why| panic!("real Linux envelope launch unavailable: {why}"));
     let (mut checkpoint, payload) = terminal::checkpoints().unwrap();
@@ -77,12 +75,12 @@ fn envelope_restores_modes(pty: &PrivatePty, cancel: bool) {
     launch.launch_mut().cmd.stdout(payload.into_stdio());
     let since = Instant::now();
     let spawned = launch
-        .spawn(Placement::Tenant(prepared), &shell.scope)
+        .spawn(Placement::Tenant(snapshot), &shell.scope)
         .unwrap_or_else(|why| panic!("real Linux envelope could not start: {why:?}"));
     let mut pending = Pending(Some(spawned));
     let spawned = pending.0.as_mut().unwrap();
     assert!(
-        spawned.group.enveloped().is_some(),
+        spawned.group.wrapped_payload().is_some(),
         "this regression requires the real envelope"
     );
     checkpoint
@@ -98,7 +96,7 @@ fn envelope_restores_modes(pty: &PrivatePty, cancel: bool) {
     assert_eq!(rustix::termios::tcgetpgrp(pty.slave()).unwrap(), foreground);
     spawned.terminal.hear(Signal::new(libc::SIGINT));
     spawned.terminal.hear(Signal::new(libc::SIGQUIT));
-    assert_eq!(spawned.terminal.pressed(), None);
+    assert_eq!(spawned.terminal.reported_cause(), None);
     assert_eq!(home.cause(), None);
     if cancel {
         // The payload is explicitly blocked after changing modes; cancellation
@@ -129,19 +127,19 @@ fn envelope_restores_modes(pty: &PrivatePty, cancel: bool) {
 }
 
 #[test]
-fn a_real_linux_envelope_restores_modes_on_normal_settlement_without_attribution() {
+fn bwrap_exit_restores_modes_without_reporting_a_terminal_cause() {
     terminal::isolated(
-        "process::launch::terminal_tests::a_real_linux_envelope_restores_modes_on_normal_settlement_without_attribution",
+        "process::launch::terminal_tests::bwrap_exit_restores_modes_without_reporting_a_terminal_cause",
         Mode::Controlling,
-        |pty| envelope_restores_modes(pty, false),
+        |pty| bwrap_restores_modes(pty, false),
     );
 }
 
 #[test]
-fn a_real_linux_envelope_restores_modes_on_cancellation_without_attribution() {
+fn bwrap_cancellation_restores_modes_without_reporting_a_terminal_cause() {
     terminal::isolated(
-        "process::launch::terminal_tests::a_real_linux_envelope_restores_modes_on_cancellation_without_attribution",
+        "process::launch::terminal_tests::bwrap_cancellation_restores_modes_without_reporting_a_terminal_cause",
         Mode::Controlling,
-        |pty| envelope_restores_modes(pty, true),
+        |pty| bwrap_restores_modes(pty, true),
     );
 }

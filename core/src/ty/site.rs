@@ -771,7 +771,7 @@ impl Site {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::DataStep;
+    use crate::fact::Projection;
 
     fn node<S>(shape: S) -> Node<S> {
         Node {
@@ -827,9 +827,9 @@ mod tests {
         assert_eq!(
             failure.path,
             [
-                DataStep::Field("vals".into()),
-                DataStep::Index(0usize.into()),
-                DataStep::Field("shape".into()),
+                Projection::Field("vals".into()),
+                Projection::Index(0usize.into()),
+                Projection::Field("shape".into()),
             ]
         );
 

@@ -7,7 +7,7 @@
 - A slot holds a decoded card. `` exarch-pins `read `` returns that card re-encoded in its one tagged spelling, never the value the author wrote: sugar the decoder accepts (a bare-string span, a bare mark) comes back tagged, and an unknown mark comes back as the plain text it degraded to ([[invariants/a-pin-reads-back-as-it-renders|a-pin-reads-back-as-it-renders]]).
 - **Only what the card renders can be read back.** An authored value could otherwise carry state the decoder discards, and the register would hold a truth the screen does not show. Two states that render identically are one state to `` `read ``.
 - A kit that owns a key treats its card as a serialization: read it back, destructure it against its own schema, change it, `` `set `` it again. There is no second copy to keep in step.
-- Read-after-write holds inside one run: the desk mutates the agent's register before it returns, and a following `` `read `` or `` `list `` reads that same register.
+- Read-after-write holds inside one run: the handler mutates the agent's register before it returns, and a following `` `read `` or `` `list `` reads that same register.
 
 ## Events append, state overwrites
 
@@ -23,7 +23,7 @@
 
 ## The surface
 
-`exarch-pins` is a family of four tags, answered by the desk ([[map/exarch/builtins|builtins]]).
+`exarch-pins` is a family of four tags, answered by the enquiry handler ([[map/exarch/builtins|builtins]]).
 
 - `` `set [key: Str, body: Card] `` overwrites one slot with an ordinary [[map/exarch/cards|card]]; anything the transcript can show is pinnable with no apparatus.
 - `` `clear <key> `` empties a slot, a no-op when it is already empty.

@@ -8,7 +8,7 @@
 use super::landlock::Landlock;
 use crate::Role;
 use crate::authority::sandbox::reexec::Pinned;
-use crate::authority::sandbox::warrant::Handoff;
+use crate::authority::sandbox::warrant::FdPlan;
 use crate::fact::{
     BwrapProbeFailure, LaunchFailure, NativeStatus, OsFailure, ParcelRole, PrepareCause,
     PrepareFailure, PrepareStep, PrepareSubject,
@@ -23,7 +23,7 @@ use std::process::Stdio;
     clippy::struct_excessive_bools,
     reason = "independent facts, each its own probe"
 )]
-pub(crate) struct HostEnvelope {
+pub(crate) struct SandboxFeatures {
     /// `--unshare-pid` with a fresh `/proc` mounts.
     pub(crate) private_pids: bool,
     /// `--dev /dev` mounts; otherwise [`super::render_dev`] stands in.
@@ -47,10 +47,10 @@ pub(crate) enum Builds {
     Nothing(BwrapProbeFailure),
 }
 
-impl HostEnvelope {
+impl SandboxFeatures {
     pub(super) fn probe(bwrap: &Pinned, trampoline: &Pinned) -> Self {
         let builds =
-            |pieces: &[&str]| bwrap_builds(bwrap, trampoline, pieces, Handoff::default()).is_ok();
+            |pieces: &[&str]| bwrap_builds(bwrap, trampoline, pieces, FdPlan::default()).is_ok();
         Self {
             private_pids: builds(&["--unshare-pid", "--proc", "/proc"]),
             virtual_dev: builds(&["--dev", "/dev"]),
@@ -68,7 +68,7 @@ impl Builds {
     /// mounts differ in their destination alone, so only a bwrap that checks
     /// the mount against the descriptor refuses the second, whatever its words.
     fn probe(bwrap: &Pinned, trampoline: &Pinned) -> Self {
-        if let Err(why) = bwrap_builds(bwrap, trampoline, &[], Handoff::default()) {
+        if let Err(why) = bwrap_builds(bwrap, trampoline, &[], FdPlan::default()) {
             return Self::Nothing(why);
         }
         let root = match super::shown::open_dir_nofollow(&RealPath::universal()) {
@@ -81,8 +81,8 @@ impl Builds {
         // holding `real` and `link`, a symlink to it.
         let mount_root_at =
             |dest: &str| -> Result<Result<(), BwrapProbeFailure>, BwrapProbeFailure> {
-                let mut handoff = Handoff::default();
-                let at = handoff
+                let mut fds = FdPlan::default();
+                let at = fds
                     .lend(root.as_fd(), ParcelRole::Bind("/".into()))
                     .map_err(BwrapProbeFailure::Lend)?
                     .to_string();
@@ -98,7 +98,7 @@ impl Builds {
                     &at,
                     dest,
                 ];
-                Ok(bwrap_builds(bwrap, trampoline, &pieces, handoff))
+                Ok(bwrap_builds(bwrap, trampoline, &pieces, fds))
             };
         match mount_root_at("/tmp/real") {
             Ok(Ok(())) => {}
@@ -121,17 +121,14 @@ impl Builds {
     }
 }
 
-/// Whether the pinned bwrap builds an envelope carrying `pieces`, handed
-/// `handoff`, and execs `trampoline` in it by descriptor, as a launch does;
-/// as a pipeline anchor, it reads its empty stdin and exits.  bwrap's own
-/// words where not, for the one probe that reports them.
+/// Probe bwrap with `pieces`, running the pinned trampoline as an anchor.
 fn bwrap_builds(
     bwrap: &Pinned,
     trampoline: &Pinned,
     pieces: &[&str],
-    mut handoff: Handoff,
+    mut fds: FdPlan,
 ) -> Result<(), BwrapProbeFailure> {
-    let at = handoff
+    let at = fds
         .lend(trampoline.fd(), ParcelRole::Trampoline)
         .map_err(BwrapProbeFailure::Lend)?;
     let mut cmd = bwrap.command();
@@ -145,7 +142,7 @@ fn bwrap_builds(
         .stderr(Stdio::piped());
     let mut evidence = crate::process::launch::setup::Evidence::new()
         .map_err(|error| probe_preparation(&error))?;
-    handoff.install(&mut cmd, &mut evidence);
+    fds.install(&mut cmd, &mut evidence);
     let out = site!(Silent::BwrapHostProbe, &mut cmd => output())
         .map_err(|error| probe_spawn_error(&error, evidence))?;
     if out.status.success() {
@@ -179,7 +176,7 @@ fn probe_spawn_error(
     match evidence.reported_failure() {
         Some(LaunchFailure::Parcel(failure)) => BwrapProbeFailure::Lend(failure),
         None => BwrapProbeFailure::Spawn(OsFailure::from(error)),
-        Some(_) => unreachable!("the probe handoff registers only parcel checks"),
+        Some(_) => unreachable!("the probe registers only descriptor checks"),
     }
 }
 
@@ -209,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn probe_handoff_evidence_is_neither_spawn_nor_a_redirect_refusal() {
+    fn probe_descriptor_evidence_is_neither_spawn_nor_a_redirect_refusal() {
         use crate::fact::{ParcelCause, ParcelFailure, ParcelStep};
         use crate::process::launch::setup::{Context, Evidence};
         let mut evidence = Evidence::new().unwrap();
@@ -309,7 +306,7 @@ mod tests {
             "case \"$*\" in\n*--unshare-pid*) exit 1;;\nesac\nexit 0\n",
         );
         let trampoline = trampoline();
-        let answer = |bwrap: &Pinned| HostEnvelope::probe(bwrap, &trampoline).private_pids;
+        let answer = |bwrap: &Pinned| SandboxFeatures::probe(bwrap, &trampoline).private_pids;
         assert!(answer(&builds));
         assert!(!answer(&no_pid_namespace));
         assert!(answer(&builds));

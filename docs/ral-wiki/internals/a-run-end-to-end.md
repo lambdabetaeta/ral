@@ -1,6 +1,6 @@
 ---
-verified_at_commit: a31af0f9
-verified_at_date: 2026-12-18
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
 anchors: [Shell::run, Shell::run_under, Engine::run, RunRequest, RunReport, Program, Mooring, IoLoan, compile_run, run_framed, run_phrases, dispatch_to_report]
 ---
 
@@ -14,7 +14,7 @@ A run is one synchronous call against a persistent `Shell`. The host-facing entr
 
 - A `Run` is policy that crosses the protocol: a `Program`, its origin, the wall, the cleanup grace, the worker cap and title policy, the byte regime, the terminal request, stdin, the trail policy and `last`.
 - A `Program` is source text to run, source text to check, or a registered hook applied to first-order arguments. A hook is a value in the session's hook table, so a host conveys data, never closures.
-- The `RunRequest` adds the live handles a host lends and a wire cannot carry: the run's surface sink, the session's deferred sink and the enquiry desk.
+- The `RunRequest` adds the live handles a host lends and a wire cannot carry: the run's surface sink, the session's deferred sink and the enquiry handler.
 
 ## The steps
 
@@ -23,7 +23,7 @@ A run is one synchronous call against a persistent `Shell`. The host-facing entr
 3. **Resolve the program.**
    - `compile_run` registers the root text, then compiles and typechecks against the live session's schemes ([[internals/compilation-ladder|compilation-ladder]]). A refusal is `RunReport::Static` carrying the compile `Rejection`; the root text stays registered ([[invariants/a-diagnostic-crosses-the-wire-rendered|a-diagnostic-crosses-the-wire-rendered]]). A check returns `RunReport::Checked` here and evaluates nothing; reaching evaluation is what renews a lease.
    - A hook is looked up by name; a missing one is a `Static` host error. The hook's registered policy decides capture and terminal authority, and an `aside` hook runs on a sibling shell joined to the session, so nothing flows back.
-4. **Moor and loan.** `run_built` mints capture buffers if asked, picks the stdin source (an inherited stdin reads the process's only in a session that owns the console, else empty), and builds the `Mooring`: what the run fixes once (surface, deferred sink, desk, foreground scope, cleanup grace, worker cap and title policy, terminal authority). It is an owned local on this stack frame, so an outer run's mooring returns when the frame ends. What changes during the run is taken on loan: the byte streams, the current cancel scope and the call-site register.
+4. **Moor and loan.** `run_built` mints capture buffers if asked, picks the stdin source (an inherited stdin reads the process's only in a session that owns the console, else empty), and builds the `Mooring`: what the run fixes once (surface, deferred sink, enquiry handler, foreground scope, cleanup grace, worker cap and title policy, terminal authority). It is an owned local on this stack frame, so an outer run's mooring returns when the frame ends. What changes during the run is taken on loan: the byte streams, the current cancel scope and the call-site register.
 5. **Evaluate.** `run_framed` installs the loan through `IoLoan`, which restores it on `Drop`, and calls the body as the run's base: `run_phrases` over the checked program for a source run, or `apply` of the resolved hook ([[internals/evaluator-machine|evaluator-machine]]). Each `let` is written to `shell.env` as its `Define` lands; there is no install step after the run ([[invariants/a-failed-run-keeps-its-bindings|a-failed-run-keeps-its-bindings]]).
 6. **Close.** With `last`, the base waits for the session's loose workers and replays their bytes, dropping their endings ([[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]]). The wall is then disarmed, and the base's closing poll reads the run's scope once more, so a stop that landed after the body's last poll is not lost. The result folds into one ending: value, error, exit, stop or panic.
 7. **Ready boundary.** A source run that did not panic does its housekeeping while its frame is still installed, so everything rides the run's own streams and precedes its report: settled workers past retention are swept; large-binding warnings and session news go to stderr; and, only when the run has a surface sink, reaped workers are reported and expired leased bindings are pruned from `env`, each as a notice.

@@ -3,7 +3,7 @@
 
 use super::super::super::trace::{Kind, ObjectId, RealPath};
 use super::super::resolve::{LeafMode, walk_excluded, walk_lenient};
-use super::super::{Held, Leaf, Located, Sharing, Streaming, Visibility, Writing, host};
+use super::super::{Leaf, Located, OpenDirectory, Sharing, Streaming, Visibility, Writing, host};
 use super::unix::{id, located_with, name, root, root_user, spelled};
 use super::{LOOKED, named};
 use std::ffi::OsStr;
@@ -15,9 +15,8 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// A directory held as the walk holds one.
-fn held(path: &Path) -> Held {
-    Held {
+fn open_directory(path: &Path) -> OpenDirectory {
+    OpenDirectory {
         file: Arc::new(File::open(path).unwrap()),
         info: host::DirInfo,
     }
@@ -122,25 +121,26 @@ fn the_stored_name_rule_takes_a_spelling_and_lists_for_another_links_name() {
     let dir = root(&tmp);
     std::fs::write(dir.join("a"), b"x").unwrap();
     std::fs::hard_link(dir.join("a"), dir.join("b")).unwrap();
-    let held = held(&dir);
+    let parent = open_directory(&dir);
     let wanted = id(&dir.join("a"));
 
-    let byte_present = host::settle(&held.file, &name("a"), Some(wanted), OsStr::new("A")).unwrap();
+    let byte_present =
+        host::settle(&parent.file, &name("a"), Some(wanted), OsStr::new("A")).unwrap();
     assert_eq!(byte_present.as_os_str(), "a", "the name asked is listed");
-    let listed = host::settle(&held.file, &name("a"), Some(wanted), OsStr::new("b")).unwrap();
+    let listed = host::settle(&parent.file, &name("a"), Some(wanted), OsStr::new("b")).unwrap();
     assert_eq!(
         listed.as_os_str(),
         "a",
         "the other link's name is not adopted"
     );
-    let err = host::settle(&held.file, &name("c"), Some(wanted), OsStr::new("b")).unwrap_err();
+    let err = host::settle(&parent.file, &name("c"), Some(wanted), OsStr::new("b")).unwrap_err();
     assert!(matches!(
         *crate::io::failure(&err).leaf,
         crate::fact::IoLeaf::Path(crate::fact::PathIoLeaf::EntryMoved(_))
     ));
-    let stated = host::settle(&held.file, &name("a"), None, OsStr::new("a")).unwrap();
+    let stated = host::settle(&parent.file, &name("a"), None, OsStr::new("a")).unwrap();
     assert_eq!(stated.as_os_str(), "a", "a stated answer spelled as asked");
-    let err = host::settle(&held.file, &name("a"), None, OsStr::new("b")).unwrap_err();
+    let err = host::settle(&parent.file, &name("a"), None, OsStr::new("b")).unwrap_err();
     assert!(matches!(
         *crate::io::failure(&err).leaf,
         crate::fact::IoLeaf::Path(crate::fact::PathIoLeaf::StoredNameUnheld { .. })
@@ -150,8 +150,8 @@ fn the_stored_name_rule_takes_a_spelling_and_lists_for_another_links_name() {
         return;
     }
     std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o311)).unwrap();
-    let asked = host::settle(&held.file, &name("a"), Some(wanted), OsStr::new("a"));
-    let blind = host::settle(&held.file, &name("a"), Some(wanted), OsStr::new("b"));
+    let asked = host::settle(&parent.file, &name("a"), Some(wanted), OsStr::new("a"));
+    let blind = host::settle(&parent.file, &name("a"), Some(wanted), OsStr::new("b"));
     std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o755)).unwrap();
     assert_eq!(
         asked.unwrap().as_os_str(),
@@ -223,7 +223,7 @@ fn an_ambiguous_fold_refuses() {
     std::fs::write(mount.join("\u{e1}"), b"x").unwrap();
     std::fs::hard_link(mount.join("\u{e1}"), mount.join("\u{c1}")).unwrap();
     let err = host::settle(
-        &held(mount).file,
+        &open_directory(mount).file,
         &name("a\u{301}"),
         Some(id(&mount.join("\u{e1}"))),
         OsStr::new("\u{e1}"),
@@ -325,7 +325,7 @@ fn an_object_replaced_between_lookup_and_open_is_refused() {
     let dir = root(&tmp);
     std::fs::create_dir(dir.join("a")).unwrap();
     std::fs::create_dir(dir.join("b")).unwrap();
-    let parent = held(&dir.join("a"));
+    let parent = open_directory(&dir.join("a"));
     let stepped = |moves: Box<dyn FnMut()>| {
         std::fs::write(dir.join("a/x"), b"x").unwrap();
         LOOKED.with(|looked| *looked.borrow_mut() = Some(moves));
@@ -384,7 +384,7 @@ fn a_link_is_read_through_its_o_symlink_descriptor() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = root(&tmp);
     symlink("some/target", dir.join("l")).unwrap();
-    let parent = held(&dir);
+    let parent = open_directory(&dir);
     for sharing in [Sharing::Leaf, Sharing::Directory] {
         let child = host::step(&parent, &name("l"), sharing).unwrap();
         assert_eq!(child.step.kind, Kind::Symlink);
@@ -438,8 +438,8 @@ fn a_file_the_user_cannot_read_is_stated_and_never_opened() {
 fn a_walk_through_a_firmlink_records_the_identity_openat_reached() {
     let loc = located_with(Path::new("/Users"), LeafMode::Follow).unwrap();
     assert_eq!(loc.trace().last_id(), id(Path::new("/Users")));
-    let slash = held(Path::new("/"));
-    let named = host::seen_at(&slash.file, OsStr::new("Users")).unwrap();
+    let slash = open_directory(Path::new("/"));
+    let named = host::stat_at(&slash.file, OsStr::new("Users")).unwrap();
     assert_eq!(named.id, loc.trace().last_id());
 }
 
@@ -519,15 +519,15 @@ fn an_exclusion_holds_its_leaf_by_the_walks_own_o_evtonly_descriptor() {
     let dir = root(&tmp);
     std::fs::write(dir.join("secret"), b"s").unwrap();
     let excluded = walk_excluded(&spelled(&dir.join("secret"))).unwrap();
-    let held = excluded
-        .holds()
+    let handle = excluded
+        .evidence()
         .next()
         .unwrap()
         .handle_for_test()
         .expect("the leaf is held");
-    assert_eq!(ObjectId::of(held).unwrap(), named(&excluded).last_id());
+    assert_eq!(ObjectId::of(handle).unwrap(), named(&excluded).last_id());
     std::fs::remove_file(dir.join("secret")).unwrap();
-    assert_eq!(held.metadata().unwrap().nlink(), 0, "the vnode is kept");
+    assert_eq!(handle.metadata().unwrap().nlink(), 0, "the vnode is kept");
 }
 
 /// An unmount revokes an `O_EVTONLY` hold rather than failing: the exclusion
@@ -540,11 +540,25 @@ fn an_unmounted_volume_leaves_an_exclusion_unheld_by_position() {
     let mount = volume.path().to_path_buf();
     std::fs::write(mount.join("secret"), b"s").unwrap();
     let mut excluded = walk_excluded(&spelled(&mount.join("secret"))).unwrap();
-    assert!(excluded.holds().next().unwrap().handle_for_test().is_some());
+    assert!(
+        excluded
+            .evidence()
+            .next()
+            .unwrap()
+            .handle_for_test()
+            .is_some()
+    );
 
     drop(volume);
     excluded.rehold();
-    assert!(excluded.holds().next().unwrap().handle_for_test().is_none());
+    assert!(
+        excluded
+            .evidence()
+            .next()
+            .unwrap()
+            .handle_for_test()
+            .is_none()
+    );
     let access = walk_lenient(&spelled(&mount.join("secret")), LeafMode::Follow).unwrap();
     assert_eq!(
         excluded.matches(Subject::Access(&access), Depth::Within),
@@ -581,7 +595,14 @@ fn a_special_file_is_stated_and_never_held() {
         "no reader of ours"
     );
     let excluded = walk_excluded(&spelled(&dir.join("pipe"))).unwrap();
-    assert!(excluded.holds().next().unwrap().handle_for_test().is_none());
+    assert!(
+        excluded
+            .evidence()
+            .next()
+            .unwrap()
+            .handle_for_test()
+            .is_none()
+    );
 
     let _listener = UnixListener::bind(dir.join("sock")).unwrap();
     let loc = located_with(&dir.join("sock"), LeafMode::Follow).unwrap();

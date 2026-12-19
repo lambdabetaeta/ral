@@ -533,7 +533,7 @@ mod tests {
         ExecAllow, ExecDeny, ExecRules, FsAllow, FsDeny, Gpu, GrantPath, Net, Rule,
     };
     use crate::authority::sandbox::{ExecProjection, FsLists, FsProjection, SandboxProjection};
-    use crate::path::{Excluded, FrozenPath, Trace, render_real};
+    use crate::path::{Excluded, GrantSpelling, Trace, render_real};
     use crate::test_helper::trace;
 
     /// The profile with its commentary dropped — what the kernel reads.  The
@@ -549,7 +549,7 @@ mod tests {
     }
 
     fn dir(path: &str, allow: bool) -> Rule {
-        let written = FrozenPath::from_surface(path);
+        let written = GrantSpelling::from_surface(path);
         if allow {
             Rule::Allow(ExecAllow::Dir(
                 GrantPath::<Trace>::walk(written).expect("a directory walks"),
@@ -562,7 +562,7 @@ mod tests {
     }
 
     fn file(path: &str, allow: bool) -> Rule {
-        let written = FrozenPath::from_surface(path);
+        let written = GrantSpelling::from_surface(path);
         if allow {
             Rule::Allow(ExecAllow::File {
                 real: trace(path).real().clone(),
@@ -592,7 +592,7 @@ mod tests {
 
     fn prefix(path: &str) -> FsAllow {
         FsAllow::Prefix(
-            GrantPath::<Trace>::walk(FrozenPath::from_surface(path)).expect("a prefix walks"),
+            GrantPath::<Trace>::walk(GrantSpelling::from_surface(path)).expect("a prefix walks"),
         )
     }
 
@@ -600,7 +600,7 @@ mod tests {
         (paths.iter())
             .map(|p| {
                 FsDeny(
-                    GrantPath::<Excluded>::walk(FrozenPath::from_surface(p))
+                    GrantPath::<Excluded>::walk(GrantSpelling::from_surface(p))
                         .expect("an exclusion walks"),
                 )
             })

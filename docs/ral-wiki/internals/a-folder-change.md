@@ -1,6 +1,6 @@
 ---
-verified_at_commit: a31af0f9
-verified_at_date: 2026-12-18
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
 anchors: [Seat::ready, Seat::change, Stage, Release, Rewinding, Shell, Note, Inlet, Tenure, Ledger, Proof, Shares]
 ---
 
@@ -52,7 +52,7 @@ anchors: [Seat::ready, Seat::change, Stage, Release, Rewinding, Shell, Note, Inl
 
 ## 7. Ending
 
-- A terminal failure (`TeardownFailed`, a nonempty `Died`, `EngineSevered`) and every ending the gate explains go through `gate::void`: every account of a still-shared folder becomes `Ledger::Void`, shown as unavailable, and the root is ended. A withdrawn folder's closing account stands ([[invariants/a-folder-account-is-whole-or-unavailable|a-folder-account-is-whole-or-unavailable]]).
+- A terminal failure (`TeardownFailed`, a nonempty `Died`, `EngineDisconnected`) and every ending the gate explains go through `gate::void`: every account of a still-shared folder becomes `Ledger::Void`, shown as unavailable, and the root is ended. A withdrawn folder's closing account stands ([[invariants/a-folder-account-is-whole-or-unavailable|a-folder-account-is-whole-or-unavailable]]).
 
 ## See also
 

@@ -11,11 +11,10 @@ use std::io;
 
 /// How a value is spelled in JSON.
 ///
-/// Every spelling but `Transport` is a reader's: `null`, plain scalars,
-/// arrays, and objects whose entries are written in order, repeats included;
-/// they differ in variants and bytes.
+/// The public dialects share `null`, plain scalars, arrays, and ordered object
+/// entries (including duplicates). They differ in how they represent variants and bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Spelling {
+pub enum JsonDialect {
     /// The wire's: `"unit"`, `{"<kind>":{"value":…}}` with a float as its bits
     /// and bytes in base64, `{"list":{"items":[…]}}`,
     /// `{"map":{"entries":[["k",…],…]}}` and
@@ -33,15 +32,15 @@ pub enum Spelling {
     Conventional,
 }
 
-/// `value` as JSON text in `spelling`.
+/// `value` as JSON text in `dialect`.
 ///
 /// # Panics
 /// Never: writing to memory cannot fail, and `serde_json` writes UTF-8.
-pub fn write<F: Formatter>(value: &FOValue, formatter: F, spelling: Spelling) -> String {
+pub fn write<F: Formatter>(value: &FOValue, formatter: F, dialect: JsonDialect) -> String {
     let mut json = Json {
         out: Vec::new(),
         formatter,
-        spelling,
+        dialect,
         open: Vec::new(),
     };
     json.value(value)
@@ -57,12 +56,12 @@ struct Open {
     close: usize,
 }
 
-/// JSON text under construction in `spelling`: one entry per open array or
+/// JSON text under construction: one entry per open array or
 /// object, whether its next value is its first.
 struct Json<F> {
     out: Vec<u8>,
     formatter: F,
-    spelling: Spelling,
+    dialect: JsonDialect,
     open: Vec<(Container, bool)>,
 }
 
@@ -137,70 +136,74 @@ impl<F: Formatter> Json<F> {
 
     /// A map entry up to its value: transport's is a `[key, value]` pair.
     fn entry(&mut self, key: &str) -> io::Result<()> {
-        match self.spelling {
-            Spelling::Transport => {
+        match self.dialect {
+            JsonDialect::Transport => {
                 self.open_array()?;
                 self.string(key)
             }
-            Spelling::Codec | Spelling::Legible | Spelling::Conventional => self.key(key),
+            JsonDialect::Codec | JsonDialect::Legible | JsonDialect::Conventional => self.key(key),
         }
     }
 
     fn list(&mut self) -> io::Result<()> {
-        match self.spelling {
-            Spelling::Transport => self.wrapper("list", "items")?,
-            Spelling::Codec | Spelling::Legible | Spelling::Conventional => {}
+        match self.dialect {
+            JsonDialect::Transport => self.wrapper("list", "items")?,
+            JsonDialect::Codec | JsonDialect::Legible | JsonDialect::Conventional => {}
         }
         self.open_array()
     }
 
     fn map(&mut self) -> io::Result<()> {
-        match self.spelling {
-            Spelling::Transport => {
+        match self.dialect {
+            JsonDialect::Transport => {
                 self.wrapper("map", "entries")?;
                 self.open_array()
             }
-            Spelling::Codec | Spelling::Legible | Spelling::Conventional => self.open_object(),
+            JsonDialect::Codec | JsonDialect::Legible | JsonDialect::Conventional => {
+                self.open_object()
+            }
         }
     }
 
     /// A variant up to its payload, or whole when it has none.
     fn variant(&mut self, label: &str, payload: bool) -> io::Result<()> {
-        match self.spelling {
-            Spelling::Transport => {
+        match self.dialect {
+            JsonDialect::Transport => {
                 self.wrapper("variant", "label")?;
                 self.string(label)?;
                 self.key("payload")?;
                 if payload { Ok(()) } else { self.null() }
             }
-            Spelling::Codec | Spelling::Legible => {
+            JsonDialect::Codec | JsonDialect::Legible => {
                 self.open_object()?;
                 self.key("tag")?;
                 self.string(label)?;
                 if payload { self.key("payload") } else { Ok(()) }
             }
-            Spelling::Conventional if payload => {
+            JsonDialect::Conventional if payload => {
                 self.open_object()?;
                 self.key(label)
             }
-            Spelling::Conventional => self.string(label),
+            JsonDialect::Conventional => self.string(label),
         }
     }
 
     fn scalar(&mut self, token: Token<&str, &[u8]>) -> io::Result<()> {
-        match (self.spelling, token) {
-            (Spelling::Transport, Token::Unit) => self.string("unit"),
-            (Spelling::Transport, Token::Bool(value)) => {
+        match (self.dialect, token) {
+            (JsonDialect::Transport, Token::Unit) => self.string("unit"),
+            (JsonDialect::Transport, Token::Bool(value)) => {
                 self.boxed("bool", |json| json.bool(value))
             }
-            (Spelling::Transport, Token::Int(value)) => self.boxed("int", |json| json.int(value)),
-            (Spelling::Transport, Token::Float(value)) => {
+            (JsonDialect::Transport, Token::Int(value)) => {
+                self.boxed("int", |json| json.int(value))
+            }
+            (JsonDialect::Transport, Token::Float(value)) => {
                 self.boxed("float", |json| json.bits(value.get().to_bits()))
             }
-            (Spelling::Transport, Token::String(value)) => {
+            (JsonDialect::Transport, Token::String(value)) => {
                 self.boxed("string", |json| json.string(value))
             }
-            (Spelling::Transport, Token::Bytes(value)) => {
+            (JsonDialect::Transport, Token::Bytes(value)) => {
                 self.boxed("bytes", |json| json.string(&encode_base64(value)))
             }
             (_, Token::Unit) => self.null(),
@@ -208,17 +211,17 @@ impl<F: Formatter> Json<F> {
             (_, Token::Int(value)) => self.int(value),
             (_, Token::Float(value)) => self.float(value.get()),
             (_, Token::String(value)) => self.string(value),
-            (Spelling::Codec, Token::Bytes(value)) => {
+            (JsonDialect::Codec, Token::Bytes(value)) => {
                 self.open_array()?;
                 for byte in value {
                     self.int(i64::from(*byte))?;
                 }
                 self.close()
             }
-            (Spelling::Legible, Token::Bytes(value)) => {
+            (JsonDialect::Legible, Token::Bytes(value)) => {
                 self.string(&String::from_utf8_lossy(value))
             }
-            (Spelling::Conventional, Token::Bytes(value)) => self.string(&encode_base64(value)),
+            (JsonDialect::Conventional, Token::Bytes(value)) => self.string(&encode_base64(value)),
             (
                 _,
                 Token::List(_) | Token::Map(_) | Token::Key(_) | Token::Tag(_) | Token::Bare(_),

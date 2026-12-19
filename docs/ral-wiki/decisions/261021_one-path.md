@@ -1,8 +1,8 @@
 ---
 status: active
-verified_at_commit: b94ee5fd
-verified_at_date: 2026-12-14
-anchors: [Trace, RealPath, Hold, Excluded, Dir, Located, walk, walk_excluded, Grant, Extent, GrantStack::judge, rehold]
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
+anchors: [Trace, RealPath, ExclusionEvidence, Excluded, Dir, Located, walk, walk_excluded, Grant, Extent, GrantStack::judge, rehold]
 ---
 
 # One path
@@ -27,7 +27,7 @@ Every gap between two lookups of a name lets it change meaning: a canonicaliser 
   identity, the steps, the missing tail) is the evidence; its `RealPath`, its
   identities and its leaf are projections of the steps, so the three hosts share
   one construction.
-- **Four roles, four types.** A `Trace` is evidence; a `Hold` is an anchor (a
+- **Four roles, four types.** A `Trace` is evidence; an `ExclusionEvidence` is an anchor (a
   trace plus a handle, on the wire the trace alone, re-held on arrival); `Dir`
   and `Located` are possession; a `Listed` is what a listing saw. The handle's
   type says who vouched (`Unjudged`, `Reading`, `Writing`,
@@ -63,7 +63,7 @@ Every gap between two lookups of a name lets it change meaning: a canonicaliser 
   `..` through the directories the walk opened above that directory, never
   through the names a caller descended by.
 - **Anchoring is not folding.** A `LexicalPath` is absolute and anchored, with `.`, `..` and a trailing separator kept; only the logical consumers (`cd`, `within [dir: …]`, `absolute-path`, a display base) fold, explicitly, with `LexicalPath::folded`. What reaches the disk is handed unfolded, so it means what the kernel makes of it.
-- **The OS sandbox side consumes `RealPath` and `Hold`.** Linux and macOS
+- **The OS sandbox side consumes `RealPath` and `ExclusionEvidence`.** Linux and macOS
   render exclusions at recorded and verified current positions at launch;
   Landlock and Windows carving also judge enumerated entries by identity.
   Carving stamps through the handles it examined. The remaining limits are
@@ -92,7 +92,7 @@ Every gap between two lookups of a name lets it change meaning: a canonicaliser 
   needs evidence, and a consumer wanting evidence would keep possession for a
   pipeline.
 - *A wire hierarchy beside the runtime types.* The unheld state is sound, so a
-  type parameter proving a stack was re-held guards no safety property; a `Hold`
+  type parameter proving a stack was re-held guards no safety property; an `ExclusionEvidence`
   serialises as its trace and `GrantStack::rehold` at the two receive sites is
   the protocol.
 - *Refusing exclusions on volumes that reuse ids.* It bricks a default profile
@@ -100,7 +100,7 @@ Every gap between two lookups of a name lets it change meaning: a canonicaliser 
 
 ## Where
 
-- **`core/src/path/handle/`**: `resolve.rs` (`walk`, `walk_excluded`), `trace.rs` (`Trace`, `RealPath`), `exclusion.rs` (`Hold`, `Excluded`), `object.rs` (`Dir`, `Located`, the markers).
+- **`core/src/path/handle/`**: `resolve.rs` (`walk`, `walk_excluded`), `trace.rs` (`Trace`, `RealPath`), `exclusion.rs` (`ExclusionEvidence`, `Excluded`), `object.rs` (`Dir`, `Located`, the markers).
 - **`core/src/path/identity.rs`**: the two readings.
 - **`core/src/authority/policy/{lattice,fs}.rs`**: `Grant<Resolved>`, `Extent`, `GrantStack::{judge, rehold}`.
 - **`core/src/path/tree.rs`**: domain enumeration, with `core/src/shell/runtime/walk.rs` the live-shell adapter (`Shell::admitted_walk`).

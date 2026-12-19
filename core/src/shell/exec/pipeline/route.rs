@@ -27,8 +27,7 @@ pub(super) enum ByteOut {
     },
 }
 
-/// The parent's hold on a non-final stage's outbound edge: its fate, and a
-/// duplicate of its read end, which the hold alone keeps open.
+/// The outbound pipe's read end stays open after the consumer exits.
 pub(super) struct HeldEdge {
     pub(super) edge: Arc<Edge>,
     pub(super) reader: Arc<os_pipe::PipeReader>,

@@ -8,9 +8,9 @@ A grant shown in another notation is one the agent cannot paste back into `grant
 
 ## Where
 
-- `Grant<Resolved>::value` (`core/src/authority/policy/lattice.rs`) builds a `LayerValue` through `Datum::encode`; `Display for LayerValue` (`core/src/authority/grant/value.rs`) and `Display for ExecDeny` (`core/src/authority/policy/exec.rs`) print it.
-- `Grant` (as written) is the grant's syntax both ways: `Grant<Resolved>::thaw` reads a layer out, `Grant::freeze` makes a written grant a layer. `decode ∘ encode = id` is pinned by the property test `decode_inverts_encode` (`core/src/authority/grant/value.rs`).
-- Pinned by `a_layers_value_decodes_back_to_it` (`core/src/authority/grant/value.rs`), over decoded layers and their extensions.
+- `Grant<Resolved>::value` (`core/src/authority/policy/lattice.rs`) builds an `ExtendedGrant` through `Datum::encode`; `Display for ExtendedGrant` (`core/src/authority/grant/value.rs`) and `Display for ExecDeny` (`core/src/authority/policy/exec.rs`) print it.
+- `Grant<Resolved>::written` returns an `ExtendedGrant`: resolving its `grant` and applying its optional `extension` recovers the layer. `decode_inverts_encode` pins the written `Grant` codec (`core/src/authority/grant/value.rs`).
+- Pinned by `a_layer_resolves_back_from_its_written_form` (`core/src/authority/grant/value.rs`), over decoded layers and their extensions.
 - exarch shows each layer under the legend `exarch/data/grant-legend.md`.
 
 ## See also

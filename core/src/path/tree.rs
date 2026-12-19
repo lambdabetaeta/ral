@@ -33,10 +33,10 @@ use crate::path::lex::spelled_names;
 use crate::path::sigil::literal_relative;
 use crate::path::site::Silent;
 use crate::path::{
-    Dir, EntryName, Kind, LeafMode, LexicalPath, Listing, Located, NotUtf8, ObjectId, Reading,
-    Seen, Stat, Unjudged, git, to_text, utf8, walk, walk_dir,
+    Dir, EntryName, Kind, LeafMode, LexicalPath, Listing, Located, NotUtf8, ObjectId, ObjectStat,
+    Reading, Stat, Unjudged, git, to_text, utf8, walk, walk_dir,
 };
-use crate::process::{Cancellation, DurableRoot, Scope};
+use crate::process::{Cancellation, Scope, SessionScope};
 use crate::site::site;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
@@ -238,7 +238,7 @@ impl<F: Filter> Granted<F> {
     /// run to its end: what the region withholds or the walk cannot read
     /// counts zero.
     pub(crate) fn bytes(self) -> u64 {
-        self.entries(Scope::clone(&DurableRoot::default()))
+        self.entries(Scope::clone(&SessionScope::default()))
             .filter_map(Result::ok)
             .filter(|entry| entry.depth() > 0)
             .map(|entry| match entry.found {
@@ -360,7 +360,7 @@ struct Frame<S> {
 }
 
 /// An entry the region admitted, as its listing stated it.
-type Item = (EntryName, io::Result<Seen>);
+type Item = (EntryName, io::Result<ObjectStat>);
 
 /// Which of the files the walk reads a directory lists.
 #[derive(Default)]
@@ -487,16 +487,16 @@ impl<F: Filter> Entries<F> {
     /// not yield it, or an ignore rule skips it.  One the walk could not read
     /// is yielded whatever the filter would yield, so that no reader is
     /// unaware of what it could not read.
-    fn step(&mut self, (name, seen): Item) -> Result<Option<WalkEntry>, Cancellation> {
+    fn step(&mut self, (name, object): Item) -> Result<Option<WalkEntry>, Cancellation> {
         let top = self.stack.last().expect("an entry belongs to a directory");
-        let stat = seen.as_ref().ok().map(|seen| &seen.stat);
+        let stat = object.as_ref().ok().map(|object| &object.stat);
         let Some(state) = self.walk.filter.step(&top.state, &name, stat) else {
             return Ok(None);
         };
         let (shown, hidden) = (top.shown.join(&name), hidden(&name, stat));
         let names = [&top.names[..], std::slice::from_ref(&name)].concat();
-        let seen = match seen {
-            Ok(seen) => seen,
+        let object = match object {
+            Ok(object) => object,
             Err(e) => {
                 let kept = !self.skips(&name, false, hidden);
                 return Ok(kept.then_some(WalkEntry {
@@ -506,18 +506,18 @@ impl<F: Filter> Entries<F> {
                 }));
             }
         };
-        let linked =
-            (self.walk.follow_links && seen.stat.kind == Kind::Symlink).then(|| self.follow(&name));
-        let is_dir = seen.stat.kind == Kind::Dir || matches!(linked, Some(Ok(_)));
+        let linked = (self.walk.follow_links && object.stat.kind == Kind::Symlink)
+            .then(|| self.follow(&name));
+        let is_dir = object.stat.kind == Kind::Dir || matches!(linked, Some(Ok(_)));
         if self.skips(&name, is_dir, hidden) {
             return Ok(None);
         }
         let yields = self.walk.filter.yields(&state, is_dir);
         let found = match (is_dir, linked) {
-            (false, Some(Err(e))) if !names_no_directory(&e) => refused(seen.stat, e),
-            (false, _) => Found::Seen(seen.stat),
-            (true, _) if !self.enters(&state, names.len()) => pruned(seen.stat),
-            (true, linked) => self.descend(&name, seen, linked, (&shown, &names), state)?,
+            (false, Some(Err(e))) if !names_no_directory(&e) => refused(object.stat, e),
+            (false, _) => Found::Seen(object.stat),
+            (true, _) if !self.enters(&state, names.len()) => pruned(object.stat),
+            (true, linked) => self.descend(&name, object, linked, (&shown, &names), state)?,
         };
         Ok((yields || found.unread().is_some()).then_some(WalkEntry {
             shown,
@@ -542,7 +542,7 @@ impl<F: Filter> Entries<F> {
     fn descend(
         &mut self,
         name: &EntryName,
-        Seen { mut stat, id }: Seen,
+        ObjectStat { mut stat, id }: ObjectStat,
         linked: Option<io::Result<Dir>>,
         (shown, names): (&LexicalPath, &[EntryName]),
         state: F::State,

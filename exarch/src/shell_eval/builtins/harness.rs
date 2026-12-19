@@ -5,9 +5,9 @@
 //!
 //! Each builtin reads the model's argument as a [`Request`] before it enquires,
 //! so a malformed call never reaches the host, and is refused in the words
-//! the desk would use. `exarch-agents`'s `` `start `` tag marshals this shell
+//! the enquiries would use. `exarch-agents`'s `` `start `` tag marshals this shell
 //! for the host to build a child, in process or across a wire.
-//! [`crate::agent::desk::ExarchDesk`] answers every enquiry on the other side.
+//! [`crate::agent::enquiry::AgentEnquiries`] answers every enquiry on the other side.
 //!
 //! All but `exarch-transcript` name a state, and answer it afterwards.
 //! `exarch-transcript` names the record instead, which no tag of it writes,
@@ -23,10 +23,10 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
-    DataStep, DecodeCause, DecodeFailure, Expected, InvalidCause, InvalidFailure, ProtocolData,
+    DecodeCause, DecodeFailure, Expected, InvalidCause, InvalidFailure, Projection, ProtocolData,
     ProtocolFailure, Reason,
 };
-use ral_core::shell::runtime::{Mooring, Settled, no_desk};
+use ral_core::shell::runtime::{Mooring, Settled, no_enquiry_handler};
 use ral_core::ty::Site;
 use ral_core::ty::{Binders, Kind, Row, RowVar, Ty, Typed as _, closed_record, open_variant};
 use ral_core::typecheck::builtins::{fun, pure, thunk};
@@ -56,7 +56,11 @@ fn decode_hint(operation: &str, kind: ProtocolData, cause: &DecodeFailure) -> Op
     if kind != ProtocolData::Request || operation != AGENTS {
         return None;
     }
-    let [DataStep::Payload(start), DataStep::Field(grant), rest @ ..] = cause.path.as_slice()
+    let [
+        Projection::Payload(start),
+        Projection::Field(grant),
+        rest @ ..,
+    ] = cause.path.as_slice()
     else {
         return None;
     };
@@ -71,7 +75,7 @@ fn decode_hint(operation: &str, kind: ProtocolData, cause: &DecodeFailure) -> Op
         }
         ([], DecodeCause::MissingPayload(tag)) if tag == "restrict" => Some(RESTRICT_HINT),
         (
-            [DataStep::Payload(restrict)],
+            [Projection::Payload(restrict)],
             DecodeCause::Shape {
                 expected: Expected::Record(_),
                 ..
@@ -140,8 +144,8 @@ fn agents(args: &[Value], mooring: &Mooring, shell: &Shell) -> Settled<Value> {
     {
         Word::Ask(request) => ask(AGENTS, Request::Agents(request), mooring, shell),
         Word::Spawn(Launch { grant, spec }) => {
-            if !mooring.has_desk() {
-                return Err(no_desk().into());
+            if !mooring.has_enquiry() {
+                return Err(no_enquiry_handler().into());
             }
             let parent = shell.marshal(&grant.0);
             ask(

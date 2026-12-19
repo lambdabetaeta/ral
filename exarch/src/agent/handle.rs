@@ -114,7 +114,7 @@ impl AgentHandle {
         }
         None
     }
-    pub(crate) fn founder(&self) -> Self {
+    pub(crate) fn root(&self) -> Self {
         let mut here = self.clone();
         while let Some(parent) = here.parent().cloned() {
             here = parent;

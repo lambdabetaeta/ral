@@ -1,6 +1,6 @@
 # A spread fills only an argv
 
-**`...$xs` may appear only where an argv exists — a command, an external, a base frame, a handled name — and a spread into value application is refused before the run.**
+**`...$xs` may appear only where an argv exists — a command, an external, an argv builtin, a handled name — and a spread into value application is refused before the run.**
 
 ## Why
 

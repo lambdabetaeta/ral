@@ -1,14 +1,14 @@
 //! Payload group identity: signals reach the group ral was handed, never a number.
 //!
 //! Each case is acted out by a [`StandIn`] around the real
-//! `Witness::hand_over_group`.
+//! `StartupReporter::hand_over_group`.
 
-use super::envelope::{Misspoken, StandIn};
-use super::{EnvelopedLaunch, Spawned, Unstarted};
+use super::wrapper::{Misspoken, StandIn};
+use super::{Spawned, Unstarted, WrappedLaunch};
 use crate::fact::{GroupHandshakeFailure, LaunchFailure, LauncherFailure};
 use crate::process::group::pidfd::PayloadGroup;
-use crate::process::report::{Report, Testimony};
-use crate::process::{CancelCause, DurableRoot, Group, Placement, Scope, ScopeNode, Signal};
+use crate::process::report::{Report, ReportReader};
+use crate::process::{CancelCause, Group, Placement, Scope, ScopeNode, SessionScope, Signal};
 use crate::test_helper::terminal::{Checkpoint, WAIT, checkpoints};
 use crate::test_helper::{REFUSAL, refusal};
 use std::io::Write;
@@ -38,8 +38,8 @@ fn cued(
 ) {
     let dir = tempfile::tempdir().expect("the stand-in's directory");
     let (mut ours, theirs) = checkpoints().expect("a checkpoint socket");
-    let launch = EnvelopedLaunch::stand_in(act, theirs.into_stdio(), dir.path());
-    let scope = DurableRoot::default().child();
+    let launch = WrappedLaunch::stand_in(act, theirs.into_stdio(), dir.path());
+    let scope = SessionScope::default().child();
     let spawning = Scope::clone(&scope);
     let (failed, failure) = mpsc::channel();
     std::thread::spawn(move || {
@@ -61,8 +61,8 @@ fn failed(failure: &mpsc::Receiver<Option<Unstarted>>) -> Unstarted {
 /// group received, then `answer`ed in place of `ACK`, given the scope the
 /// group was received under, the report, and a copy of its reader. No
 /// program may run, and the trampoline must say it was never acknowledged.
-fn unacknowledged(answer: impl FnOnce(&ScopeNode, Testimony, UnixStream)) {
-    let scope = DurableRoot::default().child();
+fn unacknowledged(answer: impl FnOnce(&ScopeNode, ReportReader, UnixStream)) {
+    let scope = SessionScope::default().child();
     let dir = tempfile::tempdir().expect("the stand-in's directory");
     let (mut ours, theirs) = checkpoints().expect("a checkpoint socket");
     ours.release_line().expect("the cue is written");
@@ -74,11 +74,11 @@ fn unacknowledged(answer: impl FnOnce(&ScopeNode, Testimony, UnixStream)) {
         dir.path(),
     ))
     .expect("the trampoline starts");
-    let mut testimony = Report::new(reader, writer.into()).forked();
-    let group = testimony
+    let mut reader = Report::new(reader, writer.into()).forked();
+    let group = reader
         .group(&scope, || panic!("the trampoline's report is open"))
         .unwrap_or_else(|why| panic!("the trampoline's group is refused: {why:?}"));
-    answer(&scope, testimony, answering);
+    answer(&scope, reader, answering);
     let status = trampoline.wait().expect("reap the trampoline");
     assert!(status.success(), "{status:?}");
     ours.expect(StandIn::READY)
@@ -103,11 +103,11 @@ fn a_payload_group_is_killed_through_its_pidfd_after_its_leader_is_reaped() {
             let (mut ours, theirs) = checkpoints().expect("a checkpoint socket");
             let Spawned {
                 mut child, group, ..
-            } = EnvelopedLaunch::stand_in(StandIn::Leaves, theirs.into_stdio(), dir.path())
-                .spawn(Placement::Inherit, &DurableRoot::default().child())
+            } = WrappedLaunch::stand_in(StandIn::Leaves, theirs.into_stdio(), dir.path())
+                .spawn(Placement::Inherit, &SessionScope::default().child())
                 .unwrap_or_else(|why| panic!("the stand-in must land: {why:?}"));
-            let Group::Enveloped(payload) = group else {
-                panic!("a kept envelope lands on its payload's group: {group:?}");
+            let Group::Wrapped(payload) = group else {
+                panic!("a kept wrapper lands on its payload's group: {group:?}");
             };
             ours.expect(StandIn::MEMBER).expect("the member must start");
             let monitor = child.reap().expect("reap the monitor");
@@ -148,11 +148,11 @@ fn an_emptied_payload_group_answers_esrch_and_is_signalled_silently() {
             let dir = tempfile::tempdir().expect("the stand-in's directory");
             let Spawned {
                 mut child, group, ..
-            } = EnvelopedLaunch::stand_in(StandIn::Starts, Stdio::null(), dir.path())
-                .spawn(Placement::Inherit, &DurableRoot::default().child())
+            } = WrappedLaunch::stand_in(StandIn::Starts, Stdio::null(), dir.path())
+                .spawn(Placement::Inherit, &SessionScope::default().child())
                 .unwrap_or_else(|why| panic!("the stand-in must land: {why:?}"));
-            let Group::Enveloped(payload) = group else {
-                panic!("a kept envelope lands on its payload's group: {group:?}");
+            let Group::Wrapped(payload) = group else {
+                panic!("a kept wrapper lands on its payload's group: {group:?}");
             };
             // The monitor reaps the trampoline, the group's last member.
             let monitor = child.reap().expect("reap the monitor");
@@ -193,9 +193,9 @@ fn no_program_runs_when_cancelled_before_the_group_is_handed_over() {
 #[test]
 fn no_program_runs_when_cancelled_between_group_and_ack() {
     crate::isolated!(no_program_runs_when_cancelled_between_group_and_ack, || {
-        unacknowledged(|scope, testimony, _| {
+        unacknowledged(|scope, reader, _| {
             scope.cancel(CancelCause::Cancelled);
-            let why = testimony
+            let why = reader
                 .acknowledge(scope)
                 .expect_err("a stop must refuse the acknowledgement");
             assert!(stopped(&why), "{why:?}");
@@ -267,8 +267,8 @@ fn no_program_runs_after_a_refusal_before_the_handshake() {
     crate::isolated!(no_program_runs_after_a_refusal_before_the_handshake, || {
         let dir = tempfile::tempdir().expect("the stand-in's directory");
         let (mut ours, theirs) = checkpoints().expect("a checkpoint socket");
-        let why = EnvelopedLaunch::stand_in(StandIn::RefusesFirst, theirs.into_stdio(), dir.path())
-            .spawn(Placement::Inherit, &DurableRoot::default().child())
+        let why = WrappedLaunch::stand_in(StandIn::RefusesFirst, theirs.into_stdio(), dir.path())
+            .spawn(Placement::Inherit, &SessionScope::default().child())
             .err()
             .expect("a refusal must prevent the spawn");
         assert_eq!(refusal(why), REFUSAL);
@@ -287,13 +287,13 @@ fn a_cancellation_after_ack_kills_the_payload_group() {
         let dir = tempfile::tempdir().expect("the stand-in's directory");
         let (mut ours, theirs) = checkpoints().expect("a checkpoint socket");
         let mut shell = crate::test_helper::core_shell();
-        let scope = DurableRoot::default().child();
+        let scope = SessionScope::default().child();
         shell.scope = Scope::clone(&scope);
         let since = std::time::Instant::now();
-        let spawned = EnvelopedLaunch::stand_in(StandIn::Stays, theirs.into_stdio(), dir.path())
+        let spawned = WrappedLaunch::stand_in(StandIn::Stays, theirs.into_stdio(), dir.path())
             .spawn(Placement::Inherit, &shell.scope)
             .unwrap_or_else(|why| panic!("the stand-in must land: {why:?}"));
-        assert!(spawned.group.enveloped().is_some());
+        assert!(spawned.group.wrapped_payload().is_some());
         ours.expect(StandIn::MEMBER).expect("the member must start");
         scope.cancel(CancelCause::Cancelled);
         let settled = crate::shell::exec::pipeline::collect_spawned(spawned, since, &shell);

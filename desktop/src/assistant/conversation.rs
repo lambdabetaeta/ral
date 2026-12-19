@@ -18,7 +18,7 @@ use exarch::port::{BusReceiver, Port};
 use exarch::provider::{self, Bureau, Holdings, Pool};
 use exarch::record::AgentId;
 use exarch::vm::{Folder, Guest};
-use ral_core::carrier::Severed;
+use ral_core::carrier::Disconnect;
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::{XdgKind, shown};
 use std::sync::Arc;
@@ -286,7 +286,13 @@ impl Conversation {
                 grants,
                 terminal: TerminalState::default(),
             };
-            let host = Host::found(config, engine, provider).map_err(|e| e.to_string())?;
+            let host = Host::start(
+                config,
+                engine,
+                provider,
+                ral_core::protocol::RecordedGrants::default(),
+            )
+            .map_err(|e| e.to_string())?;
             let root = host.children()[0];
             (
                 Runtime::Host(HostRuntime {
@@ -578,7 +584,7 @@ impl Seat for Conversation {
         self.runtime.feed()
     }
 
-    fn engine_lost(&self, cause: &Severed) -> String {
+    fn engine_lost(&self, cause: &Disconnect) -> String {
         self.runtime.engine_lost(cause)
     }
 

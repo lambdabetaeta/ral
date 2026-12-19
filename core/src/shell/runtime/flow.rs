@@ -1,7 +1,7 @@
 //! The evaluator's control-flow currencies: `Escape` and `Break` for exits.
 
 use super::{Shell, Value};
-use crate::error::{Error, Prov};
+use crate::error::{Error, Provenance};
 use crate::fact::{Done, Ending, ExitCode, FailureCode};
 use crate::io::Io;
 use crate::process::{CancelCause, Cancellation, Scope, ScopeId};
@@ -16,7 +16,7 @@ pub struct Stop {
     /// stop no node minted (the closed-stdout stop), the top's.
     pub owner: Option<ScopeId>,
     /// Where it unwound through, for the caret.
-    pub at: Option<Prov>,
+    pub at: Option<Provenance>,
 }
 
 impl FailureCode for Stop {
@@ -79,18 +79,18 @@ impl Break {
     }
 
     /// The one slot a failure's provenance lives in; an `exit` has none.
-    fn prov_slot(&mut self) -> Option<&mut Option<Prov>> {
+    fn prov_slot(&mut self) -> Option<&mut Option<Provenance>> {
         match self {
-            Self::Error(e) => Some(&mut e.prov),
+            Self::Error(e) => Some(&mut e.provenance),
             Self::Escape(Escape::Stopped(stop)) => Some(&mut stop.at),
             Self::Escape(Escape::Exit(_)) => None,
         }
     }
 
-    /// Claims an unset provenance for `prov`.
-    pub(crate) fn claimed_by(mut self, prov: impl FnOnce() -> Prov) -> Self {
+    /// Sets provenance only if it is unset.
+    pub(crate) fn claimed_by(mut self, provenance: impl FnOnce() -> Provenance) -> Self {
         if let Some(slot) = self.prov_slot() {
-            slot.get_or_insert_with(prov);
+            slot.get_or_insert_with(provenance);
         }
         self
     }
@@ -100,7 +100,7 @@ impl Break {
     pub(crate) fn locate(self, name: &str, span: Option<Span>, shell: &Shell) -> Self {
         match span {
             Some(span) if shell.session.sources.get(span.file).is_some() => {
-                self.claimed_by(|| Prov::live(name.to_owned(), span))
+                self.claimed_by(|| Provenance::live(name.to_owned(), span))
             }
             _ => self,
         }
@@ -261,7 +261,7 @@ impl End {
         match self {
             Self::Err(error) => Self::Err(error.leaving(sources)),
             Self::Stopped(mut stop) => {
-                stop.at = stop.at.map(|prov| prov.leaving(sources));
+                stop.at = stop.at.map(|provenance| provenance.leaving(sources));
                 Self::Stopped(stop)
             }
             end => end,
@@ -307,7 +307,7 @@ pub(crate) fn panic_text(payload: &dyn std::any::Any) -> String {
 mod tests {
     use super::*;
     use crate::fact::Reason;
-    use crate::process::{CancelCause as C, DurableRoot, RootCause, ScopeNode};
+    use crate::process::{CancelCause as C, RootCause, ScopeNode, SessionScope};
     use crate::source::FileId;
 
     fn nz(n: u8) -> NonZeroU8 {
@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn cancellation_becomes_a_noncatchable_stop_naming_its_owner() {
-        let root = DurableRoot::default();
+        let root = SessionScope::default();
         let child = root.child();
         root.cancel(RootCause::Terminated);
         child.cancel(C::Terminated);
@@ -332,19 +332,19 @@ mod tests {
         ));
     }
 
-    fn stopped(cause: C, owner: Option<ScopeId>, at: Option<Prov>) -> Settled<Value> {
+    fn stopped(cause: C, owner: Option<ScopeId>, at: Option<Provenance>) -> Settled<Value> {
         Err(Break::Escape(Escape::Stopped(Stop { cause, owner, at })))
     }
 
     fn node_under(cause: C) -> ScopeNode {
-        let node = DurableRoot::default().child();
+        let node = SessionScope::default().child();
         node.cancel(cause);
         node
     }
 
     #[test]
     fn final_poll_prefers_the_join_and_keeps_a_located_equal() {
-        let sp = || Prov::live("sleep", Span::new(FileId(1), 0, 4));
+        let sp = || Provenance::live("sleep", Span::new(FileId(1), 0, 4));
         let node = node_under(C::Interrupted);
         let cause = |r: Settled<Value>| match r {
             Err(Break::Escape(Escape::Stopped(Stop { cause, owner, at }))) => (cause, owner, at),
@@ -362,7 +362,7 @@ mod tests {
             )),
             (C::Interrupted, Some(node.id()), Some(sp()))
         );
-        let other = crate::process::DurableRoot::default().child().id();
+        let other = crate::process::SessionScope::default().child().id();
         assert_eq!(
             cause(final_poll(
                 stopped(C::Interrupted, Some(other), Some(sp())),
@@ -379,7 +379,7 @@ mod tests {
             final_poll(Err(Break::Escape(Escape::Exit(3))), &aborted),
             Err(Break::Escape(Escape::Exit(3)))
         ));
-        let calm = DurableRoot::default().child();
+        let calm = SessionScope::default().child();
         assert!(matches!(
             final_poll(Err(Error::new(Reason::raised("x")).into()), &calm),
             Err(Break::Error(e)) if e.failure_code() == nz(1)
@@ -396,7 +396,7 @@ mod tests {
     #[test]
     fn a_base_polls_once_more_claims_its_site_and_catches_a_panic() {
         let mut shell = crate::test_helper::core_shell();
-        let node = DurableRoot::default().child();
+        let node = SessionScope::default().child();
         let ended = shell.base(&node, |_| {
             node.cancel(C::ReaderGone);
             Ok(Value::UNIT)
@@ -409,10 +409,13 @@ mod tests {
                 at: Some(_),
             }) if owner == node.id()
         ));
-        let calm = DurableRoot::default().child();
+        let calm = SessionScope::default().child();
         assert!(matches!(
             shell.base(&calm, |_| Err(Error::new(Reason::raised("x")).into())),
-            End::Err(Error { prov: Some(_), .. })
+            End::Err(Error {
+                provenance: Some(_),
+                ..
+            })
         ));
         assert!(matches!(
             shell.base(&calm, |_| panic!("boom")),
@@ -432,21 +435,21 @@ mod tests {
         let inherited = parent.register(source("parent"));
         let mut child = parent.fork();
         let own = child.register(source("own"));
-        let live = |file| Prov::live("fail", Span::new(file, 2, 3));
+        let live = |file| Provenance::live("fail", Span::new(file, 2, 3));
 
         let mut raised =
             Error::new(Reason::raised("x")).with_witness(Some(Span::new(inherited, 2, 3)));
-        raised.prov = Some(live(inherited));
+        raised.provenance = Some(live(inherited));
         let kept = End::Err(raised).leaving(&child);
         assert!(matches!(
             kept,
             End::Err(ref error)
-                if matches!(error.prov, Some(Prov { place: Place::Live(_), .. }))
+                if matches!(error.provenance, Some(Provenance { place: Place::Live(_), .. }))
                     && matches!(error.witness(), Some(Place::Live(_)))
         ));
 
         let mut local = Error::new(Reason::raised("x")).with_witness(Some(Span::new(own, 2, 3)));
-        local.prov = Some(live(own));
+        local.provenance = Some(live(own));
         let End::Err(resolved) = End::Err(local).leaving(&child) else {
             unreachable!()
         };
@@ -466,7 +469,7 @@ mod tests {
         .leaving(&child) else {
             unreachable!()
         };
-        let Some(Prov {
+        let Some(Provenance {
             name,
             place: Place::Resolved(site),
         }) = stop.at

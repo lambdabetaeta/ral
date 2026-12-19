@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::testkit::*;
 use crate::bus::{Emitter, Input};
 use crate::record::Voice;
-use ral_core::process::DurableRoot;
+use ral_core::process::SessionScope;
 
 fn row<'a>(rows: &'a [ProbeRow], name: &str) -> &'a ProbeRow {
     rows.iter()
@@ -67,21 +67,26 @@ fn resource_rows_survey_the_agents_accumulators() {
     let emit = Emitter::new(tx, session.id());
 
     session.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "spawn \"blocker\" { test-clear-block-forever }",
         30,
         &emit,
     );
     session.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "let h_stop = spawn \"stopping\" { test-resources-hold }",
         30,
         &emit,
     );
     held.wait_entered();
-    session.ral(&DurableRoot::default().child(), "cancel $h_stop", 30, &emit);
     session.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
+        "cancel $h_stop",
+        30,
+        &emit,
+    );
+    session.ral(
+        &SessionScope::default().child(),
         "spawn \"seven\" { return 7 }",
         30,
         &emit,
@@ -91,7 +96,7 @@ fn resource_rows_survey_the_agents_accumulators() {
         let ws = session
             .engine()
             .read(|t| t.workers())
-            .expect("an identity engine never severs");
+            .expect("an identity engine never disconnects");
         ws.iter().any(|w| matches!(w.state, WorkerState::Running))
             && ws.iter().any(|w| matches!(w.state, WorkerState::Stopping))
             && ws.iter().any(|w| matches!(w.state, WorkerState::Ready(_)))
@@ -106,19 +111,19 @@ fn resource_rows_survey_the_agents_accumulators() {
     let before = row(
         &session
             .resource_rows(session.engine())
-            .expect("an identity engine never severs"),
+            .expect("an identity engine never disconnects"),
         "bindings.count",
     )
     .current;
     session.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "let probe_marker = 1",
         30,
         &emit,
     );
     let rows = session
         .resource_rows(session.engine())
-        .expect("an identity engine never severs");
+        .expect("an identity engine never disconnects");
     assert_eq!(
         row(&rows, "bindings.count").current,
         before + 1,
@@ -187,7 +192,7 @@ fn resource_rows_survey_the_agents_accumulators() {
     let depths_before = session.mailbox.source_depths();
     let rows = session
         .resource_rows(session.engine())
-        .expect("an identity engine never severs");
+        .expect("an identity engine never disconnects");
     assert_eq!(row(&rows, "inbox[user]").current, 1);
     assert_eq!(row(&rows, "inbox[message]").current, 1);
     assert_eq!(
@@ -220,7 +225,7 @@ fn resource_rows_unknown_window_falls_back_to_capped_log_bytes() {
     let session = Agent::for_test("system").unwrap();
     let rows = session
         .resource_rows(session.engine())
-        .expect("an identity engine never severs");
+        .expect("an identity engine never disconnects");
     let bytes = row(&rows, "log.bytes");
     assert_eq!(
         bytes.cap,

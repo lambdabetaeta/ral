@@ -896,7 +896,7 @@ pub struct CaseArm<D: IrData = RuntimeData> {
 pub struct Exec<D: IrData = RuntimeData> {
     pub(crate) head: CommandWord,
     /// Each element crosses rendered, whichever boundary it reaches — a
-    /// handler arm, a base frame, or the syscall itself.
+    /// handler arm, an argv builtin, or the syscall itself.
     pub(crate) argv: Argv<D>,
     pub(crate) redirects: Redirects<Val<D>>,
     /// The type the checker solved at a boundary call, which the boundary admits

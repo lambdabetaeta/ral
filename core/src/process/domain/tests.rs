@@ -6,7 +6,7 @@
 //! directory in its place fails the step. Root cases opt in through
 //! `RAL_TEST_CGROUP_ROOT`, an empty delegated cgroup2 directory.
 
-use super::{News, RemnantRow, Session};
+use super::{CgroupNotice, RetainedCgroupRow, Session};
 use crate::fact::{DomainFailure, DomainStep, LaunchFailure, StandardStream};
 use guest_abi::layout::EXEC_CONTROLLERS;
 use std::io::{self, Read};
@@ -60,26 +60,26 @@ fn failed_at(failure: &DomainFailure, at: DomainStep) {
     );
 }
 
-fn remnant(tasks: u64, unkilled: bool) -> RemnantRow {
-    RemnantRow {
+fn retained_row(tasks: u64, unkilled: bool) -> RetainedCgroupRow {
+    RetainedCgroupRow {
         command: "stand-in".into(),
         tasks,
         unkilled,
     }
 }
 
-/// The command and step of each failure the news holds.
-fn failures(news: &[News]) -> Vec<(&str, Option<DomainStep>)> {
-    news.iter()
-        .filter_map(|item| match item {
-            News::Failed { command, failure } => Some((
+fn failures(notices: &[CgroupNotice]) -> Vec<(&str, Option<DomainStep>)> {
+    notices
+        .iter()
+        .filter_map(|notice| match notice {
+            CgroupNotice::CleanupFailed { command, failure } => Some((
                 command.as_str(),
                 match failure {
                     DomainFailure::Os { step, .. } => Some(*step),
                     DomainFailure::Outlived { .. } => None,
                 },
             )),
-            News::Adopted { .. } => None,
+            CgroupNotice::Adopted { .. } => None,
         })
         .collect()
 }
@@ -133,7 +133,7 @@ fn an_admission_that_cannot_be_opened_leaves_no_leaf() {
         .expect("a leaf without cgroup.procs admits nobody");
     failed_at(&failure, DomainStep::Open);
     assert!(!dir.path().join("exec-0").exists());
-    assert!(session.take_news().is_empty());
+    assert!(session.take_notices().is_empty());
 }
 
 // ── Kill and observation ───────────────────────────────────────────────
@@ -189,7 +189,7 @@ fn finishing_an_empty_leaf_removes_it_and_keeps_nothing() {
         .finish(Duration::ZERO)
         .expect("an empty leaf finishes");
     assert!(!dir.path().join("exec-0").exists());
-    assert!(session.remnants().is_empty() && session.take_news().is_empty());
+    assert!(session.retained_cgroups().is_empty() && session.take_notices().is_empty());
 }
 
 #[test]
@@ -215,7 +215,7 @@ fn a_failed_kill_keeps_the_leaf_as_unkilled() {
         DomainStep::Kill,
     );
     assert!(leaf.is_dir());
-    assert_eq!(session.remnants(), [remnant(2, true)]);
+    assert_eq!(session.retained_cgroups(), [retained_row(2, true)]);
 }
 
 #[test]
@@ -229,7 +229,7 @@ fn a_failed_observation_keeps_the_leaf_as_unkilled() {
         &domain.finish(Duration::ZERO).expect_err("EISDIR"),
         DomainStep::Observe,
     );
-    assert_eq!(session.remnants(), [remnant(3, true)]);
+    assert_eq!(session.retained_cgroups(), [retained_row(3, true)]);
 }
 
 /// A leaf still populated when the grace ends is reported with its pids,
@@ -258,7 +258,7 @@ fn a_leaf_populated_past_the_grace_has_outlived_it() {
         (name, 20, vec![4711, 4712])
     );
     assert_eq!(read(&leaf.join("cgroup.kill")), "1");
-    assert_eq!(session.remnants(), [remnant(2, true)]);
+    assert_eq!(session.retained_cgroups(), [retained_row(2, true)]);
 }
 
 /// The kill writes into the plain directory, so `rmdir` meets `ENOTEMPTY`:
@@ -275,7 +275,7 @@ fn a_failed_removal_after_the_kill_keeps_nothing() {
         DomainStep::Remove,
     );
     assert_eq!(read(&leaf.join("cgroup.kill")), "1");
-    assert_eq!(session.remnants(), [] as [RemnantRow; 0]);
+    assert_eq!(session.retained_cgroups(), [] as [RetainedCgroupRow; 0]);
 }
 
 // ── Release, drop and abandonment ──────────────────────────────────────
@@ -313,11 +313,11 @@ fn a_dropped_domain_requests_the_kill_and_keeps_its_leaf() {
 }
 
 #[test]
-fn an_abandoned_empty_leaf_goes_without_news() {
+fn an_abandoned_empty_leaf_is_removed_without_a_notice() {
     let (dir, session) = stand_in();
     session.stand_in_leaf().abandon();
     assert!(!dir.path().join("exec-0").exists());
-    assert!(session.take_news().is_empty());
+    assert!(session.take_notices().is_empty());
 }
 
 /// A failed birth's rollback cannot fail its command, which never ran: its
@@ -331,24 +331,24 @@ fn an_abandoned_leaf_that_cannot_be_killed_reaches_the_notices() {
     put(&leaf.join("pids.current"), "1");
     domain.abandon();
     assert_eq!(
-        failures(&session.take_news()),
+        failures(&session.take_notices()),
         [("stand-in", Some(DomainStep::Kill))]
     );
-    assert_eq!(session.remnants(), [remnant(1, true)]);
+    assert_eq!(session.retained_cgroups(), [retained_row(1, true)]);
 }
 
 // ── Adoption and the ledger ────────────────────────────────────────────
 
 #[test]
-fn adopting_a_leaf_with_no_processes_finishes_it_without_news() {
+fn adopting_a_leaf_with_no_processes_finishes_it_without_a_notice() {
     let (dir, session) = stand_in();
     session
         .stand_in_leaf()
         .adopt(vec![StandardStream::Stdout])
         .expect("an empty leaf is finished");
     assert!(!dir.path().join("exec-0").exists());
-    assert!(session.take_news().is_empty() && session.remnants().is_empty());
-    // Killed, not merely released: exited tasks may still populate it.
+    assert!(session.take_notices().is_empty() && session.retained_cgroups().is_empty());
+    // Exited tasks may still populate the cgroup.
     let domain = session.stand_in_leaf();
     let kill = dir.path().join("exec-1/cgroup.kill");
     put(&kill, "");
@@ -359,7 +359,7 @@ fn adopting_a_leaf_with_no_processes_finishes_it_without_news() {
         DomainStep::Remove,
     );
     assert_eq!(read(&kill), "1");
-    assert!(session.take_news().is_empty() && session.remnants().is_empty());
+    assert!(session.take_notices().is_empty() && session.retained_cgroups().is_empty());
 }
 
 /// At most three processes are named, with `comm`; one whose `comm`
@@ -379,15 +379,15 @@ fn a_populated_leaf_is_adopted_and_reported_once() {
             .trim_end()
             .to_owned()
     };
-    let news = session.take_news();
+    let notices = session.take_notices();
     let [
-        News::Adopted {
+        CgroupNotice::Adopted {
             command,
             processes,
             total,
             held,
         },
-    ] = news.as_slice()
+    ] = notices.as_slice()
     else {
         panic!("one adoption, reported once");
     };
@@ -398,9 +398,9 @@ fn a_populated_leaf_is_adopted_and_reported_once() {
         [(own, comm(own)), (parent, comm(parent)), (own, comm(own))]
     );
     assert_eq!(*held, [StandardStream::Stdout]);
-    assert!(session.take_news().is_empty(), "news is taken once");
+    assert!(session.take_notices().is_empty(), "notices are taken once");
     assert!(leaf.is_dir(), "an adopted leaf is not killed");
-    assert_eq!(session.remnants(), [remnant(4, false)]);
+    assert_eq!(session.retained_cgroups(), [retained_row(4, false)]);
 }
 
 /// Nothing waits on a population it cannot read: the leaf is adopted, and
@@ -416,13 +416,11 @@ fn a_leaf_whose_population_cannot_be_read_is_still_adopted() {
         &domain.adopt(Vec::new()).expect_err("EISDIR"),
         DomainStep::Observe,
     );
-    assert_eq!(session.remnants(), [remnant(1, false)]);
+    assert_eq!(session.retained_cgroups(), [retained_row(1, false)]);
 }
 
-/// A remnant leaves the ledger on its own exit, released at the next
-/// adoption; one whose release fails reaches the notices.
 #[test]
-fn adopting_prunes_remnants_that_emptied() {
+fn adoption_prunes_empty_retained_cgroups() {
     let (dir, session) = stand_in();
     let leaf = |k: u32| dir.path().join(format!("exec-{k}"));
     for k in 0..3 {
@@ -439,35 +437,33 @@ fn adopting_prunes_remnants_that_emptied() {
     // exec-2 cannot be read: it stays.
     std::fs::remove_file(leaf(2).join("cgroup.events")).expect("remove a stand-in file");
     std::fs::create_dir(leaf(2).join("cgroup.events")).expect("a directory");
-    session.take_news();
+    session.take_notices();
 
     let last = session.stand_in_leaf();
     populate(&leaf(3), &[std::process::id()]);
     last.adopt(Vec::new()).expect("adopt");
-    assert!(!leaf(0).exists(), "an emptied remnant is released");
+    assert!(!leaf(0).exists(), "the empty cgroup is released");
     assert_eq!(
-        failures(&session.take_news()),
+        failures(&session.take_notices()),
         [("stand-in", Some(DomainStep::Remove))]
     );
     assert_eq!(
-        session.remnants(),
-        [remnant(1, false), remnant(1, false)],
-        "the unreadable remnant and the new one stay"
+        session.retained_cgroups(),
+        [retained_row(1, false), retained_row(1, false)],
+        "the unreadable and newly adopted cgroups stay"
     );
 }
 
-/// The probe reads `pids.current` and lists only the running; it never
-/// prunes.
 #[test]
-fn the_remnant_list_reads_and_never_prunes() {
+fn probing_retained_cgroups_omits_empty_ones_without_pruning() {
     let (dir, session) = stand_in();
     let domain = session.stand_in_leaf();
     let leaf = dir.path().join("exec-0");
     populate(&leaf, &[std::process::id()]);
     domain.adopt(Vec::new()).expect("adopt");
-    assert_eq!(session.remnants(), [remnant(1, false)]);
+    assert_eq!(session.retained_cgroups(), [retained_row(1, false)]);
     put(&leaf.join("pids.current"), "0");
-    assert_eq!(session.remnants(), [] as [RemnantRow; 0]);
+    assert_eq!(session.retained_cgroups(), [] as [RetainedCgroupRow; 0]);
     assert!(leaf.is_dir(), "listing releases nothing");
 }
 
@@ -479,16 +475,16 @@ fn queued_failures_are_taken_in_order() {
         step,
         cause: (&io::Error::from(io::ErrorKind::PermissionDenied)).into(),
     };
-    session.queue_failure("a".into(), failure(DomainStep::Kill));
-    session.queue_failure("b".into(), failure(DomainStep::Remove));
+    session.queue_cleanup_failure("a".into(), failure(DomainStep::Kill));
+    session.queue_cleanup_failure("b".into(), failure(DomainStep::Remove));
     assert_eq!(
-        failures(&session.take_news()),
+        failures(&session.take_notices()),
         [
             ("a", Some(DomainStep::Kill)),
             ("b", Some(DomainStep::Remove))
         ]
     );
-    assert!(session.take_news().is_empty());
+    assert!(session.take_notices().is_empty());
 }
 
 // ── What the failures say ──────────────────────────────────────────────
@@ -815,7 +811,7 @@ fn a_real_leaf_is_killed_until_empty_then_removed() {
     ended(&mut ours);
     assert!(!member.wait().expect("reap the member").success());
     assert!(!tree.leaf(0).exists());
-    assert!(session.take_news().is_empty() && session.remnants().is_empty());
+    assert!(session.take_notices().is_empty() && session.retained_cgroups().is_empty());
 }
 
 /// `enclosing` reads `/proc/self/cgroup`, so the helper roots a cgroup

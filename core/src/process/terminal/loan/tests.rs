@@ -1,17 +1,17 @@
 use super::*;
-use crate::process::{DurableRoot, TerminalAccess, TerminalLease};
+use crate::process::{SessionScope, TerminalAccess, TerminalLease};
 use crate::test_helper::subprocess;
 
 #[cfg(unix)]
 #[path = "tests/unix.rs"]
 mod unix;
 
-fn prepared(home: &ScopeNode) -> PreparedTerminalLoan {
+fn capture_terminal(home: &ScopeNode) -> TerminalSnapshot {
     let lease = TerminalLease::mint_at_startup(true).unwrap();
     let permit = TerminalAccess::ExplicitLoan
         .reach(Some(&lease), home, false)
         .unwrap();
-    PreparedTerminalLoan::capture(permit)
+    TerminalSnapshot::capture(permit)
 }
 
 fn interrupt() -> Signal {
@@ -26,20 +26,20 @@ fn interrupt() -> Signal {
 }
 
 #[test]
-fn lent_reclaim_hears_only_a_present_last_gesture() {
+fn reclaim_reports_the_final_terminal_signal() {
     subprocess::isolated(
-        "process::terminal::loan::tests::lent_reclaim_hears_only_a_present_last_gesture",
+        "process::terminal::loan::tests::reclaim_reports_the_final_terminal_signal",
         || {
             for last in [None, Some(interrupt())] {
-                let home = DurableRoot::default().child();
-                let terminal = prepared(&home).assumed();
-                assert!(matches!(terminal.0, Hold::Lent { .. }));
-                assert_eq!(terminal.pressed(), None);
+                let home = SessionScope::default().child();
+                let terminal = capture_terminal(&home).assumed();
+                assert!(matches!(terminal.0, RestoreTerminal::Foreground { .. }));
+                assert_eq!(terminal.reported_cause(), None);
                 assert_eq!(home.cause(), None);
                 terminal.reclaim(last);
                 #[cfg(unix)]
                 assert_eq!(home.cause(), last.map(|_| CancelCause::Interrupted));
-                // Console deaths report no new key.
+                // The console delivers Ctrl-C to ral directly.
                 #[cfg(windows)]
                 assert_eq!(home.cause(), None);
             }

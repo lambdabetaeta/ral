@@ -3,10 +3,10 @@
 use super::decode::{DecodeCause, DecodeFailure, JsonShape};
 use super::io::IoCause;
 use super::shared::{
-    Count, CountRule, DataStep, Expected, Found, IntOrFloat, JsonSyntaxFailure, Located, Number,
-    NumberFault, NumberOrText, RegexFailure, Utf8Failure, ValueShape, write_path,
+    Count, CountRule, Expected, Found, IntOrFloat, JsonSyntaxFailure, Located, Number, NumberFault,
+    NumberOrText, Projection, RegexFailure, Utf8Failure, ValueShape, write_path,
 };
-use crate::authority::grant::freeze::{Anchor, Place, Selector};
+use crate::authority::grant::freeze::{PathBase, Selector, WrittenPath};
 use crate::authority::grant::value::Target;
 use crate::data::{Finite, NotData, Opaque};
 use crate::path::{
@@ -140,7 +140,8 @@ label!(AdmissionAdvice);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
 pub enum Vocabulary {
-    Place,
+    #[strum(serialize = "place")]
+    WrittenPath,
     ExecTarget,
     DirTarget,
     Net,
@@ -165,11 +166,11 @@ label!(HomeClassification);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
-pub enum MissingGrantAnchor {
+pub enum MissingGrantBase {
     Home,
     Scratch,
 }
-label!(MissingGrantAnchor);
+label!(MissingGrantBase);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -247,9 +248,9 @@ pub enum GrantFailure {
     },
     BareNameRequired(String),
     ProgramIsDirectory(Target),
-    RootExclusion(Place),
+    RootExclusion(WrittenPath),
     Unwalkable {
-        place: Place,
+        path: WrittenPath,
         cause: Box<IoCause>,
     },
     GitPointer {
@@ -257,15 +258,15 @@ pub enum GrantFailure {
         cause: GitPointerFailure,
     },
     OutsideHome {
-        anchor: Anchor,
+        base: PathBase,
         written: String,
         resolved: String,
         home: String,
         xdg: Option<String>,
         classification: HomeClassification,
     },
-    RelativeAnchor {
-        anchor: Anchor,
+    RelativeBase {
+        base: PathBase,
         path: String,
     },
     AbsolutePath {
@@ -273,12 +274,12 @@ pub enum GrantFailure {
         cause: AbsolutePathRefusal,
     },
     Subpath {
-        anchor: Anchor,
+        base: PathBase,
         raw: String,
         cause: RelativeSubpathRefusal,
     },
     RuntimeSigil(RuntimeSigilFailure),
-    MissingAnchor(MissingGrantAnchor),
+    MissingBase(MissingGrantBase),
     WorldSelector {
         selector: Selector,
         requested: String,
@@ -290,15 +291,15 @@ variant!(GrantFailure {
     UnknownVocabulary { vocabulary: "vocabulary", tag: "tag", offered: "offered" }: "unknown-vocabulary",
     BareNameRequired(String): "bare-name-required",
     ProgramIsDirectory(Target): "program-is-directory",
-    RootExclusion(Place): "root-exclusion",
-    Unwalkable { place: "place", cause: "cause" }: "unwalkable",
+    RootExclusion(WrittenPath): "root-exclusion",
+    Unwalkable { path: "place", cause: "cause" }: "unwalkable",
     GitPointer { path: "path", cause: "cause" }: "git-pointer",
-    OutsideHome { anchor: "anchor", written: "written", resolved: "resolved", home: "home", xdg: "xdg", classification: "classification" }: "outside-home",
-    RelativeAnchor { anchor: "anchor", path: "path" }: "relative-anchor",
+    OutsideHome { base: "anchor", written: "written", resolved: "resolved", home: "home", xdg: "xdg", classification: "classification" }: "outside-home",
+    RelativeBase { base: "anchor", path: "path" }: "relative-anchor",
     AbsolutePath { raw: "raw", cause: "cause" }: "absolute-path",
-    Subpath { anchor: "anchor", raw: "raw", cause: "cause" }: "subpath",
+    Subpath { base: "anchor", raw: "raw", cause: "cause" }: "subpath",
     RuntimeSigil(RuntimeSigilFailure): "runtime-sigil",
-    MissingAnchor(MissingGrantAnchor): "missing-anchor",
+    MissingBase(MissingGrantBase): "missing-anchor",
     WorldSelector { selector: "selector", requested: "requested", relation: "relation" }: "world-selector",
     EmptyPathSelector: "empty-path-selector",
 });
@@ -461,7 +462,7 @@ variant!(CsvReadFailure {
 
 impl InvalidFailure {
     pub(crate) fn describe(&self) -> String {
-        if let ([DataStep::Index(index)], InvalidCause::Argv { found, .. }) =
+        if let ([Projection::Index(index)], InvalidCause::Argv { found, .. }) =
             (self.located.path.as_slice(), &self.located.cause)
         {
             return format!(
@@ -620,7 +621,7 @@ impl AdmissionFailure {
 impl Vocabulary {
     pub(crate) fn noun(self) -> &'static str {
         match self {
-            Self::Place => "place",
+            Self::WrittenPath => "place",
             Self::ExecTarget => "exec target",
             Self::DirTarget => "place or a selector",
             Self::Net => "net mode",
@@ -634,7 +635,7 @@ impl Vocabulary {
     pub(crate) fn miss(self, tag: &str) -> Option<String> {
         const FS_TAKES: &str = "fs lists take places such as `` `absolute `` or `` `cwd ``";
         match self {
-            Self::Place => match tag {
+            Self::WrittenPath => match tag {
                 "name" | "dir" => Some(format!(
                     "`` `name `` and `` `dir `` belong in an exec list; {FS_TAKES}"
                 )),
@@ -665,7 +666,7 @@ impl Vocabulary {
     }
 }
 
-impl MissingGrantAnchor {
+impl MissingGrantBase {
     fn describe(self) -> String {
         match self {
             Self::Home => format!(
@@ -718,14 +719,14 @@ impl RuntimeSigilFailure {
                 format!(
                     "{} is not expanded in a grant; write {}",
                     code(&format!("`xdg:{}", <&str>::from(*kind))),
-                    code(&format!("`{} {rest}", Anchor::Xdg(*kind).tag()))
+                    code(&format!("`{} {rest}", PathBase::Xdg(*kind).tag()))
                 )
             }
             Self::UnknownXdg(token) => format!(
                 "unknown xdg token '{token}'; the places are {}. Did you mean one of those?",
                 XdgKind::VARIANTS
                     .iter()
-                    .map(|&kind| code(&format!("`{}", Anchor::Xdg(kind).tag())))
+                    .map(|&kind| code(&format!("`{}", PathBase::Xdg(kind).tag())))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
@@ -815,8 +816,8 @@ impl GrantFailure {
                 code("`name"),
                 quote_word(name)
             ),
-            Self::ProgramIsDirectory(Target::File(place))
-                if place.anchor == Anchor::Absolute && place.payload == "/" =>
+            Self::ProgramIsDirectory(Target::File(path))
+                if path.base == PathBase::Absolute && path.payload == "/" =>
             {
                 "'/' is the filesystem root, a directory, so as an exec target it names a binary that cannot exist".into()
             }
@@ -824,13 +825,13 @@ impl GrantFailure {
                 "{} is a directory, so as an exec target it names a binary that cannot exist",
                 code(&target.to_string())
             ),
-            Self::RootExclusion(place) => format!(
+            Self::RootExclusion(path) => format!(
                 "'{}' is the filesystem root, and excluding the root excludes every path",
-                place.payload
+                path.payload
             ),
-            Self::Unwalkable { place, cause } => format!(
+            Self::Unwalkable { path, cause } => format!(
                 "ral cannot resolve '{}', which the grant names: {}",
-                place.payload,
+                path.payload,
                 cause.describe()
             ),
             Self::GitPointer { path, cause } => {
@@ -849,24 +850,24 @@ impl GrantFailure {
                 }
             }
             Self::OutsideHome {
-                anchor,
+                base,
                 written,
                 resolved,
                 home,
                 xdg,
                 classification,
             } => {
-                let anchor_code = code(&format!("`{}", anchor.tag()));
-                let var = match anchor {
-                    Anchor::Xdg(kind) => kind.env_var().into(),
-                    _ => anchor.tag(),
+                let base_tag = code(&format!("`{}", base.tag()));
+                let var = match base {
+                    PathBase::Xdg(kind) => kind.env_var().into(),
+                    _ => base.tag(),
                 };
                 let clause = match xdg {
                     None => format!(
                         "{var} is unset, so the default base was used. Is HOME ({home:?}) set correctly?"
                     ),
                     Some(value) => format!(
-                        "{var}={value:?}: set it to a subpath of an absolute HOME, unset it to use the default base, or replace {anchor_code} in the policy with an {} path.",
+                        "{var}={value:?}: set it to a subpath of an absolute HOME, unset it to use the default base, or replace {base_tag} in the policy with an {} path.",
                         code("`absolute")
                     ),
                 };
@@ -877,16 +878,16 @@ impl GrantFailure {
                 };
                 match classification {
                     HomeClassification::Absolute => format!(
-                        "{anchor_code} resolves to {resolved:?}{via}, outside HOME ({home:?}); refusing to widen the grant.  {clause}"
+                        "{base_tag} resolves to {resolved:?}{via}, outside HOME ({home:?}); refusing to widen the grant.  {clause}"
                     ),
                     HomeClassification::Relative => format!(
-                        "{anchor_code} resolves to {resolved:?}{via}, but HOME ({home:?}) is relative, so containment cannot be established; refusing to widen the grant. Set HOME to an absolute path.  {clause}"
+                        "{base_tag} resolves to {resolved:?}{via}, but HOME ({home:?}) is relative, so containment cannot be established; refusing to widen the grant. Set HOME to an absolute path.  {clause}"
                     ),
                 }
             }
-            Self::RelativeAnchor { anchor, path } => format!(
-                "{} freezes to the relative path '{path}'; an anchor must be absolute. Is HOME or TMPDIR relative?",
-                code(&format!("`{}", anchor.tag()))
+            Self::RelativeBase { base, path } => format!(
+                "{} resolves to the relative path '{path}'; its base directory must be absolute. Is HOME or TMPDIR relative?",
+                code(&format!("`{}", base.tag()))
             ),
             Self::AbsolutePath { raw, cause } => {
                 let word = quote_word(raw);
@@ -905,14 +906,14 @@ impl GrantFailure {
                     }
                 }
             }
-            Self::Subpath { anchor, raw, cause } => {
-                let tag = anchor.tag();
+            Self::Subpath { base, raw, cause } => {
+                let tag = base.tag();
                 let this = code(&format!("`{tag}"));
                 let word = quote_word(raw);
                 let drive = code("`absolute 'C:\\…'");
                 match cause {
                     RelativeSubpathRefusal::Empty => format!(
-                        "{this} needs a path; write {} for the anchor itself",
+                        "{this} needs a path; write {} for the base directory itself",
                         code(&format!("`{tag} ."))
                     ),
                     RelativeSubpathRefusal::Drive => {
@@ -934,7 +935,7 @@ impl GrantFailure {
                 }
             }
             Self::RuntimeSigil(value) => value.describe(),
-            Self::MissingAnchor(value) => value.describe(),
+            Self::MissingBase(value) => value.describe(),
             Self::WorldSelector {
                 selector,
                 requested,
@@ -1280,7 +1281,7 @@ impl InvalidFailure {
             ),
             (
                 "nth",
-                [DataStep::Index(index)],
+                [Projection::Index(index)],
                 InvalidCause::Decode(DecodeCause::Shape {
                     expected: Expected::Shape(ValueShape::Int),
                     found,
@@ -1291,7 +1292,7 @@ impl InvalidFailure {
             ),
             (
                 "nth",
-                [DataStep::Index(index)],
+                [Projection::Index(index)],
                 InvalidCause::Range {
                     value,
                     minimum,
@@ -1305,7 +1306,7 @@ impl InvalidFailure {
             }
             (
                 "round",
-                [DataStep::Index(index)],
+                [Projection::Index(index)],
                 InvalidCause::Decode(DecodeCause::Shape {
                     expected: Expected::Shape(ValueShape::Int),
                     found,
@@ -1313,7 +1314,7 @@ impl InvalidFailure {
             ) if index.to_u64() == 1 => format!("places must be an Int, got {}", found.describe()),
             (
                 "round",
-                [DataStep::Index(index)],
+                [Projection::Index(index)],
                 InvalidCause::Range {
                     minimum: Number::Int(0),
                     maximum: Number::Int(maximum),
@@ -1388,18 +1389,18 @@ impl InvalidFailure {
                     "{operation} requires a block: {operation} {{ ... }}"
                 ));
             }
-            ("nth", [DataStep::Index(index)], Expected::Shape(ValueShape::Int))
+            ("nth", [Projection::Index(index)], Expected::Shape(ValueShape::Int))
                 if index.to_u64() == 0 =>
             {
                 "list indices are zero-based integers"
             }
-            ("ints-to-bytes", [DataStep::Index(_)], Expected::Shape(ValueShape::Int)) => {
+            ("ints-to-bytes", [Projection::Index(_)], Expected::Shape(ValueShape::Int)) => {
                 "bytes must be Int values in range 0..255"
             }
             ("round" | "floor" | "ceil" | "trunc", [], Expected::Shape(ValueShape::Float)) => {
                 "e.g. round 3.7 0"
             }
-            ("round", [DataStep::Index(index)], Expected::Shape(ValueShape::Int))
+            ("round", [Projection::Index(index)], Expected::Shape(ValueShape::Int))
                 if index.to_u64() == 1 =>
             {
                 "e.g. round 3.14159 2"
@@ -1496,7 +1497,7 @@ impl InvalidFailure {
             }
             (
                 "nth",
-                [DataStep::Index(index)],
+                [Projection::Index(index)],
                 InvalidCause::Range {
                     minimum, maximum, ..
                 },
@@ -1505,7 +1506,7 @@ impl InvalidFailure {
             }
             (
                 "ints-to-bytes",
-                [DataStep::Index(_)],
+                [Projection::Index(_)],
                 InvalidCause::Range {
                     minimum: Number::Int(0),
                     maximum: Number::Int(255),
@@ -1514,7 +1515,7 @@ impl InvalidFailure {
             ) => Some("bytes must be Int values in range 0..255".into()),
             (
                 "round",
-                [DataStep::Index(index)],
+                [Projection::Index(index)],
                 InvalidCause::Range {
                     minimum: Number::Int(0),
                     maximum: Number::Int(308),
@@ -1605,11 +1606,11 @@ impl GrantFailure {
                 vocabulary, tag, ..
             } => vocabulary.miss(tag).into_iter().collect(),
             Self::BareNameRequired(_) => vec!["for a path write `` `absolute /path `` or `` `cwd relative/path ``; for a directory of programs, `` `dir `absolute /path ``".into()],
-            Self::ProgramIsDirectory(Target::File(place)) if place.anchor == Anchor::Absolute && place.payload == "/" => vec![
-                "To run every program leave `exec` out; for every program beneath a directory write `dir` before the place.".into()
+            Self::ProgramIsDirectory(Target::File(path)) if path.base == PathBase::Absolute && path.payload == "/" => vec![
+                "To run every program leave `exec` out; for every program beneath a directory write `dir` before the path.".into()
             ],
-            Self::ProgramIsDirectory(Target::File(place)) => vec![format!(
-                "did you mean {}?", code(&Target::Dir(place.clone()).to_string())
+            Self::ProgramIsDirectory(Target::File(path)) => vec![format!(
+                "did you mean {}?", code(&Target::Dir(path.clone()).to_string())
             )],
             Self::Unwalkable { .. } => vec![
                 "A grant is resolved when it loads, so every name it passes through must be one ral can follow: is a link in a loop, or a path component not a directory?".into()
@@ -1621,7 +1622,7 @@ impl GrantFailure {
                 GitPointerFailure::NoGitdirLine => format!(
                     "A worktree's or submodule's `.git` file holds one line, `gitdir: <path>`.  Is this file something else?  If the tree is not a repository, drop {} from the policy or replace it with an explicit path.", code("`gitdir")
                 ),
-                GitPointerFailure::Unreadable(_) => format!("The freeze reads the pointer as the user launching the session.  Check the file's permissions, or replace {} in the policy with an explicit path.", code("`gitdir")),
+                GitPointerFailure::Unreadable(_) => format!("Check that the user launching the session can read the pointer, or replace {} in the policy with an explicit path.", code("`gitdir")),
             }],
             Self::AbsolutePath { raw, cause } => {
                 let abs = |rest: &str| code(&format!("`absolute {rest}"));
@@ -1818,7 +1819,7 @@ mod presentation_tests {
         assert_eq!(decoded.advice(), advice);
     }
 
-    fn shape(operation: &str, expected: Expected, path: Vec<DataStep>) -> InvalidFailure {
+    fn shape(operation: &str, expected: Expected, path: Vec<Projection>) -> InvalidFailure {
         InvalidFailure::located(
             operation.into(),
             Located {
@@ -1857,7 +1858,7 @@ mod presentation_tests {
                 &shape(
                     operation,
                     Expected::Shape(ValueShape::Int),
-                    vec![DataStep::Index(Count::from_u64(index))],
+                    vec![Projection::Index(Count::from_u64(index))],
                 ),
                 description,
                 &[advice],
@@ -1870,7 +1871,7 @@ mod presentation_tests {
                 shape(
                     operation,
                     Expected::Shape(ValueShape::Int),
-                    vec![DataStep::Field("x".into())]
+                    vec![Projection::Field("x".into())]
                 )
                 .advice(),
                 [] as [String; 0]
@@ -1880,7 +1881,7 @@ mod presentation_tests {
             shape(
                 "nth",
                 Expected::Shape(ValueShape::Int),
-                vec![DataStep::Index(Count::from_u64(1))]
+                vec![Projection::Index(Count::from_u64(1))]
             )
             .advice(),
             [] as [String; 0]
@@ -1889,7 +1890,7 @@ mod presentation_tests {
             shape(
                 "round",
                 Expected::Shape(ValueShape::Int),
-                vec![DataStep::Index(Count::from_u64(0))]
+                vec![Projection::Index(Count::from_u64(0))]
             )
             .advice(),
             [] as [String; 0]
@@ -1934,7 +1935,7 @@ mod presentation_tests {
             unrelated.operation = "other".into();
             assert_eq!(unrelated.advice(), [] as [String; 0]);
             let mut wrong_path = failure;
-            wrong_path.located.path = vec![DataStep::Field("x".into())];
+            wrong_path.located.path = vec![Projection::Field("x".into())];
             assert_eq!(wrong_path.advice(), [] as [String; 0]);
         }
         let custom = InvalidFailure::new(

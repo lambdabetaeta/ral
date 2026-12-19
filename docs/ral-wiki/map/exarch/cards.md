@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 21dcee55
-generated_at_date: 2026-12-17
+generated_at_commit: e7f8f874
+generated_at_date: 2026-12-19
 covers_paths: [exarch/src/card.rs, exarch/src/card/]
 ---
 
@@ -23,7 +23,7 @@ A card is a closed set of marks decoded once and drawn by one interpreter; this 
 
 ## Producers and consumers
 
-- Enters through `decode_surface` in `exarch/src/shell_eval/surface.rs`, which sorts each surfaced value into an observation, a change, a notice, a card or a done ([[map/exarch/shell-eval|shell-eval]]), and through the desk's pin register, `exarch/src/agent/desk/pins.rs` ([[design/pins|pins]]).
+- Enters through `decode_surface` in `exarch/src/shell_eval/surface.rs`, which sorts each surfaced value into an observation, a change, a notice, a card or a done ([[map/exarch/shell-eval|shell-eval]]), and through the agent's pin register, `exarch/src/agent/enquiry/pins.rs` ([[design/pins|pins]]).
 - Joined into blocks by the view fold: `BlockKind::Card`, `BlockKind::Changes`, `Blocks::change`, `Blocks::observe` in `exarch/src/record/view.rs`.
 - Drawn by `render_card_framed`, `render_card_unframed` and `render_register` in `exarch/src/tui/line.rs`, inked by `role_style` in `exarch/src/tui/palette.rs` ([[map/exarch/tui|tui]]); by `card_stderr` in `exarch/src/headless.rs`; and by `desktop/ui/js/card-renderer.js` ([[map/exarch/frontend|frontend]]).
 

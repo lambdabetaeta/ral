@@ -43,7 +43,7 @@ fn run_frontend(host: &Host, format: OutputFormat) -> Result<(), String> {
         &SessionInfo {
             system_size: 0,
             system_files: &[],
-            base: "dangerous",
+            profile: "dangerous",
             extend: None,
             restrict_files: &[],
             cwd: &ral_core::host::cwd().expect("test process has a cwd"),
@@ -326,7 +326,7 @@ fn a_blank_seed_is_no_seed() {
             &SessionInfo {
                 system_size: 0,
                 system_files: &[],
-                base: "dangerous",
+                profile: "dangerous",
                 extend: None,
                 restrict_files: &[],
                 cwd: &ral_core::host::cwd().expect("test process has a cwd"),

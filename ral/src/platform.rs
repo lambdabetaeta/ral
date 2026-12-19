@@ -11,7 +11,7 @@ use ral_core::io::terminal;
 use ral_core::io::terminal::{InteractiveMode, TerminalState};
 use ral_core::own::UserFile;
 use ral_core::path::{EnginePath, XdgKind};
-use ral_core::protocol::{Attach, EngineSpec, Recipe};
+use ral_core::protocol::{Attach, EngineSpec, FreshSession};
 use ral_core::shell::runtime::ExitHints;
 
 use crate::site::{Silent, site};
@@ -35,21 +35,21 @@ pub(crate) fn probe_terminal(warn: bool) -> (InteractiveMode, TerminalState) {
 /// When the process has no working directory, which a session cannot start
 /// without: every relative path it reads is read against one.
 pub(crate) fn local_attach(
-    installer: &str,
+    definition: &str,
     terminal: TerminalState,
-    config: FOValue,
+    host_config: FOValue,
 ) -> Result<Attach, String> {
     let home = site!(Silent::EngineHome, ral_core::host::home()).unwrap_or_default();
     let cwd = ral_core::host::cwd()
         .ok_or("the working directory is unavailable, so no relative path could be read")?;
-    Ok(Attach::recipe(
+    Ok(Attach::fresh(
         EngineSpec {
             terminal,
-            ..EngineSpec::new(installer, EnginePath::Host(home.into()))
+            ..EngineSpec::new(definition, EnginePath::Host(home.into()))
         },
-        Recipe {
-            config,
-            ..Recipe::new(EnginePath::Host(cwd.into_inner()))
+        FreshSession {
+            host_config,
+            ..FreshSession::new(EnginePath::Host(cwd.into_inner()))
         },
     ))
 }

@@ -3,7 +3,7 @@
 use super::*;
 use crate::agent::testkit::{chat_trunk, ral_call};
 use crate::record::{Forensic, Record};
-use ral_core::process::DurableRoot;
+use ral_core::process::SessionScope;
 
 #[test]
 fn an_unoffered_tool_is_answered_as_unknown_and_noted() {
@@ -21,7 +21,7 @@ fn an_unoffered_tool_is_answered_as_unknown_and_noted() {
         let (tx, rx) = crate::bus::channel();
         let emit = Emitter::new(tx, session.id());
         session.couple(&emit);
-        let result = session.invoke(&DurableRoot::default().child(), call, &emit);
+        let result = session.invoke(&SessionScope::default().child(), call, &emit);
         assert_eq!(result.id, "c1");
         let records = crate::bus::drain_records(&rx);
         let noted: Vec<&String> = records

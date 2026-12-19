@@ -1,14 +1,9 @@
-//! The freeze: the one place a grant's [`Place`]s and [`Selector`]s become
-//! [`FrozenPath`]s, against one anchor, [`FreezeCtx`].
+//! Resolve written paths and selectors against the receiving environment.
 //!
-//! A grant names no host's home, XDG layout or working directory: a place is
-//! a tag and a subpath, `absolute /usr`, `cwd src`, `home .ssh`,
-//! `tempdir .`, `scratch .`, `gitdir .` or `xdg-NAME sub`, and the anchor is
-//! read here, once, so a later `chdir` or `TMPDIR` change cannot
-//! retroactively widen a grant.  A selector names directories the environment chooses, and is
-//! exec-only: its expansion is held under no `home`, but a toolchain
-//! directory or `$PATH` entry may not name the world.  XDG uses the Linux
-//! defaults on every platform, macOS included ([`crate::host`]).
+//! A written path carries a base and a payload: `absolute /usr`, `cwd src`,
+//! `home .ssh`, `tempdir .`, `scratch .`, `gitdir .` or `xdg-NAME sub`.
+//! Later cwd or environment changes do not affect the resolved grant.
+//! XDG uses Linux defaults on every platform ([`crate::host`]).
 //!
 //! An `absolute` payload is classified on the raw string, before any folding,
 //! host first, so that one profile loads on both platforms: live if absolute
@@ -25,23 +20,9 @@
 //! `~` and `xdg:NAME` are expanded by the resolver at run time, never in a
 //! grant, and are refused under every tag.
 //!
-//! Two anchors read a source the session does not own, and each guards it in
-//! the terms of what would otherwise author the grant.  An `xdg-*` grant must
-//! land under `home`, not merely under its XDG base directory (`cwd`, `home`,
-//! `tempdir`, `scratch` and `gitdir` permit `..` to climb past their anchor,
-//! whereas `xdg-*` checks the resolved path against `home`): an `XDG_*_HOME` set to
-//! `/etc`, or a `..` subpath escaping `home`, would otherwise widen an
-//! `xdg-data` grant to `/etc`.  And a `.git` *file* names its git directory in
-//! the working tree's own words, so a `gitdir` that followed the pointer alone
-//! would be authored by whoever wrote the tree, and the place is granted for
-//! read *and* write.  Following it therefore asks the other direction too: the
-//! git directory must name this working tree back, as a linked worktree's
-//! `gitdir` file does and as `core.worktree` does for a repository split off
-//! with `--separate-git-dir`.  A pointer no git directory claims is a
-//! an [`Error`], never a wider grant.  `tempdir` trusts its source as
-//! given, `TMPDIR` being the launching user's to set; `scratch` reads no
-//! environment at all, being the directory the host made for the session and
-//! handed to the [`FreezeCtx`], which a host that made none refuses.
+//! An `xdg-*` path must resolve within the resolved home directory. A `.git`
+//! pointer is accepted only if the git directory identifies the working tree
+//! in return. `scratch` comes from the session; `tempdir` comes from the host.
 
 use super::Polar;
 use super::toolchains::{self, Toolchain};
@@ -51,12 +32,12 @@ use crate::data::datum::{Datum, bare, payload, tag, tagged, unknown_tag};
 use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::fact::{
-    DataStep, DecodeFailure, GitPointerFailure, GrantFailure, HomeClassification, InvalidCause,
-    MissingGrantAnchor, PathFailure, Reason, RuntimeSigilFailure, WorldRelation,
+    DecodeFailure, GitPointerFailure, GrantFailure, HomeClassification, InvalidCause,
+    MissingGrantBase, PathFailure, Projection, Reason, RuntimeSigilFailure, WorldRelation,
 };
 use crate::path::git::{BadPointer, Pointer, discover_git_dir};
 use crate::path::{
-    AbsolutePathRefusal, CwdPath, FrozenPath, LeafMode, LexicalPath, PathRules, RealPath,
+    AbsolutePathRefusal, CwdPath, GrantSpelling, LeafMode, LexicalPath, PathRules, RealPath,
     SigilHead, Trace, XdgKind, classify_subpath, grant_eligibility, resolve_xdg_in, shown, walk,
     walk_lenient, windows_components,
 };
@@ -73,7 +54,7 @@ pub(crate) fn grant_error(cause: GrantFailure) -> Error {
 }
 
 /// `error` one step deeper into the grant value: `step` leads to where it stood.
-fn at(mut error: Error, step: DataStep) -> Error {
+fn at(mut error: Error, step: Projection) -> Error {
     if let Reason::Invalid(failure) = &mut error.reason {
         failure.located.path.insert(0, step);
     }
@@ -81,30 +62,27 @@ fn at(mut error: Error, step: DataStep) -> Error {
 }
 
 pub(crate) fn at_field(error: Error, field: &str) -> Error {
-    at(error, DataStep::Field(field.into()))
+    at(error, Projection::Field(field.into()))
 }
 
 pub(crate) fn at_index(error: Error, index: usize) -> Error {
-    at(error, DataStep::Index(index.into()))
+    at(error, Projection::Index(index.into()))
 }
 
 pub(crate) fn at_payload(error: Error, tag: &str) -> Error {
-    at(error, DataStep::Payload(tag.into()))
+    at(error, Projection::Payload(tag.into()))
 }
 
-/// One path a grant names: an anchor and its payload, the subpath, or for
-/// [`Anchor::Absolute`] the path.
+/// A path as written in a grant. Only `Absolute` takes an absolute payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Place {
-    pub anchor: Anchor,
+pub struct WrittenPath {
+    pub base: PathBase,
     pub payload: String,
 }
 
-/// The tag half of a [`Place`]: what its subpath is anchored to.  The one
-/// declaration of the place tags, which the decoder reads and the checker
-/// mints its rows from.
+/// The tag that determines how a written path is resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Anchor {
+pub enum PathBase {
     Absolute,
     Cwd,
     Home,
@@ -114,8 +92,8 @@ pub enum Anchor {
     Xdg(XdgKind),
 }
 
-impl Anchor {
-    /// Every anchor, in the order a grant lists them.
+impl PathBase {
+    /// Path bases in their display order.
     pub fn all() -> impl Iterator<Item = Self> {
         [
             Self::Absolute,
@@ -129,7 +107,6 @@ impl Anchor {
         .chain(XdgKind::VARIANTS.iter().map(|&k| Self::Xdg(k)))
     }
 
-    /// The tag a grant spells this anchor with.
     pub fn tag(self) -> Cow<'static, str> {
         match self {
             Self::Absolute => "absolute".into(),
@@ -146,22 +123,21 @@ impl Anchor {
         Self::all().find(|a| a.tag() == tag)
     }
 
-    pub fn place(self, payload: impl Into<String>) -> Place {
-        Place {
-            anchor: self,
+    pub fn path(self, payload: impl Into<String>) -> WrittenPath {
+        WrittenPath {
+            base: self,
             payload: payload.into(),
         }
     }
 }
 
-impl Anchor {
-    /// Every anchor's tag, in the order a grant lists them.
+impl PathBase {
     pub(crate) fn tags() -> Vec<String> {
         Self::all().map(|a| a.tag().into_owned()).collect()
     }
 }
 
-impl Datum for Anchor {
+impl Datum for PathBase {
     fn encode(self) -> FOValue {
         tag(&self.tag(), None)
     }
@@ -169,29 +145,27 @@ impl Datum for Anchor {
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         let tags = Self::tags();
         let (label, carried) = tagged(v, &tags)?;
-        let anchor = Self::of_tag(label).ok_or_else(|| unknown_tag(label, &tags))?;
-        bare(label, carried).map(|()| anchor)
+        let base = Self::of_tag(label).ok_or_else(|| unknown_tag(label, &tags))?;
+        bare(label, carried).map(|()| base)
     }
 }
 
-impl Datum for Place {
+impl Datum for WrittenPath {
     fn encode(self) -> FOValue {
-        tag(&self.anchor.tag(), Some(self.payload.encode()))
+        tag(&self.base.tag(), Some(self.payload.encode()))
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let tags = Anchor::tags();
+        let tags = PathBase::tags();
         let (label, carried) = tagged(v, &tags)?;
-        let anchor = Anchor::of_tag(label).ok_or_else(|| unknown_tag(label, &tags))?;
-        payload(label, carried).map(|path: String| anchor.place(path))
+        let base = PathBase::of_tag(label).ok_or_else(|| unknown_tag(label, &tags))?;
+        payload(label, carried).map(|path: String| base.path(path))
     }
 }
 
-/// The `absolute` place a frozen spelling decodes back from, shown as ral
-/// shows a path.
-impl From<&FrozenPath> for Place {
-    fn from(written: &FrozenPath) -> Self {
-        Anchor::Absolute.place(written.shown())
+impl From<&GrantSpelling> for WrittenPath {
+    fn from(written: &GrantSpelling) -> Self {
+        PathBase::Absolute.path(written.shown())
     }
 }
 
@@ -244,20 +218,20 @@ impl Datum for Selector {
 
 /// A spelling whose walk failed for a reason that is no absent or
 /// unenterable tail.
-pub(crate) fn unwalkable(written: &FrozenPath, error: &std::io::Error) -> Error {
+pub(crate) fn unwalkable(written: &GrantSpelling, error: &std::io::Error) -> Error {
     grant_error(GrantFailure::Unwalkable {
-        place: written.into(),
+        path: written.into(),
         cause: Box::new(crate::io::failure(error)),
     })
 }
 
 /// An exclusion of the filesystem root.
-pub(crate) fn root_exclusion(written: &FrozenPath) -> Error {
+pub(crate) fn root_exclusion(written: &GrantSpelling) -> Error {
     grant_error(GrantFailure::RootExclusion(written.into()))
 }
 
 /// The root is a directory, not a program.
-pub(crate) fn root_program(written: &FrozenPath) -> Error {
+pub(crate) fn root_program(written: &GrantSpelling) -> Error {
     grant_error(GrantFailure::ProgramIsDirectory(
         crate::authority::grant::value::Target::File(written.into()),
     ))
@@ -287,8 +261,7 @@ fn ungoverned(path: &LexicalPath) -> std::io::Result<String> {
     std::io::read_to_string(file.read()?)
 }
 
-/// A place frozen and walked as polarity `W` walks, or the root spelling,
-/// which no host walks: `/` is a grant by polarity alone ([`Polar::root`]).
+/// A resolved path, or `/` interpreted without a host walk ([`Polar::root`]).
 pub(crate) enum Placed<W: Polar> {
     Root,
     Walked(GrantPath<W>),
@@ -308,7 +281,7 @@ impl<W: Polar> Placed<W> {
         }
         live_absolute(raw, PathRules::HOST)?
             .then(|| {
-                freeze(raw)
+                spelling(raw)
                     .and_then(GrantPath::<W>::walked)
                     .map(Self::Walked)
             })
@@ -321,39 +294,29 @@ impl<W: Polar> Placed<W> {
     /// What the polarity refuses of the root.
     pub(crate) fn grant(self) -> Result<GrantPath<W::Grant>, Error> {
         match self {
-            Self::Root => W::root(FrozenPath::root()),
+            Self::Root => W::root(GrantSpelling::root()),
             Self::Walked(path) => W::grant(path),
         }
     }
 
-    /// The spelling, as written and frozen.
     #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn written(&self) -> FrozenPath {
+    pub(crate) fn written(&self) -> GrantSpelling {
         match self {
-            Self::Root => FrozenPath::root(),
+            Self::Root => GrantSpelling::root(),
             Self::Walked(path) => path.written.clone(),
         }
     }
 }
 
-/// The anchor a grant is frozen against, once rather than per access: the
-/// [`Resolver`](crate::path::Resolver) pair.
-///
-/// `home` and `xdg-*` read the environment (overlay, then host), `tempdir`
-/// the host's, `scratch` the spelling of the session's scratch directory the
-/// context carries (as `home` is carried: stated, never read from the
-/// overlay), `gitdir` the disk from `cwd`; no `HOME` refuses a home-relative
-/// place rather than resolve it against a stand-in, and no scratch refuses a
-/// `scratch` place likewise.
+/// The environment, working directory and session scratch used to resolve a grant.
 #[derive(Debug, Clone)]
-pub struct FreezeCtx {
+pub struct GrantResolver {
     env: EnvVars,
     cwd: CwdPath,
     scratch: Option<String>,
 }
 
-impl FreezeCtx {
-    /// An anchor at `env` and `cwd`, for a caller with no shell.
+impl GrantResolver {
     pub fn at(env: EnvVars, cwd: CwdPath) -> Self {
         Self {
             env,
@@ -362,28 +325,23 @@ impl FreezeCtx {
         }
     }
 
-    /// This anchor with `scratch`, the spelling of the session's own scratch
-    /// directory (which the host made before the policy froze), as the
-    /// directory `scratch` places anchor to; with `None`, no such directory.
+    /// Use this session scratch directory for `scratch` paths.
     #[must_use]
     pub fn with_scratch(mut self, scratch: Option<impl Into<String>>) -> Self {
         self.scratch = scratch.map(Into::into);
         self
     }
 
-    /// The spelling of the directory `scratch` places anchor to, if the anchor
-    /// has one.
     pub fn scratch(&self) -> Option<&str> {
         self.scratch.as_deref()
     }
 
-    /// The directory `cwd` and `gitdir` places anchor to.
+    /// The base directory for `cwd` paths and `gitdir` discovery.
     pub fn cwd(&self) -> &CwdPath {
         &self.cwd
     }
 
-    /// `key` as a freeze reads it: the anchor's overlay, then the host.  The
-    /// one environment `name`, `` `dir `path `` and every toolchain selector share.
+    /// The environment overlay takes precedence over the host.
     pub(crate) fn var(&self, key: &str) -> Option<String> {
         self.env.get_or_host(key)
     }
@@ -397,45 +355,31 @@ impl FreezeCtx {
         self.home().as_deref().map(Home::of).transpose()
     }
 
-    /// Freeze one place as an allowance: validate its payload, resolve its
-    /// anchor, then fold `.`/`..` and wrap, so every frozen place is in the
-    /// normal form the in-process guard matches against.  Resolving here at
-    /// load rather than per check is what makes a grant immune to later env
-    /// and cwd changes.
-    ///
-    /// `Ok(None)` is the dead grant: an `absolute` path rooted under the other
-    /// platform's rules, which can never match an access here.
+    /// Resolve an allowance's spelling. `None` denotes a foreign absolute path.
     ///
     /// # Errors
-    /// As [`walked`](Self::walked).
+    /// As [`Self::walked`].
     #[cfg(any(test, feature = "test-util"))]
-    pub fn place(&self, place: &Place) -> Result<Option<FrozenPath>, Error> {
-        Ok(self.walked::<Trace>(place)?.map(|placed| placed.written()))
+    pub fn resolve_path(&self, path: &WrittenPath) -> Result<Option<GrantSpelling>, Error> {
+        Ok(self.walked::<Trace>(path)?.map(|placed| placed.written()))
     }
 
-    /// Freeze one place and walk it as polarity `W` walks: an allowance's
-    /// transcript, an exclusion's holds.  The refusals that judge where a
-    /// place lands (`xdg-*` within `home`) judge the walk's own, so what was
-    /// judged is what is kept.
+    /// Resolve and walk a path, retaining the evidence required by its polarity.
     ///
     /// # Errors
-    /// A malformed payload, an `XDG_*_HOME` that escapes `HOME`, an unset
-    /// `HOME` under a home-relative place, no scratch under a `scratch`
-    /// place, an anchored place that freezes relative, a `.git` pointer no git
-    /// directory claims, a spelling whose walk fails, or an exclusion of the
-    /// root.
-    pub(crate) fn walked<W: Polar>(&self, place: &Place) -> Result<Option<Placed<W>>, Error> {
-        let tag = place.anchor.tag();
-        let sub = || subpath(&tag, &place.payload);
-        let frozen = match place.anchor {
-            Anchor::Absolute => return Placed::absolute(&place.payload),
-            Anchor::Cwd => join_sub(self.cwd.as_path(), sub()?)?,
-            Anchor::Tempdir => join_sub(crate::host::temp_dir(), sub()?)?,
-            Anchor::Scratch => {
+    /// An invalid payload, base, or walk.
+    pub(crate) fn walked<W: Polar>(&self, path: &WrittenPath) -> Result<Option<Placed<W>>, Error> {
+        let tag = path.base.tag();
+        let sub = || subpath(&tag, &path.payload);
+        let spelling = match path.base {
+            PathBase::Absolute => return Placed::absolute(&path.payload),
+            PathBase::Cwd => join_sub(self.cwd.as_path(), sub()?)?,
+            PathBase::Tempdir => join_sub(crate::host::temp_dir(), sub()?)?,
+            PathBase::Scratch => {
                 let sub = sub()?;
                 join_sub(self.scratch().ok_or_else(scratch_unknown)?, sub)?
             }
-            Anchor::Gitdir => {
+            PathBase::Gitdir => {
                 let sub = sub()?;
                 let cwd = self.cwd.as_path();
                 let base = discover_git_dir(cwd, ungoverned)
@@ -443,20 +387,18 @@ impl FreezeCtx {
                     .unwrap_or_else(|| cwd.to_path_buf());
                 join_sub(base, sub)?
             }
-            Anchor::Home => {
+            PathBase::Home => {
                 let sub = sub()?;
                 join_sub(self.home().ok_or_else(home_unknown)?, sub)?
             }
-            Anchor::Xdg(kind) => return self.xdg::<W>(kind, sub()?).map(Some),
+            PathBase::Xdg(kind) => return self.xdg::<W>(kind, sub()?).map(Some),
         };
-        GrantPath::<W>::walked(anchored(&tag, frozen)?)
+        GrantPath::<W>::walked(anchored(&tag, spelling)?)
             .map(Placed::Walked)
             .map(Some)
     }
 
-    /// The directories a selector names, each walked as polarity `W` walks.
-    /// Selectors read the anchor's environment as [`var`](Self::var) does; they
-    /// sit here so that one resolver freezes every grant path.
+    /// Resolve the directories named by a selector.
     ///
     /// # Errors
     /// `path` over a `$PATH` with no absolute entry, or a `$PATH` entry or
@@ -475,23 +417,12 @@ impl FreezeCtx {
         }
     }
 
-    /// An XDG kind plus subpath, required to lie under `home`.
-    ///
-    /// The question is asked of the walk, by containment of positions, fs
-    /// authority being over objects, so the freeze guard and the fs guard
-    /// cannot disagree: `xdg-config ../../etc` lands on `/etc` and not under
-    /// `home`, an `XDG_*_HOME` pointing *through* a symlink is judged where it
-    /// lands, and a HOME that is itself a symlink (macOS `/home`) still
-    /// contains its own subdirectories.
-    ///
-    /// That guard is stated in `home`'s terms, so an unknown home leaves an
-    /// `xdg-*` grant unanswerable, an absolute `XDG_*_HOME` included, since
-    /// there would then be nothing to contain it.
+    /// XDG containment compares the resolved positions of the path and home.
     fn xdg<W: Polar>(&self, kind: XdgKind, sub: &str) -> Result<Placed<W>, Error> {
         let home = self.home_dir()?.ok_or_else(home_unknown)?;
         let base =
             resolve_xdg_in(|k| self.var(k), kind, Some(&home.spelled)).ok_or_else(home_unknown)?;
-        let tag = Anchor::Xdg(kind).tag();
+        let tag = PathBase::Xdg(kind).tag();
         let resolved = GrantPath::<W>::walked(anchored(&tag, join_sub(base, sub)?)?)?;
         let lands = resolved.real.followed().real();
         if home.real.as_ref().is_some_and(|home| home.contains(lands)) {
@@ -500,10 +431,9 @@ impl FreezeCtx {
         Err(self.outside_home(kind, &home, &resolved))
     }
 
-    /// The refusal of an `xdg-*` place whose walk lands outside `home`.
     fn outside_home<W: Polar>(&self, kind: XdgKind, home: &Home, resolved: &GrantPath<W>) -> Error {
         grant_error(GrantFailure::OutsideHome {
-            anchor: Anchor::Xdg(kind),
+            base: PathBase::Xdg(kind),
             written: resolved.written.shown(),
             resolved: resolved.real.followed().real().to_string(),
             home: shown(&home.spelled),
@@ -531,7 +461,7 @@ impl Home {
     /// # Errors
     /// A home whose walk fails, named.
     pub(crate) fn of(spelled: &str) -> Result<Self, Error> {
-        let written = FrozenPath::from_surface(spelled);
+        let written = GrantSpelling::from_surface(spelled);
         let real = written
             .is_absolute()
             .then(|| walk_lenient(&written.lexical(), LeafMode::Follow))
@@ -545,16 +475,14 @@ impl Home {
     }
 }
 
-/// An anchored place must freeze absolute: a relative `HOME` or `TMPDIR`
-/// would otherwise re-anchor to the *live* cwd at check time, a different
-/// directory after a `cd`.
-fn anchored(tag: &str, frozen: FrozenPath) -> Result<FrozenPath, Error> {
-    if frozen.is_absolute() {
-        return Ok(frozen);
+/// A relative base would leave the grant dependent on the cwd at check time.
+fn anchored(tag: &str, spelling: GrantSpelling) -> Result<GrantSpelling, Error> {
+    if spelling.is_absolute() {
+        return Ok(spelling);
     }
-    Err(grant_error(GrantFailure::RelativeAnchor {
-        anchor: Anchor::of_tag(tag).expect("an anchor's tag"),
-        path: frozen.shown(),
+    Err(grant_error(GrantFailure::RelativeBase {
+        base: PathBase::of_tag(tag).expect("a path base tag"),
+        path: spelling.shown(),
     }))
 }
 
@@ -592,26 +520,16 @@ fn live_under(raw: &str, rules: PathRules) -> Result<bool, AbsolutePathRefusal> 
     Ok(live)
 }
 
-/// A path the host holds, frozen as an `absolute` grant naming it would be:
-/// the one classifier of a path the host chose (a `PATH` entry, a toolchain
-/// or system-read directory) or holds (exarch's carve-outs).
-///
-/// Classified by [`live_under`] under the host's rules on its native text,
-/// and frozen in its native form; a grant's `absolute` place for it is
-/// `Place::from(&frozen)`, the one conversion.  A
-/// held path has no other platform to be live on, so where a payload would be
-/// the dead grant this one is refused, as one absolute under neither
-/// platform's rules is: a deny that named nothing would fail open.  The
-/// refusal says what is wrong with the path; the caller says who chose it.
+/// Read a host path as an absolute grant spelling. A foreign root is an error
+/// for host-supplied paths, including exclusions.
 ///
 /// # Errors
-/// A path that is not UTF-8, a malformed root, a path not absolute under
-/// the host's rules, or one [`FrozenPath::freeze`] refuses.
-pub fn host_absolute(path: &Path) -> Result<FrozenPath, Error> {
+/// A non-UTF-8 spelling, malformed root or path not absolute on this host.
+pub fn host_absolute(path: &Path) -> Result<GrantSpelling, Error> {
     let text = crate::path::utf8(path)
         .map_err(|e| Error::invalid("grant", InvalidCause::Path(PathFailure::from(&e))))?;
     match live_under(text, PathRules::HOST) {
-        Ok(true) => freeze(path),
+        Ok(true) => spelling(path),
         Ok(false) => Err(not_absolute(text, AbsolutePathRefusal::ForeignOrRelative)),
         Err(why) => Err(not_absolute(text, why)),
     }
@@ -635,7 +553,7 @@ fn subpath<'a>(tag: &str, s: &'a str) -> Result<&'a str, Error> {
     }
     classify_subpath(s).map(|()| s).map_err(|cause| {
         grant_error(GrantFailure::Subpath {
-            anchor: Anchor::of_tag(tag).expect("an anchor's tag"),
+            base: PathBase::of_tag(tag).expect("a path base tag"),
             raw: s.into(),
             cause,
         })
@@ -655,27 +573,25 @@ fn runtime_prefix(s: &str) -> Option<Error> {
 }
 
 fn home_unknown() -> Error {
-    grant_error(GrantFailure::MissingAnchor(MissingGrantAnchor::Home))
+    grant_error(GrantFailure::MissingBase(MissingGrantBase::Home))
 }
 
 fn scratch_unknown() -> Error {
-    grant_error(GrantFailure::MissingAnchor(MissingGrantAnchor::Scratch))
+    grant_error(GrantFailure::MissingBase(MissingGrantBase::Scratch))
 }
 
-fn join_sub(base: impl AsRef<Path>, sub: &str) -> Result<FrozenPath, Error> {
-    freeze(base.as_ref().join(sub))
+fn join_sub(base: impl AsRef<Path>, sub: &str) -> Result<GrantSpelling, Error> {
+    spelling(base.as_ref().join(sub))
 }
 
-/// The one place a grant's path becomes a [`FrozenPath`]: a grant is serialized as text, so a
-/// spelling that is not Unicode is refused here.
-fn freeze(path: impl AsRef<Path>) -> Result<FrozenPath, Error> {
-    FrozenPath::freeze(path.as_ref())
+fn spelling(path: impl AsRef<Path>) -> Result<GrantSpelling, Error> {
+    GrantSpelling::from_path(path.as_ref())
         .map_err(|error| Error::invalid("grant", InvalidCause::Path(PathFailure::from(&error))))
 }
 
 /// What `dir` is, if the world: a root (a drive's under Windows rules), the
 /// home or an ancestor of it, where running reads would read everything.  By
-/// containment of positions, as [`FreezeCtx::xdg`] judges, so a symlinked
+/// containment of positions, as [`GrantResolver::xdg`] judges, so a symlinked
 /// home is caught.
 pub(super) fn the_world(dir: &RealPath, home: Option<&RealPath>) -> Option<WorldRelation> {
     match home {
@@ -694,7 +610,7 @@ pub(super) fn the_world(dir: &RealPath, home: Option<&RealPath>) -> Option<World
 /// `dir` is a filesystem root, the home or an ancestor of it.
 pub(super) fn refuse_the_world(
     selector: Selector,
-    requested: &FrozenPath,
+    requested: &GrantSpelling,
     subject: impl FnOnce() -> String,
     advice: impl FnOnce() -> String,
     dir: &Trace,
@@ -712,14 +628,8 @@ pub(super) fn refuse_the_world(
     .with_hint(advice()))
 }
 
-/// The absolute entries of `path` as written, each classified on its raw
-/// spelling as an `absolute` payload is ([`host_absolute`]), then frozen and
-/// walked: [`path_dirs`](crate::path::path_dirs) folds, and a fold before the
-/// classification would read `///x` as `/x`.  A relative entry is the environment's business, not the grant author's, so unlike a relative
-/// grant path it is dropped in silence; one naming the world is not
-/// ([`refuse_the_world`]), nor one [`host_absolute`] refuses, absolute to
-/// the kernel but under a malformed or mixed head, or not UTF-8: the
-/// selector fails whole rather than freeze a path it cannot read.
+/// Classify PATH entries before folding, so an invalid head cannot fold to a
+/// valid root. Relative entries are skipped; invalid or overbroad entries fail.
 fn path_dirs_in<W: Polar>(
     path: &OsStr,
     home: Option<&Home>,
@@ -776,49 +686,48 @@ mod tests {
         CwdPath::new(native(cwd).into()).expect("a fixture cwd is absolute")
     }
 
-    fn ctx(home: &str, cwd: &str) -> FreezeCtx {
-        FreezeCtx::at(
+    fn resolver_at(home: &str, cwd: &str) -> GrantResolver {
+        GrantResolver::at(
             EnvVars::from_pairs([("HOME", native(home))]).unwrap(),
             cwd_at(cwd),
         )
     }
 
-    /// A context whose overlay binds no `HOME`: the shape every home-relative
-    /// place must refuse, under a host that binds none either
-    /// ([`HOME_VARS`](crate::host::HOME_VARS) cleared).
-    fn homeless_ctx(cwd: &str) -> FreezeCtx {
-        FreezeCtx::at(EnvVars::new(), cwd_at(cwd))
-    }
-
-    /// The live places among `places`, frozen; a dead grant is dropped.
-    fn frozen(places: &[Place], ctx: &FreezeCtx) -> Result<Vec<String>, Error> {
-        places
+    fn resolved_paths(
+        paths: &[WrittenPath],
+        resolver: &GrantResolver,
+    ) -> Result<Vec<String>, Error> {
+        paths
             .iter()
-            .filter_map(|p| ctx.place(p).transpose())
-            .map(|p| p.map(|p| p.as_str().to_string()))
+            .filter_map(|path| resolver.resolve_path(path).transpose())
+            .map(|path| path.map(GrantSpelling::into_string))
             .collect()
     }
 
-    fn cwd(s: &str) -> Place {
-        Anchor::Cwd.place(s)
+    fn cwd(s: &str) -> WrittenPath {
+        PathBase::Cwd.path(s)
     }
 
-    fn abs(s: &str) -> Place {
-        Anchor::Absolute.place(s)
+    fn abs(s: &str) -> WrittenPath {
+        PathBase::Absolute.path(s)
     }
 
-    fn xdg(kind: XdgKind, s: &str) -> Place {
-        Anchor::Xdg(kind).place(s)
+    fn xdg(kind: XdgKind, s: &str) -> WrittenPath {
+        PathBase::Xdg(kind).path(s)
     }
 
-    fn refusal(place: &Place, ctx: &FreezeCtx) -> String {
-        ctx.place(place).unwrap_err().describe().into_owned()
+    fn refusal(path: &WrittenPath, resolver: &GrantResolver) -> String {
+        resolver
+            .resolve_path(path)
+            .unwrap_err()
+            .describe()
+            .into_owned()
     }
 
     /// A refusal's fix rides as its hint, never in its message.
     #[test]
     fn a_refusal_keeps_its_hint_out_of_its_message() {
-        let refused = root_exclusion(&FrozenPath::from_surface("/"));
+        let refused = root_exclusion(&GrantSpelling::from_surface("/"));
         assert!(!refused.to_string().contains("hint"), "{refused}");
         assert_eq!(refused.reason.advice().len(), 1);
         assert!(
@@ -900,8 +809,7 @@ mod tests {
         }
     }
 
-    /// An entry absolute to the kernel under a malformed head, or not
-    /// UTF-8, fails the selector whole rather than freeze some other path.
+    /// A malformed or non-UTF-8 entry invalidates the entire selector.
     #[test]
     fn path_entries_a_grant_cannot_hold_are_refused() {
         let malformed = if cfg!(windows) {
@@ -952,34 +860,30 @@ mod tests {
     }
 
     #[test]
-    fn a_scratch_place_with_no_scratch_is_refused() {
-        let err = refusal(&Anchor::Scratch.place("."), &ctx("/h", "/cwd"));
+    fn a_scratch_path_with_no_scratch_is_refused() {
+        let err = refusal(&PathBase::Scratch.path("."), &resolver_at("/h", "/cwd"));
         assert!(err.contains("no scratch directory"), "{err}");
     }
 
-    /// The guard folds the whole prefix before comparing, so a `..` climb out
-    /// of HOME is rejected at freeze rather than collapsing at match time.
-    // Unix-only: the folded escape `/etc` is a Unix root.
     #[cfg(unix)]
     #[test]
-    fn freeze_rejects_xdg_subpath_escaping_home() {
-        let err = refusal(&xdg(XdgKind::Config, "../../../../etc"), &ctx("/h", "/cwd"));
+    fn resolution_rejects_an_xdg_subpath_escaping_home() {
+        let err = refusal(
+            &xdg(XdgKind::Config, "../../../../etc"),
+            &resolver_at("/h", "/cwd"),
+        );
         assert!(err.contains("outside HOME"), "{err}");
     }
 
-    /// The escape the surface form hides: `XDG_DATA_HOME` naming a link
-    /// *inside* HOME whose target is outside it.  The fs guard matches the
-    /// symlink-followed form, so the freeze guard must ask it there too.
-    // Unix-only: `std::os::unix::fs::symlink`, and `/etc` is a Unix root.
     #[cfg(unix)]
     #[test]
-    fn freeze_rejects_xdg_home_symlinked_out_of_home() {
+    fn resolution_rejects_an_xdg_base_symlinked_out_of_home() {
         let home = tempfile::tempdir().unwrap();
         let link = home.path().join("link");
         std::os::unix::fs::symlink("/etc", &link).unwrap();
         let home_str = home.path().to_string_lossy().into_owned();
         let err = with_var("XDG_DATA_HOME", Some(&link.to_string_lossy()), || {
-            refusal(&xdg(XdgKind::Data, "."), &ctx(&home_str, "/cwd"))
+            refusal(&xdg(XdgKind::Data, "."), &resolver_at(&home_str, "/cwd"))
         });
         assert!(err.contains("outside HOME"), "{err}");
         assert!(
@@ -988,21 +892,18 @@ mod tests {
         );
     }
 
-    /// The dual, and the reason both sides are canonicalised: macOS reaches
-    /// a `/var/folders/...` tempdir through a symlink, so canonicalising only
-    /// the XDG side would refuse a HOME nobody tampered with.
-    // Unix-only: pairs with the test above.
     #[cfg(unix)]
     #[test]
-    fn freeze_accepts_xdg_home_under_a_symlinked_home() {
+    fn resolution_accepts_an_xdg_base_under_a_symlinked_home() {
         let home = tempfile::tempdir().unwrap();
         let data = home.path().join("data");
         std::fs::create_dir(&data).unwrap();
         let home_str = home.path().to_string_lossy().into_owned();
         with_var("XDG_DATA_HOME", Some(&data.to_string_lossy()), || {
-            let paths = frozen(&[xdg(XdgKind::Data, ".")], &ctx(&home_str, "/cwd")).unwrap();
+            let paths = resolved_paths(&[xdg(XdgKind::Data, ".")], &resolver_at(&home_str, "/cwd"))
+                .unwrap();
             let [accepted] = &*paths else {
-                panic!("one place freezes to one path: {paths:?}")
+                panic!("expected one resolved path: {paths:?}")
             };
             assert_eq!(
                 std::fs::canonicalize(accepted).unwrap(),
@@ -1011,31 +912,26 @@ mod tests {
         });
     }
 
-    /// The overlay is the environment a freeze reads: its `XDG_CONFIG_HOME`
-    /// inside its `HOME` is where `xdg-config` lands, whatever the host binds.
-    // Unix-only: `/tmp`-style fixture paths.
     #[cfg(unix)]
     #[test]
-    fn freeze_reads_xdg_from_the_overlay() {
+    fn resolution_reads_xdg_from_the_overlay() {
         let home = tempfile::tempdir().unwrap();
         let (home, cfg) = (home.path().to_str().unwrap(), home.path().join("cfg"));
         let cfg = cfg.to_str().unwrap();
         let env = EnvVars::from_pairs([("HOME", home), ("XDG_CONFIG_HOME", cfg)]).unwrap();
-        let ctx = FreezeCtx::at(env, cwd_at("/cwd"));
-        let paths = frozen(&[xdg(XdgKind::Config, "probe")], &ctx).unwrap();
+        let resolver = GrantResolver::at(env, cwd_at("/cwd"));
+        let paths = resolved_paths(&[xdg(XdgKind::Config, "probe")], &resolver).unwrap();
         assert_eq!(paths, [format!("{cfg}/probe")]);
     }
 
-    /// A HOME of a drive root contains every XDG base on it, as the fs guard
-    /// reads a prefix: the freeze asks its question, not a lexical twin.  The
-    /// bare `\` is drive-relative, so no longer a root to contain anything.
     #[cfg(windows)]
     #[test]
-    fn freeze_accepts_xdg_under_a_drive_root_home() {
+    fn resolution_accepts_xdg_under_a_drive_root_home() {
         with_var("XDG_DATA_HOME", None, || {
-            let paths = frozen(&[xdg(XdgKind::Data, ".")], &ctx(r"C:\", r"C:\cwd")).unwrap();
+            let paths = resolved_paths(&[xdg(XdgKind::Data, ".")], &resolver_at(r"C:\", r"C:\cwd"))
+                .unwrap();
             let [accepted] = &*paths else {
-                panic!("one place freezes to one path: {paths:?}")
+                panic!("expected one resolved path: {paths:?}")
             };
             assert!(
                 accepted.to_ascii_uppercase().starts_with(r"C:\"),
@@ -1047,7 +943,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_drive_relative_home_is_refused() {
-        let err = refusal(&Anchor::Home.place("."), &ctx(r"\", r"C:\cwd"));
+        let err = refusal(&PathBase::Home.path("."), &resolver_at(r"\", r"C:\cwd"));
         assert!(err.contains("relative"), "{err}");
     }
 
@@ -1059,22 +955,20 @@ mod tests {
     #[test]
     fn xdg_subpath_cannot_discard_its_base() {
         with_var("XDG_CONFIG_HOME", None, || {
-            let ctx = ctx("/h", "/cwd");
-            let err = refusal(&xdg(XdgKind::Config, "/etc"), &ctx);
+            let resolver = resolver_at("/h", "/cwd");
+            let err = refusal(&xdg(XdgKind::Config, "/etc"), &resolver);
             assert!(err.contains("absolute"), "{err}");
             assert_eq!(
-                expand_path_prefix("xdg:config//etc", &ctx.env),
+                expand_path_prefix("xdg:config//etc", &resolver.env),
                 "/h/.config/etc"
             );
         });
     }
 
-    /// `..` folds at freeze and may leave the anchor of a non-XDG place.
-    // Unix-only: Unix path shapes.
     #[cfg(unix)]
     #[test]
     fn cwd_dot_dot_leaves_the_working_directory() {
-        let paths = frozen(&[cwd("../x")], &ctx("/h", "/work/proj")).unwrap();
+        let paths = resolved_paths(&[cwd("../x")], &resolver_at("/h", "/work/proj")).unwrap();
         assert_eq!(paths, vec!["/work/x".to_string()]);
     }
 
@@ -1083,17 +977,20 @@ mod tests {
     #[test]
     fn a_bad_subpath_is_refused_under_every_tag() {
         let scratch = std::env::temp_dir().join("a-session-scratch");
-        let ctx = ctx("/h", "/cwd").with_scratch(Some(scratch.to_str().unwrap()));
+        let resolver = resolver_at("/h", "/cwd").with_scratch(Some(scratch.to_str().unwrap()));
         for sub in ["", "/x", r"\x", "C:x", r"C:\x", "c:/x"] {
-            for place in [
+            for path in [
                 cwd(sub),
-                Anchor::Home.place(sub),
-                Anchor::Tempdir.place(sub),
-                Anchor::Scratch.place(sub),
-                Anchor::Gitdir.place(sub),
+                PathBase::Home.path(sub),
+                PathBase::Tempdir.path(sub),
+                PathBase::Scratch.path(sub),
+                PathBase::Gitdir.path(sub),
                 xdg(XdgKind::Cache, sub),
             ] {
-                assert!(ctx.place(&place).is_err(), "{place:?} should be refused");
+                assert!(
+                    resolver.resolve_path(&path).is_err(),
+                    "{path:?} should be refused"
+                );
             }
         }
     }
@@ -1184,17 +1081,21 @@ mod tests {
     #[test]
     fn a_foreign_rooted_absolute_is_dead_on_this_host() {
         let foreign = if cfg!(windows) { "/x" } else { r"C:\x" };
-        assert!(ctx("/h", "/cwd").place(&abs(foreign)).unwrap().is_none());
+        assert!(
+            resolver_at("/h", "/cwd")
+                .resolve_path(&abs(foreign))
+                .unwrap()
+                .is_none()
+        );
     }
 
-    /// Why `place` is refused as polarity `W`.
-    fn refused_as<W: Polar>(place: &Place) -> String {
-        match ctx("/h", "/w")
-            .walked::<W>(place)
+    fn refused_as<W: Polar>(path: &WrittenPath) -> String {
+        match resolver_at("/h", "/w")
+            .walked::<W>(path)
             .and_then(|placed| placed.map(Placed::grant).transpose())
         {
             Err(e) => e.describe().into_owned(),
-            Ok(_) => panic!("{place:?} was not refused"),
+            Ok(_) => panic!("{path:?} was not refused"),
         }
     }
 
@@ -1204,10 +1105,13 @@ mod tests {
     #[test]
     fn a_foreign_spelling_that_folds_to_the_root_is_dead_not_universal() {
         for raw in ["//?/C:/../..", "//?/C:/..", r"\\?\C:\..\.."] {
-            let ctx = ctx("/h", "/w");
-            assert!(matches!(ctx.walked::<Trace>(&abs(raw)), Ok(None)), "{raw}");
+            let resolver = resolver_at("/h", "/w");
             assert!(
-                matches!(ctx.walked::<Excluded>(&abs(raw)), Ok(None)),
+                matches!(resolver.walked::<Trace>(&abs(raw)), Ok(None)),
+                "{raw}"
+            );
+            assert!(
+                matches!(resolver.walked::<Excluded>(&abs(raw)), Ok(None)),
                 "{raw}"
             );
         }
@@ -1225,12 +1129,15 @@ mod tests {
 
     #[test]
     fn the_root_spelling_is_everywhere_on_every_host() {
-        let root = ctx("/h", "/w").walked::<Trace>(&abs("/")).unwrap().unwrap();
+        let root = resolver_at("/h", "/w")
+            .walked::<Trace>(&abs("/"))
+            .unwrap()
+            .unwrap();
         assert_eq!(root.grant().unwrap().real, Extent::Everywhere);
         assert!(refused_as::<Excluded>(&abs("/")).contains("filesystem root"));
         #[cfg(windows)]
         assert!(matches!(
-            ctx("/h", "/w").walked::<Trace>(&abs("/x")),
+            resolver_at("/h", "/w").walked::<Trace>(&abs("/x")),
             Ok(None)
         ));
     }
@@ -1239,7 +1146,10 @@ mod tests {
     #[test]
     fn a_spelling_that_folds_to_the_root_is_the_root() {
         for raw in ["/..", "/./"] {
-            let root = ctx("/h", "/w").walked::<Trace>(&abs(raw)).unwrap().unwrap();
+            let root = resolver_at("/h", "/w")
+                .walked::<Trace>(&abs(raw))
+                .unwrap()
+                .unwrap();
             assert_eq!(root.grant().unwrap().real, Extent::Everywhere, "{raw}");
             assert!(
                 refused_as::<Excluded>(&abs(raw)).contains("filesystem root"),
@@ -1261,23 +1171,23 @@ mod tests {
     /// that it names no drive.
     #[test]
     fn an_object_manager_path_is_refused_as_such() {
-        let ctx = ctx("/h", "/cwd");
-        for place in [abs(r"\??\C:\x"), cwd(r"\??\C:\x")] {
-            let err = refusal(&place, &ctx);
-            assert!(err.contains("NT object-manager path"), "{place:?}: {err}");
-            assert!(!err.contains("names no drive"), "{place:?}: {err}");
+        let resolver = resolver_at("/h", "/cwd");
+        for path in [abs(r"\??\C:\x"), cwd(r"\??\C:\x")] {
+            let err = refusal(&path, &resolver);
+            assert!(err.contains("NT object-manager path"), "{path:?}: {err}");
+            assert!(!err.contains("names no drive"), "{path:?}: {err}");
         }
     }
 
     #[test]
-    fn run_time_prefixes_are_refused_under_every_tag_naming_the_place() {
-        let ctx = ctx("/h", "/cwd");
-        for place in [abs("~/x"), cwd("~/x"), Anchor::Home.place("~")] {
-            let err = refusal(&place, &ctx);
+    fn runtime_prefixes_are_refused_in_written_paths() {
+        let resolver = resolver_at("/h", "/cwd");
+        for path in [abs("~/x"), cwd("~/x"), PathBase::Home.path("~")] {
+            let err = refusal(&path, &resolver);
             assert!(err.contains("`home x") || err.contains("`home ."), "{err}");
         }
-        for place in [abs("xdg:config/x"), cwd("xdg:config/x")] {
-            let err = refusal(&place, &ctx);
+        for path in [abs("xdg:config/x"), cwd("xdg:config/x")] {
+            let err = refusal(&path, &resolver);
             assert!(err.contains("`xdg-config x"), "{err}");
         }
     }
@@ -1294,33 +1204,30 @@ mod tests {
 
     #[test]
     fn an_unknown_xdg_prefix_is_refused_with_the_known_kinds() {
-        let err = refusal(&cwd("xdg:cofnig/x"), &ctx("/h", "/cwd"));
+        let err = refusal(&cwd("xdg:cofnig/x"), &resolver_at("/h", "/cwd"));
         assert!(err.contains("xdg:cofnig"), "got {err}");
         assert!(err.contains("xdg-config"), "should list known kinds: {err}");
     }
 
     #[test]
     fn a_relative_home_is_refused() {
-        let err = refusal(&Anchor::Home.place("x"), &ctx("rel", "/cwd"));
+        let err = refusal(&PathBase::Home.path("x"), &resolver_at("rel", "/cwd"));
         assert!(err.contains("relative"), "{err}");
     }
 
-    /// A home-relative place has no answer where nothing binds `HOME`.  The
-    /// freeze refuses and says which env var is missing; the runtime twin
-    /// passes the entry through literally (resolved against `cwd`), so neither
-    /// fabricates `/.gitconfig`.
     #[test]
-    fn freeze_rejects_home_relative_places_without_home() {
+    fn resolution_rejects_home_relative_paths_without_home() {
         let unbound = ["HOME", "USERPROFILE", "XDG_CONFIG_HOME"];
         with_vars_cleared(&unbound, || {
-            for place in [
-                Anchor::Home.place(".gitconfig"),
+            let env = EnvVars::new();
+            let resolver = GrantResolver::at(env.clone(), cwd_at("/cwd"));
+            for path in [
+                PathBase::Home.path(".gitconfig"),
                 xdg(XdgKind::Config, "git"),
             ] {
-                let err = refusal(&place, &homeless_ctx("/cwd"));
-                assert!(err.contains("HOME is unset"), "{place:?}: {err}");
+                let err = refusal(&path, &resolver);
+                assert!(err.contains("HOME is unset"), "{path:?}: {err}");
             }
-            let env = EnvVars::new();
             assert_eq!(expand_path_prefix("~/.gitconfig", &env), "~/.gitconfig");
             assert_eq!(expand_path_prefix("xdg:config/git", &env), "xdg:config/git");
         });

@@ -1,8 +1,8 @@
 //! The one vocabulary exarch's enquiries speak: every class, tag and field a
-//! harness builtin sends and [`super::agent::desk`] answers, and the answers
+//! harness builtin sends and [`super::agent::enquiry`] answers, and the answers
 //! owed back.
 //!
-//! The builtin builds a [`Request`] and the desk decodes one, so an
+//! The builtin builds a [`Request`] and the enquiries decodes one, so an
 //! ill-shaped request is refused in the same words at either end.
 
 use crate::card::{Card, encode_card, value_to_card};
@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use strum::{IntoStaticStr, VariantArray};
 
-/// One enquiry, as it crosses from a harness builtin to the desk.
+/// One enquiry, as it crosses from a harness builtin to the enquiries.
 pub(crate) enum Request {
     Agents(Agents),
     Schedules(Schedules),
@@ -186,7 +186,7 @@ pub(crate) enum Word {
 
 impl Word {
     /// # Errors
-    /// The same typed refusal the desk would return.
+    /// The same typed refusal the enquiries would return.
     pub(crate) fn decode(word: &FOValue) -> Result<Self, DecodeFailure> {
         read_tag::<Agents, _>(word, |label, payload| match label {
             "start" => Some(datum::payload(label, payload).map(Self::Spawn)),
@@ -239,7 +239,7 @@ impl Datum for Launch {
     }
 }
 
-/// A [`Launch`] as the desk sees it: the grant rides in the marshalled parent.
+/// A [`Launch`] as the enquiries sees it: the grant rides in the marshalled parent.
 pub(crate) struct Spec {
     pub(crate) prompt: String,
     pub(crate) name: Name,
@@ -307,22 +307,22 @@ impl Datum for Grant {
     fn encode(self) -> FOValue {
         match self.0 {
             SpawnGrant::Inherit => tag("inherit", None),
-            SpawnGrant::Base(base) => tag(&base, None),
+            SpawnGrant::Profile(profile) => tag(&profile, None),
             SpawnGrant::Restrict(grant) => tag("restrict", Some(grant.encode())),
         }
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         let tags: Vec<_> = std::iter::once("inherit")
-            .chain(crate::policy::spawn_bases())
+            .chain(crate::policy::spawn_profiles())
             .chain(["restrict"])
             .collect();
         let (label, payload) = tagged(v, &tags)?;
         match label {
             "inherit" => bare(label, payload).map(|()| Self(SpawnGrant::Inherit)),
             "restrict" => datum::payload(label, payload).map(|g| Self(SpawnGrant::Restrict(g))),
-            base if crate::policy::spawn_bases().any(|b| b == base) => {
-                bare(label, payload).map(|()| Self(SpawnGrant::Base(base.into())))
+            profile if crate::policy::spawn_profiles().any(|b| b == profile) => {
+                bare(label, payload).map(|()| Self(SpawnGrant::Profile(profile.into())))
             }
             _ => Err(unknown_tag(label, &tags)),
         }
@@ -1461,10 +1461,10 @@ mod tests {
         ));
     }
 
-    /// Every bare tag a spawn may grant: the bases, plus `` `inherit ``, which
+    /// Every bare tag a spawn may grant: the profiles, plus `` `inherit ``, which
     /// names none and so is the one tag policy has nothing to resolve.
     fn bare_grant_tags() -> impl Iterator<Item = &'static str> {
-        std::iter::once("inherit").chain(crate::policy::spawn_bases())
+        std::iter::once("inherit").chain(crate::policy::spawn_profiles())
     }
 
     #[test]
@@ -1474,7 +1474,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("must admit `{label}: {e}"));
             let read_back = match (&grant.0, label) {
                 (SpawnGrant::Inherit, "inherit") => true,
-                (SpawnGrant::Base(base), _) => base == label,
+                (SpawnGrant::Profile(profile), _) => profile == label,
                 _ => false,
             };
             assert!(read_back, "`{label} must read back as its own grant");
@@ -1519,46 +1519,46 @@ mod tests {
         );
     }
 
-    /// A base carrying a payload is refused, never truncated to its label:
+    /// A profile carrying a payload is refused, never truncated to its label:
     /// `` `restrict `` is the only tag that takes one.
     #[test]
-    fn a_grant_refuses_a_base_carrying_a_payload() {
+    fn a_grant_refuses_a_profile_carrying_a_payload() {
         assert!(Grant::decode(&tag("confined", Some(FOValue::Int { value: 1 }))).is_err());
     }
 
-    /// Every base a spawn may grant must resolve to a bake-in profile — which
+    /// Every profile a spawn may grant must resolve to a bake-in profile — which
     /// also parses and evaluates that profile's `data/*.exarch.ral` — so a
     /// label added here alone shows up. The spawn's table is the narrower of
-    /// the two: the policy layer offers a launching human bases a child is
+    /// the two: the policy layer offers a launching human profiles a child is
     /// not handed.
     #[test]
-    fn every_grant_base_resolves_to_a_bake_in_base() {
+    fn every_grant_profile_resolves_to_a_bake_in_profile() {
         let cwd = ral_core::path::CwdPath::new(std::env::current_dir().unwrap()).unwrap();
-        let ctx = ral_core::authority::grant::freeze::FreezeCtx::at(EnvVars::new(), cwd)
+        let resolver = ral_core::authority::grant::freeze::GrantResolver::at(EnvVars::new(), cwd)
             .with_scratch(Some(std::env::temp_dir().to_string_lossy()));
-        for label in crate::policy::spawn_bases() {
-            crate::policy::base_layer(label, &ctx)
-                .unwrap_or_else(|e| panic!("grant `{label} must name a bake-in base: {e}"));
+        for label in crate::policy::spawn_profiles() {
+            crate::policy::resolve_profile(label, &resolver)
+                .unwrap_or_else(|e| panic!("grant `{label} must name a bake-in profile: {e}"));
         }
         use strum::VariantArray as _;
 
-        let err =
-            crate::policy::base_layer("bogus", &ctx).expect_err("an unknown base must be refused");
-        let offered: Vec<String> = crate::policy::Base::VARIANTS
+        let err = crate::policy::resolve_profile("bogus", &resolver)
+            .expect_err("an unknown profile must be refused");
+        let offered: Vec<String> = crate::policy::Profile::VARIANTS
             .iter()
             .map(ToString::to_string)
             .collect();
         assert_eq!(
             err.reason,
             ral_core::fact::Reason::host(&crate::failure::ExarchFailure::Policy(
-                crate::failure::PolicyFailure::UnknownBase {
+                crate::failure::PolicyFailure::UnknownProfile {
                     name: "bogus".into(),
                     offered: offered.clone(),
                 },
             ))
         );
         assert!(
-            crate::policy::spawn_bases()
+            crate::policy::spawn_profiles()
                 .all(|label| offered.iter().any(|offered| offered == label))
         );
     }
@@ -1795,7 +1795,7 @@ mod tests {
         };
         assert_eq!(
             error.path,
-            [ral_core::fact::DataStep::Field("pattern".into())]
+            [ral_core::fact::Projection::Field("pattern".into())]
         );
         assert!(
             matches!(*error.cause, DecodeCause::Regex(RegexFailure { pattern, cause: RegexCause::Syntax(_) }) if pattern == "[")

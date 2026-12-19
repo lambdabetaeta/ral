@@ -9,35 +9,33 @@ fn pin_name() -> std::path::PathBuf {
 
 fn prefix(path: &str) -> FsAllow {
     FsAllow::Prefix(
-        GrantPath::<Trace>::walk(FrozenPath::from_surface(path)).expect("a prefix walks"),
+        GrantPath::<Trace>::walk(GrantSpelling::from_surface(path)).expect("a prefix walks"),
     )
 }
 
 fn excluding(path: &str) -> FsDeny {
-    FsDeny(GrantPath::<Excluded>::walk(FrozenPath::from_surface(path)).expect("an exclusion walks"))
+    FsDeny(
+        GrantPath::<Excluded>::walk(GrantSpelling::from_surface(path)).expect("an exclusion walks"),
+    )
 }
 
-/// `policy`'s binds, opened over this host's tree, and the handoff
-/// holding their handles.
-fn lent(policy: &SandboxProjection, host: HostEnvelope) -> (Binds, Handoff) {
-    let mut handoff = Handoff::default();
+fn lent(policy: &SandboxProjection, host: SandboxFeatures) -> (Binds, FdPlan) {
+    let mut fds = FdPlan::default();
     let binds =
-        Binds::open(&on(&stand_in(), host), plan(policy), &mut handoff).expect("the binds open");
-    (binds, handoff)
+        Binds::open(&on(&stand_in(), host), plan(policy), &mut fds).expect("the binds open");
+    (binds, fds)
 }
 
-/// `policy`'s binds, for a render, which reads their slots alone.
-fn binds(policy: &SandboxProjection, host: HostEnvelope) -> Binds {
+/// Render-only binds; their descriptors need not remain open.
+fn binds(policy: &SandboxProjection, host: SandboxFeatures) -> Binds {
     lent(policy, host).0
 }
 
-/// What the descriptor lent at `slot` holds, while its handoff lives.
-fn stat_of(slot: Slot) -> rustix::fs::Stat {
+/// A slot holds its descriptor while the `FdPlan` is live.
+fn stat_of(slot: FdSlot) -> rustix::fs::Stat {
     rustix::fs::stat(crate::path::proc_fd_path(slot.fd())).expect("stat the lent handle")
 }
 
-/// What the handle lent for the bind at `dest` holds, while its
-/// handoff lives.
 fn held_at(binds: &Binds, dest: &std::path::Path) -> rustix::fs::Stat {
     let dest = dest.to_string_lossy();
     let (slot, _) = (binds.lent.iter())
@@ -47,24 +45,23 @@ fn held_at(binds: &Binds, dest: &std::path::Path) -> rustix::fs::Stat {
 }
 
 /// A slot a bind table names: a number, nothing lent.
-fn a_slot() -> Slot {
-    Slot::parse("98", crate::fact::HandoffField::Warrant).expect("a slot")
+fn a_slot() -> FdSlot {
+    FdSlot::parse("98", crate::fact::HandoffField::Warrant).expect("a slot")
 }
 
-/// A handoff lending `/dev/null` as the warrant and report: for a launch
-/// never spawned, or refused before its trampoline would read one.
-fn null_warrant() -> (Handoff, Slots) {
+/// Reserved slots for a launch whose trampoline cannot run.
+fn null_warrant() -> (FdPlan, Slots) {
     use std::os::fd::AsFd;
     let null = std::fs::File::open("/dev/null").expect("open /dev/null");
-    let mut handoff = Handoff::default();
-    let warrant = handoff
+    let mut fds = FdPlan::default();
+    let warrant = fds
         .lend(null.as_fd(), crate::fact::ParcelRole::Warrant)
         .expect("lends");
-    let report = handoff
+    let report = fds
         .lend(null.as_fd(), crate::fact::ParcelRole::Warrant)
         .expect("lends");
     (
-        handoff,
+        fds,
         Slots {
             warrant,
             report,
@@ -79,7 +76,7 @@ fn render(
     binds: &Binds,
     chdir: Option<&str>,
     ownership: Ownership,
-    host: &HostEnvelope,
+    host: &SandboxFeatures,
 ) -> Vec<String> {
     let rendered = policy.rendered().expect("ASCII paths render");
     let chdir = chdir.map(|dir| CwdPath::new(dir.into()).expect("absolute cwd"));
@@ -102,13 +99,13 @@ fn options(
     policy: &SandboxProjection,
     chdir: Option<&str>,
     ownership: Ownership,
-    host: &HostEnvelope,
+    host: &SandboxFeatures,
 ) -> Vec<String> {
     render(policy, &binds(policy, host.clone()), chdir, ownership, host)
 }
 
 fn options_on(
-    host: &HostEnvelope,
+    host: &SandboxFeatures,
     policy: &SandboxProjection,
     ownership: Ownership,
 ) -> Vec<String> {
@@ -324,7 +321,7 @@ fn bwrap_and_landlock_take_each_denys_mask_from_one_read() {
         [crate::test_helper::real(&was_dir)],
         "Landlock keeps out of the directory that stood"
     );
-    let binds = Binds::open(&on(&stand_in(), WHOLE), shown, &mut Handoff::default())
+    let binds = Binds::open(&on(&stand_in(), WHOLE), shown, &mut FdPlan::default())
         .expect("the binds open");
     let args = render(&policy, &binds, None, Ownership::Kept, &WHOLE);
     let tmpfs = |p: &std::path::Path| {
@@ -416,7 +413,7 @@ fn a_bind_is_opened_for_each_name_no_other_bind_shows() {
             [&tools, &w.join("bin")].map(|d| FsAllow::RunPlace(crate::test_helper::real(d))),
         );
     }
-    let (binds, _handoff) = lent(&policy, WHOLE);
+    let (binds, _fds) = lent(&policy, WHOLE);
     let name = |p: &std::path::Path| p.to_string_lossy().into_owned();
     assert_eq!(
         shown_within(&binds, &dir),
@@ -588,7 +585,7 @@ fn a_prefix_whose_component_became_a_symlink_since_render_is_refused() {
     std::fs::rename(&parent, dir.join("moved")).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &parent).unwrap();
     let shown = Shown::of(&rendered).expect("the plan builds");
-    let Err(why) = Binds::open(&on(&stand_in(), WHOLE), shown, &mut Handoff::default()) else {
+    let Err(why) = Binds::open(&on(&stand_in(), WHOLE), shown, &mut FdPlan::default()) else {
         panic!("a symlinked component would show its target");
     };
     assert!(matches!(
@@ -616,8 +613,8 @@ fn a_directory_recreated_after_the_render_is_what_the_bind_holds() {
     std::fs::create_dir(&data).unwrap();
     std::fs::write(data.join("fresh"), "x").unwrap();
     let shown = Shown::of(&rendered).expect("the plan builds");
-    let mut handoff = Handoff::default();
-    let binds = Binds::open(&on(&stand_in(), WHOLE), shown, &mut handoff).expect("the binds open");
+    let mut fds = FdPlan::default();
+    let binds = Binds::open(&on(&stand_in(), WHOLE), shown, &mut fds).expect("the binds open");
     let held = held_at(&binds, &data);
     assert_ne!(held.st_ino, before, "the directory the grant named is gone");
     assert_eq!(held.st_ino, std::fs::metadata(&data).unwrap().ino());
@@ -638,7 +635,7 @@ fn a_position_turned_link_refuses_the_launch_as_a_redirected_allowance() {
     std::fs::rename(&data, dir.join("old")).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &data).unwrap();
     let shown = Shown::of(&rendered).expect("the plan builds");
-    let Err(why) = Binds::open(&on(&stand_in(), WHOLE), shown, &mut Handoff::default()) else {
+    let Err(why) = Binds::open(&on(&stand_in(), WHOLE), shown, &mut FdPlan::default()) else {
         panic!("a link at the position would show its target");
     };
     assert_eq!(
@@ -665,7 +662,7 @@ fn a_file_allowance_and_a_run_place_are_bound_as_files() {
         let place = crate::test_helper::real(&tool);
         rules.read.push(FsAllow::RunPlace(place));
     }
-    let (binds, _handoff) = lent(&policy, WHOLE);
+    let (binds, _fds) = lent(&policy, WHOLE);
     for file in [&allowed, &tool] {
         let held = held_at(&binds, file);
         assert!(rustix::fs::FileType::from_raw_mode(held.st_mode).is_file());
@@ -818,12 +815,12 @@ fn a_bwrap_that_cannot_mount_by_descriptor_launches_nothing() {
     let pin = stand_in();
     let path = crate::path::shown(pin.arg0());
     let refusal = |builds| {
-        let (handoff, slots) = null_warrant();
-        let host = HostEnvelope { builds, ..WHOLE };
+        let (fds, slots) = null_warrant();
+        let host = SandboxFeatures { builds, ..WHOLE };
         let launch = bwrap_command(
             &on(&pin, host),
             plan(&unrestricted()),
-            handoff,
+            fds,
             slots,
             &rendered,
             None,
@@ -894,7 +891,7 @@ fn cgroup_masks_follow_the_tree_shown_by_the_overlaid_bind() {
 fn the_by_hand_dev_has_no_devpts() {
     let dir = tempfile::tempdir().unwrap();
     let policy = deny_within(dir.path(), &[]);
-    let host = HostEnvelope {
+    let host = SandboxFeatures {
         virtual_dev: false,
         ..WHOLE
     };
@@ -943,7 +940,7 @@ fn a_host_that_refuses_dev_gets_the_same_shape_by_hand() {
     );
 
     let by_hand = options_on(
-        &HostEnvelope {
+        &SandboxFeatures {
             virtual_dev: false,
             ..WHOLE
         },
@@ -1000,7 +997,7 @@ fn render_gpu(policy: &SandboxProjection) -> Vec<String> {
 /// Left on, the GPU enters the envelope's own `/dev` and `/sys`, never a
 /// `card*`; withheld, none of it does.
 #[test]
-fn a_restricted_envelope_shows_the_gpu_only_where_left_on() {
+fn a_restricted_wrapper_shows_the_gpu_only_where_left_on() {
     let dir = workdir("gpu");
     let mut policy = restricted(&[], &[&dir], &[]);
     let on = render_gpu(&policy);
@@ -1039,7 +1036,7 @@ fn a_restricted_envelope_shows_the_gpu_only_where_left_on() {
 
 /// Over the host's `/dev`, a withheld GPU is masked; left on, it is untouched.
 #[test]
-fn an_unrestricted_envelope_masks_a_withheld_gpu() {
+fn an_unrestricted_wrapper_masks_a_withheld_gpu() {
     let mut policy = unrestricted();
     let on = render_gpu(&policy);
     assert!(
@@ -1064,9 +1061,9 @@ fn an_unrestricted_envelope_masks_a_withheld_gpu() {
 /// The namespaces key on there being an envelope; the pid and cgroup ones
 /// on the host fact each.
 #[test]
-fn every_envelope_owns_its_namespaces_and_the_probed_ones_where_the_host_allows() {
+fn the_wrapper_uses_the_available_namespaces() {
     let restricted = deny_within(&workdir("namespaces"), &[]);
-    let masked = HostEnvelope {
+    let masked = SandboxFeatures {
         private_pids: false,
         private_cgroup: false,
         ..WHOLE
@@ -1105,8 +1102,8 @@ fn sys_is_narrowed_to_what_sizes_a_program_and_the_cgroup_tree_is_the_payloads()
     let dir_s = dir.to_string_lossy();
     let own = format!("{CGROUP}{}", own_cgroup().expect("a cgroup2 host"));
     // The tree's handle, by the inode it opened.
-    let tree = |host: HostEnvelope, policy: &SandboxProjection| {
-        let (binds, _handoff) = lent(policy, host);
+    let tree = |host: SandboxFeatures, policy: &SandboxProjection| {
+        let (binds, _fds) = lent(policy, host);
         let (slot, bind) = (binds.lent.iter())
             .find(|(_, bind)| bind.dest.as_str() == CGROUP)
             .expect("a cgroup bind");
@@ -1139,7 +1136,7 @@ fn sys_is_narrowed_to_what_sizes_a_program_and_the_cgroup_tree_is_the_payloads()
         bound(&restricted, "--ro-bind-fd", "/sys/devices/system/cpu").is_some(),
         "a program must still count its cpus: {restricted:?}"
     );
-    let shared = HostEnvelope {
+    let shared = SandboxFeatures {
         private_cgroup: false,
         ..WHOLE
     };
@@ -1152,7 +1149,7 @@ fn sys_is_narrowed_to_what_sizes_a_program_and_the_cgroup_tree_is_the_payloads()
 }
 
 /// The bound root, or a prefix of `/`, carries the host's `/proc` and
-/// `/dev`; the envelope's own must land after it, or `HostEnvelope`
+/// `/dev`; the envelope's own must land after it, or `SandboxFeatures`
 /// reports a hidden table that is the host's.  `/tmp` goes the other
 /// way: a write prefix beneath it lands inside the tmpfs.
 #[test]
@@ -1215,13 +1212,13 @@ fn the_fresh_proc_and_dev_go_over_every_projection_bind() {
 /// Its own argv names, each by the slot it was lent at, the parcel its
 /// options arrive in, the trampoline — ral's pin — and the warrant and report.
 #[test]
-fn the_launcher_is_the_pinned_envelope_and_never_a_name() {
+fn the_launcher_is_the_pinned_bwrap() {
     let pin = stand_in();
-    let (handoff, slots) = null_warrant();
+    let (fds, slots) = null_warrant();
     let (cmd, _streams, _diagnostics, _evidence) = bwrap_command(
         &on(&pin, WHOLE),
         plan(&unrestricted()),
-        handoff,
+        fds,
         slots,
         &unrestricted().rendered().expect("renders"),
         None,
@@ -1263,16 +1260,16 @@ fn the_launcher_is_the_pinned_envelope_and_never_a_name() {
         "{args:?}"
     );
     for stream in [input, output, error] {
-        Slot::parse(stream, crate::fact::HandoffField::Warrant)
+        FdSlot::parse(stream, crate::fact::HandoffField::Warrant)
             .expect("payload stream names a slot");
     }
     let options =
-        Slot::parse(options, crate::fact::HandoffField::Warrant).expect("`--args` names a slot");
+        FdSlot::parse(options, crate::fact::HandoffField::Warrant).expect("`--args` names a slot");
     let parcel = std::fs::read(crate::path::proc_fd_path(options.fd()))
         .expect("the options' parcel is open");
     assert!(parcel.starts_with(b"--new-session\0"), "{parcel:?}");
     let trampoline = (trampoline.strip_prefix("/proc/self/fd/"))
-        .and_then(|at| Slot::parse(at, crate::fact::HandoffField::Warrant).ok())
+        .and_then(|at| FdSlot::parse(at, crate::fact::HandoffField::Warrant).ok())
         .expect("the trampoline by its slot");
     let lent = stat_of(trampoline);
     let pinned = rustix::fs::fstat(pin.fd()).expect("fstat the pin");
@@ -1288,7 +1285,7 @@ fn the_launcher_is_the_pinned_envelope_and_never_a_name() {
 /// masks.  The two names coincide here, the stand-in envelope and
 /// trampoline both being this test binary, so one bind locks both.
 #[test]
-fn the_envelope_binary_is_read_only_inside_every_envelope() {
+fn the_bwrap_binary_is_read_only_inside_its_wrapper() {
     let pin = pin_name();
     let pin = pin.to_string_lossy();
     let dir = workdir("envelope-ro");

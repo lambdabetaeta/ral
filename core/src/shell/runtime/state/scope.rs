@@ -24,14 +24,14 @@ impl Shell {
 
     /// The committing half: replace any persistent handler of the same name.
     pub fn commit_handler(&mut self, entry: HandlerEntry) -> FrameHandle {
-        self.context.handlers.remove_handler(&entry.name);
-        self.context.handlers.push_handler(vec![entry])
+        self.dynamic_env.handlers.remove_handler(&entry.name);
+        self.dynamic_env.handlers.push_handler(vec![entry])
     }
 
     /// Remove the handler frame [`Self::install_handler`] minted, reporting whether
     /// it was still there: a frame the user replaced has a new handle.
     pub fn remove_handler_frame(&mut self, handle: FrameHandle) -> bool {
-        self.context.handlers.remove_by_handle(handle).is_some()
+        self.dynamic_env.handlers.remove_by_handle(handle).is_some()
     }
 
     /// Bind `name` to `value` with its host-declared closed scheme.
@@ -88,7 +88,7 @@ impl Shell {
     /// The handler-stack counterpart of
     /// [`Self::builtin_names`].
     pub fn handler_names(&self) -> impl Iterator<Item = &str> {
-        self.context.handlers.entries().map(|e| e.name.as_ref())
+        self.dynamic_env.handlers.entries().map(|e| e.name.as_ref())
     }
 
     /// The next run's check seed, read off the live session: every scope
@@ -109,29 +109,30 @@ impl Shell {
                         .expect("a session binding carries its checker's scheme"),
                 )
             }),
-            handled: self.context.handlers.handled_names(),
+            handled: self.dynamic_env.handlers.handled_names(),
             builtins: self.session.runtime.builtins.manifest().clone(),
         }
     }
 
     /// Remove the persistent handler for `name`, reporting whether it was present.
     pub fn remove_handler(&mut self, name: &str) -> bool {
-        self.context.handlers.remove_handler(name).is_some()
+        self.dynamic_env.handlers.remove_handler(name).is_some()
     }
 
     /// True if a persistent handler frame is installed for `name`.
     /// Scoped `within` frames do not count, even with the same shape.
     pub fn has_handler(&self, name: &str) -> bool {
-        self.context.handlers.iter().any(|f| f.is_handler_for(name))
+        self.dynamic_env
+            .handlers
+            .iter()
+            .any(|f| f.is_handler_for(name))
     }
 
-    /// The winning handler for `name` — a run frame (with its depth) or a
-    /// base frame.  A named run-frame entry at any depth outranks every
-    /// catch-all, and a base frame outranks a catch-all too.
+    /// Resolve a named handler, argv builtin or catch-all, in that order.
     pub(crate) fn lookup_handler(
         &self,
         name: &str,
     ) -> Option<crate::shell::runtime::HandlerLookup> {
-        self.context.handlers.lookup(name)
+        self.dynamic_env.handlers.lookup(name)
     }
 }

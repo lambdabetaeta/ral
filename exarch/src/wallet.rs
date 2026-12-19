@@ -31,7 +31,7 @@ impl Wallet {
     /// One app's vault and declarations file in its config home.
     ///
     /// # Errors
-    /// [`OwnError::NoBase`] where the host names no config directory.
+    /// [`OwnError::NoXdgBaseDir`] where the host names no config directory.
     pub fn of(app: App, declarations: &'static str, label: &'static str) -> Result<Self, OwnError> {
         Ok(Self {
             keychain: Keychain::for_app(app),

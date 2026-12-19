@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
 anchors: [Connection, PendingDrains::start, Drains::join_under, Drains::hand_off, drained, SINK_BUFFER_CAP, arm_lifetime, spawn_child, Prepared::detach, Launch::spawn_detached, LaunchFailure::DetachInDomain, Ownership::Surrendered]
 ---
 
@@ -49,7 +49,7 @@ Every mechanism above presupposes a thread the session can still reach. `detach 
 - The call is judged like any exec: the program is resolved as `^program` would be, bypassing bindings and handlers, and admitted by the grant stack. Only the last act differs (`Prepared::detach`).
 - `Launch::spawn_detached` double-forks. The intermediate returns the grandchild's pid down a pipe and exits, so no collector ever holds a group id that names the survivor. The grandchild calls `setsid` itself, because a bare double fork leaves its group named by the intermediate's recyclable pid, and its three standard streams are `/dev/null`. No drain exists, so no buffer cap applies.
 - A successful spawn means the grandchild exec'd. A later failure to recover the pid is `Survivor::Unnamed`, which tells the user that a program runs that nothing can stop by pid.
-- A survivor born under a projection keeps it for life. `Ownership::Surrendered` drops only the two ties between session and envelope, death with the parent and address by the warrant, and keeps the namespaces ([[decisions/260906_the-envelope-is-a-process-namespace|the-envelope-is-a-process-namespace]]). In a guest, all survivors join one shared detached cgroup under the same limits as a command.
+- A detached process keeps its projection for life. With `Ownership::Surrendered` the wrapper keeps its namespaces, but the parent can neither address the detached process through the warrant nor end it by exiting ([[decisions/260906_the-envelope-is-a-process-namespace|the-envelope-is-a-process-namespace]]). In a guest, all survivors join one shared detached cgroup under the same limits as a command.
 - The verb is absent where the host omits it (Unix only), and refused by a `shell` list without `` `detach ``.
 - **Only the session's own shell detaches.** A ral inside a guest command's domain refuses `detach` before preparing anything (`LaunchFailure::DetachInDomain`), because the domain ends with its command or session and nothing started there could outlive it. A program that daemonises there is adopted by the session instead.
 

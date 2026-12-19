@@ -22,9 +22,9 @@
 
 use super::SandboxProjection;
 #[cfg(target_os = "linux")]
-use super::linux::Envelope;
+use super::linux::Wrapper;
 #[cfg(unix)]
-use super::warrant::{Confinement as WarrantConfinement, Handoff, Slots, Warrant};
+use super::warrant::{Confinement as WarrantConfinement, FdPlan, Slots, Warrant};
 use crate::Role;
 #[cfg(seccomp)]
 use crate::authority::policy::Net;
@@ -40,7 +40,7 @@ use crate::process::Ownership;
 #[cfg(seccomp)]
 use crate::process::jail::Network;
 #[cfg(target_os = "linux")]
-use crate::process::launch::EnvelopedLaunch;
+use crate::process::launch::WrappedLaunch;
 #[cfg(unix)]
 use crate::process::report::Report;
 use std::borrow::Cow;
@@ -67,7 +67,7 @@ pub(crate) enum Confinement {
 pub(crate) enum ProgramLaunch {
     Direct(crate::process::Launch),
     #[cfg(target_os = "linux")]
-    Enveloped(EnvelopedLaunch),
+    Wrapped(WrappedLaunch),
     /// A Windows launch whose `AppContainer` token the spawn mints: `image` is
     /// what that token must load.
     #[cfg(windows)]
@@ -83,7 +83,7 @@ impl ProgramLaunch {
         match self {
             Self::Direct(launch) => launch,
             #[cfg(target_os = "linux")]
-            Self::Enveloped(launch) => launch.launch_mut(),
+            Self::Wrapped(launch) => launch.launch_mut(),
             #[cfg(windows)]
             Self::Contained { launch, .. } => launch,
         }
@@ -97,7 +97,7 @@ impl ProgramLaunch {
         match self {
             Self::Direct(launch) => launch.spawn(placement, scope),
             #[cfg(target_os = "linux")]
-            Self::Enveloped(launch) => launch.spawn(placement, scope),
+            Self::Wrapped(launch) => launch.spawn(placement, scope),
             #[cfg(windows)]
             Self::Contained {
                 mut launch,
@@ -120,7 +120,7 @@ impl ProgramLaunch {
         match self {
             Self::Direct(launch) => launch.spawn_detached(scope),
             #[cfg(target_os = "linux")]
-            Self::Enveloped(launch) => launch.spawn_detached(scope),
+            Self::Wrapped(launch) => launch.spawn_detached(scope),
         }
     }
 
@@ -129,7 +129,7 @@ impl ProgramLaunch {
         match self {
             Self::Direct(launch) => launch.output(),
             #[cfg(target_os = "linux")]
-            Self::Enveloped(launch) => launch.output(),
+            Self::Wrapped(launch) => launch.output(),
         }
     }
 }
@@ -190,7 +190,8 @@ impl Confinement {
                 None => Network::Shared,
                 Some(Net::Offline) => Network::Isolated,
             };
-            let deny = super::envelope_programs().map_err(|e| refused(LaunchFailure::Filter(e)))?;
+            let deny =
+                super::confinement_programs().map_err(|e| refused(LaunchFailure::Filter(e)))?;
             launch.apply_guest_jail(*jail, ownership, network, deny, command)?;
         }
         Ok(())
@@ -210,8 +211,8 @@ impl Confinement {
     }
 
     /// The PIDs to look for in the kernel's sandbox-denial log, or `None`
-    /// when nothing confines `spawned`: the child's, or behind an envelope
-    /// the host PIDs beneath it, read from the envelope's own, which its
+    /// when nothing confines `spawned`: the child's, or for a wrapped launch
+    /// the host PIDs beneath the wrapper, which its
     /// being ral's unreaped child keeps. Taken at spawn, while they live.
     pub(crate) fn denial_pids(
         &self,
@@ -221,7 +222,7 @@ impl Confinement {
             return None;
         }
         #[cfg(target_os = "linux")]
-        if spawned.group.enveloped().is_some() {
+        if spawned.group.wrapped_payload().is_some() {
             return Some(super::payload_pids(spawned.child.id()));
         }
         Some(HashSet::from([spawned.child.id()]))
@@ -333,8 +334,7 @@ fn sandboxed_command(
 ) -> Result<ProgramLaunch, Error> {
     #[cfg(target_os = "linux")]
     {
-        linux_sandboxed_command(projection, image, args, ownership, cwd)
-            .map(ProgramLaunch::Enveloped)
+        linux_sandboxed_command(projection, image, args, ownership, cwd).map(ProgramLaunch::Wrapped)
     }
     #[cfg(target_os = "macos")]
     {
@@ -356,15 +356,11 @@ fn sandboxed_command(
     }
 }
 
-/// The warrant lent to `handoff`, and the report socket kept for the child:
-/// the trampoline's two slots, and the parent's ends of the report.
+/// Reserve the trampoline's warrant and report slots in `fds`.
 #[cfg(unix)]
-pub(super) fn issue(
-    warrant: &Warrant<'_>,
-    handoff: &mut Handoff,
-) -> Result<(Slots, Report), Error> {
+pub(super) fn issue(warrant: &Warrant<'_>, fds: &mut FdPlan) -> Result<(Slots, Report), Error> {
     let parcel = warrant.parcel().map_err(refused)?;
-    let warrant_at = handoff
+    let warrant_at = fds
         .lend(parcel.as_fd(), ParcelRole::Warrant)
         .map_err(|e| refused(LaunchFailure::Parcel(e)))?;
     let (reader, writer) = crate::process::cloexec_socketpair().map_err(|e| {
@@ -374,7 +370,7 @@ pub(super) fn issue(
             &e,
         )))
     })?;
-    let (kept, report_at) = handoff
+    let (kept, report_at) = fds
         .keep(writer.as_fd(), ParcelRole::ReportSocket)
         .map_err(|e| refused(LaunchFailure::Parcel(e)))?;
     let slots = Slots {
@@ -396,43 +392,41 @@ fn linux_sandboxed_command(
     args: &[Cow<'_, str>],
     ownership: Ownership,
     cwd: &CwdPath,
-) -> Result<EnvelopedLaunch, Error> {
+) -> Result<WrappedLaunch, Error> {
     if ownership == Ownership::Kept {
         crate::process::group::pidfd::group_signalling().map_err(kernel_floor)?;
     }
-    let env = Envelope::of_process().map_err(refused)?;
-    enveloped(&env, projection, image, args, Some(cwd), ownership)
+    let wrapper = Wrapper::of_process().map_err(refused)?;
+    wrapped(&wrapper, projection, image, args, Some(cwd), ownership)
 }
 
-/// `env`'s trampoline, handed its warrant and the Landlock ruleset built
-/// here, against what the envelope will show.  The trampoline is *us*:
-/// our boot pin, which bwrap execs by descriptor.
+/// The ruleset and bwrap command are built from the same mount plan.
 #[cfg(target_os = "linux")]
-pub(super) fn enveloped(
-    env: &Envelope<'_>,
+pub(super) fn wrapped(
+    wrapper: &Wrapper<'_>,
     projection: &SandboxProjection,
     image: &Image,
     args: &[Cow<'_, str>],
     chdir: Option<&CwdPath>,
     ownership: Ownership,
-) -> Result<EnvelopedLaunch, Error> {
+) -> Result<WrappedLaunch, Error> {
     let rendered = projection
         .rendered()
         .map_err(|e| refused(LaunchFailure::Projection(e)))?;
     let shown =
         super::linux::Shown::of(&rendered).map_err(|e| refused(LaunchFailure::Projection(e)))?;
-    let mut handoff = Handoff::default();
+    let mut fds = FdPlan::default();
     let confinement = super::linux::landlock::build(
         &rendered.exec,
         &rendered.fs,
         &shown,
-        env.host.landlock,
-        &mut handoff,
+        wrapper.host.landlock,
+        &mut fds,
     )?;
     let warrant = Warrant::new(WarrantConfinement(confinement), ownership, image, args);
-    let (slots, report) = issue(&warrant, &mut handoff)?;
+    let (slots, report) = issue(&warrant, &mut fds)?;
     let bwrap =
-        super::linux::bwrap_command(env, shown, handoff, slots, &rendered, chdir, ownership)?;
+        super::linux::bwrap_command(wrapper, shown, fds, slots, &rendered, chdir, ownership)?;
     Ok(bwrapped(bwrap, report, ownership))
 }
 
@@ -450,18 +444,17 @@ pub(super) fn kernel_floor(why: crate::fact::KernelFeatureFailure) -> Error {
 pub(super) fn bwrapped(
     (cmd, streams, diagnostics, evidence): (
         Command,
-        crate::process::launch::EnvelopeStreams,
+        crate::process::launch::WrapperStdio,
         std::fs::File,
         crate::process::launch::setup::Evidence,
     ),
     report: Report,
     ownership: Ownership,
-) -> EnvelopedLaunch {
-    EnvelopedLaunch::new(
+) -> WrappedLaunch {
+    WrappedLaunch::new(
         cmd,
         streams,
         diagnostics,
-        // A host package rather than part of ral, so it may simply be absent.
         crate::fact::LauncherRole::Bwrap,
         ownership,
         report,
@@ -483,10 +476,10 @@ fn macos_sandboxed_command(
     let own = super::reexec::own().map_err(|e| refused(LaunchFailure::Pin(e)))?;
     own.verify().map_err(|e| refused(LaunchFailure::Pin(e)))?;
     let profile = super::macos::build_profile(projection).map_err(refused)?;
-    let mut handoff = Handoff::default();
+    let mut fds = FdPlan::default();
     let (slots, report) = issue(
         &Warrant::new(WarrantConfinement(profile), image, args),
-        &mut handoff,
+        &mut fds,
     )?;
     let mut evidence = crate::process::launch::setup::Evidence::new().map_err(|e| {
         crate::process::launch::prepare_io(
@@ -497,7 +490,7 @@ fn macos_sandboxed_command(
     })?;
     let mut cmd = own.command();
     cmd.args(slots.argv());
-    handoff.install(&mut cmd, &mut evidence);
+    fds.install(&mut cmd, &mut evidence);
     Ok(crate::process::Launch::trampolined(cmd, report).with_setup_evidence(evidence))
 }
 
@@ -505,14 +498,14 @@ fn macos_sandboxed_command(
 #[cfg(all(test, target_os = "macos"))]
 pub(super) fn trampoline(
     own: &super::reexec::Pinned,
-    handoff: Handoff,
+    fds: FdPlan,
     slots: Slots,
     report: Report,
 ) -> crate::process::Launch {
     let mut cmd = own.command();
     cmd.args(slots.argv());
     let mut evidence = crate::process::launch::setup::Evidence::new().expect("test setup evidence");
-    handoff.install(&mut cmd, &mut evidence);
+    fds.install(&mut cmd, &mut evidence);
     crate::process::Launch::trampolined(cmd, report).with_setup_evidence(evidence)
 }
 
@@ -529,7 +522,7 @@ pub(super) fn admitted(program: crate::authority::policy::Program) -> Admitted {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::sandbox::warrant::Slot;
+    use crate::authority::sandbox::warrant::FdSlot;
 
     fn sh() -> Program {
         Program::file("/bin/sh".into()).expect("/bin/sh exists")
@@ -547,18 +540,18 @@ mod tests {
     use crate::{
         authority::policy::{FsAllow, FsDeny, GrantPath},
         authority::sandbox::{FsLists, FsProjection},
-        path::{Excluded, FrozenPath, Trace},
+        path::{Excluded, GrantSpelling, Trace},
     };
 
     fn prefix(path: &str) -> FsAllow {
         FsAllow::Prefix(
-            GrantPath::<Trace>::walk(FrozenPath::from_surface(path)).expect("a prefix walks"),
+            GrantPath::<Trace>::walk(GrantSpelling::from_surface(path)).expect("a prefix walks"),
         )
     }
 
     fn excluding(path: &str) -> FsDeny {
         FsDeny(
-            GrantPath::<Excluded>::walk(FrozenPath::from_surface(path))
+            GrantPath::<Excluded>::walk(GrantSpelling::from_surface(path))
                 .expect("an exclusion walks"),
         )
     }
@@ -596,7 +589,7 @@ mod tests {
             };
             assert_eq!(flag, Role::Warrant.flag());
             for at in [warrant, report] {
-                Slot::parse(at, crate::fact::HandoffField::Warrant).expect("a slot");
+                FdSlot::parse(at, crate::fact::HandoffField::Warrant).expect("a slot");
             }
         }
     }
@@ -897,7 +890,7 @@ mod tests {
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .expect("chmod");
         let projection = if by_exec {
-            let shell = GrantPath::<Excluded>::walk(FrozenPath::from_surface("/bin/sh"))
+            let shell = GrantPath::<Excluded>::walk(GrantSpelling::from_surface("/bin/sh"))
                 .expect("/bin/sh walks");
             let exec: ExecRules = [
                 Rule::Allow(ExecAllow::Any),
@@ -984,10 +977,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_refused_exec_hint_keeps_the_interpreter_read_before_spawn() {
-        use crate::authority::grant::freeze::Place;
+        use crate::authority::grant::freeze::WrittenPath;
         use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
         use crate::test_helper::{layer, stack};
-        let place = |p: &Path| Place::from(&FrozenPath::freeze(p).unwrap());
+        let place = |p: &Path| WrittenPath::from(&GrantSpelling::from_path(p).unwrap());
         let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("run");
         std::fs::write(&script, "#!/bin/sh\n").unwrap();
@@ -1106,7 +1099,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn an_excluded_shim_candidate_the_stub_does_not_use_refuses_nothing() {
-        use crate::authority::grant::freeze::Place;
+        use crate::authority::grant::freeze::WrittenPath;
         use crate::authority::grant::value::{ExecTable, Grant, Target};
         use crate::test_helper::{layer, stack};
         let stub = Path::new("/usr/bin/git");
@@ -1125,7 +1118,8 @@ mod tests {
             eprintln!("skipping: the stub has one candidate here");
             return;
         };
-        let place = |p: &Path| Place::from(&FrozenPath::freeze(p).expect("a Unicode path"));
+        let place =
+            |p: &Path| WrittenPath::from(&GrantSpelling::from_path(p).expect("a Unicode path"));
         let exec = ExecTable {
             allow: vec![Target::Dir(place(Path::new("/usr/bin")))],
             deny: vec![Target::File(place(&unused))],
@@ -1253,9 +1247,9 @@ mod tests {
     /// descriptors, each by the slot it was lent at.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_linux_launch_is_the_pinned_envelope_running_the_warrant_trampoline() {
-        super::super::linux::pin_envelope();
-        if super::super::linux::envelope().is_err() {
+    fn a_linux_launch_uses_pinned_bwrap_to_run_the_warrant_trampoline() {
+        super::super::linux::pin_bwrap();
+        if super::super::linux::pinned_bwrap().is_err() {
             eprintln!("skipping: this host has no bwrap to pin");
             return;
         }
@@ -1273,7 +1267,7 @@ mod tests {
                 cmd.get_program()
                     .to_string_lossy()
                     .starts_with("/proc/self/fd/"),
-                "the launcher is the fd-pinned envelope, never a name PATH resolves: {:?}",
+                "the launcher is the boot-pinned bwrap: {:?}",
                 cmd.get_program()
             );
             let args = argv(launch.launch_mut());
@@ -1297,10 +1291,10 @@ mod tests {
                 ["--args", "--", Role::Warrant.flag()]
             );
             for at in [options, warrant, report, input, output, error] {
-                Slot::parse(at, crate::fact::HandoffField::Warrant).expect("a slot");
+                FdSlot::parse(at, crate::fact::HandoffField::Warrant).expect("a slot");
             }
             assert!(
-                (trampoline.strip_prefix("/proc/self/fd/")).is_some_and(|at| Slot::parse(
+                (trampoline.strip_prefix("/proc/self/fd/")).is_some_and(|at| FdSlot::parse(
                     at,
                     crate::fact::HandoffField::Warrant
                 )

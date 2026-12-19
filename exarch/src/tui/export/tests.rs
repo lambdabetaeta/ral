@@ -44,7 +44,7 @@ fn session(dir: &OwnDir) -> (Recorder, std::path::PathBuf) {
             selected: crate::record::Selected::for_test("test"),
             log_dir: dir.path().to_path_buf(),
             at_unix_ms: 0,
-            grants: ral_core::protocol::SealedGrants::default(),
+            grants: ral_core::protocol::RecordedGrants::default(),
         })
         .unwrap();
     let emit = |record: Record| recorder.emit(record).expect("the log appends");
@@ -398,7 +398,7 @@ fn export_refuses_mismatched_and_non_tightening_window_records() {
                 selected,
                 log_dir: dir.path().to_path_buf(),
                 at_unix_ms: 0,
-                grants: ral_core::protocol::SealedGrants::default(),
+                grants: ral_core::protocol::RecordedGrants::default(),
             })),
             Record::Control(Control::WindowNarrowed {
                 model: model.into(),

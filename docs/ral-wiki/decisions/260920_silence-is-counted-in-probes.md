@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
 anchors: [spawn_heartbeat, Liveness, WireTransport::adopt, await_state]
 ---
 
@@ -17,11 +17,11 @@ anchors: [spawn_heartbeat, Liveness, WireTransport::adopt, await_state]
 
 ## Decision
 
-- A probe is evidence because this process authored it. The configured deadline becomes a count, deadline divided by interval, and the heartbeat severs on that many unanswered `Ping`s ([[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]]).
+- A probe is evidence because this process authored it. The configured deadline becomes a count, deadline divided by interval, and the heartbeat disconnects on that many unanswered `Ping`s ([[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]]).
 - The engine, which sends no probes, counts the poll ticks it ran that returned nothing; a front-end awaiting attachment spends its patience in condvar waits it observed.
 - Suspension then needs no detection, slack factor or second clock. A thread that is not scheduled sends no probes and so accuses nobody; it wakes, resumes asking, and the peer gets a full deadline to answer.
 - Death is concluded from EOF, which the kernel guarantees and which needs no clock, or from probes that went unanswered. A duration may bound how long a caller waits; it may never decide that a peer died.
-- `Severed::Silent(Duration)` keeps its payload: counted in probes, the span it names is the span that was watched.
+- `Disconnect::Silent(Duration)` keeps its payload: counted in probes, the span it names is the span that was watched.
 
 ## Rejected
 

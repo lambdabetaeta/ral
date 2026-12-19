@@ -950,13 +950,13 @@ fn within_reaches_a_descendant_by_its_names_and_refuses_the_rest() {
 
 #[test]
 fn an_error_says_what_to_do() {
-    let state = OwnError::NoBase(XdgKind::State).to_string();
+    let state = OwnError::NoXdgBaseDir(XdgKind::State).to_string();
     assert!(
         state.contains("XDG_STATE_HOME") && state.contains("set HOME"),
         "{state}"
     );
     assert_eq!(
-        OwnError::NoBase(XdgKind::State).kind(),
+        OwnError::NoXdgBaseDir(XdgKind::State).kind(),
         io::ErrorKind::NotFound
     );
 

@@ -67,7 +67,7 @@ pub(crate) fn linkers(excluded: impl Fn(&Trace) -> bool) -> Vec<RealPath> {
         "/lib/*/ld*.so*",
         "/usr/lib/*/ld*.so*",
     ];
-    let scope = crate::process::Scope::clone(&crate::process::DurableRoot::default());
+    let scope = crate::process::Scope::clone(&crate::process::SessionScope::default());
     let found: BTreeSet<RealPath> = PATTERNS
         .iter()
         .map(|p| crate::path::tree::Glob::parse(p).expect("a linker pattern compiles"))

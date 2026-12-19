@@ -1,8 +1,8 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [HostEnvelope, bwrap_argv, Ownership, cgroup_tree, LINUX_LISTED, PIDFD_SIGNAL_PROCESS_GROUP]
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
+anchors: [SandboxFeatures, bwrap_argv, Ownership, cgroup_tree, LINUX_LISTED, PIDFD_SIGNAL_PROCESS_GROUP]
 ---
 
 # The envelope is a process namespace
@@ -16,7 +16,7 @@ anchors: [HostEnvelope, bwrap_argv, Ownership, cgroup_tree, LINUX_LISTED, PIDFD_
 
 ## Decision
 
-- **Namespaces on every launch, keyed on nothing in the grant:** `--unshare-ipc --unshare-uts` always; `--unshare-pid` iff the host can mount a fresh procfs and `--unshare-cgroup` iff the kernel builds the namespace, each probed once per process (`HostEnvelope`). `--proc /proc` follows bwrap's rule, a fresh table with the namespace and the host's without, so `/proc/self` is always the payload's own.
+- **Namespaces on every launch, keyed on nothing in the grant:** `--unshare-ipc --unshare-uts` always; `--unshare-pid` iff the host can mount a fresh procfs and `--unshare-cgroup` iff the kernel builds the namespace, each probed once per process (`SandboxFeatures`). `--proc /proc` follows bwrap's rule, a fresh table with the namespace and the host's without, so `/proc/self` is always the payload's own.
 - **A pseudo-filesystem inside the envelope describes the envelope; one that cannot is a host bind like any other.** A bound `/sys` lists the host's interfaces even under `--unshare-net` and names the machine, and bwrap has no sysfs op, so the platform base narrows `/sys` as it narrows `/etc` to what sizes a program (CPU topology, transparent hugepages); a grant wanting more reads `/sys` by name. This does not depend on `net`, since the identifiers leak under `net: true` too. `Unrestricted` is the host's filesystem and keeps its `/sys`.
 - **`/sys/fs/cgroup` is the tree the payload's own `/proc/self/cgroup` names.** Under the cgroup namespace that file reads `0::/`, so runtimes that size themselves from it (Rust's `available_parallelism`, the JVM, Go) would read the unlimited root; the tree is re-rooted on ral's own cgroup, as a fresh cgroup2 mount inside the namespace would show. Without the namespace the host's tree is bound as it is; cgroup v1 binds nothing.
 - **Teardown addresses the payload's group, never the monitor.** A kept payload's trampoline hands over a pidfd on its own group before the program starts, and every signal goes to the group through it with `PIDFD_SIGNAL_PROCESS_GROUP`, so a kept confined launch needs Linux 6.9. A namespace init drops every outside signal but `SIGKILL` and `SIGSTOP`, so the grace signal reaches the payload, and the final `SIGKILL` ends the init and the namespace. An enveloped launch is always a new group leader and never gets the foreground ([[decisions/260905_one-delivery-path|one-delivery-path]], [[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]).
@@ -47,8 +47,8 @@ anchors: [HostEnvelope, bwrap_argv, Ownership, cgroup_tree, LINUX_LISTED, PIDFD_
 
 ## Where
 
-- `HostEnvelope` (`core/src/authority/sandbox/linux/host.rs`) probes the namespaces; `bwrap_argv` (`core/src/authority/sandbox/linux.rs`) emits them; `cgroup_tree` (`core/src/authority/sandbox/linux/shown.rs`) re-roots the cgroup tree.
+- `SandboxFeatures` (`core/src/authority/sandbox/linux/host.rs`) probes the namespaces; `bwrap_argv` (`core/src/authority/sandbox/linux.rs`) emits them; `cgroup_tree` (`core/src/authority/sandbox/linux/shown.rs`) re-roots the cgroup tree.
 - The `/sys` and `/etc` narrowing is `LINUX_LISTED` (`core/src/authority/grant/toolchains.rs`); pinned by `sys_is_narrowed_to_what_sizes_a_program_and_the_cgroup_tree_is_the_payloads` (`core/src/authority/sandbox/linux/tests/render.rs`).
 - The group's pidfd: `core/src/process/group/pidfd.rs`.
-- Spawning tests in `core/src/authority/sandbox/linux/tests/spawn.rs`: `a_confined_payload_gets_its_grace_signal_not_the_monitors`, `no_host_pid_is_nameable_inside_the_envelope`, `proc_self_is_the_payloads_own_on_every_projection`, `a_confined_program_reads_its_own_cgroup_and_none_of_the_hosts_interfaces`; and `a_cancelled_confined_pipeline_stage_gets_its_grace_signal` (`ral/tests/integration/assurance/pipeline.rs`).
+- Spawning tests in `core/src/authority/sandbox/linux/tests/spawn.rs`: `a_confined_payload_gets_its_grace_signal_not_the_monitors`, `no_host_pid_is_nameable_inside_the_wrappers_pid_namespace`, `proc_self_is_the_payloads_own_on_every_projection`, `a_confined_program_reads_its_own_cgroup_and_none_of_the_hosts_interfaces`; and `a_cancelled_confined_pipeline_stage_gets_its_grace_signal` (`ral/tests/integration/assurance/pipeline.rs`).
 - See also [[design/grant|grant]], [[internals/linux-envelope|linux-envelope]], [[internals/capability-enforcement|capability-enforcement]], `docs/SPEC.md` §12.6, §12.11.

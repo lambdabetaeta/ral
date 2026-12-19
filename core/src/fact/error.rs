@@ -34,7 +34,7 @@ pub use protocol::{
     ProtocolData, ProtocolFailure, ProtocolPeer,
 };
 pub use shared::{
-    Count, CountRule, DataStep, Expected, Found, JsonSyntaxFailure, Located, Number, NumberFault,
+    Count, CountRule, Expected, Found, JsonSyntaxFailure, Located, Number, NumberFault, Projection,
     RegexCause, RegexFailure, Utf8Failure, ValueShape,
 };
 pub use state::{AmbientSetting, HookName, StateFailure};
@@ -57,7 +57,7 @@ pub(crate) mod internal {
     pub(crate) use super::invalid::{
         AdmissionAdvice, CodecJsonNumberFailure, CsvPosition, CsvReadFailure, GitPointerFailure,
         GlobFailure, HomeClassification, JsonPointerCause, JsonValueFailure, JsonValueNumberCause,
-        LiteralOrRegex, MissingGrantAnchor, RuntimeSigilFailure, Vocabulary, WorldRelation,
+        LiteralOrRegex, MissingGrantBase, RuntimeSigilFailure, Vocabulary, WorldRelation,
     };
     #[allow(
         unused_imports,
@@ -579,7 +579,7 @@ mod tests {
     fn malformed_family_payload_retains_its_decode_path() {
         let value = crate::data::datum::tag("process", Some("not a record".to_owned().encode()));
         let failure = Reason::decode(&value).unwrap_err();
-        assert_eq!(failure.path, [DataStep::Payload("process".into())]);
+        assert_eq!(failure.path, [Projection::Payload("process".into())]);
         assert!(matches!(*failure.cause, DecodeCause::Shape { .. }));
     }
 

@@ -3,7 +3,7 @@ use crate::carrier::{Transport as _, WireTransport, dispatch_to_report};
 use crate::host::test_support::env_guard;
 use crate::path::EnginePath;
 use crate::process::cancel::REQUEST_SERIAL;
-use crate::process::{CancelCause, DurableRoot};
+use crate::process::{CancelCause, SessionScope};
 use crate::protocol::channel::Liveness;
 use crate::protocol::{Control, Ending, Ran};
 use crate::source::SourceOrigin;
@@ -91,7 +91,7 @@ fn dispatch(transport: &WireTransport, src: &str, within: Option<&Scope>) -> Rep
 fn cancelling_within_strikes_its_wire_dispatch_once_and_not_the_next() {
     let _serial = REQUEST_SERIAL.lock();
     let dir = tempfile::tempdir().unwrap();
-    let within = DurableRoot::default().child();
+    let within = SessionScope::default().child();
     let ((first, next), frames) = with_engine(|transport| {
         let first = std::thread::scope(|threads| {
             let running = threads.spawn(|| {
@@ -173,7 +173,7 @@ fn dispatch_local_causes_preserve_the_wire_engine_and_their_cause() {
         CancelCause::Aborted,
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let within = DurableRoot::default().child();
+        let within = SessionScope::default().child();
         within.cancel(cause);
         let ((), frames) = with_engine(|transport| {
             let report = dispatch(
@@ -212,7 +212,7 @@ fn dispatch_local_causes_preserve_the_wire_engine_and_their_cause() {
 fn a_wire_dispatch_under_cancelled_within_runs_no_effect() {
     let _serial = REQUEST_SERIAL.lock();
     let dir = tempfile::tempdir().unwrap();
-    let within = DurableRoot::default().child();
+    let within = SessionScope::default().child();
     within.cancel(CancelCause::Cancelled);
 
     let (report, frames) = with_engine(|transport| {

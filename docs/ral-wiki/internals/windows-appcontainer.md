@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
 anchors: [confine, fs_capability_name, ensure_frozen_grant, FrozenPin, carve, refuse_deny_meeting_grant, ensure_unreachable, ContainerAccess, GrantKind]
 ---
 
@@ -19,9 +19,9 @@ anchors: [confine, fs_capability_name, ensure_frozen_grant, FrozenPin, carve, re
 ## From a grant to a capability
 
 - **Derivation.** `fs_capability_name` hashes the canonical path as spelled and `DeriveCapabilitySidsFromName` turns `ral.fs.<kind>.<hash>` into a SID, with kind `rw`, `ro` or `ls` (`GrantKind`). Any session computes the same SID for the same (path, kind).
-- **Allowances.** Every read, write and run place is a frozen real path. The program image is granted read and execute to this launch alone, and a bundled tool's image is `ral.exe` itself, granted the same way.
+- **Allowances.** Read, write and exec allowances render at their resolved positions. The program image is granted read and execute to this launch alone, and a bundled tool's image is `ral.exe` itself, granted the same way.
 - **Stamping on a held handle.** `FrozenPin` walks the position root first, each component opened relative to its parent's handle without following; only a name surrogate (symlink, junction, mount point) refuses the launch, naming both ends, and a cloud placeholder passes. The leaf is reopened from that walk's handle with no name lookup, including for a directory, and a share or a position that is not Unicode is refused. The ACE (`ensure_frozen_grant`) and, for a read-write directory, the `Low` mandatory label go through that handle, so the object checked is the object stamped.
-- **The check precedes every shortcut.** A path not on disk, the session memo of ensured capabilities and the ambient-access probe all spare a stamp, but `pin_all` pins every frozen allowance first, warm memo or not, so a path stamped earlier and since replaced by a junction refuses this launch.
+- **The check precedes every shortcut.** A path not on disk, the session memo of ensured capabilities and the ambient-access probe all spare a stamp, but `pin_all` pins every resolved allowance first, warm memo or not, so a path stamped earlier and since replaced by a junction refuses this launch.
 - **A token names its own launch.** Capabilities are derived afresh at each launch, so nothing one launch was granted reaches another under the same projection.
 
 ## An exclusion is carved out

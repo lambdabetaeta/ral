@@ -413,13 +413,13 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
     std::fs::write(&file_b, "beta").unwrap();
 
     let (grants_a, cwd_a) = crate::policy::for_workspace(
-        crate::policy::Base::Reasonable,
+        crate::policy::Profile::Reasonable,
         &[(dir_a.path().to_path_buf(), false)],
         &scratch,
     )
     .unwrap();
     let (grants_b, cwd_b) = crate::policy::for_workspace(
-        crate::policy::Base::Reasonable,
+        crate::policy::Profile::Reasonable,
         &[(dir_b.path().to_path_buf(), false)],
         &scratch,
     )
@@ -464,7 +464,13 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
             ]))
             .then(Reply::text("turn two ok")),
     );
-    let host = Host::found(cfg, engine, provider).unwrap();
+    let host = Host::start(
+        cfg,
+        engine,
+        provider,
+        ral_core::protocol::RecordedGrants::default(),
+    )
+    .unwrap();
     let root = host.children()[0];
     let log_file = host
         .fleet()
@@ -499,7 +505,7 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
     let recipe = host.fleet().launch.recipe();
     assert!(recipe.template.starts_with("rebound-system"));
     assert_eq!(
-        recipe.engine.grants, grants_b,
+        recipe.engine.ceiling, grants_b,
         "later engines boot under the new grants"
     );
 

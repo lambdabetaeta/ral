@@ -35,14 +35,14 @@ mod failed {
     use super::super::super::super::record::CommandRecord;
     use super::*;
     use crate::fact::{DomainFailure, DomainStep, LaunchFailure};
-    use crate::process::domain::{News, Session};
-    use crate::shell::runtime::Prov;
+    use crate::process::domain::{CgroupNotice, Session};
+    use crate::shell::runtime::Provenance;
     use crate::source::{FileId, Span};
 
     /// A frame at a site of its own, so its claim is visible.
     fn frame() -> StageFrame {
         StageFrame {
-            prov: Prov::live("stage", Span::new(FileId::DUMMY, 3, 5)),
+            provenance: Provenance::live("stage", Span::new(FileId::DUMMY, 3, 5)),
             record: CommandRecord::silent(),
         }
     }
@@ -74,7 +74,7 @@ mod failed {
             Err(Break::Error(error)) => assert_eq!(error.describe(), cleanup_error().describe()),
             other => panic!("a failed cleanup under success is an error: {other:?}"),
         }
-        assert!(session.take_news().is_empty());
+        assert!(session.take_notices().is_empty());
     }
 
     #[test]
@@ -87,7 +87,7 @@ mod failed {
             }
             other => panic!("ral's cleanup failure outranks the program's error: {other:?}"),
         }
-        assert!(session.take_news().is_empty());
+        assert!(session.take_notices().is_empty());
     }
 
     /// Law 5 keeps the exit or stop; the cleanup failure reaches the notices.
@@ -97,8 +97,8 @@ mod failed {
             let (cleanup, session) = failed_cleanup();
             assert_eq!(shown(&amend(ending.clone(), cleanup)), shown(&ending));
             assert!(matches!(
-                session.take_news().as_slice(),
-                [News::Failed { command, .. }] if command == "tool"
+                session.take_notices().as_slice(),
+                [CgroupNotice::CleanupFailed { command, .. }] if command == "tool"
             ));
         }
     }
@@ -106,9 +106,9 @@ mod failed {
     /// How `observe` ends a stage killed by `cause`, which this collector
     /// sent, once `drained` failed to kill its domain: a directory stands at
     /// the stand-in leaf's `cgroup.kill`. With the notices that reached.
-    fn observed_after_sending(cause: CancelCause) -> (End, Vec<News>) {
+    fn observed_after_sending(cause: CancelCause) -> (End, Vec<CgroupNotice>) {
         let shell = crate::test_helper::core_shell();
-        let scope = crate::process::DurableRoot::default().child();
+        let scope = crate::process::SessionScope::default().child();
         let window = Window {
             started: Instant::now(),
             scope: &scope,
@@ -130,7 +130,7 @@ mod failed {
         let end = settlement
             .observe(killed, cause, cleanup, sent, window, &shell)
             .end;
-        (end, session.take_news())
+        (end, session.take_notices())
     }
 
     /// Acceptance 7: the cut succeeded, so the failed kill is the stage's
@@ -138,7 +138,7 @@ mod failed {
     #[test]
     fn a_failed_kill_after_a_cut_this_collector_sent_is_the_stages_failure() {
         match observed_after_sending(CancelCause::ReaderGone) {
-            (End::Err(error), news) => {
+            (End::Err(error), notices) => {
                 assert!(
                     matches!(
                         &error.reason,
@@ -152,8 +152,8 @@ mod failed {
                     ),
                     "{error:?}"
                 );
-                assert_eq!(error.prov, Some(frame().prov));
-                assert!(news.is_empty());
+                assert_eq!(error.provenance, Some(frame().provenance));
+                assert!(notices.is_empty());
             }
             (other, _) => {
                 panic!("a cut stage succeeded, so its cleanup failure is its own: {other:?}")
@@ -173,10 +173,10 @@ mod failed {
             CancelCause::Aborted,
         ] {
             match observed_after_sending(cause) {
-                (End::Ok(_), news) => assert!(
+                (End::Ok(_), notices) => assert!(
                     matches!(
-                        news.as_slice(),
-                        [News::Failed {
+                        notices.as_slice(),
+                        [CgroupNotice::CleanupFailed {
                             failure: DomainFailure::Os {
                                 step: DomainStep::Kill,
                                 ..
@@ -202,7 +202,7 @@ mod disposition {
     use super::super::super::stage::{ExternalEnd, LiveExternal, StageKind};
     use super::*;
     use crate::fact::{DomainFailure, DomainStep};
-    use crate::process::domain::{News, Session};
+    use crate::process::domain::{CgroupNotice, Session};
     use std::path::{Path, PathBuf};
 
     fn put(path: &Path, text: &str) {
@@ -252,7 +252,7 @@ mod disposition {
         let leaf = root.path().join("exec-0");
         put(&leaf.join("cgroup.kill"), "");
         prepare(&leaf);
-        let scope = crate::process::DurableRoot::default().child();
+        let scope = crate::process::SessionScope::default().child();
         if let Some(cause) = scoped {
             scope.cancel(cause);
         }
@@ -277,10 +277,10 @@ mod disposition {
         assert_eq!(cause, None);
         assert!(cleanup.is_ok());
         assert!(!root.path().join("exec-0").exists());
-        assert!(session.take_news().is_empty());
+        assert!(session.take_notices().is_empty());
     }
 
-    /// The primary ended of its own accord: its remnants are adopted, not
+    /// When the command exits, its remaining processes are adopted, not
     /// killed, and nothing waits on them.
     #[test]
     fn with_no_cause_a_populated_domain_is_adopted_not_killed() {
@@ -289,10 +289,10 @@ mod disposition {
         assert!(cleanup.is_ok());
         assert_eq!(read(&root.path().join("exec-0/cgroup.kill")), "");
         assert!(matches!(
-            session.take_news().as_slice(),
-            [News::Adopted { command, total: 1, .. }] if command == "stand-in"
+            session.take_notices().as_slice(),
+            [CgroupNotice::Adopted { command, total: 1, .. }] if command == "stand-in"
         ));
-        assert_eq!(session.remnants().len(), 1);
+        assert_eq!(session.retained_cgroups().len(), 1);
     }
 
     /// A population that cannot be read is adopted, and the observation
@@ -312,7 +312,7 @@ mod disposition {
         assert_eq!(cause, None);
         failed_at(cleanup, DomainStep::Observe);
         assert_eq!(read(&root.path().join("exec-0/cgroup.kill")), "");
-        assert_eq!(session.remnants().len(), 1);
+        assert_eq!(session.retained_cgroups().len(), 1);
     }
 
     /// Each cause in force kills, filed or not, whoever began it; the cause
@@ -350,7 +350,7 @@ mod disposition {
             assert_eq!(cause, expected, "{sent:?} {scoped:?} {teardown:?}");
             assert_eq!(read(&root.path().join("exec-0/cgroup.kill")), "1");
             failed_at(cleanup, DomainStep::Remove);
-            assert!(session.take_news().is_empty());
+            assert!(session.take_notices().is_empty());
         }
     }
 
@@ -464,7 +464,7 @@ mod guest {
         Delegated, control, delegated_root, emptied, ended, pid, populated, said,
     };
     use crate::process::jail::{JailLimits, Network};
-    use crate::process::{DurableRoot, Launch, Ownership, StdioSpec};
+    use crate::process::{Launch, Ownership, SessionScope, StdioSpec};
     use crate::shell::run::{RunReport, RunRequest};
     use std::io::Write;
     use std::os::fd::OwnedFd;
@@ -526,10 +526,7 @@ mod guest {
         (tree, reading(theirs), ours)
     }
 
-    /// Acceptance 1 and 3: a command that `leaves` a daemon holding none of
-    /// its streams returns at once with exactly its own output. The daemon,
-    /// alive, is adopted, named in the report with no stream held, listed
-    /// among the remnants, and killed at the session's end with every leaf.
+    /// The command returns its output. Its daemon is adopted and killed at session end.
     fn adopts_a_daemon(test: &str, leaves: &str) {
         let (tree, mut shell, mut ours) = guest(test);
         let scope = shell.run_cancel_handle();
@@ -537,14 +534,14 @@ mod guest {
         let (end, stdout, stderr) = ran(&mut shell, &scope, &src, None);
         assert!(matches!(end, End::Ok(_)), "{end:?}");
         assert_eq!(stdout, "own");
-        let remnant = pid(&mut ours);
+        let daemon_pid = pid(&mut ours);
         assert!(
-            stderr.contains(&format!("({remnant})")) && stderr.contains("The session adopted"),
+            stderr.contains(&format!("({daemon_pid})")) && stderr.contains("The session adopted"),
             "{stderr}"
         );
         assert!(!stderr.contains("still held"), "{stderr}");
         assert!(populated(&tree.leaf(0)), "the daemon outlives its command");
-        let rows = session().remnants();
+        let rows = session().retained_cgroups();
         assert!(
             matches!(&rows[..], [row] if row.command.contains("printf own") && !row.unkilled),
             "{rows:?}"
@@ -585,9 +582,7 @@ mod guest {
         });
     }
 
-    /// Acceptance 4: the capture is exactly what the command wrote before
-    /// it exited, and it returns at once although its daemon holds stdout.
-    /// The remnant's later write is discarded without `EPIPE`, and it lives.
+    /// Capture finishes at command exit. Later writes by its daemon are discarded.
     #[test]
     fn a_daemon_holding_stdout_neither_holds_its_command_nor_dies_writing() {
         if delegated_root().is_none() {
@@ -605,13 +600,13 @@ mod guest {
                 let (end, stdout, stderr) = ran(&mut shell, &scope, &src, None);
                 assert!(matches!(end, End::Ok(_)), "{end:?}");
                 assert_eq!(stdout, "before");
-                let remnant = pid(&mut ours);
+                let daemon_pid = pid(&mut ours);
                 assert!(
-                    stderr.contains(&format!("({remnant})"))
+                    stderr.contains(&format!("({daemon_pid})"))
                         && stderr.contains("which still held its stdout;"),
                     "{stderr}"
                 );
-                ours.write_all(b"go\n").expect("cue the remnant");
+                ours.write_all(b"go\n").expect("release the daemon");
                 assert_eq!(
                     said(&mut ours),
                     "wrote",
@@ -625,14 +620,12 @@ mod guest {
         );
     }
 
-    /// Acceptance 5: an upstream stage's daemon is adopted when the pipeline
-    /// folds; the downstream's empty domain is released.
     #[test]
-    fn an_upstream_remnant_is_adopted_at_the_fold() {
+    fn an_upstream_daemon_is_adopted_at_the_fold() {
         if delegated_root().is_none() {
             return;
         }
-        crate::isolated!(an_upstream_remnant_is_adopted_at_the_fold, || {
+        crate::isolated!(an_upstream_daemon_is_adopted_at_the_fold, || {
             let (tree, mut shell, mut ours) = guest("upstream");
             let scope = shell.run_cancel_handle();
             let upstream = format!(
@@ -643,10 +636,10 @@ mod guest {
             let (end, stdout, stderr) = ran(&mut shell, &scope, &src, None);
             assert!(matches!(end, End::Ok(_)), "{end:?}");
             assert_eq!(stdout, "upstream\n");
-            let remnant = pid(&mut ours);
+            let daemon_pid = pid(&mut ours);
             assert_eq!(stderr.matches(" left ").count(), 1, "{stderr}");
             assert!(
-                stderr.contains(&format!("({remnant})")) && stderr.contains("echo upstream"),
+                stderr.contains(&format!("({daemon_pid})")) && stderr.contains("echo upstream"),
                 "{stderr}"
             );
             assert_eq!(
@@ -654,7 +647,7 @@ mod guest {
                 1,
                 "the downstream's domain is released"
             );
-            let rows = session().remnants();
+            let rows = session().retained_cgroups();
             assert!(
                 matches!(&rows[..], [row] if row.command.contains("echo upstream")),
                 "{rows:?}"
@@ -665,60 +658,54 @@ mod guest {
         });
     }
 
-    /// Acceptance 5: cancelled instead, the pipeline kills its upstream
-    /// stage's domain, remnant and all, and reports nothing.
     #[test]
-    fn an_upstream_remnant_dies_when_its_pipeline_is_cancelled_instead() {
+    fn cancelling_the_pipeline_kills_an_upstream_daemon() {
         if delegated_root().is_none() {
             return;
         }
-        crate::isolated!(
-            an_upstream_remnant_dies_when_its_pipeline_is_cancelled_instead,
-            || {
-                let (tree, mut shell, mut ours) = guest("cancelled");
-                let scope = shell.run_cancel_handle();
-                let canceller = {
-                    let scope = scope.clone();
-                    std::thread::spawn(move || {
-                        pid(&mut ours);
-                        scope.cancel(CancelCause::Cancelled);
-                        ours
+        crate::isolated!(cancelling_the_pipeline_kills_an_upstream_daemon, || {
+            let (tree, mut shell, mut ours) = guest("cancelled");
+            let scope = shell.run_cancel_handle();
+            let canceller = {
+                let scope = scope.clone();
+                std::thread::spawn(move || {
+                    pid(&mut ours);
+                    scope.cancel(CancelCause::Cancelled);
+                    ours
+                })
+            };
+            let upstream = format!(
+                "exec 3<&0; setsid -f {} </dev/null >/dev/null 2>&1",
+                daemon(AWAIT_CLOSE)
+            );
+            let src = format!(
+                "/bin/sh -c #'{upstream}'# | /usr/bin/timeout 60 /usr/bin/tail -f /dev/null"
+            );
+            let (end, _, stderr) = ran(&mut shell, &scope, &src, None);
+            let mut ours = canceller.join().expect("the canceller");
+            assert!(
+                matches!(
+                    end,
+                    End::Stopped(Stop {
+                        cause: CancelCause::Cancelled,
+                        ..
                     })
-                };
-                let upstream = format!(
-                    "exec 3<&0; setsid -f {} </dev/null >/dev/null 2>&1",
-                    daemon(AWAIT_CLOSE)
-                );
-                let src = format!(
-                    "/bin/sh -c #'{upstream}'# | /usr/bin/timeout 60 /usr/bin/tail -f /dev/null"
-                );
-                let (end, _, stderr) = ran(&mut shell, &scope, &src, None);
-                let mut ours = canceller.join().expect("the canceller");
-                assert!(
-                    matches!(
-                        end,
-                        End::Stopped(Stop {
-                            cause: CancelCause::Cancelled,
-                            ..
-                        })
-                    ),
-                    "{end:?}"
-                );
-                assert!(!stderr.contains(" left "), "{stderr}");
-                assert!(tree.leaves().is_empty(), "every stage's domain is finished");
-                assert_eq!(
-                    session().remnants(),
-                    [] as [crate::process::domain::RemnantRow; 0]
-                );
-                drop(shell);
-                ended(&mut ours);
-                tree.end();
-            }
-        );
+                ),
+                "{end:?}"
+            );
+            assert!(!stderr.contains(" left "), "{stderr}");
+            assert!(tree.leaves().is_empty(), "every stage's domain is finished");
+            assert_eq!(
+                session().retained_cgroups(),
+                [] as [crate::process::domain::RetainedCgroupRow; 0]
+            );
+            drop(shell);
+            ended(&mut ours);
+            tree.end();
+        });
     }
 
-    /// Acceptance 5: a reader-gone cut kills its own stage's domain, daemon
-    /// included; the downstream's remnant is adopted and lives.
+    /// A reader-gone cut kills its stage's domain; downstream processes are adopted.
     #[test]
     fn a_reader_gone_cut_kills_only_its_own_domain() {
         if delegated_root().is_none() {
@@ -742,7 +729,7 @@ mod guest {
             drop(shell);
             // Every holder of the socket was upstream: its domain is dead.
             ended(&mut ours);
-            let rows = session().remnants();
+            let rows = session().retained_cgroups();
             assert!(
                 matches!(&rows[..], [row] if row.command.contains("echo downstream") && row.tasks > 0),
                 "{rows:?}"
@@ -793,9 +780,7 @@ mod guest {
         );
     }
 
-    /// `launch`, born a group leader under `scope`, as the command the lone
-    /// collector settles.
-    fn born(launch: Launch, scope: &Scope) -> Started {
+    fn start_leader(launch: Launch, scope: &Scope) -> Started {
         let Spawned {
             child,
             terminal,
@@ -837,7 +822,7 @@ mod guest {
                 jail,
                 Ownership::Kept,
                 Network::Shared,
-                crate::authority::sandbox::envelope_programs().expect("the deny-set compiles"),
+                crate::authority::sandbox::confinement_programs().expect("the deny-set compiles"),
                 "test".into(),
             )
             .unwrap_or_else(|why| panic!("jail: {why:?}"));
@@ -859,8 +844,8 @@ mod guest {
         let (mut ours, theirs) = control();
         let script = "exec 3<&0; (f() { while :; do (f) & done; }; f) </dev/null >/dev/null 2>&1 & \
                       echo $$ >&3; read -r never <&3";
-        let scope = DurableRoot::default().child();
-        let started = born(jailed(jail, script, theirs), &scope);
+        let scope = SessionScope::default().child();
+        let started = start_leader(jailed(jail, script, theirs), &scope);
         pid(&mut ours);
         scope.cancel(CancelCause::Cancelled);
         let ending = started.collect(Instant::now(), &shell_under(&scope));
@@ -875,7 +860,7 @@ mod guest {
             "{ending:?}"
         );
         assert!(
-            jail.session.take_news().is_empty(),
+            jail.session.take_notices().is_empty(),
             "the finish read populated 0 within the grace"
         );
         assert_eq!(tree.leaves(), [] as [std::path::PathBuf; 0]);
@@ -896,8 +881,8 @@ mod guest {
             "exec 3<&0; setsid -f {} </dev/null >/dev/null 2>&1; exec cat >/dev/null",
             daemon(AWAIT_CLOSE)
         );
-        let scope = DurableRoot::default().child();
-        let started = born(jailed(jail, &script, theirs), &scope);
+        let scope = SessionScope::default().child();
+        let started = start_leader(jailed(jail, &script, theirs), &scope);
         pid(&mut ours);
         drop(CollectState::lone(
             started,

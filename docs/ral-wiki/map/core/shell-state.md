@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 4acbde62
+generated_at_commit: e7f8f874
 generated_at_date: 2026-12-19
 covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shell/concurrency.rs, core/src/shell/concurrency/]
 ---
@@ -18,10 +18,10 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 
 ## The shell
 
-- `state/mod.rs` — `Shell` partitions its fields by lifetime: `env` and `context` cross evaluation boundaries and are what a run checkpoints, together with the binding ledger that annotates `env`; `io` and `scope` are a run's loan, `session` (`SessionState`) outlives every run and holds the worker roster and the binding ledger, and `local` (`LocalState`) is this thread's own: audit, cradle, `machine_depth` (nested [[map/core/evaluator|machines]] on the host stack, not ral calls), interactivity and stage membership ([[decisions/260618_run-turn-is-host-api|run-turn-is-host-api]]). Σ is `session.runtime.sig`, read through `Shell::sig`. Fields are `pub(crate)`; hosts use the verbs below.
-- `state/construct.rs` — `Runtime` (Σ, builtin table, base handler layer), `Image`, `Terms` (carrying `ceiling_len` into a child), and `Shell::construct`, the one session literal, whose `console` flag gives a session the hook table and the startup terminal lease; `Shell::fresh` and `Shell::child_of` use it.
+- `state/mod.rs` — `Shell` checkpoints its lexical `env`, `dynamic_env` and binding ledger. `io` and `scope` are loaned per run; `SessionState` holds the worker registry and binding ledger; `LocalState` holds audit, `worker_parent`, host-stack `machine_depth`, interactivity and stage membership ([[decisions/260618_run-turn-is-host-api|run-turn-is-host-api]]). `Shell::sig` reads Σ from `session.runtime.sig`.
+- `state/construct.rs` — `Runtime` (Σ, builtin table, argv builtins), `Image`, `Terms` (carrying `ceiling_len` into a child), and `Shell::{construct, fresh, child_of}`. `console` gives a session the hook table and any startup terminal lease.
 - `state/inherit.rs` — `Shell::child`, the one literal for thread children ([[invariants/a-same-thread-body-runs-in-the-callers-shell|a-same-thread-body-runs-in-the-callers-shell]]); what a marshalled child inherits is [[map/core/transport|transport]].
-- `state/host.rs`, `state/scope.rs`, `state/context.rs`, `state/cwd.rs` — the host verbs, scoped installs, env and `Resolver` verbs (`state/context.rs` also holds `Datum for Context<()>`), and the cwd cell ([[decisions/260925_within-dir-is-local-state|within-dir-is-local-state]], [[invariants/a-shell-never-writes-its-processs-cwd-or-environment|a-shell-never-writes-its-processs-cwd-or-environment]]).
+- `state/host.rs`, `state/scope.rs`, `state/dynamic_env.rs`, `state/cwd.rs` — host methods, scoped installs, environment and `Resolver` methods, and cwd. `state/dynamic_env.rs` implements `Datum` for `DynamicEnv<()>` ([[decisions/260925_within-dir-is-local-state|within-dir-is-local-state]], [[invariants/a-shell-never-writes-its-processs-cwd-or-environment|a-shell-never-writes-its-processs-cwd-or-environment]]).
 - `state/checks.rs` — the adapter between the live `GrantStack` and `authority::guard`; `with_layer`, `push_session_capabilities`, `meet_session_capabilities`, and `recorded_grants`, the narrowings above `ceiling_len`; the stack itself is `authority::policy` ([[map/core/authority|authority]]).
 - `state/bindings.rs` — `BindingLedger`, the binding lease: it leases the names a session-mode `let` wrote since arming, and clones in O(1) into a run's checkpoint ([[internals/binding-leases|binding-leases]]).
 - `state/hooks.rs` — `Hook` and `HookSig` (event vocabulary `hook_events!`/`HookEvent`/`HookPayload`/`Guard` lives in `fact/hook.rs`, `HookName` in `fact/error/state.rs`, both re-exported through `shell::runtime`; [[map/repl/plugins|plugins]]).
@@ -29,7 +29,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 
 ## The mooring
 
-- `mooring.rs` — `Mooring`: what a run fixes, passed as `&Mooring` beside `&mut Shell`. It holds the surface sink, deferred sink, desk, `home` scope, cleanup grace, worker cap and title policy, and `TerminalAccess`. `Mooring::for_thread` builds a worker's or stage's; `Mooring::adrift` runs a builtin body outside any run.
+- `mooring.rs` — `Mooring`, the run-invariant state borrowed beside `&mut Shell`: surface and deferred sinks, optional `enquiry` handler, `home` scope, cleanup grace, worker policy and `TerminalAccess`. `Mooring::for_thread` builds a worker or stage mooring; `Mooring::adrift` supports builtin calls outside runs.
 - The run that loans `io` and `scope` is `shell/run.rs` (`IoLoan`, `run_under`): [[internals/a-run-end-to-end|a-run-end-to-end]], [[invariants/a-loan-restores-on-unwind|a-loan-restores-on-unwind]].
 - The terminal permit a mooring carries comes from the session's lease ([[map/core/process|process]], [[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]]).
 
@@ -38,11 +38,11 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 `shell/concurrency.rs` is the module root: private submodules, one re-exported path per item, and `legible_title`. `Handle` and `HandleInner` are `ral_core`'s; `DoneEvent`, `Owner`, `ReapCause`, `ReapNotice`, `WatchEvent` and `WorkerEntry` are also named through `shell::runtime`. It imports neither the machine nor the builtins. The lifecycle is [[internals/workers|workers]]; the builtin rows over it are [[map/core/builtins|builtins]].
 
 - `concurrency/handle.rs` — `Handle` (`Live` or `Withheld`), `HandleInner` and its state, published only by its sole `CompletionPermit`; `Sample` and `pins_live_work`.
-- `concurrency/brood.rs` — `Cradle`, where a birth hangs; `Brood`, `BroodOwner` and `BroodGuard`, who answers for it; `stop_and_drain`.
+- `concurrency/group.rs` — `WorkerParent` (parent scope and optional group), `WorkerGroup` (enrolment), `WorkerGroupOwner` and `WorkerGroupGuard` (teardown); `stop_and_drain`.
 - `concurrency/compacting.rs` — the birth-ordered handle list that forgets consumed handles in amortised O(1).
 - `concurrency/surface.rs` — `DeferredSurface`, a worker's surface buffered until it settles, then handed once to the deferred sink.
-- `concurrency/registry.rs` — `WorkerRegistry` and `Roster`, the per-session directory with its cap, retention and teardown; `WorkerEntry`, `DoneEvent`, `WatchEvent`, `ReapNotice` (`Owner`, `WorkerState`, `WorkerRow` live in `fact/worker.rs`).
-- `concurrency/birth.rs` — `spawn_child`, which the machine's `spawn` and the `watch` builtin call with their bodies; `exit_brood`, the exit rule a gather and a worker's base share.
+- `concurrency/registry.rs` — `WorkerRegistry` and `WorkerRegistryHandle`, the per-session registry with its cap, retention and `Owned`/`Shared` teardown; `WorkerEntry`, `DoneEvent`, `WatchEvent`, `ReapNotice` (`Owner`, `WorkerState`, `WorkerRow` live in `fact/worker.rs`).
+- `concurrency/birth.rs` — `spawn_child`, which the machine's `spawn` and the `watch` builtin call with their bodies; `exit_worker_group`, the exit rule for gather and worker bodies.
 - `concurrency/join.rs` — the claim: `join`, `await_handle`, `race`, `first_settled`, `outlive`.
 
 ## Beside the shell

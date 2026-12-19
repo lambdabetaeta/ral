@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [Disposition, install, ESCALATION, forward_ambient, Ambient, request_interrupt, request_root_cancel, ControlSender::hear, interrupt_epoch, GESTURES]
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
+anchors: [Disposition, install, ESCALATION, forward_ambient, Ambient, request_interrupt, request_root_cancel, ControlSender::hear, interrupt_epoch, TERMINAL_CANCEL_SIGNALS, terminal_cancel_cause]
 ---
 
 # Signals and gestures
@@ -19,7 +19,7 @@ A signal handler holds no `Shell` and no scope and must not lock, so it raises o
 
 What each host does with an ambient cause:
 
-- **ral (REPL, batch):** one `ControlSender` per session hears every cause. A root cause becomes `Control::End(cause)`, which cancels the durable root; an interrupt becomes `Control::Strike(id, Interrupted)` for the dispatch in flight.
+- **ral (REPL, batch):** one `ControlSender` per session hears every cause. A root cause becomes `Control::End(cause)`, which cancels the session scope; an interrupt becomes `Control::Strike(id, Interrupted)` for the dispatch in flight.
 - **exarch:** `signals::face` forwards an interrupt to every live root's current job and a root cause to the fleet's end, so every owner and dispatch observes the same cause.
 - **A wire engine** hears only its own process's shutdown; an interrupt is aimed by the front-end that sent the dispatch. A process hosting many engines, exarch or a test binary, therefore never has one signal reach them all.
 - **An idle Unix REPL** is woken after its root is cancelled: its forwarder calls `hear`, then ends the line editor's read, which returns through the session's normal cleanup. A user interrupt instead changes the logical prompt's epoch: the reader returns `Interrupted` and the frontend discards primary or continuation input at once, without ending the session ([[map/repl/frontend|frontend]]).
@@ -35,7 +35,7 @@ What each host does with an ambient cause:
 | `Abort` | raises what the signal asks; never touches the ladder |
 | `Ignore`, `Default` | `SIG_IGN`, `SIG_DFL` |
 
-What a signal asks is its key's cause, else (SIGTERM, no terminal's key) session termination. The `GESTURES` table is the one list of keys, also read for a lent terminal: SIGINT asks `Interrupted`, SIGQUIT `Aborted`, SIGHUP `Terminated`.
+`TERMINAL_CANCEL_SIGNALS` maps SIGINT to `Interrupted`, SIGQUIT to `Aborted`, and SIGHUP to `Terminated`. The shutdown handler defaults to session termination for SIGTERM; `terminal_cancel_cause` uses only the terminal mapping when interpreting reports from a foreground group.
 
 - **ral REPL (Unix):** SIGINT `Interrupt`; SIGQUIT `Abort`; SIGTERM and SIGHUP `Shutdown`; SIGTSTP, SIGTTIN and SIGPIPE `Ignore`. The shell is never stopped itself, and a stop reaching one of its children is the reaper's to answer ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]]).
 - **ral batch:** `Shutdown` on SIGINT, SIGTERM and SIGHUP.
@@ -65,7 +65,7 @@ What a signal asks is its key's cause, else (SIGTERM, no terminal's key) session
 | Ctrl-C | REPL, idle, line editor | read as a byte; abandons the partial buffer; nothing is sent |
 | Ctrl-C | REPL, idle minimal prompt | the tty drops the line and raises SIGINT; the changed prompt epoch wakes a fresh prompt and discards continuation input; no later dispatch is struck |
 | Ctrl-`\` | REPL, terminal not lent | SIGQUIT, `Abort`: `request_root_cancel(Aborted)`, forwarded as `End(Aborted)`; reaps the foreground and every worker, and the REPL loop exits |
-| Ctrl-C, Ctrl-`\`, hangup | any ral host, terminal lent to a command or pipeline | the tty signals the tenant's group; the loan hears it back and strikes `Interrupted`, `Aborted` or `Terminated` on the run's node: the job stops, no `try` sees it, the session lives |
+| Ctrl-C, Ctrl-`\`, hangup | any ral host, terminal lent to a command or pipeline | the tty signals the foreground group; a reported signal raises `Interrupted`, `Aborted` or `Terminated` on the run's node: the job stops, no `try` sees it, the session lives |
 | Ctrl-C | batch, `-c` | SIGINT, `Shutdown`: forwarded as `Strike(_, Interrupted)`, ladder +1 |
 | SIGTERM, SIGHUP | any ral host | `Shutdown`: `request_root_cancel(Terminated)`, forwarded as `End(Terminated)`; externals are torn down SIGTERM-first, exit 143; ladder +1 |
 | Ctrl-C, Ctrl-Break | ral on a Windows console | `request_interrupt`; batch counts the ladder; no console event is sent to any group, since the struck run's teardown breaks the groups it owns |

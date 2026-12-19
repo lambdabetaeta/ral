@@ -18,6 +18,7 @@ use crate::provider::Provider;
 use crate::record::{AgentId, Born, Resumed};
 use ral_core::own::OwnDir;
 use ral_core::process::{AmbientForward, RootCause};
+use ral_core::protocol::RecordedGrants;
 use std::{io, sync::Arc};
 
 /// Owns a fleet and joins the human's children.
@@ -28,16 +29,17 @@ pub struct Host {
 }
 
 impl Host {
-    /// Found a fleet and launch the human's first child.
+    /// Start a fleet and launch the human's first child under `recorded`.
     ///
     /// # Errors
     /// The agent's engine, log, or thread could not be started.
-    pub fn found(
+    pub fn start(
         cfg: LaunchConfig,
         engine: LaunchEngine,
         provider: Arc<Provider>,
+        recorded: RecordedGrants,
     ) -> io::Result<Self> {
-        let (fleet, engine) = Fleet::found(cfg, engine, &crate::INSTALLERS)?;
+        let (fleet, engine) = Fleet::start(cfg, engine, &crate::ENGINE_DEFINITIONS, recorded)?;
         let name = fleet
             .registry
             .name(FIRST_NAME)

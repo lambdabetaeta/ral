@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 47cdda56
-verified_at_date: 2026-12-17
-anchors: [walk, walk_excluded, failure_trace, Trace, RealPath, Located, Dir, Hold, Excluded, GrantStack::judge, Shell::admitted_walk, rehold]
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
+anchors: [walk, walk_excluded, failure_trace, Trace, RealPath, Located, Dir, ExclusionEvidence, Excluded, GrantStack::judge, Shell::admitted_walk, rehold]
 ---
 
 # Path judgment: what ral checks when it touches a file
@@ -66,7 +66,7 @@ The two readings are two methods on two types, so an allowance cannot hold by id
 
 **A layer is resolved where it is decoded; the fold of a stack is a pure function of its layers** ([[design/capability-freeze|capability-freeze]]).
 
-- `Grant::freeze` walks each spelling as it freezes it. An allowance keeps the position its walk reached (`Extent`), holding nothing; an exclusion is made by `walk_excluded`, which walks the spelling without following its last component and, where that is a link, reads its target through the link's handle and walks on. Both the link and its target are held: a link retargeted later is still the denied link, and its new target is judged on its own.
+- `Grant::resolve` walks each `GrantSpelling`. An allowance keeps the position its walk reached (`Extent`). For an exclusion, `walk_excluded` records `ExclusionEvidence` for the named object. If it is a symlink, the walk reads the target from the open link and records separate evidence for the target walk. Later retargeting changes neither record.
 - A bare `` `name `` exec key is resolved on the `PATH` of the decoding environment; a name not found keeps its veto.
 - A walk that fails for any reason other than an absent or unenterable tail refuses the layer, naming the spelling.
 - A stack crosses a process boundary as traces; at a child read the receiver calls `GrantStack::rehold`, which walks each exclusion again at its position and holds it where the object there is the one recorded; otherwise its position and old identities still refuse, but stand unheld. Nothing is refused by reholding ([[internals/holding-a-deny|holding-a-deny]]).

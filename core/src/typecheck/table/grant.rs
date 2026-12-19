@@ -1,13 +1,11 @@
 //! The grant tables: `grant`'s options, which are also the capability
 //! profile's keyset, and the two nested tables `exec` and `fs` hold.
 //!
-//! The vocabularies are minted from the Rust types (`EditorVerb`, `ShellVerb`,
-//! `Net`, `Gpu`, `Selector`, `Anchor`), so a new verb, selector or XDG kind is one
-//! variant.  No type can sit in a `static`, so each key holds the function that
-//! builds its type.
+//! The vocabularies follow `EditorVerb`, `ShellVerb`, `Net`, `Gpu`, `Selector`,
+//! and `PathBase`.
 
 use super::{Holds, Key, Table, Vocab};
-use crate::authority::grant::freeze::{Anchor, Selector};
+use crate::authority::grant::freeze::{PathBase, Selector};
 use crate::authority::policy::{EditorVerb, Gpu, Net, ShellVerb};
 use crate::fact::Vocabulary;
 use crate::ty::{Binders, Ty};
@@ -17,10 +15,8 @@ use strum::VariantArray;
 /// `grant`'s options.
 ///
 /// `net`, `gpu`, `editor` and `shell` hold closed variants. `exec` and `fs`
-/// are written tables whose lists hold closed rows of exec targets and places.
-/// `Grant::decode` judges every grant that arrives as data, and
-/// `Grant::freeze` what types cannot see: a place's subpath, an
-/// executable's name, a `~` that would never expand.
+/// are written tables whose lists hold closed variants for exec targets and paths.
+/// `Grant::decode` checks the structure; `Grant::resolve` checks path and executable spellings.
 pub(super) static GRANT: Table = Table {
     form: "grant",
     keys: &[
@@ -88,29 +84,29 @@ static FS: Table = Table {
     keys: &[
         Key {
             label: "read",
-            holds: Holds::At(places),
+            holds: Holds::At(written_paths),
             blank: None,
-            reason: Some(Reason::Vocabulary(&PLACE)),
+            reason: Some(Reason::Vocabulary(&WRITTEN_PATH)),
         },
         Key {
             label: "write",
-            holds: Holds::At(places),
+            holds: Holds::At(written_paths),
             blank: None,
-            reason: Some(Reason::Vocabulary(&PLACE)),
+            reason: Some(Reason::Vocabulary(&WRITTEN_PATH)),
         },
         Key {
             label: "deny",
-            holds: Holds::At(places),
+            holds: Holds::At(written_paths),
             blank: None,
-            reason: Some(Reason::Vocabulary(&PLACE)),
+            reason: Some(Reason::Vocabulary(&WRITTEN_PATH)),
         },
     ],
     total: false,
 };
 
-pub(crate) static PLACE: Vocab = Vocab {
-    id: Vocabulary::Place,
-    row: place_row,
+pub(crate) static WRITTEN_PATH: Vocab = Vocab {
+    id: Vocabulary::WrittenPath,
+    row: written_path_row,
     untagged: "a place is a tagged path: write `` `absolute /tmp `` or `` `cwd src `` for a path under the working directory",
     payload: "a place's payload is a path: `` `absolute /tmp ``, `` `cwd src ``",
     within: &[],
@@ -173,25 +169,25 @@ fn nullary<V: VariantArray + Copy + Into<&'static str>>(_: &mut Binders) -> Tags
         .collect()
 }
 
-fn place_row(_: &mut Binders) -> Tags {
-    Anchor::all()
-        .map(|a| (a.tag().into_owned(), Ty::string()))
+fn written_path_row(_: &mut Binders) -> Tags {
+    PathBase::all()
+        .map(|base| (base.tag().into_owned(), Ty::string()))
         .collect()
 }
 
 fn dir_target_row(b: &mut Binders) -> Tags {
     let selectors = Selector::names().map(|n| (n.to_string(), Ty::unit()));
-    place_row(b).into_iter().chain(selectors).collect()
+    written_path_row(b).into_iter().chain(selectors).collect()
 }
 
 fn exec_target_row(b: &mut Binders) -> Tags {
     let name = ("name".to_string(), Ty::string());
-    let places = place_row(b);
+    let paths = written_path_row(b);
     let nested = EXEC_TARGET
         .within
         .iter()
         .map(|&(tag, v)| (tag.to_string(), v.ty(b)));
-    std::iter::once(name).chain(places).chain(nested).collect()
+    std::iter::once(name).chain(paths).chain(nested).collect()
 }
 
 fn net(b: &mut Binders) -> Ty {
@@ -210,8 +206,8 @@ fn shell(b: &mut Binders) -> Ty {
     Ty::list(SHELL.ty(b))
 }
 
-fn places(b: &mut Binders) -> Ty {
-    Ty::list(PLACE.ty(b))
+fn written_paths(b: &mut Binders) -> Ty {
+    Ty::list(WRITTEN_PATH.ty(b))
 }
 
 fn exec_targets(b: &mut Binders) -> Ty {

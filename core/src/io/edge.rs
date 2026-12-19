@@ -1,10 +1,10 @@
-//! The fate of one interior pipeline edge, shared by its writer and the
+//! Interior pipeline edge state, shared by its writer and the
 //! collector that holds the read end.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// One interior edge's fate: marked dead once its reader stage has ended
+/// Marked dead once the reader stage has ended
 /// outside a teardown, which cuts nothing at an edge.
 ///
 /// A stage is cut at its first write to a dead edge, and nowhere else — so

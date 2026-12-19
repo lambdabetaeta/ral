@@ -1,11 +1,9 @@
-//! [`Mooring`]: the frame a run fixes once and never changes — its
-//! structured-event sink, its enquiry desk, and its terminal-foreground
-//! authority.
+//! Run-invariant host interfaces, scope node and terminal access.
 
 use super::flow::Settled;
 use super::{Error, Value};
 use crate::fact::{Reason, StateFailure};
-use crate::process::{DEFAULT_CLEANUP_GRACE, DurableRoot, ScopeNode, TerminalAccess};
+use crate::process::{DEFAULT_CLEANUP_GRACE, ScopeNode, SessionScope, TerminalAccess};
 use crate::protocol::TitlePolicy;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,31 +31,16 @@ impl EventSink for () {
 /// cannot decide a run is over.
 pub type SurfaceSink = Arc<dyn EventSink>;
 
-/// The refusal a host with no desk answers, spelled once.
-///
-/// Both transports, the engine, and every front-end reach for this rather than
-/// their own copy: a run must not be able to tell which host refused it by the
-/// wording.
-pub const NO_DESK: &str = "this host answers no enquiries";
-
-/// The hint that refusal carries, spelled once alongside it: host-independent,
-/// since the wording must not reveal which host refused.
-pub const NO_DESK_HINT: &str =
-    "only a foreground run has a desk: call it directly, not in `spawn` or a pipeline stage";
-
-/// The refusal a host with no desk answers, as an error.
-pub fn no_desk() -> Error {
-    Error::new(Reason::State(Box::new(StateFailure::NoDesk)))
+/// A run without an enquiry handler cannot ask the host.
+pub fn no_enquiry_handler() -> Error {
+    Error::new(Reason::State(Box::new(StateFailure::NoEnquiryHandler)))
 }
 
-/// The host's answer desk for the engine→host answered channel.  `enquire` is
-/// blocking and short by contract: a receipt, a ledger read, a verdict — never
-/// a long-running result.
-pub trait EnquiryDesk: Send + Sync {
+/// Answers a run's enquiries synchronously.
+pub trait EnquiryHandler: Send + Sync {
     /// Answer one enquiry synchronously.
     ///
-    /// `scope` is the enquiring run's current scope, so a desk that parks polls
-    /// it and unwinds on the same causes every other poll point observes.
+    /// A waiting handler polls the enquiring run's current scope.
     ///
     /// # Errors
     /// Returns `Err` when the host cannot answer `req`, or the stop `scope`
@@ -68,10 +51,6 @@ pub trait EnquiryDesk: Send + Sync {
         scope: &crate::process::Scope,
     ) -> Settled<crate::data::FOValue>;
 }
-
-/// Shared handle to the run-local enquiry desk.  Run-scoped like
-/// [`SurfaceSink`]; `None` outside a host that answers enquiries.
-pub type Desk = std::sync::Arc<dyn EnquiryDesk>;
 
 /// Host-installed destination for deferred workers' surface.
 ///
@@ -102,9 +81,8 @@ pub struct Mooring {
     /// `None` outside a host, which makes [`Self::surface`] the identity.
     pub(crate) surface: Option<SurfaceSink>,
     pub(crate) deferred: Option<Arc<dyn DeferredSink>>,
-    /// Never given to a deferred worker: a worker outlives its run's Report, so
-    /// one that could enquire would break the ordering law.
-    pub(crate) desk: Option<Desk>,
+    /// A child thread cannot send enquiries on the foreground run's channel.
+    pub(crate) enquiry: Option<Arc<dyn EnquiryHandler>>,
     /// The owner's node: the base of this machine's tree (a run's, a
     /// worker's, a stage's).  What a key the terminal tenant heard is struck
     /// on, what a stage's group membership is judged by, what a host
@@ -124,19 +102,13 @@ pub struct Mooring {
 }
 
 impl Mooring {
-    /// The mooring a child thread (a spawned worker or a pipeline stage) runs
-    /// under: a rebuild, not a share.
-    ///
-    /// `node` is the child's own scope node; `surface` is selected explicitly
-    /// by the caller (a session worker's buffered surface, or the parent's live
-    /// surface for a gather child or pipeline stage).  The session's deferred
-    /// sink, cleanup grace, worker cap and title policy carry over, while desk
-    /// and terminal authority are denied.
+    /// Child threads inherit the deferred sink and worker policy, but cannot
+    /// enquire or borrow the terminal.
     pub(crate) fn for_thread(parent: &Self, node: ScopeNode, surface: Option<SurfaceSink>) -> Self {
         Self {
             surface,
             deferred: parent.deferred.clone(),
-            desk: None,
+            enquiry: None,
             home: node,
             cleanup_grace: parent.cleanup_grace,
             worker_cap: parent.worker_cap,
@@ -153,8 +125,8 @@ impl Mooring {
         Self {
             surface: None,
             deferred: None,
-            desk: None,
-            home: DurableRoot::default().child(),
+            enquiry: None,
+            home: SessionScope::default().child(),
             cleanup_grace: DEFAULT_CLEANUP_GRACE,
             worker_cap: None,
             worker_title: TitlePolicy::Optional,
@@ -162,9 +134,9 @@ impl Mooring {
         }
     }
 
-    /// Whether this run has an enquiry desk.
-    pub fn has_desk(&self) -> bool {
-        self.desk.is_some()
+    /// Whether this run can ask the host.
+    pub fn has_enquiry(&self) -> bool {
+        self.enquiry.is_some()
     }
 
     /// Whether anything is on the other end — what lets a caller skip building

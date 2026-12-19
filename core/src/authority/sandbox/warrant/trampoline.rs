@@ -1,14 +1,6 @@
-//! The trampoline, `ral --warrant <w> <r>`: the confined child's side of a
-//! warrant. Linux envelopes append the three payload stream slots.
-//! It takes the report socket at `r` and the warrant at `w`, enters
-//! the confinement, runs the image, and says on the report what became of
-//! it.  Nothing runs unconfined, and nothing is printed: the parent words
-//! what it is told.  Only a call naming no report socket, made by hand, is
-//! refused on stderr.
-//!
-//! macOS becomes the image.  Linux runs it as this process's child inside the
-//! bwrap envelope and supervises it, reporting the exact end bwrap would
-//! fold into an exit status; a kept launch first hands the parent its group.
+//! `ral --warrant <w> <r>` enters confinement before running the image.
+//! macOS becomes the image; Linux supervises it under bwrap. A kept launch
+//! transfers its process group to the parent before starting the image.
 
 use super::super::launch::Image;
 use super::{Confined, Slots, Warrant};
@@ -16,7 +8,7 @@ use crate::fact::{HandoffField, LaunchFailure, LaunchImageSubject, WarrantFailur
 use crate::path::RealPath;
 #[cfg(target_os = "linux")]
 use crate::path::shown;
-use crate::process::report::Witness;
+use crate::process::report::StartupReporter;
 use crate::site::{Silent, site};
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
@@ -32,17 +24,16 @@ use {
     std::os::fd::AsFd,
 };
 
-/// This process's exit when its program never ran.  The parent reads the
-/// report instead.
+/// Fallback exit status when the program did not start.
 const UNSTARTED: u8 = 126;
 
-/// Serve the warrant and report slots, plus a Linux envelope's stream slots.
+/// Serve the warrant and report slots, plus the Linux payload's stream slots.
 pub(crate) fn serve_warrant(args: &[OsString]) -> u8 {
     match received(args) {
-        Ok((slots, witness)) => match Warrant::confine(slots) {
-            Ok(confined) => confined.run(witness),
+        Ok((slots, startup_report)) => match Warrant::confine(slots) {
+            Ok(confined) => confined.run(startup_report),
             Err(why) => {
-                witness.refused(why);
+                startup_report.refused(why);
                 UNSTARTED
             }
         },
@@ -63,7 +54,7 @@ fn terminal_refusal(failure: &LaunchFailure) -> String {
 }
 
 /// The slots `args` name, and the report socket at the second.
-fn received(args: &[OsString]) -> Result<(Slots, Witness), LaunchFailure> {
+fn received(args: &[OsString]) -> Result<(Slots, StartupReporter), LaunchFailure> {
     let slots = Slots::parse(args).map_err(LaunchFailure::Warrant)?;
     let at = slots.report;
     let fd = at.take().ok_or_else(|| {
@@ -72,9 +63,9 @@ fn received(args: &[OsString]) -> Result<(Slots, Witness), LaunchFailure> {
             fd: at.fd(),
         })
     })?;
-    let witness = Witness::new(fd)
+    let startup_report = StartupReporter::new(fd)
         .ok_or_else(|| LaunchFailure::Warrant(WarrantFailure::NotReportSocket(at.fd())))?;
-    Ok((slots, witness))
+    Ok((slots, startup_report))
 }
 
 /// The host file `real`, run under the spelling `arg0` it was named by.
@@ -90,19 +81,19 @@ impl Confined {
     /// close-on-exec report, which the parent reads as its start.  A bundled
     /// tool runs here once the report is closed; an `execve` of its own keeps
     /// this pid, which the parent waits on.
-    fn run(self, witness: Witness) -> u8 {
+    fn run(self, startup_report: StartupReporter) -> u8 {
         match self.image {
             Image::File { real, arg0 } => {
                 let mut program = program(&real, &arg0, self.args);
                 let e = site!(Silent::RespawnExec, &mut program => exec());
-                witness.unstarted(
+                startup_report.unstarted(
                     &e,
                     LaunchImageSubject::File(crate::path::shown(real.as_path())),
                 );
                 UNSTARTED
             }
             Image::Tool(tool) => {
-                drop(witness);
+                drop(startup_report);
                 crate::uutils::serve(tool.as_ref(), self.args)
             }
         }
@@ -122,14 +113,13 @@ enum Unbegun {
 
 #[cfg(target_os = "linux")]
 impl Confined {
-    /// Run the image as this process's child and [`supervise`] it; a kept
-    /// one only once the parent holds this process's group.
-    fn run(self, mut witness: Witness) -> u8 {
+    /// A kept launch starts only after the parent holds its group.
+    fn run(self, mut startup_report: StartupReporter) -> u8 {
         let caught = outlive_group_signals();
         if self.ownership == Ownership::Kept
-            && let Err(why) = witness.hand_over_group()
+            && let Err(why) = startup_report.hand_over_group()
         {
-            witness.refused(why);
+            startup_report.refused(why);
             return UNSTARTED;
         }
         let supervisor = rustix::process::getpid();
@@ -139,51 +129,48 @@ impl Confined {
             }
             Image::Tool(tool) => LaunchImageSubject::Bundled(tool.to_string()),
         };
-        let (witness, started) = start(self.image, self.args, &caught, supervisor, witness);
+        let (startup_report, started) =
+            start(self.image, self.args, &caught, supervisor, startup_report);
         match started {
-            Ok(pid) => supervise(witness, pid),
+            Ok(pid) => supervise(startup_report, pid),
             Err(Unbegun::Program(e)) => {
-                witness.unstarted(&e, subject);
+                startup_report.unstarted(&e, subject);
                 UNSTARTED
             }
             Err(Unbegun::Ours(why)) => {
-                witness.refused(why);
+                startup_report.refused(why);
                 UNSTARTED
             }
         }
     }
 }
 
-/// Begin `image` as a child of this process: a file is spawned, and a
-/// bundled tool forked, since a tool may itself `execve` (`env`) where the
-/// supervisor never does.  The forked child drops `witness`; it is handed
-/// back to the supervisor.
+/// The supervisor retains the startup reporter across either kind of spawn.
 #[cfg(target_os = "linux")]
 fn start(
     image: Image,
     args: Vec<OsString>,
     caught: &[c_int],
     supervisor: Pid,
-    witness: Witness,
-) -> (Witness, Result<Pid, Unbegun>) {
+    startup_report: StartupReporter,
+) -> (StartupReporter, Result<Pid, Unbegun>) {
     match image {
-        Image::File { real, arg0 } => (witness, start_file(&real, &arg0, args, supervisor)),
-        Image::Tool(tool) => start_tool(tool, args, caught, supervisor, witness),
+        Image::File { real, arg0 } => (startup_report, start_file(&real, &arg0, args, supervisor)),
+        Image::Tool(tool) => start_tool(tool, args, caught, supervisor, startup_report),
     }
 }
 
-/// What a child that began, or failed to, says on the pipe `Dawn` reads: one
-/// word, 0 or the errno of what failed.
+/// The setup pipe carries zero on success or the setup errno on failure.
 #[cfg(target_os = "linux")]
-enum Dawn {
-    Begun,
+enum SetupStatus {
+    Ready,
     Failed(io::Error),
-    /// No word: the child never ran its setup.
+    /// No complete setup word was received.
     Silent,
 }
 
 #[cfg(target_os = "linux")]
-impl Dawn {
+impl SetupStatus {
     fn heard(mut hears: impl Read) -> Self {
         let mut word = [0; 4];
         match hears
@@ -191,14 +178,14 @@ impl Dawn {
             .map(|()| i32::from_ne_bytes(word))
         {
             Err(_) => Self::Silent,
-            Ok(0) => Self::Begun,
+            Ok(0) => Self::Ready,
             Ok(errno) => Self::Failed(io::Error::from_raw_os_error(errno)),
         }
     }
 
-    /// The word for `begun`.  Async-signal-safe, for a forked child.
-    fn tell(tells: &impl AsFd, begun: &io::Result<()>) {
-        let errno = begun
+    /// Async-signal-safe for the forked child.
+    fn tell(tells: &impl AsFd, setup: &io::Result<()>) {
+        let errno = setup
             .as_ref()
             .err()
             .map_or(0, |e| e.raw_os_error().unwrap_or(libc::EIO));
@@ -206,8 +193,7 @@ impl Dawn {
     }
 }
 
-/// Spawn the host file `real`, its child begun once it has died with
-/// `supervisor`.
+/// Before `execve`, the child arms its parent-death signal and reports setup.
 #[cfg(target_os = "linux")]
 fn start_file(
     real: &RealPath,
@@ -227,9 +213,9 @@ fn start_file(
     // SAFETY: `die_with` and the write make only async-signal-safe syscalls.
     unsafe {
         program.pre_exec(move || {
-            let begun = die_with(supervisor);
-            Dawn::tell(&tells, &begun);
-            begun
+            let setup = die_with(supervisor);
+            SetupStatus::tell(&tells, &setup);
+            setup
         });
     }
     let spawned = crate::process::spawn(&mut program);
@@ -237,17 +223,17 @@ fn start_file(
     drop(program);
     spawned
         .map(|child| Pid::from_child(&child))
-        .map_err(|e| match Dawn::heard(hears) {
-            Dawn::Begun if e.raw_os_error().is_some() => Unbegun::Program(e),
-            Dawn::Begun => ours(LauncherFailure::NonNativeExecError {
+        .map_err(|e| match SetupStatus::heard(hears) {
+            SetupStatus::Ready if e.raw_os_error().is_some() => Unbegun::Program(e),
+            SetupStatus::Ready => ours(LauncherFailure::NonNativeExecError {
                 subject: subject.clone(),
                 cause: Box::new(crate::io::failure(&e)),
             }),
-            Dawn::Failed(setup) => ours(LauncherFailure::ChildSetup {
+            SetupStatus::Failed(setup) => ours(LauncherFailure::ChildSetup {
                 subject: subject.clone(),
                 cause: OsFailure::from(&setup),
             }),
-            Dawn::Silent => ours(LauncherFailure::SpawnBeforeSetup {
+            SetupStatus::Silent => ours(LauncherFailure::SpawnBeforeSetup {
                 subject: subject.clone(),
                 cause: OsFailure::from(&e),
             }),
@@ -262,15 +248,15 @@ fn start_tool(
     args: Vec<OsString>,
     caught: &[c_int],
     supervisor: Pid,
-    witness: Witness,
-) -> (Witness, Result<Pid, Unbegun>) {
+    startup_report: StartupReporter,
+) -> (StartupReporter, Result<Pid, Unbegun>) {
     let subject = LaunchImageSubject::Bundled(tool.to_owned());
     let ours = |cause| Unbegun::Ours(LaunchFailure::Launcher(cause));
     let (hears, tells) = match crate::process::cloexec_pipe() {
         Ok(pipe) => pipe,
         Err(e) => {
             return (
-                witness,
+                startup_report,
                 Err(ours(LauncherFailure::ChildPipe {
                     subject,
                     cause: OsFailure::from(&e),
@@ -282,26 +268,26 @@ fn start_tool(
     // anything.
     match unsafe { crate::process::fork() } {
         Ok(crate::process::Forked::Child) => {
-            drop((witness, hears));
+            drop((startup_report, hears));
             tool_child(tool, args, caught, supervisor, tells)
         }
         Ok(crate::process::Forked::Parent(pid)) => {
             drop(tells);
-            let started = match Dawn::heard(hears) {
-                Dawn::Begun => Ok(pid),
-                Dawn::Failed(e) => Err(ours(LauncherFailure::ChildSetup {
+            let started = match SetupStatus::heard(hears) {
+                SetupStatus::Ready => Ok(pid),
+                SetupStatus::Failed(e) => Err(ours(LauncherFailure::ChildSetup {
                     subject,
                     cause: OsFailure::from(&e),
                 })),
-                Dawn::Silent => Err(ours(LauncherFailure::ChildDiedBeforeSetup(subject))),
+                SetupStatus::Silent => Err(ours(LauncherFailure::ChildDiedBeforeSetup(subject))),
             };
             if started.is_err() {
                 let _ = crate::process::reap(pid);
             }
-            (witness, started)
+            (startup_report, started)
         }
         Err(e) => (
-            witness,
+            startup_report,
             Err(ours(LauncherFailure::ChildFork {
                 subject,
                 cause: OsFailure::from(&e),
@@ -314,10 +300,9 @@ fn start_tool(
 /// exit as it did.  What the payload's group is sent this process outlives,
 /// but `SIGKILL`, whose silence the parent reads as such.
 #[cfg(target_os = "linux")]
-fn supervise(witness: Witness, pid: Pid) -> u8 {
+fn supervise(startup_report: StartupReporter, pid: Pid) -> u8 {
     use std::os::unix::process::ExitStatusExt;
-    // The program has inherited its streams; only it may hold up EOF or EPIPE.
-    // The report's handoff slot is above stderr and stays ours until the end.
+    // Release the supervisor's stream copies without closing its report socket.
     for fd in [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO] {
         // SAFETY: the warrant role is single-threaded, owns no Rust handles for
         // stdio, and never uses it again. Linux releases even an interrupted
@@ -325,12 +310,12 @@ fn supervise(witness: Witness, pid: Pid) -> u8 {
         unsafe { libc::close(fd) };
     }
     let _ = crate::process::install(libc::SIGPIPE, crate::process::Disposition::Ignore);
-    let running = witness.started();
+    let exit_report = startup_report.started();
     let Ok(ended) = crate::process::reap(pid) else {
         // Unreachable: the program is this process's own child.
         return UNSTARTED;
     };
-    running.ended(ended);
+    exit_report.ended(ended);
     ended
         .code()
         .or_else(|| ended.signal().map(|signal| 128 + signal))
@@ -350,11 +335,10 @@ fn tool_child(
     tells: os_pipe::PipeWriter,
 ) -> ! {
     use std::io::Write;
-    let begun = begin(caught, supervisor);
-    Dawn::tell(&tells, &begun);
-    // No `execve` here closes it on exec.
+    let setup = begin(caught, supervisor);
+    SetupStatus::tell(&tells, &setup);
     drop(tells);
-    if begun.is_err() {
+    if setup.is_err() {
         leave(UNSTARTED);
     }
     // 101: `std`'s exit for a panicking `main`.
@@ -413,8 +397,7 @@ fn outlive_group_signals() -> Vec<c_int> {
 mod tests {
     use super::*;
 
-    /// Refused before any descriptor is touched, so it is safe in-process:
-    /// the trampoline accepts only distinct, well-formed handoff slots.
+    /// Argument validation precedes access to any descriptor.
     #[test]
     fn a_warrant_flag_naming_no_slot_runs_nothing() {
         for args in [
@@ -467,9 +450,9 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn witness() -> Witness {
+    fn startup_reporter() -> StartupReporter {
         let (ours, _theirs) = crate::process::cloexec_socketpair().expect("socketpair");
-        Witness::new(ours.into()).expect("a socket")
+        StartupReporter::new(ours.into()).expect("a socket")
     }
 
     #[cfg(target_os = "linux")]
@@ -478,19 +461,23 @@ mod tests {
         (real, path.into())
     }
 
-    /// The child's word is read as written: begun, the errno it failed
-    /// with, or silence.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_childs_word_is_begun_failed_or_silent() {
+    fn setup_status_is_ready_failed_or_silent() {
         let word = |errno: i32| errno.to_ne_bytes();
-        assert!(matches!(Dawn::heard(&word(0)[..]), Dawn::Begun));
         assert!(matches!(
-            Dawn::heard(&word(libc::EAGAIN)[..]),
-            Dawn::Failed(e) if e.raw_os_error() == Some(libc::EAGAIN)
+            SetupStatus::heard(&word(0)[..]),
+            SetupStatus::Ready
         ));
-        assert!(matches!(Dawn::heard(&[][..]), Dawn::Silent));
-        assert!(matches!(Dawn::heard(&word(0)[..2]), Dawn::Silent));
+        assert!(matches!(
+            SetupStatus::heard(&word(libc::EAGAIN)[..]),
+            SetupStatus::Failed(e) if e.raw_os_error() == Some(libc::EAGAIN)
+        ));
+        assert!(matches!(SetupStatus::heard(&[][..]), SetupStatus::Silent));
+        assert!(matches!(
+            SetupStatus::heard(&word(0)[..2]),
+            SetupStatus::Silent
+        ));
     }
 
     /// Only the file's own `execve` failing is the program's failure.
@@ -539,7 +526,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_tool_that_cannot_begin_is_refused_not_exited() {
-        let (_, started) = start_tool("true", Vec::new(), &[], a_stranger(), witness());
+        let (_, started) = start_tool("true", Vec::new(), &[], a_stranger(), startup_reporter());
         assert!(
             matches!(
                 &started,

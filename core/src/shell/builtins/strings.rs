@@ -364,7 +364,7 @@ pub(super) fn builtin_to_string(args: &[Value]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::DataStep;
+    use crate::fact::Projection;
     use crate::shell::runtime::Break;
 
     fn refusal(result: Settled<Value>) -> InvalidFailure {
@@ -385,7 +385,7 @@ mod tests {
             Value::int(3),
         ]));
         assert_eq!(failure.operation, "slice");
-        assert_eq!(failure.located.path, vec![DataStep::Index(1usize.into())]);
+        assert_eq!(failure.located.path, vec![Projection::Index(1usize.into())]);
         assert!(matches!(
             failure.located.cause,
             InvalidCause::Decode(DecodeCause::Shape {
@@ -398,7 +398,10 @@ mod tests {
             Value::int(0),
             Value::int(-1),
         ]));
-        assert_eq!(negative.located.path, vec![DataStep::Index(2usize.into())]);
+        assert_eq!(
+            negative.located.path,
+            vec![Projection::Index(2usize.into())]
+        );
         assert!(matches!(negative.located.cause, InvalidCause::Range { .. }));
     }
 

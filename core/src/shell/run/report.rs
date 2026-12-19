@@ -1,9 +1,5 @@
-//! The run's projection onto the wire: the one lossy step between the
-//! engine's [`RunReport`] and the protocol's [`Report`].
-//!
-//! Rendering belongs here because this is the last point at which the
-//! engine's shell is in hand; the host receives the full string (prefix,
-//! status, hint, caret) and only has to print it.
+//! Project a [`RunReport`] into a protocol [`Report`], rendering diagnostics
+//! against the engine's source registry.
 
 use crate::data::FOValue;
 use crate::data::datum::Datum;
@@ -21,9 +17,7 @@ pub(crate) enum ReportFault {
 }
 
 impl RunReport {
-    /// Project into the protocol [`Report`] — the one lossy step between the
-    /// engine and the protocol: the live `Value` becomes an [`FOValue`], and rich
-    /// diagnostics render to strings.
+    /// Convert results to first-order values and render diagnostics.
     pub(crate) fn into_report(self, shell: &Shell) -> Report {
         match self {
             Self::Static { diagnostics, trail } => {
@@ -48,7 +42,7 @@ impl RunReport {
                     End::Ok(value) => FOValue::try_from(&value)
                         .map_err(|error| {
                             let mut error = Error::invalid("run", InvalidCause::NonData(error));
-                            error.prov = Some(base);
+                            error.provenance = Some(base);
                             error
                         })
                         .into(),
@@ -72,10 +66,7 @@ impl RunReport {
 }
 
 impl Report {
-    /// A refusal before the run reached evaluation (a busy engine, a dispatch
-    /// that could not be sent), rendered as the same one-liner a run's own
-    /// host-level static failure is, so a host never has to know which of the
-    /// two it is printing.
+    /// A refusal before evaluation, rendered as a static diagnostic.
     pub(crate) fn refused(reason: Reason) -> Self {
         let (rendered, status) = spanless(
             &Error::new(reason),
@@ -88,10 +79,7 @@ impl Report {
         }
     }
 
-    /// A fault outside the run's own report (a panicked engine worker, a
-    /// report the frame fuse would not pass): the run may have run, in part or
-    /// whole, so it is no refusal. Rendered as the same one-liner a refusal is.
-    /// Only the wire engine, a unix process, has an outside to fault in.
+    /// A report failure leaves the run's outcome unknown.
     #[cfg(unix)]
     pub(crate) fn faulted(fault: ReportFault) -> Self {
         let message = match fault {
@@ -116,12 +104,8 @@ impl Report {
     }
 }
 
-// ── Runtime-error protocol tests ───────────────────────────────────────
-//
-// Rendering at the protocol is what gives every front-end, the REPL included,
-// batch-host parity: it prints the string verbatim and renders nothing itself.
 #[cfg(test)]
-mod runtime_error_seam_tests {
+mod runtime_report_tests {
     use super::*;
 
     #[test]
@@ -194,12 +178,8 @@ mod runtime_error_seam_tests {
     }
 }
 
-// ── The static seam ──────────────────────────────────────────────────
-//
-// The counterpart law for a run that never reached evaluation: the caret, the
-// code and the hint survive the projection, and the root retains its registry id.
 #[cfg(test)]
-mod static_diagnostic_seam_tests {
+mod static_report_tests {
     use super::*;
     use crate::protocol::Run;
     use crate::shell::run::StaticDiagnostics;

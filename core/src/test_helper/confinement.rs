@@ -1,10 +1,10 @@
 //! Live enforcement requires a successful confined launch and a control.
 
-use crate::authority::grant::freeze::Place;
+use crate::authority::grant::freeze::WrittenPath;
 use crate::authority::grant::value::{FsTable, Grant};
 use crate::authority::policy::GrantStack;
 use crate::fact::ExitCode as _;
-use crate::path::FrozenPath;
+use crate::path::GrantSpelling;
 use crate::protocol::Run;
 use crate::shell::run::RunReport;
 use crate::shell::runtime::End;
@@ -130,10 +130,11 @@ pub fn confinement() -> Result<Confining, Unconfined> {
         .get_or_init(|| {
             const MARKER: &str = "ral-confinement-probe";
             let dir = tempfile::tempdir().expect("create a confinement probe directory");
-            let tmp = FrozenPath::freeze(dir.path()).expect("an absolute temporary directory");
+            let tmp =
+                GrantSpelling::from_path(dir.path()).expect("an absolute temporary directory");
             let grant = Grant {
                 fs: Some(FsTable {
-                    read: vec![Place::from(&tmp)],
+                    read: vec![WrittenPath::from(&tmp)],
                     ..FsTable::default()
                 }),
                 ..Grant::default()

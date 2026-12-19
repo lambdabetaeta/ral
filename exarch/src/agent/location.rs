@@ -6,8 +6,8 @@ use crate::app::Scratch;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure};
 use crate::shell_eval::builtins;
 use crate::site::{Silent, site};
-use ral_core::carrier::{IdentityTransport, Severed, WireTransport};
-use ral_core::engine::EngineInstaller;
+use ral_core::carrier::{Disconnect, IdentityTransport, WireTransport};
+use ral_core::engine::EngineDefinition;
 use ral_core::error::Error;
 use ral_core::fact::{ConnectionClosed, ConnectionOperation, ProtocolFailure, Reason};
 use ral_core::path::EnginePath;
@@ -18,7 +18,7 @@ use std::sync::Arc;
 pub(crate) enum Location {
     Identity {
         runtime: Arc<ral_core::Runtime>,
-        installer: &'static EngineInstaller,
+        definition: &'static EngineDefinition,
         _scratch: Arc<Scratch>,
     },
     Wire {
@@ -30,18 +30,18 @@ pub(crate) enum Location {
 /// Why no engine came up.
 #[derive(Debug)]
 pub(crate) enum Unbooted {
-    /// None was made: its recipe was refused, or none could be dialled.
+    /// Startup or dialing failed before an engine was available.
     Unmade(Error),
     /// Its wire was lost at `step`, or it refused its attach.
-    Severed { step: EngineStep, lost: Severed },
+    Disconnected { step: EngineStep, lost: Disconnect },
 }
 
 impl Unbooted {
     /// What a session that never started hears: a refusal unless the wire was lost.
-    pub(crate) fn severance(self) -> Severed {
+    pub(crate) fn disconnect_cause(self) -> Disconnect {
         match self {
-            Self::Unmade(error) => Severed::Refused(WireError::of(&error)),
-            Self::Severed { lost, .. } => lost,
+            Self::Unmade(error) => Disconnect::Refused(WireError::of(&error)),
+            Self::Disconnected { lost, .. } => lost,
         }
     }
 }
@@ -50,7 +50,7 @@ impl From<Unbooted> for Error {
     fn from(unbooted: Unbooted) -> Self {
         match unbooted {
             Unbooted::Unmade(error) => error,
-            Unbooted::Severed { step, lost } => failure(step, &lost),
+            Unbooted::Disconnected { step, lost } => failure(step, &lost),
         }
     }
 }
@@ -61,18 +61,18 @@ pub(crate) fn attach(
     request: Attach,
 ) -> Result<Engine, Unbooted> {
     let step = match request.origin {
-        Origin::Recipe(_) => EngineStep::Starting,
+        Origin::Fresh(_) => EngineStep::Starting,
         Origin::Child(_) => EngineStep::Attach,
     };
-    let severed = |lost| Unbooted::Severed { step, lost };
+    let disconnected = |lost| Unbooted::Disconnected { step, lost };
     let transport = WireTransport::adopt(stream, Liveness::default()).map_err(|e| {
-        severed(Severed::Closed(ConnectionClosed::Io {
+        disconnected(Disconnect::Closed(ConnectionClosed::Io {
             operation: ConnectionOperation::Adopt,
             cause: ral_core::io::failure(&e),
         }))
     })?;
     transport.attach(request);
-    transport.await_attached().map_err(severed)?;
+    transport.await_attached().map_err(disconnected)?;
     Ok(Engine::Wire {
         transport: Box::new(transport),
         reaper,
@@ -81,27 +81,27 @@ pub(crate) fn attach(
 
 impl Location {
     pub(crate) fn identity(
-        installers: &'static [EngineInstaller],
+        definitions: &'static [EngineDefinition],
         terminal: ral_core::io::terminal::TerminalState,
         scratch: Arc<Scratch>,
     ) -> Result<Self, Error> {
-        let installer = installers
+        let definition = definitions
             .iter()
-            .find(|i| i.tag == builtins::INSTALLER_TAG)
+            .find(|i| i.tag == builtins::ENGINE_TAG)
             .ok_or_else(|| {
                 Error::new(Reason::Protocol(Box::new(
-                    ProtocolFailure::UnknownInstaller(builtins::INSTALLER_TAG.into()),
+                    ProtocolFailure::UnknownDefinition(builtins::ENGINE_TAG.into()),
                 )))
             })?;
         let home = site!(Silent::EngineHome, ral_core::host::home()).unwrap_or_default();
         let spec = EngineSpec {
             terminal,
-            ..EngineSpec::new(builtins::INSTALLER_TAG, EnginePath::Host(home.into()))
+            ..EngineSpec::new(builtins::ENGINE_TAG, EnginePath::Host(home.into()))
         };
-        let runtime = Arc::new((installer.runtime)(&spec)?);
+        let runtime = Arc::new((definition.runtime)(&spec)?);
         Ok(Self::Identity {
             runtime,
-            installer,
+            definition,
             _scratch: scratch,
         })
     }
@@ -110,13 +110,15 @@ impl Location {
     pub(crate) fn make(&self, origin: Origin) -> Result<Engine, Unbooted> {
         match self {
             Self::Identity {
-                runtime, installer, ..
-            } => IdentityTransport::make(Arc::clone(runtime), installer, &origin)
+                runtime,
+                definition,
+                ..
+            } => IdentityTransport::make(Arc::clone(runtime), definition, &origin)
                 .map(|transport| Engine::Identity(Arc::new(transport)))
                 .map_err(Unbooted::Unmade),
             Self::Wire { spec, factory } => {
                 let step = match origin {
-                    Origin::Recipe(_) => EngineStep::Starting,
+                    Origin::Fresh(_) => EngineStep::Starting,
                     Origin::Child(_) => EngineStep::Factory,
                 };
                 let dialled = factory.engine().map_err(|cause| {
@@ -151,7 +153,7 @@ impl Location {
             Scratch::for_test(crate::app::EXARCH, "location-test").expect("a test scratch"),
         );
         Self::identity(
-            &crate::INSTALLERS,
+            &crate::ENGINE_DEFINITIONS,
             ral_core::io::terminal::TerminalState::default(),
             scratch,
         )

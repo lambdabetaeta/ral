@@ -17,7 +17,8 @@ use crate::io::{self, Sink};
 use crate::ir::{CaseArm, CommandName, CommandWord, Comp, CompKind, Prim, Val, is_synthetic};
 use crate::process::Scope;
 use crate::shell::concurrency::{
-    Birth, BroodGuard, BroodOwner, Cradle, exit_brood, legible_title, spawn_child,
+    Birth, WorkerGroupGuard, WorkerGroupOwner, WorkerParent, exit_worker_group, legible_title,
+    spawn_child,
 };
 use crate::shell::exec::command::LookupFailure;
 use crate::shell::exec::pipeline;
@@ -121,7 +122,7 @@ fn step_case(
 }
 
 /// One elimination form with a pending sub-computation. Frames hold `Arc`s
-/// into the IR, never cloned IR, never a `Context` clone, and an `Env` only
+/// into the IR, never cloned IR, never a `DynamicEnv` clone, and an `Env` only
 /// with syntax to close over it: `To` and `Seq`. Large states are boxed.
 enum Frame {
     /// Adjacent tail calls share one restoration point.
@@ -179,11 +180,10 @@ enum Frame {
     Audit {
         scope: TrailScope,
     },
-    /// `gather`: the unique owner of its body's brood, and the cradle to
-    /// restore when it exits.
+    /// Restores the outer worker parent before settling the group's workers.
     Gather {
-        owner: BroodGuard,
-        prev: Cradle,
+        group: WorkerGroupGuard,
+        parent: WorkerParent,
         span: Option<Span>,
     },
 }
@@ -737,9 +737,9 @@ impl<'m> Stack<'m> {
                 goto(&group.shape()[*index].1, env2)
             }
 
-            CompKind::Tilde(path) => {
-                ControlFlow::Break(Value::string(path.shown(&shell.context.require_home()?)))
-            }
+            CompKind::Tilde(path) => ControlFlow::Break(Value::string(
+                path.shown(&shell.dynamic_env.require_home()?),
+            )),
 
             CompKind::Prim(prim) => ControlFlow::Break(expr::eval_prim(prim, env, shell)?),
 
@@ -808,11 +808,11 @@ impl<'m> Stack<'m> {
 
             CompKind::Grant { caps, body } => {
                 let c = Value::close(&Val::Record(Arc::clone(caps)), &env, shell.sig())?;
-                let caps = decode_capability_map(&c, "grant", &shell.freeze_ctx())?;
+                let caps = decode_capability_map(&c, "grant", &shell.grant_resolver())?;
                 let body = target_val(body, env, shell.sig())?;
                 let slot = self.reserve(shell)?;
-                let at = shell.context.grants.len();
-                shell.context.grants.push(caps);
+                let at = shell.dynamic_env.grants.len();
+                shell.dynamic_env.grants.push(caps);
                 shell.audit_deputy_prefixes();
                 slot.push(Frame::Grant(at));
                 ControlFlow::Continue((body, Vec::new()))
@@ -869,12 +869,16 @@ impl<'m> Stack<'m> {
             CompKind::Gather { body } => {
                 let body = target_val(body, env, shell.sig())?;
                 let slot = self.reserve(shell)?;
-                let owner = BroodGuard::new(BroodOwner::Gather);
-                let prev = std::mem::replace(
-                    &mut shell.local.cradle,
-                    Cradle::owning(shell.scope.clone(), owner.brood()),
+                let group = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
+                let parent = std::mem::replace(
+                    &mut shell.local.worker_parent,
+                    WorkerParent::owning(shell.scope.clone(), group.group()),
                 );
-                slot.push(Frame::Gather { owner, prev, span });
+                slot.push(Frame::Gather {
+                    group,
+                    parent,
+                    span,
+                });
                 ControlFlow::Continue((body, Vec::new()))
             }
 
@@ -913,21 +917,21 @@ impl<'m> Stack<'m> {
             Resolution::Handler(HandlerLookup::Frame(entry, depth)) => {
                 self.push_redirect(&redirs, span, shell)?;
                 let slot = self.reserve(shell)?;
-                let frame = Box::new(shell.context.handlers.strip_matched(depth));
+                let frame = Box::new(shell.dynamic_env.handlers.strip_matched(depth));
                 slot.push(Frame::Unmask { frame });
                 let args = render_handler_args(&entry.name, entry.arity, &argv);
                 ControlFlow::Continue((target(&entry.thunk)?, args))
             }
-            Resolution::Handler(HandlerLookup::Base(entry)) => {
+            Resolution::Handler(HandlerLookup::ArgvBuiltin(entry)) => {
                 self.push_redirect(&redirs, span, shell)?;
-                // Unlike a handler arm's, a native body's argv is not rendered.
+                // Argv builtins receive the original values.
                 ControlFlow::Break(super::call::run_native(
                     &entry, &argv, None, span, mooring, shell,
                 )?)
             }
             Resolution::External(command) => {
                 let offer = |e| offer_path_as_text(e, &exec.head, &argv);
-                let command = command.lookup(&shell.context.grants, shell.baseline());
+                let command = command.lookup(&shell.dynamic_env.grants, shell.baseline());
                 let names_no_program = matches!(
                     command.state(),
                     Err(LookupFailure::Missing(missing)) if missing.names_no_program()
@@ -1028,9 +1032,13 @@ impl<'m> Stack<'m> {
                 Ok(ControlFlow::Break(report_value(Ok(v), trail)))
             }
 
-            Frame::Gather { owner, prev, span } => {
-                shell.local.cradle = prev;
-                let v = exit_brood(&owner, Ok(v), mooring.cleanup_grace, shell)
+            Frame::Gather {
+                group,
+                parent,
+                span,
+            } => {
+                shell.local.worker_parent = parent;
+                let v = exit_worker_group(&group, Ok(v), mooring.cleanup_grace, shell)
                     .map_err(|b| b.locate("gather", span, shell))?;
                 Ok(ControlFlow::Break(v))
             }
@@ -1118,9 +1126,9 @@ impl<'m> Stack<'m> {
                 }
             },
 
-            Frame::Gather { owner, prev, .. } => {
-                shell.local.cradle = prev;
-                owner.end(mooring.cleanup_grace);
+            Frame::Gather { group, parent, .. } => {
+                shell.local.worker_parent = parent;
+                group.end(mooring.cleanup_grace);
                 Err(s)
             }
         }
@@ -1134,19 +1142,18 @@ impl Frame {
     /// `Redirect` as its own rule; `Unmask` restores; `Audit` closes its scope,
     /// discarding the trail no one is left to read; `Within` applies its undo;
     /// `Grant` removes its layer; `Acquire` and `Cleanup` restore the scope;
-    /// `Gather` restores the cradle and drops its owner to stop its brood
-    /// without waiting. The rest do nothing.
+    /// `Gather` restores the worker parent and stops its group without waiting.
     fn abandon(self, shell: &mut Shell) {
         match self {
             Self::CallSite(prev) => shell.local.audit.restore_site(*prev),
             Self::Capture { prev, .. } => shell.io.stdout = prev,
             Self::Redirect(state) => state.abandon(shell),
-            Self::Unmask { frame } => shell.context.handlers.restore_matched(*frame),
+            Self::Unmask { frame } => shell.dynamic_env.handlers.restore_matched(*frame),
             Self::Audit { scope, .. } => drop(shell.local.audit.close(scope)),
             Self::Within(undo) => undo.apply(shell),
-            Self::Grant(at) => shell.context.grants.remove(at),
+            Self::Grant(at) => shell.dynamic_env.grants.remove(at),
             Self::Acquire { prev, .. } | Self::Cleanup { prev, .. } => shell.scope = prev,
-            Self::Gather { prev, .. } => shell.local.cradle = prev,
+            Self::Gather { parent, .. } => shell.local.worker_parent = parent,
             Self::To { .. }
             | Self::Seq { .. }
             | Self::Arg { .. }
@@ -1395,10 +1402,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = crate::path::shown(tmp.path());
         let mut shell = new_shell();
-        shell.context.grants.push(crate::test_helper::layer(Grant {
-            exec: Some(ExecTable::default()),
-            ..Grant::default()
-        }));
+        shell
+            .dynamic_env
+            .grants
+            .push(crate::test_helper::layer(Grant {
+                exec: Some(ExecTable::default()),
+                ..Grant::default()
+            }));
         let hints = failure_hints(&dir, &mut shell);
         let [grant, text] = hints.as_slice() else {
             panic!("expected the grant's hint then the offer: {hints:?}")
@@ -1610,7 +1620,9 @@ mod tests {
                     e.describe()
                 );
                 assert_eq!(
-                    e.prov.as_ref().and_then(crate::shell::runtime::Prov::span),
+                    e.provenance
+                        .as_ref()
+                        .and_then(crate::shell::runtime::Provenance::span),
                     Some(span),
                     "the value application error must carry the call's span"
                 );
@@ -1731,9 +1743,9 @@ mod tests {
         let Err(Break::Error(error)) = out else {
             panic!("expected nth's list refusal, got {out:?}")
         };
-        let prov = error.prov.as_ref().expect("located native refusal");
-        assert_eq!(prov.name(), "nth");
-        assert_eq!(prov.span(), Some(call_span));
+        let provenance = error.provenance.as_ref().expect("located native refusal");
+        assert_eq!(provenance.name(), "nth");
+        assert_eq!(provenance.span(), Some(call_span));
     }
 
     #[test]
@@ -2063,7 +2075,9 @@ mod tests {
             ])))));
             match evaluate(node, shell.env.clone(), &Mooring::adrift(), &mut shell) {
                 Err(Break::Error(e)) => assert_eq!(
-                    e.prov.as_ref().and_then(crate::shell::runtime::Prov::span),
+                    e.provenance
+                        .as_ref()
+                        .and_then(crate::shell::runtime::Provenance::span),
                     Some(span)
                 ),
                 other => panic!("expected located map validation failure, got {other:?}"),
@@ -2416,9 +2430,9 @@ mod tests {
             let Err(Break::Error(error)) = out else {
                 panic!("{definition}: expected nth's range refusal, got {out:?}")
             };
-            let prov = error.prov.as_ref().expect("located refusal");
-            assert_eq!(prov.name(), "nth", "{definition}");
-            assert_eq!(prov.span(), call.span, "{definition}");
+            let provenance = error.provenance.as_ref().expect("located refusal");
+            assert_eq!(provenance.name(), "nth", "{definition}");
+            assert_eq!(provenance.span(), call.span, "{definition}");
         }
     }
 
@@ -2475,9 +2489,9 @@ mod tests {
         let Err(Break::Error(error)) = out else {
             panic!("expected nth's range refusal, got {out:?}")
         };
-        let prov = error.prov.as_ref().expect("located native refusal");
-        assert_eq!(prov.name(), "nth");
-        assert_eq!(prov.span(), comp.span);
+        let provenance = error.provenance.as_ref().expect("located native refusal");
+        assert_eq!(provenance.name(), "nth");
+        assert_eq!(provenance.span(), comp.span);
     }
 
     #[test]

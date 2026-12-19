@@ -1,9 +1,7 @@
 //! Private-terminal fixtures for core's Unix unit tests.
 //!
-//! [`isolated`] re-enters one exact libtest test, using the existing spawn
-//! path. Only that fresh session's helper installs stdin or acquires a tty.
-//! Neither terminal setup nor signal masking runs in the outer test process.
-//! Use [`checkpoints`] for explicit readiness/release between test actors.
+//! Tests change stdin and acquire a controlling terminal only in an isolated
+//! helper session.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -110,8 +108,7 @@ impl PrivatePty {
         if unsafe { libc::dup2(pty.slave.as_raw_fd(), libc::STDIN_FILENO) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        // Verify both halves of the fixture's contract, rather than silently
-        // using an accidentally controlling terminal for a refusal test.
+        // Refusal tests require a tty without a controlling foreground group.
         rustix::termios::tcgetattr(&pty.slave)?;
         let foreground = rustix::termios::tcgetpgrp(&pty.slave);
         match mode {
@@ -188,8 +185,7 @@ pub(crate) fn assert_modes(actual: &Termios, expected: &Termios) {
     assert_eq!(actual.line_discipline, expected.line_discipline);
 }
 
-/// A terminal handover the non-controlling PTY refused, as either owner of a
-/// fresh group reports it.
+/// A terminal loan must report ENOTTY when the PTY is non-controlling.
 #[track_caller]
 pub(crate) fn assert_handoff_refusal(refusal: &crate::shell::runtime::Error) {
     let described = refusal.describe();
@@ -199,7 +195,7 @@ pub(crate) fn assert_handoff_refusal(refusal: &crate::shell::runtime::Error) {
     );
     assert!(
         described.contains(&io::Error::from_raw_os_error(libc::ENOTTY).to_string()),
-        "the handoff must name the real non-controlling-tty error: {refusal}"
+        "the terminal loan must report ENOTTY: {refusal}"
     );
 }
 

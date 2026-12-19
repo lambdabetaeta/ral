@@ -19,7 +19,7 @@ use syn::visit_mut::VisitMut;
 /// The crate root (`lib`, depth 0) is top-of-DAG orchestration and re-export
 /// wiring: bare relative module paths in `lib.rs` / `main.rs` are not recorded
 /// as `lib -> submodule` edges, so submodules can reference root items
-/// (`crate::PRELUDE`, `crate::INSTALLERS`, etc.) as `submodule -> lib` without
+/// (`crate::PRELUDE`, `crate::DEFINITIONS`, etc.) as `submodule -> lib` without
 /// creating cycles through `lib`.
 pub type Graph = BTreeMap<String, BTreeMap<String, String>>;
 
@@ -939,7 +939,7 @@ pub fn production_files(crate_root: &Path) -> Vec<(String, PathBuf)> {
 /// Bare relative module paths in the crate root (`lib.rs` / `main.rs`, depth 0)
 /// are intentionally not recorded as `lib -> submodule` edges: the crate root
 /// is top-of-DAG orchestration and re-export wiring, while submodules may
-/// reference root items (`crate::PRELUDE`, `crate::INSTALLERS`, etc.) as
+/// reference root items (`crate::PRELUDE`, `crate::DEFINITIONS`, etc.) as
 /// `submodule -> lib` without introducing cycles through `lib`. Root `pub use`
 /// items instead populate `root_names` so submodule `crate::Reexported` paths
 /// resolve directly to the defining module.

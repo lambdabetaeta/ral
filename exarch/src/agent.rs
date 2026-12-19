@@ -5,10 +5,10 @@ mod attend;
 mod build;
 mod command;
 mod deliberate;
-pub(crate) mod desk;
 pub mod digest;
 pub(crate) mod engine;
 mod engine_lost;
+pub(crate) mod enquiry;
 mod factory;
 pub mod fleet;
 pub(crate) mod gauge;
@@ -53,7 +53,7 @@ use crate::provider::Provider;
 use crate::record::Unavailable;
 use crate::record::{AgentId, AgentLog};
 use crate::schedule::ScheduleRegistry;
-use ral_core::carrier::Severed;
+use ral_core::carrier::Disconnect;
 use ral_core::data::FOValue;
 use ral_core::own::OwnDir;
 use std::collections::BTreeMap;
@@ -77,8 +77,8 @@ pub(crate) enum EngineState {
 
 /// Why an agent's engine is gone for good.
 pub(crate) enum Loss {
-    /// Severed, and not replaced.
-    Severed(Severed),
+    /// Disconnected, and not replaced.
+    Disconnected(Disconnect),
     /// Something the agent ran could not be certified stopped.
     Uncertified,
 }
@@ -88,7 +88,7 @@ impl EngineState {
     pub(crate) fn live(&self, run_dir: &OwnDir) -> Result<&Engine, String> {
         match self {
             Self::Live { engine, .. } => Ok(engine),
-            Self::Lost(Loss::Severed(cause)) => {
+            Self::Lost(Loss::Disconnected(cause)) => {
                 Err(EngineLost::running(cause, run_dir).to_string())
             }
             Self::Lost(Loss::Uncertified) | Self::Replacing | Self::Retired => {
@@ -169,8 +169,8 @@ impl Agent {
         }
     }
     #[cfg(test)]
-    pub(crate) fn severance(&self) -> Option<Severed> {
-        self.live_engine().and_then(Engine::severed)
+    pub(crate) fn disconnect_cause(&self) -> Option<Disconnect> {
+        self.live_engine().and_then(Engine::disconnect_cause)
     }
     #[cfg(test)]
     pub(crate) fn engine(&self) -> &Engine {

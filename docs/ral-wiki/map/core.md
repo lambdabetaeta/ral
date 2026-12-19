@@ -1,6 +1,6 @@
 ---
-generated_at_commit: a31af0f9
-generated_at_date: 2026-12-18
+generated_at_commit: e7f8f874
+generated_at_date: 2026-12-19
 covers_paths: [core/src/lib.rs, core/src/compile.rs, core/src/shell.rs, core/src/shell/boot.rs, core/src/shell/run.rs, core/src/shell/run/news.rs, core/src/shell/load.rs, core/src/host.rs, core/src/host/site.rs, core/src/host/test_support.rs, core/src/environ.rs, core/src/egress.rs, core/src/shell/run/tests.rs, core/src/fact.rs, core/src/fact/ending.rs, core/src/fact/fs.rs, core/src/fact/hook.rs, core/src/fact/observation.rs, core/src/fact/worker.rs, core/src/site.rs, core/src/sync.rs, core/src/sync/, core/src/text.rs, core/src/test_access.rs, core/src/test_helper.rs, core/src/test_helper/]
 ---
 
@@ -19,7 +19,7 @@ covers_paths: [core/src/lib.rs, core/src/compile.rs, core/src/shell.rs, core/src
 
 - `compile.rs` — `compile_and_typecheck` (parse, elaborate, typecheck to a `Toplevel`, or a `CompileError`, converting `elaborator::Refusal<UseRefusal>`) and `on_compile_stack`, which runs every recursive term walk on a large stack ([[invariants/a-term-walk-runs-on-the-compile-stack|a-term-walk-runs-on-the-compile-stack]]).
 - `shell/boot.rs` — `HostSurface`, `boot_runtime`, `boot_shell` (a console-owning session), `BakedPrelude` and `bake_prelude` ([[map/core/prelude|prelude]]).
-- `shell/run.rs` — `Shell::run(RunRequest) -> RunReport`, the framed run the engine protocol drives, reading the process's stdin for `RunStdin::Inherit` only in a console-owning session ([[internals/a-run-end-to-end|a-run-end-to-end]]); `shell/run/news.rs` words what a command left running.
+- `shell/run.rs` — `Shell::run(RunRequest) -> RunReport`; `RunRequest` lends the run's surface sink, deferred sink and `enquiry` handler. `RunStdin::Inherit` reads process stdin only in a console-owning session ([[internals/a-run-end-to-end|a-run-end-to-end]]); `shell/run/news.rs` words what a command left running.
 - `shell/load.rs` — check-time module linking and the session entries `extend_session`, `stage_session`, `evaluate_closed`, returning `Result<_, LoadError>` (`Compile { context, rejection } | Run(Break)`) so static diagnostics are never erased ([[design/modules|modules]]).
 - `host.rs`, `environ.rs` — `host` is the one reader of the process's environment, cwd, user, home and XDG bases; `environ` holds ral's rules over them (`EnvVars`, `Reserved`, `ChildEnv`).
 - `egress.rs` — `Host` and `NetPolicy`, pure CONNECT destination data ([[design/egress|egress]]).

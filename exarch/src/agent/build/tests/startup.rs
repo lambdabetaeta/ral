@@ -1,5 +1,4 @@
-//! Founding: what a fleet refuses to start on, and the prompt each agent
-//! resolves to as it is built.
+//! Fleet startup failures and per-agent prompts.
 
 use super::*;
 use crate::prompt::{self, GRANT_PLACEHOLDER};
@@ -47,14 +46,14 @@ fn launched(tools: Toolset, returns: bool) -> Agent {
 }
 
 #[test]
-fn a_founded_agents_prompt_carries_its_own_name_grant_and_scratch() {
-    let dir = tmp("found-prompt");
+fn a_new_agents_prompt_carries_its_own_name_grant_and_scratch() {
+    let dir = tmp("startup-prompt");
     let agent = Agent::born_for_test(
         LaunchConfig {
             system: template(),
             ..launch_config(&dir, 0)
         },
-        identity_engine("found-prompt"),
+        identity_engine("startup-prompt"),
         scripted("test-model", Script::new()),
     )
     .unwrap();
@@ -101,7 +100,7 @@ fn a_chat_prompt_resolves_the_grant_but_teaches_no_family() {
     );
 }
 
-/// A guest root carries its ceiling unresolved in `Recipe::config`, beside no
+/// A guest root carries its ceiling unresolved in `FreshSession::host_config`, beside no
 /// grants resolved on this host: the only wire root there is.
 #[cfg(unix)]
 #[test]
@@ -120,25 +119,31 @@ fn a_guest_root_carries_its_ceiling_unresolved() {
     let LaunchEngine::Wire(wire) = engine else {
         panic!("a guest engine is a wire engine");
     };
-    assert!(wire.recipe.grants.is_empty(), "{:?}", wire.recipe.grants);
-    assert_eq!(wire.recipe.config, ceiling.encode());
+    assert!(
+        wire.session.ceiling.is_empty(),
+        "{:?}",
+        wire.session.ceiling
+    );
+    assert_eq!(wire.session.host_config, ceiling.encode());
 }
 
-/// Founding keeps its real severance: an EOF before attach is `Closed`, an
-/// unknown installer `Refused`.
+/// EOF before attach is `Closed`; an unknown definition is `Refused`.
 #[cfg(unix)]
 #[test]
-fn founding_keeps_its_real_severance() {
-    let (spec, recipe) = crate::boot::test_attach();
+fn startup_preserves_disconnect_cause() {
+    let (spec, session) = crate::boot::test_attach();
     let lost = |spec, guest| match location::attach(
         FakeFactory::new(guest).engine().unwrap(),
-        Attach::recipe(spec, recipe.clone()),
+        Attach::fresh(spec, session.clone()),
     ) {
-        Err(Unbooted::Severed { lost, .. }) => lost,
-        Err(unmade) => panic!("not a severance: {unmade:?}"),
+        Err(Unbooted::Disconnected { lost, .. }) => lost,
+        Err(unmade) => panic!("not a disconnect cause: {unmade:?}"),
         Ok(_) => panic!("an engine that never attached"),
     };
-    assert!(matches!(lost(spec, Guest::Closes), Severed::Closed(_)));
-    let unknown = EngineSpec::new("unknown-installer-tag", recipe.cwd.clone());
-    assert!(matches!(lost(unknown, Guest::Spawns), Severed::Refused(_)));
+    assert!(matches!(lost(spec, Guest::Closes), Disconnect::Closed(_)));
+    let unknown = EngineSpec::new("unknown-definition", session.cwd.clone());
+    assert!(matches!(
+        lost(unknown, Guest::Spawns),
+        Disconnect::Refused(_)
+    ));
 }

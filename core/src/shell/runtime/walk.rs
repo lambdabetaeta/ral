@@ -31,14 +31,14 @@ impl Shell {
         who: &'static str,
         walk: impl FnOnce(&LexicalPath) -> Walk<F>,
     ) -> Settled<Option<AdmittedWalk<F>>> {
-        let (root, spelled) = self.context.resolver().resolve_named(named);
+        let (root, spelled) = self.dynamic_env.resolver().resolve_named(named);
         if self
             .locate_existing::<Reading>(&root, LeafMode::NoFollow)?
             .is_none()
         {
             return Ok(None);
         }
-        let region = self.context.grants.read_region(self.baseline());
+        let region = self.dynamic_env.grants.read_region(self.baseline());
         Ok(Some(AdmittedWalk {
             entries: walk(&root).readable_by(region).entries(self.scope.clone()),
             spelled,

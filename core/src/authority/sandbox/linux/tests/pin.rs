@@ -20,7 +20,7 @@ fn spine(tag: &str) -> (std::path::PathBuf, SandboxProjection) {
 #[test]
 fn a_denys_spine_cannot_be_moved_and_its_entries_stay_writable() {
     let (g, policy) = spine("pin-spawn");
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let script = format!(
@@ -65,7 +65,7 @@ fn a_denys_spine_cannot_be_moved_and_its_entries_stay_writable() {
 #[test]
 fn rals_own_mv_and_rm_cannot_move_a_denys_spine() {
     let (g, policy) = spine("pin-bundled");
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let p = g.join("p").display().to_string();

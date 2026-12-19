@@ -14,7 +14,7 @@ use crate::assistant::runtime::Proof;
 use crate::folder::changes::{Change, JobReport};
 use crate::folder::diff::Undiffed;
 use crate::product::{Product, RuntimeMode};
-use exarch::policy::Base;
+use exarch::policy::Profile as PolicyProfile;
 use vm_manager::{StopEvidence, Withdrawn};
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, TS)]
@@ -240,7 +240,7 @@ pub(crate) struct ProductCapabilities {
     pub(crate) runtime_choice: bool,
 }
 
-/// `exarch::policy::Base` as the window spells it: declared here, never constructed.
+/// `exarch::policy::Profile` as the window spells it: declared here, never constructed.
 #[derive(TS)]
 #[ts(
     export,
@@ -248,56 +248,55 @@ pub(crate) struct ProductCapabilities {
     rename = "Base",
     type = r#""dangerous" | "reasonable" | "edit-only" | "read-only" | "minimal" | "confined""#
 )]
-pub(crate) enum BaseName {}
+pub(crate) enum ProfileId {}
 
 /// A capability profile as the window offers it.
 #[derive(Clone, Serialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
 pub(crate) struct Profile {
-    #[ts(as = "BaseName")]
-    pub(crate) id: Base,
+    #[ts(as = "ProfileId")]
+    pub(crate) id: PolicyProfile,
     pub(crate) label: &'static str,
     pub(crate) summary: &'static str,
     /// Whether it forces every shared folder read-only.
     pub(crate) read_only: bool,
 }
 
-/// The one table of profile copy.
-impl From<Base> for Profile {
-    fn from(base: Base) -> Self {
-        let (label, summary) = match base {
-            Base::Reasonable => (
+impl From<PolicyProfile> for Profile {
+    fn from(profile: PolicyProfile) -> Self {
+        let (label, summary) = match profile {
+            PolicyProfile::Reasonable => (
                 "Reasonable",
                 "Standard workspace capabilities with git, toolchains, and package caches \
                  confined to the workspace and scratch.",
             ),
-            Base::EditOnly => (
+            PolicyProfile::EditOnly => (
                 "Edit Only",
                 "Workspace edits permitted without spawning external tools outside bundled \
                  utilities.",
             ),
-            Base::ReadOnly => (
+            PolicyProfile::ReadOnly => (
                 "Read Only",
                 "Inspection only; all workspace folders remain read-only.",
             ),
-            Base::Minimal => (
+            PolicyProfile::Minimal => (
                 "Minimal",
                 "Tightly restricted workspace read/write and bare execution surface.",
             ),
-            Base::Confined => (
+            PolicyProfile::Confined => (
                 "Confined",
                 "Workspace-only access with outbound networking disabled.",
             ),
-            Base::Dangerous => (
+            PolicyProfile::Dangerous => (
                 "Dangerous",
                 "Ambient host authority without capability confinement.",
             ),
         };
         Self {
-            id: base,
+            id: profile,
             label,
             summary,
-            read_only: base.confines_writes(),
+            read_only: profile.confines_writes(),
         }
     }
 }
@@ -1193,22 +1192,22 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_says_whether_it_forces_folders_read_only_and_the_window_names_every_base() {
+    fn a_profile_says_whether_it_forces_folders_read_only_and_the_window_names_every_profile() {
         let every = [
-            Base::Dangerous,
-            Base::Reasonable,
-            Base::EditOnly,
-            Base::ReadOnly,
-            Base::Minimal,
-            Base::Confined,
+            PolicyProfile::Dangerous,
+            PolicyProfile::Reasonable,
+            PolicyProfile::EditOnly,
+            PolicyProfile::ReadOnly,
+            PolicyProfile::Minimal,
+            PolicyProfile::Confined,
         ];
         let read_only: Vec<_> = (every.into_iter())
-            .filter(|&base| Profile::from(base).read_only)
+            .filter(|&profile| Profile::from(profile).read_only)
             .collect();
-        assert_eq!(read_only, [Base::ReadOnly]);
+        assert_eq!(read_only, [PolicyProfile::ReadOnly]);
         let spelled: Vec<_> = every.iter().map(|b| format!("\"{b}\"")).collect();
         assert_eq!(
-            <BaseName as TS>::inline(&ts_rs::Config::default()),
+            <ProfileId as TS>::inline(&ts_rs::Config::default()),
             spelled.join(" | ")
         );
     }

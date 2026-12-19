@@ -87,7 +87,7 @@ pub enum StateFailure {
     MissingHook(HookName),
     HookRegistration(HookRegistrationFailure),
     HandlerConflict(String),
-    NoDesk,
+    NoEnquiryHandler,
     NoChildEngines,
 }
 variant!(StateFailure {
@@ -103,7 +103,7 @@ variant!(StateFailure {
     MissingHook(HookName): "missing-hook",
     HookRegistration(HookRegistrationFailure): "hook-registration",
     HandlerConflict(String): "handler-conflict",
-    NoDesk: "no-desk",
+    NoEnquiryHandler: "no-desk",
     NoChildEngines: "no-child-engines",
 });
 
@@ -225,14 +225,14 @@ impl StateFailure {
             Self::MissingHook(hook) => format!("hook {} is not installed", hook.describe()),
             Self::HookRegistration(cause) => cause.describe(),
             Self::HandlerConflict(name) => format!("handler {name:?} is already installed"),
-            Self::NoDesk => "this host answers no enquiries".into(),
+            Self::NoEnquiryHandler => "this host answers no enquiries".into(),
             Self::NoChildEngines => "this host provides no child engines".into(),
         }
     }
 
     pub(super) fn advice(&self) -> Vec<String> {
         match self {
-            Self::NoDesk => vec!["only a foreground run has a desk: call it directly, not in `spawn` or a pipeline stage".into()],
+            Self::NoEnquiryHandler => vec!["host enquiries need an enquiry handler in the foreground; call this outside `spawn` and pipelines".into()],
             Self::MissingAmbient(AmbientSetting::User) => vec!["set USER, e.g. `within [env: [:, USER: me]] { … }`".into()],
             Self::MissingAmbient(AmbientSetting::Home) => vec!["set HOME, or spell out an explicit path".into()],
             Self::WorkerCap(_) => vec!["wait for one to end (`workers` lists them), or cancel work you no longer need".into()],

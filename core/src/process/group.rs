@@ -1,19 +1,13 @@
 //! Process-group placement and the capabilities that signal a group.
 //!
-//! A [`Pgid`] is a label: placement (`setpgid`, `tcsetpgrp`), diagnostics and
-//! attribution. No number signals anything. A group signal borrows a
-//! [`LeaderGroup`] from its leader's unreaped pin, or holds a [`GroupHandle`],
-//! which carries the witness of the group's identity.
-//!
-//! `unix`, `pidfd` and `windows` exist only on their own platforms, so none
-//! can be linked from this page. Windows has no pgid and no `kill(-pgid, …)`: a
-//! group there is a Job Object and its member list, held by a `JobGroup`.
+//! A [`Pgid`] labels a placement. Signalling requires a [`LeaderGroup`]
+//! pinned by its unreaped child or a [`GroupHandle`] that owns the group's identity.
 
 use std::marker::PhantomData;
 use std::num::NonZeroI32;
 use std::sync::Arc;
 
-use super::PreparedTerminalLoan;
+use super::TerminalSnapshot;
 use super::cancel::{CancelCause, Scope};
 #[cfg(unix)]
 use super::outcome::Signal;
@@ -118,8 +112,7 @@ impl LeaderGroup<'_> {
     }
 }
 
-/// Authority to signal one process group, held with the witness of its identity.
-/// Cloning shares the witness.
+/// Clones share the resource that pins the process group's identity.
 #[derive(Clone)]
 pub(crate) struct GroupHandle(Identity);
 
@@ -128,7 +121,7 @@ enum Identity {
     /// A group led by ral's child, pinned by its unreaped watch.
     #[cfg(unix)]
     Leader(Arc<super::Watch>),
-    /// An envelope's payload group, held by a pidfd on its original leader.
+    /// A wrapped payload group pinned by its original leader's pidfd.
     #[cfg(target_os = "linux")]
     Payload(Arc<PayloadGroup>),
     #[cfg(windows)]
@@ -219,7 +212,7 @@ pub(crate) enum Placement {
     /// owner delivers for.
     Join(Membership),
     /// Lead a fresh group in ral's session, lent the terminal.
-    Tenant(PreparedTerminalLoan),
+    Tenant(TerminalSnapshot),
 }
 
 impl Placement {
@@ -275,8 +268,8 @@ impl Membership {
         &self.group
     }
 
-    /// Only what struck beneath the stage is the member's own to open.
-    pub(crate) fn owes(&self, cause: CancelCause) -> bool {
+    /// The pipeline owner signals causes in force on the stage.
+    pub(crate) fn must_signal(&self, cause: CancelCause) -> bool {
         self.stage.cause() < Some(cause)
     }
 }
@@ -288,11 +281,9 @@ pub(crate) enum Group {
     /// killed whole through a handle the collector mints from that leader's
     /// watch.
     Owns,
-    /// A confining envelope's payload's, which the envelope's session keeps
-    /// apart from every group ral addresses: signalled and killed whole.  The
-    /// envelope itself is nobody's to address.
+    /// The wrapped payload's group is signalled separately from its launcher.
     #[cfg(target_os = "linux")]
-    Enveloped(GroupHandle),
+    Wrapped(GroupHandle),
     /// A pipeline's, whose owner delivers what the stage holds.
     Joins(Membership),
     /// ral's own: never signalled whole, so its children go by pid.
@@ -300,24 +291,21 @@ pub(crate) enum Group {
 }
 
 impl Group {
-    /// An envelope's payload group, which no signal to another group reaches.
-    pub(crate) const fn enveloped(&self) -> Option<&GroupHandle> {
+    pub(crate) const fn wrapped_payload(&self) -> Option<&GroupHandle> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::Enveloped(payload) => Some(payload),
+            Self::Wrapped(payload) => Some(payload),
             Self::Owns | Self::Joins(_) | Self::Shares => None,
         }
     }
 
-    /// Whether this holder's own teardown must open: always for an owner; for
-    /// a member, what its stage does not hold; in ral's own group, all but the
-    /// interrupt, the tty's Ctrl-C having reached that group whole.
-    pub(crate) fn owes(&self, cause: CancelCause) -> bool {
+    /// A terminal interrupt has already reached ral's own group.
+    pub(crate) fn must_signal(&self, cause: CancelCause) -> bool {
         match self {
             Self::Owns => true,
             #[cfg(target_os = "linux")]
-            Self::Enveloped(_) => true,
-            Self::Joins(m) => m.owes(cause),
+            Self::Wrapped(_) => true,
+            Self::Joins(m) => m.must_signal(cause),
             Self::Shares => cause != CancelCause::Interrupted,
         }
     }
@@ -326,7 +314,7 @@ impl Group {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::process::cancel::DurableRoot;
+    use crate::process::cancel::SessionScope;
     use strum::VariantArray as _;
 
     fn membership(stage: &Scope) -> Membership {
@@ -334,11 +322,11 @@ mod tests {
     }
 
     #[test]
-    fn a_member_owes_only_what_its_stage_does_not_hold() {
-        let stage = DurableRoot::default().child();
+    fn a_member_signals_only_causes_stronger_than_its_stages_cause() {
+        let stage = SessionScope::default().child();
         let member = membership(&stage);
         assert!(
-            CancelCause::VARIANTS.iter().all(|&c| member.owes(c)),
+            CancelCause::VARIANTS.iter().all(|&c| member.must_signal(c)),
             "an unstruck stage leaves every cause to the member"
         );
 
@@ -349,26 +337,29 @@ mod tests {
             CancelCause::Cancelled,
             CancelCause::TimedOut,
         ] {
-            assert!(!member.owes(cause), "{cause:?} is the owner's to deliver");
+            assert!(
+                !member.must_signal(cause),
+                "{cause:?} is the owner's to deliver"
+            );
         }
 
         let own = stage.child();
         own.cancel(CancelCause::Terminated);
         let cause = own.cause().expect("struck");
         assert!(
-            member.owes(cause),
+            member.must_signal(cause),
             "a cause beyond the stage's is the member's"
         );
     }
 
     #[test]
-    fn strike_order_does_not_change_what_a_member_owes() {
-        let stage = DurableRoot::default().child();
+    fn strike_order_does_not_change_which_causes_a_member_signals() {
+        let stage = SessionScope::default().child();
         let own = stage.child();
         own.cancel(CancelCause::Terminated);
         stage.cancel(CancelCause::TimedOut);
         let member = membership(&stage);
-        assert!(member.owes(CancelCause::Terminated));
-        assert!(!member.owes(CancelCause::TimedOut));
+        assert!(member.must_signal(CancelCause::Terminated));
+        assert!(!member.must_signal(CancelCause::TimedOut));
     }
 }

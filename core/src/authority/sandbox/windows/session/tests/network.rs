@@ -11,7 +11,7 @@ fn only_online_projections_attach_network_capability_sids() {
             let caps = super::super::confine(
                 &grant,
                 None,
-                &crate::process::DurableRoot::default().child(),
+                &crate::process::SessionScope::default().child(),
             )
             .unwrap();
             assert_eq!(

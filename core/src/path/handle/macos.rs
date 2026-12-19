@@ -5,7 +5,10 @@
 //! not by itself prove.
 
 use super::unix::{self, oflags};
-use super::{Access, Child, EntryName, Held, Kind, ObjectId, RootName, Seen, Sharing, Stat, Step};
+use super::{
+    Access, Child, EntryName, Kind, ObjectId, ObjectStat, OpenDirectory, RootName, Sharing, Stat,
+    Step,
+};
 use crate::path::identity::collision_key;
 use crate::path::site::{Silent, Surface};
 use crate::site::site;
@@ -65,12 +68,12 @@ fn moved(name: &EntryName) -> io::Error {
 }
 
 /// `/`, held as a search handle.
-pub(super) fn open_root(_root: &RootName) -> io::Result<Held> {
+pub(super) fn open_root(_root: &RootName) -> io::Result<OpenDirectory> {
     let file = File::from(site!(
         Silent::WalkRoot,
         rustix::fs::open("/", O_SEARCH | OFlags::CLOEXEC, Mode::empty())
     )?);
-    Ok(Held {
+    Ok(OpenDirectory {
         file: Arc::new(file),
         info: DirInfo,
     })
@@ -85,7 +88,11 @@ pub(super) fn open_root(_root: &RootName) -> io::Result<Held> {
 /// directory.  `O_SYMLINK` opens a link itself, and is not combined with
 /// `O_NOFOLLOW`, which XNU refuses on a link whatever else is set.  The
 /// handle's identity must be the lookup's, else the entry moved.
-pub(super) fn step(parent: &Held, name: &EntryName, sharing: Sharing) -> io::Result<Child> {
+pub(super) fn step(
+    parent: &OpenDirectory,
+    name: &EntryName,
+    sharing: Sharing,
+) -> io::Result<Child> {
     let dir = &*parent.file;
     let (found, vnode_name) = lookup(dir, name.as_os_str())?;
     #[cfg(test)]
@@ -113,26 +120,26 @@ pub(super) fn step(parent: &Held, name: &EntryName, sharing: Sharing) -> io::Res
             Err(e) => return Err(e.into()),
         },
     };
-    let seen = match &handle {
+    let object = match &handle {
         Some(file) => {
-            let seen = seen(file)?;
-            if seen.id != found.id {
+            let object = stat(file)?;
+            if object.id != found.id {
                 return Err(moved(name));
             }
-            seen
+            object
         }
         None => found,
     };
-    let stored = settle(dir, name, handle.as_ref().map(|_| seen.id), &vnode_name)?;
+    let stored = settle(dir, name, handle.as_ref().map(|_| object.id), &vnode_name)?;
     let step = Step {
         name: stored,
-        id: seen.id,
-        kind: seen.stat.kind,
+        id: object.id,
+        kind: object.stat.kind,
     };
     Ok(Child {
         handle,
         step,
-        stat: seen.stat,
+        stat: object.stat,
         info: DirInfo,
     })
 }
@@ -185,7 +192,7 @@ fn stored_entry(dir: &File, id: ObjectId, name: &EntryName) -> io::Result<EntryN
             continue;
         }
         match lookup(dir, entry.as_os_str()) {
-            Ok((seen, _)) if seen.id == id => reaching.push(entry),
+            Ok((object, _)) if object.id == id => reaching.push(entry),
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(cannot(e)),
@@ -305,7 +312,7 @@ const fn wanted(common: u32, file: u32) -> libc::attrlist {
 
 /// What the entry `name` of `dir` is, and the name the vnode gave, by one
 /// lookup that follows nothing.
-fn lookup(dir: &File, name: &OsStr) -> io::Result<(Seen, OsString)> {
+fn lookup(dir: &File, name: &OsStr) -> io::Result<(ObjectStat, OsString)> {
     let mut list = wanted(
         libc::ATTR_CMN_RETURNED_ATTRS
             | libc::ATTR_CMN_NAME
@@ -343,7 +350,7 @@ fn lookup(dir: &File, name: &OsStr) -> io::Result<(Seen, OsString)> {
 /// A lookup's answer, read by the set of attributes it returned: an attribute
 /// a volume lacks is absent from the set and the buffer.  The name, identity,
 /// kind and mode are required, the timestamps are not.
-pub(super) fn parse_lookup(buf: &[u8]) -> io::Result<(Seen, OsString)> {
+pub(super) fn parse_lookup(buf: &[u8]) -> io::Result<(ObjectStat, OsString)> {
     const REQUIRED: u32 = libc::ATTR_CMN_NAME
         | libc::ATTR_CMN_DEVID
         | libc::ATTR_CMN_OBJTYPE
@@ -385,7 +392,7 @@ pub(super) fn parse_lookup(buf: &[u8]) -> io::Result<(Seen, OsString)> {
     } else {
         0
     };
-    let seen = Seen {
+    let object = ObjectStat {
         id: ObjectId {
             dev: u64::from(dev),
             ino,
@@ -400,11 +407,11 @@ pub(super) fn parse_lookup(buf: &[u8]) -> io::Result<(Seen, OsString)> {
             mode,
         },
     };
-    Ok((seen, name))
+    Ok((object, name))
 }
 
 /// What `f` is, by `fstat` of the descriptor itself.
-pub(super) fn seen(f: &File) -> io::Result<Seen> {
+pub(super) fn stat(f: &File) -> io::Result<ObjectStat> {
     let st = rustix::fs::fstat(f)?;
     let kind = match FileType::from_raw_mode(st.st_mode) {
         FileType::Symlink => Kind::Symlink,
@@ -413,7 +420,7 @@ pub(super) fn seen(f: &File) -> io::Result<Seen> {
         _ => Kind::Other,
     };
     let mode = u32::from(st.st_mode) & 0o7777;
-    Ok(Seen {
+    Ok(ObjectStat {
         id: ObjectId::from(&st),
         stat: Stat {
             kind,
@@ -428,8 +435,8 @@ pub(super) fn seen(f: &File) -> io::Result<Seen> {
 }
 
 /// What the entry `name` of `dir` is, not followed.
-pub(super) fn seen_at(dir: &File, name: &OsStr) -> io::Result<Seen> {
-    lookup(dir, name).map(|(seen, _)| seen)
+pub(super) fn stat_at(dir: &File, name: &OsStr) -> io::Result<ObjectStat> {
+    lookup(dir, name).map(|(object, _)| object)
 }
 
 /// A link's target, read through the descriptor that opened it.
@@ -502,7 +509,7 @@ pub(super) fn open_special(
     access: Access,
 ) -> io::Result<File> {
     let file = reopen(dir, name, id, oflags(access))?;
-    if seen(&file)?.stat.kind != Kind::Other {
+    if stat(&file)?.stat.kind != Kind::Other {
         return Err(moved(name));
     }
     Ok(file)

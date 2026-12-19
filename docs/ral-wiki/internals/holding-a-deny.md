@@ -1,33 +1,33 @@
 ---
-verified_at_commit: a31af0f9
-verified_at_date: 2026-12-18
-anchors: [pinned_dirs, DenyMask::of, Binds::open, Binds::names, Layer, Shown::of, Excluded::positions, Hold::rehold, Trace::held, build_profile, carve]
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
+anchors: [pinned_dirs, DenyMask::of, Binds::open, Binds::names, Layer, Shown::of, Excluded::positions, ExclusionEvidence::rehold, Trace::held, build_profile, carve]
 ---
 
 # Holding a deny
 
-**A deny must survive the filesystem moving around it: every enforcer freezes the deny's ancestors within a write prefix, and on Linux a deny of a name absent at render is held by ral's guard alone.** A kernel enforcer places a deny at names, but a confined child can rename a directory above the denied object and carry its bytes to a name nothing covers. This is the deny half of [[internals/capability-enforcement|capability-enforcement]].
+**A deny must survive the filesystem moving around it: every enforcer pins the deny's ancestors within a write prefix, and on Linux a deny of a name absent at render is held by ral's guard alone.** A kernel enforcer places a deny at names, but a confined child can rename a directory above the denied object and carry its bytes to a name nothing covers. This is the deny half of [[internals/capability-enforcement|capability-enforcement]].
 
 ## The threat is an ancestor
 
 **The denied entry is safe; its parent is not.** Writing, unlinking or hard-linking the entry is refused, but an ancestor lies outside the deny and inside the write prefix's allowance.
 
 - **`pinned_dirs`** names every proper ancestor within a write prefix, the prefix's root included, of every position a deny holds: its name's, its link target's, and, where the grant holds the object, where that object is now (`Excluded::positions`). Each is rendered under every spelling the kernel may present.
-- **`Hold::rehold` reacquires the held spine infallibly.** Across a wire or from `Recipe`, a `Hold` arrives unheld, carrying its `Trace` (`root`, `steps` with `ObjectId`s, and any missing `tail`). On Unix, when no live descriptor already matches `trace.last_id()`, `Hold::rehold` walks `Trace::held()` — the path of the deepest directory or leaf the original walk held (`root` plus `steps`, omitting `tail`) — with `Mode::NoFollow`, `OnMissing::Stop` and `Links::Refuse`, keeping the descriptor only if the walk reaches `trace.held()` with `leaf_id() == Some(trace.last_id())`. Thus an absent-at-birth exclusion (`/work/d/.env`) reacquires `d`'s directory fd even after `.env` is created, a spliced ancestor symlink cannot spoof position identity, and an atomically replaced excluded leaf (such as an updated `credentials.json` or rebuilt binary) stays unheld without failing boot or replacement ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
-- **Only a pinned directory's name in its parent is frozen**; its entries stay changeable. The cost: a grant that writes a repo and denies `.git/config` also refuses `mv .git .git.bak`.
-- **A Linux mask alone does not suffice.** A mount follows its dentry, so a rename carries the mask along within one envelope; but every launch renders its masks afresh at the deny's name, so the next launch, and ral's own reads under a later grant, would find nothing there and mask nothing. The pin also closes a race: a concurrent command cannot swap a mountpoint for a symlink between planning and mount.
+- **`ExclusionEvidence::rehold` reacquires the held spine infallibly.** Across a wire or from `FreshSession`, an `ExclusionEvidence` arrives unheld, carrying its `Trace` (`root`, `steps` with `ObjectId`s, and any missing `tail`). On Unix, when no live descriptor already matches `trace.last_id()`, `ExclusionEvidence::rehold` walks `Trace::held()` — the path of the deepest directory or leaf the original walk held (`root` plus `steps`, omitting `tail`) — with `Mode::NoFollow`, `OnMissing::Stop` and `Links::Refuse`, keeping the descriptor only if the walk reaches `trace.held()` with `leaf_id() == Some(trace.last_id())`. Thus an absent-at-birth exclusion (`/work/d/.env`) reacquires `d`'s directory fd even after `.env` is created, a spliced ancestor symlink cannot spoof position identity, and an atomically replaced excluded leaf (such as an updated `credentials.json` or rebuilt binary) stays unheld without failing boot or replacement ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
+- **A pin protects the directory's entry in its parent**; the directory's own entries stay changeable. The cost: a grant that writes a repo and denies `.git/config` also refuses `mv .git .git.bak`.
+- **A Linux mask alone does not suffice.** A mount follows its dentry, so a rename carries the mask along within one mount namespace; but every launch renders its masks afresh at the deny's name, so the next launch, and ral's own reads under a later grant, would find nothing there and mask nothing. The pin also closes a race: a concurrent command cannot swap a mountpoint for a symlink between planning and mount.
 
 The rule is [[invariants/a-denys-ancestors-cannot-move|a-denys-ancestors-cannot-move]].
 
-## Each platform freezes the spine
+## How each platform pins the spine
 
 - **macOS** emits `(deny file-write-unlink (literal "<dir>"))` per pinned directory, after the write prefix's allow, since Seatbelt's last match wins; `literal`, not `subpath`, leaves the entries changeable ([[internals/seatbelt-profile|seatbelt-profile]]).
 - **Linux** binds each pinned directory, writable, onto its own name (`Layer::Spine`). A mountpoint cannot be renamed or removed (`EBUSY`), at every name a bind shows it; its entries stay writable.
-  - **Order.** The spine follows the shown binds and precedes `/proc`, `/dev` and every mask: a bind shows the host's tree, which holds none of the envelope's mounts, so a pin of `p` laid after the mask at `p/secret` would show the secret. A parent is pinned before its children.
+  - **Order.** The spine follows the shown binds and precedes `/proc`, `/dev` and every mask: a bind shows the host's tree, which holds none of the sandbox's mounts, so a pin of `p` laid after the mask at `p/secret` would show the secret. A parent is pinned before its children.
   - **An absent pinned name gets no bind** ([[invariants/a-sandbox-never-creates-a-host-name|a-sandbox-never-creates-a-host-name]]); one that now resolves through a link refuses the launch, since bound it would show the link's target on the spine.
   - **Landlock sees nothing new:** a self-bind adds no inode to a path walk, so `Shown::roots` leaves the pins out.
 - **Windows** grants each directory on the way to an exclusion only its listing, with no `DELETE`, so no confined program renames or removes it; nothing can be created in it either ([[internals/windows-appcontainer|windows-appcontainer]]).
-- **ral's own `mv`, `rm` and `rmdir`** are bundled tools, confined like any program, so the kernel's freeze binds them. The guard has no freeze of its own ([[decisions/261021_one-path|one-path]]): under a grant ral renames only a staged file over a redirect's target and removes only what it made.
+- **ral's own `mv`, `rm` and `rmdir`** are bundled tools, confined like any program, so the kernel's pins bind them. The guard leaves ancestor pinning to the kernel ([[decisions/261021_one-path|one-path]]): under a grant ral renames only a staged file over a redirect's target and removes only what it made.
 
 Exclusions are placed at resolved real paths and judge names, so a denied object renamed or hard-linked under an allowed directory is hidden from ral's readers by identity yet visible to a spawned program: a declared limit ([[design/sandbox-limits|sandbox-limits]], [[design/two-enforcers|two-enforcers]]).
 

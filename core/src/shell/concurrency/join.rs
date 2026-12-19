@@ -8,7 +8,7 @@
 //! a failure, a second `cancel` nothing.  Observations that return data,
 //! [`first_settled`] among them, write nothing and claim nothing.
 
-use super::brood::stop_and_drain;
+use super::group::stop_and_drain;
 use super::handle::{CompletedHandle, HandleInner, Sample};
 use crate::error::Error;
 use crate::fact::{Reason, StateFailure};

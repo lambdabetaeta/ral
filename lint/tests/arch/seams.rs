@@ -119,7 +119,7 @@ fn hosts_do_not_arm_process_lifetimes() {
 
 const HOST_BUILTIN_CRATES: [&str; 2] = ["ral", "exarch"];
 
-const BUILTIN_CTORS: [&str; 3] = ["new", "boundary", "base_frame"];
+const BUILTIN_CTORS: [&str; 3] = ["new", "boundary", "argv"];
 
 const SENTINEL_HOST_BUILTINS: [&str; 7] = [
     "exarch-agents",
@@ -135,7 +135,7 @@ const EXARCH_ENV_PREFIX: &str = "$EXARCH_";
 
 const MAX_CONST_DEPTH: usize = 8;
 
-/// If `path` names `BuiltinEntry::{new, boundary, base_frame}` (bare or
+/// If `path` names `BuiltinEntry::{new, boundary, argv}` (bare or
 /// qualified), return the 1-based line of the constructor identifier.
 fn builtin_entry_ctor_line(path: &syn::Path) -> Option<usize> {
     let mut segs = path.segments.iter().rev();
@@ -337,7 +337,7 @@ impl<'ast> Visit<'ast> for BuiltinExtractor<'ast> {
     }
 }
 
-/// Host builtin names registered by `BuiltinEntry::{new, boundary, base_frame}`
+/// Host builtin names registered by `BuiltinEntry::{new, boundary, argv}`
 /// in `file`, paired with 1-based lines of any call whose name did not resolve
 /// statically.
 fn host_builtins_in_file(file: &syn::File) -> (BTreeSet<String>, Vec<usize>) {
@@ -449,7 +449,7 @@ fn host_builtin_extractor_resolves_literals_cow_and_consts() {
             BuiltinEntry::new(std::borrow::Cow::Borrowed("std-cow"), s, "", b),
             BuiltinEntry::new(alloc::borrow::Cow::Borrowed("alloc-cow"), s, "", b),
             ral_core::builtin::BuiltinEntry::boundary(Cow::Borrowed("boundary-fn"), s, "", b),
-            BuiltinEntry::base_frame(Cow::Borrowed("base-fn"), "", b),
+            BuiltinEntry::argv(Cow::Borrowed("argv-fn"), "", b),
             BuiltinEntry::new(Cow::Borrowed(FROM_STR), s, "", b),
             BuiltinEntry::new(FROM_COW, s, "", b),
         ];
@@ -479,7 +479,7 @@ fn host_builtin_extractor_resolves_literals_cow_and_consts() {
         "std-cow",
         "alloc-cow",
         "boundary-fn",
-        "base-fn",
+        "argv-fn",
         "_const-str",
         "_const-cow",
         "_chained",
@@ -508,7 +508,7 @@ fn host_builtin_extractor_inspects_macro_bodies_and_fails_closed() {
             let a = vec![
                 BuiltinEntry::new("vec-lit", s, "", b),
                 BuiltinEntry::boundary(Cow::Borrowed(FILE_CONST), s, "", b),
-                ral_core::builtin::BuiltinEntry::base_frame(Cow::Borrowed(LOCAL_CONST), "", b),
+                ral_core::builtin::BuiltinEntry::argv(Cow::Borrowed(LOCAL_CONST), "", b),
             ];
             let _ = wrapper!(vec![BuiltinEntry::new(Cow::Borrowed("nested-macro"), s, "", b)]);
             a

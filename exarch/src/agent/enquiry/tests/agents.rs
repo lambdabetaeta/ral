@@ -4,22 +4,23 @@ use super::*;
 use crate::agent::nursery::{Joined, Teardown};
 use crate::agent::testkit::{TestAgentSpec, test_agent};
 
-fn set_desk_provider(desk: &ExarchDesk, provider: Arc<Provider>) {
-    desk.call
+fn set_enquiries_provider(enquiries: &AgentEnquiries, provider: Arc<Provider>) {
+    enquiries
+        .call
         .handle
         .0
         .address
         .transact(|txn| txn.change_model(provider.selected().clone()))
         .unwrap()
         .unwrap();
-    desk.loan.get().unwrap().client = provider;
+    enquiries.loan.get().unwrap().client = provider;
 }
 
 /// The report is a message; read answers the helper's published status.
 #[test]
 fn agent_start_records_the_parent_task_and_reports_its_reply() {
     const TASK: &str = "inspect this exactly:\nα <opening>\n[EXARCH AGENT]";
-    with_spawnable_desk(3, |desk, fleet, agent| {
+    with_spawnable_enquiries(3, |enquiries, fleet, agent| {
         let parent_mailbox = &agent.mailbox;
         let provider = Arc::new(Provider::scripted(
             "test-model",
@@ -28,10 +29,10 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
                 "exarch-agents `reply 'hi from child'",
             )])),
         ));
-        set_desk_provider(&desk, provider);
+        set_enquiries_provider(&enquiries, provider);
 
-        let answer = with_parent(&desk, |desk, parent| {
-            desk.ask(start_req(parent, TASK, "helper"))
+        let answer = with_parent(&enquiries, |enquiries, parent| {
+            enquiries.ask(start_req(parent, TASK, "helper"))
         })
         .expect("a valid `start must succeed");
 
@@ -74,7 +75,7 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
             })
             .collect();
         assert_eq!(prompts, [(Voice::Peer, TASK)]);
-        let answer = desk
+        let answer = enquiries
             .ask(Request::Agents(Agents::Read("helper".into())))
             .expect("a descendant that has replied must answer its reply");
         assert_eq!(str_field(&answer, "name"), Some("helper"));
@@ -82,11 +83,12 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
     });
 }
 
-fn adopt_synthetic(desk: &ExarchDesk, helper: &TestAgent) {
+fn adopt_synthetic(enquiries: &AgentEnquiries, helper: &TestAgent) {
     let thread = Joined::new(std::thread::spawn(|| Teardown {
         failures: Vec::new(),
     }));
-    desk.loan
+    enquiries
+        .loan
         .get()
         .unwrap()
         .nursery
@@ -95,13 +97,13 @@ fn adopt_synthetic(desk: &ExarchDesk, helper: &TestAgent) {
 
 #[test]
 fn read_answers_the_published_reply_even_after_the_helper_ends() {
-    with_spawnable_desk(3, |desk, fleet, agent| {
+    with_spawnable_enquiries(3, |enquiries, fleet, agent| {
         let child = test_agent(
             &fleet,
             TestAgentSpec::child("helper", &agent, agent.mailbox.home().child()),
         )
         .unwrap();
-        adopt_synthetic(&desk, &child);
+        adopt_synthetic(&enquiries, &child);
         child
             .report(ChildStatus::Replied(text("hi from child")))
             .unwrap();
@@ -109,7 +111,7 @@ fn read_answers_the_published_reply_even_after_the_helper_ends() {
             if ended {
                 child.end();
             }
-            let answer = desk
+            let answer = enquiries
                 .ask(Request::Agents(Agents::Read("helper".into())))
                 .unwrap();
             assert_eq!(str_field(&answer, "name"), Some("helper"));
@@ -119,7 +121,7 @@ fn read_answers_the_published_reply_even_after_the_helper_ends() {
         assert!(fleet.registry.resolve("helper").is_none());
         assert_eq!(
             str_field(
-                &desk
+                &enquiries
                     .ask(Request::Agents(Agents::Read("helper".into())))
                     .unwrap(),
                 "reply"
@@ -131,14 +133,14 @@ fn read_answers_the_published_reply_even_after_the_helper_ends() {
 
 #[test]
 fn read_distinguishes_working_failed_stopped_and_unowned_helpers() {
-    with_spawnable_desk(3, |desk, fleet, agent| {
+    with_spawnable_enquiries(3, |enquiries, fleet, agent| {
         let child = test_agent(
             &fleet,
             TestAgentSpec::child("helper", &agent, agent.mailbox.home().child()),
         )
         .unwrap();
         crate::agent::testkit::take_task(&child, &child.mailbox);
-        adopt_synthetic(&desk, &child);
+        adopt_synthetic(&enquiries, &child);
         let grandchild = test_agent(
             &fleet,
             TestAgentSpec::child("grandchild", &child, child.mailbox.home().child()),
@@ -148,12 +150,13 @@ fn read_distinguishes_working_failed_stopped_and_unowned_helpers() {
             .report(ChildStatus::Replied(text("not yours")))
             .unwrap();
         assert!(
-            desk.agent_read("helper".into())
+            enquiries
+                .agent_read("helper".into())
                 .unwrap_err()
                 .describe()
                 .contains("still working")
         );
-        let error = desk.agent_read("grandchild".into()).unwrap_err();
+        let error = enquiries.agent_read("grandchild".into()).unwrap_err();
         assert_eq!(
             error.reason,
             Reason::host(&ExarchFailure::Agent(
@@ -171,7 +174,7 @@ fn read_distinguishes_working_failed_stopped_and_unowned_helpers() {
             )))
             .unwrap();
         assert_eq!(
-            desk.agent_read("helper".into()).unwrap_err().reason,
+            enquiries.agent_read("helper".into()).unwrap_err().reason,
             Reason::host(&ExarchFailure::Agent(
                 crate::failure::AgentFailure::ReplyFailed {
                     name: "helper".into(),
@@ -188,16 +191,17 @@ fn read_distinguishes_working_failed_stopped_and_unowned_helpers() {
             TestAgentSpec::child("silent", &agent, agent.mailbox.home().child()),
         )
         .unwrap();
-        adopt_synthetic(&desk, &silent);
+        adopt_synthetic(&enquiries, &silent);
         silent.end();
         assert!(
-            desk.agent_read("silent".into())
+            enquiries
+                .agent_read("silent".into())
                 .unwrap_err()
                 .describe()
                 .contains("has no reply to read")
         );
         child.report(ChildStatus::Stopped).unwrap();
-        let error = desk.agent_read("helper".into()).unwrap_err();
+        let error = enquiries.agent_read("helper".into()).unwrap_err();
         assert!(error.describe().contains("stopped without a reply to read"));
         assert!(!error.describe().contains("message it to continue"));
         assert!(error.plain().contains("hint: message it to continue"));
@@ -206,20 +210,21 @@ fn read_distinguishes_working_failed_stopped_and_unowned_helpers() {
 
 #[test]
 fn read_refuses_an_old_reply_while_a_follow_up_is_working() {
-    with_spawnable_desk(3, |desk, fleet, agent| {
+    with_spawnable_enquiries(3, |enquiries, fleet, agent| {
         let child = test_agent(
             &fleet,
             TestAgentSpec::child("helper", &agent, agent.mailbox.home().child()),
         )
         .unwrap();
-        adopt_synthetic(&desk, &child);
+        adopt_synthetic(&enquiries, &child);
         child
             .report(ChildStatus::Replied(text("old answer")))
             .unwrap();
-        desk.agent_read("helper".into()).unwrap();
+        enquiries.agent_read("helper".into()).unwrap();
         child.message(&agent, "follow up".into()).unwrap();
         assert!(
-            desk.agent_read("helper".into())
+            enquiries
+                .agent_read("helper".into())
                 .unwrap_err()
                 .describe()
                 .contains("still working")
@@ -232,10 +237,10 @@ fn read_refuses_an_old_reply_while_a_follow_up_is_working() {
 /// touched, so nothing has to ask again to see what the fleet now is.
 #[test]
 fn start_answers_the_fleets_state_not_a_receipt() {
-    with_spawnable_desk(3, |desk, fleet, agent| {
+    with_spawnable_enquiries(3, |enquiries, fleet, agent| {
         let parent_mailbox = &agent.mailbox;
-        set_desk_provider(
-            &desk,
+        set_enquiries_provider(
+            &enquiries,
             Arc::new(Provider::scripted(
                 "test-model",
                 Script::new().then(Reply::tool_calls(vec![ral_call(
@@ -248,15 +253,15 @@ fn start_answers_the_fleets_state_not_a_receipt() {
         // settles out from under the assertion below.
         let sibling = crate::agent::testkit::TestAgentSpec::child(
             "already-there",
-            &desk.call.handle,
+            &enquiries.call.handle,
             agent.mailbox.home().child(),
         );
         let _already_there = crate::agent::testkit::test_agent(&fleet, sibling)
             .expect("a fresh child of a live parent");
 
         let (live, _) = summary_counts(
-            &with_parent(&desk, |desk, parent| {
-                desk.ask(start_req(parent, "go", "helper"))
+            &with_parent(&enquiries, |enquiries, parent| {
+                enquiries.ask(start_req(parent, "go", "helper"))
             })
             .expect("the spawn must succeed"),
         );
@@ -264,7 +269,7 @@ fn start_answers_the_fleets_state_not_a_receipt() {
             live, 2,
             "the spawn counts the fleet's state, the sibling it did not start included"
         );
-        let rows = listed(&desk);
+        let rows = listed(&enquiries);
         let mut names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
         names.sort_unstable();
         assert_eq!(
@@ -296,12 +301,14 @@ fn inherit_is_the_parents_provider_and_a_role_the_bound_one() {
         roles,
         ..crate::agent::fleet::Launch::for_test()
     };
-    with_fleet_desk(3, launch, |desk, _, _agent| {
-        let body = desk.loan.get().unwrap();
+    with_fleet_enquiries(3, launch, |enquiries, _, _agent| {
+        let body = enquiries.loan.get().unwrap();
         let parent = body.client.clone();
-        let inherited = desk.child_provider(&body, &Selection::Inherit).unwrap();
+        let inherited = enquiries
+            .child_provider(&body, &Selection::Inherit)
+            .unwrap();
         assert!(Arc::ptr_eq(&parent, &inherited));
-        let child = desk
+        let child = enquiries
             .child_provider(&body, &Selection::Role("cheap".into()))
             .unwrap();
         assert!(Arc::ptr_eq(&bound, &child));
@@ -323,8 +330,8 @@ fn a_refused_role_never_registers_a_child() {
         (crate::agent::fleet::Launch::for_test(), vec![]),
         (configured, vec!["cheap".into()]),
     ] {
-        with_fleet_desk(3, launch, |desk, _, _agent| {
-            let err = desk
+        with_fleet_enquiries(3, launch, |enquiries, _, _agent| {
+            let err = enquiries
                 .ask(start(
                     crate::boot::test_shell().marshal(&ral_core::SpawnGrant::Inherit),
                     Spec {
@@ -345,7 +352,7 @@ fn a_refused_role_never_registers_a_child() {
             assert_eq!(err.context(), Some("exarch-agents `start"));
             assert_eq!(err.hints(), []);
             assert_eq!(
-                summary(&desk.call.handle, &desk.call.fleet).live,
+                summary(&enquiries.call.handle, &enquiries.call.fleet).live,
                 0,
                 "a refused role must never register a child"
             );
@@ -355,9 +362,9 @@ fn a_refused_role_never_registers_a_child() {
 
 #[test]
 fn agent_start_refuses_at_zero_fuel_with_the_exhaustion_text() {
-    with_spawnable_desk(0, |desk, _fleet, _agent| {
-        let err = with_parent(&desk, |desk, parent| {
-            desk.ask(start_req(parent, "hi", "helper"))
+    with_spawnable_enquiries(0, |enquiries, _fleet, _agent| {
+        let err = with_parent(&enquiries, |enquiries, parent| {
+            enquiries.ask(start_req(parent, "hi", "helper"))
         });
         let err = err.expect_err("zero fuel must refuse");
         assert!(
@@ -376,7 +383,7 @@ fn agent_start_refuses_at_zero_fuel_with_the_exhaustion_text() {
 /// A name collision is refused before child construction.
 #[test]
 fn agent_start_refuses_a_name_already_borne_by_a_live_agent() {
-    with_spawnable_desk(3, |desk, _fleet, _agent| {
+    with_spawnable_enquiries(3, |enquiries, _fleet, _agent| {
         let provider = Arc::new(Provider::scripted(
             "test-model",
             Script::new().then(Reply::tool_calls(vec![ral_call(
@@ -384,15 +391,15 @@ fn agent_start_refuses_a_name_already_borne_by_a_live_agent() {
                 "exarch-agents `reply 'a'",
             )])),
         ));
-        set_desk_provider(&desk, provider);
+        set_enquiries_provider(&enquiries, provider);
 
-        let answer = with_parent(&desk, |desk, parent| {
-            desk.ask(start_req(parent, "go", "helper"))
+        let answer = with_parent(&enquiries, |enquiries, parent| {
+            enquiries.ask(start_req(parent, "go", "helper"))
         });
         assert!(answer.is_ok(), "the first spawn must succeed");
 
-        let err = with_parent(&desk, |desk, parent| {
-            desk.ask(start_req(parent, "go again", "helper"))
+        let err = with_parent(&enquiries, |enquiries, parent| {
+            enquiries.ask(start_req(parent, "go again", "helper"))
         });
         let err = err.expect_err("a second spawn naming a live agent must be refused");
         assert!(
@@ -401,7 +408,7 @@ fn agent_start_refuses_a_name_already_borne_by_a_live_agent() {
             err.describe()
         );
         assert_eq!(
-            summary(&desk.call.handle, &desk.call.fleet).live,
+            summary(&enquiries.call.handle, &enquiries.call.fleet).live,
             1,
             "the second, refused spawn must leave no child behind"
         );
@@ -413,9 +420,9 @@ fn agent_start_refuses_a_name_already_borne_by_a_live_agent() {
 /// or a listener dialled, rather than leaving it all to the enrolment.
 #[test]
 fn agent_start_refuses_a_malformed_name_before_child_construction() {
-    with_spawnable_desk(3, |desk, _fleet, _agent| {
-        let err = with_parent(&desk, |desk, parent| {
-            desk.ask(start_req(parent, "go", "help/er"))
+    with_spawnable_enquiries(3, |enquiries, _fleet, _agent| {
+        let err = with_parent(&enquiries, |enquiries, parent| {
+            enquiries.ask(start_req(parent, "go", "help/er"))
         });
         let err = err.expect_err("a malformed name must be refused");
         assert!(
@@ -424,7 +431,7 @@ fn agent_start_refuses_a_malformed_name_before_child_construction() {
             err.describe()
         );
         assert_eq!(
-            summary(&desk.call.handle, &desk.call.fleet).live,
+            summary(&enquiries.call.handle, &enquiries.call.fleet).live,
             0,
             "a refused spawn leaves no child behind"
         );
@@ -435,7 +442,7 @@ fn agent_start_refuses_a_malformed_name_before_child_construction() {
 /// parent's own is never debited.
 #[test]
 fn fuel_bounds_depth_not_fanout() {
-    with_spawnable_desk(1, |desk, _fleet, agent| {
+    with_spawnable_enquiries(1, |enquiries, _fleet, agent| {
         let parent_mailbox = &agent.mailbox;
         let provider = Arc::new(Provider::scripted(
             "test-model",
@@ -453,11 +460,11 @@ fn fuel_bounds_depth_not_fanout() {
                     "exarch-agents `reply 'c'",
                 )])),
         ));
-        set_desk_provider(&desk, provider);
+        set_enquiries_provider(&enquiries, provider);
 
         for i in 0..3 {
-            let answer = with_parent(&desk, move |desk, parent| {
-                desk.ask(start_req(parent, "go", &format!("t{i}")))
+            let answer = with_parent(&enquiries, move |enquiries, parent| {
+                enquiries.ask(start_req(parent, "go", &format!("t{i}")))
             });
             assert!(
                 answer.is_ok(),
@@ -481,9 +488,9 @@ fn fuel_bounds_depth_not_fanout() {
 /// The spawn site refuses a malformed grant before the host is asked.
 #[test]
 fn child_construction_refuses_a_malformed_grant() {
-    with_spawnable_desk(3, |desk, _fleet, _agent| {
+    with_spawnable_enquiries(3, |enquiries, _fleet, _agent| {
         let (enquired, report) = run_start(
-            &desk,
+            &enquiries,
             r"exarch-agents `start [prompt: #'go'#, name: 'helper', type: `amnemon, grant: `restrict [net: 'yes'], model: `inherit]",
             |_, _| (),
         );
@@ -498,16 +505,19 @@ fn child_construction_refuses_a_malformed_grant() {
                 ran.rendered
             );
         }
-        assert_eq!(summary(&desk.call.handle, &desk.call.fleet).live, 0);
+        assert_eq!(
+            summary(&enquiries.call.handle, &enquiries.call.fleet).live,
+            0
+        );
     });
 }
 
 #[test]
 fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
-    with_fleet_desk(
+    with_fleet_enquiries(
         3,
         crate::agent::fleet::Launch::for_test(),
-        |mut desk, fleet, root| {
+        |mut enquiries, fleet, root| {
             let mid = test_agent(
                 &fleet,
                 TestAgentSpec::child("mid", &root, root.mailbox.home().child()),
@@ -532,20 +542,21 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
                 ),
             )
             .unwrap();
-            desk.call.handle = (*mid).clone();
-            desk.call.home = mid.mailbox.home();
+            enquiries.call.handle = (*mid).clone();
+            enquiries.call.home = mid.mailbox.home();
             assert!(
-                desk.agent_stop("grandchild").is_ok(),
+                enquiries.agent_stop("grandchild").is_ok(),
                 "Stop at rest is harmless"
             );
             assert!(
-                desk.agent_stop("parent")
+                enquiries
+                    .agent_stop("parent")
                     .unwrap_err()
                     .describe()
                     .contains("not a descendant of yours")
             );
-            assert!(desk.agent_stop("sibling").is_err());
-            assert!(desk.agent_stop("mid").is_err());
+            assert!(enquiries.agent_stop("sibling").is_err());
+            assert!(enquiries.agent_stop("mid").is_err());
             grandchild.steer("go".into(), None).unwrap();
             let Next::Take { exchange, .. } = grandchild.mailbox.next(Rest { pending: false })
             else {
@@ -553,7 +564,7 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
             };
             assert!(grandchild.mailbox.begin());
             grandchild.steer("human follow-up".into(), None).unwrap();
-            desk.agent_stop("grandchild").unwrap();
+            enquiries.agent_stop("grandchild").unwrap();
             assert!(exchange.is_cancelled());
             assert_eq!(grandchild.queued(), ["human follow-up"]);
             for helper in [&root, &mid, &sibling, &grandchild, &great_grandchild] {
@@ -563,9 +574,9 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
     );
 }
 
-/// The texts the desk's acts committed to the parent's record, in order.
-fn harness_results(desk: &ExarchDesk) -> Vec<String> {
-    let body = desk.loan.get().unwrap();
+/// The texts the enquiries's acts committed to the parent's record, in order.
+fn harness_results(enquiries: &AgentEnquiries) -> Vec<String> {
+    let body = enquiries.loan.get().unwrap();
     crate::record::read_records(&body.log.dir().path().join(crate::record::RECORD))
         .unwrap()
         .into_iter()
@@ -576,15 +587,15 @@ fn harness_results(desk: &ExarchDesk) -> Vec<String> {
         .collect()
 }
 
-/// A synthetic helper adopted into `desk`'s nursery, whose thread returns
+/// A synthetic helper adopted into `enquiries`'s nursery, whose thread returns
 /// `failures` once its life ends.
 fn adopt_failing(
-    desk: &ExarchDesk,
+    enquiries: &AgentEnquiries,
     helper: TestAgent,
     failures: Vec<String>,
 ) -> crate::agent::AgentHandle {
     let handle = (*helper).clone();
-    desk.loan.get().unwrap().nursery.adopt(
+    enquiries.loan.get().unwrap().nursery.adopt(
         handle.clone(),
         Joined::new(std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -601,10 +612,10 @@ fn adopt_failing(
 
 #[test]
 fn stop_answers_say_what_they_did_or_why_they_refused() {
-    with_fleet_desk(
+    with_fleet_enquiries(
         3,
         crate::agent::fleet::Launch::for_test(),
-        |mut desk, fleet, root| {
+        |mut enquiries, fleet, root| {
             let mid = test_agent(
                 &fleet,
                 TestAgentSpec::child("mid", &root, root.mailbox.home().child()),
@@ -620,10 +631,10 @@ fn stop_answers_say_what_they_did_or_why_they_refused() {
                 TestAgentSpec::child("sibling", &root, root.mailbox.home().child()),
             )
             .unwrap();
-            desk.call.handle = (*mid).clone();
-            desk.call.home = mid.mailbox.home();
+            enquiries.call.handle = (*mid).clone();
+            enquiries.call.home = mid.mailbox.home();
             for refused in ["sibling", "mid"] {
-                let message = desk
+                let message = enquiries
                     .agent_stop(refused)
                     .unwrap_err()
                     .describe()
@@ -634,11 +645,11 @@ fn stop_answers_say_what_they_did_or_why_they_refused() {
                     "{message}"
                 );
             }
-            desk.agent_stop("grandchild").unwrap();
+            enquiries.agent_stop("grandchild").unwrap();
             assert!(grandchild.mailbox.begin());
-            desk.agent_stop("grandchild").unwrap();
+            enquiries.agent_stop("grandchild").unwrap();
             assert_eq!(
-                harness_results(&desk)[2..],
+                harness_results(&enquiries)[2..],
                 [
                     "agent 'grandchild' is at rest",
                     "stopped agent 'grandchild': its current exchange is cancelled; its own helpers work on",
@@ -651,18 +662,19 @@ fn stop_answers_say_what_they_did_or_why_they_refused() {
 
 #[test]
 fn dismiss_propagates_the_helpers_teardown_failures_to_its_parent() {
-    with_spawnable_desk(3, |desk, fleet, root| {
+    with_spawnable_enquiries(3, |enquiries, fleet, root| {
         let helper = test_agent(
             &fleet,
             TestAgentSpec::child("helper", &root, root.mailbox.home().child()),
         )
         .unwrap();
-        let helper = adopt_failing(&desk, helper, vec!["helper's teardown failure".into()]);
-        desk.ask(Request::Agents(Agents::Dismiss("helper".into())))
+        let helper = adopt_failing(&enquiries, helper, vec!["helper's teardown failure".into()]);
+        enquiries
+            .ask(Request::Agents(Agents::Dismiss("helper".into())))
             .unwrap();
-        assert_eq!(harness_results(&desk), ["agent 'helper' dismissed"]);
+        assert_eq!(harness_results(&enquiries), ["agent 'helper' dismissed"]);
         assert_eq!(
-            desk.loan.get().unwrap().failures,
+            enquiries.loan.get().unwrap().failures,
             ["helper's teardown failure"]
         );
         assert!(!helper.is_live());
@@ -672,10 +684,10 @@ fn dismiss_propagates_the_helpers_teardown_failures_to_its_parent() {
 
 #[test]
 fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() {
-    with_fleet_desk(
+    with_fleet_enquiries(
         3,
         crate::agent::fleet::Launch::for_test(),
-        |mut desk, fleet, root| {
+        |mut enquiries, fleet, root| {
             let mid = test_agent(
                 &fleet,
                 TestAgentSpec::child("mid", &root, root.mailbox.home().child()),
@@ -686,23 +698,24 @@ fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() 
                 TestAgentSpec::child("sibling", &root, root.mailbox.home().child()),
             )
             .unwrap();
-            desk.call.handle = (*mid).clone();
-            desk.call.home = mid.mailbox.home();
-            desk.ask(message_req("parent", "hi")).unwrap();
+            enquiries.call.handle = (*mid).clone();
+            enquiries.call.home = mid.mailbox.home();
+            enquiries.ask(message_req("parent", "hi")).unwrap();
             assert!(
-                desk.ask(message_req("mid", "hi"))
+                enquiries
+                    .ask(message_req("mid", "hi"))
                     .unwrap_err()
                     .describe()
                     .contains("is you")
             );
-            let error = desk.ask(message_req("sibling", "hi")).unwrap_err();
+            let error = enquiries.ask(message_req("sibling", "hi")).unwrap_err();
             assert!(
                 error
                     .describe()
                     .contains("rests; only 'parent' can message it now")
             );
             assert!(sibling.mailbox.begin());
-            assert!(desk.ask(message_req("sibling", "hi")).is_ok());
+            assert!(enquiries.ask(message_req("sibling", "hi")).is_ok());
             assert!(
                 matches!(next_input(&sibling.mailbox), Input::Message(message) if message.text == "hi")
             );
@@ -712,9 +725,9 @@ fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() 
 
 #[test]
 fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
-    with_spawnable_desk(3, |desk, fleet, agent| {
-        set_desk_provider(
-            &desk,
+    with_spawnable_enquiries(3, |enquiries, fleet, agent| {
+        set_enquiries_provider(
+            &enquiries,
             Arc::new(Provider::scripted(
                 "test-model",
                 Script::new()
@@ -728,8 +741,8 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
                     )])),
             )),
         );
-        with_parent(&desk, |desk, parent| {
-            desk.ask(start_req(parent, "go", "helper"))
+        with_parent(&enquiries, |enquiries, parent| {
+            enquiries.ask(start_req(parent, "go", "helper"))
         })
         .unwrap();
         assert!(matches!(
@@ -741,16 +754,17 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
         ));
         let old = fleet.registry.resolve("helper").unwrap();
         wait_at_rest(&old);
-        desk.ask(Request::Agents(Agents::Dismiss("helper".into())))
+        enquiries
+            .ask(Request::Agents(Agents::Dismiss("helper".into())))
             .unwrap();
         assert!(!old.is_live());
-        assert!(!desk.loan.get().unwrap().nursery.holds(old.id()));
+        assert!(!enquiries.loan.get().unwrap().nursery.holds(old.id()));
         assert!(
             fleet.registry.resolve("helper").is_none(),
             "dismiss returns only after the name is released"
         );
-        with_parent(&desk, |desk, parent| {
-            desk.ask(start_req(parent, "again", "helper"))
+        with_parent(&enquiries, |enquiries, parent| {
+            enquiries.ask(start_req(parent, "again", "helper"))
         })
         .unwrap();
         let newest = fleet.registry.resolve("helper").unwrap();
@@ -767,7 +781,7 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
         ));
         wait_at_rest(&newest);
         assert_eq!(
-            str_field(&desk.agent_read("helper".into()).unwrap(), "reply"),
+            str_field(&enquiries.agent_read("helper".into()).unwrap(), "reply"),
             Some("two")
         );
     });
@@ -775,19 +789,19 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
 
 #[test]
 fn dismiss_refuses_a_grandchild_and_leaves_both_lives_untouched() {
-    with_spawnable_desk(3, |desk, fleet, root| {
+    with_spawnable_enquiries(3, |enquiries, fleet, root| {
         let child = test_agent(
             &fleet,
             TestAgentSpec::child("helper", &root, root.mailbox.home().child()),
         )
         .unwrap();
-        adopt_synthetic(&desk, &child);
+        adopt_synthetic(&enquiries, &child);
         let grandchild = test_agent(
             &fleet,
             TestAgentSpec::child("grandchild", &child, child.mailbox.home().child()),
         )
         .unwrap();
-        let error = desk
+        let error = enquiries
             .ask(Request::Agents(Agents::Dismiss("grandchild".into())))
             .unwrap_err();
         assert_eq!(
@@ -803,7 +817,7 @@ fn dismiss_refuses_a_grandchild_and_leaves_both_lives_untouched() {
         );
         assert!(child.is_live());
         assert!(grandchild.is_live());
-        assert!(desk.loan.get().unwrap().nursery.holds(child.id()));
+        assert!(enquiries.loan.get().unwrap().nursery.holds(child.id()));
     });
 }
 
@@ -815,7 +829,7 @@ fn surface_then_spawn_observes_the_surface_first() {
     let (tx, rx) = channel();
     let emit = Emitter::new(tx, session.id());
     let _ = session.ral(
-        &ral_core::process::DurableRoot::default().child(),
+        &ral_core::process::SessionScope::default().child(),
         r#"exarch-pins `clear "test-marker"; exarch-agents `start [prompt: #'go'#, name: 't', type: `amnemon, grant: `confined, model: `inherit]"#,
         5,
         &emit,
@@ -853,7 +867,7 @@ fn surface_then_spawn_observes_the_surface_first() {
 #[test]
 fn reply_stages_the_payload_last_write_wins() {
     let (tx, rx) = channel();
-    with_desk(|mut d, _agent| {
+    with_enquiries(|mut d, _agent| {
         d.loan
             .get()
             .unwrap()
@@ -905,14 +919,14 @@ fn reply_stages_the_payload_last_write_wins() {
 
 #[test]
 fn reply_refuses_a_poisoned_mail_cell_without_staging_a_value() {
-    with_desk(|desk, agent| {
+    with_enquiries(|enquiries, agent| {
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let _result = agent.0.address.transact(|_| panic!("poison the mail cell"));
             }))
             .is_err()
         );
-        let error = desk.agent_reply(text("not staged")).unwrap_err();
+        let error = enquiries.agent_reply(text("not staged")).unwrap_err();
         let failure = agent.status().err().unwrap().failure();
         assert_eq!(
             failure,
@@ -927,7 +941,7 @@ fn reply_refuses_a_poisoned_mail_cell_without_staging_a_value() {
                 .plain()
                 .contains("resuming the run rebuilds its state from the log")
         );
-        assert!(desk.loan.get().unwrap().reply.is_none());
+        assert!(enquiries.loan.get().unwrap().reply.is_none());
     });
 }
 
@@ -1034,15 +1048,15 @@ fn agent_read_preserves_causes_refusal_envelopes_and_portable_panic() {
         ChildFailure::Panicked("private lifecycle panic evidence".into()),
         ChildFailure::Refused(WireError::of(&original)),
     ] {
-        with_spawnable_desk(3, |desk, fleet, agent| {
+        with_spawnable_enquiries(3, |enquiries, fleet, agent| {
             let child = test_agent(
                 &fleet,
                 TestAgentSpec::child("helper", &agent, agent.mailbox.home().child()),
             )
             .unwrap();
-            adopt_synthetic(&desk, &child);
+            adopt_synthetic(&enquiries, &child);
             child.report(ChildStatus::Failed(failure.clone())).unwrap();
-            let error = desk.agent_read("helper".into()).unwrap_err();
+            let error = enquiries.agent_read("helper".into()).unwrap_err();
             match failure {
                 ChildFailure::Refused(_) => {
                     assert_eq!(error.reason, original.reason);
@@ -1078,7 +1092,7 @@ fn agent_read_preserves_causes_refusal_envelopes_and_portable_panic() {
 fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() {
     use crate::failure::{AgentFailure, ExarchFailure};
     use ral_core::fact::Reason;
-    with_spawnable_desk(3, |desk, fleet, agent| {
+    with_spawnable_enquiries(3, |enquiries, fleet, agent| {
         let child = crate::agent::Agent::born(
             &fleet,
             crate::agent::build::Parent::Agent(&agent, agent.mailbox.home().child()),
@@ -1091,7 +1105,7 @@ fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() 
         .unwrap();
         let recorder = child.recorder();
         recorder.before_sync(|| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
-        let error = desk
+        let error = enquiries
             .message(Message {
                 to: "helper".into(),
                 text: "admitted once".into(),
@@ -1111,11 +1125,11 @@ fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() 
         );
         assert_eq!(child.handle().0.address.queued_posts().len(), 1);
         assert_eq!(
-            desk.call.acts.borrow().as_slice(),
-            [(DeskAct::Message, Some("helper".into()))]
+            enquiries.call.acts.borrow().as_slice(),
+            [(EnquiryAction::Message, Some("helper".into()))]
         );
         let records = crate::record::read_records(
-            &desk
+            &enquiries
                 .loan
                 .get()
                 .unwrap()

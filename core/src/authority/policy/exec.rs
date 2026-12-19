@@ -18,7 +18,7 @@ use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::DecodeFailure;
 use crate::path::{
-    self, Authority, Depth, Excluded, FrozenPath, Located, MatchedBy, Reading, RealPath, Trace,
+    self, Authority, Depth, Excluded, GrantSpelling, Located, MatchedBy, Reading, RealPath, Trace,
     Unjudged, command_name_key,
 };
 use crate::variant;
@@ -175,7 +175,7 @@ pub(crate) enum ExecAllow {
     /// Entries differing only in `found_as` hold the same subjects, each
     /// holding the other's `own()`, so the meet's nesting obligation holds.
     File {
-        written: FrozenPath,
+        written: GrantSpelling,
         real: RealPath,
         found_as: Option<String>,
     },
@@ -297,8 +297,8 @@ impl std::fmt::Display for ExecDeny {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Key<'a> {
     Name(&'a str),
-    File(&'a FrozenPath),
-    Dir(&'a FrozenPath),
+    File(&'a GrantSpelling),
+    Dir(&'a GrantSpelling),
 }
 
 impl Key<'_> {
@@ -522,7 +522,7 @@ impl ExecRules {
 }
 
 impl super::Axis for ExecRules {
-    /// A fragment that says anything, over the omitted `t`: every program,
+    /// An extension over the omitted `t`: every program,
     /// less its exclusions.
     fn join_top(self) -> Option<Self> {
         (self.0.allows().next().is_some() || self.0.denies().next().is_some())
@@ -579,7 +579,7 @@ pub(crate) fn rules<'a>(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 pub(super) mod tests {
     use super::*;
-    use crate::authority::grant::freeze::Place;
+    use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::name_rules;
     use crate::authority::grant::value::Grant;
     use crate::authority::policy::Evidence;
@@ -599,10 +599,10 @@ pub(super) mod tests {
         access(p).real().clone()
     }
 
-    fn written(p: &str) -> FrozenPath {
+    fn written(p: &str) -> GrantSpelling {
         match p {
-            "/" => FrozenPath::root(),
-            _ => FrozenPath::from_surface(&Tree::nowhere().at(p)),
+            "/" => GrantSpelling::root(),
+            _ => GrantSpelling::from_surface(&Tree::nowhere().at(p)),
         }
     }
 
@@ -1044,7 +1044,7 @@ pub(super) mod tests {
                 .collect();
             let kernel = rules.for_kernel().with_support(&support);
             let supported = support.iter().map(|real| ExecAllow::File {
-                written: FrozenPath::from_surface(utf8(real.as_path()).unwrap()),
+                written: GrantSpelling::from_surface(utf8(real.as_path()).unwrap()),
                 real: real.clone(),
                 found_as: None,
             });
@@ -1122,8 +1122,8 @@ pub(super) mod tests {
         (tmp, root)
     }
 
-    fn spelled(path: &Path) -> Place {
-        Place::from(&FrozenPath::from_surface(utf8(path).unwrap()))
+    fn spelled(path: &Path) -> WrittenPath {
+        WrittenPath::from(&GrantSpelling::from_surface(utf8(path).unwrap()))
     }
 
     fn at(path: &Path) -> RealPath {
@@ -1134,7 +1134,7 @@ pub(super) mod tests {
     /// exec axis makes, never what a grant decodes to.
     #[test]
     fn a_grant_resolves_both_sets_and_spells_no_any() {
-        let key = Target::Dir(Place::from(&written("/d")));
+        let key = Target::Dir(WrittenPath::from(&written("/d")));
         let rules = granting([key.clone()], [key]);
         assert_eq!(
             rules
@@ -1233,7 +1233,7 @@ pub(super) mod tests {
         let Some(ExecDeny::Dir(held)) = denied.0.denies().next() else {
             panic!("a directory exclusion: {denied:?}");
         };
-        let holds: Vec<_> = (held.real.holds())
+        let holds: Vec<_> = (held.real.evidence())
             .map(|hold| hold.trace().real().as_path())
             .collect();
         assert_eq!(holds, [blocked.as_path(), tools.as_path()]);
@@ -1306,7 +1306,7 @@ pub(super) mod tests {
     /// exclusion of it excludes every path.
     #[test]
     fn a_root_file_key_is_refused() {
-        let key = || Target::File(Place::from(&FrozenPath::root()));
+        let key = || Target::File(WrittenPath::from(&GrantSpelling::root()));
         for (grant, wording) in [
             (
                 ExecTable {

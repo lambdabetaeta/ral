@@ -106,7 +106,7 @@ pub(in crate::tui) fn ctx() -> CommandCtx<'static> {
         std::sync::LazyLock::new(|| SessionInfo {
             system_size: 0,
             system_files: &[],
-            base: "",
+            profile: "",
             extend: None,
             restrict_files: &[],
             cwd: &CWD,
@@ -149,7 +149,7 @@ fn recording_failure_with_independent_root(poison: bool) {
     use crate::bus::FleetBus;
     use crate::provider::scripted::{Reply, Script};
     use crate::record::Memory;
-    use ral_core::process::DurableRoot;
+    use ral_core::process::SessionScope;
 
     let root = trunk(false);
     let id = root.id();
@@ -243,7 +243,7 @@ fn recording_failure_with_independent_root(poison: bool) {
     set_provider(&mut other, provider);
     assert!(matches!(
         other.deliberate(
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             Prompt::human("independent work".into()),
             &bus.emitter(other.id())
         ),
@@ -265,7 +265,7 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
     use crate::bus::{FleetBus, Input, Next};
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{ChildStatus, Display};
-    use ral_core::process::DurableRoot;
+    use ral_core::process::SessionScope;
     use ral_core::test_helper::eventually;
 
     for poison in [false, true] {
@@ -411,7 +411,7 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
         set_provider(&mut parent, provider);
         assert!(matches!(
             parent.deliberate(
-                &DurableRoot::default().child(),
+                &SessionScope::default().child(),
                 Prompt::human("independent work".into()),
                 &bus.emitter(parent.id())
             ),

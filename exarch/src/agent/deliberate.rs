@@ -68,7 +68,7 @@ impl Agent {
         if self.live_engine().is_none() {
             return self.halted();
         }
-        if let Some(notice) = self.replace_severed()? {
+        if let Some(notice) = self.replace_disconnected_engine()? {
             self.body
                 .log
                 .append_steering(notice, Voice::Harness, None)?;
@@ -302,7 +302,7 @@ impl Agent {
         let climbed = self.climbed()?;
         // After the gauges, whose probes may meet the loss.
         let steering: Vec<_> = self
-            .replace_severed()?
+            .replace_disconnected_engine()?
             .into_iter()
             .chain(self.tell(climbed))
             .collect();
@@ -314,12 +314,12 @@ impl Agent {
         Ok(ControlFlow::Continue(()))
     }
 
-    /// Replace an engine found severed at rest: the model's notice of it.
+    /// Replace an engine found disconnected at rest: the model's notice of it.
     ///
     /// # Errors
-    /// The severance, where the agent has ended instead.
-    fn replace_severed(&mut self) -> Result<Option<String>, Fault> {
-        let Some(cause) = self.live_engine().and_then(Engine::severed) else {
+    /// The disconnect cause, where the agent has ended instead.
+    fn replace_disconnected_engine(&mut self) -> Result<Option<String>, Fault> {
+        let Some(cause) = self.live_engine().and_then(Engine::disconnect_cause) else {
             return Ok(None);
         };
         self.replace_engine(cause.clone())?;
@@ -445,7 +445,7 @@ impl Agent {
     /// A cancellation's `Forensic::Cancelled` comes from `quiesce` itself; the
     /// view fold draws it.
     fn halted(&mut self) -> Result<Outcome, Fault> {
-        if let EngineState::Lost(Loss::Severed(lost)) = &self.state {
+        if let EngineState::Lost(Loss::Disconnected(lost)) = &self.state {
             return Err(lost.clone().into());
         }
         self.body.log.quiesce(QuiesceReason::Cancelled)?;
@@ -456,7 +456,7 @@ impl Agent {
     /// or an interruption.
     fn unrun(&self) -> String {
         match &self.state {
-            EngineState::Lost(Loss::Severed(lost)) => {
+            EngineState::Lost(Loss::Disconnected(lost)) => {
                 EngineLost::running(lost, self.run_dir()).to_string()
             }
             EngineState::Lost(Loss::Uncertified)

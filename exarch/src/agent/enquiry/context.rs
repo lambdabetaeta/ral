@@ -1,4 +1,4 @@
-//! The context family of the desk.
+//! The context family of the enquiries.
 
 use crate::enquiry::{Evict, Note, Survey};
 use crate::failure::{ContextFailure, ExarchFailure};
@@ -7,9 +7,9 @@ use crate::record::{AgentLog, EditAuthority, Uncommitted};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
-use ral_core::shell::runtime::no_desk;
+use ral_core::shell::runtime::no_enquiry_handler;
 
-use super::{DeskAct, ExarchDesk};
+use super::{AgentEnquiries, EnquiryAction};
 
 #[derive(Clone, Copy)]
 pub(super) enum TranscriptOp {
@@ -41,9 +41,9 @@ impl TranscriptOp {
     }
 }
 
-impl ExarchDesk {
+impl AgentEnquiries {
     pub(super) fn context_survey(&self) -> Result<ContextSurvey, Error> {
-        let body = self.loan.get().ok_or_else(no_desk)?;
+        let body = self.loan.get().ok_or_else(no_enquiry_handler)?;
         Ok(body.log.context().context_survey())
     }
 
@@ -55,7 +55,7 @@ impl ExarchDesk {
         read: impl FnOnce(P) -> Result<FOValue, ContextFailure>,
     ) -> Result<FOValue, Error> {
         let located = {
-            let mut body = self.loan.get().ok_or_else(no_desk)?;
+            let mut body = self.loan.get().ok_or_else(no_enquiry_handler)?;
             locate(&mut body.log)
         };
         located.and_then(read).map_err(|cause| {
@@ -75,7 +75,7 @@ impl ExarchDesk {
             note: Note(note),
         }: Evict,
     ) -> Result<FOValue, Error> {
-        let mut body = self.loan.get().ok_or_else(no_desk)?;
+        let mut body = self.loan.get().ok_or_else(no_enquiry_handler)?;
         let payload = format!("note {note}");
         let evicted = body
             .log
@@ -94,7 +94,7 @@ impl ExarchDesk {
             });
         self.call.commit_act(
             &body,
-            DeskAct::ContextEvict,
+            EnquiryAction::ContextEvict,
             Some(&span.to_string()),
             payload,
             evicted.is_err(),

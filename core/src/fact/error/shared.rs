@@ -90,41 +90,41 @@ impl fmt::Display for CountRule {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DataStep {
+pub enum Projection {
     Field(String),
     Index(Count),
     Payload(String),
 }
-variant!(DataStep { Field(String): "field", Index(Count): "index", Payload(String): "payload" });
+variant!(Projection { Field(String): "field", Index(Count): "index", Payload(String): "payload" });
 
-/// A cause with the data path to where it arose, outermost step first.
+/// A cause with the data path to where it arose, outermost projection first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Located<C> {
-    pub path: Vec<DataStep>,
+    pub path: Vec<Projection>,
     pub cause: C,
 }
 
 impl<C> Located<C> {
-    /// Prepend a step: the failure arose inside it.
+    /// Prepend the projection under which this failure arose.
     #[must_use]
-    pub fn at(mut self, step: DataStep) -> Self {
-        self.path.insert(0, step);
+    pub fn at(mut self, projection: Projection) -> Self {
+        self.path.insert(0, projection);
         self
     }
 
     #[must_use]
     pub fn field(self, key: impl Into<String>) -> Self {
-        self.at(DataStep::Field(key.into()))
+        self.at(Projection::Field(key.into()))
     }
 
     #[must_use]
     pub fn index(self, index: Count) -> Self {
-        self.at(DataStep::Index(index))
+        self.at(Projection::Index(index))
     }
 
     #[must_use]
     pub fn payload(self, tag: impl Into<String>) -> Self {
-        self.at(DataStep::Payload(tag.into()))
+        self.at(Projection::Payload(tag.into()))
     }
 
     #[must_use]
@@ -138,12 +138,12 @@ impl<C> Located<C> {
 
 record!(<C: Datum> Located<C> { path: "path", cause: "cause" });
 
-pub(super) fn write_path(path: &[DataStep], f: &mut impl fmt::Write) -> fmt::Result {
-    for step in path {
-        match step {
-            DataStep::Field(key) => write!(f, "field {key:?}: ")?,
-            DataStep::Index(index) => write!(f, "element {index}: ")?,
-            DataStep::Payload(tag) => write!(f, "tag {tag:?}: ")?,
+pub(super) fn write_path(path: &[Projection], f: &mut impl fmt::Write) -> fmt::Result {
+    for projection in path {
+        match projection {
+            Projection::Field(key) => write!(f, "field {key:?}: ")?,
+            Projection::Index(index) => write!(f, "element {index}: ")?,
+            Projection::Payload(tag) => write!(f, "tag {tag:?}: ")?,
         }
     }
     Ok(())
@@ -710,7 +710,7 @@ mod tests {
         ] {
             let got = Count::from(preview.len());
             let failure = TextPreview::decode(&encoded(preview, truncated)).unwrap_err();
-            assert_eq!(failure.path, [DataStep::Field("preview".into())]);
+            assert_eq!(failure.path, [Projection::Field("preview".into())]);
             assert_eq!(*failure.cause, DecodeCause::Length { expected, got });
         }
     }

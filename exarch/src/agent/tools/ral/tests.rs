@@ -60,7 +60,7 @@ fn dispatch_stages_a_reply_through_the_loan_and_returns_the_body() {
             "command": "exarch-agents `reply 'loaned'", "description": "Stage the answer.",
         }),
         &mut session,
-        &ral_core::process::DurableRoot::default().child(),
+        &ral_core::process::SessionScope::default().child(),
         &emit,
     );
     assert_eq!(result.id, "reply");

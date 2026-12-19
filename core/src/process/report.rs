@@ -58,8 +58,8 @@ impl Record {
                         },
                     ));
                 }
-                let len =
-                    u16::try_from(bytes.len()).expect("the overflow refusal fits the envelope");
+                let len = u16::try_from(bytes.len())
+                    .expect("the overflow refusal fits the report record");
                 [&[REFUSED][..], &len.to_ne_bytes(), &bytes].concat()
             }
             Self::Unstarted(errno) => [&[UNSTARTED][..], &errno.to_ne_bytes()].concat(),
@@ -175,21 +175,18 @@ impl Report {
 
     /// Our writer goes once the child holds its own: EOF then means every
     /// copy in the child's tree is closed.
-    pub(crate) fn forked(self) -> Testimony {
+    pub(crate) fn forked(self) -> ReportReader {
         drop(self.writer);
-        Testimony(self.reader)
+        ReportReader(self.reader)
     }
 }
 
 /// The report's read end, the parent's only end once the child is forked.
-pub(crate) struct Testimony(UnixStream);
+pub(crate) struct ReportReader(UnixStream);
 
-impl Testimony {
-    /// The trampoline's first word: `Ok` once its program runs.  On macOS
-    /// EOF says so, the writer being close-on-exec; on Linux it is an
-    /// envelope gone before its trampoline spoke, which `vanished` words.
-    /// A stop on `scope` ends the wait: a Linux program can stop its
-    /// supervisor before it says `started`.
+impl ReportReader {
+    /// On macOS, close-on-exec EOF confirms startup; on Linux, startup
+    /// requires an explicit `Started` record.
     pub(crate) fn first(
         &mut self,
         scope: &Scope,
@@ -303,33 +300,29 @@ impl Testimony {
         Record::read(&mut self.0).map(|record| record.map(|record| (record, None)))
     }
 
-    /// The program's end as its supervisor told it, else `envelope`, bwrap's
-    /// own: a `128 + n` there with nothing told is the supervisor's death by
-    /// `n`, and nothing else exits so silently.  bwrap is reaped only after
-    /// its supervisor, so what is buffered then is all that was ever told: a
-    /// writer still open is a stray copy a concurrent fork took before its
-    /// `execve`, which never writes.  So the buffer is read as final, without
-    /// waiting, on the reaper's thread.
+    /// bwrap is reaped after its supervisor, so all report bytes are already
+    /// buffered. Without a report, exit `128 + n` denotes the supervisor's
+    /// death by signal `n`.
     #[cfg(target_os = "linux")]
-    pub(crate) fn amend(mut self, envelope: super::WaitOutcome) -> super::WaitOutcome {
+    pub(crate) fn amend(mut self, wrapper_outcome: super::WaitOutcome) -> super::WaitOutcome {
         use super::{Signal, WaitOutcome};
-        let mut told = Vec::new();
+        let mut bytes = Vec::new();
         let drained = self
             .0
             .set_nonblocking(true)
-            .and_then(|()| self.0.read_to_end(&mut told));
+            .and_then(|()| self.0.read_to_end(&mut bytes));
         if drained.is_err_and(|e| e.kind() != io::ErrorKind::WouldBlock) {
-            return envelope;
+            return wrapper_outcome;
         }
-        match Record::read(&mut told.as_slice()) {
+        match Record::read(&mut bytes.as_slice()) {
             Ok(Some(Record::Ended(status))) => WaitOutcome::from_exit_status(status),
-            Ok(None) => match envelope {
+            Ok(None) => match wrapper_outcome {
                 WaitOutcome::Exited(code) => {
-                    Signal::of_status(code).map_or(envelope, WaitOutcome::Signaled)
+                    Signal::of_status(code).map_or(wrapper_outcome, WaitOutcome::Signaled)
                 }
                 signaled @ WaitOutcome::Signaled(_) => signaled,
             },
-            _ => envelope,
+            _ => wrapper_outcome,
         }
     }
 }
@@ -342,9 +335,9 @@ pub(crate) fn is_socket(fd: BorrowedFd<'_>) -> io::Result<bool> {
 
 /// The trampoline's end of the report socket, before its program runs.  A
 /// write that fails finds the parent gone, and so nobody to tell.
-pub(crate) struct Witness(UnixStream);
+pub(crate) struct StartupReporter(UnixStream);
 
-impl Witness {
+impl StartupReporter {
     /// `fd`, if it is a socket: no other file is ral's report.
     pub(crate) fn new(fd: OwnedFd) -> Option<Self> {
         is_socket(fd.as_fd())
@@ -410,18 +403,18 @@ impl Witness {
 
     /// The program runs: all that is left to tell is how it ends.
     #[cfg(target_os = "linux")]
-    pub(crate) fn started(mut self) -> Running {
+    pub(crate) fn started(mut self) -> ExitReporter {
         self.say(Record::Started);
-        Running(self)
+        ExitReporter(self)
     }
 }
 
 /// Linux: the report once its program runs.
 #[cfg(target_os = "linux")]
-pub(crate) struct Running(Witness);
+pub(crate) struct ExitReporter(StartupReporter);
 
 #[cfg(target_os = "linux")]
-impl Running {
+impl ExitReporter {
     pub(crate) fn ended(mut self, status: ExitStatus) {
         self.0.say(Record::Ended(status));
     }
@@ -465,15 +458,15 @@ mod tests {
     /// report open and silent: the scope's stop ends the wait.
     #[test]
     fn a_stop_ends_the_wait_on_an_open_silent_report() {
-        use crate::process::{CancelCause, DurableRoot, POLL_SLICE};
+        use crate::process::{CancelCause, POLL_SLICE, SessionScope};
         let (reader, _writer) = crate::process::cloexec_socketpair().expect("socketpair");
-        let scope = DurableRoot::default().child();
+        let scope = SessionScope::default().child();
         let stopper = scope.clone();
         let stop = std::thread::spawn(move || {
             std::thread::sleep(3 * POLL_SLICE);
             stopper.cancel(CancelCause::Interrupted);
         });
-        let heard = Testimony(reader).first(&scope, || {
+        let heard = ReportReader(reader).first(&scope, || {
             panic!("a report whose writer is open has not vanished")
         });
         stop.join().expect("the stopper");
@@ -486,7 +479,7 @@ mod tests {
     /// `record`'s bytes, sent with `fds` riding the tag, and the writer,
     /// held open so that nothing reads as EOF.
     #[cfg(target_os = "linux")]
-    fn said(record: Record, fds: &[BorrowedFd<'_>]) -> (Testimony, UnixStream) {
+    fn said(record: Record, fds: &[BorrowedFd<'_>]) -> (ReportReader, UnixStream) {
         use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
         let (reader, writer) = crate::process::cloexec_socketpair().expect("socketpair");
         let mut space = vec![MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(fds.len()))];
@@ -501,7 +494,7 @@ mod tests {
             SendFlags::empty(),
         )
         .expect("the record is sent");
-        (Testimony(reader), writer)
+        (ReportReader(reader), writer)
     }
 
     #[cfg(target_os = "linux")]
@@ -524,7 +517,7 @@ mod tests {
             DescriptorOnRecord, ExcessDescriptors, MissingDescriptor, StartedBeforeGroup,
             Truncated, Unawaited,
         };
-        let scope = crate::process::DurableRoot::default().child();
+        let scope = crate::process::SessionScope::default().child();
         let (input, output) = crate::process::cloexec_pipe().expect("pipe");
         let one = [input.as_fd()];
         let two = [input.as_fd(), output.as_fd()];
@@ -537,16 +530,16 @@ mod tests {
             (Record::Started, &[][..], StartedBeforeGroup),
         ] {
             let shown = format!("{record:?}");
-            let (mut testimony, _writer) = said(record, fds);
+            let (mut reader, _writer) = said(record, fds);
             assert_eq!(
-                refusal(testimony.group(&scope, unheard)),
+                refusal(reader.group(&scope, unheard)),
                 handshake(why),
                 "{shown} with {} descriptors",
                 fds.len()
             );
         }
-        let (mut testimony, _writer) = said(Record::Group, &one);
-        let not_a_group = refusal(testimony.group(&scope, unheard));
+        let (mut reader, _writer) = said(Record::Group, &one);
+        let not_a_group = refusal(reader.group(&scope, unheard));
         assert!(
             matches!(
                 &not_a_group,
@@ -556,39 +549,34 @@ mod tests {
             ),
             "{not_a_group:?}"
         );
-        let (mut testimony, _writer) = said(Record::Started, &one);
+        let (mut reader, _writer) = said(Record::Started, &one);
         assert_eq!(
-            refusal(testimony.first(&scope, unheard)),
+            refusal(reader.first(&scope, unheard)),
             handshake(DescriptorOnRecord(STARTED))
         );
-        let (mut testimony, _writer) = said(Record::Group, &[]);
-        assert_eq!(
-            refusal(testimony.first(&scope, unheard)),
-            handshake(Unawaited)
-        );
+        let (mut reader, _writer) = said(Record::Group, &[]);
+        assert_eq!(refusal(reader.first(&scope, unheard)), handshake(Unawaited));
     }
 
-    /// Before its group, a trampoline's refusal is relayed, its envelope's
-    /// end is `vanished`'s to word, and a stop ends the wait.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_wait_for_a_group_ends_as_a_wait_for_a_start_does() {
-        use crate::process::{CancelCause, DurableRoot};
-        let scope = DurableRoot::default().child();
+        use crate::process::{CancelCause, SessionScope};
+        let scope = SessionScope::default().child();
         let why = LaunchFailure::Warrant(crate::fact::WarrantFailure::Magic);
-        let (mut testimony, _writer) = said(Record::Refused(why.clone()), &[]);
-        assert_eq!(refusal(testimony.group(&scope, unheard)), why);
+        let (mut reader, _writer) = said(Record::Refused(why.clone()), &[]);
+        assert_eq!(refusal(reader.group(&scope, unheard)), why);
 
-        let gone = LaunchFailure::BatchImage("the envelope".into());
+        let gone = LaunchFailure::BatchImage("the wrapper".into());
         let (reader, writer) = crate::process::cloexec_socketpair().expect("socketpair");
         drop(writer);
-        let vanished = Testimony(reader).group(&scope, || refused(gone.clone()));
+        let vanished = ReportReader(reader).group(&scope, || refused(gone.clone()));
         assert_eq!(refusal(vanished), gone);
 
         let (reader, _writer) = crate::process::cloexec_socketpair().expect("socketpair");
         scope.cancel(CancelCause::Interrupted);
         assert!(matches!(
-            Testimony(reader).group(&scope, unheard),
+            ReportReader(reader).group(&scope, unheard),
             Err(Unstarted::Stopped(stop)) if stop.cause == CancelCause::Interrupted
         ));
     }
@@ -601,23 +589,23 @@ mod tests {
         crate::isolated!(
             a_trampoline_goes_on_only_once_its_group_is_acknowledged,
             || {
-                let scope = crate::process::DurableRoot::default().child();
+                let scope = crate::process::SessionScope::default().child();
                 for answer in [Some(ACK), Some(b'x'), None] {
                     let (reader, writer) =
                         crate::process::cloexec_socketpair().expect("socketpair");
                     let trampoline = std::thread::spawn(move || {
-                        Witness::new(writer.into())
+                        StartupReporter::new(writer.into())
                             .expect("a socket")
                             .hand_over_group()
                     });
-                    let mut testimony = Testimony(reader);
-                    let group = testimony
+                    let mut reader = ReportReader(reader);
+                    let group = reader
                         .group(&scope, unheard)
                         .unwrap_or_else(|e| panic!("the helper's group is refused: {e:?}"));
                     match answer {
-                        Some(ACK) => testimony.acknowledge(&scope).expect("acknowledged"),
-                        Some(byte) => (&testimony.0).write_all(&[byte]).expect("written"),
-                        None => drop(testimony),
+                        Some(ACK) => reader.acknowledge(&scope).expect("acknowledged"),
+                        Some(byte) => (&reader.0).write_all(&[byte]).expect("written"),
+                        None => drop(reader),
                     }
                     let went_on = trampoline.join().expect("the trampoline");
                     let expected = match answer {
@@ -645,7 +633,7 @@ mod tests {
                     .write_all(&record.into_bytes())
                     .expect("a record is written");
             }
-            (Testimony(reader), writer)
+            (ReportReader(reader), writer)
         };
         let bwrap = WaitOutcome::Exited(128 + libc::SIGKILL);
         let (ended, writer) = told(vec![Record::Ended(ExitStatus::from_raw(3 << 8))]);
@@ -691,7 +679,9 @@ mod tests {
         let (mut reader, writer) = crate::process::cloexec_socketpair().unwrap();
         let expected = failure.clone();
         let sender = std::thread::spawn(move || {
-            Witness::new(writer.into()).unwrap().refused(failure);
+            StartupReporter::new(writer.into())
+                .unwrap()
+                .refused(failure);
         });
         assert_eq!(
             Record::read(&mut reader).unwrap(),

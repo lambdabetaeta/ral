@@ -1,22 +1,21 @@
 //! The rows an engine answers a probe in: data, rendered engine-side, never
 //! a live handle. The vocabulary itself is [`crate::fact::Probe`].
 //!
-//! An answer outside its probe's shape is the engine breaking the protocol,
-//! and severs the carrier that heard it ([`crate::carrier`]).
+//! An answer outside its probe's shape disconnects the transport.
 
-use crate::authority::grant::value::LayerValue;
+use crate::authority::grant::value::ExtendedGrant;
 use crate::authority::policy::{Grant, GrantStack, Resolved};
 use crate::record;
 
 pub use crate::fact::{WorkerRow, WorkerState};
-pub use crate::process::domain::RemnantRow;
+pub use crate::process::domain::RetainedCgroupRow;
 
 /// What `Probe::Grants` answers: each layer a reader needs
-/// ([`Grant::<Resolved>::is_shown`]), oldest first, as its value, and whether the
+/// ([`Grant::<Resolved>::is_shown`]), oldest first, in written form, and whether the
 /// answering host holds a `` gpu: `withheld `` (Windows cannot).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grants {
-    pub layers: Vec<LayerValue>,
+    pub layers: Vec<ExtendedGrant>,
     pub withholds_gpu: bool,
 }
 
@@ -31,7 +30,7 @@ impl Grants {
         Self {
             layers: (stack.layers())
                 .filter(|layer| layer.is_shown())
-                .map(Grant::<Resolved>::value)
+                .map(Grant::<Resolved>::written)
                 .collect(),
             withholds_gpu: crate::authority::sandbox::WITHHOLDS_GPU,
         }
@@ -141,7 +140,7 @@ mod tests {
     /// something.
     #[test]
     fn the_answer_holds_the_layers_a_reader_needs() {
-        use crate::authority::grant::freeze::FreezeCtx;
+        use crate::authority::grant::freeze::GrantResolver;
         use crate::authority::grant::value::{ExecTable, Grant, Target};
         use crate::authority::policy::EditorVerb;
         use strum::VariantArray;
@@ -158,11 +157,12 @@ mod tests {
             }),
             ..Grant::default()
         };
-        let ctx = FreezeCtx::at(EnvVars::new(), crate::test_helper::process_cwd());
-        let runs = Grant::<Resolved>::root().extend(runs.fragment("test", &ctx).unwrap());
+        let resolver = GrantResolver::at(EnvVars::new(), crate::test_helper::process_cwd());
+        let runs =
+            Grant::<Resolved>::root().extend(runs.resolve_extension("test", &resolver).unwrap());
         assert!(!every_verb.is_restrictive() && !runs.is_restrictive());
         let stack = crate::test_helper::stack([every_verb, runs.clone()]);
-        assert_eq!(Grants::of(&stack).layers, [runs.value()]);
+        assert_eq!(Grants::of(&stack).layers, [runs.written()]);
     }
 
     /// A worker row survives its own round trip, whatever its state.

@@ -7,7 +7,7 @@
 //! leased, as the names present at arming never are.
 //!
 //! Deliberately unlocked, unlike the
-//! [`Roster`](crate::shell::concurrency::Roster) beside it on
+//! [`WorkerRegistryHandle`](crate::shell::concurrency::WorkerRegistryHandle) beside it on
 //! [`SessionState`](super::SessionState): every touch arrives through
 //! `&mut Shell` on the one thread driving that `Agent`'s attend loop — slash
 //! commands included, since they reach it as posts handled inside that loop
@@ -776,7 +776,7 @@ mod chokepoint_tests {
     #[test]
     fn stopping_handle_pins_name_until_consumed() {
         use crate::io::Streams;
-        use crate::process::DurableRoot;
+        use crate::process::SessionScope;
         use crate::shell::concurrency::HandleInner;
         use crate::shell::runtime::{End, WorkerId};
 
@@ -784,7 +784,7 @@ mod chokepoint_tests {
         let (handle, permit) = HandleInner::new(
             WorkerId(99),
             "stopping-pin",
-            DurableRoot::default().child(),
+            SessionScope::default().child(),
             Streams::default(),
         );
         handle.claim_and_stop();

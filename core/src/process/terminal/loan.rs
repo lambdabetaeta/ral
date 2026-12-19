@@ -1,8 +1,8 @@
-//! Captured terminal state and the opaque responsibility a launch holds.
+//! Capture and restore terminal state around a launch.
 
 use std::io;
 
-use super::keys::KeyAttribution;
+use super::keys::TerminalCancellation;
 use super::lease::TerminalPermit;
 use crate::process::cancel::{CancelCause, ScopeNode};
 use crate::process::{LeaderGroup, Signal};
@@ -16,12 +16,12 @@ mod sys;
 
 /// State captured before spawn: even a background child can change modes.
 #[derive(Debug)]
-pub(crate) struct PreparedTerminalLoan {
+pub(crate) struct TerminalSnapshot {
     saved: sys::Saved,
     home: ScopeNode,
 }
 
-impl PreparedTerminalLoan {
+impl TerminalSnapshot {
     pub(crate) fn capture(permit: TerminalPermit<'_>) -> Self {
         Self {
             saved: sys::Saved::capture(),
@@ -30,86 +30,82 @@ impl PreparedTerminalLoan {
     }
 
     /// Refusal retains state until any mode-changing child is torn down.
-    pub(crate) fn lend(self, leader: LeaderGroup<'_>) -> Result<TerminalHold, (Self, io::Error)> {
+    pub(crate) fn lend(self, leader: LeaderGroup<'_>) -> Result<TerminalGuard, (Self, io::Error)> {
         match sys::hand_over(leader) {
             Ok(()) => Ok(self.into_lent()),
             Err(error) => Err((self, error)),
         }
     }
 
-    /// An envelope keeps restoration responsibility without a handoff.
+    /// Wrapped payloads can change terminal modes without being foregrounded.
     #[cfg(target_os = "linux")]
-    pub(in crate::process) fn guard(self) -> TerminalHold {
-        TerminalHold(Hold::Guarded(self.saved))
+    pub(in crate::process) fn guard(self) -> TerminalGuard {
+        TerminalGuard(RestoreTerminal::Modes(self.saved))
     }
 
-    /// An isolated collector fixture: no handoff, but drop still restores.
+    /// Simulate a successful foreground transfer in tests.
     #[cfg(test)]
-    pub(crate) fn assumed(self) -> TerminalHold {
+    pub(crate) fn assumed(self) -> TerminalGuard {
         self.into_lent()
     }
 
-    fn into_lent(self) -> TerminalHold {
-        TerminalHold(Hold::Lent {
-            attribution: KeyAttribution::new(self.home),
+    fn into_lent(self) -> TerminalGuard {
+        TerminalGuard(RestoreTerminal::Foreground {
+            cancellation: TerminalCancellation::new(self.home),
             saved: self.saved,
         })
     }
 }
 
-/// What a launch holds of the terminal while its child runs.
 #[derive(Default)]
-pub(crate) struct TerminalHold(Hold);
+pub(crate) struct TerminalGuard(RestoreTerminal);
 
 #[derive(Default)]
-enum Hold {
+enum RestoreTerminal {
     #[default]
-    Unheld,
-    /// Modes restored on drop, nothing handed over, no key heard back.
+    None,
     #[cfg(target_os = "linux")]
-    Guarded(sys::Saved),
-    /// Reported keys are attributed; modes are restored on drop, after the
-    /// last key is heard.
-    Lent {
-        attribution: KeyAttribution,
+    Modes(sys::Saved),
+    Foreground {
+        cancellation: TerminalCancellation,
         saved: sys::Saved,
     },
 }
 
-impl TerminalHold {
+impl TerminalGuard {
     #[cfg(unix)]
     pub(crate) fn hear(&mut self, signal: Signal) {
         match &mut self.0 {
-            Hold::Lent { attribution, .. } => attribution.hear(signal),
-            Hold::Unheld => {}
+            RestoreTerminal::Foreground { cancellation, .. } => cancellation.hear(signal),
+            RestoreTerminal::None => {}
             #[cfg(target_os = "linux")]
-            Hold::Guarded(_) => {}
+            RestoreTerminal::Modes(_) => {}
         }
     }
 
-    pub(crate) fn pressed(&self) -> Option<CancelCause> {
+    pub(crate) fn reported_cause(&self) -> Option<CancelCause> {
         match &self.0 {
-            Hold::Lent { attribution, .. } => attribution.pressed(),
-            Hold::Unheld => None,
+            RestoreTerminal::Foreground { cancellation, .. } => cancellation.reported_cause(),
+            RestoreTerminal::None => None,
             #[cfg(target_os = "linux")]
-            Hold::Guarded(_) => None,
+            RestoreTerminal::Modes(_) => None,
         }
     }
 
     pub(crate) fn reclaim(self, last: Option<Signal>) {
         match self.0 {
-            Hold::Lent {
-                mut attribution,
+            RestoreTerminal::Foreground {
+                mut cancellation,
                 saved,
             } => {
                 if let Some(signal) = last {
-                    attribution.hear(signal);
+                    cancellation.hear(signal);
                 }
                 drop(saved);
             }
-            Hold::Unheld => {}
+            RestoreTerminal::None => {}
             #[cfg(target_os = "linux")]
-            Hold::Guarded(saved) => drop(saved),
+            RestoreTerminal::Modes(saved) => drop(saved),
         }
     }
 }

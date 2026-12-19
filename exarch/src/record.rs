@@ -66,7 +66,7 @@ use crate::card::{Card, Change};
 use crate::failure::HelperFailure;
 use crate::provider::{ProviderError, Tuning, Usage, Via};
 use genai::chat::ChatMessage;
-use ral_core::carrier::Severed;
+use ral_core::carrier::Disconnect;
 use ral_core::data::FOValue;
 use ral_core::own::OwnDir;
 use ral_core::protocol::WireError;
@@ -297,7 +297,7 @@ pub struct Started {
     pub log_dir: PathBuf,
     pub at_unix_ms: u64,
     #[serde(with = "ral_core::data::datum::as_datum")]
-    pub grants: ral_core::protocol::SealedGrants,
+    pub grants: ral_core::protocol::RecordedGrants,
 }
 
 /// The commit that posted an item.
@@ -435,7 +435,7 @@ pub enum ChildFailure {
 }
 
 impl ChildFailure {
-    pub(crate) fn severed(cause: &Severed) -> Self {
+    pub(crate) fn disconnected(cause: &Disconnect) -> Self {
         match cause.connection_failure() {
             Ok(failure) => Self::Cause(HelperFailure::Connection(failure)),
             Err(refused) => Self::Refused(refused.clone()),
@@ -576,13 +576,14 @@ pub enum Forensic {
     /// `/close`: the session is over for good, and a resume skips it.
     /// [`Self::SessionEnded`] is written on every drop and says no such thing.
     SessionClosed,
-    EngineSevered {
+    #[serde(rename = "engine_severed")]
+    EngineDisconnected {
         #[serde(with = "ral_core::data::datum::as_datum")]
-        cause: ral_core::carrier::Severed,
+        cause: ral_core::carrier::Disconnect,
     },
     EngineReplacing {
         #[serde(with = "ral_core::data::datum::as_datum")]
-        cause: ral_core::carrier::Severed,
+        cause: ral_core::carrier::Disconnect,
     },
     /// An engine this agent stopped using ended without certified teardown.
     TeardownFailed {

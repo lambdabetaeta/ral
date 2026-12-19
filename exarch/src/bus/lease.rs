@@ -34,11 +34,11 @@ impl Drop for Lease {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ral_core::process::DurableRoot;
+    use ral_core::process::SessionScope;
 
     #[test]
     fn dropping_an_exchange_cancels_its_node_but_not_its_life_or_siblings() {
-        let home = DurableRoot::default().child();
+        let home = SessionScope::default().child();
         let exchange = Lease::under(&home);
         let sibling = Lease::under(&home);
         let node = exchange.node();
@@ -50,7 +50,7 @@ mod tests {
 
     #[test]
     fn ending_a_life_cancels_existing_and_new_exchange_leases() {
-        let home = DurableRoot::default().child();
+        let home = SessionScope::default().child();
         let exchange = Lease::under(&home);
         home.cancel(CancelCause::Terminated);
         assert_eq!(exchange.cause(), Some(CancelCause::Terminated));
@@ -59,7 +59,7 @@ mod tests {
 
     #[test]
     fn a_stronger_exchange_cause_survives_lease_drop() {
-        let home = DurableRoot::default().child();
+        let home = SessionScope::default().child();
         let exchange = Lease::under(&home);
         let node = exchange.node();
         node.cancel(CancelCause::TimedOut);
@@ -70,7 +70,7 @@ mod tests {
 
     #[test]
     fn unwinding_an_exchange_cancels_the_node_it_published() {
-        let home = DurableRoot::default().child();
+        let home = SessionScope::default().child();
         let mut node = None;
         let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let exchange = Lease::under(&home);

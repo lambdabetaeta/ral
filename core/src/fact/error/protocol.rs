@@ -60,7 +60,8 @@ label!(ProtocolOperation);
 pub enum ProtocolData {
     Request,
     Answer,
-    RecipeConfig,
+    #[strum(serialize = "recipe-config")]
+    HostConfig,
     RecordedGrants,
     Parent,
 }
@@ -72,7 +73,7 @@ pub enum ProtocolFailure {
         front: u32,
         engine: u32,
     },
-    UnknownInstaller(String),
+    UnknownDefinition(String),
     Decode {
         kind: ProtocolData,
         operation: String,
@@ -87,7 +88,7 @@ pub enum ProtocolFailure {
 }
 variant!(ProtocolFailure {
     VersionMismatch { front: "front", engine: "engine" }: "version-mismatch",
-    UnknownInstaller(String): "unknown-installer",
+    UnknownDefinition(String): "unknown-definition",
     Decode { kind: "kind", operation: "operation", cause: "cause" }: "decode",
     Unencodable { operation: "operation", cause: "cause" }: "unencodable",
     ConnectionLostDuringEnquiry: "connection-lost-during-enquiry",
@@ -158,14 +159,13 @@ pub enum Probe {
     CompletionNames,
     /// The entries of a directory.
     PathEntries(String),
-    /// The session's grant stack as data: each layer's value, never a
-    /// position or an identity.
+    /// The written form of each layer in the session's grant stack.
     Grants,
     /// The guest session's adopted commands still running: none outside a
     /// guest engine.
-    Remnants,
-    /// The narrowings pushed above this session's launch ceiling, sealed.
-    GrantStack,
+    RetainedCgroups,
+    /// The restrictions pushed above the session's launch ceiling.
+    RecordedGrants,
 }
 variant!(Probe {
     BindingCount: "binding-count",
@@ -181,8 +181,8 @@ variant!(Probe {
     CompletionNames: "completion-names",
     PathEntries(String): "path-entries",
     Grants: "grants",
-    Remnants: "remnants",
-    GrantStack: "grant-stack",
+    RetainedCgroups: "remnants",
+    RecordedGrants: "recorded-grants",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -303,8 +303,14 @@ impl ProtocolOperation {
 }
 
 impl ProtocolData {
-    fn describe(self) -> String {
-        <&str>::from(self).replace('-', " ")
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Request => "request",
+            Self::Answer => "answer",
+            Self::HostConfig => "host config",
+            Self::RecordedGrants => "recorded grants",
+            Self::Parent => "parent",
+        }
     }
 }
 
@@ -314,7 +320,7 @@ impl ProtocolFailure {
             Self::VersionMismatch { front, engine } => {
                 format!("protocol version mismatch: frontend {front}, engine {engine}")
             }
-            Self::UnknownInstaller(value) => format!("unknown installer {value:?}"),
+            Self::UnknownDefinition(value) => format!("unknown engine definition {value:?}"),
             Self::Decode {
                 kind,
                 operation,
@@ -330,13 +336,13 @@ impl ProtocolFailure {
                     "{operation}: cannot read the image of the parent shell that ral itself wrote for this child: {}. A refusal here means the two engines differ in version, or ral has a bug; it is not caused by your program",
                     cause.describe()
                 ),
-                ProtocolData::Request
-                | ProtocolData::RecipeConfig
-                | ProtocolData::RecordedGrants => format!(
-                    "{operation}: malformed {}: {}",
-                    kind.describe(),
-                    cause.describe()
-                ),
+                ProtocolData::Request | ProtocolData::HostConfig | ProtocolData::RecordedGrants => {
+                    format!(
+                        "{operation}: malformed {}: {}",
+                        kind.describe(),
+                        cause.describe()
+                    )
+                }
             },
             Self::Unencodable { operation, cause } => {
                 format!(
@@ -379,8 +385,8 @@ impl Probe {
             Self::CompletionNames => "completion names".to_owned(),
             Self::PathEntries(value) => format!("path entries: {value:?}"),
             Self::Grants => "grants".to_owned(),
-            Self::Remnants => "remnants".to_owned(),
-            Self::GrantStack => "grant stack".to_owned(),
+            Self::RetainedCgroups => "retained cgroups".to_owned(),
+            Self::RecordedGrants => "recorded grants".to_owned(),
         }
     }
 }
@@ -477,7 +483,7 @@ impl ConnectionFailure {
 #[cfg(test)]
 mod payload_presentation_tests {
     use super::super::decode::DecodeCause;
-    use super::super::shared::DataStep;
+    use super::super::shared::Projection;
     use super::*;
     use crate::data::datum::Datum;
     use crate::error::Error;
@@ -504,7 +510,7 @@ mod payload_presentation_tests {
     fn decode(
         kind: ProtocolData,
         operation: &str,
-        path: &[DataStep],
+        path: &[Projection],
         cause: &DecodeCause,
     ) -> ProtocolFailure {
         ProtocolFailure::Decode {
@@ -530,8 +536,8 @@ mod payload_presentation_tests {
             ProtocolData::Parent,
             "child",
             &[
-                DataStep::Field("rows".into()),
-                DataStep::Index(Count::from_u64(0)),
+                Projection::Field("rows".into()),
+                Projection::Index(Count::from_u64(0)),
             ],
             &DecodeCause::UnknownBuiltin("x".into()),
         );

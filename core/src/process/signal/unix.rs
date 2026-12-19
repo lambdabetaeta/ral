@@ -113,10 +113,8 @@ extern "C" fn shutdown(sig: libc::c_int) {
     asked.raise();
 }
 
-/// What a delivery of `sig` asks: its key's ambient cause, else (SIGTERM,
-/// which no terminal sends) the session's termination.  Pure.
 fn asked(sig: libc::c_int) -> Ambient {
-    key(sig).unwrap_or(Ambient::Root(RootCause::Terminated))
+    terminal_request(sig).unwrap_or(Ambient::Root(RootCause::Terminated))
 }
 
 // ── Inherited dispositions and child-signal reset ──────────────────────────
@@ -185,10 +183,8 @@ pub(crate) fn reset_child_signals() {
     let _ = set(libc::SIGPIPE, libc::SIG_DFL);
 }
 
-/// The catchable signal a teardown opens with before its SIGKILL; `None` skips
-/// straight to the kill — a reader-gone cut must not hand the verdict back to
-/// the producer's own disposition, and a root abort has no grace to offer.
-pub(crate) fn grace_signal(cause: CancelCause) -> Option<Signal> {
+/// `None` skips the grace period and sends SIGKILL immediately.
+pub(crate) fn signal_before_kill(cause: CancelCause) -> Option<Signal> {
     match cause {
         CancelCause::Interrupted => Some(Signal::new(libc::SIGINT)),
         CancelCause::Cancelled | CancelCause::TimedOut | CancelCause::Terminated => {
@@ -198,30 +194,25 @@ pub(crate) fn grace_signal(cause: CancelCause) -> Option<Signal> {
     }
 }
 
-/// What a terminal sends when Ctrl-C or Ctrl-\ is pressed on it, or it hangs
-/// up, and what each asks of the session.  SIGTERM is no terminal's.
-const GESTURES: [(i32, Ambient); 3] = [
+/// Signals sent by the terminal and the cancellations they request.
+const TERMINAL_CANCEL_SIGNALS: [(i32, Ambient); 3] = [
     (libc::SIGINT, Ambient::Interrupt),
     (libc::SIGQUIT, Ambient::Root(RootCause::Aborted)),
     (libc::SIGHUP, Ambient::Root(RootCause::Terminated)),
 ];
 
-fn key(sig: libc::c_int) -> Option<Ambient> {
-    GESTURES
+fn terminal_request(sig: libc::c_int) -> Option<Ambient> {
+    TERMINAL_CANCEL_SIGNALS
         .into_iter()
         .find_map(|(number, asks)| (number == sig).then_some(asks))
 }
 
-/// The key `signal` is, read only by
-/// [`TerminalHold::hear`](crate::process::TerminalHold::hear): nothing but
-/// a terminal ral lent can report one.
-pub(crate) fn gesture(signal: Signal) -> Option<CancelCause> {
-    key(signal.number()).map(Ambient::cause)
+pub(crate) fn terminal_cancel_cause(signal: Signal) -> Option<CancelCause> {
+    terminal_request(signal.number()).map(Ambient::cause)
 }
 
-/// The key a terminal sends for `cause`, if any.
-pub(crate) fn gesture_signal(cause: CancelCause) -> Option<Signal> {
-    GESTURES
+pub(crate) fn terminal_cancel_signal(cause: CancelCause) -> Option<Signal> {
+    TERMINAL_CANCEL_SIGNALS
         .into_iter()
         .find_map(|(number, asks)| (asks.cause() == cause).then_some(Signal::new(number)))
 }
@@ -292,8 +283,6 @@ mod tests {
     }
     const OWED: std::time::Duration = std::time::Duration::from_secs(5);
 
-    /// SIGINT interrupts the run in flight and leaves the durable root — and
-    /// with it every worker — untouched.
     #[test]
     fn shutdown_translates_sigint_into_an_interrupt() {
         let _serial = REQUEST_SERIAL.lock();
@@ -315,13 +304,11 @@ mod tests {
             heard
                 .recv_timeout(std::time::Duration::from_millis(200))
                 .is_err(),
-            "SIGINT must not reach the durable root"
+            "SIGINT must not cancel the session"
         );
         clear();
     }
 
-    /// SIGTERM and SIGHUP are one shutdown request, reaching the durable root
-    /// and with it every worker.
     #[test]
     fn shutdown_translates_sigterm_and_sighup_into_root_terminate() {
         let _serial = REQUEST_SERIAL.lock();
@@ -333,7 +320,7 @@ mod tests {
         assert_eq!(
             heard.recv_timeout(OWED),
             Ok(Ambient::Root(RootCause::Terminated)),
-            "SIGTERM must terminate the session's durable root"
+            "SIGTERM must terminate the session"
         );
         shutdown(libc::SIGHUP);
         assert!(
@@ -346,8 +333,6 @@ mod tests {
         clear_root_request();
     }
 
-    /// The calm handlers never tick the ladder: an interrupt reaches the run
-    /// in flight, Ctrl-`\` the durable root with its own cause.
     #[test]
     fn interrupt_and_abort_never_escalate() {
         let _serial = REQUEST_SERIAL.lock();
@@ -361,7 +346,7 @@ mod tests {
         assert_eq!(
             heard.recv_timeout(OWED),
             Ok(Ambient::Root(RootCause::Aborted)),
-            "Ctrl-\\ must abort the session's durable root"
+            "Ctrl-\\ must abort the session"
         );
         assert!(
             !escalation_pending(),

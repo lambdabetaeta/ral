@@ -37,10 +37,8 @@ fn edit_error(cause: EditFailure) -> Error {
     Error::new(Reason::host(&ExarchFailure::Edit(cause)))
 }
 
-/// The boot-recipe tag a `Frame::Attach` names to select [`host_surface`] as the
-/// wire engine child's builtin surface; matched against the installer table in
-/// `core/src/engine.rs`.
-pub const INSTALLER_TAG: &str = "exarch-agent";
+/// The attach tag for exarch's entry in [`crate::ENGINE_DEFINITIONS`].
+pub const ENGINE_TAG: &str = "exarch-agent";
 
 /// The agent host's builtin surface over core's `CORE_BUILTINS`: exarch's own
 /// sets.  The prompt's builtin index ([`crate::prompt`]) reads the booted

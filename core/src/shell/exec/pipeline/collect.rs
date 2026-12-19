@@ -12,7 +12,7 @@ use crate::io::child::Drains;
 use crate::process::domain::{Domain, Session};
 use crate::process::{
     CancelCause, Group, GroupHandle, POLL_SLICE, Scope, ScopeId, Spawned, TEARDOWN_GRACE,
-    TerminalHold, WaitOutcome, Watch, grace_signal,
+    TerminalGuard, WaitOutcome, Watch, signal_before_kill,
 };
 use crate::shell::runtime::{Break, End, Mooring, Settled, Shell, Stop, UNREPORTED, Value};
 use std::collections::HashSet;
@@ -107,7 +107,7 @@ impl Settlement {
     }
 }
 
-/// One stage's terminal news, before the fold's shell-touching finish.
+/// The observation a stage leaves for the fold.
 pub(super) enum StageEnd {
     Thread {
         obs: StageObservation,
@@ -152,7 +152,7 @@ impl StageEnd {
 /// `broke`, claimed by the stage's frame where it has one.
 fn claimed(broke: Break, frame: Option<&StageFrame>) -> Break {
     match frame {
-        Some(frame) => broke.claimed_by(|| frame.prov.clone()),
+        Some(frame) => broke.claimed_by(|| frame.provenance.clone()),
         None => broke,
     }
 }
@@ -172,7 +172,7 @@ fn amend(ending: Settled<()>, cleanup: Cleanup) -> Settled<()> {
             .with_hints(program.hints().iter().cloned())
             .into()),
         halted @ Err(Break::Escape(_)) => {
-            session.queue_failure(command, failure);
+            session.queue_cleanup_failure(command, failure);
             halted
         }
     }
@@ -182,7 +182,7 @@ fn amend(ending: Settled<()>, cleanup: Cleanup) -> Settled<()> {
 /// the session's notices.
 fn outranked(cleanup: Cleanup) {
     if let Err((failure, session, command)) = cleanup {
-        session.queue_failure(command, failure);
+        session.queue_cleanup_failure(command, failure);
     }
 }
 
@@ -458,16 +458,13 @@ pub(super) struct CollectState {
     observed: Vec<Option<StageEnd>>,
     /// Window start for the sandbox-denial reader.
     started: Instant,
-    /// Where the collector's externals landed, and so which causes it owes.
+    /// The collector's process group determines whether it must signal.
     group: Group,
-    /// The group it signals and kills whole: a lone leader's, an envelope's
-    /// payload's, or the pipeline anchor's.  Without one, a joined group is
-    /// its owner's and ral's own is never signalled whole, so this collector
-    /// addresses its own externals by pid.
+    /// A lone leader's group, a wrapper's payload group, or the anchor's group.
+    /// Without an owned group, signal external stages by pid.
     owned: Option<GroupHandle>,
-    /// Terminal restoration responsibility and, for a tenant, the one ear
-    /// that strikes reported keys on the run's node.
-    terminal: TerminalHold,
+    /// Restores the terminal and applies terminal cancellation to the run.
+    terminal: TerminalGuard,
     rx: Receiver<Event>,
     /// The launching computation's current scope, read between slices.
     scope: Scope,
@@ -483,7 +480,7 @@ impl CollectState {
         rx: Receiver<Event>,
         group: Group,
         owned: Option<GroupHandle>,
-        terminal: TerminalHold,
+        terminal: TerminalGuard,
         scope: Scope,
         cleanup_grace: Duration,
         started: Instant,
@@ -518,7 +515,7 @@ impl CollectState {
             #[cfg(windows)]
             Group::Owns => stage.watch.group(),
             #[cfg(target_os = "linux")]
-            Group::Enveloped(payload) => Some(payload.clone()),
+            Group::Wrapped(payload) => Some(payload.clone()),
             Group::Joins(_) | Group::Shares => None,
         };
         let mut state = Self::new(
@@ -552,11 +549,6 @@ impl CollectState {
         }
     }
 
-    /// Only to skip the duplicate grace signal; attributes no death.
-    fn pressed(&self) -> Option<CancelCause> {
-        self.terminal.pressed()
-    }
-
     /// A `CollectState` for `step`'s own transition-table tests — no group, no
     /// anchor, no processes — beside the sender its stages' slots address.
     #[cfg(test)]
@@ -568,9 +560,9 @@ impl CollectState {
             started: Instant::now(),
             group: Group::Shares,
             owned: None,
-            terminal: TerminalHold::default(),
+            terminal: TerminalGuard::default(),
             rx,
-            scope: Scope::clone(&crate::process::DurableRoot::default().child()),
+            scope: Scope::clone(&crate::process::SessionScope::default().child()),
             cleanup_grace: Duration::ZERO,
             teardown: None,
         };
@@ -653,7 +645,7 @@ impl CollectState {
         }
     }
 
-    /// A stage already filed keeps its outcome, so the news is dropped.
+    /// Only a live stage can be cut.
     fn on_wrote(&self, ix: usize) -> Option<Effect> {
         self.stages[ix].is_some().then_some(Effect::KillStage(ix))
     }
@@ -703,10 +695,10 @@ impl CollectState {
             let Some(ev) = self.recv(deadline) else {
                 return;
             };
-            let sent = self.teardown.and_then(grace_signal);
+            let sent = self.teardown.and_then(signal_before_kill);
             if let Some(Effect::CancelAll { cause }) = step(self, ev)
                 && self.escalate(cause)
-                && grace_signal(cause) != sent
+                && signal_before_kill(cause) != sent
             {
                 self.send_grace_signal(cause);
             }
@@ -725,12 +717,8 @@ impl CollectState {
         self.drain_while(None, Self::live);
     }
 
-    /// Everything a teardown addresses: the group this collector owns, else
-    /// each external by pid — a thread stage has neither, its cancel being
-    /// all teardown owes it — and every envelope, whose payload leads a
-    /// session of its own that no signal to the collector's group reaches.
-    /// `own: false` leaves the collector's own out: the kernel, a joined
-    /// group's owner, or the tty to ral's own group, delivers it.
+    /// With `own`, address the owned group or each external by pid.
+    /// Always include wrapped stages' payload groups, which run in separate sessions.
     fn addresses(&self, own: bool) -> impl Iterator<Item = Address<'_>> {
         let group = self.owned.as_ref().filter(|_| own).map(Address::Group);
         let pids = (own && self.owned.is_none()).then(|| {
@@ -740,21 +728,19 @@ impl CollectState {
                 .filter_map(StageHandle::watch)
                 .map(Address::Pid)
         });
-        let envelopes = self
+        let payload_groups = self
             .stages
             .iter()
             .flatten()
-            .filter_map(StageHandle::own_group)
+            .filter_map(StageHandle::payload_group)
             .map(Address::Group);
         group
             .into_iter()
             .chain(pids.into_iter().flatten())
-            .chain(envelopes)
+            .chain(payload_groups)
     }
 
-    /// Every live address, plus every stage's domain, live or filed: a
-    /// member that `setsid()`'d out of the group, or a filed stage's
-    /// remnant, dies with the teardown.
+    /// Kill live stages and every command domain, including filed stages' domains.
     fn kill_live(&self) {
         for address in self.addresses(true) {
             address.kill();
@@ -769,10 +755,10 @@ impl CollectState {
 
     /// Send `cause`'s grace signal, if any, to every owed address; `true` if sent.
     fn send_grace_signal(&self, cause: CancelCause) -> bool {
-        let Some(signal) = grace_signal(cause) else {
+        let Some(signal) = signal_before_kill(cause) else {
             return false;
         };
-        let own = self.pressed() < Some(cause) && self.group.owes(cause);
+        let own = self.terminal.reported_cause() < Some(cause) && self.group.must_signal(cause);
         for address in self.addresses(own) {
             address.signal(signal);
         }
@@ -811,9 +797,8 @@ impl CollectState {
         self.cancel_all(self.scope.cause().unwrap_or(CancelCause::Cancelled));
     }
 
-    /// Take what the stages left to settle, once the anchor has ended: every
-    /// key it reported is struck first, then the terminal comes back from
-    /// tenants all dead, before any pump is joined, as a lone command's does.
+    /// After the anchor exits, apply any reported terminal cancellation.
+    /// Reclaim the terminal before joining drains, once no stage remains live.
     fn vacate(&mut self) -> Vec<Option<StageEnd>> {
         #[cfg(unix)]
         self.hear_out();
@@ -823,11 +808,7 @@ impl CollectState {
         std::mem::take(&mut self.observed)
     }
 
-    /// The audit and verdict fold, in launch order — the one place `&Shell`
-    /// reaches an external's settlement, and why `last` is the final stage's
-    /// value whenever that stage is `Ok` and unread otherwise.  The audit is
-    /// merged before the verdict is ranked, so a failing stage still
-    /// contributes what it observed.
+    /// Merge audit records and rank outcomes in launch order.
     pub(super) fn fold(mut self, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
         let observed = self.vacate();
         let mut verdict: Option<Break> = None;
@@ -876,11 +857,8 @@ impl CollectState {
         verdict.map_or(Ok(last), Err)
     }
 
-    /// Settle the one external a lone collector observed, as a command ends:
-    /// the terminal back the instant its tenant is dead, hearing the key it
-    /// died of, as no anchor reported one; then its domain and pumps, after
-    /// which no kill addresses its group and the handle goes; then its own
-    /// ending, whose stop is the run's, amended by the domain's cleanup.
+    /// Reclaim the terminal and attribute the child's death before settling
+    /// its domain and drains. Keep the process-group handle until the drains settle.
     pub(super) fn settle_lone(mut self) -> Settled<()> {
         let Some(Some(StageEnd::External { end, outcome, sent })) = self.observed.pop() else {
             // Re-raised, as a panicked stage is.
@@ -908,17 +886,14 @@ impl CollectState {
 }
 
 impl Started {
-    /// Register any external, lone or pipelined, with the same reaper.
-    /// `payload` is the group the stage alone addresses: an envelope's
-    /// payload outside the collector's owned group.  The hold handed back is
-    /// the launch's, which a lone collector keeps and a joined stage was lent
-    /// none of.
+    /// Register with the reaper. A wrapped stage's `payload` group is outside
+    /// the collector's group. A lone collector keeps the returned terminal guard.
     pub(super) fn register(
         self,
         slot: &Slot,
         payload: Option<GroupHandle>,
         frame: Option<Box<StageFrame>>,
-    ) -> (LiveExternal, TerminalHold) {
+    ) -> (LiveExternal, TerminalGuard) {
         let Self {
             shown,
             spawned:

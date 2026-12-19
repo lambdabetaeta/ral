@@ -6,7 +6,7 @@
 use crate::failure::{ContextFailure, ProviderStop};
 use crate::provider::ProviderError;
 use crate::record::{Unavailable, Uncommitted};
-use ral_core::carrier::Severed;
+use ral_core::carrier::Disconnect;
 
 /// [`Self::Empty`] and [`Self::Stopped`] become nudges, [`Self::Cancelled`]
 /// does not.
@@ -33,7 +33,7 @@ pub enum Fault {
     Provider(ProviderError),
     /// The engine is gone: no further tool call can dispatch, and the loop
     /// around this one ends too.
-    Severed(Severed),
+    Disconnected(Disconnect),
     /// The session log refused a mutation as written; the session is usable.
     Refused(ContextFailure),
     /// Recording failed: the session has ended.
@@ -50,9 +50,9 @@ impl From<ProviderError> for Fault {
     }
 }
 
-impl From<Severed> for Fault {
-    fn from(severed: Severed) -> Self {
-        Self::Severed(severed)
+impl From<Disconnect> for Fault {
+    fn from(disconnected: Disconnect) -> Self {
+        Self::Disconnected(disconnected)
     }
 }
 

@@ -36,7 +36,7 @@ pub use crate::typecheck::builtins::Convention;
 pub use crate::data::Bytes;
 
 mod error;
-pub use crate::error::{Error, FrameName, Place, Prov, Unwound};
+pub use crate::error::{Error, FrameName, Place, Provenance, Unwound};
 pub use error::outcome_value;
 
 mod exit_hints;
@@ -71,12 +71,11 @@ pub use crate::source::CallSite;
 
 mod mooring;
 pub use mooring::{
-    DeferredSink, Desk, EnquiryDesk, EventSink, Mooring, NO_DESK, NO_DESK_HINT, SurfaceSink,
-    no_desk,
+    DeferredSink, EnquiryHandler, EventSink, Mooring, SurfaceSink, no_enquiry_handler,
 };
 
 mod state;
-pub(crate) use state::Context;
+pub(crate) use state::DynamicEnv;
 pub use state::hooks::{DefaultPolicy, Hook, HookSig, RegisterError};
 pub use state::{DEFAULT_STACK_LIMIT, LocalState, Runtime, SessionState, Shell};
 pub(crate) use state::{Image, Terms};

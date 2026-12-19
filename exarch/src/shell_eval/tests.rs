@@ -13,12 +13,12 @@ use crate::bus::{Drained, Emitter, Input, Next, Rest, channel};
 use crate::card::Change;
 use crate::card::Row;
 use crate::record::AgentId;
-use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+use ral_core::authority::grant::value::{FsTable, Grant};
 use ral_core::carrier::IdentityTransport;
 use ral_core::data::datum::Datum as _;
 use ral_core::fact::Read;
 use ral_core::path::shown;
-use ral_core::process::DurableRoot;
+use ral_core::process::SessionScope;
 use ral_core::shell::runtime::WriteOutcome;
 use ral_core::shell::runtime::{
     CallSite, Done, DoneEvent, Notice, Observation, Observed, Pruned, ReapCause, ReapNotice,
@@ -64,7 +64,7 @@ fn a_booted_exarch_shell_has_a_scheme_for_every_session_binding() {
 /// One tool run through the **real** production `run_shell`, under the
 /// transport's installed session stack, composed via `report::tool_result`
 /// exactly as the boundary does — with no audit or worker rows to join,
-/// since this bare harness installs no desk and probes no registry. Panics
+/// since this bare harness installs no enquiries and probes no registry. Panics
 /// on a static failure: every call site below expects a completed run.
 fn run_shell_direct(
     transport: &IdentityTransport,
@@ -79,7 +79,7 @@ fn run_shell_direct(
         cmd,
         timeout_secs,
         applier.clone(),
-        Some(&DurableRoot::default().child()),
+        Some(&SessionScope::default().child()),
     );
     match outcome {
         Ok(ral_core::protocol::Report::Ran(ran)) => {
@@ -94,7 +94,10 @@ fn run_shell_direct(
         Ok(ral_core::protocol::Report::Checked { .. }) => {
             panic!("a source run must evaluate, not only check")
         }
-        Err(loss) => panic!("an identity engine never severs: {}", loss.into_severed()),
+        Err(loss) => panic!(
+            "an identity engine never disconnects: {}",
+            loss.into_disconnect()
+        ),
     }
 }
 
@@ -632,7 +635,7 @@ fn a_failed_spawn_wakes_the_model_with_its_failure() {
     let (tx, _rx) = channel();
     let emit = Emitter::new(tx, session.id());
     let _ = session.ral(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         "let h = spawn \"boom\" { fail 'boom' }",
         10,
         &emit,
@@ -850,7 +853,7 @@ fn timeout_kills_sandboxed_subprocess_tree() {
 }
 
 /// The eval-layer half of the fleet's cascade: an agent's terminate
-/// cancels the durable root, which unwinds an in-flight `run_shell` and
+/// cancels the session scope, which unwinds an in-flight `run_shell` and
 /// tears down its tree.  A 30 s budget, so only the terminate can explain
 /// a fast return.
 #[cfg(unix)]
@@ -1303,7 +1306,7 @@ fn explore_dir_rejects_a_depth_that_is_not_a_natural() {
         "explore-dir 'deep' .",
         30,
         applier,
-        Some(&DurableRoot::default().child()),
+        Some(&SessionScope::default().child()),
     );
     assert!(
         matches!(outcome, Ok(ral_core::protocol::Report::Static { .. })),
@@ -1943,9 +1946,9 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
         &format!("let never_bound = 1\nuse '{path}'"),
         30,
         applier.clone(),
-        Some(&DurableRoot::default().child()),
+        Some(&SessionScope::default().child()),
     )
-    .expect("an identity engine never severs");
+    .expect("an identity engine never disconnects");
     let ral_core::protocol::Report::Static {
         rendered, trail, ..
     } = outcome
@@ -2020,6 +2023,7 @@ fn user_json_renders_a_deep_reply_on_a_small_stack() {
 #[cfg(target_os = "linux")]
 mod self_layer {
     use super::*;
+    use ral_core::authority::grant::value::{ExecTable, Target};
     use ral_core::authority::policy::GrantStack;
     use ral_core::environ::EnvVars;
 
@@ -2137,7 +2141,7 @@ mod self_layer {
         let f = fixture();
         let parent = reasonable(&f);
         let scratch = f.cwd.join("scratch");
-        let ctx = ral_core::authority::grant::freeze::FreezeCtx::at(
+        let resolver = ral_core::authority::grant::freeze::GrantResolver::at(
             EnvVars::new(),
             ral_core::path::CwdPath::new(f.cwd.clone()).expect("the fixture cwd is absolute"),
         )
@@ -2153,11 +2157,11 @@ mod self_layer {
             ..Grant::default()
         };
         for grant in [
-            ral_core::SpawnGrant::Base("reasonable".into()),
+            ral_core::SpawnGrant::Profile("reasonable".into()),
             ral_core::SpawnGrant::Restrict(restriction),
         ] {
             let layer = grant
-                .layer(crate::policy::base_layer, &ctx)
+                .resolve(crate::policy::resolve_profile, &resolver)
                 .expect("the grant resolves");
             let mut child = parent.clone();
             child.push(layer);

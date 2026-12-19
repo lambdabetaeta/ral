@@ -1,8 +1,8 @@
 ---
 status: active
 amended_by: [decisions/261102_a-written-key-is-a-name]
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
 anchors: [builtin_env, BOUNDARY_BUILTINS, seed_host_env, require_home, CompKind::Tilde, TildePath, scan_double_quoted, variable_val]
 ---
 
@@ -42,7 +42,7 @@ Spelling the ambient reads as capitalised variables (`$CWD`, `$ENV`, `$HOME`) ma
 ## Where
 
 - `core/src/shell/builtins/ambient.rs`: the reads, with `builtin_env`; `core/src/shell/builtins.rs`: `BOUNDARY_BUILTINS` holds `env`.
-- `core/src/shell/boot.rs`: `seed_host_env`; `core/src/shell/runtime/state/context.rs`: `require_home`.
+- `core/src/shell/boot.rs`: `seed_host_env`; `core/src/shell/runtime/state/dynamic_env.rs`: `require_home`.
 - `core/src/ir.rs`: `CompKind::Tilde`; `core/src/path/tilde.rs`: `TildePath`.
 - `core/src/syntax/lexer.rs`: `scan_double_quoted` reads a leading `~` as a splice; `core/src/elaborator.rs`: `variable_val` bakes `$SCRIPT`.
 - `docs/SPEC.md` §3.5, §6.2 and §10.

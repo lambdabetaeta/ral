@@ -26,7 +26,7 @@ vm = ["dep:vm-manager", "dep:netgate"]
 
 [dependencies]
 ral-core   = { path = "../core", features = ["coreutils"] }
-# A Sync RefCell for the cells a desk handler reaches through Arc<dyn Host>: a conflicting borrow is same-thread reentrancy, never contention.
+# A Sync RefCell for state reached through Arc<dyn Host>: a conflicting borrow indicates reentrancy.
 atomic_refcell = "0.1"
 blake3     = { workspace = true }
 genai      = "0.7.3"

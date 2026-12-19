@@ -4,7 +4,7 @@
 
 ## Why
 
-A β-step is one step over one threaded store: it extends the environment and passes the store on. A body run in a second shell would need every session component copied across by hand, and any component omitted would be silently severed; a forgotten terminal lease, for one, would strand every foreground external inside a function or handler body.
+A β-step is one step over one threaded store: it extends the environment and passes the store on. A body run in a second shell would need every session component copied across by hand, and any component omitted would be silently disconnected; a forgotten terminal lease, for one, would strand every foreground external inside a function or handler body.
 
 ## Where
 

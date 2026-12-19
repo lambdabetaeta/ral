@@ -1,8 +1,9 @@
+use super::unexpected_profile;
 use crate::data::Bytes;
 use crate::data::json::{JsonDocument, JsonFormat, decode_structural, serialize_structural};
 use crate::fact::{
-    DataStep, DecodeCause, DecodeFailure, ErrorRecord, EvalFailure, ProtocolData, ProtocolFailure,
-    Reason, RowDefect, RowKind,
+    DecodeCause, DecodeFailure, ErrorRecord, EvalFailure, Projection, ProtocolData,
+    ProtocolFailure, Reason, RowDefect, RowKind,
 };
 use crate::ir::{Comp, CompKind, Node, Prim, Val};
 use crate::marshal::wire::{self, Foot, RawData, Row, Wire, WireValue};
@@ -17,18 +18,11 @@ use crate::ty::{Binders, CompTy, Grade, Kind, Ty, Typed as _, closed_variant};
 use crate::typecheck::builtins::outcome_ty;
 use std::sync::Arc;
 
-fn no_base(
-    _: &str,
-    _: &crate::authority::grant::freeze::FreezeCtx,
-) -> Result<crate::authority::policy::Grant<crate::authority::policy::Resolved>, Error> {
-    panic!("an inherited grant does not consult the narrower")
-}
-
 fn child(parent: &Shell) -> Shell {
     Shell::child_of(
         Arc::new(crate::test_helper::core_runtime()),
         &parent.marshal(&SpawnGrant::Inherit),
-        no_base,
+        unexpected_profile,
     )
     .unwrap()
 }
@@ -100,14 +94,14 @@ fn unit_comp() -> Comp<RawData> {
     Spanned::synthetic(CompKind::Return(Val::Unit))
 }
 
-fn binding_path(row: usize, entry: usize) -> Vec<DataStep> {
+fn binding_path(row: usize, entry: usize) -> Vec<Projection> {
     vec![
-        DataStep::Field("rows".into()),
-        DataStep::Index(row.into()),
-        DataStep::Payload("Env".into()),
-        DataStep::Index(entry.into()),
-        DataStep::Index(1usize.into()),
-        DataStep::Field("value".into()),
+        Projection::Field("rows".into()),
+        Projection::Index(row.into()),
+        Projection::Payload("Env".into()),
+        Projection::Index(entry.into()),
+        Projection::Index(1usize.into()),
+        Projection::Field("value".into()),
     ]
 }
 
@@ -159,7 +153,7 @@ fn live_handles_cross_withheld_in_every_value_position() {
         }),
     );
     let arm = |comp: Comp| Value::thunk(Arc::new(comp), &parent.env);
-    parent.context.handlers.push(
+    parent.dynamic_env.handlers.push(
         vec![crate::shell::runtime::HandlerEntry::ral_per_name(
             "captured".into(),
             arm(command.clone()),
@@ -197,7 +191,7 @@ fn live_handles_cross_withheld_in_every_value_position() {
         ["worker"]
     );
     handles.push(payload.clone());
-    let frame = child.context.handlers.iter().last().unwrap();
+    let frame = child.dynamic_env.handlers.iter().last().unwrap();
     for arm in [&frame.entries[0].thunk, frame.catch_all.as_ref().unwrap()] {
         handles.push(captured(Some(arm)).get("live").unwrap().clone());
     }
@@ -250,8 +244,8 @@ fn unknown_builtins_are_refused_at_the_value_that_names_them() {
         wire.env = Some(0);
         let mut path = binding_path(0, 0);
         path.extend([
-            DataStep::Field("foot".into()),
-            DataStep::Payload("Builtin".into()),
+            Projection::Field("foot".into()),
+            Projection::Payload("Builtin".into()),
         ]);
         assert_eq!(
             refused(&encoded(&wire)),
@@ -266,7 +260,7 @@ fn unknown_builtins_are_refused_at_the_value_that_names_them() {
 #[test]
 fn row_references_refuse_forward_and_out_of_range_rows_at_their_paths() {
     type FootAt = fn(u32) -> Foot;
-    let cases: [(&str, FootAt, Vec<DataStep>); 3] = [
+    let cases: [(&str, FootAt, Vec<Projection>); 3] = [
         (
             "thunk",
             |row| Foot::Thunk {
@@ -274,25 +268,25 @@ fn row_references_refuse_forward_and_out_of_range_rows_at_their_paths() {
                 env: Some(row),
             },
             vec![
-                DataStep::Field("foot".into()),
-                DataStep::Payload("Thunk".into()),
-                DataStep::Field("env".into()),
+                Projection::Field("foot".into()),
+                Projection::Payload("Thunk".into()),
+                Projection::Field("env".into()),
             ],
         ),
         (
             "list",
             Foot::List,
             vec![
-                DataStep::Field("foot".into()),
-                DataStep::Payload("List".into()),
+                Projection::Field("foot".into()),
+                Projection::Payload("List".into()),
             ],
         ),
         (
             "map",
             Foot::Map,
             vec![
-                DataStep::Field("foot".into()),
-                DataStep::Payload("Map".into()),
+                Projection::Field("foot".into()),
+                Projection::Payload("Map".into()),
             ],
         ),
     ];
@@ -330,7 +324,7 @@ fn row_references_refuse_forward_and_out_of_range_rows_at_their_paths() {
         assert_eq!(
             refused(&encoded(&wire)),
             DecodeFailure {
-                path: vec![DataStep::Field("env".into())],
+                path: vec![Projection::Field("env".into())],
                 cause: Box::new(DecodeCause::UnresolvedRow {
                     row: u64::from(row).into(),
                     defect: RowDefect::Absent(1usize.into()),
@@ -356,7 +350,7 @@ fn row_references_refuse_wrong_row_kind_at_their_paths() {
         _ => unreachable!(),
     };
     type FootAt = fn(u32) -> Foot;
-    let cases: [(RowKind, FootAt, Vec<DataStep>, [u32; 2]); 3] = [
+    let cases: [(RowKind, FootAt, Vec<Projection>, [u32; 2]); 3] = [
         (
             RowKind::Env,
             |row| Foot::Thunk {
@@ -364,9 +358,9 @@ fn row_references_refuse_wrong_row_kind_at_their_paths() {
                 env: Some(row),
             },
             vec![
-                DataStep::Field("foot".into()),
-                DataStep::Payload("Thunk".into()),
-                DataStep::Field("env".into()),
+                Projection::Field("foot".into()),
+                Projection::Payload("Thunk".into()),
+                Projection::Field("env".into()),
             ],
             [1, 2],
         ),
@@ -374,8 +368,8 @@ fn row_references_refuse_wrong_row_kind_at_their_paths() {
             RowKind::List,
             Foot::List,
             vec![
-                DataStep::Field("foot".into()),
-                DataStep::Payload("List".into()),
+                Projection::Field("foot".into()),
+                Projection::Payload("List".into()),
             ],
             [0, 2],
         ),
@@ -383,8 +377,8 @@ fn row_references_refuse_wrong_row_kind_at_their_paths() {
             RowKind::Map,
             Foot::Map,
             vec![
-                DataStep::Field("foot".into()),
-                DataStep::Payload("Map".into()),
+                Projection::Field("foot".into()),
+                Projection::Payload("Map".into()),
             ],
             [0, 1],
         ),
@@ -423,7 +417,7 @@ fn row_references_refuse_wrong_row_kind_at_their_paths() {
         assert_eq!(
             refused(&encoded(&wire)),
             DecodeFailure {
-                path: vec![DataStep::Field("env".into())],
+                path: vec![Projection::Field("env".into())],
                 cause: Box::new(DecodeCause::UnresolvedRow {
                     row: u64::from(row).into(),
                     defect: RowDefect::Kind {
@@ -461,11 +455,11 @@ fn map_rows_with_a_repeated_or_unordered_key_are_refused_at_the_offending_pair()
             refused(&encoded(&wire)),
             DecodeFailure {
                 path: vec![
-                    DataStep::Field("rows".into()),
-                    DataStep::Index(0usize.into()),
-                    DataStep::Payload("Map".into()),
-                    DataStep::Index(pair.into()),
-                    DataStep::Index(0usize.into()),
+                    Projection::Field("rows".into()),
+                    Projection::Index(0usize.into()),
+                    Projection::Payload("Map".into()),
+                    Projection::Index(pair.into()),
+                    Projection::Index(0usize.into()),
                 ],
                 cause: Box::new(cause),
             },
@@ -496,8 +490,8 @@ fn bytes_values_round_trip_and_refuse_malformed_base64_at_the_bytes_foot() {
     assert!(matches!(*expected.cause, DecodeCause::Base64(_)));
     let mut path = binding_path(0, 0);
     path.extend([
-        DataStep::Field("foot".into()),
-        DataStep::Payload("Bytes".into()),
+        Projection::Field("foot".into()),
+        Projection::Payload("Bytes".into()),
     ]);
     expected.path = path;
     assert_eq!(refused(&encoded(&wire)), expected);
@@ -515,11 +509,11 @@ fn duplicate_environment_names_are_refused_at_the_duplicate() {
         refused(&encoded(&wire)),
         DecodeFailure {
             path: vec![
-                DataStep::Field("rows".into()),
-                DataStep::Index(0usize.into()),
-                DataStep::Payload("Env".into()),
-                DataStep::Index(1usize.into()),
-                DataStep::Index(0usize.into()),
+                Projection::Field("rows".into()),
+                Projection::Index(0usize.into()),
+                Projection::Payload("Env".into()),
+                Projection::Index(1usize.into()),
+                Projection::Index(0usize.into()),
             ],
             cause: Box::new(DecodeCause::DuplicateField("same".into())),
         }
@@ -528,11 +522,11 @@ fn duplicate_environment_names_are_refused_at_the_duplicate() {
 
 type RawPairs = Vec<(Name, Spanned<Val<RawData>>)>;
 /// A node's constructor and the path to its fields from `comp.item`.
-type NodeCase = (fn(RawPairs) -> CompKind<RawData>, Vec<DataStep>);
+type NodeCase = (fn(RawPairs) -> CompKind<RawData>, Vec<Projection>);
 
 /// A parent whose environment binds one thunk over `comp`, and the path to
 /// `comp.item`.
-fn parent_over(comp: CompKind<RawData>) -> (Marshalled, Vec<DataStep>) {
+fn parent_over(comp: CompKind<RawData>) -> (Marshalled, Vec<Projection>) {
     let mut wire = raw();
     wire.rows = vec![Row::Env(vec![(
         "value".into(),
@@ -544,10 +538,10 @@ fn parent_over(comp: CompKind<RawData>) -> (Marshalled, Vec<DataStep>) {
     wire.env = Some(0);
     let mut path = binding_path(0, 0);
     path.extend([
-        DataStep::Field("foot".into()),
-        DataStep::Payload("Thunk".into()),
-        DataStep::Field("comp".into()),
-        DataStep::Field("item".into()),
+        Projection::Field("foot".into()),
+        Projection::Payload("Thunk".into()),
+        Projection::Field("comp".into()),
+        Projection::Field("item".into()),
     ]);
     (encoded(&wire), path)
 }
@@ -561,8 +555,8 @@ fn pairs(keys: &[&str]) -> RawPairs {
 /// The wire keeps pairs as written; admission refuses a repeated or unordered key.
 #[test]
 fn nodes_with_a_repeated_or_unordered_key_are_refused_at_the_offending_pair() {
-    let payload = |name: &str| DataStep::Payload(name.into());
-    let field = |name: &str| DataStep::Field(name.into());
+    let payload = |name: &str| Projection::Payload(name.into());
+    let field = |name: &str| Projection::Field(name.into());
     let cases: [NodeCase; 4] = [
         (
             |fields| CompKind::Return(Val::Record(Node::new(fields))),
@@ -604,7 +598,10 @@ fn nodes_with_a_repeated_or_unordered_key_are_refused_at_the_offending_pair() {
         ] {
             let (parent, mut path) = parent_over(build(pairs(keys)));
             path.extend(prefix.clone());
-            path.extend([DataStep::Index(pair.into()), DataStep::Index(0usize.into())]);
+            path.extend([
+                Projection::Index(pair.into()),
+                Projection::Index(0usize.into()),
+            ]);
             assert_eq!(
                 refused(&parent),
                 DecodeFailure {
@@ -626,11 +623,11 @@ fn record_update_fields_repeating_a_key_are_refused_at_the_repeat() {
     });
     let (parent, mut path) = parent_over(update);
     path.extend([
-        DataStep::Payload("Prim".into()),
-        DataStep::Payload("Update".into()),
-        DataStep::Field("fields".into()),
-        DataStep::Index(2usize.into()),
-        DataStep::Index(0usize.into()),
+        Projection::Payload("Prim".into()),
+        Projection::Payload("Update".into()),
+        Projection::Field("fields".into()),
+        Projection::Index(2usize.into()),
+        Projection::Index(0usize.into()),
     ]);
     assert_eq!(
         refused(&parent),
@@ -655,7 +652,7 @@ fn malformed_schemes_are_refused_at_their_binding_paths() {
             },
         )])];
         let mut path = binding_path(0, 0);
-        *path.last_mut().unwrap() = DataStep::Field("scheme".into());
+        *path.last_mut().unwrap() = Projection::Field("scheme".into());
         expected.path = path.into_iter().chain(expected.path).collect();
         assert_eq!(refused(&encoded(&wire)), expected);
     }
@@ -673,9 +670,9 @@ fn malformed_rows_are_structural_failures_at_the_row_payload() {
             failure,
             DecodeFailure {
                 path: vec![
-                    DataStep::Field("rows".into()),
-                    DataStep::Index(0usize.into()),
-                    DataStep::Payload(variant.into())
+                    Projection::Field("rows".into()),
+                    Projection::Index(0usize.into()),
+                    Projection::Payload(variant.into())
                 ],
                 cause: Box::new(DecodeCause::JsonShape {
                     expected: vec![JsonShape::Array],

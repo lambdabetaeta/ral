@@ -5,14 +5,14 @@
 
 use super::de::number_failure;
 use super::syntax::{JsonId, JsonKind};
-use super::write::{Spelling, write};
+use super::write::{JsonDialect, write};
 use super::{JsonDecode, JsonDocument, JsonEncode, JsonFormat, JsonRef, serialize_structural};
 use crate::data::datum::Datum;
 use crate::data::token::assemble;
 use crate::data::{FOValue, Finite, Token, byte_encoding};
 use crate::fact::{
-    Count, CountRule, DataStep, DecodeCause, DecodeFailure, JsonEncodeFailure, JsonNumberTarget,
-    JsonShape,
+    Count, CountRule, DecodeCause, DecodeFailure, JsonEncodeFailure, JsonNumberTarget, JsonShape,
+    Projection,
 };
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -43,7 +43,7 @@ impl RawFOValue {
     /// Only if the transport writer wrote text that is not one JSON value.
     #[must_use]
     pub fn from_value(value: &FOValue) -> Self {
-        let text = write(value, CompactFormatter, Spelling::Transport);
+        let text = write(value, CompactFormatter, JsonDialect::Transport);
         Self(RawValue::from_string(text).expect("the transport writer writes one JSON value"))
     }
 }
@@ -187,26 +187,26 @@ impl<'d, 'a> Walk<'d, 'a> {
     /// `failure`, found at `steps` below the node being read.
     fn fail(
         &self,
-        steps: impl IntoIterator<Item = DataStep>,
+        steps: impl IntoIterator<Item = Projection>,
         failure: DecodeFailure,
     ) -> DecodeFailure {
         let mut path = Vec::new();
         for frame in &self.frames {
             match frame {
                 Frame::List { at, .. } => path.extend([
-                    DataStep::Payload("list".into()),
-                    DataStep::Field("items".into()),
-                    DataStep::Index(Count::from(at - 1)),
+                    Projection::Payload("list".into()),
+                    Projection::Field("items".into()),
+                    Projection::Index(Count::from(at - 1)),
                 ]),
                 Frame::Map { at, .. } => path.extend([
-                    DataStep::Payload("map".into()),
-                    DataStep::Field("entries".into()),
-                    DataStep::Index(Count::from(at - 1)),
+                    Projection::Payload("map".into()),
+                    Projection::Field("entries".into()),
+                    Projection::Index(Count::from(at - 1)),
                 ]),
-                Frame::Value => path.push(DataStep::Index(Count::from_u64(1))),
+                Frame::Value => path.push(Projection::Index(Count::from_u64(1))),
                 Frame::Payload => path.extend([
-                    DataStep::Payload("variant".into()),
-                    DataStep::Field("payload".into()),
+                    Projection::Payload("variant".into()),
+                    Projection::Field("payload".into()),
                 ]),
             }
         }
@@ -228,8 +228,10 @@ impl<'d, 'a> Walk<'d, 'a> {
         };
         let key = self.root.child(key);
         let Some(key) = key.as_str() else {
-            let step = DataStep::Index(Count::from_u64(0));
-            return Err(self.fail([step], shape(key, &[JsonShape::String])));
+            return Err(self.fail(
+                [Projection::Index(Count::from_u64(0))],
+                shape(key, &[JsonShape::String]),
+            ));
         };
         self.frames.push(Frame::Value);
         self.next = Some(self.root.child(value));
@@ -270,16 +272,16 @@ impl<'d, 'a> Walk<'d, 'a> {
         };
         let at = |field: &str| {
             [
-                DataStep::Payload(kind.into()),
-                DataStep::Field(field.into()),
+                Projection::Payload(kind.into()),
+                Projection::Field(field.into()),
             ]
         };
         match kind {
             "unit" if body.shape() == JsonShape::Null => Ok(Token::Unit),
-            "unit" => {
-                let step = DataStep::Payload(kind.into());
-                Err(self.fail([step], shape(body, &[JsonShape::Null])))
-            }
+            "unit" => Err(self.fail(
+                [Projection::Payload(kind.into())],
+                shape(body, &[JsonShape::Null]),
+            )),
             "list" => {
                 let items = self.field(body, kind, "items")?;
                 let JsonKind::Array(ids) = &items.node().kind else {
@@ -339,7 +341,7 @@ impl<'d, 'a> Walk<'d, 'a> {
         kind: &str,
         names: [&'static str; N],
     ) -> Result<[Option<JsonRef<'d, 'a>>; N], DecodeFailure> {
-        let fail = |cause| self.fail([DataStep::Payload(kind.into())], cause);
+        let fail = |cause| self.fail([Projection::Payload(kind.into())], cause);
         let Some(members) = body.members() else {
             return Err(fail(shape(body, &[JsonShape::Object])));
         };
@@ -361,9 +363,8 @@ impl<'d, 'a> Walk<'d, 'a> {
     }
 
     fn missing(&self, kind: &str, name: &str) -> DecodeFailure {
-        let step = DataStep::Payload(kind.into());
         self.fail(
-            [step],
+            [Projection::Payload(kind.into())],
             DecodeFailure::new(DecodeCause::MissingField(name.into())),
         )
     }

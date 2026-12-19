@@ -21,7 +21,7 @@ use ral_core::carrier::{WireTransport, dispatch_to_report};
 use ral_core::environ::EnvVars;
 use ral_core::path::{EnginePath, GuestPath, shown};
 use ral_core::protocol::channel::{Liveness, WireStream};
-use ral_core::protocol::{Attach, EngineSpec, Program, Ran, Recipe, Report, Run};
+use ral_core::protocol::{Attach, EngineSpec, FreshSession, Program, Ran, Report, Run};
 use ral_core::shell::runtime::TitlePolicy;
 use ral_core::source::SourceOrigin;
 use ral_core::{RequestedTerminalAccess, RunIo, RunStdin};
@@ -220,17 +220,17 @@ fn attach(control: impl Into<WireStream>, workspace: GuestPath) -> Result<WireTr
         .map_err(|err| format!("could not take control of the machine: {err}"))?;
     let scratch = GuestPath::from_static("/tmp");
     // The guest refuses an attach that does not name its scratch variable.
-    let attach = Attach::recipe(
+    let attach = Attach::fresh(
         EngineSpec::new(INSTALLER_TAG, EnginePath::Guest(scratch.clone())),
-        Recipe {
+        FreshSession {
             env: EnvVars::from_pairs([(SCRATCH_VAR, scratch.to_string())]).unwrap(),
-            ..Recipe::new(EnginePath::Guest(workspace))
+            ..FreshSession::new(EnginePath::Guest(workspace))
         },
     );
     transport.attach(attach);
     transport
         .await_attached()
-        .map_err(|severed| format!("the guest refused to attach: {severed}"))?;
+        .map_err(|cause| format!("could not attach to the guest engine: {cause}"))?;
     Ok(transport)
 }
 
@@ -294,7 +294,7 @@ fn in_guest(transport: &WireTransport, source: &str) -> Result<String, String> {
         Ok(Report::Checked { .. }) => Err(format!("the guest only checked {source:?}")),
         Err(lost) => Err(format!(
             "the guest was lost running {source:?}: {}",
-            lost.into_severed()
+            lost.into_disconnect()
         )),
     }
 }
@@ -455,7 +455,7 @@ fn prove_the_host_can_dial_in(machine: &dyn Machine, transport: &WireTransport) 
             Ok(Ok(Report::Faulted { rendered, .. })) => Err(format!(
                 "the guest faulted running the listener: {rendered}"
             )),
-            Ok(Err(lost)) => Err(lost.into_severed().to_string()),
+            Ok(Err(lost)) => Err(lost.into_disconnect().to_string()),
             Err(_) => Err("the listening thread panicked".to_string()),
         };
         [echoed, silent, listened]

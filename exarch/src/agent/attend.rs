@@ -104,8 +104,8 @@ impl Agent {
                     self.record_failure(&error);
                     Err(error)
                 }
-                Err(Fault::Severed(cause)) => {
-                    return AgentOutcome::Failed(ChildFailure::severed(&cause));
+                Err(Fault::Disconnected(cause)) => {
+                    return AgentOutcome::Failed(ChildFailure::disconnected(&cause));
                 }
                 Err(Fault::Unavailable(failure)) => {
                     return AgentOutcome::Failed(ChildFailure::Cause(HelperFailure::Recording(
@@ -205,15 +205,15 @@ impl Agent {
 
     /// Ends the engine once; a later call finds it retired and does nothing.
     pub(crate) fn teardown(&mut self) -> Teardown {
-        // Read before the engine ends: its detach's EOF severs it.
-        let severed = match &self.state {
+        // Read before the engine ends: its detach's EOF disconnects it.
+        let disconnected = match &self.state {
             EngineState::Retired => {
                 return Teardown {
                     failures: Vec::new(),
                 };
             }
-            EngineState::Live { engine, .. } => engine.severed(),
-            EngineState::Lost(Loss::Severed(cause)) => Some(cause.clone()),
+            EngineState::Live { engine, .. } => engine.disconnect_cause(),
+            EngineState::Lost(Loss::Disconnected(cause)) => Some(cause.clone()),
             EngineState::Lost(Loss::Uncertified) | EngineState::Replacing => None,
         };
         self.body.schedules.clear();
@@ -223,18 +223,18 @@ impl Agent {
             .transact(|txn| txn.mail().owes())
             .unwrap_or_else(|_| self.handle.parent().is_some())
         {
-            let reason = severed.as_ref().map_or_else(
+            let reason = disconnected.as_ref().map_or_else(
                 || ChildFailure::Cause(HelperFailure::EndedBeforeReporting),
-                ChildFailure::severed,
+                ChildFailure::disconnected,
             );
             self.report(ChildStatus::Failed(reason));
         }
         self.dismiss_helpers();
         let displaced = std::mem::replace(&mut self.state, EngineState::Retired);
         if matches!(displaced, EngineState::Live { .. })
-            && let Some(cause) = &severed
+            && let Some(cause) = &disconnected
         {
-            self.record_severed(cause);
+            self.record_disconnect(cause);
         }
         self.retire(displaced);
         Teardown {

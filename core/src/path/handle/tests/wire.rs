@@ -1,13 +1,13 @@
 //! The wire form of traces and their parts: read back checked, never reopened.
 
-use super::super::super::exclusion::{Excluded, Hold};
+use super::super::super::exclusion::{Excluded, ExclusionEvidence};
 use super::super::super::names::{EntryName, RootName};
 use super::super::super::trace::{Kind, ObjectId, RealPath, Step, Trace};
 use crate::data::FOValue;
 use crate::data::datum::{Datum, record_map, tag};
 use crate::fact::{
-    Count, CountRule, DataStep, DecodeCause, EntryNameFailure, LexicalPathFailure,
-    OsStringPlatform, TraceDecodeFailure,
+    Count, CountRule, DecodeCause, EntryNameFailure, LexicalPathFailure, OsStringPlatform,
+    Projection, TraceDecodeFailure,
 };
 use std::ffi::{OsStr, OsString};
 
@@ -62,11 +62,11 @@ fn wire(root: FOValue, steps: FOValue, tail: FOValue) -> FOValue {
 fn round_trip(trace: &Trace) {
     let bytes = trace.clone().encode();
     assert_eq!(Trace::decode(&bytes).unwrap(), *trace);
-    let hold = Hold::decode(&bytes).unwrap();
-    assert_eq!(hold.trace(), trace);
+    let evidence = ExclusionEvidence::decode(&bytes).unwrap();
+    assert_eq!(evidence.trace(), trace);
     #[cfg(unix)]
     assert!(
-        hold.handle_for_test().is_none(),
+        evidence.handle_for_test().is_none(),
         "decoding must not acquire authority"
     );
 }
@@ -152,9 +152,9 @@ fn entry_name_validation_retains_rule_and_logical_field_path() {
         assert_eq!(
             error.path,
             vec![
-                DataStep::Field("steps".into()),
-                DataStep::Index(0_usize.into()),
-                DataStep::Field("name".into())
+                Projection::Field("steps".into()),
+                Projection::Index(0_usize.into()),
+                Projection::Field("name".into())
             ]
         );
         assert!(
@@ -235,11 +235,18 @@ fn a_trace_record_has_exactly_its_keys() {
 #[test]
 fn excluded_validates_both_unheld_traces() {
     let trace = trace();
-    let excluded = Excluded::new(Hold::unheld(trace.clone()), Some(Hold::unheld(trace)));
+    let excluded = Excluded::new(
+        ExclusionEvidence::unheld(trace.clone()),
+        Some(ExclusionEvidence::unheld(trace)),
+    );
     let wire = excluded.clone().encode();
     let decoded = Excluded::decode(&wire).unwrap();
     assert_eq!(decoded, excluded);
-    assert_eq!(decoded.holds().count(), 2);
+    assert_eq!(decoded.evidence().count(), 2);
     #[cfg(unix)]
-    assert!(decoded.holds().all(|hold| hold.handle_for_test().is_none()));
+    assert!(
+        decoded
+            .evidence()
+            .all(|evidence| evidence.handle_for_test().is_none())
+    );
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::process::{DurableRoot, Group, Placement, Spawned, StdioSpec};
+use crate::process::{Group, Placement, SessionScope, Spawned, StdioSpec};
 use std::io::{BufRead, Read};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -8,13 +8,13 @@ const WAIT: Duration = Duration::from_secs(10);
 
 /// `sh -c script` under real bwrap, its stdin and stderr null.
 fn confined_sh(
-    env: &Envelope<'_>,
+    env: &Wrapper<'_>,
     policy: &SandboxProjection,
     script: &str,
     ownership: Ownership,
     stdout: impl Into<std::os::fd::OwnedFd>,
-) -> crate::process::launch::EnvelopedLaunch {
-    let mut launch = enveloped(
+) -> crate::process::launch::WrappedLaunch {
+    let mut launch = wrapped(
         env,
         policy,
         &Image::of(&sh()),
@@ -53,9 +53,9 @@ fn the_kernel_floor_refusal_names_the_floor_the_feature_and_the_refusal() {
 /// through that handle reaches every payload process while sparing bwrap's
 /// monitor, which then reports its child's death by `SIGKILL` as `128 + 9`.
 #[test]
-fn a_kept_envelope_lands_its_payloads_group_and_a_kill_through_it_reaches_the_payload() {
+fn a_kept_wrapper_lands_its_payloads_group_and_a_kill_through_it_reaches_the_payload() {
     let policy = unrestricted();
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let (says, stdout) = crate::process::cloexec_pipe().expect("a pipe");
@@ -70,10 +70,10 @@ fn a_kept_envelope_lands_its_payloads_group_and_a_kill_through_it_reaches_the_pa
     let Spawned {
         mut child, group, ..
     } = launch
-        .spawn(Placement::Inherit, &DurableRoot::default().child())
+        .spawn(Placement::Inherit, &SessionScope::default().child())
         .expect("spawn the confined sh");
-    let Group::Enveloped(payload) = group else {
-        panic!("a kept envelope lands on its payload's group: {group:?}");
+    let Group::Wrapped(payload) = group else {
+        panic!("a kept wrapper lands on its payload's group: {group:?}");
     };
     let (said, hear) = mpsc::channel();
     std::thread::spawn(move || {
@@ -110,7 +110,7 @@ fn a_kept_envelope_lands_its_payloads_group_and_a_kill_through_it_reaches_the_pa
 #[test]
 fn a_kill_through_the_payload_group_reaches_a_member_left_after_its_leaders_reap() {
     let policy = unrestricted();
-    let Some(mut env) = envelope_launches(&policy) else {
+    let Some(mut env) = live_wrapper(&policy) else {
         return;
     };
     env.host.private_pids = false;
@@ -127,10 +127,10 @@ fn a_kill_through_the_payload_group_reaches_a_member_left_after_its_leaders_reap
     let Spawned {
         mut child, group, ..
     } = launch
-        .spawn(Placement::Inherit, &DurableRoot::default().child())
+        .spawn(Placement::Inherit, &SessionScope::default().child())
         .expect("spawn the confined sh");
-    let Group::Enveloped(payload) = group else {
-        panic!("a kept envelope lands on its payload's group: {group:?}");
+    let Group::Wrapped(payload) = group else {
+        panic!("a kept wrapper lands on its payload's group: {group:?}");
     };
     ours.expect(b'M').expect("the member must start");
     let (ended, end) = mpsc::channel();
@@ -151,9 +151,9 @@ fn a_kill_through_the_payload_group_reaches_a_member_left_after_its_leaders_reap
 /// A detached launch's trampoline hands no group over: a record carrying
 /// one would refuse the spawn, as nothing here keeps the survivor.
 #[test]
-fn a_detached_envelope_performs_no_handshake() {
+fn a_detached_wrapper_performs_no_handshake() {
     let policy = unrestricted();
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let (says, stdout) = crate::process::cloexec_pipe().expect("a pipe");
@@ -166,7 +166,7 @@ fn a_detached_envelope_performs_no_handshake() {
     );
     let mut says = std::io::BufReader::new(says);
     launch
-        .spawn_detached(&DurableRoot::default().child())
+        .spawn_detached(&SessionScope::default().child())
         .expect("a detached envelope starts without a handshake");
     let (said, hear) = mpsc::channel();
     std::thread::spawn(move || {

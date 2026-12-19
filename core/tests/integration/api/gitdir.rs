@@ -2,16 +2,10 @@
 // fallback anchors at `/`.
 #![cfg(unix)]
 
-//! The `gitdir` place, over the shapes a `.git` entry can take.
-//!
-//! It is a grant-shaping input — exarch's shipped `reasonable.exarch.ral`
-//! grants `gitdir` read *and* write — and a `.git` file is written inside
-//! the working tree, which under that grant the agent may write.  So the
-//! pointer alone never decides the grant: the git directory it names must claim
-//! this working tree back, and a pointer nothing claims is a policy error
-//! rather than a wider grant.
+//! A `gitdir` grant path accepts a `.git` pointer only if the git directory
+//! claims the working tree back.
 
-use ral_core::authority::grant::freeze::{Anchor, FreezeCtx};
+use ral_core::authority::grant::freeze::{GrantResolver, PathBase};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::path::CwdPath;
@@ -24,23 +18,19 @@ fn root() -> (tempfile::TempDir, PathBuf) {
     (tmp, root)
 }
 
-fn freeze(cwd: &Path) -> Result<String, Error> {
+fn resolve_gitdir(cwd: &Path) -> Result<String, Error> {
     let cwd = CwdPath::new(cwd.to_path_buf()).expect("a tempdir is absolute");
-    FreezeCtx::at(EnvVars::new(), cwd)
-        .place(&Anchor::Gitdir.place("."))
-        .map(|p| {
-            p.expect("a gitdir place is never dead")
-                .as_str()
-                .to_string()
-        })
+    GrantResolver::at(EnvVars::new(), cwd)
+        .resolve_path(&PathBase::Gitdir.path("."))
+        .map(|path| path.expect("gitdir must resolve to a path").into_string())
 }
 
-fn frozen(cwd: &Path) -> String {
-    freeze(cwd).expect("the pointer is claimed, so the grant freezes")
+fn resolved_gitdir(cwd: &Path) -> String {
+    resolve_gitdir(cwd).expect("the git directory resolves")
 }
 
 fn refused(cwd: &Path) {
-    freeze(cwd).expect_err("an unclaimed pointer must refuse");
+    resolve_gitdir(cwd).expect_err("an unclaimed pointer must refuse");
 }
 
 /// A `.git` file that names no git directory at all is refused.
@@ -61,17 +51,13 @@ fn gitdir_takes_a_plain_clone_directory_as_it_stands() {
     std::fs::create_dir_all(root.join(".git/objects")).unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();
 
-    let out = frozen(&root.join("src"));
+    let out = resolved_gitdir(&root.join("src"));
     assert_eq!(out, root.join(".git").display().to_string());
 }
 
-/// Outside a repository there is nothing to discover, and `FreezeCtx::place`'s
-/// documented fallback is the cwd itself.
 #[test]
 fn gitdir_outside_a_repository_falls_back_to_the_cwd() {
-    // The walk climbs every ancestor, so the fallback is only reachable from
-    // a cwd with no `.git` anywhere above it — `/` is the one such directory.
-    assert_eq!(frozen(Path::new("/")), "/");
+    assert_eq!(resolved_gitdir(Path::new("/")), "/");
 }
 
 /// A linked worktree's git directory names the working tree's `.git` file back
@@ -89,7 +75,10 @@ fn gitdir_takes_a_linked_worktrees_git_directory_that_claims_it_back() {
     )
     .unwrap();
 
-    assert_eq!(frozen(&root.join("wt")), main.display().to_string());
+    assert_eq!(
+        resolved_gitdir(&root.join("wt")),
+        main.display().to_string()
+    );
 }
 
 /// A split repository names its tree in `core.worktree`.
@@ -110,7 +99,7 @@ fn gitdir_takes_a_split_repository_whose_config_claims_the_tree() {
     .unwrap();
 
     assert_eq!(
-        frozen(&root.join("wt")),
+        resolved_gitdir(&root.join("wt")),
         root.join("gd").display().to_string()
     );
 }
@@ -164,7 +153,7 @@ fn gitdir_takes_a_claim_whose_tree_the_walk_only_states() {
     let wt = root.join("wt");
     std::fs::set_permissions(&wt, PermissionsExt::from_mode(0o300)).unwrap();
 
-    let found = freeze(&wt);
+    let found = resolve_gitdir(&wt);
     std::fs::set_permissions(&wt, PermissionsExt::from_mode(0o700)).unwrap();
     assert_eq!(found.unwrap(), root.join("gd").display().to_string());
 }
@@ -189,7 +178,10 @@ fn gitdir_takes_a_back_pointer_spelled_through_a_link() {
     )
     .unwrap();
 
-    assert_eq!(frozen(&root.join("wt")), main.display().to_string());
+    assert_eq!(
+        resolved_gitdir(&root.join("wt")),
+        main.display().to_string()
+    );
 }
 
 /// A back-pointer naming a hard link of this tree's `.git` file names another
@@ -233,7 +225,7 @@ fn gitdir_takes_a_submodule_whose_pointers_are_relative() {
 
     let git_dir = root.join(".git/modules/sub").display().to_string();
     for cwd in ["sub", "sub/a/b"] {
-        assert_eq!(frozen(&root.join(cwd)), git_dir, "from {cwd}");
+        assert_eq!(resolved_gitdir(&root.join(cwd)), git_dir, "from {cwd}");
     }
 }
 
@@ -248,7 +240,10 @@ fn gitdir_takes_a_relative_pointer_claimed_back_by_a_relative_gitdir_file() {
     std::fs::write(linked.join("gitdir"), "../../../../wt/.git\n").unwrap();
     std::fs::write(root.join("wt/.git"), "gitdir: ../main/.git/worktrees/w\n").unwrap();
 
-    assert_eq!(frozen(&root.join("wt")), linked.display().to_string());
+    assert_eq!(
+        resolved_gitdir(&root.join("wt")),
+        linked.display().to_string()
+    );
 }
 
 /// A relative back-pointer is read against the git directory, so one that

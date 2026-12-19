@@ -9,7 +9,8 @@
 //! `RootDirectory`), and no path is ever derived from a handle.
 
 use super::{
-    Access, Child, EntryName, Held, Kind, ObjectId, RootName, Seen, Sharing, Stat, Step, Visibility,
+    Access, Child, EntryName, Kind, ObjectId, ObjectStat, OpenDirectory, RootName, Sharing, Stat,
+    Step, Visibility,
 };
 use crate::path::site::{Silent, Surface};
 use crate::site::site;
@@ -254,16 +255,16 @@ pub(super) fn is_local(f: &File) -> bool {
 
 /// The root a walk descends from, held without delete sharing, with its own
 /// normalized path and volume recorded.
-pub(super) fn open_root(root: &RootName) -> io::Result<Held> {
+pub(super) fn open_root(root: &RootName) -> io::Result<OpenDirectory> {
     let file = site!(
         Silent::WalkRoot,
         cap_primitives::fs::open_ambient_dir(&root.0, cap_primitives::ambient_authority())
     )?;
     let info = DirInfo {
         path: normalized(&file)?,
-        volume: seen(&file)?.id.volume,
+        volume: stat(&file)?.id.volume,
     };
-    Ok(Held {
+    Ok(OpenDirectory {
         file: Arc::new(file),
         info,
     })
@@ -319,9 +320,13 @@ fn open_entry(dir: &File, name: &OsStr, sharing: Sharing) -> io::Result<File> {
 }
 
 /// The entry `name` of `parent`, opened and then named as `parent` stores it.
-pub(super) fn step(parent: &Held, name: &EntryName, sharing: Sharing) -> io::Result<Child> {
+pub(super) fn step(
+    parent: &OpenDirectory,
+    name: &EntryName,
+    sharing: Sharing,
+) -> io::Result<Child> {
     let file = open_entry(&parent.file, name.as_os_str(), sharing)?;
-    let Seen { stat, id } = seen(&file)?;
+    let ObjectStat { stat, id } = stat(&file)?;
     let (stored, info) = stored_name(&parent.info, name, &file, id.volume)?;
     let step = Step {
         name: stored,
@@ -526,7 +531,7 @@ fn reparse_tag(f: &File, attributes: u32) -> io::Result<u32> {
 /// What `f` is: `FileBasicInfo`, `FileAttributeTagInfo` and
 /// `FileStandardInfo`, which carries the length the first two do not, and
 /// its identity.
-pub(super) fn seen(f: &File) -> io::Result<Seen> {
+pub(super) fn stat(f: &File) -> io::Result<ObjectStat> {
     let basic: FILE_BASIC_INFO = query(f, FileBasicInfo)?;
     let tag = reparse_tag(f, basic.FileAttributes)?;
     let standard: FILE_STANDARD_INFO = query(f, FileStandardInfo)?;
@@ -538,7 +543,7 @@ pub(super) fn seen(f: &File) -> io::Result<Seen> {
         atime: basic.LastAccessTime,
         mtime: basic.LastWriteTime,
     };
-    Ok(Seen {
+    Ok(ObjectStat {
         stat: raw.stat(),
         id: object_id(f)?,
     })
@@ -1040,7 +1045,7 @@ pub(super) fn remove(
 /// Roll back a create without entering or traversing the directory.
 pub(super) fn remove_empty_dir(dir: &File, name: &EntryName) -> io::Result<()> {
     let file = open_entry(dir, name.as_os_str(), Sharing::Leaf)?;
-    if seen(&file)?.stat.kind != Kind::Dir {
+    if stat(&file)?.stat.kind != Kind::Dir {
         return Err(io::ErrorKind::NotADirectory.into());
     }
     remove(dir, Some(&file), name, Kind::Dir)
@@ -1171,13 +1176,13 @@ pub(super) fn list(dir: &File) -> io::Result<Lister<'_>> {
 }
 
 impl Iterator for Lister<'_> {
-    type Item = (EntryName, io::Result<Seen>);
+    type Item = (EntryName, io::Result<ObjectStat>);
 
     fn next(&mut self) -> Option<Self::Item> {
         let name = self.names.next()?;
-        let seen =
-            open_entry(self.dir, name.as_os_str(), Sharing::Leaf).and_then(|file| seen(&file));
-        Some((name, seen))
+        let object =
+            open_entry(self.dir, name.as_os_str(), Sharing::Leaf).and_then(|file| stat(&file));
+        Some((name, object))
     }
 }
 

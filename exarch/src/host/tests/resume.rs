@@ -13,7 +13,7 @@ use crate::provider::scripted::{Reply, Script};
 use crate::record::{self, Blocks, RECORD, Refusal, View, Voice};
 use ral_core::own::OwnDir;
 use ral_core::path::XdgKind;
-use ral_core::process::DurableRoot;
+use ral_core::process::SessionScope;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::sync::Arc;
@@ -52,7 +52,7 @@ fn drive(session: &mut Agent, prompt: &str) {
     let (tx, _rx) = channel();
     let emit = Emitter::new(tx, session.id());
     let outcome = session.deliberate(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         Prompt::human(prompt.to_string()),
         &emit,
     );

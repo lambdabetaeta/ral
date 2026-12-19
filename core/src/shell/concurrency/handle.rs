@@ -130,7 +130,7 @@ pub(crate) struct Snapshot<R, L = ()> {
 /// Shared handle to a spawned computation.
 #[derive(Debug, Clone)]
 pub struct HandleInner {
-    /// Lock order: registry or brood membership -> handle state -> stdout/stderr buffers.
+    /// Lock order: registry or worker group -> handle state -> stdout/stderr buffers.
     state: Arc<Mutex<HandleState>>,
     /// Drained when the worker publishes its terminal state.  Empty for a
     /// watched handle, whose lines surface live through `Sink::Watch`.
@@ -139,7 +139,7 @@ pub struct HandleInner {
     /// What the work is, for people; nothing looks a worker up by it.
     pub title: String,
     pub started: Stamp,
-    /// The worker's own node: a child of its cradle's `under`, the session
+    /// The worker's own node: a child of its worker parent's scope, the session
     /// root for a session birth, the gather's entry scope (a worker's own
     /// node, for its body) for a gather's child.  `cancel $h`, a halting parent
     /// and `race`'s losers fire it, and the worker stops at its next poll.
@@ -317,7 +317,7 @@ pub(crate) fn idle_handle() -> Value {
     let (handle, _) = HandleInner::new(
         WorkerId::mint(),
         "<test>",
-        crate::process::DurableRoot::default().child(),
+        crate::process::SessionScope::default().child(),
         Streams::default(),
     );
     Value::handle(handle)
@@ -326,7 +326,7 @@ pub(crate) fn idle_handle() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::process::DurableRoot;
+    use crate::process::SessionScope;
     use std::sync::Barrier;
 
     fn make_handle() -> (HandleInner, CompletionPermit, ByteBuffer, ByteBuffer) {
@@ -334,7 +334,7 @@ mod tests {
         let (handle, permit) = HandleInner::new(
             WorkerId::mint(),
             "<handle-test>",
-            DurableRoot::default().child(),
+            SessionScope::default().child(),
             buffers.clone(),
         );
         (handle, permit, buffers.stdout, buffers.stderr)
@@ -572,7 +572,7 @@ mod tests {
 
     #[test]
     fn ancestor_cancellation_leaves_handle_running_until_published() {
-        let root = DurableRoot::default();
+        let root = SessionScope::default();
         let parent = root.child();
         let child_node = parent.child();
         let (handle, permit) =

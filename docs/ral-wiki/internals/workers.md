@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 5068104a
-verified_at_date: 2026-12-14
-anchors: [spawn_child, Cradle, BroodGuard, exit_brood, HandleInner, CompletionPermit, Sample, first_ready, convert_own_stop, DeferredSurface, WorkerRegistry, outlive]
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
+anchors: [spawn_child, WorkerParent, WorkerGroupGuard, exit_worker_group, HandleInner, CompletionPermit, Sample, first_ready, convert_own_stop, DeferredSurface, WorkerRegistryHandle, outlive]
 ---
 
 # Workers
@@ -12,22 +12,22 @@ anchors: [spawn_child, Cradle, BroodGuard, exit_brood, HandleInner, CompletionPe
 
 `spawn [TITLE] BODY` first checks its title against the run's `TitlePolicy` (`Required` under exarch refuses an untitled `spawn` before any birth; an untitled worker is otherwise titled `block at <site>`). `watch` takes a mandatory label. Then `spawn_child` serves both, in this order:
 
-1. **A seat is reserved** before any thread or entry exists. The measure is the entries still `running` or `stopping` plus seats reserved by births in flight; `ready` and `consumed` entries hold none. A refusal names `workers` and `cancel`. The cap is the run's `worker_cap`: none in the ral hosts, `LIVE_WORKER_CAP` (64) under exarch.
-2. **The worker's scope node** is a child of its cradle's `under`.
-3. **The cradle decides the owner.** With a brood in scope the worker is the brood's child: owner `gather` or `worker N`, writing to the run's live surface, unannounced. With none it is the session's: owner `session`, its surface buffered for the deferred sink, its birth announced.
-4. **A brood enrols the worker** before any thread exists. A closed brood refuses the birth with `gather-closed`: no thread starts, no entry is filed, and the seat is freed.
-5. **The entry is filed** in the registry, releasing the reservation in the same locked step, so a worker's body finds its own row.
-6. **A thread starts** over a child shell that inherits the parent's context (grant stack included) and shares its registry. Its stdin is empty; its stdout and stderr are per-handle byte buffers. A `watch` worker writes line-framed to the deferred sink instead, so its buffers stay empty and `poll` of one shows no bytes. If the OS refuses the thread, the handle is claimed and the entry leaves the registry at its next read.
-7. **A session birth is announced** only after its thread started, so a birth refused by the cap, a closed brood or the OS is never announced.
+1. **Reserve worker capacity** before creating a thread or entry. The cap counts `running` and `stopping` entries and outstanding reservations.
+2. **Create a scope node** below the worker parent's `scope`.
+3. **Select the owner and sink.** A group child has owner `gather` or `worker N` and writes to the run's live surface. An ungrouped child belongs to the session and buffers surface events for the deferred sink.
+4. **Enrol a group child** before starting its thread. A closed group refuses it with `gather-closed` and releases the reservation.
+5. **Register the worker** and release its reservation in one locked step. Its body can look up its own row.
+6. **Start the thread** with a copy of the parent's dynamic environment (including grants) and a shared registry. Stdin is empty; stdout and stderr are per-handle buffers. `watch` sends lines to the deferred sink, leaving the buffers empty. If the OS refuses to start the thread, the handle is claimed and its entry leaves at the next registry read.
+7. **Announce session workers** only after the thread starts.
 
-## Cradle and brood
+## Worker parent and group
 
-A shell's `Cradle` is where its births hang (`under`) and, inside a gather, the `Brood` that answers for them.
+A shell's `WorkerParent` fixes the scope and optional group of new workers.
 
-- A run's cradle is loose under the session root: its births are the session's. A pipeline stage shares its parent's cradle.
-- A worker's body is an implicit gather: its cradle is owning, under the worker's own node. So a worker's children are `Owner::Worker` and a cancel of the worker reaches them ([[invariants/a-cancel-reaches-what-its-target-started|a-cancel-reaches-what-its-target-started]]).
-- A `gather { … }` is owning under the scope current at its entry. A `within` in its body does not re-parent births, so the run's wall or interrupt reaches them.
-- The unique `BroodGuard` owns the brood. `exit_brood` is the one exit rule a gather and a worker's body share: join on return, cancel and drain on halt ([[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]]). Closing enrolment first makes the brood refuse any late birth from a stage thread still unwinding.
+- At run entry the parent is the session scope with no group. A pipeline stage inherits the enclosing shell's worker parent.
+- A worker body opens a group under its own scope. Its children are `Owner::Worker`, so cancelling the parent reaches them ([[invariants/a-cancel-reaches-what-its-target-started|a-cancel-reaches-what-its-target-started]]).
+- A `gather { … }` opens a group under its entry scope. A `within` in the body leaves the worker parent unchanged.
+- `WorkerGroupGuard` closes enrolment before `exit_worker_group` joins children on return or cancels and drains them on halt. Closing enrolment rejects late children from stages still unwinding ([[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]]).
 
 ## The handle
 
@@ -44,7 +44,7 @@ A handle is one mutex over its state, shared by every clone; its terminal state 
 - **The permit** moves the buffers out, stamps the end and installs the result in one locked step. A permit dropped unfinished publishes a panic ending, so no handle stays `running` over a dead thread.
 - **Time** is two stamps, birth and end; `elapsed` is read off them and freezes at the end stamp.
 - **Buffers** keep an exact prefix up to the sink buffer cap and count the rest ([[map/core/io|io]]). `await` replays the prefix, then a note on stderr saying how much was cut.
-- **Lock order** is registry or brood membership, then handle state, then buffers; nothing re-locks upward. No test pins it.
+- **Lock order** is registry or worker group, then handle state, then buffers.
 
 ## Claiming and observing
 
@@ -69,7 +69,7 @@ A gather's child flushes no `done`: its result reaches the session through its o
 ## The session's workers
 
 - **Last run.** A returning run with `Run.last` (the ral batch's) runs `outlive` before its closing poll: it claims each unclaimed session worker in birth order, replays its bytes and drops its ending ([[invariants/a-loose-workers-ending-is-never-the-runs|a-loose-workers-ending-is-never-the-runs]]).
-- **Session end.** Dropping the session's owning roster cancels every entry and waits one shared grace for the live-thread census to reach zero. A worker's shell holds the roster shared, so its drop cancels nothing of its parent's. `/clear` runs the same wipe.
+- **Session end.** Dropping the `Owned` registry handle cancels every entry and waits up to one shared grace for live threads. Workers have `Shared` handles; dropping them leaves the registry running. `/clear` also cancels and drains the registry.
 - **Retention.** A `consumed` entry leaves the registry at its next read, under the registry lock. A host that arms retention (exarch: `SETTLED_WORKER_RETENTION`, 256 ral calls, ticked once per source run, at run entry) lets a `ready` entry expire that many calls after the first ready boundary that saw it; expiry leaves a reap notice emitted as a `notice` surface event. Gather-owned entries and children of a live worker are never swept, and a host that arms nothing keeps `ready` entries indefinitely.
 - **The listing.** `workers` returns one row per unconsumed entry in id order: `id`, `title`, `owner` (`session`, `worker N` or `gather`), `state`, `started`, `elapsed`, `settled`. A row is data read from one snapshot of the handle, never a handle, so it crosses the engine protocol; the host probe adds `retention-left`.
 - **Bindings.** A name whose value reaches a `running` or `stopping` handle is never pruned by the binding lease ([[internals/binding-leases|binding-leases]]).

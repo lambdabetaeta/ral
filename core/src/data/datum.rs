@@ -837,7 +837,7 @@ mod tests {
         let why = Carrier::decode(&tag("number", None)).unwrap_err();
         assert_eq!(
             why.path,
-            vec![crate::fact::DataStep::Payload("number".into())]
+            vec![crate::fact::Projection::Payload("number".into())]
         );
         assert!(matches!(
             *why.cause,
@@ -897,10 +897,10 @@ mod tests {
         assert_eq!(
             failure.path,
             vec![
-                crate::fact::DataStep::Field("values".into()),
-                crate::fact::DataStep::Index(Count::from_u64(0)),
-                crate::fact::DataStep::Payload("some".into()),
-                crate::fact::DataStep::Index(Count::from_u64(1)),
+                crate::fact::Projection::Field("values".into()),
+                crate::fact::Projection::Index(Count::from_u64(0)),
+                crate::fact::Projection::Payload("some".into()),
+                crate::fact::Projection::Index(Count::from_u64(1)),
             ]
         );
         assert_eq!(
@@ -1046,7 +1046,7 @@ mod tests {
         let failure = BTreeMap::<String, bool>::decode(&value).unwrap_err();
         assert_eq!(
             failure.path,
-            vec![crate::fact::DataStep::Field("key".into())]
+            vec![crate::fact::Projection::Field("key".into())]
         );
     }
 

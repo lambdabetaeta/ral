@@ -8,7 +8,7 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
 use ral_core::fact::Worker;
-use ral_core::shell::runtime::{Notice, Observation, Observed, no_desk};
+use ral_core::shell::runtime::{Notice, Observation, Observed, no_enquiry_handler};
 use ral_core::sync::LockExt;
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -156,7 +156,7 @@ impl Host for SurfaceApplier {
     }
 
     fn enquire(&self, _req: FOValue) -> Result<FOValue, Error> {
-        Err(no_desk())
+        Err(no_enquiry_handler())
     }
 }
 

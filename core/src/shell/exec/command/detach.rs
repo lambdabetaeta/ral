@@ -19,14 +19,13 @@ pub(in crate::shell) fn detach(
     shell: &mut Shell,
 ) -> Settled<Value> {
     shell.check(Flag::Shell(ShellVerb::Detach), "detach")?;
-    // The kernel would contain it anyway; refusing keeps the message honest.
     #[cfg(target_os = "linux")]
     if let Some(domain) = crate::process::domain::enclosing() {
         let refusal = Reason::Launch(Box::new(LaunchFailure::DetachInDomain(domain)));
         return Err(Error::new(refusal).with_context("detach").into());
     }
-    let command = Command::from_name(&CommandName::of(program), &shell.context)
-        .lookup(&shell.context.grants, shell.baseline())
+    let command = Command::from_name(&CommandName::of(program), &shell.dynamic_env)
+        .lookup(&shell.dynamic_env.grants, shell.baseline())
         .admit(mooring, shell)?;
     let origin = CommandOrigin::Detached;
     command.with_record(argv, origin, None, mooring, shell, |command, shell| {
@@ -41,9 +40,7 @@ pub(in crate::shell) fn detach(
 }
 
 impl Prepared {
-    /// Spawn detached, with null streams, and return the pid. Private to
-    /// this file, so only the builtin above, after its permission check,
-    /// can detach anything.
+    /// Spawn detached with null streams after the caller admits `detach`.
     fn detach(self, scope: &Scope) -> Settled<u32> {
         let Self {
             mut launch,

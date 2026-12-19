@@ -5,7 +5,7 @@
 ## The three tiers
 
 - **A binding** is anything in lexical scope: a user `let`, a prelude function, a core builtin that takes arguments (`$upper` is a first-class value). A binding shadows a command of the same name at every scope, and the choice reads no host state ([[decisions/260930_a-binding-shadows-a-command|a-binding-shadows-a-command]]).
-- **A handler** is a name-keyed arm on the handler stack, or a base frame under it. A matched frame is lifted off for its body's extent, so a handler never reaches itself ([[internals/handler-dispatch|handler-dispatch]], [[design/effects-handlers|effects-handlers]]). A handler intercepts only a head no binding holds.
+- **A handler** is a name-keyed arm on the handler stack, or an argv builtin under it. A matched frame is lifted off for its body's extent, so a handler never reaches itself ([[internals/handler-dispatch|handler-dispatch]], [[design/effects-handlers|effects-handlers]]). A handler intercepts only a head no binding holds.
 - **A program** is a bundled tool, re-exec'd as a child of ral's own image, or an executable found on `PATH` ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]). Its output becomes a value only at a binding ([[design/capture|capture]]).
 
 `^name` and a path head skip the first two tiers and land on the third, whatever else installs under that spelling ([[design/exec|exec]]).

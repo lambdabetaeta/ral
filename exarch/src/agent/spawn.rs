@@ -8,7 +8,7 @@ use crate::record::{
     BlockId, Born, ChildStatus, Display, Forensic, Memory, Transient, Unavailable, Verdict,
 };
 use ral_core::error::Error;
-use ral_core::protocol::{Origin, Recipe};
+use ral_core::protocol::{FreshSession, Origin};
 use std::io;
 use std::sync::mpsc::sync_channel;
 use std::thread;
@@ -149,7 +149,7 @@ pub(crate) fn human_child(
         .fleet
         .launch
         .location
-        .make(Origin::Recipe(Recipe {
+        .make(Origin::Fresh(FreshSession {
             console: true,
             ..recipe.engine
         }))

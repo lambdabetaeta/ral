@@ -1,11 +1,4 @@
-//! The engine side of one session: a booted [`Shell`] and the scopes that stop
-//! its runs.
-//!
-//! Two carriers drive it and differ only in carriage — how a dispatch's events
-//! leave: [`IdentityTransport`] calls it in this process, the wire carrier
-//! frames it over a socket.
-//!
-//! [`IdentityTransport`]: crate::carrier::IdentityTransport
+//! An engine owns a session's [`Shell`] and the scopes that stop its runs.
 
 use std::sync::{Arc, Mutex};
 
@@ -14,12 +7,12 @@ use crate::data::FOValue;
 use crate::error::Error;
 use crate::fact::{InvalidCause, InvalidFailure, PathFailure, ProtocolFailure, Reason};
 use crate::path::CwdPath;
-use crate::process::{CancelCause, DurableRoot, RootCause, Scope, ScopeNode};
+use crate::process::{CancelCause, RootCause, Scope, ScopeNode, SessionScope};
 use crate::protocol::channel::WriteError;
 use crate::protocol::{
-    Attach, Control, DispatchId, EngineSpec, Event, Origin, PROTOCOL_VERSION, Recipe, Report,
+    Attach, Control, DispatchId, EngineSpec, Event, FreshSession, Origin, PROTOCOL_VERSION, Report,
 };
-use crate::shell::grant::GrantNarrower;
+use crate::shell::grant::ProfileResolver;
 use crate::shell::run::RunRequest;
 use crate::shell::runtime::{Runtime, Shell, SurfaceSink};
 use crate::sync::LockExt as _;
@@ -28,30 +21,18 @@ pub(crate) mod probe;
 
 /// A host's boot of a fresh session, returning the host's ceiling layer if it
 /// has one.
-pub type Boot = fn(&Recipe, &mut Shell) -> Result<Option<Grant<Resolved>>, Error>;
+pub type Boot = fn(&FreshSession, &mut Shell) -> Result<Option<Grant<Resolved>>, Error>;
 
-/// One compiled-in boot recipe the engine can be told, at `Attach`, to become.
-///
-/// Each front-end binary — the REPL, exarch — re-execs itself as its own
-/// engine and passes its own table; only the tag crosses the wire, never
-/// the function.
-pub struct EngineInstaller {
+/// An engine definition compiled into its host binary and selected by tag.
+pub struct EngineDefinition {
     pub tag: &'static str,
-    /// The process half: Σ, builtins, docs, and the system reads this host
-    /// resolves. Derived from the binary and the spec's terminal, once per
-    /// engine: a root and a child engine each derive their own, an in-process
-    /// child shares its parent's. An `Err` refuses the attach, in the
-    /// recipe's own words.
+    /// Construct the runtime for a new engine process. In-process children
+    /// share their parent's runtime.
     pub runtime: fn(&EngineSpec) -> Result<Runtime, Error>,
-    /// The recipe over a fresh session: libraries, hints, seeds, ledgers, and
-    /// any host-authored ceiling layer decoded from `recipe.config`. An `Err`
-    /// refuses the attach, in the recipe's own words.
-    pub recipe: Boot,
-    /// How a child's grant becomes a ceiling. A field and
-    /// not a registered hook: core has no base-tag lexicon to resolve a grant
-    /// against, so a host that boots an engine must state the policy its
-    /// children are held to.
-    pub narrow: GrantNarrower,
+    /// Initialize a fresh session and return any ceiling layer from `host_config`.
+    pub boot: Boot,
+    /// Resolve a profile named by a child's spawn grant.
+    pub resolve_profile: ProfileResolver,
 }
 
 /// One session's engine: its shell, and the scopes that stop its runs.
@@ -62,34 +43,34 @@ pub(crate) struct Engine {
 
 /// Where a carrier sends one dispatch's events. An event the fuse refuses
 /// comes back `Unencodable`, for its writer to answer.
-pub(crate) type Outlet = Arc<dyn Fn(DispatchId, Event) -> Result<(), WriteError> + Send + Sync>;
+pub(crate) type DispatchEventSender =
+    Arc<dyn Fn(DispatchId, Event) -> Result<(), WriteError> + Send + Sync>;
 
 /// A dispatch's live surface: every value leaves stamped with its dispatch.
 struct Surface {
     id: DispatchId,
-    outlet: Outlet,
+    send_event: DispatchEventSender,
 }
 
-/// `id`'s surface sink, writing through `outlet`.
-pub(crate) fn surface(id: DispatchId, outlet: Outlet) -> SurfaceSink {
-    Arc::new(Surface { id, outlet })
+pub(crate) fn surface(id: DispatchId, send_event: DispatchEventSender) -> SurfaceSink {
+    Arc::new(Surface { id, send_event })
 }
 
 impl crate::shell::runtime::EventSink for Surface {
     fn emit(&self, ev: &FOValue) {
-        if let Err(WriteError::Unencodable(e)) = (self.outlet)(self.id, Event::Surface(ev.clone()))
+        if let Err(WriteError::Unencodable(e)) =
+            (self.send_event)(self.id, Event::Surface(ev.clone()))
         {
             crate::errln!("engine: dropped a surface value: {}", e.describe());
         }
     }
 }
 
-/// The version check, then the installer-table lookup.
-fn resolve_installer<'a>(
-    installers: &'a [EngineInstaller],
+fn resolve_definition<'a>(
+    definitions: &'a [EngineDefinition],
     proto_version: u32,
-    installer: &str,
-) -> Result<&'a EngineInstaller, Error> {
+    tag: &str,
+) -> Result<&'a EngineDefinition, Error> {
     if proto_version != PROTOCOL_VERSION {
         return Err(Error::new(Reason::Protocol(Box::new(
             ProtocolFailure::VersionMismatch {
@@ -98,90 +79,81 @@ fn resolve_installer<'a>(
             },
         ))));
     }
-    installers
+    definitions
         .iter()
-        .find(|i| i.tag == installer)
+        .find(|definition| definition.tag == tag)
         .ok_or_else(|| {
             Error::new(Reason::Protocol(Box::new(
-                ProtocolFailure::UnknownInstaller(installer.to_owned()),
+                ProtocolFailure::UnknownDefinition(tag.to_owned()),
             )))
         })
 }
 
 impl Engine {
-    /// Become what `attach` names: resolve its installer, derive the runtime,
-    /// then [`Self::make`] its origin.
-    ///
     /// # Errors
-    /// The attach refusal, in the words of whichever step refused.
+    /// An incompatible protocol version, unknown definition, or session boot refusal.
     pub(crate) fn boot(
-        installers: &'static [EngineInstaller],
+        definitions: &'static [EngineDefinition],
         attach: &Attach,
     ) -> Result<Self, Error> {
         let spec = &attach.engine;
-        let installer = resolve_installer(installers, spec.proto_version, &spec.installer)?;
-        let runtime = Arc::new((installer.runtime)(spec)?);
-        Self::make(runtime, installer, &attach.origin)
+        let definition = resolve_definition(definitions, spec.proto_version, &spec.definition)?;
+        let runtime = Arc::new((definition.runtime)(spec)?);
+        Self::make(runtime, definition, &attach.origin)
     }
 
-    /// Make `origin`'s engine on `runtime`: a recipe's fresh session, or a
-    /// child read from its marshalled parent. No recipe runs in a child.
-    ///
     /// # Errors
-    /// An invalid `cwd`, a refusal from `installer.recipe`, or malformed
-    /// `recipe.under` grants; a parent that does not read, or whose grant
-    /// `installer.narrow` refuses.
+    /// A fresh session's invalid cwd, host boot refusal, or malformed recorded
+    /// grants; a child's malformed parent or refused spawn grant.
     pub(crate) fn make(
         runtime: Arc<Runtime>,
-        installer: &EngineInstaller,
+        definition: &EngineDefinition,
         origin: &Origin,
     ) -> Result<Self, Error> {
         match origin {
-            Origin::Recipe(recipe) => Self::from_recipe(runtime, installer, recipe),
+            Origin::Fresh(session) => Self::from_fresh(runtime, definition, session),
             Origin::Child(parent) => Ok(Self::new(Shell::child_of(
                 runtime,
                 parent,
-                installer.narrow,
+                definition.resolve_profile,
             )?)),
         }
     }
 
-    /// Install the launch ceiling, then meet any recorded `under` narrowings
-    /// above it.
-    fn from_recipe(
+    fn from_fresh(
         runtime: Arc<Runtime>,
-        installer: &EngineInstaller,
-        recipe: &Recipe,
+        definition: &EngineDefinition,
+        session: &FreshSession,
     ) -> Result<Self, Error> {
-        let cwd = CwdPath::new(recipe.cwd.native().to_path_buf()).map_err(|e| {
+        let cwd = CwdPath::new(session.cwd.native().to_path_buf()).map_err(|e| {
             Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
                 "attach".into(),
                 InvalidCause::Path(PathFailure::from(&e)),
             ))))
         })?;
-        let mut shell = Shell::fresh(runtime, cwd, recipe.console);
+        let mut shell = Shell::fresh(runtime, cwd, session.console);
         crate::shell::boot::seed_host_env(&mut shell);
-        let installer_ceiling = (installer.recipe)(recipe, &mut shell)?;
-        shell.context.overlay_env(&recipe.env);
-        if let Some(layer) = installer_ceiling {
+        let host_ceiling = (definition.boot)(session, &mut shell)?;
+        shell.dynamic_env.overlay_env(&session.env);
+        if let Some(layer) = host_ceiling {
             shell.push_session_capabilities(layer);
         }
-        // Off a wire a hold arrives unheld; held again as a child's are.
-        let mut grants = recipe.grants.clone();
-        grants.rehold();
-        // The first chain continues the installer's ceiling; the rest are independent of it.
-        let mut chains = grants.chains();
+        // Filesystem holds do not cross the wire.
+        let mut ceiling = session.ceiling.clone();
+        ceiling.rehold();
+        // The first chain continues the host ceiling; the rest are independent.
+        let mut chains = ceiling.chains();
         for layer in chains.next().into_iter().flatten() {
             shell.push_session_capabilities(layer.clone());
         }
         for chain in chains {
             shell.meet_session_capabilities(GrantStack::of_chain(chain.to_vec()));
         }
-        shell.session.ceiling_len = shell.context.grants.len();
-        if !recipe.under.is_empty() {
-            let mut under = recipe.under.open()?;
-            under.rehold();
-            shell.meet_session_capabilities(under);
+        shell.session.ceiling_len = shell.dynamic_env.grants.len();
+        if !session.recorded.is_empty() {
+            let mut recorded = session.recorded.open()?;
+            recorded.rehold();
+            shell.meet_session_capabilities(recorded);
         }
         Ok(Self::new(shell))
     }
@@ -212,7 +184,7 @@ impl Engine {
 /// also strikes the current dispatch, wherever it hangs.
 pub(crate) struct Scopes {
     dispatches: Scope,
-    root: DurableRoot,
+    root: SessionScope,
     slot: Mutex<Slot>,
 }
 
@@ -222,21 +194,19 @@ struct Slot {
     /// a settled run's scope is dead, so striking it is a no-op, and a stale
     /// id names a dispatch the next run does not bear.
     current: Option<(DispatchId, ScopeNode)>,
-    /// A strike that overtook the dispatch it names, with its cause.
-    foretold: Option<(DispatchId, CancelCause)>,
+    /// A strike received before the dispatch it names.
+    pending: Option<(DispatchId, CancelCause)>,
 }
 
 impl Scopes {
-    /// Mint `id`'s node ahead of its run's frame, so a cancel raised
-    /// meanwhile has somewhere to land; struck already if a strike foretold
-    /// it.  The run gets its view.
+    /// Publish the dispatch scope before the run starts and apply any pending strike.
     pub(crate) fn open(&self, id: DispatchId, within: Option<&Scope>) -> Scope {
         let mut slot = self.slot.lock_ignore_poison();
         let node = within.map_or_else(|| self.dispatches.child(), Scope::child);
         if let Some(cause) = self.root.cause() {
             node.cancel(cause);
         }
-        if let Some((_, cause)) = slot.foretold.take_if(|(pending, _)| *pending == id) {
+        if let Some((_, cause)) = slot.pending.take_if(|(pending, _)| *pending == id) {
             node.cancel(cause);
         }
         let scope = Scope::clone(&node);
@@ -247,22 +217,21 @@ impl Scopes {
     /// One `Control` verb, meaning the same under either carrier.
     pub(crate) fn apply(&self, control: Control) {
         match control {
-            Control::Strike { dispatch, cause } => self.aim(dispatch, cause),
+            Control::Strike { dispatch, cause } => self.strike(dispatch, cause),
             Control::End(cause) => self.end(cause),
         }
     }
 
-    /// Strike dispatch `id` with `cause`, or foretell it until `id` arrives.
-    fn aim(&self, id: DispatchId, cause: CancelCause) {
+    fn strike(&self, id: DispatchId, cause: CancelCause) {
         let mut slot = self.slot.lock_ignore_poison();
         match &slot.current {
             Some((current, scope)) if *current == id => scope.cancel(cause),
             _ => {
-                let cause = match slot.foretold {
+                let cause = match slot.pending {
                     Some((pending, prior)) if pending == id => prior.max(cause),
                     _ => cause,
                 };
-                slot.foretold = Some((id, cause));
+                slot.pending = Some((id, cause));
             }
         }
     }
@@ -277,7 +246,7 @@ impl Scopes {
             .map(|(id, _)| *id)
     }
 
-    /// Cancel the durable root: every run, and every worker.
+    /// Cancel the session scope and any dispatch on a host scope.
     pub(crate) fn end(&self, cause: RootCause) {
         let slot = self.slot.lock_ignore_poison();
         self.root.cancel(cause);
@@ -296,7 +265,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_roots_grants_arrive_unheld_and_are_held_again() {
+    fn a_fresh_sessions_ceiling_is_reheld() {
         use crate::authority::grant::value::{FsTable, Grant};
         use crate::authority::policy::GrantStack;
         use crate::path::EnginePath;
@@ -306,7 +275,7 @@ mod tests {
             .as_path()
             .join("secret");
         std::fs::write(&secret, "s").unwrap();
-        let grants = crate::test_helper::stack([crate::test_helper::layer(Grant {
+        let ceiling = crate::test_helper::stack([crate::test_helper::layer(Grant {
             fs: Some(FsTable {
                 deny: vec![crate::test_helper::absolute(
                     crate::path::utf8(&secret).unwrap(),
@@ -316,29 +285,29 @@ mod tests {
             ..Grant::default()
         })]);
         let received: GrantStack =
-            crate::data::json::from_datum_slice(&crate::data::json::to_datum_vec(grants)).unwrap();
+            crate::data::json::from_datum_slice(&crate::data::json::to_datum_vec(ceiling)).unwrap();
         assert_eq!(received.held_ids(), [None]);
         let depth = 1 + received.len();
         let engine = Engine::boot(
             &BARE,
-            &Attach::recipe(
+            &Attach::fresh(
                 EngineSpec::new("bare", EnginePath::Host(tmp.path().to_path_buf())),
-                Recipe {
-                    grants: received,
-                    ..Recipe::new(EnginePath::Host(tmp.path().to_path_buf()))
+                FreshSession {
+                    ceiling: received,
+                    ..FreshSession::new(EnginePath::Host(tmp.path().to_path_buf()))
                 },
             ),
         )
-        .unwrap_or_else(|e| panic!("a recipe holding its grants boots: {e}"));
+        .unwrap_or_else(|e| panic!("a fresh session boots: {e}"));
         assert_eq!(
-            engine.shell.context.grants.held_ids(),
+            engine.shell.dynamic_env.grants.held_ids(),
             [Some(crate::test_helper::trace(&secret).last_id())]
         );
-        assert_eq!(engine.shell.context.grants.len(), depth);
+        assert_eq!(engine.shell.dynamic_env.grants.len(), depth);
     }
 
     #[test]
-    fn recipe_console_gates_hooks_terminal_lease_and_inherited_stdin() {
+    fn fresh_session_console_gates_hooks_terminal_lease_and_inherited_stdin() {
         use crate::authority::policy::Baseline;
         use crate::io::{Source, SourceReader, terminal::TerminalState};
         use crate::path::EnginePath;
@@ -355,11 +324,11 @@ mod tests {
                 terminal,
                 Source::Reader(stdin),
             ));
-            let recipe = Recipe {
+            let session = FreshSession {
                 console,
-                ..Recipe::new(EnginePath::Host(std::env::temp_dir()))
+                ..FreshSession::new(EnginePath::Host(std::env::temp_dir()))
             };
-            Engine::make(Arc::new(runtime), &BARE[0], &Origin::Recipe(recipe))
+            Engine::make(Arc::new(runtime), &BARE[0], &Origin::Fresh(session))
                 .unwrap()
                 .shell
         };
@@ -399,10 +368,10 @@ mod tests {
             ..Grant::default()
         });
         let mut request = crate::carrier::testkit::attach(&BARE);
-        let Origin::Recipe(recipe) = &mut request.origin else {
+        let Origin::Fresh(session) = &mut request.origin else {
             unreachable!()
         };
-        recipe.grants = crate::test_helper::stack([ceiling]);
+        session.ceiling = crate::test_helper::stack([ceiling]);
         let mut parent = Engine::boot(&BARE, &request).unwrap().shell;
         assert!(parent.recorded_grants().is_empty());
         let marshalled = parent.with_layer(narrowing.clone(), |sh| {
@@ -414,15 +383,15 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_seal_refuses_the_attach() {
+    fn malformed_recorded_grants_refuse_the_attach() {
         use crate::fact::ProtocolData::RecordedGrants;
         let mut request = crate::carrier::testkit::attach(&BARE);
-        let Origin::Recipe(recipe) = &mut request.origin else {
+        let Origin::Fresh(session) = &mut request.origin else {
             unreachable!()
         };
-        recipe.under = crate::protocol::SealedGrants(crate::data::FOValue::Unit);
+        session.recorded = crate::protocol::RecordedGrants(crate::data::FOValue::Unit);
         let Err(err) = Engine::boot(&BARE, &request) else {
-            panic!("a malformed seal must refuse the attach");
+            panic!("malformed recorded grants must refuse the attach");
         };
         let Reason::Protocol(failure) = &err.reason else {
             panic!("a protocol refusal: {err}");
@@ -438,11 +407,11 @@ mod tests {
     }
 
     #[test]
-    fn resolve_installer_refuses_protocol_mismatch_before_tag_lookup() {
-        match resolve_installer(
+    fn resolve_definition_refuses_protocol_mismatch_before_tag_lookup() {
+        match resolve_definition(
             &crate::carrier::testkit::BARE,
             PROTOCOL_VERSION + 1,
-            "no-such-installer",
+            "no-such-definition",
         ) {
             Ok(_) => panic!("a mismatched protocol version must be refused"),
             Err(msg) => assert_eq!(
@@ -456,13 +425,13 @@ mod tests {
     }
 
     #[test]
-    fn a_child_attach_runs_no_root_recipe() {
-        static PANICKY: [EngineInstaller; 1] = [crate::carrier::testkit::installer(
+    fn a_child_attach_does_not_run_host_boot() {
+        static PANICKY: [EngineDefinition; 1] = [crate::carrier::testkit::definition(
             "panicky-root",
             |_| {
                 crate::HostSurface::default().runtime(crate::io::terminal::TerminalState::default())
             },
-            |_, _| panic!("a child runs no root recipe"),
+            |_, _| panic!("host boot is reserved for a fresh session"),
         )];
         let parent = crate::test_helper::core_shell().marshal(&crate::SpawnGrant::Inherit);
         let mut attach = crate::carrier::testkit::attach(&PANICKY);
@@ -488,7 +457,7 @@ mod tests {
         let expected = Shell::child_of(
             crate::test_helper::core_runtime().into(),
             parent,
-            crate::carrier::testkit::BARE[0].narrow,
+            crate::carrier::testkit::BARE[0].resolve_profile,
         )
         .err()
         .expect("the parent does not read");
@@ -506,10 +475,10 @@ mod typed_boot_tests {
         let mut request = attach(&BARE);
         let relative = std::path::PathBuf::from("relative");
         let expected = PathFailure::from(&CwdPath::new(relative.clone()).unwrap_err());
-        let Origin::Recipe(recipe) = &mut request.origin else {
+        let Origin::Fresh(session) = &mut request.origin else {
             unreachable!()
         };
-        recipe.cwd = crate::path::EnginePath::Host(relative);
+        session.cwd = crate::path::EnginePath::Host(relative);
         let error = Engine::boot(&BARE, &request).err().expect("relative cwd");
         assert_eq!(
             error.reason,

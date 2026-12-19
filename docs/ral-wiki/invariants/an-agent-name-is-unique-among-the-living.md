@@ -11,7 +11,7 @@
 ## Where
 
 - `Registry::name` reserves a name under the directory lock and answers `Unborn::NameTaken` for a held one; dropping `Name` releases it, after teardown (`exarch/src/agent/fleet.rs`). `check_name` bounds the form (`exarch/src/enquiry.rs`).
-- Tests: `racing_reservations_have_exactly_one_owner`, `ended_agents_leave_the_directory_views_but_reserve_their_names_until_drop` (`exarch/src/agent/fleet/tests/directory.rs`); `agent_start_refuses_a_name_already_borne_by_a_live_agent` (`exarch/src/agent/desk/tests/agents.rs`).
+- Tests: `racing_reservations_have_exactly_one_owner`, `ended_agents_leave_the_directory_views_but_reserve_their_names_until_drop` (`exarch/src/agent/fleet/tests/directory.rs`); `agent_start_refuses_a_name_already_borne_by_a_live_agent` (`exarch/src/agent/enquiry/tests/agents.rs`).
 
 ## See also
 

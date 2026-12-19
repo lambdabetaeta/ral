@@ -10,7 +10,7 @@
 mod fan_out;
 mod observation;
 
-use super::{Prov, Value, outcome_value};
+use super::{Provenance, Value, outcome_value};
 use crate::fact::{ErrorFact, Observation};
 pub use crate::protocol::CapturePolicy;
 use crate::source::CallSite;
@@ -32,20 +32,20 @@ pub struct Audit {
     capture: CapturePolicy,
     /// The innermost visible frame; written only by bracketed
     /// [`Self::enter_site`] and [`Self::restore_site`].
-    call_site: Prov,
+    call_site: Provenance,
 }
 
 /// The register an [`Audit::enter_site`] displaced; only
 /// [`Audit::restore_site`] consumes it.
 #[must_use = "a displaced call site must be restored"]
-pub(crate) struct DisplacedSite(Prov);
+pub(crate) struct DisplacedSite(Provenance);
 
 impl Default for Audit {
     fn default() -> Self {
         Self {
             trail: None,
             capture: CapturePolicy::default(),
-            call_site: Prov::resolved(
+            call_site: Provenance::resolved(
                 "session",
                 CallSite {
                     script: "<session>".into(),
@@ -60,7 +60,7 @@ impl Default for Audit {
 impl Audit {
     /// An inactive collector whose register already names `call_site`: a
     /// child's, so its first observation resolves where its parent stood.
-    pub(crate) fn dispatched_from(call_site: Prov) -> Self {
+    pub(crate) fn dispatched_from(call_site: Provenance) -> Self {
         Self {
             call_site,
             ..Self::default()
@@ -68,13 +68,13 @@ impl Audit {
     }
 
     /// The innermost visible frame.
-    pub(crate) fn call_site(&self) -> &Prov {
+    pub(crate) fn call_site(&self) -> &Provenance {
         &self.call_site
     }
 
     /// Make `site` the innermost visible frame until the returned token is
     /// restored.
-    pub(crate) fn enter_site(&mut self, site: Prov) -> DisplacedSite {
+    pub(crate) fn enter_site(&mut self, site: Provenance) -> DisplacedSite {
         DisplacedSite(std::mem::replace(&mut self.call_site, site))
     }
 

@@ -8,7 +8,7 @@ Delegation and nesting are safe only if authority is monotone: a `grant` block o
 
 ## Where
 
-- `GrantStack::push` is the one way to add a layer, and the stack's field is `pub(super)` to `authority::policy` (`core/src/authority/policy/lattice.rs`); `SpawnGrant::narrow_onto` pushes a spawn's layer (`core/src/shell/grant/spawn.rs`).
+- `GrantStack::push` is the one way to add a layer, and the stack's field is `pub(super)` to `authority::policy` (`core/src/authority/policy/lattice.rs`); `SpawnGrant::push_onto` pushes a spawn's layer (`core/src/shell/grant/spawn.rs`).
 - Pinned by `law_10_restriction_attenuates` (`core/src/authority/policy/lattice_tests.rs`) and `narrow_cannot_escalate_a_restricted_parent` (`exarch/src/policy.rs`).
 
 ## See also

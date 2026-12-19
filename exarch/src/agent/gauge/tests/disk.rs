@@ -10,7 +10,7 @@ const MIB: usize = 1024 * 1024;
 fn warned(session: &mut Agent) -> bool {
     session
         .disk_warning()
-        .expect("an identity engine never severs")
+        .expect("an identity engine never disconnects")
         .is_some()
 }
 
@@ -59,7 +59,7 @@ fn scratch_bytes_count_toward_the_disk_total() {
     let log_bytes = ral_core::path::tree::bytes(session.log_dir().path());
     let (scratch, _) = session
         .scratch_bytes()
-        .expect("an identity engine never severs")
+        .expect("an identity engine never disconnects")
         .expect("a test trunk names its scratch");
     std::fs::write(
         std::path::Path::new(&scratch).join("big.bin"),

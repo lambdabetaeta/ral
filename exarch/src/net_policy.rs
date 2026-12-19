@@ -8,7 +8,7 @@
 //! no override and uses the embedded policy. Evaluated under the same
 //! no-authority grant as [`crate::config::load_declared`].
 
-use crate::policy::Base;
+use crate::policy::Profile;
 use ral_core::egress::{Host, NetPolicy};
 use ral_core::own::UserFile;
 use ral_core::source::{SourceFile, SourceOrigin};
@@ -19,13 +19,13 @@ const DEFAULT_POLICY_RAL: &str = include_str!("net_policy/default-policy.ral");
 /// Error-message prefix, handed to `crate::config`'s shared load helpers.
 const LABEL: &str = "network policy";
 
-/// The policy of a session under `base`: `confined` is offline, so it admits
-/// nothing; every other base admits what [`load`] reads.
+/// The policy of a session under `profile`: `confined` is offline, so it admits
+/// nothing; every other profile admits what [`load`] reads.
 ///
 /// # Errors
-/// [`load`]'s, for every base but `confined`.
-pub fn for_base(base: Base) -> Result<NetPolicy, String> {
-    if base.offline() {
+/// [`load`]'s, for every profile but `confined`.
+pub fn for_profile(profile: Profile) -> Result<NetPolicy, String> {
+    if profile.offline() {
         Ok(NetPolicy::offline())
     } else {
         load()
@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn a_confined_session_admits_no_host_and_no_search() {
-        let policy = for_base(Base::Confined).expect("confined reads no policy");
+        let policy = for_profile(Profile::Confined).expect("confined reads no policy");
         assert!(policy.hosts.is_empty());
         assert!(!policy.search);
     }

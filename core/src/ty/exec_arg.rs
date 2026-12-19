@@ -2,8 +2,8 @@
 //! for, and the idiom that lowers each.
 //!
 //! Rendering an argv *inside* the shell is total but for `()`: every value has
-//! a text form, so the base frame `echo [a: 1]` prints a record. An arm uses
-//! its head's gate: a base frame's, or the external gate for every other name.
+//! a text form, so the argv builtin `echo [a: 1]` prints a record. A handler arm
+//! uses the argv builtin's validation for its name, or external argv validation.
 //! An operating-system argument is narrower: it is one word, and the
 //! shapes below have no single word to give.
 //!

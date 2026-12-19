@@ -750,7 +750,7 @@ impl<S: Default> Blocks<S> {
                     error: error.clone(),
                 }),
             },
-            Forensic::EngineSevered { cause } => self.open(BlockKind::SystemNote {
+            Forensic::EngineDisconnected { cause } => self.open(BlockKind::SystemNote {
                 text: format!("the ral engine was lost ({}): {cause}", cause.code()),
             }),
             Forensic::EngineReplacing { cause } => self.open(BlockKind::SystemNote {

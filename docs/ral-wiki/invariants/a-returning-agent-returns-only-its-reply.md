@@ -11,7 +11,7 @@
 
 ## Where
 
-- `ExarchDesk::agent_reply` stages the value on `Body::reply` and refuses an agent whose mail does not return; `Agent::answer` takes it after the batch's results are appended, and drops it if the exchange was cancelled (`exarch/src/agent/desk/agents.rs`, `exarch/src/agent/deliberate.rs`).
+- `AgentEnquiries::agent_reply` stages the value on `Body::reply` and refuses an agent whose mail does not return; `Agent::answer` takes it after the batch's results are appended, and drops it if the exchange was cancelled (`exarch/src/agent/enquiry/agents.rs`, `exarch/src/agent/deliberate.rs`).
 - `Nudges::on_complete` re-nudges with `REPLY_MESSAGE` while `facts.must_reply` (the mail's `owes`) and the repair `BUDGET` remains; past it `agent_outcome` maps the finish to `HelperFailure::NoReply` (`exarch/src/agent/nudge.rs`, `exarch/src/agent/attend.rs`).
 - The headless root returns: `returns: headless` in `exarch/src/lib.rs`.
 - Tests: `no_reply_finish_re_nudges_up_to_budget_then_fails` (`exarch/src/agent/nudge/tests.rs`); `headless_no_reply_runs_through_the_host_feed_in_both_formats` (`exarch/src/headless/tests/host.rs`).

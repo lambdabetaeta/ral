@@ -48,8 +48,8 @@ fn slot(answer: FOValue) -> Option<FOValue> {
 /// `` `set ``/`` `clear `` write and empty the register
 /// `` `read ``/`` `list `` answer from.
 #[test]
-fn pin_set_and_clear_round_trip_through_the_desk() {
-    with_desk(|d, _agent| {
+fn pin_set_and_clear_round_trip_through_the_enquiries() {
+    with_enquiries(|d, _agent| {
         assert!(
             slot(d.ask(pin_read_req("tasks")).expect("a read answers")).is_none(),
             "an unset key must read `none"
@@ -91,7 +91,7 @@ fn live_surfaces_record_their_seam_twins() {
     use crate::bus::Signal;
     use crate::record::{Display, Forensic, Record, Transient};
 
-    with_desk(|d, _agent| {
+    with_enquiries(|d, _agent| {
         let (tx, rx) = channel();
         d.loan
             .get()

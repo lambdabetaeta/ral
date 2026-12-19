@@ -1,6 +1,6 @@
 //! The group-owner decision and the terminal input each placement permits.
 
-use crate::process::{Membership, Placement, PreparedTerminalLoan, TerminalPermit};
+use crate::process::{Membership, Placement, TerminalPermit, TerminalSnapshot};
 
 /// Who owns the group a launch is about to land in.
 pub(crate) enum GroupOwner<'a> {
@@ -25,7 +25,7 @@ impl Placement {
             GroupOwner::Session {
                 permit: Some(permit),
                 ..
-            } => Self::Tenant(PreparedTerminalLoan::capture(permit)),
+            } => Self::Tenant(TerminalSnapshot::capture(permit)),
             GroupOwner::Session {
                 permit: None,
                 interactive: true,

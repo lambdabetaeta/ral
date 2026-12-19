@@ -14,8 +14,8 @@ fn every_schedule_tag_is_refused_in_the_models_own_vocabulary() {
         ),
         (remove_req("sched-0"), "exarch-schedules `remove"),
     ] {
-        with_desk(|desk, _agent| {
-            let err = desk
+        with_enquiries(|enquiries, _agent| {
+            let err = enquiries
                 .ask(request)
                 .expect_err("every schedule tag is refused without the grant");
             assert_eq!(
@@ -39,9 +39,10 @@ fn every_schedule_tag_is_refused_in_the_models_own_vocabulary() {
 /// table, so no tag needs a second call to learn what it did.
 #[test]
 fn schedules_lists_what_add_registered() {
-    with_granted_desk(|desk, _agent| {
+    with_granted_enquiries(|enquiries, _agent| {
         let rows = table(
-            desk.ask(add_req("2h", "nightly", "wake"))
+            enquiries
+                .ask(add_req("2h", "nightly", "wake"))
                 .expect("a valid `add must succeed"),
         );
         assert_eq!(rows.len(), 1);
@@ -50,13 +51,15 @@ fn schedules_lists_what_add_registered() {
         assert!(rows[0].field("id").is_none(), "the table carries no id");
 
         let listed = table(
-            desk.ask(Request::Schedules(Schedules::List))
+            enquiries
+                .ask(Request::Schedules(Schedules::List))
                 .expect("`list must succeed"),
         );
         assert_eq!(listed.len(), 1, "`list sees what `add armed");
 
         let after_removal = table(
-            desk.ask(remove_req("nightly"))
+            enquiries
+                .ask(remove_req("nightly"))
                 .expect("`remove must succeed"),
         );
         assert!(
@@ -72,8 +75,9 @@ fn schedules_lists_what_add_registered() {
 #[test]
 fn a_duplicate_schedule_is_refused_and_tiers_its_act_row() {
     let (tx, rx) = channel();
-    with_granted_desk(|mut desk, _agent| {
-        desk.loan
+    with_granted_enquiries(|mut enquiries, _agent| {
+        enquiries
+            .loan
             .get()
             .unwrap()
             .log
@@ -83,10 +87,11 @@ fn a_duplicate_schedule_is_refused_and_tiers_its_act_row() {
                 tx: tx.downgrade(),
                 meter: crate::bus::UsageMeter::default(),
             }));
-        desk.call.emit = Emitter::new(tx, AgentId::new(0));
-        desk.ask(add_req("1s", "nightly", "wake"))
+        enquiries.call.emit = Emitter::new(tx, AgentId::new(0));
+        enquiries
+            .ask(add_req("1s", "nightly", "wake"))
             .expect("the first schedule must succeed");
-        let err = desk
+        let err = enquiries
             .ask(add_req("1s", "nightly", "wake"))
             .expect_err("a duplicate label must be refused");
         assert!(
@@ -95,7 +100,7 @@ fn a_duplicate_schedule_is_refused_and_tiers_its_act_row() {
             err.describe()
         );
         assert_eq!(
-            table(desk.ask(Request::Schedules(Schedules::List)).unwrap()).len(),
+            table(enquiries.ask(Request::Schedules(Schedules::List)).unwrap()).len(),
             1
         );
 
@@ -132,17 +137,17 @@ fn a_duplicate_schedule_is_refused_and_tiers_its_act_row() {
     reason = "method items do not satisfy try_transact's higher-ranked lifetime"
 )]
 fn schedules_list_reads_the_cell_even_when_the_timer_resource_is_empty() {
-    with_granted_desk(|desk, agent| {
-        desk.ask(add_req("2h", "fold-backed", "wake")).unwrap();
+    with_granted_enquiries(|enquiries, agent| {
+        enquiries.ask(add_req("2h", "fold-backed", "wake")).unwrap();
         // Dropping timers changes no recorded booking.
-        desk.loan.get().unwrap().schedules.clear();
-        let rows = table(desk.ask(Request::Schedules(Schedules::List)).unwrap());
+        enquiries.loan.get().unwrap().schedules.clear();
+        let rows = table(enquiries.ask(Request::Schedules(Schedules::List)).unwrap());
         assert_eq!(rows.len(), 1);
         assert_eq!(str_field(&rows[0], "label"), Some("fold-backed"));
         assert_eq!(str_field(&rows[0], "trigger"), Some("after 2h"));
         agent.mailbox.try_transact(|txn| txn.clear()).unwrap();
         assert_eq!(
-            table(desk.ask(Request::Schedules(Schedules::List)).unwrap()),
+            table(enquiries.ask(Request::Schedules(Schedules::List)).unwrap()),
             Vec::<FOValue>::new()
         );
     });
@@ -152,16 +157,16 @@ fn schedules_list_reads_the_cell_even_when_the_timer_resource_is_empty() {
 fn schedule_logical_refusal_is_not_a_recording_transaction_failure() {
     use crate::failure::{ExarchFailure, ScheduleFailure};
     use ral_core::fact::Reason;
-    with_granted_desk(|desk, _| {
-        desk.ask(add_req("1h", "same", "first")).unwrap();
-        let error = desk.ask(add_req("1h", "same", "second")).unwrap_err();
+    with_granted_enquiries(|enquiries, _| {
+        enquiries.ask(add_req("1h", "same", "first")).unwrap();
+        let error = enquiries.ask(add_req("1h", "same", "second")).unwrap_err();
         assert_eq!(
             error.reason,
             Reason::host(&ExarchFailure::Schedule(
                 ScheduleFailure::DuplicateLiveLabel("same".into())
             ))
         );
-        assert!(desk.ask(remove_req("absent")).is_ok());
+        assert!(enquiries.ask(remove_req("absent")).is_ok());
     });
 }
 
@@ -175,9 +180,9 @@ fn schedule_inner_append_and_outer_transaction_failures_keep_label_trigger_and_c
             ..crate::agent::TestLaunch::new("system")
         })
         .unwrap();
-        with_granted_desk(|mut desk, _| {
-            desk.call.handle = actual.handle();
-            desk.call.fleet = actual.fleet.clone();
+        with_granted_enquiries(|mut enquiries, _| {
+            enquiries.call.handle = actual.handle();
+            enquiries.call.fleet = actual.fleet.clone();
             let recorder = actual.recorder();
             if poison {
                 assert!(
@@ -197,7 +202,7 @@ fn schedule_inner_append_and_outer_transaction_failures_keep_label_trigger_and_c
             else {
                 unreachable!()
             };
-            let error = desk.schedule(add).unwrap_err();
+            let error = enquiries.schedule(add).unwrap_err();
             let why = recorder.check_available().unwrap_err().failure();
             assert_eq!(
                 error.reason,

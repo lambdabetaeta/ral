@@ -174,7 +174,7 @@ fn file(real: &str) -> Program {
 /// Whether the live stack admits running the file whose real path is `real`.
 pub fn admits_file(shell: &Shell, real: &str) -> bool {
     shell
-        .context
+        .dynamic_env
         .grants
         .admit(shell.baseline(), file(real))
         .is_ok()
@@ -185,9 +185,14 @@ pub fn admits_file(shell: &Shell, real: &str) -> bool {
 /// # Errors
 /// `Err` if the active grant denies the file.
 pub fn check_file(shell: &mut Shell, real: &str) -> Settled<()> {
-    check_exec(&shell.context.grants, shell.baseline(), real, file(real))
-        .map(drop)
-        .map_err(|denial| shell.exec_refused(*denial, &Mooring::adrift()))
+    check_exec(
+        &shell.dynamic_env.grants,
+        shell.baseline(),
+        real,
+        file(real),
+    )
+    .map(drop)
+    .map_err(|denial| shell.exec_refused(*denial, &Mooring::adrift()))
 }
 
 /// The scheme `name` carries on the live scope: `None` when it is unbound.

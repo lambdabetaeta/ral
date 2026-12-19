@@ -8,7 +8,7 @@
 //! The envelope is the child's whole world on every projection: own ipc and uts
 //! namespaces, a cgroup namespace with `/sys/fs/cgroup` re-rooted on it and a
 //! pid namespace with a fresh `/proc` where the host can build them
-//! ([`HostEnvelope`]), the [`seccomp`] deny-set on x86-64 and aarch64.
+//! ([`SandboxFeatures`]), the [`seccomp`] deny-set on x86-64 and aarch64.
 //! bwrap has no endpoint filter — `--unshare-net` drops the network namespace
 //! whole — so `SandboxProjection::net` is one veto, not a list.
 //!
@@ -35,13 +35,13 @@ mod shown;
 
 use gpu::GpuNodes;
 use host::Builds;
-pub(crate) use host::HostEnvelope;
+pub(crate) use host::SandboxFeatures;
 use shown::Layer;
 pub(crate) use shown::{Binds, Shown};
 
 use super::launch::refused;
 use super::reexec::Pinned;
-use super::warrant::{Handoff, Slot, Slots, nul_terminated, parcel};
+use super::warrant::{FdPlan, FdSlot, Slots, nul_terminated, parcel};
 use super::{FsProjection, RenderedProjection};
 use crate::error::Error;
 use crate::fact::{
@@ -56,31 +56,24 @@ use std::os::unix::ffi::OsStrExt;
 use std::process::Command;
 use std::sync::OnceLock;
 
-/// The bubblewrap binary's name: what [`pin_envelope`] walks `PATH` for,
-/// and what a message calls it.  Never handed to `exec` — every launch goes
-/// through the [`Pinned`] envelope.
 pub(super) const BWRAP: &str = "bwrap";
 
-static ENVELOPE: OnceLock<Pinned> = OnceLock::new();
+static PINNED_BWRAP: OnceLock<Pinned> = OnceLock::new();
 
-/// Pin bwrap for the rest of the process's life, found on the `PATH` this
-/// process was started with — never a shell's, none exists yet — and only in
-/// its absolute entries.  Idempotent, and silent where bwrap is absent:
-/// [`envelope`] says so at the first launch that needs it.
-pub(super) fn pin_envelope() {
-    if ENVELOPE.get().is_some() {
+/// Pin bwrap at boot, using only absolute entries in the host's `PATH`.
+pub(super) fn pin_bwrap() {
+    if PINNED_BWRAP.get().is_some() {
         return;
     }
     let host_path = crate::host::var_os("PATH").unwrap_or_default();
     let located = crate::path::locate_in(BWRAP, crate::path::path_dirs(&host_path, None));
     if let Some(pinned) = located.and_then(Pinned::open) {
-        let _ = ENVELOPE.set(pinned);
+        let _ = PINNED_BWRAP.set(pinned);
     }
 }
 
-/// The pinned envelope, or why this host has none.
-pub(super) fn envelope() -> Result<&'static Pinned, UnavailableFailure> {
-    ENVELOPE
+pub(super) fn pinned_bwrap() -> Result<&'static Pinned, UnavailableFailure> {
+    PINNED_BWRAP
         .get()
         .ok_or(UnavailableFailure::MissingBootPin(BinaryRole::Bwrap))
 }
@@ -104,24 +97,21 @@ impl Options {
     }
 }
 
-/// One launch's envelope: the pinned bwrap, the pinned trampoline it runs,
-/// and what this host lets it build.
+/// The launch binaries and the sandbox features available to them.
 #[derive(Clone)]
-pub(crate) struct Envelope<'a> {
+pub(crate) struct Wrapper<'a> {
     pub(crate) bwrap: &'a Pinned,
     pub(crate) trampoline: &'a Pinned,
-    pub(crate) host: HostEnvelope,
+    pub(crate) host: SandboxFeatures,
 }
 
-impl Envelope<'static> {
-    /// The boot-pinned bwrap running the boot-pinned trampoline, on this host
-    /// as probed.  The probe costs 2-4 ms a spawn and no answer changes under
-    /// a running ral, so it runs once: the pins are process-global.
+impl Wrapper<'static> {
+    /// Probe the sandbox features once, using the boot pins.
     pub(crate) fn of_process() -> Result<Self, LaunchFailure> {
-        static HOST: OnceLock<HostEnvelope> = OnceLock::new();
-        let bwrap = envelope().map_err(LaunchFailure::Unavailable)?;
+        static HOST: OnceLock<SandboxFeatures> = OnceLock::new();
+        let bwrap = pinned_bwrap().map_err(LaunchFailure::Unavailable)?;
         let trampoline = super::reexec::own().map_err(LaunchFailure::Pin)?;
-        let host = HOST.get_or_init(|| HostEnvelope::probe(bwrap, trampoline));
+        let host = HOST.get_or_init(|| SandboxFeatures::probe(bwrap, trampoline));
         Ok(Self {
             bwrap,
             trampoline,
@@ -130,23 +120,12 @@ impl Envelope<'static> {
     }
 }
 
-/// The [`Command`] that runs `env`'s trampoline confined under `policy`:
-/// `bwrap --args <a> -- /proc/self/fd/<t> --warrant <w> <r> <in> <out> <err>`, every
-/// descriptor lent to `handoff` and named by its slot: the options in a
-/// sealed parcel, ral's pin, the seccomp programs and every bind's handle,
-/// beside the caller's (the warrant and report, at `slots`, and the Landlock
-/// ruleset).  bwrap takes options alone from `--args`, so the payload rides
-/// its argv, and runs the pinned inode whatever now holds its name.
-/// `shown` is the plan the Landlock ruleset was built against, binds and
-/// masks alike.
-///
-/// The streams and diagnostics file are for the launch's early capture hook.
-/// Refused under a bwrap that builds no envelope or cannot mount by
-/// descriptor.
+/// bwrap's sealed `--args` parcel carries options only. The pinned trampoline
+/// and its warrant, report and payload stream slots are passed in argv.
 pub(crate) fn bwrap_command(
-    env: &Envelope<'_>,
+    wrapper: &Wrapper<'_>,
     shown: Shown,
-    mut handoff: Handoff,
+    mut fds: FdPlan,
     mut slots: Slots,
     policy: &RenderedProjection,
     chdir: Option<&CwdPath>,
@@ -154,28 +133,28 @@ pub(crate) fn bwrap_command(
 ) -> Result<
     (
         Command,
-        crate::process::launch::EnvelopeStreams,
+        crate::process::launch::WrapperStdio,
         std::fs::File,
         crate::process::launch::setup::Evidence,
     ),
     Error,
 > {
-    if let Builds::Nothing(why) = &env.host.builds {
+    if let Builds::Nothing(why) = &wrapper.host.builds {
         return Err(refused(LaunchFailure::Unavailable(
             UnavailableFailure::BwrapProbe {
-                binary: crate::path::shown(env.bwrap.arg0()),
+                binary: crate::path::shown(wrapper.bwrap.arg0()),
                 cause: why.clone(),
             },
         )));
     }
-    let (streams, diagnostics, stream_slots) = handoff
+    let (streams, diagnostics, stream_slots) = fds
         .streams()
         .map_err(|e| refused(LaunchFailure::Parcel(e)))?;
     slots.streams = Some(stream_slots);
-    let binds = Binds::open(env, shown, &mut handoff).map_err(refused)?;
+    let binds = Binds::open(wrapper, shown, &mut fds).map_err(refused)?;
     let mut lend_parcel = |name: &str, bytes: &[u8], role: ParcelRole| {
         let parcel = parcel(name, bytes, &role)?;
-        handoff.lend(parcel.as_fd(), role)
+        fds.lend(parcel.as_fd(), role)
     };
     let seccomp = seccomp_programs()
         .map_err(|e| refused(LaunchFailure::Filter(e)))?
@@ -187,7 +166,7 @@ pub(crate) fn bwrap_command(
         policy,
         chdir,
         ownership,
-        &env.host,
+        &wrapper.host,
         &binds,
         &GpuNodes::discover(),
         &seccomp,
@@ -202,10 +181,10 @@ pub(crate) fn bwrap_command(
     .map_err(|e| refused(LaunchFailure::Warrant(e)))?;
     let args = lend_parcel("ral-bwrap-args", &bytes, ParcelRole::BwrapArgs)
         .map_err(|e| refused(LaunchFailure::Parcel(e)))?;
-    let trampoline = handoff
-        .lend(env.trampoline.fd(), ParcelRole::Trampoline)
+    let trampoline = fds
+        .lend(wrapper.trampoline.fd(), ParcelRole::Trampoline)
         .map_err(|e| refused(LaunchFailure::Parcel(e)))?;
-    let mut c = env.bwrap.command();
+    let mut c = wrapper.bwrap.command();
     c.args(["--args", &args.to_string(), "--"])
         .arg(crate::path::proc_fd_path(trampoline.fd()))
         .args(slots.argv());
@@ -216,7 +195,7 @@ pub(crate) fn bwrap_command(
             &e,
         )
     })?;
-    handoff.install(&mut c, &mut evidence);
+    fds.install(&mut c, &mut evidence);
     Ok((c, streams, diagnostics, evidence))
 }
 
@@ -252,10 +231,10 @@ pub(crate) fn bwrap_argv(
     policy: &RenderedProjection,
     chdir: Option<&CwdPath>,
     ownership: Ownership,
-    host: &HostEnvelope,
+    host: &SandboxFeatures,
     binds: &Binds,
     gpu: &GpuNodes,
-    seccomp: &[Slot],
+    seccomp: &[FdSlot],
 ) -> Result<Vec<OsString>, ProjectionFailure> {
     let mut c = Options::default();
     c.arg("--new-session");
@@ -351,7 +330,7 @@ pub(crate) fn bwrap_argv(
 pub(crate) fn seccomp_programs() -> Result<Vec<Vec<u8>>, FilterFailure> {
     #[cfg(seccomp)]
     {
-        seccomp::envelope_programs().map(|programs| programs.iter().map(serialise).collect())
+        seccomp::confinement_programs().map(|programs| programs.iter().map(serialise).collect())
     }
     #[cfg(not(seccomp))]
     {
@@ -378,7 +357,7 @@ fn serialise(prog: seccompiler::BpfProgramRef<'_>) -> Vec<u8> {
 /// By hand there is no devpts: the payload keeps the terminals it inherits
 /// and allocates none, as any view of the host's shared devpts leaks host
 /// terminals.  An absent node is dropped: binding one costs the launch.
-fn render_dev(c: &mut Options, host: &HostEnvelope) {
+fn render_dev(c: &mut Options, host: &SandboxFeatures) {
     if host.virtual_dev {
         c.args(["--dev", "/dev"]);
         return;

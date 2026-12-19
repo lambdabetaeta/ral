@@ -4,7 +4,7 @@ use crate::agent::testkit::*;
 use crate::bus::{Input, Next, Rest, Signal};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{RECORD, Record, read_records};
-use ral_core::carrier::{Severed, Transport as _};
+use ral_core::carrier::{Disconnect, Transport as _};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -26,9 +26,9 @@ fn next_input(parent: &Agent) -> Input {
 }
 
 #[test]
-fn a_helper_severed_mid_work_replaces_its_engine_and_replies_to_its_parent() {
+fn a_helper_disconnect_mid_work_replaces_its_engine_and_replies_to_its_parent() {
     let mut parent = Agent::for_test_with(TestLaunch {
-        installers: dressed(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS)),
+        definitions: dressed(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS)),
         ..TestLaunch::new("system")
     })
     .unwrap();
@@ -55,7 +55,7 @@ fn a_helper_severed_mid_work_replaces_its_engine_and_replies_to_its_parent() {
     wait_until("helper did not start work", || {
         helper.status().unwrap().job.is_some()
     });
-    engine.sever(Severed::Closed(
+    engine.disconnect(Disconnect::Closed(
         ral_core::fact::ConnectionClosed::TransportDropped,
     ));
     let _ = engine.end();
@@ -75,7 +75,7 @@ fn a_helper_severed_mid_work_replaces_its_engine_and_replies_to_its_parent() {
 #[test]
 fn panic_in_run_joins_a_working_helper_then_reports_failed_and_gone() {
     let mut parent = Agent::for_test_with(TestLaunch {
-        installers: dressed(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS)),
+        definitions: dressed(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS)),
         ..TestLaunch::new("system")
     })
     .unwrap();
@@ -142,7 +142,7 @@ fn panic_in_run_joins_a_working_helper_then_reports_failed_and_gone() {
     );
     assert!(
         answer.failed,
-        "a departed failure is an actionable desk refusal: {}",
+        "a departed failure is an actionable enquiries refusal: {}",
         answer.text
     );
     assert!(
@@ -391,7 +391,7 @@ fn an_unwinding_helper_publishes_failure_before_its_parent_settles() {
 #[test]
 fn a_poisoned_helper_owner_tears_down_delivers_one_failure_and_lets_the_parent_settle() {
     let mut parent = Agent::for_test_with(TestLaunch {
-        installers: dressed(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS)),
+        definitions: dressed(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS)),
         ..TestLaunch::new("system")
     })
     .unwrap();

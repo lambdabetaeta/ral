@@ -315,10 +315,10 @@ fn a_root_is_registered_before_its_modules_and_never_registered_twice() {
 
 #[test]
 fn compile_time_refusals_keep_their_site_and_trail_on_both_programs() {
-    use crate::authority::grant::freeze::Place;
+    use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::value::{FsTable, Grant};
     use crate::fact::Observed;
-    use crate::path::FrozenPath;
+    use crate::path::GrantSpelling;
     use crate::protocol::Report;
 
     let dir = tempfile::tempdir().unwrap();
@@ -331,7 +331,7 @@ fn compile_time_refusals_keep_their_site_and_trail_on_both_programs() {
         let mut shell = crate::test_helper::core_shell();
         shell.push_session_capabilities(crate::test_helper::layer(Grant {
             fs: Some(FsTable {
-                deny: vec![Place::from(&FrozenPath::freeze(&path).unwrap())],
+                deny: vec![WrittenPath::from(&GrantSpelling::from_path(&path).unwrap())],
                 ..FsTable::default()
             }),
             ..Grant::default()
@@ -924,19 +924,19 @@ fn a_panicked_source_run_still_ticks_the_clock() {
 
 /// A host-supplied handler panicking mid-enquiry unwinds back through the
 /// run, so `Shell::run` catches it like any other.
-struct PanickingDesk;
-impl crate::shell::runtime::EnquiryDesk for PanickingDesk {
+struct PanickingEnquiryHandler;
+impl crate::shell::runtime::EnquiryHandler for PanickingEnquiryHandler {
     fn enquire(
         &self,
         _req: crate::data::FOValue,
         _cancel: &crate::process::Scope,
     ) -> Settled<crate::data::FOValue> {
-        panic!("run test: desk handler panic");
+        panic!("run test: enquiry handler panic");
     }
 }
 
 #[test]
-fn desk_handler_panic_is_caught_by_the_run() {
+fn the_run_catches_an_enquiry_handler_panic() {
     let mut runtime = crate::test_helper::core_runtime();
     install_act(&mut runtime, "enquire", |mooring, shell| {
         let _ = shell.enquire(mooring, crate::data::FOValue::Unit);
@@ -944,8 +944,11 @@ fn desk_handler_panic_is_caught_by_the_run() {
     let mut shell = Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
 
     match shell.run(RunRequest {
-        desk: Some(Arc::new(PanickingDesk)),
-        ..RunRequest::from(Run::captured("let desk_panic = 4\nenquire", test_origin()))
+        enquiry: Some(Arc::new(PanickingEnquiryHandler)),
+        ..RunRequest::from(Run::captured(
+            "let enquiry_panic = 4\nenquire",
+            test_origin(),
+        ))
     }) {
         RunReport::Ran {
             ending: End::Panic(text),
@@ -956,10 +959,10 @@ fn desk_handler_panic_is_caught_by_the_run() {
             assert_ne!(text, "");
             assert_eq!(trail, []);
         }
-        _ => panic!("a desk-handler panic must report a panic ending"),
+        _ => panic!("an enquiry-handler panic must report a panic ending"),
     }
     assert!(
-        shell.scope_lookup("desk_panic").is_none(),
+        shell.scope_lookup("enquiry_panic").is_none(),
         "the enquiring run's binding must be rolled back with the rest"
     );
 }
@@ -1026,18 +1029,17 @@ fn narrowing_shell() -> Shell {
     .expect("a test host resolves its baseline")
 }
 
-/// Run `narrow`, then assert its session ceiling alone outlived it and
-/// narrows the next run.
-fn assert_ceiling_survives(mut shell: Shell, narrow: Run) {
-    let before = shell.context.grants.len();
-    assert!(matches!(shell.run(narrow), RunReport::Ran { .. }));
+/// Check that only the session ceiling persists into the next run.
+fn assert_ceiling_survives(mut shell: Shell, restrict: Run) {
+    let before = shell.dynamic_env.grants.len();
+    assert!(matches!(shell.run(restrict), RunReport::Ran { .. }));
     assert_eq!(
-        shell.context.grants.len(),
+        shell.dynamic_env.grants.len(),
         before + 1,
         "the run's own frames must leave with it, and only they"
     );
     assert_eq!(
-        shell.context.grants.net(),
+        shell.dynamic_env.grants.net(),
         Some(crate::authority::policy::Net::Offline)
     );
     let RunReport::Ran {
@@ -1389,14 +1391,14 @@ fn a_dispatch_trail_projects_and_round_trips_through_the_wire() {
 
 #[test]
 fn a_trailed_run_reports_the_deputy_prefixes_of_its_session_stack() {
-    use crate::authority::grant::freeze::Place;
+    use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
     use crate::fact::{Observed, Resource};
-    use crate::path::FrozenPath;
+    use crate::path::GrantSpelling;
 
     let tmp = tempfile::tempdir().unwrap();
     let dir = crate::test_helper::real(tmp.path());
-    let prefix = Place::from(&FrozenPath::freeze(dir.as_path()).unwrap());
+    let prefix = WrittenPath::from(&GrantSpelling::from_path(dir.as_path()).unwrap());
     let mut shell = crate::test_helper::core_shell();
     shell.push_session_capabilities(crate::test_helper::layer(Grant {
         exec: Some(ExecTable {
@@ -1692,7 +1694,7 @@ fn a_release_raising_the_body_record_raises_it_as_its_claim() {
     let mut runtime = crate::test_helper::core_runtime();
     let reason = crate::fact::Reason::process("false", crate::fact::Failure::Exited(1));
     let mut error = crate::error::Error::new(reason);
-    error.prov = Some(crate::error::Prov::resolved(
+    error.provenance = Some(crate::error::Provenance::resolved(
         "original-command",
         crate::test_helper::site(),
     ));
@@ -2319,12 +2321,12 @@ fn retry_exhaustion_preserves_non_raised_reason_and_live_provenance() {
                 ArithmeticFailure::ZeroDivisor(DivOrMod::Div),
             )))
         );
-        let prov = error
-            .prov
+        let provenance = error
+            .provenance
             .as_ref()
             .expect("exhausted retry must keep provenance");
-        assert_eq!(prov.name(), "/");
-        let span = prov
+        assert_eq!(provenance.name(), "/");
+        let span = provenance
             .span()
             .expect("exhausted retry must keep a live span, not resolved coordinates");
         assert_eq!(span.file, file);

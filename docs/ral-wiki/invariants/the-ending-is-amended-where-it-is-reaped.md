@@ -14,7 +14,7 @@ An ending read in several places is decided in several places. One amendment at 
 
 ## Where
 
-`ChildHandle::into_watch` (`core/src/process/child.rs`) applies `Testimony::amend` (`core/src/process/report.rs`). Pinned by `a_stray_writer_cannot_hide_a_supervisors_death` (`core/src/authority/sandbox/linux/tests/spawn.rs`), `a_confined_programs_signal_death_is_reported_as_one` and `a_confined_programs_exit_of_128_plus_n_is_an_exit` (same file) and `an_end_is_amended_by_what_was_told_and_never_waited_for` (`core/src/process/report.rs`).
+`ChildHandle::into_watch` (`core/src/process/child.rs`) applies `ReportReader::amend` (`core/src/process/report.rs`). Pinned by `a_stray_writer_cannot_hide_a_supervisors_death` (`core/src/authority/sandbox/linux/tests/spawn.rs`), `a_confined_programs_signal_death_is_reported_as_one` and `a_confined_programs_exit_of_128_plus_n_is_an_exit` (same file) and `an_end_is_amended_by_what_was_told_and_never_waited_for` (`core/src/process/report.rs`).
 
 ## See also
 

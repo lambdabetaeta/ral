@@ -22,7 +22,7 @@ pub(crate) fn serve() -> u8 {
     if piped.and(caught).and(ignored).is_err() {
         return 1;
     }
-    // Zero admits the terminal loan only after every handler is installed.
+    // Terminal handover waits for this byte.
     let mut report = std::io::stdout().lock();
     if report
         .write_all(&[0])

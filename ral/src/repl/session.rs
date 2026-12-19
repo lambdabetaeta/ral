@@ -22,7 +22,7 @@ use super::frontend::{EditBuffer, Frontend, Read};
 use super::host::{Outcome, ReplHost, hook_run, teardown_notice};
 use super::plugin::flush_pending_messages;
 use super::prompt::{render as render_prompt, write_terminal_title};
-use crate::engine::INSTALLERS;
+use crate::engine::ENGINE_DEFINITIONS;
 use crate::protocol::STARTUP_HOOK;
 use crate::protocol::boot::{Boot, REPL, settle};
 use crate::protocol::rc::OutputTheme;
@@ -80,12 +80,12 @@ impl Session {
             errln!("ral: {why}");
             ExitCode::from(2)
         })?;
-        let transport = Arc::new(IdentityTransport::boot(&INSTALLERS, &attach).map_err(
-            |severed| {
-                errln!("ral: {severed}");
+        let transport = Arc::new(
+            IdentityTransport::boot(&ENGINE_DEFINITIONS, &attach).map_err(|cause| {
+                errln!("ral: {cause}");
                 ExitCode::from(2)
-            },
-        )?);
+            })?,
+        );
         #[cfg(unix)]
         let input = super::frontend::Input::default();
         #[cfg(unix)]
@@ -167,7 +167,7 @@ impl Session {
     /// session has ended.
     fn iterate(&mut self) -> Flow {
         let t: &dyn Transport = &*self.transport;
-        // A cancelled durable root ends the session.  Cancellation is one-way,
+        // A cancelled session scope ends the session.  Cancellation is one-way,
         // so after a SIGTERM/SIGHUP or a Ctrl-\ every future iteration would
         // fail with the same cause; exit with its code instead of dealing the
         // user an unusable prompt.

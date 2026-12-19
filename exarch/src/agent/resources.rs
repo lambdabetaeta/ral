@@ -13,8 +13,8 @@ use crate::agent::gauge::{EVICT_THRESHOLD, eviction_trigger};
 use crate::card::resources::{Policy, ProbeRow, rows_mark};
 use crate::card::{Card, Mark};
 use crate::shell_eval;
-use ral_core::carrier::Severed;
-use ral_core::protocol::probe::{RemnantRow, WorkerState};
+use ral_core::carrier::Disconnect;
+use ral_core::protocol::probe::{RetainedCgroupRow, WorkerState};
 
 /// Compose the agent's rows into the `/resources` card: a heading over one
 /// [`rows_mark`] matrix. The frontend appends its own section at render time.
@@ -69,23 +69,22 @@ fn pressure_rows(measured: Option<u64>, history_bytes: u64, window: Option<u64>)
     }
 }
 
-/// Each remnant's command and `pids.current` (threads count), a kill's
-/// survivors marked.
-fn remnants_note(remnants: &[RemnantRow]) -> String {
-    if remnants.is_empty() {
+/// `pids.current` includes threads.
+fn retained_cgroups_note(rows: &[RetainedCgroupRow]) -> String {
+    if rows.is_empty() {
         return "processes a guest command left running; the session kills them when it ends"
             .into();
     }
-    let listed: Vec<String> = remnants
+    let listed: Vec<String> = rows
         .iter()
-        .map(|remnant| {
-            let noun = if remnant.tasks == 1 { "task" } else { "tasks" };
-            let unkilled = if remnant.unkilled {
+        .map(|row| {
+            let noun = if row.tasks == 1 { "task" } else { "tasks" };
+            let unkilled = if row.unkilled {
                 ", survived ral's kill"
             } else {
                 ""
             };
-            format!("`{}`: {} {noun}{unkilled}", remnant.command, remnant.tasks)
+            format!("`{}`: {} {noun}{unkilled}", row.command, row.tasks)
         })
         .collect();
     format!("{}; killed when the session ends", listed.join("; "))
@@ -94,14 +93,14 @@ fn remnants_note(remnants: &[RemnantRow]) -> String {
 impl Agent {
     /// Assemble this agent's half of the fold — one [`ProbeRow`] per
     /// accumulator this attend thread may legally read: the shell's worker
-    /// registry, the guest session's remnants and the bindings, the mailbox,
+    /// registry, the guest session's retained cgroups and the bindings, the mailbox,
     /// the event log, the log-dir and scratch footprint (walked here at
     /// invocation, not on a timer), and the helper idle limit. Nothing
     /// mutated, no idle clock renewed.
     ///
     /// # Errors
-    /// The engine's severance.
-    fn resource_rows(&self, engine: &Engine) -> Result<Vec<ProbeRow>, Severed> {
+    /// The engine's disconnect cause.
+    fn resource_rows(&self, engine: &Engine) -> Result<Vec<ProbeRow>, Disconnect> {
         let mut rows = Vec::new();
 
         let entries = engine.read(|t| t.workers())?;
@@ -137,13 +136,13 @@ impl Agent {
             nearest_expiry.map(|n| format!("nearest expiry in {n} ral calls")),
         ));
 
-        let remnants = engine.read(|t| t.remnants())?;
+        let retained_cgroups = engine.read(|t| t.retained_cgroups())?;
         rows.push(ProbeRow::new(
             "remnants",
-            remnants.len() as u64,
+            retained_cgroups.len() as u64,
             None,
             Policy::Unbounded,
-            Some(remnants_note(&remnants)),
+            Some(retained_cgroups_note(&retained_cgroups)),
         ));
 
         for (source, depth) in self.mailbox.source_depths() {

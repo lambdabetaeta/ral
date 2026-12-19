@@ -673,11 +673,11 @@ mod tests {
     fn a_deep_completed_handle_chain_drops_on_a_small_stack() {
         use crate::fact::WorkerId;
         use crate::io::Streams;
-        use crate::process::DurableRoot;
+        use crate::process::SessionScope;
         use crate::shell::runtime::End;
 
         on_small_stack(|| {
-            let home = DurableRoot::default().child();
+            let home = SessionScope::default().child();
             let buffers = Streams::default();
             let chain = (0..30_000).fold(Value::UNIT, |prev, _| {
                 let (handle, permit) =

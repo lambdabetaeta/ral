@@ -1,32 +1,28 @@
-//! The guest session's news, as a ready boundary writes it to the run's
-//! stderr: what a command left running, and ral's cleanup failures that the
-//! command's own ending outranked.
+//! Render cgroup notices for the run's stderr.
 
 use crate::fact::{DomainFailure, StandardStream};
-use crate::process::domain::News;
+use crate::process::domain::CgroupNotice;
 use std::fmt::Write as _;
 
-/// `news` as stderr lines, each ending in `\n`; one hint follows the
-/// adoptions.
-pub(super) fn lines(news: &[News]) -> String {
+pub(super) fn lines(notices: &[CgroupNotice]) -> String {
     let mut out = String::new();
-    for item in news {
-        let line = match item {
-            News::Adopted {
+    for notice in notices {
+        let line = match notice {
+            CgroupNotice::Adopted {
                 command,
                 processes,
                 total,
                 held,
             } => adopted(command, processes, *total, held),
-            News::Failed { command, failure } => failed(command, failure),
+            CgroupNotice::CleanupFailed { command, failure } => failed(command, failure),
         };
         let _ = writeln!(out, "ral: {line}");
     }
-    let adopted: u64 = news
+    let adopted: u64 = notices
         .iter()
-        .filter_map(|item| match item {
-            News::Adopted { total, .. } => Some(*total),
-            News::Failed { .. } => None,
+        .filter_map(|notice| match notice {
+            CgroupNotice::Adopted { total, .. } => Some(*total),
+            CgroupNotice::CleanupFailed { .. } => None,
         })
         .sum();
     if adopted > 0 {
@@ -113,8 +109,8 @@ mod tests {
         processes: &[(u32, &str)],
         total: u64,
         held: Vec<StandardStream>,
-    ) -> News {
-        News::Adopted {
+    ) -> CgroupNotice {
+        CgroupNotice::Adopted {
             command: command.into(),
             processes: processes
                 .iter()
@@ -177,7 +173,7 @@ mod tests {
             pids: vec![5120, 5122],
         };
         assert_eq!(
-            lines(&[News::Failed {
+            lines(&[CgroupNotice::CleanupFailed {
                 command: "make -j8".into(),
                 failure,
             }]),

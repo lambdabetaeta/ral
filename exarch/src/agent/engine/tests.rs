@@ -6,10 +6,10 @@
 #[cfg(unix)]
 mod wire;
 
-/// A refused probe severs the engine with the transport's fault, the probe
+/// A refused probe disconnects the engine with the transport's fault, the probe
 /// it names included.
 #[test]
-fn a_rejected_probe_severs_with_its_fault() {
+fn a_rejected_probe_disconnects_with_its_fault() {
     use super::*;
     use ral_core::fact::{Probe, ProbeFailure};
 
@@ -26,13 +26,13 @@ fn a_rejected_probe_severs_with_its_fault() {
         .unwrap_err();
     assert_eq!(
         failure,
-        Severed::Faulted(ConnectionFault::ProbeRejected { probe, cause })
+        Disconnect::Faulted(ConnectionFault::ProbeRejected { probe, cause })
     );
-    assert_eq!(engine.severed(), Some(failure));
+    assert_eq!(engine.disconnect_cause(), Some(failure));
 }
 
 #[test]
-fn read_severance_and_computation_refusal_keep_the_original_envelope() {
+fn read_disconnect_and_computation_refusal_keep_the_original_envelope() {
     use super::*;
     use ral_core::fact::ProtocolFailure;
     use ral_core::protocol::WireError;
@@ -47,15 +47,15 @@ fn read_severance_and_computation_refusal_keep_the_original_envelope() {
     .with_hint("first")
     .with_hint("second");
     let wire = WireError::of(&original);
-    let lost = Severed::Refused(wire);
+    let lost = Disconnect::Refused(wire);
     let engine = Engine::Identity(Arc::new(crate::boot::test_transport()));
     assert_eq!(
-        engine.read::<()>(|_| Err(ProbeError::Severed(lost.clone()))),
+        engine.read::<()>(|_| Err(ProbeError::Disconnected(lost.clone()))),
         Err(lost.clone())
     );
     assert!(
-        engine.severed().is_none(),
-        "a returned severance is not replaced by a new terminal fault"
+        engine.disconnect_cause().is_none(),
+        "a returned disconnect cause is not replaced by a new terminal fault"
     );
     let error = failure(EngineStep::Attach, &lost);
     assert_eq!(error.reason, original.reason);

@@ -32,7 +32,7 @@ impl fmt::Debug for Dialled {
 
 /// Where a wire host gets engines: one connection to a fresh, unattached
 /// engine per call, paired with its [`Reaper`]. A guest's is its machine; the
-/// desk never learns which.
+/// enquiries never learns which.
 pub trait Factory: Send + Sync {
     /// # Errors
     /// Returns the typed location cause when no engine could be dialled or its prologue read.

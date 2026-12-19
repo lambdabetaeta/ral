@@ -24,14 +24,14 @@ use super::exec::ExecRules;
 use super::lattice::{Extent, GrantPath};
 use super::table::{Allows, Denies, Table, Withheld, rehold_each};
 use super::{Grant, GrantStack, Join, Meet, Resolved};
-use crate::authority::grant::freeze::Place;
+use crate::authority::grant::freeze::WrittenPath;
 use crate::authority::grant::value::FsTable;
 use crate::data::FOValue;
 use crate::data::datum::{Datum, exact_keys, field, record_map};
 use crate::fact::DecodeFailure;
 use crate::path::{
-    Depth, DirEntry, Excluded, FrozenPath, Handle, LexicalPath, MatchedBy, ObjectId, Op, Reading,
-    RealPath, Subject, Trace, Writing, failure_trace,
+    Depth, DirEntry, Excluded, GrantSpelling, Handle, LexicalPath, MatchedBy, ObjectId, Op,
+    Reading, RealPath, Subject, Trace, Writing, failure_trace,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -137,13 +137,13 @@ impl FsLayer {
     /// The lists a grant writes, resolved: what it reads beyond what it
     /// writes, what it writes, and what it excludes.
     pub(super) fn written(&self) -> FsTable {
-        fn places<'a>(written: impl IntoIterator<Item = &'a FrozenPath>) -> Vec<Place> {
-            written.into_iter().map(Place::from).collect()
+        fn places<'a>(written: impl IntoIterator<Item = &'a GrantSpelling>) -> Vec<WrittenPath> {
+            written.into_iter().map(WrittenPath::from).collect()
         }
         let read: BTreeSet<_> = self.only(FsOp::Read).map(|p| &p.written).collect();
         let write: BTreeSet<_> = self.only(FsOp::Write).map(|p| &p.written).collect();
         let denies: BTreeSet<_> = self.denies.iter().map(|d| &d.0.written).collect();
-        // A joined fragment may resolve a spelling elsewhere, so one can be in both.
+        // An extension may resolve the same spelling to a different position.
         FsTable {
             read: places(read.difference(&write).copied()),
             write: places(write),
@@ -192,7 +192,7 @@ impl Join for FsLayer {
 }
 
 impl super::Axis for FsLayer {
-    /// A fragment of exclusions, over the omitted `t`: everywhere, less them.
+    /// An extension over the omitted `t`: everywhere, less its exclusions.
     fn join_top(mut self) -> Option<Self> {
         if self.denies.is_empty() {
             return None;
@@ -553,30 +553,30 @@ mod tests {
     use crate::authority::grant::value::{ExecTable, Grant, Target};
     use crate::authority::policy::{Evidence, ExecDenial, Program};
     use crate::path::utf8;
-    use crate::path::{Dir, FrozenPath, Located};
+    use crate::path::{Dir, GrantSpelling, Located};
     use crate::test_helper::{Tree, core_runtime, layer, located, real, stack, trace};
     use std::path::{Path, PathBuf};
 
     /// A `/`-rooted fixture name as a spelling on this host: a name below a
     /// place nothing occupies, `/` itself the universal prefix.
-    fn lit(s: &str) -> FrozenPath {
+    fn lit(s: &str) -> GrantSpelling {
         match s {
-            "/" => FrozenPath::root(),
-            _ => FrozenPath::from_surface(&Tree::nowhere().at(s)),
+            "/" => GrantSpelling::root(),
+            _ => GrantSpelling::from_surface(&Tree::nowhere().at(s)),
         }
     }
 
     /// [`lit`] as a grant writes it.
-    fn lit_place(s: &str) -> Place {
-        Place::from(&lit(s))
+    fn lit_place(s: &str) -> WrittenPath {
+        WrittenPath::from(&lit(s))
     }
 
     /// A Windows spelling taken exactly as written: the `cfg(windows)` tests
     /// below judge the host's own spellings, which no [`lit`] mapping may
     /// rewrite.
     #[cfg(windows)]
-    fn native(s: &str) -> FrozenPath {
-        FrozenPath::from_surface(s)
+    fn native(s: &str) -> GrantSpelling {
+        GrantSpelling::from_surface(s)
     }
 
     /// The access to `path`, a `/`-rooted fixture name, walked as it is: an
@@ -585,7 +585,7 @@ mod tests {
         trace(Tree::nowhere().path(path))
     }
 
-    fn table(allows: &[FrozenPath], denies: &[FrozenPath]) -> FsRules {
+    fn table(allows: &[GrantSpelling], denies: &[GrantSpelling]) -> FsRules {
         FsRules::new(
             (allows.iter().cloned()).map(|p| FsAllow::Prefix(GrantPath::<Trace>::walk(p).unwrap())),
             (denies.iter().cloned()).map(|p| FsDeny(GrantPath::<Excluded>::walk(p).unwrap())),
@@ -628,13 +628,13 @@ mod tests {
         std::os::windows::fs::symlink_dir(target, link).unwrap();
     }
 
-    fn spelled(path: &Path) -> FrozenPath {
-        FrozenPath::from_surface(utf8(path).unwrap())
+    fn spelled(path: &Path) -> GrantSpelling {
+        GrantSpelling::from_surface(utf8(path).unwrap())
     }
 
     /// [`spelled`] as a grant writes it.
-    fn spelled_place(path: &Path) -> Place {
-        Place::from(&spelled(path))
+    fn spelled_place(path: &Path) -> WrittenPath {
+        WrittenPath::from(&spelled(path))
     }
 
     #[test]
@@ -743,9 +743,9 @@ mod tests {
     /// `C:`, the shape GitHub's Windows runners have.
     #[test]
     fn the_root_is_the_universal_prefix() {
-        let root = GrantPath::<Trace>::walk(FrozenPath::root()).unwrap();
+        let root = GrantPath::<Trace>::walk(GrantSpelling::root()).unwrap();
         assert_eq!(root.real, Extent::Everywhere);
-        let region = table(&[FrozenPath::root()], &[]);
+        let region = table(&[GrantSpelling::root()], &[]);
         // A drive spelling is a path only on Windows, and `D:` may not exist.
         let mut positions = vec![at("/etc/hosts").real().clone()];
         if cfg!(windows) {
@@ -842,7 +842,12 @@ mod tests {
     }
 
     /// The region for `op` of one layer allowing `allow` for both ops.
-    fn region_of(op: FsOp, allow: &[Place], deny: &[Place], baseline: &Baseline) -> FsRules {
+    fn region_of(
+        op: FsOp,
+        allow: &[WrittenPath],
+        deny: &[WrittenPath],
+        baseline: &Baseline,
+    ) -> FsRules {
         let stack = stack([fs_layer(FsTable {
             read: allow.to_vec(),
             write: allow.to_vec(),
@@ -874,7 +879,7 @@ mod tests {
         let read = region_of(
             FsOp::Read,
             &[lit_place("/work")],
-            &[Place::from(&prefix.written)],
+            &[WrittenPath::from(&prefix.written)],
             runtime.baseline(),
         );
         assert_eq!(read.evidence(f.own()), Evidence::BOTH);
@@ -923,7 +928,7 @@ mod tests {
         let (_tmp, root) = tmp();
         let (work, secret) = (made(&root, "work"), made(&root, "secret"));
         std::fs::write(work.join(".env"), "").unwrap();
-        let everywhere = table(&[FrozenPath::root()], &[spelled(&work.join(".env"))]);
+        let everywhere = table(&[GrantSpelling::root()], &[spelled(&work.join(".env"))]);
         let met = everywhere.meet(table(&[spelled(&work)], &[]));
         assert!(permits(&met, &trace(work.join("f"))));
         assert!(!permits(&met, &trace(secret.join("f"))));

@@ -1,24 +1,10 @@
-//! Interpreter state, partitioned by lifetime: the field name *is* the
-//! invariant.  `env` and `context` cross evaluation boundaries and thread
-//! spawns and, with the binding ledger that annotates `env`, are what a run
-//! checkpoints; `io` ([`Io`], the three streams) and `scope` are a run's
-//! loan, swapped in and restored on teardown by `crate::shell::run::IoLoan`,
-//! and within a run by the frames that swap them; [`SessionState`] outlives
-//! every run; [`LocalState`] is this thread's own.
-//!
-//! What a run fixes *once* — where its events go, who answers it, what stops
-//! it, its terminal authority — is not here at all: it is the [`Mooring`] on
-//! the run's Rust stack frame, reaching callees as `&Mooring` disjoint from
-//! `&mut Shell`.  Borrow what a run cannot change, loan what it can.
-//!
-//! [`Shell`]'s methods live in the submodules below, by concern; the primitives
-//! too small to belong to one stay here.
+//! Interpreter state partitioned by lifetime.
 
 pub(crate) mod bindings;
 mod checks;
 mod construct;
-mod context;
 pub(crate) mod cwd;
+mod dynamic_env;
 pub(crate) mod hooks;
 mod host;
 mod inherit;
@@ -32,16 +18,16 @@ use super::Env;
 use super::audit::{Audit, DisplacedSite};
 use super::flow::{Break, Settled};
 use super::handler::HandlerStack;
-use super::mooring::{Mooring, no_desk};
+use super::mooring::{Mooring, no_enquiry_handler};
 use super::signature::Signature;
 use crate::authority::policy::GrantStack;
 use crate::environ::EnvVars;
-use crate::error::{Error, FrameName, Prov};
+use crate::error::{Error, FrameName, Provenance};
 use crate::fact::{HookName, IoOperation, IoSubject, StandardStream};
 use crate::io::{Io, WriteFault};
 use crate::path::CwdPath;
-use crate::process::{CancelCause, DurableRoot, Scope};
-use crate::shell::concurrency::{Cradle, Roster};
+use crate::process::{CancelCause, Scope, SessionScope};
+use crate::shell::concurrency::{WorkerParent, WorkerRegistryHandle};
 use crate::source::{CallSite, FileId, Source, SourceDb, SourceOrigin, Span};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -51,19 +37,10 @@ use std::time::Duration;
 /// can sit far above what a host stack allows.
 pub const DEFAULT_STACK_LIMIT: usize = 100_000;
 
-/// The Send+Clone dynamic context every child computation carries — a thunk
-/// body, a spawned thread (`spawn`, `par`, pipeline stage), a REPL aside.
-///
-/// It clones wholesale into a child, so what is *not* here is the point: the
-/// lexical environment flows by its own rule, the run's own frame is
-/// installed afresh, and call site, builtin table and hooks stay run and
-/// session state — so a clone carries no render registry and no host
-/// dispatch.
-///
-/// `H` is the handler stack's form: live [`HandlerStack`], image frames, or
-/// marshalled frames.
+/// A thread child copies the dynamic environment; same-thread bodies share it.
+/// `H` is the handler representation, live or inherited.
 #[derive(Debug, Clone)]
-pub(crate) struct Context<H = HandlerStack> {
+pub(crate) struct DynamicEnv<H = HandlerStack> {
     // ── attenuable by within / grant ─────────────────────────────────────
     /// Process env-var overrides set by `within [env: …]`. `PWD` is `cwd`
     /// below.
@@ -77,21 +54,16 @@ pub(crate) struct Context<H = HandlerStack> {
     /// `within [handlers: …, handler: …]` effect-handler stack, innermost last.
     pub(crate) handlers: H,
 
-    // ── dynamic context, not attenuable ─────────────────────────────────
     /// Invocation positionals (`args`), from the command line or `source`.
     pub(crate) args: Vec<String>,
 }
-
-// The `authority::guard::check_*(&Context, …)` decisions fold the whole stack from
-// this one borrow, so the type system bars policy code from ever reading
-// lexical scope, REPL scratch, control state, or exit hints.
 
 /// What outlives every run: one per session, shared or copied into each
 /// thread child by `Shell::child`.
 pub struct SessionState {
     /// A run's loose workers (`spawn`, `watch`) hang here, not under its
     /// swappable foreground scope, so a foreground cancel never reaches them.
-    pub(crate) root: DurableRoot,
+    pub(crate) root: SessionScope,
     /// The scope a run entered through [`Shell::run`](crate::Shell::run) nests
     /// its foreground frame under.
     pub(crate) anchor: Scope,
@@ -112,16 +84,13 @@ pub struct SessionState {
     /// bodies are Rust fn pointers or captured host closures, hence
     /// process-local: the receiver of a wire shell installs its own.
     pub(crate) runtime: Arc<Runtime>,
-    /// Minted once from the startup `tcgetpgrp == getpgrp` predicate: `Some`
-    /// when ral owns the controlling terminal's foreground, `None` when piped,
-    /// backgrounded, tty-less, or off Unix.  Lent — never moved or cloned — to
-    /// the handoff, and only when the run's [`TerminalAccess`](crate::process::TerminalAccess) permits.
+    /// Minted only when ral owns the foreground at startup and lent only when
+    /// the run's [`TerminalAccess`](crate::process::TerminalAccess) permits.
     pub(crate) terminal_lease: Option<crate::process::TerminalLease>,
     /// Whether [`RunStdin::Inherit`](crate::io::RunStdin::Inherit) reads the
     /// process's stdin: only a console-owning session and its asides do.
     pub(crate) console_stdin: bool,
-    /// The launch ceiling's length in `context.grants`; `Probe::GrantStack`
-    /// records the layers above it.
+    /// The ceiling occupies this prefix of `dynamic_env.grants`.
     pub(crate) ceiling_len: usize,
     /// The machine's stack cap: no push takes `stack.len()` past
     /// `stack_limit`.  Counts machine frames, not host stack frames;
@@ -129,19 +98,13 @@ pub struct SessionState {
     pub(crate) stack_limit: usize,
     /// Soft resource ceilings for children; ral keeps its own limits.
     pub(crate) child_limits: crate::process::ChildLimits,
-    /// Named run entry points (rc-declared prompt, startup block, plugin
-    /// hooks): a namespace apart from both lexical scope and the handler
-    /// stack, since hooks are run roots, never commands or variables.  Session
-    /// state, not context: a worker or a stage never dispatches one, and a run
-    /// that registers one and then panics does not roll it back.
-    /// `None` for every child (aside, worker, stage, fork): only the booted
-    /// session owns hooks and the plugin ledger that undoes them.
+    /// Only the console session can dispatch hooks. Run rollback preserves them.
     pub(crate) hooks: Option<HashMap<HookName, hooks::Hook>>,
     /// Every worker (`spawn`, `watch`) spawned from this session.
     /// `Shell::spawn_thread` shares the registry into the worker's own shell,
     /// so a nested `spawn` registers alongside its parent; a sub-agent fork
     /// starts fresh, one registry per agent.
-    pub(crate) workers: Roster,
+    pub(crate) workers: WorkerRegistryHandle,
     /// Inert until a host arms it, then ages every non-baseline top-level name
     /// so long-unused scratch can be pruned.  Unlike [`Self::workers`] it needs
     /// no lock: its one writer is the thread owning `&mut Shell` for every run,
@@ -158,10 +121,8 @@ pub struct LocalState {
     /// observations; the dispatcher posts one observation per real command
     /// through `shell::runtime::audit::fan_out`.
     pub(crate) audit: Audit,
-    /// Where a loose birth hangs and who settles it: loose under the root for
-    /// a run and an aside, a worker's own node and brood inside a worker.  A
-    /// stage shares its parent's.
-    pub(crate) cradle: Cradle,
+    /// Pipeline stages inherit the worker parent of the enclosing shell.
+    pub(crate) worker_parent: WorkerParent,
     /// Machines nested on this host stack, as when a callback re-enters
     /// `fold-lines` or a host builtin.
     /// `machine::run` increments before its `catch_unwind` and decrements right
@@ -177,25 +138,14 @@ pub struct LocalState {
 
 /// The runtime, partitioned by lifetime.
 ///
-/// `env` and `context` cross evaluation boundaries and, with the binding
-/// ledger that annotates `env`, are what a run checkpoints; `io` and `scope`
-/// are a run's loan, which frames re-swap within it; [`SessionState`]
-/// outlives every run; [`LocalState`] is this thread's own.
-///
-/// A session is built by exactly two struct literals: `Shell::construct`, the
-/// one constructor of a root or a child session, and `Shell::child`, for the
-/// children that share a session's memory.
-///
-/// Every field is `pub(crate)`, because the partition encodes run safety,
-/// capability attenuation, and wire framing — core's invariant, not an API a
-/// host may reach past.  Hosts drive a session through the intent verbs
-/// ([`mod@host`], plus the scope and context verbs), and the run entry
-/// ([`Shell::run`]) restores the checkpoint after a panic.
+/// A run checkpoints `env`, `dynamic_env` and the binding ledger and borrows
+/// `io` and `scope`. [`SessionState`] outlives runs; [`LocalState`] belongs to
+/// the current thread.
 pub struct Shell {
     /// The session environment: the machine's focus environment between
     /// runs, extended by every `Define` that lands.
     pub(crate) env: Env,
-    pub(crate) context: Context,
+    pub(crate) dynamic_env: DynamicEnv,
     pub(crate) io: Io,
     /// The scope the computation in focus polls: a thread base sets it to its
     /// mooring's node; `Frame::Cleanup` swaps it for a shield for a cleanup's
@@ -244,7 +194,7 @@ impl Shell {
         span: Option<Span>,
     ) -> Option<DisplacedSite> {
         let span = span.filter(|span| self.session.sources.get(span.file).is_some())?;
-        Some(self.local.audit.enter_site(Prov::live(name, span)))
+        Some(self.local.audit.enter_site(Provenance::live(name, span)))
     }
 
     /// Run `f` with `span` as the dispatch site, then restore the old one:
@@ -277,20 +227,18 @@ impl Shell {
         self.local.audit.call_site().site(&self.session.sources)
     }
 
-    /// Put one enquiry to `mooring`'s host desk and block for the answer.  The
-    /// absent-desk error is the honest answer of a host that answers none.
+    /// Ask the host synchronously, using the current scope.
     ///
     /// # Errors
-    /// Returns `Err` if no desk is installed on this run, or if the installed
-    /// `EnquiryDesk` returns one.
+    /// The run has no enquiry handler, or the handler returns an error.
     pub fn enquire(
         &self,
         mooring: &Mooring,
         req: crate::data::FOValue,
     ) -> Settled<crate::data::FOValue> {
-        match mooring.desk.as_ref() {
-            Some(desk) => desk.enquire(req, &self.scope),
-            None => Err(no_desk().into()),
+        match &mooring.enquiry {
+            Some(handler) => handler.enquire(req, &self.scope),
+            None => Err(no_enquiry_handler().into()),
         }
     }
 
@@ -304,9 +252,13 @@ impl Shell {
 
     /// Register a top-level run's script, returning its file and the base
     /// register spanning it, for [`crate::shell::run::run_framed`] to install.
-    pub(crate) fn register_root(&mut self, origin: &SourceOrigin, text: &str) -> (FileId, Prov) {
+    pub(crate) fn register_root(
+        &mut self,
+        origin: &SourceOrigin,
+        text: &str,
+    ) -> (FileId, Provenance) {
         let file = self.install_script_context(origin, text);
-        let base = Prov::live(
+        let base = Provenance::live(
             origin.to_string(),
             Span::new(file, 0, u32::try_from(text.len()).unwrap_or(u32::MAX)),
         );

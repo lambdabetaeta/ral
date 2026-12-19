@@ -58,7 +58,7 @@ Laws 4, 7, 8 and 10 are why roles-as-types, writing reads, verb union and lookin
 
 ## Extension: roles as types
 
-An omitted axis denotes the identity of its role: `t` in a *policy* (a base, a restriction, the ceiling, the stack), `⊥` in an *extension fragment*. The roles are types: a `Grant<Resolved>` is a policy, the loader returns a `Fragment`, and only `Grant<Resolved>::extend` consumes a `Fragment`, so reading an omission in the wrong role is a type error.
+An omitted axis denotes the identity of its role: `t` in a *policy* (a base, a restriction, the ceiling, the stack), `⊥` in an *extension*. The roles are types: a `Grant<Resolved>` is a policy, the loader returns an `Extension`, and only `Grant<Resolved>::extend` consumes an `Extension`, so reading an omission in the wrong role is a type error.
 
 `B ◁ F`, per axis: `B` with an omitted `F` is `B`; an omitted `B` with a supplied `Q` is `t ⊕ Q`, every request less `Q`'s exclusions; supplied `P` with supplied `Q` is `P ⊕ Q`. On exec `t ⊕ Q` puts `Any` among the allows ([[invariants/no-grant-spells-every-program|no-grant-spells-every-program]]); on fs it makes the root writable with `Q`'s exclusions; on verb sets it is `t`. Every enforced policy has the shape `↓(E₀ ∧ E₁ ∧ … ∧ Eₙ)`: `E₀` elaborates the ceiling `B ◁ F`, each `Eᵢ` is a restriction, every `⊕` precedes every `∧`.
 

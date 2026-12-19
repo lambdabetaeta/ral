@@ -3,8 +3,8 @@
 //! Everything that asks where the user keeps their config/data/… goes
 //! through [`resolve_xdg_in`], which is pure: it reads variables through a closure.
 //! [`crate::host::xdg`] closes it over the process environment (the host's own
-//! bases), and the `xdg:` sigil in [`crate::path::sigil`] and the freeze close it
-//! over an [`EnvVars`](crate::environ::EnvVars).
+//! bases). Runtime path expansion and grant resolution read through an
+//! [`EnvVars`](crate::environ::EnvVars) overlay.
 //!
 //! XDG everywhere: the Linux defaults (`.config`, `.local/share`, …) apply on
 //! every platform, macOS included.  An `XDG_*_HOME` override counts only when

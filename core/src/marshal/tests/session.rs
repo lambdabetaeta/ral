@@ -1,4 +1,5 @@
-use crate::authority::grant::freeze::FreezeCtx;
+use super::unexpected_profile;
+use crate::authority::grant::freeze::{GrantResolver, PathBase};
 use crate::authority::policy::{Grant, Resolved};
 use crate::data::FOValue;
 use crate::data::datum::Datum;
@@ -6,19 +7,20 @@ use crate::data::json::{
     self, JsonDocument, JsonFormat, RawDatum, decode_structural, serialize_structural,
 };
 use crate::fact::{
-    Count, DataStep, DecodeCause, DecodeFailure, ProtocolData, ProtocolFailure, Reason, ReservedVar,
+    Count, DecodeCause, DecodeFailure, Projection, ProtocolData, ProtocolFailure, Reason,
+    ReservedVar,
 };
 use crate::ir::{Comp, CompKind, Module, Phrase, Toplevel, Val};
 use crate::marshal::{self, Marshalled, wire};
 use crate::shell::boot::BakedPrelude;
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{
-    BindingLease, Context, DefaultPolicy, Env, FrameKind, HandlerEntry, HandlerFrame, HookName,
+    BindingLease, DefaultPolicy, DynamicEnv, Env, FrameKind, HandlerEntry, HandlerFrame, HookName,
     HookSig, Image, Runtime, Shell, Terms, Value, View,
 };
 use crate::source::{SourceFile, SourceOrigin, Spanned};
 use crate::sync::LockExt as _;
-use crate::test_helper::{context_json, with_field};
+use crate::test_helper::{dynamic_env_datum, with_field};
 use crate::ty::{Binders, CompTy, Grade, Kind, Ty, closed_record};
 use serde_json::json;
 use std::sync::Arc;
@@ -30,10 +32,6 @@ fn runtime() -> Runtime {
         &crate::shell::boot::HostSurface::default(),
     )
     .unwrap()
-}
-
-fn no_base(_: &str, _: &FreezeCtx) -> Result<Grant<Resolved>, crate::Error> {
-    panic!("only a Base grant consults the narrower")
 }
 
 fn run(shell: &mut Shell, source: impl Into<String>) -> Value {
@@ -67,10 +65,10 @@ fn parent() -> Shell {
         "let kept = 7; let blk = { return $kept }; let id = { |x| return $x }",
     );
     shell
-        .context
-        .set_env_var("MARSHAL_CONTEXT", "value")
+        .dynamic_env
+        .set_env_var("MARSHAL_DYNAMIC_ENV", "value")
         .unwrap();
-    shell.context.args = vec!["first".into(), String::new()];
+    shell.dynamic_env.args = vec!["first".into(), String::new()];
     shell.session.stack_limit = 12_345;
     shell.session.child_limits = crate::process::ChildLimits {
         open_files: Some(128),
@@ -91,7 +89,7 @@ fn parent() -> Shell {
         .fix(crate::ty::UnitId::fresh(), 0, crate::ty::Side::Number, "/n")
         .unwrap();
     let block = shell.env.get("blk").unwrap().clone();
-    shell.context.handlers.push(
+    shell.dynamic_env.handlers.push(
         vec![
             HandlerEntry::ral_per_name("named".into(), block.clone()),
             HandlerEntry::ral_per_name("handler".into(), block.clone()),
@@ -99,7 +97,7 @@ fn parent() -> Shell {
         Some(block.clone()),
     );
     shell
-        .context
+        .dynamic_env
         .handlers
         .push_handler(vec![HandlerEntry::ral_per_name(
             "persistent".into(),
@@ -120,9 +118,9 @@ fn parent() -> Shell {
 fn image(shell: &Shell) -> Image {
     Image {
         env: shell.env.clone(),
-        context: shell
-            .context
-            .with_handlers(shell.context.handlers.iter().cloned().collect()),
+        dynamic_env: shell
+            .dynamic_env
+            .with_handlers(shell.dynamic_env.handlers.iter().cloned().collect()),
         sources: shell.session.sources.clone(),
         terms: Terms {
             stack_limit: shell.session.stack_limit,
@@ -180,7 +178,7 @@ fn assert_frames(sent: &[HandlerFrame], received: &[HandlerFrame]) {
 fn cwd_grant() -> SpawnGrant {
     SpawnGrant::Restrict(Grant {
         fs: Some(crate::authority::grant::value::FsTable {
-            read: vec![crate::authority::grant::freeze::Anchor::Cwd.place(".")],
+            read: vec![PathBase::Cwd.path(".")],
             ..Default::default()
         }),
         ..Grant::default()
@@ -188,11 +186,11 @@ fn cwd_grant() -> SpawnGrant {
 }
 
 #[test]
-fn the_whole_image_and_each_unfrozen_spawn_grant_round_trip() {
+fn the_image_and_each_unresolved_spawn_grant_round_trip() {
     let parent = parent();
     let sent = image(&parent);
     assert_eq!(
-        sent.context
+        sent.dynamic_env
             .handlers
             .iter()
             .map(|frame| frame.kind)
@@ -211,24 +209,24 @@ fn the_whole_image_and_each_unfrozen_spawn_grant_round_trip() {
     );
     for grant in [
         SpawnGrant::Inherit,
-        SpawnGrant::Base("not-resolved-by-the-codec".into()),
+        SpawnGrant::Profile("not-resolved-by-the-codec".into()),
         cwd_grant(),
     ] {
         let bytes = marshal::write(image(&parent), &grant);
         let (back, back_grant) = marshal::read(&runtime(), &bytes).unwrap();
         assert_env(&sent.env, &back.env);
-        assert_frames(&sent.context.handlers, &back.context.handlers);
-        assert_eq!(context_json(&sent.context), context_json(&back.context));
+        assert_frames(&sent.dynamic_env.handlers, &back.dynamic_env.handlers);
+        assert_eq!(
+            dynamic_env_datum(&sent.dynamic_env),
+            dynamic_env_datum(&back.dynamic_env)
+        );
         assert_eq!(sent.sources, back.sources);
         assert_eq!(sent.terms, back.terms);
         assert_eq!(
             *sent.fixings.0.lock_ignore_poison(),
             *back.fixings.0.lock_ignore_poison()
         );
-        assert_eq!(
-            grant, back_grant,
-            "the codec does not freeze or resolve grants"
-        );
+        assert_eq!(grant, back_grant, "the spawn grant remains unresolved");
         let comp = thunk_comp(back.env.get("blk").unwrap());
         let span = comp.span.expect("the closure keeps its source span");
         assert_eq!(back.sources.get(span.file), sent.sources.get(span.file));
@@ -241,7 +239,7 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
     let parent = parent();
     assert!(parent.session.hooks.is_some());
     let bytes = parent.marshal(&SpawnGrant::Inherit);
-    let child = Shell::child_of(runtime().into(), &bytes, no_base).unwrap();
+    let child = Shell::child_of(runtime().into(), &bytes, unexpected_profile).unwrap();
     assert!(child.session.hooks.is_none());
     assert!(child.session.terminal_lease.is_none());
     assert!(matches!(child.io.stdin, crate::io::Source::Empty));
@@ -263,7 +261,10 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
     assert_eq!(child.session.stack_limit, 12_345);
     assert_eq!(child.session.child_limits, parent.session.child_limits);
     assert_eq!(child.session.sources, parent.session.sources);
-    assert_eq!(child.context.grants.len(), parent.context.grants.len() + 1);
+    assert_eq!(
+        child.dynamic_env.grants.len(),
+        parent.dynamic_env.grants.len() + 1
+    );
     let (unit, var) = *parent
         .fixings()
         .0
@@ -292,29 +293,35 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
 }
 
 #[test]
-fn a_base_grant_runs_the_narrower_with_the_childs_anchors() {
-    #[allow(clippy::unnecessary_wraps, reason = "GrantNarrower signature")]
-    fn narrow(name: &str, ctx: &FreezeCtx) -> Result<Grant<Resolved>, crate::Error> {
+fn a_profile_resolves_against_the_childs_cwd_and_scratch() {
+    #[allow(clippy::unnecessary_wraps, reason = "ProfileResolver signature")]
+    fn resolve_profile(
+        name: &str,
+        resolver: &GrantResolver,
+    ) -> Result<Grant<Resolved>, crate::Error> {
         assert_eq!(name, "confined");
-        assert_eq!(ctx.cwd(), &crate::test_helper::process_cwd());
-        assert_eq!(ctx.scratch(), Some("/the/session/scratch"));
+        assert_eq!(resolver.cwd(), &crate::test_helper::process_cwd());
+        assert_eq!(resolver.scratch(), Some("/the/session/scratch"));
         Ok(Grant::<Resolved> {
             net: Some(crate::authority::policy::Net::Offline),
             ..Grant::<Resolved>::root()
         })
     }
     let parent = parent();
-    let bytes = parent.marshal(&SpawnGrant::Base("confined".into()));
-    let child = Shell::child_of(runtime().into(), &bytes, narrow).unwrap();
-    assert_eq!(child.context.grants.len(), parent.context.grants.len() + 1);
+    let bytes = parent.marshal(&SpawnGrant::Profile("confined".into()));
+    let child = Shell::child_of(runtime().into(), &bytes, resolve_profile).unwrap();
     assert_eq!(
-        child.context.grants.layers().last().unwrap().net,
+        child.dynamic_env.grants.len(),
+        parent.dynamic_env.grants.len() + 1
+    );
+    assert_eq!(
+        child.dynamic_env.grants.layers().last().unwrap().net,
         Some(crate::authority::policy::Net::Offline)
     );
 }
 
 #[test]
-fn a_restriction_freezes_against_the_childs_inherited_cwd() {
+fn a_restriction_resolves_against_the_childs_inherited_cwd() {
     use crate::authority::policy::{Baseline, FsOp};
     let tmp = tempfile::tempdir().unwrap();
     let dir = crate::test_helper::real(tmp.path()).as_path().to_path_buf();
@@ -325,11 +332,14 @@ fn a_restriction_freezes_against_the_childs_inherited_cwd() {
     let mut parent = parent();
     parent.seed_cwd(crate::path::CwdPath::new(cwd.clone()).unwrap());
     let bytes = parent.marshal(&cwd_grant());
-    let child = Shell::child_of(runtime().into(), &bytes, no_base).unwrap();
-    assert_eq!(child.context.cwd().as_path(), cwd);
-    assert_eq!(child.context.grants.len(), parent.context.grants.len() + 1);
+    let child = Shell::child_of(runtime().into(), &bytes, unexpected_profile).unwrap();
+    assert_eq!(child.dynamic_env.cwd().as_path(), cwd);
+    assert_eq!(
+        child.dynamic_env.grants.len(),
+        parent.dynamic_env.grants.len() + 1
+    );
     let reads = |path: std::path::PathBuf| {
-        child.context.grants.admits_fs(
+        child.dynamic_env.grants.admits_fs(
             &Baseline::default(),
             FsOp::Read,
             &crate::test_helper::trace(path),
@@ -354,7 +364,7 @@ fn a_linked_module_keeps_its_checked_top_and_origin_without_loading_again() {
     );
     let bytes = parent.marshal(&SpawnGrant::Inherit);
     std::fs::write(&file, "fail 'must not read this source'").unwrap();
-    let mut child = Shell::child_of(runtime().into(), &bytes, no_base).unwrap();
+    let mut child = Shell::child_of(runtime().into(), &bytes, unexpected_profile).unwrap();
     let before = thunk_comp(parent.env.get("linked").unwrap());
     let after = thunk_comp(child.env.get("linked").unwrap());
     assert_eq!(
@@ -500,7 +510,7 @@ fn failure(bytes: &[u8]) -> DecodeFailure {
         cause,
     } = *protocol
     else {
-        panic!("one decode envelope")
+        panic!("expected a protocol decode failure")
     };
     assert_eq!(kind, ProtocolData::Parent);
     assert_eq!(operation, "child");
@@ -511,8 +521,7 @@ fn value_failure(value: &serde_json::Value) -> DecodeFailure {
     failure(&serde_json::to_vec(value).unwrap())
 }
 
-/// The parent's context record.
-fn context_record() -> FOValue {
+fn dynamic_env_record() -> FOValue {
     json::from_slice(&serde_json::to_vec(&envelope()["context"]).unwrap()).unwrap()
 }
 
@@ -538,8 +547,8 @@ fn a_parent_is_one_json_document_with_typed_syntax_and_shape_failures() {
     assert_eq!(
         error.path,
         [
-            DataStep::Field("terms".into()),
-            DataStep::Field("stack_limit".into())
+            Projection::Field("terms".into()),
+            Projection::Field("stack_limit".into())
         ]
     );
     assert!(matches!(*error.cause, DecodeCause::JsonShape { .. }));
@@ -552,12 +561,12 @@ fn a_parent_is_one_json_document_with_typed_syntax_and_shape_failures() {
     assert_eq!(
         error.path,
         [
-            DataStep::Field("handlers".into()),
-            DataStep::Index(0usize.into()),
-            DataStep::Field("entries".into()),
-            DataStep::Index(0usize.into()),
-            DataStep::Index(1usize.into()),
-            DataStep::Field("foot".into()),
+            Projection::Field("handlers".into()),
+            Projection::Index(0usize.into()),
+            Projection::Field("entries".into()),
+            Projection::Index(0usize.into()),
+            Projection::Index(1usize.into()),
+            Projection::Field("foot".into()),
         ]
     );
     assert!(matches!(*error.cause, DecodeCause::UnknownTag { .. }));
@@ -571,16 +580,16 @@ fn a_parent_is_one_json_document_with_typed_syntax_and_shape_failures() {
         .into(),
     };
     let mut parent = envelope();
-    let context = with_field(context_record(), "grants", stack);
-    parent["context"] = serde_json::to_value(&context).unwrap();
+    let dynamic_env = with_field(dynamic_env_record(), "grants", stack);
+    parent["context"] = serde_json::to_value(&dynamic_env).unwrap();
     let error = value_failure(&parent);
     assert_eq!(
         error.path,
         [
-            DataStep::Field("context".into()),
-            DataStep::Field("grants".into()),
-            DataStep::Index(0usize.into()),
-            DataStep::Index(0usize.into()),
+            Projection::Field("context".into()),
+            Projection::Field("grants".into()),
+            Projection::Index(0usize.into()),
+            Projection::Index(0usize.into()),
         ]
     );
     assert!(matches!(*error.cause, DecodeCause::UnknownField { .. }));
@@ -624,11 +633,11 @@ fn parent_structs_keep_positional_optional_duplicate_and_unknown_field_rules() {
         value_failure(&optional),
         DecodeFailure {
             path: vec![
-                DataStep::Field("rows".into()),
-                DataStep::Index(0usize.into()),
-                DataStep::Payload("Env".into()),
-                DataStep::Index(0usize.into()),
-                DataStep::Index(1usize.into()),
+                Projection::Field("rows".into()),
+                Projection::Index(0usize.into()),
+                Projection::Payload("Env".into()),
+                Projection::Index(0usize.into()),
+                Projection::Index(1usize.into()),
             ],
             cause: Box::new(DecodeCause::MissingField("scheme".into())),
         }
@@ -639,8 +648,8 @@ fn parent_structs_keep_positional_optional_duplicate_and_unknown_field_rules() {
         value_failure(&value),
         DecodeFailure {
             path: vec![
-                DataStep::Field("terms".into()),
-                DataStep::Field("ceiling_len".into()),
+                Projection::Field("terms".into()),
+                Projection::Field("ceiling_len".into()),
             ],
             cause: Box::new(DecodeCause::CeilingOverrun {
                 ceiling_len: 2usize.into(),
@@ -656,17 +665,17 @@ fn parent_structs_keep_positional_optional_duplicate_and_unknown_field_rules() {
 }
 
 #[test]
-fn a_context_round_trips_in_either_format_and_names_a_missing_field() {
-    let record = context_record();
-    let context = Context::<()>::decode(&record).unwrap();
+fn a_dynamic_env_round_trips_in_either_format_and_names_a_missing_field() {
+    let record = dynamic_env_record();
+    let dynamic_env = DynamicEnv::<()>::decode(&record).unwrap();
     for format in [JsonFormat::Compact, JsonFormat::Pretty] {
-        let bytes = serialize_structural(&RawDatum::from_datum(context.clone()), format);
+        let bytes = serialize_structural(&RawDatum::from_datum(dynamic_env.clone()), format);
         let document = JsonDocument::parse(&bytes).unwrap();
-        let back = decode_structural::<RawDatum<Context<()>>>(document.root())
+        let back = decode_structural::<RawDatum<DynamicEnv<()>>>(document.root())
             .unwrap()
             .validate()
             .unwrap();
-        assert_eq!(context_json(&context), context_json(&back));
+        assert_eq!(dynamic_env_datum(&dynamic_env), dynamic_env_datum(&back));
     }
     let FOValue::Map { entries } = &record else {
         panic!("a record")
@@ -678,29 +687,29 @@ fn a_context_round_trips_in_either_format_and_names_a_missing_field() {
             .collect(),
     };
     assert_eq!(
-        Context::<()>::decode(&missing).unwrap_err(),
+        DynamicEnv::<()>::decode(&missing).unwrap_err(),
         DecodeFailure::new(DecodeCause::MissingField("args".into()))
     );
 }
 
 #[test]
-fn a_context_refuses_duplicate_and_unknown_fields_and_replaces_duplicate_environment() {
-    let mut record = context_record();
+fn a_dynamic_env_refuses_duplicate_and_unknown_fields_and_replaces_duplicate_variables() {
+    let mut record = dynamic_env_record();
     let FOValue::Map { entries } = &mut record else {
         panic!("a record")
     };
     entries.push(("ignored".into(), FOValue::Unit));
     assert!(matches!(
-        *Context::<()>::decode(&record).unwrap_err().cause,
+        *DynamicEnv::<()>::decode(&record).unwrap_err().cause,
         DecodeCause::UnknownField { ref field, .. } if field == "ignored"
     ));
-    let mut record = context_record();
+    let mut record = dynamic_env_record();
     let FOValue::Map { entries } = &mut record else {
         panic!("a record")
     };
     entries.push(("args".into(), Vec::<String>::new().encode()));
     assert_eq!(
-        Context::<()>::decode(&record).unwrap_err(),
+        DynamicEnv::<()>::decode(&record).unwrap_err(),
         DecodeFailure::new(DecodeCause::DuplicateField("args".into()))
     );
     let env = |pairs: &[(&str, &str)]| FOValue::Map {
@@ -708,8 +717,8 @@ fn a_context_refuses_duplicate_and_unknown_fields_and_replaces_duplicate_environ
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned().encode()))
             .collect(),
     };
-    let back = Context::<()>::decode(&with_field(
-        context_record(),
+    let back = DynamicEnv::<()>::decode(&with_field(
+        dynamic_env_record(),
         "env-overrides",
         env(&[("A", "first"), ("A", "last")]),
     ))
@@ -719,8 +728,8 @@ fn a_context_refuses_duplicate_and_unknown_fields_and_replaces_duplicate_environ
         Some("last")
     );
     for (name, reserved) in [("PWD", ReservedVar::Pwd), ("OLDPWD", ReservedVar::Oldpwd)] {
-        let error = Context::<()>::decode(&with_field(
-            context_record(),
+        let error = DynamicEnv::<()>::decode(&with_field(
+            dynamic_env_record(),
             "env-overrides",
             env(&[(name, "value")]),
         ))
@@ -728,32 +737,37 @@ fn a_context_refuses_duplicate_and_unknown_fields_and_replaces_duplicate_environ
         assert_eq!(
             error.path,
             [
-                DataStep::Field("env-overrides".into()),
-                DataStep::Field(name.into())
+                Projection::Field("env-overrides".into()),
+                Projection::Field(name.into())
             ]
         );
         assert!(
             matches!(*error.cause, DecodeCause::ReservedEnvironment { name: actual, reserved: actual_reserved } if actual == name && actual_reserved == reserved)
         );
     }
-    let lower = with_field(context_record(), "env-overrides", env(&[("pwd", "value")]));
-    assert_eq!(Context::<()>::decode(&lower).is_err(), cfg!(windows));
+    let lower = with_field(
+        dynamic_env_record(),
+        "env-overrides",
+        env(&[("pwd", "value")]),
+    );
+    assert_eq!(DynamicEnv::<()>::decode(&lower).is_err(), cfg!(windows));
 }
 
 #[test]
-fn a_context_validates_its_cwd_as_a_working_directory() {
-    let error = Context::<()>::decode(&with_field(
-        context_record(),
+fn a_dynamic_env_validates_its_working_directory() {
+    let error = DynamicEnv::<()>::decode(&with_field(
+        dynamic_env_record(),
         "cwd",
         std::ffi::OsString::from("relative").encode(),
     ))
     .unwrap_err();
-    assert_eq!(error.path, [DataStep::Field("cwd".into())]);
+    assert_eq!(error.path, [Projection::Field("cwd".into())]);
     assert!(matches!(*error.cause, DecodeCause::Path { .. }));
-    let cwd: crate::path::CwdPath = crate::data::datum::field(&context_record(), "cwd").unwrap();
+    let cwd: crate::path::CwdPath =
+        crate::data::datum::field(&dynamic_env_record(), "cwd").unwrap();
     let unwalked = format!("{}/../unwalked", crate::path::utf8(cwd.as_path()).unwrap());
-    let back = Context::<()>::decode(&with_field(
-        context_record(),
+    let back = DynamicEnv::<()>::decode(&with_field(
+        dynamic_env_record(),
         "cwd",
         std::ffi::OsString::from(&unwalked).encode(),
     ))
@@ -769,8 +783,8 @@ fn handlers_keep_tuple_payload_optional_and_containing_record_paths() {
     assert_eq!(
         error.path,
         [
-            DataStep::Field("handlers".into()),
-            DataStep::Index(0usize.into())
+            Projection::Field("handlers".into()),
+            Projection::Index(0usize.into())
         ]
     );
     assert_eq!(*error.cause, DecodeCause::MissingField("kind".into()));
@@ -787,11 +801,11 @@ fn handlers_keep_tuple_payload_optional_and_containing_record_paths() {
     assert_eq!(
         error.path,
         [
-            DataStep::Field("handlers".into()),
-            DataStep::Index(0usize.into()),
-            DataStep::Field("catch_all".into()),
-            DataStep::Field("foot".into()),
-            DataStep::Payload("Float".into()),
+            Projection::Field("handlers".into()),
+            Projection::Index(0usize.into()),
+            Projection::Field("catch_all".into()),
+            Projection::Field("foot".into()),
+            Projection::Payload("Float".into()),
         ]
     );
     assert!(matches!(*error.cause, DecodeCause::FiniteBits(_)));
@@ -802,13 +816,13 @@ fn handlers_keep_tuple_payload_optional_and_containing_record_paths() {
     assert_eq!(
         error.path,
         [
-            DataStep::Field("handlers".into()),
-            DataStep::Index(0usize.into()),
-            DataStep::Field("entries".into()),
-            DataStep::Index(0usize.into()),
-            DataStep::Index(1usize.into()),
-            DataStep::Field("foot".into()),
-            DataStep::Payload("Float".into()),
+            Projection::Field("handlers".into()),
+            Projection::Index(0usize.into()),
+            Projection::Field("entries".into()),
+            Projection::Index(0usize.into()),
+            Projection::Index(1usize.into()),
+            Projection::Field("foot".into()),
+            Projection::Payload("Float".into()),
         ]
     );
     assert!(
@@ -834,22 +848,22 @@ fn handler_and_spawn_grant_validation_keep_first_order_payload_paths() {
         let invalid = json!({"tags": [], "foot": {"Bytes": "!"}});
         value["handlers"] = json!([{"entries": [], "kind": "Within"}]);
         let mut path = vec![
-            DataStep::Field("handlers".into()),
-            DataStep::Index(0usize.into()),
-            DataStep::Field(slot.into()),
+            Projection::Field("handlers".into()),
+            Projection::Index(0usize.into()),
+            Projection::Field(slot.into()),
         ];
         if slot == "entries" {
             value["handlers"][0][slot] = json!([["handler", invalid]]);
             path.extend([
-                DataStep::Index(0usize.into()),
-                DataStep::Index(1usize.into()),
+                Projection::Index(0usize.into()),
+                Projection::Index(1usize.into()),
             ]);
         } else {
             value["handlers"][0][slot] = invalid;
         }
         path.extend([
-            DataStep::Field("foot".into()),
-            DataStep::Payload("Bytes".into()),
+            Projection::Field("foot".into()),
+            Projection::Payload("Bytes".into()),
         ]);
         let error = value_failure(&value);
         assert_eq!(error.path, path);
@@ -864,11 +878,11 @@ fn handler_and_spawn_grant_validation_keep_first_order_payload_paths() {
     assert_eq!(
         error.path,
         [
-            DataStep::Field("grant".into()),
-            DataStep::Payload("variant".into()),
-            DataStep::Field("payload".into()),
-            DataStep::Payload("bytes".into()),
-            DataStep::Field("value".into()),
+            Projection::Field("grant".into()),
+            Projection::Payload("variant".into()),
+            Projection::Field("payload".into()),
+            Projection::Payload("bytes".into()),
+            Projection::Field("value".into()),
         ]
     );
     assert!(matches!(*error.cause, DecodeCause::Base64(_)));
@@ -891,7 +905,10 @@ fn a_nonunicode_cwd_crosses_losslessly() {
     parent.seed_cwd(crate::path::CwdPath::new(path.clone().into()).unwrap());
     let bytes = parent.marshal(&SpawnGrant::Inherit);
     let (back, _) = marshal::read(&runtime(), &bytes).unwrap();
-    assert_eq!(back.context.cwd().as_path(), std::path::Path::new(&path));
+    assert_eq!(
+        back.dynamic_env.cwd().as_path(),
+        std::path::Path::new(&path)
+    );
 }
 
 #[cfg(unix)]
@@ -910,23 +927,23 @@ fn denying(deny: &std::path::Path) -> Grant<Resolved> {
 
 #[cfg(unix)]
 #[test]
-fn grant_stack_traces_cross_unheld_then_the_reader_holds_them_again() {
+fn decoding_a_parent_reacquires_the_grant_stacks_exclusions() {
     let dir = tempfile::tempdir().unwrap();
     let secret = crate::test_helper::real(dir.path())
         .as_path()
         .join("secret");
     std::fs::write(&secret, "s").unwrap();
     let mut parent = parent();
-    parent.context.grants.push(denying(&secret));
-    let held = parent.context.grants.held_ids();
+    parent.dynamic_env.grants.push(denying(&secret));
+    let held = parent.dynamic_env.grants.held_ids();
     assert_eq!(held, [Some(crate::test_helper::trace(&secret).last_id())]);
     let bytes = parent.marshal(&SpawnGrant::Inherit);
     let document = JsonDocument::parse(&bytes.0).unwrap();
     let wire: wire::Wire = decode_structural(document.root()).unwrap();
-    let raw_context = wire.context.validate().unwrap();
-    assert_eq!(raw_context.grants.held_ids(), [None]);
+    let raw_dynamic_env = wire.context.validate().unwrap();
+    assert_eq!(raw_dynamic_env.grants.held_ids(), [None]);
     let (back, _) = marshal::read(&runtime(), &bytes).unwrap();
-    assert_eq!(back.context.grants.held_ids(), held);
+    assert_eq!(back.dynamic_env.grants.held_ids(), held);
 }
 
 #[cfg(unix)]
@@ -940,14 +957,14 @@ fn a_replaced_exclusion_keeps_its_position_and_its_old_identity() {
     std::fs::write(&other, "o").unwrap();
     std::fs::hard_link(&secret, &kept).unwrap();
     let mut parent = parent();
-    parent.context.grants.push(denying(&secret));
+    parent.dynamic_env.grants.push(denying(&secret));
     let bytes = parent.marshal(&SpawnGrant::Inherit);
     std::fs::rename(&secret, dir.join("old-secret")).unwrap();
     std::fs::write(&secret, "new").unwrap();
     let (back, _) = marshal::read(&runtime(), &bytes).unwrap();
-    assert_eq!(back.context.grants.held_ids(), [None]);
+    assert_eq!(back.dynamic_env.grants.held_ids(), [None]);
     let reads = |path: &std::path::Path| {
-        back.context.grants.admits_fs(
+        back.dynamic_env.grants.admits_fs(
             &Baseline::default(),
             FsOp::Read,
             &crate::test_helper::trace(path),
@@ -974,21 +991,24 @@ fn a_child_with_a_retargeted_allowance_link_admits_only_the_old_target() {
     }
     std::os::unix::fs::symlink("old", dir.join("alink")).unwrap();
     let mut parent = parent();
-    parent.context.grants.push(crate::test_helper::layer(Grant {
-        fs: Some(FsTable {
-            read: vec![crate::test_helper::absolute(
-                crate::path::utf8(&dir.join("alink")).unwrap(),
-            )],
-            ..FsTable::default()
-        }),
-        ..Grant::default()
-    }));
+    parent
+        .dynamic_env
+        .grants
+        .push(crate::test_helper::layer(Grant {
+            fs: Some(FsTable {
+                read: vec![crate::test_helper::absolute(
+                    crate::path::utf8(&dir.join("alink")).unwrap(),
+                )],
+                ..FsTable::default()
+            }),
+            ..Grant::default()
+        }));
     let bytes = parent.marshal(&SpawnGrant::Inherit);
     std::fs::rename(dir.join("alink"), dir.join("old-link")).unwrap();
     std::os::unix::fs::symlink("new", dir.join("alink")).unwrap();
-    let child = Shell::child_of(runtime().into(), &bytes, no_base).unwrap();
+    let child = Shell::child_of(runtime().into(), &bytes, unexpected_profile).unwrap();
     let reads = |path: std::path::PathBuf| {
-        child.context.grants.admits_fs(
+        child.dynamic_env.grants.admits_fs(
             &Baseline::default(),
             FsOp::Read,
             &crate::test_helper::trace(path),

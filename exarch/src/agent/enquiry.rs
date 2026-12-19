@@ -1,4 +1,4 @@
-//! One shell call's enquiry desk, borrowing the owner's body through a loan.
+//! Routes a shell run's enquiries to its agent.
 
 use crate::agent::fleet::Fleet;
 use crate::agent::loan::Loan;
@@ -17,14 +17,12 @@ use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
 use ral_core::process::Scope;
-use ral_core::shell::runtime::no_desk;
+use ral_core::shell::runtime::no_enquiry_handler;
 use std::sync::Arc;
 
-/// The acts a desk verb can commit. One vocabulary for two readers: the rail's
-/// `verb` column and the audit prose an unwind owes the model are both derived
-/// from it, so a new act cannot reach one and miss the other.
+/// Agent operations recorded in the transcript and audit.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub(crate) enum DeskAct {
+pub(crate) enum EnquiryAction {
     Spawn,
     Stop,
     Dismiss,
@@ -35,7 +33,7 @@ pub(crate) enum DeskAct {
     ContextEvict,
 }
 
-impl DeskAct {
+impl EnquiryAction {
     /// The name the rail draws in its verb column.
     pub(crate) fn verb(self) -> &'static str {
         match self {
@@ -63,8 +61,6 @@ impl DeskAct {
             Self::Message => named("queued a message for agent"),
             Self::Schedule => named("armed the wakeup"),
             Self::Unschedule => named("removed the wakeup"),
-            // The one act with no addressee: a returning agent replies to its
-            // parent and to nobody else.
             Self::Reply => "staged your reply".to_string(),
             Self::ContextEvict => named("evicted context"),
         }
@@ -77,7 +73,7 @@ pub(crate) struct Call {
     pub(crate) home: Scope,
     pub(crate) fleet: Arc<Fleet>,
     pub(crate) emit: Emitter,
-    pub(crate) acts: AtomicRefCell<Vec<(DeskAct, Option<String>)>>,
+    pub(crate) acts: AtomicRefCell<Vec<(EnquiryAction, Option<String>)>>,
 }
 
 impl Call {
@@ -101,7 +97,7 @@ impl Call {
     fn commit_act(
         &self,
         body: &Body,
-        act: DeskAct,
+        act: EnquiryAction,
         subject: Option<&str>,
         payload: String,
         refused: bool,
@@ -123,19 +119,24 @@ impl Call {
 }
 
 /// The loan is the only access to owner state; dispatch returns it.
-pub(crate) struct ExarchDesk {
+pub(crate) struct AgentEnquiries {
     pub(crate) loan: Arc<Loan<Body>>,
     pub(crate) call: Call,
 }
 
-impl ExarchDesk {
+impl AgentEnquiries {
     /// Decode one enquiry and answer it. The decode is the vocabulary's, so
     /// an ill-shaped request is refused here in the words its builtin would use.
     ///
     /// # Errors
     /// The decoder's refusal, or the addressed handler's.
     pub(crate) fn handle(&self, req: &FOValue) -> Result<FOValue, Error> {
-        let recorder = self.loan.get().ok_or_else(no_desk)?.log.record_emitter();
+        let recorder = self
+            .loan
+            .get()
+            .ok_or_else(no_enquiry_handler)?
+            .log
+            .record_emitter();
         let answer = self.dispatch(req);
         recorder
             .sync()
@@ -204,13 +205,9 @@ impl ExarchDesk {
     }
 }
 
-/// One `ral` call's whole host: the desk that answers its enquiries and
-/// the applier that renders its surfaced values, built once per call and
-/// shared by `Arc` between the run's dispatch and `shell_eval::run_shell`'s
-/// own flush — so the two can never be handed different desks, or different
-/// appliers, by mistake.
+/// Handles enquiries and renders surface events for a shell run.
 pub(crate) struct RunHost {
-    pub(crate) desk: ExarchDesk,
+    pub(crate) enquiries: AgentEnquiries,
     pub(crate) apply: SurfaceApplier,
 }
 
@@ -220,7 +217,7 @@ impl Host for RunHost {
     }
 
     fn enquire(&self, req: FOValue) -> Result<FOValue, Error> {
-        self.desk.handle(&req)
+        self.enquiries.handle(&req)
     }
 }
 

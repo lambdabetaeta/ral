@@ -5,16 +5,8 @@
 //! that does not meet it takes [`lock_strict`](LockExt::lock_strict), which
 //! keeps poison; the lock's own doc says what tears.
 //!
-//! A third spelling is neither this policy nor an exception to it. Where a `Mutex`
-//! exists for interior mutability through an `Arc` and one thread by
-//! construction is the only one that can hold the guard, `try_lock` with a panic
-//! on `WouldBlock` is an *assertion*: contention is impossible, so `WouldBlock`
-//! can only mean reentrancy — a bug `lock` would answer with a deadlock and this
-//! answers with a diagnosis. Poison never arises there, since there is no second
-//! thread to have panicked. `ReplyCell::lock` and `LogCell::lock` in
-//! `exarch/src/agent/shell.rs`, and `ActFragment::lock` in
-//! `exarch/src/fleet/desk.rs`, are the three; each states the single-holder
-//! invariant that earns it in its own doc.
+//! A mutex with a single possible holder uses `try_lock` to detect re-entry:
+//! `WouldBlock` means the current thread already holds the guard.
 
 use std::fmt;
 use std::io;

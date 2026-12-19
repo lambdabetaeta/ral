@@ -1,7 +1,7 @@
 //! Static product configuration linking `synod` and `exarch-gui` to the shared shell.
 
 use exarch::app::{App, Scratch};
-use exarch::policy::Base;
+use exarch::policy::Profile;
 use exarch::provider::identity::Login;
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
@@ -73,14 +73,14 @@ impl Runtimes {
 #[ts(export, export_to = "../ui/js/bindings/")]
 pub struct StartOptions {
     pub runtime: RuntimeMode,
-    #[ts(as = "Option<crate::wire::BaseName>")]
-    pub profile: Option<Base>,
+    #[ts(as = "Option<crate::wire::ProfileId>")]
+    pub profile: Option<Profile>,
 }
 
 impl StartOptions {
     /// Whether the profile forces every shared folder read-only.
     pub fn read_only(&self) -> bool {
-        self.profile.is_some_and(Base::confines_writes)
+        self.profile.is_some_and(Profile::confines_writes)
     }
 }
 
@@ -105,8 +105,8 @@ pub struct Product {
     pub diff_review: bool,
     pub mid_session_model_switch: bool,
     pub runtimes: Runtimes,
-    /// The bases offered, the first by default; empty when the product sets its own grants.
-    pub profiles: &'static [Base],
+    /// The profiles offered, the first by default; empty when the product sets its own grants.
+    pub profiles: &'static [Profile],
     pub logins: &'static [Login],
     pub vm_ceiling: fn(&StartOptions) -> Result<Grant, String>,
     pub net_policy: fn(&StartOptions) -> Result<NetPolicy, String>,
@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn options_take_the_first_profile_by_default_and_refuse_one_not_offered() {
         let profiled = Product {
-            profiles: &[Base::Reasonable, Base::ReadOnly],
+            profiles: &[Profile::Reasonable, Profile::ReadOnly],
             ..WORKSPACE
         };
         let ask = |product: &Product, profile| {
@@ -199,14 +199,14 @@ mod tests {
             })
         };
         let default = ask(&profiled, None).expect("the default profile");
-        assert_eq!(default.profile, Some(Base::Reasonable));
+        assert_eq!(default.profile, Some(Profile::Reasonable));
         assert!(!default.read_only());
         assert!(
-            ask(&profiled, Some(Base::ReadOnly))
+            ask(&profiled, Some(Profile::ReadOnly))
                 .expect("offered")
                 .read_only()
         );
-        let why = ask(&profiled, Some(Base::Dangerous)).expect_err("not offered");
+        let why = ask(&profiled, Some(Profile::Dangerous)).expect_err("not offered");
         assert!(
             why.contains("'dangerous'") && why.contains("'reasonable', 'read-only'"),
             "{why}"
@@ -218,7 +218,7 @@ mod tests {
             })
         };
         assert_eq!(office(None).expect("no profile").profile, None);
-        assert!(office(Some(Base::Reasonable)).is_err());
+        assert!(office(Some(Profile::Reasonable)).is_err());
     }
 
     #[test]

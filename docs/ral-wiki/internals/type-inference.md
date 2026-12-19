@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 4acbde62
+verified_at_commit: e7f8f874
 verified_at_date: 2026-12-19
 anchors: [Unifier, Generator, Rank, SchemeId, Graph, Site, SiteMap, bind_rhs, suspended, comp_in, generalizing, mark_weak, MAX_UNIFY_DEPTH]
 ---
@@ -17,7 +17,7 @@ anchors: [Unifier, Generator, Rank, SchemeId, Graph, Site, SiteMap, bind_rhs, su
 - `comp_in` is the one judgement. It synthesises, or checks against an `Expected` type handed through tail positions: `Bind` and `Seq` pass it to their rest, and `if`, `case`, `try`, `guard`, `within`, `grant` and `gather` make it their join target.
 - Discarded statements, pipeline stages and scope bodies are checked against a ready producer, so a shape clash lands at the offending tail leaf ([[invariants/a-discarded-value-is-ready|a-discarded-value-is-ready]]).
 - Each join arm meets the join as soon as it is checked, so later arms see what earlier ones decided. If the context fixed the join's value head first, every arm answers to the context; otherwise the first arm shapes the join and later arms answer to their peers.
-- A head is classified by Σ and lexical bindings alone: binding, value builtin, base frame, or external. A bound head is equated with a thunk.
+- A head is classified by Σ and lexical bindings alone: binding, value builtin, argv builtin, or external. A bound head is equated with a thunk.
 - A key's form selects its projection at once: a label demands a record slot, a position a list, a computed string a map ([[design/records-and-maps|records-and-maps]]).
 - `bind_rhs` decides a binding's `BindMode` once, from the right-hand side's head; the one guess it makes is recorded so a later clash can cite the binding ([[design/capture|capture]]). `Run` binds the value; `Capture` wraps the right-hand side in capture and decode; `Suspend` is a function head, typed `U(C)`.
 - **A function-typed right-hand side is suspended as syntax.** `suspended` follows the written spine of the right-hand side (its `to`s, `;`s and blocks forced in place) to its tail `T` and replaces `T` with `return {T}`. By `(M to y. T) to x. N ≡ M to y. (T to x. N)` (`y ∉ fv(N)`) and `force {M} ≡ M` the prefix, hoisted `!{…}` operands included, runs once at the binding in written order, and only the function-typed tail is suspended. Any other tail (`if`, `case`, `try`, application, the force of a held block, command) is suspended whole. `coerced` applies a binder's mode, capture or suspension, in `let_` and to a `guard`'s acquisition; an acquisition is a scope body, so by typing a producer, and only capture reaches it. Types, schemes, spans and diagnostics are those of the unsuspended term; `M to x. N` then meets `M : F A` in the checked tree.

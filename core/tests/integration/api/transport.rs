@@ -1,33 +1,11 @@
-//! The transport under a front-end's hands.
-//!
-//! A peer that stops reading must never be able to wedge the front-end
-//! behind the one `Mutex<WireChannel>` every write serialises on. Before
-//! `WireChannel::set_write_deadline` existed, a stuck write parked that lock
-//! forever: `Drop`, a cancel, and the heartbeat's own `Ping` all queued
-//! behind it, and if the ticker's `Ping` was the stuck write, death was never
-//! declared at all.
-//!
-//! Every wire test drives a real `UnixStream::pair()`, one end handed to
-//! `WireTransport::adopt` and the other held by the test as the "peer" whose
-//! behaviour — silent, flooding, or eventually draining — the test controls
-//! directly. A brisk [`Liveness`] keeps every bound well under a second, so
-//! nothing waits out the 25s production default.
-//!
-//! The control sender is driven the way a front-end drives it: an interrupt
-//! arriving mid-dispatch must actually stop the run.  `ControlSender::interrupt`
-//! aims at the dispatch this front-end has in flight, and the identity arm
-//! strikes the dispatch node that `dispatch` opened for it, beneath which
-//! `run_under` seats the run's frame. The wall clock is the discriminating
-//! half: the child would sleep far longer than the ceiling asserted here.  A
-//! SIGINT reaches the engine the same way, forwarded by its host as
-//! `Control::Strike { cause: Interrupted, .. }`.
+//! Transport write deadlines and dispatch interruption.
 
 #![cfg(unix)]
 
 use ral_core::HostSurface;
 use ral_core::carrier::{Host, IdentityTransport, Transport, WireTransport, dispatch_to_report};
 use ral_core::data::datum::Datum as _;
-use ral_core::engine::EngineInstaller;
+use ral_core::engine::EngineDefinition;
 use ral_core::fact::ExitCode as _;
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::EnginePath;
@@ -40,9 +18,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The wire transport ignores the host it is handed on `dispatch` — see
-/// `Transport::dispatch`'s doc — so the mute host is all any test here needs.
-fn no_seam() -> Arc<dyn Host> {
+fn mute_host() -> Arc<dyn Host> {
     Arc::new(())
 }
 
@@ -83,12 +59,8 @@ fn has_inbound_bytes(peer: &UnixStream) -> bool {
 /// inside the brisk write deadline above, not merely inside this ceiling.
 const BOUND: Duration = Duration::from_secs(5);
 
-/// A stuck write cannot mute death: the peer never reads a byte, so the
-/// dispatch's write parks holding the write lock, and once the socket's own
-/// write deadline elapses the connection is severed — closing the event
-/// stream and setting `severed()`, exactly as a read EOF would.
 #[test]
-fn a_stuck_write_still_declares_death() {
+fn a_stalled_write_disconnects_the_transport() {
     let (host_end, peer_end) = UnixStream::pair().expect("socketpair");
     let transport = Arc::new(WireTransport::adopt(host_end, brisk_liveness()).expect("adopt"));
     // Held open and never read: the peer that goes quiet mid-connection.
@@ -96,7 +68,7 @@ fn a_stuck_write_still_declares_death() {
 
     let dispatcher = transport.clone();
     std::thread::spawn(move || {
-        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &no_seam(), None);
+        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mute_host(), None);
     });
 
     let started = Instant::now();
@@ -109,21 +81,16 @@ fn a_stuck_write_still_declares_death() {
     );
     assert!(
         elapsed < BOUND,
-        "recv() must unblock once the stalled write is severed, took {elapsed:?}"
+        "recv() must unblock after a stalled write disconnects, took {elapsed:?}"
     );
     assert!(
-        transport.severed().is_some(),
-        "a severed write-stalled connection must be reported dead"
+        transport.disconnect_cause().is_some(),
+        "the stalled write must record a disconnect"
     );
 }
 
-/// A write-stalled cancel returns and declares death: while the dispatch's
-/// write parks holding the lock, `ControlSender::cancel` queues behind it
-/// rather than deadlocking, and returns once the stalled write times out and
-/// severs the connection — a cancel is never silently lost to a peer that
-/// stopped reading.
 #[test]
-fn a_write_stalled_cancel_returns_and_declares_death() {
+fn cancel_returns_after_a_stalled_write_disconnects() {
     let (host_end, peer_end) = UnixStream::pair().expect("socketpair");
     let transport = Arc::new(WireTransport::adopt(host_end, brisk_liveness()).expect("adopt"));
     // Held open and never read: the peer that goes quiet mid-connection.
@@ -131,7 +98,7 @@ fn a_write_stalled_cancel_returns_and_declares_death() {
 
     let dispatcher = transport.clone();
     std::thread::spawn(move || {
-        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &no_seam(), None);
+        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mute_host(), None);
     });
     // Park the cancel behind the dispatch, not ahead of it: a cancel that won
     // the lock first would write its frame into an empty buffer and return.
@@ -149,8 +116,8 @@ fn a_write_stalled_cancel_returns_and_declares_death() {
         "a cancel behind a stalled write must return once that write times out, took {elapsed:?}"
     );
     assert!(
-        transport.severed().is_some(),
-        "the stalled write must have declared death by the time the cancel returns"
+        transport.disconnect_cause().is_some(),
+        "the stalled write must have recorded a disconnect before the cancel returns"
     );
 }
 
@@ -183,37 +150,31 @@ fn liveness_refresh_cannot_mask_a_write_stall() {
 
     let dispatcher = transport.clone();
     std::thread::spawn(move || {
-        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &no_seam(), None);
+        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mute_host(), None);
     });
 
     assert!(
-        eventually(BOUND, || transport.severed()).is_some(),
-        "a stalled write must still declare death despite continuous read-side traffic"
+        eventually(BOUND, || transport.disconnect_cause()).is_some(),
+        "a stalled write must still disconnect despite continuous read-side traffic"
     );
 }
 
-/// Severance after a write error: once the stalled dispatch's write times out
-/// and severs the connection, the peer resumes reading and drains whatever
-/// made it onto the wire. That stream must end in EOF or a decode error and
-/// never yield a further well-formed frame — a fresh frame appended after the
-/// truncation would mean the hole a timed-out write left was papered over.
 #[test]
-fn no_well_formed_frame_follows_a_severed_write() {
+fn no_well_formed_frame_follows_a_failed_partial_write() {
     let (host_end, peer_end) = UnixStream::pair().expect("socketpair");
     let transport = Arc::new(WireTransport::adopt(host_end, brisk_liveness()).expect("adopt"));
 
     let dispatcher = transport.clone();
     std::thread::spawn(move || {
-        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &no_seam(), None);
+        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mute_host(), None);
     });
 
     assert!(
-        eventually(BOUND, || transport.severed()).is_some(),
-        "setup: the stalled write must declare death"
+        eventually(BOUND, || transport.disconnect_cause()).is_some(),
+        "setup: the stalled write must disconnect the transport"
     );
 
-    // Only now does the peer resume reading: whatever crossed before the
-    // sever, and nothing legitimate after it.
+    // Resume reading after the disconnect to observe any bytes already sent.
     let mut peer_ch = ral_core::test_access::wire_from_stream(peer_end);
     let mut well_formed = 0;
     while let Ok(Some(_)) = ral_core::test_access::wire_read_frame(&mut peer_ch) {
@@ -221,15 +182,15 @@ fn no_well_formed_frame_follows_a_severed_write() {
     }
     assert_eq!(
         well_formed, 0,
-        "a write severed mid-frame must leave the peer with EOF or a decode error, never a complete frame"
+        "a failed partial write must leave the peer with EOF or a decode error"
     );
 }
 
-static BARE: [EngineInstaller; 1] = [EngineInstaller {
+static BARE: [EngineDefinition; 1] = [EngineDefinition {
     tag: "bare",
     runtime: |_| HostSurface::default().runtime(TerminalState::default()),
-    recipe: |_, _| Ok(None),
-    narrow: |_, _| {
+    boot: |_, _| Ok(None),
+    resolve_profile: |_, _| {
         Err(ral_core::error::Error::new(ral_core::fact::Reason::State(
             Box::new(ral_core::fact::StateFailure::NoChildEngines),
         )))

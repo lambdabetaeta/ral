@@ -8,7 +8,7 @@
 - **The written grant** (`Grant`) is the grant value's typed form. A host writes one for itself; a value that crosses is decoded into one where it lands. One freeze resolves both, so every refusal below holds for every author.
 - **The resolved grant** (`Grant<Resolved>`) is what is in force: the same record with every path a `{written, real}` pair. `written` is kept for display; `real` is a position for an allowance and the held objects for an exclusion ([[invariants/grants-judge-objects|grants-judge-objects]]).
 - A resolved grant prints back as the written grant that resolves to it ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
-- Layers compose by stacking, met at each access ([[design/authority-tables|authority-tables]]); only the ceiling joins a base with a fragment, once.
+- Layers compose by stacking, met at each access ([[design/authority-tables|authority-tables]]); only the ceiling joins a base with an extension, once.
 
 ## One grant type, frozen at decode
 

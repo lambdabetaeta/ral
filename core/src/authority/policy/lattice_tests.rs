@@ -5,9 +5,9 @@
 
 use super::exec::{ExecRules, Subject};
 use super::*;
-use crate::authority::grant::freeze::{FreezeCtx, Place};
+use crate::authority::grant::freeze::{GrantResolver, WrittenPath};
 use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
-use crate::path::{self, Excluded, FrozenPath, Trace};
+use crate::path::{self, Excluded, GrantSpelling, Trace};
 use crate::shell::grant::decode_capability_map;
 use crate::shell::runtime::Value;
 use crate::test_helper::{self, Tree, layer, trace};
@@ -48,27 +48,27 @@ fn at(p: &str) -> PathBuf {
 }
 
 /// `p` as a grant writes it.
-fn spelled(p: &Path) -> FrozenPath {
-    FrozenPath::from_surface(path::utf8(p).unwrap())
+fn spelled(p: &Path) -> GrantSpelling {
+    GrantSpelling::from_surface(path::utf8(p).unwrap())
 }
 
 /// `s` as the `absolute` place a grant table writes.
-fn surface(s: &str) -> Place {
-    Place::from(&FrozenPath::from_surface(s))
+fn surface(s: &str) -> WrittenPath {
+    WrittenPath::from(&GrantSpelling::from_surface(s))
 }
 
 /// `p` as a grant table writes it.
-fn place(p: &Path) -> Place {
+fn place(p: &Path) -> WrittenPath {
     surface(path::utf8(p).unwrap())
 }
 
 /// The filesystem root as a grant table writes it.
-fn root_place() -> Place {
-    Place::from(&FrozenPath::root())
+fn root_place() -> WrittenPath {
+    WrittenPath::from(&GrantSpelling::root())
 }
 
 /// A prefix witness for the fixtures that build tables.
-fn nprefix(s: &str) -> Place {
+fn nprefix(s: &str) -> WrittenPath {
     place(&at(s))
 }
 
@@ -228,16 +228,16 @@ fn ipc_roundtrip_preserves_a_frozen_grant_stack() {
 }
 
 /// `p` as an allowance in force.
-fn allowing(p: &FrozenPath) -> GrantPath<Extent> {
+fn allowing(p: &GrantSpelling) -> GrantPath<Extent> {
     GrantPath::<Trace>::walk(p.clone()).expect("a test spelling walks")
 }
 
 /// `p` as an exclusion in force.
-fn excluding(p: &FrozenPath) -> GrantPath<Excluded> {
+fn excluding(p: &GrantSpelling) -> GrantPath<Excluded> {
     GrantPath::<Excluded>::walk(p.clone()).expect("a test spelling walks")
 }
 
-fn fs_table(p: &Place) -> FsTable {
+fn fs_table(p: &WrittenPath) -> FsTable {
     FsTable {
         read: vec![p.clone()],
         write: vec![p.clone()],
@@ -245,19 +245,19 @@ fn fs_table(p: &Place) -> FsTable {
     }
 }
 
-fn fs_of(p: &FrozenPath) -> FsLayer {
+fn fs_of(p: &GrantSpelling) -> FsLayer {
     FsLayer::new([allowing(p)], [allowing(p)], [])
 }
 
-fn fs_deny_of(p: &FrozenPath) -> FsLayer {
+fn fs_deny_of(p: &GrantSpelling) -> FsLayer {
     FsLayer::new([], [], [excluding(p)])
 }
 
-fn exec_of(p: &FrozenPath) -> ExecRules {
+fn exec_of(p: &GrantSpelling) -> ExecRules {
     std::iter::once(Rule::Allow(ExecAllow::Dir(allowing(p)))).collect()
 }
 
-fn exec_deny_of(p: &FrozenPath) -> ExecRules {
+fn exec_deny_of(p: &GrantSpelling) -> ExecRules {
     std::iter::once(Rule::Deny(Box::new(ExecDeny::Dir(excluding(p))))).collect()
 }
 
@@ -278,7 +278,7 @@ fn scratch() -> (tempfile::TempDir, PathBuf) {
 
 /// Covers nesting, aliasing (`a/alias` resolves to `a`) and symlink
 /// divergence (`a/link` resolves to `elsewhere`), over a tempdir tree.
-fn prefix_universe(root: &Path) -> Vec<FrozenPath> {
+fn prefix_universe(root: &Path) -> Vec<GrantSpelling> {
     for dir in ["a/sub", "elsewhere"] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
     }
@@ -292,7 +292,7 @@ fn prefix_universe(root: &Path) -> Vec<FrozenPath> {
 /// The prefix universe folded through an allow-only and a deny-only table
 /// alike, so the laws below reach exclusions, which `fs_of` on its own never
 /// enters.
-fn fs_universe(prefixes: &[FrozenPath]) -> Vec<FsLayer> {
+fn fs_universe(prefixes: &[GrantSpelling]) -> Vec<FsLayer> {
     prefixes
         .iter()
         .flat_map(|p| [fs_of(p), fs_deny_of(p)])
@@ -300,7 +300,7 @@ fn fs_universe(prefixes: &[FrozenPath]) -> Vec<FsLayer> {
 }
 
 /// As [`fs_universe`], for exec.
-fn exec_universe(prefixes: &[FrozenPath]) -> Vec<ExecRules> {
+fn exec_universe(prefixes: &[GrantSpelling]) -> Vec<ExecRules> {
     prefixes
         .iter()
         .flat_map(|p| [exec_of(p), exec_deny_of(p)])
@@ -324,7 +324,7 @@ fn every_flag() -> Vec<Flag> {
 #[test]
 fn deny_all_withholds_every_verb() {
     let nothing = crate::authority::grant::value::Grant::deny_all()
-        .freeze("test", &test_ctx("/h"))
+        .resolve("test", &test_ctx("/h"))
         .unwrap();
     assert!(
         nothing
@@ -461,7 +461,8 @@ fn a_layer_writes_each_key_as_its_grant_does() {
         allow: vec![path_key("/tools"), dir_key("/tools")],
         deny: vec![name("git")],
     })
-    .thaw()
+    .written()
+    .grant
     .exec
     .expect("an exec grant writes itself");
     assert_eq!(
@@ -496,16 +497,14 @@ fn a_foreign_spelling_is_a_dead_grant_on_every_route() {
     assert_eq!(fs.allows(FsOp::Read).count(), 0, "{foreign:?}");
 }
 
-/// A stack with `Offline` and partial verb sets crosses the engine protocol
-/// as sequences of tag names and survives it.
 #[test]
-fn a_recipe_carries_its_grant_stack_across_the_wire() {
-    let grants = test_helper::stack([layer(witness_a()), layer(witness_b())]);
-    let recipe = crate::protocol::Recipe {
-        grants,
-        ..crate::protocol::Recipe::new(crate::path::EnginePath::Host(std::env::temp_dir()))
+fn a_fresh_sessions_ceiling_round_trips() {
+    let ceiling = test_helper::stack([layer(witness_a()), layer(witness_b())]);
+    let session = crate::protocol::FreshSession {
+        ceiling,
+        ..crate::protocol::FreshSession::new(crate::path::EnginePath::Host(std::env::temp_dir()))
     };
-    let json = String::from_utf8(crate::data::json::to_datum_vec(recipe.clone())).unwrap();
+    let json = String::from_utf8(crate::data::json::to_datum_vec(session.clone())).unwrap();
     assert!(
         json.contains(r#""offline""#)
             && json.contains(r#""withheld""#)
@@ -513,13 +512,13 @@ fn a_recipe_carries_its_grant_stack_across_the_wire() {
         "{json}"
     );
     assert_eq!(
-        crate::data::json::from_datum_slice::<crate::protocol::Recipe>(json.as_bytes()).unwrap(),
-        recipe
+        crate::data::json::from_datum_slice::<crate::protocol::FreshSession>(json.as_bytes())
+            .unwrap(),
+        session
     );
 }
 
-/// With the `XDG_*_HOME` overrides cleared every place resolves under the
-/// synthetic home, so the escape guard passes and the freeze succeeds.
+/// Clearing the XDG overrides makes the paths resolve under the fixture home.
 // Unix-only: a driveless `/usr/bin` is dead on Windows.
 #[cfg(unix)]
 #[test]
@@ -553,7 +552,7 @@ fn decode_accepts_known_places() {
         ),
     ]);
     with_xdg_defaults(|| decode_capability_map(&v, "test", &test_ctx("/h")))
-        .expect("known places should decode and freeze");
+        .expect("known grant paths should resolve");
 }
 
 /// A typo in an `xdg-` tag fails at decode, naming the real ones, rather than
@@ -601,7 +600,7 @@ fn decode_rewrites_places_to_concrete_paths() {
         ),
     ]);
     let layer = with_xdg_defaults(|| decode_capability_map(&v, "test", &test_ctx("/h")))
-        .expect("known places freeze");
+        .expect("known grant paths resolve");
     let allowed: Vec<&str> = (layer.exec().unwrap().0.allows())
         .filter_map(|a| match a {
             ExecAllow::Dir(dir) => Some(dir.written.as_str()),
@@ -610,7 +609,7 @@ fn decode_rewrites_places_to_concrete_paths() {
         .collect();
     assert!(allowed.contains(&"/h/.local/bin"));
     assert!(allowed.contains(&"/usr/bin"));
-    // A list is a set, so it freezes in the written paths' own order.
+    // The resolved set is ordered by spelling.
     let reads: Vec<&str> = layer
         .fs()
         .unwrap()
@@ -728,15 +727,14 @@ fn decode_accepts_bare_exec_name() {
         map(vec![("allow", Value::list(vec![tagged("name", "sh")]))]),
     )]);
     let layer = decode_capability_map(&v, "test", &test_ctx("/h")).expect("a bare command name");
-    let exec = layer.thaw().exec.expect("exec supplied");
+    let exec = layer.written().grant.exec.expect("exec supplied");
     assert_eq!(
         exec.allow,
         [crate::authority::grant::value::Target::Name("sh".into())]
     );
 }
 
-/// `cwd proj` freezes to an absolute path: the sanctioned "relative to here"
-/// the relative-path rejection points at.
+/// `cwd proj` resolves to an absolute path.
 // Unix-only: the joined `/h` cwd is driveless, so Windows calls it relative.
 #[cfg(unix)]
 #[test]
@@ -746,7 +744,7 @@ fn decode_accepts_cwd_relative_fs_place() {
         map(vec![("read", Value::list(vec![tagged("cwd", "proj")]))]),
     )]);
     decode_capability_map(&v, "test", &test_ctx("/h"))
-        .expect("a cwd place freezes to an absolute path");
+        .expect("a cwd path resolves to an absolute path");
 }
 
 /// A verb that is no tag is a hard decode error, not a silent fold that would
@@ -781,7 +779,7 @@ fn decode_accepts_verb_lists_offline_and_withheld() {
     ]);
     let layer = decode_capability_map(&v, "test", &test_ctx("/h"))
         .expect("verbs, `offline` and `withheld`");
-    let shown = layer.thaw();
+    let shown = layer.written().grant;
     assert_eq!(
         shown.editor,
         Some([EditorVerb::Read, EditorVerb::Tui].into())
@@ -791,16 +789,16 @@ fn decode_accepts_verb_lists_offline_and_withheld() {
     assert_eq!(shown.gpu, Some(Gpu::Withheld));
 }
 
-fn test_ctx(home: &str) -> FreezeCtx {
-    FreezeCtx::at(
+fn test_ctx(home: &str) -> GrantResolver {
+    GrantResolver::at(
         EnvVars::from_pairs([("HOME", home)]).unwrap(),
         test_cwd_path(),
     )
 }
 
 /// No `HOME` in the overlay; tests using it clear the host's.
-fn no_home_ctx() -> FreezeCtx {
-    FreezeCtx::at(EnvVars::new(), test_cwd_path())
+fn no_home_ctx() -> GrantResolver {
+    GrantResolver::at(EnvVars::new(), test_cwd_path())
 }
 
 /// The root of the tree [`at`] names places in.
@@ -917,17 +915,16 @@ fn joining_an_allowance_and_an_exclusion_is_both() {
     }
 }
 
-fn fragment(caps: Grant) -> Fragment {
-    Fragment::of(layer(caps))
+fn extension(caps: Grant) -> Extension {
+    Extension::of(layer(caps))
 }
 
-/// An omitted fragment axis is the identity, and an omitted base axis stays
-/// unrestricted under a positive-only fragment.
+/// An omitted extension axis is the identity; an allowance cannot narrow the base.
 #[test]
 fn extension_reads_omission_by_role() {
     let a = layer(witness_a());
-    assert_eq!(a.clone().extend(fragment(Grant::default())), a);
-    let positive = fragment(Grant {
+    assert_eq!(a.clone().extend(extension(Grant::default())), a);
+    let positive = extension(Grant {
         exec: Some(ExecTable {
             allow: vec![name("git")],
             ..ExecTable::default()
@@ -941,13 +938,12 @@ fn extension_reads_omission_by_role() {
     assert!(stack.admits_fs(&Baseline::default(), FsOp::Read, &trace(at("/anywhere"))));
 }
 
-/// An exclusion in the fragment over an omitted base axis is "every request,
-/// less the exclusion".
+/// An extension's exclusion still applies when the base omits the axis.
 #[test]
 fn extension_with_an_exclusion_over_an_omitted_axis_is_every_less_it() {
     let tmp = tempfile::tempdir().unwrap();
     let tree = Tree::lay(tmp.path(), ["/anywhere/else", "/bad/prog", "/secret/f"]);
-    let excluding = fragment(Grant {
+    let excluding = extension(Grant {
         exec: Some(ExecTable {
             deny: vec![Target::Dir(place(&tree.path("/bad")))],
             ..ExecTable::default()
@@ -979,10 +975,10 @@ fn extension_unions_verbs_and_keeps_the_net_and_gpu_vetoes() {
         every_flag().into_iter().all(|f| stack.permits(f))
     };
     let extended =
-        layer(shell_of(&[ShellVerb::Chdir])).extend(fragment(shell_of(&[ShellVerb::Detach])));
+        layer(shell_of(&[ShellVerb::Chdir])).extend(extension(shell_of(&[ShellVerb::Detach])));
     assert!(permits_all(extended));
-    for extension in [&[][..], &[ShellVerb::Detach], ShellVerb::VARIANTS] {
-        let extended = Grant::<Resolved>::root().extend(fragment(shell_of(extension)));
+    for verbs in [&[][..], &[ShellVerb::Detach], ShellVerb::VARIANTS] {
+        let extended = Grant::<Resolved>::root().extend(extension(shell_of(verbs)));
         assert_eq!(extended, Grant::<Resolved>::root());
         assert!(permits_all(extended));
     }
@@ -992,11 +988,11 @@ fn extension_unions_verbs_and_keeps_the_net_and_gpu_vetoes() {
     };
     let net = |layer: Grant<Resolved>| test_helper::stack([layer]).net();
     assert_eq!(
-        net(Grant::<Resolved>::root().extend(fragment(offline.clone()))),
+        net(Grant::<Resolved>::root().extend(extension(offline.clone()))),
         Some(Net::Offline)
     );
     assert_eq!(
-        net(layer(offline).extend(fragment(Grant::default()))),
+        net(layer(offline).extend(extension(Grant::default()))),
         Some(Net::Offline)
     );
     let withheld = Grant {
@@ -1005,11 +1001,11 @@ fn extension_unions_verbs_and_keeps_the_net_and_gpu_vetoes() {
     };
     let gpu = |layer: Grant<Resolved>| test_helper::stack([layer]).gpu();
     assert_eq!(
-        gpu(Grant::<Resolved>::root().extend(fragment(withheld.clone()))),
+        gpu(Grant::<Resolved>::root().extend(extension(withheld.clone()))),
         Some(Gpu::Withheld)
     );
     assert_eq!(
-        gpu(layer(withheld).extend(fragment(Grant::default()))),
+        gpu(layer(withheld).extend(extension(Grant::default()))),
         Some(Gpu::Withheld)
     );
 }
@@ -1024,7 +1020,7 @@ fn an_extension_run_allowance_over_an_omitted_exec_reads_what_it_names() {
         read: vec![nprefix("/work")],
         ..FsTable::default()
     });
-    let extended = base.extend(fragment(Grant {
+    let extended = base.extend(extension(Grant {
         exec: Some(ExecTable {
             allow: vec![path_key("/ral-lattice/opt/prog")],
             ..ExecTable::default()
@@ -1088,7 +1084,7 @@ fn some(rng: &mut Rng, n: usize) -> bool {
 
 /// A random exec grant over the universe, and whether its table also holds
 /// every program: one time in four where the grant is a policy and not an
-/// authored fragment.
+/// written extension.
 fn rand_exec(u: &Universe, rng: &mut Rng, every_ok: bool) -> Option<(ExecTable, bool)> {
     if some(rng, 3) {
         return None;
@@ -1188,7 +1184,7 @@ fn law_4_extension_invariant_on_exec() {
         );
         let base_layer = rand_layer_of(base.clone(), None);
         let frag = rand_layer_of(fragment_exec.clone(), None);
-        let extended = base_layer.clone().extend(Fragment::of(frag.clone()));
+        let extended = base_layer.clone().extend(Extension::of(frag.clone()));
         for f in &u.files {
             let fe = (frag.exec()).map_or(Evidence::NEITHER, |t| runs(t, &trace(f)));
             let (b, e) = (
@@ -1217,7 +1213,7 @@ fn law_4_extension_invariant_on_fs() {
             rand_layer_of(None, base.clone()),
             rand_layer_of(None, frag.clone()),
         );
-        let extended = base_layer.clone().extend(Fragment::of(frag_layer.clone()));
+        let extended = base_layer.clone().extend(Extension::of(frag_layer.clone()));
         let evidence = |layer: &Grant<Resolved>, op: FsOp, f: &str| {
             let stack = test_helper::stack([layer.clone()]);
             region(&stack, op, &baseline).map(|r| r.evidence(path::Subject::Access(&trace(f))))
@@ -1250,7 +1246,7 @@ fn law_4_extension_invariant_on_reads_with_run_places() {
         let base = rand_layer_of(rand_exec(&u, &mut rng, true), rand_fs(&u, &mut rng));
         let (frag_exec, frag_fs) = (rand_exec(&u, &mut rng, false), rand_fs(&u, &mut rng));
         let frag = rand_layer_of(frag_exec.clone(), frag_fs.clone());
-        let extended = base.clone().extend(Fragment::of(frag));
+        let extended = base.clone().extend(Extension::of(frag));
         let own = rand_layer_of(frag_exec.clone(), Some(frag_fs.clone().unwrap_or_default()));
         let read = |layer: &Grant<Resolved>, f: &str| {
             region(&test_helper::stack([layer.clone()]), FsOp::Read, &baseline)
@@ -1288,7 +1284,7 @@ fn law_4_extension_invariant_on_verbs_net_and_gpu() {
             ..Grant::default()
         };
         let (base, frag) = (caps(&mut rng), caps(&mut rng));
-        let extended = layer(base.clone()).extend(Fragment::of(layer(frag.clone())));
+        let extended = layer(base.clone()).extend(Extension::of(layer(frag.clone())));
         let (b, f, e) = (
             test_helper::stack([layer(base)]),
             test_helper::stack([layer(frag.clone())]),
@@ -1678,7 +1674,7 @@ mod datum {
     use super::*;
     use crate::data::FOValue;
     use crate::data::datum::{Datum, record_map, tag};
-    use crate::fact::{DataStep, DecodeCause};
+    use crate::fact::{DecodeCause, Projection};
     use std::ffi::OsString;
 
     /// A layer wire form, every axis absent but `axis`, which holds `value`.
@@ -1746,7 +1742,7 @@ mod datum {
             ])),
         );
         let prefix = GrantPath {
-            written: FrozenPath::from_surface("relative"),
+            written: GrantSpelling::from_surface("relative"),
             real: under,
         };
         let fs = record_map(vec![
@@ -1758,14 +1754,14 @@ mod datum {
         assert_eq!(
             failure.path,
             [
-                DataStep::Index(0usize.into()),
-                DataStep::Index(0usize.into()),
-                DataStep::Field("fs".into()),
-                DataStep::Field("write".into()),
-                DataStep::Index(0usize.into()),
-                DataStep::Field("real".into()),
-                DataStep::Payload("under".into()),
-                DataStep::Field("position".into()),
+                Projection::Index(0usize.into()),
+                Projection::Index(0usize.into()),
+                Projection::Field("fs".into()),
+                Projection::Field("write".into()),
+                Projection::Index(0usize.into()),
+                Projection::Field("real".into()),
+                Projection::Payload("under".into()),
+                Projection::Field("position".into()),
             ]
         );
         assert!(matches!(*failure.cause, DecodeCause::Path { .. }));
@@ -1778,7 +1774,7 @@ mod datum {
             Some(record_map(vec![
                 (
                     "written".into(),
-                    FrozenPath::from_surface("relative").encode(),
+                    GrantSpelling::from_surface("relative").encode(),
                 ),
                 ("real".into(), OsString::from("relative").encode()),
                 ("found-as".into(), Option::<String>::None.encode()),
@@ -1793,13 +1789,13 @@ mod datum {
         assert_eq!(
             failure.path,
             [
-                DataStep::Index(0usize.into()),
-                DataStep::Index(0usize.into()),
-                DataStep::Field("exec".into()),
-                DataStep::Field("allows".into()),
-                DataStep::Index(0usize.into()),
-                DataStep::Payload("file".into()),
-                DataStep::Field("real".into()),
+                Projection::Index(0usize.into()),
+                Projection::Index(0usize.into()),
+                Projection::Field("exec".into()),
+                Projection::Field("allows".into()),
+                Projection::Index(0usize.into()),
+                Projection::Payload("file".into()),
+                Projection::Field("real".into()),
             ]
         );
         assert!(matches!(*failure.cause, DecodeCause::Path { .. }));

@@ -10,7 +10,7 @@ use crate::agent::Agent;
 use crate::latch::Latch;
 use crate::provider::{Served, Usage};
 use crate::record::{Forensic, Span, Unavailable};
-use ral_core::carrier::Severed;
+use ral_core::carrier::Disconnect;
 use std::time::{Duration, Instant};
 
 /// A climbed rung, told to the one audience its ladder names.
@@ -240,8 +240,8 @@ impl Agent {
     /// The engine's scratch and its size, both read where the scratch is.
     ///
     /// # Errors
-    /// The engine's severance.
-    pub(super) fn scratch_bytes(&self) -> Result<Option<(String, u64)>, Severed> {
+    /// The engine's disconnect cause.
+    pub(super) fn scratch_bytes(&self) -> Result<Option<(String, u64)>, Disconnect> {
         let Some(engine) = self.live_engine() else {
             return Ok(None);
         };
@@ -265,7 +265,7 @@ impl Agent {
             .pressure(pressure)
             .into_iter()
             .collect();
-        // A severed probe latches its transport, for the boundary to replace.
+        // A disconnected probe latches its transport, for the boundary to replace.
         climbed.extend(self.disk_warning().ok().flatten());
         let provider = self.body.client.clone();
         let account = provider.account();
@@ -321,8 +321,8 @@ impl Agent {
     /// it walks at most once per [`DISK_WALK_INTERVAL`].
     ///
     /// # Errors
-    /// The engine's severance, from the `EXARCH_SCRATCH` probe.
-    fn disk_warning(&mut self) -> Result<Option<Warning>, Severed> {
+    /// The engine's disconnect cause, from the `EXARCH_SCRATCH` probe.
+    fn disk_warning(&mut self) -> Result<Option<Warning>, Disconnect> {
         let Some(ceiling) = self.fleet.launch.disk_warn_bytes else {
             return Ok(None);
         };

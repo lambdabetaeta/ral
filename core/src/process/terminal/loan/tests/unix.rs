@@ -19,7 +19,7 @@ impl ModeChild {
             .stdout(StdioSpec::from_owned(std::os::fd::OwnedFd::from(child_end)))
             .stderr(StdioSpec::Inherit);
         let spawned = launch
-            .spawn_leader(&DurableRoot::default().child())
+            .spawn_leader(&SessionScope::default().child())
             .expect("spawn a private mode-changing group");
         (Self(Some(spawned.child)), observer)
     }
@@ -62,8 +62,8 @@ fn successful_loan(pty: &PrivatePty, foreign_foreground: bool) {
         None
     };
     let captured_foreground = tcgetpgrp(pty.slave()).unwrap();
-    let home = DurableRoot::default().child();
-    let prepared = prepared(&home);
+    let home = SessionScope::default().child();
+    let snapshot = capture_terminal(&home);
     let terminal; // Drop the child before restoring, including on panic.
     let (mut child, mut checkpoint) = ModeChild::spawn(
         pty,
@@ -71,9 +71,9 @@ fn successful_loan(pty: &PrivatePty, foreign_foreground: bool) {
          stty -echo -icanon; printf M; IFS= read -r release <&1",
     );
     checkpoint.expect(b'R').unwrap();
-    terminal = prepared
+    terminal = snapshot
         .lend(child.group())
-        .unwrap_or_else(|(_, error)| panic!("real handoff refused: {error}"));
+        .unwrap_or_else(|(_, error)| panic!("terminal loan refused: {error}"));
     assert_eq!(
         tcgetpgrp(pty.slave()).unwrap(),
         child.group().label().as_pid()
@@ -117,16 +117,16 @@ fn a_successful_loan_restores_a_foreground_other_than_the_helpers_group() {
 }
 
 #[test]
-fn handoff_resumes_a_group_stopped_before_it_received_the_terminal() {
+fn lending_the_terminal_resumes_a_group_stopped_before_the_loan() {
     terminal::isolated(
-        "process::terminal::loan::tests::unix::handoff_resumes_a_group_stopped_before_it_received_the_terminal",
+        "process::terminal::loan::tests::unix::lending_the_terminal_resumes_a_group_stopped_before_the_loan",
         Mode::Controlling,
         |pty| {
             use rustix::process::{WaitId, WaitIdOptions, waitid};
             use std::time::{Duration, Instant};
 
-            let home = DurableRoot::default().child();
-            let prepared = prepared(&home);
+            let home = SessionScope::default().child();
+            let snapshot = capture_terminal(&home);
             let terminal;
             let (mut child, mut checkpoint) = ModeChild::spawn(
                 pty,
@@ -146,9 +146,9 @@ fn handoff_resumes_a_group_stopped_before_it_received_the_terminal() {
                 assert!(Instant::now() < deadline, "child group never stopped");
                 std::thread::sleep(Duration::from_millis(1));
             }
-            terminal = prepared
+            terminal = snapshot
                 .lend(child.group())
-                .unwrap_or_else(|(_, error)| panic!("real handoff refused: {error}"));
+                .unwrap_or_else(|(_, error)| panic!("terminal loan refused: {error}"));
             checkpoint.expect(b'R').unwrap();
             child.stop();
             terminal.reclaim(None);
@@ -158,14 +158,14 @@ fn handoff_resumes_a_group_stopped_before_it_received_the_terminal() {
 }
 
 #[test]
-fn a_refused_handoff_keeps_modes_guarded_until_after_the_child_is_reaped() {
+fn a_refused_loan_retains_the_snapshot_until_the_child_is_reaped() {
     terminal::isolated(
-        "process::terminal::loan::tests::unix::a_refused_handoff_keeps_modes_guarded_until_after_the_child_is_reaped",
+        "process::terminal::loan::tests::unix::a_refused_loan_retains_the_snapshot_until_the_child_is_reaped",
         Mode::NonControlling,
         |pty| {
             let before = pty.cooked_modes();
-            let home = DurableRoot::default().child();
-            let mut retained = Some(prepared(&home));
+            let home = SessionScope::default().child();
+            let mut retained = Some(capture_terminal(&home));
             let (mut child, mut checkpoint) = ModeChild::spawn(
                 pty,
                 "set -e; stty -echo; printf A; IFS= read -r release <&1; \
@@ -176,8 +176,8 @@ fn a_refused_handoff_keeps_modes_guarded_until_after_the_child_is_reaped() {
             assert!(!first.local_modes.contains(LocalModes::ECHO));
             assert!(first.local_modes.contains(LocalModes::ICANON));
             let error = match retained.take().unwrap().lend(child.group()) {
-                Err((prepared, error)) => {
-                    retained = Some(prepared);
+                Err((snapshot, error)) => {
+                    retained = Some(snapshot);
                     error
                 }
                 Ok(terminal) => {
@@ -208,21 +208,21 @@ fn a_refused_handoff_keeps_modes_guarded_until_after_the_child_is_reaped() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn guarded_reclaim_restores_modes_without_hearing_any_gesture() {
+fn modes_only_guard_restores_modes_without_cancelling_the_run() {
     terminal::isolated(
-        "process::terminal::loan::tests::unix::guarded_reclaim_restores_modes_without_hearing_any_gesture",
+        "process::terminal::loan::tests::unix::modes_only_guard_restores_modes_without_cancelling_the_run",
         Mode::Controlling,
         |pty| {
             let before = pty.cooked_modes();
             let foreground = tcgetpgrp(pty.slave()).unwrap();
-            let home = DurableRoot::default().child();
-            let mut terminal = prepared(&home).guard();
-            assert!(matches!(terminal.0, Hold::Guarded(_)));
+            let home = SessionScope::default().child();
+            let mut terminal = capture_terminal(&home).guard();
+            assert!(matches!(terminal.0, RestoreTerminal::Modes(_)));
             let mut changed = before.clone();
             changed.make_raw();
             tcsetattr(pty.slave(), OptionalActions::Now, &changed).unwrap();
             terminal.hear(Signal::new(libc::SIGINT));
-            assert_eq!(terminal.pressed(), None);
+            assert_eq!(terminal.reported_cause(), None);
             assert_eq!(home.cause(), None);
             terminal.reclaim(Some(Signal::new(libc::SIGQUIT)));
             assert_eq!(home.cause(), None);

@@ -1,5 +1,5 @@
 //! The descriptors a confined launch hands its re-exec, each at the number it
-//! already holds: the [`Slot`]s, the [`Handoff`] that lifts and lends them,
+//! already holds: the [`FdSlot`]s, the [`FdPlan`] that lifts and lends them,
 //! the [`parcel`] that carries bytes no other process can write, and the
 //! re-exec's sweep of everything else it inherited.
 
@@ -25,11 +25,11 @@ use std::process::Command;
 
 /// The number a handed-down descriptor holds, the same in parent and child:
 /// from [`Self::FIRST`] up, away from stdio. Only a
-/// [`Handoff`] makes one, or a child parsing what its parent wrote.
+/// [`FdPlan`] makes one, or a child parsing what its parent wrote.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(in crate::authority::sandbox) struct Slot(c_int);
+pub(in crate::authority::sandbox) struct FdSlot(c_int);
 
-impl Slot {
+impl FdSlot {
     /// The floor for copies made by `lift`, not for the child's sweep.
     pub(in crate::authority::sandbox) const FIRST: c_int = 98;
 
@@ -63,24 +63,24 @@ impl Slot {
     }
 }
 
-impl fmt::Display for Slot {
+impl fmt::Display for FdSlot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
     }
 }
 
 /// The trampoline's warrant and report; under bwrap, its payload streams
-/// travel separately from the envelope's standard descriptors.
+/// travel separately from the wrapper's standard descriptors.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::authority::sandbox) struct Slots {
-    pub(in crate::authority::sandbox) warrant: Slot,
-    pub(in crate::authority::sandbox) report: Slot,
+    pub(in crate::authority::sandbox) warrant: FdSlot,
+    pub(in crate::authority::sandbox) report: FdSlot,
     #[cfg(target_os = "linux")]
-    pub(in crate::authority::sandbox) streams: Option<[Slot; 3]>,
+    pub(in crate::authority::sandbox) streams: Option<[FdSlot; 3]>,
 }
 
 impl Slots {
-    /// The warrant and report, followed by stream slots for an envelope.
+    /// The warrant and report, followed by the payload's stream slots on Linux.
     pub(in crate::authority::sandbox) fn argv(self) -> Vec<String> {
         let args = vec![
             Role::Warrant.flag().to_owned(),
@@ -96,9 +96,9 @@ impl Slots {
     }
 
     /// Direct trampolines (macOS and the Linux confinement harness) inherit
-    /// stdio; an envelope names three extra slots.
+    /// stdio; the Linux wrapper names three extra slots.
     pub(super) fn parse(args: &[OsString]) -> Result<Self, WarrantFailure> {
-        let slot = |arg: &OsString, kind| Slot::parse(&shown(arg), kind);
+        let slot = |arg: &OsString, kind| FdSlot::parse(&shown(arg), kind);
         #[cfg(target_os = "linux")]
         let (args, streams) = match args {
             [_, _, input, output, error] => (
@@ -144,7 +144,7 @@ impl Slots {
             return Ok(());
         };
         for (target, source) in [0, 1, 2].into_iter().zip(streams) {
-            // SAFETY: distinct high handoff slots, never the destinations.
+            // SAFETY: the distinct source slots do not overlap the destination descriptors.
             if unsafe { libc::dup2(source.fd(), target) } < 0 {
                 return Err(WarrantFailure::StreamInstall {
                     stream: match target {
@@ -274,17 +274,17 @@ pub(super) fn unwritable(fd: &OwnedFd) -> Result<(), WarrantFailure> {
 }
 
 /// What a confined launch hands its child: copies lifted to free numbers
-/// from [`Slot::FIRST`] up, each crossing at the number it holds here.
+/// from [`FdSlot::FIRST`] up, each crossing at the number it holds here.
 /// Lending displaces nothing. Stream capture fills reserved slots only, so
 /// no descriptor the child still needs — `std`'s exec-error pipe, a later
 /// hook's — can be displaced.
 #[derive(Default)]
-pub(in crate::authority::sandbox) struct Handoff {
+pub(in crate::authority::sandbox) struct FdPlan {
     lent: Vec<(OwnedFd, ParcelRole)>,
-    kept: Vec<(Slot, ParcelRole)>,
+    kept: Vec<(FdSlot, ParcelRole)>,
 }
 
-impl Handoff {
+impl FdPlan {
     /// Lend the child a copy of `fd`, owned here until the spawn.
     ///
     /// # Errors
@@ -293,7 +293,7 @@ impl Handoff {
         &mut self,
         fd: BorrowedFd<'_>,
         role: ParcelRole,
-    ) -> Result<Slot, ParcelFailure> {
+    ) -> Result<FdSlot, ParcelFailure> {
         let (copy, at) = lift(fd).map_err(|e| parcel_io(role.clone(), ParcelStep::Lend, &e))?;
         self.lent.push((copy, role));
         Ok(at)
@@ -309,7 +309,7 @@ impl Handoff {
         &mut self,
         fd: BorrowedFd<'_>,
         role: ParcelRole,
-    ) -> Result<(OwnedFd, Slot), ParcelFailure> {
+    ) -> Result<(OwnedFd, FdSlot), ParcelFailure> {
         let (copy, at) = lift(fd).map_err(|e| parcel_io(role.clone(), ParcelStep::Keep, &e))?;
         self.kept.push((at, role));
         Ok((copy, at))
@@ -324,9 +324,9 @@ impl Handoff {
         &mut self,
     ) -> Result<
         (
-            crate::process::launch::EnvelopeStreams,
+            crate::process::launch::WrapperStdio,
             std::fs::File,
-            [Slot; 3],
+            [FdSlot; 3],
         ),
         ParcelFailure,
     > {
@@ -346,7 +346,7 @@ impl Handoff {
             ParcelRole::PayloadStream(StandardStream::Stderr),
         )?;
         // Unlike a pipe, this remains writable after a detached launch's
-        // parent is gone. It carries only envelope startup diagnostics;
+        // parent is gone. It carries only wrapper startup diagnostics;
         // the bounded read in file_said does not bound the file's storage.
         let diagnostics = std::fs::File::from(
             rustix::fs::memfd_create("ral-envelope-stderr", rustix::fs::MemfdFlags::CLOEXEC)
@@ -365,7 +365,7 @@ impl Handoff {
         let (writer, _) = lift(diagnostics.as_fd())
             .map_err(|e| parcel_io(ParcelRole::EnvelopeDiagnostics, ParcelStep::Lift, &e))?;
         Ok((
-            crate::process::launch::EnvelopeStreams {
+            crate::process::launch::WrapperStdio {
                 payload: [input, output, error],
                 null,
                 error: writer,
@@ -415,10 +415,10 @@ impl Handoff {
 }
 
 /// A close-on-exec copy of `fd` at the lowest free number from
-/// [`Slot::FIRST`] up, and that number.
-fn lift(fd: BorrowedFd<'_>) -> io::Result<(OwnedFd, Slot)> {
-    let copy = rustix::io::fcntl_dupfd_cloexec(fd, Slot::FIRST)?;
-    let at = Slot(copy.as_raw_fd());
+/// [`FdSlot::FIRST`] up, and that number.
+fn lift(fd: BorrowedFd<'_>) -> io::Result<(OwnedFd, FdSlot)> {
+    let copy = rustix::io::fcntl_dupfd_cloexec(fd, FdSlot::FIRST)?;
+    let at = FdSlot(copy.as_raw_fd());
     Ok((copy, at))
 }
 
@@ -429,7 +429,7 @@ fn lift(fd: BorrowedFd<'_>) -> io::Result<(OwnedFd, Slot)> {
 /// A kernel that cannot sweep: the program would inherit descriptors never
 /// lent to it.
 #[cfg(target_os = "linux")]
-pub(super) fn close_inherited(keep: Slot) -> Result<(), LaunchFailure> {
+pub(super) fn close_inherited(keep: FdSlot) -> Result<(), LaunchFailure> {
     let at = libc::c_uint::try_from(keep.fd()).expect("a slot is positive");
     close_range(3, at - 1)?;
     close_range(at + 1, libc::c_uint::MAX)?;
@@ -463,7 +463,7 @@ fn close_range(first: libc::c_uint, last: libc::c_uint) -> Result<(), LaunchFail
 }
 
 /// The report's slot, closed by the program's `execve`.
-fn cloexec(keep: Slot) -> Result<(), LaunchFailure> {
+fn cloexec(keep: FdSlot) -> Result<(), LaunchFailure> {
     // SAFETY: `F_SETFD` only sets the slot's close-on-exec flag.
     if unsafe { libc::fcntl(keep.fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
         return Err(sweep(DescriptorSweepFailure::SetReportCloexec {
@@ -477,7 +477,7 @@ fn cloexec(keep: Slot) -> Result<(), LaunchFailure> {
 /// Close every descriptor above stderr but `keep`, which stays close-on-exec;
 /// the warrant role must open nothing before this.
 #[cfg(target_os = "macos")]
-pub(super) fn close_inherited(keep: Slot) -> Result<(), LaunchFailure> {
+pub(super) fn close_inherited(keep: FdSlot) -> Result<(), LaunchFailure> {
     let mut entries = vec![
         libc::proc_fdinfo {
             proc_fd: 0,
@@ -554,23 +554,23 @@ mod tests {
     use std::io::Read;
 
     #[test]
-    fn failed_handoff_hooks_reconstruct_lend_and_keep_in_the_parent() {
+    fn failed_descriptor_hooks_reconstruct_lend_and_keep_in_the_parent() {
         use std::os::fd::AsFd;
         for keep in [false, true] {
             let source = crate::path::open_discard().unwrap();
-            let mut handoff = Handoff::default();
+            let mut fds = FdPlan::default();
             let (held, at, step) = if keep {
-                let (fd, at) = handoff.keep(source.as_fd(), ParcelRole::Warrant).unwrap();
+                let (fd, at) = fds.keep(source.as_fd(), ParcelRole::Warrant).unwrap();
                 (Some(fd), at, ParcelStep::Keep)
             } else {
                 (
                     None,
-                    handoff.lend(source.as_fd(), ParcelRole::Warrant).unwrap(),
+                    fds.lend(source.as_fd(), ParcelRole::Warrant).unwrap(),
                     ParcelStep::Lend,
                 )
             };
             let mut command = Command::new("/bin/true");
-            // SAFETY: close only the child's handed-down copy before the handoff hook.
+            // SAFETY: this closes only the copy inherited by the forked child.
             unsafe {
                 command.pre_exec(move || {
                     libc::close(at.fd());
@@ -578,19 +578,19 @@ mod tests {
                 });
             }
             let mut evidence = crate::process::launch::setup::Evidence::new().unwrap();
-            handoff.install(&mut command, &mut evidence);
+            fds.install(&mut command, &mut evidence);
             let launch =
                 crate::process::Launch::from_command(command).with_setup_evidence(evidence);
             let why = launch
                 .spawn(
                     crate::process::Placement::Inherit,
-                    &crate::process::DurableRoot::default().child(),
+                    &crate::process::SessionScope::default().child(),
                 )
                 .err()
                 .expect("F_SETFD on the closed descriptor fails");
             drop(held);
             let crate::process::Unstarted::Refused(error) = why else {
-                panic!("handoff failure is ral's refusal");
+                panic!("descriptor setup failure is ral's refusal");
             };
             assert_eq!(
                 error.reason,
@@ -635,15 +635,15 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_closed_inherited_stream_refuses_envelope_preparation() {
-        use crate::process::launch::EnvelopedLaunch;
+    fn a_closed_inherited_stream_refuses_wrapper_preparation() {
+        use crate::process::launch::WrappedLaunch;
         use crate::process::report::Report;
         use crate::process::{Placement, Unstarted};
-        let mut handoff = Handoff::default();
-        let (streams, diagnostics, _) = handoff.streams().expect("reserve stream slots");
+        let mut fds = FdPlan::default();
+        let (streams, diagnostics, _) = fds.streams().expect("reserve stream slots");
         let mut cmd = Command::new("/bin/sh");
         let mut evidence = crate::process::launch::setup::Evidence::new().unwrap();
-        handoff.install(&mut cmd, &mut evidence);
+        fds.install(&mut cmd, &mut evidence);
         // SAFETY: close is async-signal-safe, and affects only this child.
         unsafe {
             cmd.pre_exec(|| {
@@ -652,7 +652,7 @@ mod tests {
             });
         }
         let (reader, writer) = crate::process::cloexec_socketpair().expect("report socket");
-        let launch = EnvelopedLaunch::new(
+        let launch = WrappedLaunch::new(
             cmd,
             streams,
             diagnostics,
@@ -663,7 +663,7 @@ mod tests {
         .with_setup_evidence(evidence);
         let result = launch.spawn(
             Placement::Inherit,
-            &crate::process::DurableRoot::default().child(),
+            &crate::process::SessionScope::default().child(),
         );
         let Err(Unstarted::Refused(why)) = result else {
             panic!("a closed stream must refuse preparation");
@@ -684,16 +684,16 @@ mod tests {
     /// trampoline hands over as the payload's.
     #[cfg(target_os = "linux")]
     #[test]
-    fn envelope_capture_uses_final_redirections_before_low_nofile() {
+    fn wrapper_capture_uses_final_redirections_before_low_nofile() {
         crate::isolated!(
-            envelope_capture_uses_final_redirections_before_low_nofile,
+            wrapper_capture_uses_final_redirections_before_low_nofile,
             || {
                 use crate::process::StdioSpec;
-                use crate::process::launch::EnvelopedLaunch;
-                use crate::process::report::{Report, Witness};
-                let mut handoff = Handoff::default();
+                use crate::process::launch::WrappedLaunch;
+                use crate::process::report::{Report, StartupReporter};
+                let mut fds = FdPlan::default();
                 let (streams, diagnostics, [_, output, error]) =
-                    handoff.streams().expect("reserve stream slots");
+                    fds.streams().expect("reserve stream slots");
                 let mut cmd = Command::new("/bin/sh");
                 cmd.args([
                 "-c",
@@ -703,18 +703,18 @@ mod tests {
                 ),
             ]);
                 let mut evidence = crate::process::launch::setup::Evidence::new().unwrap();
-                handoff.install(&mut cmd, &mut evidence);
+                fds.install(&mut cmd, &mut evidence);
                 let (reader, writer) = crate::process::cloexec_socketpair().expect("report socket");
-                let mut witness =
-                    Witness::new(writer.try_clone().expect("clone report writer").into())
+                let mut startup_report =
+                    StartupReporter::new(writer.try_clone().expect("clone report writer").into())
                         .expect("a report is a socket");
                 let trampoline = std::thread::spawn(move || {
-                    witness
+                    startup_report
                         .hand_over_group()
                         .expect("the launch acknowledges the group");
-                    drop(witness.started());
+                    drop(startup_report.started());
                 });
-                let mut launch = EnvelopedLaunch::new(
+                let mut launch = WrappedLaunch::new(
                     cmd,
                     streams,
                     diagnostics,
@@ -733,7 +733,7 @@ mod tests {
                         ..Default::default()
                     });
                 launch.launch_mut().dup_stdout_to_stderr();
-                let output = launch.output().expect("spawn the envelope stand-in");
+                let output = launch.output().expect("spawn the wrapper stand-in");
                 trampoline.join().expect("the stand-in trampoline");
                 assert!(output.status.success(), "{output:?}");
                 assert_eq!(output.stdout, b"OUTERR");
@@ -744,23 +744,23 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn envelope_diagnostics_survive_a_null_payload_stderr() {
-        use crate::process::launch::EnvelopedLaunch;
+    fn wrapper_diagnostics_survive_a_null_payload_stderr() {
+        use crate::process::launch::WrappedLaunch;
         use crate::process::report::Report;
         use crate::process::{Placement, StdioSpec, Unstarted};
         use std::os::fd::AsFd;
-        let mut handoff = Handoff::default();
-        let (streams, diagnostics, _) = handoff.streams().expect("reserve stream slots");
+        let mut fds = FdPlan::default();
+        let (streams, diagnostics, _) = fds.streams().expect("reserve stream slots");
         let (reader, writer) = crate::process::cloexec_socketpair().expect("report socket");
-        let (kept, _) = handoff
+        let (kept, _) = fds
             .keep(writer.as_fd(), ParcelRole::ReportSocket)
             .expect("keep report until fork");
         drop(writer);
         let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", "printf ENVELOPE-REFUSED >&2; exit 1"]);
+        cmd.args(["-c", "printf WRAPPER-REFUSED >&2; exit 1"]);
         let mut evidence = crate::process::launch::setup::Evidence::new().unwrap();
-        handoff.install(&mut cmd, &mut evidence);
-        let mut launch = EnvelopedLaunch::new(
+        fds.install(&mut cmd, &mut evidence);
+        let mut launch = WrappedLaunch::new(
             cmd,
             streams,
             diagnostics,
@@ -776,12 +776,12 @@ mod tests {
             .stderr(StdioSpec::Null);
         let result = launch.spawn(
             Placement::Inherit,
-            &crate::process::DurableRoot::default().child(),
+            &crate::process::SessionScope::default().child(),
         );
         let Err(Unstarted::Refused(why)) = result else {
-            panic!("an envelope that never reports must refuse");
+            panic!("a wrapper that never reports must refuse");
         };
-        assert!(why.describe().contains("ENVELOPE-REFUSED"), "{why}");
+        assert!(why.describe().contains("WRAPPER-REFUSED"), "{why}");
     }
 
     /// Every free number below the first slot, held as a host with that
@@ -791,29 +791,23 @@ mod tests {
         std::iter::repeat_with(|| {
             std::fs::File::open("/dev/null").expect("open /dev/null (is `ulimit -n` below 98?)")
         })
-        .take_while(|null| null.as_raw_fd() < Slot::FIRST)
+        .take_while(|null| null.as_raw_fd() < FdSlot::FIRST)
         .collect()
     }
 
-    /// A descriptor opened after the handoff and written by a later hook,
-    /// as `detach`'s handshake is, crosses whole beside the lent one, with
-    /// every number below the slots busy.  A concurrent test freeing a low
-    /// number weakens this witness, never its verdict.
     #[test]
-    fn a_later_hooks_descriptor_crosses_the_handoff_whole() {
+    fn descriptor_setup_preserves_a_later_hooks_descriptor() {
         use std::os::fd::AsFd;
         let held = below_first_held();
         let (lent, mut filler) = crate::process::cloexec_pipe().expect("a pipe");
         filler.write_all(b"lent").expect("fill the pipe");
         drop(filler);
-        let mut handoff = Handoff::default();
-        let at = handoff
-            .lend(lent.as_fd(), ParcelRole::Warrant)
-            .expect("lends");
+        let mut fds = FdPlan::default();
+        let at = fds.lend(lent.as_fd(), ParcelRole::Warrant).expect("lends");
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", &format!("cat /dev/fd/{at}")]);
         let mut evidence = crate::process::launch::setup::Evidence::new().unwrap();
-        handoff.install(&mut cmd, &mut evidence);
+        fds.install(&mut cmd, &mut evidence);
         let (mut receipt, handshake) = crate::process::cloexec_pipe().expect("a pipe");
         let fd = handshake.as_raw_fd();
         // SAFETY: post-fork, `write` alone, as `detach`'s hook does.
@@ -833,22 +827,18 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "lent", "{out:?}");
     }
 
-    /// `std`'s exec-error pipe opens inside the spawn, after every hook, so
-    /// with every number below the slots busy it lands among them: the
-    /// handoff leaves it whole, and a program that cannot run is the
-    /// spawn's error, not a child that died of an abort.
+    /// `std` opens the exec-error pipe after the descriptor setup hook is registered.
     #[test]
-    fn a_program_that_cannot_run_after_a_handoff_is_the_spawns_error() {
+    fn descriptor_setup_preserves_the_spawns_exec_error() {
         use std::os::fd::AsFd;
         let held = below_first_held();
         let stderr = io::stderr();
-        let mut handoff = Handoff::default();
-        handoff
-            .lend(stderr.as_fd(), ParcelRole::EnvelopeDiagnostics)
+        let mut fds = FdPlan::default();
+        fds.lend(stderr.as_fd(), ParcelRole::EnvelopeDiagnostics)
             .expect("lends");
         let mut cmd = Command::new("/ral/no/such/program");
         let mut evidence = crate::process::launch::setup::Evidence::new().unwrap();
-        handoff.install(&mut cmd, &mut evidence);
+        fds.install(&mut cmd, &mut evidence);
         let spawned = crate::process::spawn(&mut cmd).map(|mut child| child.wait());
         drop(held);
         let err = spawned.expect_err("a program that cannot run must not spawn");

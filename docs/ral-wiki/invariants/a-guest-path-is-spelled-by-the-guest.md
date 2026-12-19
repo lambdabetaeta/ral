@@ -9,7 +9,7 @@ On a Windows host a `PathBuf` joins `/tmp` and `pip` as `/tmp\pip` and judges `/
 ## Where
 
 - `GuestPath` (`core/src/path/namespace.rs`) holds the string as the guest spells it; `join` and `is_absolute` apply `PathRules::Posix` whatever the host. `EnginePath::Guest` carries one to an engine in a guest.
-- The harness names guest places from `guest_abi::layout` (`WORK`, `SCRATCH`) through `GuestPath::from_static` (`exarch/src/vm.rs`); synod's ceiling spells them as `Anchor::Absolute` strings of the same constants (`synod/src/grant.rs`).
+- The harness names guest places from `guest_abi::layout` (`WORK`, `SCRATCH`) through `GuestPath::from_static` (`exarch/src/vm.rs`); synod's ceiling spells them as `PathBase::Absolute` strings of the same constants (`synod/src/grant.rs`).
 - Pinned by `a_guest_join_is_slash_separated_on_every_host` and `a_guest_path_is_absolute_by_the_guests_rule` (`namespace.rs`) and `the_guest_prefixes_are_spelled_the_guests_way_on_every_host` (`synod/src/grant.rs`), which assert on the bytes that cross the wire.
 
 ## See also

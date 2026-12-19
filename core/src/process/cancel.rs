@@ -42,10 +42,7 @@ pub enum CancelCause {
     Cancelled = 3,
     /// A wall-clock or lifetime ceiling expired.
     TimedOut = 4,
-    /// SIGTERM / SIGHUP: lands on the durable root, so it reaches workers and
-    /// not just the foreground run.  Overloaded: a pipeline's teardown of
-    /// stages nobody observed (a dropped collector or stage) writes it too,
-    /// though no signal raised it.
+    /// Session termination or teardown of unobserved pipeline stages.
     Terminated = 5,
     /// Ctrl-\, reaping the session root.
     Aborted = 6,
@@ -53,8 +50,7 @@ pub enum CancelCause {
 
 crate::label!(typed CancelCause);
 
-/// Why a session's durable root ends; nothing else ends one.  Each shares
-/// its [`CancelCause`]'s encoding, so the two escalate alike.
+/// Each session shutdown cause uses its [`CancelCause`] encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::FromRepr, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
 #[repr(u8)]
@@ -80,9 +76,7 @@ impl From<RootCause> for CancelCause {
     }
 }
 
-/// How long ral's teardown waits between its cause signal and the kill that
-/// ends the argument.  Short — a cancelled call is already over budget — but
-/// enough for a test runner to print its summary and exit.
+/// Maximum wait between the initial teardown signal and the kill.
 pub(crate) const TEARDOWN_GRACE: Duration = Duration::from_millis(500);
 
 /// What a `guard` cleanup gets, from the strike, unless its host says
@@ -147,8 +141,7 @@ pub(crate) fn clear_root_request() {
 
 // ── Forwarding the ambient causes ──────────────────────────────────────────
 
-/// One ambient cause, as a host hears it: aimed at the run in flight, or at
-/// the session's durable root.
+/// A process-wide request for a run interrupt or session shutdown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ambient {
     Interrupt,
@@ -508,17 +501,12 @@ impl ScopeNode {
     }
 }
 
-/// The session's durable cancel root, and the only free root, so every node
-/// descends from one.  Its own node is never handed out, so it is never a
-/// run's home.
-///
-/// A loose worker born in a run hangs under it, beside the anchor a run's
-/// frame nests under: a foreground cancel never reaches one; a cancel on the
-/// root, or on the worker's own node, does.
+/// Session cancellation reaches both runs and loose workers. The root's
+/// writable node stays private.
 #[derive(Debug, Clone)]
-pub struct DurableRoot(ScopeNode);
+pub struct SessionScope(ScopeNode);
 
-impl DurableRoot {
+impl SessionScope {
     /// Mint a fresh session root.
     pub(crate) fn new() -> Self {
         Self(ScopeNode(Scope(mint(None, None))))
@@ -531,14 +519,14 @@ impl DurableRoot {
     }
 }
 
-impl std::ops::Deref for DurableRoot {
+impl std::ops::Deref for SessionScope {
     type Target = Scope;
     fn deref(&self) -> &Scope {
         &self.0
     }
 }
 
-impl Default for DurableRoot {
+impl Default for SessionScope {
     fn default() -> Self {
         Self::new()
     }
@@ -625,7 +613,7 @@ mod tests {
 
     #[test]
     fn child_cancel_isolates_from_parent_and_siblings() {
-        let parent = DurableRoot::default();
+        let parent = SessionScope::default();
         let one = parent.child();
         let two = parent.child();
         one.cancel(CancelCause::Interrupted);
@@ -644,7 +632,7 @@ mod tests {
     /// nest, as a POSIX shell's would.
     #[test]
     fn a_nested_frame_observes_its_parents_interrupt() {
-        let root = DurableRoot::new();
+        let root = SessionScope::new();
         let outer = root.child().child();
         outer.cancel(CancelCause::Interrupted);
         let inner = outer.child();
@@ -664,7 +652,7 @@ mod tests {
     /// the anchor a run's frame nests under, so only the root reaches both.
     #[test]
     fn a_worker_is_spared_the_interrupt_and_hears_the_shutdown() {
-        let root = DurableRoot::new();
+        let root = SessionScope::new();
         let frame = root.child().child();
         let worker = root.child();
         frame.cancel(CancelCause::Interrupted);
@@ -691,7 +679,7 @@ mod tests {
     }
 
     fn pair() -> (ScopeNode, ScopeNode) {
-        let parent = DurableRoot::default().child();
+        let parent = SessionScope::default().child();
         let node = parent.child();
         (parent, node)
     }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::io::new_buffer;
-use crate::process::{DurableRoot, Placement};
+use crate::process::{Placement, SessionScope};
 use std::io::Write;
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ fn a_drain_already_owns_its_reader_before_any_child_exists() {
     let StdioSpec::Owned(writer) = pending.bind(&sink, OutFd::Stdout).unwrap() else {
         panic!("a drain has a writer");
     };
-    let scope = DurableRoot::default().child();
+    let scope = SessionScope::default().child();
     let drains = pending.start(&scope).unwrap();
     let mut writer = std::fs::File::from(writer);
     writer.write_all(b"owned reader").unwrap();
@@ -50,7 +50,7 @@ fn failed_spawn_releases_writers_without_starting_drains() {
     let pending = Connection::new(&Source::Empty, &sink, &sink)
         .unwrap()
         .install(&mut launch);
-    let scope = DurableRoot::default().child();
+    let scope = SessionScope::default().child();
     assert!(launch.spawn(Placement::Inherit, &scope).is_err());
     let drains = pending.start(&scope).unwrap();
     drains.join_under(&scope, || panic!("not cancelled"));
@@ -76,7 +76,7 @@ fn merged_child_streams_reach_the_same_reader_on_each_platform() {
     let pending = Connection::new(&Source::Empty, &sink, &sink)
         .unwrap()
         .install(&mut launch);
-    let scope = DurableRoot::default().child();
+    let scope = SessionScope::default().child();
     let mut child = launch.spawn(Placement::Inherit, &scope).unwrap().child;
     // Explicit endpoints, not backend-created output pipes.
     assert!(child.take_stdout().is_none());
@@ -105,7 +105,7 @@ fn a_drain_flushes_a_watch_tail_once() {
     let StdioSpec::Owned(writer) = pending.bind(&sink, OutFd::Stdout).unwrap() else {
         panic!("a drain has a writer");
     };
-    let scope = DurableRoot::default().child();
+    let scope = SessionScope::default().child();
     let drains = pending.start(&scope).unwrap();
     let mut writer = std::fs::File::from(writer);
     writer.write_all(b"line\ntail").unwrap();
@@ -122,7 +122,7 @@ fn a_drain_blocked_on_a_full_edge_still_drains_its_source_after_cancellation() {
     use rustix::event::PollFlags;
     use std::time::{Duration, Instant};
 
-    let scope = DurableRoot::default().child();
+    let scope = SessionScope::default().child();
     let (_reader, writer) = crate::process::cloexec_pipe().unwrap();
     while crate::io::poll_slice(&writer, PollFlags::OUT)
         .unwrap()
@@ -170,7 +170,7 @@ fn a_hand_off_delivers_what_a_held_pipe_holds_and_keeps_it_open() {
     let StdioSpec::Owned(writer) = pending.bind(&sink, OutFd::Stderr).unwrap() else {
         panic!("a drain has a writer");
     };
-    let scope = DurableRoot::default().child();
+    let scope = SessionScope::default().child();
     let drains = pending.start(&scope).unwrap();
     let mut writer = std::fs::File::from(writer);
     writer.write_all(b"line\ntail").unwrap();
@@ -190,7 +190,7 @@ fn a_hand_off_names_no_stream_once_every_writer_closed() {
     let StdioSpec::Owned(writer) = pending.bind(&sink, OutFd::Stdout).unwrap() else {
         panic!("a drain has a writer");
     };
-    let scope = DurableRoot::default().child();
+    let scope = SessionScope::default().child();
     let drains = pending.start(&scope).unwrap();
     let mut writer = std::fs::File::from(writer);
     writer.write_all(b"everything").unwrap();

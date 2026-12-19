@@ -3,7 +3,7 @@
 use super::freeze::{root_exclusion, unwalkable};
 use crate::authority::policy::{Extent, GrantPath};
 use crate::error::Error;
-use crate::path::{Excluded, FrozenPath, Trace, Walked};
+use crate::path::{Excluded, GrantSpelling, Trace, Walked};
 
 /// A grant's polarity, which decides what a spelling resolves to: polarity
 /// is a grant notion, and the walk has none.  `Grant` is what the layer
@@ -16,7 +16,7 @@ pub trait Polar: Walked {
     ///
     /// # Errors
     /// What the polarity refuses of the root.
-    fn root(written: FrozenPath) -> Result<GrantPath<Self::Grant>, Error>;
+    fn root(written: GrantSpelling) -> Result<GrantPath<Self::Grant>, Error>;
 
     /// The grant of a spelling walked, which may have reached the root.
     ///
@@ -28,7 +28,7 @@ pub trait Polar: Walked {
 impl Polar for Trace {
     type Grant = Extent;
 
-    fn root(written: FrozenPath) -> Result<GrantPath<Extent>, Error> {
+    fn root(written: GrantSpelling) -> Result<GrantPath<Extent>, Error> {
         Ok(GrantPath {
             written,
             real: Extent::Everywhere,
@@ -44,7 +44,7 @@ impl Polar for Excluded {
     type Grant = Self;
 
     /// The root holds no object to name and means `deny_all`.
-    fn root(written: FrozenPath) -> Result<GrantPath<Self>, Error> {
+    fn root(written: GrantSpelling) -> Result<GrantPath<Self>, Error> {
         Err(root_exclusion(&written))
     }
 
@@ -67,7 +67,7 @@ impl<W: Polar> GrantPath<W> {
     /// # Panics
     /// On a spelling the decoder drops as dead: no fixture's rule is one.
     #[cfg(test)]
-    pub(crate) fn walk(written: FrozenPath) -> Result<GrantPath<W::Grant>, Error> {
+    pub(crate) fn walk(written: GrantSpelling) -> Result<GrantPath<W::Grant>, Error> {
         super::freeze::Placed::<W>::absolute(&written.into_string())?
             .expect("a fixture's rule is absolute under this platform's rules")
             .grant()
@@ -76,7 +76,7 @@ impl<W: Polar> GrantPath<W> {
     /// `written` walked, as far as the disk goes, the root included where
     /// the host has one (`/` on Unix); the refusals that read a trace ask
     /// this and convert with `W::grant` after.
-    pub(crate) fn walked(written: FrozenPath) -> Result<Self, Error> {
+    pub(crate) fn walked(written: GrantSpelling) -> Result<Self, Error> {
         let real = W::walk(&written.lexical()).map_err(|e| unwalkable(&written, &e))?;
         Ok(Self { written, real })
     }

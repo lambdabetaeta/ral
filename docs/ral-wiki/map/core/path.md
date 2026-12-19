@@ -1,6 +1,6 @@
 ---
-generated_at_commit: a31af0f9
-generated_at_date: 2026-12-18
+generated_at_commit: e7f8f874
+generated_at_date: 2026-12-19
 covers_paths: [core/src/path/, core/src/path.rs]
 ---
 
@@ -12,7 +12,7 @@ covers_paths: [core/src/path/, core/src/path.rs]
 
 - `lex.rs`, `lex/` — the lexer: `head.rs` parses a head once (`parse_bytes`, `Parsed`, `HeadKind`, `HeadSpelling`) and every head predicate projects from it; `anchoring.rs`, `fold.rs` (the `.`/`..` fold), `join.rs`, `name.rs`, `eligibility.rs` (`grant_eligibility`, `classify_subpath`, `AbsolutePathRefusal`, `RelativeSubpathRefusal`), `command.rs` (`names_a_path`).
 - `rules.rs` — `PathRules`: which platform's rules a question is asked under.
-- `forms.rs` — the normal forms: `CwdPath`, `LexicalPath` (`is_discard`, `is_direct_discard`), `FrozenPath`.
+- `forms.rs` — `CwdPath`, `LexicalPath` (`is_discard`, `is_direct_discard`), and `GrantSpelling` (`from_path`, `from_surface`, `shown`).
 - `resolver.rs` — `Resolver::{resolve, resolve_named, anchor}`, the only makers of a `LexicalPath`.
 - `sigil.rs`, `tilde.rs` — run-time `~` and `xdg:` expansion (`SigilHead`, `TildePath`); `basedir.rs` — `XdgKind`, `resolve_xdg_in`, `app_dir` ([[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]]).
 - `device.rs` — the discard device and DOS reserved names; `namespace.rs` — `GuestPath`, `EnginePath` (whose machine a path names, [[invariants/a-guest-path-is-spelled-by-the-guest|a-guest-path-is-spelled-by-the-guest]]).
@@ -20,13 +20,13 @@ covers_paths: [core/src/path/, core/src/path.rs]
 
 ## Physical, through held objects
 
-- `handle.rs`, `handle/` — the one resolver. `object.rs` holds the sealed marker types `Unjudged`, `Reading`, `Writing`, `Installing` (`Authority`, `Vouched`, `Op`) and `Dir`, `Located` (`same_file`); `object/{directory,read,write}.rs` are the handle-relative operations; `resolve.rs` is `walk`, `walk_dir`, `walk_lenient`, `walk_excluded`; `trace.rs` is `Trace`, `RealPath`, `ObjectId`, `Step`; `exclusion.rs` is `Excluded`, `Hold`, `Walked`; `names.rs` is `EntryName`, `RootName` and the lossless `Datum` forms of `OsString` and `PathBuf`; `error.rs` is `failure_trace`.
+- `handle.rs`, `handle/` — the physical resolver. `object.rs` defines `OpenDirectory`, `Dir`, `Located`, and the authority markers `Unjudged`, `Reading`, `Writing`, `Installing`; `object/{directory,read,write}.rs` define handle-relative operations; `resolve.rs` defines `walk`, `walk_dir`, `walk_lenient`, `walk_excluded`; `trace.rs` defines `Trace`, `RealPath`, `ObjectId`, `ObjectStat`, `Step`; `exclusion.rs` defines `Excluded` (`evidence`), `ExclusionEvidence`, `Walked`; `names.rs` defines `EntryName`, `RootName` and the lossless `Datum` forms of `OsString` and `PathBuf`; `error.rs` defines `failure_trace`.
 - `handle/{linux,macos,windows,unix}.rs` — the per-host step primitive.
 - `identity.rs` — `RealPath::contains` (an allowance by position, names as stored), `contains_folded`, `same_folded`, `Excluded::matches` (an exclusion under `collision_key`, or `windows_collision_key` on Windows), `command_name_key`, `MatchedBy` ([[internals/name-identity|name-identity]]).
 - `canon.rs` — `twins`, the names one object answers to (firmlinks); `render.rs` — `render_real`, `render_objects`, `render_excluded`, `pinned_dirs`: the names a kernel sandbox rule may mention.
 - `tree.rs`, `tree/` — `Walk`, the one directory-tree enumeration, judging each entry as it goes; `glob.rs` (`Glob`, a `Filter` automaton) and `ignore.rs` (the ignore rules).
 - `which.rs` — the one `PATH` search: `locate`, `path_dirs`, `search`, `Candidate`. `path_entries` is the one splitter and drops an empty element on every platform, so a stray `:` or `;` never puts the cwd on the search list (`.` is honoured as written); a relative entry anchors to the shell's cwd cell, or is dropped with none; on Windows each `%PATHEXT%` suffix is appended to the name (`build.ps1` tries `build.ps1.EXE`, never `build.exe`).
-- `git.rs` — `work_tree_chain`, gitdir discovery for the `gitdir` place; `shebang.rs` — a `#!` line; `procfs.rs` — a pinned descriptor's `/proc` name.
+- `git.rs` — `work_tree_chain`, git directory discovery for `gitdir` grant paths; `shebang.rs` — a `#!` line; `procfs.rs` — a pinned descriptor's `/proc` name.
 - `site.rs` — the typed sites that lift a clippy ban inside `path/`.
 
 ## Enforcement

@@ -15,7 +15,7 @@ fn seed_session(sessions: &OwnDir, id: u64, name: &str) {
                 selected: &Selected::for_test("old-model"),
                 system: "system",
                 inherited: None,
-                grants: ral_core::protocol::SealedGrants::default(),
+                grants: ral_core::protocol::RecordedGrants::default(),
             },
         )
         .unwrap(),
@@ -63,7 +63,7 @@ fn a_wire_engine_is_refused_and_the_open_session_is_left_as_it_was() {
     let sessions = dir.make_dir("sessions").unwrap();
     seed_session(&sessions, 0, "main");
     let before = records_of(&sessions, 0).len();
-    let (spec, recipe) = crate::boot::test_attach();
+    let (spec, session) = crate::boot::test_attach();
     let factory = FakeFactory::new(Guest::Closes);
     let refused = resume(
         &dir,
@@ -72,7 +72,7 @@ fn a_wire_engine_is_refused_and_the_open_session_is_left_as_it_was() {
             first: factory.engine().unwrap(),
             factory: factory.clone(),
             spec,
-            recipe,
+            session,
         })),
     );
     assert!(refused.is_err());

@@ -195,17 +195,8 @@ struct Answer {
     probed: Instant,
 }
 
-/// Everything a bare-name answer depends on.
-///
-/// `path_value` is the whole effective `PATH` string, which is what makes a
-/// `within [shell: PATH=…]` override correct by construction: a block with its
-/// own search list asks a different question and gets its own entry, with
-/// nothing to invalidate on the way in or out.  `cwd` is here because
-/// [`path_dirs`] anchors relative entries against it, and on Windows
-/// `%PATHEXT%` because the suffix list is read from the process environment
-/// rather than from `Context::env_overrides`.  That last clause names no item:
-/// the reader of it is `cfg(windows)`-only, and a link from this unguarded
-/// doc would fail the deny on broken links everywhere else.
+/// The key includes the effective `PATH`, the cwd for relative entries, and
+/// on Windows the process's `PATHEXT`.
 #[derive(PartialEq, Eq, Hash)]
 struct LocateKey {
     name: String,
@@ -221,22 +212,7 @@ struct LocateCache {
 }
 
 thread_local! {
-    /// Where the walks found a name's first program, paid once per run
-    /// rather than once per name.
-    ///
-    /// Thread-local and lock-free, because a run's evaluation is
-    /// single-threaded on the calling thread.  It hangs off no `Shell` and no
-    /// `Context` on purpose: its callers, `shell::exec::command`'s
-    /// resolution and `authority::grant`'s decode of a bare key, hold no `Shell`.
-    ///
-    /// A newly installed or newly deleted executable is therefore invisible
-    /// for at most the remainder of the current top-level run — one submitted
-    /// line in the REPL, one script in batch, one dispatch in the engine — and
-    /// nothing survives a run boundary, which is fresher than bash's `hash`
-    /// table.  Within a run a `None` older than [`NEGATIVE_TTL`] is walked
-    /// again while positives ride the generation alone, because a stale miss
-    /// is a wrong answer where a stale hit costs [`search`] one walk: it is no
-    /// program there, and the search goes on in `PATH` order.
+    /// Entries last for the run; a miss expires sooner at [`NEGATIVE_TTL`].
     static LOCATED: RefCell<LocateCache> = RefCell::new(LocateCache {
         generation: GENERATION.load(Ordering::Relaxed),
         entries: HashMap::new(),

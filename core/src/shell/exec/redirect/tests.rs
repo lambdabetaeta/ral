@@ -146,12 +146,12 @@ fn a_refused_stderr_leaves_stdouts_file_untouched() {
     let (open, denied) = (root.join("open"), root.join("denied"));
     std::fs::write(&open, "keep\n").unwrap();
     std::fs::write(&denied, "secret\n").unwrap();
-    let place = |path: &Path| absolute(text(path));
+    let written_path = |path: &Path| absolute(text(path));
     let grant = layer(Grant {
         fs: Some(FsTable {
-            read: vec![place(&root)],
-            write: vec![place(&root)],
-            deny: vec![place(&denied)],
+            read: vec![written_path(&root)],
+            write: vec![written_path(&root)],
+            deny: vec![written_path(&denied)],
         }),
         ..Grant::default()
     });

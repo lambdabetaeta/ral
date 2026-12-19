@@ -9,7 +9,7 @@ use crate::wire::{FolderChange, FolderOutcome, JobId, RequestId, TenureDto};
 use exarch::host::{Gate, Hold};
 use exarch::port::{BusReceiver, Signal, Sink};
 use exarch::record::{AgentId, Control, Forensic, PostId, Record, Transcript, Transient, Voice};
-use ral_core::carrier::Severed;
+use ral_core::carrier::Disconnect;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ pub(crate) trait Seat {
     fn root(&self) -> AgentId;
     fn feed(&self) -> &BusReceiver;
     /// The window's sentence for a lost engine.
-    fn engine_lost(&self, cause: &Severed) -> String;
+    fn engine_lost(&self, cause: &Disconnect) -> String;
     /// Admit the next job.
     fn release(&self) -> Result<(), String>;
     /// Withdraw an unused release; `None` once the root has ended.
@@ -400,12 +400,12 @@ fn open(seat: &impl Seat, release: &mut Release) -> Result<(), Option<String>> {
 fn terminal_failure(
     sig: &Signal,
     root: AgentId,
-    engine_lost: impl Fn(&Severed) -> String,
+    engine_lost: impl Fn(&Disconnect) -> String,
 ) -> Option<String> {
     match sig {
         Signal::Commit(id, commit) => commit.records().iter().find_map(|rec| match rec.value() {
             Record::Forensic(Forensic::TeardownFailed { failure }) => Some(failure.clone()),
-            Record::Forensic(Forensic::EngineSevered { cause }) if *id == root => {
+            Record::Forensic(Forensic::EngineDisconnected { cause }) if *id == root => {
                 Some(engine_lost(cause))
             }
             _ => None,
@@ -433,7 +433,7 @@ fn snapshot_failure(
     root: AgentId,
     sink: &mut impl Sink,
     synced: &mut u64,
-    engine_lost: impl Fn(&Severed) -> String,
+    engine_lost: impl Fn(&Disconnect) -> String,
 ) -> Option<String> {
     let mut failure = None;
     for signal in signals {
@@ -523,7 +523,7 @@ mod tests {
         fn feed(&self) -> &BusReceiver {
             self.feed
         }
-        fn engine_lost(&self, _: &Severed) -> String {
+        fn engine_lost(&self, _: &Disconnect) -> String {
             "engine".into()
         }
         fn release(&self) -> Result<(), String> {

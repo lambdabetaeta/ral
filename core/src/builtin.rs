@@ -1,16 +1,11 @@
 //! Builtin command bindings: command names implemented by host Rust code.
 //!
-//! The per-shell [`BuiltinTable`] is the boot manifest, and it is authored as
-//! two halves — ral's two argument conventions, one row apiece
-//! ([`Convention`]).  It seeds the base env scope from the value half (as
-//! `Value::builtin`) and the base handler frames from the argv half at
-//! construction, and backs `help` / `explain`.  Dispatch never consults it —
-//! resolution is env → handlers → external — and it admits no names: a user
-//! handler installs under any.
+//! A shell installs value builtins into the signature and argv builtins into
+//! the handler stack. [`BuiltinTable`] supplies the manifest for checking,
+//! `help` and `explain`.
 //!
-//! [`BuiltinEntry::new`], [`BuiltinEntry::boundary`] and
-//! [`BuiltinEntry::base_frame`] are the only constructors — the value half's
-//! two kinds of row, and the argv half's. The convention carries a value
+//! [`BuiltinEntry::new`] and [`BuiltinEntry::boundary`] are value rows;
+//! [`BuiltinEntry::argv`] is an argv row. The convention carries a value
 //! row's type rule or fixes an argv row at `[String] → Command`.
 //! `BuiltinBody` has no bodiless variant, so every entry has a live body.
 
@@ -108,8 +103,8 @@ impl BuiltinEntry {
         Self::new(name, type_rule, doc, BuiltinBody::Boundary(body))
     }
 
-    /// A base-frame row: its convention fixes `[String] → Command`.
-    pub const fn base_frame(name: Cow<'static, str>, doc: &'static str, body: BuiltinBody) -> Self {
+    /// An argv builtin has type `[String] → Command`.
+    pub const fn argv(name: Cow<'static, str>, doc: &'static str, body: BuiltinBody) -> Self {
         Self::row(name, Convention::Argv, doc, body)
     }
 
@@ -219,9 +214,7 @@ pub struct BuiltinTable {
 }
 
 impl BuiltinTable {
-    /// Install a group of builtin entries for this shell.  `true` if a new
-    /// set was actually added, so a no-op reinstall does not seed the base
-    /// scope and frames twice.  The same set again, or one carrying the names
+    /// Install a group of builtin entries for this shell. `true` if added.  The same set again, or one carrying the names
     /// of one already here, reinstalls as a no-op.
     ///
     /// # Panics
@@ -264,7 +257,7 @@ pub(crate) fn language_constants() -> impl Iterator<Item = (String, Value)> {
 mod tests {
     use super::*;
     use crate::shell::builtins::{
-        BOUNDARY_BUILTINS, CORE_BASE_FRAMES, CORE_BUILTINS, SURFACE_BUILTIN, WATCH_BUILTIN,
+        BOUNDARY_BUILTINS, CORE_ARGV_BUILTINS, CORE_BUILTINS, SURFACE_BUILTIN, WATCH_BUILTIN,
     };
 
     /// The soundness perimeter: a value of a type the program did not decide
@@ -282,7 +275,7 @@ mod tests {
         let sets: [&[BuiltinEntry]; 5] = [
             CORE_BUILTINS,
             BOUNDARY_BUILTINS,
-            CORE_BASE_FRAMES,
+            CORE_ARGV_BUILTINS,
             WATCH_BUILTIN,
             SURFACE_BUILTIN,
         ];

@@ -3,13 +3,13 @@ use crate::agent::{Agent, Prompt};
 use crate::bus::{Drained, Emitter, Input, channel};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::ChildStatus;
-use ral_core::process::DurableRoot;
+use ral_core::process::SessionScope;
 
 fn run(session: &mut Agent, source: &str, budget: u64) -> String {
     let (tx, _rx) = channel();
     session
         .ral(
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             source,
             budget,
             &Emitter::new(tx, session.id()),
@@ -37,7 +37,7 @@ fn no_children(session: &Agent) {
 }
 
 fn bare_grant_tags() -> impl Iterator<Item = &'static str> {
-    std::iter::once("inherit").chain(crate::policy::spawn_bases())
+    std::iter::once("inherit").chain(crate::policy::spawn_profiles())
 }
 
 #[test]
@@ -290,7 +290,7 @@ fn double_reply_in_one_exchange_is_last_wins() {
     let (tx, _rx) = channel();
     let emit = Emitter::new(tx, session.id());
     let outcome = session.deliberate(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         Prompt::human("go".into()),
         &emit,
     );
@@ -583,11 +583,11 @@ fn index_and_grep_answer_their_own_shapes() {
 mod typed_boundaries {
     use super::super::*;
     use ral_core::data::{NotData, Opaque};
-    use ral_core::fact::{DataStep, DecodeCause, Found, InvalidCause, StateFailure, ValueShape};
+    use ral_core::fact::{DecodeCause, Found, InvalidCause, Projection, StateFailure, ValueShape};
     use ral_core::process::CancelCause;
     use ral_core::protocol::Run;
     use ral_core::shell::run::RunRequest;
-    use ral_core::shell::runtime::{Break, EnquiryDesk, Escape, Stop};
+    use ral_core::shell::runtime::{Break, EnquiryHandler, Escape, Stop};
     use ral_core::source::SourceOrigin;
 
     fn shell() -> Shell {
@@ -732,7 +732,7 @@ mod typed_boundaries {
     }
 
     struct Answers(Settled<FOValue>);
-    impl EnquiryDesk for Answers {
+    impl EnquiryHandler for Answers {
         fn enquire(&self, _: FOValue, _: &ral_core::process::Scope) -> Settled<FOValue> {
             self.0.clone()
         }
@@ -740,7 +740,7 @@ mod typed_boundaries {
 
     fn enquire(answer: Settled<FOValue>) -> Settled<Value> {
         let request = RunRequest {
-            desk: Some(Arc::new(Answers(answer))),
+            enquiry: Some(Arc::new(Answers(answer))),
             ..Run::captured("exarch-pins `list", SourceOrigin::named("<typed-enquiry>")).into()
         };
         shell().run(request).expect_ran().into_settled()
@@ -765,7 +765,7 @@ mod typed_boundaries {
         };
         assert_eq!(kind, ProtocolData::Answer);
         assert_eq!(operation, "exarch-pins");
-        assert_eq!(cause.path, [DataStep::Index(0usize.into())]);
+        assert_eq!(cause.path, [Projection::Index(0usize.into())]);
         assert_eq!(
             *cause.cause,
             DecodeCause::Shape {
@@ -777,7 +777,7 @@ mod typed_boundaries {
 
     #[test]
     fn an_enquiry_preserves_existing_errors_exits_and_stops() {
-        let original = Error::new(Reason::State(Box::new(StateFailure::NoDesk)))
+        let original = Error::new(Reason::State(Box::new(StateFailure::NoEnquiryHandler)))
             .with_context("host context")
             .with_hint("situational advice");
         let got = error(enquire(Err(original.clone().into())));
@@ -803,7 +803,7 @@ mod typed_boundaries {
     }
 
     #[test]
-    fn a_missing_desk_is_refused_before_marshalling() {
+    fn an_unhandled_enquiry_is_refused_before_marshalling() {
         use ral_core::data::datum::tag;
 
         let shell = shell();
@@ -821,8 +821,8 @@ mod typed_boundaries {
             }),
         ));
         let error = error(agents(&[word], &Mooring::adrift(), &shell));
-        assert_eq!(error.reason, no_desk().reason);
-        assert_eq!(error.hints(), no_desk().hints());
+        assert_eq!(error.reason, no_enquiry_handler().reason);
+        assert_eq!(error.hints(), no_enquiry_handler().hints());
     }
 
     #[test]
@@ -894,7 +894,7 @@ mod typed_boundaries {
 
         for (op, kind, cause) in [
             (AGENTS, ProtocolData::Answer, dangerous.clone()),
-            (AGENTS, ProtocolData::RecipeConfig, dangerous.clone()),
+            (AGENTS, ProtocolData::HostConfig, dangerous.clone()),
             ("exarch-schedules", ProtocolData::Request, dangerous),
             (
                 AGENTS,

@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 4acbde62
+verified_at_commit: e7f8f874
 verified_at_date: 2026-12-19
 anchors: [Machine, Stack, Stack::step, Stack::resume, Stack::next_arg, Stack::enter, Frame, Frame::abandon, Value::close, Env::restrict, run_phrases, NESTED_MACHINE_LIMIT]
 ---
@@ -240,9 +240,9 @@ unwound(Cleanup(o, s₀), b′, K; σ)    = deliver(Err(b′), K; σ[scope := s�
 - Acquisition and release share one grace from the strike, so a late acquisition
   can leave release no time. Shielding is cooperative, not protection from
   terminal signals.
-- Shields change `scope`, not `cradle`. Stages follow scope; workers follow
-  their owner's entry scope; a `gather` opened inside a shield owns masked
-  workers ([[internals/cancellation|cancellation]]).
+- Shields change `scope` without changing `worker_parent`. Stages follow
+  `scope`; workers follow their parent's entry scope. A `gather` entered
+  inside a shield puts its workers inside that shield ([[internals/cancellation|cancellation]]).
 
 ## Capture and shell frames
 
@@ -270,7 +270,7 @@ closes inputs, reserves, installs state, pushes the undo, then forces the body.
 | `Redirect` | commit; deliver `v` | abort; keep `b` |
 | `Within`, `Grant`, `Unmask` | undo; deliver `v` | undo; keep `b` |
 | `Audit` | close trail; deliver `report(Ok(v), trail)` | close; deliver `report(Err(e), trail)` on error, pass escape |
-| `Gather` | restore cradle; deliver `exit_brood(Ok(v))` | restore cradle; end brood; keep `b` |
+| `Gather` | restore worker parent; deliver `exit_worker_group(Ok(v))` | restore worker parent; cancel and drain the group; keep `b` |
 | `CallSite` | restore provenance; deliver `v` | locate; restore provenance; keep `b` |
 
 - `Within` restores cwd, overrides and handlers; `Grant` removes its layer by
@@ -280,8 +280,8 @@ closes inputs, reserves, installs state, pushes the undo, then forces the body.
   function meets them.
 - Redirect commit cannot unstream bytes; atomic writes can abort. A commit
   failure is a break on the remaining stack.
-- `Gather` owns a `BroodGuard` and the displaced cradle, with the current scope
-  as the new cradle's `under`
+- `Gather` holds a `WorkerGroupGuard` and the displaced `WorkerParent`.
+  Its new worker parent uses the current scope at entry
   ([[invariants/a-worker-ends-with-its-children|worker ownership]]).
 - `Exec`, `Pipeline`, `Spawn`, `Tilde`, `Use` and builtin bodies are host
   operations. A `PipeNode` runs in one shell arm; ral stages enter fresh
@@ -364,8 +364,8 @@ continuation.**
   sites coalesce and cost no stack budget
   ([[decisions/261105_the-error-record|the error record]]).
 - On a panic `run` abandons frames top-down through `Frame::abandon`, which
-  restores sinks, scopes, handlers, grants, cradle and provenance and aborts
-  redirects and audits. It does not run guard release code; a panic is a defect,
+  restores sinks, scopes, handlers, grants, worker parent and provenance and
+  aborts redirects and audits. It does not run guard release code; a panic is a defect,
   not a catchable error.
 
 The rationale is [[design/cbpv|CBPV]]; SPEC §§5, 7, 13 and 17 state the

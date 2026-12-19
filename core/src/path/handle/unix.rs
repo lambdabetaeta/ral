@@ -2,7 +2,7 @@
 //! entry name, none of which resolves a path.  A host module re-exports these
 //! beside the primitives it writes itself (see the seam in `object.rs`).
 
-use super::{Access, EntryName, Kind, ObjectId, Seen, Stat, Visibility, host};
+use super::{Access, EntryName, Kind, ObjectId, ObjectStat, Stat, Visibility, host};
 use crate::path::site::{Silent, Surface};
 use crate::site::site;
 use rustix::fs::{Access as Amode, AtFlags, Mode, OFlags, RawMode};
@@ -359,11 +359,11 @@ pub(super) fn names(dir: &File) -> io::Result<Vec<EntryName>> {
 }
 
 impl Iterator for Lister<'_> {
-    type Item = (EntryName, io::Result<Seen>);
+    type Item = (EntryName, io::Result<ObjectStat>);
 
     fn next(&mut self) -> Option<Self::Item> {
         let name = self.names.next()?;
-        let seen = host::seen_at(self.dir, name.as_os_str());
-        Some((name, seen))
+        let stat = host::stat_at(self.dir, name.as_os_str());
+        Some((name, stat))
     }
 }

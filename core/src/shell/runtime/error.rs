@@ -3,7 +3,7 @@
 use super::ExitHints;
 use super::flow::{Break, Escape, Stop};
 use crate::diagnostic::{Label, Report, palette};
-use crate::error::{Error, Place, Prov, Unwound, under_context};
+use crate::error::{Error, Place, Provenance, Unwound, under_context};
 use crate::fact::{Ending, Failure, FailureCode, Reason, WitnessSite, with_witness_site};
 use crate::process::CancelCause;
 use crate::source::{FileId, SourceDb};
@@ -93,7 +93,7 @@ impl Error {
         };
         Diagnosis {
             message: self.describe(),
-            at: self.prov.as_ref(),
+            at: self.provenance.as_ref(),
             witness: self.witness(),
             hints,
             shown: matches!(self.reason, Reason::TimedOut | Reason::Cancelled)
@@ -110,7 +110,7 @@ impl Error {
 
 struct Diagnosis<'a> {
     message: Cow<'a, str>,
-    at: Option<&'a Prov>,
+    at: Option<&'a Provenance>,
     witness: Option<&'a Place>,
     hints: Vec<Cow<'a, str>>,
     shown: Option<NonZeroU8>,
@@ -201,7 +201,7 @@ fn resolve_witness(
 fn render(d: &Diagnosis<'_>, db: &SourceDb, compact_root: Option<FileId>) -> String {
     let (message, notes) = d.compose(Some(db));
     let stays_in = |root| {
-        d.at.and_then(Prov::span)
+        d.at.and_then(Provenance::span)
             .is_none_or(|span| span.file == root)
     };
     if compact_root.is_some_and(stays_in) {
@@ -215,11 +215,15 @@ impl Diagnosis<'_> {
     /// The words of a diagnosis before layout: the message under its context
     /// and resolved site, and the notes under it.
     fn compose(&self, db: Option<&SourceDb>) -> (String, Vec<String>) {
-        let witness = resolve_witness(self.at.map(|prov| &prov.place), self.witness, db);
+        let witness = resolve_witness(
+            self.at.map(|provenance| &provenance.place),
+            self.witness,
+            db,
+        );
         let intrinsic = with_witness_site(self.message.clone(), witness.as_ref());
         let message = under_context(self.context, &intrinsic);
         let message = match self.at {
-            Some(Prov {
+            Some(Provenance {
                 place: Place::Resolved(site),
                 ..
             }) => format!("{}:{}:{}: {message}", site.script, site.line, site.col),
@@ -254,7 +258,7 @@ impl Diagnosis<'_> {
         };
         let resolved = self
             .at
-            .and_then(Prov::span)
+            .and_then(Provenance::span)
             .and_then(|sp| Some((sp, db.get(sp.file)?)));
         let report = |at, also| Report {
             code: Some("R0001"),
@@ -314,7 +318,7 @@ mod tests {
         let end = End::Stopped(Stop {
             cause: CancelCause::ReaderGone,
             owner: None,
-            at: Some(Prov::live("echo", Span::new(file, 0, 7))),
+            at: Some(Provenance::live("echo", Span::new(file, 0, 7))),
         });
         assert_eq!(end.render(&db, None, &ExitHints::default()), "");
         assert_eq!(end.render(&db, Some(file), &ExitHints::default()), "");
@@ -327,9 +331,9 @@ mod tests {
         hint: Option<&str>,
     ) -> String {
         let mut err = Error::new(Reason::raised("boom")).with_witness(witness);
-        err.prov = span
+        err.provenance = span
             .filter(|sp| db.get(sp.file).is_some())
-            .map(|span| Prov::live("fail", span));
+            .map(|span| Provenance::live("fail", span));
         if let Some(hint) = hint {
             err = err.with_hint(hint);
         }
@@ -475,7 +479,7 @@ mod tests {
         let mut error = Error::new(reason.clone())
             .with_witness(Some(Span::new(file, 5, 8)))
             .with_context("context");
-        error.prov = Some(Prov::live("ask", Span::new(file, 0, 4)));
+        error.provenance = Some(Provenance::live("ask", Span::new(file, 0, 4)));
         for compact in [None, Some(file)] {
             let rendered = crate::io::ansi::strip(&error.render(
                 shell.sources(),
@@ -515,7 +519,7 @@ mod tests {
         let decoded = Reason::decode(&reason.clone().encode()).unwrap();
         assert_eq!(decoded, reason);
         assert_eq!(decoded.describe(), intrinsic);
-        error.prov = Some(Prov::resolved(
+        error.provenance = Some(Provenance::resolved(
             "ask",
             shell.sources().site(Span::new(file, 0, 4)).unwrap(),
         ));
@@ -562,7 +566,7 @@ mod tests {
 
         let mut same =
             Error::new(Reason::raised("boom")).with_witness(Some(Span::new(prompt_one, 5, 8)));
-        same.prov = Some(Prov::live("from-json", Span::new(prompt_one, 0, 4)));
+        same.provenance = Some(Provenance::live("from-json", Span::new(prompt_one, 0, 4)));
         let same_fact = same.fact(&shell);
         assert_eq!(same_fact.witness(), Some(&WitnessSite::Line(2u64.into())));
         assert_eq!(same_fact.describe(), "boom, line 2");
@@ -570,7 +574,7 @@ mod tests {
 
         let mut distinct =
             Error::new(Reason::raised("boom")).with_witness(Some(Span::new(prompt_two, 6, 9)));
-        distinct.prov = Some(Prov::live("from-json", Span::new(prompt_one, 0, 4)));
+        distinct.provenance = Some(Provenance::live("from-json", Span::new(prompt_one, 0, 4)));
         let distinct_fact = distinct.fact(&shell);
         assert_eq!(
             distinct_fact.witness(),
@@ -596,7 +600,7 @@ mod tests {
         ));
         let mut error =
             Error::new(Reason::raised("boom")).with_witness(Some(Span::new(witness_file, 13, 18)));
-        error.prov = Some(Prov::live("fail", Span::new(file, 6, 12)));
+        error.provenance = Some(Provenance::live("fail", Span::new(file, 6, 12)));
         let rendered = crate::io::ansi::strip(&error.render(&db, None, &ExitHints::default()));
         assert!(
             rendered.contains("boom, use at \"witness.ral\":3:1"),

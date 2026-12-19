@@ -3,10 +3,10 @@
 
 #![allow(dead_code)] // not every test file uses every helper
 
-use ral_core::authority::grant::freeze::Place;
+use ral_core::authority::grant::freeze::WrittenPath;
 use ral_core::io::terminal::TerminalState;
 use ral_core::ir::Comp;
-use ral_core::path::FrozenPath;
+use ral_core::path::GrantSpelling;
 use ral_core::protocol::Run;
 use ral_core::shell::boot::{BakedPrelude, HostSurface, boot_runtime};
 use ral_core::shell::run::{RunReport, RunRequest};
@@ -34,12 +34,12 @@ pub fn prelude_shell() -> Shell {
     )
 }
 
-/// The `absolute` place of a native path.
+/// An absolute written grant path from a native path.
 ///
 /// # Panics
 /// If `path` is not valid Unicode.
-pub fn place(path: impl AsRef<std::path::Path>) -> Place {
-    Place::from(&FrozenPath::freeze(path.as_ref()).expect("a test path is Unicode"))
+pub fn place(path: impl AsRef<std::path::Path>) -> WrittenPath {
+    WrittenPath::from(&GrantSpelling::from_path(path.as_ref()).expect("a test path is Unicode"))
 }
 
 /// One top-level run of `source` through the public `run` entry, settled.

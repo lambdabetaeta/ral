@@ -1,4 +1,4 @@
-//! The desk's wire arm: `` `start `` making an engine through a fake factory
+//! The enquiries's wire arm: `` `start `` making an engine through a fake factory
 //! and a re-exec'd `--engine` child standing in for the guest daemon's
 //! spawn, the same vehicle the wire engine's own tests use, since a genuine
 //! vsock factory only means anything inside a real guest.
@@ -6,11 +6,11 @@
 use super::*;
 use crate::test_helper::{FakeFactory, Guest};
 
-fn with_wire_desk<R>(
+fn with_wire_enquiries<R>(
     factory: Arc<FakeFactory>,
-    f: impl FnOnce(ExarchDesk, Arc<Fleet>, TestAgent) -> R,
+    f: impl FnOnce(AgentEnquiries, Arc<Fleet>, TestAgent) -> R,
 ) -> R {
-    with_fleet_desk(
+    with_fleet_enquiries(
         3,
         crate::agent::fleet::Launch {
             location: crate::agent::location::Location::Wire {
@@ -35,8 +35,8 @@ fn parent_bytes() -> Marshalled {
 #[test]
 fn wire_spawn_refuses_when_the_engine_closes_before_attaching() {
     let factory = FakeFactory::new(Guest::Closes);
-    with_wire_desk(factory, |desk, _fleet, _agent| {
-        let err = desk
+    with_wire_enquiries(factory, |enquiries, _fleet, _agent| {
+        let err = enquiries
             .ask(start_req(parent_bytes(), "go", "unattached"))
             .expect_err("an engine that never attached must be refused");
         let Reason::Host(host) = &err.reason else {
@@ -51,7 +51,7 @@ fn wire_spawn_refuses_when_the_engine_closes_before_attaching() {
         );
         assert!(host.advice().is_empty(), "got: {:?}", host.advice());
         assert_eq!(
-            summary(&desk.call.handle, &desk.call.fleet).live,
+            summary(&enquiries.call.handle, &enquiries.call.fleet).live,
             0,
             "an engine that never attached names no child on the roster"
         );
@@ -67,8 +67,8 @@ fn wire_spawn_refuses_naming_the_factory_when_it_refuses() {
             std::io::ErrorKind::ConnectionReset,
         ))),
     )));
-    with_wire_desk(factory, |desk, _fleet, _agent| {
-        let err = desk
+    with_wire_enquiries(factory, |enquiries, _fleet, _agent| {
+        let err = enquiries
             .ask(start_req(parent_bytes(), "go", "never-made"))
             .expect_err("a refused factory must be refused");
         assert_eq!(
@@ -89,13 +89,13 @@ fn wire_spawn_refuses_naming_the_factory_when_it_refuses() {
     });
 }
 
-/// The parent crosses the host unread; the child attaches before the desk answers.
+/// The parent crosses the host unread; the child attaches before the enquiries answers.
 #[test]
 fn a_marshalled_parent_reaches_the_child_engine() {
     let factory = FakeFactory::new(Guest::Spawns);
-    with_wire_desk(factory.clone(), |desk, _fleet, _agent| {
+    with_wire_enquiries(factory.clone(), |enquiries, _fleet, _agent| {
         let parent = parent_bytes();
-        let child = desk
+        let child = enquiries
             .call
             .fleet
             .launch
@@ -112,10 +112,12 @@ fn a_marshalled_parent_reaches_the_child_engine() {
         child.end().expect("the probed engine ends cleanly");
         drop(child);
 
-        desk.ask(start_req(parent, "go", "marshalled-child"))
+        enquiries
+            .ask(start_req(parent, "go", "marshalled-child"))
             .expect("a marshalled start makes and rosters a child engine");
         assert_eq!(factory.dialled(), 2);
-        desk.agent_dismiss("marshalled-child")
+        enquiries
+            .agent_dismiss("marshalled-child")
             .expect("the marshalled child is dismissed");
     });
 }

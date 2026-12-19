@@ -18,7 +18,7 @@ impl Shell {
     /// for a host entry that builds its own fact (a grep walk, a read outside
     /// any redirect): it needs the stamp core's own entries carry.
     pub fn observation(&self, what: Observed) -> Observation {
-        Observation::instant(self.call_site(), self.context.principal(), what)
+        Observation::instant(self.call_site(), self.dynamic_env.principal(), what)
     }
 
     /// Whether an observation would reach anyone: a trail collecting it, or a

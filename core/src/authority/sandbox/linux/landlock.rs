@@ -25,7 +25,7 @@
 //! enters it afterwards.
 
 use super::super::launch::refused as launch_refused;
-use super::super::warrant::{Handoff, Slot};
+use super::super::warrant::{FdPlan, FdSlot};
 use super::Shown;
 use super::shown::{leaf_fd, open_dir_nofollow, open_nofollow};
 use crate::authority::policy::{ExecDeny, KernelRules, Subject};
@@ -34,7 +34,9 @@ use crate::error::Error;
 use crate::fact::{
     KernelFeatureFailure, LaunchFailure, OsFailure, ParcelRole, RulesetFailure, UnavailableFailure,
 };
-use crate::path::{Dir, Hold, Installing, Kind, LeafMode, Located, Object, ObjectId, RealPath};
+use crate::path::{
+    Dir, ExclusionEvidence, Installing, Kind, LeafMode, Located, Object, ObjectId, RealPath,
+};
 use crate::site::{Silent, site};
 use libc::{c_int, c_uint};
 use std::collections::BTreeSet;
@@ -296,7 +298,7 @@ impl AsFd for Ruleset {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Landlocked {
     pub(crate) refer_root: bool,
-    pub(crate) at: Slot,
+    pub(crate) at: FdSlot,
 }
 
 impl Landlocked {
@@ -372,8 +374,7 @@ fn plan(exec: &ExecProjection, landlock: Landlock) -> Result<Option<(Rights, Sco
     Ok((handled != Rights::NONE || scoped != Scoped::NONE).then_some((handled, scoped)))
 }
 
-/// The ruleset for `exec` on a kernel at `landlock`, lent to `handoff`, and
-/// what the payload is promised; `None` where there is nothing to enter.
+/// Lend the ruleset descriptor in `fds` when the payload must enter one.
 /// `shown` is what the envelope will show: a directory admission is lowered
 /// onto its roots and kept out of its scratch masks; `fs` decides where a
 /// name veto is carried into one.
@@ -387,7 +388,7 @@ pub(crate) fn build(
     fs: &RenderedFs,
     shown: &Shown,
     landlock: Landlock,
-    handoff: &mut Handoff,
+    fds: &mut FdPlan,
 ) -> Result<Option<Landlocked>, Error> {
     let Some((handled, scoped)) = plan(exec, landlock)? else {
         return Ok(None);
@@ -405,7 +406,7 @@ pub(crate) fn build(
     }
     Ok(Some(Landlocked {
         refer_root: handled.contains(Rights::REFER),
-        at: handoff
+        at: fds
             .lend(ruleset.as_fd(), ParcelRole::Ruleset)
             .map_err(|e| launch_refused(LaunchFailure::Parcel(e)))?,
     }))
@@ -558,7 +559,7 @@ fn expand(
         let (ExecDeny::Dir(path) | ExecDeny::File(path)) = deny else {
             continue;
         };
-        for trace in path.real.holds().map(Hold::trace) {
+        for trace in path.real.evidence().map(ExclusionEvidence::trace) {
             let mut ids = trace.spine_ids();
             if trace.leaf_id().is_some() {
                 ids.next_back();
@@ -598,7 +599,7 @@ fn listed(table: &KernelRules, masks: &[RealPath], d: &RealPath, walks: bool) ->
     let masked = masks.iter().any(|m| d.contains_folded(m) && !m.contains(d));
     masked
         || table.denies().any(|scope| match scope {
-            ExecDeny::Dir(p) | ExecDeny::File(p) => (p.real.holds())
+            ExecDeny::Dir(p) | ExecDeny::File(p) => (p.real.evidence())
                 .map(|hold| hold.trace().real())
                 .any(|p| d.contains_folded(p) && !p.contains_folded(d)),
             ExecDeny::Name(_) => walks,
@@ -659,8 +660,8 @@ impl Walk<'_> {
             return Ok(());
         };
         for entry in entries {
-            let Ok(seen) = entry.seen() else { continue };
-            match seen.stat.kind {
+            let Ok(stat) = entry.stat() else { continue };
+            match stat.stat.kind {
                 Kind::Dir => {
                     let child = d.open_dir(entry.name());
                     if let Some(child) = reached(child, &entry.real())? {

@@ -11,7 +11,7 @@
 
 ## Where
 
-- `outlive` (`core/src/shell/concurrency/join.rs`), called from `run_framed` after a successful body (`core/src/shell/run.rs`); `Roster`'s `Drop` runs `cancel_all` (`core/src/shell/concurrency/registry.rs`).
+- `outlive` (`core/src/shell/concurrency/join.rs`), called from `run_framed` after a successful body (`core/src/shell/run.rs`); `WorkerRegistryHandle`'s `Drop` runs `cancel_all` (`core/src/shell/concurrency/registry.rs`).
 - Tests: `a_last_run_drops_its_loose_workers_endings`, `a_halting_last_run_does_not_wait`, `a_run_that_is_not_last_does_not_wait` (`core/src/shell/run/tests.rs`); `a_returning_script_waits_for_its_loose_worker`, `a_failing_loose_worker_leaves_no_trace`, `an_exit_takes_a_running_loose_worker_down` (`ral/tests/integration/cli/workers.rs`).
 
 ## See also

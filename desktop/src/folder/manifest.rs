@@ -7,7 +7,7 @@ use ral_core::path::tree::{Found, Unentered, Walk, WalkEntry};
 use ral_core::path::{
     Kind, LeafMode, LexicalPath, Stat, key_within, shown, spelled, spelled_parent, utf8, walk,
 };
-use ral_core::process::{DurableRoot, RootCause, Scope};
+use ral_core::process::{RootCause, Scope, SessionScope};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -247,7 +247,7 @@ pub(crate) fn epoch_ns(t: Option<std::time::SystemTime>) -> u64 {
 pub(crate) type Progress<'a> = &'a mut dyn FnMut(u64);
 
 #[derive(Clone, Default)]
-pub(crate) struct Stop(DurableRoot);
+pub(crate) struct Stop(SessionScope);
 
 impl Stop {
     /// Stop is irreversible; an abandoned walk is never resumed.

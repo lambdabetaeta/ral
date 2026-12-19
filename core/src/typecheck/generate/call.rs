@@ -46,7 +46,7 @@ fn in_source_order<T>(mut generated: Vec<(usize, T)>) -> Vec<T> {
 enum HeadClass<'m> {
     Binding(SchemeId, Option<Arc<Scheme>>),
     Value(&'m Decl),
-    BaseFrame,
+    ArgvBuiltin,
     External,
 }
 
@@ -357,7 +357,7 @@ impl Generator {
                     self.builtin_exec(exec.head.clone(), args, redirects, boundary, comp.span);
                 (cty, call.item)
             }
-            HeadClass::BaseFrame => {
+            HeadClass::ArgvBuiltin => {
                 let argv = self.argv(&exec.argv, &ArgvBoundary::InShell(name.into()));
                 (
                     self.u.command(),
@@ -377,8 +377,8 @@ impl Generator {
             HeadClass::Binding(scheme, residual)
         } else if let Some(entry) = builtins.value(name) {
             HeadClass::Value(entry)
-        } else if builtins.base_frame(name).is_some() {
-            HeadClass::BaseFrame
+        } else if builtins.argv_builtin(name).is_some() {
+            HeadClass::ArgvBuiltin
         } else {
             HeadClass::External
         }
@@ -705,9 +705,9 @@ mod tests {
     }
 
     #[test]
-    fn a_base_frame_is_typed_as_a_handler_for_its_name() {
+    fn an_argv_builtin_is_typed_as_a_handler_for_its_name() {
         let manifest = crate::HostSurface::default().manifest();
-        for entry in manifest.base_frames() {
+        for entry in manifest.argv_builtins() {
             let expected = Arm::Named(&entry.name).ty();
             assert_eq!(*entry.scheme(), Binders::close(|_| Ty::thunk(expected)));
             let mut generator = generator();
@@ -779,7 +779,7 @@ mod tests {
     }
 
     #[test]
-    fn lexical_functions_shadow_value_builtins_and_base_frames() {
+    fn lexical_functions_shadow_value_and_argv_builtins() {
         for name in ["upper", "echo"] {
             let source =
                 format!("let {name} = {{ |x| return 41 }}; let n = {name} 'x'; return $[$n + 1]");

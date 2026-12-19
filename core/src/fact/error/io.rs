@@ -232,7 +232,7 @@ variant!(IoLeaf {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnLeaf {
-    NoBase(XdgKind),
+    NoXdgBaseDir(XdgKind),
     NoCwd(String),
     Linked(String),
     Dangling {
@@ -250,7 +250,7 @@ pub enum OwnLeaf {
     },
 }
 variant!(OwnLeaf {
-    NoBase(XdgKind): "no-base",
+    NoXdgBaseDir(XdgKind): "no-base",
     NoCwd(String): "no-cwd",
     Linked(String): "linked",
     Dangling { at: "at", to: "to" }: "dangling",
@@ -508,7 +508,7 @@ impl IoLeaf {
 impl OwnLeaf {
     fn describe(&self) -> String {
         match self {
-            Self::NoBase(kind) => format!(
+            Self::NoXdgBaseDir(kind) => format!(
                 "no {} directory: {} is not an absolute path, and this process has no home directory; set HOME (or {}) and run it again",
                 <&str>::from(*kind),
                 kind.env_var(),

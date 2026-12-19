@@ -1,9 +1,9 @@
 ---
 status: active
 amended_by: [decisions/261102_the-checked-ir-is-the-calculus]
-verified_at_commit: e64fb988
-verified_at_date: 2026-12-15
-anchors: [Grant, Grant::freeze, Place, Anchor, Selector, FreezeCtx::walked, read_grant, decode_capability_map, Net, Gpu, EditorVerb, ShellVerb]
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
+anchors: [Grant, Grant::resolve, WrittenPath, PathBase, Selector, GrantResolver::walked, read_grant, decode_capability_map, Net, Gpu, EditorVerb, ShellVerb]
 ---
 
 # The grant surface is typed data
@@ -37,7 +37,7 @@ grant [
 Omitted axes inherit; written axes restrict. The six axes are the fields of `Grant`.
 
 - **Every place is tagged, and every anchor tag takes a subpath.** Lists are homogeneous and a tag has one payload type, so ``[`cwd, '/tmp']`` and ``[`cwd, `cwd build]`` cannot typecheck. That, not taste, forces `.` for the anchor itself and a tag on every path. A tag's payload is greedy, so `dir`'s payload is a tagged value written as is: `` `dir `cwd tools ``.
-- **A `Place` is an anchor and a payload.** The anchors are `absolute`, `cwd`, `home`, `tempdir`, `scratch`, `gitdir` and one `xdg-*` per XDG base directory, so a misspelled kind is a type error.
+- **A `WrittenPath` is an anchor and a payload.** The anchors are `absolute`, `cwd`, `home`, `tempdir`, `scratch`, `gitdir` and one `xdg-*` per XDG base directory, so a misspelled kind is a type error.
 - **A `Selector` is `Path | Toolchain(Toolchain)`** and lives only under `dir`: its expansion has no containment guard, so a write grant on one would plant programs where the user's own shell looks. Splitting the types also makes ``allow: [`path]`` a static error, where a shared type would accept a value the decoder always refuses ([[design/grant|grant]] §Selectors).
 - **An exec target is `name`, a place, or `dir`.** Directory scope is spelled, never inferred from a trailing slash or a stat. A place is one executable; a directory place is refused with a hint to write `dir`.
 - **Allow or deny, regardless of arguments.** `exec: [allow: []]` admits no executable; omitting `exec` inherits.
@@ -69,10 +69,10 @@ Omitted axes inherit; written axes restrict. The six axes are the fields of `Gra
 
 ## Where
 
-- `core/src/authority/grant/freeze.rs`: `Place`, `Anchor`, `Selector`, `FreezeCtx::walked`.
+- `core/src/authority/grant/freeze.rs`: `WrittenPath`, `PathBase`, `Selector`, `GrantResolver::walked`.
 - `core/src/authority/grant/value.rs`: `Grant`, the typed grant value, with its `Datum`.
-- `core/src/authority/grant/resolve.rs`: `Grant::freeze`, the one freeze.
-- `core/src/shell/grant/decode.rs`: `read_grant`, `decode_capability_map`; `Shell::freeze_grant_with_env` in `core/src/shell/grant.rs`.
+- `core/src/authority/grant/resolve.rs`: `Grant::resolve`, the one freeze.
+- `core/src/shell/grant/decode.rs`: `read_grant`, `decode_capability_map`; `Shell::resolve_grant_with_env` in `core/src/shell/grant.rs`.
 - `core/src/authority/policy/lattice.rs`: `Net`, `Gpu`, `EditorVerb`, `ShellVerb`.
 - `core/src/typecheck/table/grant.rs`: the checker's `GRANT` table, its vocabularies minted from the Rust types the decoder reads.
 - SPEC §12.1 to §12.8; [[design/grant|grant]], [[design/capability-freeze|capability-freeze]].

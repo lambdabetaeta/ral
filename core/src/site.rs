@@ -4,11 +4,7 @@ include!("../../lint/site.rs");
 /// Sites that raise no card.
 #[derive(Clone, Copy)]
 pub(crate) enum Silent {
-    /// The read of git discovery's `.git` pointer file and the reciprocal
-    /// `gitdir` file it names (`freeze::ungoverned`), made at session start to
-    /// freeze policy, before any grant exists to govern it.  It raises no card:
-    /// it reads the user's working tree to decide the grant, not on a model's
-    /// request.
+    /// Read `.git` and its reciprocal `gitdir` while resolving the session grant.
     GitDiscoveryRead,
     /// The enumeration of the host's dynamic linkers: the files matching the
     /// `ld*.so*` globs under the system library directories, walked so that
@@ -34,12 +30,9 @@ pub(crate) enum Silent {
     /// probe, not the model's exec image.
     #[cfg(target_os = "linux")]
     JournalRead,
-    /// The host's `/proc/<pid>/task/*/children` lists beneath an envelope's
-    /// payload, read as its program starts for the host pids its kernel deny
-    /// lines carry.  It raises no card: ral reading its own children, not a
-    /// model's data I/O.
+    /// Read the wrapper's descendants in the host PID namespace to attribute kernel denials.
     #[cfg(target_os = "linux")]
-    EnvelopeChain,
+    WrapperDescendants,
     /// `/usr/bin/log show`, spawned to read Seatbelt denial records from the
     /// unified log for a sandbox diagnostic.  It raises no card: a
     /// diagnostic probe, not turn-time model data I/O.
@@ -62,31 +55,19 @@ pub(crate) enum Silent {
     /// Sweep inherited descriptors before the payload runs; no model I/O.
     #[cfg(target_os = "linux")]
     InheritedSweep,
-    /// ral's own pin, run as an anchor under bwrap to ask whether this host
-    /// builds an envelope at all.  A setup-time host capability probe, not a
-    /// model exec image, so it raises no card.
+    /// At boot, probe whether bwrap can start the pinned ral binary.
     #[cfg(target_os = "linux")]
     BwrapHostProbe,
-    /// Ral's own `/proc/self/cgroup`, read to re-root the envelope's cgroup
-    /// tree on the namespace's root.  It raises no card: envelope
-    /// construction, not a model's data I/O.
+    /// Read `/proc/self/cgroup` to root the wrapper's cgroup tree at the namespace root.
     #[cfg(target_os = "linux")]
     OwnCgroup,
-    /// `/dev` and `/dev/dri`, listed at each launch for the GPU's device nodes,
-    /// bwrap having no globs.  It raises no card: envelope construction, not a
-    /// model's data I/O.
+    /// Enumerate GPU device nodes for the wrapper.
     #[cfg(target_os = "linux")]
     GpuDiscovery,
-    /// The `Command` for a boot-pinned sandbox binary (the ral re-exec for
-    /// helpers and bundled tools, the bwrap envelope), built over the pin's
-    /// exec path.  It raises no card: an infrastructure spawn, not a model
-    /// exec image, which surfaces at `Prepared::run`.
+    /// Build a command for the pinned ral or bwrap executable.
     #[cfg(unix)]
     PinnedExec,
-    /// The `/proc/self/fd/<N>` magic link of a boot-pinned sandbox binary,
-    /// read to find the inode's current path for the envelope's own read-only
-    /// bind.  It raises no card: sandbox exe-pinning infrastructure, not the
-    /// model's data I/O.
+    /// Read a pinned binary's current path for its read-only bind in the wrapper.
     #[cfg(target_os = "linux")]
     PinLocate,
     /// The `Command` of the ral re-exec for helper subprocesses (the pipeline
@@ -95,19 +76,13 @@ pub(crate) enum Silent {
     /// not a model exec image, which surfaces at `Prepared::run`.
     #[cfg(unix)]
     SelfReexec,
-    /// A boot-time sandbox binary (ral itself, the bwrap envelope), opened to
-    /// pin it by descriptor, immune to on-disk swaps.  It raises no card:
-    /// sandbox exe-pinning infrastructure, not the model's data I/O.
+    /// Pin ral or bwrap by descriptor at boot so replacement cannot change the executable.
     #[cfg(target_os = "linux")]
     PinOpen,
-    /// The confined program's `Command`, built inside the trampoline once its
-    /// confinement is entered.  It raises no card: the surface card fired
-    /// before the handoff, so the exec itself raises none.
+    /// Construct the program's command after the trampoline enters confinement.
     #[cfg(unix)]
     RespawnSpawn,
-    /// The macOS trampoline's `execve` of the confined program, which
-    /// becomes it.  It raises no card: the surface card fired before the
-    /// handoff, so the exec itself raises none.
+    /// Replace the macOS trampoline with the confined program.
     #[cfg(target_os = "macos")]
     RespawnExec,
     /// A stat and an access check by name under the directory handle a walk
@@ -132,11 +107,7 @@ pub(crate) enum Silent {
     /// card: nothing a model named is touched.
     #[cfg(unix)]
     EngineAdoptExit,
-    /// The engine's exit once `engine_session` returns.  Its teardown settle
-    /// is the shutdown: it cancels the durable root and waits the worker out
-    /// before returning.  An engine's stdio is `/dev/null`, so its session
-    /// mints no `TerminalLease` and no terminal hold can exist to strand.  It
-    /// raises no card: nothing a model named is touched.
+    /// Exit after `engine_session` has cancelled the session scope and joined its worker.
     #[cfg(unix)]
     EngineSessionExit,
     /// The engine process's working directory, set when an `Attach` restores

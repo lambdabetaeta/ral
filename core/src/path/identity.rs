@@ -1,6 +1,6 @@
 //! Path identity: which spellings of a name, a path's or a command's, are
 //! one name, and how a rule holds a subject — a position containing another
-//! ([`RealPath::contains`]), and an exclusion's holds matching an access by
+//! ([`RealPath::contains`]), and an exclusion's evidence matching an access by
 //! position or by the identities its walk passed ([`Excluded::matches`]).
 //!
 //! The firmlink table lives in [`super::canon`], so the matcher and the
@@ -17,7 +17,9 @@ use strum::{IntoStaticStr, VariantArray};
 
 use super::PathRules;
 use super::canon::twins;
-use super::handle::{EntryName, Excluded, Hold, Listed, ObjectId, RealPath, Step, Trace};
+use super::handle::{
+    EntryName, Excluded, ExclusionEvidence, Listed, ObjectId, RealPath, Step, Trace,
+};
 use super::lex::{WINDOWS_EXEC_EXTENSIONS, windows_components};
 use super::site::Silent;
 use crate::site::site;
@@ -124,14 +126,14 @@ impl RealPath {
     /// `FoldedName` only under another spelling of a name.  `Within` holds
     /// this position and everything beneath it, `Exact` this position alone.
     fn matched_by(&self, path: &Path, depth: Depth) -> Option<MatchedBy> {
-        let holds = |identity| {
+        let matches = |identity| {
             path_within(path, self.as_path(), identity)
                 && (depth == Depth::Within || path_within(self.as_path(), path, identity))
         };
-        if holds(Identity::Stored) {
+        if matches(Identity::Stored) {
             Some(MatchedBy::Name)
         } else {
-            holds(Identity::Collision).then_some(MatchedBy::FoldedName)
+            matches(Identity::Collision).then_some(MatchedBy::FoldedName)
         }
     }
 }
@@ -177,8 +179,8 @@ fn names_fit(rule: &[&EntryName], access: &[&EntryName], depth: Depth) -> bool {
     long_enough && rule.iter().zip(access).all(|(r, a)| key(r) == key(a))
 }
 
-impl Hold {
-    /// How this hold covers `subject`: by position, else by identity.  For
+impl ExclusionEvidence {
+    /// A position match takes precedence over an identity match. For
     /// each step `k` of the rule and each object `j` the access passed (the
     /// root counted) with the same identity, the rule's names past `k` fit
     /// the access's past `j`.  The rule's root is never matched: every walk
@@ -203,15 +205,15 @@ impl Hold {
 }
 
 impl Excluded {
-    /// Whether this exclusion covers `subject`, by either of its holds: the
-    /// least [`MatchedBy`] of the two.  `Within`: the subject at or beneath
+    /// The least [`MatchedBy`] across the exclusion's evidence.
+    /// `Within`: the subject at or beneath
     /// the rule; `Exact`: the rule's position itself, or the identity reading
     /// with the rule's remaining names matching the whole rest of the
     /// subject's.  A `Position` is read positionally alone; `Everywhere` is
     /// excluded by nothing.
     pub(crate) fn matches(&self, subject: Subject<'_>, depth: Depth) -> Option<MatchedBy> {
-        self.holds()
-            .filter_map(|hold| hold.matches(subject, depth))
+        self.evidence()
+            .filter_map(|evidence| evidence.matches(subject, depth))
             .min()
     }
 }

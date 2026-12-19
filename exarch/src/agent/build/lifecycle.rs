@@ -10,10 +10,10 @@ use crate::agent::{
 use crate::bus::Emitter;
 use crate::record::Forensic;
 use ral_core::authority::policy::GrantStack;
-use ral_core::carrier::Severed;
+use ral_core::carrier::Disconnect;
 use ral_core::error::Error;
 use ral_core::path::{CwdPath, EnginePath};
-use ral_core::protocol::Origin;
+use ral_core::protocol::{FreshSession, Origin};
 use ral_core::sync::LockExt;
 use std::mem;
 use std::sync::Arc;
@@ -24,20 +24,20 @@ impl Agent {
     pub(in crate::agent) fn lose(&mut self, loss: Loss) {
         let displaced = mem::replace(&mut self.state, EngineState::Replacing);
         self.retire(displaced);
-        if let Loss::Severed(cause) = &loss {
-            self.record_severed(cause);
+        if let Loss::Disconnected(cause) = &loss {
+            self.record_disconnect(cause);
         }
         self.state = EngineState::Lost(loss);
         self.handle.end();
     }
 
     /// Record the engine's death, and tell its location.
-    pub(in crate::agent) fn record_severed(&self, cause: &Severed) {
+    pub(in crate::agent) fn record_disconnect(&self, cause: &Disconnect) {
         self.fleet
             .launch
             .location
             .lost(&EngineLost::running(cause, self.run_dir()));
-        self.recorder().emit_or_end(Forensic::EngineSevered {
+        self.recorder().emit_or_end(Forensic::EngineDisconnected {
             cause: cause.clone(),
         });
     }
@@ -90,21 +90,21 @@ impl Agent {
         self.mailbox.clear_gone();
     }
 
-    /// Replace a severed engine in place; transcript, helpers, pins and
+    /// Replace a disconnected engine in place; transcript, helpers, pins and
     /// schedules stand.
     ///
     /// # Errors
-    /// The severance, where the agent has ended instead.
-    pub(crate) fn replace_engine(&mut self, cause: Severed) -> Result<(), Severed> {
+    /// The disconnect cause, where the agent has ended instead.
+    pub(crate) fn replace_engine(&mut self, cause: Disconnect) -> Result<(), Disconnect> {
         let EngineState::Live { .. } = self.state else {
             return Err(cause);
         };
         let Some(fresh) = self.successor(&cause) else {
-            self.lose(Loss::Severed(cause.clone()));
+            self.lose(Loss::Disconnected(cause.clone()));
             return Err(cause);
         };
         if self
-            .swap_engine(fresh, Loss::Severed(cause.clone()))
+            .swap_engine(fresh, Loss::Disconnected(cause.clone()))
             .is_err()
         {
             return Err(cause);
@@ -113,9 +113,9 @@ impl Agent {
         Ok(())
     }
 
-    /// A booted successor to an engine severed by `cause`, its replacement
+    /// A booted successor to an engine disconnected by `cause`, its replacement
     /// recorded first; `None` where the agent must end instead.
-    fn successor(&self, cause: &Severed) -> Option<Engine> {
+    fn successor(&self, cause: &Disconnect) -> Option<Engine> {
         if self.losses >= MAX_CONSECUTIVE_LOSSES {
             return None;
         }
@@ -142,11 +142,11 @@ impl Agent {
         }
     }
 
-    /// The launch recipe under this agent's recorded grants: what replaces
+    /// The launch session under this agent's recorded grants: what replaces
     /// its engine.
     fn replacement(&self) -> Origin {
-        Origin::Recipe(ral_core::protocol::Recipe {
-            under: self.body.log.grants().clone(),
+        Origin::Fresh(FreshSession {
+            recorded: self.body.log.grants().clone(),
             console: self.owns_console(),
             ..self.fleet.launch.recipe().engine
         })
@@ -204,19 +204,17 @@ impl Agent {
         }
         let Recipe {
             template: launched,
-            engine: mut recipe,
+            engine: mut session,
         } = launch.recipe();
-        recipe.grants = grants;
+        session.ceiling = grants;
         if let Some(cwd) = cwd {
-            recipe.cwd = EnginePath::Host(cwd.into_inner());
+            session.cwd = EnginePath::Host(cwd.into_inner());
         }
         let template = template.map_or(launched, Arc::from);
-        let fresh = match launch
-            .location
-            .make(Origin::Recipe(ral_core::protocol::Recipe {
-                console: self.owns_console(),
-                ..recipe.clone()
-            })) {
+        let fresh = match launch.location.make(Origin::Fresh(FreshSession {
+            console: self.owns_console(),
+            ..session.clone()
+        })) {
             Ok(fresh) => fresh,
             Err(unbooted) => {
                 return RebindOutcome::Failed(format!(
@@ -254,7 +252,7 @@ impl Agent {
         }
         *launch.recipe.lock_ignore_poison() = Recipe {
             template,
-            engine: recipe,
+            engine: session,
         };
         RebindOutcome::Rebound
     }

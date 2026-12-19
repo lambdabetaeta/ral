@@ -1,8 +1,8 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [Session::admit, Domain, Admission, Domain::adopt, Domain::abandon, News, Drains::hand_off, amend, enclosing, LaunchFailure::DetachInDomain, TEARDOWN_GRACE, session_cgroup]
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
+anchors: [Session::admit, Domain, Admission, Domain::adopt, Domain::abandon, CgroupNotice, Drains::hand_off, amend, enclosing, LaunchFailure::DetachInDomain, TEARDOWN_GRACE, session_cgroup]
 ---
 
 # A command's remnants belong to its session
@@ -33,7 +33,7 @@ anchors: [Session::admit, Domain, Admission, Domain::adopt, Domain::abandon, New
 
   The primary's exit status stays the command's outcome; adoption is not a failure.
 - **Output at adoption.** Once the primary has exited, every byte it wrote is in its pipes, so each drain delivers exactly what its pipe holds and then discards to end of file holding no sink (`Drains::hand_off`). The capture stays deterministic, nothing waits, and a remnant logging to an inherited stdout gets no `EPIPE`.
-- **Report.** Adoptions queue on the session as `News`; each run's ready boundary writes them to that run's stderr, outside any capture, naming at most three processes, then one hint:
+- **Report.** Adoptions queue on the session as `CgroupNotice`; each run's ready boundary writes them to that run's stderr, outside any capture, naming at most three processes, then one hint:
 
   ```text
   ral: `tmux new -d -s build` left 1 process running: tmux (4711). The session adopted it; it is killed when the session ends.
@@ -41,7 +41,7 @@ anchors: [Session::admit, Domain, Admission, Domain::adopt, Domain::abandon, New
   ```
 
 - **`detach` inside a domain is refused** before anything is prepared (`LaunchFailure::DetachInDomain`): the kernel would contain it anyway, and the refusal keeps the message honest.
-- **Residency.** Remnants are session-bound residents of the processes kind ([[design/residency|residency]]), probed by `pids.current` and listed as `RemnantRow`s in exarch's `/resources`. They carry no capability: no verb lists or kills them.
+- **Residency.** Remnants are session-bound residents of the processes kind ([[design/residency|residency]]), probed by `pids.current` and listed as `RetainedCgroupRow`s in exarch's `/resources`. They carry no capability: no verb lists or kills them.
 - **Failure.** A failed domain step, or a kill still populated after the grace, is `LaunchFailure::Domain`. Settlement amends the ending with it (`amend`): it displaces `Ok`, or the program's own error, kept as context; it never displaces an exit or a stop, and then reaches the session's news instead.
 
 ## Rejected
@@ -61,10 +61,10 @@ anchors: [Session::admit, Domain, Admission, Domain::adopt, Domain::abandon, New
 
 ## Where
 
-- `core/src/process/domain.rs`, `core/src/process/domain/linux.rs`: `Session`, `Domain`, `Admission`, `News`, the remnant ledger, `enclosing`.
+- `core/src/process/domain.rs`, `core/src/process/domain/linux.rs`: `Session`, `Domain`, `Admission`, `CgroupNotice`, the remnant ledger, `enclosing`.
 - `core/src/process/jail.rs`, `core/src/process/jail/linux.rs`: `GuestJail` and the detached leaf.
 - `Drains::hand_off`: `core/src/io/child.rs`. Settlement (`drained`, `disposed`, `amend`, `kill_live`): `core/src/shell/exec/pipeline/collect.rs`.
-- The report: `core/src/shell/run/news.rs`. The probe: `Probe::Remnants`, `RemnantRow`, `exarch/src/agent/resources.rs`.
+- The report: `core/src/shell/run/news.rs`. The probe: `Probe::RetainedCgroups`, `RetainedCgroupRow`, `exarch/src/agent/resources.rs`.
 - The refusal: `core/src/shell/exec/command/detach.rs`.
 - Init's side: `session_cgroup` and `DETACHED_CGROUP` (`guest-abi/src/layout.rs`), `Cgroup` (`ral-guest/src/cgroup.rs`), `Fleet` (`ral-guest/src/init/fleet.rs`).
 - See also [[design/exec|exec]], [[internals/pipeline-execution|pipeline-execution]], [[internals/output-capture-and-detachment|output-capture-and-detachment]], [[decisions/260727_detach-under-a-grant|detach-under-a-grant]], [[related/process-lifetime-domains|process-lifetime-domains]], `docs/SPEC.md` §11.1, §11.5, §12.11.

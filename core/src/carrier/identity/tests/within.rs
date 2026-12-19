@@ -1,6 +1,6 @@
 use super::*;
 use crate::carrier::testkit::{BARE, boot_at};
-use crate::process::{CancelCause, DurableRoot, RootCause};
+use crate::process::{CancelCause, RootCause, SessionScope};
 use crate::source::SourceOrigin;
 use crate::test_helper::eventually;
 use std::time::Duration;
@@ -33,7 +33,7 @@ fn sleep(transport: &IdentityTransport, within: &Scope) -> Report {
 fn cancelling_within_interrupts_an_in_flight_identity_dispatch() {
     let dir = tempfile::tempdir().unwrap();
     let transport = at(dir.path());
-    let within = DurableRoot::default().child();
+    let within = SessionScope::default().child();
 
     let report = std::thread::scope(|threads| {
         let running = threads.spawn(|| sleep(&transport, &within));
@@ -74,7 +74,7 @@ fn terminate_reaches_a_foreign_scope_before_open_and_mid_run() {
     for before_open in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         let transport = at(dir.path());
-        let within = DurableRoot::default().child();
+        let within = SessionScope::default().child();
         if before_open {
             transport.control().end(RootCause::Terminated);
         }

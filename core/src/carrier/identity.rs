@@ -1,16 +1,15 @@
-//! The in-process carrier: an [`Engine`] behind the session lock, run on the
-//! calling thread, its rails calling the `Host` directly.
+//! The in-process carrier runs an [`Engine`] on the caller's thread.
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::mpsc;
 
 use super::{
-    ControlRoute, ControlSender, DispatchLoss, Ends, EventReceiver, Host, ProbeError, Severed,
-    Transport, forbid_reentry,
+    ClientEndpoint, ControlRoute, ControlSender, Disconnect, DispatchLoss, EventReceiver, Host,
+    ProbeError, Transport, forbid_reentry,
 };
 use crate::data::FOValue;
-use crate::engine::{Engine, EngineInstaller, Scopes, surface};
+use crate::engine::{Engine, EngineDefinition, Scopes, surface};
 use crate::error::Error;
 use crate::fact::Probe;
 use crate::process::Scope;
@@ -20,8 +19,7 @@ use crate::shell::run::RunRequest;
 use crate::shell::runtime::Runtime;
 use crate::sync::LockExt as _;
 
-/// The in-process carrier: an [`Engine`] behind the session lock, run on the
-/// calling thread, its rails calling the `Host` directly.
+/// An in-process [`Engine`] whose dispatches run under the session lock.
 pub struct IdentityTransport {
     /// The session lock. A run that unwinds drops its guard mid-mutation;
     /// `lock_ignore_poison` means it never wedges the next run.
@@ -30,19 +28,22 @@ pub struct IdentityTransport {
     /// dispatch still waiting to take it.
     scopes: Arc<Scopes>,
     event_tx: mpsc::Sender<(DispatchId, Event)>,
-    ends: Ends,
+    endpoint: ClientEndpoint,
 }
 
 impl IdentityTransport {
     /// Boot an engine from `attach`, in this process.
     ///
     /// # Errors
-    /// [`Severed::Refused`], in the refusing step's own words — the verdict
+    /// [`Disconnect::Refused`], in the refusing step's own words — the verdict
     /// `WireTransport::await_attached` gives.
-    pub fn boot(installers: &'static [EngineInstaller], attach: &Attach) -> Result<Self, Severed> {
-        Engine::boot(installers, attach)
+    pub fn boot(
+        definitions: &'static [EngineDefinition],
+        attach: &Attach,
+    ) -> Result<Self, Disconnect> {
+        Engine::boot(definitions, attach)
             .map(Self::over)
-            .map_err(|refused| Severed::Refused(WireError::of(&refused)))
+            .map_err(|refused| Disconnect::Refused(WireError::of(&refused)))
     }
 
     /// Make `origin`'s engine on `runtime`, in this process.
@@ -51,10 +52,10 @@ impl IdentityTransport {
     /// As [`Engine::make`].
     pub fn make(
         runtime: Arc<Runtime>,
-        installer: &EngineInstaller,
+        definition: &EngineDefinition,
         origin: &Origin,
     ) -> Result<Self, Error> {
-        Engine::make(runtime, installer, origin).map(Self::over)
+        Engine::make(runtime, definition, origin).map(Self::over)
     }
 
     fn over(engine: Engine) -> Self {
@@ -65,12 +66,11 @@ impl IdentityTransport {
             scopes,
             engine: std::sync::Mutex::new(engine),
             event_tx,
-            ends: Ends::new(control, EventReceiver::new(event_rx), Arc::default()),
+            endpoint: ClientEndpoint::new(control, EventReceiver::new(event_rx), Arc::default()),
         }
     }
 
-    /// End the root with `Cancelled`, its host's own teardown, wipe the roster
-    /// under the session lock, and count surviving worker threads; idempotent.
+    /// Cancel the session scope and drain its worker registry.
     ///
     /// # Errors
     /// How many worker threads outlived the grace period.
@@ -90,19 +90,15 @@ impl IdentityTransport {
     }
 }
 
-/// The identity transport's enquiry desk: a direct, same-thread wrapper
-/// around the host's `Host`, installed onto each dispatch's `RunRequest`.
-///
-/// Draining `events` before `host.enquire` is what keeps a handler from
-/// running ahead of the run's own surface output.
-struct IdentityDesk {
+/// Drain earlier surface events before answering a host enquiry.
+struct IdentityEnquiries {
     host: Arc<dyn Host>,
     events: Arc<EventReceiver>,
 }
 
-impl crate::shell::runtime::EnquiryDesk for IdentityDesk {
+impl crate::shell::runtime::EnquiryHandler for IdentityEnquiries {
     /// `_scope` goes unpolled:
-    /// [`EnquiryDesk::enquire`](crate::shell::runtime::EnquiryDesk::enquire)
+    /// [`EnquiryHandler::enquire`](crate::shell::runtime::EnquiryHandler::enquire)
     /// is contractually blocking and short, so a `Host` answers at once and
     /// leaves nothing here to park on.
     fn enquire(
@@ -127,8 +123,8 @@ impl crate::shell::runtime::EnquiryDesk for IdentityDesk {
 }
 
 impl Transport for IdentityTransport {
-    fn ends(&self) -> &Ends {
-        &self.ends
+    fn endpoint(&self) -> &ClientEndpoint {
+        &self.endpoint
     }
 
     fn dispatch(
@@ -138,7 +134,7 @@ impl Transport for IdentityTransport {
         host: &Arc<dyn Host>,
         within: Option<&Scope>,
     ) -> Result<(), DispatchLoss> {
-        if let Some(cause) = self.severed() {
+        if let Some(cause) = self.disconnect_cause() {
             return Err(DispatchLoss::NotSent(cause));
         }
         let scope = self.scopes.open(id, within);
@@ -148,13 +144,15 @@ impl Transport for IdentityTransport {
             surface: Some(surface(
                 id,
                 Arc::new(move |id, event| {
-                    events.send((id, event)).map_err(|_| WriteError::Severed)
+                    events
+                        .send((id, event))
+                        .map_err(|_| WriteError::Disconnected)
                 }),
             )),
-            deferred: self.ends.deferred_sink.lock_ignore_poison().clone(),
-            desk: Some(Arc::new(IdentityDesk {
+            deferred: self.endpoint.deferred_sink.lock_ignore_poison().clone(),
+            enquiry: Some(Arc::new(IdentityEnquiries {
                 host: host.clone(),
-                events: self.ends.events.clone(),
+                events: self.endpoint.events.clone(),
             })),
         };
         let report = self.engine.lock_ignore_poison().run(request, &scope);
@@ -164,8 +162,8 @@ impl Transport for IdentityTransport {
 
     fn probe(&self, probe: &Probe) -> Result<FOValue, ProbeError> {
         forbid_reentry(self);
-        if let Some(cause) = self.severed() {
-            return Err(ProbeError::Severed(cause));
+        if let Some(cause) = self.disconnect_cause() {
+            return Err(ProbeError::Disconnected(cause));
         }
         Ok(self.engine.lock_ignore_poison().probe(probe))
     }

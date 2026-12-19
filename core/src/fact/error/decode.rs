@@ -708,7 +708,7 @@ mod tests {
     use super::*;
     use crate::data::FOValue;
     use crate::data::datum::{Datum, tag};
-    use crate::fact::DataStep;
+    use crate::fact::Projection;
 
     fn check_projection(cause: &DecodeCause, expected: &FOValue, description: &str) {
         assert_eq!(&cause.clone().encode(), expected);
@@ -870,9 +870,9 @@ mod tests {
     #[test]
     fn decode_and_encode_paths_prepend_outer_context() {
         let path = vec![
-            DataStep::Field("outer".into()),
-            DataStep::Index(Count::from_u64(3)),
-            DataStep::Payload("inner".into()),
+            Projection::Field("outer".into()),
+            Projection::Index(Count::from_u64(3)),
+            Projection::Payload("inner".into()),
         ];
         let decode = DecodeFailure::new(DecodeCause::host(&crate::fact::TestCause::Plain(
             "bad".into(),
@@ -920,7 +920,7 @@ mod tests {
     fn malformed_decode_failure_is_an_ordinary_failure() {
         let malformed = crate::data::datum::tag("shape", None);
         let failure = DecodeCause::decode(&malformed).unwrap_err();
-        assert_eq!(failure.path, vec![DataStep::Payload("shape".into())]);
+        assert_eq!(failure.path, vec![Projection::Payload("shape".into())]);
         assert!(matches!(*failure.cause, DecodeCause::Shape { .. }));
     }
 

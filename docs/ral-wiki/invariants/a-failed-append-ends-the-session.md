@@ -10,7 +10,7 @@
 
 ## Where
 
-- `Log::fail`, `Log::sync_failed` and `Log::check_available` latch into one `Fatal<Unavailable>`; `Log::append` returns the standing cause before it seals the line (`exarch/src/record/log.rs`). `Fatal::latch` keeps the first cause and cancels the bound life (`core/src/process/fatal.rs`).
+- `Log::fail`, `Log::sync_failed` and `Log::check_available` latch into one `FirstFailure<Unavailable>`; `Log::append` returns the standing cause before it seals the line (`exarch/src/record/log.rs`). `FirstFailure::latch` keeps the first cause and cancels the bound life (`core/src/process/first_failure.rs`).
 - Tests: `log_encoding_failure_is_typed_latched_and_never_appended_or_published`, `poison_is_latched_unless_a_failure_came_first` (`exarch/src/record/log/tests.rs`); `a_failed_writer_preserves_its_commits_until_explicit_resume`, `a_failure_ends_the_life_bound_to_its_writer` (`exarch/src/record/seam/tests.rs`).
 
 ## See also

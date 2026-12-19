@@ -1,5 +1,4 @@
-//! Pipeline resolve: freeze each stage's launch decision.  No process is
-//! created and no pipe opened; launch reads everything this phase produces.
+//! Choose how to launch each stage before opening the pipes.
 
 use super::super::command::{Command, Request};
 use super::super::resolve::Resolution;
@@ -7,11 +6,8 @@ use crate::ir::{Comp, CompKind};
 use crate::shell::runtime::{Break, Env, Settled, Shell, Value};
 use std::sync::Arc;
 
-/// One stage's launch decision, frozen here and read by launch rather than
-/// re-derived.  Argv is evaluated only on the `Direct` path: a `Thread` stage
-/// re-evaluates its own inside the thread, so doing it here too would run
-/// effectful arguments twice.  Args stay `Value`s so launch-time
-/// `command::check_argv` applies the same shape rejection single-command exec does.
+/// `Direct` evaluates argv here; `Thread` evaluates it on the stage thread.
+/// Both leave argument validation to `Command::prepare`.
 #[derive(Debug)]
 pub(super) enum StageLaunch {
     Direct {
@@ -44,7 +40,6 @@ fn resolve_launch(stage: &Comp, env: &Env, shell: &Shell) -> Settled<StageLaunch
     })
 }
 
-/// Resolve phase: freeze every stage's launch path.
 pub(super) fn resolve_pipeline(
     stages: &[Arc<Comp>],
     env: &Env,

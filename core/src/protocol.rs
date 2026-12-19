@@ -33,7 +33,7 @@ mod tests;
 /// Checked at every `Attach`; a mismatch refuses even development media.
 ///
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
-pub const PROTOCOL_VERSION: u32 = 61;
+pub const PROTOCOL_VERSION: u32 = 62;
 
 // ── Wire policies & identity ──────────────────────────────────────────
 
@@ -81,11 +81,11 @@ impl Datum for Marshalled {
 /// Narrowings recorded above a session's launch ceiling, opaque until opened on
 /// the enforcing engine.
 ///
-/// The stack's own first-order encoding: an empty stack seals to the default.
+/// An empty stack encodes as the default.
 #[derive(Clone, Debug, PartialEq)]
-pub struct SealedGrants(pub(crate) FOValue);
+pub struct RecordedGrants(pub(crate) FOValue);
 
-impl Datum for SealedGrants {
+impl Datum for RecordedGrants {
     fn encode(self) -> FOValue {
         self.0.encode()
     }
@@ -95,13 +95,13 @@ impl Datum for SealedGrants {
     }
 }
 
-impl Default for SealedGrants {
+impl Default for RecordedGrants {
     fn default() -> Self {
         Self::seal(&GrantStack::default())
     }
 }
 
-impl SealedGrants {
+impl RecordedGrants {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
@@ -116,7 +116,7 @@ impl SealedGrants {
     ///
     /// # Errors
     /// [`ProtocolFailure::Decode`] under [`ProtocolData::RecordedGrants`] when
-    /// the seal is malformed or names another host's paths.
+    /// the recorded grants are malformed or name another host's paths.
     pub fn open(&self) -> Result<GrantStack, Error> {
         GrantStack::decode(&self.0).map_err(|cause| {
             Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
@@ -144,9 +144,7 @@ impl Datum for DispatchId {
     }
 }
 
-/// Correlation token for one outstanding enquiry, minted by the wire engine's
-/// desk. The identity transport, whose enquiry is a direct call, never needs
-/// one.
+/// Correlation token for one outstanding wire enquiry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EnquiryId(pub u64);
 
@@ -165,8 +163,7 @@ impl Datum for EnquiryId {
 /// One frame that crosses the engine protocol in either direction.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Frame {
-    /// The only legal first frame: an engine speaks no shell until told a
-    /// version and an installer.
+    /// The first frame must name a protocol version and an engine definition.
     Attach(Attach),
     /// Front-end → engine: close the session after teardown; answered by `Ended`.
     Detach,
@@ -187,9 +184,7 @@ pub enum Frame {
     /// Front-end → engine. Out-of-band: deliverable while a Dispatch is
     /// outstanding.
     Control(Control),
-    /// Front-end → engine: the dual of `Event::Enquiry`, correlated by the
-    /// enquiry alone — `Parks::fill` keys its slots by `EnquiryId`, and the
-    /// dispatch it belongs to is implicit in which enquiry is outstanding.
+    /// Front-end → engine: the answer to `Event::Enquiry`, keyed by its session-wide id.
     Answer {
         id: EnquiryId,
         answer: Result<FOValue, WireError>,
@@ -254,105 +249,95 @@ record!(Attach {
 pub struct EngineSpec {
     /// Checked against `PROTOCOL_VERSION`; a mismatch refuses the attach.
     pub proto_version: u32,
-    /// Tag naming the boot recipe the engine applies once attached —
-    /// `"repl"`, `"exarch-agent"`. Each front-end binary re-execs *itself*
-    /// with `--engine` and resolves the tag against its own compiled-in
-    /// `EngineInstaller` table, so only the tag crosses, never the functions
-    /// it names.
-    pub installer: String,
+    /// Tag of an `EngineDefinition` compiled into the engine binary,
+    /// e.g. `"repl"` or `"exarch-agent"`.
+    pub definition: String,
     pub terminal: crate::io::terminal::TerminalState,
     /// The engine's `HOME`, on the machine it runs on.
     pub home: EnginePath,
 }
 record!(EngineSpec {
     proto_version: "proto-version",
-    installer: "installer",
+    definition: "definition",
     terminal: "terminal",
     home: "home",
 });
 
-/// How the engine's session comes to be: from a recipe, or as a child from its
-/// marshalled parent. A child's cwd and env are marshalled, so nothing else is
-/// named.
+/// Start a fresh session or derive a child from its marshalled parent.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Origin {
-    Recipe(Recipe),
-    /// A child's parent, marshalled.
+    Fresh(FreshSession),
     Child(Marshalled),
 }
-variant!(Origin { Recipe(Recipe): "recipe", Child(Marshalled): "child" });
+variant!(Origin { Fresh(FreshSession): "fresh", Child(Marshalled): "child" });
 
-/// What a recipe-booted session starts from.
+/// What a fresh session starts from.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Recipe {
+pub struct FreshSession {
     /// The session's logical cwd, on the machine the engine runs on.
     pub cwd: EnginePath,
-    /// Launch ceiling layers the engine pushes once its recipe has run, oldest
-    /// first, as permanent session layers: resolved on the engine's host, so
-    /// they mean nothing on another. Empty for none.
-    pub grants: GrantStack,
-    /// Recorded narrowings pushed above the launch ceiling in a prior engine of
-    /// this session, met independently after the launch ceiling is installed.
-    pub under: SealedGrants,
+    /// Launch ceiling layers, resolved on the engine's host, installed oldest
+    /// first after host boot.
+    pub ceiling: GrantStack,
+    /// Narrowings from a prior engine of this session, met independently after
+    /// the launch ceiling is installed.
+    pub recorded: RecordedGrants,
     /// Per-session variables the host seeds into the engine's environment.
     pub env: EnvVars,
-    /// The installer's own settings: its recipe decodes them, and refuses
-    /// ill-shaped ones in its own words. Core never reads them.
-    pub config: FOValue,
+    /// Settings decoded by the engine definition's boot function.
+    pub host_config: FOValue,
     /// Whether this session owns the console (inherited stdin, hooks, and any
     /// startup foreground terminal lease).
     pub console: bool,
 }
-record!(Recipe {
+record!(FreshSession {
     cwd: "cwd",
-    grants: "grants",
-    under: "under",
+    ceiling: "ceiling",
+    recorded: "recorded",
     env: "env",
-    config: "config",
+    host_config: "host-config",
     console: "console",
 });
 
 impl EngineSpec {
     /// A spec at this build's protocol version, on the default terminal.
-    pub fn new(installer: impl Into<String>, home: EnginePath) -> Self {
+    pub fn new(definition: impl Into<String>, home: EnginePath) -> Self {
         Self {
             proto_version: PROTOCOL_VERSION,
-            installer: installer.into(),
+            definition: definition.into(),
             terminal: crate::io::terminal::TerminalState::default(),
             home,
         }
     }
 }
 
-impl Recipe {
-    /// A console-owning recipe at `cwd`, seeding no variables and configuring
-    /// nothing.
+impl FreshSession {
+    /// A console-owning session at `cwd` with default settings.
     pub fn new(cwd: EnginePath) -> Self {
         Self {
             cwd,
-            grants: GrantStack::default(),
-            under: SealedGrants::default(),
+            ceiling: GrantStack::default(),
+            recorded: RecordedGrants::default(),
             env: EnvVars::new(),
-            config: FOValue::Unit,
+            host_config: FOValue::Unit,
             console: true,
         }
     }
 }
 
 impl Attach {
-    /// A recipe attach, seeding no variables and configuring nothing.
-    pub fn new(installer: impl Into<String>, cwd: EnginePath, home: EnginePath) -> Self {
+    /// Attach a fresh session with default settings.
+    pub fn new(definition: impl Into<String>, cwd: EnginePath, home: EnginePath) -> Self {
         Self {
-            engine: EngineSpec::new(installer, home),
-            origin: Origin::Recipe(Recipe::new(cwd)),
+            engine: EngineSpec::new(definition, home),
+            origin: Origin::Fresh(FreshSession::new(cwd)),
         }
     }
 
-    /// A recipe attach: `engine`, then the session it starts from.
-    pub fn recipe(engine: EngineSpec, recipe: Recipe) -> Self {
+    pub fn fresh(engine: EngineSpec, session: FreshSession) -> Self {
         Self {
             engine,
-            origin: Origin::Recipe(recipe),
+            origin: Origin::Fresh(session),
         }
     }
 }
@@ -471,9 +456,8 @@ pub enum Event {
     /// A live surface value from the foreground run, ordered before this
     /// dispatch's Report.
     Surface(FOValue),
-    /// One enquiry the running dispatch raised on its host desk, ordered
-    /// before this dispatch's Report and answered by a `Frame::Answer`
-    /// carrying the same `EnquiryId`.
+    /// A host enquiry, ordered before this dispatch's report and answered
+    /// by `Frame::Answer` with the same `EnquiryId`.
     Enquiry { id: EnquiryId, request: FOValue },
     /// The answer to a [`Frame::Probe`]: the reading, or its typed refusal.
     /// Its own event, not a run that ended: a probe has no ending, status
@@ -493,7 +477,7 @@ variant!(Event {
 /// teardown acknowledgment, and a worker's batch.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
-    /// The engine booted the installer `Attach` named and takes dispatches.
+    /// The engine accepted `Attach` and can take dispatches.
     Attached,
     /// The engine refuses to attach, in its own words, and exits.
     Refused(WireError),
@@ -510,9 +494,8 @@ variant!(SessionEvent {
     DeferredSurface(Vec<FOValue>): "deferred-surface",
 });
 
-/// A refusal's portable reason and ordered report facts, without host provenance.
-/// Both carriers normalize through this envelope; the enquiring operation
-/// claims its own engine-side provenance.
+/// A refusal's portable reason and ordered report facts. An enquiring
+/// operation adds its own engine-side provenance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WireError {
     pub reason: Reason,
@@ -561,8 +544,7 @@ pub enum Control {
         dispatch: DispatchId,
         cause: CancelCause,
     },
-    /// Cancel the session's durable root with its cause: every run and
-    /// every worker, for good.
+    /// Cancel the session scope: every run and every worker.
     End(RootCause),
 }
 variant!(Control {

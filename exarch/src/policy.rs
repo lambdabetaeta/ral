@@ -1,25 +1,21 @@
 //! Capability composition for exarch.
 //!
 //! ```text
-//!   ceiling = base ◁ extend?
+//!   ceiling = profile ◁ extend?
 //!   stack   = [ceiling, restrict₁, restrict₂, ..., deny(restricts)?, deny(credentials)?, self?]
 //! ```
 //!
-//! One optional extension shapes the ceiling, in its own layer; every other
-//! composition is the [`GrantStack`] itself — each `--restrict` file, and
-//! each deny carve-out, is pushed as its own layer rather than folded ahead
-//! of time, so the stack's own per-check fold is the one meet that ever
-//! runs.  Composition is explicit — nothing is auto-loaded.
+//! The optional extension widens the ceiling. Restrictions and exclusions are separate layers.
 
-mod base;
 mod load;
+mod profile;
 
 use crate::failure::{ExarchFailure, PolicyFailure};
-use base::resolve_base;
-pub(crate) use base::spawn_bases;
-pub use base::{Base, base_value, parse_base};
-use load::{absolute_in, load_capabilities_ral, load_fragment_ral};
-use ral_core::authority::grant::freeze::{FreezeCtx, Place, host_absolute};
+use load::{absolute_in, load_capabilities_ral, load_extension_ral};
+use profile::resolve;
+pub(crate) use profile::spawn_profiles;
+pub use profile::{Profile, parse_profile, profile_grant};
+use ral_core::authority::grant::freeze::{GrantResolver, WrittenPath, host_absolute};
 use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
 use ral_core::authority::policy::{GrantStack, Resolved, ShellVerb};
 use ral_core::environ::EnvVars;
@@ -33,39 +29,26 @@ use std::path::{Path, PathBuf};
 /// Compose a session's effective [`GrantStack`], with the restrict files'
 /// absolute paths.
 ///
-/// `base_name` selects a bake-in profile from `base`.  Every profile freezes
-/// against the session's `HOME`, working directory and `scratch` (the spelling
-/// of the directory the host made for the session before any policy froze) as
-/// it loads, so the extension and every layer push run on already-resolved
-/// bundles.  Wherever
-/// some layer's `fs` restricts, each restrict file's own path joins a deny
-/// layer, putting the bytes that shape the agent's permissions beyond its
-/// reach; the extend file does not, since extending authority is a
-/// trust-source concern rather than a containment one.  On the same
-/// footing the stack denies
-/// [`provider::credential_files`](crate::provider::credential_files) in
-/// its own layer.  Last, wherever some layer's exec restricts, a layer
-/// excludes exarch's own binary from exec, so the agent cannot start exarch.
-/// `own` supplies the binary's boot-pinned path when exec is restricted.
-/// A session whose fs and exec are unrestricted gets no exclusion, so
-/// `dangerous` is ambient authority and needs no OS sandbox.
+/// Grants resolve against the session's home, working directory and scratch directory.
+/// A filesystem restriction excludes restrict files and credentials; an exec restriction
+/// excludes the boot-pinned binary at `own`.
 ///
 /// # Errors
-/// Unknown `base_name`, a profile that fails to load, or an exarch binary
+/// Unknown `profile_name`, a profile that fails to load, or an exarch binary
 /// that cannot be named.
 pub fn for_invocation(
     cwd: &CwdPath,
     scratch: &str,
-    base_name: &str,
+    profile_name: &str,
     extension: Option<&Path>,
     restrict_files: &[PathBuf],
     own: Option<&Path>,
 ) -> Result<Invocation, LoadError> {
-    let ctx = FreezeCtx::at(EnvVars::new(), cwd.clone()).with_scratch(Some(scratch));
+    let resolver = GrantResolver::at(EnvVars::new(), cwd.clone()).with_scratch(Some(scratch));
     let credentials = crate::provider::credential_files();
     compose(
-        &ctx,
-        base_name,
+        &resolver,
+        profile_name,
         extension,
         restrict_files,
         &credentials,
@@ -73,32 +56,29 @@ pub fn for_invocation(
     )
 }
 
-/// [`for_invocation`] against `ctx`, carving out `credentials`.
+/// [`for_invocation`] against `resolver`, carving out `credentials`.
 fn compose(
-    ctx: &FreezeCtx,
-    base_name: &str,
+    resolver: &GrantResolver,
+    profile_name: &str,
     extension: Option<&Path>,
     restrict_files: &[PathBuf],
     credentials: &[PathBuf],
     own: Option<&Path>,
 ) -> Result<Invocation, LoadError> {
-    let cwd = ctx.cwd();
-    // The loader evaluates ral source, so it needs a Shell.  This one is
-    // scaffolding: the caller builds the session's real shell separately, from
-    // the frozen GrantStack returned here.
+    let cwd = resolver.cwd();
     let mut load_shell = ral_core::HostSurface::default()
         .shell(TerminalState::default(), cwd.clone())
         .map_err(|e| e.with_context("the capability loader cannot start"))?;
 
-    let mut ceiling: Grant<Resolved> = resolve_base(parse_base(base_name)?, ctx)?;
+    let mut ceiling: Grant<Resolved> = resolve(parse_profile(profile_name)?, resolver)?;
     if let Some(path) = extension {
         let abs = absolute_in(cwd, path);
-        ceiling = ceiling.extend(load_fragment_ral(
+        ceiling = ceiling.extend(load_extension_ral(
             &ral_core::shell::runtime::Mooring::adrift(),
             &mut load_shell,
             &abs,
             "--extend",
-            ctx,
+            resolver,
         )?);
     }
 
@@ -112,11 +92,11 @@ fn compose(
             &mut load_shell,
             path,
             "--restrict",
-            ctx,
+            resolver,
         )?);
     }
 
-    let stack = secure_host_stack_with(stack, &restricts, ctx, credentials, own)?;
+    let stack = secure_host_stack_with(stack, &restricts, resolver, credentials, own)?;
 
     Ok(Invocation { stack, restricts })
 }
@@ -125,23 +105,23 @@ fn compose(
 /// exclusions wherever filesystem or exec is restricted.
 ///
 /// # Errors
-/// Fails if any restrict, credential, or binary path cannot be frozen or excluded.
+/// Fails if any restrict, credential, or binary path cannot be resolved or excluded.
 pub fn secure_host_stack(
     stack: GrantStack,
     restricts: &[PathBuf],
-    ctx: &FreezeCtx,
+    resolver: &GrantResolver,
 ) -> Result<GrantStack, Error> {
     let credentials = crate::provider::credential_files();
     let own = ral_core::authority::sandbox::pinned_arg0()
         .map(Path::to_path_buf)
         .or_else(|| std::env::current_exe().ok());
-    secure_host_stack_with(stack, restricts, ctx, &credentials, own.as_deref())
+    secure_host_stack_with(stack, restricts, resolver, &credentials, own.as_deref())
 }
 
 fn secure_host_stack_with(
     mut stack: GrantStack,
     restricts: &[PathBuf],
-    ctx: &FreezeCtx,
+    resolver: &GrantResolver,
     credentials: &[PathBuf],
     own: Option<&Path>,
 ) -> Result<GrantStack, Error> {
@@ -155,9 +135,9 @@ fn secure_host_stack_with(
     // the agent, as an `--extend` file is.
     if !stack.fs_is_top() {
         if !restricts.is_empty() {
-            stack.push(deny_layer(restricts, ctx)?);
+            stack.push(deny_layer(restricts, resolver)?);
         }
-        stack.push(deny_layer(credentials, ctx)?);
+        stack.push(deny_layer(credentials, resolver)?);
     }
 
     // On the same footing: exec unrestricted asked not to be confined, and an
@@ -165,25 +145,25 @@ fn secure_host_stack_with(
     // A child a `dangerous` parent narrows thus runs exarch, regaining only the
     // parent's own authority.
     if !stack.exec_is_top() {
-        stack.push(self_layer(own, ctx)?);
+        stack.push(self_layer(own, resolver)?);
     }
 
     Ok(stack)
 }
 
 /// Build a host-side [`GrantStack`] and initial working directory for a set of
-/// shared workspace folders under `base`.
+/// shared workspace folders under `profile`.
 ///
 /// # Errors
-/// Fails if `cwd` is invalid, a profile or folder path fails to freeze, or
+/// Fails if `cwd` is invalid, a profile or folder path fails to resolve, or
 /// sealing the stack fails.
 pub fn for_workspace(
-    base: Base,
+    profile: Profile,
     folders: &[(PathBuf, bool)],
     scratch: &crate::app::Scratch,
 ) -> Result<(GrantStack, CwdPath), Error> {
-    let writable = |read_only: bool| !read_only && !base.confines_writes();
-    let chosen_cwd = if base.confines_writes() {
+    let writable = |read_only: bool| !read_only && !profile.confines_writes();
+    let chosen_cwd = if profile.confines_writes() {
         folders.first().map(|(path, _)| path)
     } else {
         folders
@@ -197,25 +177,29 @@ pub fn for_workspace(
             InvalidCause::Path((&e).into()),
         ))))
     })?;
-    let ctx = FreezeCtx::at(EnvVars::new(), cwd.clone()).with_scratch(Some(scratch.spelling()));
+    let resolver =
+        GrantResolver::at(EnvVars::new(), cwd.clone()).with_scratch(Some(scratch.spelling()));
 
-    let mut ceiling = resolve_base(base, &ctx)?;
-    if !matches!(base, Base::Dangerous) {
+    let mut ceiling = resolve(profile, &resolver)?;
+    if !matches!(profile, Profile::Dangerous) {
         let mut fs_read = Vec::new();
         let mut fs_write = Vec::new();
         let mut exec_allow = Vec::new();
         for (folder, read_only) in folders {
-            let place = Place::from(&host_absolute(folder)?);
+            let place = WrittenPath::from(&host_absolute(folder)?);
             fs_read.push(place.clone());
             if writable(*read_only) {
                 fs_write.push(place.clone());
-                if matches!(base, Base::Reasonable | Base::Minimal | Base::Confined) {
+                if matches!(
+                    profile,
+                    Profile::Reasonable | Profile::Minimal | Profile::Confined
+                ) {
                     exec_allow.push(Target::Dir(place));
                 }
             }
         }
         if !fs_read.is_empty() || !fs_write.is_empty() || !exec_allow.is_empty() {
-            let fragment = Grant {
+            let extension = Grant {
                 fs: Some(FsTable {
                     read: fs_read,
                     write: fs_write,
@@ -227,24 +211,24 @@ pub fn for_workspace(
                 }),
                 ..Grant::default()
             }
-            .fragment("workspace", &ctx)?;
-            ceiling = ceiling.extend(fragment);
+            .resolve_extension("workspace", &resolver)?;
+            ceiling = ceiling.extend(extension);
         }
     }
 
     let mut stack = GrantStack::default();
     stack.push(ceiling);
     // Withhold `Detach` so host folder withdrawal accounts for every child process.
-    if !matches!(base, Base::Dangerous) {
+    if !matches!(profile, Profile::Dangerous) {
         let shell_layer = Grant {
             shell: Some([ShellVerb::Chdir].into()),
             ..Grant::default()
         }
-        .freeze("workspace", &ctx)?;
+        .resolve("workspace", &resolver)?;
         stack.push(shell_layer);
     }
 
-    let stack = secure_host_stack(stack, &[], &ctx)?;
+    let stack = secure_host_stack(stack, &[], &resolver)?;
     Ok((stack, cwd))
 }
 
@@ -257,33 +241,26 @@ pub struct Invocation {
     pub restricts: Vec<PathBuf>,
 }
 
-/// Resolve a bake-in base for a spawned child — the layer a caller pushes onto
-/// the parent's stack, and the narrower every spawn grant naming a base
-/// resolves through.
-///
-/// Resolved against the child's working directory and scratch, which `ctx`
-/// carries. The stack is the meet, so a spawn narrowing a child only ever adds
-/// a layer; naming a base looser than the parent changes nothing once folded.
+/// Resolve a built-in profile against the child's working and scratch directories.
 ///
 /// # Errors
-/// Unknown `base_name`.
-pub fn base_layer(base_name: &str, ctx: &FreezeCtx) -> Result<Grant<Resolved>, Error> {
-    let anchor = FreezeCtx::at(EnvVars::new(), ctx.cwd().clone());
-    resolve_base(parse_base(base_name)?, &anchor.with_scratch(ctx.scratch()))
+/// The profile is unknown or its grant cannot be resolved.
+pub fn resolve_profile(
+    profile_name: &str,
+    resolver: &GrantResolver,
+) -> Result<Grant<Resolved>, Error> {
+    let anchor = GrantResolver::at(EnvVars::new(), resolver.cwd().clone());
+    resolve(
+        parse_profile(profile_name)?,
+        &anchor.with_scratch(resolver.scratch()),
+    )
 }
 
-/// A deny layer carving `paths` out of an otherwise-unrestricted fs policy.
-/// A constructor, not a mutator, since composition is the stack: each caller
-/// pushes the layer this returns.
-///
-/// Each path's walk holds the object it names, which the in-process check and
-/// the OS sandbox profiles each judge, expanded to the firmlink variants.
-/// A path [`host_absolute`] refuses fails the layer whole: a deny that named
-/// nothing would fail open.
-fn deny_layer(paths: &[PathBuf], ctx: &FreezeCtx) -> Result<Grant<Resolved>, Error> {
+/// Deny every path in `paths`; fail the layer if any path cannot be resolved.
+fn deny_layer(paths: &[PathBuf], resolver: &GrantResolver) -> Result<Grant<Resolved>, Error> {
     let deny = paths
         .iter()
-        .map(|p| host_absolute(p).map(|held| Place::from(&held)))
+        .map(|p| host_absolute(p).map(|held| WrittenPath::from(&held)))
         .collect::<Result<_, _>>()?;
     let fs = FsTable {
         deny,
@@ -294,21 +271,21 @@ fn deny_layer(paths: &[PathBuf], ctx: &FreezeCtx) -> Result<Grant<Resolved>, Err
             fs: Some(fs),
             ..Grant::default()
         },
-        ctx,
+        resolver,
     )
 }
 
 /// Exclude the boot-pinned binary `own` from exec. Called only when exec is
 /// restricted; refuses if `own` is `None`. An fs exclusion would refuse every
 /// bundled tool.
-fn self_layer(own: Option<&Path>, ctx: &FreezeCtx) -> Result<Grant<Resolved>, Error> {
+fn self_layer(own: Option<&Path>, resolver: &GrantResolver) -> Result<Grant<Resolved>, Error> {
     let exe = own.ok_or_else(|| {
         Error::new(Reason::host(&ExarchFailure::Policy(
             PolicyFailure::OwnBinaryUnpinned,
         )))
     })?;
     let exec = ExecTable {
-        deny: vec![Target::File(Place::from(&host_absolute(exe)?))],
+        deny: vec![Target::File(WrittenPath::from(&host_absolute(exe)?))],
         ..ExecTable::default()
     };
     carve_out(
@@ -316,14 +293,13 @@ fn self_layer(own: Option<&Path>, ctx: &FreezeCtx) -> Result<Grant<Resolved>, Er
             exec: Some(exec),
             ..Grant::default()
         },
-        ctx,
+        resolver,
     )
 }
 
-/// `t ⊕ excluded`: every request less what `excluded` denies, read as an
-/// extension of the top, as `--extend` reads a fragment.
-fn carve_out(excluded: &Grant, ctx: &FreezeCtx) -> Result<Grant<Resolved>, Error> {
-    Ok(Grant::<Resolved>::root().extend(excluded.fragment("exarch", ctx)?))
+/// `t ⊕ excluded`: every request except those denied by `excluded`.
+fn carve_out(excluded: &Grant, resolver: &GrantResolver) -> Result<Grant<Resolved>, Error> {
+    Ok(Grant::<Resolved>::root().extend(excluded.resolve_extension("exarch", resolver)?))
 }
 
 #[cfg(test)]
@@ -331,12 +307,11 @@ fn carve_out(excluded: &Grant, ctx: &FreezeCtx) -> Result<Grant<Resolved>, Error
 mod tests {
     use super::*;
     #[cfg(unix)]
-    use ral_core::authority::grant::freeze::Anchor;
-    use ral_core::authority::grant::value::LayerValue;
+    use ral_core::authority::grant::freeze::PathBase;
+    use ral_core::authority::grant::value::ExtendedGrant;
     use ral_core::authority::policy::Net;
-    use ral_core::data::FOValue;
 
-    /// The scratch spelling every test here freezes `scratch` places against:
+    /// The scratch spelling every test here resolves `scratch` places against:
     /// no test makes anything in it.
     fn scratch() -> String {
         std::env::temp_dir()
@@ -346,9 +321,9 @@ mod tests {
     }
 
     /// A spawned child's anchor at `cwd`, over [`scratch`].
-    fn ctx_at(cwd: &Path) -> FreezeCtx {
+    fn resolver_at(cwd: &Path) -> GrantResolver {
         let cwd = ral_core::path::CwdPath::new(cwd.to_path_buf()).expect("an absolute cwd");
-        FreezeCtx::at(EnvVars::new(), cwd).with_scratch(Some(scratch()))
+        GrantResolver::at(EnvVars::new(), cwd).with_scratch(Some(scratch()))
     }
 
     /// The restrict file lies under the `cwd` it opens to writes, so only its
@@ -395,12 +370,12 @@ mod tests {
         assert!(!stack.is_restrictive(), "{stack:?}");
     }
 
-    /// A carve-out the freeze refuses is refused in its words, hint and all.
+    /// A carve-out the resolve refuses is refused in its words, hint and all.
     #[cfg(unix)]
     #[test]
-    fn a_refused_carve_out_is_refused_in_the_freezes_words() {
-        let ctx = ctx_at(&std::env::temp_dir());
-        let why = deny_layer(&[PathBuf::from("/")], &ctx).unwrap_err();
+    fn a_carve_out_preserves_the_resolution_error() {
+        let resolver = resolver_at(&std::env::temp_dir());
+        let why = deny_layer(&[PathBuf::from("/")], &resolver).unwrap_err();
         let Reason::Invalid(failure) = &why.reason else {
             panic!("invalid grant")
         };
@@ -437,11 +412,11 @@ mod tests {
     }
 
     #[test]
-    fn a_spawn_base_narrower_returns_the_original_typed_policy_refusal() {
-        let ctx = ctx_at(&std::env::temp_dir());
-        let direct = base_layer("unknown-base", &ctx).unwrap_err();
-        let narrowed = ral_core::SpawnGrant::Base("unknown-base".into())
-            .layer(base_layer, &ctx)
+    fn a_spawn_profile_narrower_returns_the_original_typed_policy_refusal() {
+        let resolver = resolver_at(&std::env::temp_dir());
+        let direct = resolve_profile("unknown-profile", &resolver).unwrap_err();
+        let narrowed = ral_core::SpawnGrant::Profile("unknown-profile".into())
+            .resolve(resolve_profile, &resolver)
             .unwrap_err();
         assert_eq!(narrowed.reason, direct.reason);
         assert_eq!(narrowed.context(), direct.context());
@@ -471,21 +446,30 @@ mod tests {
         let layers: Vec<&Grant<Resolved>> = stack.layers().collect();
         let (own_layer, rest) = layers.split_last().expect("a self layer");
         for layer in rest {
-            let denies = layer.thaw().exec.map(|exec| exec.deny);
-            assert!(denies.is_none_or(|d| d.is_empty()), "{layer:?}");
+            let ExtendedGrant { grant, extension } = layer.written();
+            assert!(
+                [Some(grant), extension]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|grant| grant.exec)
+                    .all(|exec| exec.deny.is_empty()),
+                "{layer:?}"
+            );
         }
         let excluded = Grant {
             exec: Some(ExecTable {
-                deny: vec![Target::File(Place::from(&host_absolute(&own).unwrap()))],
+                deny: vec![Target::File(WrittenPath::from(
+                    &host_absolute(&own).unwrap(),
+                ))],
                 ..ExecTable::default()
             }),
             ..Grant::default()
         };
         assert_eq!(
-            own_layer.value(),
-            LayerValue {
+            own_layer.written(),
+            ExtendedGrant {
                 grant: Grant::default(),
-                fragment: Some(excluded),
+                extension: Some(excluded),
             },
             "every program, less the supplied binary"
         );
@@ -505,31 +489,33 @@ mod tests {
     /// they were pushed.
     #[test]
     fn narrow_cannot_escalate_a_restricted_parent() {
-        let ctx = ctx_at(&std::env::temp_dir());
-        let confined = base_layer("confined", &ctx).unwrap();
+        let resolver = resolver_at(&std::env::temp_dir());
+        let confined = resolve_profile("confined", &resolver).unwrap();
         assert_eq!(
-            confined.thaw().net,
+            confined.written().grant.net,
             Some(Net::Offline),
             "confined layer has net off"
         );
-        let minimal = base_layer("minimal", &ctx).unwrap();
+        let minimal = resolve_profile("minimal", &resolver).unwrap();
 
         let mut stack = GrantStack::root();
         stack.push(confined);
         stack.push(minimal);
         assert!(
             stack.net().is_some(),
-            "naming a looser base must not turn the network back on"
+            "naming a looser profile must not turn the network back on"
         );
         assert!(
             stack.gpu().is_some(),
-            "naming a looser base must not hand back the GPU"
+            "naming a looser profile must not hand back the GPU"
         );
     }
 
     /// The bare names `profile` allows or denies.
     #[cfg(unix)]
     fn names(profile: &str) -> Vec<String> {
+        use ral_core::data::FOValue;
+
         let mut shell = ral_core::test_helper::core_shell();
         let value = ral_core::shell::load::evaluate_closed(
             &ral_core::shell::runtime::Mooring::adrift(),
@@ -556,10 +542,10 @@ mod tests {
     /// `layer` without the exec allowances that name a host directory outside
     /// the fixture, which no golden can pin.
     #[cfg(unix)]
-    fn pinnable(mut layer: LayerValue) -> LayerValue {
+    fn pinnable(mut layer: ExtendedGrant) -> ExtendedGrant {
         const FIXTURE: &str = "/fixture/";
         let fixed = |target: &Target| match target {
-            Target::Dir(place) if place.anchor == Anchor::Absolute => {
+            Target::Dir(place) if place.base == PathBase::Absolute => {
                 place.payload.starts_with(FIXTURE)
             }
             _ => true,
@@ -588,20 +574,20 @@ mod tests {
         }
         let path = ral_core::path::utf8(bin.path()).expect("a Unicode tempdir");
         // An empty `XDG_*_HOME` is no override: the default under `HOME`.
-        let xdg = Anchor::all().filter_map(|anchor| match anchor {
-            Anchor::Xdg(kind) => Some((kind.env_var(), "")),
+        let xdg = PathBase::all().filter_map(|anchor| match anchor {
+            PathBase::Xdg(kind) => Some((kind.env_var(), "")),
             _ => None,
         });
         let env = [("HOME", "/fixture/home"), ("PATH", path)]
             .into_iter()
             .chain(xdg);
         let cwd = CwdPath::new(PathBuf::from("/fixture/work")).expect("an absolute cwd");
-        let ctx = FreezeCtx::at(EnvVars::from_pairs(env).unwrap(), cwd)
+        let resolver = GrantResolver::at(EnvVars::from_pairs(env).unwrap(), cwd)
             .with_scratch(Some("/fixture/scratch"));
         let credential = PathBuf::from("/fixture/home/.local/state/exarch/credentials.json");
         let own = Path::new("/fixture/bin/exarch");
         let Invocation { stack, .. } =
-            compose(&ctx, "reasonable", None, &[], &[credential], Some(own)).unwrap();
+            compose(&resolver, "reasonable", None, &[], &[credential], Some(own)).unwrap();
         let grants = Grants::of(&stack);
         crate::prompt::pin_grant_section(
             Path::new(concat!(
@@ -616,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn for_workspace_covers_folder_modes_and_all_six_bases() {
+    fn for_workspace_covers_folder_modes_and_all_six_profiles() {
         use crate::app::{EXARCH, Scratch};
         use ral_core::authority::policy::{Flag, FsOp};
         use strum::VariantArray as _;
@@ -628,15 +614,15 @@ mod tests {
         let rw = rw_root.path().to_path_buf();
         let runtime = ral_core::test_helper::core_runtime();
 
-        // 0 folders picks scratch as cwd and withholds Detach on confined bases.
-        let (stack, empty_cwd) = for_workspace(Base::Reasonable, &[], &scratch).unwrap();
+        // 0 folders picks scratch as cwd and withholds Detach on confined profiles.
+        let (stack, empty_cwd) = for_workspace(Profile::Reasonable, &[], &scratch).unwrap();
         assert_eq!(empty_cwd.as_path(), scratch.path());
         assert!(!stack.permits(Flag::Shell(ShellVerb::Detach)));
         assert!(stack.permits(Flag::Shell(ShellVerb::Chdir)));
 
         // Mixed folders pick first writable as cwd; read-only forbids write.
         let (stack, mixed_cwd) = for_workspace(
-            Base::Reasonable,
+            Profile::Reasonable,
             &[(ro.clone(), true), (rw.clone(), false)],
             &scratch,
         )
@@ -650,9 +636,9 @@ mod tests {
         assert!(admits(FsOp::Read, &rw.join("b")));
         assert!(admits(FsOp::Write, &rw.join("b")));
 
-        // Read-only base forces read-only even when folder flag says writable.
+        // Read-only profile forces read-only even when folder flag says writable.
         let (ro_stack, ro_cwd) =
-            for_workspace(Base::ReadOnly, &[(rw.clone(), false)], &scratch).unwrap();
+            for_workspace(Profile::ReadOnly, &[(rw.clone(), false)], &scratch).unwrap();
         assert_eq!(ro_cwd.as_path(), rw.as_path());
         assert!(ro_stack.admits_fs(
             runtime.baseline(),
@@ -665,10 +651,10 @@ mod tests {
             &ral_core::test_helper::trace(rw.join("c")),
         ));
 
-        // All six bases resolve cleanly; only Dangerous remains ambient.
-        for &base in Base::VARIANTS {
-            let (s, _) = for_workspace(base, &[(rw.clone(), false)], &scratch).unwrap();
-            if matches!(base, Base::Dangerous) {
+        // All six profiles resolve cleanly; only Dangerous remains ambient.
+        for &profile in Profile::VARIANTS {
+            let (s, _) = for_workspace(profile, &[(rw.clone(), false)], &scratch).unwrap();
+            if matches!(profile, Profile::Dangerous) {
                 assert!(!s.is_restrictive());
                 assert!(s.permits(Flag::Shell(ShellVerb::Detach)));
             } else {
@@ -678,7 +664,7 @@ mod tests {
                 assert!(!s.fs_is_top());
                 assert!(!s.exec_is_top());
             }
-            if matches!(base, Base::Confined) {
+            if matches!(profile, Profile::Confined) {
                 assert_eq!(s.net(), Some(Net::Offline));
             }
         }

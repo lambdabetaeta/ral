@@ -5,13 +5,13 @@ use super::{
     duplicate, length, missing, shape, unknown_tag,
 };
 use crate::card::{Field, Mark, Measure, Readout, Seg};
-use ral_core::fact::DataStep;
+use ral_core::fact::Projection;
 
 // Only the subtrees pinned serde buffers as Content receive numeric coercion.
 fn check_buffered_numbers(value: JsonRef<'_, '_>) -> Result<(), DecodeFailure> {
     enum Work<'d, 'a> {
         Visit(JsonRef<'d, 'a>),
-        Push(DataStep),
+        Push(Projection),
         Pop,
     }
     let mut work = vec![Work::Visit(value)];
@@ -34,13 +34,13 @@ fn check_buffered_numbers(value: JsonRef<'_, '_>) -> Result<(), DecodeFailure> {
                     for (index, value) in items.enumerate().collect::<Vec<_>>().into_iter().rev() {
                         work.push(Work::Pop);
                         work.push(Work::Visit(value));
-                        work.push(Work::Push(DataStep::Index(index.into())));
+                        work.push(Work::Push(Projection::Index(index.into())));
                     }
                 } else if let Some(members) = value.members() {
                     for (key, value) in members.collect::<Vec<_>>().into_iter().rev() {
                         work.push(Work::Pop);
                         work.push(Work::Visit(value));
-                        work.push(Work::Push(DataStep::Field(key.into())));
+                        work.push(Work::Push(Projection::Field(key.into())));
                     }
                 }
             }

@@ -149,7 +149,7 @@ pub enum Sink {
     /// A watched worker's stream: each whole line, terminator cut, is handed
     /// to `line`. `pending` holds the partial line `flush_pending` later emits.
     Watch { line: LineFn, pending: Vec<u8> },
-    /// A stage thread's interior edge: the write end, the edge's fate, and
+    /// A stage thread's interior edge: the write end, the reader's state, and
     /// the writing stage's name, for its reader-gone stop.  The parent holds
     /// the read end, so no `EPIPE` can reach a thread; a write to a dead edge
     /// stops the stage instead.  The scope a write polls is the writer's own,
@@ -428,9 +428,9 @@ mod tests {
     use crate::io::{Source, child::Connection};
     #[cfg(unix)]
     use crate::process::CancelCause;
-    use crate::process::DurableRoot;
     #[cfg(unix)]
     use crate::process::Scope;
+    use crate::process::SessionScope;
     #[cfg(unix)]
     use std::io::Read as _;
     #[cfg(unix)]
@@ -538,7 +538,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_write_past_a_dead_edge_is_the_stages_reader_gone_stop() {
-        let node = DurableRoot::default().child();
+        let node = SessionScope::default().child();
         let (_reader, mut sink, edge, _writer) = pipe_sink(&node);
         edge.mark_dead();
         let stop = write_stopped(sink.write_under(&node, b"x").expect_err("a dead edge"));
@@ -549,7 +549,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_write_to_a_closed_pipe_is_a_broken_pipe() {
-        let node = DurableRoot::default().child();
+        let node = SessionScope::default().child();
         let (reader, mut sink, ..) = pipe_sink(&node);
         drop(reader);
         assert!(matches!(
@@ -562,8 +562,8 @@ mod tests {
     #[test]
     fn a_write_blocked_under_a_cause_is_stopped() {
         let (node, scope) = (
-            DurableRoot::default().child(),
-            DurableRoot::default().child(),
+            SessionScope::default().child(),
+            SessionScope::default().child(),
         );
         let (_reader, mut sink, _edge, writer) = pipe_sink(&node);
         fill(&writer);
@@ -590,7 +590,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_write_under_a_shield_waits() {
-        let node = DurableRoot::default().child();
+        let node = SessionScope::default().child();
         let (mut reader, mut sink, _edge, writer) = pipe_sink(&node);
         node.cancel(CancelCause::Interrupted);
         let shield = node.shielded(Duration::from_secs(1));
@@ -606,8 +606,8 @@ mod tests {
     #[test]
     fn an_always_ready_pipe_still_polls_per_chunk() {
         let (node, scope) = (
-            DurableRoot::default().child(),
-            DurableRoot::default().child(),
+            SessionScope::default().child(),
+            SessionScope::default().child(),
         );
         let (mut reader, mut sink, ..) = pipe_sink(&node);
         let drain = std::thread::spawn(move || {
@@ -630,7 +630,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_full_dead_edge_stops_a_blocked_write() {
-        let node = DurableRoot::default().child();
+        let node = SessionScope::default().child();
         let (_reader, mut sink, edge, writer) = pipe_sink(&node);
         node.cancel(CancelCause::Interrupted);
         let shield = node.shielded(Duration::from_secs(1));
@@ -656,7 +656,7 @@ mod tests {
         let sink = Sink::Pipe {
             writer: writer.clone(),
             edge: Edge::new(),
-            stage: DurableRoot::default().child().id(),
+            stage: SessionScope::default().child().id(),
         };
         let io = Connection::new(&Source::Empty, &sink, &Sink::Stderr).expect("stdio");
 
@@ -666,7 +666,7 @@ mod tests {
         let mut child = launch
             .spawn(
                 crate::process::Placement::Inherit,
-                &DurableRoot::default().child(),
+                &SessionScope::default().child(),
             )
             .expect("spawn")
             .child;
@@ -698,9 +698,9 @@ mod tests {
         };
         // Empty flush before any bytes is a no-op.
         sink.flush_pending();
-        sink.write_under(&DurableRoot::default().child(), b"one\r\ntw")
+        sink.write_under(&SessionScope::default().child(), b"one\r\ntw")
             .unwrap();
-        sink.write_under(&DurableRoot::default().child(), b"o\nthree\nfour\r\nfive")
+        sink.write_under(&SessionScope::default().child(), b"o\nthree\nfour\r\nfive")
             .unwrap();
         sink.flush_pending();
         // Second flush after tail was already taken is a no-op.
@@ -729,7 +729,7 @@ mod tests {
             }),
             pending: Vec::new(),
         };
-        let node = DurableRoot::default().child();
+        let node = SessionScope::default().child();
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             sink.write_under(&node, b"a\nb\nc")
         }));
@@ -750,7 +750,7 @@ mod tests {
             }),
             pending: Vec::new(),
         };
-        let node = DurableRoot::default().child();
+        let node = SessionScope::default().child();
         sink.write_under(&node, b"tail").unwrap();
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             sink.flush_pending();
@@ -795,7 +795,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn an_aborted_write_under_a_cause_is_that_stop() {
-        let node = DurableRoot::default().child();
+        let node = SessionScope::default().child();
         let canceller = {
             let node = node.clone();
             std::thread::spawn(move || {
@@ -814,7 +814,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn an_aborted_write_under_a_shield_is_an_error_not_a_retry() {
-        let node = DurableRoot::default().child();
+        let node = SessionScope::default().child();
         node.cancel(crate::process::CancelCause::Interrupted);
         let shielded =
             crate::process::Scope::clone(&node).shielded(std::time::Duration::from_secs(30));

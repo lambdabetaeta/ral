@@ -1,25 +1,19 @@
-//! A terminal failure, bound to the life it ends.
+//! First-failure publication and cancellation.
 
 use std::sync::Mutex;
 
 use super::{CancelCause, ScopeNode};
 use crate::sync::LockExt as _;
 
-/// A terminal failure, latched once.
-///
-/// The first cause stands for good, and latching ends the life bound to it,
-/// from whichever thread latches. Both happen under one lock, so a standing
-/// cause implies an ended life.
-///
-/// A leaf lock, poison ignored: its updates are total.
-pub struct Fatal<T>(Mutex<Latched<T>>);
+/// Failure publication cancels any previously bound scope under the same lock.
+pub struct FirstFailure<T>(Mutex<Latched<T>>);
 
 struct Latched<T> {
     cause: Option<T>,
     life: Option<ScopeNode>,
 }
 
-impl<T> Default for Fatal<T> {
+impl<T> Default for FirstFailure<T> {
     fn default() -> Self {
         Self(Mutex::new(Latched {
             cause: None,
@@ -28,7 +22,7 @@ impl<T> Default for Fatal<T> {
     }
 }
 
-impl<T> Fatal<T> {
+impl<T> FirstFailure<T> {
     /// End `life` when this latches, at once if it has.
     pub fn bind(&self, life: ScopeNode) {
         let mut latched = self.0.lock_ignore_poison();
@@ -41,14 +35,13 @@ impl<T> Fatal<T> {
     }
 }
 
-impl<T: Clone> Fatal<T> {
-    /// The cause that stands, if one does.
+impl<T: Clone> FirstFailure<T> {
+    /// The first failure, if recorded.
     pub fn cause(&self) -> Option<T> {
         self.0.lock_ignore_poison().cause.clone()
     }
 
-    /// Latch `cause` unless one stands, ending the bound life; the cause
-    /// that stands.
+    /// Cancel the bound scope and return the first recorded failure.
     pub fn latch(&self, cause: T) -> T {
         let mut latched = self.0.lock_ignore_poison();
         if let Some(life) = latched.life.take() {
@@ -62,11 +55,11 @@ impl<T: Clone> Fatal<T> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::process::DurableRoot;
+    use crate::process::SessionScope;
 
     #[test]
     fn the_first_cause_stands() {
-        let failure = Fatal::<&str>::default();
+        let failure = FirstFailure::<&str>::default();
         assert_eq!(failure.cause(), None);
         assert_eq!(failure.latch("first"), "first");
         assert_eq!(failure.latch("second"), "first");
@@ -75,8 +68,8 @@ mod tests {
 
     #[test]
     fn latching_ends_the_bound_life() {
-        let failure = Fatal::default();
-        let life = DurableRoot::default().child();
+        let failure = FirstFailure::default();
+        let life = SessionScope::default().child();
         failure.bind(life.clone());
         assert!(!life.is_cancelled());
         failure.latch(());
@@ -85,9 +78,9 @@ mod tests {
 
     #[test]
     fn a_life_bound_after_the_latch_ends_at_once() {
-        let failure = Fatal::default();
+        let failure = FirstFailure::default();
         failure.latch(());
-        let life = DurableRoot::default().child();
+        let life = SessionScope::default().child();
         failure.bind(life.clone());
         assert_eq!(life.cause(), Some(CancelCause::Cancelled));
     }

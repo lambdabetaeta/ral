@@ -92,7 +92,7 @@ Six layers, each with a different relationship to staleness:
 - [[internals/compilation-ladder|compilation-ladder]] — Source descends text, tokens, flat AST, CBPV IR, checked IR; the parser classifies heads, the elaborator alone desugars and links, the checker alone inserts captures and suspensions.
 - [[internals/type-inference|type-inference]] — Inference is one syntax-directed pass of Algorithm J over a ranked union-find graph that builds checked IR directly; only closed graphs leave the unit.
 - [[internals/evaluator-machine|evaluator-machine]] — The evaluator is a CEK machine over checked CBPV: a configuration ⟨M, ρ | K⟩ delivers every value and failure to K at once, while shell effects act on the caller's live state.
-- [[internals/handler-dispatch|handler-dispatch]] — A bare head not bound in the environment is searched innermost-first through handlers, then base frames, then catch-alls; the matched frame is lifted off for its body.
+- [[internals/handler-dispatch|handler-dispatch]] — A bare head not bound in the environment is searched innermost-first through handlers, then argv builtins, then catch-alls; the matched frame is lifted off for its body.
 - [[internals/a-run-end-to-end|a-run-end-to-end]] — Every host runs a program the same way: enter the shell, compile under the run's wall, evaluate in a frame of mooring and loaned streams, report one ending.
 
 ### Processes and cancellation
@@ -148,7 +148,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-primitive-takes-only-values|a-primitive-takes-only-values]] — Every checked-IR form is control, a primitive or shell, and a primitive takes only values: it looks up no command and runs no computation.
 - [[invariants/a-record-spread-adds-no-field|a-record-spread-adds-no-field]] — A record literal has at most one spread, written first, and it may replace its base's fields but never add one.
 - [[invariants/a-same-thread-body-runs-in-the-callers-shell|a-same-thread-body-runs-in-the-callers-shell]] — Forcing a block or applying a function runs the body in the caller's shell; a new shell is made only for a separate thread or a child.
-- [[invariants/a-spread-fills-only-an-argv|a-spread-fills-only-an-argv]] — `...$xs` may appear only where an argv exists, a command, external, base frame or handled name; a spread into value application is refused before the run.
+- [[invariants/a-spread-fills-only-an-argv|a-spread-fills-only-an-argv]] — `...$xs` may appear only where an argv exists, a command, external, argv builtin or handled name; a spread into value application is refused before the run.
 - [[invariants/a-term-walk-runs-on-the-compile-stack|a-term-walk-runs-on-the-compile-stack]] — Every recursive walk over a term runs on the compile stack, because the language bounds term depth nowhere.
 - [[invariants/a-weak-type-beneath-a-thunk-does-not-cross-units|a-weak-type-beneath-a-thunk-does-not-cross-units]] — A stored name whose scheme reaches a weak residual beneath a thunk or handle is unusable in a later unit; weak first-order data is readmitted.
 - [[invariants/absence-is-a-variant|absence-is-a-variant]] — ral has no option type and no null: a value that may be absent is an open variant, `some v` or `none`.
@@ -227,7 +227,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-denys-ancestors-cannot-move|a-denys-ancestors-cannot-move]] — Every proper ancestor of a deny that lies within a write prefix, the prefix's root included, is frozen in its parent on every platform.
 - [[invariants/a-file-effect-is-judged-or-sandboxed|a-file-effect-is-judged-or-sandboxed]] — Under a grant, every filesystem effect is judged in process by the grant stack or performed by a child under the OS sandbox; there is no third path.
 - [[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]] — Every displayed grant is its layer's grant value printed by ral's one value printer, and decoding that value on its host yields the layer back.
-- [[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]] — Authored policy crosses hosts as a grant value and recorded narrowings as opaque `SealedGrants`, both decoded and held only where enforced.
+- [[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]] — Authored policy crosses hosts as a grant value and recorded narrowings as opaque `RecordedGrants`, both decoded and held only where enforced.
 - [[invariants/a-handle-is-used-only-as-far-as-it-was-judged|a-handle-is-used-only-as-far-as-it-was-judged]] — A held filesystem handle reads only if its type records a verdict for reading and writes only if for writing; a judged directory's children are unjudged again.
 - [[invariants/a-launch-execs-the-path-it-judged|a-launch-execs-the-path-it-judged]] — A program is exec'd by the real path the guard judged, never by its spelling, so a link retargeted after judgment cannot run another program.
 - [[invariants/a-missing-allowance-is-never-an-exclusion|a-missing-allowance-is-never-an-exclusion]] — Absence of evidence is never stored or composed as an exclusion; a refusal for lack of an allowance names the missing permission.
@@ -235,7 +235,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-sandbox-never-creates-a-host-name|a-sandbox-never-creates-a-host-name]] — Building an envelope leaves the host filesystem unchanged: a deny of a name that does not exist mounts nothing.
 - [[invariants/a-unix-socket-needs-a-stated-write|a-unix-socket-needs-a-stated-write]] — A pathname Unix socket outside the envelope is reachable only under a stated fs write prefix, an fs deny winning; unrestricted fs admits none.
 - [[invariants/an-exclusion-beats-every-allowance|an-exclusion-beats-every-allowance]] — A request is permitted exactly when some allowance supports it and no exclusion refuses it; nothing deeper, later or supporting reopens an exclusion.
-- [[invariants/an-exclusion-is-located-in-one-vocabulary|an-exclusion-is-located-in-one-vocabulary]] — Every consumer locates an exclusion by asking it (`Excluded::holds`, `positions`, `followed`); no backend keeps its own copy.
+- [[invariants/an-exclusion-is-located-in-one-vocabulary|an-exclusion-is-located-in-one-vocabulary]] — Every consumer locates an exclusion by asking it (`Excluded::evidence`, `positions`, `followed`); no backend keeps its own copy.
 - [[invariants/an-extension-never-removes-authority|an-extension-never-removes-authority]] — An extension widens one layer once, before it is pushed, and never removes authority the base allowed; only an exclusion removes it.
 - [[invariants/grants-judge-objects|grants-judge-objects]] — Every grant authority is judged on the object a path's walk reached, never on its spelling: allowances at positions, exclusions at the objects walked.
 - [[invariants/no-grant-spells-every-program|no-grant-spells-every-program]] — No grant value can say "every program": an exec table holding `Any` arises only by extending an omitted exec axis.
@@ -251,7 +251,7 @@ Six layers, each with a different relationship to staleness:
 ### Hosts, protocol and codebase
 
 - [[invariants/a-banned-call-is-exempt-only-at-a-typed-site|a-banned-call-is-exempt-only-at-a-typed-site]] — Every filesystem, process, network, environment and lock constructor is banned workspace-wide; the only exemption is a typed `site!` wrapping exactly one call.
-- [[invariants/a-desk-never-reenters-its-transport|a-desk-never-reenters-its-transport]] — A host handler that dispatches, probes or ends the transport it is answering panics at that call instead of deadlocking.
+- [[invariants/a-desk-never-reenters-its-transport|an enquiry handler never re-enters its transport]] — A host handler that dispatches, probes or ends the transport it is answering panics at that call instead of deadlocking.
 - [[invariants/a-diagnostic-crosses-the-wire-rendered|a-diagnostic-crosses-the-wire-rendered]] — Every parse, type and runtime diagnostic is rendered in core against its source before it crosses the protocol; a host receives text and a status.
 - [[invariants/a-host-lacks-what-it-cannot-run|a-host-lacks-what-it-cannot-run]] — A builtin a host cannot honour is absent from that host's table, not present and refused at call time.
 - [[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]] — Every XDG base directory resolves through one function: an absolute `XDG_*_HOME`, else the home joined with the Linux default, on every platform.
@@ -318,7 +318,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]] — Wherever fs access is restricted, restrict files and credential files are denied in a layer of their own; where exec is restricted, exarch's own binary is excluded.
 - [[invariants/the-record-only-grows|the-record-only-grows]] — No line of `record.jsonl` before its first damage is rewritten or removed; a damaged tail is moved whole to `record.jsonl.crash`, synced, before anything is appended.
 - [[invariants/the-rc-commits-nothing-until-judged-whole|the-rc-commits-nothing-until-judged-whole]] — The engine judges every rc key and plugin manifest before committing any, so a refused rc commits no setting, binding or plugin.
-- [[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]] — The model's only effectful tool is the shell: spawning, messaging, scheduling, pinning and replying are ral builtins, answered by the host's desk.
+- [[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]] — The model's only effectful tool is the shell: spawning, messaging, scheduling, pinning and replying are ral builtins, answered by the host's enquiry handler.
 
 ## decisions/ — why it changed
 
@@ -459,8 +459,8 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 - [[map/exarch/frontend|exarch/frontend]] — A frontend addresses agents through a port and observes the host's feed; these files are the bus, the record seam and the headless frontend.
 - [[map/exarch/tools|exarch/tools]] — `ral` is exarch's one provider tool, with `thinking` beside it under a hidden flag; `provider/tools.rs` advertises, `agent/tools.rs` dispatches and `agent/spawn.rs` launches.
 - [[map/exarch/shell-eval|exarch/shell-eval]] — `run_shell` turns one tool call into one engine run; `report.rs` renders its report for the model and `surface.rs` decodes what the run surfaces.
-- [[map/exarch/builtins|exarch/builtins]] — exarch's builtins are one host surface: Rust atoms and harness verbs that the desk answers; the page names where each family lives.
-- [[map/exarch/policy|exarch/policy]] — exarch's sandbox is ral's grant: `policy.rs` composes ceiling, restricts, deny and self layers into one frozen `GrantStack`, and `policy/base.rs` holds the bases.
+- [[map/exarch/builtins|exarch/builtins]] — exarch's builtins are one host surface: Rust atoms and harness verbs answered by the enquiry handler; the page names where each family lives.
+- [[map/exarch/policy|exarch/policy]] — exarch's sandbox is ral's grant: `policy.rs` composes ceiling, restricts, deny and self layers into a `GrantStack`, and `policy/profile.rs` declares the built-in profiles.
 - [[map/exarch/provider|exarch/provider]] — `provider.rs` is the LLM facade over genai; this page maps identity, credentials, bureau, catalogs, streaming, retry and usage modules.
 - [[map/exarch/tui|exarch/tui]] — The TUI is a fold of the host's feed drawn on one UI thread; the page points at its loop, state, renderer, rail, palette and input files.
 - [[map/exarch/cards|exarch/cards]] — A card is a closed set of marks decoded once and drawn by one interpreter; the page names the decoder, encoder, renderer and block files.

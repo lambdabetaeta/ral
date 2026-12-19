@@ -74,7 +74,7 @@ ExitCase<F>     = Ok | Err(F) | Exited(u8) | Stopped(CancelCause)
 
 | Work | Does its failure count? | When it stops |
 |---|---|---|
-| Brood: a gather or worker body's children | yes | the owner joins on return, cancels and drains on halt |
+| WorkerGroup: a gather or worker body's children | yes | the owner joins on return, cancels and drains on halt |
 | Loose session `spawn` or `watch` | only an explicit `await`, `race` or `poll` observes it | a returning batch waits; a halting session takes it down |
 | Top-level `detach` | no | outlives the session |
 

@@ -18,7 +18,7 @@ pub(crate) enum Resolution {
 impl Resolution {
     /// Resolve `word`. `env` is the lexical env, not `shell.env`.
     pub(crate) fn of(word: &CommandWord, env: &Env, shell: &Shell) -> Self {
-        let external = |name| Self::External(Command::from_name(name, &shell.context));
+        let external = |name| Self::External(Command::from_name(name, &shell.dynamic_env));
         let CommandWord::Name(name @ CommandName::Bare(bare)) = word else {
             return external(word.name());
         };

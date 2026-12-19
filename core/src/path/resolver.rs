@@ -20,14 +20,10 @@ pub fn spelled(path: &Path) -> Result<LexicalPath, crate::fact::PathFailure> {
     Ok(Resolver::at(&EnvVars::new(), &cwd).anchor(path))
 }
 
-/// The environment and logical cwd one resolution runs against: `~` reads
-/// `env.home()`, `xdg:` the `XDG_*_HOME` of `env`, each overlay before the
-/// host, and a `~` with no home resolves to itself.
+/// Resolves path spellings against an environment and a logical cwd.
 ///
-/// The pair a [`FreezeCtx`](crate::authority::grant::freeze::FreezeCtx) owns: a freeze
-/// resolves `cwd:` against its cwd once and for good, a runtime resolution
-/// against this one each time it is asked.  The cwd is a [`CwdPath`], checked
-/// where it was minted, so every path read against it has an absolute answer.
+/// Sigils read the overlay before the host; `~` without a home stays literal.
+/// [`CwdPath`] makes the result absolute.
 pub struct Resolver<'a> {
     env: &'a EnvVars,
     cwd: &'a CwdPath,

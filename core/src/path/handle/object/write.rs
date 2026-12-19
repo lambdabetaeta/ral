@@ -155,7 +155,7 @@ impl Located<Writing> {
         };
         let created = matches!(self.leaf, Leaf::Absent { .. });
         let file = self.open(access, Visibility::Public)?;
-        let stat = host::seen(&file)?.stat;
+        let stat = host::stat(&file)?.stat;
         let reader = self
             .leaf_name()
             .filter(|_| stat.kind == Kind::File)
@@ -311,7 +311,7 @@ impl Located<Writing> {
     ) -> Result<Result<(), (RealPath, io::Error)>, E> {
         let entry = match self.into_dir() {
             Ok(dir) => {
-                let names = match host::names(&dir.node.held.file) {
+                let names = match host::names(&dir.node.directory.file) {
                     Ok(names) => names,
                     Err(e) => return Ok(Err((dir.real().clone(), e))),
                 };
@@ -362,11 +362,11 @@ impl Located<Writing> {
             unreachable!("absent_name requires an absent target");
         };
         #[cfg(unix)]
-        host::validate_scoped_parent(&dir.held.file)?;
+        host::validate_scoped_parent(&dir.directory.file)?;
         #[cfg(windows)]
         host::validate_scoped_parents(
             std::iter::successors(Some(dir.as_ref()), |node| node.above.as_deref())
-                .map(|node| node.held.file.as_ref()),
+                .map(|node| node.directory.file.as_ref()),
         )?;
         host::mkdir(self.dir(), name, Visibility::Secret)?;
         let rollback = DirectoryRollback(self);
@@ -377,14 +377,15 @@ impl Located<Writing> {
             unreachable!("only an absent target can create a scoped directory");
         };
         let name = target.absent_name()?;
-        let (held, step, stat) = step_into(&dir.held, name, Sharing::Leaf)?.held()?;
+        let (directory, step, stat) =
+            step_into(&dir.directory, name, Sharing::Leaf)?.into_open()?;
         if step.kind != Kind::Dir {
             return Err(io::ErrorKind::NotADirectory.into());
         }
-        host::validate_scoped_directory(&held.file)?;
+        host::validate_scoped_directory(&directory.file)?;
         let directory = Dir {
             node: Arc::new(Node {
-                held,
+                directory,
                 above: Some(Arc::clone(dir)),
             }),
             trace: target.trace.extended([step], Vec::new()),
@@ -407,14 +408,15 @@ impl Located<Writing> {
         let (Leaf::Absent { dir }, Some(name)) = (&self.leaf, self.leaf_name()) else {
             return Err(io::ErrorKind::AlreadyExists.into());
         };
-        host::mkdir(&dir.held.file, name, visibility)?;
-        let (held, step, stat) = step_into(&dir.held, name, Sharing::Directory)?.held()?;
+        host::mkdir(&dir.directory.file, name, visibility)?;
+        let (directory, step, stat) =
+            step_into(&dir.directory, name, Sharing::Directory)?.into_open()?;
         if step.kind != Kind::Dir {
             return Err(io::ErrorKind::NotADirectory.into());
         }
         Ok(Dir {
             node: Arc::new(Node {
-                held,
+                directory,
                 above: Some(Arc::clone(dir)),
             }),
             trace: self.trace.extended([step], Vec::new()),

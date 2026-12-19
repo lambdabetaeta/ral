@@ -1,4 +1,4 @@
-//! Where a birth hangs, and who answers for it.
+//! Worker enrolment and group teardown.
 
 use super::compacting::Compacting;
 use super::handle::HandleInner;
@@ -9,47 +9,42 @@ use crate::sync::LockExt as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Where this shell's births hang: under `under`, and, inside a gather (a
-/// `gather { … }`, or a worker's body), enrolled in its brood.  A run's
-/// cradle is loose under the session root and answers for nothing (the turn
-/// is the wrong parent).
+/// Workers descend from `scope` and are enrolled in `group` when present.
 #[derive(Clone)]
-pub(crate) struct Cradle {
-    pub(crate) under: Scope,
-    pub(crate) brood: Option<Brood>,
+pub(crate) struct WorkerParent {
+    pub(crate) scope: Scope,
+    pub(crate) group: Option<WorkerGroup>,
 }
 
-impl Cradle {
-    pub(crate) fn loose(under: Scope) -> Self {
-        Self { under, brood: None }
+impl WorkerParent {
+    pub(crate) fn loose(scope: Scope) -> Self {
+        Self { scope, group: None }
     }
 
-    pub(crate) fn owning(under: Scope, brood: Brood) -> Self {
+    pub(crate) fn owning(scope: Scope, group: WorkerGroup) -> Self {
         Self {
-            under,
-            brood: Some(brood),
+            scope,
+            group: Some(group),
         }
     }
 }
 
-/// Who answers for a brood: the worker whose body it is, or a `gather`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BroodOwner {
+pub(crate) enum WorkerGroupOwner {
     Worker(WorkerId),
     Gather,
 }
 
-impl From<BroodOwner> for Owner {
-    fn from(owner: BroodOwner) -> Self {
+impl From<WorkerGroupOwner> for Owner {
+    fn from(owner: WorkerGroupOwner) -> Self {
         match owner {
-            BroodOwner::Worker(id) => Self::Worker(id),
-            BroodOwner::Gather => Self::Gather,
+            WorkerGroupOwner::Worker(id) => Self::Worker(id),
+            WorkerGroupOwner::Gather => Self::Gather,
         }
     }
 }
 
-/// Refusal from [`Brood::enrol`] once its [`BroodGuard`] has closed enrolment:
-/// the rejected handle has already been claimed and stopped.
+/// Enrolment is closed and the rejected handle has been claimed and stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EnrolClosed;
 
@@ -73,18 +68,14 @@ impl Default for Enrolment {
     }
 }
 
-/// The shared enrolment side of a gather or worker brood.
-///
-/// Only [`BroodGuard::new`] constructs a fresh [`Brood`], and only
-/// [`BroodGuard`] holds close, stop and drain authority.
+/// Shared enrolment for a gather or worker body.
 #[derive(Clone)]
-pub(crate) struct Brood {
-    /// Whom its children's entries name as owner.
-    pub(crate) owner: BroodOwner,
+pub(crate) struct WorkerGroup {
+    pub(crate) owner: WorkerGroupOwner,
     enrolment: Arc<Mutex<Enrolment>>,
 }
 
-impl Brood {
+impl WorkerGroup {
     /// Enrol `handle` in birth order while the owner is open, compacting
     /// consumed entries on an amortized schedule.  If the owner has already
     /// closed enrolment, releases the enrolment lock, claims/stops `handle`,
@@ -106,33 +97,29 @@ impl Brood {
     }
 }
 
-/// The unique guard owning a [`Brood`]'s lifecycle.
-///
-/// Dropping a `BroodGuard` closes enrolment and stops every unclaimed child
-/// without waiting, so a panic in the body or in the exit join cannot leave
-/// sibling workers running uncancelled.
-pub(crate) struct BroodGuard {
-    brood: Brood,
+/// Drop closes enrolment and stops unclaimed children without waiting.
+pub(crate) struct WorkerGroupGuard {
+    group: WorkerGroup,
 }
 
-impl BroodGuard {
-    pub(crate) fn new(owner: BroodOwner) -> Self {
+impl WorkerGroupGuard {
+    pub(crate) fn new(owner: WorkerGroupOwner) -> Self {
         Self {
-            brood: Brood {
+            group: WorkerGroup {
                 owner,
                 enrolment: Arc::default(),
             },
         }
     }
 
-    pub(crate) fn brood(&self) -> Brood {
-        self.brood.clone()
+    pub(crate) fn group(&self) -> WorkerGroup {
+        self.group.clone()
     }
 
     /// Monotonically close enrolment and prune consumed entries once,
     /// retaining the remaining handles for join or stop.
     pub(crate) fn close(&self) {
-        let mut m = self.brood.enrolment.lock_ignore_poison();
+        let mut m = self.group.enrolment.lock_ignore_poison();
         if m.state == EnrolmentState::Open {
             m.state = EnrolmentState::Closed;
             m.children.prune();
@@ -141,7 +128,7 @@ impl BroodGuard {
 
     /// Every retained child, in birth order.
     pub(crate) fn children(&self) -> Vec<HandleInner> {
-        self.brood.enrolment.lock_ignore_poison().children.to_vec()
+        self.group.enrolment.lock_ignore_poison().children.to_vec()
     }
 
     /// Close enrolment, snapshot retained handles out of the lock, and claim
@@ -170,16 +157,16 @@ impl BroodGuard {
 
     #[cfg(test)]
     pub(crate) fn retained_len(&self) -> usize {
-        self.brood.enrolment.lock_ignore_poison().children.len()
+        self.group.enrolment.lock_ignore_poison().children.len()
     }
 
     #[cfg(test)]
     pub(crate) fn compaction_visits(&self) -> usize {
-        self.brood.enrolment.lock_ignore_poison().children.visits()
+        self.group.enrolment.lock_ignore_poison().children.visits()
     }
 }
 
-impl Drop for BroodGuard {
+impl Drop for WorkerGroupGuard {
     fn drop(&mut self) {
         self.stop();
     }
@@ -195,9 +182,7 @@ pub(crate) fn stop_and_drain(handles: &[HandleInner], grace: Duration) {
     wait_ended(Instant::now() + grace, || all_ended(handles));
 }
 
-/// The witness a brood's and a `race`'s drains wait on: every handle published
-/// (`Ready` or `Consumed`), each worker's ending in hand, though its thread may
-/// still be delivering its `done` and dropping its shell.
+/// A worker can publish its ending before its thread exits.
 fn all_ended(handles: &[HandleInner]) -> bool {
     handles.iter().all(|h| h.sample().has_ended())
 }
@@ -208,28 +193,28 @@ mod tests {
     use super::super::handle::{CompletionPermit, Sample};
     use super::*;
     use crate::io::Streams;
-    use crate::process::DurableRoot;
+    use crate::process::SessionScope;
     use crate::shell::runtime::{End, Value};
 
     fn fresh_handle() -> (HandleInner, CompletionPermit) {
         HandleInner::new(
             WorkerId::mint(),
-            "<brood-test>",
-            DurableRoot::default().child(),
+            "<worker-group-test>",
+            SessionScope::default().child(),
             Streams::default(),
         )
     }
 
     #[test]
     fn enrol_on_closed_enrolment_cancels_running_and_consumes_ready() {
-        let owner = BroodGuard::new(BroodOwner::Gather);
-        let brood = owner.brood();
+        let owner = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
+        let group = owner.group();
         owner.close();
 
         // A running handle rejected by closed enrolment is immediately Stopping
         // with cancellation signalled, without caller cleanup.
         let (running, _running_permit) = fresh_handle();
-        assert_eq!(brood.enrol(running.clone()), Err(EnrolClosed));
+        assert_eq!(group.enrol(running.clone()), Err(EnrolClosed));
         assert_eq!(running.sample(), Sample::Stopping);
         assert!(running.home.is_cancelled());
 
@@ -237,19 +222,19 @@ mod tests {
         let (ready, ready_permit) = fresh_handle();
         ready_permit.finish(End::Ok(Value::int(7)));
         assert_eq!(ready.sample(), Sample::Ready(()));
-        assert_eq!(brood.enrol(ready.clone()), Err(EnrolClosed));
+        assert_eq!(group.enrol(ready.clone()), Err(EnrolClosed));
         assert_eq!(ready.sample(), Sample::Consumed);
         assert_eq!(owner.retained_len(), 0);
     }
 
     #[test]
-    fn dropping_brood_clone_does_not_stop_children_but_dropping_owner_does() {
-        let owner = BroodGuard::new(BroodOwner::Gather);
-        let brood = owner.brood();
+    fn dropping_the_group_preserves_children_until_the_guard_drops() {
+        let owner = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
+        let group = owner.group();
         let (child, _permit) = fresh_handle();
-        brood.enrol(child.clone()).expect("open");
+        group.enrol(child.clone()).expect("open");
 
-        drop(brood);
+        drop(group);
         assert_eq!(child.sample(), Sample::Running(()));
         assert!(!child.home.is_cancelled());
 
@@ -283,17 +268,17 @@ mod tests {
     #[test]
     fn compaction_is_amortized_on_all_live_and_mostly_consumed_workloads() {
         // 1. Mostly-consumed workload: 1 long-lived child + 200 consumed children.
-        let owner = BroodGuard::new(BroodOwner::Gather);
-        let brood = owner.brood();
+        let owner = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
+        let group = owner.group();
         let (live, _live_permit) = fresh_handle();
-        brood.enrol(live).expect("enrol live");
+        group.enrol(live).expect("enrol live");
 
         for _ in 0..200 {
             let (h, permit) = fresh_handle();
             permit.finish(End::Ok(Value::UNIT));
             let _ = h.claim_ready();
             assert_eq!(h.sample(), Sample::Consumed);
-            brood.enrol(h).expect("enrol consumed");
+            group.enrol(h).expect("enrol consumed");
         }
         assert!(
             owner.retained_len() <= MIN_SWEEP_AT,
@@ -313,13 +298,13 @@ mod tests {
         );
 
         // 2. All-live workload: 200 live children double sweep_at at 32, 64, 128.
-        let live_owner = BroodGuard::new(BroodOwner::Gather);
-        let live_brood = live_owner.brood();
+        let live_owner = WorkerGroupGuard::new(WorkerGroupOwner::Gather);
+        let live_group = live_owner.group();
         let mut permits = Vec::new();
         for _ in 0..200 {
             let (h, permit) = fresh_handle();
             permits.push(permit);
-            live_brood.enrol(h).expect("enrol live");
+            live_group.enrol(h).expect("enrol live");
         }
         assert_eq!(live_owner.retained_len(), 200);
         // Sweeps happen at lengths 32, 64, 128 -> 32 + 64 + 128 = 224 visits (<< 200*199/2).

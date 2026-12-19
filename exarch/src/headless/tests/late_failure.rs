@@ -27,7 +27,7 @@ fn headless_recording_failure_ends_the_run_in_both_formats() {
                 &SessionInfo {
                     system_size: 0,
                     system_files: &[],
-                    base: "dangerous",
+                    profile: "dangerous",
                     extend: None,
                     restrict_files: &[],
                     cwd: &ral_core::host::cwd().unwrap(),
@@ -148,7 +148,7 @@ fn headless_reply_is_not_clean_when_its_helpers_engine_teardown_fails() {
     let (entered, working) = mpsc::channel();
     let (release, held) = mpsc::channel();
     let held = Arc::new(Mutex::new(held));
-    let installers = testkit::dressed(move |runtime| {
+    let definitions = testkit::dressed(move |runtime| {
         let entries: Arc<[BuiltinEntry]> = vec![
             BuiltinEntry::new(
                 Cow::Borrowed("headless-short-drain"),
@@ -174,7 +174,7 @@ fn headless_reply_is_not_clean_when_its_helpers_engine_teardown_fails() {
         runtime.install_captured_builtins(&entries);
     });
     let mut root = Agent::for_test_with(crate::agent::TestLaunch {
-        installers,
+        definitions,
         ..crate::agent::TestLaunch::new("system")
     })
     .unwrap();

@@ -1,8 +1,5 @@
-//! Pipeline execution engine.  `resolve` freezes each stage's launch
-//! decision, `launch` places every stage in one process group, `join` folds
-//! their observations into one value.  Its collector is every external's one
-//! waiter: [`Started::collect`](super::command::Started::collect) waits on a
-//! lone command's child as on the one stage of the group it landed in.
+//! Resolve stage launches, start the stages in a process group, and fold
+//! their observations into the pipeline's result.
 
 pub(crate) mod anchor;
 mod collect;
@@ -15,7 +12,7 @@ mod stage;
 mod thread;
 
 use crate::ir::Comp;
-use crate::process::{GroupOwner, PreparedTerminalLoan, TerminalHold, TerminalInput};
+use crate::process::{GroupOwner, TerminalGuard, TerminalInput, TerminalSnapshot};
 use crate::shell::runtime::{Env, Mooring, Settled, Shell, Value};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -26,7 +23,7 @@ use collect::{CollectState, Event, Slot};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use collect::{collect_spawned, lone_end};
 use group::PipelineGroup;
-use launch::{LaunchCx, spawn_stage};
+use launch::{PipelineLaunch, spawn_stage};
 use resolve::{StageLaunch, resolve_pipeline};
 use route::open_stage_routes;
 
@@ -67,7 +64,7 @@ impl PipeNode {
         let (group, terminal, input) = match shell.group_owner(mooring) {
             GroupOwner::Stage(membership) => (
                 PipelineGroup::joining(membership),
-                TerminalHold::default(),
+                TerminalGuard::default(),
                 TerminalInput::Readable,
             ),
             GroupOwner::Session { permit, .. } => {
@@ -78,8 +75,8 @@ impl PipeNode {
                     TerminalInput::Withheld
                 };
                 // Capture before even the anchor can run.
-                let prepared = permit.map(PreparedTerminalLoan::capture);
-                let (group, terminal) = PipelineGroup::prepare(tx.clone(), prepared)?;
+                let snapshot = permit.map(TerminalSnapshot::capture);
+                let (group, terminal) = PipelineGroup::prepare(tx.clone(), snapshot)?;
                 (group, terminal, input)
             }
         };
@@ -94,7 +91,7 @@ impl PipeNode {
             started,
         );
         let mut node = Self { collect, group };
-        let mut cx = LaunchCx {
+        let mut pipeline = PipelineLaunch {
             mooring,
             shell,
             env,
@@ -102,7 +99,7 @@ impl PipeNode {
             group: &node.group,
             input,
         };
-        let launched = launch(stages, launches, &mut cx, &mut node.collect, &tx);
+        let launched = launch(stages, launches, &mut pipeline, &mut node.collect, &tx);
         // The collector keeps no sender: `recv` sees the last producer go.
         drop(tx);
         node.finish(launched, mooring, shell)
@@ -147,14 +144,14 @@ impl PipeNode {
 fn launch(
     stages: &[Arc<Comp>],
     launches: Vec<StageLaunch>,
-    cx: &mut LaunchCx<'_>,
+    pipeline: &mut PipelineLaunch<'_>,
     collect: &mut CollectState,
     tx: &Sender<Event>,
 ) -> Result<(), StartFailure> {
     let routes = open_stage_routes(stages.len())?;
     for (ix, ((stage, launch), route)) in stages.iter().zip(launches).zip(routes).enumerate() {
-        cx.shell.poll()?;
-        let handle = spawn_stage(stage, launch, route, cx, Slot { ix, tx: tx.clone() })?;
+        pipeline.shell.poll()?;
+        let handle = spawn_stage(stage, launch, route, pipeline, Slot { ix, tx: tx.clone() })?;
         collect.push(handle);
     }
     Ok(())
@@ -169,8 +166,8 @@ mod tests {
     use std::time::Duration;
 
     /// Exercise the real failed-start boundary with no registered stage. A
-    /// non-enveloped confined child forks a descendant holding stderr while
-    /// `Testimony::first` waits. Only the owning pipeline may kill that group.
+    /// directly launched confined child forks a descendant holding stderr while
+    /// `ReportReader::first` waits. Only the owning pipeline may kill that group.
     #[test]
     fn a_joined_failed_start_rolls_back_before_settling_its_drains() {
         crate::test_helper::subprocess::isolated(
@@ -179,7 +176,7 @@ mod tests {
                 use super::{CollectState, PipeNode, PipelineGroup};
                 use crate::io::child::Connection;
                 use crate::io::{Sink, Source};
-                use crate::process::{DurableRoot, Placement, Scope, TerminalHold};
+                use crate::process::{Placement, Scope, SessionScope, TerminalGuard};
                 use crate::shell::runtime::{Break, Mooring};
                 use crate::test_helper::terminal::{WAIT, checkpoints};
                 use std::io::Read as _;
@@ -189,7 +186,7 @@ mod tests {
 
                 const MARKER: &[u8] = b"descendant retains stderr\n";
                 for cancelled in [false, true] {
-                    let home = DurableRoot::default().child();
+                    let home = SessionScope::default().child();
                     let scope = Scope::clone(&home);
                     let (mut ready, output) =
                         crate::process::cloexec_socketpair().expect("readiness socket");
@@ -199,8 +196,8 @@ mod tests {
                     let stdout = Sink::File(Arc::new(std::fs::File::from(OwnedFd::from(output))));
                     let (report, writer) =
                         crate::process::cloexec_socketpair().expect("startup report");
-                    let witness = crate::process::report::Witness::new(
-                        writer.try_clone().expect("witness copy").into(),
+                    let reporter = crate::process::report::StartupReporter::new(
+                        writer.try_clone().expect("duplicate report writer").into(),
                     )
                     .expect("report socket");
                     let report = crate::process::report::Report::new(report, writer.into());
@@ -232,7 +229,7 @@ mod tests {
                             rx,
                             group.group(),
                             group.owned(),
-                            TerminalHold::default(),
+                            TerminalGuard::default(),
                             shell.scope.clone(),
                             mooring.cleanup_grace,
                             Instant::now(),
@@ -279,7 +276,7 @@ mod tests {
                         home.cancel(CancelCause::Aborted);
                         // Keep the report open: cancellation, not EOF, ends first().
                     } else {
-                        witness.refused(crate::fact::LaunchFailure::Warrant(
+                        reporter.refused(crate::fact::LaunchFailure::Warrant(
                             crate::fact::WarrantFailure::Magic,
                         ));
                     }
@@ -442,7 +439,7 @@ mod tests {
                 let trapper = Trapper::new();
                 let mut shell = crate::test_helper::core_shell();
                 let mooring = Mooring::adrift();
-                let frame = crate::process::DurableRoot::default().child();
+                let frame = crate::process::SessionScope::default().child();
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (group, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor spawns");
                 let mut cmd = crate::process::Launch::new("/bin/sh");
@@ -464,7 +461,7 @@ mod tests {
                         let permit = crate::process::TerminalAccess::Leased
                             .reach(Some(&lease), &frame, true)
                             .expect("permit");
-                        crate::process::PreparedTerminalLoan::capture(permit).assumed()
+                        crate::process::TerminalSnapshot::capture(permit).assumed()
                     },
                     shell.scope.clone(),
                     mooring.cleanup_grace,

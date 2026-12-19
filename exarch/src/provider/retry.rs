@@ -150,7 +150,7 @@ pub(super) async fn wait_for_cancel(cancel: &Scope) {
 mod tests {
     use super::*;
     use crate::provider::Limit;
-    use ral_core::process::DurableRoot;
+    use ral_core::process::SessionScope;
 
     fn runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
@@ -180,7 +180,7 @@ mod tests {
         let calls = std::cell::Cell::new(0u32);
         let out: Result<(), ProviderError> = runtime().block_on(retry_with_backoff(
             CancelSite::BeforeRequest,
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             async |_attempt| {
                 calls.set(calls.get() + 1);
                 Attempt::Failed(header_timeout())
@@ -206,7 +206,7 @@ mod tests {
         let calls = std::cell::Cell::new(0u32);
         let out: Result<(), ProviderError> = runtime().block_on(retry_with_backoff(
             CancelSite::BeforeRequest,
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             async |_attempt| {
                 calls.set(calls.get() + 1);
                 Attempt::Failed(error.clone())
@@ -234,7 +234,7 @@ mod tests {
         let seen = std::cell::RefCell::new(Vec::new());
         let _: Result<(), ProviderError> = runtime().block_on(retry_with_backoff(
             CancelSite::BeforeRequest,
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             async |replaced: Option<&ProviderError>| {
                 seen.borrow_mut().push(replaced.map(ProviderError::failure));
                 Attempt::Failed(ProviderError::stream_ended_without_end(
@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn cancellation_interrupts_backoff() {
         runtime().block_on(async {
-            let cancel = DurableRoot::default().child();
+            let cancel = SessionScope::default().child();
             let cancel_during_wait = cancel.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(20)).await;

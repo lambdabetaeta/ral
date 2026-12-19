@@ -1,7 +1,7 @@
 use super::*;
 use crate::bus::{FleetSink, Signal, UsageMeter, channel};
 use crate::record::{AgentId, Display, Forensic, Locus, RECORD, context, log::Log};
-use ral_core::process::DurableRoot;
+use ral_core::process::SessionScope;
 use std::fs;
 
 fn opening(dir: &OwnDir, id: AgentId) -> Started {
@@ -13,7 +13,7 @@ fn opening(dir: &OwnDir, id: AgentId) -> Started {
         selected: crate::record::Selected::for_test("model"),
         log_dir: dir.path().to_path_buf(),
         at_unix_ms: 0,
-        grants: ral_core::protocol::SealedGrants::default(),
+        grants: ral_core::protocol::RecordedGrants::default(),
     }
 }
 
@@ -358,7 +358,7 @@ fn availability_observation_does_not_wait_for_publication() {
 fn a_failure_ends_the_life_bound_to_its_writer() {
     let dir = OwnDir::for_test("failure-ends-life").unwrap();
     let emit = Emitter::create(&dir).unwrap();
-    let node = DurableRoot::default().child();
+    let node = SessionScope::default().child();
     emit.bind(node.clone());
     emit.fail_after(0);
     assert!(emit.emit(Forensic::Cancelled).is_err());
@@ -368,13 +368,13 @@ fn a_failure_ends_the_life_bound_to_its_writer() {
     let failed = Emitter::create(&dir).unwrap();
     failed.fail_after(0);
     assert!(failed.emit(Forensic::Cancelled).is_err());
-    let later = DurableRoot::default().child();
+    let later = SessionScope::default().child();
     failed.bind(later.clone());
     assert!(later.is_cancelled());
 
     let dir = OwnDir::for_test("poison-ends-life").unwrap();
     let emit = Emitter::create(&dir).unwrap();
-    let node = DurableRoot::default().child();
+    let node = SessionScope::default().child();
     emit.bind(node.clone());
     emit.poison_append();
     assert!(!node.is_cancelled());
@@ -437,7 +437,7 @@ fn sync_publishes_a_watermark_on_success_attach_and_catch_up_but_not_on_append()
 fn a_failed_sync_ends_life_and_never_certifies_its_commit() {
     let dir = OwnDir::for_test("failed-sync-life").unwrap();
     let emit = Emitter::create(&dir).unwrap();
-    let node = DurableRoot::default().child();
+    let node = SessionScope::default().child();
     emit.bind(node.clone());
     let id = AgentId::new(7);
     let (tx, rx) = channel();

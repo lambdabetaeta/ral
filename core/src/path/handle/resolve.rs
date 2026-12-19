@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::super::error::{dangling_error, loop_at, loop_error, unsynced_error};
-use super::super::exclusion::{Excluded, Hold};
+use super::super::exclusion::{Excluded, ExclusionEvidence};
 use super::super::names::{EntryName, Name, Origin, RootName, rooted, split};
 use super::super::trace::{Kind, ObjectId, RealPath, Step, Trace};
 #[cfg(any(target_os = "linux", windows))]
@@ -17,8 +17,8 @@ use super::Installing;
 #[cfg(test)]
 use super::tests;
 use super::{
-    Authority, Child, Dir, Held, Leaf, Located, Node, Sharing, Stamp, Visibility, Vouched, counted,
-    host, step_into,
+    Authority, Child, Dir, Leaf, Located, Node, OpenDirectory, Sharing, Stamp, Visibility, Vouched,
+    counted, host, step_into,
 };
 #[cfg(any(target_os = "linux", windows))]
 use crate::authority::sandbox::InstallToken;
@@ -212,8 +212,8 @@ impl<A: Vouched> Dir<A> {
     /// # Errors
     /// The walk's; `InvalidInput` where `name` is not a link.
     pub(crate) fn open_dir_via_link(&self, name: &EntryName) -> io::Result<Dir<A::Child>> {
-        let link = step_into(&self.node.held, name, Sharing::Leaf)?;
-        let (link, step, _) = link.held()?;
+        let link = step_into(&self.node.directory, name, Sharing::Leaf)?;
+        let (link, step, _) = link.into_open()?;
         if step.kind != Kind::Symlink {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -248,16 +248,19 @@ impl<A: Vouched> Dir<A> {
 struct Cursor {
     base: Arc<Node>,
     trace: Trace,
-    stack: Vec<(Held, Step)>,
+    stack: Vec<(OpenDirectory, Step)>,
 }
 
 impl Cursor {
     fn root(root: RootName) -> io::Result<Self> {
         counted();
-        let held = host::open_root(&root)?;
-        let id = ObjectId::of(&held.file)?;
+        let directory = host::open_root(&root)?;
+        let id = ObjectId::of(&directory.file)?;
         Ok(Self {
-            base: Arc::new(Node { held, above: None }),
+            base: Arc::new(Node {
+                directory,
+                above: None,
+            }),
             trace: Trace::new(root, id, Vec::new(), Vec::new(), Vec::new()),
             stack: Vec::new(),
         })
@@ -272,11 +275,13 @@ impl Cursor {
         }
     }
 
-    fn top(&self) -> &Held {
-        self.stack.last().map_or(&self.base.held, |(h, _)| h)
+    fn top(&self) -> &OpenDirectory {
+        self.stack
+            .last()
+            .map_or(&self.base.directory, |(directory, _)| directory)
     }
 
-    fn push(&mut self, handle: Held, step: Step) {
+    fn push(&mut self, handle: OpenDirectory, step: Step) {
         self.stack.push((handle, step));
     }
 
@@ -310,12 +315,14 @@ impl Cursor {
 
     /// The directory on top, as the node it is.
     fn into_top(self) -> Arc<Node> {
-        self.stack.into_iter().fold(self.base, |above, (held, _)| {
-            Arc::new(Node {
-                held,
-                above: Some(above),
+        self.stack
+            .into_iter()
+            .fold(self.base, |above, (directory, _)| {
+                Arc::new(Node {
+                    directory,
+                    above: Some(above),
+                })
             })
-        })
     }
 }
 
@@ -485,7 +492,7 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
                 return Ok(ControlFlow::Break(Ended::Leaf(child)));
             }
             Kind::Symlink => {
-                let (link, step, _) = child.held()?;
+                let (link, step, _) = child.into_open()?;
                 let spliced = host::read_link(&link.file).and_then(|target| {
                     if last && origin == Origin::Spelled {
                         self.linked = Some(target.clone());
@@ -497,7 +504,7 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
                 }
             }
             Kind::Dir if entering => {
-                let (handle, step, _) = child.held()?;
+                let (handle, step, _) = child.into_open()?;
                 self.cursor.push(handle, step);
             }
             Kind::Dir => return Ok(ControlFlow::Break(Ended::Leaf(child))),
@@ -549,7 +556,7 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
         let leaf = match child.handle {
             Some(file) if child.stat.kind == Kind::Dir => Leaf::Dir {
                 node: Arc::new(Node {
-                    held: Held {
+                    directory: OpenDirectory {
                         file: Arc::new(file),
                         info: child.info,
                     },
@@ -558,12 +565,12 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
                 stat: child.stat,
             },
             Some(file) => Leaf::Held {
-                dir: Arc::clone(&dir.held.file),
+                dir: Arc::clone(&dir.directory.file),
                 file,
                 stat: child.stat,
             },
             None => Leaf::Stated {
-                dir: Arc::clone(&dir.held.file),
+                dir: Arc::clone(&dir.directory.file),
                 stat: child.stat,
             },
         };
@@ -578,7 +585,7 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
     /// The names are spent: the directory on top of the cursor is the object,
     /// held as entered, as the node it is.
     fn entered(self) -> io::Result<Located> {
-        let stat = host::seen(&self.cursor.top().file)?.stat;
+        let stat = host::stat(&self.cursor.top().file)?.stat;
         let trace = self.cursor.trace(None, Vec::new());
         Ok(Located {
             trace,
@@ -812,7 +819,7 @@ pub(crate) fn walk_excluded(rp: &LexicalPath) -> io::Result<Excluded> {
         Ended::Leaf(child) if child.step.kind == Kind::Symlink => {
             let step = child.step.clone();
             let named = walker.cursor.trace(Some(step.clone()), Vec::new());
-            let (link, ..) = child.held()?;
+            let (link, ..) = child.into_open()?;
             walker.mode = Mode::Follow;
             #[cfg(test)]
             tests::around_link_read(tests::Around::Before);
@@ -827,15 +834,18 @@ pub(crate) fn walk_excluded(rp: &LexicalPath) -> io::Result<Excluded> {
                 },
             };
             Ok(Excluded::new(
-                Hold::new(
+                ExclusionEvidence::new(
                     named,
                     #[cfg(unix)]
                     Some(link.file),
                 ),
-                Some(target.into_hold()),
+                Some(target.into_exclusion_evidence()),
             ))
         }
-        ended => Ok(Excluded::new(walker.conclude(ended)?.into_hold(), None)),
+        ended => Ok(Excluded::new(
+            walker.conclude(ended)?.into_exclusion_evidence(),
+            None,
+        )),
     }
 }
 

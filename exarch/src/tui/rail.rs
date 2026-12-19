@@ -26,7 +26,7 @@ pub(super) enum RailKind {
     /// block, so deliberation and conclusion stay distinct in the rail.
     Thinking,
     Subagent,
-    /// Any other [`DeskAct`](crate::agent::desk::DeskAct): an act on the fleet,
+    /// Any other [`EnquiryAction`](crate::agent::enquiry::EnquiryAction): an act on the fleet,
     /// landing now.
     FleetAct,
     /// `schedule`, `unschedule` — an act that lands on a clock instead.

@@ -3,7 +3,13 @@ mod ir;
 mod session;
 mod values;
 
+use crate::authority::grant::freeze::GrantResolver;
+use crate::authority::policy::{Grant, Resolved};
 use crate::ty::{CompIx, CompShape, GradeShape, Node, RawGraph, ValIx, ValShape};
+
+fn unexpected_profile(_: &str, _: &GrantResolver) -> Result<Grant<Resolved>, crate::Error> {
+    panic!("the spawn grant does not name a profile")
+}
 
 fn node<S>(shape: S) -> Node<S> {
     Node {

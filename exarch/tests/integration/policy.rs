@@ -8,8 +8,8 @@
 //! as the loader they went through.
 
 use exarch::app::{EXARCH, SYNOD, Scratch};
-use exarch::policy::{Base, Invocation, for_invocation};
-use ral_core::authority::grant::freeze::Place;
+use exarch::policy::{Invocation, Profile, for_invocation};
+use ral_core::authority::grant::freeze::WrittenPath;
 use ral_core::authority::policy::GrantStack;
 use ral_core::environ::EnvVars;
 use ral_core::path::XdgKind;
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use strum::VariantArray;
 
 /// Where `app` keeps `name` under its state directory: its credentials, which
-/// no attenuated base may read.
+/// no attenuated profile may read.
 fn state_file(app: exarch::app::App, name: &str) -> PathBuf {
     app.xdg_dir(XdgKind::State)
         .expect("the test host names a state directory")
@@ -46,7 +46,7 @@ fn own_binary() -> String {
 /// [`for_invocation`] at `dir`, this test binary standing for exarch's own.
 fn compose(
     dir: &Scratch,
-    base: &str,
+    profile: &str,
     extension: Option<&Path>,
     restricts: &[PathBuf],
 ) -> Result<Invocation, LoadError> {
@@ -55,7 +55,7 @@ fn compose(
     for_invocation(
         &ral_core::path::CwdPath::new(dir.path().to_path_buf()).expect("fixture cwd"),
         dir.spelling(),
-        base,
+        profile,
         extension,
         restricts,
         own,
@@ -95,9 +95,9 @@ fn install(shell: &mut Shell, stack: &GrantStack) {
 
 /// The fs exclusions each layer of `stack` writes, as ral shows a path.
 fn denies(stack: &GrantStack) -> impl Iterator<Item = Vec<String>> {
-    let shown = |place: &Place| ral_core::path::shown(&place.payload);
+    let shown = |place: &WrittenPath| ral_core::path::shown(&place.payload);
     (stack.layers())
-        .filter_map(|layer| layer.thaw().fs)
+        .filter_map(|layer| layer.written().grant.fs)
         .map(move |fs| fs.deny.iter().map(shown).collect())
 }
 
@@ -191,7 +191,7 @@ fn two_restricts_compose_to_the_same_grant_in_either_order() {
     }
 }
 
-/// Being in `fs.deny` is not the claim; being unwritable is.  The frozen
+/// Being in `fs.deny` is not the claim; being unwritable is.  The resolved
 /// entry is lexical, and the guard expands it — so the file is refused by both
 /// its own spelling and its canonical one, while its sibling stays writable.
 ///
@@ -235,15 +235,15 @@ fn a_restrict_file_is_refused_by_the_fs_guard_under_either_spelling() {
 /// The key that pays for the turn is not a thing the turn may read back.
 /// `reasonable`, `read-only` and `edit-only` read `xdg-config .` and `xdg-state .`
 /// wholesale so tools find their configs, and our own credential files sit in
-/// exactly that reach — `cat` was the whole exploit.  Every attenuated base is
-/// checked, since a base that does not grant the read today may tomorrow.
+/// exactly that reach — `cat` was the whole exploit.  Every attenuated profile is
+/// checked, since a profile that does not grant the read today may tomorrow.
 ///
 /// The paths are spelled out here rather than taken from
 /// `provider::credential_files`, which would only agree with itself; and both
 /// halves are asserted, because being unreadable by *veto* is the claim — an
 /// unreadable path that is merely ungranted is one widening away from readable.
 #[test]
-fn no_attenuated_base_can_read_a_credential_file() {
+fn no_attenuated_profile_can_read_a_credential_file() {
     let dir = Scratch::for_test(EXARCH, "credential-deny").expect("scratch dir");
     let secrets = [
         state_file(EXARCH, "keys.json"),
@@ -251,11 +251,14 @@ fn no_attenuated_base_can_read_a_credential_file() {
         state_file(EXARCH, "oauth.json"),
     ];
 
-    for base in Base::VARIANTS.iter().filter(|b| **b != Base::Dangerous) {
-        let base = base.to_string();
-        let base = base.as_str();
-        let Invocation { stack, .. } = compose(&dir, base, None, &[]).expect("base composes");
-        assert!(!stack.fs_is_top(), "{base} attenuates the filesystem");
+    for profile in Profile::VARIANTS
+        .iter()
+        .filter(|b| **b != Profile::Dangerous)
+    {
+        let profile = profile.to_string();
+        let profile = profile.as_str();
+        let Invocation { stack, .. } = compose(&dir, profile, None, &[]).expect("profile composes");
+        assert!(!stack.fs_is_top(), "{profile} attenuates the filesystem");
         let mut shell = ral_core::test_helper::core_shell();
         install(&mut shell, &stack);
         for secret in &secrets {
@@ -264,7 +267,7 @@ fn no_attenuated_base_can_read_a_credential_file() {
                 .any(|p| p == ral_core::path::shown(secret));
             assert!(
                 denied_somewhere,
-                "{base} must veto {}, not merely leave it ungranted",
+                "{profile} must veto {}, not merely leave it ungranted",
                 ral_core::path::shown(secret)
             );
             let path = shell.anchor(secret);
@@ -275,7 +278,7 @@ fn no_attenuated_base_can_read_a_credential_file() {
             );
             assert!(
                 message.contains("denied by grant"),
-                "{base} should refuse to read {}, got: {message}",
+                "{profile} should refuse to read {}, got: {message}",
                 ral_core::path::shown(secret)
             );
         }
@@ -464,26 +467,26 @@ fn the_credential_layer_follows_an_fs_restriction() {
     assert!(!carved(&stack), "a positive-only fs restricts nothing");
 }
 
-/// A misspelt base names every live one back, and each name it offers really
+/// A misspelt profile names every live one back, and each name it offers really
 /// resolves.
 #[test]
-fn an_unknown_base_names_every_base_that_exists() {
-    let dir = Scratch::for_test(EXARCH, "unknown-base").expect("scratch dir");
+fn an_unknown_profile_names_every_profile_that_exists() {
+    let dir = Scratch::for_test(EXARCH, "unknown-profile").expect("scratch dir");
 
     assert_eq!(
         compose(&dir, "resonable", None, &[])
             .unwrap_err()
             .to_string(),
         format!(
-            "exarch: policy: unknown base 'resonable'; expected one of: {}",
-            Base::VARIANTS
+            "exarch: policy: unknown profile 'resonable'; expected one of: {}",
+            Profile::VARIANTS
                 .iter()
-                .map(Base::to_string)
+                .map(Profile::to_string)
                 .collect::<Vec<_>>()
                 .join(", ")
         )
     );
-    for name in Base::VARIANTS.iter().map(Base::to_string) {
+    for name in Profile::VARIANTS.iter().map(Profile::to_string) {
         let name = name.as_str();
         assert!(
             compose(&dir, name, None, &[]).is_ok(),
@@ -519,7 +522,7 @@ fn a_missing_restrict_file_is_reported_by_its_absolute_path() {
 /// what the extension names and still everything `reasonable` admitted.  Skipped
 /// where the host has no `rustc`, which the extension's key resolves through.
 #[test]
-fn an_extend_union_keeps_what_the_base_admitted() {
+fn an_extend_union_keeps_what_the_profile_admitted() {
     let path = std::env::var("PATH").expect("PATH is set");
     if locate("rustc", Some(&path), None).is_none() {
         return;
@@ -527,14 +530,14 @@ fn an_extend_union_keeps_what_the_base_admitted() {
     let dir = Scratch::for_test(EXARCH, "extend-union").expect("scratch dir");
     let extend = profile(&dir, "ext.ral", "return [exec: [allow: [`name rustc]]]\n");
 
-    let base = compose(&dir, "reasonable", None, &[]).expect("base composes");
+    let profile = compose(&dir, "reasonable", None, &[]).expect("profile composes");
     let extended = compose(&dir, "reasonable", Some(&extend), &[]).expect("extension composes");
 
     let mut shell = ral_core::test_helper::core_shell();
     install(&mut shell, &extended.stack);
     check_file(&mut shell, &on_path("rustc")).expect("the extension's name is admitted");
     let mut plain = ral_core::test_helper::core_shell();
-    install(&mut plain, &base.stack);
+    install(&mut plain, &profile.stack);
     for name in ["ls", "cat"] {
         let real = on_path(name);
         if check_file(&mut plain, &real).is_ok() {

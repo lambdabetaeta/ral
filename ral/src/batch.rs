@@ -3,7 +3,7 @@
 use ral_core::carrier::{DispatchLoss, IdentityTransport, Transport as _, dispatch_to_report};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
-use ral_core::data::json::{self, write::Spelling};
+use ral_core::data::json::{self, write::JsonDialect};
 use ral_core::own;
 use ral_core::protocol::{Program, Ran, Report, Run};
 use ral_core::shell::runtime::{CapturePolicy, DeferredSink, DoneEvent};
@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use crate::cli::{BatchOpts, RunOpts};
-use crate::engine::INSTALLERS;
+use crate::engine::ENGINE_DEFINITIONS;
 use crate::platform::{local_attach, probe_terminal};
 use crate::protocol::boot::{BATCH, BatchConfig, Boot, settle};
 use crate::site::{Silent, site};
@@ -89,9 +89,9 @@ fn audit_report(outcome: FOValue, trail: Vec<FOValue>, pretty: bool) -> String {
         .into(),
     };
     if pretty {
-        json::write(&report, PrettyFormatter::new(), Spelling::Legible)
+        json::write(&report, PrettyFormatter::new(), JsonDialect::Legible)
     } else {
-        json::write(&report, CompactFormatter, Spelling::Legible)
+        json::write(&report, CompactFormatter, JsonDialect::Legible)
     }
 }
 
@@ -159,10 +159,10 @@ pub(crate) fn run_source(
             return ExitCode::from(2);
         }
     };
-    let transport = match IdentityTransport::boot(&INSTALLERS, &attach) {
+    let transport = match IdentityTransport::boot(&ENGINE_DEFINITIONS, &attach) {
         Ok(transport) => transport,
-        Err(severed) => {
-            errln!("ral: {severed}");
+        Err(cause) => {
+            errln!("ral: {cause}");
             return ExitCode::from(2);
         }
     };
@@ -181,7 +181,7 @@ pub(crate) fn run_source(
     let booted = run(boot.program(), None);
     if let Err(status) = settle(
         dispatch_to_report(&transport, booted, Arc::new(()), None)
-            .map_err(DispatchLoss::into_severed),
+            .map_err(DispatchLoss::into_disconnect),
     ) {
         return ExitCode::from(status);
     }
@@ -210,7 +210,7 @@ fn dispatch(transport: &IdentityTransport, run: Run, audit: Option<bool>) -> u8 
     let report = match dispatch_to_report(transport, run, Arc::new(()), None) {
         Ok(report) => report,
         Err(lost) => {
-            errln!("ral: {}", lost.into_severed());
+            errln!("ral: {}", lost.into_disconnect());
             return 1;
         }
     };

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: a31af0f9
-generated_at_date: 2026-12-18
+generated_at_commit: e7f8f874
+generated_at_date: 2026-12-19
 covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/builtins.rs, core/src/uutils.rs]
 ---
 
@@ -10,16 +10,16 @@ covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/bui
 
 ## The row
 
-- `builtin.rs` (crate root) — `BuiltinEntry`, a checker-facing `Decl` plus a `BuiltinBody`: `Static` and `Captured` take `(&[Value], &Mooring, &mut Shell)`, `Boundary` also the `Site` the checker solved at the call. `BuiltinTable` is a shell's installed set; `Runtime::install_set` (`shell/runtime/state/construct.rs`) seeds value rows as natives and argv rows as base handler frames.
-- `typecheck/builtins.rs` — `Decl`, `Convention`, `TypeRule`, `Manifest`, `scheme::*`. `Convention::Value` carries a scheme factory; `Convention::Argv` fixes `[String] → Command` ([[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]]); arity is read off the closed scheme ([[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]]).
+- `builtin.rs` (crate root) — `BuiltinEntry`, a checker-facing `Decl` plus a `BuiltinBody`: `Static` and `Captured` take `(&[Value], &Mooring, &mut Shell)`, `Boundary` also the `Site` the checker solved at the call. `BuiltinTable` is a shell's installed set; `Runtime::install_set` (`shell/runtime/state/construct.rs`) installs value builtins in the signature and argv builtins in the handler stack.
+- `typecheck/builtins.rs` — `Decl`, `Convention`, `TypeRule`, `Manifest`, `scheme::*`. `Convention::Value` carries a scheme factory; `BuiltinEntry::argv` sets `Convention::Argv`, with type `[String] → Command` ([[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]]); arity is read off the closed scheme ([[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]]).
 - `BuiltinEntry::call_body` — the declared scheme, not the body, is authoritative: a row whose scheme settles at `Unit` answers `Unit` (asserted in debug builds).
 
 ## The manifest (`shell/builtins.rs`)
 
 - `builtin_registry!` expands each row (names, scheme, doc, body) into `CORE_BUILTINS`.
-- `CORE_BASE_FRAMES` — the argv half; `echo` is its one row.
+- `CORE_ARGV_BUILTINS` — the argv builtins (`echo`).
 - `BOUNDARY_BUILTINS` — `from-json`, `from-jsonl`, `from-json-at`, `from-csv`, `env`; each admits its result against the call's `Site` through `Site::admitted` ([[invariants/a-boundary-returns-data|a-boundary-returns-data]], [[invariants/only-a-boundary-decides-a-type|only-a-boundary-decides-a-type]]).
-- `CORE_SETS` — `[CORE_BUILTINS, BOUNDARY_BUILTINS, CORE_BASE_FRAMES]`, listed by every `HostSurface` before its own sets.
+- `CORE_SETS` — `[CORE_BUILTINS, BOUNDARY_BUILTINS, CORE_ARGV_BUILTINS]`, listed by every `HostSurface` before its own sets.
 - Host-installed rows outside `CORE_SETS`: `WATCH_BUILTIN` ([[invariants/a-host-lacks-what-it-cannot-run|a-host-lacks-what-it-cannot-run]]), `DETACH_BUILTIN` (Unix), `SURFACE_BUILTIN` (exarch installs the same body as `exarch-surface`).
 - The control operators are machine forms, not rows ([[design/control-operators|control-operators]]).
 

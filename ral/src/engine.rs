@@ -1,9 +1,9 @@
-//! Everything of this binary that runs on a `Shell`: the engine installers a
+//! Everything of this binary that runs on a `Shell`: the engine definitions a
 //! session boots into (`repl` for the interactive session, `batch` for a
 //! script), the boot native, rc sourcing, the plugin installer, the `_ed-*`
 //! builtins and the external editor.
 //!
-//! The front-ends reach it only through [`INSTALLERS`] and the protocol.
+//! The front-ends reach it only through [`ENGINE_DEFINITIONS`] and the protocol.
 
 mod boot;
 mod ed_builtins;
@@ -17,26 +17,26 @@ pub(crate) use {ed_builtins::ED_BUILTINS, rc::source::source_rc};
 use crate::protocol::boot::{BATCH, BatchConfig, REPL};
 use ral_core::Runtime;
 use ral_core::data::datum::Datum as _;
-use ral_core::engine::EngineInstaller;
+use ral_core::engine::EngineDefinition;
 use ral_core::err;
 use ral_core::error::Error;
 use ral_core::io::terminal;
-use ral_core::protocol::{EngineSpec, Recipe};
+use ral_core::protocol::{EngineSpec, FreshSession};
 use ral_core::shell::boot::boot_runtime;
 use ral_core::shell::load::LoadError;
 
-pub(crate) static INSTALLERS: [EngineInstaller; 2] = [
-    EngineInstaller {
+pub(crate) static ENGINE_DEFINITIONS: [EngineDefinition; 2] = [
+    EngineDefinition {
         tag: REPL,
         runtime: repl_runtime,
-        recipe: repl_recipe,
-        narrow: no_child_engines,
+        boot: boot_repl,
+        resolve_profile: no_child_engines,
     },
-    EngineInstaller {
+    EngineDefinition {
         tag: BATCH,
         runtime: batch_runtime,
-        recipe: batch_recipe,
-        narrow: no_child_engines,
+        boot: boot_batch,
+        resolve_profile: no_child_engines,
     },
 ];
 
@@ -66,8 +66,8 @@ fn repl_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 }
 
 /// Everything an interactive session is before rc.
-fn repl_recipe(
-    _: &Recipe,
+fn boot_repl(
+    _: &FreshSession,
     shell: &mut ral_core::Shell,
 ) -> Result<Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>, Error>
 {
@@ -90,15 +90,15 @@ fn batch_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 }
 
 /// Everything a script's session is before its boot dispatch.
-fn batch_recipe(
-    recipe: &Recipe,
+fn boot_batch(
+    session: &FreshSession,
     shell: &mut ral_core::Shell,
 ) -> Result<Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>, Error>
 {
-    let config = BatchConfig::decode(&recipe.config).map_err(|cause| {
+    let config = BatchConfig::decode(&session.host_config).map_err(|cause| {
         Error::new(ral_core::fact::Reason::Protocol(Box::new(
             ral_core::fact::ProtocolFailure::Decode {
-                kind: ral_core::fact::ProtocolData::RecipeConfig,
+                kind: ral_core::fact::ProtocolData::HostConfig,
                 operation: "batch".into(),
                 cause,
             },
@@ -113,12 +113,12 @@ fn batch_recipe(
 /// The REPL makes no child engines — only exarch spawns agents, and only
 /// exarch has a base-tag lexicon to resolve a grant against — so this
 /// engine's grant policy is a refusal. Saying so is the point of
-/// `EngineInstaller`'s field: an engine with no policy is
+/// `EngineDefinition`'s field: an engine with no policy is
 /// unrepresentable, and a child reaching this policy is told why
 /// rather than silently admitted.
 fn no_child_engines(
     _grant: &str,
-    _ctx: &ral_core::authority::grant::freeze::FreezeCtx,
+    _resolver: &ral_core::authority::grant::freeze::GrantResolver,
 ) -> Result<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>, Error> {
     Err(Error::new(ral_core::fact::Reason::State(Box::new(
         ral_core::fact::StateFailure::NoChildEngines,
@@ -151,9 +151,9 @@ mod tests {
     fn every_boundary_in_repl_and_batch_returns_data() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = CwdPath::new(dir.path().to_owned()).unwrap();
-        for installer in &INSTALLERS {
-            let spec = EngineSpec::new(installer.tag, EnginePath::Host(dir.path().to_owned()));
-            let runtime = (installer.runtime)(&spec).unwrap();
+        for definition in &ENGINE_DEFINITIONS {
+            let spec = EngineSpec::new(definition.tag, EnginePath::Host(dir.path().to_owned()));
+            let runtime = (definition.runtime)(&spec).unwrap();
             let shell = ral_core::Shell::fresh(runtime.into(), cwd.clone(), true);
             for name in shell.builtin_names() {
                 let entry = shell
@@ -165,7 +165,7 @@ mod tests {
                             ral_core::test_access::builtin_scheme(&entry)
                         ),
                         "{} boundary `{name}` must return data with only deep rows",
-                        installer.tag
+                        definition.tag
                     );
                 }
             }
@@ -175,32 +175,32 @@ mod tests {
     #[test]
     fn hook_natives_are_no_names() {
         let dir = tempfile::tempdir().unwrap();
-        let recipe = Recipe::new(EnginePath::Host(dir.path().to_owned()));
+        let session = FreshSession::new(EnginePath::Host(dir.path().to_owned()));
         let cwd = CwdPath::new(dir.path().to_owned()).unwrap();
-        for installer in &INSTALLERS {
-            let spec = EngineSpec::new(installer.tag, recipe.cwd.clone());
-            let runtime = (installer.runtime)(&spec).unwrap();
+        for definition in &ENGINE_DEFINITIONS {
+            let spec = EngineSpec::new(definition.tag, session.cwd.clone());
+            let runtime = (definition.runtime)(&spec).unwrap();
             let shell = ral_core::Shell::fresh(runtime.into(), cwd.clone(), true);
             for name in ["_ral-boot", "_external-editor"] {
                 assert!(
                     shell.lookup_builtin(name).is_none(),
                     "{} has `{name}` in its surface",
-                    installer.tag
+                    definition.tag
                 );
             }
         }
-        let spec = EngineSpec::new(REPL, recipe.cwd.clone());
+        let spec = EngineSpec::new(REPL, session.cwd.clone());
         let runtime = repl_runtime(&spec).unwrap();
         let mut shell = ral_core::Shell::fresh(
             runtime.into(),
             CwdPath::new(dir.path().to_owned()).unwrap(),
             true,
         );
-        repl_recipe(&recipe, &mut shell).unwrap();
+        boot_repl(&session, &mut shell).unwrap();
         for hook in ["boot", "external-editor"] {
             assert!(
                 shell.has_hook(&ral_core::HookName::session(hook)),
-                "repl_recipe registers no `{hook}` hook"
+                "boot_repl registers no `{hook}` hook"
             );
         }
     }
@@ -208,8 +208,8 @@ mod tests {
     #[test]
     fn booted_repl_has_a_scheme_for_every_session_binding() {
         let dir = tempfile::tempdir().unwrap();
-        let recipe = Recipe::new(EnginePath::Host(dir.path().to_owned()));
-        let spec = EngineSpec::new(REPL, recipe.cwd.clone());
+        let session = FreshSession::new(EnginePath::Host(dir.path().to_owned()));
+        let spec = EngineSpec::new(REPL, session.cwd.clone());
         let runtime = repl_runtime(&spec).unwrap();
         let mut shell = ral_core::Shell::fresh(
             runtime.into(),
@@ -217,7 +217,7 @@ mod tests {
             true,
         );
         ral_core::shell::boot::seed_host_env(&mut shell);
-        repl_recipe(&recipe, &mut shell).unwrap();
+        boot_repl(&session, &mut shell).unwrap();
         shell
             .run(Run::captured(
                 Boot {

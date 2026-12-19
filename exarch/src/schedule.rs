@@ -595,12 +595,12 @@ mod tests {
         Transient, Voice,
     };
     use jiff::civil::date;
-    use ral_core::process::{CancelCause, DurableRoot};
+    use ral_core::process::{CancelCause, SessionScope};
 
     fn mailbox() -> (AgentMailbox, AgentLog) {
         let id = AgentId::new(0);
         let (log, mail, schedules, model) = AgentLog::for_test(id, "test-model").unwrap();
-        let home = DurableRoot::default().child();
+        let home = SessionScope::default().child();
         let journal = log.record_emitter();
         journal.bind(home.clone());
         (

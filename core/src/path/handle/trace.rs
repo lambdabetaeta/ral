@@ -130,7 +130,7 @@ pub struct Stat {
 /// What a host reads of an object from a handle on it, or from its name in a
 /// directory: the stat and the identity, one lookup.
 #[derive(Clone)]
-pub(crate) struct Seen {
+pub(crate) struct ObjectStat {
     pub stat: Stat,
     pub id: ObjectId,
 }

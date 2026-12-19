@@ -9,8 +9,8 @@ use crate::failure::{
 use ral_core::data::datum::tag;
 use ral_core::data::json::{self, JsonDocument};
 use ral_core::fact::{
-    ConnectionClosed, ConnectionFault, DataStep, ErrorFact, JsonInputFailure, ProtocolPeer, Reason,
-    StateFailure,
+    ConnectionClosed, ConnectionFault, ErrorFact, JsonInputFailure, Projection, ProtocolPeer,
+    Reason, StateFailure,
 };
 use ral_core::test_helper::deep::{DEPTH, on_a_small_stack};
 use std::time::Duration;
@@ -35,7 +35,7 @@ fn round_trip<T: JsonDecode + JsonEncode + Serialize>(value: &T) {
 
 fn wire() -> WireError {
     WireError {
-        reason: Reason::State(Box::new(StateFailure::NoDesk)),
+        reason: Reason::State(Box::new(StateFailure::NoEnquiryHandler)),
         context: Some("host context".into()),
         hints: vec!["first".into(), "second".into()],
     }
@@ -145,7 +145,7 @@ fn record_json_timestamp_parser_is_the_named_foreign_boundary() {
         r#"{{"limit":"rate","resets_at":"bad-reset","received":"bad-received","cause":{cause}}}"#
     );
     let failure = failure::<Refusal>(&text);
-    assert_eq!(failure.path, vec![DataStep::Field("resets_at".into())]);
+    assert_eq!(failure.path, vec![Projection::Field("resets_at".into())]);
     let DecodeCause::Host(host) = failure.cause.as_ref() else {
         panic!("expected host decode cause, got {:?}", failure.cause);
     };
@@ -170,7 +170,7 @@ fn record_json_via_precedence_and_present_value_paths_are_typed() {
             r#"{{"model":"m","label":"l","service":"s","account":"a","via":{tags},"tuning":{{}}}}"#
         );
         let failure = failure::<Selected>(&text);
-        assert_eq!(failure.path, vec![DataStep::Field("via".into())]);
+        assert_eq!(failure.path, vec![Projection::Field("via".into())]);
         assert_eq!(
             *failure.cause,
             DecodeCause::host(&DecodeRefusal::Via(expected))
@@ -182,7 +182,7 @@ fn record_json_via_precedence_and_present_value_paths_are_typed() {
 fn record_json_nonempty_body_and_post_lists_retain_length_causes() {
     let doc = JsonDocument::parse(br#"{"at_unix_ms":0,"records":[]}"#).unwrap();
     let body_failure = RawBody::read(doc.root()).unwrap().validate().unwrap_err();
-    assert_eq!(body_failure.path, vec![DataStep::Field("records".into())]);
+    assert_eq!(body_failure.path, vec![Projection::Field("records".into())]);
     assert_eq!(
         *body_failure.cause,
         DecodeCause::Length {
@@ -236,9 +236,9 @@ fn record_json_span_and_nested_locus_seal_keep_domain_operands() {
     assert_eq!(
         error.path,
         vec![
-            DataStep::Field("loci".into()),
-            DataStep::Index(0u64.into()),
-            DataStep::Field("sum".into())
+            Projection::Field("loci".into()),
+            Projection::Index(0u64.into()),
+            Projection::Field("sum".into())
         ]
     );
     assert_eq!(
@@ -442,13 +442,13 @@ fn record_json_card_selected_payload_paths_and_byte_ranges_are_structured() {
     assert_eq!(
         error.path,
         vec![
-            DataStep::Payload("Display".into()),
-            DataStep::Payload("card".into()),
-            DataStep::Field("card".into()),
-            DataStep::Index(0u64.into()),
-            DataStep::Payload("raw".into()),
-            DataStep::Field("bytes".into()),
-            DataStep::Index(0u64.into())
+            Projection::Payload("Display".into()),
+            Projection::Payload("card".into()),
+            Projection::Field("card".into()),
+            Projection::Index(0u64.into()),
+            Projection::Payload("raw".into()),
+            Projection::Field("bytes".into()),
+            Projection::Index(0u64.into())
         ]
     );
     assert!(matches!(*error.cause, DecodeCause::JsonNumber { ref text, .. } if text == "256"));
@@ -561,19 +561,19 @@ fn record_json_nonfinite_bits_and_base64_use_existing_pure_validators() {
             *error.cause,
             DecodeCause::FiniteBits(_) | DecodeCause::Base64(_)
         ));
-        assert!(matches!(error.path.first(), Some(DataStep::Payload(tag)) if tag == "replied"));
+        assert!(matches!(error.path.first(), Some(Projection::Payload(tag)) if tag == "replied"));
     }
 }
 
 #[test]
-fn record_json_severances_use_repeated_validation_and_later_checks() {
+fn record_json_disconnects_use_repeated_validation_and_later_checks() {
     for cause in [
-        Severed::Refused(wire()),
-        Severed::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine)),
-        Severed::Silent(Duration::new(u64::MAX, 999_999_999)),
-        Severed::Faulted(ConnectionFault::ReadingForDispatch),
+        Disconnect::Refused(wire()),
+        Disconnect::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine)),
+        Disconnect::Silent(Duration::new(u64::MAX, 999_999_999)),
+        Disconnect::Faulted(ConnectionFault::ReadingForDispatch),
     ] {
-        round_trip(&Forensic::EngineSevered {
+        round_trip(&Forensic::EngineDisconnected {
             cause: cause.clone(),
         });
         let raw = RawDatum::from_datum(cause.clone());
@@ -581,8 +581,8 @@ fn record_json_severances_use_repeated_validation_and_later_checks() {
         assert_eq!(raw.validate().unwrap(), cause);
     }
     let first = serialize_structural(
-        &Record::Forensic(Forensic::EngineSevered {
-            cause: Severed::Refused(wire()),
+        &Record::Forensic(Forensic::EngineDisconnected {
+            cause: Disconnect::Refused(wire()),
         }),
         JsonFormat::Compact,
     );
@@ -647,16 +647,16 @@ fn record_json_non_unicode_started_path_is_refused_before_any_body_encoding() {
         selected: selected(),
         log_dir: std::ffi::OsString::from_vec(vec![b'/', 0xff]).into(),
         at_unix_ms: 0,
-        grants: SealedGrants::default(),
+        grants: RecordedGrants::default(),
     };
     let record = Record::Control(Control::SessionStarted(started));
     let error = json::to_vec(&record).unwrap_err();
     assert_eq!(
         error.path,
         vec![
-            DataStep::Payload("Control".into()),
-            DataStep::Payload("session_started".into()),
-            DataStep::Field("log_dir".into())
+            Projection::Payload("Control".into()),
+            Projection::Payload("session_started".into()),
+            Projection::Field("log_dir".into())
         ]
     );
     assert!(matches!(error.cause, JsonEncodeCause::NonUnicodePath(_)));
@@ -757,7 +757,7 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
             selected: selected.clone(),
             log_dir: "session".into(),
             at_unix_ms: u64::MAX,
-            grants: SealedGrants::seal(&ral_core::authority::policy::GrantStack::root()),
+            grants: RecordedGrants::seal(&ral_core::authority::policy::GrantStack::root()),
         }),
         Control::SessionResumed {
             selected: selected.clone(),
@@ -863,11 +863,11 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
     let forensics = vec![
         Forensic::SessionEnded,
         Forensic::SessionClosed,
-        Forensic::EngineSevered {
-            cause: Severed::Refused(wire()),
+        Forensic::EngineDisconnected {
+            cause: Disconnect::Refused(wire()),
         },
         Forensic::EngineReplacing {
-            cause: Severed::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine)),
+            cause: Disconnect::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine)),
         },
         Forensic::TeardownFailed {
             failure: "lifecycle evidence".into(),
@@ -960,7 +960,7 @@ fn record_json_chat_all_content_arms_are_audited_structural_reuse() {
 }
 
 #[test]
-fn record_json_deep_malformed_severance_fails_alike_each_time() {
+fn record_json_deep_malformed_disconnect_fails_alike_each_time() {
     on_a_small_stack(|| {
         let deep = format!(
             "{}\"unit\"{}",
@@ -971,11 +971,11 @@ fn record_json_deep_malformed_severance_fails_alike_each_time() {
             r#"{{"variant":{{"label":"refused","payload":{{"map":{{"entries":[["context",{{"variant":{{"label":"none","payload":null}}}}],["hints",{{"list":{{"items":[]}}}}],["reason",{deep}]]}}}}}}}}"#
         );
         let doc = JsonDocument::parse(text.as_bytes()).unwrap();
-        let raw: RawDatum<Severed> = decode_structural(doc.root()).unwrap();
+        let raw: RawDatum<Disconnect> = decode_structural(doc.root()).unwrap();
         let first = raw.validate().unwrap_err();
         assert_eq!(first, raw.validate().unwrap_err());
         assert!(
-            matches!(first.path.as_slice(), [DataStep::Payload(tag), DataStep::Field(field)] if tag == "refused" && field == "reason")
+            matches!(first.path.as_slice(), [Projection::Payload(tag), Projection::Field(field)] if tag == "refused" && field == "reason")
         );
     });
 }
@@ -1018,9 +1018,9 @@ fn record_json_adjacent_numeric_buffering_depends_on_tag_content_order_only() {
     assert_eq!(
         error.path,
         vec![
-            DataStep::Field("segs".into()),
-            DataStep::Index(0u64.into()),
-            DataStep::Field("ignored".into())
+            Projection::Field("segs".into()),
+            Projection::Index(0u64.into()),
+            Projection::Field("ignored".into())
         ]
     );
     assert!(matches!(*error.cause, DecodeCause::JsonNumber { ref text, .. } if text == "1e400"));
@@ -1171,8 +1171,8 @@ fn record_json_foreign_raw_value_sentinel_failures_are_typed_at_the_source_field
     assert_eq!(
         error.path,
         vec![
-            DataStep::Field("data".into()),
-            DataStep::Field("$serde_json::private::RawValue".into())
+            Projection::Field("data".into()),
+            Projection::Field("$serde_json::private::RawValue".into())
         ]
     );
     assert!(matches!(error.cause.as_ref(), DecodeCause::JsonSyntax(_)));
@@ -1184,8 +1184,8 @@ fn record_json_foreign_raw_value_sentinel_failures_are_typed_at_the_source_field
     assert_eq!(
         error.path,
         vec![
-            DataStep::Field("fn_arguments".into()),
-            DataStep::Field("$serde_json::private::RawValue".into())
+            Projection::Field("fn_arguments".into()),
+            Projection::Field("$serde_json::private::RawValue".into())
         ]
     );
     assert!(matches!(
@@ -1207,8 +1207,8 @@ fn record_json_foreign_raw_value_sentinel_failures_are_typed_at_the_source_field
     assert_eq!(
         error.path,
         vec![
-            DataStep::Field("$serde_json::private::RawValue".into()),
-            DataStep::Index(0u64.into())
+            Projection::Field("$serde_json::private::RawValue".into()),
+            Projection::Index(0u64.into())
         ]
     );
     assert!(matches!(

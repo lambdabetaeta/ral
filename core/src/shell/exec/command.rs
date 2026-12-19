@@ -23,7 +23,9 @@ use crate::process::launch::nul_free;
 use crate::process::{
     CancelCause, Group, Ownership, Placement, Scope, Spawned, Unstarted, WaitOutcome,
 };
-use crate::shell::runtime::{Break, CommandOrigin, Context, Mooring, Settled, Shell, Value, View};
+use crate::shell::runtime::{
+    Break, CommandOrigin, DynamicEnv, Mooring, Settled, Shell, Value, View,
+};
 use crate::source::Span;
 use crate::syntax::Redirects;
 use crate::ty::RefusedArg;
@@ -160,25 +162,26 @@ impl Missing {
 
 impl Command<Request> {
     /// Record what to look up.
-    pub(crate) fn from_name(name: &CommandName, ctx: &Context) -> Self {
+    pub(crate) fn from_name(name: &CommandName, dynamic_env: &DynamicEnv) -> Self {
         let (shown, state) = match name {
             CommandName::Bare(bare) => (
                 bare.to_string(),
                 crate::uutils::bundled_name(OsStr::new(bare.as_ref())).map_or_else(
                     || Request::Search {
-                        path: ctx.env_overrides().get_or_host("PATH"),
-                        cwd: ctx.cwd().clone(),
+                        path: dynamic_env.env_overrides().get_or_host("PATH"),
+                        cwd: dynamic_env.cwd().clone(),
                     },
                     Request::Tool,
                 ),
             ),
-            CommandName::Path(path) => {
-                (path.clone(), Request::Path(ctx.resolver().for_launch(path)))
-            }
-            CommandName::TildePath(path) => match ctx.home() {
+            CommandName::Path(path) => (
+                path.clone(),
+                Request::Path(dynamic_env.resolver().for_launch(path)),
+            ),
+            CommandName::TildePath(path) => match dynamic_env.home() {
                 Some(home) => (
                     path.shown(&home),
-                    Request::Path(ctx.resolver().for_launch(path.expand(&home))),
+                    Request::Path(dynamic_env.resolver().for_launch(path.expand(&home))),
                 ),
                 None => (path.to_literal(), Request::NoHome),
             },
@@ -416,8 +419,8 @@ impl Command<Lookup> {
 /// `PATH`, and admitted by the grants in force. The error is the one running
 /// it would raise.
 pub(crate) fn would_run(name: &str, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
-    let command = Command::from_name(&CommandName::Bare(name.into()), &shell.context)
-        .lookup(&shell.context.grants, shell.baseline())
+    let command = Command::from_name(&CommandName::Bare(name.into()), &shell.dynamic_env)
+        .lookup(&shell.dynamic_env.grants, shell.baseline())
         .admit(mooring, shell)?;
     command.state.map(|_| ()).map_err(Break::from)
 }
@@ -447,16 +450,15 @@ impl Command<Result<Admitted, Error>> {
         } = self;
         let admitted = state?;
         let args = check_argv(&shown, args)?;
-        let confinement = Confinement::of(&shell.context.grants, shell.baseline(), &admitted);
+        let confinement = Confinement::of(&shell.dynamic_env.grants, shell.baseline(), &admitted);
         let interpreter = crate::authority::sandbox::interpreter_of(&admitted);
         let image = Image::from(admitted);
-        let mut launch = confinement.launch(&image, &args, ownership, shell.context.cwd())?;
-        // Use the shell's cwd: ral's `cd` never calls `chdir`.
+        let mut launch = confinement.launch(&image, &args, ownership, shell.dynamic_env.cwd())?;
         launch.launch_mut().situate(
             &shell
-                .context
+                .dynamic_env
                 .env_overrides()
-                .for_child(shell.context.cwd(), shell.has_active_capabilities()),
+                .for_child(shell.dynamic_env.cwd(), shell.has_active_capabilities()),
         )?;
         #[cfg(unix)]
         launch
@@ -470,7 +472,7 @@ impl Command<Result<Admitted, Error>> {
         confinement.apply_guest_jail(
             launch.launch_mut(),
             ownership,
-            shell.context.grants.net(),
+            shell.dynamic_env.grants.net(),
             &shown,
             &args,
         )?;
@@ -789,8 +791,8 @@ impl Shell {
         args: &[Value],
         mooring: &Mooring,
     ) -> Settled<Value> {
-        Command::from_name(&CommandName::of(program), &self.context)
-            .lookup(&self.context.grants, self.baseline())
+        Command::from_name(&CommandName::of(program), &self.dynamic_env)
+            .lookup(&self.dynamic_env.grants, self.baseline())
             .admit(mooring, self)?
             .run(args, &Redirects::default(), None, mooring, self)
     }

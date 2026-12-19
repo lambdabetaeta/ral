@@ -3,12 +3,12 @@ use super::*;
 /// The bind table of a launch whose trampoline is `own`.
 fn over(own: &Pinned) -> Vec<String> {
     let bwrap = stand_in();
-    let env = Envelope {
+    let env = Wrapper {
         trampoline: own,
         ..on(&bwrap, WHOLE)
     };
     let binds =
-        Binds::open(&env, plan(&unrestricted()), &mut Handoff::default()).expect("the binds open");
+        Binds::open(&env, plan(&unrestricted()), &mut FdPlan::default()).expect("the binds open");
     (binds.layer(Layer::Over))
         .map(|(_, bind)| bind.dest.as_str().to_string())
         .collect()
@@ -78,7 +78,7 @@ fn swapped_trampoline(dir: &std::path::Path) -> (std::path::PathBuf, Pinned) {
 /// pin; the exec projection must be unrestricted, as nothing admits
 /// `own`.
 fn run_trampoline(
-    env: &Envelope<'_>,
+    env: &Wrapper<'_>,
     own: &Pinned,
     policy: &SandboxProjection,
     admitted: &Admitted,
@@ -86,7 +86,7 @@ fn run_trampoline(
 ) -> Ran {
     use crate::authority::sandbox::launch::{bwrapped, issue};
     use crate::authority::sandbox::warrant::{Confinement, Warrant};
-    let mut handoff = Handoff::default();
+    let mut fds = FdPlan::default();
     let (slots, report) = issue(
         &Warrant::new(
             Confinement(None),
@@ -97,18 +97,18 @@ fn run_trampoline(
                 .map(|arg| arg.as_str().into())
                 .collect::<Vec<_>>(),
         ),
-        &mut handoff,
+        &mut fds,
     )
     .expect("issues");
     let rendered = policy.rendered().expect("renders");
-    let env = Envelope {
+    let env = Wrapper {
         trampoline: own,
         ..env.clone()
     };
     let bwrap = bwrap_command(
         &env,
         plan(policy),
-        handoff,
+        fds,
         slots,
         &rendered,
         None,
@@ -127,7 +127,7 @@ fn run_trampoline(
 #[test]
 fn a_trampoline_swapped_by_rename_still_runs_the_pinned_bytes() {
     let policy = unrestricted();
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let dir = workdir("trampoline-swap");
@@ -156,7 +156,7 @@ fn a_trampoline_swapped_by_rename_still_runs_the_pinned_bytes() {
 #[test]
 fn the_trampoline_inside_is_the_pinned_inode() {
     let policy = unrestricted();
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let dir = workdir("trampoline-exe");
@@ -189,7 +189,7 @@ fn a_pinned_binary_inside_a_writable_prefix_is_locked() {
     let dir = workdir("pin-locked");
     let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
     let policy = deny_within(&dir, &[]);
-    let Some(env) = envelope_launches(&policy) else {
+    let Some(env) = live_wrapper(&policy) else {
         return;
     };
     let (ral, own) = pinned_copy(&dir);

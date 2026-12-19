@@ -1,17 +1,13 @@
 //! Load a capability profile — a `.ral` script ending in `grant`'s options
 //! written out, nested tables included (SPEC §15.3).
 //!
-//! Evaluation is [`super::evaluate_closed`], reading is [`read_profile`]
-//! (`()` states no grant).
-//! Places freeze here, so a composed ceiling is the `meet` of already-resolved
-//! bundles.  Entered by the ral CLI's `--capabilities` flag and by exarch's
-//! base/extend/restrict orchestrator.
+//! Profiles are evaluated closed and resolved before they enter the grant stack.
 
 use std::path::Path;
 
 use super::LoadError;
-use crate::authority::grant::freeze::FreezeCtx;
-use crate::authority::policy::{Fragment, Grant, Resolved};
+use crate::authority::grant::freeze::GrantResolver;
+use crate::authority::policy::{Extension, Grant, Resolved};
 use crate::data::FOValue;
 use crate::fact::{InvalidCause, IoOperation, IoSubject};
 use crate::path::Reading;
@@ -21,7 +17,7 @@ use crate::source::{SourceFile, SourceOrigin};
 use crate::text::quote_native;
 
 /// Evaluate `source` and decode its terminal value into a resolved
-/// [`Grant<Resolved>`], walking places against `ctx`.
+/// [`Grant<Resolved>`], walking paths against `resolver`.
 ///
 /// `origin` names the file in errors and anchors its imports; embedded
 /// profiles have a virtual origin (`<built-in:NAME>`).
@@ -34,7 +30,7 @@ pub fn load_capabilities_from_str(
     shell: &mut Shell,
     source: &str,
     origin: &SourceOrigin,
-    ctx: &FreezeCtx,
+    resolver: &GrantResolver,
 ) -> Result<Grant<Resolved>, LoadError> {
     let options = crate::typecheck::table::declared(crate::typecheck::Form::Grant);
     let prefix = format!("capability file {origin}");
@@ -43,7 +39,7 @@ pub fn load_capabilities_from_str(
     let data = FOValue::try_from(&value).map_err(|opaque| {
         Error::invalid("grant", InvalidCause::NonData(opaque)).with_context(&prefix)
     })?;
-    Ok(read_profile(&data, &prefix)?.freeze(&prefix, ctx)?)
+    Ok(read_profile(&data, &prefix)?.resolve(&prefix, resolver)?)
 }
 
 /// Read `path` and forward to [`load_capabilities_from_str`], identified by
@@ -60,7 +56,7 @@ pub fn load_capabilities_from_path(
     mooring: &Mooring,
     shell: &mut Shell,
     path: &Path,
-    ctx: &FreezeCtx,
+    resolver: &GrantResolver,
 ) -> Result<Grant<Resolved>, LoadError> {
     let rp = shell.anchor(path);
     let located = (shell.locate::<Reading>(&rp))
@@ -86,35 +82,35 @@ pub fn load_capabilities_from_path(
         .with_context("capability file")
     })?;
     let source = crate::source::normalize_source_text(source);
-    load_capabilities_from_str(mooring, shell, &source, &SourceOrigin::File(file), ctx)
+    load_capabilities_from_str(mooring, shell, &source, &SourceOrigin::File(file), resolver)
 }
 
 /// [`load_capabilities_from_str`] for an extension file: what the source states
-/// is a [`Fragment`], in which an omitted axis states nothing.
+/// is an [`Extension`], in which an omitted axis states nothing.
 ///
 /// # Errors
 /// As [`load_capabilities_from_str`].
-pub fn load_fragment_from_str(
+pub fn load_extension_from_str(
     mooring: &Mooring,
     shell: &mut Shell,
     source: &str,
     origin: &SourceOrigin,
-    ctx: &FreezeCtx,
-) -> Result<Fragment, LoadError> {
-    load_capabilities_from_str(mooring, shell, source, origin, ctx).map(Fragment::of)
+    resolver: &GrantResolver,
+) -> Result<Extension, LoadError> {
+    load_capabilities_from_str(mooring, shell, source, origin, resolver).map(Extension::of)
 }
 
 /// [`load_capabilities_from_path`] for an extension file.
 ///
 /// # Errors
 /// As [`load_capabilities_from_path`].
-pub fn load_fragment_from_path(
+pub fn load_extension_from_path(
     mooring: &Mooring,
     shell: &mut Shell,
     path: &Path,
-    ctx: &FreezeCtx,
-) -> Result<Fragment, LoadError> {
-    load_capabilities_from_path(mooring, shell, path, ctx).map(Fragment::of)
+    resolver: &GrantResolver,
+) -> Result<Extension, LoadError> {
+    load_capabilities_from_path(mooring, shell, path, resolver).map(Extension::of)
 }
 
 /// Load each profile in `paths` and push each as its own permanent, session-wide layer.
@@ -124,15 +120,7 @@ pub fn load_fragment_from_path(
 /// profile have run and may have moved the shell's cwd, against which a
 /// relative path would anchor.
 ///
-/// Root first, and the stack folds them at every check, so no file's opinion
-/// is ever flattened away by a sibling that is silent on the same key.
-///
-/// One `FreezeCtx` serves every load, so every profile resolves its places
-/// against the same home and cwd, and an `xdg-*` place escaping `HOME` is
-/// rejected at the profile that names it.  Failures carry a bare mechanism
-/// message; the caller prepends provenance (`--capabilities`, a config key).
-/// The home is the shell's effective `HOME` — the override chain — the same
-/// anchor `eval_grant` freezes against.
+/// Every profile resolves against the shell's environment and cwd at entry.
 ///
 /// # Errors
 /// The first profile that fails to load or decode; an escape raised while a
@@ -145,9 +133,9 @@ pub fn apply_session_profiles(
     if paths.is_empty() {
         return Ok(());
     }
-    let ctx = shell.freeze_ctx();
+    let resolver = shell.grant_resolver();
     for path in paths {
-        let layer = load_capabilities_from_path(mooring, shell, path, &ctx)?;
+        let layer = load_capabilities_from_path(mooring, shell, path, &resolver)?;
         shell.push_session_capabilities(layer);
     }
     Ok(())
@@ -164,9 +152,9 @@ mod tests {
         crate::test_helper::core_shell()
     }
 
-    fn ctx() -> FreezeCtx {
+    fn resolver() -> GrantResolver {
         let home = crate::test_helper::Tree::nowhere().at("/h");
-        FreezeCtx::at(
+        GrantResolver::at(
             EnvVars::from_pairs([("HOME", home)]).unwrap(),
             crate::test_helper::process_cwd(),
         )
@@ -180,7 +168,7 @@ mod tests {
             &mut shell,
             "return [exec: [allow: [`name ls]]]",
             &SourceOrigin::named("<test:minimal>"),
-            &ctx(),
+            &resolver(),
         )
         .unwrap();
         let exec = layer.exec().expect("exec dimension present");
@@ -193,7 +181,7 @@ mod tests {
         );
         assert!(exec.0.denies().next().is_none(), "{exec:?}");
         // `None` is no opinion, so an unmentioned dimension inherits the caller.
-        let grant = layer.thaw();
+        let grant = layer.written().grant;
         assert!(
             grant.fs.is_none()
                 && grant.net.is_none()
@@ -203,18 +191,16 @@ mod tests {
         );
     }
 
-    /// A fragment extends a base that omits an axis to every request less its
-    /// exclusions, and a positive-only one leaves the axis unrestricted.
     #[test]
-    fn a_fragment_extends_by_role_not_by_omission() {
+    fn an_extension_can_exclude_from_an_unrestricted_axis() {
         let mut shell = shell();
         let mut load = |source: &str| {
-            load_fragment_from_str(
+            load_extension_from_str(
                 &Mooring::adrift(),
                 &mut shell,
                 source,
-                &SourceOrigin::named("<test:fragment>"),
-                &ctx(),
+                &SourceOrigin::named("<test:extension>"),
+                &resolver(),
             )
             .unwrap()
         };
@@ -232,9 +218,14 @@ mod tests {
     fn load_compile_report(source: &str, label: &str) -> String {
         let mut shell = shell();
         let origin = SourceOrigin::named(label);
-        let err =
-            load_capabilities_from_str(&Mooring::adrift(), &mut shell, source, &origin, &ctx())
-                .unwrap_err();
+        let err = load_capabilities_from_str(
+            &Mooring::adrift(),
+            &mut shell,
+            source,
+            &origin,
+            &resolver(),
+        )
+        .unwrap_err();
         match err {
             LoadError::Compile { rejection, .. } => rejection.render(),
             other @ LoadError::Run(_) => panic!("unexpected: {other:?}"),
@@ -258,7 +249,7 @@ mod tests {
             &mut shell,
             "return ()",
             &SourceOrigin::named("<test:unit>"),
-            &ctx(),
+            &resolver(),
         )
         .unwrap();
         assert_eq!(layer, Grant::<Resolved>::root());
@@ -283,7 +274,7 @@ mod tests {
         });
         let load = |shell: &mut Shell, name: &str| {
             let path = root.join(name);
-            match load_capabilities_from_path(&Mooring::adrift(), shell, &path, &ctx()) {
+            match load_capabilities_from_path(&Mooring::adrift(), shell, &path, &resolver()) {
                 Err(LoadError::Run(crate::shell::runtime::Break::Error(e))) => {
                     e.describe().into_owned()
                 }
@@ -300,10 +291,8 @@ mod tests {
         });
     }
 
-    /// An env-scoped `HOME` reaches `home` freezing here exactly as it reaches
-    /// `grant`'s: one home for both freezes.
     #[test]
-    fn session_profiles_freeze_home_against_the_shell_home() {
+    fn session_profiles_resolve_home_against_the_shell_home() {
         let home = tempfile::tempdir().unwrap();
         let profile_dir = tempfile::tempdir().unwrap();
         let profile_path = profile_dir.path().join("profile.ral");
@@ -311,13 +300,13 @@ mod tests {
 
         let mut shell = shell();
         shell
-            .context
+            .dynamic_env
             .set_env_var("HOME", home.path().to_string_lossy().into_owned())
             .unwrap();
         apply_session_profiles(&Mooring::adrift(), &mut shell, &[profile_path]).unwrap();
 
         let expected = home.path().join("data");
-        let pushed = shell.context.grants.layers().last().unwrap();
+        let pushed = shell.dynamic_env.grants.layers().last().unwrap();
         let fs = pushed.fs().expect("fs dimension present");
         assert!(
             fs.allows(FsOp::Read)

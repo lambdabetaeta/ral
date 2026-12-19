@@ -9,7 +9,7 @@
 
 ## Where
 
-- `encode_card` in `exarch/src/card/encode.rs`, the inverse of `value_to_card` (`exarch/src/card/decode.rs`) on the decoder's image; `ExarchDesk::pin_read` (`exarch/src/agent/desk/pins.rs`) answers only `encode_card` of the stored `Card`, and `apply_pin` stores only a decoded `Card`.
+- `encode_card` in `exarch/src/card/encode.rs`, the inverse of `value_to_card` (`exarch/src/card/decode.rs`) on the decoder's image; `AgentEnquiries::pin_read` (`exarch/src/agent/enquiry/pins.rs`) answers only `encode_card` of the stored `Card`, and `apply_pin` stores only a decoded `Card`.
 - Tests in `exarch/src/card/encode/tests.rs`: `round_trips_every_mark_with_optionals` and `sugar_normalizes_through_a_round_trip`.
 
 ## See also

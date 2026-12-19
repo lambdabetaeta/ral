@@ -141,18 +141,18 @@ fn downstream_bundled_pipeline_stage_write_outside_grant_denied() {
 fn moved_exclusions_reach_children_through_the_identity_transport() {
     use ral_core::HostSurface;
     use ral_core::carrier::{IdentityTransport, dispatch_to_report};
-    use ral_core::engine::EngineInstaller;
+    use ral_core::engine::EngineDefinition;
     use ral_core::io::terminal::TerminalState;
     use ral_core::path::EnginePath;
-    use ral_core::protocol::{Attach, EngineSpec, Ran, Recipe, Report, Run};
+    use ral_core::protocol::{Attach, EngineSpec, FreshSession, Ran, Report, Run};
     use ral_core::source::SourceOrigin;
     use std::sync::Arc;
 
-    static ENGINES: [EngineInstaller; 1] = [EngineInstaller {
+    static ENGINES: [EngineDefinition; 1] = [EngineDefinition {
         tag: "bare",
         runtime: |_| HostSurface::default().runtime(TerminalState::default()),
-        recipe: |_, _| Ok(None),
-        narrow: |_, _| {
+        boot: |_, _| Ok(None),
+        resolve_profile: |_, _| {
             Err(ral_core::error::Error::new(ral_core::fact::Reason::State(
                 Box::new(ral_core::fact::StateFailure::NoChildEngines),
             )))
@@ -188,11 +188,11 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
     std::fs::rename(&absent, work.join("absent")).unwrap();
     let transport = IdentityTransport::boot(
         &ENGINES,
-        &Attach::recipe(
+        &Attach::fresh(
             EngineSpec::new("bare", EnginePath::Host(work.clone())),
-            Recipe {
-                grants,
-                ..Recipe::new(EnginePath::Host(work))
+            FreshSession {
+                ceiling: grants,
+                ..FreshSession::new(EnginePath::Host(work))
             },
         ),
     )

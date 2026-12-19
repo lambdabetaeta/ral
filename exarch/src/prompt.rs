@@ -107,7 +107,7 @@ pub fn assemble_workspace(
 /// `--system` files and each host folder's `AGENTS.md` are read on the host,
 /// relative paths against its working directory.  Skills are the built-in
 /// ones alone: no host skill folder is in the guest, where `skill` looks.
-/// The Network section is `base`'s.
+/// The Network section is `profile`'s.
 ///
 /// # Errors
 /// Fails if the working directory is unavailable, or reading any `--system`
@@ -117,7 +117,7 @@ pub fn assemble_guest(
     host_folders: &[PathBuf],
     interactive: bool,
     edit: EditScheme,
-    base: crate::policy::Base,
+    profile: crate::policy::Profile,
 ) -> Result<String, String> {
     let env = EnvVars::new();
     let cwd = ral_core::host::cwd()
@@ -128,7 +128,7 @@ pub fn assemble_guest(
     let persona = persona_section(files, &reader)?;
 
     let folders_body = "Shared host folders are mounted under `/work/<name>` (writable or read-only as configured). `/work` itself is read-only; scratch files belong under the scratch directory named under Host.\n".to_string();
-    let net_body = if base.offline() {
+    let net_body = if profile.offline() {
         "Networking is offline (`` net: `offline ``): no network call is permitted.\n".to_string()
     } else {
         "Outbound HTTPS passes through the host `netgate` allowlist on port 443; nothing installed inside the guest survives session end.\n".to_string()
@@ -422,8 +422,8 @@ fn skills_section(skills: &[skill::Skill]) -> String {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use ral_core::authority::grant::freeze::Anchor;
-    use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, LayerValue, Target};
+    use ral_core::authority::grant::freeze::PathBase;
+    use ral_core::authority::grant::value::{ExecTable, ExtendedGrant, FsTable, Grant, Target};
     use ral_core::authority::policy::{EditorVerb, Gpu, Net};
     use ral_core::data::datum::Datum as _;
 
@@ -431,7 +431,7 @@ mod tests {
     /// its layers a list on the wire, and the guest's word on the GPU beside
     /// them.
     fn crossed(withholds_gpu: bool) -> Grants {
-        let work = |sub: &str| Anchor::Absolute.place(format!("/work{sub}"));
+        let work = |sub: &str| PathBase::Absolute.path(format!("/work{sub}"));
         let guest = Grant {
             fs: Some(FsTable {
                 read: vec![work("")],
@@ -441,7 +441,7 @@ mod tests {
             exec: Some(ExecTable {
                 allow: vec![
                     Target::Name("git".into()),
-                    Target::Dir(Anchor::Absolute.place("/usr/bin")),
+                    Target::Dir(PathBase::Absolute.path("/usr/bin")),
                 ],
                 deny: vec![Target::Name("bash".into())],
             }),
@@ -450,9 +450,9 @@ mod tests {
             editor: Some([EditorVerb::Read].into()),
             shell: None,
         };
-        let layer = LayerValue {
+        let layer = ExtendedGrant {
             grant: guest,
-            fragment: None,
+            extension: None,
         };
         let grants = Grants {
             layers: vec![layer],
@@ -509,7 +509,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_agents_link_to_a_denied_file_is_skipped_and_one_under_an_allowance_is_read() {
-        use ral_core::authority::grant::freeze::Place;
+        use ral_core::authority::grant::freeze::WrittenPath;
         use ral_core::authority::grant::value::{FsTable, Grant};
         use ral_core::authority::policy::GrantStack;
         use ral_core::path::utf8;
@@ -523,7 +523,7 @@ mod tests {
         let (baseline, env) = (Baseline::default(), EnvVars::new());
         let cwd = CwdPath::new(work.clone()).unwrap();
         let place = |path: &Path| absolute(utf8(path).unwrap());
-        let reading = |deny: Vec<Place>| {
+        let reading = |deny: Vec<WrittenPath>| {
             ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
                 fs: Some(FsTable {
                     read: vec![place(&root)],
@@ -552,7 +552,7 @@ mod tests {
             &[PathBuf::from("/tmp")],
             true,
             EditScheme::Replace,
-            crate::policy::Base::Confined,
+            crate::policy::Profile::Confined,
         )
         .unwrap();
         assert!(prompt_offline.contains("Linux (Ubuntu dev userland)"));
@@ -570,7 +570,7 @@ mod tests {
             &[PathBuf::from("/tmp")],
             false,
             EditScheme::Replace,
-            crate::policy::Base::Reasonable,
+            crate::policy::Profile::Reasonable,
         )
         .unwrap();
         assert!(prompt_online.contains("netgate"));
@@ -598,7 +598,7 @@ mod tests {
             &[tmp.path().to_path_buf()],
             false,
             EditScheme::Replace,
-            crate::policy::Base::Reasonable,
+            crate::policy::Profile::Reasonable,
         )
         .unwrap();
         assert!(prompt.contains(skill::BUILTIN[0].0), "{prompt}");

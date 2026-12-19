@@ -124,7 +124,7 @@ fn a_ponging_peer_keeps_the_session_alive_past_the_deadline() {
 
     std::thread::sleep(brisk().deadline * 3);
     assert!(
-        transport.severed().is_none(),
+        transport.disconnect_cause().is_none(),
         "a ponging peer must keep the session alive well past the deadline"
     );
 
@@ -147,7 +147,7 @@ fn a_silent_peer_is_declared_dead_and_closes_the_event_stream() {
         "a silent peer past the deadline must close the event stream"
     );
     assert!(
-        transport.severed().is_some(),
+        transport.disconnect_cause().is_some(),
         "silence past the deadline is death"
     );
 
@@ -167,7 +167,7 @@ fn a_peer_is_condemned_by_unanswered_probes_not_by_elapsed_time() {
     // The peer reads but never answers, so every ping stays unanswered.
     let mut peer = WireChannel::from_stream(back);
     let mut pings = 0;
-    while transport.severed().is_none() {
+    while transport.disconnect_cause().is_none() {
         match peer.read_frame() {
             Ok(Some(Frame::Ping(_))) => pings += 1,
             Ok(Some(_)) => {}
@@ -180,10 +180,8 @@ fn a_peer_is_condemned_by_unanswered_probes_not_by_elapsed_time() {
     );
 }
 
-/// The reader severs before dropping its sender, so `severed()` is honest
-/// the instant `recv` unblocks on a hangup.
 #[test]
-fn a_hangup_closes_the_event_stream_and_marks_death() {
+fn a_hangup_records_the_disconnect_before_closing_the_event_stream() {
     let (front, back) = UnixStream::pair().unwrap();
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
 
@@ -194,21 +192,22 @@ fn a_hangup_closes_the_event_stream_and_marks_death() {
         "a hangup must close the event stream"
     );
     assert_eq!(
-        transport.severed(),
-        Some(Severed::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine)))
+        transport.disconnect_cause(),
+        Some(Disconnect::Closed(ConnectionClosed::Eof(
+            ProtocolPeer::Engine
+        )))
     );
 }
 
-/// A standing severance short-circuits a probe before writing to the socket.
 #[test]
-fn a_severed_transport_refuses_a_probe_before_writing() {
+fn a_disconnected_transport_refuses_a_probe_before_writing() {
     let (front, back) = UnixStream::pair().unwrap();
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
-    let cause = Severed::Closed(ConnectionClosed::TransportDropped);
-    transport.sever(cause.clone());
+    let cause = Disconnect::Closed(ConnectionClosed::TransportDropped);
+    transport.disconnect(cause.clone());
     assert_eq!(
         transport.probe(&Probe::Cwd),
-        Err(ProbeError::Severed(cause))
+        Err(ProbeError::Disconnected(cause))
     );
     let mut peer = WireChannel::from_stream(back);
     assert!(peer.read_frame().unwrap().is_none());
@@ -230,8 +229,8 @@ fn a_failed_control_write_marks_the_transport_dead() {
 
     assert!(
         matches!(
-            transport.severed(),
-            Some(Severed::Closed(ConnectionClosed::Io {
+            transport.disconnect_cause(),
+            Some(Disconnect::Closed(ConnectionClosed::Io {
                 operation: ConnectionOperation::Write,
                 ..
             }))
@@ -361,7 +360,10 @@ fn a_refusal_from_the_engine_is_the_attach_verdict() {
             .unwrap();
     });
     attach(&transport);
-    assert_eq!(transport.await_attached(), Err(Severed::Refused(refused())));
+    assert_eq!(
+        transport.await_attached(),
+        Err(Disconnect::Refused(refused()))
+    );
     peer.join().unwrap();
 }
 
@@ -381,7 +383,7 @@ fn every_attach_refusal_family_keeps_report_facts_and_discards_host_provenance()
                 .unwrap();
         });
         attach(&transport);
-        let Err(Severed::Refused(received)) = transport.await_attached() else {
+        let Err(Disconnect::Refused(received)) = transport.await_attached() else {
             panic!("an attach refusal is not closure or a report fault");
         };
         assert_normalized(&original, &received.to_error());
@@ -492,8 +494,8 @@ fn unexpected_frame_keeps_receiver_phase_and_actual_kind() {
         peer.write_frame(Frame::Ping(1)).unwrap();
         assert!(transport.events().recv().is_none());
         assert_eq!(
-            transport.severed(),
-            Some(Severed::Faulted(ConnectionFault::UnexpectedFrame {
+            transport.disconnect_cause(),
+            Some(Disconnect::Faulted(ConnectionFault::UnexpectedFrame {
                 receiver: ProtocolPeer::Frontend,
                 phase: if attached {
                     ProtocolPhase::Attached
@@ -515,8 +517,8 @@ fn partial_frame_read_keeps_original_cause_separate_from_dump_evidence() {
     back.shutdown(std::net::Shutdown::Write).unwrap();
     assert!(transport.events().recv().is_none());
     assert_eq!(
-        transport.severed(),
-        Some(Severed::Closed(ConnectionClosed::Frame(
+        transport.disconnect_cause(),
+        Some(Disconnect::Closed(ConnectionClosed::Frame(
             crate::fact::FrameFailure::Partial {
                 part: crate::fact::FramePart::Length,
                 got: 2u64.into(),
@@ -574,8 +576,8 @@ fn reader_panic_latches_reader_thread_ended_before_the_event_stream_closes() {
         .unwrap();
     assert!(transport.events().recv().is_none());
     assert_eq!(
-        transport.severed(),
-        Some(Severed::Closed(ConnectionClosed::ReaderThreadEnded))
+        transport.disconnect_cause(),
+        Some(Disconnect::Closed(ConnectionClosed::ReaderThreadEnded))
     );
 }
 
@@ -583,11 +585,11 @@ fn reader_panic_latches_reader_thread_ended_before_the_event_stream_closes() {
 fn transport_drop_latches_typed_drop_even_before_the_late_reader_exits() {
     let (front, _back) = UnixStream::pair().unwrap();
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
-    let severance = transport.ends.severance.clone();
+    let disconnected = transport.endpoint.disconnected.clone();
     drop(transport);
     assert_eq!(
-        severance.cause(),
-        Some(Severed::Closed(ConnectionClosed::TransportDropped))
+        disconnected.cause(),
+        Some(Disconnect::Closed(ConnectionClosed::TransportDropped))
     );
 }
 
@@ -601,11 +603,11 @@ fn dispatch_to_report_tells_not_sent_from_in_flight() {
             None,
         )
     };
-    // A standing severance: nothing is written onto the wire.
+    // A recorded disconnect prevents the write.
     let (front, back) = UnixStream::pair().unwrap();
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
-    let pre = Severed::Closed(ConnectionClosed::TransportDropped);
-    transport.sever(pre.clone());
+    let pre = Disconnect::Closed(ConnectionClosed::TransportDropped);
+    transport.disconnect(pre.clone());
     assert_eq!(dispatch(&transport), Err(DispatchLoss::NotSent(pre)));
     let mut peer = WireChannel::from_stream(back);
     assert!(peer.read_frame().unwrap().is_none());
@@ -617,7 +619,7 @@ fn dispatch_to_report_tells_not_sent_from_in_flight() {
         let frame = WireChannel::from_stream(back).read_frame().unwrap();
         assert!(matches!(frame, Some(Frame::Dispatch { .. })));
     });
-    let eof = Severed::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
+    let eof = Disconnect::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
     assert_eq!(dispatch(&transport), Err(DispatchLoss::InFlight(eof)));
     peer.join().unwrap();
 }

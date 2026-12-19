@@ -1,116 +1,113 @@
 //! How a grant's axes become the layer they denote.
 
 use super::freeze::{
-    FreezeCtx, Place, Placed, at_field, at_index, at_payload, grant_error, root_program,
+    GrantResolver, Placed, WrittenPath, at_field, at_index, at_payload, grant_error, root_program,
 };
 use super::paths::Polar;
 use super::value::{ExecTable, FsTable, Grant, Target};
 use crate::authority::policy::{
-    ExecAllow, ExecDeny, ExecRules, Extent, Fragment, FsLayer, GrantPath, Resolved, Rule, Veto,
+    ExecAllow, ExecDeny, ExecRules, Extension, Extent, FsLayer, GrantPath, Resolved, Rule, Veto,
 };
 use crate::error::Error;
 use crate::fact::GrantFailure;
 use crate::path::{
-    self, Excluded, FrozenPath, Kind, PathRules, SigilHead, Trace, has_drive, names_a_path_for,
+    self, Excluded, GrantSpelling, Kind, PathRules, SigilHead, Trace, has_drive, names_a_path_for,
 };
 
 impl Grant {
-    /// The layer this grant denotes, every spelling walked against `ctx`:
-    /// the one freeze, whoever wrote it.  An axis left out inherits.
-    ///
-    /// Two spellings are dropped as dead rather than refused: a path rooted
-    /// under a foreign platform's convention, which can never match an access
-    /// here, and a bare exec name that finds nothing here, neither a file on
-    /// the `PATH` nor a tool this platform bundles.
+    /// Resolve this grant against the receiving environment. An omitted axis
+    /// inherits. Foreign absolute paths add no rules; an unmatched exec name
+    /// adds no allowance but can still be vetoed.
     ///
     /// # Errors
     /// A spelling that will not resolve, or whose walk fails, at the path
     /// of the value that wrote it and in the context of its axis.
-    pub fn freeze(&self, err_prefix: &str, ctx: &FreezeCtx) -> Result<Grant<Resolved>, Error> {
+    pub fn resolve(
+        &self,
+        err_prefix: &str,
+        resolver: &GrantResolver,
+    ) -> Result<Grant<Resolved>, Error> {
         let within = |axis: &'static str| {
             move |error| at_field(error, axis).with_context(format!("{err_prefix} {axis}"))
         };
         self.try_map(
-            |exec| exec.rules(ctx).map_err(within("exec")),
-            |fs| fs.layer(ctx).map_err(within("fs")),
+            |exec| exec.rules(resolver).map_err(within("exec")),
+            |fs| fs.layer(resolver).map_err(within("fs")),
         )
     }
 
-    /// As [`freeze`](Self::freeze), read as an extension: an axis left out
-    /// states nothing.
+    /// Resolve this grant for use as an extension. An omitted axis adds nothing.
     ///
     /// # Errors
-    /// As [`freeze`](Self::freeze).
-    pub fn fragment(&self, err_prefix: &str, ctx: &FreezeCtx) -> Result<Fragment, Error> {
-        self.freeze(err_prefix, ctx).map(Fragment::of)
+    /// As [`Self::resolve`].
+    pub fn resolve_extension(
+        &self,
+        err_prefix: &str,
+        resolver: &GrantResolver,
+    ) -> Result<Extension, Error> {
+        self.resolve(err_prefix, resolver).map(Extension::of)
     }
 }
 
 impl ExecTable {
-    /// `allow` walked as allowances, `deny` as exclusions.
-    fn rules(&self, ctx: &FreezeCtx) -> Result<ExecRules, Error> {
-        let allow = targets::<Trace>(&self.allow, ctx).map_err(|e| at_field(e, "allow"))?;
-        let deny = targets::<Excluded>(&self.deny, ctx).map_err(|e| at_field(e, "deny"))?;
+    fn rules(&self, resolver: &GrantResolver) -> Result<ExecRules, Error> {
+        let allow = targets::<Trace>(&self.allow, resolver).map_err(|e| at_field(e, "allow"))?;
+        let deny = targets::<Excluded>(&self.deny, resolver).map_err(|e| at_field(e, "deny"))?;
         Ok(allow.into_iter().chain(deny).collect())
     }
 }
 
 impl FsTable {
-    /// `read` and `write` walked as allowances, `deny` as exclusions.
-    fn layer(&self, ctx: &FreezeCtx) -> Result<FsLayer, Error> {
-        let read = places::<Trace>(&self.read, ctx).map_err(|e| at_field(e, "read"))?;
-        let write = places::<Trace>(&self.write, ctx).map_err(|e| at_field(e, "write"))?;
-        let deny = places::<Excluded>(&self.deny, ctx).map_err(|e| at_field(e, "deny"))?;
+    fn layer(&self, resolver: &GrantResolver) -> Result<FsLayer, Error> {
+        let read = paths::<Trace>(&self.read, resolver).map_err(|e| at_field(e, "read"))?;
+        let write = paths::<Trace>(&self.write, resolver).map_err(|e| at_field(e, "write"))?;
+        let deny = paths::<Excluded>(&self.deny, resolver).map_err(|e| at_field(e, "deny"))?;
         Ok(FsLayer::new(read, write, deny))
     }
 }
 
-/// The places of an fs list, each walked as polarity `W` walks; a dead one
-/// is dropped.
-fn places<W: Polar>(list: &[Place], ctx: &FreezeCtx) -> Result<Vec<GrantPath<W::Grant>>, Error> {
+fn paths<W: Polar>(
+    list: &[WrittenPath],
+    resolver: &GrantResolver,
+) -> Result<Vec<GrantPath<W::Grant>>, Error> {
     (list.iter().enumerate())
-        .filter_map(|(index, place)| {
-            granted::<W>(place, ctx)
+        .filter_map(|(index, path)| {
+            granted::<W>(path, resolver)
                 .map_err(|e| at_index(e, index))
                 .transpose()
         })
         .collect()
 }
 
-/// `place` walked and granted as polarity `W` makes it, `None` for the dead
-/// grant; a refusal stands under its tag.
-fn granted<W: Polar>(place: &Place, ctx: &FreezeCtx) -> Result<Option<GrantPath<W::Grant>>, Error> {
-    ctx.walked::<W>(place)
+fn granted<W: Polar>(
+    path: &WrittenPath,
+    resolver: &GrantResolver,
+) -> Result<Option<GrantPath<W::Grant>>, Error> {
+    resolver
+        .walked::<W>(path)
         .and_then(|placed| placed.map(Placed::grant).transpose())
-        .map_err(|e| at_payload(e, &place.anchor.tag()))
+        .map_err(|e| at_payload(e, &path.base.tag()))
 }
 
-/// The rules of an `allow` or `deny` list at polarity `W`, a refusal at its
-/// index.
-fn targets<W: Keyed>(list: &[Target], ctx: &FreezeCtx) -> Result<Vec<Rule>, Error> {
+fn targets<W: Keyed>(list: &[Target], resolver: &GrantResolver) -> Result<Vec<Rule>, Error> {
     let rules = (list.iter().enumerate())
-        .map(|(index, target)| target.rules::<W>(ctx).map_err(|e| at_index(e, index)))
+        .map(|(index, target)| target.rules::<W>(resolver).map_err(|e| at_index(e, index)))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rules.into_iter().flatten().collect())
 }
 
 impl Target {
-    /// The rules polarity `W` makes of this target, a refusal under the
-    /// payload that wrote it.
-    fn rules<W: Keyed>(&self, ctx: &FreezeCtx) -> Result<Vec<Rule>, Error> {
+    fn rules<W: Keyed>(&self, resolver: &GrantResolver) -> Result<Vec<Rule>, Error> {
         match self {
             Self::Name(name) => bare_name(name)
-                .and_then(|()| name_rules::<W>(name, ctx.var("PATH").as_deref(), cfg!(unix)))
+                .and_then(|()| name_rules::<W>(name, resolver.var("PATH").as_deref(), cfg!(unix)))
                 .map_err(|e| at_payload(e, "name")),
-            Self::File(place) => file_rules::<W>(place, ctx),
-            Self::Dir(place) => dir_rules::<W>(granted::<W>(place, ctx).map(Vec::from_iter)),
-            Self::Select(selector) => dir_rules::<W>(ctx.selector::<W>(*selector)),
+            Self::File(path) => file_rules::<W>(path, resolver),
+            Self::Dir(path) => dir_rules::<W>(granted::<W>(path, resolver).map(Vec::from_iter)),
+            Self::Select(selector) => dir_rules::<W>(resolver.selector::<W>(*selector)),
         }
     }
 }
-
-/// A name is a bare command name; a path is a place, which is judged by its
-/// own rules.
 fn bare_name(name: &str) -> Result<(), Error> {
     if !path_shaped(name) {
         return Ok(());
@@ -132,28 +129,23 @@ fn path_shaped(name: &str) -> bool {
         || SigilHead::of_for(name, PathRules::Windows).is_some()
 }
 
-/// An unwrapped place names one executable; a directory there is a mistake
-/// the author can fix by wrapping it in `dir`.  A refusal stands under the
-/// place's tag.
-fn file_rules<W: Keyed>(place: &Place, ctx: &FreezeCtx) -> Result<Vec<Rule>, Error> {
+fn file_rules<W: Keyed>(path: &WrittenPath, resolver: &GrantResolver) -> Result<Vec<Rule>, Error> {
     let rules = || {
-        let Some(placed) = ctx.walked::<W>(place)? else {
+        let Some(placed) = resolver.walked::<W>(path)? else {
             return Ok(vec![]);
         };
         if let Placed::Walked(walked) = &placed
             && walked.real.followed().kind() == Some(Kind::Dir)
         {
             return Err(grant_error(GrantFailure::ProgramIsDirectory(Target::File(
-                place.clone(),
+                path.clone(),
             ))));
         }
         Ok(vec![W::file(placed.grant()?)?])
     };
-    rules().map_err(|e| at_payload(e, &place.anchor.tag()))
+    rules().map_err(|e| at_payload(e, &path.base.tag()))
 }
 
-/// `dir D`: every directory `D`, a place or a selector, resolved to; a
-/// refusal stands under `dir`.
 fn dir_rules<W: Keyed>(dirs: Result<Vec<GrantPath<W::Grant>>, Error>) -> Result<Vec<Rule>, Error> {
     dirs.map(|dirs| dirs.into_iter().map(W::dir).collect())
         .map_err(|e| at_payload(e, "dir"))
@@ -239,7 +231,7 @@ pub(crate) fn name_rules<W: Keyed>(
 ) -> Result<Vec<Rule>, Error> {
     let found = path::locate(name, path, None)
         .map(|hit| {
-            FrozenPath::freeze(&hit).map_err(|why| {
+            GrantSpelling::from_path(&hit).map_err(|why| {
                 Error::invalid(
                     "grant",
                     crate::fact::InvalidCause::Path(crate::fact::PathFailure::from(&why)),

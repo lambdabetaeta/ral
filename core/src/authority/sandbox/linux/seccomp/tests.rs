@@ -14,7 +14,7 @@ fn compare_probe(
     refused: bool,
     probe: impl Fn() -> io::Result<()> + Copy + Send + Sync + 'static,
 ) {
-    let deny = envelope_programs().expect("the deny-set compiles");
+    let deny = confinement_programs().expect("the deny-set compiles");
     let unfiltered = probe_errno(in_child(probe));
     let filtered = probe_errno(in_child(move || {
         deny.install()?;
@@ -163,7 +163,7 @@ fn terminal_injection_is_refused_by_installed_programs() {
     const MARKER: &str = "terminal-injection-probe-returned";
 
     if std::env::var_os(ROLE).is_some() {
-        envelope_programs()
+        confinement_programs()
             .expect("the deny-set compiles")
             .install()
             .expect("install the deny-set");
@@ -226,7 +226,7 @@ fn process_reach_is_killed_by_installed_programs() {
     ];
 
     if let Ok(name) = std::env::var(ROLE) {
-        let deny = envelope_programs().expect("the deny-set compiles");
+        let deny = confinement_programs().expect("the deny-set compiles");
         // SAFETY: only the child installs filters; the parent reaps it.
         let child = unsafe { libc::fork() };
         assert!(
@@ -313,7 +313,7 @@ fn process_signals_remain_outside_the_deny_set() {
         libc::SYS_pidfd_send_signal,
     ] {
         assert!(
-            ENVELOPE
+            DENY_RULES
                 .iter()
                 .flat_map(|rule| rule.calls)
                 .all(|call| call.nr != nr)
@@ -362,18 +362,18 @@ fn explain_names_a_kill_an_errno_and_nothing_for_an_undenied_call() {
 
 #[cfg(seccomp)]
 #[test]
-fn the_cached_envelope_programs_are_a_fresh_compile_of_the_deny_set() {
+fn the_cached_programs_equal_a_fresh_compile_of_the_deny_set() {
     use super::super::serialise;
-    let cached = envelope_programs().expect("the deny-set compiles");
-    let fresh = compile(ENVELOPE).expect("the deny-set compiles");
+    let cached = confinement_programs().expect("the deny-set compiles");
+    let fresh = compile(DENY_RULES).expect("the deny-set compiles");
     assert!(cached.iter().map(serialise).eq(fresh.iter().map(serialise)));
 }
 
 #[cfg(seccomp)]
 #[test]
 fn programs_compiles_one_program_per_distinct_verdict() {
-    let programs = envelope_programs().expect("the deny-set compiles");
-    let verdicts = ENVELOPE.iter().fold(Vec::new(), |mut seen, rule| {
+    let programs = confinement_programs().expect("the deny-set compiles");
+    let verdicts = DENY_RULES.iter().fold(Vec::new(), |mut seen, rule| {
         if !seen.contains(&rule.verdict) {
             seen.push(rule.verdict);
         }

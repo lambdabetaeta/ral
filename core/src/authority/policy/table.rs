@@ -192,7 +192,7 @@ mod tests {
     use crate::authority::policy::exec::tests::{Rng, paths, random};
     use crate::authority::policy::fs::{FsAllow, FsDeny, FsRules};
     use crate::authority::policy::{Evidence, Extent, GrantPath, Join, Meet};
-    use crate::path::{Excluded, FrozenPath, RealPath, Subject, Trace};
+    use crate::path::{Excluded, GrantSpelling, RealPath, Subject, Trace};
     use crate::test_helper::{Tree, real, trace};
     use std::path::{Path, PathBuf};
 
@@ -316,7 +316,7 @@ mod tests {
         ];
         std::iter::once(root.to_path_buf())
             .chain(names.map(|name| root.join(name)))
-            .map(|path| FrozenPath::from_surface(crate::path::utf8(&path).unwrap()))
+            .map(|path| GrantSpelling::from_surface(crate::path::utf8(&path).unwrap()))
             .map(|path| {
                 (
                     GrantPath::<Trace>::walk(path.clone()).unwrap(),
@@ -400,7 +400,7 @@ mod tests {
         let nowhere = Tree::nowhere();
         let at = |p: &str| trace(nowhere.path(p));
         let everywhere = || FsRules::new([FsAllow::Prefix(GrantPath::everywhere())], []);
-        let prefix = GrantPath::<Trace>::walk(FrozenPath::from_surface(&nowhere.at("/work")));
+        let prefix = GrantPath::<Trace>::walk(GrantSpelling::from_surface(&nowhere.at("/work")));
         let work = FsRules::new([FsAllow::Prefix(prefix.unwrap())], []);
         let met = everywhere().meet(work);
         assert!(met.evidence(Subject::Access(&at("/work"))).permits());

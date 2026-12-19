@@ -1,5 +1,5 @@
 //! A compiled seccomp filter stack: what a jailed child installs before exec,
-//! and what an envelope lends bwrap.
+//! and passed to bwrap.
 
 use std::io;
 

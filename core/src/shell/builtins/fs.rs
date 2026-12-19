@@ -25,7 +25,7 @@ use std::path::Path;
 pub(super) fn builtin_list_dir(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let rp = shell.resolve(args[0].as_str("list-dir")?);
     let dir = shell.locate_dir::<Reading>(&rp)?;
-    let region = shell.context.grants.read_region(shell.baseline());
+    let region = shell.dynamic_env.grants.read_region(shell.baseline());
     let mut entries: Vec<DirEntry> = Vec::new();
     for entry in dir
         .read_dir()
@@ -35,9 +35,9 @@ pub(super) fn builtin_list_dir(args: &[Value], shell: &mut Shell) -> Settled<Val
         // position the region judges, by what the listing saw of it.  Drop a
         // denied entry rather than abort, as `grep-files` and `explore-dir`
         // do, and one the listing could not state: a listing is not a manifest.
-        let Ok(seen) = entry.seen() else { continue };
+        let Ok(stat) = entry.stat() else { continue };
         if region.admits(&entry) {
-            entries.push(DirEntry::of(entry.name(), &seen.stat));
+            entries.push(DirEntry::of(entry.name(), &stat.stat));
         }
     }
     entries.sort_by(|a, b| a.name().cmp(b.name()));
@@ -256,7 +256,7 @@ pub(super) fn builtin_absolute_path(args: &[Value], shell: &Shell) -> Settled<Va
 pub(super) fn builtin_abbreviate_home(args: &[Value], shell: &Shell) -> Settled<Value> {
     Ok(Value::string(crate::path::abbreviate_home(
         args[0].as_str("abbreviate-home")?,
-        shell.context.home().as_deref(),
+        shell.dynamic_env.home().as_deref(),
     )))
 }
 

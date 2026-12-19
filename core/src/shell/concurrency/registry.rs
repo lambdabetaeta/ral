@@ -168,15 +168,11 @@ impl AsRef<HandleInner> for WorkerEntry {
     }
 }
 
-/// The three ledgers behind [`WorkerRegistry`]'s one lock: retained entries,
-/// reap notices awaiting the host's drain, and seats held for a birth in
-/// flight. One lock for all three is what makes a reap atomic — entry and
-/// notice move in the same critical section — and admission honest.
+/// The lock makes registration and reaping atomic with reservation and notice updates.
 struct RegistryInner {
     entries: Compacting<WorkerEntry>,
     reap_notices: Vec<ReapNotice>,
-    /// Seats held by a [`Reservation`] not yet filed or released, counted
-    /// alongside live entries in [`WorkerRegistry::reserve`]'s measure.
+    /// Unreleased reservations count against the live-worker cap.
     reserved: usize,
     /// One tick per source dispatch, the cadence the binding-lease ledger
     /// keeps.
@@ -210,30 +206,18 @@ impl Default for RegistryInner {
     }
 }
 
-/// Cheap-clonable, per-session directory of every worker
-/// spawned from it.
-///
-/// A newtype over `Arc<Mutex<RegistryInner>>`: cloning shares the store, which
-/// is how the flow rule above lets a nested `spawn` register into its owning
-/// shell's registry. Every operation locks, acts, and
-/// unlocks — none ever calls out while holding the lock, [`Self::reserve`] and
-/// [`Self::register`] included: the [`Reservation`] bridging those two locked
-/// steps holds its seat from the instant admission is granted.
+/// Session registry shared by its thread children.
 #[derive(Clone, Default)]
 pub(crate) struct WorkerRegistry(Arc<Mutex<RegistryInner>>);
 
-/// A shell's registry, and whether the shell answers for it: dropping an
-/// `Owned` roster cancels every worker in it, so every teardown path (an
-/// agent's end, a `/clear`'s replacement, a wire session's detach, a batch
-/// script's last line) reaps its workers, external children and their
-/// grandchildren included, without a host call site.  A worker's own shell
-/// holds a `Shared` one: its dropping must not cancel its parent's roster.
-pub(crate) enum Roster {
+/// Dropping `Owned` cancels and drains the registry. Dropping `Shared` leaves
+/// the registry running.
+pub(crate) enum WorkerRegistryHandle {
     Owned(WorkerRegistry),
     Shared(WorkerRegistry),
 }
 
-impl Roster {
+impl WorkerRegistryHandle {
     pub(crate) fn share(&self) -> Self {
         Self::Shared(WorkerRegistry::clone(self))
     }
@@ -248,13 +232,13 @@ impl Roster {
     }
 }
 
-impl Default for Roster {
+impl Default for WorkerRegistryHandle {
     fn default() -> Self {
         Self::Owned(WorkerRegistry::default())
     }
 }
 
-impl Deref for Roster {
+impl Deref for WorkerRegistryHandle {
     type Target = WorkerRegistry;
 
     fn deref(&self) -> &WorkerRegistry {
@@ -263,7 +247,7 @@ impl Deref for Roster {
     }
 }
 
-impl Drop for Roster {
+impl Drop for WorkerRegistryHandle {
     fn drop(&mut self) {
         if let Self::Owned(registry) = self {
             registry.cancel_all();
@@ -271,12 +255,7 @@ impl Drop for Roster {
     }
 }
 
-/// A seat held between [`WorkerRegistry::reserve`] granting admission and
-/// [`WorkerRegistry::register`] filing the entry, across the thread spawn and
-/// handle construction in between. Consuming one is `register`'s only way to
-/// accept a [`WorkerEntry`]; dropping one unconsumed releases its seat, and
-/// taking the registry out is the defusal that makes the release happen
-/// exactly once.
+/// A reservation occupies capacity until consumed by registration or dropped.
 pub(crate) struct Reservation(Option<WorkerRegistry>);
 
 impl Drop for Reservation {
@@ -289,12 +268,7 @@ impl Drop for Reservation {
 }
 
 impl WorkerRegistry {
-    /// Measure admission and hold a seat in one locked step, so a birth that
-    /// registers only later — after a thread spawn and a handle construction —
-    /// cannot be raced by a sibling reading the same free seat. The measure is
-    /// live (`running` or `stopping`) entries (each handle briefly locked under
-    /// the registry lock, the order [`HandleInner`] documents) plus seats
-    /// reserved.
+    /// Admission atomically counts live entries and outstanding reservations.
     pub(crate) fn reserve(&self, cap: Option<usize>) -> Result<Reservation, StateFailure> {
         let mut inner = self.0.lock_ignore_poison();
         if let Some(cap) = cap {
@@ -311,9 +285,7 @@ impl WorkerRegistry {
         Ok(Reservation(Some(self.clone())))
     }
 
-    /// File a freshly-spawned worker, consuming its [`Reservation`]. One
-    /// locked step, so nothing ever observes an entry whose seat is still
-    /// counted reserved, or a reservation whose entry has already appeared.
+    /// Publish the entry and release its reservation under the same lock.
     pub(crate) fn register(&self, mut reservation: Reservation, entry: WorkerEntry) {
         reservation.0.take();
         let mut inner = self.0.lock_ignore_poison();
@@ -470,13 +442,12 @@ impl WorkerRegistry {
     }
 
     /// Destruction — `/clear`'s arm and the session teardown's: claim and stop
-    /// every entry, reset the roster, pending notices included, then wait for
+    /// every entry, clear the registry and its pending notices, then wait for
     /// live worker threads to end. The cancels fire only after the guard drops.
     pub(crate) fn cancel_all(&self) -> usize {
         let (entries, deadline) = {
             let mut inner = self.0.lock_ignore_poison();
-            // Retention, the epoch clock and the drain deadline are not
-            // roster, and survive the wipe.
+            // The epoch, retention and drain deadline survive the wipe.
             inner.entries.prune();
             inner.reap_notices.clear();
             let grace = inner.grace;
@@ -496,14 +467,14 @@ mod tests {
     use super::super::compacting::MIN_SWEEP_AT;
     use super::*;
     use crate::io::Streams;
-    use crate::process::DurableRoot;
+    use crate::process::SessionScope;
     use crate::shell::runtime::{End, Value};
 
     fn test_handle(id: u64, title: &str) -> (HandleInner, impl FnOnce()) {
         let (handle, permit) = HandleInner::new(
             WorkerId(id),
             title,
-            DurableRoot::default().child(),
+            SessionScope::default().child(),
             Streams::default(),
         );
         (handle, move || {
@@ -570,8 +541,7 @@ mod tests {
         );
     }
 
-    /// The RAII path `spawn_child`'s early returns on the way to a handle rely
-    /// on: a `Reservation` dropped before `register` frees its seat at once.
+    /// Dropping a reservation before registration frees capacity immediately.
     #[test]
     fn dropping_an_unconsumed_reservation_frees_the_slot() {
         let registry = WorkerRegistry::default();
@@ -580,7 +550,7 @@ mod tests {
             .unwrap_or_else(|_| panic!("the first reservation must be admitted"));
         assert!(
             registry.reserve(Some(1)).is_err(),
-            "the seat is held: a second reservation must be refused"
+            "the outstanding reservation fills the available capacity"
         );
         drop(first);
         assert!(

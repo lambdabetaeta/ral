@@ -3,7 +3,7 @@
 //! both directions.
 
 use super::FsOp;
-use crate::authority::grant::freeze::Place;
+use crate::authority::grant::freeze::WrittenPath;
 use crate::authority::grant::value::{FsTable, Grant};
 use crate::authority::policy::{Baseline, GrantStack};
 use crate::test_helper::{Tree, absolute, layer, located, trace};
@@ -15,7 +15,7 @@ fn stack(fs: FsTable) -> GrantStack {
     })])
 }
 
-fn spelled(path: &std::path::Path) -> Place {
+fn spelled(path: &std::path::Path) -> WrittenPath {
     absolute(crate::path::utf8(path).unwrap())
 }
 

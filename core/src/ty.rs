@@ -184,7 +184,7 @@ impl Ty {
     }
 
     /// An argv: `List String`, and the one place that type is written down.
-    /// Every argv boundary — a handler arm, a base frame, an external — takes
+    /// Every argv boundary — a handler arm, an argv builtin, an external — takes
     /// this and nothing else, because every element crosses it rendered.
     pub fn argv() -> Self {
         Self::list(Self::string())

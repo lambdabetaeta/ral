@@ -1,6 +1,6 @@
 ---
-verified_at_commit: f0f06629
-verified_at_date: 2026-12-17
+verified_at_commit: e7f8f874
+verified_at_date: 2026-12-19
 anchors: [Event, Effect, step, CollectState, CollectState::fold, CollectState::vacate, CollectState::settle_lone, CollectState::cancel_all, CollectState::kill_live, StageObservation, Settlement::observe, drained]
 ---
 
@@ -55,9 +55,9 @@ The collector consumes a stop or death only when its own act caused it ([[invari
 `CollectState::cancel_all(cause)` is a teardown, the order of [[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]]:
 
 1. `escalate` writes the cause on every live stage in one sweep, monotonically, so cleanups share one strike. An external is untouched: a process hears a cancellation only as a signal.
-2. The grace signal (`send_grace_signal`), once per address, where `grace_signal(cause)` has one (none for `ReaderGone` and `Aborted`), then a wait of at most `TEARDOWN_GRACE`, filing events as they arrive. If a stronger cause arrives during a teardown wait, `drain_while` escalates, and sends the new cause's grace signal where it differs from the one sent. A key the tty already delivered leaves out the pipeline's own addresses.
+2. The grace signal (`send_grace_signal`), once per address, where `signal_before_kill(cause)` has one (none for `ReaderGone` and `Aborted`), then a wait of at most `TEARDOWN_GRACE`, filing events as they arrive. If a stronger cause arrives during a teardown wait, `drain_while` escalates, and sends the new cause's grace signal where it differs from the one sent. A key the tty already delivered leaves out the pipeline's own addresses.
 3. Unless the cause is `Aborted`, a wait for live thread stages, bounded by the run's cleanup grace, since one may be in a shielded cleanup whose children share the group.
-4. `kill_live`: `SIGKILL` through the owned group handle, else by pid; each envelope through its payload handle; every stage's guest domain, live or filed.
+4. `kill_live`: `SIGKILL` through the owned group handle, else by pid; each wrapped stage's payload group through its handle; every stage's guest domain, live or filed.
 5. An unbounded drain of the remaining events.
 
 - A teardown cuts nothing at an edge, so the sweep leaves the sentinel unmarked: a shielded cleanup upstream of a dead reader is neither blocked nor cut.
@@ -67,7 +67,7 @@ The collector consumes a stop or death only when its own act caused it ([[invari
 
 ## Windows
 
-- The anchor leads a Job Object that every stage joins; it witnesses nothing, since Windows has no group-wide delivery to hear, and swallows every console event.
+- The anchor leads a Job Object that every stage joins. It consumes console events without reporting them.
 - The grace is Ctrl-Break to each member of an owned group (`GroupHandle::interrupt`); a pid address is killed at once.
 - `drain_job` waits, a slice at a time, for every member to leave the job, a leader's descendants included, and kills it once under a cause in force. A lone command's job is drained between `drive` and `settle_lone`.
 - The last handle's drop closes the job, and `KILL_ON_JOB_CLOSE` kills any member left.

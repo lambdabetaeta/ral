@@ -5,7 +5,7 @@ use crate::prompt::{BUILTIN_INDEX_PLACEHOLDER, NAME_PLACEHOLDER};
 use crate::provider::roles::Roles;
 use std::borrow::Cow;
 
-/// One agent's construction-fixed authorities — the same facts the desk reads
+/// One agent's construction-fixed authorities — the same facts the enquiries reads
 /// when refusing, so prompt and refusal cannot disagree.
 #[allow(clippy::struct_excessive_bools, reason = "independent prompt grants")]
 pub(crate) struct Grants<'a> {
@@ -19,7 +19,7 @@ pub(crate) struct Grants<'a> {
 /// Each grant admits a family of verbs to the index and, where the family has
 /// one, a prompt section teaching it: `(held, verbs, section)`. In section
 /// order — the return contract last, where recency carries. Both filters are
-/// prompt-only; the desk remains the runtime authority, this spares the model
+/// prompt-only; the enquiries remains the runtime authority, this spares the model
 /// a step finding out. The schedule family is still taught by the persona;
 /// moving that prose here is one `Some`.
 ///
@@ -65,7 +65,7 @@ fn families(g: &Grants) -> [(bool, &'static [&'static str], Section); 6] {
 
 /// Every verb the product installs, resolved once from a booted engine's
 /// builtin names — the surface is fixed per product, so no later prompt
-/// resolution asks an engine again. Shared by a whole fleet: a fork or desk
+/// resolution asks an engine again. Shared by a whole fleet: a fork or enquiries
 /// spawn applies its own grants against its parent's resolution.
 pub(crate) struct BuiltinIndex {
     /// Sorted and deduped: the shell's installed builtins, the documented

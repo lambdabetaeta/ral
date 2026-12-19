@@ -1,12 +1,7 @@
-//! Duplex framed channel: one connection is one session, carrying
-//! length-prefixed frames ([`crate::protocol::frame`]) in either direction, and
-//! the one liveness law both ends of it keep.
+//! A connection carries length-prefixed frames in either direction.
 //!
-//! [`WireStream`] is `UnixStream` on Unix and `TcpStream` on Windows, yet
-//! `vm-manager` hands back `AF_VSOCK` and `AF_UNIX` sockets: the types are
-//! borrowed only as std's owner of a *connected stream socket*, every operation
-//! used here being one syscall in any family.  Nothing here or above asks such
-//! a stream for an address — the one question that would expose the pretence.
+//! Adopted VM sockets need not match the address family of [`WireStream`]:
+//! channel operations use connected streams without inspecting addresses.
 
 use super::Frame;
 use super::frame::{self, FrameReadError};
@@ -153,14 +148,7 @@ impl WireChannel {
 
     /// Bound how long a single `put` may block on this socket.
     ///
-    /// `SO_SNDTIMEO` lives on the shared file description, not the file
-    /// descriptor, so every clone of this channel inherits the same deadline —
-    /// one call at construction reaches every writer — and it governs writes
-    /// alone: `read_frame` and `poll_readable` are untouched. A write
-    /// that stalls past `d` becomes an `io::Error`, which the framing law at
-    /// the call sites above converts into connection death, the same as a
-    /// severed pipe. The invariant this buys: no `put` blocks past the
-    /// peer's patience deadline.
+    /// `SO_SNDTIMEO` applies to writes from every clone of this socket.
     ///
     /// # Errors
     /// Returns the socket error if the timeout cannot be set.
@@ -175,7 +163,7 @@ pub(crate) enum WriteError {
     /// The frame cannot be encoded: the writer's fault, the wire untouched.
     Unencodable(FrameTooLarge),
     /// The write failed; the failure was recorded and the channel shut down.
-    Severed,
+    Disconnected,
 }
 
 /// Test-access writes keep encoding separate from stream I/O.
@@ -199,32 +187,13 @@ impl std::fmt::Display for FrameWriteError {
 #[cfg(any(test, feature = "test-util"))]
 impl std::error::Error for FrameWriteError {}
 
-/// The one write under the severance law: write `frame`, and if the
-/// write fails, record it through `record` and shut the channel down before
-/// the lock is released.
-///
-/// Both ends of the protocol pass through here — the front-end's
-/// `Line::write` records a `Severed` cause, the engine's `engine_write`
-/// raises its fault flag — so the ordering the law states is enforced once
-/// rather than restated at each end. What it buys: nothing can append a
-/// fresh frame after a truncated one, and no window exists in which the
-/// record still calls an already-shut socket healthy.
-///
-/// Only failed I/O severs: a frame is encoded before the lock is taken, and
-/// one the fuse refuses is the writer's fault, so it returns
-/// [`WriteError::Unencodable`] with the wire still whole, for the writer to
-/// answer where it stands.
-///
-/// Taken with [`lock_strict`](crate::sync::LockExt::lock_strict), the
-/// poison-keeping policy: a panic between `put` and `shutdown` can leave a
-/// partial frame on the socket that neither `record` nor a shutdown has sealed
-/// off, and letting the next writer resume into that torn stream is worse than
-/// the panic propagating; a poisoned channel must stay poisoned.
+/// A failed write records the cause and shuts down the socket under the write
+/// lock. A poisoned lock may hide a partial write and must stay poisoned.
 ///
 /// # Errors
-/// Returns why the frame did not cross, so a caller that must react further —
-/// the heartbeat's `Ping` arm breaking its loop — can, without severing again.
-pub(crate) fn write_or_sever(
+/// [`WriteError::Unencodable`] leaves the socket intact;
+/// [`WriteError::Disconnected`] follows a failed write and shutdown.
+pub(crate) fn write_or_disconnect(
     ch: &Mutex<WireChannel>,
     frame: Frame,
     record: impl FnOnce(&io::Error),
@@ -236,7 +205,7 @@ pub(crate) fn write_or_sever(
     guard.put(&encoded).map_err(|e| {
         record(&e);
         guard.shutdown();
-        WriteError::Severed
+        WriteError::Disconnected
     })
 }
 
@@ -306,10 +275,10 @@ mod tests {
         a.stream.shutdown(std::net::Shutdown::Write).unwrap();
         let writer = Mutex::new(a);
         let recorded = std::sync::atomic::AtomicUsize::new(0);
-        let error = write_or_sever(&writer, Frame::Ping(7), |_| {
+        let error = write_or_disconnect(&writer, Frame::Ping(7), |_| {
             recorded.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         });
-        assert!(matches!(error, Err(WriteError::Severed)));
+        assert!(matches!(error, Err(WriteError::Disconnected)));
         assert_eq!(recorded.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(
             writer

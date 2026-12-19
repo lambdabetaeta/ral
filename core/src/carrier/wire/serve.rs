@@ -1,11 +1,8 @@
 //! The wire carrier's engine half: a connection-lived engine process, running
 //! what the front-end dispatches over a framed socket.
 //!
-//! Two laws shape the loop. Any received frame is proof the front-end lives, so
-//! the first `Ping` arms a read deadline, while a peer that never pings leaves
-//! the patience infinite — its death arrives as a kernel-guaranteed EOF. And no
-//! teardown abandons a run: however the loop exits, it cancels the in-flight run
-//! and the durable root under it, then waits for the worker to report and park.
+//! The first `Ping` arms a read deadline. On exit the reader cancels the
+//! in-flight dispatch and session scope, then waits for the worker.
 
 use std::collections::HashMap;
 use std::os::unix::io::FromRawFd;
@@ -13,7 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use crate::data::FOValue;
-use crate::engine::{Engine, EngineInstaller, Outlet, surface};
+use crate::engine::{DispatchEventSender, Engine, EngineDefinition, surface};
 use crate::error::Error;
 use crate::fact::Probe;
 use crate::fact::{
@@ -21,29 +18,24 @@ use crate::fact::{
     ProtocolPhase, Reason,
 };
 use crate::process::{POLL_SLICE, RootCause, Scope, wait_ended};
-use crate::protocol::channel::{HOST_SILENCE_DEADLINE, WireChannel, WriteError, write_or_sever};
+use crate::protocol::channel::{
+    HOST_SILENCE_DEADLINE, WireChannel, WriteError, write_or_disconnect,
+};
 use crate::protocol::{
-    Attach, DispatchId, EnquiryId, Event, Frame, Origin, Recipe, Report, Run, SessionEvent,
+    Attach, DispatchId, EnquiryId, Event, Frame, FreshSession, Origin, Report, Run, SessionEvent,
     WireError,
 };
 use crate::shell::run::{ReportFault, RunRequest};
-use crate::shell::runtime::{Break, DeferredSink, EnquiryDesk, Settled};
+use crate::shell::runtime::{Break, DeferredSink, EnquiryHandler, Settled};
 use crate::site::{Silent, site};
 use crate::sync::LockExt;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-/// The engine's half of the severance law: [`write_or_sever`]
-/// recording into `wire_fault` — the flag the reader loop consults on exit so a
-/// front-end that stopped reading is never mistaken for one that hung up.
-///
-/// Every engine-side write crosses here: a surface emit, a deferred batch, an
-/// enquiry, a report, a `Pong`. None of them may park the reader loop, so a
-/// stalled write becomes exactly the same fatal, non-blocking event a severed
-/// pipe already is. A run's end or reading the fuse refuses is replaced by a
-/// [`fault`], so the front-end is not left waiting; any other refusal goes
-/// back to its writer.
+/// A write failure sets `wire_fault` before shutdown so the reader can
+/// distinguish it from clean EOF. Oversized reports and readings are replaced
+/// with a fault for the same dispatch.
 fn engine_write(
     writer: &Mutex<WireChannel>,
     wire_fault: &AtomicBool,
@@ -61,10 +53,10 @@ fn engine_write(
         } => Some((*id, true)),
         _ => None,
     };
-    match (write_or_sever(writer, frame, record), replaceable) {
+    match (write_or_disconnect(writer, frame, record), replaceable) {
         (Err(WriteError::Unencodable(e)), Some((id, reading))) => {
             let event = fault(reading, ReportFault::Unencodable(e));
-            write_or_sever(writer, Frame::Event { id, event }, record)
+            write_or_disconnect(writer, Frame::Event { id, event }, record)
         }
         (outcome, _) => outcome,
     }
@@ -110,56 +102,46 @@ const TICK: Duration = Duration::from_secs(1);
 /// bound leaves its staged `.ral-write-` sibling behind.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Every live enquiry park, keyed by the id its answer will carry. Session
-/// wide, so no id repeats across dispatches: a late answer to a park that gave
-/// up finds nothing, never a successor's park. Every mutation is a whole-entry
-/// insert or remove, so poison is recovered ([`LockExt`]) rather than
-/// propagated.
+/// Enquiry ids are session-wide so late answers cannot reach a later dispatch.
 #[derive(Default)]
-struct Parks {
+struct PendingEnquiries {
     next: AtomicU64,
-    parked: Mutex<HashMap<EnquiryId, mpsc::SyncSender<Result<FOValue, WireError>>>>,
+    senders: Mutex<HashMap<EnquiryId, mpsc::SyncSender<Result<FOValue, WireError>>>>,
 }
 
-impl Parks {
-    /// Called from the reader loop. An answer whose park has gone finds no
-    /// sender, or races its receiver's drop and fails to send; either way it
-    /// is dropped.
-    fn fill(&self, eid: EnquiryId, answer: Result<FOValue, WireError>) {
-        let park = self.parked.lock_ignore_poison().remove(&eid);
-        if let Some(tx) = park {
+impl PendingEnquiries {
+    fn answer(&self, eid: EnquiryId, answer: Result<FOValue, WireError>) {
+        let sender = self.senders.lock_ignore_poison().remove(&eid);
+        if let Some(tx) = sender {
             let _ = tx.send(answer);
         }
     }
 }
 
-/// One dispatch's enquiry desk. `enquire` mints an [`EnquiryId`], sends
-/// `Event::Enquiry`, and parks until the front-end's `Frame::Answer` fills it
-/// — or the run's own cancel scope fires, polled a slice at a time.
-struct WireDesk {
+/// Send a dispatch's enquiries and wait for answers or cancellation.
+struct WireEnquiries {
     id: DispatchId,
-    outlet: Outlet,
-    parks: Arc<Parks>,
+    send_event: DispatchEventSender,
+    pending: Arc<PendingEnquiries>,
 }
 
-impl EnquiryDesk for WireDesk {
+impl EnquiryHandler for WireEnquiries {
     fn enquire(&self, req: FOValue, scope: &crate::process::Scope) -> Settled<FOValue> {
-        let eid = EnquiryId(self.parks.next.fetch_add(1, Ordering::Relaxed));
-        // Registered before the send: the answer may be back before this
-        // thread reaches the park below.
+        let eid = EnquiryId(self.pending.next.fetch_add(1, Ordering::Relaxed));
+        // Register before sending the enquiry so an immediate answer has a receiver.
         let (tx, rx) = mpsc::sync_channel(1);
-        self.parks.parked.lock_ignore_poison().insert(eid, tx);
+        self.pending.senders.lock_ignore_poison().insert(eid, tx);
 
-        if let Err(e) = (self.outlet)(
+        if let Err(e) = (self.send_event)(
             self.id,
             Event::Enquiry {
                 id: eid,
                 request: req,
             },
         ) {
-            self.parks.parked.lock_ignore_poison().remove(&eid);
+            self.pending.senders.lock_ignore_poison().remove(&eid);
             return Err(Error::new(Reason::Protocol(Box::new(match e {
-                WriteError::Severed => ProtocolFailure::ConnectionLostDuringEnquiry,
+                WriteError::Disconnected => ProtocolFailure::ConnectionLostDuringEnquiry,
                 WriteError::Unencodable(cause) => ProtocolFailure::Unencodable {
                     operation: ProtocolOperation::Enquiry,
                     cause,
@@ -168,14 +150,10 @@ impl EnquiryDesk for WireDesk {
             .into());
         }
 
-        // The sender leaves `parked` only into `fill`'s send or this park's own
-        // exit, so a disconnect can only trail an answer already returned.
-        const ORPHANED: &str = "an enquiry's sender outlives its park";
+        // The sender is removed only to answer or when this call returns.
+        const ORPHANED: &str = "an enquiry lost its sender before receiving an answer";
 
-        // Answer, then cancel, then park — in that order, so an answer already
-        // in hand outranks a cancel pending beside it, and an enquiry raised
-        // under an already-cancelled scope returns without parking at all. The
-        // park converts the scope's cancellation to the evaluator's stop.
+        // A ready answer takes precedence over cancellation; check both before waiting.
         let raised = |e: WireError| Break::from(e.to_error());
         loop {
             match rx.try_recv() {
@@ -184,7 +162,7 @@ impl EnquiryDesk for WireDesk {
                 Err(mpsc::TryRecvError::Disconnected) => unreachable!("{ORPHANED}"),
             }
             if let Err(stop) = scope.poll() {
-                self.parks.parked.lock_ignore_poison().remove(&eid);
+                self.pending.senders.lock_ignore_poison().remove(&eid);
                 return Err(stop.into());
             }
             match rx.recv_timeout(POLL_SLICE) {
@@ -265,7 +243,7 @@ impl Drop for Dispatch {
 ///
 /// # Panics
 /// Panics if the inherited wire channel cannot be cloned for the writer.
-pub fn run_engine(installers: &'static [EngineInstaller]) -> ! {
+pub fn run_engine(definitions: &'static [EngineDefinition]) -> ! {
     // SAFETY: fd 3 is the socket inherited from the front-end
     let stream = unsafe { UnixStream::from_raw_fd(guest_abi::layout::ENGINE_FD) };
     // The handoff must leave fd 3 open across exec, so set CLOEXEC the instant
@@ -279,19 +257,17 @@ pub fn run_engine(installers: &'static [EngineInstaller]) -> ! {
         Silent::EngineSessionExit,
         std::process::exit(engine_session(
             reader_ch,
-            installers,
+            definitions,
             HOST_SILENCE_DEADLINE,
             HOST_SILENCE_DEADLINE
         ))
     );
 }
 
-/// The process-level half of an attach, which only a carrier that owns its
-/// process may perform. Both restores skip when the value already holds: an
-/// in-process engine attaches with its host's own cwd and HOME, and must not
-/// disturb either. A child restores no cwd: its own crosses with its parent.
+/// Restore process directories at single-threaded startup. A child inherits
+/// its logical cwd from its marshalled parent.
 fn restore_process_dirs(attach: &Attach) {
-    if let Origin::Recipe(Recipe { cwd, .. }) = &attach.origin
+    if let Origin::Fresh(FreshSession { cwd, .. }) = &attach.origin
         && let cwd = cwd.native()
         && crate::host::cwd().is_some_and(|d| d.as_path() != cwd)
         && let Err(e) = site!(Silent::EngineProcessCwd, std::env::set_current_dir(cwd))
@@ -316,18 +292,14 @@ fn restore_process_dirs(attach: &Attach) {
 /// The engine's whole protocol life over one already-open channel: `Attach`
 /// handshake, worker rendezvous, reader loop, teardown settle.
 ///
-/// Returns the process exit code — `0` for the front-end's EOF, `1` for a
-/// protocol fault, a read error, a dead worker, silence past the deadline, or
-/// a write that stalled past `write_stall`: a front-end that stops
-/// reading is, within that bound, treated exactly as one that has gone
-/// silent. `silence` bounds an absent read, `write_stall` a stuck write. A refused attach — a version mismatch, an unknown installer tag, a
-/// recipe or marshalled parent that would not boot — is answered `Refused` and exits `1`.
+/// Returns `0` after clean EOF or acknowledged detach, `1` after a refused
+/// attach, protocol or I/O fault, or failed teardown.
 ///
 /// # Panics
 /// Panics if the wire channel cannot be cloned for the writer.
 fn engine_session(
     reader_ch: WireChannel,
-    installers: &'static [EngineInstaller],
+    definitions: &'static [EngineDefinition],
     silence: Duration,
     write_stall: Duration,
 ) -> i32 {
@@ -339,15 +311,13 @@ fn engine_session(
     let wire_fault = Arc::new(AtomicBool::new(false));
     let mut reader_ch = reader_ch;
 
-    // Nothing but Attach is a legal first frame, so this is one read, not a
-    // loop: the engine speaks no shell until told a version and an installer.
     let engine = match reader_ch.read_frame() {
         Ok(Some(Frame::Attach(attach))) => {
             restore_process_dirs(&attach);
             // Colour follows the front end's terminal, not this process's
             // null stdio.
             attach.engine.terminal.seat();
-            match Engine::boot(installers, &attach) {
+            match Engine::boot(definitions, &attach) {
                 Ok(engine) => engine,
                 Err(refused) => {
                     crate::errln!("engine: {}", refused.plain());
@@ -400,15 +370,15 @@ fn engine_session(
     let busy = Arc::new(AtomicBool::new(false));
     let workers = engine.shell.session.workers.clone();
     let (run_tx, run_rx) = mpsc::channel::<(Dispatch, WorkItem)>();
-    let parks = Arc::new(Parks::default());
-    let outlet: Outlet = {
+    let pending = Arc::new(PendingEnquiries::default());
+    let send_event: DispatchEventSender = {
         let (writer, fault) = (writer.clone(), wire_fault.clone());
         Arc::new(move |id, event| engine_write(&writer, &fault, Frame::Event { id, event }))
     };
 
     // ── Worker thread: owns the engine ─────────────────────────────
     let worker = {
-        let (outlet, parks) = (outlet.clone(), parks.clone());
+        let (send_event, pending) = (send_event.clone(), pending.clone());
         let deferred: Arc<dyn DeferredSink> = Arc::new(ChannelDeferredSink {
             writer: writer.clone(),
             fault: wire_fault.clone(),
@@ -426,12 +396,12 @@ fn engine_session(
                     WorkItem::Run(run, scope) => {
                         let request = RunRequest {
                             run: *run,
-                            surface: Some(surface(id, outlet.clone())),
+                            surface: Some(surface(id, send_event.clone())),
                             deferred: Some(deferred.clone()),
-                            desk: Some(Arc::new(WireDesk {
+                            enquiry: Some(Arc::new(WireEnquiries {
                                 id,
-                                outlet: outlet.clone(),
-                                parks: parks.clone(),
+                                send_event: send_event.clone(),
+                                pending: pending.clone(),
                             })),
                         };
                         Event::Report(engine.run(request, &scope))
@@ -445,7 +415,7 @@ fn engine_session(
                 // order is unchanged, and a probe the front-end sends on
                 // receiving the Report is never refused "engine busy".
                 drop(claim);
-                let _ = outlet(id, event);
+                let _ = send_event(id, event);
             }
         })
     };
@@ -456,7 +426,7 @@ fn engine_session(
     let admit = |id: DispatchId, probing: bool| {
         let claim = Dispatch::claim(&busy, id);
         if claim.is_none() {
-            let _ = outlet(id, refusal(probing));
+            let _ = send_event(id, refusal(probing));
         }
         claim
     };
@@ -528,7 +498,7 @@ fn engine_session(
                     break SessionEnd::Corrupt;
                 }
             }
-            Frame::Answer { id, answer } => parks.fill(id, answer),
+            Frame::Answer { id, answer } => pending.answer(id, answer),
             Frame::Control(control) => scopes.apply(control),
             Frame::Detach => break SessionEnd::Detached,
             Frame::Ping(seq) => {
@@ -551,8 +521,7 @@ fn engine_session(
     };
 
     // ── Teardown settle ────────────────────────────────────────────
-    // The loop may have exited with a run in flight: cancel it and every
-    // worker under the durable root, then wait.
+    // Cancel the session scope and in-flight dispatch before waiting.
     scopes.end(RootCause::Cancelled);
     drop(run_tx);
     let settle_by = Instant::now() + SETTLE_TIMEOUT;
@@ -574,40 +543,30 @@ fn engine_session(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod within_tests;
 
-// ── Wire desk tests ───────────────────────────────────────────────────
-//
-// A peer `WireChannel` end plays the front-end and `fill` is called by hand, as
-// the reader loop calls it; each test states its own scope, so none touch
-// process-global state. A real wire child is out of reach here: an engine
-// child is its host binary re-exec'd with `--engine`, a flag only the host
-// binaries handle, so a core test binary would re-run the harness.
+// The tests supply answers directly to the pending enquiries.
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
-mod wire_desk_tests {
+mod wire_enquiry_tests {
     use super::*;
-    use crate::process::{CancelCause, DurableRoot};
+    use crate::process::{CancelCause, SessionScope};
     use crate::shell::runtime::Stop;
 
-    /// A desk for dispatch `id` whose events leave on `ours`.
-    fn desk_over(ours: WireChannel, id: u64) -> WireDesk {
+    fn enquiries_over(ours: WireChannel, id: u64) -> WireEnquiries {
         let (writer, fault) = (Mutex::new(ours), AtomicBool::new(false));
-        WireDesk {
+        WireEnquiries {
             id: DispatchId(id),
-            outlet: Arc::new(move |id, event| {
+            send_event: Arc::new(move |id, event| {
                 engine_write(&writer, &fault, Frame::Event { id, event })
             }),
-            parks: Arc::default(),
+            pending: Arc::default(),
         }
     }
-
-    /// The enquiry is stamped with the in-flight dispatch, and the answer
-    /// `fill` delivers is what `enquire` returns.
     #[test]
     fn enquire_round_trips_through_the_rendezvous() {
         let (ours, mut peer) = WireChannel::pair().expect("socketpair");
-        let desk = Arc::new(desk_over(ours, 7));
+        let enquiries = Arc::new(enquiries_over(ours, 7));
 
-        let filler = desk.clone();
+        let pending = enquiries.pending.clone();
         let front_end = std::thread::spawn(move || {
             let frame = peer.read_frame().expect("read").expect("open");
             let Frame::Event {
@@ -623,15 +582,16 @@ mod wire_desk_tests {
             };
             assert_eq!(did, DispatchId(7), "stamped with the in-flight dispatch");
             assert_eq!(req, FOValue::Int { value: 41 });
-            filler.parks.fill(eid, Ok(FOValue::Int { value: 42 }));
+            pending.answer(eid, Ok(FOValue::Int { value: 42 }));
         });
 
-        let answer = desk.enquire(FOValue::Int { value: 41 }, &DurableRoot::default().child());
+        let answer =
+            enquiries.enquire(FOValue::Int { value: 41 }, &SessionScope::default().child());
         front_end.join().expect("front-end thread");
         assert_eq!(answer.expect("answered"), FOValue::Int { value: 42 });
         assert!(
-            desk.parks.parked.lock().unwrap().is_empty(),
-            "an answered park is deregistered"
+            enquiries.pending.senders.lock().unwrap().is_empty(),
+            "an answered enquiry is deregistered"
         );
     }
 
@@ -645,9 +605,9 @@ mod wire_desk_tests {
         )
     }
 
-    fn lone_desk() -> (WireDesk, WireChannel) {
+    fn unanswered_enquiries() -> (WireEnquiries, WireChannel) {
         let (ours, peer) = WireChannel::pair().expect("socketpair");
-        (desk_over(ours, 1), peer)
+        (enquiries_over(ours, 1), peer)
     }
 
     /// A cancel raised *while* the enquiry is parked wakes it at the next poll
@@ -655,8 +615,8 @@ mod wire_desk_tests {
     /// land.
     #[test]
     fn cancel_wakes_a_parked_enquiry() {
-        let (desk, _peer) = lone_desk();
-        let scope = DurableRoot::default().child();
+        let (enquiries, _peer) = unanswered_enquiries();
+        let scope = SessionScope::default().child();
 
         // Long enough that `enquire` is provably parked before the cancel
         // lands, so this test cannot pass by the pre-park check alone.
@@ -670,7 +630,9 @@ mod wire_desk_tests {
             })
         };
 
-        let stop = desk.enquire(FOValue::Unit, &scope).expect_err("cancelled");
+        let stop = enquiries
+            .enquire(FOValue::Unit, &scope)
+            .expect_err("cancelled");
         let waited = started.elapsed();
         canceller.join().expect("canceller thread");
 
@@ -680,67 +642,69 @@ mod wire_desk_tests {
             "the enquiry parked until the cancel: {waited:?}"
         );
         assert!(
-            desk.parks.parked.lock().unwrap().is_empty(),
-            "a cancelled park deregisters itself"
+            enquiries.pending.senders.lock().unwrap().is_empty(),
+            "a cancelled enquiry is deregistered"
         );
 
-        // `EnquiryId(0)` is the one this park minted and abandoned.
-        desk.parks.fill(EnquiryId(0), Ok(FOValue::Unit));
-        assert!(desk.parks.parked.lock().unwrap().is_empty());
+        enquiries.pending.answer(EnquiryId(0), Ok(FOValue::Unit));
+        assert!(enquiries.pending.senders.lock().unwrap().is_empty());
     }
 
     /// An enquiry raised under an already-cancelled scope answers at once: it
     /// checks the cancel before it parks.
     #[test]
     fn cancel_before_the_enquiry_never_parks() {
-        let (desk, _peer) = lone_desk();
-        let scope = DurableRoot::default().child();
+        let (enquiries, _peer) = unanswered_enquiries();
+        let scope = SessionScope::default().child();
         scope.cancel(CancelCause::Cancelled);
 
-        let stop = desk.enquire(FOValue::Unit, &scope).expect_err("cancelled");
+        let stop = enquiries
+            .enquire(FOValue::Unit, &scope)
+            .expect_err("cancelled");
 
         assert!(is_cancelled_stop(&stop), "{stop:?}");
         assert!(
-            desk.parks.parked.lock().unwrap().is_empty(),
-            "a cancelled park deregisters itself"
+            enquiries.pending.senders.lock().unwrap().is_empty(),
+            "a cancelled enquiry is deregistered"
         );
     }
 
     #[test]
     fn an_answer_already_in_hand_outranks_cancellation() {
-        let parks = Arc::new(Parks::default());
-        let desk = WireDesk {
+        let pending = Arc::new(PendingEnquiries::default());
+        let enquiries = WireEnquiries {
             id: DispatchId(1),
-            parks: parks.clone(),
-            outlet: {
-                let parks = parks.clone();
+            pending: pending.clone(),
+            send_event: {
+                let pending = pending.clone();
                 Arc::new(move |_, event| {
                     let Event::Enquiry { id: eid, .. } = event else {
-                        panic!("a desk only emits enquiries");
+                        panic!("expected an enquiry event");
                     };
-                    parks.fill(eid, Ok(FOValue::Int { value: 42 }));
+                    pending.answer(eid, Ok(FOValue::Int { value: 42 }));
                     Ok(())
                 })
             },
         };
-        let scope = DurableRoot::default().child();
+        let scope = SessionScope::default().child();
         scope.cancel(CancelCause::Cancelled);
 
         assert_eq!(
-            desk.enquire(FOValue::Unit, &scope)
+            enquiries
+                .enquire(FOValue::Unit, &scope)
                 .expect("already answered"),
             FOValue::Int { value: 42 }
         );
-        assert!(parks.parked.lock().unwrap().is_empty());
+        assert!(pending.senders.lock().unwrap().is_empty());
     }
 
     #[test]
     fn late_answer_for_a_dead_id_is_dropped() {
-        let (desk, _peer) = lone_desk();
-        desk.parks.fill(EnquiryId(99), Ok(FOValue::Unit));
+        let (enquiries, _peer) = unanswered_enquiries();
+        enquiries.pending.answer(EnquiryId(99), Ok(FOValue::Unit));
         assert!(
-            desk.parks.parked.lock().unwrap().is_empty(),
-            "an unknown id must not mint a park"
+            enquiries.pending.senders.lock().unwrap().is_empty(),
+            "an unknown id must not register an enquiry"
         );
     }
 }
@@ -767,7 +731,7 @@ mod engine_session_tests {
 
     const WAIT: Duration = Duration::from_secs(20);
 
-    static INSTALLERS: &[EngineInstaller] = &[crate::carrier::testkit::installer(
+    static DEFINITIONS: &[EngineDefinition] = &[crate::carrier::testkit::definition(
         "test",
         |_| {
             crate::shell::boot::boot_runtime(
@@ -792,7 +756,7 @@ mod engine_session_tests {
                 Err(self.0.clone())
             }
         }
-        static ASK: [EngineInstaller; 1] = [crate::carrier::testkit::installer(
+        static ASK: [EngineDefinition; 1] = [crate::carrier::testkit::definition(
             "ask",
             crate::carrier::testkit::enquiring_runtime,
             |_, _| Ok(None),
@@ -851,8 +815,9 @@ mod engine_session_tests {
         let (host_end, engine_end) = crate::process::cloexec_socketpair().expect("socketpair");
         let end = host_end.try_clone().expect("dup the host's end");
         let engine_ch = WireChannel::from_stream(engine_end);
-        let engine =
-            std::thread::spawn(move || engine_session(engine_ch, INSTALLERS, silence, write_stall));
+        let engine = std::thread::spawn(move || {
+            engine_session(engine_ch, DEFINITIONS, silence, write_stall)
+        });
         Host {
             ch: WireChannel::from_stream(host_end),
             end,
@@ -861,9 +826,9 @@ mod engine_session_tests {
         }
     }
 
-    fn attach(installer: &str) -> Attach {
+    fn attach(definition: &str) -> Attach {
         Attach::new(
-            installer,
+            definition,
             EnginePath::Host(std::env::current_dir().expect("test cwd")),
             EnginePath::Host(
                 std::env::var_os("HOME").map_or_else(|| "/".into(), std::path::PathBuf::from),
@@ -1003,14 +968,14 @@ mod engine_session_tests {
         );
     }
 
-    /// A version mismatch and an unknown installer are both boot failures.
+    /// A version mismatch and an unknown definition are both boot failures.
     #[test]
     fn a_failed_boot_is_answered_refused_and_exits_one() {
         let _g = REQUEST_SERIAL.lock();
         let _env = env_guard();
         let mut skewed = attach("test");
         skewed.engine.proto_version += 1;
-        for attach in [skewed, attach("no-such-installer")] {
+        for attach in [skewed, attach("no-such-definition")] {
             let mut host = unattached(HOST_SILENCE_DEADLINE, HOST_SILENCE_DEADLINE);
             host.send(Frame::Attach(attach));
             host.await_frame(|f| matches!(f, Frame::Session(SessionEvent::Refused(_))));
@@ -1162,57 +1127,54 @@ mod typed_fault_tests {
             },
         ];
         for (unencodable, cause) in [false, true].into_iter().zip(expected) {
-            let desk = WireDesk {
+            let enquiries = WireEnquiries {
                 id: DispatchId(1),
-                parks: Arc::default(),
-                outlet: Arc::new(move |_, _| {
+                pending: Arc::default(),
+                send_event: Arc::new(move |_, _| {
                     Err(if unencodable {
                         WriteError::Unencodable(encoding())
                     } else {
-                        WriteError::Severed
+                        WriteError::Disconnected
                     })
                 }),
             };
-            let Err(Break::Error(error)) = desk.enquire(
+            let Err(Break::Error(error)) = enquiries.enquire(
                 FOValue::Unit,
-                &crate::process::DurableRoot::default().child(),
+                &crate::process::SessionScope::default().child(),
             ) else {
                 panic!("send failure is not cancellation");
             };
             assert_eq!(error.reason, Reason::Protocol(Box::new(cause)));
-            assert!(desk.parks.parked.lock().unwrap().is_empty());
+            assert!(enquiries.pending.senders.lock().unwrap().is_empty());
         }
     }
 
     #[test]
-    fn every_wire_desk_refusal_family_preserves_reason_and_normalizes_host_report_state() {
+    fn wire_enquiry_refusals_preserve_reasons_and_normalize_reports() {
         use crate::carrier::testkit::{assert_normalized, host_error};
         use crate::test_helper::reason_families;
         for reason in reason_families() {
             let original = host_error(reason);
             let wire = WireError::of(&original);
-            // The paired codec is exercised by front/tests; this fixture owns
-            // the park-to-computation normalization and its cancellation order.
-            let parks = Arc::new(Parks::default());
-            let fill = parks.clone();
-            let desk = WireDesk {
+            let pending = Arc::new(PendingEnquiries::default());
+            let enquiries = WireEnquiries {
                 id: DispatchId(1),
-                parks,
-                outlet: Arc::new(move |_, event| {
+                pending: pending.clone(),
+                send_event: Arc::new(move |_, event| {
                     let Event::Enquiry { id: eid, .. } = event else {
                         panic!("enquiry")
                     };
-                    fill.fill(eid, Err(wire.clone()));
+                    pending.answer(eid, Err(wire.clone()));
                     Ok(())
                 }),
             };
-            let scope = crate::process::DurableRoot::default().child();
+            let scope = crate::process::SessionScope::default().child();
             scope.cancel(crate::process::CancelCause::Cancelled);
-            let Err(Break::Error(error)) = desk.enquire(FOValue::Unit, &scope) else {
+            let Err(Break::Error(error)) = enquiries.enquire(FOValue::Unit, &scope) else {
                 panic!("a ready refusal outranks a pending cancel");
             };
             assert_normalized(&original, &error);
-            assert!(desk.parks.parked.lock().unwrap().is_empty());
+            assert!(enquiries.pending.senders.lock().unwrap().is_empty());
         }
     }
 }

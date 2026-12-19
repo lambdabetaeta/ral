@@ -137,7 +137,13 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
         terminal: ral_core::io::terminal::TerminalState::default(),
     };
     let provider = scripted("test-model", Script::new());
-    let host = Host::found(config(), engine(), provider.clone()).unwrap();
+    let host = Host::start(
+        config(),
+        engine(),
+        provider.clone(),
+        ral_core::protocol::RecordedGrants::default(),
+    )
+    .unwrap();
     host.port()
         .command(
             host.children()[0],
@@ -329,7 +335,7 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
     )]);
     let mut parent = crate::agent::Agent::for_test_with(crate::agent::TestLaunch {
         returns: false,
-        installers: dressed(move |runtime| runtime.install_captured_builtins(&builtins)),
+        definitions: dressed(move |runtime| runtime.install_captured_builtins(&builtins)),
         ..crate::agent::TestLaunch::new("system")
     })
     .unwrap();

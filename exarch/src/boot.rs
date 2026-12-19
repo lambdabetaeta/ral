@@ -11,7 +11,7 @@ use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::fact::Reason;
 use ral_core::io::terminal::TerminalState;
-use ral_core::protocol::{EngineSpec, Recipe};
+use ral_core::protocol::{EngineSpec, FreshSession};
 use ral_core::shell::boot::boot_runtime;
 use ral_core::shell::grant::read_grant;
 use ral_core::{Runtime, Shell};
@@ -42,48 +42,37 @@ pub fn engine_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
     Ok(runtime)
 }
 
-/// Exarch's recipe: the agent library, hints, and the recipe's environment
-/// overlay before the ledgers arm.
-///
-/// The scratch is the host's, named by the recipe, and the shell carries its
-/// spelling, so that a `scratch` place in any grant frozen in this session
-/// anchors to it, on the host and in a guest alike.  The recipe's attach is
-/// authored by the host and is where it is read from, never the overlay, which
-/// a `within [env: …]` could redirect.
-///
-/// A recipe whose config is not unit carries the ceiling its host authored for
-/// this engine, a grant value, resolved here against the engine's own anchor
-/// and returned for `Engine::make` to install in the launch ceiling:
-/// synod's guest names its places in the guest's namespace.
+/// Install the agent library, hints, environment overlay and session ledgers.
+/// Resolve the host-authored ceiling against the receiving engine's paths.
+/// Grant resolution uses the scratch path from the attach, even if a run overrides its environment.
 ///
 /// # Errors
-/// A recipe that names no scratch, or whose ceiling does not resolve.
+/// A session that names no scratch, or whose ceiling does not resolve.
 ///
 /// # Panics
 /// Panics if the embedded agent library fails to load.
-pub fn engine_recipe(
-    recipe: &Recipe,
+pub fn boot_engine(
+    session: &FreshSession,
     shell: &mut Shell,
 ) -> Result<Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>, Error>
 {
-    let Some(scratch) = recipe.env.get(SCRATCH_VAR) else {
+    let Some(scratch) = session.env.get(SCRATCH_VAR) else {
         return Err(Error::new(Reason::host(&ExarchFailure::Engine(
             EngineFailure::RootMissingScratch,
         )))
         .with_context("exarch engine"));
     };
     shell.set_scratch(scratch.as_str());
-    let ceiling = if matches!(recipe.config, FOValue::Unit) {
+    let ceiling = if matches!(session.host_config, FOValue::Unit) {
         None
     } else {
-        // Freeze against the receiving recipe's env without moving its seeds
-        // ahead of the library or changing when the session ledgers arm.
+        // Resolve with the startup overlay before installing it on the shell.
         let mut env = shell.env_overrides().clone();
-        env.overlay(&recipe.env);
+        env.overlay(&session.env);
         let what = "the root's ceiling";
         Some(
-            read_grant(&recipe.config, what)
-                .and_then(|grant| shell.freeze_grant_with_env(&grant, what, env))
+            read_grant(&session.host_config, what)
+                .and_then(|grant| shell.resolve_grant_with_env(&grant, what, env))
                 .map_err(|e| e.with_context("exarch engine"))?,
         )
     };
@@ -93,7 +82,7 @@ pub fn engine_recipe(
     shell.set_exit_hints(ral_core::shell::runtime::ExitHints::from_text(
         include_str!("../../data/exit-hints.txt"),
     ));
-    shell.overlay_env(&recipe.env);
+    shell.overlay_env(&session.env);
     shell_eval::arm_session_ledgers(shell);
     Ok(ceiling)
 }
@@ -117,20 +106,20 @@ pub(crate) use testkit::{test_shell, test_transport, test_transport_under};
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod testkit {
-    use super::{SCRATCH_VAR, builtins, engine_recipe, engine_runtime};
+    use super::{SCRATCH_VAR, boot_engine, builtins, engine_runtime};
     use ral_core::Shell;
     use ral_core::environ::EnvVars;
-    use ral_core::protocol::{EngineSpec, Recipe};
+    use ral_core::protocol::{EngineSpec, FreshSession};
 
-    /// The engine and recipe a test attaches, the recipe naming the scratch.
-    pub(crate) fn test_attach() -> (EngineSpec, Recipe) {
+    /// The engine and session a test attaches, the session naming the scratch.
+    pub(crate) fn test_attach() -> (EngineSpec, FreshSession) {
         let temp = std::env::temp_dir();
         (
             EngineSpec::new(
-                builtins::INSTALLER_TAG,
+                builtins::ENGINE_TAG,
                 ral_core::path::EnginePath::Host(temp.clone()),
             ),
-            Recipe {
+            FreshSession {
                 env: EnvVars::from_pairs([(
                     SCRATCH_VAR.to_owned(),
                     ral_core::path::utf8(&temp)
@@ -138,14 +127,14 @@ mod testkit {
                         .to_owned(),
                 )])
                 .unwrap(),
-                ..Recipe::new(ral_core::path::EnginePath::Host(temp.clone()))
+                ..FreshSession::new(ral_core::path::EnginePath::Host(temp.clone()))
             },
         )
     }
 
     /// A dressed shell for a test, over no scratch of its own.
     pub(crate) fn test_shell() -> Shell {
-        let (spec, recipe) = test_attach();
+        let (spec, session) = test_attach();
         let mut shell = Shell::fresh(
             engine_runtime(&spec)
                 .expect("a test host resolves its baseline")
@@ -155,14 +144,14 @@ mod testkit {
         );
         ral_core::shell::boot::seed_host_env(&mut shell);
         if let Some(layer) =
-            engine_recipe(&recipe, &mut shell).expect("test_attach names the scratch")
+            boot_engine(&session, &mut shell).expect("test_attach names the scratch")
         {
             shell.push_session_capabilities(layer);
         }
         shell
     }
 
-    /// An identity engine for a test, booted through the one recipe.
+    /// An identity engine for a test, booted through the one session.
     pub(crate) fn test_transport() -> ral_core::carrier::IdentityTransport {
         test_transport_under(ral_core::authority::policy::GrantStack::default())
     }
@@ -171,39 +160,45 @@ mod testkit {
     pub(crate) fn test_transport_under(
         grants: ral_core::authority::policy::GrantStack,
     ) -> ral_core::carrier::IdentityTransport {
-        let (spec, recipe) = test_attach();
+        let (spec, session) = test_attach();
         ral_core::carrier::IdentityTransport::boot(
-            &crate::INSTALLERS,
-            &ral_core::protocol::Attach::recipe(spec, Recipe { grants, ..recipe }),
+            &crate::ENGINE_DEFINITIONS,
+            &ral_core::protocol::Attach::fresh(
+                spec,
+                FreshSession {
+                    ceiling: grants,
+                    ..session
+                },
+            ),
         )
-        .expect("the recipe boots a test engine")
+        .expect("the session boots a test engine")
     }
 }
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use super::{engine_recipe, engine_runtime};
+    use super::{boot_engine, engine_runtime};
     use crate::app::SCRATCH_VAR;
     use ral_core::Shell;
-    use ral_core::authority::grant::freeze::Anchor;
+    use ral_core::authority::grant::freeze::PathBase;
     use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
     use ral_core::authority::policy::FsOp;
     use ral_core::data::datum::Datum;
     use ral_core::environ::EnvVars;
     use ral_core::path::EnginePath;
-    use ral_core::protocol::{EngineSpec, Recipe};
+    use ral_core::protocol::{EngineSpec, FreshSession};
 
     /// The shell carries the scratch its root names, as a spelling, so a grant
-    /// frozen in that session can anchor a `scratch` place to it: from the
+    /// resolved in that session can anchor a `scratch` place to it: from the
     /// root's attach alone, so a `within [env: …]` cannot redirect it.
     #[test]
     fn a_shell_carries_the_scratch_its_root_names_whatever_the_overlay_says() {
-        use ral_core::authority::grant::freeze::FreezeCtx;
+        use ral_core::authority::grant::freeze::GrantResolver;
         let scratch = std::env::temp_dir().join("a-session-scratch");
         let named = ral_core::path::utf8(&scratch).expect("a test path is Unicode");
         let spec = EngineSpec::new(
-            crate::shell_eval::builtins::INSTALLER_TAG,
+            crate::shell_eval::builtins::ENGINE_TAG,
             EnginePath::Host(scratch.clone()),
         );
         let mut shell = Shell::fresh(
@@ -213,31 +208,34 @@ mod tests {
             ral_core::test_helper::process_cwd(),
             true,
         );
-        let recipe = Recipe {
+        let session = FreshSession {
             env: EnvVars::from_pairs([(SCRATCH_VAR, named)]).unwrap(),
-            ..Recipe::new(EnginePath::Host(scratch.clone()))
+            ..FreshSession::new(EnginePath::Host(scratch.clone()))
         };
-        engine_recipe(&recipe, &mut shell).expect("the recipe names a scratch");
+        boot_engine(&session, &mut shell).expect("the session names a scratch");
         assert_eq!(shell.scratch(), Some(named));
 
         shell.set_env_var(SCRATCH_VAR, "/elsewhere").unwrap();
-        let frozen = FreezeCtx::at(
+        let resolved = GrantResolver::at(
             shell.env_overrides().clone(),
             ral_core::path::CwdPath::new(shell.cwd()).expect("the shell's cwd is absolute"),
         )
         .with_scratch(shell.scratch())
-        .place(&Anchor::Scratch.place("cache"))
-        .expect("the place freezes")
+        .resolve_path(&PathBase::Scratch.path("cache"))
+        .expect("the place resolves")
         .expect("the place is live");
-        assert!(frozen.as_str().contains("a-session-scratch"), "{frozen:?}");
-        assert!(!frozen.as_str().contains("elsewhere"), "{frozen:?}");
+        assert!(
+            resolved.as_str().contains("a-session-scratch"),
+            "{resolved:?}"
+        );
+        assert!(!resolved.as_str().contains("elsewhere"), "{resolved:?}");
     }
 
-    /// A shell at `cwd`, as an engine roots one, and a recipe there naming the
+    /// A shell at `cwd`, as an engine roots one, and a session there naming the
     /// scratch and carrying `ceiling`.
-    fn rooted(cwd: &std::path::Path, ceiling: Grant) -> (Shell, Recipe) {
+    fn rooted(cwd: &std::path::Path, ceiling: Grant) -> (Shell, FreshSession) {
         let at = EnginePath::Host(cwd.to_path_buf());
-        let spec = EngineSpec::new(crate::shell_eval::builtins::INSTALLER_TAG, at.clone());
+        let spec = EngineSpec::new(crate::shell_eval::builtins::ENGINE_TAG, at.clone());
         let shell = Shell::fresh(
             engine_runtime(&spec)
                 .expect("a test host resolves its baseline")
@@ -246,18 +244,18 @@ mod tests {
             true,
         );
         let scratch = ral_core::path::utf8(cwd).expect("a test path is Unicode");
-        let recipe = Recipe {
+        let session = FreshSession {
             env: EnvVars::from_pairs([(SCRATCH_VAR, scratch)]).unwrap(),
-            config: ceiling.encode(),
-            ..Recipe::new(at)
+            host_config: ceiling.encode(),
+            ..FreshSession::new(at)
         };
-        (shell, recipe)
+        (shell, session)
     }
 
     /// The root's ceiling is a grant value, resolved by the one front-end
     /// against the engine's own anchor: a `cwd` place names the root's cwd.
     #[test]
-    fn a_ceiling_resolves_against_the_engines_own_anchor() {
+    fn a_ceiling_resolves_in_the_receiving_engines_working_directory() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let tmp = ral_core::test_helper::real(dir.path())
             .as_path()
@@ -266,13 +264,13 @@ mod tests {
         std::fs::create_dir(&cwd).expect("the root's cwd");
         let here = Grant {
             fs: Some(FsTable {
-                read: vec![Anchor::Cwd.place(".")],
+                read: vec![PathBase::Cwd.path(".")],
                 ..FsTable::default()
             }),
             ..Grant::default()
         };
-        let (mut shell, recipe) = rooted(&cwd, here);
-        if let Some(layer) = engine_recipe(&recipe, &mut shell).expect("the ceiling resolves") {
+        let (mut shell, session) = rooted(&cwd, here);
+        if let Some(layer) = boot_engine(&session, &mut shell).expect("the ceiling resolves") {
             shell.push_session_capabilities(layer);
         }
         let reads = |path: &std::path::Path| {
@@ -282,30 +280,30 @@ mod tests {
         assert!(!reads(&tmp.join("elsewhere")), "nothing else is");
     }
 
-    /// A full attach freezes home and command names in the root's effective
-    /// environment, not the overlay the recipe starts with. No process env is
+    /// A full attach resolves home and command names in the root's effective
+    /// environment, not the overlay the session starts with. No process env is
     /// mutated, and the program fixtures are resolved but never executed.
     #[cfg(unix)]
     #[test]
-    fn a_full_attach_freezes_its_ceiling_in_the_roots_effective_environment() {
-        use ral_core::authority::grant::value::LayerValue;
+    fn a_fresh_session_resolves_its_ceiling_in_the_effective_environment() {
+        use ral_core::authority::grant::value::ExtendedGrant;
         use ral_core::carrier::{IdentityTransport, Transport as _};
-        use ral_core::engine::EngineInstaller;
+        use ral_core::engine::EngineDefinition;
         use ral_core::error::Error;
         use ral_core::protocol::Attach;
         use ral_core::test_helper::Tree;
         use std::os::unix::fs::PermissionsExt;
 
-        // Supply a deterministic initial overlay at the recipe boundary,
+        // Supply a deterministic initial overlay at the session boundary,
         // after core has seeded the host env, without mutating process state.
-        fn recipe_with_initial_env(
-            recipe: &Recipe,
+        fn boot_with_initial_env(
+            session: &FreshSession,
             shell: &mut Shell,
         ) -> Result<
             Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>,
             Error,
         > {
-            let ral_core::path::EnginePath::Host(cwd) = &recipe.cwd else {
+            let ral_core::path::EnginePath::Host(cwd) = &session.cwd else {
                 panic!("the fixture attaches on the host");
             };
             for (name, dir) in [("HOME", "initial-home"), ("PATH", "initial-bin")] {
@@ -314,10 +312,10 @@ mod tests {
                     .set_env_var(name, ral_core::path::utf8(&path).expect("a Unicode path"))
                     .unwrap();
             }
-            let ceiling = engine_recipe(recipe, shell)?;
+            let ceiling = boot_engine(session, shell)?;
             // Running reads its program. These files are outside both the
             // home read prefix and the scratch write prefix, so this observes
-            // the frozen exec allowance without launching a command. The
+            // the resolved exec allowance without launching a command. The
             // outward grant value deliberately preserves a `name` spelling.
             let layer = ceiling.clone().expect("the fixture carries a ceiling");
             shell.with_layer(layer, |shell| {
@@ -332,11 +330,11 @@ mod tests {
             });
             Ok(ceiling)
         }
-        static INSTALLERS: [EngineInstaller; 1] = [EngineInstaller {
-            tag: crate::shell_eval::builtins::INSTALLER_TAG,
+        static ENGINE_DEFINITIONS: [EngineDefinition; 1] = [EngineDefinition {
+            tag: crate::shell_eval::builtins::ENGINE_TAG,
             runtime: engine_runtime,
-            recipe: recipe_with_initial_env,
-            narrow: crate::policy::base_layer,
+            boot: boot_with_initial_env,
+            resolve_profile: crate::policy::resolve_profile,
         }];
 
         let tmp = tempfile::tempdir().expect("a temp dir");
@@ -363,28 +361,28 @@ mod tests {
                 ..ExecTable::default()
             }),
             fs: Some(FsTable {
-                read: vec![Anchor::Home.place(".")],
-                write: vec![Anchor::Scratch.place(".")],
+                read: vec![PathBase::Home.path(".")],
+                write: vec![PathBase::Scratch.path(".")],
                 ..FsTable::default()
             }),
             ..Grant::default()
         };
         let at = EnginePath::Host(tree.root().to_path_buf());
-        let recipe = Recipe {
+        let session = FreshSession {
             env: EnvVars::from_pairs([
                 (SCRATCH_VAR, tree.at("/scratch")),
                 ("HOME", tree.at("/root-home")),
                 ("PATH", tree.at("/root-bin")),
             ])
             .unwrap(),
-            config: ceiling.encode(),
-            ..Recipe::new(at.clone())
+            host_config: ceiling.encode(),
+            ..FreshSession::new(at.clone())
         };
         let transport = IdentityTransport::boot(
-            &INSTALLERS,
-            &Attach::recipe(
-                EngineSpec::new(crate::shell_eval::builtins::INSTALLER_TAG, at),
-                recipe,
+            &ENGINE_DEFINITIONS,
+            &Attach::fresh(
+                EngineSpec::new(crate::shell_eval::builtins::ENGINE_TAG, at),
+                session,
             ),
         )
         .expect("the full root attach resolves its ceiling");
@@ -397,8 +395,8 @@ mod tests {
                 ..ExecTable::default()
             }),
             fs: Some(FsTable {
-                read: vec![Anchor::Absolute.place(tree.at("/root-home"))],
-                write: vec![Anchor::Absolute.place(tree.at("/scratch"))],
+                read: vec![PathBase::Absolute.path(tree.at("/root-home"))],
+                write: vec![PathBase::Absolute.path(tree.at("/scratch"))],
                 ..FsTable::default()
             }),
             ..Grant::default()
@@ -408,9 +406,9 @@ mod tests {
                 .grants()
                 .expect("the ceiling probe answers")
                 .layers,
-            [LayerValue {
+            [ExtendedGrant {
                 grant: expected,
-                fragment: None,
+                extension: None,
             }],
             "neither the initial home nor its same-named program is granted"
         );
@@ -424,13 +422,13 @@ mod tests {
         let dir = ral_core::path::utf8(tmp.path()).expect("a test path is Unicode");
         let program = Grant {
             exec: Some(ExecTable {
-                allow: vec![Target::File(Anchor::Absolute.place(dir))],
+                allow: vec![Target::File(PathBase::Absolute.path(dir))],
                 ..ExecTable::default()
             }),
             ..Grant::default()
         };
-        let (mut shell, recipe) = rooted(tmp.path(), program);
-        let Err(why) = engine_recipe(&recipe, &mut shell) else {
+        let (mut shell, session) = rooted(tmp.path(), program);
+        let Err(why) = boot_engine(&session, &mut shell) else {
             panic!("a directory is no program");
         };
         assert!(why.describe().contains("is a directory"), "{why}");
@@ -445,7 +443,7 @@ mod tests {
     fn an_attach_naming_no_scratch_is_refused() {
         let temp = std::env::temp_dir();
         let spec = EngineSpec::new(
-            crate::shell_eval::builtins::INSTALLER_TAG,
+            crate::shell_eval::builtins::ENGINE_TAG,
             EnginePath::Host(temp.clone()),
         );
         let mut shell = Shell::fresh(
@@ -455,7 +453,7 @@ mod tests {
             ral_core::test_helper::process_cwd(),
             true,
         );
-        let Err(why) = engine_recipe(&Recipe::new(EnginePath::Host(temp)), &mut shell) else {
+        let Err(why) = boot_engine(&FreshSession::new(EnginePath::Host(temp)), &mut shell) else {
             panic!("an unnamed scratch must refuse the attach");
         };
         assert_eq!(

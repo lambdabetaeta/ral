@@ -20,7 +20,7 @@ pub struct ChildHandle {
     repr: ChildRepr,
     /// What a Linux supervisor will say of its program's end.
     #[cfg(target_os = "linux")]
-    testimony: Option<super::report::Testimony>,
+    report: Option<super::report::ReportReader>,
 }
 
 enum ChildRepr {
@@ -36,7 +36,7 @@ impl ChildHandle {
         Self {
             repr: ChildRepr::Std(child),
             #[cfg(target_os = "linux")]
-            testimony: None,
+            report: None,
         }
     }
 
@@ -48,8 +48,8 @@ impl ChildHandle {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn testify(&mut self, testimony: super::report::Testimony) {
-        self.testimony = Some(testimony);
+    pub(super) fn set_exit_report_reader(&mut self, report: super::report::ReportReader) {
+        self.report = Some(report);
     }
 
     /// What the dead launcher left on its piped stderr, never waiting for
@@ -157,8 +157,8 @@ impl ChildHandle {
             let pid = self.id();
             #[cfg(target_os = "linux")]
             let f = {
-                let testimony = self.testimony;
-                move |outcome| f(testimony.map_or(outcome, |testimony| testimony.amend(outcome)))
+                let report = self.report;
+                move |outcome| f(report.map_or(outcome, |reader| reader.amend(outcome)))
             };
             let watch = watch(pid, tx, f);
             // Dropping a `std::process::Child` neither kills nor reaps.

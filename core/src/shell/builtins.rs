@@ -6,9 +6,7 @@
 //! surface lists first.  Arity is structural, read off the type rule by
 //! [`crate::typecheck::Decl::fixed_arity`].
 //!
-//! Those are the *value* half of the manifest.  The argv half — a name that
-//! takes an argv rather than arguments, and installs as a base handler frame —
-//! is authored beside it in [`CORE_BASE_FRAMES`]. Its convention fixes
+//! [`CORE_ARGV_BUILTINS`] lists the argv builtins. Their convention fixes
 //! `[String] → Command`, with no type rule to supply.
 
 use crate::builtin::{BuiltinBody, BuiltinEntry};
@@ -382,16 +380,12 @@ builtin_registry! {
         call: |_args, _mooring, _shell| Ok(Value::bool(crate::io::terminal::ui_color())), },
 }
 
-/// The argv half of core's manifest: names that take an argv rather than
-/// arguments, and so install as base handler frames instead of natives.
-///
-/// `echo` is core's only one.
-static CORE_BASE_FRAMES_ARR: [BuiltinEntry; 1] = [BuiltinEntry::base_frame(
+static CORE_ARGV_ROWS: [BuiltinEntry; 1] = [BuiltinEntry::argv(
     Cow::Borrowed("echo"),
-    "echo <args...>  — write one line: every argument in its text form (what `str` gives, so a list or a map prints as it looks), joined by single spaces, with a trailing newline. It takes an argv rather than arguments, so there is no `$echo` to hold: a handler stacked on `echo` intercepts it, but `^echo` skips this frame; it is the operating system's `echo`, not ral's.",
+    "echo <args...>  — write one line: every argument in its text form (what `str` gives, so a list or a map prints as it looks), joined by single spaces, with a trailing newline. `echo` is an argv builtin and has no `$echo` value. A handler for `echo` intercepts it; `^echo` runs the external program.",
     BuiltinBody::Static(codecs::builtin_echo),
 )];
-pub(crate) static CORE_BASE_FRAMES: &[BuiltinEntry] = &CORE_BASE_FRAMES_ARR;
+pub(crate) static CORE_ARGV_BUILTINS: &[BuiltinEntry] = &CORE_ARGV_ROWS;
 
 /// Core's boundaries: the builtins through which a value of a shape the program
 /// did not decide enters typed code.  Each is handed the
@@ -440,7 +434,7 @@ pub static BOUNDARY_BUILTINS: &[BuiltinEntry] = &BOUNDARY_BUILTINS_ARR;
 /// checker's Σ is read from.  A [`HostSurface`](crate::HostSurface) lists these
 /// first, then its own.
 pub(crate) static CORE_SETS: [&[BuiltinEntry]; 3] =
-    [CORE_BUILTINS, BOUNDARY_BUILTINS, CORE_BASE_FRAMES];
+    [CORE_BUILTINS, BOUNDARY_BUILTINS, CORE_ARGV_BUILTINS];
 
 /// `watch` — a spawn whose output lines surface live to the host as
 /// `` `watch [label, line] ``, kept out of [`CORE_BUILTINS`] for a host's boot
@@ -489,7 +483,7 @@ pub static SURFACE_BUILTIN: &[BuiltinEntry] = &SURFACE_BUILTIN_ARR;
 static DETACH_BUILTIN_ARR: [BuiltinEntry; 1] = [BuiltinEntry::new(
     Cow::Borrowed("detach"),
     scheme::detach,
-    "detach <desc> <program> <args>  — start <program> with the argument list <args> as a process that keeps running after this session is over, as in `detach 'docs server' python3 ['-m', 'http.server', '8000']`, and return its receipt [pid: Int, desc: String]. The receipt is data, not a handle: await, poll, race and cancel do not apply, and nothing in ral can stop the process once it is born. It is also mute. Its stdin, stdout and stderr are all /dev/null, and its exit status is unrecoverable, since init reaps it and nothing here can ever wait for it: if it dies at startup (port already in use, bad flag, a missing import) nothing observes that, and a returned pid says only that the program was exec'd, never that it is alive or that it worked. The one way to learn whether it is running is to probe whatever it serves: connect to the port, fetch the URL, read the file it writes. Give it its own logging if you want a record of what it did. The pid is the name it had at birth, not a capability over it; pids are recycled, so that number may later name something else entirely. <program> is always a program, found as `^program` finds one: a binding, handler or base frame of that name runs inside this session, so none is consulted. Only cwd and env cross into it, from the enclosing `within`; bindings and the audit tree do not. `detach` is an ordinary function: to stub it, bind the name, `let detach = { |desc program args| return [pid: 0, desc: $desc] }`. A grant you birth it inside confines it for the rest of its life: it keeps the fs, net and exec limits in force at that moment, and nothing later can widen them, since nothing later can name it. Each grant's children live in their own process namespace, so a later grant cannot `ps` or `kill` a survivor an earlier one detached; control from inside a later grant must use whatever the survivor serves. A grant may also withhold the verb outright by leaving `` `detach `` out of its `shell` list, in which case the call is refused and no process is born. <desc> is required, single-line and non-empty: once this session is gone it is all that says what the pid was for.",
+    "detach <desc> <program> <args>  — start <program> with the argument list <args> as a process that keeps running after this session is over, as in `detach 'docs server' python3 ['-m', 'http.server', '8000']`, and return its receipt [pid: Int, desc: String]. The receipt is data, not a handle: await, poll, race and cancel do not apply, and nothing in ral can stop the process once it is born. It is also mute. Its stdin, stdout and stderr are all /dev/null, and its exit status is unrecoverable, since init reaps it and nothing here can ever wait for it: if it dies at startup (port already in use, bad flag, a missing import) nothing observes that, and a returned pid says only that the program was exec'd, never that it is alive or that it worked. The one way to learn whether it is running is to probe whatever it serves: connect to the port, fetch the URL, read the file it writes. Give it its own logging if you want a record of what it did. The pid is the name it had at birth, not a capability over it; pids are recycled, so that number may later name something else entirely. <program> is looked up like `^program`, bypassing bindings, handlers and argv builtins. Only cwd and env cross into it, from the enclosing `within`; bindings and the audit tree do not. `detach` is an ordinary function: to stub it, bind the name, `let detach = { |desc program args| return [pid: 0, desc: $desc] }`. A grant you birth it inside confines it for the rest of its life: it keeps the fs, net and exec limits in force at that moment, and nothing later can widen them, since nothing later can name it. Each grant's children live in their own process namespace, so a later grant cannot `ps` or `kill` a survivor an earlier one detached; control from inside a later grant must use whatever the survivor serves. A grant may also withhold the verb outright by leaving `` `detach `` out of its `shell` list, in which case the call is refused and no process is born. <desc> is required, single-line and non-empty: once this session is gone it is all that says what the pid was for.",
     BuiltinBody::Static(concurrency::builtin_detach),
 )];
 #[cfg(unix)]

@@ -34,14 +34,13 @@ pub(crate) fn prelude_runtime() -> ral_core::Runtime {
 /// Boot an identity engine at `attach`, over a root on `runtime` that `dress`
 /// fits out.
 ///
-/// A recipe is a `fn`, so `runtime` and `dress` reach it through this thread:
-/// `boot` runs the recipe on the calling one.
+/// Boot runs on the calling thread, where the test installs `runtime` and `dress`.
 pub(crate) fn engine_at(
     attach: &ral_core::protocol::Attach,
     runtime: ral_core::Runtime,
     dress: impl FnOnce(&mut ral_core::Shell) + 'static,
 ) -> IdentityTransport {
-    use ral_core::engine::EngineInstaller;
+    use ral_core::engine::EngineDefinition;
     use std::cell::Cell;
     type Dress = Box<dyn FnOnce(&mut ral_core::Shell)>;
     thread_local! {
@@ -50,7 +49,7 @@ pub(crate) fn engine_at(
     }
     #[allow(
         clippy::unnecessary_wraps,
-        reason = "must match EngineInstaller::runtime's signature, which can genuinely refuse"
+        reason = "must match EngineDefinition::runtime's signature, which can genuinely refuse"
     )]
     fn test_runtime(
         _: &ral_core::protocol::EngineSpec,
@@ -61,10 +60,10 @@ pub(crate) fn engine_at(
     }
     #[allow(
         clippy::unnecessary_wraps,
-        reason = "must match EngineInstaller::recipe's signature, which can genuinely refuse"
+        reason = "must match EngineDefinition::boot's signature, which can genuinely refuse"
     )]
-    fn dressed_recipe(
-        _: &ral_core::protocol::Recipe,
+    fn boot_dressed(
+        _: &ral_core::protocol::FreshSession,
         shell: &mut ral_core::Shell,
     ) -> Result<
         Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>,
@@ -75,11 +74,11 @@ pub(crate) fn engine_at(
         }
         Ok(None)
     }
-    static INSTALLERS: [EngineInstaller; 1] = [EngineInstaller {
+    static ENGINE_DEFINITIONS: [EngineDefinition; 1] = [EngineDefinition {
         tag: TEST_TAG,
         runtime: test_runtime,
-        recipe: dressed_recipe,
-        narrow: |_, _| {
+        boot: boot_dressed,
+        resolve_profile: |_, _| {
             Err(ral_core::error::Error::new(ral_core::fact::Reason::State(
                 Box::new(ral_core::fact::StateFailure::NoChildEngines),
             )))
@@ -87,7 +86,7 @@ pub(crate) fn engine_at(
     }];
     RUNTIME.set(Some(runtime));
     DRESS.set(Some(Box::new(dress)));
-    IdentityTransport::boot(&INSTALLERS, attach).expect("a test engine boots")
+    IdentityTransport::boot(&ENGINE_DEFINITIONS, attach).expect("a test engine boots")
 }
 
 /// Dispatch `src` as an input line under the mute host.
@@ -124,7 +123,7 @@ pub(crate) mod in_temp {
 /// the shared vector, so a hook handler's projections out of the event
 /// record become observable.
 fn sink_builtin(sink: Arc<Mutex<Vec<Value>>>) -> BuiltinEntry {
-    BuiltinEntry::base_frame(
+    BuiltinEntry::argv(
         Cow::Borrowed("record"),
         "record: test sink appending its arguments.",
         BuiltinBody::Captured(Arc::new(move |args, _mooring, _shell| {

@@ -7,17 +7,17 @@
 //! or a loaded profile pushes one more layer, and every judgment folds the
 //! layers afresh, `exec::rules`, `fs::region`, [`GrantStack::permits`], rather
 //! than flattening them into one layer first.  [`Grant::<Resolved>::extend`] is the
-//! one place a layer still composes eagerly: `--extend` joins a [`Fragment`]
+//! one place a layer still composes eagerly: `--extend` joins an [`Extension`]
 //! onto a base ceiling at load time, before any attenuation runs.
 //!
 //! A grant is authored as a record, its *grant value*, and resolved by one
 //! front-end, `shell::grant::decode`, on the host that enforces it; a layer
 //! keeps the resolution, never the record, and shows itself as the record
-//! that resolves to it ([`Grant::<Resolved>::value`]).
+//! that resolves to it ([`Grant::<Resolved>::written`]).
 //!
 //! Every policy denotes a function from requests to Belnap's four values,
 //! [`Evidence`].  Restriction is truth meet ([`Meet`]), extension information
-//! join ([`Join`]); an omitted axis is `t` in a policy and `⊥` in a fragment,
+//! join ([`Join`]); an omitted axis is `t` in a policy and `⊥` in an extension,
 //! and the two roles are two types.  Only the enforcing boundary closes
 //! evidence to a decision ([`Evidence::permits`]).
 //!
@@ -27,11 +27,11 @@
 
 use super::exec::{ExecRules, rules};
 use super::fs::FsLayer;
-use crate::authority::grant::value::{Grant, LayerValue, Resolved};
+use crate::authority::grant::value::{ExtendedGrant, Grant, Resolved};
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::DecodeFailure;
-use crate::path::{FrozenPath, RealPath, Subject, Trace};
+use crate::path::{GrantSpelling, RealPath, Subject, Trace};
 use crate::{label, record, variant};
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -103,7 +103,7 @@ impl Join for Evidence {
     }
 }
 
-/// A resolved axis policy, as a fragment over the unrestricted policy.
+/// A resolved axis's extension of the unrestricted policy.
 pub(crate) trait Axis: Join + Sized {
     /// `t ⊕ self`; `None`, which is `t`, where omission loses nothing.
     fn join_top(self) -> Option<Self>;
@@ -111,25 +111,24 @@ pub(crate) trait Axis: Join + Sized {
     fn is_top(&self) -> bool;
 }
 
-/// An extension fragment: an omitted axis states nothing (`⊥`), where an
+/// An extension: an omitted axis states nothing (`⊥`), where an
 /// omitted axis of a [`Grant<Resolved>`] restricts nothing (`t`).  Only
 /// [`Grant::<Resolved>::extend`] consumes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Fragment(Grant<Resolved>);
+pub struct Extension(Grant<Resolved>);
 
-impl Fragment {
+impl Extension {
     /// `layer` read as an extension: an axis it omits now states nothing.
     pub(crate) fn of(layer: Grant<Resolved>) -> Self {
         Self(layer)
     }
 }
 
-/// `base ◁ fragment` on one axis.
-fn extend<T: Axis>(base: Option<T>, fragment: Option<T>) -> Option<T> {
-    match (base, fragment) {
+fn extend<T: Axis>(base: Option<T>, extension: Option<T>) -> Option<T> {
+    match (base, extension) {
         (base, None) => base,
-        (None, Some(fragment)) => fragment.join_top(),
-        (Some(base), Some(fragment)) => Some(base.join(fragment)),
+        (None, Some(extension)) => extension.join_top(),
+        (Some(base), Some(extension)) => Some(base.join(extension)),
     }
 }
 
@@ -248,7 +247,7 @@ impl Extent {
 /// for an exclusion.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GrantPath<R> {
-    pub written: FrozenPath,
+    pub written: GrantSpelling,
     pub real: R,
 }
 record!(<R: Datum> GrantPath<R> {
@@ -260,7 +259,7 @@ impl GrantPath<Extent> {
     /// What holds everywhere, as the root spelling says it.
     pub(crate) fn everywhere() -> Self {
         Self {
-            written: FrozenPath::root(),
+            written: GrantSpelling::root(),
             real: Extent::Everywhere,
         }
     }
@@ -300,20 +299,17 @@ impl Grant<Resolved> {
         self.exec.as_ref()
     }
 
-    /// `self ◁ fragment`: the ceiling a base and an extension make, before any
-    /// restriction.  An exclusion of the fragment always wins; an allowance
-    /// never removes authority; an axis the base omits stays unrestricted,
-    /// less the fragment's exclusions.
+    /// An extension adds allowances and exclusions. An omitted base axis
+    /// remains unrestricted, less the extension's exclusions.
     #[must_use]
-    pub fn extend(self, fragment: Fragment) -> Self {
-        let Fragment(fragment) = fragment;
+    pub fn extend(self, Extension(extension): Extension) -> Self {
         Self {
-            fs: extend(self.fs, fragment.fs),
-            exec: extend(self.exec, fragment.exec),
-            net: extend(self.net, fragment.net),
-            gpu: extend(self.gpu, fragment.gpu),
-            editor: extend(self.editor, fragment.editor),
-            shell: extend(self.shell, fragment.shell),
+            fs: extend(self.fs, extension.fs),
+            exec: extend(self.exec, extension.exec),
+            net: extend(self.net, extension.net),
+            gpu: extend(self.gpu, extension.gpu),
+            editor: extend(self.editor, extension.editor),
+            shell: extend(self.shell, extension.shell),
         }
     }
 
@@ -360,30 +356,19 @@ impl Grant<Resolved> {
         }
     }
 
-    /// The grant this layer is the freeze of, each rule as written and
-    /// resolved: an anchored place as the absolute spelling it froze to.
-    /// Exec is left out where it runs every program, which no grant spells.
-    pub fn thaw(&self) -> Grant {
+    /// Write this layer using absolute paths. An exec axis admitting every
+    /// program is expressed by extending an omitted exec axis.
+    pub fn written(&self) -> ExtendedGrant {
         let mut grant = self.map(ExecRules::written, FsLayer::written);
-        if self.exec.as_ref().is_some_and(ExecRules::runs_every) {
-            grant.exec = None;
-        }
-        grant
-    }
-
-    /// This layer as data, decode's inverse on the host that decoded it.
-    /// Every program arises only as `t ⊕ fragment`, beside the fragment's own
-    /// rules, so those rules are the fragment: nothing beside the resolution
-    /// is kept.
-    pub fn value(&self) -> LayerValue {
-        let every = (self.exec.as_ref()).filter(|exec| exec.runs_every());
-        LayerValue {
-            grant: self.thaw(),
-            fragment: every.map(|exec| Grant {
-                exec: Some(exec.written()),
+        let extension = self
+            .exec
+            .as_ref()
+            .filter(|exec| exec.runs_every())
+            .map(|_| Grant {
+                exec: grant.exec.take(),
                 ..Grant::default()
-            }),
-        }
+            });
+        ExtendedGrant { grant, extension }
     }
 }
 

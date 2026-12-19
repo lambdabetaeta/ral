@@ -4,15 +4,13 @@
 //! outliving every stage so the pgid stays joinable; a group joining
 //! an enclosing stage's pgid has no anchor.  The shell is not a member, so a
 //! signal the tty delivers to the group reaches it only as the anchor's
-//! `Event::Heard` — the kernel having already given that signal to every
-//! other member — which only the pipeline's
-//! terminal hold reads as a key.  On
-//! Windows a group a pipeline or a lone external owns is a `Job`.
+//! `Event::Heard`. The terminal guard decides whether it is a terminal
+//! cancellation. On Windows, the group is a Job Object.
 
 use super::collect::Event;
 use crate::process::group::Joined;
 use crate::process::{
-    Group, GroupHandle, Membership, PreparedTerminalLoan, Scope, Spawned, TerminalHold, Unstarted,
+    Group, GroupHandle, Membership, Scope, Spawned, TerminalGuard, TerminalSnapshot, Unstarted,
 };
 use crate::shell::runtime::{Break, Error, Settled};
 #[cfg(unix)]
@@ -30,24 +28,19 @@ pub(super) enum PipelineGroup {
 }
 
 impl PipelineGroup {
-    /// An owning group: the anchor, spawned and witnessed at once, so no
-    /// signal it swallows can land before someone is reading for it.  A
-    /// refused handover of `prepared` refuses the pipeline.
+    /// Start the anchor and lend the terminal after the anchor reports readiness.
     pub(super) fn prepare(
         tx: Sender<Event>,
-        prepared: Option<PreparedTerminalLoan>,
-    ) -> Settled<(Self, TerminalHold)> {
-        // spawn returns only after the anchor's handlers and readiness byte.
+        snapshot: Option<TerminalSnapshot>,
+    ) -> Settled<(Self, TerminalGuard)> {
         let anchor = AnchorProcess::spawn(tx)?;
-        let terminal = match prepared {
-            None => TerminalHold::default(),
-            Some(prepared) => match prepared.lend(anchor.child.leader_group()) {
+        let terminal = match snapshot {
+            None => TerminalGuard::default(),
+            Some(snapshot) => match snapshot.lend(anchor.child.leader_group()) {
                 Ok(terminal) => terminal,
-                Err((prepared, error)) => {
-                    // Only the anchor exists, and it never changes modes, so
-                    // they are restored at once; the pipeline is refused as a
-                    // tenant is.
-                    drop(prepared);
+                Err((snapshot, error)) => {
+                    // Restore terminal modes before returning the refusal.
+                    drop(snapshot);
                     let leader = anchor.child.leader_group();
                     return Err(crate::process::launch::handover_refused(leader, &error).into());
                 }
@@ -120,7 +113,7 @@ pub(super) struct AnchorProcess {
     /// Blocks reading the anchor's stdout — one byte per swallowed signal —
     /// to EOF.
     #[cfg(unix)]
-    reporter: Option<std::thread::JoinHandle<()>>,
+    report_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// The anchor's own death, on its own, ends the pipeline: nothing else in the
@@ -143,9 +136,7 @@ fn discard(child: &mut crate::process::ChildHandle) {
 }
 
 impl AnchorProcess {
-    /// Spawn the anchor and start its witness in one act: the report reader
-    /// and the reaper's `Watch` on the anchor's pid are both live on `tx`
-    /// before the pgid is handed to any stage.
+    /// The report reader and reaper watch start before a stage can join the group.
     // Taken by value because the Unix arm below moves it into the watch; the
     // Windows arm has no reader thread to give it to.
     #[cfg_attr(windows, allow(clippy::needless_pass_by_value))]
@@ -167,9 +158,8 @@ impl AnchorProcess {
         };
         #[cfg(windows)]
         cmd.stdout(crate::process::StdioSpec::Null);
-        // ral's own process, so no stop ends its birth: each stage's start
-        // sees one.
-        let unstoppable = crate::process::DurableRoot::default().child();
+        // Anchor startup is independent of stage cancellation.
+        let unstoppable = crate::process::SessionScope::default().child();
         let Spawned { child, .. } =
             cmd.spawn_leader(&unstoppable)
                 .map_err(|unstarted| match unstarted {
@@ -182,7 +172,7 @@ impl AnchorProcess {
                     Unstarted::Stopped(stop) => Break::from(stop),
                 })?;
         #[cfg(unix)]
-        let (child, reporter) = {
+        let (child, report_thread) = {
             use std::io::Read;
 
             let mut child = child;
@@ -211,7 +201,7 @@ impl AnchorProcess {
                 );
             }
             let report_tx = tx.clone();
-            let reporter = std::thread::Builder::new()
+            let report_thread = std::thread::Builder::new()
                 .name("ral pipeline anchor report reader".to_string())
                 .spawn(move || read_anchor_reports(report, &report_tx))
                 .map_err(|e| {
@@ -222,13 +212,13 @@ impl AnchorProcess {
                         &e,
                     )
                 })?;
-            (Arc::new(child.into_watch(tx, anchor_death)), reporter)
+            (Arc::new(child.into_watch(tx, anchor_death)), report_thread)
         };
         Ok(Self {
             child,
             release: Some(release),
             #[cfg(unix)]
-            reporter: Some(reporter),
+            report_thread: Some(report_thread),
         })
     }
 
@@ -260,8 +250,8 @@ impl AnchorProcess {
     #[cfg(unix)]
     fn end(&mut self) {
         drop(self.release.take());
-        if let Some(reporter) = self.reporter.take() {
-            let _ = reporter.join();
+        if let Some(thread) = self.report_thread.take() {
+            let _ = thread.join();
         }
     }
 
@@ -282,8 +272,7 @@ impl Drop for AnchorProcess {
 }
 
 /// One byte per swallowed signal — one the kernel already delivered to every
-/// other member — sent raw: only the loan knows whether it was a key.  EOF
-/// means the anchor exited, which its own watch reports instead.
+/// other member. The terminal guard interprets the signal; EOF ends the reader.
 #[cfg(unix)]
 fn read_anchor_reports(mut report: os_pipe::PipeReader, tx: &Sender<Event>) {
     use std::io::Read;
@@ -299,7 +288,7 @@ fn read_anchor_reports(mut report: os_pipe::PipeReader, tx: &Sender<Event>) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::process::{CancelCause, DurableRoot};
+    use crate::process::{CancelCause, SessionScope};
 
     /// An owning group whose channel nobody reads — enough for every test
     /// that only wants a real pgid.
@@ -316,32 +305,30 @@ mod tests {
         }
     }
 
-    /// A refused anchor handoff refuses the pipeline with a lone tenant's
-    /// refusal, its modes restored before any stage exists.
     #[test]
-    fn a_refused_anchor_handoff_refuses_the_pipeline_and_restores_modes() {
+    fn a_refused_terminal_handover_restores_modes_before_pipeline_launch() {
         use crate::process::{TerminalAccess, TerminalLease};
         use crate::test_helper::terminal::{self, Mode};
         use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 
         terminal::isolated(
-            "shell::exec::pipeline::group::tests::a_refused_anchor_handoff_refuses_the_pipeline_and_restores_modes",
+            "shell::exec::pipeline::group::tests::a_refused_terminal_handover_restores_modes_before_pipeline_launch",
             Mode::NonControlling,
             |pty| {
-                let home = DurableRoot::default().child();
+                let home = SessionScope::default().child();
                 let lease = TerminalLease::mint_at_startup(true).expect("lease");
                 let permit = TerminalAccess::Leased
                     .reach(Some(&lease), &home, true)
                     .expect("permit");
                 let before = tcgetattr(pty.slave()).expect("original modes");
-                let prepared = PreparedTerminalLoan::capture(permit);
+                let snapshot = TerminalSnapshot::capture(permit);
                 let mut changed = before.clone();
                 changed.local_modes.toggle(LocalModes::ECHO);
                 tcsetattr(pty.slave(), OptionalActions::Now, &changed)
                     .expect("change modes while preparation holds them");
                 let (tx, rx) = std::sync::mpsc::channel();
-                let Err(Break::Error(refusal)) = PipelineGroup::prepare(tx, Some(prepared)) else {
-                    panic!("a refused anchor handoff must refuse the pipeline");
+                let Err(Break::Error(refusal)) = PipelineGroup::prepare(tx, Some(snapshot)) else {
+                    panic!("a refused terminal handover must refuse the pipeline");
                 };
                 terminal::assert_handoff_refusal(&refusal);
                 terminal::assert_modes(&tcgetattr(pty.slave()).expect("restored modes"), &before);
@@ -361,22 +348,22 @@ mod tests {
     fn a_nested_stage_answers_to_the_outermost_owners_stage() {
         let owner = prepared();
         let leader = anchor(&owner).joined();
-        let outer = DurableRoot::default().child();
+        let outer = SessionScope::default().child();
         let membership = owner.membership(&outer);
         assert_eq!(*membership.group(), leader);
 
         let joiner = PipelineGroup::joining(membership);
-        let inner = DurableRoot::default().child();
+        let inner = SessionScope::default().child();
         let nested = joiner.membership(&inner);
         assert_eq!(*nested.group(), leader);
         outer.cancel(CancelCause::Interrupted);
         assert!(
-            !nested.owes(CancelCause::Interrupted),
+            !nested.must_signal(CancelCause::Interrupted),
             "a nested stage's membership must read the outer stage's scope"
         );
         inner.cancel(CancelCause::TimedOut);
         assert!(
-            nested.owes(CancelCause::TimedOut),
+            nested.must_signal(CancelCause::TimedOut),
             "the inner scope must not stand in for the outer one"
         );
     }

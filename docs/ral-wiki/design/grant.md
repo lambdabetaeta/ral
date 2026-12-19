@@ -19,7 +19,7 @@ Restricting one axis restricts no other: ``grant [fs: [...]] { … }`` leaves th
 
 ## Roles
 
-**Authority is a ceiling, extended once, then only restricted.** The ceiling is a base extended by at most one fragment (`--extend`); every later layer restricts, and inside ral there is no extension. The two roles are two types ([[design/authority-tables|authority-tables]] §Extension).
+**Authority is a ceiling, extended once, then only restricted.** The ceiling is a base extended by at most one extension (`--extend`); every later layer restricts, and inside ral there is no extension. The two roles are two types ([[design/authority-tables|authority-tables]] §Extension).
 
 - An extension never removes authority; only an exclusion does ([[invariants/an-extension-never-removes-authority|an-extension-never-removes-authority]]). `--base dangerous --extend git.exarch.ral` is every request less the file's exclusions, not "only `git`".
 - No grant spells every program ([[invariants/no-grant-spells-every-program|no-grant-spells-every-program]]).
@@ -41,7 +41,7 @@ Restricting one axis restricts no other: ``grant [fs: [...]] { … }`` leaves th
 - **The values are typed data**: places and targets are tagged variants (`` `cwd src ``, `` `name git ``, `` `dir `system ``) and ordinary terms, so ``grant [fs: [read: $paths]]`` is a grant and a misspelled tag fails statically, naming the tags on offer ([[decisions/261012_grant-surface-is-typed|grant-surface-is-typed]]).
 - **Every list is a set.** Repeats are idempotent; extension joins verb lists.
 - A `.ral` profile writes `grant`'s options at its tail, `()` for no restriction; profile and inline form are read by one parser and resolved by one freeze, the freeze a host's own axes go through ([[design/capability-freeze|capability-freeze]]).
-- **One outward form**: a layer prints as its grant value on one line ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]). An empty list is omitted, and a layer that runs every program shows as its base grant followed by the fragment that extends it.
+- **One outward form**: a layer prints as its grant value on one line ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]). An empty list is omitted, and a layer that runs every program shows as its base grant followed by the extension that extends it.
 
 ## Selectors
 

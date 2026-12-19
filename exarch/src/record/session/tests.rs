@@ -320,7 +320,7 @@ fn a_rewind_withdraws_the_anchor_on_and_the_next_prompt_takes_the_next_id() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -414,7 +414,7 @@ fn a_clear_withdraws_every_turn_in_the_same_file() {
             selected: &Selected::for_test("model"),
             system: "be brief",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -499,7 +499,7 @@ fn resume_after_a_clear_and_a_rewind_yields_the_live_table() {
             selected: &Selected::for_test("model"),
             system: "sys",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -590,7 +590,7 @@ fn head_eviction_is_a_pure_function_of_the_log() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -1156,7 +1156,7 @@ fn resume_refuses_an_eviction_of_a_turn_not_in_the_context() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -1208,7 +1208,7 @@ fn a_forked_log_records_the_selection_it_was_handed() {
             },
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .expect("child log")
@@ -1253,7 +1253,7 @@ fn resume_quiesces_a_torn_turn_after_reopening_append_mode() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -1304,7 +1304,7 @@ fn resume_quarantines_every_line_from_the_first_damage_and_discovery_reads_the_p
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -1330,7 +1330,7 @@ fn resume_quarantines_every_line_from_the_first_damage_and_discovery_reads_the_p
         vec![(
             AgentId::new(0),
             "main".into(),
-            ral_core::protocol::SealedGrants::default()
+            ral_core::protocol::RecordedGrants::default()
         )]
     );
     assert_eq!(fs::read(&path).unwrap(), before, "discovery is read-only");
@@ -1384,7 +1384,7 @@ fn resume_refuses_foreign_protocol_data_without_mutating_the_file() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -1432,7 +1432,7 @@ fn resume_refuses_a_stale_id_as_foreign_data() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -1483,7 +1483,7 @@ fn resume_refuses_a_child_log() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -1498,7 +1498,7 @@ fn resume_refuses_a_child_log() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -1558,7 +1558,7 @@ fn resume_refuses_an_interior_tool_answer_lost_from_disk() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -1621,7 +1621,7 @@ fn resume_matches_live_after_a_small_edit_sequence_family() {
                 selected: &Selected::for_test("model"),
                 system: "",
                 inherited: None,
-                grants: SealedGrants::default(),
+                grants: RecordedGrants::default(),
             },
         )
         .unwrap()
@@ -1713,7 +1713,7 @@ fn a_departed_turn_reads_back_after_resume() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -1766,7 +1766,7 @@ fn mnemon(parent: &AgentLog, child_id: AgentId) -> AgentLog {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: Some(parent.inherited_context()),
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .expect("child log")
@@ -1860,7 +1860,7 @@ fn a_seeded_turn_reads_back_from_its_origin() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -1931,7 +1931,7 @@ fn a_mnemon_child_reads_an_ancestors_evicted_turns_and_mints_ids_above_it() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -1994,7 +1994,7 @@ fn turns_split_across_a_fork_read_back_out_of_both_files() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -2058,7 +2058,7 @@ fn an_empty_parent_context_still_floors_the_childs_first_id() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -2091,7 +2091,7 @@ fn admission_refuses_inherited_after_the_first_turn() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -2141,7 +2141,7 @@ fn a_broken_ancestry_link_is_refused_by_path_and_fault() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -2222,7 +2222,7 @@ fn a_moved_run_resumes_and_reads_its_inherited_turns_back() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -2243,7 +2243,7 @@ fn a_moved_run_resumes_and_reads_its_inherited_turns_back() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: Some(parent.inherited_context()),
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -2288,7 +2288,7 @@ fn resume_rebuilds_the_same_rows_and_evictions_across_a_link() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -2314,7 +2314,7 @@ fn resume_rebuilds_the_same_rows_and_evictions_across_a_link() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: Some(ancestor.inherited_context()),
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -2368,7 +2368,7 @@ fn transcript_index_carries_the_inherited_table() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -2422,7 +2422,7 @@ fn grep_walks_resident_then_freed_then_ancestors() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -2476,7 +2476,7 @@ fn an_unnarrowed_grep_passes_over_an_unreadable_file() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -2530,7 +2530,7 @@ fn reopen_records_the_system_prompt_only_when_it_changed() {
             selected: &Selected::for_test("model"),
             system: "same",
             inherited: None,
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .unwrap()
@@ -2661,7 +2661,7 @@ fn an_unreadable_parent_refuses_the_fork_by_file() {
             selected: &Selected::for_test("model"),
             system: "",
             inherited: Some(inherited),
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .err()
@@ -2781,7 +2781,7 @@ fn a_corrupt_inherited_ancestor_fails_opening_as_context_not_recording() {
             selected: &Selected::for_test("model"),
             system: "system",
             inherited: Some(inherited),
-            grants: SealedGrants::default(),
+            grants: RecordedGrants::default(),
         },
     )
     .err()
@@ -2827,7 +2827,7 @@ fn a_live_append_failure_remains_recording_unavailable_before_the_fold_moves() {
 #[test]
 fn recorded_grants_persist_across_create_and_reopen() {
     let sessions = sessions_root("grants-persist");
-    let grants = SealedGrants::seal(&ral_core::authority::policy::GrantStack::root());
+    let grants = RecordedGrants::seal(&ral_core::authority::policy::GrantStack::root());
     let selected = Selected::for_test("model");
     AgentLog::create(
         &sessions,

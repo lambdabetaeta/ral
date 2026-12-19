@@ -12,7 +12,7 @@ use crate::provider::scripted::{Reply, Script};
 use crate::record::{ChildStatus, Commit, Display, Publish, Record, Transcript};
 use genai::chat::ChatRole;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
-use ral_core::process::{CancelCause, DurableRoot};
+use ral_core::process::{CancelCause, SessionScope};
 use ral_core::shell::runtime::{Mooring, Settled};
 use ral_core::ty::{Binders, Ty};
 use ral_core::typecheck::builtins::{pure, thunk};
@@ -89,7 +89,7 @@ fn public_deliberate_refuses_a_display_first_recording_failure_before_any_reques
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
     let result = session.deliberate(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         Prompt::human("refused".into()),
         &emit,
     );
@@ -125,7 +125,7 @@ fn a_real_tool_display_failure_stops_the_batch_and_the_next_model_request() {
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
     let result = session.deliberate(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         Prompt::human("run both".into()),
         &emit,
     );
@@ -244,7 +244,7 @@ fn stop_after_mid_exchange_draw_records_all_removed_humans_without_another_reque
     let mut session = dressed_trunk(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS));
     let _opened = open_for_drain(&session);
     let job = session.handle().status().unwrap().job.unwrap();
-    let exchange = DurableRoot::default().child();
+    let exchange = SessionScope::default().child();
     let (tx, rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
     let recorder = session.recorder();
@@ -490,7 +490,7 @@ fn pressure_rides_the_steering_channel_once_per_excursion() {
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
     let outcome = session.deliberate(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         Prompt::human("go".into()),
         &emit,
     );
@@ -585,7 +585,7 @@ fn an_overflow_narrows_the_window_evicts_and_retries_once() {
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
     let outcome = session.deliberate(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         Prompt::human("go".into()),
         &emit,
     );
@@ -617,7 +617,7 @@ fn a_second_overflow_ends_the_exchange_with_the_prior_window_stamped() {
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
     match session.deliberate(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         Prompt::human("go".into()),
         &emit,
     ) {
@@ -655,7 +655,7 @@ fn stale_token_measure_is_unknown_until_the_next_completion() {
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
     let outcome = session.deliberate(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         Prompt::human("new context".into()),
         &emit,
     );
@@ -666,7 +666,7 @@ fn stale_token_measure_is_unknown_until_the_next_completion() {
 #[test]
 fn cancel_between_run_batch_and_drain_does_not_leak_reply_into_next_deliberation() {
     let mut session = dressed_trunk(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS));
-    let exchange = DurableRoot::default().child();
+    let exchange = SessionScope::default().child();
     let cancel = exchange.clone();
     T2_CANCEL.set(Some(Box::new(move || {
         cancel.cancel(CancelCause::Interrupted);
@@ -692,7 +692,7 @@ fn cancel_between_run_batch_and_drain_does_not_leak_reply_into_next_deliberation
     );
     set_provider(&mut session, provider);
     let outcome = session.deliberate(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         Prompt::human("continue".into()),
         &emit,
     );
@@ -919,13 +919,13 @@ fn current_reports_and_batches_reach_the_model_mid_exchange() {
 }
 
 #[test]
-fn answer_propagates_severed_from_arrival_worker_probe() {
+fn answer_propagates_disconnect_from_arrival_worker_probe() {
     use crate::card::testkit::card_value;
-    use ral_core::carrier::Severed;
+    use ral_core::carrier::Disconnect;
     use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
     struct SeverOnCard {
         transport: Arc<ral_core::carrier::IdentityTransport>,
-        cause: Severed,
+        cause: Disconnect,
     }
     impl Publish for SeverOnCard {
         fn commit(&self, commit: Commit) {
@@ -935,7 +935,7 @@ fn answer_propagates_severed_from_arrival_worker_probe() {
                 .any(|recorded| matches!(recorded.value(), Record::Display(Display::Card { .. })))
             {
                 use ral_core::carrier::Transport as _;
-                self.transport.sever(self.cause.clone());
+                self.transport.disconnect(self.cause.clone());
             }
         }
         fn synced(&self, _through: u64) {}
@@ -945,7 +945,7 @@ fn answer_propagates_severed_from_arrival_worker_probe() {
     static ARM_SEVER: std::sync::Mutex<Option<(crate::record::Emitter, SeverOnCard)>> =
         std::sync::Mutex::new(None);
     #[allow(clippy::unnecessary_wraps, reason = "fixed builtin signature")]
-    fn builtin_arm_sever(
+    fn builtin_disconnect_on_card(
         _args: &[Value],
         _mooring: &Mooring,
         _shell: &mut Shell,
@@ -958,15 +958,15 @@ fn answer_propagates_severed_from_arrival_worker_probe() {
         Ok(Value::UNIT)
     }
     static ARM_SEVER_BUILTINS: [BuiltinEntry; 1] = [BuiltinEntry::new(
-        Cow::Borrowed("test-arm-sever-on-card"),
+        Cow::Borrowed("test-disconnect-on-card"),
         scheme_t2_cancel_now,
         "test-only: attach SeverOnCard after coupling.",
-        BuiltinBody::Static(builtin_arm_sever),
+        BuiltinBody::Static(builtin_disconnect_on_card),
     )];
     let mut session = dressed_trunk(|runtime| runtime.install_builtins(&ARM_SEVER_BUILTINS));
     let exchange = open_for_drain(&session);
     let transport = Arc::clone(session.engine().identity());
-    let cause = Severed::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
+    let cause = Disconnect::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
     {
         use ral_core::sync::LockExt as _;
         *ARM_SEVER.lock_ignore_poison() = Some((
@@ -997,7 +997,7 @@ fn answer_propagates_severed_from_arrival_worker_probe() {
         Script::new()
             .then(Reply::tool_calls(vec![ral_call(
                 "c1",
-                "test-arm-sever-on-card",
+                "test-disconnect-on-card",
             )]))
             .then(Reply::text("recovered")),
     );
@@ -1253,7 +1253,7 @@ fn two_new_roots_share_a_client_but_only_the_overflowing_root_learns_its_window(
     for agent in [&mut first, &mut second] {
         assert!(matches!(
             agent.deliberate(
-                &DurableRoot::default().child(),
+                &SessionScope::default().child(),
                 Prompt::human("go".into()),
                 &emit
             ),
@@ -1307,7 +1307,7 @@ fn an_old_models_late_overflow_after_switch_records_nothing() {
         )),
     };
     assert!(matches!(
-        session.relieve(&DurableRoot::default().child(), error, false),
+        session.relieve(&SessionScope::default().child(), error, false),
         Err(Fault::Provider(ProviderError::Overflow { .. }))
     ));
     assert_eq!(
@@ -1331,7 +1331,7 @@ fn an_old_models_late_overflow_after_switch_records_nothing() {
 fn a_ring_pending_through_a_shell_call_is_answered_once_after_its_results() {
     let mut session = Agent::for_test_with(crate::agent::TestLaunch {
         allow_schedule: true,
-        installers: dressed(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS)),
+        definitions: dressed(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS)),
         ..crate::agent::TestLaunch::new("system")
     })
     .unwrap();
@@ -1360,7 +1360,7 @@ fn a_ring_pending_through_a_shell_call_is_answered_once_after_its_results() {
     let (emit, _rx) = crate::bus::dummy_emitter();
     assert!(matches!(
         session.deliberate(
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             Prompt::human("go".into()),
             &emit
         ),
@@ -1431,7 +1431,7 @@ fn mid_run_loss_replaces_preserves_audit_and_skips_trailing_call() {
     );
     let (emit, _rx) = crate::bus::dummy_emitter();
     let outcome = session.deliberate(
-        &DurableRoot::default().child(),
+        &SessionScope::default().child(),
         Prompt::human("run both".into()),
         &emit,
     );
@@ -1459,7 +1459,7 @@ fn mid_run_loss_replaces_preserves_audit_and_skips_trailing_call() {
 #[test]
 fn a_fourth_loss_with_no_completed_run_between_ends_the_agent() {
     use crate::agent::{EngineState, Loss};
-    use ral_core::carrier::Severed;
+    use ral_core::carrier::Disconnect;
     use ral_core::fact::ConnectionClosed;
 
     let mut session = Agent::for_test("system").unwrap();
@@ -1468,13 +1468,13 @@ fn a_fourth_loss_with_no_completed_run_between_ends_the_agent() {
         session
             .engine()
             .transport()
-            .sever(Severed::Closed(ConnectionClosed::TransportDropped));
+            .disconnect(Disconnect::Closed(ConnectionClosed::TransportDropped));
         set_provider(
             session,
             scripted("test-model", Script::new().then(Reply::text("ok"))),
         );
         session.deliberate(
-            &DurableRoot::default().child(),
+            &SessionScope::default().child(),
             Prompt::human("at rest".into()),
             &emit,
         )
@@ -1487,11 +1487,14 @@ fn a_fourth_loss_with_no_completed_run_between_ends_the_agent() {
     };
 
     lose_three(&mut session);
-    let ran = session.ral(&DurableRoot::default().child(), "$[1 + 1]", 5, &emit);
+    let ran = session.ral(&SessionScope::default().child(), "$[1 + 1]", 5, &emit);
     assert!(!ran.failed, "{}", ran.text);
     assert_eq!(session.losses, 0, "a completed run resets the count");
     lose_three(&mut session);
 
-    assert!(matches!(lose(&mut session), Err(Fault::Severed(_))));
-    assert!(matches!(session.state, EngineState::Lost(Loss::Severed(_))));
+    assert!(matches!(lose(&mut session), Err(Fault::Disconnected(_))));
+    assert!(matches!(
+        session.state,
+        EngineState::Lost(Loss::Disconnected(_))
+    ));
 }

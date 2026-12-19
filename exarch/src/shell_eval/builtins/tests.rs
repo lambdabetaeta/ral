@@ -222,7 +222,7 @@ fn clear_reboots_a_shell_that_still_carries_detach() {
     let names = agent
         .engine()
         .read(|t| t.builtin_names())
-        .expect("an identity engine never severs");
+        .expect("an identity engine never disconnects");
     assert!(
         names.iter().any(|n| n == "detach"),
         "the shell `/clear` boots must carry the verb its predecessor had"

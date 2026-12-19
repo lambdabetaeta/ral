@@ -1,4 +1,4 @@
-# `cwd` and `gitdir` places freeze once, at the grant
+# `grant` resolves `cwd` and `gitdir` paths before running its body.
 
 let denial = { |body|
     try { !$body; return 'ALLOWED' } { |e| return $e[message] }
@@ -24,7 +24,7 @@ to-string "gitdir: ../main/.git/worktrees/wt" > "$root/wt/.git"
 to-string "$root/wt/.git" > "$linked/gitdir"
 cd "$root/wt"
 to-string linked-index > "$linked/index"
-let read-at = { |place path| grant [fs: [read: [$place]]] { from-string < $path } }
+let read-at = { |allowed path| grant [fs: [read: [$allowed]]] { from-string < $path } }
 let git-index = `gitdir index
 let git-root = `gitdir .
 echo !{read-at $git-index "$linked/index"}
@@ -53,4 +53,4 @@ echo !{re-match 'does not name this working tree back' !{denial { read-at $git-r
 
 cd $root
 rm -rf $root
-echo 'grant place tests done'
+echo 'grant path tests done'

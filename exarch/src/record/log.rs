@@ -20,7 +20,7 @@ use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, Rec
 use ral_core::data::json::JsonRef;
 use ral_core::fact::{DecodeFailure, JsonEncodeFailure, JsonSyntaxFailure};
 use ral_core::own::OwnDir;
-use ral_core::process::{Fatal, ScopeNode};
+use ral_core::process::{FirstFailure, ScopeNode};
 use ral_core::sync::{LockExt as _, Torn};
 use std::fmt;
 use std::fs::File;
@@ -254,7 +254,7 @@ pub(crate) struct Log {
     inner: Mutex<Inner>,
     syncing: Mutex<Syncing>,
     /// The writer's first failure: it ends the home bound to it.
-    failure: Fatal<Unavailable>,
+    failure: FirstFailure<Unavailable>,
     /// The record file, as messages name it.
     record: Option<PathBuf>,
 }
@@ -403,7 +403,7 @@ impl Log {
                 synced: 0,
             }),
             syncing: Mutex::default(),
-            failure: Fatal::default(),
+            failure: FirstFailure::default(),
         }
     }
 

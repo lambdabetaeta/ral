@@ -1,4 +1,4 @@
-//! Construction, founding, resumption, and owner teardown.
+//! Construction, startup, resumption, and teardown.
 
 mod lifecycle;
 
@@ -25,14 +25,14 @@ use crate::record::{AgentId, AgentLog, Inherited, Mail, Model, Resumed, Schedule
 use crate::shell_eval::builtins;
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
-use ral_core::carrier::Severed;
+use ral_core::carrier::Disconnect;
 use ral_core::data::datum::Datum;
-use ral_core::engine::EngineInstaller;
+use ral_core::engine::EngineDefinition;
 use ral_core::error::Error;
 use ral_core::own::OwnDir;
 use ral_core::path::{CwdPath, EnginePath, GuestPath};
 use ral_core::process::ScopeNode;
-use ral_core::protocol::{Attach, EngineSpec, Origin, SealedGrants};
+use ral_core::protocol::{Attach, EngineSpec, FreshSession, Origin, RecordedGrants};
 use std::{
     collections::BTreeMap,
     io,
@@ -66,7 +66,7 @@ fn with_teardown_failures(
 }
 /// A boot refused before any session could start, as a front-end hears it.
 fn unstarted(unbooted: Unbooted, run_dir: &OwnDir) -> io::Error {
-    io::Error::other(EngineLost::starting(&unbooted.severance(), run_dir))
+    io::Error::other(EngineLost::starting(&unbooted.disconnect_cause(), run_dir))
 }
 pub(crate) const FIRST_NAME: &str = "main";
 const RESUME_NOTE: &str = "session resumed from disk; the shell is fresh: bindings, workers, and \
@@ -168,18 +168,17 @@ pub enum LaunchEngine {
     Wire(Box<WireLaunch>),
 }
 
-/// A wire fleet's pre-dialled first engine, factory for subsequent engines,
-/// spec, and launch recipe.
+/// A wire fleet's first connection, its factory for later engines, and its startup parameters.
 pub struct WireLaunch {
     pub first: Dialled,
     pub factory: Arc<dyn Factory>,
     pub spec: EngineSpec,
-    pub recipe: ral_core::protocol::Recipe,
+    pub session: FreshSession,
 }
 
 impl LaunchEngine {
     /// A guest machine's first dialled engine and factory, its scratch named by
-    /// `SCRATCH_VAR`, and `ceiling`, the grant value its recipe resolves where it runs.
+    /// `SCRATCH_VAR`, and `ceiling`, the grant value the guest resolves at startup.
     #[must_use]
     pub fn guest(
         first: Dialled,
@@ -189,37 +188,29 @@ impl LaunchEngine {
         ceiling: Grant,
     ) -> Self {
         let spec = EngineSpec::new(
-            builtins::INSTALLER_TAG,
+            builtins::ENGINE_TAG,
             EnginePath::Guest(GuestPath::from_static(guest_abi::layout::HOME)),
         );
-        let recipe = ral_core::protocol::Recipe {
+        let session = FreshSession {
             env: guest_scratch_env(scratch),
-            config: ceiling.encode(),
-            ..ral_core::protocol::Recipe::new(EnginePath::Guest(cwd))
+            host_config: ceiling.encode(),
+            ..FreshSession::new(EnginePath::Guest(cwd))
         };
         Self::Wire(Box::new(WireLaunch {
             first,
             factory,
             spec,
-            recipe,
+            session,
         }))
     }
 }
 
 impl Fleet {
-    pub(crate) fn found(
+    pub(crate) fn start(
         cfg: LaunchConfig,
         launch_engine: LaunchEngine,
-        installers: &'static [EngineInstaller],
-    ) -> io::Result<(Arc<Self>, Engine)> {
-        Self::found_under(cfg, launch_engine, installers, SealedGrants::default())
-    }
-
-    pub(crate) fn found_under(
-        cfg: LaunchConfig,
-        launch_engine: LaunchEngine,
-        installers: &'static [EngineInstaller],
-        first_under: SealedGrants,
+        definitions: &'static [EngineDefinition],
+        recorded: RecordedGrants,
     ) -> io::Result<(Arc<Self>, Engine)> {
         let LaunchConfig {
             system,
@@ -241,39 +232,39 @@ impl Fleet {
             run_dir.sync()?;
             Ok(dir)
         })?;
-        let lost = |s: Severed| io::Error::other(EngineLost::starting(&s, &run_dir));
-        let founding = |recipe: &ral_core::protocol::Recipe| ral_core::protocol::Recipe {
-            under: first_under,
+        let lost = |s: Disconnect| io::Error::other(EngineLost::starting(&s, &run_dir));
+        let first_session = |session: &FreshSession| FreshSession {
+            recorded,
             console: true,
-            ..recipe.clone()
+            ..session.clone()
         };
-        let (location, engine_recipe, booted) = match launch_engine {
+        let (location, session, booted) = match launch_engine {
             LaunchEngine::Identity {
                 scratch,
                 cwd,
                 grants,
                 terminal,
             } => {
-                let location = Location::identity(installers, terminal, Arc::clone(&scratch))
+                let location = Location::identity(definitions, terminal, Arc::clone(&scratch))
                     .map_err(|cause| unstarted(Unbooted::Unmade(cause), &run_dir))?;
-                let recipe = ral_core::protocol::Recipe {
+                let session = FreshSession {
                     env: scratch.env().clone(),
-                    grants,
-                    ..ral_core::protocol::Recipe::new(EnginePath::Host(cwd.into_inner()))
+                    ceiling: grants,
+                    ..FreshSession::new(EnginePath::Host(cwd.into_inner()))
                 };
-                let booted = location.make(Origin::Recipe(founding(&recipe)));
-                (location, recipe, booted)
+                let booted = location.make(Origin::Fresh(first_session(&session)));
+                (location, session, booted)
             }
             LaunchEngine::Wire(wire) => {
                 let WireLaunch {
                     first,
                     factory,
                     spec,
-                    recipe,
+                    session,
                 } = *wire;
                 let booted =
-                    location::attach(first, Attach::recipe(spec.clone(), founding(&recipe)));
-                (Location::Wire { spec, factory }, recipe, booted)
+                    location::attach(first, Attach::fresh(spec.clone(), first_session(&session)));
+                (Location::Wire { spec, factory }, session, booted)
             }
         };
         let engine = booted.map_err(|unbooted| unstarted(unbooted, &run_dir))?;
@@ -302,7 +293,7 @@ impl Fleet {
             scratch,
             recipe: Mutex::new(Recipe {
                 template: system.into(),
-                engine: engine_recipe,
+                engine: session,
             }),
             index,
             fuel,
@@ -401,7 +392,7 @@ impl Agent {
         let returns = terms.returns;
         let log_name = name.name().to_string();
         let grants = engine
-            .read(|t| t.grant_stack())
+            .read(|t| t.recorded_grants())
             .map_err(|lost| crate::agent::engine::failure(EngineStep::Starting, &lost))?;
         Self::hatch(
             fleet,
@@ -463,10 +454,14 @@ impl Agent {
                 cfg.run_dir
             )));
         };
-        let (fleet, first_engine) =
-            Fleet::found_under(cfg, engine, &crate::INSTALLERS, first_grants.clone())?;
+        let (fleet, first_engine) = Fleet::start(
+            cfg,
+            engine,
+            &crate::ENGINE_DEFINITIONS,
+            first_grants.clone(),
+        )?;
         let recipe = fleet.launch.recipe();
-        let mut founding = Some(first_engine);
+        let mut first_engine = Some(first_engine);
         let mut roots: Vec<(Self, Resumed)> = Vec::new();
         for (id, name, grants) in std::iter::once((first_id, first_name, first_grants)).chain(live)
         {
@@ -475,13 +470,13 @@ impl Agent {
                     .registry
                     .name(&name)
                     .map_err(|why| io::Error::other(why.to_string()))?;
-                let engine = match founding.take() {
+                let engine = match first_engine.take() {
                     Some(engine) => engine,
                     None => fleet
                         .launch
                         .location
-                        .make(Origin::Recipe(ral_core::protocol::Recipe {
-                            under: grants,
+                        .make(Origin::Fresh(FreshSession {
+                            recorded: grants,
                             console: true,
                             ..recipe.engine.clone()
                         }))
@@ -611,7 +606,7 @@ impl Agent {
             .fleet
             .launch
             .location
-            .make(Origin::Recipe(ral_core::protocol::Recipe {
+            .make(Origin::Fresh(FreshSession {
                 console: false,
                 ..recipe.engine
             }))
@@ -636,7 +631,12 @@ impl Agent {
         engine: LaunchEngine,
         provider: Arc<Provider>,
     ) -> io::Result<Self> {
-        let (fleet, engine) = Fleet::found(cfg, engine, &crate::INSTALLERS)?;
+        let (fleet, engine) = Fleet::start(
+            cfg,
+            engine,
+            &crate::ENGINE_DEFINITIONS,
+            RecordedGrants::default(),
+        )?;
         let name = fleet
             .registry
             .name(FIRST_NAME)
@@ -708,7 +708,7 @@ impl Agent {
             admission,
             tools,
             fuel,
-            installers,
+            definitions,
             grants,
         } = cfg;
         let scratch = Arc::new(Scratch::for_test(crate::app::EXARCH, "agent")?);
@@ -740,11 +740,11 @@ impl Agent {
             Some((first, factory)) => LaunchEngine::Wire(Box::new(WireLaunch {
                 first,
                 factory,
-                spec: EngineSpec::new(installers[0].tag, EnginePath::Host(cwd.as_path().into())),
-                recipe: ral_core::protocol::Recipe {
+                spec: EngineSpec::new(definitions[0].tag, EnginePath::Host(cwd.as_path().into())),
+                session: FreshSession {
                     env: scratch.env().clone(),
-                    grants,
-                    ..ral_core::protocol::Recipe::new(EnginePath::Host(cwd.into_inner()))
+                    ceiling: grants,
+                    ..FreshSession::new(EnginePath::Host(cwd.into_inner()))
                 },
             })),
         };
@@ -752,7 +752,7 @@ impl Agent {
             "test-model",
             crate::provider::scripted::Script::new(),
         ));
-        let (fleet, engine) = Fleet::found(config, engine, installers)?;
+        let (fleet, engine) = Fleet::start(config, engine, definitions, RecordedGrants::default())?;
         let name = fleet
             .registry
             .name(FIRST_NAME)
@@ -786,7 +786,7 @@ pub(crate) struct TestLaunch {
     pub(crate) admission: Admission,
     pub(crate) tools: Toolset,
     pub(crate) fuel: u32,
-    pub(crate) installers: &'static [EngineInstaller],
+    pub(crate) definitions: &'static [EngineDefinition],
 }
 #[cfg(test)]
 impl TestLaunch {
@@ -803,7 +803,7 @@ impl TestLaunch {
             admission: Admission::Free,
             tools: Toolset::offered(false),
             fuel: SPAWN_FUEL,
-            installers: &crate::INSTALLERS,
+            definitions: &crate::ENGINE_DEFINITIONS,
         }
     }
 }
