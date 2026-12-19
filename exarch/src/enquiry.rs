@@ -1630,7 +1630,7 @@ mod tests {
             ("review".into(), "reviewed"),
         ] {
             log.append_user(prompt, None, Voice::Human, None).unwrap();
-            log.append_assistant(ChatMessage::assistant(answer), vec![], None)
+            log.append_assistant(ChatMessage::assistant(answer), None)
                 .unwrap();
         }
         let note =

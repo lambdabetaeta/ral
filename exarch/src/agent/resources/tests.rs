@@ -21,7 +21,7 @@ fn context_survey_records_a_display_commit() {
         let log = &mut session.body.log;
         log.append_user("one".into(), None, Voice::Human, None)
             .unwrap();
-        log.append_assistant(genai::chat::ChatMessage::assistant("answer"), vec![], None)
+        log.append_assistant(genai::chat::ChatMessage::assistant("answer"), None)
             .unwrap();
     }
     let (tx, rx) = crate::bus::channel();

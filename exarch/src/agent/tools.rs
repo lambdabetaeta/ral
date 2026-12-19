@@ -7,27 +7,46 @@
 
 use crate::agent::Agent;
 use crate::bus::Emitter;
+use crate::provider::ToolCall;
 use crate::provider::tools::{RAL, THINKING};
-use crate::record::ToolResult;
+use crate::record::{Forensic, ToolResult, Uncommitted};
 use ral_core::process::Scope;
 use serde_json::Value;
 
-pub(crate) mod ral;
-pub(crate) mod thinking;
+mod ral;
+mod thinking;
 
-/// Answer one call to a tool this agent was offered; `None` for a name it was not.
-pub(crate) fn dispatch(
-    name: &str,
-    id: String,
-    input: &Value,
+/// Answer one call; an unoffered name is unknown.
+pub(super) fn dispatch(
     session: &mut Agent,
     exchange: &Scope,
+    call: ToolCall,
     emit: &Emitter,
-) -> Option<ToolResult> {
-    match name {
-        n if n == RAL.name => Some(ral::dispatch(id, input, session, exchange, emit)),
-        n if n == THINKING.name => Some(thinking::dispatch(id, input, session, emit)),
-        _ => None,
+) -> Result<(), Uncommitted> {
+    let ToolCall {
+        call_id,
+        fn_name,
+        fn_arguments,
+        ..
+    } = call;
+    let offered = session.fleet.launch.tools.contains(&fn_name);
+    match (offered, fn_name.as_str()) {
+        (true, name) if name == RAL.name => {
+            ral::dispatch(call_id, &fn_arguments, session, exchange, emit)
+        }
+        (true, name) if name == THINKING.name => {
+            thinking::dispatch(call_id, &fn_arguments, session)
+        }
+        _ => {
+            let text = format!("unknown tool `{fn_name}`");
+            session.body.log.answer_call(
+                Forensic::Error { text: text.clone() }.into(),
+                ToolResult {
+                    id: call_id,
+                    content: text,
+                },
+            )
+        }
     }
 }
 

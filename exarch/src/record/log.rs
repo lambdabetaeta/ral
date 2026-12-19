@@ -27,6 +27,8 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 mod raw;
@@ -103,8 +105,8 @@ impl fmt::Display for Unsealed {
     }
 }
 
-/// The records a sealed commit holds, checked completely before hydration.
-fn records_of(commit: JsonRef<'_, '_>) -> Result<NonEmpty<Record>, Unsealed> {
+/// A sealed commit's time and records, checked before hydration.
+fn records_of(commit: JsonRef<'_, '_>) -> Result<(u64, NonEmpty<Record>), Unsealed> {
     crate::record::json::RawBody::read(commit)
         .and_then(|body| body.validate())
         .map_err(Unsealed::Records)
@@ -117,7 +119,8 @@ fn commit_of(
     number: u64,
     bytes: Range<u64>,
 ) -> Result<Commit, Unsealed> {
-    Ok(Commit::new(number, bytes, sum, records_of(body)?))
+    let (at_unix_ms, records) = records_of(body)?;
+    Ok(Commit::new(number, bytes, sum, at_unix_ms, records))
 }
 
 /// Each commit's records in order; an unreadable line is one error.
@@ -147,7 +150,7 @@ pub(crate) fn commit_line(records: &[Record]) -> Vec<u8> {
 #[cfg(test)]
 pub(crate) fn parse_line(line: &[u8]) -> Option<(Sum, Vec<Record>)> {
     let line = unseal(line).ok()?;
-    let records = records_of(line.body()).ok()?;
+    let (_, records) = records_of(line.body()).ok()?;
     Some((line.sum, records.into_iter().collect()))
 }
 
@@ -161,33 +164,21 @@ enum Failure {
         /// `None` for a fileless test log.
         record: Option<PathBuf>,
         cause: io::Error,
-        syncing: bool,
+        stage: RecordingStage,
     },
     CellPoisoned(super::AgentId),
 }
 
 impl Unavailable {
-    fn new(record: Option<PathBuf>, cause: io::Error) -> Self {
-        Self(Arc::new(Failure::Recording {
-            record,
-            cause,
-            syncing: false,
-        }))
-    }
-
     pub fn failure(&self) -> RecordingFailure {
         match &*self.0 {
             Failure::Recording {
                 record,
                 cause,
-                syncing,
+                stage,
             } => RecordingFailure::Recording {
                 record: record.as_ref().map(ral_core::path::shown),
-                stage: if *syncing {
-                    RecordingStage::Sync
-                } else {
-                    RecordingStage::Append
-                },
+                stage: *stage,
                 cause: ral_core::io::failure(cause),
             },
             Failure::CellPoisoned(agent) => RecordingFailure::CellPoisoned(agent.get().into()),
@@ -204,12 +195,12 @@ impl Unavailable {
 
 impl fmt::Display for Unavailable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (record, cause, syncing) = match &*self.0 {
+        let (record, cause, stage) = match &*self.0 {
             Failure::Recording {
                 record,
                 cause,
-                syncing,
-            } => (record, cause, *syncing),
+                stage,
+            } => (record, cause, stage),
             Failure::CellPoisoned(agent) => {
                 return write!(
                     f,
@@ -217,21 +208,35 @@ impl fmt::Display for Unavailable {
                 );
             }
         };
-        if syncing {
-            match record {
-                Some(path) => write!(f, "syncing {} to disk failed", ral_core::path::shown(path))?,
-                None => f.write_str("syncing to disk failed")?,
+        match (stage, record) {
+            (RecordingStage::Append, Some(path)) => {
+                write!(f, "recording to {} failed", ral_core::path::shown(path))
             }
+            (RecordingStage::Append, None) => f.write_str("recording failed"),
+            (RecordingStage::Sync, Some(path)) => {
+                write!(f, "syncing {} to disk failed", ral_core::path::shown(path))
+            }
+            (RecordingStage::Sync, None) => f.write_str("syncing to disk failed"),
+            (RecordingStage::ReadEvidence, Some(path)) => write!(
+                f,
+                "reading interrupted-call evidence from {} failed",
+                ral_core::path::shown(path)
+            ),
+            (RecordingStage::ReadEvidence, None) => {
+                f.write_str("reading interrupted-call evidence failed")
+            }
+        }?;
+        if *stage == RecordingStage::ReadEvidence {
+            write!(
+                f,
+                ": {cause}; this session has ended without recording a repair. Fix the evidence read failure before resuming."
+            )
         } else {
-            match record {
-                Some(path) => write!(f, "recording to {} failed", ral_core::path::shown(path))?,
-                None => f.write_str("recording failed")?,
-            }
+            write!(
+                f,
+                ": {cause}; this session has ended, since it can record nothing more. Its record keeps everything before the failure, so the run can be resumed once the cause is fixed."
+            )
         }
-        write!(
-            f,
-            ": {cause}; this session has ended, since it can record nothing more. Its record keeps everything before the failure, so the run can be resumed once the cause is fixed."
-        )
     }
 }
 
@@ -253,6 +258,8 @@ impl From<Unavailable> for io::Error {
 pub(crate) struct Log {
     inner: Mutex<Inner>,
     syncing: Mutex<Syncing>,
+    #[cfg(test)]
+    sync_count: AtomicU64,
     /// The writer's first failure: it ends the home bound to it.
     failure: FirstFailure<Unavailable>,
     /// The record file, as messages name it.
@@ -403,6 +410,8 @@ impl Log {
                 synced: 0,
             }),
             syncing: Mutex::default(),
+            #[cfg(test)]
+            sync_count: AtomicU64::new(0),
             failure: FirstFailure::default(),
         }
     }
@@ -475,9 +484,16 @@ impl Log {
     }
 
     /// Latch `cause` unless a failure stands, ending the bound home.
-    pub(super) fn fail(&self, cause: io::Error) -> Unavailable {
-        self.failure
-            .latch(Unavailable::new(self.record.clone(), cause))
+    pub(super) fn fail(&self, stage: RecordingStage, cause: io::Error) -> Unavailable {
+        self.failure.latch(Unavailable(Arc::new(Failure::Recording {
+            record: self.record.clone(),
+            cause,
+            stage,
+        })))
+    }
+
+    fn append_failed(&self, cause: io::Error) -> Unavailable {
+        self.fail(RecordingStage::Append, cause)
     }
 
     pub(super) fn cell_poisoned(&self, agent: super::AgentId) -> Unavailable {
@@ -493,7 +509,7 @@ impl Log {
     /// Observe without the append lock, latching poison when first met.
     pub(super) fn check_available(&self) -> Result<(), Unavailable> {
         if self.inner.is_poisoned() {
-            return Err(self.fail(Torn.into()));
+            return Err(self.append_failed(Torn.into()));
         }
         self.failure.cause().map_or(Ok(()), Err)
     }
@@ -521,12 +537,14 @@ impl Log {
 
     /// Sync a noted prefix without holding the append lock during disk IO.
     pub(super) fn sync(&self) -> Result<(), Unavailable> {
+        #[cfg(test)]
+        let _ = self.sync_count.fetch_add(1, Ordering::Relaxed);
         self.check_available()?;
         let (through, file) = {
             let inner = self
                 .inner
                 .lock_strict()
-                .map_err(|torn| self.fail(torn.into()))?;
+                .map_err(|torn| self.append_failed(torn.into()))?;
             if inner.commits == inner.synced {
                 return self.check_available();
             }
@@ -545,7 +563,7 @@ impl Log {
             let inner = self
                 .inner
                 .lock_strict()
-                .map_err(|torn| self.fail(torn.into()))?;
+                .map_err(|torn| self.append_failed(torn.into()))?;
             if inner.synced >= through {
                 return self.check_available();
             }
@@ -560,7 +578,7 @@ impl Log {
         let mut inner = self
             .inner
             .lock_strict()
-            .map_err(|torn| self.fail(torn.into()))?;
+            .map_err(|torn| self.append_failed(torn.into()))?;
         self.check_available()?;
         inner.synced = inner.synced.max(through);
         if let Some(sink) = &inner.sink {
@@ -572,11 +590,12 @@ impl Log {
     }
 
     fn sync_failed(&self, cause: io::Error) -> Unavailable {
-        self.failure.latch(Unavailable(Arc::new(Failure::Recording {
-            record: self.record.clone(),
-            cause,
-            syncing: true,
-        })))
+        self.fail(RecordingStage::Sync, cause)
+    }
+
+    #[cfg(test)]
+    pub(super) fn sync_count(&self) -> u64 {
+        self.sync_count.load(Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -594,20 +613,23 @@ impl Log {
         let mut inner = self
             .inner
             .lock_strict()
-            .map_err(|torn| self.fail(torn.into()))?;
+            .map_err(|torn| self.append_failed(torn.into()))?;
         if let Some(failure) = self.failure.cause() {
             return Err(failure);
         }
-        let (sum, mut line) =
-            seal(now_unix_ms(), &records).map_err(|error| self.fail(io::Error::other(error)))?;
+        let at_unix_ms = now_unix_ms();
+        let (sum, mut line) = seal(at_unix_ms, &records)
+            .map_err(|error| self.append_failed(io::Error::other(error)))?;
         line.push(b'\n');
         let start = inner.pos;
         if let Some(writer) = inner.writer.as_mut() {
-            writer.append(&line).map_err(|error| self.fail(error))?;
+            writer
+                .append(&line)
+                .map_err(|error| self.append_failed(error))?;
         }
         inner.pos = start + line.len() as u64;
         inner.commits += 1;
-        let commit = Commit::new(inner.commits, start..inner.pos, sum, records);
+        let commit = Commit::new(inner.commits, start..inner.pos, sum, at_unix_ms, records);
         if let Some(sink) = &inner.sink {
             sink.commit(commit.clone());
         }
@@ -682,29 +704,39 @@ impl Log {
         mut pos: u64,
         until: u64,
     ) -> io::Result<impl Iterator<Item = io::Result<Commit>> + use<>> {
-        let mut lines = source
+        let mut source = source
             .map(|(path, mut file)| {
                 let _at = file.seek(SeekFrom::Start(pos))?;
-                Ok::<_, io::Error>((
-                    path,
-                    BufReader::new(file.take(until.saturating_sub(pos))).split(b'\n'),
-                ))
+                Ok::<_, io::Error>((path, BufReader::new(file.take(until.saturating_sub(pos)))))
             })
             .transpose()?;
         Ok(std::iter::from_fn(move || {
-            let (path, lines) = lines.as_mut()?;
-            let line = match lines.next()? {
-                Ok(line) => line,
-                Err(error) => return Some(Err(error)),
-            };
-            let start = pos;
-            pos += line.len() as u64 + 1;
+            let (path, reader) = source.as_mut()?;
+            if pos >= until {
+                return None;
+            }
             number += 1;
-            Some(
+            let mut line = Vec::new();
+            let result = reader.read_until(b'\n', &mut line).and_then(|count| {
+                let start = pos;
+                pos += count as u64;
+                if line.pop() != Some(b'\n') {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        format!(
+                            "{} ended at byte {pos} without the newline for commit {number}; expected a complete prefix through byte {until}",
+                            ral_core::path::shown(path)
+                        ),
+                    ));
+                }
                 unseal(&line)
                     .and_then(|line| commit_of(line.sum, line.body(), number, start..pos))
-                    .map_err(|fault| fault.at(number, path)),
-            )
+                    .map_err(|fault| fault.at(number, path))
+            });
+            if result.is_err() {
+                pos = until;
+            }
+            Some(result)
         }))
     }
 }
@@ -809,7 +841,7 @@ impl LocusReader {
 
     /// The record `locus` names: refused unless its range still holds the
     /// line its sum sealed.
-    pub(super) fn record(&mut self, locus: &Locus) -> Result<&Record, RecordReadFailure> {
+    pub(super) fn record(&mut self, locus: &Locus) -> Result<&Recorded<Record>, RecordReadFailure> {
         let line = match self.line.take() {
             Some(line) if line.holds(locus) => line,
             _ => self.line_at(locus)?,
@@ -820,7 +852,6 @@ impl LocusReader {
             .records()
             .iter()
             .nth(index)
-            .map(Recorded::value)
             .ok_or_else(|| RecordReadFailure::MissingLocusRecord {
                 commit: number.into(),
                 index: index.into(),
@@ -828,7 +859,7 @@ impl LocusReader {
     }
 
     /// The line `locus` lies on, read, sum-checked and only then parsed.
-    fn line_at(&mut self, locus: &Locus) -> Result<Commit, RecordReadFailure> {
+    pub(super) fn line_at(&mut self, locus: &Locus) -> Result<Commit, RecordReadFailure> {
         let (number, bytes) = (locus.seq().commit(), locus.bytes());
         let _ = self
             .file

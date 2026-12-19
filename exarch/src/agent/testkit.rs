@@ -294,12 +294,17 @@ pub(crate) fn close_exchange(session: &mut Agent, prompt: &str, answer: &str) {
     let log = &mut session.body.log;
     log.append_user(prompt.to_string(), None, Voice::Human, None)
         .expect("a test prompt");
-    log.append_assistant(
-        genai::chat::ChatMessage::assistant(answer),
-        Vec::new(),
-        None,
-    )
-    .expect("a test answer");
+    log.append_assistant(genai::chat::ChatMessage::assistant(answer), None)
+        .expect("a test answer");
+}
+
+/// Leave the supplied calls pending for a dispatch test.
+pub(crate) fn open_tool_batch(session: &mut Agent, calls: Vec<ToolCall>) {
+    let log = &mut session.body.log;
+    log.append_user("run the tools".into(), None, Voice::Human, None)
+        .expect("a test prompt");
+    log.append_assistant(genai::chat::ChatMessage::assistant(calls), None)
+        .expect("a test tool batch");
 }
 
 /// A directory for one test, deleted when the returned guard falls.  Hold the

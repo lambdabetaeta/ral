@@ -5,7 +5,7 @@ use crate::agent::Prompt;
 use crate::agent::outcome::Outcome;
 use crate::agent::testkit::*;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::Voice;
+use crate::record::{Record, Transcript, Uncommitted, Voice};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::process::SessionScope;
 use ral_core::shell::runtime::{Mooring, Settled};
@@ -36,19 +36,24 @@ static PANIC_BUILTINS: &[BuiltinEntry] = &PANIC_BUILTINS_ARR;
 fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
     let mut session = Agent::for_test("system").unwrap();
     let dir = ral_core::own::OwnDir::for_test("dispatch-certification").unwrap();
-    let effect = dir.path().join("certified");
-    let command = format!(
-        "to-string dispatched > {}",
-        ral_core::syntax::quote_word(&ral_core::path::shown(&effect))
-    );
+    let calls = ["certified", "uncertified"].map(|id| {
+        let effect = dir.path().join(id);
+        ral_call(
+            id,
+            &format!(
+                "to-string dispatched > {}",
+                ral_core::syntax::quote_word(&ral_core::path::shown(&effect))
+            ),
+        )
+    });
+    open_tool_batch(&mut session, calls.to_vec());
+    let [certified, uncertified] = calls;
+    let (emit, rx) = crate::bus::dummy_emitter();
+    let dispatch = |session: &mut Agent, call: crate::provider::ToolCall| {
+        crate::agent::tools::dispatch(session, &SessionScope::default().child(), call, &emit)
+    };
     let recorder = session.recorder();
-    let call = recorder
-        .emit(crate::record::Display::ToolCall {
-            tool: "ral".into(),
-            cmd: command.clone(),
-            summary: None,
-        })
-        .unwrap();
+    let before = recorder.sync_count();
     let observing = ral_core::own::OwnDir::clone(&dir);
     recorder.before_sync(move || {
         assert!(
@@ -57,23 +62,23 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
         );
         Ok(())
     });
-    let (emit, _) = crate::bus::dummy_emitter();
-    let result = session.ral(&SessionScope::default().child(), &command, 5, &emit);
-    assert!(!result.failed, "{}", result.text);
-    recorder.assert_synced_through(call.locus().seq().commit());
-    assert_eq!(dir.read("certified").unwrap(), b"dispatched");
-    let effect = dir.path().join("uncertified");
-    let command = format!(
-        "to-string dispatched > {}",
-        ral_core::syntax::quote_word(&ral_core::path::shown(&effect))
-    );
-    let _call = recorder
-        .emit(crate::record::Display::ToolCall {
-            tool: "ral".into(),
-            cmd: command.clone(),
-            summary: None,
+    dispatch(&mut session, certified).unwrap();
+    assert_eq!(recorder.sync_count() - before, 1, "S2, not completion");
+    let dispatched = recorder
+        .reader()
+        .since(None)
+        .unwrap()
+        .2
+        .find_map(|commit| {
+            let commit = commit.unwrap();
+            commit.records().iter().find_map(|record| {
+                matches!(record.value(), Record::Transcript(Transcript::ToolDispatched { id }) if id == "certified")
+                    .then(|| record.locus().seq().commit())
+            })
         })
-        .unwrap();
+        .expect("the tool dispatch was committed");
+    recorder.assert_synced_through(dispatched);
+    assert_eq!(dir.read("certified").unwrap(), b"dispatched");
     let observing = ral_core::own::OwnDir::clone(&dir);
     recorder.before_sync(move || {
         assert!(
@@ -82,13 +87,29 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
         );
         Err(std::io::Error::other("dispatch sync failed"))
     });
-    let result = session.ral(&SessionScope::default().child(), &command, 5, &emit);
-    assert!(result.failed);
-    assert!(result.text.contains("dispatch sync failed"));
+    let result = dispatch(&mut session, uncertified);
+    assert_eq!(recorder.sync_count() - before, 2, "one failed S2");
+    assert!(matches!(
+        result,
+        Err(Uncommitted::Unavailable(ref failure)) if failure.to_string().contains("dispatch sync failed")
+    ));
     assert!(
         dir.stat("uncertified").is_none(),
-        "failed certification must not dispatch"
+        "failed certification must not enter the shell"
     );
+    assert_eq!(
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|signal| matches!(
+                signal,
+                crate::bus::Signal::Transient(_, Transient::State(AgentState::Evaluating))
+            ))
+            .count(),
+        1,
+        "only the certified call entered evaluation"
+    );
+    let context = session.body.log.context();
+    assert_eq!(context.pending_calls().collect::<Vec<_>>(), ["uncertified"]);
+    assert!(context.in_flight().is_some(), "the dispatch line survived");
 }
 
 #[test]
@@ -105,7 +126,6 @@ fn let_bound_context_read_does_not_echo_the_transcript() {
         .unwrap();
         log.append_assistant(
             genai::chat::ChatMessage::assistant("the answer stays in the binding"),
-            Vec::new(),
             None,
         )
         .unwrap();

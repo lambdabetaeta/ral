@@ -9,15 +9,16 @@
 //! scrollback.
 
 use super::context::{
-    Context, ContextStepFailure, Eviction, ItemKind, Linked, Span, validate_result_ids,
+    Context, ContextStepFailure, Eviction, ItemKind, Linked, Span, checked_call_ids,
 };
+use super::inflight::{UNRUN_TOOL_CALL, check_dispatch, in_flight_answer};
 use super::{
-    Control, EditAuthority, Folds, Forensic, Mail, Model, NonEmpty, Post, QuiesceReason, RECORD,
-    Record, Recorded, Role, Schedules, Selected, Started, ToolResult, Transcript, Unavailable,
-    Voice,
+    AgentId, BlockId, Commit, Control, Cursor, Display, EditAuthority, Folds, Forensic, Locus,
+    Mail, Model, NonEmpty, Post, QuiesceReason, RECORD, Record, Recorded, Role, Schedules,
+    Selected, Seq, Started, ToolResult, Transcript, Unavailable, Verdict, Voice,
 };
 use crate::failure::{ContextFailure, ContextOperation, ExarchFailure, ProviderMessageRole};
-use crate::record::AgentId;
+use crate::provider::tools::RAL_TOOL;
 use genai::chat::{ChatMessage, ChatRole};
 use ral_core::error::Error;
 use ral_core::fact::{IoOperation, IoSubject, Reason};
@@ -122,7 +123,7 @@ pub struct AgentLog {
     _scratch: Option<TestDir>,
     /// The model fold's own structure over `record.jsonl` — the type every
     /// query in this file answers from; advanced inline through
-    /// [`Self::record_transcript`] after opening.
+    /// [`Self::record_line`] after opening.
     context: Context,
     /// The one seam: every fact this log authors crosses here as a `Record` —
     /// appended to `sessions/<n>/record.jsonl` and published on whatever bus
@@ -289,7 +290,7 @@ impl AgentLog {
             seam,
         };
         if !resumed.context.is_ready() {
-            resumed.quiesce(QuiesceReason::Aborted)?;
+            resumed.quiesce(QuiesceReason::Restarted)?;
         }
         let pending: Vec<_> = mail.pending().collect();
         let mut line = NonEmpty::one(Control::SessionResumed {
@@ -538,11 +539,11 @@ impl AgentLog {
     /// or — when no tools were called — back to a ready boundary.
     ///
     /// # Errors
-    /// Refused as unexpected or wrong-role (`Refused`), or the writer failed (`Unavailable`).
+    /// Refused for an unexpected message, wrong role or invalid call ids, or
+    /// the writer failed (`Unavailable`).
     pub fn append_assistant(
         &mut self,
         message: ChatMessage,
-        pending_tool_ids: Vec<String>,
         stop_reason: Option<String>,
     ) -> Result<(), Uncommitted> {
         if !self.context.is_awaiting_assistant() {
@@ -561,47 +562,129 @@ impl AgentLog {
                 },
             )));
         }
+        drop(checked_call_ids(&message).map_err(Uncommitted::Refused)?);
         let turn = self.context.next_id();
         self.record_transcript(Transcript::AssistantMessage {
             turn,
             message,
-            pending_tool_ids,
             stop_reason,
         })
         .map_err(Uncommitted::from)
     }
 
-    /// Commit the tool-result batch answering the pending tool calls.
-    ///
-    /// # Errors
-    /// Refused as unexpected or mismatched (`Refused`), or the writer failed (`Unavailable`).
-    pub fn append_tool_results(&mut self, results: Vec<ToolResult>) -> Result<(), Uncommitted> {
-        let Some(pending_ids) = self.context.pending_tool_results() else {
-            return Err(Uncommitted::Refused(
-                self.context
-                    .mutation_failure(ContextOperation::AppendToolResults),
-            ));
-        };
-        validate_result_ids(&pending_ids, &results).map_err(Uncommitted::Refused)?;
-        self.record_transcript(Transcript::ToolResults { results })
+    /// Record and sync the next call before entering the shell (S2).
+    pub(crate) fn begin_tool_call(
+        &mut self,
+        id: String,
+        cmd: String,
+        intent: String,
+    ) -> Result<(), Uncommitted> {
+        self.undispatched_call(&id, ContextOperation::DispatchCall)?;
+        drop(self.record_line(NonEmpty {
+            first: Transcript::ToolDispatched { id }.into(),
+            rest: vec![Display::ToolCall {
+                tool: RAL_TOOL.into(),
+                cmd,
+                summary: Some(intent),
+            }
+            .into()],
+        })?);
+        self.seam.sync().map_err(Uncommitted::from)
+    }
+
+    /// Commit the shell call's result and its verdict together.
+    pub(crate) fn complete_tool_call(
+        &mut self,
+        result: ToolResult,
+        failed: bool,
+    ) -> Result<(), Uncommitted> {
+        let operation = ContextOperation::CompleteCall;
+        let dispatch = self
+            .context
+            .in_flight()
+            .ok_or_else(|| Uncommitted::Refused(self.context.mutation_failure(operation)))?;
+        self.next_call(&result.id, operation)?;
+        self.record_line(completion(dispatch, result, failed))
+            .map(drop)
             .map_err(Uncommitted::from)
     }
 
-    /// End work that produced no real assistant reply, recording only what
-    /// the log still owes: an answer to tool calls that never ran, and a
-    /// capstone for work that ended on `reply`.  Work abandoned short of a
-    /// reply is left as it lies, and the next prompt opens a turn after it.
+    /// Answer the next call without dispatching it to the shell.
+    pub(crate) fn answer_call(
+        &mut self,
+        shown: Record,
+        result: ToolResult,
+    ) -> Result<(), Uncommitted> {
+        assert!(
+            matches!(shown, Record::Display(_) | Record::Forensic(_)),
+            "a call's display must be Display or Forensic"
+        );
+        self.undispatched_call(&result.id, ContextOperation::AnswerCall)?;
+        self.record_line(NonEmpty {
+            first: shown,
+            rest: vec![Transcript::ToolResult(result).into()],
+        })
+        .map(drop)
+        .map_err(Uncommitted::from)
+    }
+
+    /// Record the owed answers and the cancellation or reply marker on one line.
     ///
     /// # Errors
-    /// A required record failed: the writer has failed and the session has ended.
+    /// The writer is unavailable, the evidence cannot be read, or the append fails.
+    /// # Panics
+    /// The context reports a dispatch with no pending call.
     pub fn quiesce(&mut self, reason: QuiesceReason) -> Result<(), Unavailable> {
-        for record in self.context.quiesce_records(reason) {
-            self.record_transcript(record)?;
+        self.check_available()?;
+        let mut pending = self.context.pending_calls();
+        let mut records = Vec::new();
+        if let Some(dispatch) = self.context.in_flight() {
+            let id = pending
+                .next()
+                .expect("a dispatch belongs to the front call");
+            let content =
+                self.interrupted_answer(dispatch, matches!(reason, QuiesceReason::Restarted))?;
+            records.extend(completion(
+                dispatch,
+                ToolResult {
+                    id: id.into(),
+                    content,
+                },
+                true,
+            ));
         }
-        // Only a cancellation earns its own breadcrumb; an abort's marker is
-        // the `ProviderError` already on disk.
-        if matches!(reason, QuiesceReason::Cancelled) {
-            self.seam.emit_or_end(Forensic::Cancelled);
+        let (engine, marker) = match reason {
+            QuiesceReason::Cancelled => (None, Some(Forensic::Cancelled.into())),
+            QuiesceReason::Replied
+                if self.context.is_awaiting_assistant() || !self.context.is_ready() =>
+            {
+                let reply = Transcript::AssistantMessage {
+                    turn: self.context.next_id(),
+                    message: ChatMessage::assistant(
+                        "[EXARCH // Deliberation ended: replied to parent.]",
+                    ),
+                    stop_reason: Some("replied".into()),
+                };
+                (None, Some(reply.into()))
+            }
+            QuiesceReason::Engine(text) => (Some(text), None),
+            QuiesceReason::Aborted | QuiesceReason::Replied | QuiesceReason::Restarted => {
+                (None, None)
+            }
+        };
+        let unrun = engine.as_deref().unwrap_or(UNRUN_TOOL_CALL);
+        records.extend(
+            pending
+                .map(|id| {
+                    Record::from(Transcript::ToolResult(ToolResult {
+                        id: id.into(),
+                        content: unrun.into(),
+                    }))
+                })
+                .chain(marker),
+        );
+        if let Some(line) = NonEmpty::collect(records) {
+            drop(self.record_line(line)?);
         }
         Ok(())
     }
@@ -663,6 +746,38 @@ impl AgentLog {
     }
 
     // ── Internal helpers ──────────────────────────────────────────────────
+
+    fn next_call(&self, id: &str, operation: ContextOperation) -> Result<(), Uncommitted> {
+        match self.context.pending_calls().next() {
+            Some(next) if next == id => Ok(()),
+            Some(next) => Err(Uncommitted::Refused(ContextFailure::NotNextCall {
+                next: next.into(),
+                got: id.into(),
+            })),
+            None => Err(Uncommitted::Refused(
+                self.context.mutation_failure(operation),
+            )),
+        }
+    }
+
+    fn undispatched_call(&self, id: &str, operation: ContextOperation) -> Result<(), Uncommitted> {
+        if self.context.in_flight().is_some() {
+            return Err(Uncommitted::Refused(
+                self.context.mutation_failure(operation),
+            ));
+        }
+        self.next_call(id, operation)
+    }
+
+    fn interrupted_answer(&self, dispatch: &Locus, restarted: bool) -> Result<String, Unavailable> {
+        let read = || {
+            let (_, _, mut commits) = self.seam.reader().since(Some(Cursor::before(dispatch)))?;
+            let line = commits.next().transpose()?;
+            check_dispatch(dispatch, line.as_ref())?;
+            in_flight_answer(commits, restarted)
+        };
+        read().map_err(|error| self.seam.fail(error))
+    }
 
     fn open_fresh(sessions_root: &OwnDir, session_id: AgentId) -> Result<Self, Error> {
         let name = session_id.to_string();
@@ -739,11 +854,16 @@ impl AgentLog {
             })
             .map_err(|failure| recording_error(&failure))?;
         if let Some(Inherited { turns, evictions }) = inherited {
-            let link = self
-                .emit_transcript(Transcript::Inherited { turns, evictions })
-                .map_err(|failure| recording_error(&failure))?;
+            let (locus, at_unix_ms, record) = self
+                .seam
+                .emit(Transcript::Inherited { turns, evictions })
+                .map_err(|failure| recording_error(&failure))?
+                .into_parts();
+            let Record::Transcript(link) = record else {
+                unreachable!("the emitter returns the record it appended")
+            };
             self.context
-                .step_transcript(link)
+                .step_transcript(Recorded::new(locus, at_unix_ms, link))
                 .map_err(|failure| match failure {
                     ContextStepFailure::ReadBack(cause) => {
                         Error::new(Reason::host(&ExarchFailure::Context(cause)))
@@ -760,24 +880,34 @@ impl AgentLog {
         Ok(folds)
     }
 
-    /// Emit a protocol fact and advance the fold on its witnessed result.
-    ///
-    /// # Errors
-    /// The writer failed and ended the session.
-    fn record_transcript(&mut self, p: Transcript) -> Result<(), Unavailable> {
-        let recorded = self.emit_transcript(p)?;
-        self.context.step_live(recorded).unwrap_or_else(|foreign| {
-            unreachable!("model fold refused a live record: {}", foreign.reason)
-        });
-        Ok(())
+    fn record_transcript(&mut self, record: Transcript) -> Result<(), Unavailable> {
+        self.record_line(NonEmpty::one(record.into())).map(drop)
     }
 
-    fn emit_transcript(&self, p: Transcript) -> Result<Recorded<Transcript>, Unavailable> {
-        let (locus, record) = self.seam.emit(p)?.into_parts();
-        let Record::Transcript(p) = record else {
-            unreachable!("the emitter returns the record it appended")
-        };
-        Ok(Recorded::new(locus, p))
+    fn record_line(&mut self, records: NonEmpty<Record>) -> Result<Commit, Unavailable> {
+        let commit = self.seam.commit(records)?;
+        for witness in commit.records().iter().filter_map(transcript_witness) {
+            self.context.step_live(witness).unwrap_or_else(|foreign| {
+                unreachable!("model fold refused a live record: {}", foreign.reason)
+            });
+        }
+        Ok(commit)
+    }
+}
+
+fn transcript_witness(record: &Recorded<Record>) -> Option<Recorded<Transcript>> {
+    let Record::Transcript(value) = record.value() else {
+        return None;
+    };
+    Some(record.with_value(value.clone()))
+}
+
+fn completion(dispatch: &Locus, result: ToolResult, failed: bool) -> NonEmpty<Record> {
+    let call = BlockId::new(Seq::new(dispatch.seq().commit(), 1));
+    let verdict = Verdict::of(&result.content, failed);
+    NonEmpty {
+        first: Transcript::ToolResult(result).into(),
+        rest: vec![Display::Verdict { call, verdict }.into()],
     }
 }
 

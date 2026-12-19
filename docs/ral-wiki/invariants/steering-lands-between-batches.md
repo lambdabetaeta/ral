@@ -8,8 +8,8 @@ A provider requires every tool call of an assistant message to be answered befor
 
 ## Where
 
-- `AgentLog::append_steering` refuses unless the context awaits the assistant (`exarch/src/record/session.rs`), which holds only once `append_tool_results` has closed the batch.
-- `answer` in `exarch/src/agent/deliberate.rs` appends the batch's results, returns on cancellation before draining, then takes arrivals in typed order through `AgentMailbox::drain`, which stops at the first rewrite command.
+- `AgentLog::append_steering` refuses unless the context awaits the assistant (`exarch/src/record/session.rs`), which holds after the final result of the batch.
+- `answer` in `exarch/src/agent/deliberate.rs` runs the batch, returns on loss, cancellation or reply before draining, then takes arrivals in typed order through `AgentMailbox::drain`, which stops at the first rewrite command.
 - Pinned by `a_read_queued_mid_exchange_runs_at_the_tool_boundary_ahead_of_the_next_step` (`exarch/src/agent/deliberate/tests.rs`) and `drain_takes_messages_batches_reads_and_wakeups_until_the_first_rewrite` (`exarch/src/bus/mailbox/tests/queue.rs`).
 
 ## See also

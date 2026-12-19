@@ -20,7 +20,7 @@ fn resumed_agent_adds_only_the_fresh_shell_note() {
     .unwrap();
     log.append_user("before the crash".into(), None, Voice::Human, None)
         .unwrap();
-    log.append_assistant(ChatMessage::assistant("saved answer"), vec![], None)
+    log.append_assistant(ChatMessage::assistant("saved answer"), None)
         .unwrap();
     let before = log.context().rendered();
     drop(log);

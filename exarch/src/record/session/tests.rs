@@ -20,20 +20,37 @@ fn fresh_root() -> AgentLog {
     AgentLog::for_test(AgentId::new(0), "model").expect("log").0
 }
 
-fn assistant_with_tool(id: &str) -> ChatMessage {
-    ChatMessage::assistant(vec![ContentPart::ToolCall(ToolCall {
+fn tool_call(id: &str) -> ContentPart {
+    ContentPart::ToolCall(ToolCall {
         call_id: id.into(),
         fn_name: "ral".into(),
         fn_arguments: serde_json::json!({"command": "pwd"}),
         thought_signatures: None,
-    })])
+    })
+}
+
+fn assistant_with_tool(id: &str) -> ChatMessage {
+    ChatMessage::assistant(vec![tool_call(id)])
 }
 
 fn complete_round(s: &mut AgentLog, user: &str, answer: &str) {
     s.append_user(user.into(), None, Voice::Human, None)
         .unwrap();
-    s.append_assistant(ChatMessage::assistant(answer), vec![], None)
+    s.append_assistant(ChatMessage::assistant(answer), None)
         .unwrap();
+}
+
+fn complete_tool(log: &mut AgentLog, id: &str, content: &str) {
+    log.begin_tool_call(id.into(), "pwd".into(), "test call".into())
+        .unwrap();
+    log.complete_tool_call(
+        ToolResult {
+            id: id.into(),
+            content: content.into(),
+        },
+        false,
+    )
+    .unwrap();
 }
 
 fn regex(pattern: &str) -> Regex {
@@ -65,6 +82,17 @@ fn record_path(log: &AgentLog) -> PathBuf {
 fn records(log: &AgentLog) -> Vec<Record> {
     crate::record::read_records(&record_path(log)).expect("record.jsonl round-trip")
 }
+
+fn commits(log: &AgentLog) -> Vec<Commit> {
+    log.record_emitter()
+        .reader()
+        .since(None)
+        .unwrap()
+        .2
+        .collect::<io::Result<_>>()
+        .unwrap()
+}
+
 /// Every id-bearing record opens a turn; everything else extends the last.
 /// Steering names the turn in hand, so it joins the assistant turn it
 /// answers rather than opening one.
@@ -78,16 +106,12 @@ fn turn_partition_joins_steering_and_opens_one_turn_per_id() {
     complete_round(&mut s, "prompt", "answer");
     s.append_user("tool prompt".into(), None, Voice::Human, None)
         .unwrap();
-    s.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
+    s.append_assistant(assistant_with_tool("call"), None)
         .unwrap();
-    s.append_tool_results(vec![ToolResult {
-        id: "call".into(),
-        content: "result".into(),
-    }])
-    .unwrap();
+    complete_tool(&mut s, "call", "result");
     s.append_steering("steer".into(), Voice::Human, None)
         .unwrap();
-    s.append_assistant(ChatMessage::assistant("finished"), vec![], None)
+    s.append_assistant(ChatMessage::assistant("finished"), None)
         .unwrap();
 
     assert_eq!(
@@ -266,7 +290,7 @@ fn a_transcript_read_answers_one_element_per_turn() {
         tuning: Tuning::default(),
         via: None,
     });
-    s.append_assistant(ChatMessage::assistant("first answer"), vec![], None)
+    s.append_assistant(ChatMessage::assistant("first answer"), None)
         .unwrap();
     complete_round(&mut s, "second prompt", "second answer");
 
@@ -456,12 +480,15 @@ fn a_clear_withdraws_every_turn_in_the_same_file() {
 
     s.append_user("work".into(), None, Voice::Human, None)
         .unwrap();
-    s.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
+    s.append_assistant(assistant_with_tool("call"), None)
         .unwrap();
-    assert_eq!(
-        s.clear().unwrap_err().to_string(),
-        "cannot clear while the session is waiting for 1 tool result"
-    );
+    assert!(matches!(
+        s.clear(),
+        Err(Uncommitted::Refused(ContextFailure::Mutation {
+            operation: ContextOperation::Clear,
+            state: crate::failure::ContextState::AwaitingToolResults { pending, dispatched: false },
+        })) if pending.to_u64() == 1
+    ));
 }
 
 /// A rewind landing just past an abandoned exchange leaves a withdrawn row
@@ -764,13 +791,9 @@ fn a_transcript_read_refuses_the_turn_being_written() {
     let mut s = fresh_root();
     s.append_user("work".into(), None, Voice::Human, None)
         .unwrap();
-    s.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
+    s.append_assistant(assistant_with_tool("call"), None)
         .unwrap();
-    s.append_tool_results(vec![ToolResult {
-        id: "call".into(),
-        content: "result".into(),
-    }])
-    .unwrap();
+    complete_tool(&mut s, "call", "result");
     assert_eq!(
         s.context().read_transcript(&[1, 2]).unwrap_err(),
         ContextFailure::CurrentlyWritten(2u64.into())
@@ -940,13 +963,9 @@ fn abandoned_work_keeps_its_tool_turns_in_context() {
     let mut s = fresh_root();
     s.append_user("run the tool".into(), None, Voice::Human, None)
         .unwrap();
-    s.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
+    s.append_assistant(assistant_with_tool("call"), None)
         .unwrap();
-    s.append_tool_results(vec![ToolResult {
-        id: "call".into(),
-        content: "result".into(),
-    }])
-    .unwrap();
+    complete_tool(&mut s, "call", "result");
     s.quiesce(QuiesceReason::Cancelled).unwrap();
     complete_round(&mut s, "next", "answer");
     assert_eq!(
@@ -971,7 +990,7 @@ fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
         let mut log = fresh_root();
         log.append_user("run".into(), None, Voice::Human, None)
             .unwrap();
-        log.append_assistant(assistant_with_tool("owed"), vec!["owed".into()], None)
+        log.append_assistant(assistant_with_tool("owed"), None)
             .unwrap();
         let before = serde_json::to_value(log.context().rendered()).unwrap();
         let prefix = records(&log);
@@ -1011,59 +1030,48 @@ fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
         let results: Vec<_> = records(&resumed)
             .into_iter()
             .filter_map(|record| match record {
-                Record::Transcript(Transcript::ToolResults { results }) => Some(results),
+                Record::Transcript(Transcript::ToolResult(result)) => Some(result),
                 _ => None,
             })
             .collect();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0][0].id, "owed");
+        assert_eq!(
+            results,
+            [ToolResult {
+                id: "owed".into(),
+                content: UNRUN_TOOL_CALL.into()
+            }]
+        );
         complete_round(&mut resumed, "next", "answer");
         assert!(resumed.context().is_ready());
     }
 }
 
 #[test]
-fn partial_quiesce_keeps_the_committed_result_without_fabricating_a_capstone() {
-    let pending = || {
-        let mut log = fresh_root();
-        log.append_user("run".into(), None, Voice::Human, None)
-            .unwrap();
-        log.append_assistant(assistant_with_tool("owed"), vec!["owed".into()], None)
-            .unwrap();
-        log
-    };
-    let mut control = pending();
-    let repairs = control.context().quiesce_records(QuiesceReason::Replied);
-    assert_eq!(repairs.len(), 2);
-    let before = fs::metadata(record_path(&control)).unwrap().len();
-    control.record_transcript(repairs[0].clone()).unwrap();
-    let first_bytes = fs::metadata(record_path(&control)).unwrap().len() - before;
+fn a_failed_capstone_keeps_the_committed_result() {
+    let mut log = fresh_root();
+    log.append_user("run".into(), None, Voice::Human, None)
+        .unwrap();
+    log.append_assistant(assistant_with_tool("reply"), None)
+        .unwrap();
+    complete_tool(&mut log, "reply", "done");
+    let before = serde_json::to_value(log.context().rendered()).unwrap();
+    let committed = records(&log);
 
-    let mut log = pending();
-    log.record_emitter()
-        .fail_after(usize::try_from(first_bytes).unwrap() + 11);
+    log.record_emitter().fail_after(11);
     log.quiesce(QuiesceReason::Replied).unwrap_err();
-    assert!(
-        log.context().is_ready(),
-        "the first repair really committed"
-    );
+    assert!(log.context().is_ready(), "the tool result committed");
     assert!(
         log.record_emitter().check_available().is_err(),
         "readiness is not availability"
     );
     assert_eq!(
         serde_json::to_value(log.context().rendered()).unwrap(),
-        serde_json::to_value(control.context().rendered()).unwrap()
+        before
     );
     assert!(
         log.append_user("must refuse".into(), None, Voice::Human, None)
             .is_err()
     );
-    let committed = records(&log);
-    assert!(matches!(
-        committed.last(),
-        Some(Record::Transcript(Transcript::ToolResults { .. }))
-    ));
     let resumed = AgentLog::reopen(
         log.sessions_root(),
         log.id(),
@@ -1090,7 +1098,7 @@ fn quiesce_answers_tool_calls_that_never_ran_and_nothing_else() {
     let mut s = fresh_root();
     s.append_user("run the tool".into(), None, Voice::Human, None)
         .unwrap();
-    s.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
+    s.append_assistant(assistant_with_tool("call"), None)
         .unwrap();
     assert!(
         !s.context().is_ready(),
@@ -1100,8 +1108,8 @@ fn quiesce_answers_tool_calls_that_never_ran_and_nothing_else() {
     assert!(s.context().is_ready());
     assert!(records(&s).iter().any(|record| matches!(
         record,
-        Record::Transcript(Transcript::ToolResults { results })
-            if results.iter().any(|result| result.id == "call")
+        Record::Transcript(Transcript::ToolResult(result))
+            if result.id == "call" && result.content == UNRUN_TOOL_CALL
     )));
     assert!(
         !records(&s).iter().any(|record| matches!(
@@ -1123,13 +1131,9 @@ fn a_reply_keeps_its_capstone_and_stays_visible() {
     let mut s = fresh_root();
     s.append_user("do the work".into(), None, Voice::Human, None)
         .unwrap();
-    s.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
+    s.append_assistant(assistant_with_tool("call"), None)
         .unwrap();
-    s.append_tool_results(vec![ToolResult {
-        id: "call".into(),
-        content: "done".into(),
-    }])
-    .unwrap();
+    complete_tool(&mut s, "call", "done");
     s.quiesce(QuiesceReason::Replied).unwrap();
     complete_round(&mut s, "follow-up", "answer");
     assert!(
@@ -1260,7 +1264,7 @@ fn resume_quiesces_a_torn_turn_after_reopening_append_mode() {
     .0;
     live.append_user("run the tool".into(), None, Voice::Human, None)
         .unwrap();
-    live.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
+    live.append_assistant(assistant_with_tool("call"), None)
         .unwrap();
     drop(live);
 
@@ -1279,7 +1283,7 @@ fn resume_quiesces_a_torn_turn_after_reopening_append_mode() {
     assert!(
         recorded
             .iter()
-            .any(|record| matches!(record, Record::Transcript(Transcript::ToolResults { .. })))
+            .any(|record| matches!(record, Record::Transcript(Transcript::ToolResult(_))))
     );
     resumed
         .append_user("continue".into(), None, Voice::Human, None)
@@ -1394,7 +1398,6 @@ fn resume_refuses_foreign_protocol_data_without_mutating_the_file() {
     let foreign = Record::Transcript(Transcript::AssistantMessage {
         turn: 1,
         message: ChatMessage::user("wrong role"),
-        pending_tool_ids: Vec::new(),
         stop_reason: None,
     });
     let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
@@ -1565,7 +1568,7 @@ fn resume_refuses_an_interior_tool_answer_lost_from_disk() {
     .0;
     live.append_user("first".into(), None, Voice::Human, None)
         .unwrap();
-    live.append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
+    live.append_assistant(assistant_with_tool("call"), None)
         .unwrap();
     live.quiesce(QuiesceReason::Aborted).unwrap();
     complete_round(&mut live, "second", "answer");
@@ -1580,7 +1583,7 @@ fn resume_refuses_an_interior_tool_answer_lost_from_disk() {
             .1;
         if records
             .iter()
-            .any(|record| matches!(record, Record::Transcript(Transcript::ToolResults { .. })))
+            .any(|record| matches!(record, Record::Transcript(Transcript::ToolResult(_))))
         {
             continue;
         }
@@ -1794,7 +1797,7 @@ fn a_seed_cut_never_owes_a_tool_result() {
         .append_user("two".into(), None, Voice::Human, None)
         .unwrap();
     parent
-        .append_assistant(assistant_with_tool("call-1"), vec!["call-1".into()], None)
+        .append_assistant(assistant_with_tool("call-1"), None)
         .unwrap();
     parent
         .evict(span(1, 2), None, EditAuthority::Model)
@@ -1826,7 +1829,7 @@ fn a_seed_cut_never_owes_a_tool_result_with_no_edit() {
         .append_user("two".into(), None, Voice::Human, None)
         .unwrap();
     parent
-        .append_assistant(assistant_with_tool("call-1"), vec!["call-1".into()], None)
+        .append_assistant(assistant_with_tool("call-1"), None)
         .unwrap();
 
     let child = mnemon(&parent, AgentId::new(1));
@@ -1870,7 +1873,7 @@ fn a_seeded_turn_reads_back_from_its_origin() {
         .append_user("two".into(), None, Voice::Human, None)
         .unwrap();
     parent
-        .append_assistant(assistant_with_tool("call-1"), vec!["call-1".into()], None)
+        .append_assistant(assistant_with_tool("call-1"), None)
         .unwrap();
 
     let mut child = mnemon(&parent, AgentId::new(1));
@@ -2003,16 +2006,11 @@ fn turns_split_across_a_fork_read_back_out_of_both_files() {
         .append_user("work on the parser".into(), None, Voice::Human, None)
         .unwrap();
     parent
-        .append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
+        .append_assistant(assistant_with_tool("call"), None)
         .unwrap();
+    complete_tool(&mut parent, "call", "result");
     parent
-        .append_tool_results(vec![ToolResult {
-            id: "call".into(),
-            content: "result".into(),
-        }])
-        .unwrap();
-    parent
-        .append_assistant(ChatMessage::assistant("done"), vec![], None)
+        .append_assistant(ChatMessage::assistant("done"), None)
         .unwrap();
     parent
         .evict(span(2, 2), None, EditAuthority::Harness)
@@ -2515,6 +2513,7 @@ fn an_unnarrowed_grep_passes_over_an_unreadable_file() {
 }
 
 mod acceptance;
+mod dispatch;
 
 /// A resume records the prompt only when it differs from the one held.
 #[test]
@@ -2611,7 +2610,7 @@ fn a_forks_resident_rows_are_read_through_their_pointers() {
         .append_user("two".into(), None, Voice::Human, None)
         .unwrap();
     parent
-        .append_assistant(assistant_with_tool("call"), vec!["call".into()], None)
+        .append_assistant(assistant_with_tool("call"), None)
         .unwrap();
 
     let child = mnemon(&parent, AgentId::new(1));
@@ -2713,53 +2712,93 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
     );
     log.append_user("question".into(), None, Voice::Human, None)
         .unwrap();
+    let writer = log.record_emitter();
+    let bytes = log.dir().read(RECORD).unwrap();
+    let syncs = writer.sync_count();
     assert!(matches!(
-        log.append_assistant(ChatMessage::user("wrong role"), Vec::new(), None),
+        log.append_assistant(ChatMessage::user("wrong role"), None),
         Err(Uncommitted::Refused(ContextFailure::AssistantRole(
             ProviderMessageRole::User
         )))
     ));
-    let ids = vec!["a".into(), "b".into()];
-    for (results, expected) in [
+    let reply =
+        |ids: [&str; 2]| ChatMessage::assistant(ids.into_iter().map(tool_call).collect::<Vec<_>>());
+    for (ids, expected) in [
+        (["a", ""], ContextFailure::EmptyCallId),
+        (["a", "a"], ContextFailure::RepeatedCallId("a".into())),
+    ] {
+        assert!(
+            matches!(log.append_assistant(reply(ids), None), Err(Uncommitted::Refused(cause)) if cause == expected)
+        );
+    }
+    assert_eq!(log.dir().read(RECORD).unwrap(), bytes);
+    assert_eq!(writer.sync_count(), syncs);
+    assert_eq!(log.context().pending_calls().count(), 0);
+    log.append_assistant(reply(["a", "b"]), None).unwrap();
+    let result = |id: &str| ToolResult {
+        id: id.into(),
+        content: String::new(),
+    };
+    let bytes = log.dir().read(RECORD).unwrap();
+    let shown = || {
+        Forensic::Error {
+            text: "not a shell call".into(),
+        }
+        .into()
+    };
+    assert!(
+        matches!(log.complete_tool_call(result("a"), false), Err(Uncommitted::Refused(ContextFailure::Mutation {
+        operation: ContextOperation::CompleteCall,
+        state: ContextState::AwaitingToolResults { pending, dispatched: false },
+    })) if pending.to_u64() == 2)
+    );
+    for refused in [
+        log.begin_tool_call("b".into(), "pwd".into(), "working".into()),
+        log.answer_call(shown(), result("b")),
+    ] {
+        assert!(
+            matches!(refused, Err(Uncommitted::Refused(ContextFailure::NotNextCall { next, got })) if next == "a" && got == "b")
+        );
+    }
+    assert_eq!(log.dir().read(RECORD).unwrap(), bytes);
+    assert_eq!(writer.sync_count(), syncs);
+    assert_eq!(
+        log.context().pending_calls().collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert!(log.context().in_flight().is_none());
+
+    log.begin_tool_call("a".into(), "pwd".into(), "working".into())
+        .unwrap();
+    let bytes = log.dir().read(RECORD).unwrap();
+    let dispatch = log.context().in_flight().unwrap().clone();
+    for (operation, refused) in [
         (
-            vec![ToolResult {
-                id: "a".into(),
-                content: String::new(),
-            }],
-            ContextFailure::ToolResultCount {
-                expected: 2usize.into(),
-                got: 1usize.into(),
-            },
+            ContextOperation::DispatchCall,
+            log.begin_tool_call("a".into(), "pwd".into(), "working".into()),
         ),
         (
-            vec![
-                ToolResult {
-                    id: "a".into(),
-                    content: String::new(),
-                },
-                ToolResult {
-                    id: "c".into(),
-                    content: String::new(),
-                },
-            ],
-            ContextFailure::UnknownToolResult("c".into()),
-        ),
-        (
-            vec![
-                ToolResult {
-                    id: "a".into(),
-                    content: String::new(),
-                },
-                ToolResult {
-                    id: "a".into(),
-                    content: String::new(),
-                },
-            ],
-            ContextFailure::DuplicateToolResult("a".into()),
+            ContextOperation::AnswerCall,
+            log.answer_call(shown(), result("a")),
         ),
     ] {
-        assert_eq!(validate_result_ids(&ids, &results), Err(expected));
+        assert!(
+            matches!(refused, Err(Uncommitted::Refused(ContextFailure::Mutation {
+            operation: got,
+            state: ContextState::AwaitingToolResults { pending, dispatched: true },
+        })) if got == operation && pending.to_u64() == 2)
+        );
     }
+    assert!(
+        matches!(log.complete_tool_call(result("b"), false), Err(Uncommitted::Refused(ContextFailure::NotNextCall { next, got })) if next == "a" && got == "b")
+    );
+    assert_eq!(log.dir().read(RECORD).unwrap(), bytes);
+    assert_eq!(writer.sync_count(), syncs + 1);
+    assert_eq!(
+        log.context().pending_calls().collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert_eq!(log.context().in_flight(), Some(&dispatch));
 }
 
 #[test]

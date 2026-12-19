@@ -190,7 +190,6 @@ exarch-pins `set [key: "goal", body: `text [spans: [[text: "keep this pin"]]]]"#
                         fn_arguments: serde_json::json!({"command": "pwd"}),
                         thought_signatures: None,
                     })]),
-                    vec!["pending".into()],
                     None,
                 )
                 .unwrap();

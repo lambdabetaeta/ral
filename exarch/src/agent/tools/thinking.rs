@@ -4,9 +4,7 @@
 
 use super::{input_error, required_str};
 use crate::agent::Agent;
-use crate::bus::Emitter;
-use crate::record::Display;
-use crate::record::ToolResult;
+use crate::record::{Display, Forensic, ToolResult, Uncommitted};
 use serde_json::Value;
 
 const ACK: &str = "relayed";
@@ -19,25 +17,24 @@ fn thought(input: &Value) -> Result<&str, String> {
     Ok(text)
 }
 
-/// Recorded on the deliberation lane, so a thought wears the `∴` rail and the
-/// drained ink the provider's own reasoning does.  Newline-terminated: the
-/// fold grows one thinking block by every thinking record that follows, so the
-/// next stretch would otherwise join mid-line.
-pub(crate) fn dispatch(id: String, input: &Value, session: &Agent, _emit: &Emitter) -> ToolResult {
-    let content = match thought(input) {
-        Ok(text) => {
-            let recorder = session.recorder();
-            let text = format!("{}\n", text.trim_end());
-            recorder.emit_or_end(Display::Thinking { text });
-            ACK.to_string()
-        }
+pub(super) fn dispatch(id: String, input: &Value, session: &mut Agent) -> Result<(), Uncommitted> {
+    let (shown, content) = match thought(input) {
+        Ok(text) => (
+            Display::Thinking {
+                text: format!("{}\n", text.trim_end()),
+            }
+            .into(),
+            ACK.to_string(),
+        ),
         Err(reason) => {
-            let msg = input_error(&reason);
-            session.note_error(&msg);
-            msg
+            let text = input_error(&reason);
+            (Forensic::Error { text: text.clone() }.into(), text)
         }
     };
-    ToolResult { id, content }
+    session
+        .body
+        .log
+        .answer_call(shown, ToolResult { id, content })
 }
 
 #[cfg(test)]

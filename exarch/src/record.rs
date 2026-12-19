@@ -17,6 +17,7 @@
 pub(crate) mod context;
 mod control;
 pub mod fault;
+mod inflight;
 pub(crate) mod json;
 mod log;
 mod mail;
@@ -393,16 +394,18 @@ pub enum Transcript {
         /// rendered from its own record, so the link carries nothing rendered.
         evictions: Vec<context::Eviction>,
     },
+    /// The message's tool-call parts are the calls owed answers.
     AssistantMessage {
         /// This turn's id, minted by the log.
         turn: u64,
         message: ChatMessage,
-        pending_tool_ids: Vec<String>,
         stop_reason: Option<String>,
     },
-    ToolResults {
-        results: Vec<ToolResult>,
+    /// The call about to enter `run_shell`.
+    ToolDispatched {
+        id: String,
     },
+    ToolResult(ToolResult),
     /// An eviction as the table keeps it: the span it stands for, and its note.
     Evicted(context::Eviction),
     /// `/rewind`: turn `anchor` and every turn after it are withdrawn.
@@ -524,7 +527,7 @@ pub enum Display {
         payload: String,
         failed: bool,
     },
-    /// What a call's result told it; the text itself is `Transcript::ToolResults`'.
+    /// What a call's result told it; the text is in [`Transcript::ToolResult`].
     Verdict {
         call: BlockId,
         verdict: Verdict,
@@ -576,7 +579,6 @@ pub enum Forensic {
     /// `/close`: the session is over for good, and a resume skips it.
     /// [`Self::SessionEnded`] is written on every drop and says no such thing.
     SessionClosed,
-    #[serde(rename = "engine_severed")]
     EngineDisconnected {
         #[serde(with = "ral_core::data::datum::as_datum")]
         cause: ral_core::carrier::Disconnect,
@@ -748,16 +750,14 @@ impl EditAuthority {
 /// Why the work in hand is ending with no real assistant reply: decides whether it
 /// is owed a capstone, and whether it earns a `Forensic::Cancelled`
 /// breadcrumb.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum QuiesceReason {
     Cancelled,
-    /// A surfaced error — transport failure, exhausted retry budget — before
-    /// the assistant replied.
     Aborted,
-    /// A sub-agent called `reply`: that round-trip never asked for a closing
-    /// assistant message, so the machine sits awaiting one on purpose, not in
-    /// error.
+    /// A sub-agent replied without a closing assistant message.
     Replied,
+    Restarted,
+    Engine(String),
 }
 
 /// Who took a turn: a prompt (or an import's opening) is the user's; the
@@ -841,6 +841,14 @@ impl Cursor {
     /// The head of the log, before its first commit.
     pub fn start() -> Self {
         Self { commit: 0, end: 0 }
+    }
+
+    /// The cursor from which the line containing `locus` is read first.
+    pub fn before(locus: &Locus) -> Self {
+        Self {
+            commit: locus.seq.commit() - 1,
+            end: locus.bytes.start,
+        }
     }
 
     /// The number the log's next commit carries.
@@ -941,12 +949,18 @@ pub struct Commit(NonEmpty<Recorded<Record>>);
 impl Commit {
     #[cfg(test)]
     pub(crate) fn placeholder(number: u64, records: NonEmpty<Record>) -> Self {
-        Self::new(number, 0..0, Sum::of(&[]), records)
+        Self::new(number, 0..0, Sum::of(&[]), 0, records)
     }
 
     /// The records of line `number`, which spans `bytes` and is sealed by `sum`:
     /// the one place a [`Locus`] is minted.
-    fn new(number: u64, bytes: Range<u64>, sum: Sum, records: NonEmpty<Record>) -> Self {
+    fn new(
+        number: u64,
+        bytes: Range<u64>,
+        sum: Sum,
+        at_unix_ms: u64,
+        records: NonEmpty<Record>,
+    ) -> Self {
         let locus = |index| Locus {
             seq: Seq::new(number, index),
             bytes: bytes.clone(),
@@ -954,10 +968,10 @@ impl Commit {
         };
         let NonEmpty { first, rest } = records;
         Self(NonEmpty {
-            first: Recorded::new(locus(0), first),
+            first: Recorded::new(locus(0), at_unix_ms, first),
             rest: (1..)
                 .zip(rest)
-                .map(|(index, record)| Recorded::new(locus(index), record))
+                .map(|(index, record)| Recorded::new(locus(index), at_unix_ms, record))
                 .collect(),
         })
     }
@@ -969,6 +983,9 @@ impl Commit {
     /// Its line's bytes, terminator included.
     pub fn bytes(&self) -> Range<u64> {
         self.0.first.locus().bytes()
+    }
+    pub fn at_unix_ms(&self) -> u64 {
+        self.0.first.at_unix_ms()
     }
     pub fn records(&self) -> &NonEmpty<Recorded<Record>> {
         &self.0
@@ -984,34 +1001,46 @@ impl Commit {
     }
 }
 
-/// A record witnessed by the seam: its [`Locus`] beside the value `emit` was
-/// given.
-///
-/// Its locus comes from a [`Commit`], where a line is appended or read back,
-/// or from a [`Pointer`] the transcript reader follows.
+/// A record witnessed by the seam: its [`Locus`], commit time, and value.
 #[derive(Debug, Clone)]
 #[must_use]
-pub struct Recorded<R>(Locus, R);
+pub struct Recorded<R> {
+    locus: Locus,
+    at_unix_ms: u64,
+    value: R,
+}
 
 impl<R> Recorded<R> {
-    pub(crate) fn new(locus: Locus, value: R) -> Self {
-        Self(locus, value)
+    pub(crate) fn new(locus: Locus, at_unix_ms: u64, value: R) -> Self {
+        Self {
+            locus,
+            at_unix_ms,
+            value,
+        }
     }
 
     pub fn locus(&self) -> &Locus {
-        &self.0
+        &self.locus
+    }
+
+    pub fn at_unix_ms(&self) -> u64 {
+        self.at_unix_ms
+    }
+
+    fn with_value<T>(&self, value: T) -> Recorded<T> {
+        Recorded::new(self.locus.clone(), self.at_unix_ms, value)
     }
 
     pub fn value(&self) -> &R {
-        &self.1
+        &self.value
     }
 
     pub fn into_value(self) -> R {
-        self.1
+        self.value
     }
 
-    pub fn into_parts(self) -> (Locus, R) {
-        (self.0, self.1)
+    pub fn into_parts(self) -> (Locus, u64, R) {
+        (self.locus, self.at_unix_ms, self.value)
     }
 }
 

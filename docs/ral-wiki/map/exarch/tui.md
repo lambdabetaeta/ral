@@ -1,5 +1,5 @@
 ---
-generated_at_commit: b1339c083
+generated_at_commit: dbb9e994d13b56b9476a77a1a14a493f7db25245
 generated_at_date: 2026-12-19
 covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 ---

@@ -124,6 +124,39 @@ fn a_commit_of_several_records_round_trips() {
 }
 
 #[test]
+fn replay_and_locus_reads_keep_the_sealed_time_even_when_it_decreases() {
+    let dir = temp_dir("sealed-time");
+    let path = dir.path().join(RECORD);
+    let lines = [(u64::MAX, several()), (42, NonEmpty::one(error("delta")))];
+    let bytes: Vec<_> = lines
+        .iter()
+        .flat_map(|(at, records)| terminated(seal(*at, records).unwrap().1))
+        .collect();
+    std::fs::write(&path, bytes).unwrap();
+
+    let records = read(&path)
+        .unwrap()
+        .collect::<io::Result<Vec<_>>>()
+        .unwrap();
+    let mut reader = LocusReader::new(File::open(&path).unwrap());
+    assert_eq!(records.len(), 4);
+    for (recorded, (seq, at, expected)) in records.into_iter().zip([
+        (Seq::new(1, 0), u64::MAX, "alpha"),
+        (Seq::new(1, 1), u64::MAX, "bravo"),
+        (Seq::new(1, 2), u64::MAX, "charlie"),
+        (Seq::new(2, 0), 42, "delta"),
+    ]) {
+        let (locus, stamp, value) = recorded.into_parts();
+        assert_eq!(locus.seq(), seq);
+        assert_eq!(stamp, at);
+        assert!(matches!(value, Record::Forensic(Forensic::Error { text }) if text == expected));
+        let located = reader.record(&locus).unwrap();
+        assert_eq!(located.locus(), &locus);
+        assert_eq!(located.at_unix_ms(), at);
+    }
+}
+
+#[test]
 fn a_large_observation_replays_exactly_from_compact_bytes() {
     use ral_core::data::datum::Datum as _;
     use ral_core::fact::{AuditIo, Command, CommandOrigin, Observation, Observed};
@@ -186,10 +219,9 @@ fn a_deeply_nested_record_round_trips() {
             .collect::<io::Result<Vec<_>>>()
             .unwrap();
         let mut reader = LocusReader::new(File::open(&path).unwrap());
-        let _record = reader.record(commit.records().first.locus()).unwrap();
-        let line = reader.line.take().unwrap();
+        let recorded = reader.record(commit.records().first.locus()).unwrap();
         let replied = deep_list(DEPTH);
-        for record in [back[0].value(), line.records().first.value()] {
+        for record in [back[0].value(), recorded.value()] {
             assert!(matches!(
                 record,
                 Record::Control(Control::Status { status: ChildStatus::Replied(got) }) if *got == replied
@@ -447,7 +479,7 @@ fn a_reader_reads_each_record_of_each_commit_and_refuses_a_stale_locus() {
     for (recorded, expected) in loci.zip(["alpha", "bravo", "charlie", "delta", "charlie", "bravo"])
     {
         assert!(
-            matches!(reader.record(recorded.locus()).unwrap(), Record::Forensic(Forensic::Error { text }) if text == expected)
+            matches!(reader.record(recorded.locus()).unwrap().value(), Record::Forensic(Forensic::Error { text }) if text == expected)
         );
     }
     let beyond = Locus {
@@ -606,8 +638,8 @@ fn log_checksum_uses_original_commit_ranges_not_raw_reencoding() {
     let line = unseal(&bytes).unwrap();
     assert_eq!(line.body().source(), body);
     assert_eq!(line.sum, Sum::of(body));
-    let records = records_of(line.body()).unwrap();
-    let raw = crate::record::json::RawBody::from_records(u64::MAX, &records).unwrap();
+    let (at_unix_ms, records) = records_of(line.body()).unwrap();
+    let raw = crate::record::json::RawBody::from_records(at_unix_ms, &records).unwrap();
     let normalized = raw.encode(ral_core::data::json::JsonFormat::Compact);
     assert_ne!(normalized, body);
     assert_ne!(Sum::of(&normalized), line.sum);

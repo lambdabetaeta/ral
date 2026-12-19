@@ -12,7 +12,6 @@ use futures_util::StreamExt;
 use genai::adapter::AdapterKind;
 use genai::chat::{
     ChatFrameSink, ChatMessage, ChatStreamEvent, FrameCtx, RawFrameRef, StopReason, StreamEnd,
-    ToolCall,
 };
 use ral_core::process::Scope;
 use ral_core::sync::LockExt;
@@ -22,7 +21,6 @@ use std::sync::{Arc, Mutex};
 /// One streamed assistant response.
 pub struct StepOut {
     pub assistant_message: ChatMessage,
-    pub tool_calls: Vec<ToolCall>,
     pub usage: Usage,
     pub stop_reason: Option<StopReason>,
     pub cut_short: Option<CutShort>,
@@ -220,14 +218,12 @@ fn step_out_from_end(
         || Usage::unreported(metered),
         |raw| usage_from(model, raw, metered, adapter),
     );
-    let stop_reason = end.captured_stop_reason.clone();
-    let content = end.captured_content.clone().unwrap_or_default();
+    let stop_reason = end.captured_stop_reason;
+    let content = end.captured_content.unwrap_or_default();
     let reasoning = end
         .captured_reasoning_content
-        .clone()
         .filter(|_| !content.contains_reasoning_content());
-    let response_id = end.captured_response_id.clone();
-    let tool_calls = end.captured_into_tool_calls().unwrap_or_default();
+    let response_id = end.captured_response_id;
     let cut_short = match &stop_reason {
         Some(StopReason::MaxTokens(raw)) => Some(CutShort::OutputCap {
             stop_reason: raw.clone(),
@@ -236,7 +232,6 @@ fn step_out_from_end(
     };
     StepOut {
         assistant_message: ChatMessage::assistant(content).with_reasoning_content(reasoning),
-        tool_calls,
         usage,
         stop_reason,
         cut_short,
@@ -258,7 +253,6 @@ fn stalled_step_out(
     StepOut {
         assistant_message: ChatMessage::assistant(streamed.to_string())
             .with_reasoning_content(reasoning),
-        tool_calls: Vec::new(),
         usage: Usage::unreported(metered),
         stop_reason: None,
         cut_short: Some(CutShort::Stalled(cause.clone())),
@@ -270,7 +264,7 @@ fn stalled_step_out(
 mod tests {
     use super::*;
     use genai::ModelIden;
-    use genai::chat::{ContentPart, MessageContent};
+    use genai::chat::{ContentPart, MessageContent, ToolCall};
     use reqwest::StatusCode;
     use reqwest::header::HeaderMap;
 
@@ -459,8 +453,8 @@ mod tests {
         };
         let out = step_out_from_end("m", end, Served::default(), true, AdapterKind::Anthropic);
         assert!(matches!(out.cut_short, Some(CutShort::OutputCap { .. })));
-        assert_eq!(out.tool_calls.len(), 1);
-        assert_eq!(out.tool_calls[0].fn_name, "ral");
+        let calls = out.assistant_message.content.tool_calls();
+        assert!(matches!(calls.as_slice(), [call] if call.fn_name == "ral"));
     }
 
     #[test]
@@ -485,7 +479,7 @@ mod tests {
             "the classified cause must ride the stall whole, got {:?}",
             step.cut_short
         );
-        assert!(step.tool_calls.is_empty());
+        assert!(step.assistant_message.content.tool_calls().is_empty());
         assert!(step.stop_reason.is_none());
         assert_eq!(
             step.assistant_message.content.first_text(),

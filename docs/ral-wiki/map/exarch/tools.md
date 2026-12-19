@@ -1,5 +1,5 @@
 ---
-generated_at_commit: b1339c083
+generated_at_commit: dbb9e994d13b56b9476a77a1a14a493f7db25245
 generated_at_date: 2026-12-19
 covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/agent/spawn.rs, exarch/src/agent/spawn/, exarch/src/agent/enquiry.rs, exarch/src/agent/enquiry/]
 ---
@@ -9,11 +9,11 @@ covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/ag
 **`ral` is exarch's one provider tool, with `thinking` beside it under a hidden flag; `provider/tools.rs` advertises, `agent/tools.rs` dispatches and `agent/spawn.rs` launches.** Every other harness affordance is a ral builtin reached by writing ral inside `ral` ([[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]], [[map/exarch/builtins|builtins]]).
 
 - `provider/tools.rs`: `ToolSpec` (name, description, schema function) with the statics `RAL` and `THINKING`; `RAL_TOOL` names the tool every agent is offered. `Toolset` is a `Copy` slice of specs: `Toolset::offered(thinking)` is `ral`, plus `thinking` when asked, and `Toolset::default()` is empty (`--chat`). Also `CALL_TIMEOUT_SECS` (60), the default of `ral`'s optional `timeout_secs`, and `DESCRIPTION_MAX`.
-- `agent/tools.rs`: `dispatch` matches a name to its module and answers `None` for any other; `required_str` and `input_error` word every malformed input the same way.
-- `agent/tools/ral.rs`: the `ral` call. Its input is a required `command` and a required one-line `description`; `timeout_secs` is optional. It evaluates through `Agent::ral` and [[map/exarch/shell-eval|run_shell]], and emits a `Display::ToolCall` and a `Display::Verdict` addressed by the call's `BlockId` ([[map/exarch/tui|tui]] draws them).
+- `agent/tools.rs`: `dispatch` matches an offered name to its module and answers unknown for any other; `required_str` and `input_error` word every malformed input the same way.
+- `agent/tools/ral.rs`: the `ral` call. Its input is a required `command` and a required one-line `description`; `timeout_secs` is optional. It evaluates through `Agent::ral` and [[map/exarch/shell-eval|run_shell]], using `AgentLog` to record dispatch and completion ([[internals/agent-lifecycle|agent-lifecycle]]).
 - `agent/tools/thinking.rs`: offered only under `--thinking-tool`; records its one field, `thought`, as a `Display::Thinking` and answers `relayed`.
 - `agent/spawn.rs`: `Agent::launch` gives one agent its own joined thread, and `human_child` births the human's `/new` and `/branch` children through `Agent::born`, each engine booted at the launch's location. The `` exarch-agents `start `` enquiry asks the location for a child engine (`enquiry/agents.rs`) and launches helpers through the same `launch` ([[design/agents|agents]], [[map/exarch/agent|agent]]).
-- **The advertised toolset is the dispatched set.** The fleet's `Launch` carries one `Toolset`; the provider request puts `Toolset::wire()` on the wire and `Agent::invoke` asks `Toolset::contains` before it dispatches, so an unadvertised name is answered `unknown tool` and noted. Pinned by `an_unoffered_tool_is_answered_as_unknown_and_noted` (`agent/deliberate/tests/unoffered.rs`).
+- **The advertised toolset is the dispatched set.** The fleet's `Launch` carries one `Toolset`; the provider request puts `Toolset::wire()` on the wire and `dispatch` asks `Toolset::contains` before invoking a tool, so an unadvertised name is answered `unknown tool` and noted. Pinned by `an_unoffered_tool_is_answered_as_unknown_and_noted` (`agent/deliberate/tests/unoffered.rs`).
 
 ## Enquiry handling
 

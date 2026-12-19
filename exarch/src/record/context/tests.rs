@@ -3,9 +3,11 @@ use super::table::holder;
 use super::*;
 use crate::failure::{ContextFailure, WithdrawalEvidence};
 use crate::record::{
-    AgentId, AgentLog, GrepHit, Inherited, RECORD, Seq, ToolResult, Voice, fixture_dir,
+    AgentId, AgentLog, Forensic, GrepHit, Inherited, Opening, RECORD, Selected, Seq, Sum,
+    ToolResult, Uncommitted, Voice, fixture_dir,
 };
 use regex::Regex;
+use std::io::Write as _;
 
 /// A turn in the context. Its records are elided: every fold under test
 /// here reads `bytes`, never the material.
@@ -34,13 +36,16 @@ fn material_here(id: u64, role: Role, bytes: usize) -> Turn {
         Role::Assistant => Transcript::AssistantMessage {
             turn: id,
             message: ChatMessage::assistant("material"),
-            pending_tool_ids: Vec::new(),
             stop_reason: None,
         },
     };
     Turn {
         body: Body::Here {
-            records: vec![Recorded::new(Locus::placeholder(Seq::new(id, 0)), record)],
+            records: vec![Recorded::new(
+                Locus::placeholder(Seq::new(id, 0)),
+                0,
+                record,
+            )],
             origin: None,
         },
         ..here(id, role, "", bytes)
@@ -98,7 +103,7 @@ fn under(from: u64, to: u64) -> Location {
 fn step(context: &mut Context, protocol: Transcript) -> Result<(), Refusal> {
     let seq = Seq::new(context.log_len() as u64 + 1, 0);
     context
-        .step_transcript(Recorded::new(Locus::placeholder(seq), protocol))
+        .step_transcript(Recorded::new(Locus::placeholder(seq), 0, protocol))
         .map_err(Refusal::from)
 }
 
@@ -128,7 +133,6 @@ fn reply(context: &mut Context, text: &str) {
         Transcript::AssistantMessage {
             turn,
             message: ChatMessage::assistant(text),
-            pending_tool_ids: Vec::new(),
             stop_reason: None,
         },
     )
@@ -143,19 +147,18 @@ fn call(context: &mut Context, result: &str) {
         Transcript::AssistantMessage {
             turn,
             message: called(None),
-            pending_tool_ids: vec!["t1".into()],
             stop_reason: None,
         },
     )
     .expect("a call where a reply is awaited");
+    step(context, Transcript::ToolDispatched { id: "t1".into() })
+        .expect("the first call can be dispatched");
     step(
         context,
-        Transcript::ToolResults {
-            results: vec![ToolResult {
-                id: "t1".into(),
-                content: result.into(),
-            }],
-        },
+        Transcript::ToolResult(ToolResult {
+            id: "t1".into(),
+            content: result.into(),
+        }),
     )
     .expect("the result the call awaits");
 }
@@ -184,7 +187,7 @@ fn rounds(log: &mut AgentLog, n: u64) {
     for k in 1..=n {
         log.append_user(format!("prompt {k}"), None, Voice::Human, None)
             .unwrap();
-        log.append_assistant(ChatMessage::assistant(format!("reply {k}")), vec![], None)
+        log.append_assistant(ChatMessage::assistant(format!("reply {k}")), None)
             .unwrap();
     }
 }
@@ -262,6 +265,387 @@ fn called(desc: Option<&str>) -> ChatMessage {
         fn_arguments: args,
         thought_signatures: None,
     })])
+}
+
+const BATCH: [&str; 3] = ["a", "c", "b"];
+
+fn batch(ids: &[&str]) -> ChatMessage {
+    ChatMessage::assistant(
+        ids.iter()
+            .map(|&id| {
+                ContentPart::ToolCall(crate::provider::ToolCall {
+                    call_id: id.into(),
+                    fn_name: "ral".into(),
+                    fn_arguments: serde_json::json!({"command": "pwd", "description": "locate"}),
+                    thought_signatures: None,
+                })
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn batch_turn(ids: &[&str]) -> Transcript {
+    Transcript::AssistantMessage {
+        turn: 2,
+        message: batch(ids),
+        stop_reason: None,
+    }
+}
+
+fn dispatched(id: &str) -> Transcript {
+    Transcript::ToolDispatched { id: id.into() }
+}
+
+fn result(id: &str) -> ToolResult {
+    ToolResult {
+        id: id.into(),
+        content: format!("result for {id}"),
+    }
+}
+
+#[test]
+fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
+    let mut log = log();
+    log.append_user("where?".into(), None, Voice::Human, None)
+        .unwrap();
+    let turn = log.context().next_id();
+    log.append_assistant(batch(&BATCH), None).unwrap();
+    let emitter = log.record_emitter();
+    let sessions = log.sessions_root().clone();
+    let id = log.id();
+    let assert_replay = |live: &Context| {
+        let (back, _) = resume(&sessions, id).unwrap();
+        assert_eq!(back.state, live.state);
+        assert_eq!(wire(&back), wire(live));
+        assert_eq!(back.transcript_index(), live.transcript_index());
+    };
+    let before_dispatch = wire(log.context());
+    let rows = log.context().transcript_index();
+    assert_eq!(log.context().pending_calls().collect::<Vec<_>>(), BATCH);
+    assert_eq!(log.context().in_flight(), None);
+
+    log.begin_tool_call("a".into(), "pwd".into(), "locate".into())
+        .unwrap();
+    let commit = emitter
+        .reader()
+        .since(None)
+        .unwrap()
+        .2
+        .last()
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(commit.records().first.value(), Record::Transcript(Transcript::ToolDispatched { id }) if id == "a")
+    );
+    assert_eq!(
+        log.context().in_flight(),
+        Some(commit.records().first.locus())
+    );
+    assert_eq!(log.context().pending_calls().collect::<Vec<_>>(), BATCH);
+    assert_eq!(wire(log.context()), before_dispatch);
+    assert_eq!(log.context().transcript_index(), rows);
+    assert_eq!(log.context().turn(turn).unwrap().records().len(), 1);
+    assert_replay(log.context());
+    assert!(matches!(
+        log.rewind(turn),
+        Err(Uncommitted::Refused(ContextFailure::Mutation { .. }))
+    ));
+
+    log.complete_tool_call(result("a"), false).unwrap();
+    assert_eq!(log.context().in_flight(), None);
+    assert_eq!(
+        log.context().pending_calls().collect::<Vec<_>>(),
+        BATCH[1..]
+    );
+    assert_replay(log.context());
+    for id in &BATCH[1..] {
+        log.answer_call(
+            Forensic::Error {
+                text: "not dispatched".into(),
+            }
+            .into(),
+            result(id),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        log.context().state,
+        State::AwaitingAssistantAfterToolResults
+    );
+    assert_eq!(log.context().pending_calls().next(), None);
+    assert_eq!(log.context().in_flight(), None);
+    let complete = wire(log.context());
+    let bytes = log.context().history_bytes();
+
+    let reply = log.context().next_id();
+    log.append_assistant(ChatMessage::assistant("here"), None)
+        .unwrap();
+    assert_eq!(log.context().state, State::ReadyForUser);
+    log.rewind(reply).unwrap();
+    assert_eq!(
+        log.context().state,
+        State::AwaitingAssistantAfterToolResults
+    );
+    assert_eq!(wire(log.context()), complete);
+    assert_eq!(log.context().history_bytes(), bytes);
+    assert_replay(log.context());
+    log.rewind(turn).unwrap();
+    assert_eq!(log.context().state, State::AwaitingAssistantAfterUser);
+    assert_eq!(texts(log.context()), ["where?"]);
+    assert_replay(log.context());
+}
+
+#[test]
+fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() {
+    let unexpected = "is foreign protocol data";
+    for (case, records, reason) in [
+        (
+            "empty id",
+            vec![batch_turn(&[""])],
+            "a tool call has an empty id",
+        ),
+        (
+            "repeated id",
+            vec![batch_turn(&["a", "c", "a"])],
+            "tool call id \"a\" is repeated",
+        ),
+        (
+            "result out of order",
+            vec![batch_turn(&BATCH), Transcript::ToolResult(result("c"))],
+            unexpected,
+        ),
+        (
+            "result out of order while dispatched",
+            vec![
+                batch_turn(&BATCH),
+                dispatched("a"),
+                Transcript::ToolResult(result("c")),
+            ],
+            unexpected,
+        ),
+        (
+            "dispatch while dispatched",
+            vec![batch_turn(&BATCH), dispatched("a"), dispatched("a")],
+            unexpected,
+        ),
+        (
+            "dispatch of a non-front call",
+            vec![batch_turn(&BATCH), dispatched("c")],
+            unexpected,
+        ),
+        (
+            "result after the last",
+            vec![
+                batch_turn(&["a"]),
+                Transcript::ToolResult(result("a")),
+                Transcript::ToolResult(result("a")),
+            ],
+            unexpected,
+        ),
+    ] {
+        let mut log = log();
+        log.append_user("where?".into(), None, Voice::Human, None)
+            .unwrap();
+        let refused = log.context().log_len() + records.len();
+        let emitter = log.record_emitter();
+        for record in records {
+            drop(emitter.emit(record).unwrap());
+        }
+        let dir = log.dir();
+        let mut bytes = dir.read(RECORD).unwrap();
+        let torn = b"{torn";
+        dir.append(RECORD).unwrap().write_all(torn).unwrap();
+        bytes.extend_from_slice(torn);
+
+        let error = resume(log.sessions_root(), log.id())
+            .err()
+            .expect(case)
+            .to_string();
+        assert!(
+            error.contains(&format!("refused a foreign record: record {refused} ")),
+            "{case}: {error}"
+        );
+        assert!(error.contains(reason), "{case}: {error}");
+        assert_eq!(dir.read(RECORD).unwrap(), bytes, "{case}");
+        assert!(dir.stat("record.jsonl.crash").is_none(), "{case}");
+    }
+}
+
+#[test]
+fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order_with_their_times() {
+    let mut source = log();
+    source
+        .append_user("where?".into(), None, Voice::Human, None)
+        .unwrap();
+    let expected_prompt = wire(source.context());
+    let prompt_bytes = source.context().history_bytes();
+    let append = |records: &[(u64, Transcript)]| {
+        let mut file = source.dir().append(RECORD).unwrap();
+        for (at, record) in records {
+            let records = [Record::Transcript(record.clone())];
+            let body = serde_json::json!({"at_unix_ms": at, "records": records}).to_string();
+            writeln!(
+                file,
+                r#"{{"sum":"{}","commit":{body}}}"#,
+                Sum::of(body.as_bytes())
+            )
+            .unwrap();
+        }
+    };
+    let fork = |id, parent_id, parent: &Context| {
+        AgentLog::create(
+            source.sessions_root(),
+            AgentId::new(id),
+            Opening {
+                parent: Some(parent_id),
+                name: "fork",
+                returns: false,
+                selected: &Selected::for_test("model"),
+                system: "",
+                inherited: Some(Inherited {
+                    turns: parent.linked(),
+                    evictions: parent.evictions(),
+                }),
+                grants: source.grants().clone(),
+            },
+        )
+        .unwrap()
+        .0
+    };
+
+    append(&[
+        (90, batch_turn(&BATCH)),
+        (70, dispatched("a")),
+        (40, Transcript::ToolResult(result("a"))),
+    ]);
+    let (partial, _) = resume(source.sessions_root(), source.id()).unwrap();
+    assert_eq!(partial.pending_calls().collect::<Vec<_>>(), BATCH[1..]);
+    assert!(partial.history_bytes() > prompt_bytes);
+    let child = fork(1, source.id(), &partial);
+    let grandchild = fork(3, child.id(), child.context());
+    let original = &partial.linked()[1].at;
+    for fork in [&child, &grandchild] {
+        let context = fork.context();
+        assert_eq!(wire(context), expected_prompt);
+        assert_eq!(context.history_bytes(), prompt_bytes);
+        assert_eq!(context.turn(2).unwrap().bytes, 0);
+        assert_eq!(context.pending_calls().next(), None);
+        let inherited = &context.linked()[1].at;
+        assert_eq!(inherited.source, original.source);
+        assert_eq!(inherited.loci, original.loci);
+    }
+
+    append(&[
+        (80, Transcript::ToolResult(result("c"))),
+        (30, Transcript::ToolResult(result("b"))),
+    ]);
+    let (complete, _) = resume(source.sessions_root(), source.id()).unwrap();
+    let child = fork(2, source.id(), &complete);
+    let mut expected = vec![ChatMessage::user("where?"), batch(&BATCH)];
+    expected.extend(BATCH.map(|id| ChatMessage::from(ToolResponse::new(id, result(id).content))));
+    assert_eq!(
+        wire(child.context()),
+        serde_json::to_vec(&expected).unwrap()
+    );
+    assert_eq!(child.context().history_bytes(), message_bytes(&expected));
+    let seeded = child.context().turn(2).unwrap().records();
+    assert_eq!(
+        seeded.iter().map(Recorded::at_unix_ms).collect::<Vec<_>>(),
+        [90, 40, 80, 30]
+    );
+
+    let mut turns = complete.linked();
+    turns[1].at.loci.swap(2, 3);
+    let offending = turns[1].at.loci[2].seq();
+    let path = source.dir().path().join(RECORD);
+    assert_eq!(
+        refused_seed(&source, turns),
+        ContextFailure::InadmissibleInheritedRecord {
+            turn: 2u64.into(),
+            source: source.id().get().into(),
+            record: ral_core::text::quote_native(path.as_os_str()),
+            commit: offending.commit().into(),
+            index: offending.index().into(),
+        }
+    );
+}
+
+fn refused_seed(source: &AgentLog, turns: Vec<Linked>) -> ContextFailure {
+    let mut child = Context::new(AgentId::new(4), source.sessions_root().clone());
+    let refusal = step(
+        &mut child,
+        Transcript::Inherited {
+            turns,
+            evictions: vec![],
+        },
+    )
+    .unwrap_err();
+    assert_eq!(child.log_len(), 0);
+    assert_eq!(child.transcript_index(), []);
+    let Refusal::ReadBack(cause) = refusal else {
+        panic!("expected a seed read-back refusal, got {refusal}");
+    };
+    cause
+}
+
+#[test]
+fn an_inherited_resident_pointer_requires_an_opener() {
+    let mut source = log();
+    source
+        .append_user("first".into(), None, Voice::Human, None)
+        .unwrap();
+    source
+        .append_steering("second".into(), Voice::Human, None)
+        .unwrap();
+    let turns = source.context().linked();
+
+    for loci in [vec![], turns[0].at.loci[1..].to_vec()] {
+        let mut turns = turns.clone();
+        turns[0].at.loci = loci;
+        let cause = refused_seed(&source, turns);
+        assert!(matches!(
+            cause,
+            ContextFailure::MissingInheritedOpener { .. }
+        ));
+        let message = cause.describe();
+        assert!(message.contains("turn 1 cannot be inherited"), "{message}");
+        assert!(message.contains("source agent 0"), "{message}");
+        assert!(
+            message.contains("does not begin with a turn opener"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn an_inherited_resident_opener_must_match_the_row_id_and_role() {
+    let mut source = log();
+    rounds(&mut source, 2);
+    let turns = source.context().linked();
+    let mut wrong_id = turns.clone();
+    wrong_id[0].at = turns[2].at.clone();
+    let mut wrong_role = turns;
+    wrong_role[0].row.role = Role::Assistant;
+
+    for (turns, expected, found) in [
+        (wrong_id, "user turn 1", "user turn 3"),
+        (wrong_role, "assistant turn 1", "user turn 1"),
+    ] {
+        let cause = refused_seed(&source, turns);
+        assert!(matches!(
+            cause,
+            ContextFailure::MismatchedInheritedOpener { .. }
+        ));
+        let message = cause.describe();
+        assert!(message.contains("turn 1 cannot be inherited"), "{message}");
+        assert!(message.contains("source agent 0"), "{message}");
+        assert!(
+            message.contains(&format!(
+                "expected an opener for {expected}, found one for {found}"
+            )),
+            "{message}"
+        );
+    }
 }
 
 /// A span is never inverted: neither constructed nor read back so.
@@ -865,7 +1249,8 @@ fn a_clear_withdraws_every_turn_and_keeps_the_system_prompt() {
     )
     .expect("a system prompt");
     context.state = State::AwaitingToolResults {
-        pending_ids: vec!["call".into()],
+        pending: ["call".into()].into(),
+        dispatched: None,
     };
     assert!(
         matches!(
@@ -893,7 +1278,8 @@ fn a_system_prompt_is_folded_and_sequencing_neutral() {
     let mut context = Context::new(AgentId::new(0), fixture_dir());
     assert_eq!(&**context.system(), "");
     context.state = State::AwaitingToolResults {
-        pending_ids: vec!["call".into()],
+        pending: ["call".into()].into(),
+        dispatched: None,
     };
     step(
         &mut context,
@@ -914,7 +1300,8 @@ fn a_system_prompt_is_folded_and_sequencing_neutral() {
     assert_eq!(
         context.state,
         State::AwaitingToolResults {
-            pending_ids: vec!["call".into()]
+            pending: ["call".into()].into(),
+            dispatched: None,
         }
     );
     assert_eq!(
@@ -975,7 +1362,11 @@ fn an_unreadable_parent_refuses_the_link_and_changes_nothing() {
     };
     let Err(Refusal::ReadBack(error)) = Context::step(
         &mut context,
-        Recorded::new(Locus::placeholder(Seq::new(1, 0)), Record::Transcript(link)),
+        Recorded::new(
+            Locus::placeholder(Seq::new(1, 0)),
+            0,
+            Record::Transcript(link),
+        ),
     ) else {
         panic!("a missing parent file is unreadable")
     };
@@ -1019,7 +1410,11 @@ fn the_read_free_live_fold_rejects_inheritance_without_touching_an_ancestor() {
         evictions: Vec::new(),
     };
     let failure = context
-        .step_live(Recorded::new(Locus::placeholder(Seq::new(1, 0)), protocol))
+        .step_live(Recorded::new(
+            Locus::placeholder(Seq::new(1, 0)),
+            0,
+            protocol,
+        ))
         .unwrap_err();
     assert!(matches!(
         *failure.record,

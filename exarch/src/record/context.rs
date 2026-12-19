@@ -43,7 +43,7 @@ use ral_core::own::OwnDir;
 use render::eviction_label;
 use serde::{Deserialize, Serialize};
 use state::State;
-pub(super) use state::validate_result_ids;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use table::{Item, Table};
 
@@ -69,10 +69,10 @@ impl Fold for Context {
 
     fn step(memo: &mut Self, record: Recorded<Record>) -> Result<(), Refusal> {
         match record.into_parts() {
-            (locus, Record::Transcript(p)) => memo
-                .step_transcript(Recorded::new(locus, p))
+            (locus, at_unix_ms, Record::Transcript(p)) => memo
+                .step_transcript(Recorded::new(locus, at_unix_ms, p))
                 .map_err(Refusal::from),
-            (_, Record::Control(_) | Record::Display(_) | Record::Forensic(_)) => Ok(()),
+            (_, _, Record::Control(_) | Record::Display(_) | Record::Forensic(_)) => Ok(()),
         }
     }
 }
@@ -512,6 +512,42 @@ fn message_intent(message: &ChatMessage) -> String {
         .to_string()
 }
 
+/// Nonempty, distinct call ids in the order they must be answered.
+pub(crate) fn checked_call_ids(message: &ChatMessage) -> Result<VecDeque<String>, ContextFailure> {
+    let mut seen = HashSet::new();
+    message
+        .content
+        .iter()
+        .filter_map(ContentPart::as_tool_call)
+        .map(|call| {
+            let id = &call.call_id;
+            if id.is_empty() {
+                Err(ContextFailure::EmptyCallId)
+            } else if !seen.insert(id.as_str()) {
+                Err(ContextFailure::RepeatedCallId(id.clone()))
+            } else {
+                Ok(id.clone())
+            }
+        })
+        .collect()
+}
+
+fn turn_identity(protocol: &Transcript) -> Option<(u64, Role)> {
+    match protocol {
+        Transcript::UserPrompt { turn, .. } => Some((*turn, Role::User)),
+        Transcript::AssistantMessage { turn, .. } => Some((*turn, Role::Assistant)),
+        Transcript::Import { turn, message } => Some((*turn, message_role(message))),
+        Transcript::System { .. }
+        | Transcript::Steering { .. }
+        | Transcript::ToolDispatched { .. }
+        | Transcript::ToolResult(_)
+        | Transcript::Evicted(_)
+        | Transcript::Rewound { .. }
+        | Transcript::Cleared
+        | Transcript::Inherited { .. } => None,
+    }
+}
+
 /// Whose turn an imported message opens: a tool result answers the assistant's
 /// own work, so only a user message is the user's.
 fn message_role(message: &ChatMessage) -> Role {
@@ -550,11 +586,14 @@ fn chat_messages(protocol: &Transcript) -> Vec<ChatMessage> {
         Transcript::Import { message, .. } | Transcript::AssistantMessage { message, .. } => {
             vec![message.clone()]
         }
-        Transcript::ToolResults { results } => results
-            .iter()
-            .map(|r| ChatMessage::from(ToolResponse::new(&r.id, &r.content)))
-            .collect(),
-        Transcript::System { .. }
+        Transcript::ToolResult(result) => {
+            vec![ChatMessage::from(ToolResponse::new(
+                &result.id,
+                &result.content,
+            ))]
+        }
+        Transcript::ToolDispatched { .. }
+        | Transcript::System { .. }
         | Transcript::Evicted(_)
         | Transcript::Rewound { .. }
         | Transcript::Cleared

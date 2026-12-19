@@ -7,7 +7,7 @@ use super::state::admissible_prefix;
 use super::table::Item;
 use super::{
     Body, Context, ItemKind, Linked, Location, Pointer, Span, Turn, chat_messages,
-    not_recorded_refusal_turn,
+    not_recorded_refusal_turn, resident_messages, turn_identity,
 };
 use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::tools::{COMMAND, RAL_TOOL};
@@ -37,9 +37,13 @@ fn record_name(sessions: &OwnDir, source: AgentId) -> PathBuf {
     sessions.path().join(source.to_string()).join(RECORD)
 }
 
-fn read_at(reader: &mut LocusReader, locus: &Locus) -> Result<Transcript, RecordReadFailure> {
-    match reader.record(locus)? {
-        Record::Transcript(p) => Ok(p.clone()),
+fn read_at(
+    reader: &mut LocusReader,
+    locus: &Locus,
+) -> Result<Recorded<Transcript>, RecordReadFailure> {
+    let record = reader.record(locus)?;
+    match record.value() {
+        Record::Transcript(p) => Ok(record.with_value(p.clone())),
         Record::Control(_) | Record::Display(_) | Record::Forensic(_) => {
             Err(RecordReadFailure::NonTranscriptRecord)
         }
@@ -114,7 +118,7 @@ fn material(
     match &turn.source {
         Source::Held(records) => Ok(turn_messages(records)),
         Source::Located(Pointer { source, loci }) => read_pointer(open, sessions, *source, loci)
-            .map(|records| turn_messages(&records))
+            .map(|records| resident_messages(&records))
             .map_err(|error| {
                 read_back_refusal(turn.id, *source, &record_name(sessions, *source), error)
             }),
@@ -215,7 +219,7 @@ fn read_pointer(
     sessions: &OwnDir,
     source: AgentId,
     loci: &[Locus],
-) -> Result<Vec<Transcript>, RecordReadFailure> {
+) -> Result<Vec<Recorded<Transcript>>, RecordReadFailure> {
     if open.as_ref().is_none_or(|(id, _)| *id != source) {
         // Closed before the next is opened.
         drop(open.take());
@@ -225,8 +229,7 @@ fn read_pointer(
     loci.iter().map(|locus| read_at(reader, locus)).collect()
 }
 
-/// Each resident row of a link read back through its pointer, and cut to its
-/// admissible prefix, so no dangling `tool_use` reaches the child's wire.
+/// Validate each resident turn before cutting it to the prefix that owes no results.
 pub(super) fn read_seeds(
     sessions: &OwnDir,
     turns: &[Linked],
@@ -236,17 +239,41 @@ pub(super) fn read_seeds(
         .iter()
         .filter(|linked| linked.row.location == Location::Resident)
         .map(|Linked { row, at }| {
-            let read = read_pointer(&mut open, sessions, at.source, &at.loci).map_err(|cause| {
-                read_back_refusal(row.id, at.source, &record_name(sessions, at.source), cause)
+            let mut records =
+                read_pointer(&mut open, sessions, at.source, &at.loci).map_err(|cause| {
+                    read_back_refusal(row.id, at.source, &record_name(sessions, at.source), cause)
+                })?;
+            let record =
+                || ral_core::text::quote_native(record_name(sessions, at.source).as_os_str());
+            let (id, role) = records
+                .first()
+                .and_then(|first| turn_identity(first.value()))
+                .ok_or_else(|| ContextFailure::MissingInheritedOpener {
+                    turn: row.id.into(),
+                    source: at.source.get().into(),
+                    record: record(),
+                })?;
+            if (id, role) != (row.id, row.role) {
+                return Err(ContextFailure::MismatchedInheritedOpener {
+                    turn: row.id.into(),
+                    source: at.source.get().into(),
+                    record: record(),
+                    expected_role: row.role.as_str().into(),
+                    found_turn: id.into(),
+                    found_role: role.as_str().into(),
+                });
+            }
+            let end = admissible_prefix(&records).map_err(|recorded| {
+                let seq = recorded.locus().seq();
+                ContextFailure::InadmissibleInheritedRecord {
+                    turn: row.id.into(),
+                    source: at.source.get().into(),
+                    record: record(),
+                    commit: seq.commit().into(),
+                    index: seq.index().into(),
+                }
             })?;
-            let mut records: Vec<_> = at
-                .loci
-                .iter()
-                .cloned()
-                .zip(read)
-                .map(|(locus, protocol)| Recorded::new(locus, protocol))
-                .collect();
-            records.truncate(admissible_prefix(&records));
+            records.truncate(end);
             Ok(records)
         })
         .collect()

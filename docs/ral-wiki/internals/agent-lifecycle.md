@@ -1,7 +1,7 @@
 ---
-verified_at_commit: e7f8f874
+verified_at_commit: dbb9e994d13b56b9476a77a1a14a493f7db25245
 verified_at_date: 2026-12-19
-anchors: [AgentMailbox, Txn, Mail, Agent::run, Agent::teardown, Agent::replace_engine, EngineState, Parent::terms, Nursery, Loanable, Barrier, Host::try_hold, PARK_POLL, HELPER_IDLE]
+anchors: [AgentMailbox, Txn, Mail, Agent::run, run_batch, AgentLog::begin_tool_call, Agent::teardown, Agent::replace_engine, EngineState, Parent::terms, Nursery, Loanable, Host::try_hold]
 ---
 
 # An agent's life
@@ -48,9 +48,12 @@ Admission decides which inputs may open a job at rest. Commands, `Child` and `Go
 
 A resting `Parent` agent ends itself, cancelling its home with `TimedOut`, after `idle` with nothing admissible (`HELPER_IDLE`, overridden by `--helper-idle`). Reading, focus and probes do not renew it.
 
-## Loans
+## Dispatch and loans
 
-A foreground shell call borrows the body: `Loanable::lend` moves it into a `Loan` for one dispatch and returns it on success and on unwind. The call's `AgentEnquiries` reaches the body through that loan; after return a later enquiry is refused. A worker cannot enquire.
+- `run_batch` records each call's answer before starting the next. A writer failure stops the deliberation; it is not a tool response.
+- A valid `ral` call commits and syncs its dispatch before entering the shell, then commits its result and verdict together without a sync. Malformed and non-shell calls record their display or forensic record with their result, without dispatch or sync ([[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]]).
+- A foreground shell call borrows the body: `Loanable::lend` moves it into a `Loan` for one dispatch and returns it on success and on unwind. The call's `AgentEnquiries` reaches the body through that loan; after return a later enquiry is refused. A worker cannot enquire.
+- After a panic or on reopen, the dispatch locus locates the surviving observations, writes and enquiry testimony. Those records word the answer without claiming the shell entered or finished. Untouched calls are answered as unrun; completed calls are neither answered again nor replayed ([[invariants/quiesce-synthesises-only-what-is-owed|quiesce-synthesises-only-what-is-owed]]).
 
 ## Jobs and Stop
 
@@ -78,7 +81,7 @@ A job is the recorded busy period from `JobOpened` to `JobSettled`; it is not a 
 - Ending instead is `Agent::lose(Loss::Disconnected)`: it retires any engine still live, records `EngineDisconnected`, tells the location, leaves the state `Lost` and ends the home scope. The model's call hears that the engine stopped.
 - `Agent::swap_engine`, shared by replacement, rebind and `/clear`, retires the outgoing engine, the state `Replacing` meanwhile. An uncertified end is `Agent::lose` with the caller's loss (the disconnection on replacement, `Loss::Uncertified` on rebind and `/clear`), the fresh engine dropped unused; else it installs the fresh engine at the next generation and resets the gauges' engine-local latches.
 - Any dispatch that reaches a `Report` resets `losses`.
-- `run_batch` reads the generation before each call: once a call has replaced the engine, every later call in the batch answers `UNRUN_AFTER_REPLACEMENT`; once the engine is lost, or the exchange cancelled, the rest answer unrun.
+- `run_batch` checks for a live engine, then the batch's original generation, then cancellation before each call. Loss answers the remainder with the engine's diagnosis; replacement answers `UNRUN_AFTER_REPLACEMENT`. Cancellation leaves the debt for `halted` to answer and record with the cancellation.
 
 ## The hold, rebind and `/clear`
 

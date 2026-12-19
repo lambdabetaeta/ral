@@ -1,13 +1,11 @@
 //! `ral` — the tool every agent is offered: evaluate ral source against the
-//! session's live shell, synchronously on the dispatching thread.  Input
-//! that does not parse never reaches the session; it becomes an error block.
+//! session's live shell, synchronously. Malformed input never reaches it.
 
 use super::{input_error, required_str};
 use crate::agent::Agent;
 use crate::bus::Emitter;
-use crate::provider::tools::{CALL_TIMEOUT_SECS, COMMAND, DESCRIPTION_MAX, RAL};
-use crate::record::ToolResult as SessionToolResult;
-use crate::record::{BlockId, Display, Unavailable, Verdict};
+use crate::provider::tools::{CALL_TIMEOUT_SECS, COMMAND, DESCRIPTION_MAX, RAL_TOOL};
+use crate::record::{Display, INVALID_INPUT, ToolResult, Uncommitted};
 use ral_core::process::Scope;
 use serde_json::Value;
 
@@ -59,50 +57,30 @@ fn parse_args(input: &Value) -> Result<RalArgs, String> {
     })
 }
 
-/// Rail header and error block for a malformed call, and the result to commit.
-fn invalid_input(id: String, reason: &str, session: &Agent) -> SessionToolResult {
-    let msg = input_error(reason);
-    if let Ok(call) = record_call(session, crate::record::INVALID_INPUT.to_string(), None) {
-        record_result(session, &msg, true, call);
-    }
-    SessionToolResult { id, content: msg }
+/// Answer a malformed call without dispatching it.
+fn invalid_input(id: String, reason: &str, session: &mut Agent) -> Result<(), Uncommitted> {
+    session.body.log.answer_call(
+        Display::ToolCall {
+            tool: RAL_TOOL.into(),
+            cmd: INVALID_INPUT.into(),
+            summary: None,
+        }
+        .into(),
+        ToolResult {
+            id,
+            content: input_error(reason),
+        },
+    )
 }
 
-/// Record the call's display record; the witnessed [`BlockId`] addresses its
-/// paired result. A call whose row cannot be recorded is not made.
-fn record_call(
-    session: &Agent,
-    cmd: String,
-    summary: Option<String>,
-) -> Result<BlockId, Unavailable> {
-    session
-        .recorder()
-        .emit(Display::ToolCall {
-            tool: RAL.name.to_string(),
-            cmd,
-            summary,
-        })
-        .map(|recorded| BlockId::new(recorded.locus().seq()))
-}
-
-/// The paired half: what the result told, addressed at the call record it
-/// answers.
-fn record_result(session: &Agent, content: &str, failed: bool, call: BlockId) {
-    session.recorder().emit_or_end(Display::Verdict {
-        call,
-        verdict: Verdict::of(content, failed),
-    });
-}
-
-/// Parse, announce on the rail, run.  Always yields a result: the provider
-/// protocol pairs one with every call, malformed or not.
-pub(crate) fn dispatch(
+/// Run only after the dispatch is recorded and synced.
+pub(super) fn dispatch(
     id: String,
     input: &Value,
     session: &mut Agent,
     exchange: &Scope,
     emit: &Emitter,
-) -> SessionToolResult {
+) -> Result<(), Uncommitted> {
     let RalArgs {
         command,
         description,
@@ -111,19 +89,16 @@ pub(crate) fn dispatch(
         Ok(args) => args,
         Err(reason) => return invalid_input(id, &reason, session),
     };
-    let call = match record_call(session, command.clone(), Some(description)) {
-        Ok(call) => call,
-        Err(failure) => {
-            return SessionToolResult {
-                id,
-                content: failure.to_string(),
-            };
-        }
-    };
+    session
+        .body
+        .log
+        .begin_tool_call(id.clone(), command.clone(), description)?;
     let crate::agent::Evaluated { text, failed } =
         session.ral(exchange, &command, timeout_secs, emit);
-    record_result(session, &text, failed, call);
-    SessionToolResult { id, content: text }
+    session
+        .body
+        .log
+        .complete_tool_call(ToolResult { id, content: text }, failed)
 }
 
 #[cfg(test)]

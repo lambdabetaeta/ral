@@ -14,6 +14,7 @@ use super::{
     Commit, Control, Cursor, Folds, Forensic, Mail, Model, NonEmpty, Publish, Record, Recorded,
     Schedules, Started, Transient, Unavailable,
 };
+use crate::failure::RecordingStage;
 use ral_core::own::OwnDir;
 use ral_core::process::ScopeNode;
 use std::fmt;
@@ -122,9 +123,20 @@ impl Emitter {
         self.log.check_available()
     }
 
+    /// Latch an evidence read failure and end the bound home.
+    pub(crate) fn fail(&self, cause: io::Error) -> Unavailable {
+        self.log.fail(RecordingStage::ReadEvidence, cause)
+    }
+
     /// Persist every commit preceding this call, or end the bound home.
     pub(crate) fn sync(&self) -> Result<(), Unavailable> {
         self.log.sync()
+    }
+
+    /// Logical sync calls, including clean returns.
+    #[cfg(test)]
+    pub(crate) fn sync_count(&self) -> u64 {
+        self.log.sync_count()
     }
 
     #[cfg(test)]

@@ -518,10 +518,9 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
     let results: Vec<_> = second
         .iter()
         .filter_map(|r| match r {
-            Record::Transcript(Transcript::ToolResults { results }) => Some(results),
+            Record::Transcript(Transcript::ToolResult(result)) => Some(result),
             _ => None,
         })
-        .flatten()
         .collect();
     let probe_a = results.iter().find(|r| r.id == "probe_a").unwrap();
     let probe_b = results.iter().find(|r| r.id == "probe_b").unwrap();

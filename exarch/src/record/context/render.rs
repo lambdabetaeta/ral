@@ -12,8 +12,7 @@ impl Context {
     /// A turn interrupted short of a reply renders whole too — it is the work
     /// the model did, and the next prompt following its last tool results is
     /// the interruption's own mark. Nothing is synthesised in its
-    /// place: a quiesce has already answered any call that never ran, so no
-    /// dangling tool-call block can be here.
+    /// place: quiesce answers outstanding calls before the next request.
     pub fn rendered(&self) -> Vec<ChatMessage> {
         self.table
             .frontier()

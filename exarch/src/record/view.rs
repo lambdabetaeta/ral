@@ -427,12 +427,13 @@ impl<S: Default> Blocks<S> {
         }
         let delta = match record.value() {
             Record::Transcript(p) => self.step_transcript(p),
-            Record::Control(control) => self
-                .step_control(&Recorded::new(record.locus().clone(), control))
-                .map_err(|reason| Refusal::Foreign {
-                    record: Box::new(record.value().clone()),
-                    reason,
-                })?,
+            Record::Control(control) => {
+                self.step_control(&record.with_value(control))
+                    .map_err(|reason| Refusal::Foreign {
+                        record: Box::new(record.value().clone()),
+                        reason,
+                    })?
+            }
             Record::Display(d) => self.step_display(seq, d.clone()),
             Record::Forensic(f) => self.step_forensic(f),
         };
@@ -660,7 +661,8 @@ impl<S: Default> Blocks<S> {
             | Transcript::Import { .. }
             | Transcript::Inherited { .. }
             | Transcript::AssistantMessage { .. }
-            | Transcript::ToolResults { .. } => Delta::Quiet,
+            | Transcript::ToolDispatched { .. }
+            | Transcript::ToolResult(_) => Delta::Quiet,
         }
     }
 

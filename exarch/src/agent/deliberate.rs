@@ -13,11 +13,12 @@ use crate::agent::tools;
 use crate::agent::{Agent, EngineLost, EngineState, Loss, Prompt};
 use crate::bus::{Drained, Emitter};
 use crate::provider::{Delta, ProviderError, StepOut, StopReason, ToolCall};
-use crate::record::ToolResult as SessionToolResult;
 use crate::record::stream::Stream;
 use crate::record::{AgentState, EditAuthority, Forensic, QuiesceReason, Transient, Voice};
+use genai::chat::{ChatMessage, ContentPart, MessageContent};
 use ral_core::data::FOValue;
 use ral_core::process::Scope;
+use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 /// What one round-trip leaves the deliberation with.
@@ -114,7 +115,6 @@ impl Agent {
         let system = self.body.log.context().system().clone();
         recorder.transient(Transient::State(AgentState::AwaitingModel));
         let mut stream = Stream::default();
-        recorder.sync()?;
         let taken = provider.complete(
             crate::provider::Request {
                 system: &system,
@@ -191,7 +191,6 @@ impl Agent {
     fn settle_turn(&mut self, step: StepOut) -> Result<Turn, Fault> {
         let StepOut {
             mut assistant_message,
-            tool_calls,
             usage,
             stop_reason,
             cut_short,
@@ -215,11 +214,9 @@ impl Agent {
             self.recorder()
                 .transient(Transient::StopReason(reason.raw().to_string()));
         }
-        admit_assistant(&mut assistant_message);
-        let tool_ids = tool_calls.iter().map(|tc| tc.call_id.clone()).collect();
+        let tool_calls = admit_assistant(&mut assistant_message);
         self.body.log.append_assistant(
             assistant_message,
-            tool_ids,
             stop_reason.as_ref().map(|r| r.raw().to_string()),
         )?;
         match (cut_short, tool_calls.is_empty()) {
@@ -261,8 +258,7 @@ impl Agent {
         calls: Vec<ToolCall>,
         emit: &Emitter,
     ) -> Result<ControlFlow<Outcome>, Fault> {
-        let results = self.run_batch(exchange, calls, emit);
-        self.body.log.append_tool_results(results)?;
+        self.run_batch(exchange, calls, emit)?;
         self.body.readings.nudges.reset();
         let reply = self.body.reply.take();
         // A cancelled or lost batch admits nothing: a read run or a steer recorded
@@ -363,75 +359,32 @@ impl Agent {
         true
     }
 
-    /// Run a batch of tool calls in order; once the exchange is cancelled or
-    /// the engine is replaced or lost, the rest answer why, unrun. Every call
-    /// answers synchronously — a `spawn` returns a start receipt, not a join
-    /// handle.
+    /// Answer each call before starting the next, on one engine generation.
     fn run_batch(
         &mut self,
         exchange: &Scope,
         tool_calls: Vec<ToolCall>,
         emit: &Emitter,
-    ) -> Vec<SessionToolResult> {
+    ) -> Result<(), Fault> {
         let generation = self.live_generation();
-        let mut results = Vec::with_capacity(tool_calls.len());
-        let mut it = tool_calls.into_iter();
-        for call in it.by_ref() {
-            let unrun = match self.live_generation() {
-                None => Some(self.unrun()),
-                Some(now) if Some(now) != generation => {
+        for call in tool_calls {
+            let lost = match self.state.live(self.run_dir()) {
+                Err(ended) => Some(ended),
+                Ok(_) if self.live_generation() != generation => {
                     Some(EngineLost::UNRUN_AFTER_REPLACEMENT.to_string())
                 }
-                Some(_) if exchange.is_cancelled() => Some(self.unrun()),
-                Some(_) => None,
+                Ok(_) => None,
             };
-            if let Some(content) = unrun {
-                results.extend(
-                    std::iter::once(call)
-                        .chain(it)
-                        .map(|call| SessionToolResult {
-                            id: call.call_id,
-                            content: content.clone(),
-                        }),
-                );
+            if let Some(why) = lost {
+                self.body.log.quiesce(QuiesceReason::Engine(why))?;
                 break;
             }
-            results.push(self.invoke(exchange, call, emit));
-        }
-        results
-    }
-
-    fn invoke(&mut self, exchange: &Scope, call: ToolCall, emit: &Emitter) -> SessionToolResult {
-        // The names this agent recognises are exactly the ones its request
-        // advertised.  Every harness verb (`agent`, `reply`, `schedule`, …)
-        // is a builtin *inside* `ral`, not a tool of its own.
-        let ToolCall {
-            call_id,
-            fn_name,
-            fn_arguments,
-            ..
-        } = call;
-        let offered = self.fleet.launch.tools.contains(&fn_name);
-        let answered = offered
-            .then(|| {
-                tools::dispatch(
-                    &fn_name,
-                    call_id.clone(),
-                    &fn_arguments,
-                    self,
-                    exchange,
-                    emit,
-                )
-            })
-            .flatten();
-        answered.unwrap_or_else(|| {
-            let msg = format!("unknown tool `{fn_name}`");
-            self.note_error(&msg);
-            SessionToolResult {
-                id: call_id,
-                content: msg,
+            if exchange.is_cancelled() {
+                break;
             }
-        })
+            tools::dispatch(self, exchange, call, emit)?;
+        }
+        Ok(())
     }
 
     /// A reply ends this exchange, leaving helpers and queued input intact.
@@ -451,41 +404,47 @@ impl Agent {
         self.body.log.quiesce(QuiesceReason::Cancelled)?;
         Ok(Outcome::Cancelled)
     }
-
-    /// What a call its halted exchange never ran answers: terminal engine loss,
-    /// or an interruption.
-    fn unrun(&self) -> String {
-        match &self.state {
-            EngineState::Lost(Loss::Disconnected(lost)) => {
-                EngineLost::running(lost, self.run_dir()).to_string()
-            }
-            EngineState::Lost(Loss::Uncertified)
-            | EngineState::Replacing
-            | EngineState::Retired
-            | EngineState::Live { .. } => INTERRUPTED.to_string(),
-        }
-    }
 }
-
-const INTERRUPTED: &str = "[EXARCH // Request interrupted by user, before tool execution.]";
 
 /// Stands in for an assistant message that would serialise to no substantive
 /// content.  Anthropic rejects an empty assistant turn once a later message
 /// makes it non-final, and the empty nudge appends a user prompt right after.
 const EMPTY_ASSISTANT_STUB: &str = "(no content)";
 
-/// Normalise an assistant message to the commit-boundary invariant: every
-/// committed message serialises to a request every supported provider accepts.
-/// A tool call whose `fn_arguments` is not a JSON object is repaired to `{}`,
-/// since genai's Anthropic adapter repairs only a `null` and a bare string or
-/// array re-serialises verbatim, 400ing every later request that carries it.
-fn admit_assistant(msg: &mut genai::chat::ChatMessage) {
-    use genai::chat::ContentPart;
+/// Admit unique ids and object arguments to the transcript, retaining raw
+/// arguments for execution.
+fn admit_assistant(msg: &mut ChatMessage) -> Vec<ToolCall> {
+    // A replacement must not take a later call's id.
+    let mut reserved: HashSet<_> = msg
+        .content
+        .tool_calls()
+        .into_iter()
+        .map(|call| call.call_id.clone())
+        .collect();
+    let mut seen = HashSet::new();
+    let mut calls = Vec::new();
     for part in &mut msg.content {
-        if let ContentPart::ToolCall(tc) = part
-            && !tc.fn_arguments.is_object()
-        {
-            tc.fn_arguments = serde_json::json!({});
+        let ContentPart::ToolCall(call) = part else {
+            continue;
+        };
+        if call.call_id.is_empty() || !seen.insert(call.call_id.clone()) {
+            let stem = if call.call_id.is_empty() {
+                "call"
+            } else {
+                &call.call_id
+            };
+            let mut n = calls.len();
+            call.call_id = loop {
+                let id = format!("{stem}_{n}");
+                if reserved.insert(id.clone()) {
+                    break id;
+                }
+                n += 1;
+            };
+        }
+        calls.push(call.clone());
+        if !call.fn_arguments.is_object() {
+            call.fn_arguments = serde_json::json!({});
         }
     }
     let substantive = msg.content.iter().any(|p| match p {
@@ -498,8 +457,9 @@ fn admit_assistant(msg: &mut genai::chat::ChatMessage) {
         | ContentPart::Custom(_) => false,
     });
     if !substantive {
-        msg.content = genai::chat::MessageContent::from_text(EMPTY_ASSISTANT_STUB);
+        msg.content = MessageContent::from_text(EMPTY_ASSISTANT_STUB);
     }
+    calls
 }
 
 #[cfg(test)]

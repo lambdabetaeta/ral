@@ -21,7 +21,7 @@ impl Stream {
     fn land(&mut self, sb: &mut Scrollback, record: Record) -> Seq {
         self.0 += 1;
         let seq = Seq::new(self.0, 0);
-        sb.absorb(&Recorded::new(Locus::placeholder(seq), record))
+        sb.absorb(&Recorded::new(Locus::placeholder(seq), 0, record))
             .unwrap();
         seq
     }

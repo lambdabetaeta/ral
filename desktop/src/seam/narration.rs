@@ -68,7 +68,8 @@ fn project_transcript(role: Role, transcript: &Transcript) -> Option<DesktopEven
         | Transcript::Import { .. }
         | Transcript::Inherited { .. }
         | Transcript::AssistantMessage { .. }
-        | Transcript::ToolResults { .. }
+        | Transcript::ToolDispatched { .. }
+        | Transcript::ToolResult(_)
         | Transcript::Evicted(_)
         | Transcript::Rewound { .. }
         | Transcript::Cleared => None,

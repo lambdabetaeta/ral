@@ -360,9 +360,12 @@ impl RawBody {
         nonempty(self.records.len()).map_err(|e| e.field("records"))?;
         self.records.check().map_err(|e| e.field("records"))
     }
-    pub(crate) fn validate(&self) -> Result<NonEmpty<Record>, DecodeFailure> {
+    pub(crate) fn validate(&self) -> Result<(u64, NonEmpty<Record>), DecodeFailure> {
         self.check()?;
-        Ok(NonEmpty::collect(self.records.hydrate()).expect("nonempty checked"))
+        Ok((
+            self.at_unix_ms,
+            NonEmpty::collect(self.records.hydrate()).expect("nonempty checked"),
+        ))
     }
     pub(crate) fn from_records(
         at_unix_ms: u64,

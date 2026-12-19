@@ -5,15 +5,16 @@
 ## Why
 
 - The projection is re-serialised on every later request, so one bad commit wedges the run on a strict backend for good.
-- An assistant message is **repaired**: a tool call whose arguments are not a JSON object becomes `{}`, since a bare string or array re-serialises verbatim and is rejected, and a message with no substantive part (no non-blank text, no tool call, no binary) becomes a one-line stub, since an empty assistant turn is rejected once a later message follows it. The deliberation still reports `Empty`, so the nudge recovers it.
-- Structure the provider constrains is **refused**: the writer commits an assistant message only after a user turn or tool results, as an assistant role, and tool results only for exactly the pending call ids.
+- Admission retains the first occurrence of each nonempty call id, renaming empty and repeated ids without colliding with any id of the message. It sends those ids to execution with the original arguments, but records `{}` for arguments that are not JSON objects.
+- A message with no substantive part becomes a one-line stub: blank prose and reasoning alone do not count as substantive. The stub is not counted as model output when deciding whether to nudge.
+- The writer refuses invalid call ids and answers out of call order. Replay refuses malformed sequencing rather than repairing it.
 - Alternation of roles is not enforced. Consecutive same-role messages are routine (steering lines, an eviction beside a prompt) and are sent as written; only the pairing of tool calls with results is judged.
 
 ## Where
 
 - `admit_assistant` runs before `append_assistant` in `settle_turn` (`exarch/src/agent/deliberate.rs`).
-- `AgentLog::append_assistant`, `append_tool_results` and `validate_result_ids` refuse the rest (`exarch/src/record/session.rs`, `exarch/src/record/context/state.rs`).
-- Tests: `malformed_tool_arguments_are_normalised_to_object`, `empty_reply_commits_a_stub_not_empty_content` (`exarch/src/agent/deliberate/tests/scripted.rs`).
+- `AgentLog::append_assistant`, `complete_tool_call` and `answer_call` refuse invalid ids or out-of-order answers before writing (`exarch/src/record/session.rs`); `transition` checks ids and sequencing on replay (`exarch/src/record/context/state.rs`).
+- Tests: `admitted_call_ids_and_raw_input_diagnostics_reach_the_next_http_request` (`exarch/src/headless/tests/provider_stream.rs`); `empty_reply_commits_a_stub_not_empty_content` (`exarch/src/agent/deliberate/tests/scripted.rs`); `replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file` (`exarch/src/record/context/tests.rs`).
 
 ## See also
 

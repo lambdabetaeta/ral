@@ -481,12 +481,12 @@ pub(crate) enum RawTranscript {
     AssistantMessage {
         turn: u64,
         message: RawChatMessage,
-        pending_tool_ids: Vec<String>,
         stop_reason: Option<String>,
     },
-    ToolResults {
-        results: Vec<ToolResult>,
+    ToolDispatched {
+        id: String,
     },
+    ToolResult(ToolResult),
     Evicted(RawEviction),
     Rewound {
         anchor: u64,
@@ -506,7 +506,8 @@ impl Mirror for RawTranscript {
                     "import",
                     "inherited",
                     "assistant_message",
-                    "tool_results",
+                    "tool_dispatched",
+                    "tool_result",
                     "evicted",
                     "rewound",
                     "cleared",
@@ -542,13 +543,17 @@ impl Mirror for RawTranscript {
                 "assistant_message" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
-                    (|| read_fields!(fields, true, Self::AssistantMessage, { turn: u64 => required, message: RawChatMessage => required, pending_tool_ids: Vec<String> => required, stop_reason: Option<String> => optional }))().map_err(|e: DecodeFailure| e.payload(tag))
+                    (|| read_fields!(fields, true, Self::AssistantMessage, { turn: u64 => required, message: RawChatMessage => required, stop_reason: Option<String> => optional }))().map_err(|e: DecodeFailure| e.payload(tag))
                 }
-                "tool_results" => {
+                "tool_dispatched" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
-                    (|| read_fields!(fields, true, Self::ToolResults, { results: Vec<ToolResult> => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                    (|| read_fields!(fields, true, Self::ToolDispatched, { id: String => required }))()
+                        .map_err(|e: DecodeFailure| e.payload(tag))
                 }
+                "tool_result" => ToolResult::read(required_payload(payload, tag)?)
+                    .map(Self::ToolResult)
+                    .map_err(|e| e.payload(tag)),
                 "evicted" => <RawEviction>::read(required_payload(payload, tag)?)
                     .map(Self::Evicted)
                     .map_err(|e| e.payload(tag)),
@@ -609,23 +614,18 @@ impl Mirror for RawTranscript {
             Self::AssistantMessage {
                 turn,
                 message,
-                pending_tool_ids,
                 stop_reason,
             } => (|| {
                 turn.check().map_err(|e| e.field("turn"))?;
                 message.check().map_err(|e| e.field("message"))?;
-                pending_tool_ids
-                    .check()
-                    .map_err(|e| e.field("pending_tool_ids"))?;
                 stop_reason.check().map_err(|e| e.field("stop_reason"))?;
                 Ok(())
             })()
             .map_err(|e: DecodeFailure| e.payload("assistant_message")),
-            Self::ToolResults { results } => (|| {
-                results.check().map_err(|e| e.field("results"))?;
-                Ok(())
-            })()
-            .map_err(|e: DecodeFailure| e.payload("tool_results")),
+            Self::ToolDispatched { id } => id
+                .check()
+                .map_err(|e| e.field("id").payload("tool_dispatched")),
+            Self::ToolResult(result) => result.check().map_err(|e| e.payload("tool_result")),
             Self::Evicted(value) => value.check().map_err(|e| e.payload("evicted")),
             Self::Rewound { anchor } => (|| {
                 anchor.check().map_err(|e| e.field("anchor"))?;
@@ -671,17 +671,14 @@ impl Mirror for RawTranscript {
             Self::AssistantMessage {
                 turn,
                 message,
-                pending_tool_ids,
                 stop_reason,
             } => Transcript::AssistantMessage {
                 turn: turn.hydrate(),
                 message: message.hydrate(),
-                pending_tool_ids: pending_tool_ids.hydrate(),
                 stop_reason: stop_reason.hydrate(),
             },
-            Self::ToolResults { results } => Transcript::ToolResults {
-                results: results.hydrate(),
-            },
+            Self::ToolDispatched { id } => Transcript::ToolDispatched { id: id.hydrate() },
+            Self::ToolResult(result) => Transcript::ToolResult(result.hydrate()),
             Self::Evicted(value) => Transcript::Evicted(value.hydrate()),
             Self::Rewound { anchor } => Transcript::Rewound {
                 anchor: anchor.hydrate(),
@@ -745,27 +742,23 @@ impl Mirror for RawTranscript {
             Transcript::AssistantMessage {
                 turn,
                 message,
-                pending_tool_ids,
                 stop_reason,
             } => (|| {
                 Ok(Self::AssistantMessage {
                     turn: <u64 as Mirror>::from_value(turn).map_err(|e| e.field("turn"))?,
                     message: <RawChatMessage as Mirror>::from_value(message)
                         .map_err(|e| e.field("message"))?,
-                    pending_tool_ids: <Vec<String> as Mirror>::from_value(pending_tool_ids)
-                        .map_err(|e| e.field("pending_tool_ids"))?,
                     stop_reason: <Option<String> as Mirror>::from_value(stop_reason)
                         .map_err(|e| e.field("stop_reason"))?,
                 })
             })()
             .map_err(|e: JsonEncodeFailure| e.payload("assistant_message")),
-            Transcript::ToolResults { results } => (|| {
-                Ok(Self::ToolResults {
-                    results: <Vec<ToolResult> as Mirror>::from_value(results)
-                        .map_err(|e| e.field("results"))?,
-                })
-            })()
-            .map_err(|e: JsonEncodeFailure| e.payload("tool_results")),
+            Transcript::ToolDispatched { id } => <String as Mirror>::from_value(id)
+                .map(|id| Self::ToolDispatched { id })
+                .map_err(|e| e.field("id").payload("tool_dispatched")),
+            Transcript::ToolResult(result) => <ToolResult as Mirror>::from_value(result)
+                .map(Self::ToolResult)
+                .map_err(|e| e.payload("tool_result")),
             Transcript::Evicted(value) => <RawEviction as Mirror>::from_value(value)
                 .map(Self::Evicted)
                 .map_err(|e| e.payload("evicted")),
@@ -1276,7 +1269,6 @@ impl Mirror for RawDisplay {
 pub(crate) enum RawForensic {
     SessionEnded,
     SessionClosed,
-    #[serde(rename = "engine_severed")]
     EngineDisconnected {
         cause: RawDatum<Disconnect>,
     },
@@ -1344,7 +1336,7 @@ impl Mirror for RawForensic {
                 &[
                     "session_ended",
                     "session_closed",
-                    "engine_severed",
+                    "engine_disconnected",
                     "engine_replacing",
                     "teardown_failed",
                     "turn_started",
@@ -1365,7 +1357,7 @@ impl Mirror for RawForensic {
             match tag {
                 "session_ended" => unit(payload, tag).map(|()| Self::SessionEnded),
                 "session_closed" => unit(payload, tag).map(|()| Self::SessionClosed),
-                "engine_severed" => {
+                "engine_disconnected" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
                     (|| read_fields!(fields, true, Self::EngineDisconnected, { cause: RawDatum<Disconnect> => required }))().map_err(|e: DecodeFailure| e.payload(tag))
@@ -1457,7 +1449,7 @@ impl Mirror for RawForensic {
                 cause.check().map_err(|e| e.field("cause"))?;
                 Ok(())
             })()
-            .map_err(|e: DecodeFailure| e.payload("engine_severed")),
+            .map_err(|e: DecodeFailure| e.payload("engine_disconnected")),
             Self::EngineReplacing { cause } => (|| {
                 cause.check().map_err(|e| e.field("cause"))?;
                 Ok(())
@@ -1610,7 +1602,7 @@ impl Mirror for RawForensic {
                         .map_err(|e| e.field("cause"))?,
                 })
             })()
-            .map_err(|e: JsonEncodeFailure| e.payload("engine_severed")),
+            .map_err(|e: JsonEncodeFailure| e.payload("engine_disconnected")),
             Forensic::EngineReplacing { cause } => (|| {
                 Ok(Self::EngineReplacing {
                     cause: <RawDatum<Disconnect> as Mirror>::from_value(cause)

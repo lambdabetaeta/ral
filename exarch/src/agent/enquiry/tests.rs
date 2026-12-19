@@ -88,12 +88,8 @@ fn with_enquiries<R>(f: impl FnOnce(AgentEnquiries, TestAgent) -> R) -> R {
 fn append_prompt_and_answer(log: &mut AgentLog, prompt: &str, answer: &str) {
     log.append_user(prompt.to_string(), None, Voice::Human, None)
         .expect("prompt");
-    log.append_assistant(
-        genai::chat::ChatMessage::assistant(answer),
-        Vec::new(),
-        None,
-    )
-    .expect("answer");
+    log.append_assistant(genai::chat::ChatMessage::assistant(answer), None)
+        .expect("answer");
 }
 
 impl AgentEnquiries {

@@ -420,40 +420,84 @@ fn eviction_fires_at_the_turn_boundary_and_keeps_the_recent_exchange() {
     );
 }
 
-/// A tool call whose `fn_arguments` is not a JSON object is repaired to
-/// `{}` at the commit boundary, so the re-serialised transcript is one a
-/// strict backend accepts, and the turn still reaches quiescence.
 #[test]
-fn malformed_tool_arguments_are_normalised_to_object() {
-    let mut session = Agent::for_test("system").unwrap();
-    let bad_call = ToolCall {
-        call_id: "c1".into(),
-        fn_name: "ral".into(),
-        fn_arguments: serde_json::json!("not an object"),
+fn non_shell_answers_add_no_syncs_to_the_two_scripted_attempts() {
+    let mut session = Agent::for_test_with(crate::agent::TestLaunch {
+        tools: crate::provider::Toolset::offered(true),
+        ..crate::agent::TestLaunch::new("system")
+    })
+    .unwrap();
+    let call = |id: &str, name: &str, input| ToolCall {
+        call_id: id.into(),
+        fn_name: name.into(),
+        fn_arguments: input,
         thought_signatures: None,
     };
-    let provider = scripted(
-        "test-model",
-        Script::new()
-            .then(Reply::tool_calls(vec![bad_call]))
-            .then(Reply::text("recovered")),
+    set_provider(
+        &mut session,
+        scripted(
+            "test-model",
+            Script::new()
+                .then(Reply::tool_calls(vec![
+                    call("bad-ral", "ral", serde_json::json!(false)),
+                    call(
+                        "thought",
+                        "thinking",
+                        serde_json::json!({"thought": "relay this"}),
+                    ),
+                    call("bad-thought", "thinking", serde_json::json!({})),
+                    call("unknown", "missing", serde_json::json!({})),
+                ]))
+                .then(Reply::text("done")),
+        ),
     );
-    set_provider(&mut session, provider);
 
-    let Drive { outcome, .. } = drive_deliberate(&mut session, "emit a bad call");
-    assert!(matches!(outcome, Ok(Outcome::Complete)));
-
-    // Every committed tool call's arguments must be a JSON object.
-    for m in session.rendered_messages() {
-        for part in &m.content {
-            if let ContentPart::ToolCall(tc) = part {
-                assert!(
-                    tc.fn_arguments.is_object(),
-                    "a committed tool call must carry object arguments, got {:?}",
-                    tc.fn_arguments
-                );
-            }
-        }
-    }
-    assert_admissible(&session);
+    let recorder = session.recorder();
+    let before = recorder.sync_count();
+    let Drive {
+        outcome,
+        facts,
+        transients,
+    } = drive_deliberate(&mut session, "answer without shell");
+    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+    assert_eq!(
+        recorder.sync_count() - before,
+        2,
+        "one S1 per attempt, no S2"
+    );
+    assert!(
+        !transients
+            .iter()
+            .any(|event| matches!(event, Transient::State(AgentState::Evaluating)))
+    );
+    assert!(!facts.iter().any(|record| matches!(
+        record,
+        Record::Transcript(Transcript::ToolDispatched { .. })
+            | Record::Display(Display::Verdict { .. })
+    )));
+    let answers: Vec<_> = facts
+        .iter()
+        .filter_map(|record| match record {
+            Record::Transcript(Transcript::ToolResult(result)) => Some(result),
+            _ => None,
+        })
+        .collect();
+    let [bad_ral, thought, bad_thought, unknown] = answers.as_slice() else {
+        panic!("four local answers, got {answers:?}");
+    };
+    assert_eq!(
+        answers
+            .iter()
+            .map(|answer| answer.id.as_str())
+            .collect::<Vec<_>>(),
+        ["bad-ral", "thought", "bad-thought", "unknown"]
+    );
+    assert!(bad_ral.content.contains("tool input is not a JSON object"));
+    assert_eq!(thought.content, "relayed");
+    assert!(
+        bad_thought
+            .content
+            .contains("missing required string field `thought`")
+    );
+    assert_eq!(unknown.content, "unknown tool `missing`");
 }

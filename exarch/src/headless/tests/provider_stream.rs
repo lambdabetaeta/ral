@@ -1,5 +1,6 @@
 use super::*;
-use crate::agent::{Admission, LaunchConfig, LaunchEngine};
+use crate::agent::outcome::Fault;
+use crate::agent::{Admission, LaunchConfig, LaunchEngine, Prompt};
 use crate::app::{EXARCH, Scratch};
 use crate::provider::{Billing, Bureau, Pool, Toolset};
 use crate::record::{View, context};
@@ -21,6 +22,10 @@ struct Sse {
 
 impl Sse {
     fn serve(replies: Vec<String>) -> Self {
+        Self::before_first_reply(replies, || {})
+    }
+
+    fn before_first_reply(replies: Vec<String>, hook: impl FnOnce() + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let endpoint = format!("http://{}/v1/", listener.local_addr().unwrap());
@@ -28,15 +33,16 @@ impl Sse {
         let stop = stopped.clone();
         let server = std::thread::spawn(move || {
             let mut requests = Vec::new();
+            let mut hook = Some(hook);
             for reply in replies {
                 let deadline = Instant::now() + Duration::from_secs(20);
                 let mut stream = loop {
-                    if stop.load(Ordering::Acquire) {
-                        return requests;
-                    }
                     match listener.accept() {
                         Ok((stream, _)) => break stream,
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            if stop.load(Ordering::Acquire) {
+                                return requests;
+                            }
                             assert!(Instant::now() < deadline, "missing fixture request");
                             std::thread::sleep(Duration::from_millis(2));
                         }
@@ -47,6 +53,9 @@ impl Sse {
                 stream.set_read_timeout(Some(WAIT)).unwrap();
                 stream.set_write_timeout(Some(WAIT)).unwrap();
                 requests.push(read_request(&mut stream));
+                if let Some(hook) = hook.take() {
+                    hook();
+                }
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
             }
             requests
@@ -64,6 +73,11 @@ impl Sse {
 
     fn finish(mut self) -> Vec<Value> {
         self.server.take().unwrap().join().unwrap()
+    }
+
+    fn finish_available(self) -> Vec<Value> {
+        self.stopped.store(true, Ordering::Release);
+        self.finish()
     }
 }
 
@@ -166,20 +180,31 @@ fn completed(pairs: &[(&str, &str)], id: &str, command: &str, reported: bool) ->
     for (index, (text, signature)) in pairs.iter().enumerate() {
         sse.push_str(&thinking(index, text, signature));
     }
-    let index = pairs.len();
-    sse.push_str(&tool_start(index, id));
-    sse.push_str(&tool_delta(
-        index,
-        &json!({"command":command,"description":"fixture"}).to_string(),
-    ));
-    sse.push_str(&event("content_block_stop", &json!({"index":index})));
+    let arguments = json!({"command":command,"description":"fixture"}).to_string();
+    sse.push_str(&tool_block(pairs.len(), id, &arguments));
+    sse.push_str(&tool_end(reported));
+    sse
+}
+
+fn tool_block(index: usize, id: &str, arguments: &str) -> String {
+    [
+        tool_start(index, id),
+        tool_delta(index, arguments),
+        event("content_block_stop", &json!({"index":index})),
+    ]
+    .concat()
+}
+
+fn tool_end(reported: bool) -> String {
     let mut end = json!({"delta":{"stop_reason":"tool_use"}});
     if reported {
         end["usage"] = json!({"output_tokens":3});
     }
-    sse.push_str(&event("message_delta", &end));
-    sse.push_str(&event("message_stop", &json!({"type":"message_stop"})));
-    sse
+    [
+        event("message_delta", &end),
+        event("message_stop", &json!({"type":"message_stop"})),
+    ]
+    .concat()
 }
 
 fn reply(reported: bool) -> String {
@@ -389,11 +414,10 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         let canonical = records
             .iter()
             .find_map(|record| match record {
-                Record::Transcript(Transcript::AssistantMessage {
-                    message,
-                    pending_tool_ids,
-                    ..
-                }) if pending_tool_ids == &["value"] => Some(message),
+                Record::Transcript(Transcript::AssistantMessage { message, .. }) => {
+                    let calls = message.content.tool_calls();
+                    matches!(calls.as_slice(), [call] if call.call_id == "value").then_some(message)
+                }
                 _ => None,
             })
             .unwrap();
@@ -435,6 +459,143 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         assert_wire_pairs(&requests[1], &pairs);
         assert_wire_pairs(&requests[2], &pairs);
     }
+}
+
+#[test]
+fn an_s1_failure_prevents_the_initial_or_retried_http_request() {
+    for retry in [false, true] {
+        let mut root = testkit::trunk(true);
+        let recorder = root.recorder();
+        let fail_s1 = |recorder: &record::Emitter| {
+            recorder.before_sync(|| Err(io::Error::other("S1 fixture failure")));
+        };
+        let server = if retry {
+            let recorder = recorder.clone();
+            Sse::before_first_reply(vec![failed(FailedContent::Tool), reply(true)], move || {
+                fail_s1(&recorder);
+            })
+        } else {
+            Sse::serve(vec![reply(true)])
+        };
+        set_provider(&mut root, server.provider(Billing::Metered));
+        if !retry {
+            fail_s1(&recorder);
+        }
+        let before = recorder.sync_count();
+        let (emit, _rx) = crate::bus::dummy_emitter();
+        let result = root.deliberate(
+            &ral_core::process::SessionScope::default().child(),
+            Prompt::human("certify before sending".into()),
+            &emit,
+        );
+        assert!(
+            matches!(result, Err(Fault::Unavailable(ref failure))
+            if failure.to_string().contains("S1 fixture failure")),
+            "{result:?}"
+        );
+        assert_eq!(recorder.sync_count() - before, 1 + u64::from(retry));
+        assert_eq!(server.finish_available().len(), usize::from(retry));
+        assert!(!root.handle().is_live());
+        let records = record::read_records(&root.log_dir().path().join(record::RECORD)).unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| matches!(r, Record::Forensic(Forensic::TurnStarted { .. })))
+                .count(),
+            1
+        );
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| matches!(r, Record::Forensic(Forensic::Retried { .. })))
+                .count(),
+            usize::from(retry)
+        );
+        assert!(
+            !records
+                .iter()
+                .any(|r| matches!(r, Record::Transcript(Transcript::AssistantMessage { .. })))
+        );
+    }
+}
+
+#[test]
+fn admitted_call_ids_and_raw_input_diagnostics_reach_the_next_http_request() {
+    let mut sse = start(true);
+    for (index, id) in ["dup", "dup", "dup_1", "", "call_3"]
+        .into_iter()
+        .enumerate()
+    {
+        sse.push_str(&tool_block(index, id, "[]"));
+    }
+    sse.push_str(&tool_end(true));
+    let server = Sse::serve(vec![
+        sse,
+        completed(&[], "dup", "exarch-agents `reply 'safe'", true),
+    ]);
+    let provider = server.provider(Billing::Metered);
+    let mut root = testkit::trunk(true);
+    set_provider(&mut root, provider.clone());
+    let log_dir = root.log_dir().clone();
+    let host = testkit::host(root);
+    run_json(&host, &provider);
+    let records = record::read_records(&log_dir.path().join(record::RECORD)).unwrap();
+    assert_eq!(host.end(), [] as [String; 0]);
+    let requests = server.finish();
+    assert_eq!(requests.len(), 2);
+    let parts: Vec<_> = requests[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .collect();
+    let ids = ["dup", "dup_2", "dup_1", "call_4", "call_3"];
+    let uses: Vec<_> = parts
+        .iter()
+        .filter(|part| part["type"] == "tool_use")
+        .collect();
+    assert_eq!(uses.len(), ids.len());
+    for (call, id) in uses.into_iter().zip(ids) {
+        assert_eq!(call["id"], id);
+        assert_eq!(call["input"], json!({}));
+    }
+    let results: Vec<_> = parts
+        .iter()
+        .filter(|part| part["type"] == "tool_result")
+        .collect();
+    assert_eq!(results.len(), ids.len());
+    for (result, id) in results.into_iter().zip(ids) {
+        assert_eq!(result["tool_use_id"], id);
+        assert!(
+            result["content"]
+                .as_str()
+                .unwrap()
+                .contains("tool input is not a JSON object")
+        );
+    }
+    let stored_calls: Vec<_> = records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Transcript(Transcript::AssistantMessage { message, .. }) => {
+                Some(message.content.tool_calls())
+            }
+            _ => None,
+        })
+        .filter(|calls| !calls.is_empty())
+        .collect();
+    let [first, second] = stored_calls.as_slice() else {
+        panic!("two assistant call turns, got {stored_calls:?}");
+    };
+    assert_eq!(first.len(), ids.len());
+    for (call, id) in first.iter().zip(ids) {
+        assert_eq!(call.call_id, id);
+        assert_eq!(call.fn_arguments, json!({}));
+    }
+    assert!(
+        matches!(second.as_slice(), [call] if call.call_id == "dup"),
+        "ids are scoped to one message"
+    );
 }
 
 #[test]
@@ -499,16 +660,17 @@ fn retried_generated_streams_record_one_unknown_attempt_and_meter_it_once() {
                 .count(),
             failures.len()
         );
-        let assistants: Vec<_> = records
-            .iter()
-            .filter_map(|record| match record {
-                Record::Transcript(Transcript::AssistantMessage {
-                    pending_tool_ids, ..
-                }) => Some(pending_tool_ids),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(assistants.iter().filter(|ids| !ids.is_empty()).count(), 1);
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| matches!(
+                    record,
+                    Record::Transcript(Transcript::AssistantMessage { message, .. })
+                        if !message.content.tool_calls().is_empty()
+                ))
+                .count(),
+            1
+        );
         assert!(!records.iter().any(|record| matches!(record, Record::Display(Display::ToolCall { cmd, .. }) if cmd.contains("leaked"))));
         assert_eq!(host.end(), [] as [String; 0]);
         let requests = server.finish();

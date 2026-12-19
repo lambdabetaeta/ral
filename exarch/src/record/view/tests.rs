@@ -8,6 +8,7 @@ use ral_core::fact::{Observed, Read};
 fn step(memo: &mut Blocks, seq: u64, record: impl Into<Record>) -> (Delta, Vec<Block>) {
     memo.try_step(&Recorded::new(
         Locus::placeholder(Seq::new(seq, 0)),
+        0,
         record.into(),
     ))
     .unwrap()

@@ -283,11 +283,9 @@ fn converse_carries_context_from_one_job_into_the_next() {
         })
         .flatten()
         .filter_map(|rec| match rec.value() {
-            Record::Transcript(Transcript::ToolResults { results }) => Some(results),
+            Record::Transcript(Transcript::ToolResult(result)) => Some(result.content.as_str()),
             _ => None,
         })
-        .flatten()
-        .map(|result| result.content.as_str())
         .collect::<Vec<_>>()
         .join("\n");
     assert!(context.contains("text=first message"), "{context}");
@@ -622,8 +620,10 @@ fn a_reused_helper_keeps_its_thread_and_live_feed() {
             signals
                 .iter()
                 .any(|signal| has_fact(signal, helper.id(), |record| {
-                    matches!(record, Record::Transcript(Transcript::ToolResults { results })
-                if results.iter().any(|result| result.id == call))
+                    matches!(
+                        record,
+                        Record::Transcript(Transcript::ToolResult(result)) if result.id == call
+                    )
                 })),
             "both exchanges use the original helper feed: {call}"
         );

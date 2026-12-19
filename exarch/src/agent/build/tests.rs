@@ -117,12 +117,8 @@ fn mnemon_root_imports_context_withholds_reply_and_resumes() {
         let log = &mut parent.body.log;
         log.append_user("what did we learn?".into(), None, Voice::Human, None)
             .unwrap();
-        log.append_assistant(
-            ChatMessage::assistant("the invariant matters"),
-            vec![],
-            None,
-        )
-        .unwrap();
+        log.append_assistant(ChatMessage::assistant("the invariant matters"), None)
+            .unwrap();
     }
     let child =
         crate::agent::testkit::human_child(&parent, Memory::Mnemon, Some("fork".into())).unwrap();
@@ -422,7 +418,7 @@ fn failed_inherited_opening_never_assembles_or_binds_a_child() {
     parent
         .body
         .log
-        .append_assistant(ChatMessage::assistant("answer"), vec![], None)
+        .append_assistant(ChatMessage::assistant("answer"), None)
         .unwrap();
     let inherited = parent.body.log.inherited_context();
     let source = parent.log_dir().path().join(RECORD);

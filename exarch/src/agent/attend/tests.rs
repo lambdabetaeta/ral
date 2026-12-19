@@ -62,7 +62,6 @@ fn leave_tool_owed(session: &mut Agent) {
         genai::chat::ChatMessage::assistant(vec![genai::chat::ContentPart::ToolCall(ral_call(
             "owed", "pwd",
         ))]),
-        vec!["owed".into()],
         None,
     )
     .unwrap();
@@ -681,6 +680,7 @@ fn a_grandchild_report_wakes_a_reported_child_without_nudging_it() {
     assert!(!child.rest().pending);
 }
 
+mod dispatch;
 mod lifecycle;
 mod probe;
 

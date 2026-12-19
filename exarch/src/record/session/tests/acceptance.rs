@@ -1,6 +1,5 @@
 use super::*;
 use crate::bus::{Admission, AgentMailbox, Command, Input, Next, Rest, Rewrite};
-use crate::record::Commit;
 use crate::schedule::{ScheduleRegistry, Trigger};
 use genai::chat::Binary;
 use ral_core::process::SessionScope;
@@ -39,16 +38,6 @@ fn live_root(tag: &str, returns: bool, selected: &Selected) -> (TestDir, AgentLo
     .unwrap();
     let mailbox = cell(&log, (mail, schedules, model));
     (sessions, log, mailbox)
-}
-
-fn commits(log: &AgentLog) -> Vec<Commit> {
-    log.record_emitter()
-        .reader()
-        .since(None)
-        .unwrap()
-        .2
-        .collect::<std::io::Result<_>>()
-        .unwrap()
 }
 
 fn snapshot(mailbox: &AgentMailbox) -> String {
@@ -364,7 +353,7 @@ fn a_fork_preserves_a_noted_eviction_beside_an_empty_inherited_spawning_turn() {
         .append_user("spawn".into(), None, Voice::Human, None)
         .unwrap();
     parent
-        .append_assistant(assistant_with_tool("spawn"), vec!["spawn".into()], None)
+        .append_assistant(assistant_with_tool("spawn"), None)
         .unwrap();
     parent
         .evict(

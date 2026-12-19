@@ -124,8 +124,8 @@ Six layers, each with a different relationship to staleness:
 
 ### exarch
 
-- [[internals/session-record|session-record]] — A session's one durable source is `sessions/<id>/record.jsonl`: every fact is one sealed commit appended through one seam, and every view is a fold of it.
-- [[internals/context-fold|context-fold]] — The context is one table folded from the record: protocol records open turns, evictions are laminar spans, and the request is rendered from the frontier.
+- [[internals/session-record|session-record]] — One seam appends sealed commits to `sessions/<id>/record.jsonl`, and every fold reads the same records in commit order.
+- [[internals/context-fold|context-fold]] — The context fold tracks call debt and builds the turn table; evictions are laminar spans, and requests are rendered from the frontier.
 - [[internals/agent-lifecycle|agent-lifecycle]] — An agent's life runs on its own joined thread: it attends its mailbox, folds control commits, owes reports to its parent, and tears down after its children.
 - [[internals/binding-leases|binding-leases]] — An exarch agent's top-level names expire after 256 source runs without a textual mention; ral's binding semantics are otherwise untouched.
 - [[internals/provider-fault-recovery|provider-fault-recovery]] — Recovery from a provider failure is read from the error's typed structure, never its text; only a 5xx, a transport failure or a waitable 429 is retried.
@@ -311,7 +311,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]] — An owned whole-history provider request is built only by the wire manufacturer, inside the retry closure, once per HTTP attempt.
 - [[invariants/only-a-keybinding-holds-the-terminal|only-a-keybinding-holds-the-terminal]] — Of all plugin hook runs, only a keybinding handler holds the terminal; every event hook runs with terminal access denied.
 - [[invariants/provider-recovery-reads-types|provider-recovery-reads-types]] — Whether a provider failure is retried, waited out or surfaced is read from the variant, status, headers and body of the typed error, never its `Display` string.
-- [[invariants/quiesce-synthesises-only-what-is-owed|quiesce-synthesises-only-what-is-owed]] — Quiesce records only answers to tool calls that never ran and, after `reply`, one capstone; it never fabricates a turn the model did not take.
+- [[invariants/quiesce-synthesises-only-what-is-owed|quiesce-synthesises-only-what-is-owed]] — Quiesce answers only outstanding calls and adds a capstone only after `reply`; it never invents an assistant turn on interruption.
 - [[invariants/replaying-the-log-rebuilds-the-live-state|replaying-the-log-rebuilds-the-live-state]] — Folding an agent's log from its head yields exactly the context, mail, schedules and model that were live at that commit.
 - [[invariants/spawn-depth-is-bounded-by-fuel|spawn-depth-is-bounded-by-fuel]] — A fork gives its child one less spawn fuel without debiting the parent, and a zero-fuel spawn is refused, so delegation depth never exceeds the fuel.
 - [[invariants/steering-lands-between-batches|steering-lands-between-batches]] — A queued prompt enters the transcript only after every call of the pending tool batch has its result, and a cancelled batch admits none.

@@ -1,25 +1,27 @@
 ---
-verified_at_commit: b94ee5fd
-verified_at_date: 2026-12-14
-anchors: [Context::step, Context::resolve_cut, Context::plan_forced_eviction, Table::evict, Table::withdraw, Table::frontier, render_eviction, Location::Evicted, Eviction, Span, forced_eviction_due, suffix_keep_budget]
+verified_at_commit: dbb9e994d13b56b9476a77a1a14a493f7db25245
+verified_at_date: 2026-12-19
+anchors: [Context::step, transition, Context::pending_calls, Context::in_flight, read_seeds, Context::resolve_cut, Context::plan_forced_eviction, Table::evict, Table::withdraw, Table::frontier, render_eviction, forced_eviction_due]
 ---
 
 # The context is one table folded from the record
 
-**The context is one table folded from the record: turns are opened by protocol records, evictions are laminar spans resolved by the cut planner, and the request is rendered from the frontier.** The argument is [[design/context|context]]; the seam that appends the records is [[internals/session-record|session-record]].
+**The context fold tracks call debt and builds the turn table; evictions are laminar spans, and requests are rendered from the frontier.** The argument is [[design/context|context]]; the seam that appends the records is [[internals/session-record|session-record]].
 
 ## 1. Records build the table
 
 `Context` folds only `Transcript` records; control, display and forensic records pass through it untouched.
 
 - `UserPrompt`, `Import` and `AssistantMessage` each open a turn under the id they carry. A turn has a `Role` (`user` or `assistant`) and a `TurnKind` (`own`, `import`, `inherited`).
-- `Steering` and `ToolResults` extend the newest turn. `Steering` is admitted wherever a prompt is ([[invariants/an-exchange-ends-ready|an-exchange-ends-ready]]).
+- `Steering` and each `ToolResult` extend the newest turn. A result contributes one tool response.
+- `ToolDispatched` marks the front pending call by its locus without taking space in the turn, its byte count or the provider request.
 - `System` sets the prompt every request goes out under and enters no message. `Inherited`, `Evicted`, `Rewound` and `Cleared` open no turn.
 - Ids are minted by the log as the newest row's id plus one (`next_id`), never chosen by a caller. Departed and withdrawn rows are kept, so no id recurs.
 
 ## 2. One step judges, then applies
 
-- `Context::step` judges a record before it applies it. Replay and live authorship share one judge, so a hand-edited or foreign log is refused by the rules that wrote it, and resume needs no separate validator.
+- `Context::step` judges a record before applying it. One partial `transition` both admits a transcript record and supplies its next sequencing state, live and on replay.
+- An assistant message supplies distinct, nonempty call ids in order. The state holds the unanswered suffix and at most one dispatch locus. Only the front call can dispatch or receive a result; a result pops it and clears the dispatch. The last result unblocks the next turn ([[invariants/an-exchange-ends-ready|an-exchange-ends-ready]]).
 - The judge refuses a record the sequencing automaton does not admit, a prompt, import or assistant message under an id the log has passed, a steering line with no turn, a record extending a turn that has left, a `Rewound` anchor that is unknown, withdrawn or inside an eviction, and an `Evicted` that `resolve_cut` refuses.
 - A link is judged for its position and content ([[invariants/a-log-inherits-only-at-its-opening|a-log-inherits-only-at-its-opening]]): rows in id order, eviction ends among the rows, evictions laminar, every row's `Location` agreeing with them.
 - `step_live` refuses a link outright. `step_transcript`, the replay path, reads the parent's records before installing the link and mutates nothing if that read fails.
@@ -65,7 +67,7 @@ anchors: [Context::step, Context::resolve_cut, Context::plan_forced_eviction, Ta
 ## 7. Forks and withdrawal
 
 - `Context::linked` yields one row and `Pointer` per turn for a fork's `Inherited` record; `Table::install` takes each row's location from it and derives each eviction's as the fold stamped it.
-- `read_seeds` reads each resident row back through its pointer and keeps its admissible prefix, so no dangling tool call of the parent's spawning batch reaches the child.
+- `read_seeds` reads each resident row back through its pointer, keeping each record's original commit time. It checks that the opening record names the row's id and role, then folds from the state that opener requires, refusing an inadmissible row. It keeps only the admissible prefix, so neither a dangling batch nor its partial results reach the child's request or byte count.
 - `Rewound { anchor }` is `withdraw(anchor)` and `Cleared` is `withdraw(0)`. `rewindable` refuses an anchor inside an eviction; the state automaton then rests where the newest resident turn leaves it.
 
 ## See also

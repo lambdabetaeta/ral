@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: dbb9e994d13b56b9476a77a1a14a493f7db25245
+verified_at_date: 2026-12-19
 anchors: [Commit, Seq, Locus, Sum, Cursor, Log::append, Log::sync, Log::complete_len, Log::extent, LocusReader::record, Emitter::commit, Emitter::commit_to]
 ---
 
@@ -15,7 +15,7 @@ One transition can put several facts on the log: a report commits a status, reti
 
 ## Decision
 
-- **A line is a sealed commit.** `{"sum": …, "commit": {"at_unix_ms": …, "records": [ … ]}}`. The commit is encoded once, and those bytes are both hashed and written; the timestamp belongs to the whole commit. Readers receive a commit's records only after the whole line is validated; folds still step them one by one.
+- **A line is a sealed commit.** `{"sum": …, "commit": {"at_unix_ms": …, "records": [ … ]}}`. The commit is encoded once, and those bytes are both hashed and written; the timestamp is sampled once under the append lock and retained on the live and replayed commit and each of its records. Readers receive those records only after the whole line is validated; folds step them one by one in sequence order, not timestamp order.
 - **The sum detects damage, not forgery.** `Sum` is the first 64 bits of blake3 as 16 lowercase hex digits: an accidental match has probability 2⁻⁶⁴, loci stay short, and hex survives JSON tools that cannot represent integers above 2⁵³. An editor who replaces both value and sum is not detected.
 - **Records are externally tagged at every level.** An internally tagged enum buffers through serde's `Content`, whose replay recurses on the native stack, so a deep reply value would make its session unresumable.
 - **Damage ends the record** ([[invariants/a-damaged-line-ends-the-record|a-damaged-line-ends-the-record]]). The first unterminated, non-JSON or sum-failing line begins the torn tail: nothing from it to EOF is read, later whole commits included, and resume quarantines the tail whole. A well-formed `{sum, commit}` whose sum is not 16 lowercase hex digits is a failed seal, hence damage. A damaged head cannot supply a session and is refused.
@@ -34,14 +34,14 @@ One transition can put several facts on the log: a report commits a status, reti
 
 - The seal alone proves no stable storage; only a successful sync does.
 - A hand-edited last line that breaks its sum is quarantined, not refused.
-- Synod narrates a commit as consecutive webview events, between which the webview may paint; no `Control` record is narrated, so each commit yields at most one event. A change that narrates several events from one commit must batch them first.
+- Synod narrates commits as webview events; control records, dispatches and results are quiet. A change that narrates several events from one commit must batch them to keep the webview from painting part of a commit.
 
 ## Where
 
-- `exarch/src/record.rs`: `Seq`, `Sum`, `Locus`, `Commit`, `Cursor`.
+- `exarch/src/record.rs`: `Seq`, `Sum`, `Locus`, `Commit`, `Recorded`, `Cursor`.
 - `exarch/src/record/log.rs`: `Log::append`, `Log::sync`, `Log::complete_len`, `Log::append_to`, `Log::extent`, `LocusReader::record`; `exarch/src/record/seam.rs`: `Emitter::commit`, `Emitter::commit_to`, `Reader`.
 - `exarch/src/record/context/resume.rs`: `context::resume`, which folds before it quarantines.
-- Test: `deep_record_round_trips` (`exarch/src/record/log/tests.rs`), a 5000-deep reply on a 2 MiB stack.
+- Tests: `a_deeply_nested_record_round_trips` and `replay_and_locus_reads_keep_the_sealed_time_even_when_it_decreases` (`exarch/src/record/log/tests.rs`).
 
 ## See also
 

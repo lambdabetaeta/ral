@@ -88,6 +88,44 @@ fn a_commit_is_published_as_one_signal() {
 }
 
 #[test]
+fn a_cursor_before_any_member_catches_up_the_whole_unsynced_commit_with_its_time() {
+    let dir = OwnDir::for_test("cursor-before-commit").unwrap();
+    let emit = Emitter::create(&dir).unwrap();
+    let before = emit
+        .commit(NonEmpty::one(Forensic::Cancelled.into()))
+        .unwrap();
+    let middle = emit
+        .commit(NonEmpty {
+            first: Forensic::SessionEnded.into(),
+            rest: vec![Forensic::Cancelled.into()],
+        })
+        .unwrap();
+    let after = emit
+        .commit(NonEmpty::one(Forensic::Cancelled.into()))
+        .unwrap();
+
+    let reader = emit.reader();
+    for member in middle.records() {
+        let cursor = Cursor::before(member.locus());
+        assert_eq!(cursor, Cursor::start().past(&before));
+        let (from, synced, commits) = reader.since(Some(cursor)).unwrap();
+        assert_eq!(from, cursor);
+        assert_eq!(synced, 0);
+        let commits = commits.collect::<io::Result<Vec<_>>>().unwrap();
+        assert_eq!(commits.len(), 2);
+        for (replayed, live) in commits.iter().zip([&middle, &after]) {
+            assert_eq!(replayed.at_unix_ms(), live.at_unix_ms());
+            assert_eq!(replayed.records().rest.len(), live.records().rest.len());
+            for (back, written) in replayed.records().iter().zip(live.records()) {
+                assert_eq!(back.locus(), written.locus());
+                assert_eq!(back.at_unix_ms(), written.at_unix_ms());
+                assert_eq!(written.at_unix_ms(), live.at_unix_ms());
+            }
+        }
+    }
+}
+
+#[test]
 fn a_failed_writer_preserves_its_commits_until_explicit_resume() {
     for allowed in [0, 17, 16 * 1024] {
         let sessions = OwnDir::for_test(&format!("writer-recovery-{allowed}")).unwrap();
@@ -407,6 +445,7 @@ fn sync_publishes_a_watermark_on_success_attach_and_catch_up_but_not_on_append()
         matches!(rx.try_recv().unwrap(), Signal::Synced { agent, through } if agent == id && through == commit.number())
     );
     emit.sync().unwrap();
+    assert_eq!(emit.sync_count(), 2);
     assert!(rx.try_recv().is_err());
     let (late_tx, late_rx) = channel();
     emit.attach(Box::new(FleetSink {

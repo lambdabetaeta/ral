@@ -26,7 +26,6 @@ fn owe_a_tool_result(session: &mut Agent) {
         .unwrap();
     log.append_assistant(
         ChatMessage::assistant(vec![ContentPart::ToolCall(ral_call("owed", "pwd"))]),
-        vec!["owed".into()],
         None,
     )
     .unwrap();

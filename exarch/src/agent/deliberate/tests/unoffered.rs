@@ -1,8 +1,8 @@
 //! A call to a tool the request did not advertise.
 
 use super::*;
-use crate::agent::testkit::{chat_trunk, ral_call};
-use crate::record::{Forensic, Record};
+use crate::agent::testkit::{chat_trunk, open_tool_batch, ral_call};
+use crate::record::{Forensic, Record, Transcript};
 use ral_core::process::SessionScope;
 
 #[test]
@@ -20,27 +20,18 @@ fn an_unoffered_tool_is_answered_as_unknown_and_noted() {
     ] {
         let (tx, rx) = crate::bus::channel();
         let emit = Emitter::new(tx, session.id());
+        open_tool_batch(&mut session, vec![call.clone()]);
         session.couple(&emit);
-        let result = session.invoke(&SessionScope::default().child(), call, &emit);
-        assert_eq!(result.id, "c1");
+        let unknown = format!("unknown tool `{}`", call.fn_name);
+        tools::dispatch(&mut session, &SessionScope::default().child(), call, &emit).unwrap();
         let records = crate::bus::drain_records(&rx);
-        let noted: Vec<&String> = records
-            .iter()
-            .filter_map(|record| match record {
-                Record::Forensic(Forensic::Error { text }) => Some(text),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            noted,
-            [&result.content],
-            "the error noted is the one answered"
-        );
         assert!(
-            !records
-                .iter()
-                .any(|record| matches!(record, Record::Display(_))),
-            "nothing was dispatched"
+            matches!(
+                records.as_slice(),
+                [Record::Forensic(Forensic::Error { text }), Record::Transcript(Transcript::ToolResult(result))]
+                    if text == &unknown && result.id == "c1" && &result.content == text
+            ),
+            "{records:?}"
         );
     }
 }

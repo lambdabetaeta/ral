@@ -46,18 +46,38 @@ pub enum ContextFailure {
         record: String,
         cause: RecordReadFailure,
     },
+    MissingInheritedOpener {
+        turn: Count,
+        source: Count,
+        record: String,
+    },
+    MismatchedInheritedOpener {
+        turn: Count,
+        source: Count,
+        record: String,
+        expected_role: String,
+        found_turn: Count,
+        found_role: String,
+    },
+    InadmissibleInheritedRecord {
+        turn: Count,
+        source: Count,
+        record: String,
+        commit: Count,
+        index: Count,
+    },
     Mutation {
         operation: ContextOperation,
         state: ContextState,
     },
     SteeringWithoutTurn,
     AssistantRole(ProviderMessageRole),
-    ToolResultCount {
-        expected: Count,
-        got: Count,
+    NotNextCall {
+        next: String,
+        got: String,
     },
-    UnknownToolResult(String),
-    DuplicateToolResult(String),
+    EmptyCallId,
+    RepeatedCallId(String),
 }
 variant!(ContextFailure {
     EmptySelection: "empty-selection",
@@ -66,12 +86,15 @@ variant!(ContextFailure {
     CurrentlyWritten(Count): "currently-written",
     StraddledEviction { requested: "requested", covering: "covering" }: "straddled-eviction",
     ReadBack { turn: "turn", source: "source", record: "record", cause: "cause" }: "read-back",
+    MissingInheritedOpener { turn: "turn", source: "source", record: "record" }: "missing-inherited-opener",
+    MismatchedInheritedOpener { turn: "turn", source: "source", record: "record", expected_role: "expected-role", found_turn: "found-turn", found_role: "found-role" }: "mismatched-inherited-opener",
+    InadmissibleInheritedRecord { turn: "turn", source: "source", record: "record", commit: "commit", index: "index" }: "inadmissible-inherited-record",
     Mutation { operation: "operation", state: "state" }: "mutation",
     SteeringWithoutTurn: "steering-without-turn",
     AssistantRole(ProviderMessageRole): "assistant-role",
-    ToolResultCount { expected: "expected", got: "got" }: "tool-result-count",
-    UnknownToolResult(String): "unknown-tool-result",
-    DuplicateToolResult(String): "duplicate-tool-result",
+    NotNextCall { next: "next", got: "got" }: "not-next-call",
+    EmptyCallId: "empty-call-id",
+    RepeatedCallId(String): "repeated-call-id",
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
@@ -82,7 +105,9 @@ pub enum ContextOperation {
     AcceptUser,
     AcceptSteering,
     AppendAssistant,
-    AppendToolResults,
+    DispatchCall,
+    CompleteCall,
+    AnswerCall,
     Clear,
     Rewind,
 }
@@ -92,13 +117,13 @@ label!(ContextOperation);
 pub enum ContextState {
     ReadyForUser,
     AwaitingAssistantAfterUser,
-    AwaitingToolResults(Count),
+    AwaitingToolResults { pending: Count, dispatched: bool },
     AwaitingAssistantAfterToolResults,
 }
 variant!(ContextState {
     ReadyForUser: "ready-for-user",
     AwaitingAssistantAfterUser: "awaiting-assistant-after-user",
-    AwaitingToolResults(Count): "awaiting-tool-results",
+    AwaitingToolResults { pending: "pending", dispatched: "dispatched" }: "awaiting-tool-results",
     AwaitingAssistantAfterToolResults: "awaiting-assistant-after-tool-results",
 });
 
@@ -175,6 +200,28 @@ impl ContextFailure {
                 "turn {turn} could not be read back from {record} (source agent {source}): {}",
                 cause.describe()
             ),
+            Self::MissingInheritedOpener { turn, source, record } => format!(
+                "turn {turn} cannot be inherited from {record} (source agent {source}): its pointer does not begin with a turn opener"
+            ),
+            Self::MismatchedInheritedOpener {
+                turn,
+                source,
+                record,
+                expected_role,
+                found_turn,
+                found_role,
+            } => format!(
+                "turn {turn} cannot be inherited from {record} (source agent {source}): expected an opener for {expected_role} turn {turn}, found one for {found_role} turn {found_turn}"
+            ),
+            Self::InadmissibleInheritedRecord {
+                turn,
+                source,
+                record,
+                commit,
+                index,
+            } => format!(
+                "turn {turn} cannot be inherited from {record} (source agent {source}): record {index} of commit {commit} is inadmissible in that turn"
+            ),
             Self::Mutation { operation, state } => {
                 let state_text = state.describe();
                 match operation {
@@ -191,7 +238,7 @@ impl ContextFailure {
                         ContextState::ReadyForUser => format!(
                             "cannot accept a steering prompt while the session is {state_text}; send a new user prompt"
                         ),
-                        ContextState::AwaitingToolResults(_) => format!(
+                        ContextState::AwaitingToolResults { .. } => format!(
                             "tool results must be complete before accepting a steering prompt; the session is {state_text}"
                         ),
                         ContextState::AwaitingAssistantAfterUser
@@ -206,8 +253,14 @@ impl ContextFailure {
                             "assistant message is not expected while the session is {state_text}"
                         )
                     }
-                    ContextOperation::AppendToolResults => {
-                        format!("tool results are not expected while the session is {state_text}")
+                    ContextOperation::DispatchCall => {
+                        format!("cannot dispatch a tool call while the session is {state_text}")
+                    }
+                    ContextOperation::CompleteCall => {
+                        format!("cannot complete a dispatched tool call while the session is {state_text}")
+                    }
+                    ContextOperation::AnswerCall => {
+                        format!("cannot answer an undispatched tool call while the session is {state_text}")
                     }
                     ContextOperation::Clear => {
                         format!("cannot clear while the session is {state_text}")
@@ -224,13 +277,15 @@ impl ContextFailure {
                 "a {} message arrived where the assistant's reply was expected",
                 found.describe()
             ),
-            Self::ToolResultCount { expected, got } => {
-                format!("tool result count mismatch: expected {expected}, got {got}")
+            Self::NotNextCall { next, got } => {
+                format!("cannot record tool call {got:?}: the log awaits tool call {next:?}")
             }
-            Self::UnknownToolResult(id) => format!("unknown tool result id {}", id.escape_debug()),
-            Self::DuplicateToolResult(id) => {
-                format!("duplicate tool result id {}", id.escape_debug())
+            Self::EmptyCallId => {
+                "a tool call has an empty id; the log awaits an assistant message with nonempty call ids".into()
             }
+            Self::RepeatedCallId(id) => format!(
+                "tool call id {id:?} is repeated; the log awaits an assistant message with distinct call ids"
+            ),
         }
     }
 
@@ -253,6 +308,11 @@ impl ContextFailure {
             Self::ReadBack { .. } => vec![
                 "check that the recorded session file is present, readable, and unchanged; was its directory moved, copied or edited?".into(),
             ],
+            Self::MissingInheritedOpener { .. }
+            | Self::MismatchedInheritedOpener { .. }
+            | Self::InadmissibleInheritedRecord { .. } => vec![
+                "check that the inherited turn points to its original records in log order".into(),
+            ],
             Self::EmptySelection
             | Self::TurnNotRecorded { .. }
             | Self::Withdrawn { .. }
@@ -260,9 +320,9 @@ impl ContextFailure {
             | Self::Mutation { .. }
             | Self::SteeringWithoutTurn
             | Self::AssistantRole(_)
-            | Self::ToolResultCount { .. }
-            | Self::UnknownToolResult(_)
-            | Self::DuplicateToolResult(_) => Vec::new(),
+            | Self::NotNextCall { .. }
+            | Self::EmptyCallId
+            | Self::RepeatedCallId(_) => Vec::new(),
         }
     }
 }
@@ -272,9 +332,17 @@ impl ContextState {
         match self {
             Self::ReadyForUser => "ready for your next prompt".into(),
             Self::AwaitingAssistantAfterUser => "waiting for the model's reply".into(),
-            Self::AwaitingToolResults(pending) => format!(
-                "waiting for {pending} tool result{}",
-                if pending.to_u64() == 1 { "" } else { "s" }
+            Self::AwaitingToolResults {
+                pending,
+                dispatched,
+            } => format!(
+                "waiting for {pending} tool result{}{}",
+                if pending.to_u64() == 1 { "" } else { "s" },
+                if *dispatched {
+                    ", with one call dispatched"
+                } else {
+                    ""
+                }
             ),
             Self::AwaitingAssistantAfterToolResults => {
                 "waiting for the model to read the tool results".into()

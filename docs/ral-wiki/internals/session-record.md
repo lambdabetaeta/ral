@@ -1,12 +1,12 @@
 ---
-verified_at_commit: e7f8f874
+verified_at_commit: dbb9e994d13b56b9476a77a1a14a493f7db25245
 verified_at_date: 2026-12-19
 anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, FirstFailure, Folds, Replay, Blocks::try_step, Delta, BLOCKS_WINDOW, Scrollback::commit, context::resume]
 ---
 
 # Session record: one seam, one log
 
-**A session's one durable source is `sessions/<id>/record.jsonl`: every fact is one sealed commit appended through one seam, and control state and every view are folds of it.**
+**A session's one durable source is `sessions/<id>/record.jsonl`: one seam appends sealed commits, and every fold reads the same records in commit order.**
 
 - Workers author facts through one cloneable `record::Emitter`. The model's context, the agent's mail, schedules and model, each frontend's blocks and the exported transcript are folds or renderings of that file.
 - The bus is delivery, not a second authority: a consumer that misses a signal reads the file.
@@ -37,17 +37,17 @@ anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, FirstFail
 
 **A fact is recorded in the one class that can say it; the vocabulary is closed, and a fold that does not recognise a record refuses the session.**
 
-- `Transcript` is the provider-facing history: the system prompt, prompts and steering lines tagged by `Voice`, harness `Import`s, a fork's `Inherited` link, assistant messages, tool results, and the context edits `Evicted`, `Rewound` and `Cleared`. The model fold acts on this class alone; the view fold reads it for the few facts a screen draws.
+- `Transcript` drives the model fold: the system prompt, prompts and steering lines tagged by `Voice`, harness `Import`s, a fork's `Inherited` link, assistant messages, `ToolDispatched`, individual `ToolResult`s, and the context edits `Evicted`, `Rewound` and `Cleared`. Dispatch changes the fold but adds no provider message; dispatch and result records are quiet in the view.
 - `Control` is the agent's state: `SessionStarted` (the head; its `grants` are the narrowings above the launch ceiling that the agent's first engine held, sealed, which every later engine of the agent boots under and exarch never reads, [[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]), `SessionResumed`, `JobOpened` and `JobSettled`, `Status`, `Posted`, `Taken` and `Withdrawn`, `Scheduled` and `Unscheduled`, `ModelChanged` and `WindowNarrowed`. `Mail`, `Schedules` and `Model` fold it.
-- `Display` is presentation data with no protocol form: `Answer` and `Thinking` lines, `ToolCall`, `Verdict`, `HarnessCall`, `Observation`, `Change`, `Card`, `Done`, `SubagentDone`, `Context`. Some cover ground a `Transcript` record also covers, because they are recorded at a different moment: `Answer` and `Thinking` land line by line while the model streams, before any `AssistantMessage` exists; `ToolCall` lands before the call runs and `Verdict` as it finishes, where `ToolResults` lands when the batch ends. Cards and observations carry data, not rendered marks.
-- `Forensic` records observations without changing the session folds: `SessionEnded`, request shape (`TurnStarted`), usage, cancellation, provider errors and retries, nudges, notes, `EngineReplacing` (drawn as a system note, and on synod's trunk as a warning), `EngineDisconnected` and `TeardownFailed`. The record encodes the two engine events under distinct tags: `engine_replacing` and `engine_severed`.
+- `Display` is presentation data with no protocol form: `Answer` and `Thinking` lines, `ToolCall`, `Verdict`, `HarnessCall`, `Observation`, `Change`, `Card`, `Done`, `SubagentDone`, `Context`. Some cover ground a `Transcript` record also covers, because they are recorded at a different moment: `Answer` and `Thinking` land line by line while the model streams, before any `AssistantMessage` exists; a shell `ToolCall` shares the dispatch line and its `Verdict` shares the result line. Cards and observations carry data, not rendered marks.
+- `Forensic` records observations without changing the session folds: `SessionEnded`, request shape (`TurnStarted`), usage, cancellation, provider errors and retries, nudges, notes, `EngineReplacing` (drawn as a system note, and on synod's trunk as a warning), `EngineDisconnected` and `TeardownFailed`. The record encodes the two engine events under distinct tags: `engine_replacing` and `engine_disconnected`.
 
 ## Folds and replay
 
 **A fold is a pure step over one record; live and replay take the same step.** Folds see no commit boundary.
 
 - `record::replay` drives any `Fold` over `Log::read`, which yields one commit at a time and flattens it, so a resume holds the memo it builds, never the file. An unparseable or unrecognised record is a `Refusal`, never a silent skip.
-- The context fold is `Context::step` over `Transcript` records, applied live right after the seam returns and by `context::resume` from disk. Its structure (turns, evictions, the frontier, rendering) is [[internals/context-fold|context-fold]].
+- The context fold is `Context::step` over `Transcript` records, applied live in line order after the seam returns and by `context::resume` from disk. Its structure (turns, evictions, the frontier, rendering) is [[internals/context-fold|context-fold]].
 - The control folds are `Mail`, `Schedules` and `Model`, driven by `Folds`; `Replay` rebuilds all three from the head, refusing a second head or a transition the live fold would refuse ([[invariants/replaying-the-log-rebuilds-the-live-state|replaying-the-log-rebuilds-the-live-state]]). The cell that holds them, jobs, posts, debt and reports are [[internals/agent-lifecycle|agent-lifecycle]].
 - `Model` is the model in force. `ModelChanged` installs a choice and clears narrowing; `SessionResumed` installs the launch choice and keeps narrowing only for the same model name; `WindowNarrowed` must name the model in force and tighten its window (`Model::narrows`, used by the writer and the fold alike). The effective window is the smaller of catalog and narrowing.
 - The view fold is `Blocks`, below.
@@ -69,8 +69,8 @@ anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, FirstFail
 
 **Resume and a live tab are one construction.**
 
-- `context::resume` checks the head and folds `Context` and `Replay` in one read-only pass, then quarantines a torn tail, so a refused resume leaves the file as found ([[invariants/a-damaged-line-ends-the-record|a-damaged-line-ends-the-record]], [[invariants/the-record-only-grows|the-record-only-grows]]). A missing `record.jsonl` is a named refusal, not an empty session.
-- `AgentLog::human_children` names each root to reopen with the grants its head records, which its fresh engine boots under. `AgentLog::reopen` then quiesces an unready context and commits one line: `SessionResumed`, `Withdrawn` for every pending post, `JobSettled` for an open job and `Unscheduled` for every booking, with a forensic note naming the withdrawn inputs; `System` is recorded again only if the freshly built prompt differs. Debt for what was taken but not answered survives. No helper, shell worker or timer revives.
+- `context::resume` checks the head, folds `Context` and `Replay`, and checks any outstanding dispatch line before quarantining a torn tail, so a refused resume leaves the file as found ([[invariants/a-damaged-line-ends-the-record|a-damaged-line-ends-the-record]], [[invariants/the-record-only-grows|the-record-only-grows]]). A missing `record.jsonl` is a named refusal, not an empty session.
+- `AgentLog::human_children` names each root to reopen with the grants its head records, which its fresh engine boots under. `AgentLog::reopen` answers any interrupted batch before committing a separate line: `SessionResumed`, `Withdrawn` for every pending post, `JobSettled` for an open job and `Unscheduled` for every booking, with a forensic note naming the withdrawn inputs; `System` is recorded again only if the freshly built prompt differs. Debt for what was taken but not answered survives. No helper, shell worker or timer revives.
 - A tab's `Scrollback` is a cursor counted in commits: `Scrollback::commit` steps the next commit, ignores one heard twice and otherwise catches up from the file, so birth, a gap and a resumed session read history as if it had arrived live. A resumed root reads only the bytes that predate this run, draws the "resumed" note at that boundary, then catches up the new run.
 - `/clear` commits `Transcript::Cleared` through the owner between joining helpers and swapping engines ([[internals/agent-lifecycle|agent-lifecycle]]); a failed commit ends life through the latch. The view fold drops every block and opens `BlockKind::Cleared`; the file keeps everything.
 - **A transcript is rendered from a certified, fixed prefix.** `/export` takes a `Snapshot` through `Reader::snapshot`, which requires the writer's watermark to cover the extent; no frontend syncs a live file. Standalone `exarch export` accepts a session directory or `record.jsonl` only of an inactive run under the run's existing lock; it syncs the source and its held directories before creating any output. Both replay the snapshot through the scrollback's `Mirror`, each block forced whole, and never read a torn tail.

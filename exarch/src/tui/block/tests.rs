@@ -56,6 +56,7 @@ impl Shown {
         for (i, record) in (1..).zip(records) {
             let _ = fold.step(&Recorded::new(
                 Locus::placeholder(Seq::new(i, 0)),
+                0,
                 Record::from(record),
             ));
         }

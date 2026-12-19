@@ -1,11 +1,11 @@
 //! Where the protocol rests and what may follow: the sequencing automaton
 //! [`Context::step`](crate::record::Fold::step) runs, and the readings of it the agent asks for.
 
-use super::Context;
+use super::{Context, checked_call_ids};
 use crate::failure::{ContextFailure, ContextOperation, ContextState};
-use crate::record::{QuiesceReason, Recorded, ToolResult, Transcript};
-use genai::chat::{ChatMessage, ChatRole};
-use std::collections::HashSet;
+use crate::record::{Locus, Recorded, Transcript};
+use genai::chat::ChatRole;
+use std::collections::VecDeque;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) enum State {
@@ -13,7 +13,10 @@ pub(super) enum State {
     ReadyForUser,
     AwaitingAssistantAfterUser,
     AwaitingToolResults {
-        pending_ids: Vec<String>,
+        /// Unanswered call ids in order; never empty.
+        pending: VecDeque<String>,
+        /// The dispatch locus of the front call, if in flight.
+        dispatched: Option<Locus>,
     },
     AwaitingAssistantAfterToolResults,
 }
@@ -57,9 +60,22 @@ impl Context {
         )
     }
 
-    pub(crate) fn pending_tool_results(&self) -> Option<Vec<String>> {
+    /// Unanswered calls, starting with the next call to answer.
+    pub fn pending_calls(&self) -> impl Iterator<Item = &str> {
         match &self.state {
-            State::AwaitingToolResults { pending_ids } => Some(pending_ids.clone()),
+            State::AwaitingToolResults { pending, .. } => Some(pending),
+            State::ReadyForUser
+            | State::AwaitingAssistantAfterUser
+            | State::AwaitingAssistantAfterToolResults => None,
+        }
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+    }
+
+    pub fn in_flight(&self) -> Option<&Locus> {
+        match &self.state {
+            State::AwaitingToolResults { dispatched, .. } => dispatched.as_ref(),
             State::ReadyForUser
             | State::AwaitingAssistantAfterUser
             | State::AwaitingAssistantAfterToolResults => None,
@@ -70,165 +86,134 @@ impl Context {
         let state = match &self.state {
             State::ReadyForUser => ContextState::ReadyForUser,
             State::AwaitingAssistantAfterUser => ContextState::AwaitingAssistantAfterUser,
-            State::AwaitingToolResults { pending_ids } => {
-                ContextState::AwaitingToolResults(pending_ids.len().into())
-            }
+            State::AwaitingToolResults {
+                pending,
+                dispatched,
+            } => ContextState::AwaitingToolResults {
+                pending: pending.len().into(),
+                dispatched: dispatched.is_some(),
+            },
             State::AwaitingAssistantAfterToolResults => {
                 ContextState::AwaitingAssistantAfterToolResults
             }
         };
         ContextFailure::Mutation { operation, state }
     }
-
-    /// The records a [`QuiesceReason`] quiesce still owes, for the caller to
-    /// record through the seam itself — this fold only knows how to compute
-    /// them, never to author them.
-    pub(crate) fn quiesce_records(&self, reason: QuiesceReason) -> Vec<Transcript> {
-        quiesce_records(&self.state, reason, self.next_id())
-    }
 }
 
-pub(super) fn advance(state: &State, protocol: &Transcript) -> State {
-    match protocol {
+pub(super) fn transition(state: &State, record: &Recorded<Transcript>) -> Option<State> {
+    match record.value() {
         Transcript::UserPrompt { .. } | Transcript::Steering { .. } => {
-            State::AwaitingAssistantAfterUser
-        }
-        Transcript::AssistantMessage {
-            pending_tool_ids, ..
-        } if !pending_tool_ids.is_empty() => State::AwaitingToolResults {
-            pending_ids: pending_tool_ids.clone(),
-        },
-        Transcript::AssistantMessage { .. } => State::ReadyForUser,
-        Transcript::ToolResults { .. } => State::AwaitingAssistantAfterToolResults,
-        Transcript::System { .. }
-        | Transcript::Import { .. }
-        | Transcript::Evicted(_)
-        | Transcript::Rewound { .. }
-        | Transcript::Cleared
-        | Transcript::Inherited { .. } => state.clone(),
-    }
-}
-
-/// Where the automaton rests after one turn's records, the turn having
-/// opened from rest — what a withdrawal leaves it at.
-pub(super) fn resting(records: &[Recorded<Transcript>]) -> State {
-    records.iter().fold(State::default(), |state, record| {
-        advance(&state, record.value())
-    })
-}
-
-/// Transcript sequencing legality.
-pub(super) fn admissible(state: &State, protocol: &Transcript) -> bool {
-    match protocol {
-        Transcript::UserPrompt { .. } | Transcript::Steering { .. } | Transcript::Import { .. } => {
-            admits_new_turn(state)
+            admits_new_turn(state).then_some(State::AwaitingAssistantAfterUser)
         }
         Transcript::AssistantMessage { message, .. } => {
-            message.role == ChatRole::Assistant
-                && matches!(
+            if message.role != ChatRole::Assistant
+                || !matches!(
                     state,
-                    State::AwaitingAssistantAfterUser | State::AwaitingAssistantAfterToolResults,
+                    State::AwaitingAssistantAfterUser | State::AwaitingAssistantAfterToolResults
                 )
-        }
-        Transcript::ToolResults { results } => {
-            if let State::AwaitingToolResults { pending_ids } = state {
-                validate_result_ids(pending_ids, results).is_ok()
-            } else {
-                false
+            {
+                return None;
             }
+            let pending = checked_call_ids(message).ok()?;
+            Some(if pending.is_empty() {
+                State::ReadyForUser
+            } else {
+                State::AwaitingToolResults {
+                    pending,
+                    dispatched: None,
+                }
+            })
         }
-        Transcript::Rewound { .. } | Transcript::Cleared => admits_new_turn(state),
-        // Sequencing-neutral; where a link may stand is its own rule in
-        // [`Context::judge`], needing more than a [`State`].
-        Transcript::System { .. } | Transcript::Evicted(_) | Transcript::Inherited { .. } => true,
+        Transcript::ToolDispatched { id } => {
+            let State::AwaitingToolResults {
+                pending,
+                dispatched: None,
+            } = state
+            else {
+                return None;
+            };
+            (pending.front() == Some(id)).then(|| State::AwaitingToolResults {
+                pending: pending.clone(),
+                dispatched: Some(record.locus().clone()),
+            })
+        }
+        Transcript::ToolResult(result) => {
+            let State::AwaitingToolResults { pending, .. } = state else {
+                return None;
+            };
+            if pending.front() != Some(&result.id) {
+                return None;
+            }
+            Some(if pending.len() == 1 {
+                State::AwaitingAssistantAfterToolResults
+            } else {
+                State::AwaitingToolResults {
+                    pending: pending.iter().skip(1).cloned().collect(),
+                    dispatched: None,
+                }
+            })
+        }
+        Transcript::Import { .. } | Transcript::Rewound { .. } | Transcript::Cleared => {
+            admits_new_turn(state).then(|| state.clone())
+        }
+        Transcript::System { .. } | Transcript::Evicted(_) | Transcript::Inherited { .. } => {
+            Some(state.clone())
+        }
     }
 }
 
-/// Whether a record that opens or extends a turn may follow. Only outstanding
-/// tool calls forbid it: work the model never replied to is abandoned by the
-/// next prompt, not closed by a fabricated reply.
 fn admits_new_turn(state: &State) -> bool {
     !matches!(state, State::AwaitingToolResults { .. })
 }
 
-/// The length of the longest prefix of `records` that owes no tool result:
-/// all of a closed turn, less the tail of one cut off mid-batch.
-pub(super) fn admissible_prefix(records: &[Recorded<Transcript>]) -> usize {
-    let mut state = State::default();
+fn turn_start(records: &[Recorded<Transcript>]) -> State {
+    if matches!(
+        records.first().map(Recorded::value),
+        Some(Transcript::AssistantMessage { .. })
+    ) {
+        State::AwaitingAssistantAfterUser
+    } else {
+        State::ReadyForUser
+    }
+}
+
+/// Where the automaton rests after a resident turn's records.
+pub(super) fn resting(records: &[Recorded<Transcript>]) -> State {
+    records.iter().fold(turn_start(records), |state, record| {
+        transition(&state, record).expect("a resident turn holds only admitted records")
+    })
+}
+
+/// The longest prefix of a valid turn that owes no tool result.
+pub(super) fn admissible_prefix(
+    records: &[Recorded<Transcript>],
+) -> Result<usize, &Recorded<Transcript>> {
+    let mut state = turn_start(records);
     let mut end = 0;
+    let mut previous = None;
     for (index, record) in records.iter().enumerate() {
-        state = advance(&state, record.value());
+        let belongs = match record.value() {
+            Transcript::UserPrompt { .. }
+            | Transcript::Import { .. }
+            | Transcript::AssistantMessage { .. } => index == 0,
+            Transcript::Steering { .. } | Transcript::ToolResult(_) => index > 0,
+            Transcript::System { .. }
+            | Transcript::ToolDispatched { .. }
+            | Transcript::Evicted(_)
+            | Transcript::Rewound { .. }
+            | Transcript::Cleared
+            | Transcript::Inherited { .. } => false,
+        };
+        let seq = record.locus().seq();
+        if !belongs || previous.is_some_and(|prev| seq <= prev) {
+            return Err(record);
+        }
+        previous = Some(seq);
+        state = transition(&state, record).ok_or(record)?;
         if admits_new_turn(&state) {
             end = index + 1;
         }
     }
-    end
-}
-
-/// The answer a tool call that never ran is given.  It does not name what
-/// ended the deliberation, because it cannot vary on it: a cancel and a `reply`
-/// each answer their own batch before they quiesce, so only
-/// [`QuiesceReason::Aborted`] ever reaches this.  The cause is
-/// `Forensic::Cancelled`'s or `Forensic::ProviderError`'s to carry.
-const UNRUN_TOOL_CALL: &str = "[EXARCH // No result: the deliberation ended before this call ran.]";
-
-/// The records a quiesce still owes.
-///
-/// A tool call that never ran is owed an answer whatever ended the deliberation:
-/// the calls were really made, "not executed" is really the answer, and a
-/// dangling tool-call block is not a legal request. A [`QuiesceReason::Replied`]
-/// deliberation is owed a capstone besides — it ended, and only a record can say
-/// so, the fold being unable to tell a reply from an interruption at the
-/// resting state the two share.
-///
-/// Nothing else is synthesised. A deliberation that stopped before any reply is
-/// left exactly as it lies and rendered as it lies, so the model never reads
-/// a turn it never took.
-fn quiesce_records(state: &State, reason: QuiesceReason, turn: u64) -> Vec<Transcript> {
-    let mut records = Vec::new();
-    let mut state = state.clone();
-    if let State::AwaitingToolResults { pending_ids } = &state {
-        let results = pending_ids
-            .iter()
-            .map(|id| ToolResult {
-                id: id.clone(),
-                content: UNRUN_TOOL_CALL.into(),
-            })
-            .collect();
-        let record = Transcript::ToolResults { results };
-        state = advance(&state, &record);
-        records.push(record);
-    }
-    if matches!(reason, QuiesceReason::Replied) && !matches!(state, State::ReadyForUser) {
-        records.push(Transcript::AssistantMessage {
-            turn,
-            message: ChatMessage::assistant("[EXARCH // Deliberation ended: replied to parent.]"),
-            pending_tool_ids: Vec::new(),
-            stop_reason: Some("replied".into()),
-        });
-    }
-    records
-}
-
-pub(crate) fn validate_result_ids(
-    pending_ids: &[String],
-    results: &[ToolResult],
-) -> Result<(), ContextFailure> {
-    if pending_ids.len() != results.len() {
-        return Err(ContextFailure::ToolResultCount {
-            expected: pending_ids.len().into(),
-            got: results.len().into(),
-        });
-    }
-    let expected: HashSet<&str> = pending_ids.iter().map(String::as_str).collect();
-    let mut seen: HashSet<&str> = HashSet::with_capacity(results.len());
-    for r in results {
-        if !expected.contains(r.id.as_str()) {
-            return Err(ContextFailure::UnknownToolResult(r.id.clone()));
-        }
-        if !seen.insert(r.id.as_str()) {
-            return Err(ContextFailure::DuplicateToolResult(r.id.clone()));
-        }
-    }
-    Ok(())
+    Ok(end)
 }

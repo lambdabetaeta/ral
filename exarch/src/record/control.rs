@@ -24,7 +24,7 @@ impl Folds<'_> {
                 Err("SessionStarted is only the head of a log".into())
             }
             Record::Control(control) => {
-                let at = Recorded::new(record.locus().clone(), control);
+                let at = record.with_value(control);
                 self.mail
                     .step(&at)
                     .and_then(|()| self.schedules.step(&at))

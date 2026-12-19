@@ -2,12 +2,13 @@
 //! or a withdrawal is what moves a turn from here to there — the eviction's
 //! rules and its planning live beside it.
 
-use super::state::{admissible, advance, resting};
+use super::state::{State, resting, transition};
 use super::table::{Item, holder};
 use super::transcript::read_seeds;
 use super::{
-    Context, ContextStepFailure, ForeignRecord, Location, Span, Turn, chat_messages, message_bytes,
-    message_label, message_role, not_recorded_refusal_turn, opening_line,
+    Context, ContextStepFailure, ForeignRecord, Location, Span, Turn, chat_messages,
+    checked_call_ids, message_bytes, message_label, message_role, not_recorded_refusal_turn,
+    opening_line, turn_identity,
 };
 use crate::failure::{ContextFailure, ContextOperation, WithdrawalEvidence};
 use crate::record::{Record, Recorded, Role, Transcript, TurnKind};
@@ -123,14 +124,13 @@ impl Context {
         &mut self,
         record: Recorded<Transcript>,
     ) -> Result<(), ContextStepFailure> {
-        self.judge(self.len, record.value())
-            .map_err(ContextStepFailure::Foreign)?;
+        let state = self.judge(&record).map_err(ContextStepFailure::Foreign)?;
         if let Transcript::Inherited { turns, evictions } = record.value() {
             let seeds =
                 read_seeds(self.table.sessions(), turns).map_err(ContextStepFailure::ReadBack)?;
             self.table.install(turns, evictions, seeds);
         }
-        self.apply_transcript(record);
+        self.apply_transcript(record, state);
         Ok(())
     }
 
@@ -142,16 +142,15 @@ impl Context {
                 reason: "a live session cannot inherit another transcript".into(),
             });
         }
-        self.judge(self.len, record.value())?;
-        self.apply_transcript(record);
+        let state = self.judge(&record)?;
+        self.apply_transcript(record, state);
         Ok(())
     }
 
-    fn apply_transcript(&mut self, record: Recorded<Transcript>) {
+    fn apply_transcript(&mut self, record: Recorded<Transcript>, mut state: State) {
         let index = self.len;
-        let (locus, protocol) = record.into_parts();
-        let mut state = advance(&self.state, &protocol);
-        match &protocol {
+        let protocol = record.value();
+        match protocol {
             Transcript::System { text } => self.system = text.as_str().into(),
             Transcript::Evicted(eviction) => {
                 self.table.evict(eviction.clone());
@@ -159,7 +158,7 @@ impl Context {
             }
             Transcript::Rewound { .. } | Transcript::Cleared => {
                 let from = if let Transcript::Rewound { anchor } = protocol {
-                    anchor
+                    *anchor
                 } else {
                     0
                 };
@@ -173,28 +172,35 @@ impl Context {
             | Transcript::Steering { .. }
             | Transcript::Import { .. }
             | Transcript::AssistantMessage { .. }
-            | Transcript::ToolResults { .. } => {}
+            | Transcript::ToolDispatched { .. }
+            | Transcript::ToolResult(_) => {}
         }
         self.len = index + 1;
         self.state = state;
-        if let Some(at) = self.place(&protocol) {
-            let bytes = message_bytes(&chat_messages(&protocol));
-            self.table.absorb(at, Recorded::new(locus, protocol), bytes);
+        if let Some(at) = self.place(protocol) {
+            let bytes = message_bytes(&chat_messages(protocol));
+            self.table.absorb(at, record, bytes);
         }
     }
 
     /// What no live session could have written here.
-    fn judge(&self, index: usize, protocol: &Transcript) -> Result<(), ForeignRecord> {
-        let n = index + 1;
+    fn judge(&self, record: &Recorded<Transcript>) -> Result<State, ForeignRecord> {
+        let n = self.len + 1;
+        let protocol = record.value();
         let foreign = |reason: String| ForeignRecord {
             record: Box::new(Record::Transcript(protocol.clone())),
             reason,
         };
-        if !admissible(&self.state, protocol) {
-            return Err(foreign(format!(
+        let state = transition(&self.state, record).ok_or_else(|| {
+            if let Transcript::AssistantMessage { message, .. } = protocol
+                && let Err(cause) = checked_call_ids(message)
+            {
+                return foreign(format!("record {n} has invalid tool call ids: {}", cause.describe()));
+            }
+            foreign(format!(
                 "record {n} is foreign protocol data, not a seam that quiesce can repair; was record.jsonl hand-edited or written by an incompatible exarch?"
-            )));
-        }
+            ))
+        })?;
         if let Some(id) = self.stale(protocol) {
             return Err(foreign(format!(
                 "record {n} names turn {id}, which the log had already moved past; no live session records a stale id"
@@ -203,7 +209,7 @@ impl Context {
         if let Transcript::Inherited { turns, evictions } = protocol {
             // The position is the rule: a link stands as the first protocol
             // record of a fork's log, and nowhere else.
-            if index != 0 {
+            if self.len != 0 {
                 return Err(foreign(format!(
                     "record {n} links this log to an ancestor's transcript, which only a fork's opening may do; by here the log has a context of its own, and no live session inherits twice"
                 )));
@@ -300,34 +306,24 @@ impl Context {
                 turn.id
             )));
         }
-        Ok(())
+        Ok(state)
     }
 
     /// An id the log had already moved past: a prompt, an import and an
     /// assistant message each open a turn under a freshly minted id.
     fn stale(&self, protocol: &Transcript) -> Option<u64> {
-        match protocol {
-            Transcript::UserPrompt { turn, .. }
-            | Transcript::AssistantMessage { turn, .. }
-            | Transcript::Import { turn, .. } => Some(*turn).filter(|id| Some(*id) <= self.reach()),
-            Transcript::System { .. }
-            | Transcript::Steering { .. }
-            | Transcript::ToolResults { .. }
-            | Transcript::Evicted(_)
-            | Transcript::Rewound { .. }
-            | Transcript::Cleared
-            | Transcript::Inherited { .. } => None,
-        }
+        turn_identity(protocol)
+            .map(|(id, _)| id)
+            .filter(|id| Some(*id) <= self.reach())
     }
 
     /// The turn a record's material would extend, where it opens none: the
     /// newest row.
     fn extends(&self, protocol: &Transcript) -> Option<&Turn> {
         match protocol {
-            Transcript::Steering { .. } | Transcript::ToolResults { .. } => {
-                self.table.turns().last()
-            }
+            Transcript::Steering { .. } | Transcript::ToolResult(_) => self.table.turns().last(),
             Transcript::System { .. }
+            | Transcript::ToolDispatched { .. }
             | Transcript::UserPrompt { .. }
             | Transcript::Import { .. }
             | Transcript::AssistantMessage { .. }
@@ -363,10 +359,11 @@ impl Context {
                 TurnKind::Import,
                 message_label(message),
             )),
-            Transcript::Steering { .. } | Transcript::ToolResults { .. } => {
+            Transcript::Steering { .. } | Transcript::ToolResult(_) => {
                 self.table.turns().len().checked_sub(1)
             }
             Transcript::System { .. }
+            | Transcript::ToolDispatched { .. }
             | Transcript::Evicted(_)
             | Transcript::Rewound { .. }
             | Transcript::Cleared

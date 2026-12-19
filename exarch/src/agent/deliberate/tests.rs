@@ -21,6 +21,17 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
+fn commits(session: &Agent) -> Vec<Commit> {
+    session
+        .recorder()
+        .reader()
+        .since(None)
+        .unwrap()
+        .2
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
 fn open_for_drain(session: &Agent) -> crate::bus::Lease {
     session.handle().steer("open".into(), None).unwrap();
     let crate::bus::Next::Take {
@@ -41,6 +52,7 @@ fn turn_started_precedes_the_first_sync_and_a_sync_failure_ends_the_life() {
     let mut session = Agent::for_test("system").unwrap();
     set_provider(&mut session, scripted("never consumed", Script::new()));
     let recorder = session.recorder();
+    let before = recorder.sync_count();
     let observed = recorder.clone();
     recorder.before_sync(move || {
         let records = observed
@@ -70,6 +82,7 @@ fn turn_started_precedes_the_first_sync_and_a_sync_failure_ends_the_life() {
     assert!(
         matches!(result, Err(Fault::Unavailable(ref failure)) if failure.to_string().contains("request sync failed"))
     );
+    assert_eq!(recorder.sync_count() - before, 1);
     assert!(!session.handle().is_live());
 }
 
@@ -104,11 +117,12 @@ fn public_deliberate_refuses_a_display_first_recording_failure_before_any_reques
 }
 
 #[test]
-fn a_real_tool_display_failure_stops_the_batch_and_the_next_model_request() {
+fn a_completion_append_failure_stops_the_batch_and_the_next_model_request() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let mut session = dressed_trunk(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS));
     let recorder = session.recorder();
-    T2_ARRIVAL.set(Some(Box::new(move || recorder.fail_after(17))));
+    let writer = recorder.clone();
+    T2_ARRIVAL.set(Some(Box::new(move || writer.fail_after(17))));
     let ran_second = Arc::new(AtomicBool::new(false));
     let ran = ran_second.clone();
     T2_CANCEL.set(Some(Box::new(move || ran.store(true, Ordering::Release))));
@@ -122,6 +136,7 @@ fn a_real_tool_display_failure_stops_the_batch_and_the_next_model_request() {
             .then(Reply::panicking()),
     );
     set_provider(&mut session, provider);
+    let before = recorder.sync_count();
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
     let result = session.deliberate(
@@ -130,11 +145,23 @@ fn a_real_tool_display_failure_stops_the_batch_and_the_next_model_request() {
         &emit,
     );
     let _ = T2_CANCEL.take();
-    assert!(matches!(result, Err(Fault::Unavailable(_))), "{result:?}");
+    let Err(Fault::Unavailable(failure)) = result else {
+        panic!("the completion must fail as recording, got {result:?}")
+    };
+    assert_eq!(
+        failure.failure(),
+        recorder.check_available().unwrap_err().failure()
+    );
+    assert_eq!(recorder.sync_count() - before, 2, "one S1 and one S2");
     assert!(!ran_second.load(Ordering::Acquire));
+    let context = session.body.log.context();
+    assert_eq!(
+        context.pending_calls().collect::<Vec<_>>(),
+        ["first", "second"]
+    );
     assert!(
-        !session.body.log.context().is_ready(),
-        "no tool results may be fabricated"
+        context.in_flight().is_some(),
+        "the first call was not completed"
     );
     assert!(!session.handle().is_live());
     let records =
@@ -146,11 +173,18 @@ fn a_real_tool_display_failure_stops_the_batch_and_the_next_model_request() {
             .count(),
         1
     );
-    assert!(
-        !records
-            .iter()
-            .any(|record| matches!(record, Record::Transcript(Transcript::ToolResults { .. })))
-    );
+    let dispatches: Vec<_> = records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Transcript(Transcript::ToolDispatched { id }) => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dispatches, ["first"]);
+    assert!(!records.iter().any(|record| matches!(
+        record,
+        Record::Transcript(Transcript::ToolResult(_)) | Record::Display(Display::Verdict { .. })
+    )));
 }
 
 thread_local! {
@@ -465,12 +499,8 @@ fn pressure_rides_the_steering_channel_once_per_excursion() {
         for _ in 0..EXCHANGES {
             log.append_user(bulk.clone(), None, Voice::Human, None)
                 .unwrap();
-            log.append_assistant(
-                genai::chat::ChatMessage::assistant(bulk.clone()),
-                vec![],
-                None,
-            )
-            .unwrap();
+            log.append_assistant(genai::chat::ChatMessage::assistant(bulk.clone()), None)
+                .unwrap();
         }
     }
     let provider = scripted(
@@ -550,12 +580,8 @@ fn overflow_context(session: &mut Agent) {
             None,
         )
         .unwrap();
-        log.append_assistant(
-            genai::chat::ChatMessage::assistant("y".repeat(1000)),
-            vec![],
-            None,
-        )
-        .unwrap();
+        log.append_assistant(genai::chat::ChatMessage::assistant("y".repeat(1000)), None)
+            .unwrap();
     }
 }
 
@@ -576,12 +602,14 @@ fn overflow() -> Reply {
 #[test]
 fn an_overflow_narrows_the_window_evicts_and_retries_once() {
     let mut session = Agent::for_test("system").unwrap();
+    let recorder = session.recorder();
     overflow_context(&mut session);
     let provider = scripted(
         "test-model",
         Script::new().then(overflow()).then(Reply::text("done")),
     );
     set_provider(&mut session, provider);
+    let before = recorder.sync_count();
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
     let outcome = session.deliberate(
@@ -590,6 +618,7 @@ fn an_overflow_narrows_the_window_evicts_and_retries_once() {
         &emit,
     );
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+    assert_eq!(recorder.sync_count() - before, 2, "one S1 per attempt");
     assert_eq!(
         session
             .mailbox
@@ -635,7 +664,7 @@ fn stale_token_measure_is_unknown_until_the_next_completion() {
         let log = &mut session.body.log;
         log.append_user("old context".into(), None, Voice::Human, None)
             .unwrap();
-        log.append_assistant(genai::chat::ChatMessage::assistant("answer"), vec![], None)
+        log.append_assistant(genai::chat::ChatMessage::assistant("answer"), None)
             .unwrap();
     }
     let at = session.body.log.context().log_len();
@@ -703,7 +732,7 @@ fn cancel_between_run_batch_and_drain_does_not_leak_reply_into_next_deliberation
 }
 
 #[test]
-fn stop_keeps_queued_prompts_and_a_later_exchange_keeps_the_context() {
+fn stop_mid_batch_answers_untouched_calls_together_and_keeps_queued_prompts() {
     let mut session = dressed_trunk(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS));
     let exchange = open_for_drain(&session);
     let handle = session.handle();
@@ -719,6 +748,8 @@ fn stop_keeps_queued_prompts_and_a_later_exchange_keeps_the_context() {
             .then(Reply::tool_calls(vec![
                 ral_call("c1", "t2-queue-prompt"),
                 ral_call("c2", "t2-cancel-now"),
+                ral_call("c3", "return 3"),
+                ral_call("c4", "return 4"),
             ]))
             .then(Reply::text("answered")),
     );
@@ -728,6 +759,18 @@ fn stop_keeps_queued_prompts_and_a_later_exchange_keeps_the_context() {
     let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
     T2_QUEUE.with(|cell| *cell.borrow_mut() = None);
     assert!(matches!(outcome, Ok(Outcome::Cancelled)), "{outcome:?}");
+    let commits = commits(&session);
+    assert_eq!(dispatch_ids(&commits), ["c1", "c2"]);
+    let line = commits.last().unwrap().records();
+    assert!(matches!(
+        (line.first.value(), line.rest.as_slice()),
+        (Record::Transcript(Transcript::ToolResult(third)), [fourth, cancelled])
+            if third.id == "c3"
+                && third.content == "[EXARCH // No result: the deliberation ended before this call ran.]"
+                && matches!(fourth.value(), Record::Transcript(Transcript::ToolResult(r))
+                    if r.id == "c4" && r.content == third.content)
+                && matches!(cancelled.value(), Record::Forensic(Forensic::Cancelled))
+    ));
     let Next::Take {
         input: Input::Human { text, .. },
         exchange,
@@ -900,7 +943,7 @@ fn current_reports_and_batches_reach_the_model_mid_exchange() {
         let records = crate::bus::drain_records(&rx);
         let first_tool = records
             .iter()
-            .position(|r| matches!(r, Record::Transcript(Transcript::ToolResults { .. })))
+            .position(|r| matches!(r, Record::Transcript(Transcript::ToolResult(_))))
             .unwrap();
         let notice = records
             .iter()
@@ -1370,7 +1413,7 @@ fn a_ring_pending_through_a_shell_call_is_answered_once_after_its_results() {
         crate::record::read_records(&session.log_dir().path().join(crate::record::RECORD)).unwrap();
     let result = records
         .iter()
-        .position(|record| matches!(record, Record::Transcript(Transcript::ToolResults { .. })))
+        .position(|record| matches!(record, Record::Transcript(Transcript::ToolResult(_))))
         .unwrap();
     let fires: Vec<_> = records.iter().enumerate().filter(|(_, record)| matches!(record, Record::Control(crate::record::Control::Posted(post)) if post.voice == Some(Voice::Wakeup))).collect();
     assert_eq!(fires.len(), 1);
@@ -1396,63 +1439,140 @@ fn a_ring_pending_through_a_shell_call_is_answered_once_after_its_results() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn mid_run_loss_replaces_preserves_audit_and_skips_trailing_call() {
-    use crate::agent::Factory as _;
-    use crate::test_helper::{FakeFactory, Guest};
-    let factory = FakeFactory::new(Guest::Spawns);
-    let (mut session, _scratch) = Agent::wire_for_test(
-        crate::agent::TestLaunch {
-            returns: false,
-            fuel: 1,
-            search: false,
-            ..crate::agent::TestLaunch::new("system")
-        },
-        factory.engine().unwrap(),
-        factory.clone(),
-    );
-    let kill = format!(
-        "exarch-pins `set [key: \"mid\", body: `text [spans: [[text: \"kept\"]]]]\n\
-         /bin/sh -c '[ \"$PPID\" != \"{}\" ] && kill -9 \"$PPID\"'",
-        std::process::id()
-    );
-    set_provider(
-        &mut session,
-        scripted(
-            "test-model",
-            Script::new()
-                .then(Reply::tool_calls(vec![
-                    ral_call("killed", &kill),
-                    ral_call("after", "$[1 + 1]"),
-                ]))
-                .then(Reply::text("recovered")),
-        ),
-    );
-    let (emit, _rx) = crate::bus::dummy_emitter();
-    let outcome = session.deliberate(
-        &SessionScope::default().child(),
-        Prompt::human("run both".into()),
-        &emit,
-    );
-    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
-    assert_eq!(session.generation(), 1);
-    let records =
-        crate::record::read_records(&session.log_dir().path().join(crate::record::RECORD)).unwrap();
-    let results = records
+fn dispatch_ids(commits: &[Commit]) -> Vec<&str> {
+    commits
         .iter()
-        .find_map(|r| match r {
-            Record::Transcript(Transcript::ToolResults { results }) => Some(results),
+        .flat_map(Commit::records)
+        .filter_map(|rec| match rec.value() {
+            Record::Transcript(Transcript::ToolDispatched { id }) => Some(id.as_str()),
             _ => None,
         })
-        .expect("batch tool results");
-    let [killed, after] = &results[..] else {
-        panic!("two results: {results:?}")
-    };
-    assert!(killed.content.contains("Partial effects"), "{killed:?}");
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacement() {
+    use crate::agent::Factory as _;
+    use crate::test_helper::{FakeFactory, Guest};
+    for replace in [true, false] {
+        let factory = FakeFactory::new(Guest::Spawns);
+        let (mut session, _scratch) = Agent::wire_for_test(
+            crate::agent::TestLaunch {
+                returns: false,
+                fuel: 1,
+                search: false,
+                ..crate::agent::TestLaunch::new("system")
+            },
+            factory.engine().unwrap(),
+            factory.clone(),
+        );
+        if !replace {
+            session.losses = crate::agent::MAX_CONSECUTIVE_LOSSES;
+        }
+        let kill = format!(
+            "exarch-pins `set [key: \"mid\", body: `text [spans: [[text: \"kept\"]]]]\n\
+             /bin/sh -c '[ \"$PPID\" != \"{}\" ] && kill -9 \"$PPID\"'",
+            std::process::id()
+        );
+        set_provider(
+            &mut session,
+            scripted(
+                "test-model",
+                Script::new()
+                    .then(Reply::tool_calls(vec![
+                        ral_call("killed", &kill),
+                        ral_call("next", "return 2"),
+                        ral_call("last", "return 3"),
+                    ]))
+                    .then(if replace {
+                        Reply::text("recovered")
+                    } else {
+                        Reply::panicking()
+                    }),
+            ),
+        );
+        let (emit, _rx) = crate::bus::dummy_emitter();
+        let outcome = session.deliberate(
+            &SessionScope::default().child(),
+            Prompt::human("run the batch".into()),
+            &emit,
+        );
+        let expected = if replace {
+            assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+            assert_eq!(session.generation(), 1);
+            EngineLost::UNRUN_AFTER_REPLACEMENT.to_string()
+        } else {
+            let Err(Fault::Disconnected(cause)) = outcome else {
+                panic!("expected terminal engine loss, got {outcome:?}");
+            };
+            assert!(session.live_generation().is_none());
+            EngineLost::running(&cause, session.run_dir()).to_string()
+        };
+        assert_eq!(factory.dialled(), if replace { 2 } else { 1 });
+        assert!(session.is_ready());
+        let commits = commits(&session);
+        assert_eq!(dispatch_ids(&commits), ["killed"]);
+        let answers: Vec<_> = commits
+            .iter()
+            .filter_map(|commit| {
+                let line = commit.records();
+                match line.first.value() {
+                    Record::Transcript(Transcript::ToolResult(result)) => {
+                        Some((result, &line.rest[..]))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        assert!(
+            matches!(answers.as_slice(), [(killed, [verdict]), (next, [last])]
+            if killed.id == "killed"
+                && (!replace || killed.content.contains("Partial effects"))
+                && killed.content.contains("TURN:")
+                && matches!(verdict.value(), Record::Display(Display::Verdict { verdict, .. }) if verdict.failed)
+                && next.id == "next" && next.content == expected
+                && matches!(last.value(), Record::Transcript(Transcript::ToolResult(r))
+                    if r.id == "last" && r.content == expected)),
+            "{answers:?}"
+        );
+    }
+}
+
+#[test]
+fn an_uncertified_engine_end_takes_precedence_over_cancellation_in_the_walk() {
+    let mut session = Agent::for_test("system").unwrap();
+    let calls = vec![ral_call("a", "return 1"), ral_call("b", "return 2")];
+    open_tool_batch(&mut session, calls.clone());
+    session.lose(Loss::Uncertified);
+    let exchange = SessionScope::default().child();
+    exchange.cancel(CancelCause::Interrupted);
+    let recorder = session.recorder();
+    let before = recorder.sync_count();
+    let (emit, _rx) = crate::bus::dummy_emitter();
+    session.run_batch(&exchange, calls, &emit).unwrap();
+    assert_eq!(recorder.sync_count(), before);
+    assert!(session.is_ready());
+    let commits = commits(&session);
+    assert_eq!(dispatch_ids(&commits), [] as [&str; 0]);
+    let answers: Vec<_> = commits
+        .last()
+        .unwrap()
+        .records()
+        .iter()
+        .map(|record| {
+            let Record::Transcript(Transcript::ToolResult(answer)) = record.value() else {
+                panic!("the repair line should contain only tool answers: {record:?}");
+            };
+            (answer.id.as_str(), answer.content.as_str())
+        })
+        .collect();
     assert_eq!(
-        after.content,
-        crate::agent::EngineLost::UNRUN_AFTER_REPLACEMENT
+        answers,
+        [
+            ("a", "the ral engine has ended"),
+            ("b", "the ral engine has ended")
+        ]
     );
 }
 

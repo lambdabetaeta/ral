@@ -27,7 +27,6 @@ impl Reply {
             panics: false,
             outcome: Ok(StepOut {
                 assistant_message: ChatMessage::assistant(text.to_string()),
-                tool_calls: Vec::new(),
                 usage: Usage::default(),
                 stop_reason: Some(StopReason::Completed("end_turn".into())),
                 cut_short: None,
@@ -57,7 +56,6 @@ impl Reply {
             panics: false,
             outcome: Ok(StepOut {
                 assistant_message: ChatMessage::assistant(text.to_string()),
-                tool_calls: Vec::new(),
                 usage: Usage::unreported(true),
                 stop_reason: None,
                 cut_short: Some(CutShort::Stalled(ProviderError::Transient {
@@ -79,18 +77,12 @@ impl Reply {
     }
 
     pub fn tool_calls(calls: Vec<ToolCall>) -> Self {
-        let parts = calls
-            .iter()
-            .cloned()
-            .map(genai::chat::ContentPart::ToolCall)
-            .collect::<Vec<_>>();
         Self {
             reasoning: String::new(),
             text: String::new(),
             panics: false,
             outcome: Ok(StepOut {
-                assistant_message: ChatMessage::assistant(parts),
-                tool_calls: calls,
+                assistant_message: ChatMessage::assistant(calls),
                 usage: Usage::default(),
                 stop_reason: Some(StopReason::ToolCall("tool_use".into())),
                 cut_short: None,
@@ -101,18 +93,12 @@ impl Reply {
 
     /// An output-capped turn carrying tool calls, which the driver still runs.
     pub fn truncated_with_tool_calls(calls: Vec<ToolCall>) -> Self {
-        let parts = calls
-            .iter()
-            .cloned()
-            .map(genai::chat::ContentPart::ToolCall)
-            .collect::<Vec<_>>();
         Self {
             reasoning: String::new(),
             text: String::new(),
             panics: false,
             outcome: Ok(StepOut {
-                assistant_message: ChatMessage::assistant(parts),
-                tool_calls: calls,
+                assistant_message: ChatMessage::assistant(calls),
                 usage: Usage::default(),
                 stop_reason: Some(StopReason::MaxTokens("max_tokens".into())),
                 cut_short: Some(CutShort::OutputCap {
@@ -132,7 +118,6 @@ impl Reply {
             panics: false,
             outcome: Ok(StepOut {
                 assistant_message: ChatMessage::assistant(genai::chat::MessageContent::default()),
-                tool_calls: Vec::new(),
                 usage: Usage::default(),
                 stop_reason: Some(StopReason::Completed("end_turn".into())),
                 cut_short: None,
