@@ -16,7 +16,6 @@ use crate::process::{GroupOwner, TerminalGuard, TerminalInput, TerminalSnapshot}
 use crate::shell::runtime::{Env, Mooring, Settled, Shell, Value};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
-use std::time::Instant;
 
 use super::command::StartFailure;
 use collect::{CollectState, Event, Slot};
@@ -50,8 +49,6 @@ impl PipeNode {
         shell.poll()?;
         let launches = resolve_pipeline(stages, env, shell)?;
 
-        // Window start for the sandbox-denial reader.
-        let started = Instant::now();
         let (tx, rx) = std::sync::mpsc::channel();
 
         let (group, terminal, input) = match shell.group_owner(mooring) {
@@ -81,7 +78,6 @@ impl PipeNode {
             terminal,
             shell.scope.clone(),
             mooring.cleanup_grace,
-            started,
         );
         let mut node = Self { collect, group };
         let mut pipeline = PipelineLaunch {
@@ -172,7 +168,6 @@ mod tests {
                 use std::io::Read as _;
                 use std::os::fd::OwnedFd;
                 use std::sync::{Arc, Mutex, mpsc};
-                use std::time::Instant;
 
                 const MARKER: &[u8] = b"descendant retains stderr\n";
                 for cancelled in [false, true] {
@@ -222,7 +217,6 @@ mod tests {
                             TerminalGuard::default(),
                             shell.scope.clone(),
                             mooring.cleanup_grace,
-                            Instant::now(),
                         );
                         let command = crate::shell::exec::command::tests::joined_startup_report(
                             &mut shell,
@@ -446,7 +440,6 @@ mod tests {
                     },
                     shell.scope.clone(),
                     mooring.cleanup_grace,
-                    std::time::Instant::now(),
                 );
                 collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
                 let pid = trapper.pid();

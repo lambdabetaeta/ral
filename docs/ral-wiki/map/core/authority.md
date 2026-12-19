@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 3c7f7ba7b
+generated_at_commit: 9d8a10b1e
 generated_at_date: 2026-12-19
 covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/authority/policy/, core/src/authority/grant.rs, core/src/authority/grant/, core/src/authority/guard.rs, core/src/authority/guard/, core/src/authority/remedy.rs, core/src/shell/grant.rs, core/src/shell/grant/decode.rs, core/src/shell/load/profile.rs, core/src/own.rs, core/src/own/]
 ---
@@ -18,7 +18,7 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 - `lattice.rs` — `Grant<Resolved>` (one resolved layer: exec, fs, `Net`, `Gpu`, editor and shell verb sets), `GrantStack`, independent lexical chains of layers (`push`, `remove`, `rehold`, `permits(Flag)`, `chains`, `slice_from`; `Meet` sets stacks side by side as chains), `Evidence { positive, negative }`, `Extension` (an extension, consumed only by `Grant<Resolved>::extend`), `Extent`, `GrantPath<R>` (a spelling and what its walk made of it), `Meet`, `Join`, `Axis`; `Grant<Resolved>::written` represents a layer as an `ExtendedGrant`. `GrantStack`, `Grant<Resolved>`, `GrantPath`, `Extent`, `Table`, `FsLayer` and the exec rules implement `Datum`, a stack as its chains, validating paths without resolving them ([[map/core/transport|transport]]).
 - `table.rs` — `Table<A, D>`: allowances and exclusions as two sets, with `Allows`, `Denies`, `Withheld`, `evidence`, `withheld` and the pointwise `meet`/`join` ([[design/authority-tables|authority-tables]]).
 - `fs.rs` — the fs instance: `FsOp`, `FsAllow`, `FsLayer`, `FsRules` (exclusions are `GrantPath<Excluded>`), `Baseline`, `region` (each chain's `chain_region`, met), `ReadRegion`; `GrantStack::{judge, locate, read, refusal_fs, admits_fs}` turn evidence into a `Verdict` that marks a handle; `Ungoverned` is the user's-own-authority mint.
-- `exec.rs` — the exec instance: `Program`, `Subject`, `ExecAllow`, `ExecDeny`, `Veto`, `ExecRules` (a newtype over `Table<ExecAllow, ExecDeny>`); `GrantStack::{admit, admit_name}` and `Admitted` ([[invariants/nothing-launches-unjudged|nothing-launches-unjudged]]); `KernelRules` (`ExecRules::for_kernel`, `with_support`) is the table as the kernel holds it; `rules` is the exec meet of any run of layers.
+- `exec.rs` — the exec instance: `Program`, `Subject`, `ExecAllow`, `ExecDeny`, `Veto::refuses`, `ExecRules` (a newtype over `Table<ExecAllow, ExecDeny>`); `GrantStack::{admit, admit_name}` and `Admitted` ([[invariants/nothing-launches-unjudged|nothing-launches-unjudged]]); `KernelRules` (`ExecRules::for_kernel`, `with_support`) is the table as the kernel holds it; `rules` is the exec meet of any run of layers.
 - `deputy.rs` — `deputy_prefixes`: the prefixes a stack makes both exec-admitted and fs-writable; reports and never denies.
 - `lattice_tests.rs` — the algebra's law tests (`law_N_*`).
 

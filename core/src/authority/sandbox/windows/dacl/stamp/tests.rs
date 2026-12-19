@@ -23,7 +23,7 @@ fn stamp_store_roundtrip_and_merge() {
 #[test]
 fn corrupt_stamp_store_is_unrecorded_and_replaced_on_update() {
     with_scoped_state_dir(|| {
-        let dir = ledger_dir().unwrap();
+        let dir = store_dir().unwrap();
         for bad in [
             b"{".as_slice(),
             br#"{"stamps":42}"#,

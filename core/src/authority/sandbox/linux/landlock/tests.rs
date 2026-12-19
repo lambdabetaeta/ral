@@ -2,7 +2,7 @@ use super::*;
 use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, Extent, GrantPath, Rule};
 use crate::authority::sandbox::{FsLists, FsProjection};
 use crate::environ::EnvVars;
-use crate::path::{Excluded, GrantSpelling, render_objects, utf8};
+use crate::path::{Excluded, GrantSpelling, Trace, render_objects, render_real, utf8};
 use crate::test_helper::confinement::skip;
 use crate::test_helper::{Tree, real, trace};
 use rustix::fs::FileType;
@@ -175,6 +175,12 @@ fn any() -> Rule {
     Rule::Allow(ExecAllow::Any)
 }
 
+fn root_dir() -> Rule {
+    Rule::Allow(ExecAllow::Dir(
+        GrantPath::<Trace>::walk(GrantSpelling::from_surface("/")).expect("the root walks"),
+    ))
+}
+
 /// An admit naming nothing, and a file admit since replaced by a
 /// directory, admit nothing; neither is a reason to refuse the launch.
 #[test]
@@ -191,7 +197,7 @@ fn an_absent_admit_and_a_file_admit_now_a_directory_are_dropped() {
     let built = build(
         &ExecProjection::Restricted(table_of(&rules)),
         &FsProjection::Unrestricted,
-        &unmasked(),
+        View::Wrapper(&unmasked()),
         landlock,
         &mut FdPlan::default(),
     )
@@ -218,7 +224,7 @@ fn an_admit_now_reached_through_a_symlink_refuses_the_launch() {
     let Err(why) = build(
         &ExecProjection::Restricted(table_of(&[rule(trace.real(), true, true)])),
         &FsProjection::Unrestricted,
-        &unmasked(),
+        View::Wrapper(&unmasked()),
         landlock,
         &mut FdPlan::default(),
     ) else {
@@ -264,13 +270,25 @@ fn expanded_masking(
     walks: bool,
     masks: &[RealPath],
 ) -> Result<BTreeSet<(PathBuf, bool)>, RulesetFailure> {
+    use super::super::shown::{Deny, DenyMask};
     use std::os::unix::fs::MetadataExt;
+    let shown = Shown {
+        roots: roots.to_vec(),
+        denies: masks
+            .iter()
+            .map(|m| Deny {
+                name: render_real(m).unwrap().into_iter().next().unwrap(),
+                mask: DenyMask::EmptyDir,
+                position: Some(m.clone()),
+            })
+            .collect(),
+        ..unmasked()
+    };
     let mut seen = BTreeSet::new();
     expand(
         &table_of(rules),
-        roots,
-        &|_| walks,
-        masks,
+        View::Wrapper(&shown),
+        &|_| Ok(walks),
         &mut |real, fd| {
             let path = real.as_path();
             let opened = rustix::fs::fstat(fd)?;
@@ -448,19 +466,50 @@ fn an_absent_exclusion_lists_its_last_ancestor_without_excluding_it() {
 #[test]
 fn a_veto_is_carried_only_where_vetoes_walk() {
     let (_tmp, d) = tree();
+    std::fs::create_dir(d.join("clean")).unwrap();
+    std::fs::write(d.join("clean/tool"), "").unwrap();
     let rules = [allow(&d, true), veto("n")];
     assert_eq!(
         expanded(&rules, false).expect("expands"),
         admits(&d, &[("", true)])
     );
-    let seen = expanded(&rules, true).expect("expands");
-    for vetoed in ["n", "sub/n", "s/t/n"] {
-        assert!(
-            !seen.contains(&(d.join(vetoed), false)),
-            "{vetoed}: {seen:?}"
-        );
+    assert_eq!(
+        expanded(&rules, true).expect("expands"),
+        admits(
+            &d,
+            &[
+                ("a", false),
+                ("x", false),
+                ("s/f", false),
+                ("s/t/g", false),
+                ("sub/h", false),
+                ("clean", true)
+            ]
+        )
+    );
+}
+
+#[test]
+fn an_unreadable_directory_leaves_its_parent_unproven() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().is_root() {
+        return;
     }
-    assert!(seen.contains(&(d.join("sub/h"), false)), "{seen:?}");
+    let tmp = tempfile::tempdir().unwrap();
+    let d = real(tmp.path());
+    let d = d.as_path();
+    let unreadable = d.join("unreadable");
+    std::fs::create_dir(&unreadable).unwrap();
+    std::fs::write(unreadable.join("n"), "").unwrap();
+    std::fs::write(d.join("sibling"), "").unwrap();
+    let chmod = |mode| {
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    chmod(0o000);
+    let result = expanded(&[allow(d, true), veto("n")], true);
+    chmod(0o700);
+    assert_eq!(result.expect("expands"), admits(d, &[("sibling", false)]));
 }
 
 /// The files `admit_files` admits for `rules`.
@@ -504,12 +553,7 @@ fn a_root_now_a_symlink_refuses_the_expansion() {
 }
 
 /// The write prefixes of an fs projection, each a rendered object.
-fn writing(prefixes: &[&str]) -> RenderedFs {
-    let tree = Tree::nowhere();
-    let prefixes: Vec<_> = prefixes
-        .iter()
-        .map(|p| trace(tree.path(p)).real().clone())
-        .collect();
+fn writing(prefixes: &[RealPath]) -> RenderedFs {
     let none: &[RealPath] = &[];
     let write = render_objects(prefixes.iter().map(|p| (p, None, none))).expect("renders");
     FsProjection::Restricted(FsLists {
@@ -518,26 +562,31 @@ fn writing(prefixes: &[&str]) -> RenderedFs {
     })
 }
 
-/// A name veto walks a directory only where no write reaches it, whether
-/// the write holds the directory or lies inside it, and never beneath
-/// `Any` or under an unrestricted fs, where every write does.
 #[test]
-fn a_name_veto_walks_only_where_no_write_reaches() {
-    let bin = trace(Tree::nowhere().path("/ral-test/w/bin"));
-    let admitted = rule(bin.real(), true, true);
-    let table = table_of(&[admitted.clone(), veto("n")]);
-    let walks = |fs: &RenderedFs| vetoes_walk(&table, fs)(bin.real());
-    assert!(walks(&writing(&[])), "apart");
-    assert!(walks(&writing(&["/ral-test/other"])), "elsewhere");
-    assert!(!walks(&writing(&["/ral-test/w"])), "within a write");
-    assert!(!walks(&writing(&["/ral-test/w/bin"])), "the write itself");
-    assert!(!walks(&writing(&["/ral-test/w/bin/out"])), "a write inside");
-    assert!(!walks(&FsProjection::Unrestricted), "every write reaches");
-    let beneath_any = table_of(&[any(), admitted, veto("n")]);
-    assert!(
-        !vetoes_walk(&beneath_any, &writing(&[]))(bin.real()),
-        "beneath Any"
-    );
+fn a_name_veto_walks_where_the_payload_cannot_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = open_dir_nofollow(&real(tmp.path())).unwrap().unwrap();
+    let shown = unmasked();
+    let view = View::Wrapper(&shown);
+    let table = table_of(&[rule(d.real(), true, true), veto("n")]);
+    assert!(!admits_every(&table));
+    for (fs, writable) in [
+        (writing(&[]), false),
+        (
+            writing(&[trace(d.real().as_path().join("out")).real().clone()]),
+            false,
+        ),
+        (writing(std::slice::from_ref(d.real())), true),
+        (FsProjection::Unrestricted, true),
+    ] {
+        assert_eq!(view.may_write(&fs, &d).unwrap(), writable);
+        assert_eq!(vetoes_walk(&table, &fs, view)(&d).unwrap(), !writable);
+    }
+    for allow in [any(), root_dir()] {
+        let every = table_of(&[allow, veto("n")]);
+        assert!(admits_every(&every));
+        assert!(!vetoes_walk(&every, &writing(&[]), view)(&d).unwrap());
+    }
 }
 
 /// Every directory admission is lowered onto the bind roots: a rule on
@@ -593,17 +642,19 @@ fn a_directory_admission_is_lowered_onto_the_bind_roots() {
 #[test]
 fn an_every_table_with_only_name_vetoes_handles_no_exec() {
     let of = |rules: &[Rule]| ExecProjection::Restricted(table_of(rules));
-    let bare = of(&[any(), veto("rm")]);
-    assert!(kernel_table(&bare).is_none());
-    assert_eq!(
-        plan(&bare, Landlock::At(Abi::SCOPES)).expect("plans"),
-        Some((Rights::NONE, Scoped::ENVELOPE))
-    );
-    assert_eq!(plan(&bare, Landlock::At(Abi(5))).expect("plans"), None);
-    assert_eq!(
-        plan(&bare, Landlock::Absent).expect("nothing to enforce"),
-        None
-    );
+    for allow in [any(), root_dir()] {
+        let bare = of(&[allow, veto("rm")]);
+        assert!(kernel_table(&bare).is_none());
+        assert_eq!(
+            plan(&bare, Landlock::At(Abi::SCOPES)).expect("plans"),
+            Some((Rights::NONE, Scoped::ENVELOPE))
+        );
+        assert_eq!(plan(&bare, Landlock::At(Abi(5))).expect("plans"), None);
+        assert_eq!(
+            plan(&bare, Landlock::Absent).expect("nothing to enforce"),
+            None
+        );
+    }
     let x = trace(Tree::nowhere().path("/x"));
     let cut = of(&[any(), rule(x.real(), false, false)]);
     assert!(kernel_table(&cut).is_some());
@@ -679,6 +730,34 @@ fn moved_exclusions_are_judged_when_enumerated_and_at_exact_allowances() {
     );
 }
 
+#[cfg(seccomp)]
+#[test]
+fn a_guest_write_holding_an_exclusion_admits_no_socket() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tree = Tree::lay(tmp.path(), ["/blocked/deny", "/clear/file"]);
+    let blocked = real(tree.path("/blocked"));
+    let clear = real(tree.path("/clear"));
+    let mut fs = writing(&[blocked, clear.clone()]);
+    for denied in [
+        "/blocked/deny",
+        "/BLOCKED/deny",
+        "/blocked/missing",
+        "/blocked",
+    ] {
+        let FsProjection::Restricted(lists) = &mut fs else {
+            unreachable!();
+        };
+        lists.deny = render_real(trace(tree.path(denied)).real()).unwrap();
+        let mut seen = Vec::new();
+        admit_sockets(&fs, View::Guest, &mut |at, _| {
+            seen.push(at.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen.as_slice(), std::slice::from_ref(&clear), "{denied}");
+    }
+}
+
 #[test]
 fn a_socket_write_grant_admits_only_its_opened_file() {
     use crate::authority::grant::freeze::GrantResolver;
@@ -712,13 +791,17 @@ fn a_socket_write_grant_admits_only_its_opened_file() {
         .rendered()
         .unwrap();
     let mut seen = Vec::new();
-    admit_sockets(&projection.fs, &whole(), &mut |real, fd| {
-        let opened = rustix::fs::fstat(fd)?;
-        assert_eq!(FileType::from_raw_mode(opened.st_mode), FileType::Socket);
-        assert_eq!(opened.st_ino, std::fs::symlink_metadata(&path)?.ino());
-        seen.push(real.clone());
-        Ok(())
-    })
+    admit_sockets(
+        &projection.fs,
+        View::Wrapper(&unmasked()),
+        &mut |real, fd| {
+            let opened = rustix::fs::fstat(fd)?;
+            assert_eq!(FileType::from_raw_mode(opened.st_mode), FileType::Socket);
+            assert_eq!(opened.st_ino, std::fs::symlink_metadata(&path)?.ino());
+            seen.push(real.clone());
+            Ok(())
+        },
+    )
     .unwrap();
     assert_eq!(seen, [real(&path)]);
 }

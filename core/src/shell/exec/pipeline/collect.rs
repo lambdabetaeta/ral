@@ -3,6 +3,7 @@
 
 use super::super::command::{self, Started};
 use super::stage::{ExternalEnd, LiveExternal, StageFrame, StageHandle, StageKind};
+use crate::authority::sandbox::Denials;
 use crate::fact::{AuditIo, DomainFailure, LaunchFailure, Observation};
 use crate::io::child::Drains;
 use crate::process::domain::{Domain, Session};
@@ -11,7 +12,6 @@ use crate::process::{
     TerminalGuard, WaitOutcome, Watch, signal_before_kill,
 };
 use crate::shell::runtime::{Break, End, Mooring, Settled, Shell, Stop, UNREPORTED, Value};
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 /// Settlement context. Teardown applies even to stages filed before it began.
 #[derive(Clone, Copy)]
 struct Window<'a> {
-    started: Instant,
     scope: &'a Scope,
     owned: Option<&'a GroupHandle>,
     teardown: Option<CancelCause>,
@@ -33,26 +32,17 @@ pub(super) struct Settlement {
     pub(super) name: String,
     /// A lone command settles within its original frame.
     pub(super) frame: Option<Box<StageFrame>>,
-    /// The PIDs whose sandbox denials belong to it, taken at its start.
-    pub(super) denial_pids: Option<HashSet<u32>>,
+    pub(super) denials: Option<Denials>,
 }
 
 impl Settlement {
-    /// Siblings share the audit window; use the stage's PIDs to attribute denials.
     fn ending(
         &self,
         outcome: WaitOutcome,
         cause: Option<CancelCause>,
-        window: Window<'_>,
+        scope: &Scope,
     ) -> Settled<()> {
-        command::ending(
-            &self.name,
-            outcome,
-            cause,
-            window.scope,
-            self.denial_pids.as_ref(),
-            window.started,
-        )
+        command::ending(&self.name, outcome, cause, scope, self.denials.as_ref())
     }
 
     /// A death matching `sent` consumes the collector's stop. A reader-gone
@@ -75,7 +65,7 @@ impl Settlement {
                 outranked(cleanup);
                 Ok(())
             }
-            _ => amend(self.ending(outcome, cause, window), cleanup),
+            _ => amend(self.ending(outcome, cause, window.scope), cleanup),
         }
         .map_err(|broke| claimed(broke, self.frame.as_deref()));
         let audit = self
@@ -181,7 +171,6 @@ fn drained(
         scope,
         owned,
         teardown,
-        ..
     }: Window<'_>,
 ) -> (Option<CancelCause>, Cleanup) {
     let join = |drains: Drains| {
@@ -410,8 +399,6 @@ fn stronger(held: Break, new: Break) -> Break {
 pub(super) struct CollectState {
     stages: Vec<Option<StageHandle>>,
     observed: Vec<Option<StageEnd>>,
-    /// Window start for the sandbox-denial reader.
-    started: Instant,
     /// The collector's process group determines whether it must signal.
     group: Group,
     /// Whole-group signal target. Without this handle, address external
@@ -434,12 +421,10 @@ impl CollectState {
         terminal: TerminalGuard,
         scope: Scope,
         cleanup_grace: Duration,
-        started: Instant,
     ) -> Self {
         Self {
             stages: Vec::new(),
             observed: Vec::new(),
-            started,
             group,
             owned,
             terminal,
@@ -451,7 +436,7 @@ impl CollectState {
     }
 
     /// Collect a standalone child in its launch group without thread cleanup grace.
-    pub(super) fn lone(started: Started, since: Instant, shell: &Shell) -> Self {
+    pub(super) fn lone(started: Started, shell: &Shell) -> Self {
         let group = started.spawned.group.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let slot = Slot { ix: 0, tx };
@@ -473,7 +458,6 @@ impl CollectState {
             terminal,
             shell.scope.clone(),
             Duration::ZERO,
-            since,
         );
         state.push(StageHandle::new(StageKind::External(stage), None, slot));
         state
@@ -502,7 +486,6 @@ impl CollectState {
         let state = Self {
             stages: Vec::new(),
             observed: Vec::new(),
-            started: Instant::now(),
             group: Group::Shares,
             owned: None,
             terminal: TerminalGuard::default(),
@@ -797,12 +780,11 @@ impl CollectState {
         } = end;
         let (cause, cleanup) = drained(domain, drains, sent, self.window());
         drop(self.owned.take());
-        amend(settlement.ending(outcome, cause, self.window()), cleanup)
+        amend(settlement.ending(outcome, cause, &self.scope), cleanup)
     }
 
     fn window(&self) -> Window<'_> {
         Window {
-            started: self.started,
             scope: &self.scope,
             owned: self.owned.as_ref(),
             teardown: self.teardown,
@@ -828,7 +810,7 @@ impl Started {
                     terminal,
                     ..
                 },
-            denial_pids,
+            denials,
             drains,
         } = self;
         let stage = LiveExternal {
@@ -840,7 +822,7 @@ impl Started {
                 settlement: Settlement {
                     name: shown,
                     frame,
-                    denial_pids,
+                    denials,
                 },
             },
         };
@@ -848,8 +830,8 @@ impl Started {
     }
 
     /// Collect the child and reclaim the terminal before settling its domain and pumps.
-    pub(crate) fn collect(self, since: Instant, shell: &Shell) -> Settled<()> {
-        let mut collect = CollectState::lone(self, since, shell);
+    pub(crate) fn collect(self, shell: &Shell) -> Settled<()> {
+        let mut collect = CollectState::lone(self, shell);
         collect.drive();
         #[cfg(windows)]
         if let Some(job) = &collect.owned {
@@ -868,10 +850,10 @@ pub(crate) fn lone_end(
     let started = Started {
         shown: "test".into(),
         spawned,
-        denial_pids: None,
+        denials: None,
         drains: crate::io::child::Drains::default(),
     };
-    let mut lone = CollectState::lone(started, Instant::now(), shell);
+    let mut lone = CollectState::lone(started, shell);
     lone.drive();
     match lone.observed.pop().flatten() {
         Some(StageEnd::External { outcome, sent, .. }) => (outcome, sent),
@@ -881,18 +863,14 @@ pub(crate) fn lone_end(
 
 /// Settle a process test's launch through the production terminal-return boundary.
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) fn collect_spawned(
-    spawned: Spawned<Group>,
-    since: Instant,
-    shell: &Shell,
-) -> Settled<()> {
+pub(crate) fn collect_spawned(spawned: Spawned<Group>, shell: &Shell) -> Settled<()> {
     Started {
         shown: "test".into(),
         spawned,
-        denial_pids: None,
+        denials: None,
         drains: crate::io::child::Drains::default(),
     }
-    .collect(since, shell)
+    .collect(shell)
 }
 
 /// File terminal events and attribute terminal reports. Return kill and

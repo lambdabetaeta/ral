@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 3c7f7ba7b
+verified_at_commit: 9d8a10b1e
 verified_at_date: 2026-12-19
-anchors: [check_exec, check_exec_name, check_flag, Admitted, GrantStack, Grant, Baseline, region, rules, SandboxProjection, KernelRules, Confinement::of]
+anchors: [check_exec, check_exec_name, check_flag, Admitted, GrantStack, Grant, Baseline, region, rules, SandboxProjection, ExecProjection::meet_read, Confinement::of]
 ---
 
 # Capability enforcement: one model, two enforcers
@@ -45,10 +45,10 @@ Both are a `Table`, whose meet is the pointwise law `⟦a ∧ b⟧ = ⟦a⟧ ∧
 - The projection takes its denies from the read region alone: both regions hold the same exclusions, and a disk change between the two folds can only drop a write allow, which fails closed.
 - The projection never carries an allow beneath an exclusion (`live()`). Such an allow is dead, and must never reach a backend whose primitive puts explicit allows before inherited denies, as a Windows ACL does. A Windows launch whose fs region holds the universal prefix is refused before anything is stamped.
 
-**The kernel is handed the same exec table.** Its rules are `ExecRules::for_kernel` of the stack's table, joined with *support*, and it reads the same read region, run places included ([[invariants/the-kernel-admits-no-program-the-guard-refuses|the-kernel-admits-no-program-the-guard-refuses]]). Support is what the kernel shows beyond the policy so a launch can start:
+**Kernel executable admission uses the same exec and read evidence.** Its exec rules are `ExecRules::for_kernel` of the stack's table, joined with *support*. In a guest, `ExecProjection::meet_read` meets that table with the read region, run places included ([[invariants/the-kernel-admits-no-program-the-guard-refuses|the-kernel-admits-no-program-the-guard-refuses]]). Support is what the kernel shows beyond the policy so a launch can start:
 
 - the platform floor and the live support set (carriers, the Linux linker candidates), each with the reads its loading needs ([[invariants/support-yields-to-every-exclusion|support-yields-to-every-exclusion]]);
-- on Linux, the pinned bwrap and ral binaries, bound read-only at their own names, so runnable wherever exec is unrestricted ([[design/sandbox-limits|sandbox-limits]]);
+- on Linux hosts, the pinned bwrap and ral binaries, bound read-only at their own names, so runnable wherever exec is unrestricted ([[design/sandbox-limits|sandbox-limits]]);
 - the macOS base profile's ambient allowances (the root's own entry, the timezone database, the discard and terminal devices) and the Linux sandbox's private `/tmp`, `/dev` and `/proc`, none of which is the host's.
 
 No backend adds an exception to an authored exclusion: a policy that relied on a carrier, linker, exact file or deeper directory reopening an exclusion fails, and the refusal says an allowance cannot override an exclusion. Where guard and kernel can still differ is [[design/sandbox-limits|sandbox-limits]].
@@ -68,7 +68,7 @@ Where a platform has a mechanism for a restriction a grant states but the host c
 |---|---|---|
 | `fs` prefixes and `deny` masks | bwrap mounts of handles ral opened without following a symlink; each mask at every name a bind shows the denied path ([[decisions/261006_the-envelope-mounts-by-handle|the-envelope-mounts-by-handle]]) | refused |
 | `exec` path, a deny inside an allowed directory included, over the tree at launch | Landlock ruleset lowered against the binds ([[internals/exec-judgment|exec-judgment]]) | refused |
-| `exec` bare-name veto under a trusted write | the guard | the guard stands alone |
+| `exec` bare-name veto beneath a directory the payload can write | the guard | the guard stands alone |
 | die with parent, new session, no core, the seccomp deny-set | bwrap and the payload's pre-exec hook | applied where possible |
 | private ipc and uts; the payload's own cgroup tree, pid table and ptys | namespaces, a re-rooted cgroup mount, a fresh `/proc`, `--dev` | ipc and uts are never refused; without the cgroup or pid namespace the payload sees the ambient tables; without devpts it allocates no pty |
 
@@ -78,7 +78,7 @@ Where a platform has a mechanism for a restriction a grant states but the host c
 
 ## Confinement is per command
 
-**Confinement is applied to each external command, never by re-running the grant body** ([[design/two-enforcers|two-enforcers]]). `Command::prepare` asks `Confinement::of` for one admitted child's confinement: on a Linux guest engine the process-global guest jail ([[internals/the-guest|the-guest]]), else the stack's projection, else none; a projection is then rendered by the platform's launcher ([[internals/confined-launch|confined-launch]]).
+**Confinement is applied to each external command, never by re-running the grant body** ([[design/two-enforcers|two-enforcers]]). `Command::prepare` asks `Confinement::of` for the admitted child's confinement. A guest command always enters the jail's scope; if the stack projects, its trampoline enters the additional kernel layer below it. Guest file access remains bounded by topology and Unix modes ([[internals/the-guest|the-guest]]). On a host the platform's launcher renders a projection if there is one ([[internals/confined-launch|confined-launch]]).
 
 - Each command is its own launch: two commands under an active projection run in separate sandboxes, each rendered from the filesystem at launch.
 - A bundled tool is admitted as a command head and re-executed as a child under the same confinement ([[design/builtins|builtins]], [[invariants/ral-is-one-executable|ral-is-one-executable]]).

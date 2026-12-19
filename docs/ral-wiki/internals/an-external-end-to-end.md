@@ -1,7 +1,7 @@
 ---
-verified_at_commit: decc891c
-verified_at_date: 2026-12-14
-anchors: [Command::prepare, Prepared::start, Prepared::detach, Program::unstarted, Program::exec_error, ending, exit_error, StartFailure::settle, Unstarted, Launch::born, ChildSetup::install, Placement::land]
+verified_at_commit: 9d8a10b1e
+verified_at_date: 2026-12-19
+anchors: [Command::prepare, Prepared::start, Prepared::detach, Program::unstarted, Program::exec_error, ending, exit_error, StartFailure::settle, Launch::born, ChildSetup::install, Placement::land, Denials::begin]
 ---
 
 # An external, end to end
@@ -20,7 +20,7 @@ A fourth place that raises is a defect. A lone command, a direct pipeline stage 
 
 - **Building waits on nothing a stop must end**, so preparation can only be refused. Two things in it touch the world: a guest command's domain, a cgroup leaf whose `Drop` requests its kill if the built launch is dropped, and Linux's bwrap host probe, which runs once per process.
 - **Every step that can be stopped runs in the spawn**, under the scope `start` hands it. On Unix the scope is read once before the fork, and every wait for the trampoline's words polls it; on Windows it is read before the confinement stamps and again before `CreateProcessW`. A launch is spent by its spawn, which takes it by value.
-- **The child's own steps are data until the fork.** `ChildSetup::install` registers them as one hook in one order. The descriptor handoff runs first; then the stderr merge, the payload stream capture (Linux envelope), the session's limits (soft ceiling only), the grant's limits (soft and hard, so they win) and the guest jail's entry; then placement, signal reset, the caller's own hook and, last, the readiness mark ([[invariants/a-process-limit-binds-before-the-child-runs|a-process-limit-binds-before-the-child-runs]]). Linux sets no process limit outside the guest jail; macOS limits forks in this hook; Windows sets the Job Object's before the child resumes.
+- **The child's own steps are data until the fork.** `ChildSetup::install` registers them as one hook in one order. The descriptor handoff runs first; then the stderr merge, the payload stream capture (Linux envelope), the session's limits (soft ceiling only), the grant's limits (soft and hard, so they win) and the guest jail's entry. The jail marks inherited descriptors only when it execs the program directly, leaving descriptor handling to a launcher. Then come placement, signal reset, the caller's own hook and, last, the readiness mark ([[invariants/a-process-limit-binds-before-the-child-runs|a-process-limit-binds-before-the-child-runs]]). Linux sets no process limit outside the guest jail; macOS limits forks in this hook; Windows sets the Job Object's before the child resumes.
 
 ## How a start fails
 
@@ -34,7 +34,7 @@ A fourth place that raises is a defect. A lone command, a direct pipeline stage 
 
 **Whatever refuses a birth leaves no child running, and the request is released last** ([[invariants/a-failed-birth-is-reaped-before-its-request-is-released|a-failed-birth-is-reaped-before-its-request-is-released]]).
 
-- `Launch::born` creates the child, hears the trampoline (a kept envelope's payload group first, [[invariants/no-program-runs-before-ral-holds-its-group|no-program-runs-before-ral-holds-its-group]]) and lands it ([[invariants/a-child-lands-once|a-child-lands-once]]).
+- `Launch::born` creates the child, hears the trampoline (a kept Linux trampoline's payload group first, [[invariants/no-program-runs-before-ral-holds-its-group|no-program-runs-before-ral-holds-its-group]]) and lands it ([[invariants/a-child-lands-once|a-child-lands-once]]).
 - Until the landing completes the child is held unlanded. If it never lands, the payload's group is killed, then the child's own fresh group while its unreaped leader pins the id, then the child is killed and reaped.
 - Only then is the request dropped, which restores captured terminal state, and the guest command's domain abandoned: killed within the grace and removed. `detach` leaves its survivor: it is never killed.
 
@@ -56,12 +56,12 @@ A fourth place that raises is a defect. A lone command, a direct pipeline stage 
 - **The probe, before any process exists** (`Command::lookup`). Absence, and a non-directory path component, is `not-found`. At a path head a directory is `not-runnable … directory` and any other present non-program `not-executable`. At a `PATH` candidate only a regular file lacking an execute bit counts; every other non-program is passed over as absent. Any execute bit counts, whoever owns it. A walk refused by permission is `permission-denied`; any other walk failure is `io` with the OS's words. Failing every candidate, the first that was not absent speaks, else `not-found`.
 - **The grant judges first.** A refused head is a typed `denied` failure, not a process failure, and a refusal precedes absence, so a denied path that names nothing is still denied.
 - **The spawn** (`Program::exec_error`) reads the program's own `execve` error against the image. `ENOENT` for a file still at its real path is `missing-interpreter`, naming the `#!` interpreter read when the launch was built; for a bundled tool or a vanished file it is `not-found`. `EACCES` is `permission-denied`; anything else is `io`.
-- **A confined script whose interpreter the launch's own projection hides is `permission-denied` with a hint**, whatever `errno` the kernel chose (Seatbelt refuses with `EACCES`, bwrap hides the file as `ENOENT`). The hint comes from this launch's projection, asked only after the start has failed: an exclusion first, then a missing exec allowance, then a missing read. With no projection (the guest jail) there is no hint and a hidden interpreter reads as missing.
+- **A confined script whose interpreter the launch's own projection hides is `permission-denied` with a hint**, whatever `errno` the kernel chose (Seatbelt refuses with `EACCES`, bwrap hides the file as `ENOENT`). The hint comes from this launch's projection, asked only after the start has failed: an exclusion first, then a missing exec allowance, then a missing read. A projected guest command uses the same interpreter hint. Without a projection there is no interpreter hint and a hidden interpreter reads as missing.
 - **ral's own refusals are never any of these.** A host without `bwrap`, a Job Object that will not take the child, a `.bat` or `.cmd` image, a NUL in an argument or a refused handoff is a typed `launch` failure.
 - **The path-as-text hint** is offered at dispatch, only to a path head given no arguments that was refused or named a directory or plain file.
 
-## Whose deny lines a failure owns
+## Hints on a confined failure
 
-**A failure owns only the kernel deny lines its start claimed.** `start` takes the claim, a set of host pids, the moment the spawn returns, and `ending` hands `exit_error` the failure itself, never its rendering. An unconfined child claims nothing. A direct confined child (macOS, which `execve`s in place; the guest jail) claims its own pid. A Linux envelope's child claims the processes beneath its unreaped bwrap, read from the host's `/proc` right after the trampoline has said `started`, since no process inside the namespace can name the program's host pid and the log carries host pids. Each pid is read while it lives, so a line is never attributed to a stranger; a process gone before the read, or born after it, is not claimed and its line is not shown. No sample is taken after the end, because a dead namespace shows nothing and a sample of ral's live tree would claim another command's line. The hint comes from the claimed lines first; on macOS an `exited 128` otherwise gets the fork-limit explanation. A death by a signal is never read as a status.
+**`ending` passes the failure itself to `exit_error`, never its rendering.** On macOS, `Denials` keeps the program's pid and the instant just before spawn for the bounded [[internals/seatbelt-profile|Seatbelt report]]. Without a report, exit 128 gets the fork-limit hint. On Linux x86-64 and aarch64 the hint uses the ending alone: `SIGSYS` or exit 159 prompts a list of what the deny-set kills, not an attribution to a particular call. An unconfined child gets neither hint. A death by signal is not reported as a numeric exit.
 
 See also [[design/failure|failure]], [[design/endings|endings]], [[internals/cancellation|cancellation]], [[internals/exec-judgment|exec-judgment]], [[map/core/process|process]].

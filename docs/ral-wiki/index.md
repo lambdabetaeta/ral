@@ -376,18 +376,18 @@ Chronological within a topic.
 - [[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]] — Only a terminal ral lent can report a key pressed on it; no death mints a cancellation cause.
 - [[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]] — A stop is an escape owned by one scope node, not a catchable error, and every delimiter with an opinion about cancellation is a handler for `poll`.
 - [[decisions/261020_gather|gather]] — A frame owns the workers born under it through one mechanism, the brood, which `gather` gives syntax; `await` is the handle's block run at the await.
-- [[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]] — On Linux the trampoline inside the bwrap envelope spawns the program, waits and reports its exact wait status; on macOS it becomes the program.
+- [[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]] — On Linux the trampoline supervises and reports exact wait status inside bwrap or under the guest jail; on macOS it becomes the program.
 
 ### Authority and sandboxing
 
 - [[decisions/260605_witness-collapse|witness-collapse]] — No witness type guards an authority decision: a type that seals an identity adds no guarantee, so the check functions fold the whole grant stack themselves.
 - [[decisions/260730_path-derived-capability-sids|path-derived-capability-sids]] — A Windows fs grant is a capability SID derived from (path, kind) and stamped once; since a capability cannot be denied, exclusions are carved out of it.
 - [[decisions/260905_an-envelope-does-not-touch-the-host|an-envelope-does-not-touch-the-host]] — Building a sandbox constructs a view, so it leaves the host filesystem as it found it; on Linux a deny of an absent name mounts nothing.
-- [[decisions/260906_landlock-exec-layer|landlock-exec-layer]] — A confined payload enters a Landlock domain of its own inside bwrap, so a descendant's `sh -c` or `find -exec` is gated by the kernel as well.
-- [[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]] — The envelope's seccomp policy is one typed deny-set value that both compiles to BPF and explains a refusal, so enforcement and explanation cannot drift.
+- [[decisions/260906_landlock-exec-layer|landlock-exec-layer]] — The trampoline enters Landlock inside bwrap on a Linux host or beneath the guest jail, which scopes every command.
+- [[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]] — One typed seccomp deny-set compiles to BPF and names the calls it kills for the `SIGSYS` hint.
 - [[decisions/260906_the-envelope-is-a-process-namespace|the-envelope-is-a-process-namespace]] — A grant's envelope confines process identity and lifetime as well as the filesystem and network, on every projection, wherever the host can build the namespaces.
 - [[decisions/260922_a-spawn-is-one-layer|a-spawn-is-one-layer]] — At a spawn `--base` and `--restrict` are one act, pushing one layer onto the stack already there, so a child's authority is one `grant` field.
-- [[decisions/261004_exec-carriers|exec-carriers]] — A carrier, what `execve` forwards to before a program's code runs, is admitted only on bytes the session's uid cannot author, as support every exclusion beats.
+- [[decisions/261004_exec-carriers|exec-carriers]] — A carrier, what `execve` forwards to before a program's code runs, is admitted only on bytes the payload's uid cannot author, as support every exclusion beats.
 - [[decisions/261006_denies-hold-under-every-spelling|denies-hold-under-every-spelling]] — An exclusion is judged under the coarsest identity any filesystem gives a name, an allowance under the name as stored, so each polarity errs towards refusal.
 - [[decisions/261006_the-envelope-mounts-by-handle|the-envelope-mounts-by-handle]] — Every granted source is opened by ral without following symlinks and bound into the envelope by descriptor, so the child sees the object the grant judged.
 - [[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]] — Fs and exec authority is a PBel policy: Belnap evidence composed pointwise and closed only at enforcement; an exclusion beats every allowance.

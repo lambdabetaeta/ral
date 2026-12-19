@@ -3,7 +3,7 @@
 use super::redirect::with_redirects;
 use crate::authority::guard::{Denial, check_exec, check_exec_name};
 use crate::authority::policy::{self, Admitted, Baseline, GrantStack};
-use crate::authority::sandbox::{Confinement, Image, ProgramLaunch};
+use crate::authority::sandbox::{Confinement, Denials, Image, ProgramLaunch};
 use crate::error::Error;
 use crate::fact::{Failure, NotRunnable, PrepareStep, PrepareSubject, Reason, Unrunnable};
 use crate::io::child::{Connection, Drains};
@@ -20,12 +20,10 @@ use crate::source::Span;
 use crate::syntax::Redirects;
 use crate::ty::RefusedArg;
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 #[cfg(unix)]
 mod detach;
@@ -524,11 +522,9 @@ impl Prepared {
         if shell.is_interactive() {
             shell.terminal().set_title(&self.program.shown);
         }
-        // Kernel denials logged from here on may belong to this command.
-        let since = Instant::now();
         self.start(io, placement, &shell.scope)
             .map_err(|failure| failure.settle(&shell.scope))?
-            .collect(since, shell)
+            .collect(shell)
             .map(|()| Value::UNIT)
     }
 
@@ -556,6 +552,7 @@ impl Prepared {
                 .with_context(format!("starting program '{}'", program.shown)),
             )
         })?;
+        let begun = Denials::begin();
         let spawned = match launch.spawn(placement, scope) {
             Ok(spawned) => spawned,
             Err(why) => {
@@ -565,11 +562,11 @@ impl Prepared {
                 });
             }
         };
-        let denial_pids = confinement.denial_pids(&spawned);
+        let denials = confinement.denials(begun, &spawned);
         Ok(Started {
             shown: program.shown,
             spawned,
-            denial_pids,
+            denials,
             drains,
         })
     }
@@ -589,9 +586,7 @@ impl Prepared {
 pub(crate) struct Started {
     pub(crate) shown: String,
     pub(crate) spawned: Spawned<Group>,
-    /// The PIDs whose kernel sandbox denials belong to this child, or
-    /// `None` if no sandbox confines it.
-    pub(crate) denial_pids: Option<HashSet<u32>>,
+    pub(crate) denials: Option<Denials>,
     pub(super) drains: Drains,
 }
 
@@ -701,32 +696,25 @@ pub(crate) fn ending(
     outcome: WaitOutcome,
     cause: Option<CancelCause>,
     scope: &Scope,
-    denial_pids: Option<&HashSet<u32>>,
-    since: Instant,
+    denials: Option<&Denials>,
 ) -> Settled<()> {
     if let Some(cause) = outcome.cancelled_by(cause) {
         return Err(Break::cancelled(cause, scope));
     }
     match outcome.failure() {
         None => Ok(()),
-        Some(failure) => Err(exit_error(name, failure, denial_pids, since).into()),
+        Some(failure) => Err(exit_error(name, failure, denials).into()),
     }
 }
 
-/// The error for a failed exit, with a hint from kernel denials logged since
-/// `since`. On macOS, fall back to resource-limit advice.
-fn exit_error(
-    name: &str,
-    failure: Failure,
-    denial_pids: Option<&HashSet<u32>>,
-    since: Instant,
-) -> Error {
-    let hint = denial_pids.and_then(|pids| {
-        let exited = match failure {
-            Failure::Exited(n) => Some(n),
-            _ => None,
-        };
-        crate::authority::sandbox::denial_hint(pids, since, exited)
+/// A confined failure can carry a denial hint, or resource-limit advice on macOS.
+fn exit_error(name: &str, failure: Failure, denials: Option<&Denials>) -> Error {
+    let exited = match failure {
+        Failure::Exited(n) => Some(n),
+        _ => None,
+    };
+    let hint = denials.and_then(|d| {
+        d.hint(&failure)
             .or_else(|| exited.and_then(crate::process::limits::failure_hint))
     });
     Error::new(Reason::process(name, failure)).with_hints(hint)

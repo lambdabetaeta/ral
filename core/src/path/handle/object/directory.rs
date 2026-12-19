@@ -25,6 +25,14 @@ impl AsFd for Dir<Installing> {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl Dir<Installing> {
+    /// Sorted entry names with the types reported by the directory read.
+    pub(crate) fn kinds(&self) -> io::Result<Vec<(EntryName, Option<Kind>)>> {
+        host::kinds(&self.node.directory.file)
+    }
+}
+
 #[cfg(windows)]
 impl Dir<Installing> {
     /// A handle on the directory with `access`, sharing read, write and

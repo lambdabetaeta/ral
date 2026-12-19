@@ -1,6 +1,6 @@
 # No program runs before ral holds its group
 
-**A kept Linux launch starts no program until ral has received and verified the payload's group pidfd and answered `ACK`.** The trampoline hands the group over before it spawns anything, and on EOF or any other byte it starts nothing and refuses.
+**A kept Linux launch through a trampoline starts no program until ral has received and verified the payload's group pidfd and answered `ACK`.** The same handover applies inside bwrap and under the guest jail. On EOF or any byte other than `ACK`, the trampoline refuses without starting the program.
 
 ## Why
 
@@ -14,4 +14,4 @@ ral signals a payload's group only through a pidfd it acquired while the group's
 
 ## See also
 
-[[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]], [[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]], [[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]], [[internals/linux-envelope|linux-envelope]].
+[[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]], [[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]], [[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]], [[internals/confined-launch|confined-launch]].

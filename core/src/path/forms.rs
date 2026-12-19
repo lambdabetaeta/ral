@@ -4,12 +4,14 @@
 use super::PathRules;
 use super::handle::EntryName;
 use super::lex::{is_absolute, is_working_directory, utf8};
+use super::show;
 use super::site::Silent;
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::DecodeFailure;
 use crate::path::shown;
 use crate::site::site;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 /// A working directory is absolute under the host's rules. On Windows its
@@ -294,9 +296,19 @@ impl GrantSpelling {
         &self.surface
     }
 
-    /// The surface form as ral shows it, for grant spellings and refusals.
+    /// The surface form for ordinary diagnostics.
     pub(crate) fn shown(&self) -> String {
         shown(&self.surface)
+    }
+
+    /// The spelling a grant's value carries: `/`-separated where reversible,
+    /// keeping OS namespace heads (`\\?\`, `\\.\`) as frozen. Unlike
+    /// [`Self::shown`], it never simplifies a head.
+    ///
+    /// [`Datum`] carries the native surface on the wire for `Grant<Resolved>`;
+    /// this is the spelling a person reads and writes.
+    pub(crate) fn slashed(&self) -> Cow<'_, str> {
+        show::fold_for(&self.surface, PathRules::HOST)
     }
 
     /// Whether this is the universal prefix, [`root`](Self::root).

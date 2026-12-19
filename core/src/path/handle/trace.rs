@@ -202,7 +202,7 @@ impl RealPath {
     }
 
     /// This position's entry `name`.
-    pub(super) fn child(&self, name: &EntryName) -> Self {
+    pub(crate) fn child(&self, name: &EntryName) -> Self {
         Self(self.0.join(name.as_os_str()))
     }
 

@@ -2,23 +2,32 @@
 
 use crate::authority::grant::value::ExtendedGrant;
 use crate::authority::policy::{Grant, GrantStack, Resolved};
+use crate::authority::sandbox;
 use crate::record;
 
 pub use crate::fact::{WorkerRow, WorkerState};
 pub use crate::process::domain::RetainedCgroupRow;
 
 /// What `Probe::Grants` answers: each layer a reader needs
-/// ([`Grant::<Resolved>::is_shown`]), oldest first, in written form, and whether the
-/// answering host holds a `` gpu: `withheld `` (Windows cannot).
+/// ([`Grant::<Resolved>::is_shown`]), oldest first, in written form, and which
+/// restrictions the answering host cannot hold in full.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grants {
     pub layers: Vec<ExtendedGrant>,
-    pub withholds_gpu: bool,
+    /// Some layer withholds the GPU, but this host cannot (Windows).
+    pub gpu_unheld: bool,
+    /// Some layer restricts `exec`, but this host holds it only where ral starts
+    /// a program, not in the kernel for that program's descendants (Windows).
+    /// Where the kernel holds `exec`, this is false even if a name veto under an
+    /// every-program allowance or beneath a directory the program can write
+    /// remains ral's alone (see `docs/ral-wiki/design/sandbox-limits.md`).
+    pub exec_spawn_only: bool,
 }
 
 record!(Grants {
     layers: "layers",
-    withholds_gpu: "withholds-gpu",
+    gpu_unheld: "gpu-unheld",
+    exec_spawn_only: "exec-spawn-only",
 });
 
 impl Grants {
@@ -30,7 +39,8 @@ impl Grants {
                 .filter(|layer| layer.is_shown())
                 .map(Grant::<Resolved>::written)
                 .collect(),
-            withholds_gpu: crate::authority::sandbox::WITHHOLDS_GPU,
+            gpu_unheld: stack.gpu().is_some() && !sandbox::WITHHOLDS_GPU,
+            exec_spawn_only: !stack.exec_is_top() && !sandbox::EXEC_ENFORCED,
         }
     }
 }
@@ -153,6 +163,40 @@ mod tests {
         assert!(!every_verb.is_restrictive() && !runs.is_restrictive());
         let stack = crate::test_helper::stack([every_verb, runs.clone()]);
         assert_eq!(Grants::of(&stack).layers, [runs.written()]);
+    }
+
+    #[test]
+    fn an_exclusion_only_exec_restricts_it() {
+        use crate::authority::grant::value::{ExecTable, Grant, Target};
+        use crate::test_helper::{absolute, layer, stack};
+        let tmp = tempfile::tempdir().unwrap();
+        let excluded = tmp.path().join("excluded");
+        std::fs::write(&excluded, "").unwrap();
+        let layer = layer(Grant {
+            exec: Some(ExecTable {
+                deny: vec![Target::File(absolute(excluded))],
+                ..ExecTable::default()
+            }),
+            ..Grant::default()
+        })
+        .with_every();
+        let stack = stack([layer]);
+        assert!(!stack.exec_is_top());
+        let grants = Grants::of(&stack);
+        assert!(grants.layers[0].grant.exec.is_none());
+        assert_eq!(grants.exec_spawn_only, !sandbox::EXEC_ENFORCED);
+    }
+
+    #[test]
+    fn a_gpu_veto_is_unheld_only_where_the_host_cannot_withhold_it() {
+        use crate::authority::grant::value::Grant;
+        use crate::authority::policy::Gpu;
+        use crate::test_helper::{layer, stack};
+        let stack = stack([layer(Grant {
+            gpu: Some(Gpu::Withheld),
+            ..Grant::default()
+        })]);
+        assert_eq!(Grants::of(&stack).gpu_unheld, !sandbox::WITHHOLDS_GPU);
     }
 
     #[test]

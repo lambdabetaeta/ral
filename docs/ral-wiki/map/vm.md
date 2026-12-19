@@ -1,5 +1,5 @@
 ---
-generated_at_commit: e7f8f874
+generated_at_commit: 9d8a10b1e
 generated_at_date: 2026-12-19
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 ---
@@ -31,7 +31,7 @@ Binary-only Linux PID 1 over `guest-abi`.
 - `engine.rs` — engine command, environment and spawn; `ENGINE_CGROUP`.
 - `cgroup.rs` — `Cgroup`: `make`, `delegate`, `kill`, `finish`.
 - `folders.rs` — staging, mount, certified unmount, holder scan, `Vacated`; `maintenance.rs` — freeze, thaw, survivors, `FROZEN_BUDGET`.
-- `sysctl.rs`, `reap.rs` — boot-time kernel settings; signal blocking and reaping.
+- `sysctl.rs` — boot-time kernel settings and `landlock_scopes`; `reap.rs` — signal blocking and reaping.
 - `net.rs`, `pump.rs`, `vsock.rs` — tun setup, the two packet-pump threads, vsock dial and listen.
 
 ## netgate/
@@ -67,6 +67,6 @@ Guest media and the packaging gate; `README.md` records the pipeline.
 
 - `common.sh` — shared by `build-rootfs.sh` and `build-boot.sh`.
 - `build-rootfs.sh [office|dev]`, `packages-{office,dev}.txt` — a flavour's raw ext4 rootfs in `out/rootfs-<flavor>/`.
-- `build-boot.sh` — static `ral-guest` as `/init`, the engine, kernel, initramfs and `boot-manifest.txt`.
+- `build-boot.sh` — static `ral-guest` as `/init`, the engine, kernel, initramfs and `boot-manifest.txt`; checks built-in Landlock.
 - `build-tools/src/manifest.rs`, `build-tools/src/bin/{media-manifest,check-media}.rs` — `lines`, `read`, `check` record and verify `boot::CONTRACT` and the engine's `PROTOCOL_VERSION` separately; `check-media` runs before GUI packaging.
 - `mod.just` — the `just vm::` recipes.

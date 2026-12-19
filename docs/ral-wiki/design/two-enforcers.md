@@ -16,8 +16,8 @@
 ## Why the sandbox alone is not enough
 
 - **It never sees ral's own operations.** Structured reads and writes, redirects and globbing are performed by the evaluator, not by a child.
-- **It is coarser than the grant.** It renders a path rule list; it never sees which bundled tool a re-exec of ral runs, nor a bare-name veto under a writable directory. Delegating exec to the OS would coarsen the grant silently.
-- **It is uneven across platforms.** Windows has no kernel exec filter, and inside the synod guest the kernel half is the guest machine and a per-command jail, not a per-grant projection ([[design/guest-machine|guest-machine]], [[internals/the-guest|the-guest]]). The guard is the semantic floor that makes `grant` mean one thing everywhere; the kernel tightens where it can.
+- **It is coarser than the grant.** It renders a path rule list; it never sees which bundled tool a re-exec of ral runs, nor, on Linux, a bare-name veto under a directory the payload can write. Delegating exec to the OS would coarsen the grant silently.
+- **It is uneven across platforms.** Windows has no kernel exec filter; in the guest, file access has no per-grant kernel projection, but executable admission does ([[internals/the-guest|the-guest]]). The guard is the semantic floor that makes `grant` mean one thing everywhere; the kernel tightens where it can.
 - **Its refusals are opaque.** An exec or fs refusal is typed data that names the layer and what it withheld, and reaches the audit trail ([[design/audit|audit]]); a sandbox refusal is `EPERM` after the fact.
 
 ## Grant evaluates in process

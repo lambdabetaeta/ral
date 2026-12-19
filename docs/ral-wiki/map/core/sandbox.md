@@ -1,21 +1,22 @@
 ---
-generated_at_commit: 3c7f7ba7b
+generated_at_commit: 9d8a10b1e
 generated_at_date: 2026-12-19
 covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 ---
 
 # Map: core / sandbox
 
-**`authority/sandbox/` projects a grant onto each platform's OS sandbox — bwrap with Landlock and seccomp on Linux, Seatbelt on macOS, AppContainer on Windows — and holds the warrant trampoline; this page points at its files.** The in-process half is [[map/core/authority|authority]]; why both exist is [[design/two-enforcers|two-enforcers]].
+**`authority/sandbox/` projects a grant onto each platform's OS sandbox — bwrap and Landlock on Linux hosts, Landlock under the guest jail, Seatbelt on macOS, AppContainer on Windows — and holds the warrant trampoline; this page points at its files.** The in-process half is [[map/core/authority|authority]]; why both exist is [[design/two-enforcers|two-enforcers]].
 
 ## Common
 
 - `sandbox.rs` — module root: `pin` and `boot` (startup pinning, and on Windows the orphan sweep), `teardown_session`, `EXEC_ENFORCED` (each backend's `RENDERS_EXEC`), `WITHHOLDS_GPU`, `protected_images`, `InstallToken` (the sandbox side's proof for `Installing` handles).
-- `projection.rs` — `SandboxProjection::of` folds a stack once at spawn into `FsProjection` (`FsLists`: read, write, deny, `pinned_dirs`) and `ExecProjection`; support is joined here as allowances ([[invariants/support-yields-to-every-exclusion|support-yields-to-every-exclusion]]).
-- `carriers.rs` — `carriers`, `linkers`, `trusted_real`: the live support a script or dynamic program needs to start ([[decisions/261004_exec-carriers|exec-carriers]]).
-- `launch.rs` — the per-command launcher: `Confinement` (`Unconfined`, `Projected`, `Guest`), `Image` (`File`, `Tool`), `ProgramLaunch` (`Direct`, `Wrapped`, and on Windows `Contained`, whose spawn mints the AppContainer token), `sandboxed_command`, `interpreter_of`, `kernel_floor`; `apply_guest_jail`, which lowers the grant's `Net` to the jail's `Network` and fetches the compiled deny-set ([[internals/the-guest|the-guest]]).
+- `projection.rs` — `SandboxProjection::of` folds a stack once at spawn into `FsProjection` (`FsLists`: read, write, deny, `pinned_dirs`) and `ExecProjection` (`meet_read` for the guest's exec layer); support is joined here as allowances ([[invariants/support-yields-to-every-exclusion|support-yields-to-every-exclusion]]).
+- `carriers.rs` — `carriers`, `linkers`, `trusted_real`, `payload_uid`, `system_only`: the live support a script or dynamic program needs to start ([[decisions/261004_exec-carriers|exec-carriers]]).
+- `launch.rs` — the per-command launcher: `Confinement` (`Unconfined`, `Projected`, `Guest`), `Image` (`File`, `Tool`), `ProgramLaunch` (`Direct`, `Wrapped`, and on Windows `Contained`, whose spawn mints the AppContainer token), `sandboxed_command`, `guest_trampolined`, `interpreter_of`, `kernel_floor`; `apply_guest_jail`, which lowers the grant's `Net` to the jail's `Network` and fetches the compiled deny-set ([[internals/the-guest|the-guest]]).
 - `reexec.rs` — `Pinned`, `OWN`, `pin_self`, `own_binary`: executables pinned at boot and exec'd by descriptor ([[invariants/the-envelope-binary-is-pinned-at-boot|the-envelope-binary-is-pinned-at-boot]]).
-- `diag.rs`, `diag/{linux,macos}.rs` — `denial_hint`, `interpreter_hint`: a kernel-reported denial read from the journal, `dmesg` or the unified log, as an inert, actionable hint.
+- `diag.rs` — `Denials`, `interpreter_hint`: hints on failures of confined commands.
+- `diag/macos.rs` — `Denials::hint`, `log_show`, `collect_output`: the Seatbelt report.
 - `carve.rs` — `carve`: subtracts exclusions from allowances for a backend that cannot (Windows).
 
 ## Warrant and trampoline
@@ -28,9 +29,9 @@ covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 
 - `linux.rs` — `pin_bwrap`, `pinned_bwrap`, `Wrapper`, `bwrap_command`, `bwrap_argv`: the launch wrapper and its bwrap options.
 - `linux/shown.rs` — `Shown`, `Bind`, `Binds`, `Layer`, `Deny`: the mount plan. `DenyMask` is one of `EmptyDir`, `UnopenableNode`, `OnItsTarget`, `LeftAbsent`.
-- `linux/landlock.rs` — `plan`, `build`, `Landlocked`, `BASELINE_ABI`, `RENDERS_EXEC`: the exec and socket ruleset the payload enters ([[decisions/260906_landlock-exec-layer|landlock-exec-layer]]).
-- `linux/seccomp.rs` — `DENY_RULES`, `confinement_programs`, `explain`: the typed syscall deny-set ([[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]]).
-- `linux/host.rs` — `SandboxFeatures`, probed once per process by `Wrapper::of_process`; `linux/gpu.rs` — `GpuNodes`; `linux/payload.rs` — the payload's host pids.
+- `linux/landlock.rs` — `plan`, `build`, `View`, `Landlocked`, `Walk::clean`, `Walk::whole`, `admit_sockets`, `BASELINE_ABI`, `RENDERS_EXEC`: the exec and socket ruleset ([[decisions/260906_landlock-exec-layer|landlock-exec-layer]]).
+- `linux/seccomp.rs` — `DENY_RULES`, `confinement_programs`, `killed`: the typed syscall deny-set ([[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]]).
+- `linux/host.rs` — `SandboxFeatures`, probed once per process by `Wrapper::of_process`; `linux/gpu.rs` — `GpuNodes`.
 
 ## macOS — [[internals/seatbelt-profile|seatbelt-profile]]
 
@@ -40,8 +41,8 @@ covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 ## Windows — [[internals/windows-appcontainer|windows-appcontainer]]
 
 - `windows.rs` — module root.
-- `windows/appcontainer.rs` — `AppContainerProfile`, `OwnedContainerSid`, `OwnedCapabilitySid`, `CapabilitySids`, `SecurityCapabilitiesAttr` (the `ContainerToken` a spawn carries): profile lifecycle and `LowBox` capabilities.
-- `windows/dacl/` — `fs_capability_name`, `ensure_frozen_grant` (`mod.rs`); `stamp.rs`, `mutex.rs`, `ledger.rs` (`DaclManager`), `acl.rs`, `frozen.rs`; `deny.rs` — `ensure_unreachable` ([[decisions/260730_path-derived-capability-sids|path-derived-capability-sids]]).
+- `windows/appcontainer.rs` — `AppContainerProfile`, `OwnedContainerSid`, `OwnedCapabilitySid`, `CapabilitySids`, `SecurityCapabilitiesAttr` (the `ContainerToken` a spawn carries), `registered_profiles`: profile lifecycle and `LowBox` capabilities.
+- `windows/dacl/` — `fs_capability_name`, `ensure_frozen_grant` (`mod.rs`); `stamp.rs`, `mutex.rs`, `acl.rs`, `frozen.rs`; `deny.rs` — `ensure_unreachable` ([[decisions/260730_path-derived-capability-sids|path-derived-capability-sids]]).
 - `windows/session.rs` — `SessionSandbox`, `confine`, `boot_recover`, `teardown`; `windows/local.rs` — Win32 local allocations.
 
 ## Tests and limits

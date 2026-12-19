@@ -6,13 +6,13 @@
 
 A script's `glob` or `cwd` then yields the same string on every host, so a test or a prompt need not know the host, and a printed path pasted into a `"…"` literal is not corrupted by escapes (`C:\new`). Input reads either separator, so nothing is lost. `shown` is display only: it is not injective, so a path that must travel as text is `to_text`, which refuses what `shown` would lose.
 
-- Exception: a head only the OS can read literally (`\\?\UNC\…`, `\\.\pipe\…`) is shown as given.
+- Ordinary display may simplify a droppable Windows namespace head; a head only the OS can read literally (`\\?\UNC\…`, `\\.\pipe\…`) is shown as given. A grant's written form, including the spelling quoted in a refusal, keeps the frozen namespace head and folds separators only where reversible.
 - Exception: a native operand in an error is quoted once with `text::quote_native`, keeping invalid bytes distinct.
 - A path handed to the OS (`PWD`, sandbox rules, DACL calls, matching) stays native.
 
 ## Where
 
-- `shown`, `to_text`, `fold_for` (`core/src/path/show.rs`).
+- `shown`, `to_text`, `fold_for` (`core/src/path/show.rs`); `GrantSpelling::slashed` (`core/src/path/forms.rs`).
 - `clippy.toml` bans `Path::display`, `Path::to_str`, `Path::to_string_lossy`, `OsStr::to_str` and `OsStr::to_string_lossy`; a native conversion is a typed site ([[invariants/a-banned-call-is-exempt-only-at-a-typed-site|a-banned-call-is-exempt-only-at-a-typed-site]]).
 
 ## See also

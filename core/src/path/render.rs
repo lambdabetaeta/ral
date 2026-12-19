@@ -33,16 +33,6 @@ impl Rendered {
         )
     }
 
-    /// Whether this name is `position` or lies under it.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn under_position(&self, position: &super::RealPath) -> bool {
-        super::identity::path_within(
-            self.0.as_ref(),
-            position.as_path(),
-            super::identity::Identity::Stored,
-        )
-    }
-
     /// This name as a mount of `from` shows it at `onto`; `None` where `from`
     /// does not hold it.  Lexical: the kernel's names, not a judgment.
     #[cfg(target_os = "linux")]

@@ -1,27 +1,28 @@
 ---
-verified_at_commit: e7f8f874
+verified_at_commit: 9d8a10b1e
 verified_at_date: 2026-12-19
-anchors: [sandboxed_command, serve_warrant, Warrant, FdSlot, FdPlan, Landlocked, ReportReader, StartupReporter::hand_over_group, ExitReporter, SetupStatus, Launch::born, WrappedLaunch, Launcher::heard, group_signalling]
+anchors: [sandboxed_command, serve_warrant, Warrant, FdPlan, Landlocked, ReportReader, StartupReporter::hand_over_group, SetupStatus, Launch::born, WrappedLaunch::jailed, Launcher::heard, group_signalling]
 ---
 
 # Launching a confined command
 
-**A host projection confines one external at its spawn: on Unix the child is handed a sealed warrant and a report socket on fixed descriptors and fails closed; on Windows the parent's own `CreateProcessW` carries a per-launch AppContainer token.** The projection is per command ([[internals/capability-enforcement|capability-enforcement]]). `Command::prepare` calls `sandboxed_command` (`core/src/authority/sandbox/launch.rs`) for an admitted external or bundled child, which only describes the confinement; the spawn confines ([[internals/an-external-end-to-end|an-external-end-to-end]] owns the stages and their failures).
+**A projection confines one external at its spawn: Unix passes a warrant and a report socket to a trampoline; Windows carries a per-launch AppContainer token into `CreateProcessW`.** The projection is per command ([[internals/capability-enforcement|capability-enforcement]]). `Command::prepare` calls `sandboxed_command` (`core/src/authority/sandbox/launch.rs`) for an admitted external or bundled child, which only describes the confinement; the spawn confines ([[internals/an-external-end-to-end|an-external-end-to-end]] owns the stages and their failures).
 
 ## One confinement point per platform
 
-- **Linux** wraps the child in bwrap ([[internals/linux-envelope|linux-envelope]]). Inside, ral's trampoline runs the host file by the real path the guard judged, as its supervised child, so a `#!` script sees that path as `$0`.
+- **Linux hosts** wrap the trampoline in bwrap ([[internals/linux-envelope|linux-envelope]]). The trampoline runs the file by the real path the guard judged, as its supervised child, so a `#!` script sees that path as `$0`.
+- **Linux guests** run the projected command's trampoline under the jail (`WrappedLaunch::jailed`). It enters the Landlock layer under the jail's scope and supervises the program. A command without a projection runs directly under the jail ([[internals/the-guest|the-guest]]).
 - **macOS** re-execs `ral --warrant`. The warrant carries the Seatbelt profile, compiled in the parent ([[internals/seatbelt-profile|seatbelt-profile]]), and the program to become: a host file by the real path the guard judged with the user's spelling as `argv[0]`, or a bundled tool. `serve_warrant` enters Seatbelt from the profile alone, then `execve`s exactly that file.
 - **Windows** has no trampoline: `ProgramLaunch::spawn` mints the token through `session::confine`, and the launch carries it to the parent's own `CreateProcessW`, so no launch holds a token apart from its confinement ([[internals/windows-appcontainer|windows-appcontainer]]).
 
 ## The child is handed its confinement on a descriptor
 
-**Both Unix backends re-exec ral with a warrant slot and a report slot; Linux also names three payload stream slots.**
+**Unix projections re-exec ral with a warrant slot and a report slot; only bwrap also names three payload stream slots.**
 
 - **The warrant** is the `Warrant` the parent compiled: NUL-terminated canonical fields, naming the confinement to enter (the profile on macOS; `unconfined`, `landlock@<fd>` or `landlock+refer@<fd>` on Linux), on Linux whether ral keeps the launch, and the image with its arguments. Decoding re-encodes and compares, and `Warrant::confine` is the only road to the program: it runs only after confinement is entered and every other descriptor swept.
 - **No other process can write it.** On Linux it is a sealed memfd, because a same-uid process may reopen any descriptor through `/proc` and a sealed copy is as read-only as ours; the parent reads it back once sealed. macOS has no `/proc`, so it is the read end of a socketpair filled and closed before the child exists. The child refuses an unsealed memfd, a non-socket and a non-canonical warrant.
 - **Every descriptor crosses at the number it was lent at** (`FdSlot`, from 98 up): bwrap's `--args`, the warrant, the Landlock ruleset, ral's pin, the seccomp programs, the mount handles. A `FdPlan` lifts each to a free number in the parent and its `pre_exec` hook clears close-on-exec; each number is named as data, in bwrap's options, in the warrant, in argv. Once confined the child closes every descriptor above stderr but the report's, and marks that close-on-exec, so the program inherits none.
-- **On Linux the real argv** is `bwrap --args <a> -- /proc/self/fd/<t> --warrant <w> <r> <in> <out> <err>`; the trampoline is ral's boot pin, execed by descriptor.
+- **On Linux the trampoline is ral's boot pin, execed by descriptor.** On a host bwrap invokes it as `/proc/self/fd/<t> --warrant <w> <r> <in> <out> <err>`; in a guest the jail execs it with only the warrant and report slots. The guest trampoline inherits standard streams.
 - **The payload and its wrapper have separate streams.** The resolved standard descriptors are saved in reserved slots after stdio setup and before the session's limits can lower `RLIMIT_NOFILE` beneath them (`WrapperStdio::capture`). bwrap gets independent null input and output and a diagnostics stderr; only the trampoline installs the payload's at 0–2, before its sweep. The parent releases its copies right after the fork, so early EOF or `EPIPE` does not wait for bwrap to exit. A selected stdout tty is the exception: bwrap needs it to bind `/dev/console`, so the payload shares it and no early release is promised.
 - **The trampoline pins and opens nothing before it is confined** (`serve_warrant` precedes `sandbox::boot`).
 
@@ -46,17 +47,17 @@ On Linux, the supervisor reads a separate child setup status: `Ready` for a comp
 
 ## The payload's group (Linux)
 
-**bwrap never execs the payload in place:** a monitor clones a process that calls `setsid` and then, as the pid namespace's init, forks the payload, or without one becomes it. That process leads the group every signal ladder targets; nothing addresses the monitor.
+**The payload group is separate from the caller's group.** A bwrap monitor clones a process that starts a new session, then forks the payload as namespace init or becomes it if there is no pid namespace. A projected guest launch starts its trampoline directly as a fresh group leader. Signals to the payload target that group, not bwrap's monitor or the guest trampoline by pid.
 
-- **The group is handed over by identity, never by number,** since its leader is not ral's child. A kept launch's trampoline, once confined and swept and with its signal handlers installed, opens a pidfd on its own group's leader (`StartupReporter::hand_over_group`), sends it as `group`, and starts nothing until ral answers `ACK`. The parent admits the descriptor only if it can signal a group (`ReportReader::group`) and holds it as a `GroupHandle` before it answers; every later signal is `pidfd_send_signal` with `PIDFD_SIGNAL_PROCESS_GROUP` ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]], [[invariants/no-program-runs-before-ral-holds-its-group|no-program-runs-before-ral-holds-its-group]]).
+- **The group is handed over by identity, never by number.** Under bwrap its leader need not be ral's child. A kept launch's trampoline, once confined and swept and with its signal handlers installed, opens a pidfd on its own group's leader (`StartupReporter::hand_over_group`), sends it as `group`, and starts nothing until ral answers `ACK`. The parent admits the descriptor only if it can signal a group (`ReportReader::group`) and holds it as a `GroupHandle` before it answers; every later signal is `pidfd_send_signal` with `PIDFD_SIGNAL_PROCESS_GROUP` ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]], [[invariants/no-program-runs-before-ral-holds-its-group|no-program-runs-before-ral-holds-its-group]]).
 - **A kept launch needs Linux 6.9.** `group_signalling` probes once per process whether a pidfd signals a group and refuses every kept confined launch where it does not; there is no numeric fallback. A `detach` launch needs none.
 - **A failed birth kills the group it holds** ([[invariants/a-failed-birth-is-reaped-before-its-request-is-released|a-failed-birth-is-reaped-before-its-request-is-released]]): after the handover, a refusal, a wrapper that died or a stop kills the payload's group, then the monitor's, and only then reaps the monitor. Before it there is no program to kill.
-- **The wrapper owns its launch and its placement.** A kept `WrappedLaunch` calls `Launch::born` with `Step::NewLeader` and lands on `Group::Wrapped`; a surrendered one is spawned detached. A pipeline collector tracks the wrapper's payload group separately from its own group ([[internals/pipeline-execution|pipeline-execution]]).
+- **A wrapped launch owns its placement.** A kept `WrappedLaunch` calls `Launch::born` with `Step::NewLeader` and lands on `Group::Wrapped`; a surrendered one is spawned detached. A pipeline collector tracks the payload group separately from its own group ([[internals/pipeline-execution|pipeline-execution]]).
 
 ## Failing closed
 
 - **On Linux the parent decides everything.** It probes Landlock once; `landlock::build` refuses every launch if the probe failed, refuses an exec restriction where Landlock is absent, and admits each rule by a handle opened without following symlinks. The child probes nothing: it takes the ruleset from its slot, adds `Refer` on its own root when promised and enters it; a promised ruleset that never arrived refuses the launch.
-- **A sandboxed launch needs ral's own pin** (`reexec::own`, fixed at boot). On Linux bwrap execs it by descriptor, so the trampoline is the boot inode whatever holds its name now, and a build swapped in mid-session runs under the parent that pinned the old one; a filesystem that cannot exec an unlinked file (virtiofs) fails that launch instead. macOS execs the pin by name and re-verifies it first (`Pinned::verify`). No policy admits ral's image on its own account ([[invariants/rals-binary-is-an-ordinary-file|rals-binary-is-an-ordinary-file]]).
+- **A sandboxed launch needs ral's own pin** (`reexec::own`, fixed at boot). On Linux it is execed by descriptor, so the trampoline is the boot inode whatever holds its name now, and a build swapped in mid-session runs under the parent that pinned the old one; a filesystem that cannot exec an unlinked file (virtiofs) fails that launch instead. macOS execs the pin by name and re-verifies it first (`Pinned::verify`). No policy admits ral's image on its own account ([[invariants/rals-binary-is-an-ordinary-file|rals-binary-is-an-ordinary-file]]).
 - **The pinned inode's residual:** a second hard link to it elsewhere on the host, or another mount of its filesystem, is a writable name the read-only bind does not cover ([[design/sandbox-limits|sandbox-limits]]).
 - **A launch whose confinement cannot be installed is refused,** and the refusal says the sandbox is why (`LaunchFailure::Unavailable`): a host with no bwrap, a kept launch on a kernel without group pidfd signalling, a launcher that fails to exec, a wrapper that ends before its trampoline reports (`vanished`, with bwrap's stderr). A launch holds at most one `Launcher`, which fixes who is blamed when it cannot start, and `Launcher::heard` is the one reading of a first word; blame is not re-derived from the shell's state.
 
@@ -64,4 +65,4 @@ Bundled coreutils and rg take the same branch as an external file ([[decisions/2
 
 ## See also
 
-[[internals/an-external-end-to-end|an-external-end-to-end]], [[internals/the-guest|the-guest]] (a guest engine's commands are confined by the guest jail instead), [[map/core/sandbox|sandbox]], [[invariants/a-process-limit-binds-before-the-child-runs|a-process-limit-binds-before-the-child-runs]].
+[[internals/an-external-end-to-end|an-external-end-to-end]], [[internals/the-guest|the-guest]], [[map/core/sandbox|sandbox]], [[invariants/a-process-limit-binds-before-the-child-runs|a-process-limit-binds-before-the-child-runs]].

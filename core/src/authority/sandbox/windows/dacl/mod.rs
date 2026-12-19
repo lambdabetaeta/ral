@@ -11,13 +11,12 @@
 //!
 //! Read-write directories inherit a `Low` integrity label onto directories
 //! only. Exclusions are carved before stamping and checked for each launch.
-//! Profile registrations are recorded before creation for crash recovery.
 //!
 //! See `docs/ral-wiki/internals/windows-appcontainer.md` for the access model.
 
 use crate::fact::{
-    AccessCheckOperation, DaclFailure, DaclOperation, DaclWin32Cause, IoCause, JsonInputFailure,
-    OsFailure, OwnJsonCause, RedirectedTargetKind, SidFailure,
+    AccessCheckOperation, DaclFailure, DaclOperation, DaclWin32Cause, IoCause, OsFailure,
+    RedirectedTargetKind, SidFailure,
 };
 use crate::own::OwnError;
 use crate::path::is_volume_guid;
@@ -33,7 +32,6 @@ use windows_sys::Win32::Storage::FileSystem::{
 mod acl;
 mod deny;
 mod frozen;
-mod ledger;
 mod mutex;
 mod stamp;
 #[cfg(test)]
@@ -46,7 +44,6 @@ use acl::{
 };
 pub(crate) use deny::{ContainerAccess, ensure_unreachable};
 pub(crate) use frozen::{FrozenPin, pin_all};
-pub(crate) use ledger::{DaclManager, recover_orphaned_state};
 use stamp::{Stamp, ensure_stamped};
 
 /// `FILE_TRAVERSE` and `FILE_EXECUTE` share a bit; rw prefixes need traversal.
@@ -107,7 +104,7 @@ const _: () = {
     assert!(RO_MASK & 0x20 == 0x20, "RO must grant FILE_TRAVERSE");
 };
 
-/// Errors returned by [`DaclManager`] and [`recover_orphaned_state`].
+/// Failures while pinning, stamping or verifying filesystem grants and exclusions.
 #[derive(Debug)]
 pub(crate) enum DaclError {
     /// A frozen allowance on a share, a removable drive or a volume that has
@@ -140,15 +137,11 @@ pub(crate) enum DaclError {
         error: io::Error,
     },
     Win32 {
-        path: Option<PathBuf>,
+        path: PathBuf,
         operation: DaclOperation,
         cause: DaclWin32Cause,
     },
-    LedgerIo(Box<IoCause>),
-    LedgerParse {
-        path: PathBuf,
-        cause: JsonInputFailure,
-    },
+    StoreIo(Box<IoCause>),
     InvalidSid(SidFailure),
     MutexTimeout {
         path: PathBuf,
@@ -200,15 +193,11 @@ impl DaclError {
                 operation,
                 cause,
             } => DaclFailure::Win32 {
-                path: path.as_deref().map(shown),
+                path: shown(path),
                 operation: *operation,
                 cause: cause.clone(),
             },
-            Self::LedgerIo(cause) => DaclFailure::LedgerIo(cause.clone()),
-            Self::LedgerParse { path, cause } => DaclFailure::LedgerParse {
-                path: shown(path),
-                cause: cause.clone(),
-            },
+            Self::StoreIo(cause) => DaclFailure::StoreIo(cause.clone()),
             Self::InvalidSid(cause) => DaclFailure::InvalidSid(cause.clone()),
             Self::MutexTimeout { path, timeout_ms } => DaclFailure::MutexTimeout {
                 path: shown(path),
@@ -231,31 +220,13 @@ impl std::error::Error for DaclError {}
 
 impl From<io::Error> for DaclError {
     fn from(e: io::Error) -> Self {
-        Self::LedgerIo(Box::new(crate::io::failure(&e)))
+        Self::StoreIo(Box::new(crate::io::failure(&e)))
     }
 }
 
 impl From<OwnError> for DaclError {
     fn from(e: OwnError) -> Self {
-        match e {
-            OwnError::Json {
-                at,
-                cause: OwnJsonCause::Syntax(cause),
-                ..
-            } => Self::LedgerParse {
-                path: at,
-                cause: JsonInputFailure::Syntax(cause),
-            },
-            OwnError::Json {
-                at,
-                cause: OwnJsonCause::Decode(cause),
-                ..
-            } => Self::LedgerParse {
-                path: at,
-                cause: JsonInputFailure::Decode(cause),
-            },
-            e => Self::LedgerIo(Box::new(IoCause::from(&e))),
-        }
+        Self::StoreIo(Box::new(IoCause::from(&e)))
     }
 }
 

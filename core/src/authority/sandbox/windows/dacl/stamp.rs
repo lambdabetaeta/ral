@@ -4,12 +4,11 @@
 // Adapted from `filesystem_dacl.rs` in Microsoft's mxc at 0e7c3dd.
 
 use super::acl::Target;
-use super::ledger::ledger_dir;
 use super::mutex::PathMutexGuard;
 use super::{DaclError, GrantKind, cancelled};
 use crate::data::json::Structural;
-use crate::own::OwnError;
-use crate::path::Visibility;
+use crate::own::{OwnDir, OwnError};
+use crate::path::{Visibility, XdgKind};
 use crate::process::cancel::Scope;
 use std::collections::BTreeSet;
 
@@ -37,8 +36,12 @@ impl Stamp {
     }
 }
 
-/// The orphan sweep keeps this file in [`ledger_dir`].
-pub(super) const STAMP_STORE_FILE_NAME: &str = "stamps.json";
+const STAMP_STORE_FILE_NAME: &str = "stamps.json";
+
+/// Keep the store under XDG state; tests can relocate it with `XDG_STATE_HOME`.
+fn store_dir() -> Result<OwnDir, DaclError> {
+    Ok(OwnDir::xdg("ral", XdgKind::State)?.make_dir("sandbox-dacl")?)
+}
 
 /// Under `target`'s path mutex: skip iff the store and `is_present` both
 /// witness `stamp`; else clear, apply, record. Clearing first stops a crash
@@ -66,7 +69,7 @@ pub(super) fn ensure_stamped(
 /// A missing, unreadable or corrupt store supplies no witness. Propagation
 /// may repeat and rewrite the store.
 fn stamp_recorded(key: &str) -> bool {
-    ledger_dir()
+    store_dir()
         .ok()
         .and_then(|dir| dir.load::<StampStore>(STAMP_STORE_FILE_NAME).ok().flatten())
         .is_some_and(|Structural(stamps)| stamps.contains(key))
@@ -83,7 +86,7 @@ fn clear_stamp(key: &str) -> Result<(), DaclError> {
 /// Serialize read-merge-write on the store path. A corrupt store is treated
 /// as empty; missing witnesses require restamping.
 fn set_stamp(key: &str, present: bool) -> Result<(), DaclError> {
-    let dir = ledger_dir()?;
+    let dir = store_dir()?;
     let _guard = PathMutexGuard::acquire(&dir.path().join(STAMP_STORE_FILE_NAME))?;
     let mut store: StampStore = match dir.load(STAMP_STORE_FILE_NAME) {
         Ok(found) => found.unwrap_or(Structural(BTreeSet::new())),

@@ -1,14 +1,14 @@
 ---
 status: active
-verified_at_commit: b94ee5fd
-verified_at_date: 2026-12-14
-anchors: [carriers, trusted_real, live_support, KernelRules::with_support, interpreter_hint]
+verified_at_commit: 9d8a10b1e
+verified_at_date: 2026-12-19
+anchors: [carriers, trusted_real, system_only, mutable_by, GUEST_ID, accessat, live_support, KernelRules::with_support, interpreter_hint]
 ---
 
 # Carriers are support
 
 **A carrier is what `execve` forwards to before a program's code runs; it is
-admitted only on bytes the session's uid cannot author, as support that every
+admitted only on bytes the payload's uid cannot author, as support that every
 exclusion beats.**
 
 ## Context
@@ -26,14 +26,13 @@ carriers: it judges the head the author named.
   shell `/private/var/select/sh` names; a `/usr/bin` stub to its tool in the
   developer directory read from the root-owned `xcode_select_link`, never from
   `DEVELOPER_DIR`). On Linux the dynamic linkers are support of the same kind.
-- **A carrier is admitted only on bytes the session's uid cannot author.**
-  `trusted_real` walks from `/` through the one walk and vets every object it
-  passes: each directory and the final regular file neither owned nor writable
-  by the euid, each symlink not owned by it. The program that names a hop and
-  the hop itself must both pass; otherwise `#!/any/binary` written into an
-  admitted script would admit any binary. A user-writable symlink to a system
-  binary fails too, since its owner can repoint it. Root owns everything, so
-  it trusts nothing and fails closed.
+- **A carrier is vetted for the uid that runs the payload.** The walk vets
+  every held object, both for the program naming a hop and for the hop itself.
+  A symlink must have a different owner. Linux uses a conservative mode-bit
+  bound on the held object, on host and guest alike. On Linux a missing
+  descriptor or a failed probe withholds support. macOS checks access by
+  name with an identity check, because Darwin's ACLs are not bounded by mode
+  bits.
 - **A carrier is support, not an allowance the author wrote.** The kernel's
   table is the grant's table joined with the live support, as evidence at every
   subject, and support is computed after exclusions: a file that an exec
@@ -83,10 +82,12 @@ carriers: it judges the head the author named.
 ## Where
 
 - `core/src/authority/sandbox/carriers.rs`: `carriers`, `trusted_real`,
-  `linkers`.
+  `system_only`, `linkers`; Linux uses `mutable_by` (`core/src/path/handle/linux.rs`)
+  and `GUEST_ID` (`guest-abi/src/layout.rs`) for a guest; macOS uses `accessat`.
 - `core/src/authority/sandbox/projection.rs`: `live_support` computes the
   support less every exclusion; the projection joins it with
   `KernelRules::with_support` (`core/src/authority/policy/exec.rs`) and into
   the read region.
 - `core/src/path/shebang.rs`: the `#!` grammar.
-- `core/src/authority/sandbox/launch.rs`: `interpreter_of`, `interpreter_hint`.
+- `interpreter_of` (`core/src/authority/sandbox/launch.rs`), `interpreter_hint`
+  (`core/src/authority/sandbox/diag.rs`).

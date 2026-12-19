@@ -39,7 +39,6 @@ fn stage_frame(shell: &Shell, record: CommandRecord) -> StageFrame {
 
 fn window(scope: &Scope) -> Window<'_> {
     Window {
-        started: Instant::now(),
         scope,
         owned: None,
         teardown: None,
@@ -172,7 +171,6 @@ fn owning_pipeline(
         TerminalGuard::default(),
         shell.scope.clone(),
         mooring.cleanup_grace,
-        Instant::now(),
     );
     (group, collect, tx)
 }
@@ -328,7 +326,6 @@ fn a_joining_collector_cancel_all_kills_its_externals_and_returns() {
         TerminalGuard::default(),
         Scope::clone(&SessionScope::default().child()),
         Duration::ZERO,
-        Instant::now(),
     );
     collect.push(StageHandle::for_test(
         Slot {
@@ -521,7 +518,7 @@ fn a_settled_stage_records_one_command_only_if_it_was_listened_to() {
                 settlement: Settlement {
                     name: "ls".to_string(),
                     frame: Some(Box::new(stage_frame(&shell, record))),
-                    denial_pids: None,
+                    denials: None,
                 },
             },
             outcome: WaitOutcome::Exited(3),
@@ -556,7 +553,7 @@ fn a_stage_dead_of_the_key_is_cancelled_only_if_it_was_pressed() {
             settlement: Settlement {
                 name: "sleep".to_string(),
                 frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),
-                denial_pids: None,
+                denials: None,
             },
         },
         outcome: WaitOutcome::Signaled(crate::process::Signal::new(libc::SIGINT)),
@@ -1298,7 +1295,7 @@ fn unconfined(spawned: Spawned<Group>, name: &str, drains: Drains) -> Started {
     Started {
         shown: name.into(),
         spawned,
-        denial_pids: None,
+        denials: None,
         drains,
     }
 }
@@ -1319,11 +1316,7 @@ fn a_lone_wrapped_commands_payload_group_is_addressed_once() {
     wrapper.group = Group::Wrapped(GroupHandle::led_by(Arc::clone(&payload)));
 
     let shell = lone_shell(&SessionScope::default().child());
-    let mut lone = CollectState::lone(
-        unconfined(wrapper, "wrapper", Drains::default()),
-        Instant::now(),
-        &shell,
-    );
+    let mut lone = CollectState::lone(unconfined(wrapper, "wrapper", Drains::default()), &shell);
     let addresses: Vec<_> = lone.addresses(true).collect();
     assert!(
         matches!(addresses[..], [Address::Group(_)]),
@@ -1735,7 +1728,7 @@ fn a_dropped_lone_collector_never_joins_its_pumps() {
         &shell.scope,
         crate::process::StdioSpec::Null,
     );
-    let collect = CollectState::lone(unconfined(lone, "sh", drains), Instant::now(), &shell);
+    let collect = CollectState::lone(unconfined(lone, "sh", drains), &shell);
     let survivor = ready_pid(&pidfile);
 
     let t0 = Instant::now();
@@ -1761,11 +1754,7 @@ fn a_lone_leader_is_reaped_only_once_settled() {
 
     let scope = SessionScope::default().child();
     let shell = lone_shell(&scope);
-    let mut collect = CollectState::lone(
-        unconfined(lone, "sh", Drains::default()),
-        Instant::now(),
-        &shell,
-    );
+    let mut collect = CollectState::lone(unconfined(lone, "sh", Drains::default()), &shell);
     collect.drive();
     assert!(alive(), "the filed leader must still be a zombie");
 
@@ -1774,42 +1763,49 @@ fn a_lone_leader_is_reaped_only_once_settled() {
     assert!(!alive(), "a settled leader must be reaped");
 }
 
-/// Attribute the fork-brake hint for exit 128 to the confined child's PIDs,
+/// The fork-brake hint for exit 128 needs the child's confinement evidence,
 /// both standalone and in a pipeline.
 #[cfg(target_os = "macos")]
 #[test]
-fn an_external_is_hinted_from_its_own_pids() {
-    let denial_pids = |confined: bool| confined.then(std::collections::HashSet::new);
+fn an_external_is_hinted_only_with_its_confinement_evidence() {
+    let start = |confined: bool| {
+        let mut cmd = crate::process::Launch::new("/bin/sh");
+        cmd.args(["-c", "exit 128"]);
+        let begun = Denials::begin();
+        let spawned = spawned(cmd);
+        let denials = confined.then(|| begun(&spawned));
+        (spawned, denials)
+    };
     let error = |end: End| match end {
         End::Err(error) => error,
         other => panic!("an exit 128 is the command's error: {other:?}"),
     };
+    let braked = crate::process::limits::failure_hint(128).expect("the fork-brake hint");
     for confined in [false, true] {
-        let hint = confined
-            .then(|| crate::process::limits::failure_hint(128))
-            .flatten();
+        let hint = confined.then_some(braked.as_str());
 
-        let mut cmd = crate::process::Launch::new("/bin/sh");
-        cmd.args(["-c", "exit 128"]);
+        let (spawned, denials) = start(confined);
         let started = Started {
             shown: "sh".into(),
-            spawned: spawned(cmd),
-            denial_pids: denial_pids(confined),
+            spawned,
+            denials,
             drains: Drains::default(),
         };
         let scope = SessionScope::default().child();
         let shell = lone_shell(&scope);
-        let mut lone = CollectState::lone(started, Instant::now(), &shell);
+        let mut lone = CollectState::lone(started, &shell);
         lone.drive();
         let Err(Break::Error(alone)) = lone.settle_lone() else {
             panic!("a lone exit 128 is the command's error");
         };
         assert_eq!(
             alone.hints().first().map(|h| &**h),
-            hint.as_deref(),
+            hint,
             "alone, {confined}"
         );
 
+        let (mut spawned, denials) = start(confined);
+        let code = spawned.child.reap().expect("reap the stage").code();
         let stage = StageEnd::External {
             end: ExternalEnd {
                 domain: None,
@@ -1817,16 +1813,16 @@ fn an_external_is_hinted_from_its_own_pids() {
                 settlement: Settlement {
                     name: "sh".into(),
                     frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),
-                    denial_pids: denial_pids(confined),
+                    denials,
                 },
             },
-            outcome: WaitOutcome::Exited(128),
+            outcome: WaitOutcome::Exited(code.expect("the stage exits")),
             sent: None,
         };
         let staged = error(stage.settle(&shell, window(&scope)).end);
         assert_eq!(
             staged.hints().first().map(|h| &**h),
-            hint.as_deref(),
+            hint,
             "staged, {confined}"
         );
     }
@@ -1845,8 +1841,7 @@ fn a_lone_foreground_childs_terminal_cancellation_precedes_drain_joins() {
             let (mut lone, drains, mut descendant) = captured_descendant(None, &shell.scope, true);
             lone.terminal = terminal;
 
-            let mut collect =
-                CollectState::lone(unconfined(lone, "sh", drains), Instant::now(), &shell);
+            let mut collect = CollectState::lone(unconfined(lone, "sh", drains), &shell);
             descendant.expect(b'R').expect("descendant holds stdout");
             let t0 = Instant::now();
             collect.drive();
@@ -1888,7 +1883,6 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
                 assumed_terminal(&frame),
                 shell.scope.clone(),
                 Duration::ZERO,
-                Instant::now(),
             );
             let mut changed = before.clone();
             changed
@@ -1912,7 +1906,7 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
                     settlement: Settlement {
                         name: "sh".into(),
                         frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),
-                        denial_pids: None,
+                        denials: None,
                     },
                 },
             };
@@ -1980,7 +1974,7 @@ fn a_lone_externals_windows_job_is_drained() {
         "a leader's spawn registers its Job"
     );
 
-    let settled = unconfined(lone, "cmd", Drains::default()).collect(Instant::now(), &shell);
+    let settled = unconfined(lone, "cmd", Drains::default()).collect(&shell);
 
     assert!(settled.is_ok(), "{settled:?}");
 }

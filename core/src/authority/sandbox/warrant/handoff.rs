@@ -77,7 +77,7 @@ pub(in crate::authority::sandbox) struct Slots {
 }
 
 impl Slots {
-    /// The warrant and report, followed by the payload's stream slots on Linux.
+    /// The warrant and report, followed by the stream slots with bwrap.
     pub(in crate::authority::sandbox) fn argv(self) -> Vec<String> {
         let args = vec![
             Role::Warrant.flag().to_owned(),
@@ -92,8 +92,7 @@ impl Slots {
         args
     }
 
-    /// Direct trampolines (macOS and the Linux confinement harness) inherit
-    /// stdio; the Linux wrapper names three extra slots.
+    /// Only bwrap names three extra stream slots; other trampolines inherit stdio.
     pub(super) fn parse(args: &[OsString]) -> Result<Self, WarrantFailure> {
         let slot = |arg: &OsString, kind| FdSlot::parse(&shown(arg), kind);
         #[cfg(target_os = "linux")]

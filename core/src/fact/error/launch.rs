@@ -171,7 +171,6 @@ pub enum PrepareStep {
     ResumeThread,
     TerminalHandover,
     AppContainerProfileCreate,
-    AppContainerProfileDeriveSid,
     NetworkCapabilitySids,
     FilesystemCapabilitySid,
     SidString,
@@ -239,10 +238,12 @@ variant!(PrepareCause {
 pub enum PrepareInvalid {
     Nul,
     NoCapabilitySid(String),
+    ProfileExists,
 }
 variant!(PrepareInvalid {
     Nul: "nul",
     NoCapabilitySid(String): "no-capability-sid",
+    ProfileExists: "profile-exists",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -620,15 +621,11 @@ pub enum DaclFailure {
         cause: OsFailure,
     },
     Win32 {
-        path: Option<String>,
+        path: String,
         operation: DaclOperation,
         cause: DaclWin32Cause,
     },
-    LedgerIo(Box<IoCause>),
-    LedgerParse {
-        path: String,
-        cause: JsonInputFailure,
-    },
+    StoreIo(Box<IoCause>),
     InvalidSid(SidFailure),
     MutexTimeout {
         path: String,
@@ -643,8 +640,7 @@ variant!(DaclFailure {
     Reachable { denied: "denied", at: "at" }: "reachable",
     AccessCheck { operation: "operation", cause: "cause" }: "access-check",
     Win32 { path: "path", operation: "operation", cause: "cause" }: "win32",
-    LedgerIo(Box<IoCause>): "ledger-io",
-    LedgerParse { path: "path", cause: "cause" }: "ledger-parse",
+    StoreIo(Box<IoCause>): "store-io",
     InvalidSid(SidFailure): "invalid-sid",
     MutexTimeout { path: "path", timeout_ms: "timeout-ms" }: "mutex-timeout",
 });
@@ -687,7 +683,6 @@ pub enum DaclOperation {
     AccessCheck,
     CreateMutex,
     WaitMutex,
-    GetProcessTimes,
 }
 label!(DaclOperation);
 
@@ -836,6 +831,7 @@ pub enum MembershipStep {
     SetGid,
     SetUid,
     NoNewPrivileges,
+    EnterScope,
     MarkDescriptors,
     InstallFilter,
 }
@@ -1167,13 +1163,10 @@ impl PrepareFailure {
             PrepareStep::TerminalHandover => {
                 format!("hand the terminal to {}", self.subject.describe())
             }
-            PrepareStep::AppContainerProfileCreate => {
-                format!("create AppContainer profile {}", self.subject.describe())
-            }
-            PrepareStep::AppContainerProfileDeriveSid => format!(
-                "derive the SID of existing AppContainer profile {}",
-                self.subject.describe()
-            ),
+            PrepareStep::AppContainerProfileCreate => match &self.subject {
+                PrepareSubject::Child => "name the child's AppContainer profile".into(),
+                subject => format!("create AppContainer profile {}", subject.describe()),
+            },
             PrepareStep::NetworkCapabilitySids => "derive the network capability SIDs".into(),
             PrepareStep::FilesystemCapabilitySid => format!(
                 "derive filesystem capability SID {}",
@@ -1243,6 +1236,9 @@ impl PrepareInvalid {
             }
             Self::NoCapabilitySid(name) => {
                 format!("Windows returned no capability SID for '{name}'")
+            }
+            Self::ProfileExists => {
+                "ral never mints a profile name twice, so another program registered it".into()
             }
         }
     }
@@ -1675,19 +1671,16 @@ impl DaclFailure {
                 path,
                 operation,
                 cause,
-            } => {
-                let path = path
-                    .as_ref()
-                    .map_or_else(String::new, |path| format!(" on '{path}'"));
+            } => format!(
+                "{} failed on '{path}': {}",
+                operation.describe(),
+                cause.describe()
+            ),
+            Self::StoreIo(value) => {
                 format!(
-                    "{} failed{path}: {}",
-                    operation.describe(),
-                    cause.describe()
+                    "the DACL stamp store could not be read or written: {}",
+                    value.describe()
                 )
-            }
-            Self::LedgerIo(value) => format!("DACL ledger I/O failed: {}", value.describe()),
-            Self::LedgerParse { path, cause } => {
-                format!("cannot decode DACL ledger '{path}': {}", cause.describe())
             }
             Self::InvalidSid(value) => value.describe(),
             Self::MutexTimeout { path, timeout_ms } => {
@@ -1904,6 +1897,7 @@ impl MembershipStep {
             Self::SetGid => "set the jail GID",
             Self::SetUid => "set the jail UID",
             Self::NoNewPrivileges => "enable no_new_privs",
+            Self::EnterScope => "enter the Landlock scope",
             Self::MarkDescriptors => "mark inherited descriptors close-on-exec",
             Self::InstallFilter => "install the seccomp filter",
         }
@@ -2098,6 +2092,10 @@ impl LaunchFailure {
         match self {
             Self::Unavailable(cause) => cause.advice(),
             Self::Prepare(cause) => cause.advice(),
+            Self::Jail(JailFailure::Membership {
+                step: MembershipStep::EnterScope,
+                ..
+            }) => vec!["Check that the guest kernel has Landlock built in (`CONFIG_SECURITY_LANDLOCK=y`), enables the Landlock LSM at boot, and provides Landlock ABI 6 or later.".into()],
             Self::Domain(cause) => cause.advice(),
             Self::DetachInDomain(_) => vec!["Run `detach` from the session's own shell; a program that daemonises here is adopted by the session.".into()],
             Self::Pin(cause) => cause.advice(),
@@ -2116,11 +2114,12 @@ impl LaunchFailure {
 
 impl PrepareFailure {
     fn advice(&self) -> Vec<String> {
-        match self.step {
-            PrepareStep::AssignJob => {
+        match (self.step, &self.cause) {
+            (PrepareStep::AssignJob, _) => {
                 vec!["Is ral already running in a restrictive Windows Job Object?".into()]
             }
-            PrepareStep::JobKillOnClose => vec!["Without this limit the child's processes could outlive ral, so ral did not create the child.".into()],
+            (PrepareStep::JobKillOnClose, _) => vec!["Without this limit the child's processes could outlive ral, so ral did not create the child.".into()],
+            (PrepareStep::AppContainerProfileCreate, PrepareCause::Invalid(PrepareInvalid::ProfileExists)) => vec!["Retry the launch; ral will use a fresh AppContainer profile name. If the collision recurs, investigate which programs are registering those names.".into()],
             _ => Vec::new(),
         }
     }
@@ -2350,29 +2349,20 @@ mod tests {
     use crate::data::datum::{Datum, tag};
 
     #[test]
-    fn prepare_app_container_profile_steps_have_distinct_portable_labels_and_hresult_bits() {
-        for (step, label) in [
-            (
-                PrepareStep::AppContainerProfileCreate,
-                "app-container-profile-create",
-            ),
-            (
-                PrepareStep::AppContainerProfileDeriveSid,
-                "app-container-profile-derive-sid",
-            ),
-        ] {
-            assert_eq!(step.encode(), tag(label, None));
-            assert_eq!(PrepareStep::decode(&tag(label, None)).unwrap(), step);
-            for hresult in [i32::MIN, -2_147_024_891, -1, 0, i32::MAX] {
-                let failure = PrepareFailure {
-                    step,
-                    subject: PrepareSubject::Capability("ral-profile".into()),
-                    cause: PrepareCause::Hresult(hresult),
-                };
-                let decoded = PrepareFailure::decode(&failure.clone().encode()).unwrap();
-                assert_eq!(decoded, failure);
-                assert_eq!(decoded.describe(), failure.describe());
-            }
+    fn prepare_app_container_profile_create_has_a_portable_label_and_hresult_bits() {
+        let step = PrepareStep::AppContainerProfileCreate;
+        let label = tag("app-container-profile-create", None);
+        assert_eq!(step.encode(), label);
+        assert_eq!(PrepareStep::decode(&label).unwrap(), step);
+        for hresult in [i32::MIN, -2_147_024_891, -1, 0, i32::MAX] {
+            let failure = PrepareFailure {
+                step,
+                subject: PrepareSubject::Capability("ral-profile".into()),
+                cause: PrepareCause::Hresult(hresult),
+            };
+            let decoded = PrepareFailure::decode(&failure.clone().encode()).unwrap();
+            assert_eq!(decoded, failure);
+            assert_eq!(decoded.describe(), failure.describe());
         }
         assert!(PrepareStep::decode(&tag("app-container-profile", None)).is_err());
     }
@@ -2422,6 +2412,10 @@ mod tests {
                 "Windows returned no capability SID for 'files'",
             ),
             (
+                PrepareCause::Invalid(PrepareInvalid::ProfileExists),
+                "ral never mints a profile name twice, so another program registered it",
+            ),
+            (
                 PrepareCause::Hresult(-2_147_024_891),
                 "Windows returned HRESULT 0x80070005",
             ),
@@ -2446,6 +2440,36 @@ mod tests {
                 &[],
             );
         }
+    }
+
+    #[test]
+    fn app_container_profile_collision_advises_retry_with_a_fresh_name() {
+        observers(
+            &LaunchFailure::Prepare(PrepareFailure {
+                step: PrepareStep::AppContainerProfileCreate,
+                subject: PrepareSubject::Capability("ral-profile".into()),
+                cause: PrepareCause::Invalid(PrepareInvalid::ProfileExists),
+            }),
+            "ral could not create AppContainer profile 'ral-profile': ral never mints a profile name twice, so another program registered it",
+            &[
+                "Retry the launch; ral will use a fresh AppContainer profile name. If the collision recurs, investigate which programs are registering those names.",
+            ],
+        );
+    }
+
+    #[test]
+    fn guest_scope_entry_failure_advises_checking_the_guest_kernel() {
+        observers(
+            &LaunchFailure::Jail(JailFailure::Membership {
+                cgroup: "/guest/command".into(),
+                step: MembershipStep::EnterScope,
+                cause: os(),
+            }),
+            "guest jail: cannot enter the Landlock scope for guest cgroup '/guest/command': permission denied",
+            &[
+                "Check that the guest kernel has Landlock built in (`CONFIG_SECURITY_LANDLOCK=y`), enables the Landlock LSM at boot, and provides Landlock ABI 6 or later.",
+            ],
+        );
     }
 
     #[test]

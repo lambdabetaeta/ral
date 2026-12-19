@@ -177,6 +177,23 @@ pub struct WireLaunch {
 }
 
 impl LaunchEngine {
+    pub(crate) fn guest_session(
+        cwd: GuestPath,
+        scratch: &GuestPath,
+        ceiling: Grant,
+    ) -> (EngineSpec, FreshSession) {
+        let spec = EngineSpec::new(
+            builtins::ENGINE_TAG,
+            EnginePath::Guest(GuestPath::from_static(guest_abi::layout::HOME)),
+        );
+        let session = FreshSession {
+            env: guest_scratch_env(scratch),
+            host_config: ceiling.encode(),
+            ..FreshSession::new(EnginePath::Guest(cwd))
+        };
+        (spec, session)
+    }
+
     /// A guest machine's first dialled engine and factory, its scratch named by
     /// `SCRATCH_VAR`, and `ceiling`, the grant value the guest resolves at startup.
     #[must_use]
@@ -187,15 +204,7 @@ impl LaunchEngine {
         scratch: &GuestPath,
         ceiling: Grant,
     ) -> Self {
-        let spec = EngineSpec::new(
-            builtins::ENGINE_TAG,
-            EnginePath::Guest(GuestPath::from_static(guest_abi::layout::HOME)),
-        );
-        let session = FreshSession {
-            env: guest_scratch_env(scratch),
-            host_config: ceiling.encode(),
-            ..FreshSession::new(EnginePath::Guest(cwd))
-        };
+        let (spec, session) = Self::guest_session(cwd, scratch, ceiling);
         Self::Wire(Box::new(WireLaunch {
             first,
             factory,

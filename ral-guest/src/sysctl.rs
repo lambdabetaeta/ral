@@ -1,4 +1,4 @@
-//! Kernel settings the guest jail depends on, applied before any engine runs.
+//! Kernel settings and capabilities the guest jail needs before any engine runs.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Sysctl {
@@ -28,3 +28,35 @@ pub(crate) const PLAN: [Sysctl; 2] = [
         value: "3",
     },
 ];
+
+pub(crate) fn landlock_scopes() -> Result<(), String> {
+    const REQUIRED_ABI: libc::c_long = 6;
+    const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
+
+    // SAFETY: the version query takes a null attribute and a zero size.
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0usize,
+            LANDLOCK_CREATE_RULESET_VERSION,
+        )
+    };
+    if abi >= REQUIRED_ABI {
+        return Ok(());
+    }
+    let found = if abi < 0 {
+        let error = std::io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ENOSYS) => format!("the kernel has no Landlock syscall ({error})"),
+            Some(libc::EOPNOTSUPP) => format!("Landlock is disabled in the kernel ({error})"),
+            _ => format!("the Landlock ABI probe failed: {error}"),
+        }
+    } else {
+        format!("the kernel reports Landlock ABI {abi}")
+    };
+    Err(format!(
+        "{found}; every guest command's jail enters a Landlock ABI {REQUIRED_ABI} scope to keep \
+         one command from signalling another"
+    ))
+}

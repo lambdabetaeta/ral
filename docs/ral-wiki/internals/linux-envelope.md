@@ -1,7 +1,7 @@
 ---
-verified_at_commit: e7f8f874
+verified_at_commit: 9d8a10b1e
 verified_at_date: 2026-12-19
-anchors: [Shown::of, Binds::open, bwrap_argv, bwrap_command, Layer, DenyMask, SandboxFeatures, Wrapper::of_process, render_dev, GpuNodes, cgroup_tree, Landlocked, payload_pids]
+anchors: [Shown::of, Binds::open, bwrap_argv, bwrap_command, Layer, DenyMask, SandboxFeatures, Wrapper::of_process, render_dev, GpuNodes, cgroup_tree, Landlocked]
 ---
 
 # The Linux bwrap wrapper
@@ -62,7 +62,6 @@ A deny that would hide `/proc`, through which bwrap execs the trampoline, is ref
 ## Report the launch
 
 - **The wrapper reports its startup diagnostics separately.** bwrap writes to an anonymous diagnostics file the parent reads once, at most 4096 bytes from offset zero, when the report ends before the trampoline speaks; the payload's stderr is separate.
-- **A deny line names a host pid,** which no process inside the pid namespace can name. So a confined start claims the processes beneath the wrapper, read from the host's `/proc/<pid>/task/*/children` once the trampoline has said `started` (`payload_pids`); the monitor, which no deny-set confines, is not claimed, and a program dead within microseconds goes unclaimed ([[internals/an-external-end-to-end|an-external-end-to-end]]).
 - **The report is final once bwrap is reaped.** bwrap is reaped only after the supervisor: the monitor and pid 1 close their extra descriptors, the supervisor's writer closes in the kernel's `exit_files` before `exit_notify`, a dying namespace init reaps every member before it is reaped, and without a pid namespace the monitor waits for the supervisor. A writer still open is a stray close-on-exec copy that a concurrent fork in ral took between `issue` and `Report::forked`, in a child not yet at its `execve`; it never writes. So the reaper reads what is buffered as all that was told, without waiting ([[invariants/the-ending-is-amended-where-it-is-reaped|the-ending-is-amended-where-it-is-reaped]]).
 - **The group handover and the first word** are [[internals/confined-launch|confined-launch]]'s.
 

@@ -1,7 +1,7 @@
 ---
-verified_at_commit: e7f8f874
+verified_at_commit: 9d8a10b1e
 verified_at_date: 2026-12-19
-anchors: [apply_profile, build_profile, Profile, emit_fs_restricted, emit_exec_rules, emit_lookups, emit_pins, socket_clauses, gpu_caches, WITHHELD_SERVICES, rendered_ancestors, RESOLVER_SOCKET]
+anchors: [apply_profile, build_profile, Profile, emit_fs_restricted, emit_exec_rules, emit_lookups, emit_pins, socket_clauses, gpu_caches, WITHHELD_SERVICES, Denials::hint, collect_output]
 ---
 
 # The Seatbelt profile: an object policy in a name language
@@ -53,7 +53,7 @@ anchors: [apply_profile, build_profile, Profile, emit_fs_restricted, emit_exec_r
 ## Entry and diagnosis
 
 - **Entry.** `apply_profile` calls `sandbox_init_with_parameters` after the trampoline has started, so its own image is already mapped. A lineage already inside a profile gets `EPERM`, since profiles do not stack, and the launch is refused as `SeatbeltFailure::AlreadyConfined`, with Seatbelt's own error attached, rather than run under the wider profile.
-- **Diagnosis.** `authority::sandbox::diag` turns a parsed kernel operation into a hint: a path to `read`, `write` or `exec`, a network operand to the `net:` bit unless it names a Unix socket other than the resolver, a Metal operand to `gpu:`, a Mach or IPC operand to nothing, since the base decides services and no grant widens one.
-- **The collector** runs `/usr/bin/log show --style ndjson` with a 2-second deadline and a 1 MiB stdout ceiling. Each event must begin `Sandbox: `, and only records for the pid the command's start claimed reach the hint: the program's own, `execve`d in place; a descendant's record is never shown ([[internals/an-external-end-to-end|an-external-end-to-end]]). Operands are held inert, with control characters escaped, at most 512 scalar values taken and truncation marked. A collector failure leaves the command's own error alone.
+- **Diagnosis runs only after a confined command fails.** `Denials::hint` maps parsed operations to `read`, `write`, `exec`, `net` or `gpu` where the grant can help. It names a non-resolver Unix socket or a withheld service without suggesting a network grant that would not open it.
+- **The collector reads only this program's records.** It runs `/usr/bin/log show --style ndjson` with a 2-second deadline and a 1 MiB stdout ceiling, over a window measured from immediately before spawn, in whole seconds plus one. It selects `Sandbox: ` events for the pid retained across the trampoline's `execve`; descendants' records do not enter the hint ([[internals/an-external-end-to-end|an-external-end-to-end]]). Operands are inert: control characters are escaped and truncation after 512 scalar values is marked. A collector failure leaves the command's own error alone.
 
 See also [[map/core/sandbox|sandbox]], [[design/two-enforcers|two-enforcers]].

@@ -48,7 +48,8 @@ impl WrapperStdio {
     }
 }
 
-/// The wrapped payload leads its own session independently of requested placement.
+/// The payload leads a group apart from ral's groups: in bwrap's session on a
+/// host, in the trampoline's fresh group in a guest.
 pub(crate) struct WrappedLaunch {
     launch: Launch,
 }
@@ -63,9 +64,22 @@ impl WrappedLaunch {
         ownership: Ownership,
         report: Report,
     ) -> Self {
-        let mut wrapped = Self::without_payload_fds(cmd, role, ownership, report, diagnostics);
+        let mut wrapped =
+            Self::without_payload_fds(cmd, role, ownership, report, Some(diagnostics));
         wrapped.launch.setup.streams = Some(streams);
         wrapped
+    }
+
+    /// The jail envelops the trampoline, which inherits the program's streams.
+    #[cfg(seccomp)]
+    pub(crate) fn jailed(cmd: Command, ownership: Ownership, report: Report) -> Self {
+        Self::without_payload_fds(
+            cmd,
+            crate::fact::LauncherRole::RalTrampoline,
+            ownership,
+            report,
+            None,
+        )
     }
 
     /// A stand-in keeping the command's stdio, without payload slots.
@@ -77,7 +91,7 @@ impl WrappedLaunch {
         report: Report,
     ) -> Self {
         let diagnostics = tempfile::tempfile().expect("empty wrapper diagnostics");
-        Self::without_payload_fds(cmd, role, ownership, report, diagnostics)
+        Self::without_payload_fds(cmd, role, ownership, report, Some(diagnostics))
     }
 
     fn without_payload_fds(
@@ -85,13 +99,13 @@ impl WrappedLaunch {
         role: crate::fact::LauncherRole,
         ownership: Ownership,
         report: Report,
-        diagnostics: std::fs::File,
+        diagnostics: Option<std::fs::File>,
     ) -> Self {
         let mut launch = Launch::from_command(cmd);
         launch.launcher = Some(Launcher {
             role,
             report,
-            diagnostics: Some(diagnostics),
+            diagnostics,
             hands_over: ownership == Ownership::Kept,
         });
         Self { launch }

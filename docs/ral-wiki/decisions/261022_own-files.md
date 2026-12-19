@@ -1,6 +1,6 @@
 ---
 status: active
-verified_at_commit: e7f8f874
+verified_at_commit: 9d8a10b1e
 verified_at_date: 2026-12-19
 anchors: [OwnDir, UserFile, OwnError, Ungoverned, read_named, create_named, walk_dir_made, lock_strict, AccountHome, ProfileResolver, GrantResolver::with_scratch, exit_if_served]
 ---
@@ -11,7 +11,7 @@ anchors: [OwnDir, UserFile, OwnError, Ungoverned, read_named, create_named, walk
 
 ## Context
 
-- exarch's config, state, tokens, keys, caches, records, logs and scratch; ral's rc, history and crash log; synod's rootfs cache; core's DACL ledger: no grant judges them and no card is raised, since no model named the object.
+- exarch's config, state, tokens, keys, caches, records, logs and scratch; ral's rc, history and crash log; synod's rootfs cache; core's DACL stamp store: no grant judges them and no card is raised, since no model named the object.
 - **No controlled write path.** `Ungoverned`, the user's own authority, was read-only, so each site rebuilt open, atomic write, owner-only mode and cleanup, differently: files written in place were truncated by a crash, a secret writer applied `0600` only on creation, an atomic writer used a fixed temp name and never synced its directory.
 - **A temp fallback.** With no XDG base a program fell back to `$TMPDIR/<app>`, a predictable name anyone can squat, and session scratch held gigabytes of tool caches on a RAM-backed `/tmp`.
 - **A config home that collects secrets.** A user who links `~/.config/exarch` into a dotfiles repository would commit `keys.json` and the shell history.

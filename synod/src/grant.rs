@@ -86,7 +86,13 @@ const TOOLBOX: &[&str] = &[
     "gunzip",
 ];
 
-/// Guest ceiling over `/work`, scratch, the office toolbox, no editor, and withheld GPU.
+const GUEST_HELPER_NAMES: &[&str] = &["gs", "uname"];
+const GUEST_HELPER_FILES: &[&str] = &[
+    "/usr/lib/libreoffice/program/oosplash",
+    "/usr/lib/libreoffice/program/soffice.bin",
+];
+
+/// Guest ceiling over `/work`, scratch, the office toolbox and its helpers, no editor, and withheld GPU.
 /// `shell` is omitted: the guest VM bounds every survivor a detach could create.
 #[must_use]
 pub fn vm_ceiling() -> Grant {
@@ -97,8 +103,15 @@ pub fn vm_ceiling() -> Grant {
     };
     Grant {
         exec: Some(ExecTable {
-            allow: (TOOLBOX.iter())
-                .map(|name| Target::Name((*name).to_owned()))
+            allow: TOOLBOX
+                .iter()
+                .chain(GUEST_HELPER_NAMES)
+                .map(|&name| Target::Name(name.to_owned()))
+                .chain(
+                    GUEST_HELPER_FILES
+                        .iter()
+                        .map(|&path| Target::File(PathBase::Absolute.path(path))),
+                )
                 .collect(),
             deny: Vec::new(),
         }),
@@ -228,12 +241,24 @@ mod tests {
     fn the_office_toolbox_is_admitted_and_the_developer_one_is_not() {
         let ceiling = vm_ceiling().encode();
         let exec = (ceiling.field("exec")).expect("the office grant restricts exec");
-        let allowed = tagged(exec.field("allow"), "name");
+        let allowed = Vec::<Target>::decode(exec.field("allow").expect("exec allows tools"))
+            .expect("exec allowances decode");
         assert!(exec.field("deny").is_none(), "{exec:?}");
-        for tool in ["pandoc", "soffice", "python3", "qpdf", "csvcut"] {
+        for tool in [
+            "pandoc", "soffice", "python3", "qpdf", "csvcut", "gs", "uname",
+        ] {
             assert!(
-                allowed.contains(&tool),
-                "the office toolbox must admit {tool}"
+                allowed.contains(&Target::Name(tool.to_owned())),
+                "the office ceiling must admit {tool} by name"
+            );
+        }
+        for path in [
+            "/usr/lib/libreoffice/program/oosplash",
+            "/usr/lib/libreoffice/program/soffice.bin",
+        ] {
+            assert!(
+                allowed.contains(&Target::File(PathBase::Absolute.path(path))),
+                "the office ceiling must admit {path} by exact path"
             );
         }
         let cuts = ["cc", "gcc", "make", "cargo", "sh", "bash", "apt"];
@@ -263,7 +288,7 @@ mod tests {
         use ral_core::protocol::probe::Grants;
         use std::os::unix::fs::PermissionsExt;
         let bin = tempfile::tempdir().expect("a stub bin");
-        for name in TOOLBOX {
+        for name in TOOLBOX.iter().chain(GUEST_HELPER_NAMES) {
             let stub = bin.path().join(name);
             std::fs::write(&stub, "").expect("a stub");
             std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -284,7 +309,8 @@ mod tests {
                 "/src/golden/ceiling-grant.md"
             )),
             &Grants {
-                withholds_gpu: true,
+                gpu_unheld: false,
+                exec_spawn_only: false,
                 ..Grants::of(&stack)
             },
         );

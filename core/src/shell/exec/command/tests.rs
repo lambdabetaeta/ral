@@ -1432,14 +1432,13 @@ mod process {
     mod denials {
         use super::exit_error;
         use crate::fact::{Failure, Reason};
-        use std::time::Instant;
 
-        /// No line is an unconfined child's: its failure is the raw ending, with
-        /// no kernel account and no brake blamed, whatever the status.
+        /// An unconfined failure keeps its raw ending, without a denial or brake hint.
         #[test]
         fn unconfined_failures_keep_raw_exits_without_a_hint() {
             for failure in [
                 Failure::Exited(128),
+                Failure::Exited(159),
                 Failure::Exited(384),
                 Failure::Exited(5),
                 Failure::Exited(0xC000_0022_u32.cast_signed()),
@@ -1447,7 +1446,7 @@ mod process {
                 Failure::Exited(i32::MIN),
                 Failure::Signaled(31),
             ] {
-                let error = exit_error("tool", failure.clone(), None, Instant::now());
+                let error = exit_error("tool", failure.clone(), None);
                 assert_eq!(error.reason, Reason::process("tool", failure));
                 assert!(error.hints().is_empty(), "{:?}", error.hints());
             }
@@ -1456,16 +1455,26 @@ mod process {
         #[cfg(target_os = "macos")]
         #[test]
         fn a_confined_fork_brake_hint_reads_only_an_exit_status_of_128() {
-            let braked = crate::process::limits::failure_hint(128);
-            assert!(braked.is_some());
-            let pids = std::collections::HashSet::new();
+            use crate::authority::sandbox::Denials;
+            use crate::process::{Launch, Placement, SessionScope};
+
+            let braked = crate::process::limits::failure_hint(128).expect("the fork-brake hint");
+            let scope = SessionScope::default().child();
+            let mut cmd = Launch::new("/bin/sh");
+            cmd.args(["-c", "exit 0"]);
+            let begun = Denials::begin();
+            let mut spawned = cmd
+                .spawn(Placement::Inherit, &scope)
+                .expect("spawn a child");
+            let denials = begun(&spawned);
+            spawned.child.reap().expect("reap the child");
             for (failure, hint) in [
-                (Failure::Exited(128), braked.as_deref()),
+                (Failure::Exited(128), Some(braked.as_str())),
                 (Failure::Exited(384), None),
                 (Failure::Exited(-1), None),
                 (Failure::Signaled(128), None),
             ] {
-                let error = exit_error("tool", failure.clone(), Some(&pids), Instant::now());
+                let error = exit_error("tool", failure.clone(), Some(&denials));
                 assert_eq!(error.reason, Reason::process("tool", failure));
                 assert_eq!(error.hints().first().map(|h| &**h), hint);
             }
@@ -1877,7 +1886,7 @@ mod process {
             let (_, settled) = launched(&script, None, || ());
             let Ok(Started {
                 mut spawned,
-                denial_pids,
+                denials,
                 ..
             }) = settled
             else {
@@ -1885,7 +1894,10 @@ mod process {
             };
             let pid = spawned.child.id();
             let _ = spawned.child.reap();
-            assert_eq!(denial_pids, Some(std::collections::HashSet::from([pid])));
+            assert_eq!(
+                denials.expect("a confined start's denial evidence").pid,
+                pid
+            );
         }
 
         fn not_runnable(shown: &str, why: Unrunnable) -> Reason {

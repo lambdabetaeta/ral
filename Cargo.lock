@@ -7023,7 +7023,9 @@ version = "0.12.0"
 dependencies = [
  "desktop",
  "exarch",
+ "exarch-gui",
  "guest-abi",
+ "netgate",
  "ral-core",
  "tauri",
  "tauri-build",

@@ -1,7 +1,6 @@
 //! What a launch runs ([`Image`]), and confining one external or bundled
 //! child under the platform's OS sandbox. `Command::prepare` in
-//! `shell::exec::command` routes here whenever a projection is
-//! active and no guest jail already confines the child.
+//! `shell::exec::command` routes here for a host projection or a guest jail.
 //!
 //! Env, cwd and resource limits are the caller's, layered on the returned
 //! launch exactly as on the unsandboxed path so the two cannot drift.  Linux
@@ -9,22 +8,21 @@
 //! child in its namespace root, so the logical cwd rides the argv as `--chdir`.
 //!
 //! macOS and Linux share one trampoline: the payload is *ral*, as `ral
-//! --warrant <w> <r>` (plus Linux envelope stream slots), and the warrant
-//! it reads off slot `w` names both the
-//! confinement — macOS's Seatbelt profile, compiled here; Linux's promise of
-//! the Landlock ruleset built here in the host, which the payload inherits —
-//! and the image it runs once inside (`serve_warrant`); slot `r` is the
-//! report socket it says what became of the program on.  On Linux the
-//! trampoline runs inside the bwrap envelope, which is what makes the Landlock
-//! layer possible at all: a domain handling any fs right forbids `mount(2)`,
-//! bwrap's first act.  Windows has no trampoline — its `LowBox` token is
-//! applied at the parent's spawn.
+//! --warrant <w> <r>` (plus bwrap's stream slots). The warrant on slot `w`
+//! names the confinement (a Seatbelt profile or an inherited Landlock
+//! ruleset) and the image to run. Slot `r` carries the program's report.
+//! On Linux the trampoline supervises inside bwrap or the guest jail. It
+//! enters Landlock after bwrap's mounts, which Landlock would forbid.
+//! Windows has no trampoline: the parent applies the `LowBox` token at spawn.
 
-use super::SandboxProjection;
 #[cfg(target_os = "linux")]
-use super::linux::Wrapper;
+use super::linux::{
+    Wrapper,
+    landlock::{self, View},
+};
 #[cfg(unix)]
 use super::warrant::{Confinement as WarrantConfinement, FdPlan, Slots, Warrant};
+use super::{Denials, SandboxProjection};
 use crate::Role;
 #[cfg(seccomp)]
 use crate::authority::policy::Net;
@@ -36,15 +34,14 @@ use crate::fact::{BinaryRole, LaunchFailure, PinCause, PinFailure, Reason};
 use crate::fact::{ParcelRole, ParcelStep};
 
 use crate::path::{CwdPath, RealPath};
-use crate::process::Ownership;
 #[cfg(seccomp)]
 use crate::process::jail::Network;
 #[cfg(target_os = "linux")]
 use crate::process::launch::WrappedLaunch;
 #[cfg(unix)]
 use crate::process::report::Report;
+use crate::process::{Group, Ownership, Spawned};
 use std::borrow::Cow;
-use std::collections::HashSet;
 #[cfg(unix)]
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -55,12 +52,16 @@ pub(super) fn refused(cause: LaunchFailure) -> Error {
     Error::new(Reason::Launch(Box::new(cause)))
 }
 
-/// A launch uses either the guest jail or the host OS sandbox.
+/// In a guest the jail takes the place of bwrap. The trampoline enters any
+/// projection under it.
 pub(crate) enum Confinement {
     Unconfined,
     Projected(Box<SandboxProjection>),
     #[cfg(seccomp)]
-    Guest(crate::process::jail::GuestJail),
+    Guest {
+        jail: crate::process::jail::GuestJail,
+        projection: Option<Box<SandboxProjection>>,
+    },
 }
 
 pub(crate) enum ProgramLaunch {
@@ -135,15 +136,12 @@ impl ProgramLaunch {
 
 impl Confinement {
     pub(crate) fn of(grants: &GrantStack, baseline: &Baseline, admitted: &Admitted) -> Self {
-        // Guests disable unprivileged user namespaces, so they cannot nest bwrap.
+        let projection = SandboxProjection::of(grants, baseline, Some(admitted)).map(Box::new);
         #[cfg(seccomp)]
         if let Some(jail) = crate::process::jail::guest() {
-            return Self::Guest(jail);
+            return Self::Guest { jail, projection };
         }
-        SandboxProjection::of(grants, baseline, Some(admitted))
-            .map_or(Self::Unconfined, |projection| {
-                Self::Projected(Box::new(projection))
-            })
+        projection.map_or(Self::Unconfined, Self::Projected)
     }
 
     pub(crate) fn is_confined(&self) -> bool {
@@ -165,7 +163,14 @@ impl Confinement {
             }
             Self::Unconfined => image.launch(args).map(ProgramLaunch::Direct),
             #[cfg(seccomp)]
-            Self::Guest(_) => image.launch(args).map(ProgramLaunch::Direct),
+            Self::Guest {
+                projection: None, ..
+            } => image.launch(args).map(ProgramLaunch::Direct),
+            #[cfg(seccomp)]
+            Self::Guest {
+                projection: Some(projection),
+                ..
+            } => guest_trampolined(projection, image, args, ownership).map(ProgramLaunch::Wrapped),
         }
     }
 
@@ -178,7 +183,7 @@ impl Confinement {
         shown: &str,
         args: &[Cow<'_, str>],
     ) -> Result<(), Error> {
-        if let Self::Guest(jail) = self {
+        if let Self::Guest { jail, .. } = self {
             // As typed, in ral's own quoting: what names the domain's remnants.
             let command = std::iter::once(shown)
                 .chain(args.iter().map(AsRef::as_ref))
@@ -205,26 +210,21 @@ impl Confinement {
         match self {
             #[cfg(unix)]
             Self::Projected(projection) => super::interpreter_hint(projection, interpreter),
+            #[cfg(seccomp)]
+            Self::Guest {
+                projection: Some(projection),
+                ..
+            } => super::interpreter_hint(projection, interpreter),
             _ => None,
         }
     }
 
-    /// The PIDs to look for in the kernel's sandbox-denial log, or `None`
-    /// when nothing confines `spawned`: the child's, or for a wrapped launch
-    /// the host PIDs beneath the wrapper, which its
-    /// being ral's unreaped child keeps. Taken at spawn, while they live.
-    pub(crate) fn denial_pids(
+    pub(crate) fn denials(
         &self,
-        spawned: &crate::process::Spawned<crate::process::Group>,
-    ) -> Option<HashSet<u32>> {
-        if !self.is_confined() {
-            return None;
-        }
-        #[cfg(target_os = "linux")]
-        if spawned.group.wrapped_payload().is_some() {
-            return Some(super::payload_pids(spawned.child.id()));
-        }
-        Some(HashSet::from([spawned.child.id()]))
+        begun: impl FnOnce(&Spawned<Group>) -> Denials,
+        spawned: &Spawned<Group>,
+    ) -> Option<Denials> {
+        self.is_confined().then(|| begun(spawned))
     }
 }
 
@@ -412,10 +412,10 @@ pub(super) fn wrapped(
     let shown =
         super::linux::Shown::of(&rendered).map_err(|e| refused(LaunchFailure::Projection(e)))?;
     let mut fds = FdPlan::default();
-    let confinement = super::linux::landlock::build(
+    let confinement = landlock::build(
         &rendered.exec,
         &rendered.fs,
-        &shown,
+        View::Wrapper(&shown),
         wrapper.host.landlock,
         &mut fds,
     )?;
@@ -424,6 +424,45 @@ pub(super) fn wrapped(
     let bwrap =
         super::linux::bwrap_command(wrapper, shown, fds, slots, &rendered, chdir, ownership)?;
     Ok(bwrapped(bwrap, report, ownership))
+}
+
+/// Launch the trampoline under the guest jail, with inherited streams.
+#[cfg(seccomp)]
+pub(super) fn guest_trampolined(
+    projection: &SandboxProjection,
+    image: &Image,
+    args: &[Cow<'_, str>],
+    ownership: Ownership,
+) -> Result<WrappedLaunch, Error> {
+    if ownership == Ownership::Kept {
+        crate::process::group::pidfd::group_signalling().map_err(kernel_floor)?;
+    }
+    let exec = projection.exec.meet_read(&projection.fs);
+    let rendered = projection
+        .rendered()
+        .map_err(|e| refused(LaunchFailure::Projection(e)))?;
+    let mut fds = FdPlan::default();
+    let confinement = landlock::build(
+        &exec,
+        &rendered.fs,
+        View::Guest,
+        landlock::Landlock::probe(),
+        &mut fds,
+    )?;
+    let warrant = Warrant::new(WarrantConfinement(confinement), ownership, image, args);
+    let (slots, report) = issue(&warrant, &mut fds)?;
+    let own = super::reexec::own().map_err(|e| refused(LaunchFailure::Pin(e)))?;
+    let mut cmd = own.command();
+    cmd.args(slots.argv());
+    let mut evidence = crate::process::launch::setup::Evidence::new().map_err(|e| {
+        crate::process::launch::prepare_io(
+            crate::fact::PrepareStep::ReadinessMark,
+            crate::fact::PrepareSubject::Child,
+            &e,
+        )
+    })?;
+    fds.install(&mut cmd, &mut evidence);
+    Ok(WrappedLaunch::jailed(cmd, ownership, report).with_setup_evidence(evidence))
 }
 
 /// The refusal of a kept confined launch on a kernel whose pidfds cannot

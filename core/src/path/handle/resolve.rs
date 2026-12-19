@@ -1,6 +1,7 @@
 //! The traversal engine and its spelling-based entry points.
 
 use std::collections::VecDeque;
+#[cfg(any(target_os = "macos", all(unix, test)))]
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
@@ -83,12 +84,11 @@ pub(in crate::path::handle) enum OnMissing {
 }
 
 /// One object the walk opened, offered to a vet before the walk relies on it:
-/// its step, the handle just opened, and the directory handle and name it was
-/// opened under (`name` is `.` and `dir` the object itself for the root,
-/// whose `step` is `None` since it is no entry).  `child` is `None` for a
-/// leaf the host refused to hold, or (macOS) a special file — a FIFO, a
-/// socket, a device — which the host will not hold, since holding one is
-/// opening it; a vet that needs the object refuses either.
+/// its step and the handle just opened. On macOS and in Unix tests, also the
+/// directory handle and name used to open it (`.` in the root itself, whose
+/// `step` is `None`). `child` is `None` for a leaf the host refused to hold,
+/// or for a macOS special file (FIFO, socket, device), which it will not open.
+/// A vet that needs the object refuses either.
 /// Every object: the root, each directory on entry, each link before it is
 /// spliced, the leaf.
 #[cfg_attr(
@@ -98,7 +98,9 @@ pub(in crate::path::handle) enum OnMissing {
 pub(crate) struct Vetted<'a> {
     pub step: Option<&'a Step>,
     pub child: Option<&'a File>,
+    #[cfg(any(target_os = "macos", all(unix, test)))]
     pub dir: &'a File,
+    #[cfg(any(target_os = "macos", all(unix, test)))]
     pub name: &'a OsStr,
 }
 
@@ -394,20 +396,10 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
         let vetted = Vetted {
             step: None,
             child: Some(root),
+            #[cfg(any(target_os = "macos", all(unix, test)))]
             dir: root,
+            #[cfg(any(target_os = "macos", all(unix, test)))]
             name: OsStr::new("."),
-        };
-        (self.vet)(&vetted).then_some(()).ok_or_else(Self::refused)
-    }
-
-    /// Put `child`, opened as the entry `name` of the cursor's directory, to
-    /// the vet.
-    fn check(&mut self, child: &Child, name: &EntryName) -> io::Result<()> {
-        let vetted = Vetted {
-            step: Some(&child.step),
-            child: child.handle.as_ref(),
-            dir: &self.cursor.top().file,
-            name: name.as_os_str(),
         };
         (self.vet)(&vetted).then_some(()).ok_or_else(Self::refused)
     }
@@ -484,7 +476,17 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
             Ok(child) => child,
             Err(e) => return self.stopped(name, e),
         };
-        self.check(&child, &name)?;
+        let vetted = Vetted {
+            step: Some(&child.step),
+            child: child.handle.as_ref(),
+            #[cfg(any(target_os = "macos", all(unix, test)))]
+            dir: &self.cursor.top().file,
+            #[cfg(any(target_os = "macos", all(unix, test)))]
+            name: name.as_os_str(),
+        };
+        if !(self.vet)(&vetted) {
+            return Err(Self::refused());
+        }
         match child.step.kind {
             Kind::Symlink if self.links == Links::Refuse => return Err(loop_error()),
             Kind::Symlink if last && self.mode == Mode::NoFollow => {

@@ -535,6 +535,33 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_and_plain_paths_resolve_back_from_their_written_values() {
+        let host = Host::new();
+        let path = std::fs::canonicalize(host.tree.path("/work/notes")).unwrap();
+        let plain = absolute(dunce::simplified(&path));
+        let verbatim = absolute(path);
+        assert_ne!(
+            plain, verbatim,
+            "the fixture needs a droppable verbatim head"
+        );
+        let slashed = PathBase::Absolute.path(plain.payload.replace('\\', "/"));
+
+        for (path, expected) in [(verbatim.clone(), verbatim), (plain, slashed)] {
+            let layer = host.resolve(&Grant {
+                fs: Some(FsTable {
+                    deny: vec![path],
+                    ..FsTable::default()
+                }),
+                ..Grant::default()
+            });
+            let grant = layer.written().grant;
+            assert_eq!(grant.fs.as_ref().unwrap().deny, [expected]);
+            assert_eq!(host.decode(&grant.encode()), layer);
+        }
+    }
+
     /// `decode ∘ encode = id`.
     #[test]
     fn decode_inverts_encode() {

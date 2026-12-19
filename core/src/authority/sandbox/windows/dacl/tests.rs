@@ -450,7 +450,7 @@ fn carving_stamps_the_examined_object_after_its_name_is_replaced() {
 #[test]
 fn dacl_runtime_failures_project_without_rendered_sources_or_redirect_targets() {
     use crate::data::datum::Datum;
-    use crate::fact::{DecodeCause, DecodeFailure, LaunchFailure, Reason};
+    use crate::fact::{LaunchFailure, Reason};
     let path = PathBuf::from(r"C:\granted");
     let native = || io::Error::from_raw_os_error(5);
     let causes = [
@@ -475,17 +475,11 @@ fn dacl_runtime_failures_project_without_rendered_sources_or_redirect_targets() 
             error: native(),
         },
         DaclError::Win32 {
-            path: Some(path.clone()),
+            path: path.clone(),
             operation: DaclOperation::GetAce,
             cause: DaclWin32Cause::Io(Box::new(crate::io::failure(&native()))),
         },
-        DaclError::LedgerIo(Box::new(crate::io::failure(&native()))),
-        DaclError::LedgerParse {
-            path: path.clone(),
-            cause: JsonInputFailure::Decode(DecodeFailure::new(DecodeCause::MissingField(
-                "pid".into(),
-            ))),
-        },
+        DaclError::StoreIo(Box::new(crate::io::failure(&native()))),
         DaclError::InvalidSid(SidFailure::Empty),
         DaclError::MutexTimeout {
             path,
@@ -508,7 +502,7 @@ fn dacl_runtime_failures_project_without_rendered_sources_or_redirect_targets() 
         assert_eq!(decoded.describe(), reason.describe());
         assert_eq!(decoded.advice(), reason.advice());
     }
-    let own = DaclError::from(OwnError::Linked(PathBuf::from("ledger")));
-    assert!(matches!(own.failure(), Ok(DaclFailure::LedgerIo(cause))
+    let own = DaclError::from(OwnError::Linked(PathBuf::from("stamps.json")));
+    assert!(matches!(own.failure(), Ok(DaclFailure::StoreIo(cause))
         if matches!(cause.leaf.as_ref(), crate::fact::IoLeaf::Owned(crate::fact::OwnLeaf::Linked(_)))));
 }

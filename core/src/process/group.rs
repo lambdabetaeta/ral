@@ -271,7 +271,8 @@ impl Membership {
 pub(crate) enum Group {
     /// A fresh group signalled through the child or anchor's pinned identity.
     Owns,
-    /// The wrapped payload's group is signalled separately from its launcher.
+    /// The payload's group, separate from ral's groups: in bwrap's session on
+    /// a host or led by the guest's trampoline.
     #[cfg(target_os = "linux")]
     Wrapped(GroupHandle),
     /// A pipeline's, whose owner delivers what the stage holds.

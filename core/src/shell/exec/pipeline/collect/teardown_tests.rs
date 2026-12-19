@@ -103,7 +103,6 @@ mod failed {
         let shell = crate::test_helper::core_shell();
         let scope = crate::process::SessionScope::default().child();
         let window = Window {
-            started: Instant::now(),
             scope: &scope,
             owned: None,
             teardown: None,
@@ -117,7 +116,7 @@ mod failed {
         let settlement = Settlement {
             name: "tool".into(),
             frame: Some(Box::new(frame())),
-            denial_pids: None,
+            denials: None,
         };
         let killed = WaitOutcome::Signaled(crate::process::Signal::new(libc::SIGKILL));
         let end = settlement
@@ -241,7 +240,6 @@ mod disposition {
             scope.cancel(cause);
         }
         let window = Window {
-            started: Instant::now(),
             scope: &scope,
             owned: None,
             teardown,
@@ -366,7 +364,7 @@ mod disposition {
                     settlement: Settlement {
                         name: format!("stage {ix}"),
                         frame: None,
-                        denial_pids: None,
+                        denials: None,
                     },
                 },
             }),
@@ -762,7 +760,7 @@ mod guest {
                 terminal,
                 domain,
             },
-            denial_pids: None,
+            denials: None,
             drains: Drains::default(),
         }
     }
@@ -810,7 +808,7 @@ mod guest {
         let started = start_leader(jailed(jail, script, theirs), &scope);
         pid(&mut ours);
         scope.cancel(CancelCause::Cancelled);
-        let ending = started.collect(Instant::now(), &shell_under(&scope));
+        let ending = started.collect(&shell_under(&scope));
         assert!(
             matches!(
                 &ending,
@@ -845,11 +843,7 @@ mod guest {
         let scope = SessionScope::default().child();
         let started = start_leader(jailed(jail, &script, theirs), &scope);
         pid(&mut ours);
-        drop(CollectState::lone(
-            started,
-            Instant::now(),
-            &shell_under(&scope),
-        ));
+        drop(CollectState::lone(started, &shell_under(&scope)));
         ended(&mut ours);
         assert!(
             tree.leaf(0).is_dir(),

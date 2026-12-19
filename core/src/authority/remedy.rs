@@ -11,8 +11,9 @@ pub(crate) fn remove_the_exclusion() -> &'static str {
 pub(crate) enum FsList {
     #[cfg(unix)]
     Read,
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     Write,
+    #[cfg(any(target_os = "macos", windows))]
     Either,
 }
 
@@ -21,8 +22,9 @@ pub(crate) fn add_to_fs(what: &str, list: FsList) -> String {
     let list = match list {
         #[cfg(unix)]
         FsList::Read => "`read`",
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
         FsList::Write => "`write`",
+        #[cfg(any(target_os = "macos", windows))]
         FsList::Either => "`read` or `write`",
     };
     format!("add {what} to the grant's fs {list} list")

@@ -143,9 +143,10 @@ impl Datum for WrittenPath {
     }
 }
 
+/// The `absolute` place a frozen spelling decodes back from.
 impl From<&GrantSpelling> for WrittenPath {
     fn from(written: &GrantSpelling) -> Self {
-        PathBase::Absolute.path(written.shown())
+        PathBase::Absolute.path(written.slashed().into_owned())
     }
 }
 

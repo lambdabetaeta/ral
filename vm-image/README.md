@@ -444,10 +444,12 @@ orders them by `modules.dep`'s own transitive lines, and **fails the build** if
 a name in its table is `=m` yet absent from `modules.dep` — the signature of a
 module renamed under a kernel bump, caught at build time instead of at
 `mount(2)` in a guest nobody can log into. The command jail's kernel features
-are required, not derived: `CONFIG_SECCOMP_FILTER`, `CONFIG_NET_NS` and
-`CONFIG_SECURITY_YAMA` must be `=y`, and `CONFIG_LSM` must name `yama`, since
-`ral-guest` sets `kernel.yama.ptrace_scope = 3` at boot and refuses to go on
-without it.
+are required, not derived: `CONFIG_SECCOMP_FILTER`, `CONFIG_NET_NS`,
+`CONFIG_SECURITY_YAMA` and `CONFIG_SECURITY_LANDLOCK` must be `=y`, and
+`CONFIG_LSM` must name `yama` and `landlock`. At boot `ral-guest` requires
+`kernel.yama.ptrace_scope = 3` and refuses to boot below Landlock ABI 6
+(Linux 6.12), since every command's jail scopes signals and abstract Unix
+sockets.
 
 So the table below is the *question* the build asks of the kernel config, not a
 list of files: a driver named here is carried only if this kernel built it as a

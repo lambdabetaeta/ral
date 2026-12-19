@@ -283,14 +283,13 @@ fn a_cancellation_after_ack_kills_the_payload_group() {
         let mut shell = crate::test_helper::core_shell();
         let scope = SessionScope::default().child();
         shell.scope = Scope::clone(&scope);
-        let since = std::time::Instant::now();
         let spawned = WrappedLaunch::stand_in(StandIn::Stays, theirs.into_stdio(), dir.path())
             .spawn(Placement::Inherit, &shell.scope)
             .unwrap_or_else(|why| panic!("the stand-in must land: {why:?}"));
         assert!(spawned.group.wrapped_payload().is_some());
         ours.expect(StandIn::MEMBER).expect("the member must start");
         scope.cancel(CancelCause::Cancelled);
-        let settled = crate::shell::exec::pipeline::collect_spawned(spawned, since, &shell);
+        let settled = crate::shell::exec::pipeline::collect_spawned(spawned, &shell);
         assert!(
             matches!(
                 settled,

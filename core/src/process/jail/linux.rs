@@ -1,4 +1,4 @@
-//! The jail's Linux edge: budgets, network isolation, identity and seccomp.
+//! The jail's Linux edge: budgets, network isolation, identity, Landlock and seccomp.
 
 use super::{GuestJail, JailLimits, Network};
 use crate::fact::{CgroupLimitFile, JailFailure, LaunchFailure, MembershipStep, OsFailure};
@@ -132,6 +132,9 @@ fn write_pid(fd: RawFd, pid: libc::pid_t) -> io::Result<()> {
 pub(in crate::process) struct Entry {
     network: Network,
     deny: &'static Programs,
+    /// Whether the jail execs the program and marks its inherited descriptors.
+    /// The trampoline otherwise sweeps them itself.
+    execs_program: bool,
     admission: Admission,
     /// The cgroup's name, for a membership step's failure.
     cgroup: String,
@@ -144,6 +147,7 @@ impl Entry {
         ownership: Ownership,
         network: Network,
         deny: &'static Programs,
+        execs_program: bool,
         command: String,
     ) -> Result<(Option<Domain>, Self), crate::error::Error> {
         let (domain, admission, cgroup) = admit(jail, ownership, command).map_err(refused)?;
@@ -152,6 +156,7 @@ impl Entry {
             Self {
                 network,
                 deny,
+                execs_program,
                 admission,
                 cgroup,
             },
@@ -161,9 +166,9 @@ impl Entry {
     pub(in crate::process) fn checks(
         &self,
         evidence: &mut crate::process::launch::setup::Evidence,
-    ) -> [(MembershipStep, crate::process::launch::setup::Check); 10] {
+    ) -> [(MembershipStep, crate::process::launch::setup::Check); 11] {
         use MembershipStep::{
-            DropGroups, EnableLoopback, InstallFilter, LoopbackSocket, MarkDescriptors,
+            DropGroups, EnableLoopback, EnterScope, InstallFilter, LoopbackSocket, MarkDescriptors,
             NoNewPrivileges, SetGid, SetUid, UnshareNetwork, WritePid,
         };
         [
@@ -175,6 +180,7 @@ impl Entry {
             SetGid,
             SetUid,
             NoNewPrivileges,
+            EnterScope,
             MarkDescriptors,
             InstallFilter,
         ]
@@ -194,7 +200,7 @@ impl Entry {
     /// Only async-signal-safe work; no allocation or locks after fork.
     pub(in crate::process) fn enter_checked(
         &self,
-        checks: &[(MembershipStep, crate::process::launch::setup::Check); 10],
+        checks: &[(MembershipStep, crate::process::launch::setup::Check); 11],
     ) -> io::Result<()> {
         self.enter_steps().map_err(|(step, error)| {
             checks
@@ -227,7 +233,10 @@ impl Entry {
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 {
                 return Err((MembershipStep::NoNewPrivileges, io::Error::last_os_error()));
             }
-            mark_descriptors().map_err(|e| (MembershipStep::MarkDescriptors, e))?;
+            enter_scope().map_err(|e| (MembershipStep::EnterScope, e))?;
+            if self.execs_program {
+                mark_descriptors().map_err(|e| (MembershipStep::MarkDescriptors, e))?;
+            }
             self.deny
                 .install()
                 .map_err(|e| (MembershipStep::InstallFilter, e))
@@ -255,6 +264,97 @@ fn isolate_network() -> Result<(), (MembershipStep, io::Error)> {
         let error = (result < 0).then(io::Error::last_os_error);
         libc::close(socket);
         error.map_or(Ok(()), |e| Err((MembershipStep::EnableLoopback, e)))
+    }
+}
+
+fn enter_scope() -> io::Result<()> {
+    // landlock_ruleset_attr at ABI 6.
+    #[repr(C)]
+    struct RulesetAttr {
+        handled_access_fs: u64,
+        handled_access_net: u64,
+        scoped: u64,
+    }
+
+    #[repr(C, packed)]
+    struct PathBeneathAttr {
+        allowed_access: u64,
+        parent_fd: libc::c_int,
+    }
+    const _: () = assert!(size_of::<PathBeneathAttr>() == 12);
+
+    const REFER: u64 = 1_u64 << 13;
+    const RULE_PATH_BENEATH: libc::c_uint = 1;
+    const ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
+    const SIGNAL: u64 = 1 << 1;
+    let attr = RulesetAttr {
+        // Even an unhandled REFER is denied by default and cannot be restored by a later layer.
+        handled_access_fs: REFER,
+        handled_access_net: 0,
+        scoped: SIGNAL | ABSTRACT_UNIX_SOCKET,
+    };
+    // SAFETY: the attribute is live stack data of the size passed.
+    let fd = unsafe {
+        site!(
+            crate::site::Silent::LandlockCreate,
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                &raw const attr,
+                size_of::<RulesetAttr>(),
+                0 as libc::c_uint,
+            )
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "success returns a Linux fd"
+    )]
+    let ruleset = fd as RawFd;
+    // SAFETY: the path is static, the rule is live stack data, and both fds are owned here.
+    unsafe {
+        let result = 'install: {
+            let root = site!(
+                Silent::JailScopeRoot,
+                libc::open(
+                    c"/".as_ptr(),
+                    libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                )
+            );
+            if root < 0 {
+                break 'install Err(io::Error::last_os_error());
+            }
+            let rule = PathBeneathAttr {
+                allowed_access: REFER,
+                parent_fd: root,
+            };
+            let added = site!(
+                crate::site::Silent::LandlockAdmit,
+                libc::syscall(
+                    libc::SYS_landlock_add_rule,
+                    ruleset,
+                    RULE_PATH_BENEATH,
+                    &raw const rule,
+                    0 as libc::c_uint,
+                )
+            );
+            let error = (added < 0).then(io::Error::last_os_error);
+            libc::close(root);
+            if let Some(error) = error {
+                break 'install Err(error);
+            }
+            let restricted = site!(
+                crate::site::Silent::LandlockRestrict,
+                libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0 as libc::c_uint)
+            );
+            (restricted < 0)
+                .then(io::Error::last_os_error)
+                .map_or(Ok(()), Err)
+        };
+        libc::close(ruleset);
+        result
     }
 }
 
@@ -299,6 +399,68 @@ mod tests {
             } else {
                 Ok(result)
             }
+        }
+
+        #[test]
+        fn the_scope_refuses_a_signal_outside_its_domain() {
+            use std::process::Command;
+
+            crate::require_landlock!(6);
+            let run = |script: &str| {
+                let mut command = Command::new("/bin/sh");
+                // SAFETY: the hook uses only stack data and raw syscalls.
+                unsafe {
+                    command.pre_exec(|| {
+                        let on: libc::c_ulong = 1;
+                        let off: libc::c_ulong = 0;
+                        checked(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, on, off, off, off))?;
+                        enter_scope()
+                    });
+                }
+                command
+                    .args(["-c", script])
+                    .status()
+                    .expect("spawn a shell in the Landlock scope")
+            };
+            assert!(run("kill -0 $PPID").code().is_some_and(|code| code != 0));
+            assert!(run("kill -0 $$").success());
+        }
+
+        #[test]
+        fn the_scope_allows_renaming_between_sibling_directories() {
+            use std::ffi::CString;
+            use std::fs;
+            use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+
+            crate::require_landlock!(6);
+            let tree = tempfile::tempdir().expect("create a rename fixture");
+            let from = tree.path().join("from");
+            let to = tree.path().join("to");
+            fs::create_dir(&from).expect("create source directory");
+            fs::create_dir(&to).expect("create destination directory");
+            let source = from.join("file");
+            let destination = to.join("file");
+            fs::write(&source, b"").expect("create source file");
+            let before = source.symlink_metadata().expect("stat source file");
+            let identity = (before.dev(), before.ino());
+            let [source_c, destination_c] = [&source, &destination].map(|path| {
+                CString::new(path.as_os_str().as_bytes()).expect("fixture path has no NUL")
+            });
+
+            // SAFETY: prctl affects only the child; both paths are live C strings.
+            in_child(move || unsafe {
+                let on: libc::c_ulong = 1;
+                let off: libc::c_ulong = 0;
+                checked(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, on, off, off, off))?;
+                enter_scope()?;
+                checked(libc::rename(source_c.as_ptr(), destination_c.as_ptr())).map(|_| ())
+            })
+            .expect("rename between sibling directories under the jail scope alone");
+
+            let missing = source.symlink_metadata().expect_err("source must be gone");
+            assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+            let after = destination.symlink_metadata().expect("stat renamed file");
+            assert_eq!((after.dev(), after.ino()), identity);
         }
 
         #[test]

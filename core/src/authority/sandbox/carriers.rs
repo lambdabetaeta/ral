@@ -3,8 +3,9 @@
 //! selected by `env`. The in-process guard takes no authority from carriers.
 
 use crate::authority::policy::Ungoverned;
-use crate::path::{Kind, Vetted, walk_with};
-use crate::path::{LeafMode, LexicalPath, Located, ObjectId, RealPath, Trace};
+#[cfg(target_os = "macos")]
+use crate::path::ObjectId;
+use crate::path::{Kind, LeafMode, LexicalPath, Located, RealPath, Trace, Vetted, walk_with};
 use crate::site::{Silent, site};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -87,13 +88,20 @@ fn hops(program: Located) -> Vec<PathBuf> {
     hops
 }
 
-/// From `/`, reject entries owned by the effective UID and nonlinks writable
-/// by it. The leaf must be a regular file; binding a directory would expose
-/// its subtree.
+/// From `/`, require every entry to be beyond the payload's write authority.
+/// The leaf must be a regular file; binding a directory would expose its subtree.
 pub(crate) fn trusted_real(path: &Path) -> Option<Located> {
-    let me = rustix::process::geteuid().as_raw();
+    let uid = payload_uid();
     let at = LexicalPath::absolute(path)?;
-    regular(walk_with(&at, LeafMode::Follow, |v| system_only(v, me)).ok()?)
+    regular(walk_with(&at, LeafMode::Follow, |v| system_only(v, uid)).ok()?)
+}
+
+fn payload_uid() -> u32 {
+    #[cfg(seccomp)]
+    if crate::process::jail::guest().is_some() {
+        return guest_abi::layout::GUEST_ID;
+    }
+    rustix::process::geteuid().as_raw()
 }
 
 /// Hold `path` where it reaches a regular file.
@@ -108,9 +116,22 @@ fn regular(located: Located) -> Option<Located> {
     (located.trace().kind() == Some(Kind::File)).then_some(located)
 }
 
-/// Require the held identity and reject owned or writable entries. Skip the
-/// writability check on symlinks, whose mode the kernel ignores.
-fn system_only(v: &Vetted<'_>, me: u32) -> bool {
+#[cfg(target_os = "linux")]
+fn system_only(v: &Vetted<'_>, uid: u32) -> bool {
+    use std::os::fd::AsFd;
+    let Some(child) = v.child else {
+        return false;
+    };
+    if v.step.is_some_and(|step| step.kind() == Kind::Symlink) {
+        rustix::fs::fstat(child).is_ok_and(|stat| stat.st_uid != uid)
+    } else {
+        matches!(crate::path::mutable_by(child.as_fd(), uid), Ok(false))
+    }
+}
+
+/// Darwin ACLs are not bounded by mode bits, so probe by name and recheck identity.
+#[cfg(target_os = "macos")]
+fn system_only(v: &Vetted<'_>, uid: u32) -> bool {
     use rustix::fs::{Access, AtFlags, accessat, fstat, statat};
     let Some(child) = v.child else {
         return false;
@@ -126,7 +147,7 @@ fn system_only(v: &Vetted<'_>, me: u32) -> bool {
     };
     let is_link = v.step.is_some_and(|step| step.kind() == Kind::Symlink);
     ObjectId::of(child).is_ok_and(|id| id == ObjectId::from(&named))
-        && held.st_uid != me
+        && held.st_uid != uid
         && (is_link
             || site!(
                 Silent::CarrierSystemOnly,

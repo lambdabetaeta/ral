@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 3c7f7ba7b
+generated_at_commit: 9d8a10b1e
 generated_at_date: 2026-12-19
 covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/src/protocol/, core/src/carrier.rs, core/src/carrier/, core/src/shell/run/report.rs]
 ---
@@ -16,7 +16,7 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 ## Frames
 
 - `protocol.rs` — `Frame` and its payloads, including `Attach::{new, fresh}`, `EngineSpec::definition`, `Origin::{Fresh, Child}`, `FreshSession { cwd, ceiling, recorded, env, host_config, console }`, `Run`, `Event`, `Control` and `Report`. `RecordedGrants::seal` consumes a `GrantStack`; `PROTOCOL_VERSION` is checked at attach ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
-- `protocol/probe.rs` — the row records a probe is answered in (reading `fact::{WorkerRow, WorkerState}` and `process::domain::RetainedCgroupRow`). The vocabulary is `fact::Probe`; a path in a probe is the engine's own spelling, a `String`.
+- `protocol/probe.rs` — probe records, including `Grants::of` (written layers, `gpu_unheld`, `exec_spawn_only`), `fact::{WorkerRow, WorkerState}` and `process::domain::RetainedCgroupRow`. The vocabulary is `fact::Probe`; a path in a probe is the engine's own spelling, a `String`.
 - `protocol/frame.rs` — length-prefixed `Datum` frames: `encode`, `put`, `read_frame`, `FrameDump`, `FrameReadError`, and `MAX_FRAME_LEN` (256 MiB).
 - `protocol/channel.rs` — `WireStream`, `WireChannel`, `write_or_disconnect`, `Liveness`, and `HOST_SILENCE_DEADLINE` (six ping intervals) ([[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]]).
 - `Ending` (`fact/ending.rs`, [[design/endings|endings]]) encodes through `Datum` as a variant labelled by its tag, so a Unit outcome is `{"variant":{"label":"ok","payload":null}}`.

@@ -50,6 +50,11 @@ mod windows;
 #[cfg(windows)]
 use windows as host;
 
+#[cfg(target_os = "linux")]
+pub(crate) use host::mutable_by;
+#[cfg(windows)]
+pub(crate) use host::owner_only::current_process_owner;
+
 /// Sync the held directory, never its spelling.
 pub(crate) fn sync_dir<A: Authority>(dir: &Dir<A>) -> io::Result<()> {
     host::sync_dir(&dir.node.directory.file)

@@ -2,9 +2,10 @@
 //! warrant parcel.
 //!
 //! The re-exec's argv starts with `ral --warrant <w> <r>`: the warrant's
-//! slot, then the report socket's ([`crate::process::report`]). A Linux
-//! envelope appends three payload stream slots; the trampoline installs them
-//! before sweeping inherited descriptors. Fields are NUL-terminated:
+//! slot, then the report socket's ([`crate::process::report`]). A bwrap
+//! launch appends three payload stream slots; the trampoline installs them
+//! before sweeping inherited descriptors. Guest trampolines inherit stdio.
+//! Warrant fields are NUL-terminated:
 //!
 //! ```text
 //! ral-warrant/6  <confinement>  [<ownership>]  file  <real>  <argv0>  <argc>  <arg>…

@@ -161,7 +161,7 @@ fn invoke(tool: &str, args: Vec<std::ffi::OsString>) -> i32 {
     }
 }
 
-/// ripgrep takes arguments without argv[0].
+/// ripgrep takes arguments without `argv[0]`.
 #[cfg(feature = "ripgrep")]
 fn rg_main<I: Iterator<Item = std::ffi::OsString>>(mut args: I) -> i32 {
     let _argv0 = args.next();

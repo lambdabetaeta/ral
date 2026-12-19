@@ -13,6 +13,10 @@ pub use exclusion::{Excluded, ExclusionEvidence, Walked};
 pub use names::{EntryName, NotAnEntryName, RootName};
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use object::Installing;
+#[cfg(windows)]
+pub(crate) use object::current_process_owner;
+#[cfg(target_os = "linux")]
+pub(crate) use object::mutable_by;
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use object::steps_taken;
 pub(crate) use object::{

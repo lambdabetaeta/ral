@@ -1211,7 +1211,7 @@ pub(super) mod owner_only {
     /// hands back: a `TOKEN_USER` followed inline by its SID bytes.
     ///
     /// The `u64` buffer provides the alignment required to read `TOKEN_USER`.
-    pub(in crate::path::handle) fn current_process_owner() -> io::Result<Vec<u64>> {
+    pub(crate) fn current_process_owner() -> io::Result<Vec<u64>> {
         use windows_sys::Win32::Security::GetTokenInformation;
 
         let mut raw_token: HANDLE = std::ptr::null_mut();

@@ -169,7 +169,7 @@ impl StageHandle {
                     settlement: Settlement {
                         name: name.to_string(),
                         frame: None,
-                        denial_pids: None,
+                        denials: None,
                     },
                 },
             }),

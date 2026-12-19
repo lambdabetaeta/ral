@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 3c7f7ba7b
+generated_at_commit: 9d8a10b1e
 generated_at_date: 2026-12-19
 covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 ---
@@ -16,7 +16,7 @@ covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 ## Files
 
 - `resolve.rs` — `Resolution::of` resolves a head to `Env`, `Handler` or `External` ([[design/name-resolution|name-resolution]], [[invariants/a-bare-head-resolves-to-a-binding-then-a-handler-then-a-program|a-bare-head-resolves-to-a-binding-then-a-handler-then-a-program]]). Only the `External` arm is looked up and admitted by the grant ([[map/core/authority|authority]]).
-- `command.rs` — one external, as a typestate: `Command<Request>` (`from_name`), `Command<Lookup>` (`lookup`), `admit`, `prepare` to `Prepared`, `start` to `Started`; `StartFailure` owns what a failed start leaves; `ending` reads the child's exit. `Command::run` takes an admitted command alone through these; `Shell::run_external` is the entry for a host holding no syntax; `would_run` looks a name up without launching. `check_argv` is the runtime half of [[invariants/exec-argv-is-words|exec-argv-is-words]] (emitting `InvalidCause::Argv { found, refused }`). The launch and its failure blame are [[internals/an-external-end-to-end|an-external-end-to-end]].
+- `command.rs` — one external, as a typestate: `Command<Request>` (`from_name`), `Command<Lookup>` (`lookup`), `admit`, `prepare` to `Prepared`, `start` to `Started`; `StartFailure` owns what a failed start leaves; `ending` and `exit_error` interpret its end with `Denials` from [[map/core/sandbox|sandbox]]. `Command::run` takes an admitted command alone through these; `Shell::run_external` is the entry for a host holding no syntax; `would_run` looks a name up without launching. `check_argv` is the runtime half of [[invariants/exec-argv-is-words|exec-argv-is-words]] (emitting `InvalidCause::Argv { found, refused }`). The launch and its failure blame are [[internals/an-external-end-to-end|an-external-end-to-end]].
 - `command/detach.rs` — the body of the `detach` native: the same lookup, admission and preparation with `Ownership::Surrendered`, then `Prepared::detach` ([[decisions/260727_detach-under-a-grant|detach-under-a-grant]]).
 - `record.rs` — `CommandRecord`, the one `Observed::Command` an external keeps, begun from an admitted `Command` and ended once.
 - `redirect.rs` — `RedirectState`, the one interpreter of a redirect list: `install`, then `commit`, `abort` or `abandon`; `with_redirects` brackets a synchronous call; `Shell::atomic_write` is the `>` recipe for host writes ([[decisions/260930_redirects-are-bindings|redirects-are-bindings]], [[invariants/a-redirect-publishes-only-if-its-body-returns|a-redirect-publishes-only-if-its-body-returns]]).

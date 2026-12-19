@@ -1,12 +1,12 @@
 ---
-verified_at_commit: b94ee5fd
-verified_at_date: 2026-12-14
-anchors: [Command::from_name, Command::lookup, Command::admit, LookupFailure, search_error, Candidate, holds_program, ExecRules, KernelRules, ExecDenial, GrantStack::admit, check_exec, check_exec_name, Admitted, deputy_prefixes]
+verified_at_commit: 9d8a10b1e
+verified_at_date: 2026-12-19
+anchors: [Command::from_name, Command::lookup, Command::admit, holds_program, ExecRules, KernelRules, ExecDenial, GrantStack::admit, check_exec, ExecProjection::meet_read, Walk::whole, deputy_prefixes]
 ---
 
 # Exec judgment: which program may run
 
-**A command head is judged before it is looked at, and ral runs exactly the object that judgment admitted; arguments play no part.** One table decides direct admission, `ExecRules`; macOS and Linux host kernel projections read it too ([[design/authority-tables|authority-tables]]). This page is the exec half of [[internals/capability-enforcement|capability-enforcement]].
+**A command head is judged before it is looked at, and ral runs exactly the object that judgment admitted; arguments play no part.** One table decides direct admission, `ExecRules`; macOS and Linux kernel projections read it too ([[design/authority-tables|authority-tables]]). This page is the exec half of [[internals/capability-enforcement|capability-enforcement]].
 
 ## The head is judged before it is looked at
 
@@ -43,13 +43,13 @@ anchors: [Command::from_name, Command::lookup, Command::admit, LookupFailure, se
 
 ## The kernel holds the same evidence
 
-**`check_exec` judges the program before the spawn; the kernel then holds the same table against programs the child starts itself, on macOS and Linux hosts, within the declared limits** ([[invariants/the-kernel-admits-no-program-the-guard-refuses|the-kernel-admits-no-program-the-guard-refuses]]). Direct admission reads the live stack on every seat; on hosts `Command::prepare` projects that stack, compiling its exec table once more.
+**`check_exec` judges the program before the spawn; the kernel then holds the same table against programs the child starts itself, on macOS and Linux, within the declared limits** ([[invariants/the-kernel-admits-no-program-the-guard-refuses|the-kernel-admits-no-program-the-guard-refuses]]). Direct admission reads the live stack on every platform; `Command::prepare` folds it again when building a projection.
 
-- **The rules are `ExecRules::for_kernel` of the stack's table, joined with live support.** Support is what a launch needs beyond the policy: carriers ([[decisions/261004_exec-carriers|exec-carriers]]) and the Linux dynamic linker. It yields to every exclusion on either axis, grants running and reading and never writing, and is computed for every projected host launch. Bundled-tool scopes are dropped: the kernel's allowance type, `KernelRules`' `KernelAllow`, has none.
+- **The rules are `ExecRules::for_kernel` of the stack's table, joined with live support.** Support is what a launch needs beyond the policy: carriers ([[decisions/261004_exec-carriers|exec-carriers]]) and the Linux dynamic linker. It yields to every exclusion on either axis, grants running and reading and never writing, and is computed for every projected launch. Bundled-tool scopes are dropped: the kernel's allowance type, `KernelRules`' `KernelAllow`, has none.
 - **macOS:** the Seatbelt profile renders every positive `process-exec` clause, then every negative one, and its fs section refuses running whatever it does not read. Depth grants no exception, so an exclusion wins as it does in the guard. The kernel sees no argv and no bundled tool's name ([[internals/seatbelt-profile|seatbelt-profile]]).
 - **Linux hosts:** Landlock; see the next section.
 - **Windows:** the AppContainer has no path-exec filter, so the guard stands alone and the gap between check and exec stays open ([[design/sandbox-limits|sandbox-limits]]).
-- **Linux guest engines:** the jail replaces projection ([[internals/the-guest|the-guest]]).
+- **Linux guest engines:** the trampoline enters Landlock below the jail. With no mounts to hold the read region, `ExecProjection::meet_read` combines that region with the exec table in one executable admission judgment ([[internals/the-guest|the-guest]]).
 
 ## The exec layer is lowered against the binds
 
@@ -60,8 +60,8 @@ Landlock only allows, so each admitted directory is rendered *less* what the tab
 - **A directory admission `D`** puts a rule on `D` itself where some bind root's object lies at or above `D`, and a rule on every bind root whose object lies inside `D`: an alias (`/alias` bound to `/tools/sub` under `Dir(/tools)`) and a canonical sub-bind (a ceiling that reads only `/tools/sub`). Either way the walk from `/tools/sub/prog` meets `/tools/sub` and the envelope's own directories, never `/tools`, so a nested grant cannot widen reading by running `Dir(/tools)`.
 - **An admitted file** is admitted as itself, opened without following a link at launch, so a file swapped in after the ruleset is built is refused.
 - **Exclusions are subtracted along their spines** from each root, their positions read through the exclusion as matching reads them ([[invariants/an-exclusion-is-located-in-one-vocabulary|an-exclusion-is-located-in-one-vocabulary]]); an excluded directory is never entered, and what the table allows beneath it is admitted from the top.
-- **A name veto is walked only beneath directories no write reaches.** Walking beneath a writable directory would admit each file present at launch and leave later ones unrunnable, which would break building and then running in one command under any veto. Beneath a write and beneath `Any` a veto is advisory.
-- **`Any` is the directory `/`**: under an unrestricted fs a rule on `/`; under a restricted fs, a rule on every bind root. Where every exclusion is a name veto beneath `Any`, nothing is subtracted and no exec ruleset is built.
+- **A name veto walks only where the payload cannot write, now or after its own `chmod`.** Beneath the first directory it can write, a veto is advisory: listing current files there would exclude newly built programs. Where the walk applies, one inode rule admits the subtree whole only after a complete read of its relevant entries finds no vetoed file. A writability probe's I/O error cannot establish that proof.
+- **A table admitting every program does not walk name vetoes.** On a host `Any` lowers to `/` under unrestricted fs or to the shown roots under restricted fs. With only name vetoes, the host needs no exec rules; in a guest the read half can still narrow executable admission.
 - **Linker candidates are support**, admitted unless excluded, not before the table.
 - **The walk asks the table alone about each directory and file**, so identity is the table's and the kernel ruleset agrees with the grant table and with macOS (`a_directory_a_file_exclusion_holds_is_governed_by_the_table`, `core/src/authority/sandbox/linux/landlock/tests.rs`).
 
@@ -75,6 +75,6 @@ Where the layer differs from the guard by construction (a program created during
 
 **A copy of an excluded binary under another name is a different file.** It carries no trace of the refused name and an allowed directory admits it, in the guard and in the macOS profile alike. A program written into a writable, runnable folder, or a script fed to an admitted interpreter, is the same.
 
-- **What holds is the containing OS boundary, not the name**: on a host the copy inherits the writer's projection; in a guest it inherits the jail and machine perimeter ([[internals/the-guest|the-guest]]).
-- **There is no write freeze.** A broad write that covers a run-admitted directory lets a child author programs there; where that directory is on the user's own `PATH`, the program later runs outside any sandbox. `edit-only` launched from `~` is the shipped case (`~/.local/bin`). Name vetoes beneath writable directories are advisory to descendants ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]).
+- **What holds is the containing OS boundary, not the name**: on a host the copy inherits the writer's projection; in a guest it inherits the jail and any projected exec layer ([[internals/the-guest|the-guest]]).
+- **There is no write freeze.** A broad write that covers a run-admitted directory lets a child author programs there; where that directory is on the user's own `PATH`, the program later runs outside any sandbox. `edit-only` launched from `~` is the shipped case (`~/.local/bin`). On Linux, name vetoes beneath directories the payload can write are advisory to descendants ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]).
 - **`deputy_prefixes` reports the overlap** (`authority/policy/deputy.rs`): the live part of the meet of the runnable directories and the write region, each side folded as the guard folds it, so a directory wholly excluded on either side is dropped and each writable island under a runnable directory is named. It reports only where exec does not denote `t` and fs writes something restricted. It is a `deputy` check in an open `audit` trail ([[design/audit|audit]]), recorded by `Shell::audit_deputy_prefixes` at every run start, at grant entry and when a session layer is pushed. It reports rather than denies, and the rail surfaces only denied checks, so it shows only in a trail: `ral --audit --capabilities <profile> -c true` lists a profile's flagged folders.

@@ -221,7 +221,7 @@ impl Extent {
 }
 
 /// A grant spelling in force: as written, and what the walk made of it.  `R`
-/// is [`Extent`] for an allowance and [`Excluded`](crate::path::Excluded)
+/// is [`Extent`] for an allowance and [`Excluded`]
 /// for an exclusion.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct GrantPath<R> {
@@ -235,7 +235,7 @@ record!(<R: Datum> GrantPath<R> {
 
 impl std::fmt::Display for GrantPath<Excluded> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.written.shown())
+        f.write_str(&self.written.slashed())
     }
 }
 

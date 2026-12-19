@@ -248,6 +248,10 @@ impl Veto {
     pub(crate) fn key(&self) -> &str {
         &self.key
     }
+
+    pub(crate) fn refuses(&self, name: &str) -> bool {
+        self.key() == command_name_key(name)
+    }
 }
 
 impl ExecDeny {
@@ -377,18 +381,17 @@ impl ExecDeny {
     /// on disk, and only a directory exclusion speaks to a directory.  A
     /// name's key is folded already, so it holds every spelling as stored.
     pub(crate) fn matches(&self, subject: Subject<'_>) -> Option<MatchedBy> {
-        let vetoes =
-            |key: &str, name: &str| (key == command_name_key(name)).then_some(MatchedBy::Name);
         match (self, subject) {
             (Self::Dir(dir), Subject::Program(at) | Subject::Dir(at)) => {
                 dir.real.matches(at, Depth::Within)
             }
             (Self::File(file), Subject::Program(at)) => file.real.matches(at, Depth::Exact),
-            (Self::Name(veto), Subject::Tool(name)) => vetoes(veto.key(), name),
-            (Self::Name(veto), Subject::Program(at)) => {
-                let at = at.position()?;
-                vetoes(veto.key(), at.name()?)
+            (Self::Name(veto), Subject::Tool(name)) => {
+                veto.refuses(name).then_some(MatchedBy::Name)
             }
+            (Self::Name(veto), Subject::Program(at)) => veto
+                .refuses(at.position()?.name()?)
+                .then_some(MatchedBy::Name),
             _ => None,
         }
     }

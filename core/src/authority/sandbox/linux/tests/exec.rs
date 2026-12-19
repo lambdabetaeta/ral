@@ -126,8 +126,7 @@ fn an_exec_block_inside_an_allowed_directory_holds_for_grandchildren() {
         return;
     };
     let name = vetoed.file_name().expect("a name").to_string_lossy();
-    // A restricted fs that no write reaches `/usr/bin` through: a name
-    // veto is walked only there.
+    // The restricted fs binds `/usr/bin` read-only.
     let work = workdir("exec-block");
     let policy = SandboxProjection {
         exec: admitting_less(
@@ -411,9 +410,38 @@ fn a_masked_script_does_not_run() {
     assert!(trampoline_refused(&ran), "{ran:?}");
 }
 
-/// Under an unrestricted fs, a veto in force or not, the tool the exec
-/// grant admits still runs, and the child still writes beside it: every
-/// write reaches the veto, so it is not walked.
+#[test]
+fn an_unrestricted_fs_holds_a_veto_beneath_a_directory_the_payload_cannot_write() {
+    if rustix::process::geteuid().is_root() || !landlock_at_least(Abi::EXEC) {
+        return;
+    }
+    let rules = [
+        dir_rule(&crate::test_helper::real("/usr/bin"), true),
+        veto_rule("env"),
+    ];
+    let linkers = crate::authority::sandbox::carriers::linkers(|_| false);
+    let policy = exec_policy(kernel(
+        rules
+            .into_iter()
+            .chain(linkers.iter().map(|linker| file_rule(linker, true))),
+    ));
+    let Some(env) = live_wrapper(&policy) else {
+        return;
+    };
+    let out = run_confined(
+        &env,
+        &policy,
+        "/usr/bin/true && echo ADMITTED; /usr/bin/env true",
+    )
+    .expect("the shell starts");
+    assert!(
+        emitted(&String::from_utf8_lossy(&out.stdout), "ADMITTED"),
+        "{out:?}"
+    );
+    assert_eq!(out.status.code(), Some(126), "{out:?}");
+}
+
+/// The payload owns `bin`, so its veto is advisory even with unrestricted fs.
 #[test]
 fn an_unrestricted_fs_with_a_veto_still_runs_what_the_exec_grant_admits() {
     if !landlock_at_least(Abi::EXEC) {
@@ -444,6 +472,102 @@ fn copy_true(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     let copy = dir.join(name);
     std::fs::copy("/bin/true", &copy).expect("copy /bin/true");
     copy
+}
+
+#[cfg(seccomp)]
+fn guest_exec_available() -> bool {
+    if !landlock_at_least(Abi::EXEC) {
+        return false;
+    }
+    if let Err(why) = crate::process::group::pidfd::group_signalling() {
+        skip(crate::authority::sandbox::launch::kernel_floor(why));
+        return false;
+    }
+    crate::authority::sandbox::reexec::pin_self();
+    true
+}
+
+#[cfg(seccomp)]
+fn guest_shell_runs_only(
+    policy: &SandboxProjection,
+    allowed: &std::path::Path,
+    denied: &std::path::Path,
+) {
+    use crate::authority::sandbox::launch::guest_trampolined;
+    let out = guest_trampolined(
+        policy,
+        &Image::of(&sh()),
+        &[
+            "-c".into(),
+            "\"$1\" && printf 'ADMITTED\\n'; \"$2\"".into(),
+            "sh".into(),
+            allowed.to_string_lossy(),
+            denied.to_string_lossy(),
+        ],
+        Ownership::Kept,
+    )
+    .expect("build guest launch")
+    .output()
+    .expect("start guest shell");
+    assert_eq!(out.stdout, b"ADMITTED\n", "{out:?}");
+    assert_eq!(out.status.code(), Some(126), "{out:?}");
+}
+
+#[cfg(seccomp)]
+#[test]
+fn a_guest_launch_holds_exec_for_what_its_program_starts() {
+    if !guest_exec_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let allowed = copy_true(dir.path(), "allowed");
+    let denied = copy_true(dir.path(), "denied");
+    let policy = exec_policy(admitting(&[], &[&allowed.to_string_lossy()]));
+    guest_shell_runs_only(&policy, &allowed, &denied);
+}
+
+#[cfg(seccomp)]
+#[test]
+fn a_guest_launch_refuses_what_its_fs_excludes() {
+    if !guest_exec_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let allowed = copy_true(dir.path(), "allowed");
+    let denied = copy_true(dir.path(), "denied");
+    let linkers = crate::authority::sandbox::carriers::linkers(|_| false);
+    let read = [dir.path(), std::path::Path::new("/bin/sh")]
+        .into_iter()
+        .chain(linkers.iter().map(RealPath::as_path))
+        .collect::<Vec<_>>();
+    let policy = SandboxProjection {
+        exec: admitting(&[&dir.path().to_string_lossy()], &[]),
+        ..restricted(&read, &[], &[&denied])
+    };
+    guest_shell_runs_only(&policy, &allowed, &denied);
+}
+
+#[cfg(all(seccomp, feature = "coreutils"))]
+#[cfg_attr(
+    ctor_without_argv,
+    ignore = "a test binary serves bundled tools before main, where musl gives std no argv"
+)]
+#[test]
+fn a_guest_launch_runs_a_bundled_tool_in_its_domain() {
+    if !guest_exec_available() {
+        return;
+    }
+    let out = crate::authority::sandbox::launch::guest_trampolined(
+        &exec_policy(kernel([])),
+        &Image::Tool("basename"),
+        &["/path/to/result".into()],
+        Ownership::Kept,
+    )
+    .expect("build guest launch")
+    .output()
+    .expect("start bundled tool with no exec allowance");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"result\n", "{out:?}");
 }
 
 /// `Any` under a restricted fs is a rule on every bind root, less the

@@ -38,7 +38,7 @@ fn escalated(first: CancelCause, then: CancelCause) -> Vec<String> {
     let started = Started {
         shown: "sh".into(),
         spawned,
-        denial_pids: None,
+        denials: None,
         drains: Drains::default(),
     };
     let (stage, _terminal) = started.register(&slot, None, None);
@@ -50,7 +50,6 @@ fn escalated(first: CancelCause, then: CancelCause) -> Vec<String> {
         TerminalGuard::default(),
         Scope::clone(&scope),
         Duration::ZERO,
-        Instant::now(),
     );
     state.push(StageHandle::new(StageKind::External(stage), None, slot));
 

@@ -1,0 +1,540 @@
+//! Usage: `guest-acceptance <office|dev>` with the product's boot media, as for the desktop app.
+//! On Apple Silicon, sign and entitle the executable; on Windows, enable WHP and stage
+//! `openvmm.exe`. See `vm-image/README.md`.
+
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use desktop::{Product, RuntimeMode, StartOptions};
+use exarch::vm::{Folder, boot_media, root_engine};
+use guest_abi::init::Serial;
+use ral_core::carrier::{WireTransport, dispatch_to_report};
+use ral_core::egress::Host;
+use ral_core::fact::{Denial, Ending, ExitCode as _, Failure, Reason};
+use ral_core::own::OwnDir;
+use ral_core::path::shown;
+use ral_core::protocol::channel::{Liveness, WireStream};
+use ral_core::protocol::{Attach, Ran, Report, Run};
+use ral_core::source::SourceOrigin;
+use ral_core::{errln, outln};
+use vm_manager::{Booted, FolderName, MountError, RootfsFlavor, Share};
+
+fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    let product = match (args.next().as_deref(), args.next()) {
+        (Some("office"), None) => &synod::PRODUCT,
+        (Some("dev"), None) => &exarch_gui::PRODUCT,
+        _ => {
+            errln!("usage: guest-acceptance <office|dev>");
+            return ExitCode::from(2);
+        }
+    };
+    let failures = accept(product).unwrap_or_else(|why| vec![why]);
+    for failure in &failures {
+        errln!("FAILED: {failure}");
+    }
+    if failures.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn accept(product: &Product) -> Result<Vec<String>, String> {
+    let options = product.normalize_options(StartOptions {
+        runtime: RuntimeMode::Vm,
+        profile: None,
+    })?;
+    let (spec, session) = root_engine((product.vm_ceiling)(&options)?);
+    let policy = (product.net_policy)(&options)?;
+    let refused = [
+        Host::parse("pypi.org")?,
+        Host::parse("files.pythonhosted.org")?,
+    ]
+    .into_iter()
+    .find(|host| !policy.admits(host));
+    let temp = OwnDir::for_test("guest-acceptance")
+        .map_err(|why| format!("could not create the acceptance directory: {why}"))?;
+    let audit = temp
+        .make_dir("audit")
+        .and_then(netgate::AuditLog::open)
+        .map_err(|why| format!("could not open the network audit ledger: {why}"))?;
+    let name = FolderName::new("A".to_owned())?;
+    let folder = temp
+        .make_dir("share")
+        .map_err(|why| format!("could not create the folder to share as A: {why}"))?;
+    let share = Share {
+        folder: Folder::admit(folder.path())?.root().as_path().to_owned(),
+        read_only: false,
+    };
+    drop(folder);
+
+    let hypervisor =
+        vm_manager::detect(boot_media(product.app, product.rootfs)?).map_err(|why| {
+            format!(
+                "{} boot media or backend: {}",
+                product.name,
+                why.worded(|path| shown(path))
+            )
+        })?;
+    let Booted { mut machine, wires } = hypervisor.boot().map_err(|why| {
+        format!(
+            "could not boot {}: {}",
+            product.name,
+            why.worded(|path| shown(path))
+        )
+    })?;
+    let net = netgate::run(
+        wires.net.into(),
+        netgate::Config {
+            policy: Arc::new(policy),
+            audit,
+            dialer: Arc::new(netgate::System),
+        },
+    );
+    let cases = |mut control: WireStream| -> Result<Vec<String>, String> {
+        machine.mount(&name, &share).map_err(|why| {
+            let detail = match why {
+                MountError::Refused(why) => why.worded(|path| shown(path)).to_string(),
+                MountError::Ended { why, stop } => format!("the machine ended ({stop:?}): {why}"),
+            };
+            format!("could not share {} as A: {detail}", shown(&share.folder))
+        })?;
+        let serial = control
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .and_then(|()| Serial::read_prologue(&mut control))
+            .and_then(|serial| control.set_read_timeout(None).map(|()| serial))
+            .map_err(|why| format!("could not read the guest control prologue: {why}"))?;
+        if serial != Serial(0) {
+            return Err(format!(
+                "expected root engine serial 0 on the control wire, got {serial}"
+            ));
+        }
+        let transport = WireTransport::adopt(control, Liveness::default())
+            .map_err(|why| format!("could not adopt the guest control wire: {why}"))?;
+        transport.attach(Attach::fresh(spec, session));
+        transport
+            .await_attached()
+            .map_err(|why| format!("could not attach the guest root engine: {why}"))?;
+
+        let cases = match product.rootfs {
+            RootfsFlavor::Office => OFFICE,
+            RootfsFlavor::Dev => DEV,
+        };
+        let mut failures = cases
+            .iter()
+            .filter_map(|&(name, source, expected)| {
+                match check(&transport, name, source, expected, refused.as_ref()) {
+                    Ok(()) => {
+                        outln!("PASS: {name}");
+                        None
+                    }
+                    Err(why) => Some(format!("{name}: {why}")),
+                }
+            })
+            .collect::<Vec<_>>();
+        failures.extend(
+            transport
+                .end()
+                .err()
+                .map(|why| format!("end guest session: {why}")),
+        );
+        Ok(failures)
+    };
+    let mut failures = match &net {
+        Ok(_) => cases(wires.control.into()).unwrap_or_else(|why| vec![why]),
+        Err(why) => {
+            drop(wires.control);
+            vec![format!("could not start netgate: {why}")]
+        }
+    };
+    // The guest treats a closed network wire as fatal; let shutdown request Halt first.
+    failures.extend(
+        machine
+            .shutdown()
+            .err()
+            .map(|why| format!("shutdown failed: {}", why.worded(|path| shown(path)))),
+    );
+    if let Ok(net) = net {
+        net.stop();
+        failures.extend(net.join().err().map(|why| format!("end netgate: {why}")));
+    }
+    Ok(failures)
+}
+
+#[derive(Clone, Copy)]
+enum Expect {
+    Line(&'static str),
+    Wheel,
+    PdfinfoReadDenial,
+}
+
+type Case = (&'static str, &'static str, Expect);
+
+fn check(
+    transport: &WireTransport,
+    name: &str,
+    source: &str,
+    expected: Expect,
+    refused: Option<&Host>,
+) -> Result<(), String> {
+    let run = Run {
+        wall: Some(Duration::from_secs(120)),
+        ..Run::captured(
+            source,
+            SourceOrigin::named(format!("<guest-acceptance:{name}>")),
+        )
+    };
+    let report = dispatch_to_report(transport, run, Arc::new(()), None)
+        .map_err(|lost| format!("lost the guest engine: {}", lost.into_disconnect()))?;
+    let Ran {
+        ending,
+        rendered,
+        captured,
+        ..
+    } = match report {
+        Report::Ran(ran) => ran,
+        Report::Static { rendered, .. } | Report::Faulted { rendered, .. } => return Err(rendered),
+        Report::Checked { .. } => return Err("the guest only checked the source".to_owned()),
+    };
+    let output = captured.ok_or_else(|| "the guest report had no captured streams".to_owned())?;
+    let stdout = String::from_utf8_lossy(&output.stdout.bytes);
+    let stderr = String::from_utf8_lossy(&output.stderr.bytes);
+    let line = |expected| {
+        matches!(ending, Ending::Ok(_)) && stdout.trim_end().lines().last() == Some(expected)
+    };
+    let reason = match &ending {
+        Ending::Err(error) => Some(error.reason()),
+        _ => None,
+    };
+    let (pass, wanted) = match expected {
+        Expect::Line(text) => (line(text), format!("exit 0 and stdout ending in {text:?}")),
+        Expect::Wheel => match refused {
+            None => (
+                line("six-1.17.0-py2.py3-none-any.whl"),
+                "exit 0 and the six wheel".into(),
+            ),
+            Some(host) => {
+                let diagnostic =
+                    format!("Tunnel connection failed: 403 '{host}' is not on the list");
+                (
+                    matches!(reason, Some(Reason::Process(process))
+                        if process.program == "pip3" && process.failure == Failure::Exited(1))
+                        && [&stdout, &stderr]
+                            .iter()
+                            .any(|stream| stream.contains(diagnostic.as_str())),
+                    format!("pip3 exit 1 and {diagnostic:?}"),
+                )
+            }
+        },
+        Expect::PdfinfoReadDenial => (
+            matches!(reason, Some(Reason::Denied(denial))
+                if matches!(denial.as_ref(), Denial::ExecRead { requested, .. } if requested == "pdfinfo")),
+            "the ral guard to refuse read access for pdfinfo".into(),
+        ),
+    };
+    if pass {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected {wanted}; got {} (status {})\n{rendered}\nstdout: {stdout:?}\nstderr: {stderr:?}",
+            ending.tag(),
+            ending.code(),
+        ))
+    }
+}
+
+const OFFICE: &[Case] = &[
+    (
+        "Markdown → DOCX → PDF",
+        r#"
+mkdir -p A/out
+cat > A/letter.md << #'# A letter
+
+Hello from guest acceptance.
+'#
+pandoc A/letter.md -o A/letter.docx
+soffice --headless -env:UserInstallation=file:///tmp/guest-acceptance-lo --convert-to pdf --outdir A/out A/letter.docx
+python3 << #'
+with open("A/out/letter.pdf", "rb") as pdf:
+    assert pdf.read(4) == b"%PDF", "letter.pdf has no PDF signature"
+print("%PDF")
+'#
+"#,
+        Expect::Line("%PDF"),
+    ),
+    (
+        "image → PDF → OCR text",
+        "
+mkdir -p A/out
+magick -units PixelsPerInch -density 300 -size 2000x700 xc:white -font /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf -pointsize 42 -gravity center -annotate 0 'ACCEPTANCE' A/scan.pdf
+ocrmypdf A/scan.pdf A/out/scan.pdf
+pdftotext A/out/scan.pdf -
+",
+        Expect::Line("ACCEPTANCE"),
+    ),
+    (
+        "PDF → PNG via ImageMagick delegate",
+        r#"
+magick A/out/letter.pdf A/out/page.png
+python3 << #'
+with open("A/out/page.png", "rb") as png:
+    assert png.read(8) == b"\x89PNG\r\n\x1a\n", "page.png has no PNG signature"
+print("PNG signature")
+'#
+"#,
+        Expect::Line("PNG signature"),
+    ),
+    (
+        "gzip and gunzip",
+        "
+cat > A/plain.txt << #'a line to compress
+'#
+gzip -c A/plain.txt > A/plain.txt.gz
+gunzip -c A/plain.txt.gz
+",
+        Expect::Line("a line to compress"),
+    ),
+    (
+        "Python subprocess and shell carrier",
+        r#"
+python3 << #'
+import os, subprocess
+
+result = subprocess.run(["pdfinfo", "A/out/letter.pdf"], check=True, capture_output=True, text=True)
+assert "Pages:" in result.stdout, result.stdout
+shell_exit = os.waitstatus_to_exitcode(os.system("pdfinfo A/out/letter.pdf >/dev/null"))
+assert result.returncode == shell_exit == 0, (result.returncode, shell_exit)
+print(result.returncode, shell_exit)
+'#
+"#,
+        Expect::Line("0 0"),
+    ),
+    (
+        "pip3 download through product CONNECT policy",
+        r#"
+pip3 --isolated download --disable-pip-version-check --no-cache-dir --retries 0 --timeout 10 -v --index-url https://pypi.org/simple/ --no-deps --only-binary ':all:' --dest A/wheels six==1.17.0
+python3 << #'
+from pathlib import Path
+from zipfile import is_zipfile
+
+wheel = Path("A/wheels/six-1.17.0-py2.py3-none-any.whl")
+assert is_zipfile(wheel), f"wheel is missing or not a ZIP: {wheel}"
+print(wheel.name)
+'#
+"#,
+        Expect::Wheel,
+    ),
+    (
+        "office ceiling refuses a dpkg descendant",
+        r#"
+python3 << #'
+import errno, subprocess
+
+try:
+    subprocess.run(["/usr/bin/dpkg", "--version"], check=True)
+except PermissionError as error:
+    assert error.errno == errno.EACCES, error
+    print("EACCES")
+else:
+    raise AssertionError("dpkg ran under the office ceiling")
+'#
+"#,
+        Expect::Line("EACCES"),
+    ),
+    (
+        "law 7: guard refuses pdfinfo",
+        "grant [fs: [deny: [`absolute '/usr/bin/pdfinfo']]] { pdfinfo -v }",
+        Expect::PdfinfoReadDenial,
+    ),
+    (
+        "law 7: kernel refuses pdfinfo descendant",
+        r#"
+grant [fs: [deny: [`absolute '/usr/bin/pdfinfo']]] {
+    python3 << #'
+import errno, subprocess
+
+try:
+    subprocess.run(["/usr/bin/pdfinfo", "-v"], check=True)
+except PermissionError as error:
+    assert error.errno == errno.EACCES, error
+    print("EACCES")
+else:
+    raise AssertionError("pdfinfo ran despite the read exclusion")
+'#
+}
+"#,
+        Expect::Line("EACCES"),
+    ),
+    (
+        "guest-local rename across sibling directories",
+        r#"
+python3 << #'
+import os, tempfile
+from pathlib import Path
+
+with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+    root = Path(directory)
+    source = root / "left" / "file"
+    destination = root / "right" / "file"
+    source.parent.mkdir()
+    destination.parent.mkdir()
+    source.write_text("rename acceptance\n")
+    before = source.stat()
+    os.rename(source, destination)
+    assert not source.exists(), f"rename left {source} in place"
+    after = destination.stat()
+    assert (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino), "rename changed file identity"
+print("rename preserved file identity")
+'#
+"#,
+        Expect::Line("rename preserved file identity"),
+    ),
+    (
+        "guest commands cannot signal outside their own scope",
+        r#"
+gather {
+    let worker = spawn "signal scope worker" {
+        python3 << #'
+import os, time
+from pathlib import Path
+
+pid = Path("/tmp/acceptance-pid")
+pid.with_suffix(".new").write_text(str(os.getpid()))
+pid.with_suffix(".new").replace(pid)
+time.sleep(30)
+'#
+    }
+    python3 << #'
+import errno, os, time
+from pathlib import Path
+
+pid = Path("/tmp/acceptance-pid")
+deadline = time.monotonic() + 10
+while not pid.exists():
+    assert time.monotonic() < deadline, "the worker did not publish its pid"
+    time.sleep(0.01)
+try:
+    os.kill(int(pid.read_text()), 0)
+except PermissionError as error:
+    assert error.errno == errno.EPERM, error
+    print("EPERM")
+else:
+    raise AssertionError("one guest command could signal another")
+'#
+    cancel $worker
+}
+"#,
+        Expect::Line("EPERM"),
+    ),
+    (
+        "cancelling a joined pipeline delivers SIGTERM",
+        r#"
+gather {
+    let worker = spawn "joined pipeline worker" {
+        cat << '' | !{
+            python3 -c #'
+import signal, time
+from pathlib import Path
+
+def terminate(signum, frame):
+    Path("A/terminated").write_text("SIGTERM")
+    raise SystemExit(0)
+
+signal.signal(signal.SIGTERM, terminate)
+Path("/tmp/acceptance-term-ready").touch()
+time.sleep(30)
+'# | cat
+        }
+    }
+    python3 << #'
+import time
+from pathlib import Path
+
+ready = Path("/tmp/acceptance-term-ready")
+deadline = time.monotonic() + 10
+while not ready.exists():
+    assert time.monotonic() < deadline, "the worker did not install its SIGTERM handler"
+    time.sleep(0.01)
+time.sleep(1)
+'#
+    cancel $worker
+}
+cat A/terminated
+"#,
+        Expect::Line("SIGTERM"),
+    ),
+];
+
+const DEV: &[Case] = &[
+    (
+        "cargo new and build offline",
+        "
+within [dir: '/work/A'] {
+    cargo new --vcs none hello
+    within [dir: '/work/A/hello'] {
+        cargo build --offline
+        ./target/debug/hello
+    }
+}
+",
+        Expect::Line("Hello, world!"),
+    ),
+    (
+        "cc builds and runs a program",
+        r#"
+cat > A/hello.c << #'
+#include <stdio.h>
+int main(void) { return puts("hello from C") == EOF; }
+'#
+cc A/hello.c -o A/hello-c
+./A/hello-c
+"#,
+        Expect::Line("hello from C"),
+    ),
+    (
+        "git init and commit",
+        "
+git init A/repo
+cat > A/repo/README << #'guest acceptance
+'#
+git -C A/repo add README
+git -C A/repo -c 'user.name=Acceptance' -c 'user.email=acceptance@example.invalid' commit -m 'guest acceptance'
+git -C A/repo log -1 '--format=%s'
+",
+        Expect::Line("guest acceptance"),
+    ),
+    (
+        "Node starts ls",
+        r#"node -e #'process.stdout.write(require("node:child_process").execFileSync("ls", ["-d", "A"]))'#"#,
+        Expect::Line("A"),
+    ),
+    (
+        "Python creates and runs a venv",
+        "
+python3 -m venv A/venv
+./A/venv/bin/python -c 'print(1)'
+",
+        Expect::Line("1"),
+    ),
+    (
+        "narrowed development grant refuses a git descendant",
+        r#"
+grant [exec: [allow: [`name python3]]] {
+    python3 << #'
+import errno, subprocess
+
+try:
+    subprocess.run(["git", "--version"], check=True)
+except PermissionError as error:
+    assert error.errno == errno.EACCES, error
+    print("EACCES")
+else:
+    raise AssertionError("git ran under the python3-only grant")
+'#
+}
+"#,
+        Expect::Line("EACCES"),
+    ),
+];

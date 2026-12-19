@@ -14,21 +14,31 @@
 //! still reach Direct3D.
 //! Launches retain `ALL APPLICATION PACKAGES` access and Win32k syscalls.
 
-use crate::fact::{PrepareCause, PrepareFailure, PrepareStep, PrepareSubject};
+use crate::fact::{PrepareCause, PrepareFailure, PrepareInvalid, PrepareStep, PrepareSubject};
 use crate::process::launch::ContainerToken;
 use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 use std::sync::Arc;
 
-use windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, ERROR_INVALID_PARAMETER, FILETIME, HANDLE,
+};
+use windows_sys::Win32::NetworkManagement::WindowsFirewall::{
+    NetworkIsolationEnumAppContainers, NetworkIsolationFreeAppContainers,
+};
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::Isolation::{
-    CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
+    CreateAppContainerProfile, DeleteAppContainerProfile,
 };
 use windows_sys::Win32::Security::{
-    DeriveCapabilitySidsFromName, FreeSid, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
+    DeriveCapabilitySidsFromName, EqualSid, FreeSid, PSID, SECURITY_CAPABILITIES,
+    SID_AND_ATTRIBUTES, TOKEN_USER,
 };
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 use super::local::Local;
 
@@ -96,8 +106,7 @@ fn sid_to_string(sid: PSID) -> Result<String, AppContainerError> {
     Ok(unsafe { wide_ptr_to_string(out.as_ptr()) })
 }
 
-/// Profile SID from `CreateAppContainerProfile` or
-/// `DeriveAppContainerSidFromAppContainerName`, released by `FreeSid`.
+/// Profile SID from `CreateAppContainerProfile`, released by `FreeSid`.
 pub(crate) struct OwnedContainerSid(PSID);
 
 // SAFETY: process-global OS allocation, immutable and freed only on drop.
@@ -114,7 +123,7 @@ impl OwnedContainerSid {
 impl Drop for OwnedContainerSid {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // SAFETY: `FreeSid` is the release call for both producers.
+            // SAFETY: `CreateAppContainerProfile` transferred the SID.
             unsafe {
                 FreeSid(self.0);
             }
@@ -131,11 +140,8 @@ pub(crate) struct AppContainerProfile {
 
 impl AppContainerProfile {
     // after mxc appcontainer_runner.rs::AppContainerScriptRunner::create_app_container_sid
-    /// Register the profile named `name`, or adopt one a crashed prior
-    /// session left behind by deriving its SID from the name. `name` must be
-    /// a valid `AppContainer` profile name — non-empty, at most 64 UTF-16
-    /// code units — which `session` mints from the shell session id.
-    pub(crate) fn create_or_reuse(name: &str) -> Result<Self, PrepareFailure> {
+    /// Register a fresh profile under a name minted by `session`.
+    pub(crate) fn create(name: &str) -> Result<Self, PrepareFailure> {
         let name_wide = to_wide(name);
         let display_wide = to_wide("ral sandboxed command");
         let desc_wide =
@@ -156,27 +162,15 @@ impl AppContainerProfile {
             )
         };
 
-        if hr == hresult_from_win32(ERROR_ALREADY_EXISTS) {
-            // Recover the SID of an existing registration by its name.
-            let mut derived: PSID = ptr::null_mut();
-            // SAFETY: `name_wide` outlives the call; `derived` is a valid
-            // out-param.
-            let hr2 = unsafe {
-                DeriveAppContainerSidFromAppContainerName(name_wide.as_ptr(), &raw mut derived)
-            };
-            if hr2 < 0 {
-                return Err(PrepareFailure {
-                    step: PrepareStep::AppContainerProfileDeriveSid,
-                    subject: PrepareSubject::Capability(name.to_owned()),
-                    cause: PrepareCause::Hresult(hr2),
-                });
-            }
-            sid = derived;
-        } else if hr < 0 {
+        if hr < 0 {
             return Err(PrepareFailure {
                 step: PrepareStep::AppContainerProfileCreate,
                 subject: PrepareSubject::Capability(name.to_owned()),
-                cause: PrepareCause::Hresult(hr),
+                cause: if hr == hresult_from_win32(ERROR_ALREADY_EXISTS) {
+                    PrepareCause::Invalid(PrepareInvalid::ProfileExists)
+                } else {
+                    PrepareCause::Hresult(hr)
+                },
             });
         }
 
@@ -196,10 +190,7 @@ impl AppContainerProfile {
     }
 
     /// The profile SID in `S-1-15-2-…` form; filesystem stamps use capability SIDs.
-    #[allow(
-        dead_code,
-        reason = "the profile SID's string form has no caller left in the lib now that stamps target capability SIDs; the round-trip test reads it, and it is the natural spelling of a profile's identity should one be needed again"
-    )]
+    #[cfg(test)]
     pub(crate) fn sid_string(&self) -> Result<String, AppContainerError> {
         sid_to_string(self.sid.sid())
     }
@@ -226,9 +217,8 @@ impl std::fmt::Display for DeleteProfileFailure {
 impl std::error::Error for DeleteProfileFailure {}
 
 // after mxc appcontainer_runner.rs::delete_app_container_profile
-/// Delete a profile by name. Recovery can pass a ledgered name that was
-/// never registered; the caller handles the resulting error.
-pub(crate) fn delete_profile_by_name(name: &str) -> Result<(), DeleteProfileFailure> {
+/// Delete a profile by name. Boot recovery passes only enumerated names.
+pub(super) fn delete_profile_by_name(name: &str) -> Result<(), DeleteProfileFailure> {
     let name_wide = to_wide(name);
     // SAFETY: `name_wide` is null-terminated and outlives the call.
     let hr = unsafe { DeleteAppContainerProfile(name_wide.as_ptr()) };
@@ -236,6 +226,87 @@ pub(crate) fn delete_profile_by_name(name: &str) -> Result<(), DeleteProfileFail
         return Err(DeleteProfileFailure(hr));
     }
     Ok(())
+}
+
+/// The current process's PID and creation FILETIME.
+pub(super) fn creator() -> io::Result<(u32, u64)> {
+    // SAFETY: `GetCurrentProcess` returns a pseudo-handle needing no close.
+    let handle = unsafe { GetCurrentProcess() };
+    Ok((std::process::id(), creation_time(handle)?))
+}
+
+/// Uncertain liveness, including an exited process whose handle is still
+/// held, defers deletion until a later boot.
+pub(super) fn alive(pid: u32, started: u64) -> bool {
+    // SAFETY: Windows validates `pid`.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return io::Error::last_os_error().raw_os_error()
+            != Some(ERROR_INVALID_PARAMETER.cast_signed());
+    }
+    // SAFETY: `OpenProcess` returned a fresh, non-null handle.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    !matches!(creation_time(handle.as_raw_handle()), Ok(live) if live != started)
+}
+
+fn creation_time(handle: HANDLE) -> io::Result<u64> {
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: callers hold a valid process handle; the out-params are stack locals.
+    let ok = unsafe {
+        GetProcessTimes(
+            handle,
+            &raw mut creation,
+            &raw mut exit,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+}
+
+/// Copy the names of registered profiles belonging to the process's token user.
+pub(super) fn registered_profiles() -> Result<Vec<String>, AppContainerError> {
+    let user = crate::path::current_process_owner()?;
+    // SAFETY: `user` holds an aligned TOKEN_USER and keeps its SID alive.
+    let user_sid = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    let mut count = 0;
+    let mut list = ptr::null_mut();
+    // SAFETY: both out-params are stack locals of the required types.
+    let rc = unsafe { NetworkIsolationEnumAppContainers(0, &raw mut count, &raw mut list) };
+    if rc != 0 {
+        return Err(io::Error::from_raw_os_error(rc.cast_signed()).into());
+    }
+    let names = if count == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: enumeration succeeded and supplied `count` entries.
+        let entries = unsafe { std::slice::from_raw_parts(list, count as usize) };
+        entries
+            .iter()
+            .filter_map(|entry| {
+                if entry.userSid.is_null() || entry.appContainerName.is_null() {
+                    return None;
+                }
+                // SAFETY: both SIDs and the terminated name stay live until
+                // their respective buffers are freed, after collection.
+                unsafe {
+                    (EqualSid(user_sid, entry.userSid.cast()) != 0)
+                        .then(|| wide_ptr_to_string(entry.appContainerName))
+                }
+            })
+            .collect()
+    };
+    if !list.is_null() {
+        // SAFETY: `list` is the non-null result of the successful enumeration above.
+        unsafe { NetworkIsolationFreeAppContainers(list) };
+    }
+    Ok(names)
 }
 
 // after mxc appcontainer_runner.rs::OwnedCapabilitySid

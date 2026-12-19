@@ -333,26 +333,17 @@ pub(super) fn win32_err(path: &Path, operation: DaclOperation, rc: u32) -> DaclE
 }
 
 pub(super) fn win32_io(path: &Path, operation: DaclOperation, error: &io::Error) -> DaclError {
-    win32(Some(path), operation, error)
-}
-
-/// A failure of a call that names no path.
-pub(super) fn win32_pathless(operation: DaclOperation, error: &io::Error) -> DaclError {
-    win32(None, operation, error)
-}
-
-fn win32(path: Option<&Path>, operation: DaclOperation, error: &io::Error) -> DaclError {
     DaclError::Win32 {
-        path: path.map(Path::to_path_buf),
+        path: path.to_path_buf(),
         operation,
         cause: DaclWin32Cause::Io(Box::new(crate::io::failure(error))),
     }
 }
 
 /// Merge an explicit allow ACE while the caller holds the path mutex across
-/// scan, ledger and write. `SetEntriesInAclW` keeps canonical order. Inheritable
-/// ACEs use both object and container inheritance; capability deny ACEs have
-/// no effect in the `AppContainer` access check.
+/// the scan, stamp-store updates and write. `SetEntriesInAclW` keeps canonical
+/// order. Inheritable ACEs use both object and container inheritance;
+/// capability deny ACEs have no effect in the `AppContainer` access check.
 pub(super) fn apply_explicit_ace(
     target: Target<'_>,
     sid_str: &str,

@@ -162,7 +162,8 @@ pub fn exact_keys(v: &FOValue, keys: &[&str]) -> Result<(), DecodeFailure> {
     Ok(())
 }
 
-/// A canonical map, keys sorted, for [`record!`] and struct arms of [`variant!`].
+/// A canonical map, keys sorted, for [`record!`](crate::record!) and struct arms
+/// of [`variant!`](crate::variant!).
 pub fn record_map(mut entries: Vec<(String, FOValue)>) -> FOValue {
     entries.sort_by(|(a, _), (b, _)| a.cmp(b));
     FOValue::Map {
@@ -275,7 +276,7 @@ macro_rules! label {
 /// A [`Datum`] for an enum whose variants are tags, each arm `Name: "label"`,
 /// `Name(Payload): "label"`, or `Name { field: "key", … }: "label"`.
 ///
-/// Labels can also be string constants. Type parameters follow [`record!`].
+/// Labels can also be string constants. Type parameters follow [`record!`](crate::record!).
 /// With `typed`, also its closed variant type (unit and tuple arms only).
 #[macro_export]
 macro_rules! variant {

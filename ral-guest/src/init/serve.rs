@@ -56,6 +56,7 @@ pub(crate) fn serve() -> Result<Infallible, String> {
     for setting in sysctl::PLAN {
         setting.apply()?;
     }
+    sysctl::landlock_scopes()?;
 
     // Ctrl-Alt-Del then reaches init as SIGINT, a stop request.
     if let Err(err) = reboot(RebootCommand::CadOff) {

@@ -13,35 +13,37 @@ fn capability_sids_derives_both_network_capabilities_when_allowed() {
 }
 
 #[test]
-fn profile_create_reuse_sid_string_and_delete_round_trip() {
-    // Keyed on pid so a concurrent test process cannot collide.
-    let name = format!("ral.test.appcontainer.{}", std::process::id());
+fn profile_create_sid_string_and_delete_round_trip() {
+    let (pid, started) = creator().expect("read process creation time");
+    let name = format!("ral.test.appcontainer.{pid}.{started:016x}");
 
-    let profile = AppContainerProfile::create_or_reuse(&name).expect("first create succeeds");
-    assert_eq!(profile.name, name);
-    assert!(!profile.sid().sid().is_null());
-    let sid_string = profile.sid_string().expect("SID converts to string form");
+    let profile = AppContainerProfile::create(&name).expect("first create succeeds");
+    let sid_string = profile.sid_string();
+    profile.delete().expect("delete succeeds");
+    let sid_string = sid_string.expect("SID converts to string form");
     assert!(
-        sid_string.starts_with("S-1-15-"),
+        sid_string.starts_with("S-1-15-2-"),
         "unexpected AppContainer SID: {sid_string}"
     );
 
-    // Dropping frees the in-memory SID but leaves the OS profile
-    // registered, so the next create takes the already-exists path.
-    drop(profile);
-    let reused = AppContainerProfile::create_or_reuse(&name).expect("reuse succeeds");
-    assert_eq!(
-        reused.sid_string().expect("SID converts to string form"),
-        sid_string
-    );
-    reused.delete().expect("delete succeeds");
-
-    // The SID is a deterministic function of the name, so it survives a
-    // delete and re-create.
-    let recreated = AppContainerProfile::create_or_reuse(&name).expect("re-create succeeds");
-    assert_eq!(
-        recreated.sid_string().expect("SID converts to string form"),
-        sid_string
-    );
+    let recreated = AppContainerProfile::create(&name).expect("re-create succeeds");
+    let recreated_sid = recreated.sid_string();
     recreated.delete().expect("final delete succeeds");
+    assert_eq!(
+        recreated_sid.expect("SID converts to string form"),
+        sid_string
+    );
+}
+
+#[test]
+fn registered_profiles_lists_a_profile_this_process_created() {
+    let (pid, started) = creator().expect("read process creation time");
+    let name = format!("ral.test.registered.{pid}.{started:016x}");
+    let profile = AppContainerProfile::create(&name).expect("create profile");
+    let listed = registered_profiles().map(|names| names.contains(&name));
+    profile.delete().expect("delete profile");
+    assert!(
+        listed.expect("enumerate this user's profiles"),
+        "this user's registered profiles did not include {name}"
+    );
 }

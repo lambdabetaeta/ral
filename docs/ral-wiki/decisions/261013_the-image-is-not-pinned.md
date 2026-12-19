@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: b94ee5fd
-verified_at_date: 2026-12-14
+verified_at_commit: 9d8a10b1e
+verified_at_date: 2026-12-19
 anchors: [Program, Command::prepare, ProgramLaunch::Contained, Binds, build, admit_exec, KernelRules::allowed_files]
 ---
 
@@ -23,11 +23,10 @@ What a pin guarantees is "the object run is the object judged" against a writer 
 
 **Pre-placement reproduces every swap.** A writer who can change `R`'s resolution after judgment can build a plain file at `R` before it. The frozen allowance is a real path, so the guard admits the file on the same terms, and it can carry any `#!`, copy any readable binary, or be a wrapper `#!/bin/sh\nexec R'`. The one shape needing the wrapper, a swap to a symlink aimed at an `R'` the writer cannot reproduce, is covered per launch mode:
 
-- **No exec opinion** (the plain shell, every fs-only grant): every object at every path is admitted, so no swap changes a verdict.
-- **Confined, exec restricted.** Landlock judges the inode `execve` meets: a symlink swap to a refused `R'` is `EACCES`; a plain-file swap is pre-placement; a copy of a refused binary under `R`'s name is the declared limit that a copy escapes a veto. Before the envelope exists `Binds::open` opens `R` without following links, so a swap in that window refuses the launch. `admit_exec` opens every `KernelRules::allowed_files` entry and every lowered directory by handle, so a file swapped in after the ruleset is built is refused.
+- **Unrestricted executable admission:** where neither the exec table nor the read region limits the kernel's exec verdict, no swap changes that verdict.
+- **Confined, with a kernel exec restriction.** On a Linux host and in a projected guest, Landlock judges the inode `execve` meets. A symlink swap to a refused target is refused; a plain-file swap is pre-placement. An exact-file rule admits the held inode, not a file substituted after the ruleset is built. On a host the envelope also opens its binds without following links.
 - **Landlock needs no image admission.** Every shape that admits the launched file in the guard reaches the kernel through `KernelRules`: an absolute key and a bare name are files, a directory key is lowered onto the bind roots, `Any` is every bind root, carriers join as files. `build` takes no image.
-- **Guest jail, exec restricted.** There is no kernel exec layer and an admitted program's children are unchecked, so a pre-placed wrapper runs anything and the swap adds nothing ([[internals/the-guest|the-guest]]).
-- **No Landlock**: a restricting exec grant is refused, so no case is left.
+- **Host without Landlock:** a grant requiring kernel exec restriction is refused. A guest requires Landlock at boot.
 
 The model already declares "writing meets running" ([[design/sandbox-limits|sandbox-limits]]): a writer on `R`'s path controls `R`. What a pin adds is atomicity, a diagnostic nicety, not a security property.
 
@@ -55,5 +54,5 @@ The model already declares "writing meets running" ([[design/sandbox-limits|sand
 - `core/src/shell/exec/command.rs`: `Command::prepare`.
 - `core/src/authority/sandbox/launch.rs`: `ProgramLaunch::Contained`, which carries the image the Windows token must load.
 - `core/src/authority/sandbox/linux/shown.rs`: `Binds::open`.
-- `core/src/authority/sandbox/linux/landlock.rs`: `build`, `admit_exec`.
+- `core/src/authority/sandbox/linux/landlock.rs`: `build`, `admit_exec`. Guest entry: `guest_trampolined` (`core/src/authority/sandbox/launch.rs`).
 - Tests: `core/src/shell/exec/command/tests.rs`, `ral/tests/integration/assurance/script_name.rs`.

@@ -1,4 +1,6 @@
 use super::*;
+use crate::authority::sandbox::Denials;
+use crate::fact::Failure;
 
 // The filter must apply even with unrestricted exec.
 
@@ -59,14 +61,12 @@ fn a_user_namespace_is_refused_not_killed() {
     );
 }
 
-/// A confined `sh -c` whose program the deny-set kills once it runs is
-/// hinted: the kill's line names the host pid its start read beneath the
-/// payload.  Requires `mount` and a kernel log this user can read.
+/// A confined `sh -c` whose program the deny-set kills gets a SIGSYS hint.
+/// Requires `mount`.
 #[test]
 fn a_confined_program_killed_by_the_deny_set_is_hinted() {
-    use crate::fact::Failure;
+    use crate::shell::exec::command::Started;
     use crate::shell::runtime::Break;
-    use crate::test_helper::confinement::skip_beyond_baseline;
 
     if !on_path("mount") {
         eprintln!("skipping: no `mount` on this host's PATH");
@@ -75,11 +75,7 @@ fn a_confined_program_killed_by_the_deny_set_is_hinted() {
     if live_wrapper(&exec_policy(ExecProjection::Unrestricted)).is_none() {
         return;
     }
-    let since = std::time::Instant::now();
-    let settled = start_granted(
-        "sleep 0.5; exec mount -t tmpfs none /tmp",
-        |started, shell| started.collect(since, shell),
-    );
+    let settled = start_granted("exec mount -t tmpfs none /tmp", Started::collect);
     let Err(Break::Error(error)) = settled else {
         panic!("a program the deny-set kills is the command's error: {settled:?}");
     };
@@ -88,22 +84,12 @@ fn a_confined_program_killed_by_the_deny_set_is_hinted() {
         Some(&Failure::Signaled(libc::SIGSYS)),
         "{error:?}"
     );
-    let Some(hint) = error.hints().first().map(|h| &**h) else {
-        match crate::authority::sandbox::diag::platform::read_window(since.elapsed()) {
-            None => skip_beyond_baseline("this host's kernel log cannot be read"),
-            Some(records) if records.is_empty() => {
-                skip_beyond_baseline("this kernel logs no seccomp kill where ral reads");
-            }
-            Some(_) => panic!("the kill was logged, but its line was not claimed"),
-        }
-        return;
-    };
+    let hint = error.hints().first().expect("a SIGSYS hint");
     assert!(hint.contains("seccomp deny-set"), "{hint}");
 }
 
-/// `strace` opens with `PTRACE_TRACEME`/`ptrace`, killed with SIGSYS; then
-/// `describe_denial` must name it from the very syscall number the kernel
-/// logged. Requires `strace`.
+/// The status the shell reports for a killed `ptrace` gets a hint naming it.
+/// Requires `strace`.
 #[test]
 fn a_confined_ptrace_is_killed_and_named() {
     if !on_path("strace") {
@@ -121,24 +107,16 @@ fn a_confined_ptrace_is_killed_and_named() {
     )
     .expect("spawn bwrap");
     let stdout = String::from_utf8_lossy(&out.stdout);
+    let code = field(&stdout, "RC=")
+        .and_then(|code| code.parse().ok())
+        .expect("the shell reports its child's status");
     assert_eq!(
-        field(&stdout, "RC="),
-        Some("159"),
+        code, 159,
         "a confined ptrace must be killed with SIGSYS: {stdout}"
     );
-
-    #[cfg(target_arch = "x86_64")]
-    let arch = "c000003e";
-    #[cfg(target_arch = "aarch64")]
-    let arch = "c00000b7";
-    let record = crate::authority::sandbox::diag::platform::parse_denial(&format!(
-        "type=1326 pid=1 arch={arch} syscall={} code=0x0",
-        libc::SYS_ptrace
-    ))
-    .expect("a kill-thread record names ptrace");
-    let described = crate::authority::sandbox::diag::build_hint(&[record]);
-    assert!(
-        described.contains("ptrace"),
-        "the hint must name ptrace from its syscall number and action"
-    );
+    let denials = Denials {};
+    let hint = denials
+        .hint(&Failure::Exited(code))
+        .expect("a hint for the shell-reported status");
+    assert!(hint.contains("`ptrace`"), "{hint}");
 }

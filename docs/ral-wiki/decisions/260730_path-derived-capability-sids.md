@@ -1,8 +1,8 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [fs_capability_name, ensure_frozen_grant, ensure_unreachable, GrantKind, FrozenPin, confine, carve, refuse_deny_meeting_grant]
+verified_at_commit: 9d8a10b1e
+verified_at_date: 2026-12-19
+anchors: [fs_capability_name, ensure_frozen_grant, ensure_unreachable, GrantKind, FrozenPin, confine, carve, refuse_deny_meeting_grant, boot_recover, registered_profiles]
 ---
 
 # Windows fs grants are path-derived capability SIDs
@@ -42,12 +42,12 @@ Derive the SID from the path, let the token select, and treat an exclusion as th
 - **Permanent mutation of user files** is the design, bought by the intersection semantics above. The label is a second permanent mutation: it lowers only the floor a write must clear and grants no DACL principal anything.
 - **A deny holds only where no grant reaches.** In a carved directory nothing can be created or renamed into place and the entries' names are visible ([[invariants/a-denys-ancestors-cannot-move|a-denys-ancestors-cannot-move]]). A name made there during the launch, the excluded one included, inherits nothing granted and stays dark.
 - **Authority is object-sticky; grants are path-based.** Windows never re-inherits on a same-volume rename. A file moved into a granted tree keeps its descriptor and stays dark (fail closed). A file moved out of a read-write tree, or hard-linked across differently granted prefixes, keeps that tree's capability (fail open). No tooling reconciles either. A session-scoped stamp would bound the fail-open drift to one session; persistence makes it outlast the session, and that is the trade accepted. The session memo is keyed by capability name, so a replaced object fails closed.
-- **The ledger is boot's one untrusted input.** It lives in the user's state directory, and boot deletes every AppContainer profile name a dead session's ledger lists without validating it, so a confined child that can write the ledger can have the next boot delete the user's profiles. Unresolved; the candidate removes the ledger, naming each profile by its creator's pid and creation time so that boot deletes only names whose creator is dead.
+- **Profile names identify their creator.** Each name carries its creator's pid and creation time and a process-wide index. A collision refuses the launch. Boot enumerates this user's profiles and deletes only ral profiles whose creators are dead; it reads no file to decide what to delete.
 
 ## Where
 
 - `fs_capability_name`, `ensure_frozen_grant`, `GrantKind`, `FrozenPin` (`core/src/authority/sandbox/windows/dacl/`): naming, stamping, witnesses, held-handle stamping.
-- `confine`, `refuse_deny_meeting_grant`, `boot_recover` (`windows/session.rs`); `ensure_unreachable` (`windows/dacl/deny.rs`).
+- `confine`, `refuse_deny_meeting_grant`, `boot_recover` (`windows/session.rs`); `registered_profiles` (`windows/appcontainer.rs`); `ensure_unreachable` (`windows/dacl/deny.rs`).
 - `carve` (`core/src/authority/sandbox/carve.rs`).
 - Tests: `a_deny_inside_a_grant_is_carved_out`, `an_xdg_config_style_grant_is_carved_and_launches`, `a_deny_apart_from_every_grant_launches_and_stays_dark`, `a_deny_the_token_reaches_anyway_is_refused` (`windows/session/tests.rs`); `carve/tests.rs`.
 

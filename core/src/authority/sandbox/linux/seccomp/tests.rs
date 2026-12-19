@@ -321,43 +321,35 @@ fn process_signals_remain_outside_the_deny_set() {
     }
 }
 
+#[cfg(seccomp)]
 #[test]
-fn explain_names_a_kill_an_errno_and_nothing_for_an_undenied_call() {
-    let ptrace = explain(libc::SYS_ptrace, &seccompiler::SeccompAction::KillThread)
-        .expect("ptrace is denied");
-    assert_eq!(ptrace.name, "ptrace");
-    assert_eq!(ptrace.verdict, Verdict::Kill);
-
-    let clone3 = explain(
-        libc::SYS_clone3,
-        &seccompiler::SeccompAction::Errno(libc::ENOSYS.unsigned_abs()),
-    )
-    .expect("clone3 is denied");
-    assert_eq!(clone3.verdict, Verdict::Errno(libc::ENOSYS));
-
-    let ioctl = explain(
-        libc::SYS_ioctl,
-        &seccompiler::SeccompAction::Errno(libc::EPERM.unsigned_abs()),
-    )
-    .expect("terminal injection is denied");
-    assert_eq!(ioctl.name, "ioctl");
-    assert_eq!(ioctl.verdict, Verdict::Errno(libc::EPERM));
-
-    assert!(explain(libc::SYS_read, &seccompiler::SeccompAction::KillThread).is_none());
-    for action in [
-        seccompiler::SeccompAction::Errno(libc::EPERM.unsigned_abs()),
-        seccompiler::SeccompAction::KillProcess,
-        seccompiler::SeccompAction::Trap,
-    ] {
-        assert!(explain(libc::SYS_ptrace, &action).is_none());
+fn killed_names_every_killed_call_and_no_errno_call() {
+    let lines: Vec<_> = killed().collect();
+    let mut names = std::collections::BTreeSet::new();
+    for line in &lines {
+        let (calls, reason) = line.split_once(": ").expect("calls and a reason");
+        assert!(
+            !reason.contains("envelope") && !reason.contains("mask"),
+            "{line}"
+        );
+        for call in calls.split(", ") {
+            let name = call
+                .strip_prefix('`')
+                .and_then(|name| name.strip_suffix('`'))
+                .expect("a syscall name in backticks");
+            assert!(names.insert(name), "duplicate syscall name: {name}");
+        }
     }
-    assert!(
-        explain(
-            libc::SYS_clone3,
-            &seccompiler::SeccompAction::Errno(libc::EPERM.unsigned_abs())
-        )
-        .is_none()
-    );
+    let mut kill_rules = 0;
+    for rule in DENY_RULES {
+        let kills = matches!(rule.verdict, Verdict::Kill(_));
+        kill_rules += usize::from(kills);
+        for call in rule.calls {
+            assert_eq!(names.remove(call.name), kills, "{}", call.name);
+        }
+    }
+    assert!(names.is_empty(), "unknown calls: {names:?}");
+    assert_eq!(lines.len(), kill_rules);
 }
 
 #[cfg(seccomp)]
@@ -371,16 +363,14 @@ fn the_cached_programs_equal_a_fresh_compile_of_the_deny_set() {
 
 #[cfg(seccomp)]
 #[test]
-fn programs_compiles_one_program_per_distinct_verdict() {
+fn programs_compiles_one_program_per_distinct_action() {
     let programs = confinement_programs().expect("the deny-set compiles");
-    let verdicts = DENY_RULES.iter().fold(Vec::new(), |mut seen, rule| {
-        if !seen.contains(&rule.verdict) {
-            seen.push(rule.verdict);
-        }
-        seen
-    });
+    let actions: std::collections::BTreeSet<_> = DENY_RULES
+        .iter()
+        .map(|rule| u32::from(rule.verdict.action()))
+        .collect();
     let x32_guard = usize::from(cfg!(target_arch = "x86_64"));
-    assert_eq!(programs.iter().count(), verdicts.len() + x32_guard);
+    assert_eq!(programs.iter().count(), actions.len() + x32_guard);
     for program in programs.iter() {
         assert_ne!(program.len(), 0);
         assert!(program.len() <= usize::try_from(libc::BPF_MAXINSNS).unwrap());

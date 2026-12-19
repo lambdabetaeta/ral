@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 3c7f7ba7b
+generated_at_commit: 9d8a10b1e
 generated_at_date: 2026-12-19
 covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/app/, exarch/src/boot.rs, exarch/src/clock.rs, exarch/src/config.rs, exarch/src/failure.rs, exarch/src/failure/, exarch/src/latch.rs, exarch/src/signals.rs, exarch/src/site.rs, exarch/src/net_policy.rs, exarch/src/net_policy/, exarch/src/port.rs, exarch/src/port/, exarch/src/prompt.rs, exarch/src/prompt/, exarch/src/vm.rs, exarch/src/test_helper.rs, exarch/data/system.md, exarch/data/ral.md, exarch/data/context.md, exarch/data/tasks.md, exarch/data/surface.md, exarch/data/grant-legend.md, exarch/data/edit-hash.md, exarch/data/edit-replace.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/skills/, exarch-gui/]
 ---
@@ -21,7 +21,7 @@ covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/
 
 - `host.rs` (mapped on [[map/exarch/agent|agent]]): `Host`, launch and admission types, `Host::rebind_engine`.
 - `port.rs`: `Port`, published `AgentRow`s, command and signal types; operations address an `AgentId`. A retained port keeps registry and usage, not the launch or engine factory.
-- `vm.rs` (feature `vm`, absent from static musl guest builds): the VM harness for `exarch --vm` and both desktop products: `boot_media`, `available`, `Folder`, `room_for`, `opening_folders` and `Guest`; `MachineFactory` and `GuestReaper`, the guest's engine location, sharing the machine behind one lock and reading each engine's serial prologue ([[design/guest-machine|guest-machine]], [[map/vm|vm]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
+- `vm.rs` (feature `vm`, absent from static musl guest builds): the VM harness for `exarch --vm` and both desktop products: `boot_media`, `root_engine`, `available`, `Folder`, `room_for`, `opening_folders` and `Guest`; `MachineFactory` and `GuestReaper`, the guest's engine location, sharing the machine behind one lock and reading each engine's serial prologue ([[design/guest-machine|guest-machine]], [[map/vm|vm]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
 - Public launch support is `app`, `card`, `clock`, `config`, `failure`, `net_policy`, `policy`, `prompt`, `provider`, `record`, `vm` and `wallet`; the rest of the crate is crate-private.
 - `exarch-gui/`: the companion desktop product over [[map/desktop|desktop]], using `policy::for_workspace` and `prompt::{assemble_guest, assemble_workspace}`.
 
@@ -42,6 +42,6 @@ The graph is a DAG ([[invariants/exarch-is-a-dag|exarch-is-a-dag]]). `failure` i
 
 ## Prompt
 
-- `prompt.rs`: `assemble`, `assemble_workspace` and `assemble_guest` build the ordered `(heading, body)` sections that `render` walks; `prompt/assembly.rs` and `prompt/host.rs` build the parts. The per-agent builtin index, name and grant are placeholders (`BUILTIN_INDEX_PLACEHOLDER`, `NAME_PLACEHOLDER`, `GRANT_PLACEHOLDER`) resolved per agent by `BuiltinIndex::apply` (`agent/index.rs`) and `with_grant`; the printed grant is [[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]].
+- `prompt.rs`: `assemble`, `assemble_workspace` and `assemble_guest` build the ordered `(heading, body)` sections that `render` walks; `prompt/assembly.rs` and `prompt/host.rs` build the parts. The per-agent builtin index, name and grant are placeholders (`BUILTIN_INDEX_PLACEHOLDER`, `NAME_PLACEHOLDER`, `GRANT_PLACEHOLDER`) resolved per agent by `BuiltinIndex::apply` (`agent/index.rs`) and `with_grant`, which reads the grant probe's platform flags; the printed grant is [[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]].
 - The text is in `exarch/data/`: the persona `system.md`, the language reference `ral.md`, `edit-hash.md` or `edit-replace.md` (chosen by `--edit`), `tasks.md`, `context.md`, `grant-legend.md`, `surface.md`, `agents.md`, `spawned.md`, `reply.md` and `roles.md`, plus `skills/`. `ral.md` is the prompt's ral reference; `context.md` is the eviction discipline ([[design/context|context]]).
 - The `Workspace` section collects `AGENTS.md` files and adds text, never authority ([[design/agents-md-injection|agents-md-injection]]).

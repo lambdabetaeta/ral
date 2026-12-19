@@ -348,9 +348,9 @@ pub fn host_section(cwd: &Path) -> String {
 /// The grant a stack denotes, as the model reads it.
 ///
 /// The legend of what grants mean, then each layer in ral's own `grant`
-/// syntax, oldest first, and the engine host's word where a withheld GPU is
-/// not held.  The caller appends the `- scratch:` bullet, since exarch names a seeded
-/// env var and host path where synod names the guest's tmpfs.
+/// syntax, oldest first, and any limits the engine host reports on enforcement.
+/// The caller appends the `- scratch:` bullet, since exarch names a seeded env
+/// var and host path where synod names the guest's tmpfs.
 pub(crate) fn grant_section(grants: &Grants) -> String {
     // The denial legend would describe a runtime event that cannot occur.
     if grants.layers.is_empty() {
@@ -364,10 +364,15 @@ the sandbox is the trust boundary.\n\n"
         GRANT_LEGEND.trim_end(),
         layers.join("\n")
     );
-    let withheld = grants.layers.iter().any(|l| l.grant.gpu.is_some());
-    if withheld && !grants.withholds_gpu {
+    if grants.gpu_unheld {
         s.push_str(
             "This platform cannot withhold the GPU: `` gpu: `withheld `` leaves it in reach.\n",
+        );
+    }
+    if grants.exec_spawn_only {
+        s.push_str(
+            "This platform holds `exec` only where ral itself starts a program: \
+             a program ral started may start any other program it can reach.\n",
         );
     }
     s.push('\n');
@@ -427,10 +432,8 @@ mod tests {
     use ral_core::authority::policy::{EditorVerb, Gpu, Net};
     use ral_core::data::datum::Datum as _;
 
-    /// A Linux guest's grant as a macOS or Windows host receives it: a value,
-    /// its layers a list on the wire, and the guest's word on the GPU beside
-    /// them.
-    fn crossed(withholds_gpu: bool) -> Grants {
+    /// A grant as it crosses to another host, with the answering host's limits.
+    fn crossed(gpu_unheld: bool, exec_spawn_only: bool) -> Grants {
         let work = |sub: &str| PathBase::Absolute.path(format!("/work{sub}"));
         let guest = Grant {
             fs: Some(FsTable {
@@ -456,7 +459,8 @@ mod tests {
         };
         let grants = Grants {
             layers: vec![layer],
-            withholds_gpu,
+            gpu_unheld,
+            exec_spawn_only,
         };
         Grants::decode(&grants.encode()).expect("the answer decodes where it crossed to")
     }
@@ -464,7 +468,7 @@ mod tests {
     /// The guest's spellings, whatever the host's own paths look like.
     #[test]
     fn a_crossed_grant_shows_the_guests_spellings_on_every_host() {
-        let shown = with_grant(GRANT_PLACEHOLDER, &crossed(true));
+        let shown = with_grant(GRANT_PLACEHOLDER, &crossed(false, false));
         for spelled in [
             "`absolute '/work/.env'",
             "`dir `absolute '/usr/bin'",
@@ -476,12 +480,16 @@ mod tests {
             assert!(shown.contains(spelled), "{spelled}:\n{shown}");
         }
         assert!(!shown.contains("in reach"), "{shown}");
+        assert!(
+            !shown.contains("This platform holds `exec` only"),
+            "{shown}"
+        );
     }
 
     /// A host that cannot withhold the GPU says so rather than claim it.
     #[test]
     fn a_gpu_this_platform_cannot_withhold_is_said_to_be_in_reach() {
-        let shown = with_grant(GRANT_PLACEHOLDER, &crossed(false));
+        let shown = with_grant(GRANT_PLACEHOLDER, &crossed(true, false));
         assert!(
             shown.ends_with(
                 "This platform cannot withhold the GPU: `` gpu: `withheld `` leaves it in reach.\n\n"
@@ -491,8 +499,20 @@ mod tests {
     }
 
     #[test]
+    fn an_exec_restriction_on_a_host_that_cannot_hold_it_says_so() {
+        let shown = with_grant(GRANT_PLACEHOLDER, &crossed(false, true));
+        assert!(
+            shown.ends_with(
+                "This platform holds `exec` only where ral itself starts a program: \
+                 a program ral started may start any other program it can reach.\n\n"
+            ),
+            "{shown}"
+        );
+    }
+
+    #[test]
     fn a_repeated_layer_is_shown() {
-        let mut grants = crossed(true);
+        let mut grants = crossed(false, false);
         grants.layers.push(grants.layers[0].clone());
         let shown = with_grant(GRANT_PLACEHOLDER, &grants);
         let layers = shown.lines().filter(|line| line.starts_with("grant "));

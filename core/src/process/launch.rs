@@ -393,8 +393,14 @@ impl Launch {
         deny: &'static crate::process::seccomp::Programs,
         command: String,
     ) -> Result<(), Error> {
-        let (domain, entry) =
-            crate::process::jail::linux::Entry::prepare(jail, ownership, network, deny, command)?;
+        let (domain, entry) = crate::process::jail::linux::Entry::prepare(
+            jail,
+            ownership,
+            network,
+            deny,
+            self.launcher.is_none(),
+            command,
+        )?;
         self.domain = domain;
         self.setup.guest_jail = Some(entry);
         Ok(())

@@ -132,7 +132,8 @@ fn an_agents_file_that_exists_but_cannot_be_read_fails_the_assembly() {
 fn a_stack_without_layers_is_ambient_and_describes_none() {
     let grants = |layers| Grants {
         layers,
-        withholds_gpu: false,
+        gpu_unheld: false,
+        exec_spawn_only: false,
     };
     let ambient = grant_section(&grants(Vec::new()));
     let empty = ExtendedGrant {

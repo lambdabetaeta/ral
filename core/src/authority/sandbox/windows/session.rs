@@ -1,6 +1,7 @@
 //! Session-scoped `AppContainer` confinement. Sorted, deduplicated filesystem
 //! projections key separate named-object namespaces. Each launch gets its own
-//! capability SIDs, keyed by canonical path and grant kind.
+//! capability SIDs, keyed by canonical path and grant kind. Profile names
+//! identify their creator so boot can reclaim registrations from dead processes.
 //!
 //! [`confine`] carves nested exclusions, rejects exclusions at or above a
 //! remaining allowance, and checks the resulting token against the live tree.
@@ -10,7 +11,9 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
+use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::authority::policy::FsAllow;
@@ -28,10 +31,10 @@ use crate::process::cancel::Scope;
 use crate::sync::LockExt as _;
 
 use super::appcontainer::{
-    AppContainerError, AppContainerProfile, CapabilitySids, OwnedCapabilitySid, OwnedContainerSid,
-    SecurityCapabilitiesAttr,
+    self, AppContainerError, AppContainerProfile, CapabilitySids, OwnedCapabilitySid,
+    OwnedContainerSid, SecurityCapabilitiesAttr,
 };
-use super::dacl::{self, DaclError, DaclManager, FrozenPin, GrantKind};
+use super::dacl::{self, DaclError, FrozenPin, GrantKind};
 
 /// Filesystem projection key for the profile's named-object namespace.
 /// Filesystem and network capabilities are selected per launch.
@@ -42,15 +45,13 @@ struct ProjectionKey {
     deny: Vec<PathBuf>,
 }
 
-/// Session DACL guard, projection profiles, and ensured capabilities.
+/// The session's projection profiles and ensured capabilities.
 struct SessionSandbox {
-    dacl: DaclManager,
     network_caps: Option<Arc<CapabilitySids>>,
     /// Cache verified stamps by capability name. A hit does not stamp a
     /// replacement object at the same path.
     fs_cap_sids: HashMap<String, Arc<OwnedCapabilitySid>>,
     projections: HashMap<ProjectionKey, AppContainerProfile>,
-    next_profile_index: u32,
 }
 
 fn cell() -> &'static Mutex<Option<SessionSandbox>> {
@@ -59,30 +60,41 @@ fn cell() -> &'static Mutex<Option<SessionSandbox>> {
 }
 
 impl SessionSandbox {
-    fn create() -> Result<Self, Unstarted> {
-        let dacl = DaclManager::new()?;
-        Ok(Self {
-            dacl,
+    fn create() -> Self {
+        Self {
             network_caps: None,
             fs_cap_sids: HashMap::new(),
             projections: HashMap::new(),
-            next_profile_index: 0,
-        })
+        }
     }
 
-    /// Reuse the profile for `key`. On creation, consume the index and record
-    /// the name first so retries use fresh names and recovery can find the profile.
+    /// Reuse only the profile held for `key`; each registration attempt gets a fresh name.
     fn profile_sid(&mut self, key: ProjectionKey) -> Result<Arc<OwnedContainerSid>, Unstarted> {
         let vacant = match self.projections.entry(key) {
             Entry::Occupied(known) => return Ok(known.get().sid()),
             Entry::Vacant(vacant) => vacant,
         };
-        let index = self.next_profile_index;
-        self.next_profile_index += 1;
-        let name = profile_name(index);
-        self.dacl.record_profile(&name)?;
-        let profile = AppContainerProfile::create_or_reuse(&name)
-            .map_err(|e| refused(LaunchFailure::Prepare(e)))?;
+        let prepare_create = |e: io::Error| {
+            prepare(
+                PrepareStep::AppContainerProfileCreate,
+                PrepareSubject::Child,
+                &e.into(),
+            )
+        };
+        let (pid, started) = appcontainer::creator().map_err(prepare_create)?;
+        static NEXT_PROFILE_INDEX: AtomicU32 = AtomicU32::new(0);
+        let index = NEXT_PROFILE_INDEX
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |index| {
+                index.checked_add(1)
+            })
+            .map_err(|_| {
+                prepare_create(io::Error::other(
+                    "this process has exhausted its AppContainer profile names; restart ral",
+                ))
+            })?;
+        let name = profile_name(pid, started, index);
+        let profile =
+            AppContainerProfile::create(&name).map_err(|e| refused(LaunchFailure::Prepare(e)))?;
         Ok(vacant.insert(profile).sid())
     }
 }
@@ -104,10 +116,17 @@ fn ensure_network_caps(
     Ok(Arc::clone(slot.as_ref().expect("network caps built above")))
 }
 
-/// Name the profile by PID and monotonic index. With PID reuse, creation
-/// may adopt a registration left by a prior process.
-fn profile_name(index: u32) -> String {
-    format!("ral.sandbox.s{}.p{index}", std::process::id())
+/// Encode the creator and process-wide index in at most 51 characters.
+fn profile_name(pid: u32, started: u64, index: u32) -> String {
+    format!("ral.sandbox.{pid}.{started:016x}.p{index}")
+}
+
+fn creator_of(name: &str) -> Option<(u32, u64)> {
+    let mut parts = name.strip_prefix("ral.sandbox.")?.splitn(3, '.');
+    let pid = parts.next()?.parse().ok()?;
+    let started = u64::from_str_radix(parts.next()?, 16).ok()?;
+    let index = parts.next()?.strip_prefix('p')?.parse().ok()?;
+    (profile_name(pid, started, index) == name).then_some((pid, started))
 }
 
 /// Prepare the profile SID and capability set at spawn time. Cancellation
@@ -136,10 +155,7 @@ pub(crate) fn confine(
     let t_confine = std::time::Instant::now();
     // Serialize profile creation, stamping and SID collection within the session.
     let mut guard = cell().lock_ignore_poison();
-    if guard.is_none() {
-        *guard = Some(SessionSandbox::create()?);
-    }
-    let sandbox = guard.as_mut().expect("session created above");
+    let sandbox = guard.get_or_insert_with(SessionSandbox::create);
 
     // Empty when fs is `Unrestricted`: an AppContainer is deny-by-default, so
     // an unattenuated projection grants nothing but the image and rests on the
@@ -366,60 +382,57 @@ fn refuse_deny_meeting_grant(granted: &[&RealPath], denied: &[RealPath]) -> Resu
     Ok(())
 }
 
-/// Recovery failures are logged; they do not prevent session startup.
+/// Reclaim this user's ral profiles whose creators are known to be gone.
 pub(crate) fn boot_recover() {
-    match dacl::recover_orphaned_state() {
-        Ok(report) => {
-            if report.files_processed > 0 {
-                crate::dbg_trace!(
-                    "sandbox-win",
-                    "orphan DACL recovery: {} ledger(s) processed, \
-                     {} profile(s) deleted",
-                    report.files_processed,
-                    report.profiles_deleted,
-                );
-            }
-            #[cfg(debug_assertions)]
-            for e in &report.errors {
-                crate::dbg_trace!("sandbox-win", "orphan DACL recovery: {e}");
-            }
+    let names = match appcontainer::registered_profiles() {
+        Ok(names) => names,
+        Err(e) => {
+            crate::dbg_trace!(
+                "sandbox-win",
+                "AppContainer profile recovery: enumeration failed: {e}"
+            );
+            return;
         }
-        #[cfg_attr(not(debug_assertions), allow(unused_variables))]
-        Err(e) => crate::dbg_trace!("sandbox-win", "orphan DACL recovery failed: {e}"),
+    };
+    let listed = names.len();
+    let mut deleted = 0usize;
+    for name in names {
+        let Some((pid, started)) = creator_of(&name) else {
+            continue;
+        };
+        if appcontainer::alive(pid, started) {
+            continue;
+        }
+        match appcontainer::delete_profile_by_name(&name) {
+            Ok(()) => deleted += 1,
+            Err(e) => crate::dbg_trace!(
+                "sandbox-win",
+                "AppContainer profile recovery: delete {name} failed: {e}"
+            ),
+        }
+    }
+    if listed > 0 {
+        crate::dbg_trace!(
+            "sandbox-win",
+            "AppContainer profile recovery: {listed} profile(s) listed, {deleted} deleted"
+        );
     }
 }
 
 /// Delete the session's profile registrations and leave capability ACEs in
-/// place. Idempotent; boot recovery retries registrations left in the ledger.
+/// place. Boot recovery retries failed deletions once this process is gone.
 pub(crate) fn teardown() {
     let Some(sandbox) = cell().lock_ignore_poison().take() else {
         return;
     };
     #[cfg(debug_assertions)]
     let t_teardown = std::time::Instant::now();
-    let SessionSandbox {
-        mut dacl,
-        network_caps: _,
-        fs_cap_sids: _,
-        projections,
-        next_profile_index: _,
-    } = sandbox;
-    for profile in projections.into_values() {
-        let name = profile.name().to_string();
-        match profile.delete() {
-            Ok(()) => {
-                if let Err(e) = dacl.forget_profile(&name) {
-                    crate::io::terminal::shell_warning(&format!(
-                        "sandbox session teardown: ledger update for profile {name} failed: {e}"
-                    ));
-                }
-            }
-            Err(e) => {
-                // The name stays ledgered; the next boot's sweep retries.
-                crate::io::terminal::shell_warning(&format!(
-                    "sandbox session teardown: delete AppContainer profile {name} failed: {e}"
-                ));
-            }
+    for profile in sandbox.projections.into_values() {
+        let name = profile.name().to_owned();
+        if let Err(e) = profile.delete() {
+            crate::io::terminal::shell_warning(&format!(
+                "sandbox session teardown: delete AppContainer profile {name} failed: {e}; the next boot after this process is gone will retry deletion"
+            ));
         }
     }
     #[cfg(debug_assertions)]

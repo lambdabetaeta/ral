@@ -33,6 +33,7 @@ grant [
       `name 'find',
       `name 'fold',
       `name 'grep',
+      `name 'gs',
       `name 'gunzip',
       `name 'gzip',
       `name 'head',
@@ -76,10 +77,13 @@ grant [
       `name 'tesseract',
       `name 'touch',
       `name 'tr',
+      `name 'uname',
       `name 'uniq',
       `name 'unzip',
       `name 'wc',
-      `name 'zip'
+      `name 'zip',
+      `absolute '/usr/lib/libreoffice/program/oosplash',
+      `absolute '/usr/lib/libreoffice/program/soffice.bin'
     ]
   ],
   fs: [write: [`absolute '/tmp', `absolute '/work']],

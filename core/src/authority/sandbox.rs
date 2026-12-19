@@ -49,15 +49,9 @@ pub(crate) use launch::{Confinement, Image, ProgramLaunch, interpreter_of};
 #[cfg(unix)]
 pub(crate) use warrant::serve_warrant;
 
-// Read by `shell::exec::command` on a failure that ran under an active OS
-// sandbox, for a hint naming the denied path or the refused interpreter.
-pub(crate) use diag::denial_hint;
+pub(crate) use diag::Denials;
 #[cfg(unix)]
 pub(crate) use diag::interpreter_hint;
-// Read by `start` as a wrapped program begins, for the pids its deny
-// lines may name.
-#[cfg(target_os = "linux")]
-pub(crate) use linux::payload::pids as payload_pids;
 
 /// Whether this platform can withhold the GPU: macOS by absent `IOKit` and
 /// Metal rules, Linux by absent device nodes.  An `AppContainer` reaches
@@ -103,7 +97,7 @@ pub(crate) fn pin() {
     linux::pin_bwrap();
 }
 
-/// Pin launch binaries and recover stale Windows state before starting the shell.
+/// Pin launch binaries and delete Windows `AppContainer` profiles of dead creators.
 pub(crate) fn boot() {
     pin();
     #[cfg(windows)]
@@ -111,7 +105,7 @@ pub(crate) fn boot() {
 }
 
 /// Delete the session's Windows `AppContainer` profiles, leaving capability-keyed ACEs.
-/// [`boot`] reclaims tracked state left by interrupted sessions.
+/// [`boot`] reclaims leftover profiles once their creator is dead.
 pub fn teardown_session() {
     #[cfg(windows)]
     windows::session::teardown();

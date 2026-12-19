@@ -24,15 +24,6 @@ pub(crate) enum Silent {
     SystemReadsHome,
 
     // Sandbox diagnostics.
-    /// Fixed system paths for `journalctl -k` and `dmesg`, probed and
-    /// spawned to harvest the kernel's seccomp-denial audit window for a
-    /// sandbox diagnostic.  It raises no exec card: a post-mortem diagnostic
-    /// probe, not the model's exec image.
-    #[cfg(target_os = "linux")]
-    JournalRead,
-    /// Read the wrapper's descendants in the host PID namespace to attribute kernel denials.
-    #[cfg(target_os = "linux")]
-    WrapperDescendants,
     /// `/usr/bin/log show`, spawned to read Seatbelt denial records from the
     /// unified log for a sandbox diagnostic.  It raises no card: a
     /// diagnostic probe, not turn-time model data I/O.
@@ -85,11 +76,11 @@ pub(crate) enum Silent {
     /// Replace the macOS trampoline with the confined program.
     #[cfg(target_os = "macos")]
     RespawnExec,
-    /// A stat and an access check by name under the directory handle a walk
-    /// holds, asking whether the entry is still the walked object and beyond
-    /// the user's write.  It raises no card: sandbox rendering over the walk's
-    /// own names, not a model's data I/O.
-    #[cfg(unix)]
+    /// On macOS, a stat and an access check by name under the directory handle
+    /// a walk holds, asking whether the entry is still the walked object and
+    /// beyond the user's write. It raises no card: sandbox rendering over the
+    /// walk's own names, not a model's data I/O.
+    #[cfg(target_os = "macos")]
     CarrierSystemOnly,
     /// Read through a system-only walk's handle; only the system can author it.
     #[cfg(unix)]
@@ -141,7 +132,7 @@ pub(crate) enum Silent {
     /// children, or staged writes.
     ServedRoleExit,
 
-    // The Windows DACL ledger and stamp store.
+    // The Windows DACL stamp store.
     /// The target of the link that redirected a frozen allowance, read to
     /// name it in the refusal.  It raises no card: sandbox setup, not model
     /// data I/O.

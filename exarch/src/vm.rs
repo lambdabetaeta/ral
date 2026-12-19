@@ -25,6 +25,7 @@ use ral_core::authority::policy::Ungoverned;
 use ral_core::own::OwnDir;
 use ral_core::path::{GuestPath, RealPath, XdgKind, shown, spelled, walk_dir};
 use ral_core::protocol::channel::WireStream;
+use ral_core::protocol::{EngineSpec, FreshSession};
 use ral_core::sync::LockExt;
 use vm_manager::{
     BootMedia, Booted, DialBackend, DialError, FolderName, GuestConsole, MAX_FOLDERS, Machine,
@@ -376,6 +377,16 @@ fn factory_backend(backend: DialBackend) -> FactoryBackend {
         DialBackend::OpenVmm => FactoryBackend::OpenVmm,
         DialBackend::Virtualization => FactoryBackend::Virtualization,
     }
+}
+
+/// A root engine's fresh attach parameters, with its ceiling for the guest to resolve.
+#[must_use]
+pub fn root_engine(ceiling: Grant) -> (EngineSpec, FreshSession) {
+    LaunchEngine::guest_session(
+        GuestPath::from_static(guest_abi::layout::WORK),
+        &GuestPath::from_static(guest_abi::layout::SCRATCH),
+        ceiling,
+    )
 }
 
 pub struct Guest {

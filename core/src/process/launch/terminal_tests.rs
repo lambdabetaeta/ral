@@ -10,7 +10,6 @@ use crate::process::{
 use crate::shell::runtime::{Break, Escape, Stop};
 use crate::test_helper::terminal::{self, Mode, PrivatePty};
 use rustix::termios::{LocalModes, tcgetattr};
-use std::time::Instant;
 
 /// Before the collector takes ownership, even a failed checkpoint assertion
 /// must kill the payload group before reaping its monitor.
@@ -73,7 +72,6 @@ fn bwrap_restores_modes(pty: &PrivatePty, cancel: bool) {
         .stderr(StdioSpec::Null);
     // The payload, not bwrap, owns this checkpoint.
     launch.launch_mut().cmd.stdout(payload.into_stdio());
-    let since = Instant::now();
     let spawned = launch
         .spawn(Placement::Tenant(snapshot), &shell.scope)
         .unwrap_or_else(|why| panic!("real Linux envelope could not start: {why:?}"));
@@ -104,8 +102,7 @@ fn bwrap_restores_modes(pty: &PrivatePty, cancel: bool) {
     } else {
         checkpoint.release_line().unwrap();
     }
-    let settled =
-        crate::shell::exec::pipeline::collect_spawned(pending.0.take().unwrap(), since, &shell);
+    let settled = crate::shell::exec::pipeline::collect_spawned(pending.0.take().unwrap(), &shell);
     if cancel {
         assert!(
             matches!(

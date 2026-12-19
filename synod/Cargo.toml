@@ -41,3 +41,5 @@ guest-abi = { path = "../guest-abi" }
 tempfile = { workspace = true }
 ral-core = { path = "../core", features = ["test-util"] }
 exarch = { path = "../exarch", features = ["test-util"] }
+exarch-gui = { path = "../exarch-gui" }
+netgate = { path = "../netgate" }

@@ -1,4 +1,7 @@
-use super::{FsAllow, profile_name, refuse_deny_meeting_grant};
+use super::{
+    FsAllow, ProjectionKey, SessionSandbox, appcontainer, creator_of, profile_name,
+    refuse_deny_meeting_grant,
+};
 use crate::authority::policy::GrantPath;
 use crate::authority::sandbox::carve::carve;
 use crate::authority::sandbox::{FsLists, ProgramLaunch};
@@ -834,11 +837,53 @@ fn a_read_write_folder_every_sandbox_may_write_admits_a_create() {
 }
 
 #[test]
-fn profile_name_is_pid_and_counter_keyed_within_the_length_cap() {
-    let n0 = profile_name(0);
-    let n1 = profile_name(1);
-    assert_ne!(n0, n1);
-    assert!(n0.starts_with(&format!("ral.sandbox.s{}.p", std::process::id())));
-    // AppContainer profile names cap at 64 UTF-16 code units.
-    assert!(profile_name(u32::MAX).encode_utf16().count() <= 64);
+fn a_profile_name_carries_its_creator_and_parses_back_only_canonically() {
+    let started = 0x0123_4567_89ab_cdef;
+    let name = profile_name(1, started, 0);
+    assert_eq!(name, "ral.sandbox.1.0123456789abcdef.p0");
+    assert_eq!(creator_of(&name), Some((1, started)));
+    assert_eq!(profile_name(u32::MAX, u64::MAX, u32::MAX).len(), 51);
+    for noncanonical in [
+        "ral.sandbox.s1.p0",
+        "ral.sandbox.1.0123456789ABCDEF.p0",
+        "ral.sandbox.01.0123456789abcdef.p0",
+        "ral.sandbox.1.123456789abcdef.p0",
+        "ral.sandbox.1.0123456789abcdef.p00",
+        "ral.sandbox.1.0123456789abcdef.p0.extra",
+    ] {
+        assert_eq!(creator_of(noncanonical), None, "{noncanonical}");
+    }
+}
+
+#[test]
+fn profile_names_never_repeat_across_sessions_in_one_process() {
+    let key = ProjectionKey {
+        read: Vec::new(),
+        write: Vec::new(),
+        deny: Vec::new(),
+    };
+    let create = || {
+        let mut session = SessionSandbox::create();
+        session.profile_sid(key.clone()).expect("create profile");
+        session
+            .projections
+            .into_values()
+            .next()
+            .expect("one profile")
+    };
+    let first = create();
+    let second = create();
+    let names = (first.name().to_owned(), second.name().to_owned());
+    let (first_deleted, second_deleted) = (first.delete(), second.delete());
+    first_deleted.expect("delete the first session's profile");
+    second_deleted.expect("delete the second session's profile");
+    assert_ne!(names.0, names.1);
+}
+
+#[test]
+fn this_process_is_alive_and_another_creation_time_is_not() {
+    let (pid, started) = appcontainer::creator().expect("read process creation time");
+    assert!(appcontainer::alive(pid, started));
+    assert!(!appcontainer::alive(pid, started ^ 1));
+    assert!(!appcontainer::alive(0, 0));
 }

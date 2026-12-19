@@ -1,6 +1,6 @@
 //! `ral --warrant <w> <r>` enters confinement before running the image.
-//! macOS becomes the image; Linux supervises it under bwrap. A kept launch
-//! transfers its process group to the parent before starting the image.
+//! macOS becomes the image; Linux supervises it inside bwrap or a guest jail.
+//! A kept Linux launch transfers its group before starting the image.
 
 use super::super::launch::Image;
 use super::{Confined, Slots, Warrant};
@@ -27,7 +27,7 @@ use {
 /// Fallback exit status when the program did not start.
 const UNSTARTED: u8 = 126;
 
-/// Serve the warrant and report slots, plus the Linux payload's stream slots.
+/// Serve the warrant and report slots, plus the stream slots with bwrap.
 pub(crate) fn serve_warrant(args: &[OsString]) -> u8 {
     match received(args) {
         Ok((slots, startup_report)) => match Warrant::confine(slots) {

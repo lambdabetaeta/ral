@@ -3,17 +3,20 @@
 
 use super::unix::oflags;
 use super::{
-    Access, Child, EntryName, ObjectId, ObjectStat, OpenDirectory, RootName, Sharing, Stat, Step,
+    Access, Child, EntryName, Kind, ObjectId, ObjectStat, OpenDirectory, RootName, Sharing, Stat,
+    Step,
 };
 use crate::path::site::{Silent, Surface};
 use crate::site::site;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawMode, Statx, StatxFlags, StatxTimestamp};
+use rustix::fs::{
+    AtFlags, FileType, Mode, OFlags, RawMode, StatVfsMountFlags, Statx, StatxFlags, StatxTimestamp,
+};
 use rustix::io::Errno;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
-use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStringExt;
+use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -23,6 +26,43 @@ pub(super) use super::unix::{
     names, open_discard, remove, remove_empty_dir, rename, rename_over, sync_dir,
     validate_scoped_directory, validate_scoped_parent,
 };
+
+/// Whether `uid` might write the held object, including after `chmod`.
+///
+/// # Errors
+/// A failed descriptor or mount probe.
+pub(crate) fn mutable_by(fd: BorrowedFd<'_>, uid: u32) -> io::Result<bool> {
+    let stat = rustix::fs::fstat(fd)?;
+    let mount = rustix::fs::fstatvfs(fd)?;
+    Ok(mutable(
+        stat.st_uid,
+        stat.st_mode,
+        mount.f_flag.contains(StatVfsMountFlags::RDONLY),
+        uid,
+    ))
+}
+
+fn mutable(st_uid: u32, st_mode: RawMode, read_only: bool, uid: u32) -> bool {
+    !read_only && (st_uid == uid || st_mode & 0o022 != 0)
+}
+
+/// Read sorted entry types without stating the entries.
+pub(super) fn kinds(dir: &File) -> io::Result<Vec<(EntryName, Option<Kind>)>> {
+    let mut entries = Vec::new();
+    for entry in rustix::fs::Dir::new(super::unix::reopen(dir)?)? {
+        let entry = entry?;
+        let name = entry.file_name().to_bytes();
+        if name == b"." || name == b".." {
+            continue;
+        }
+        entries.push((
+            EntryName::parse(OsStr::from_bytes(name))?,
+            kind(entry.file_type()),
+        ));
+    }
+    entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+    Ok(entries)
+}
 
 /// The identity a by-name `stat` reports, for a caller comparing it with
 /// [`ObjectId::of`] of a handle.
@@ -108,13 +148,18 @@ fn statx(at: &File, name: impl rustix::path::Arg, flags: AtFlags) -> io::Result<
     )?))
 }
 
+fn kind(file_type: FileType) -> Option<Kind> {
+    match file_type {
+        FileType::Directory => Some(Kind::Dir),
+        FileType::RegularFile => Some(Kind::File),
+        FileType::Symlink => Some(Kind::Symlink),
+        FileType::Unknown => None,
+        _ => Some(Kind::Other),
+    }
+}
+
 fn from_statx(sx: &Statx) -> ObjectStat {
-    let kind = match FileType::from_raw_mode(RawMode::from(sx.stx_mode)) {
-        FileType::Symlink => super::Kind::Symlink,
-        FileType::Directory => super::Kind::Dir,
-        FileType::RegularFile => super::Kind::File,
-        _ => super::Kind::Other,
-    };
+    let kind = kind(FileType::from_raw_mode(RawMode::from(sx.stx_mode))).unwrap_or(Kind::Other);
     let mode = u32::from(sx.stx_mode) & 0o7777;
     let btime = (sx.stx_mask & StatxFlags::BTIME.bits() != 0).then_some(&sx.stx_btime);
     ObjectStat {
@@ -167,4 +212,30 @@ pub(super) fn derive(
 pub(super) fn current_path(file: &File) -> io::Result<PathBuf> {
     let path = crate::path::proc_fd_path(file.as_raw_fd());
     site!(Silent::WalkCurrent, std::fs::read_link(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writability_bounds_modes_and_ownership() {
+        let uid = 1000;
+        let other = 1001;
+        for (owner, mode, read_only, expected) in [
+            (uid, 0o555, false, true),
+            (other, 0o755, false, false),
+            (other, 0o775, false, true),
+            (other, 0o757, false, true),
+            (other, 0o1777, false, true),
+            (uid, 0o777, true, false),
+            (other, 0o777, true, false),
+        ] {
+            assert_eq!(
+                mutable(owner, mode, read_only, uid),
+                expected,
+                "{owner} {mode:o} {read_only}"
+            );
+        }
+    }
 }

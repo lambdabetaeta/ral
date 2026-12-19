@@ -7,6 +7,8 @@ use crate::authority::policy::{
     Admitted, Baseline, ExecRules, FsAllow, FsOp, FsRules, Gpu, GrantPath, GrantStack, Join,
     KernelRules, Net, region, rules,
 };
+#[cfg(seccomp)]
+use crate::authority::policy::{ExecDeny, KernelAllow, Meet};
 #[cfg(unix)]
 use crate::authority::policy::{Subject, Withheld};
 #[cfg(unix)]
@@ -110,6 +112,46 @@ pub(crate) enum ExecProjection {
     #[cfg_attr(any(test, feature = "test-util"), default)]
     Unrestricted,
     Restricted(KernelRules),
+}
+
+#[cfg(seccomp)]
+impl ExecProjection {
+    /// Law 7 in one table: execution meets reading where no mount holds reads.
+    pub(super) fn meet_read(&self, fs: &FsProjection) -> Self {
+        let Some(lists) = fs.lists() else {
+            return self.clone();
+        };
+        let read = KernelRules::new(
+            lists.read.iter().map(|allow| {
+                KernelAllow::Dir(match allow {
+                    FsAllow::Prefix(prefix) => prefix.real.clone(),
+                    FsAllow::RunPlace(position) => Extent::Under {
+                        position: position.clone(),
+                        passed: Vec::new(),
+                    },
+                })
+            }),
+            lists.deny.iter().cloned().map(ExecDeny::Dir),
+        );
+        Self::Restricted(match self {
+            Self::Unrestricted => read,
+            Self::Restricted(table) => {
+                let table = if super::linux::landlock::admits_every(table) {
+                    // Narrowing by reads must not activate advisory vetoes.
+                    KernelRules::new(
+                        table.allows().cloned(),
+                        table
+                            .denies()
+                            .filter(|deny| !matches!(deny, ExecDeny::Name(_)))
+                            .cloned(),
+                    )
+                } else {
+                    table.clone()
+                };
+                table.meet(read)
+            }
+        })
+    }
 }
 
 /// The OS-renderable projection of the effective grant, produced by
@@ -357,6 +399,76 @@ mod rendered_tests {
                 ..FsLists::default()
             }),
             ..SandboxProjection::default()
+        }
+    }
+
+    #[cfg(seccomp)]
+    #[test]
+    fn meet_read_is_law_seven() {
+        use crate::authority::policy::Veto;
+        use crate::test_helper::{Tree, trace};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = Tree::lay(
+            tmp.path(),
+            [
+                "/bin/ok",
+                "/bin/denied",
+                "/bin/vetoed",
+                "/support/ok",
+                "/out",
+            ],
+        );
+        let bin = GrantPath::<Trace>::walk(GrantSpelling::from_surface(&tree.at("/bin"))).unwrap();
+        let deny = excluding(&tree.at("/bin/denied"));
+        let support = trace(tree.path("/support")).real().clone();
+        let fs = FsProjection::Restricted(FsLists {
+            read: vec![FsAllow::Prefix(bin.clone()), FsAllow::RunPlace(support)],
+            deny: vec![deny.clone()],
+            ..FsLists::default()
+        });
+        let deny = ExecDeny::Dir(deny);
+        let dir = KernelAllow::Dir(bin.real);
+        let veto = ExecDeny::Name(Veto::of("vetoed"));
+        let permits = |table: &KernelRules, path: &str| {
+            let at = trace(tree.path(path));
+            table
+                .evidence(Subject::Program(crate::path::Subject::Access(&at)))
+                .permits()
+        };
+        let scenarios = [
+            (
+                ExecProjection::Restricted(KernelRules::new([dir], [veto.clone()])),
+                false,
+                false,
+            ),
+            (ExecProjection::Unrestricted, true, true),
+            (
+                ExecProjection::Restricted(KernelRules::new([KernelAllow::Any], [veto.clone()])),
+                true,
+                true,
+            ),
+            (
+                ExecProjection::Restricted(KernelRules::new(
+                    [KernelAllow::Dir(Extent::Everywhere)],
+                    [veto.clone()],
+                )),
+                true,
+                true,
+            ),
+        ];
+        for (exec, reads_support, runs_vetoed) in scenarios {
+            assert_eq!(exec.meet_read(&FsProjection::Unrestricted), exec);
+            let ExecProjection::Restricted(table) = exec.meet_read(&fs) else {
+                panic!("the read region restricts execution");
+            };
+            assert!(permits(&table, "/bin/ok"));
+            assert!(!permits(&table, "/bin/denied"));
+            assert!(!permits(&table, "/out"));
+            assert_eq!(permits(&table, "/support/ok"), reads_support);
+            assert_eq!(permits(&table, "/bin/vetoed"), runs_vetoed);
+            assert!(table.denies().any(|d| *d == deny));
+            assert_eq!(table.denies().any(|d| *d == veto), !runs_vetoed);
         }
     }
 

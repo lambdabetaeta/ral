@@ -549,6 +549,77 @@ fn a_confined_payload_gets_its_grace_signal_not_the_monitors() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(seccomp)]
+#[test]
+fn a_kept_guest_launch_lands_on_its_own_group_and_its_program_hears_term() {
+    use crate::authority::sandbox::launch::{guest_trampolined, kernel_floor};
+    use crate::process::{Pgid, Placement, SessionScope, Signal, Spawned, StdioSpec};
+    use std::time::{Duration, Instant};
+
+    if let Err(why) = crate::process::group::pidfd::group_signalling() {
+        skip(kernel_floor(why));
+        return;
+    }
+    crate::authority::sandbox::reexec::pin_self();
+    let dir = tempfile::tempdir().unwrap();
+    let ready = dir.path().join("ready");
+    let marker = dir.path().join("term");
+    let (reader, writer) = crate::process::cloexec_pipe().unwrap();
+    let mut launch = guest_trampolined(
+        &unrestricted(),
+        &Image::of(&sh()),
+        &[
+            "-c".into(),
+            "trap 'printf GRACE > \"$2\"; kill -USR1 \"$$\"' TERM; : > \"$1\"; read -r line".into(),
+            "sh".into(),
+            ready.to_string_lossy(),
+            marker.to_string_lossy(),
+        ],
+        Ownership::Kept,
+    )
+    .expect("build guest launch");
+    launch.launch_mut().stdin(StdioSpec::from_owned(reader));
+    let scope = SessionScope::default().child();
+    let Spawned { child, group, .. } = launch
+        .spawn(Placement::Inherit, &scope)
+        .expect("spawn guest launch");
+    let pid = Pgid::of_child(child.id()).as_pid();
+    let pgid = rustix::process::getpgid(Some(pid));
+    let payload = group.wrapped_payload().filter(|_| pgid == Ok(pid));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let watch = child.into_watch(tx, std::convert::identity);
+    let timeout = Duration::from_secs(5);
+    let deadline = Instant::now() + timeout;
+    while !ready.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let outcome = if let Some(payload) = payload.filter(|_| ready.exists()) {
+        payload.signal(Signal::new(libc::SIGTERM));
+        rx.recv_timeout(timeout).ok()
+    } else {
+        None
+    };
+    drop(writer);
+    if outcome.is_none() {
+        if let Some(payload) = payload {
+            payload.kill();
+        }
+        watch.kill();
+    }
+    watch.reap().expect("reap guest launch");
+    assert_eq!(pgid, Ok(pid), "the trampoline leads its own group");
+    assert!(
+        payload.is_some(),
+        "a kept guest launch lands as Group::Wrapped"
+    );
+    assert!(ready.exists(), "the program installed its TERM handler");
+    assert_eq!(
+        std::fs::read_to_string(&marker).expect("the TERM handler ran"),
+        "GRACE"
+    );
+    assert_eq!(outcome, Some(signaled(libc::SIGUSR1)));
+}
+
 /// Group handoff guarantees that an abort can signal the group before waiting.
 #[test]
 fn a_confined_payloads_group_exists_when_its_spawn_returns() {
@@ -621,42 +692,6 @@ fn a_stray_writer_cannot_hide_a_supervisors_death() {
         signaled(libc::SIGKILL),
         "a stray copy of the report's writer never writes: bwrap's 137 is its supervisor's death"
     );
-}
-
-/// The PID set for a wrapped launch includes the payload and its group leader,
-/// but excludes the bwrap monitor.
-#[test]
-fn a_wrapped_launch_claims_its_program_and_not_the_monitor() {
-    use std::time::Duration;
-
-    if live_wrapper(&unrestricted()).is_none() {
-        return;
-    }
-    start_granted("exec sleep 30", |started, shell| {
-        let Some(pids) = &started.denial_pids else {
-            panic!("a launch under a grant is confined");
-        };
-        let crate::process::Group::Wrapped(payload) = &started.spawned.group else {
-            panic!("a kept launch lands on its payload's group");
-        };
-        let comm = |pid: &u32| std::fs::read_to_string(format!("/proc/{pid}/comm"));
-        let program = crate::test_helper::eventually(Duration::from_secs(5), || {
-            pids.iter()
-                .find(|pid| comm(pid).is_ok_and(|comm| comm.trim_end() == "sleep"))
-                .copied()
-        });
-        // Read while the program runs, so its group's leader is still its own.
-        let leader = program
-            .and_then(|pid| rustix::process::Pid::from_raw(pid.cast_signed()))
-            .and_then(|pid| rustix::process::getpgid(Some(pid)).ok())
-            .is_some_and(|leader| pids.contains(&leader.as_raw_pid().cast_unsigned()));
-        let monitor = pids.contains(&started.spawned.child.id());
-        payload.kill();
-        let _ = started.collect(std::time::Instant::now(), shell);
-        assert!(program.is_some(), "the running program is unclaimed");
-        assert!(leader, "the payload's leader is unclaimed");
-        assert!(!monitor, "bwrap's monitor is claimed");
-    });
 }
 
 fn signaled(signal: i32) -> crate::process::WaitOutcome {

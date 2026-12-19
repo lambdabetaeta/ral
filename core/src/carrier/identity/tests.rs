@@ -510,10 +510,8 @@ mod probe_tests {
             [granted().written()],
             "the ambient root states nothing"
         );
-        assert_eq!(
-            shown.withholds_gpu,
-            crate::authority::sandbox::WITHHOLDS_GPU
-        );
+        assert!(!shown.gpu_unheld);
+        assert!(!shown.exec_spawn_only);
     }
 
     #[test]

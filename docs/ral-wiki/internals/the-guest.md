@@ -1,7 +1,7 @@
 ---
-verified_at_commit: a31af0f9
-verified_at_date: 2026-12-18
-anchors: [Fleet, Serial, Request::Reap, Request::Halt, Cgroup::finish, SESSION_GRACE, REAP_PATIENCE, ENGINE_CGROUP, FROZEN_BUDGET, GuestJail, Domain::finish, session_cgroup]
+verified_at_commit: 9d8a10b1e
+verified_at_date: 2026-12-19
+anchors: [Fleet, Serial, Request::Reap, Request::Halt, Cgroup::finish, ENGINE_CGROUP, FROZEN_BUDGET, GuestJail, Domain::finish, enter_scope, landlock_scopes, guest_trampolined]
 ---
 
 # The guest: PID 1, sessions and the jail
@@ -12,7 +12,7 @@ anchors: [Fleet, Serial, Request::Reap, Request::Halt, Cgroup::finish, SESSION_G
 
 - `main` refuses to run unless it is PID 1, before any side effect; `assemble` then builds the root and `init::serve` supervises, in one process with no exec between.
 - Assembly loads kernel modules to a fixpoint, probes the rootfs and session disks as a pair (virtio-blk, else SCSI), formats the session disk with ext4, mounts the rootfs read-only as the lower layer of an overlay whose upper layer is the session disk, installs the engine and switches root.
-- `serve` blocks the signals it waits on before any thread exists, then in order: `/proc`, the kernel command line (`Boot::read`), the clock from the host's epoch, filesystems, scratch, cgroups, the read-only `/work`, the sysctls, the folder-request listener (`MOUNTS`), the init-request listener (`ports::INIT`), the control dial (`CONTROL`), the network, the factory listener (`FACTORY`), engine 0 (`Serial(0)`), and the `ral-engine-factory`, `ral-mounts` and `ral-init` threads.
+- `serve` blocks the signals it waits on before any thread exists, then in order: `/proc`, the kernel command line (`Boot::read`), the clock from the host's epoch, filesystems, scratch, cgroups, the read-only `/work`, the sysctls, the Landlock ABI check, the folder-request listener (`MOUNTS`), the init-request listener (`ports::INIT`), the control dial (`CONTROL`), the network, the factory listener (`FACTORY`), engine 0 (`Serial(0)`), and the `ral-engine-factory`, `ral-mounts` and `ral-init` threads.
 - `ral-guest` supervises perpetually (`attend`): engine 0 is enlisted like any other session before the accept threads start, and its exit buries `session-0` without halting PID 1 ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]). The machine powers off only on an explicit one-way `Request::Halt` on `ports::INIT`, a stop signal (such as net-wire loss calling `reap::fail`), or a terminal `InDoubt` maintenance fault. Every listener (`FACTORY`, `MOUNTS`, `INIT`) admits only the host (`accept_from_host`), and its thread parks once its loop ends, so the port stays bound until power-off and no guest process can claim it.
 
 ## The cgroup tree
@@ -36,11 +36,12 @@ One engine is one session ([[decisions/261212_a-commands-remnants-belong-to-its-
 
 ## The jail
 
-Every command an engine launches is jailed. The guest has no per-grant kernel projection: user namespaces are off and bwrap cannot nest, so the grant is judged in process ([[internals/capability-enforcement|capability-enforcement]]).
+**Every command enters the jail; a projected command enters a further kernel layer below it.** The jail does not create per-grant mounts ([[internals/capability-enforcement|capability-enforcement]]).
 
 - **A budgeted leaf.** `Session::admit` makes `exec-<k>` with `mkdirat` on the held session directory, and `JailLimits` writes `memory.max` (6 GiB), `pids.max` (1024) and `cpu.max` (400%) into it. The budget is per command; the `detached` leaf carries one budget for all survivors together. A budget that cannot be written abandons the leaf and refuses the launch: no command runs uncapped.
-- **Entry, in the child before exec.** Join the leaf's `cgroup.procs`; under ``net: `offline`` unshare the network namespace and raise loopback; drop supplementary groups; set gid then uid to `GUEST_ID`; set `NO_NEW_PRIVS`; mark descriptors; install the seccomp deny-set. Each step has a named failure that refuses the launch.
-- **Kernel settings, fatal if absent.** `user.max_user_namespaces` is 0 and `kernel.yama.ptrace_scope` is 3 before any engine runs, so no command may attach to another or read its memory although all share one uid. One command can still signal another and read its world-readable `/proc` entries.
+- **Entry, in the child before exec.** Join the leaf's `cgroup.procs`; under ``net: `offline`` unshare the network namespace and raise loopback; drop supplementary groups; set gid then uid to `GUEST_ID`; set `NO_NEW_PRIVS`; enter a Landlock domain scoped to signals and abstract Unix sockets; mark inherited descriptors close-on-exec if starting the program directly; install seccomp. Each failed step refuses the launch. Signals and abstract Unix sockets cannot reach outside the command's domain. The jail handles only `REFER` and grants it on `/` so that Landlock does not deny ordinary cross-directory rename or hard link.
+- **A projection is entered by the trampoline.** The jail leaves descriptor handling to this launcher. It enters the kernel exec layer, which meets the exec and read regions, and sweeps inherited descriptors before starting the program ([[internals/confined-launch|confined-launch]]). If that layer handles filesystem rights, it grants `REFER` independently of the jail ([[decisions/260906_landlock-exec-layer|Landlock exec layer]]).
+- **Kernel settings, fatal if absent.** The guest refuses to boot without Landlock ABI 6 or later. Before any engine runs, `user.max_user_namespaces` is 0 and `kernel.yama.ptrace_scope` is 3, so commands sharing a uid cannot attach to one another or read one another's memory. Other accessible `/proc` entries remain visible.
 - **A closed environment.** An engine gets only `HOME`, `PATH`, `TMPDIR`, `LANG`, `TERM=dumb`, and the proxy variables when the machine has a network ([[design/egress|egress]]). A command's file perimeter is the machine's mounts and Unix modes; its destination gate is the host's.
 
 ## What outlives a command

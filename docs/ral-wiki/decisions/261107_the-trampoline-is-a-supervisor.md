@@ -1,13 +1,13 @@
 ---
 status: active
-verified_at_commit: e7f8f874
+verified_at_commit: 9d8a10b1e
 verified_at_date: 2026-12-19
-anchors: [Confined, supervise, start_file, start_tool, tool_child, begin, SetupStatus, Unbegun, outlive_group_signals, die_with, StartupReporter, ExitReporter, ReportReader, serve_warrant]
+anchors: [Confined, supervise, start_file, start_tool, SetupStatus, outlive_group_signals, die_with, StartupReporter, ExitReporter, ReportReader, serve_warrant, WrappedLaunch::jailed]
 ---
 
 # The trampoline is a supervisor
 
-**On Linux the `ral --warrant` trampoline, inside the bwrap envelope, spawns the program as its child, waits for it and reports its exact wait status; on macOS it becomes the program.** A confined program's reported ending is therefore what happened to it on both platforms, and a confined program that cannot start is `not-found` or `not-runnable`, as an unconfined one is, never `exited 127` or `exited 126`.
+**On Linux the trampoline supervises the program and reports its exact wait status, inside bwrap on a host or under the jail in a guest; on macOS it becomes the program.** A confined program's reported ending is therefore what happened to it on both platforms, and a confined program that cannot start is `not-found` or `not-runnable`, as an unconfined one is, never `exited 127` or `exited 126`.
 
 ## Context
 
@@ -30,10 +30,10 @@ anchors: [Confined, supervise, start_file, start_tool, tool_child, begin, SetupS
 
 ## Consequences
 
-- One more process per confined command on Linux: a single-threaded supervisor beside the program, in the envelope's session.
-- A supervisor killed by a signal leaves no word, which the parent reads as the death it was (`128 + n` with no record); the program, set to die with its supervisor, goes with it. A kept launch ties the supervisor to ral through bwrap's `--die-with-parent`; a surrendered one deliberately does not.
+- One supervisor per projected command on Linux. On a host it is in the envelope's session. In a guest it leads a fresh process group and hands it over when ral keeps the launch.
+- If the supervisor dies without reporting, the parent reads its death from the wait status, unfolding bwrap's `128 + n` on a host. The program is set to die with its supervisor. A kept bwrap launch ties the supervisor to ral through the wrapper's parent-death rule; a surrendered one does not.
 - A supervisor is a place a program can stop. A program that stops itself can stop its supervisor before it says `started`, so the parent's wait for that word is a cancellable one ([[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]]).
 
 ## Where
 
-`core/src/authority/sandbox/warrant/trampoline.rs` (`serve_warrant`, `Confined::run`, `start_file`, `start_tool`, `supervise`, `tool_child`, `begin`, `outlive_group_signals`, `die_with`), `core/src/process/report.rs` (`ReportReader`, `StartupReporter`, `ExitReporter`, `Record`), `core/src/process/fork.rs` (`fork`, `reap`), `core/src/process/child.rs` (`ChildHandle::into_watch`). The narrative is [[internals/an-external-end-to-end|an-external-end-to-end]] and [[internals/confined-launch|confined-launch]].
+`core/src/authority/sandbox/warrant/trampoline.rs` (`serve_warrant`, `Confined::run`, `start_file`, `start_tool`, `supervise`, `tool_child`, `begin`, `outlive_group_signals`, `die_with`), `core/src/process/launch/wrapper.rs` (`WrappedLaunch::jailed`), `core/src/process/report.rs` (`ReportReader`, `StartupReporter`, `ExitReporter`, `Record`), `core/src/process/fork.rs` (`fork`, `reap`), `core/src/process/child.rs` (`ChildHandle::into_watch`). The narrative is [[internals/an-external-end-to-end|an-external-end-to-end]] and [[internals/confined-launch|confined-launch]].

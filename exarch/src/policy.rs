@@ -596,7 +596,8 @@ mod tests {
             )),
             &Grants {
                 layers: grants.layers.into_iter().map(pinnable).collect(),
-                withholds_gpu: true,
+                gpu_unheld: false,
+                exec_spawn_only: false,
             },
         );
     }
