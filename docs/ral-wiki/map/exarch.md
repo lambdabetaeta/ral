@@ -1,5 +1,5 @@
 ---
-generated_at_commit: bb71ca623
+generated_at_commit: b1339c083
 generated_at_date: 2026-12-19
 covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/app/, exarch/src/boot.rs, exarch/src/clock.rs, exarch/src/config.rs, exarch/src/failure.rs, exarch/src/failure/, exarch/src/latch.rs, exarch/src/signals.rs, exarch/src/site.rs, exarch/src/net_policy.rs, exarch/src/net_policy/, exarch/src/port.rs, exarch/src/port/, exarch/src/prompt.rs, exarch/src/prompt/, exarch/src/vm.rs, exarch/src/test_helper.rs, exarch/data/system.md, exarch/data/ral.md, exarch/data/context.md, exarch/data/tasks.md, exarch/data/surface.md, exarch/data/grant-legend.md, exarch/data/edit-hash.md, exarch/data/edit-replace.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/skills/, exarch-gui/]
 ---

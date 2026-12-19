@@ -163,10 +163,10 @@ Giving up mutable accumulators buys local reasoning and safe concurrency:
 a `spawn` receives an isolated copy of the captured environment, with no
 shared cell on which parent and worker can race.
 
-The working directory, environment overlays, handlers, and capability
-restrictions follow the call instead. `within` and `grant` push dynamic frames
-for the extent of a body, so a function written elsewhere still obeys the
-directory, environment, interpretations, and authority of its caller.
+The working directory, environment overlays, and capability restrictions
+follow the call instead. `within` and `grant` scope this context for a body's
+extent. Command lookup also starts with the caller's handlers, but a selected
+arm runs with fewer of them, as described below.
 
 The braces show where a context begins; dynamic reach ensures that a callee
 cannot escape it merely because it was defined outside.
@@ -241,17 +241,18 @@ context uses stack frames where later re-exposure is actually needed.
 **A handler supplies another interpretation for an open operation.**
 
 `within [handlers: [:, git: H], handler: K] { body }` installs interpretations for
-the dynamic extent of `body`. Resolution is env-first, so a lexical binding, a
-native, or a prelude function retains its ordinary meaning at a bare head even
-where a handler of the same name is installed; only a bare name which reaches
-the open command interface is handled. `^name` is the binary: like a path
-head, it skips the handler stack entirely.
+the dynamic extent of `body`. Value lookup comes first: a lexical binding,
+a native, or a prelude function wins over a handler of the same name. A caret or path head skips the handler
+stack entirely.
 
 Handlers in `ral` are deliberately restricted:
 
 - *deep*: the handler remains installed for later operations in the body;
-- *self-masking*: while the handler runs, its own frame is absent, so forwarding
-  the same name reaches an outer handler or the operating system;
+- *innermost-first*: the nearest frame that handles the name wins, using its
+  named arm before its catch-all; a catch-all skips base commands;
+- *self-masking*: an arm sees only the frames outside its own and the frames
+  it installs. A handler installed nearer the call cannot intercept commands
+  in the arm;
 - *tail-resumptive*: the returned value replaces the operation and the body
   resumes once, without a first-class `resume`.
 
@@ -263,6 +264,13 @@ within [handlers: [:, git: { |args| git ...$args }]] {
 }
 ```
 
+This matches the scoping of handler clauses in Plotkin and Pretnar: the
+nearest handler interprets the operation, and operations in its clause go
+outward. The restriction is on handler lookup alone. The arm still uses the
+call site's directory, environment, grants, redirects, captures and audit
+trail. A wrapper forwards text arguments as it receives them, so a relative
+path must have the same meaning in the arm as at the call site.
+
 The calling convention comes from the boundary being interpreted. A per-name
 handler is a unary function receiving the whole argv as one `List String`; the
 catch-all is a binary function receiving the name and that list. The element
@@ -272,12 +280,10 @@ expected typed arguments could not be put in that command's place. Every
 argument is therefore rendered on the way in, and an arm reads `'1'` where the
 call site wrote `1`.
 
-Ordinary functions still have the parameter list declared by their lambda. There
-is no variadic exception in the value calculus: variable shell arity is packed
-into one value, and only the interpreted boundary has an argv — a handler, the
-host's base interpretation of a command-shaped name, and the operating system
-share one convention, differing in what they do with it rather than in what
-they receive.
+Ordinary functions still have the parameter list declared by their lambda.
+There is no variadic exception in the value calculus: command dispatch packs
+variable arity into an argument list. Base commands consume the original
+values; handler arms and external commands receive rendered strings.
 
 Arity is the handler's type, not its spelling, and every handler is checked
 statically: in `within` and the rc where it is written, and in a plugin's

@@ -742,10 +742,13 @@ or bound elsewhere:
     let h = [:, curl: { |args| echo #'{"status": "ok"}'# }]
     within [handlers: $h] { curl https://example.test/status }
 
-Handlers are deep, so functions called by the body see them too.
+Functions called by the body see its handlers too. A bare name with no value
+binding tries handler frames from inner to outer. Each frame tries its named
+arm, then its catch-all (`handler: { |name args| … }`), except that catch-alls
+skip base commands such as `echo`.
 
-Handlers are self-masking. They may call the same command to forward it without
-recursing:
+An arm hides its own frame and every frame nearer the call. It can call the
+same command to forward it without re-entering itself:
 
     within [handlers: [:, git: { |args|
         echo "+ git !{intercalate ' ' $args}"
@@ -754,9 +757,10 @@ recursing:
         git status --short
     }
 
-A catch-all `handler:` receives `|name args|`. Bindings are lexical, but
-directory, environment, handlers, and capabilities follow the call site for
-the whole block.
+An arm can still use older handler frames or install its own. The caller's
+directory, environment, grants, redirects, captures and audit trail stay in
+effect. If the caller changes directory before calling `git`, the forwarded
+command runs there, not where the handler was installed.
 
 ## 11  Capabilities
 

@@ -1,19 +1,16 @@
 # Algebraic effects and handlers
 
-**ral's handlers are the deep, self-masking, tail-resumptive fragment of algebraic-effect handlers over [[design/exec|exec]]: resumption is implicit and exactly-once, so no continuation is ever reified.**
+**The nearest matching handler interprets an [[design/exec|exec]] operation; its arm masks the caller's inner frames and resumes implicitly by returning.**
 
-`within [handlers: [:, name: $arm], handler: $fallback] { body }` pushes a handler frame for the body's dynamic extent; a host installs persistent frames from the rc. A handler reinterprets a command name at a bare head only: a lexical binding wins, and `^name` or a path head reaches the program directly ([[design/name-resolution|name-resolution]]). Each arm stands in for a command, so it receives the argument list and its result is the command's output ([[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]]). Installation and lookup are in [[internals/handler-dispatch|handler-dispatch]]; the formal rules are `docs/SPEC.md` §9.
+`within [handlers: [:, name: $arm], handler: $fallback] { body }` installs a handler frame for the body's dynamic extent. Only unbound bare heads can reach an arm ([[design/name-resolution|name-resolution]]). The arm stands in for a command ([[invariants/a-handler-arm-has-its-positions-type|arm type]]); the dispatch is [[internals/handler-dispatch|handler-dispatch]] and the formal rules are `docs/SPEC.md` §9.
 
-## Three axes
+## Three restrictions
 
-The semantics is fixed on each axis; the language has no shallow, non-masking or resuming variant.
+A frame's scope follows the algebraic handler equation: the nearest matching frame interprets the operation, and the arm runs outside that frame ([[related/handlers-of-algebraic-effects|handlers-of-algebraic-effects]]).
 
-- **Deep.** A frame persists across the body's whole extent, so every operation the body performs reaches it, not only the first. The handler stack is part of the dynamic context and is not consumed at first use.
-- **Self-masking.** While an arm runs, its own frame is lifted from the stack: a same-name call inside the arm reaches the next outer handler or the program, never itself ([[invariants/a-handler-never-reaches-itself|a-handler-never-reaches-itself]]). Wrap-and-forward, `within [handlers: [:, git: { |args| my-git ...$args }]] { … }`, terminates for that reason.
-  - Only the matched frame is lifted; nearer frames stay visible.
-  - A named arm is found before any catch-all whatever their depth, so an outer named arm wins over a nearer catch-all, and that catch-all remains available while the named arm runs.
-  - Self-masking is capability-set subtraction ([[related/system-c|system-c]]).
-- **Tail-resumptive.** An arm receives the argument list (and, for the catch-all, the name) and completes as a command, forwards to an outer handler by calling the same name, or fails. Its value replaces the intercepted operation's result and the body continues: that substitution is the resumption. There is no first-class `resume`.
+- **Deep.** The continuation runs under the caller's handler stack, so the matched frame is available for later operations in the body.
+- **Self-masking.** The arm's own frame and the frames nearer the call are hidden. An arm can add frames of its own, but the caller's nearer frames cannot intercept its commands. An arm can forward `git` with `git ...$args` without reaching itself ([[invariants/a-handler-never-reaches-itself|a-handler-never-reaches-itself]]). The caller's ambient state remains in force so forwarded text arguments, including relative paths, retain their meaning ([[design/scoping|scoping]]).
+- **Tail-resumptive.** An arm's return supplies the intercepted operation's result and the body continues once. There is no first-class `resume`.
 
 ## Why no continuation is reified
 

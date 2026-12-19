@@ -1,12 +1,12 @@
 ---
-generated_at_commit: 3c7f7ba7b
+generated_at_commit: b1339c083
 generated_at_date: 2026-12-19
 covers_paths: [ral/src/main.rs, ral/src/bridge.rs, ral/src/login.rs, core/src/host/login_env.rs, core/src/role.rs, core/src/invocation.rs, ral/src/startup.rs, ral/src/cli.rs, ral/src/batch.rs, ral/src/engine.rs, ral/src/protocol/boot.rs, ral/src/platform.rs, ral/build.rs]
 ---
 
 # Map: repl / startup
 
-**`startup.rs` classifies the process, `cli.rs` makes a `Mode`, `main.rs` dispatches it, and `batch.rs` runs scripts through an engine booted from `engine.rs`'s installers that it speaks to only through the [[design/engine-protocol|engine protocol]].**
+**`startup.rs` classifies the process, `cli.rs` makes a `Mode`, `main.rs` dispatches it, and `batch.rs` runs scripts through the [[design/engine-protocol|engine protocol]] against an engine booted from a definition in `engine.rs`.**
 
 - `main.rs` — `refuse_setuid`, then the POSIX bridge, then `startup::identify`; the `Mode` it returns is run as the REPL (`repl::run_interactive`) or as a batch (`batch::run_file`, `run_stdin`, `run_source`). A login interactive shell adopts the POSIX profile environment first, before any thread exists.
 - `bridge.rs` — `ral` invoked as `ral-sh` (`docs/SPEC.md` §16.7), consulted before argv is read as text.

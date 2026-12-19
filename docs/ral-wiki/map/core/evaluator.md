@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 3c7f7ba7b
+generated_at_commit: b1339c083
 generated_at_date: 2026-12-19
 covers_paths: [core/src/shell/evaluator.rs, core/src/shell/evaluator/]
 ---
@@ -15,8 +15,9 @@ covers_paths: [core/src/shell/evaluator.rs, core/src/shell/evaluator/]
   - `evaluate` runs ⟨M, ρ | ε⟩; `apply` is `enter` on an empty stack, so a host supplies every argument; both are `pub(crate)`.
   - `spawn`, beside `evaluate`, is the `CompKind::Spawn` arm: it refuses an untitled `spawn` under `TitlePolicy::Required` and hands `shell::concurrency::spawn_child` the body `evaluate` runs ([[map/core/shell-state|shell-state]], [[internals/workers|workers]]).
   - `shell/exec/` pipeline stages re-enter the machine through `machine::evaluate`, handed in as the `StageEval` ([[map/core/exec|exec]]).
-  - `NESTED_MACHINE_LIMIT` (24) bounds nested machines on one host stack (`fold-lines` callbacks, host re-entry and `use`). Recursion through [[map/core/prelude|prelude]] list combinators uses the ordinary frame stack, capped by `session.stack_limit` before any effect is installed.
-  - `Frame` holds the continuation forms (`To`, `Seq`, `Arg`, `CallSite`) and the frames of the scoped forms (`Capture`, `Redirect`, `Try`, `Acquire`, `Guard`, `Cleanup`, `Unmask`, `Within`, `Grant`, `Audit`, `Gather`); `use` runs its linked module through `shell::load::run_module`; `Exec` resolves its head to a binding, handler, argv builtin or external program ([[internals/handler-dispatch|handler-dispatch]]).
+  - `NESTED_MACHINE_LIMIT` (24) bounds nested machines on one host stack (`fold-lines` callbacks, host re-entry and `use`). Recursion through [[map/core/prelude|prelude]] list combinators uses the ordinary frame stack, capped by `session.stack_limit`.
+  - `Frame` holds the continuation forms (`To`, `Seq`, `Arg`, `CallSite`) and the frames of the scoped forms (`Capture`, `Redirect`, `Try`, `Acquire`, `Guard`, `Cleanup`, `Unmask`, `Within`, `Grant`, `Audit`, `Gather`); `Frame::abandon` applies undo.
+  - `Stack::dispatch_exec` resolves commands and prepares handler entry; `Frame::Unmask` holds the hidden handler suffix ([[internals/handler-dispatch|handler-dispatch]]). `use` runs its linked module through `shell::load::run_module`.
 - `evaluator/expr.rs` — `eval_prim` interprets every `Prim` on values; `field`, `position` and `lookup` read `Key::{Label, Position, Data}`.
 - `evaluator/assemble.rs` — `eval_list` (direct `cons` on `[head, ...$tail]`, `snoc`/`concat`), `eval_update` (`MapRef::insert_many`), `eval_map` (left-to-right operand evaluation, first spread wins, explicit beats spreads).
 - `evaluator/pattern.rs` — `destructure` stages every binding of a `Pattern` before `bind` installs any.

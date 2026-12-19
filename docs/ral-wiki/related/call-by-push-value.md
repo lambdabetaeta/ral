@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 403ba93c
-verified_at_date: 2026-12-17
+verified_at_commit: b1339c083
+verified_at_date: 2026-12-19
 against: [design/cbpv, design/capture, design/pipelines]
 ---
 
@@ -13,11 +13,11 @@ against: [design/cbpv, design/capture, design/pipelines]
 - **The two sorts are two sigils.** `$name` dereferences a value and never forces; a bare head forces. The thunk `{M}` is `U`, a command returning `A` is an `F`, and a block is `U(A → B)`.
 - **Sequencing is `to`.** `let` over a command is `M to x. N`. Because the computation runs before its result is bound, what a `let` generalises is a value, and no value restriction is needed ([[design/types|types]]).
 - **The subsumption is live.** Eager application is the call-by-value image; passing a thunk `{M}` is a call-by-name call site. Neither discipline is baked in.
-- **Evaluation is the CK reading of the calculus**, with an environment on each frame ([[internals/evaluator-machine|evaluator-machine]]).
+- **Evaluation is the stack-machine reading of the calculus**, with an explicit lexical environment in each CEK configuration ([[internals/evaluator-machine|evaluator-machine]]).
 
 ## Divergences
 
-- **`F` carries a producer grade.** `F^p A` produces a value; `F^w Unit` is a command and produces output. Grades unify like type variables and the adjunction is unchanged. Its coercion, `cap : F^w Unit ⇝ F^p String`, is inserted only where a binding receives a command ([[design/capture|capture]]); a binding that receives a function suspends it instead, so `to` takes only producers ([[internals/type-inference|type-inference]]).
+- **`F` carries a producer grade.** `F^p A` produces a value; `F^w Unit` is a command and produces output. Grades unify like type variables and the adjunction is unchanged. Its coercion, `cap : F^w Unit ⇝ F^p String`, is inserted only where a binding receives a command ([[design/capture|capture]]); a function-typed right-hand side instead suspends its function tail at the binding, so `to` takes only producers ([[internals/type-inference|type-inference]]).
 - **The pipe is outside the calculus.** CBPV composes computations by sequencing and application only. `|` is an added combinator whose static rule says only that a stage feeds the next by writing; its content, connecting stdout to stdin, is operational ([[design/pipelines|pipelines]]). It is where ral is a shell rather than a λ-calculus.
 - **No computation products.** Computation types are `F A` and `A → C`; Levy's `Πᵢ Bᵢ` is absent, and a record of thunks, a value product of `U`s, serves in its place.
 - **The effect interface is fixed.** Levy's calculus is effect-agnostic; ral pins one operation signature, external-command execution ([[design/exec|exec]]), the Plotkin–Power layer over CBPV ([[related/handlers-of-algebraic-effects|handlers-of-algebraic-effects]]).

@@ -42,12 +42,12 @@ Six layers, each with a different relationship to staleness:
 - [[design/records-and-maps|records-and-maps]] — A written key is a name and a computed key is data: records type labels, maps type data, and the two never unify.
 - [[design/codecs|codecs]] — A program crosses between bytes and values only by naming a codec: a decoder reads to EOF and returns data, an encoder writes, and line readers share one rule.
 - [[design/capture|capture]] — Only a binding turns a command's output into a value, and it decides once, from the right-hand side's inferred head, reading left to right.
-- [[design/name-resolution|name-resolution]] — A bare command head resolves to its lexical binding, else its handler, else a PATH program; `^name` and a path head (`./tool`, `/usr/bin/tool`) always reach the external.
+- [[design/name-resolution|name-resolution]] — A bare head tries bindings, handlers and programs in order; caret and path heads go straight to program lookup.
 - [[design/modules|modules]] — `use` links a module as a closed unit at check time, re-read at every check and run under the prelude alone; cycles and excessive depth are refused.
 - [[design/builtins|builtins]] — A name is a builtin exactly when the value language cannot express it; its manifest row binds its declared type to its body.
-- [[design/scoping|scoping]] — Data is scoped lexically and ambient authority (cwd, environment, grants, handlers) dynamically, each dynamic frame nesting by its own algebra.
+- [[design/scoping|scoping]] — Bindings are lexical and ambient state is dynamic; an arm retains the caller's state but runs under an outer prefix of its handler stack.
 - [[design/failure|failure]] — Failure propagates until `?`, `try` or `guard` handles it; truth is an inert `Bool` that only `if` reads; the two never cross.
-- [[design/effects-handlers|effects-handlers]] — ral's handlers are the deep, self-masking, tail-resumptive fragment of algebraic-effect handlers over exec: resumption is implicit and exactly-once, so no continuation is ever reified.
+- [[design/effects-handlers|effects-handlers]] — The nearest matching handler interprets an exec operation; its arm masks the caller's inner frames and resumes implicitly by returning.
 
 ### Execution
 
@@ -92,7 +92,7 @@ Six layers, each with a different relationship to staleness:
 - [[internals/compilation-ladder|compilation-ladder]] — Source descends text, tokens, flat AST, CBPV IR, checked IR; the parser classifies heads, the elaborator alone desugars and links, the checker alone inserts captures and suspensions.
 - [[internals/type-inference|type-inference]] — Inference is one syntax-directed pass of Algorithm J over a ranked union-find graph that builds checked IR directly; only closed graphs leave the unit.
 - [[internals/evaluator-machine|evaluator-machine]] — The evaluator is a CEK machine over checked CBPV: a configuration ⟨M, ρ | K⟩ delivers every value and failure to K at once, while shell effects act on the caller's live state.
-- [[internals/handler-dispatch|handler-dispatch]] — A bare head not bound in the environment is searched innermost-first through handlers, then argv builtins, then catch-alls; the matched frame is lifted off for its body.
+- [[internals/handler-dispatch|handler-dispatch]] — Dispatch searches handler frames innermost-first, then hides the suffix from the matched frame through the innermost until the arm exits.
 - [[internals/a-run-end-to-end|a-run-end-to-end]] — Every host runs a program the same way: enter the shell, compile under the run's wall, evaluate in a frame of mooring and loaned streams, report one ending.
 
 ### Processes and cancellation
@@ -143,7 +143,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-failed-equation-leaves-the-graph-clean|a-failed-equation-leaves-the-graph-clean]] — A unification that fails rolls back every slot write, so the type graph is exactly as before the equation.
 - [[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]] — Every name with a first-class `$name` form takes a fixed number of value arguments: no variadic application and no defaulted parameter.
 - [[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]] — A per-name handler arm is checked as `[String] → Command` and a catch-all as `String → [String] → Command`, by position, never by the value's shape.
-- [[invariants/a-handler-never-reaches-itself|a-handler-never-reaches-itself]] — For its body's extent a matched handler frame is lifted off the stack, so a same-name call inside it reaches the next outer handler or the OS.
+- [[invariants/a-handler-never-reaches-itself|a-handler-never-reaches-itself]] — A handler arm cannot reach its own frame or any frame nearer the call site.
 - [[invariants/a-module-is-a-closed-unit|a-module-is-a-closed-unit]] — A `use`d module is linked afresh at every check and checked and run under the prelude alone, never seeing session or importer bindings.
 - [[invariants/a-primitive-takes-only-values|a-primitive-takes-only-values]] — Every checked-IR form is control, a primitive or shell, and a primitive takes only values: it looks up no command and runs no computation.
 - [[invariants/a-record-spread-adds-no-field|a-record-spread-adds-no-field]] — A record literal has at most one spread, written first, and it may replace its base's fields but never add one.
@@ -447,7 +447,7 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 ### repl (`ral`)
 
 - [[map/repl|repl]] — `ral/` is the `ral` binary: argv dispatch into an engine it boots in process and speaks to only through the engine protocol, driving one of two front-ends; its layers are `protocol`, `engine` and the front-ends.
-- [[map/repl/startup|repl/startup]] — `startup.rs` classifies the process, `cli.rs` makes a `Mode`, `main.rs` dispatches it, and `batch.rs` runs scripts through an engine booted from `engine.rs`'s installers.
+- [[map/repl/startup|repl/startup]] — Startup classifies the process, parses and dispatches a `Mode`; batch runs scripts over the engine protocol using a definition in `engine.rs`.
 - [[map/repl/loop|repl/loop]] — The REPL holds no `Shell`: a `Session` boots an in-process transport, dispatches the boot hook, and every line, prompt and hook is one dispatch through `ReplHost`.
 - [[map/repl/frontend|repl/frontend]] — `Frontend::read` is the one seam between the session and the line editor; `minimal.rs` and `rustyline.rs` implement it, and `completion.rs` is the frontend-neutral completer.
 - [[map/repl/plugins|repl/plugins]] — A plugin is a module exporting `plugin`, a function from options to manifest; hooks live engine-side, editor state and key routing host-side, and the manifest crosses in `` `repl-plugin ``.

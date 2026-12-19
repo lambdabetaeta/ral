@@ -149,7 +149,7 @@ enum Frame {
     },
     Redirect(Box<RedirectState>),
     Unmask {
-        frame: Box<(FrameHandle, HandlerFrame)>,
+        hidden: Vec<(FrameHandle, HandlerFrame)>,
     },
     Try {
         handler: Value,
@@ -913,8 +913,8 @@ impl<'m> Stack<'m> {
             Resolution::Handler(HandlerLookup::Frame(entry, depth)) => {
                 self.push_redirect(&redirs, span, shell)?;
                 let slot = self.reserve(shell)?;
-                let frame = Box::new(shell.dynamic_env.handlers.strip_matched(depth));
-                slot.push(Frame::Unmask { frame });
+                let hidden = shell.dynamic_env.handlers.strip_matched(depth);
+                slot.push(Frame::Unmask { hidden });
                 let args = render_handler_args(&entry.name, entry.arity, &argv);
                 ControlFlow::Continue((target(&entry.thunk)?, args))
             }
@@ -1138,7 +1138,7 @@ impl Frame {
             Self::CallSite(prev) => shell.local.audit.restore_site(*prev),
             Self::Capture { prev, .. } => shell.io.stdout = prev,
             Self::Redirect(state) => state.abandon(shell),
-            Self::Unmask { frame } => shell.dynamic_env.handlers.restore_matched(*frame),
+            Self::Unmask { hidden } => shell.dynamic_env.handlers.restore_matched(hidden),
             Self::Audit { scope, .. } => drop(shell.local.audit.close(scope)),
             Self::Within(undo) => undo.apply(shell),
             Self::Grant(at) => shell.dynamic_env.grants.remove(at),
@@ -1996,6 +1996,44 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(shell.local.audit.call_site(), &before);
         assert_eq!(shell.local.machine_depth, 0);
+    }
+
+    #[test]
+    fn panic_restores_the_matched_handler_suffix() {
+        let mut shell = new_shell();
+        let panicking = BuiltinEntry::new(
+            Cow::Borrowed("handler-panic"),
+            crate::typecheck::builtins::scheme::diverges,
+            "test-only panic",
+            crate::builtin::BuiltinBody::Static(|_, _, shell| {
+                assert!(!shell.has_handler("older-arm"));
+                assert!(!shell.has_handler("newer-arm"));
+                panic!("handler panic probe")
+            }),
+        );
+        let scheme = Arc::clone(panicking.decl.scheme());
+        shell.set_var(
+            "handler-panic".into(),
+            Value::builtin(Arc::new(panicking)),
+            scheme,
+        );
+        let older = run_source("return { |args| handler-panic }", &mut shell).unwrap();
+        shell.install_handler("older-arm".into(), older).unwrap();
+        let newer = run_source("return { |args| echo newer }", &mut shell).unwrap();
+        shell.install_handler("newer-arm".into(), newer).unwrap();
+
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_source("older-arm", &mut shell)
+        }))
+        .expect_err("the older arm panics");
+        assert_eq!(
+            payload.downcast_ref::<&str>().copied(),
+            Some("handler panic probe")
+        );
+        assert_eq!(
+            shell.handler_names().collect::<Vec<_>>(),
+            ["newer-arm", "older-arm"]
+        );
     }
 
     /// The stack cap: its error text, and a refused push leaves

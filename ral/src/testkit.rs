@@ -5,7 +5,9 @@ use crate::repl::{ReplHost, line_run};
 use ral_core::Value;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::IdentityTransport;
-use ral_core::shell::runtime::HookEvent;
+use ral_core::protocol::{Ending, Program, Ran, Report, Run};
+use ral_core::shell::runtime::{DefaultPolicy, HookEvent, HookName, HookSig};
+use ral_core::source::SourceOrigin;
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
@@ -115,6 +117,43 @@ pub(crate) mod in_temp {
     }
 }
 
+/// Dispatch a native directly, as session boot does, without a machine around it.
+pub(crate) fn dispatch_native_hook(
+    host: &Arc<ReplHost>,
+    runtime: ral_core::Runtime,
+    entry: impl FnOnce(&mut ral_core::Shell) -> BuiltinEntry + 'static,
+) -> IdentityTransport {
+    let name = HookName::session(TEST_TAG);
+    let engine = in_temp::engine(runtime, {
+        let name = name.clone();
+        move |shell| {
+            let value = Value::builtin(Arc::new(entry(shell)));
+            shell
+                .register_hook(name, value, HookSig::Block, DefaultPolicy::denied())
+                .expect("register test hook");
+        }
+    });
+    let run = Run::foreground(
+        Program::Hook {
+            name,
+            args: Vec::new(),
+        },
+        SourceOrigin::named("<test hook>"),
+    );
+    let (report, _) = host.dispatch(&engine, run, None);
+    assert!(
+        matches!(
+            report,
+            Ok(Report::Ran(Ran {
+                ending: Ending::Ok(_),
+                ..
+            }))
+        ),
+        "native hook did not settle successfully: {report:?}"
+    );
+    engine
+}
+
 // ── The plugin bench ─────────────────────────────────────────────────────
 // An engine with a `record` sink, booted from an rc as the boot builtin
 // sources one, so every hook is held by the rc's type.
@@ -158,10 +197,9 @@ pub(crate) fn booted(rc: &str) -> (IdentityTransport, Arc<ReplHost>, Arc<Mutex<V
     );
     let mut runtime = prelude_runtime();
     runtime.install_builtins(ED_BUILTINS);
-    runtime.install_captured_builtins(&vec![sink_builtin(sink.clone()), source].into());
-    let t = in_temp::engine(runtime, |_| {});
+    runtime.install_captured_builtins(&vec![sink_builtin(sink.clone())].into());
     let host = ReplHost::new(Arc::default());
-    let _ = host.dispatch(&t, line_run("_source-rc"), None);
+    let t = dispatch_native_hook(&host, runtime, |_| source);
     (t, host, sink)
 }
 

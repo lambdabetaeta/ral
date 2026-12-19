@@ -1,9 +1,9 @@
 # Lexical scoping for data, dynamic scoping for authority
 
-**Data is scoped lexically and ambient authority (cwd, environment, grants, handlers) dynamically, each dynamic frame nesting by its own algebra.**
+**Bindings are lexical and ambient state is dynamic; a handler arm retains the caller's ambient state but runs under an outer prefix of its handler stack.**
 
 - **Data is lexical.** `let` bindings capture at definition and are immutable, so `let x = 1; { let x = 2 }; echo $x` prints `1`, and a closure observes the bindings in force where it was written. A closure keeps only the names its body mentions ([[invariants/a-closure-keeps-only-what-it-mentions|a-closure-keeps-only-what-it-mentions]]).
-- **Ambient authority is dynamic.** What files you may touch, which commands exist, where relative paths lead and what a child inherits are inherited from the call site and scoped by `within` and `grant` over the body's whole dynamic extent.
+- **Ambient state is dynamic.** The working directory, environment, grants, redirects, captures and audit trail come from the call site. `within` and `grant` scope parts of this state over a body's dynamic extent. Entering a handler arm changes handler visibility alone.
 
 The duality matches the model to each. Data captured at definition is predictable, which buys equational reasoning and a safe `spawn`. Authority scoped to the call site lets a function defined in an unrestricted context be invoked inside a restricted block and respect the restriction without code changes.
 
@@ -14,7 +14,7 @@ A tail-recursive call inside a `within` or `grant` block stays under that scope 
 - **Capabilities** nest by intersection: each layer narrows reachability ([[design/grant|grant]]).
 - **Environment** overlays nest by shadowing: an inner `KEY: VAL` overrides the outer. The environment has no lexical copy; it is read through builtins (`!{env}[KEY]`), so an overlay is seen alike by `env`, `home`, `~`, child processes and `PATH` search ([[decisions/261005_ambient-reads-are-builtins|ambient-reads-are-builtins]]).
 - **The working directory** is one state cell. `within [dir:]` is its local-state handler: it saves the cell, sets it, runs the body and restores it on every exit, and `cd` is the cell's set, so a `cd` inside moves only the innermost scope's copy ([[decisions/260925_within-dir-is-local-state|within-dir-is-local-state]]). A plain block or function is not a handler: a `cd` in one persists past it.
-- **Handlers** nest by the deep, self-masking discipline ([[design/effects-handlers|effects-handlers]]).
+- **Handlers** nest by nearest matching frame, with self-masking when an arm runs ([[design/effects-handlers|effects-handlers]]).
 
 No shell writes its process's own working directory or environment; the cell and the overlay are the shell's own state ([[invariants/a-shell-never-writes-its-processs-cwd-or-environment|a-shell-never-writes-its-processs-cwd-or-environment]]).
 

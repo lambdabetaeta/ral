@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 403ba93c
-verified_at_date: 2026-12-17
+verified_at_commit: b1339c083
+verified_at_date: 2026-12-19
 against: [design/two-enforcers, design/guest-machine, design/egress, decisions/260906_seccomp-is-a-typed-deny-set]
 ---
 
@@ -20,6 +20,6 @@ In Google's `runsc` the *Sentry*, written in Go, intercepts every system call a 
 
 ## What ral borrows
 
-- **Typed syscall rules.** `runsc`'s filters are Go values naming a system call and its allowed argument shapes, compiled to BPF at startup. ral's deny-set is likewise a value that renders to BPF and names the denied call in a diagnostic, so enforcement and explanation cannot drift.
+- **Typed syscall rules.** `runsc`'s filters are Go values naming a system call and its allowed argument shapes, compiled to BPF at startup. ral's deny-set likewise renders to BPF and supplies the possible causes for a `SIGSYS` hint, not the syscall this command attempted.
 - **Weakenings as data.** `runsc` returns what a configuration gives up as a value for the caller to print. ral probes which envelope invariants a host cannot hold into one value, so the envelope's rendering is pure in it and a confined command never meets a gap silently.
 - **Confining the confiner.** The Gofer, trusted with real filesystem access, runs under a tighter filter than the Sentry. ral applies one deny-set to every payload; a filter keyed on which payload runs, such as a bundled tool, would be the analogue.

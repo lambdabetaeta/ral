@@ -1,4 +1,4 @@
-<!-- verified_at_commit: 9d8a10b1e -->
+<!-- verified_at_commit: b1339c083 -->
 <!-- verified_at_date: 2026-12-19 -->
 <!-- generated_at_commit: c0905f5e -->
 <!-- generated_at_date: 2026-11-12 -->
@@ -1283,14 +1283,11 @@ let same = $f 3     # apply f explicitly
 ```
 
 `^name` is valid only at the start of a command. Its operand must be a plain
-name, not a path. The caret skips user bindings, prelude functions, builtins,
-and the entire handler stack — named handlers, base handlers, and catch-all
-handlers alike — and executes the external command of that name, subject to
-active capabilities. It is, in this respect, the same as a path head such as
-`./tool` or `/usr/bin/tool`.
+name, not a path. The caret skips value bindings and the entire handler stack,
+base commands included. It uses bundled or `PATH` lookup, subject to active
+capabilities.
 
-For example, `^echo` is the operating system's `echo`, not ral's — a handler
-for `echo`, and ral's own base `echo` handler, are both skipped.
+For example, `^echo` skips both user handlers for `echo` and ral's base `echo`.
 
 The bare names `within`, `grant`, `try`, `guard`, `audit`, `spawn`, and
 `gather` are reserved control forms. Each named form needs a machine frame or
@@ -1309,18 +1306,14 @@ ral resolves an ordinary bare head in this order. The first match wins.
    be one ral can apply — a function, a block, or a builtin. Otherwise, lookup
    fails without falling through: `let date = 5; date +%s` is a static error
    that says `date` is bound to an `Int`, and `^date` runs the command.
-2. **A named user handler.** This includes persistent handlers installed by
-   the host from the rc's or a plugin manifest's `handlers:` field, and scoped
-   handlers installed by `within [handlers: …]`. The innermost handler for
-   the name wins.
-3. **A base handler.** ral's own commands that take an argument list live
-   here. `echo` is the standard example, and a host may install more.
-   Every base handler has type `[String] → Command` by construction: an
+2. **A handler frame.** Search the visible frames innermost-first. In each
+   frame, try the named arm first, then the catch-all unless the name is a
+   base command. See §9.5 for precedence and §9.6 for visibility during an arm.
+3. **A base command.** `echo` is the standard example, and a host may install
+   more. A base command has type `[String] → Command` by construction: its
    argv manifest row carries no type rule. It has no application arity and
    takes the whole argument list.
-4. **A catch-all handler.** `within [handler: …]` handles the call only if no
-   binding, named handler, or base handler claimed it.
-5. **A bundled or external command.** A bundled command wins when the current
+4. **A bundled or external command.** A bundled command wins when the current
    build supplies that bare name. Otherwise, ral searches the effective
    `PATH`.
 
@@ -1328,13 +1321,11 @@ Prelude functions behave like user functions: use their bare name as a head,
 and `$name` when passing one as a value.
 
 Builtins are functions held as values: each takes the arguments its entry
-declares, and supports partial application and higher-order use. A base handler is not a
-value. It is reached in command position only, so `$echo` is an error.
+declares, and supports partial application and higher-order use. A base command
+is not a value. It is reached in command position only, so `$echo` is an error.
 
-A named handler may share a name with a binding or builtin. The ordinary bare
-name still selects the binding. `^name` is the external command `name`: it
-skips bindings, natives, and every handler, base frames included — `^echo` is
-the operating system's `echo`, not ral's.
+A named handler may share a name with a value binding. The bare name still
+selects the binding; `^name` uses program lookup (§6.2).
 
 ### 6.4. Command handlers
 
@@ -1355,15 +1346,13 @@ within [handler: { |name args| log-call $name $args }] {
 }
 ```
 
-An arm receives strings because a command receives strings. A handler stands in
-for a command, and it can only do that if it consumes what a call to that
-command would send; an arm that expected typed arguments would not be
-interchangeable with the command it replaces. So an arm cannot do arithmetic on
-`$args[0]`: it holds that argument's rendering, `'1'` rather than `1`. Use `int`
-or `float` when the arm wants a number.
+An arm receives strings so it can stand in for an external command. Even an
+arm for a base command receives rendered strings, not the original values.
+For example, `$args[0]` may be `'1'`, not `1`; use `int` or `float` when the
+arm wants a number.
 
 A head's type and argument gate depend only on Σ (the host's manifest and
-prelude) and lexical bindings, never on the handler stack. Every base frame
+prelude) and lexical bindings, never on the handler stack. Every base command
 has `[String] → Command` and the in-shell argument gate; every other command
 name has the same type and the external argument gate, even when handled.
 Thus `ls [1, 2]` is refused under a handler for `ls` too: spread the list or
@@ -1376,9 +1365,9 @@ manifest at the rc's `plugins:` element that receives it (§15.5). A written
 (§9.4). A handler for `echo`, for example, stands in for a command, so its
 value is its output.
 
-Handlers are self-masking. While a selected handler runs, its own frame is
-temporarily absent. A call to the same name from its body reaches an outer
-handler, a base handler, a catch-all handler, or an external command:
+An arm can forward a command by calling it again: the selected frame and all
+frames nearer the call site are hidden while the arm runs (§9.6). The forwarded
+call uses the caller's directory and environment:
 
 ```ral
 within [handlers: [:, git: { |args|
@@ -1388,10 +1377,6 @@ within [handlers: [:, git: { |args|
     git status
 }
 ```
-
-Any named handler takes priority over any catch-all handler, even when the
-catch-all is in a more deeply nested scope. A base handler also takes priority
-over every catch-all handler.
 
 ### 6.5. Application and arity
 
@@ -2441,7 +2426,7 @@ Ctrl-C exit reads as the interrupt only while the interrupt is in force.
 ral uses two kinds of scope for two different purposes:
 
 - Values are lexically scoped. A function or block sees the bindings that existed where it was written.
-- Execution context is dynamically scoped. The effective directory, environment overlay, handlers, and capability restrictions come from the call site and remain active through everything the body calls.
+- Execution context is dynamically scoped. The directory, environment overlay and capability restrictions in force at the call site remain active in the callee. Command lookup also starts at the call site, but entry to a handler arm masks a suffix of the handler stack (§9.6).
 
 ```ral
 let place = 'definition'
@@ -2521,7 +2506,11 @@ take effect one by one: for example, `dir` is resolved before the new `env`
 overlay is installed, so a `HOME` override beside it does not change how that
 `dir` value is resolved.
 
-The frame remains active for the body’s whole dynamic extent, including functions defined elsewhere, nested blocks, command handlers, spawned work, and every landing of a tail-recursive call. Leaving normally, failing, or escaping restores the surrounding dynamic context.
+The scopes extend through the body, including functions defined elsewhere,
+nested blocks and tail-recursive calls. Handler dispatch can temporarily mask
+the handler frame (§9.6); it does not suspend the directory or environment
+scope. Spawned work inherits the context visible at birth (§9.7). Leaving
+normally, failing, or escaping restores the surrounding dynamic context.
 
 ### 9.2. Directory scope
 
@@ -2633,20 +2622,19 @@ Handlers are command operations, not first-class names. They are invoked in comm
 
 ### 9.5. Command resolution and handler precedence
 
-A bare command head is resolved in this order:
+A value binding wins over every handler (§6.3). For an unbound bare head,
+search visible frames from innermost to outermost. At each frame, use a
+matching named arm, or else its catch-all if the name is not a base command.
+Thus a nearer catch-all can intercept a name even if an outer frame has a
+named arm. For a base command the search skips catch-alls but still tries
+named arms. If no frame handles the name, use the base command if there is
+one, then bundled or `PATH` lookup.
 
-1. the lexical value environment, including native commands;
-2. the innermost named handler for that spelling, searching all active run frames;
-3. a base command supplied by ral or the embedding host;
-4. the innermost catch-all handler;
-5. an external executable found through `PATH`.
+Caret and path heads bypass bindings and the entire handler stack (§6.2).
 
-Named handlers are searched in a complete innermost-first pass before catch-alls. Therefore any named handler, even in an outer frame, outranks every catch-all. Base commands likewise outrank catch-alls. A named handler can intercept a base command because named run frames are checked first.
-
-A lexical binding still wins over every handler. Installing a handler under an already-bound name is allowed, but a normal bare call will not reach it. The explicit head `^name`, like a path head such as `./tool` or `/usr/bin/tool`, skips handlers entirely and executes the external of that name.
-
-Persistent handlers are installed by the host between units from the rc's or
-manifest's `handlers:` field. Scoped frames are removed when their `within`
+The host installs persistent handlers from the rc's or manifest's `handlers:`
+field. It cannot install, replace or remove persistent handlers while an
+evaluator machine is running. Scoped frames are removed when their `within`
 ends. For an interactive helper, bind a function:
 
 ```ral
@@ -2655,14 +2643,17 @@ ll ['--all']
 ```
 
 The function takes its list by ordinary application; a handler instead receives
-the command's packed argv. The handler stack is fixed throughout a unit except
-for scoped `within` frames and self-masking during dispatch.
+the command's packed argv.
 
 ### 9.6. Deep, self-masking handlers
 
-Handlers are deep: a frame remains installed after one interception, so every matching command in the rest of the body reaches it.
+Handlers are deep: an interception does not consume a frame. When evaluation
+continues at the call site, the frame is available for later calls.
 
-They are also self-masking. While a matched handler body runs, ral temporarily removes the entire matched frame. A same-name call in that body therefore reaches the next outer named handler, a base command, a catch-all in another frame, or the external command. It never immediately calls itself.
+While a matched arm runs, ral hides its entire frame and every frame nearer
+the call site. Only frames older than the matched frame and frames installed
+by the arm are visible. A same-name call follows the ordinary lookup order
+among those frames; it cannot re-enter the masked arm.
 
 ```ral
 within [handlers: [:, git: { |args|
@@ -2674,11 +2665,17 @@ within [handlers: [:, git: { |args|
 }
 ```
 
-Masking the frame rather than only one entry also means its sibling named handlers and its catch-all are unavailable while that handler body runs. Older and newly nested frames remain visible. ral restores the removed frame in its original order after success, failure, or escape.
+ral restores the hidden frames in their original order when the arm returns,
+fails, or escapes, and on panic unwind.
 
-There is no first-class `resume`. Returning from the handler supplies the intercepted command’s result and execution continues exactly once. A handler may instead fail or forward by calling the command again under self-masking.
+Only handler lookup is masked. The arm runs with the call site's directory,
+environment, grants, redirects, captures and audit trail. Its bytes and those
+of any command it forwards reach the active streams. A worker spawned in the
+arm inherits the visible handler frames, not the masked suffix (§9.7).
 
-Redirects apply to handler dispatch just as they do to other command calls. Bytes emitted by the handler or a command it forwards reach the active redirects and byte pipes.
+There is no first-class `resume`. Returning from the arm supplies the
+intercepted command's result and execution continues exactly once. An arm
+may instead fail or forward under the same lookup rule.
 
 ### 9.7. State flow and containment
 
@@ -3955,7 +3952,7 @@ Dynamic loader injection variables such as `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY
 
 Under a restricted filesystem no host terminal is reachable by name. Where bubblewrap can create a fresh devpts the child gets a private one; where it cannot (a container whose mount policy refuses devpts, as SELinux's `container_t` does), the envelope has no devpts at all: the child keeps the terminals it inherits and allocates none, so a program that needs a pty (`tmux`, `script`, `ssh -t`) fails there. Running the container `--privileged` lifts it.
 
-**Guest engines.** On Linux x86-64 and aarch64, `--guest-engine` requires root and the absolute path of the session cgroup the guest's init made for it. Every command runs under one shared unprivileged uid/gid, with resource-limited cgroup membership, `NO_NEW_PRIVS`, and the same seccomp deny-set as on the host. Descriptors above stderr are closed or marked close-on-exec before the program runs. Each kept command gets its own cgroup in its session, `ral-exec/session-<n>/exec-<k>`, which only that command may kill: it is killed with its members on a setup or launch failure and under a cancellation, removed when empty, and otherwise adopted by the session (§11.1); the session's end kills and removes it. A cleanup that fails is reported as §11.1 says: the command's failure when the command otherwise succeeded, keeping its own failure as context; an exit or a stop is unchanged, and the failure is reported at the next ready boundary. A pipeline stage cut because its reader ended (§7.6) otherwise succeeded, so its failed cleanup is its failure; a stage the pipeline itself stopped is a stop. A cgroup already gone counts as killed and removed. Detached commands share the `detached` leaf and one command's allowance (§11.5); preparing, failing or abandoning a launch never tears down that shared membership. Any setup failure refuses launch. The guest refuses to boot without Landlock ABI 6 or later: the jail gives each command a domain, and no command can signal a process or reach an abstract Unix socket outside its domain. Yama `ptrace_scope` is 3, so no command can attach to or open another's memory; other accessible `/proc` entries remain visible. `socket(AF_VSOCK)` is refused with `EPERM`; debuggers and `strace` die of `SIGSYS`. An offline command gets its own network namespace with loopback up: local IP works within the command, but IP egress is out of reach. Below Landlock ABI 9, pathname Unix sockets remain reachable through the shared filesystem and can relay for the command. From ABI 9, a projected command requires a stated write to reach an outside pathname socket; a write holding an fs exclusion admits no socket.
+**Guest engines.** On Linux x86-64 and aarch64, `--guest-engine` requires root and the absolute path of the session cgroup the guest's init made for it. Every command runs under one shared unprivileged uid/gid, with resource-limited cgroup membership, `NO_NEW_PRIVS`, and the same seccomp deny-set as on the host. Descriptors above stderr are closed or marked close-on-exec before the program runs. Each kept command gets its own cgroup in its session, `ral-exec/session-<n>/exec-<k>`, which only that command may kill: it is killed with its members on a setup or launch failure and under a cancellation, removed when empty, and otherwise adopted by the session (§11.1); the session's end kills and removes it. A cleanup that fails is reported as §11.1 says: the command's failure when the command otherwise succeeded, keeping its own failure as context; an exit or a stop is unchanged, and the failure is reported at the next ready boundary. A pipeline stage cut because its reader ended (§7.6) otherwise succeeded, so its failed cleanup is its failure; a stage the pipeline itself stopped is a stop. A cgroup already gone counts as killed and removed. Detached commands share the `detached` leaf and one command's allowance (§11.5); preparing, failing or abandoning a launch never tears down that shared membership. Any setup failure refuses launch. The guest refuses to boot without Landlock ABI 6 or later: the jail gives each command a domain, and no command can signal a process or reach an abstract Unix socket outside its domain. Yama `ptrace_scope` is 3, so no command can attach to or open another's memory; other accessible `/proc` entries remain visible. `socket(AF_VSOCK)` is refused with `EPERM`; debuggers and `strace` die of `SIGSYS`. An offline command gets its own network namespace with loopback up: local IP works within the command, but IP egress is out of reach. Below Landlock ABI 9, pathname Unix sockets remain reachable through the shared filesystem and can relay for the command. From ABI 9, a projected command requires a stated write to reach an outside pathname socket. A write prefix that overlaps an fs exclusion admits no sockets.
 
 Landlock denies cross-directory rename and hard link by default in each layer, even when the layer omits `REFER` from its handled rights. The jail handles only `REFER` and grants it on `/` to preserve ordinary cross-directory rename and hard link. A projected layer that handles filesystem rights grants `REFER` independently; neither layer's grant can lift a refusal by the other.
 

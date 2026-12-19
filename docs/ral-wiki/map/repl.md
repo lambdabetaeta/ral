@@ -1,5 +1,5 @@
 ---
-generated_at_commit: e7f8f874
+generated_at_commit: b1339c083
 generated_at_date: 2026-12-19
 covers_paths: [ral/src/site.rs, ral/src/protocol.rs, ral/src/protocol/failure.rs, ral/src/testkit.rs]
 ---
@@ -20,7 +20,7 @@ covers_paths: [ral/src/site.rs, ral/src/protocol.rs, ral/src/protocol/failure.rs
 - The REPL presents one `Surface`, `Minimal` (canonical stdin) or `Readline` (the default editor), chosen by `--surface`, else the rc `surface:` key; `RAL_INTERACTIVE_MODE=minimal` forces `Minimal` ([[map/repl/frontend|frontend]]).
 - Editor state is host-side, in `ReplHost` and `PluginRuntime`. The `_ed-*` builtins are engine-side and ask the host for it through the `` `repl-editor `` enquiry; core holds no editor state ([[design/builtins|builtins]]).
 - `site.rs` declares the crate's typed exemption sites for banned calls ([[invariants/a-banned-call-is-exempt-only-at-a-typed-site|typed sites]]).
-- `testkit.rs` (test-only) holds the engines, hosts and rc benches that both halves' tests share: `engine_at`, `booted`, `dressed`.
+- `testkit.rs` (test-only) holds shared engine and rc fixtures: `engine_at`, `dispatch_native_hook`, `booted`, `dressed`.
 
 ## Subsystems
 

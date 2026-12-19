@@ -1,5 +1,5 @@
 ---
-generated_at_commit: bb71ca623
+generated_at_commit: b1339c083
 generated_at_date: 2026-12-19
 covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/builtins.rs, core/src/uutils.rs]
 ---
@@ -32,7 +32,7 @@ covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/bui
 - `fs.rs` — the path predicates, `list-dir`, `file-info`, `glob`, `resolve-path`, `absolute-path`, `abbreviate-home`, `temp-dir`, `temp-file`; `with-temp-*` are the prelude's ([[map/core/prelude|prelude]]).
 - `shell.rs` — `cd`. `misc.rs` — `clear`, `reset`, `fail`, `raise`, `exit`, `warn`, `ask`, `builtin_surface` ([[decisions/261105_the-error-record|the-error-record]]).
 - `concurrency.rs` — the rows `watch`, `detach`, `await`, `poll`, `is-done`, `first-settled`, `race`, `cancel`, `workers`: each decodes its arguments, calls the verb in `shell::concurrency` and shapes the value (`WorkerRow::ral_record` wrapped via `Value::from`). `spawn` is the machine's ([[map/core/shell-state|shell-state]]).
-- `help.rs` — `help` and `explain`; `LANGUAGE_DOCS` is checked complete against the parser's keyword tables.
+- `help.rs` — `help` and `explain`; `LANGUAGE_DOCS` holds the control-form reference, including `within`, and is checked against the parser's keyword tables.
 - `print.rs` — `Printable` for `Value` (`type Child<'a> = &'a Self`) over the one printer, `data/print.rs`. The builtins re-export no printer: each reader owns its `PrintParams` (`ral/src/repl/exec.rs`, `exarch/src/shell_eval.rs`, `core/src/authority/grant/value.rs`).
 - `util.rs` — argument, IO and conversion helpers; `read_lines` is the one line reader, `stdin_lines` its buffered stdin instance.
 

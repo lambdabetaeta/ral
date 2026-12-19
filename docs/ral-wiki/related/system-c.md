@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 403ba93c
-verified_at_date: 2026-12-17
+verified_at_commit: b1339c083
+verified_at_date: 2026-12-19
 against: [design/grant, design/effects-handlers, design/cbpv, design/exec, design/scoping, design/authority-tables, design/builtins]
 ---
 
@@ -15,7 +15,7 @@ against: [design/grant, design/effects-handlers, design/cbpv, design/exec, desig
 ## Correspondences
 
 - **Scope-based authority is ral's choice.** System C's base, System Ξ, is scope-based: authority is whatever is in scope, with no effect types. That is ral's dynamic ambient authority, under which a caller cannot know lexically what a callee performs ([[design/scoping|scoping]]). `box` and `unbox` cross selectively into types; ral never crosses.
-- **Self-masking is capability-set subtraction.** ral's handlers are deep, self-masking and tail-resumptive ([[design/effects-handlers|effects-handlers]]). System C's `try` rule reads `𝒞 = (𝒞₁ \ {f}) ∪ 𝒞₂`: the `\ {f}` is self-masking, and the ill-formedness of `σ at {f}` outside its delimiter keeps a capability from escaping its handler (Theorem 3, Corollary 9).
+- **Self-masking is capability-set subtraction.** In System C's `try` rule, `𝒞 = (𝒞₁ \ {f}) ∪ 𝒞₂`, the `\ {f}` accounts for `f` being bound in the handled computation, not in the clause; `σ at {f}` is ill-formed outside the delimiter (Theorem 3, Corollary 9). The corresponding scope in ral is the handler prefix outside the selected frame, extended by frames the arm installs ([[design/effects-handlers|effects-handlers]]). This analogy concerns handler visibility, not the ambient grants the arm runs under ([[design/scoping|scoping]]).
 - **grant is the restriction half; ral has no requirement half.** System C's `𝒞` reads two ways: as input, a restriction on what is available, which is grant's meet-narrowed authority; as output, a requirement of what the body uses. Nothing in ral computes which operations a body performs.
 - **ral keeps the layers of its order.** System C orders capability sets by inclusion, so the ordered term is one static set. grant's authored form is not closed under intersection, so a stack holds each layer and folds their answers at the access ([[design/authority-tables|authority-tables]]).
 - **Regions are `within`.** System C's scoped state (§5.2) needs no type while a handle is used second-class, and enters the type only when boxed to escape. `within [dir: …]` is such a region.

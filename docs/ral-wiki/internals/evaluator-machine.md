@@ -1,5 +1,5 @@
 ---
-verified_at_commit: e7f8f874
+verified_at_commit: b1339c083
 verified_at_date: 2026-12-19
 anchors: [Machine, Stack, Stack::step, Stack::resume, Stack::next_arg, Stack::enter, Frame, Frame::abandon, Value::close, Env::restrict, run_phrases, NESTED_MACHINE_LIMIT]
 ---
@@ -274,10 +274,10 @@ closes inputs, reserves, installs state, pushes the undo, then forces the body.
 | `CallSite` | restore provenance; deliver `v` | locate; restore provenance; keep `b` |
 
 - `Within` restores cwd, overrides and handlers; `Grant` removes its layer by
-  position; `Unmask` restores a removed handler
-  ([[internals/handler-dispatch|handler dispatch]]). The checker enforces
-  producer return shapes on `Redirect`, `Within`, `Grant` and `Unmask`, so no
-  function meets them.
+  position; `Unmask` restores the handler suffix hidden by dispatch
+  ([[internals/handler-dispatch|handler dispatch]]). On return and unwind these
+  three frames delegate to `Frame::abandon`, as panic cleanup does. `Redirect`,
+  `Within`, `Grant` and `Unmask` expect producer computations, not functions.
 - Redirect commit cannot unstream bytes; atomic writes can abort. A commit
   failure is a break on the remaining stack.
 - `Gather` holds a `WorkerGroupGuard` and the displaced `WorkerParent`.
@@ -342,9 +342,10 @@ continuation.**
   (`recursion_through_map_uses_the_eval_stack`).
 - **Every frame is counted against `session.stack_limit` before its effect.**
   `Slot`, from `reserve`, guards every computational push (default 100 000,
-  `--recursion-limit`); only `CallSite` frames are exempt. The check precedes
-  installing a sink, redirect, grant or handler, so a refused push leaves the
-  shell as it stood and the stack unwinds as it stands. Pinned by
+  `--recursion-limit`); only `CallSite` frames are exempt. Each check precedes
+  the effect its frame owns. In handler dispatch a redirect may already be
+  installed when reservation for `Unmask` fails; the handler stack is still
+  untouched, and the redirect unwinds. Pinned by
   `stack_cap_refuses_and_leaves_stdout_untouched`.
 - Cancellation is cooperative at binds, sequences, application, β, native
   application, recursion, guard entry and host poll points. No step promises

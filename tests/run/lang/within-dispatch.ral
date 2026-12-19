@@ -1,0 +1,38 @@
+# A nearer catch-all skips a base command, allowing an outer named arm.
+within [handlers: [:, echo: { |args| echo named-echo }]] {
+    within [handler: { |name args| fail 'caught base command' }] { echo ignored }
+}
+
+# An outer arm sees the older note, not the nearer one. Return restores both.
+within [handlers: [:, note: { |args| echo outer-note }]] {
+    within [handlers: [:, deploy: { |args| note }]] {
+        within [handlers: [:, note: { |args| echo inner-note }]] {
+            deploy
+            note
+        }
+    }
+}
+
+# A caught failure also restores the masked frames.
+within [handlers: [:, deploy: { |args| fail 'deploy failed' }]] {
+    within [handlers: [:, note: { |args| echo inner-note }]] {
+        try { deploy } { |e| echo $e[message] }
+        note
+    }
+}
+
+# The outer arm still observes the caller's directory and environment.
+with-temp-dir { |target|
+    within [handlers: [:, report: { |args|
+        let observed = !{cwd}
+        if $[$observed == $target] { echo 'call-site dir' } else { fail 'dir mismatch' }
+        printenv TEST_WITHIN_DISPATCH
+    }]] {
+        within [dir: $target, env: [:, TEST_WITHIN_DISPATCH: call-site-env]] { report }
+    }
+}
+
+# An arm can install and use its own handler frame.
+within [handlers: [:, deploy: { |args|
+    within [handlers: [:, note: { |args| echo arm-note }]] { note }
+}]] { deploy }

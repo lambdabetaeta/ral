@@ -1,18 +1,16 @@
 # A handler never reaches itself
 
-**For its body's extent a matched handler frame is lifted off the stack, so a same-name call inside it reaches the next outer handler or the OS, never itself.**
+**A handler arm cannot reach its own frame or any frame nearer the call site.**
 
 ## Why
 
-- Without the lift, the wrap-and-forward idiom `within [handlers: [:, git: { |args| my-git ...$args }]] { … }` would re-enter its own arm and diverge.
-- Only the matched frame goes: nearer and outer frames for other names, and a catch-all in another frame, stay visible to the body.
-- The frame comes back on every path out of the body: return, halt, and a panic unwinding through the machine.
+- Hiding the matched frame lets an arm call the same name to forward it without re-entering itself.
+- Hiding nearer frames keeps handlers installed after the selected frame from intercepting the arm's commands.
 
 ## Where
 
-- `HandlerStack::strip_matched` lifts the frame found by `HandlerStack::lookup`; `HandlerStack::restore_matched` reinserts it by handle order (`core/src/shell/runtime/handler.rs`).
-- The machine holds the frame in `Frame::Unmask`, restored by its settle, unwind and abandon rules (`core/src/shell/evaluator/machine.rs`).
-- Test: `handler_self_mask_survives_panic_mid_body` (`core/tests/integration/api/escapes.rs`).
+- `HandlerStack::{lookup, strip_matched, restore_matched}` (`core/src/shell/runtime/handler.rs`); `Frame::Unmask` and `Frame::abandon` (`core/src/shell/evaluator/machine.rs`).
+- Tests: `within-dispatch` (`tests/run/lang/within-dispatch.ral`), `masking_restores_the_suffix_in_handle_order` (`handler.rs`), and `panic_restores_the_matched_handler_suffix` (`machine.rs`).
 
 ## See also
 

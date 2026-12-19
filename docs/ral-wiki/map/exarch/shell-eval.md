@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 3c7f7ba7b
+generated_at_commit: b1339c083
 generated_at_date: 2026-12-19
 covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/src/shell_eval/clip/, exarch/src/shell_eval/report.rs, exarch/src/shell_eval/report/, exarch/src/shell_eval/surface.rs, exarch/src/shell_eval/tests.rs]
 ---
@@ -12,7 +12,7 @@ covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/s
 
 - `run_shell(transport, source, cmd, timeout_secs, host, within)` builds a captured `Run` and returns the terminal `Report`, or a `DispatchLoss` telling an engine gone before the run was sent from one lost while it ran. It dispatches through `ral_core::carrier::dispatch_to_report` against the agent's engine transport, in-process or wire ([[map/core/engine-protocol|engine-protocol]]). `within` is the exchange scope: a cancelled exchange starts no dispatch ([[internals/cancellation|cancellation]]).
 - Run fields exarch sets: `wall` (`timeout_secs`), `cleanup_grace` (2 s), `worker_cap` (`LIVE_WORKER_CAP`, 64), `worker_title: TitlePolicy::Required`, and `trail: Some(CapturePolicy::Off)`; the surface already carries every observation. The run holds no terminal and reads an empty stdin.
-- The session layers are not on the request: the fresh-session `Attach` carries them and the engine installs them once at boot ([[map/exarch/policy|policy]]). The scratch environment rides the same `Attach` (`Scratch::env`, built by `app.rs`'s `env_under`) and `boot::boot_engine` seats it.
+- Session grants are boot inputs, not `Run` fields ([[map/exarch/policy|policy]], [[design/engine-protocol|engine protocol]]). `boot::boot_engine` installs the scratch overlay from `FreshSession::env`.
 - `arm_session_ledgers` is the one site of ledger policy, called from `boot::boot_engine`: `BINDING_IDLE_CALLS` (256, [[internals/binding-leases|binding-leases]]), `LARGE_BINDING_BYTES` (1 MiB) and `SETTLED_WORKER_RETENTION` (256 ral calls, the figure `BINDING_IDLE_CALLS` shares). The worker lifecycle is [[internals/workers|workers]].
 - `deferred_sink(address, generation)` is the sink a `spawn` worker's batches arrive on, posted as `Input::Surface` through the agent's address; an old generation's batches are declined ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]).
 - `ToolResult` is the model's sections, `ral_value_to_text` renders the `VALUE` section with `VALUE_PRINT_PARAMS`, and `user_json` is the JSON of a headless `reply`: core's writer in `JsonDialect::Conventional`, a variant keyed by its label and bytes in base64.

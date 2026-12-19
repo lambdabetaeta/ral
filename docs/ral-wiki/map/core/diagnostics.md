@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 9d8a10b1e
+generated_at_commit: b1339c083
 generated_at_date: 2026-12-19
 covers_paths: [core/src/error.rs, core/src/fact/error.rs, core/src/fact/error/, core/src/source.rs, core/src/diagnostic.rs, core/src/syntax/report.rs]
 ---

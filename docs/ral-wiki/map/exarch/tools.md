@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 3c7f7ba7b
+generated_at_commit: b1339c083
 generated_at_date: 2026-12-19
 covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/agent/spawn.rs, exarch/src/agent/spawn/, exarch/src/agent/enquiry.rs, exarch/src/agent/enquiry/]
 ---

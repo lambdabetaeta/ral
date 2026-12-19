@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 403ba93c
-verified_at_date: 2026-12-17
+verified_at_commit: b1339c083
+verified_at_date: 2026-12-19
 against: [design/effects-handlers, design/exec, design/pipelines]
 ---
 
@@ -13,8 +13,8 @@ An operation is an effect *constructor* and a handler an effect *deconstructor*:
 ## Correspondences
 
 - **Operation versus interpretation.** Operations are syntax, the free-model monad interprets `F σ`, a handler supplies another model. ral's one effect, [[design/exec|exec]], is this picture with the OS as the ambient model: performing `git` is an operation of the free theory, the OS its default interpretation, `within [handlers: …]` a user-supplied remodelling.
-- **Self-masking is the homomorphism's own scoping.** In the handling equation (§7) recursion passes only through the continuation variables `zᵢ`: operations elsewhere in a clause body are interpreted by the ambient model, never by the handler being defined, while the continuation is re-wrapped (deep). ral's strip-and-restore handler stack ([[internals/handler-dispatch|handler-dispatch]]) runs that equation.
-- **Unhandled means forwarded.** The omitted clause defaults to `opₓ(xᵢ. zᵢ(xᵢ))`, re-perform and continue; in ral an unhandled call falls through to the next frame and finally to the OS.
+- **Self-masking is the homomorphism's own scoping.** In the handling equation (§7), recursion through the continuation variables `zᵢ` re-wraps the continuation (deep). Operations in the clause body instead run outside the selected handler. In ral this is the handler prefix outside the matched frame: frames crossed while forwarding the operation do not scope its eventual clause ([[design/effects-handlers|effects-handlers]]).
+- **Unhandled means forwarded.** The omitted clause defaults to `opₓ(xᵢ. zᵢ(xᵢ))`, re-perform and continue. ral searches outward for the first frame that handles the name; the host's base commands and program lookup supply the fallback ([[design/name-resolution|name-resolution]]).
 - **Stream redirection is the shared example.** Their `{out_c(z) ↦ z, in(z) ↦ z(y)}` is `> /dev/null` plus `yes |` as one handler; ral's wrap-and-forward `within [handlers: [:, git: { |args| … }]]` has the same shape.
 
 ## Divergences

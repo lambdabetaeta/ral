@@ -12,19 +12,30 @@ impl Shell {
     ///
     /// # Errors
     /// As [`HandlerEntry::vet`].
+    ///
+    /// # Panics
+    /// If the thunk passes validation while an evaluator machine is running.
     pub fn install_handler(&mut self, name: String, thunk: Value) -> Result<FrameHandle, Error> {
         HandlerEntry::vet(name, thunk).map(|entry| self.commit_handler(entry))
     }
 
     /// The committing half: replace any persistent handler of the same name.
+    ///
+    /// # Panics
+    /// If an evaluator machine is running.
     pub fn commit_handler(&mut self, entry: HandlerEntry) -> FrameHandle {
+        self.assert_handler_edits_allowed();
         self.dynamic_env.handlers.remove_handler(&entry.name);
         self.dynamic_env.handlers.push_handler(vec![entry])
     }
 
     /// Remove the handler frame [`Self::install_handler`] minted, reporting whether
     /// it was still there: a frame the user replaced has a new handle.
+    ///
+    /// # Panics
+    /// If an evaluator machine is running.
     pub fn remove_handler_frame(&mut self, handle: FrameHandle) -> bool {
+        self.assert_handler_edits_allowed();
         self.dynamic_env.handlers.remove_by_handle(handle).is_some()
     }
 
@@ -101,8 +112,19 @@ impl Shell {
     }
 
     /// Remove the persistent handler for `name`, reporting whether it was present.
+    ///
+    /// # Panics
+    /// If an evaluator machine is running.
     pub fn remove_handler(&mut self, name: &str) -> bool {
+        self.assert_handler_edits_allowed();
         self.dynamic_env.handlers.remove_handler(name).is_some()
+    }
+
+    fn assert_handler_edits_allowed(&self) {
+        assert!(
+            self.local.machine_depth == 0,
+            "cannot install or remove persistent handlers while an evaluator machine is running"
+        );
     }
 
     /// True if a persistent handler frame is installed for `name`.
@@ -114,7 +136,6 @@ impl Shell {
             .any(|f| f.is_handler_for(name))
     }
 
-    /// Resolve a named handler, argv builtin or catch-all, in that order.
     pub(crate) fn lookup_handler(
         &self,
         name: &str,

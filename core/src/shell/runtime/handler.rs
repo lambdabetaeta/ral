@@ -105,15 +105,16 @@ impl HandlerFrame {
     }
 }
 
-/// Only a matched user frame is masked while its body runs.
 #[derive(Debug, Clone)]
 pub(crate) enum HandlerLookup {
+    /// The matched arm and the number of frames hidden while it runs.
     Frame(Box<HandlerEntry>, usize),
     ArgvBuiltin(BuiltinEntry),
 }
 
-/// Frames run outermost to innermost. Only frames are mutable and marshalled;
-/// argv builtins are supplied by the receiving runtime.
+/// Frames are stored outermost to innermost. An arm sees only older frames
+/// and those it installs. Only frames are marshalled; argv builtins come from
+/// the receiving runtime.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HandlerStack {
     frames: Vec<(FrameHandle, HandlerFrame)>,
@@ -178,19 +179,17 @@ impl HandlerStack {
         Some(self.frames.remove(pos).1)
     }
 
-    /// Named handlers take precedence over argv builtins, then catch-alls.
-    /// Each pass over the frames starts at the innermost frame.
+    /// Search innermost-first, trying each frame's named arm before its
+    /// catch-all. Catch-alls skip base commands.
     pub(crate) fn lookup(&self, name: &str) -> Option<HandlerLookup> {
+        let base = self.argv_builtins.iter().find(|e| e.decl.name == name);
         for (depth, (_, frame)) in self.frames.iter().rev().enumerate() {
             if let Some(entry) = frame.entries.iter().find(|e| e.name == name) {
                 return Some(HandlerLookup::Frame(Box::new(entry.clone()), depth + 1));
             }
-        }
-        if let Some(entry) = self.argv_builtins.iter().find(|e| e.decl.name == name) {
-            return Some(HandlerLookup::ArgvBuiltin(entry.clone()));
-        }
-        for (depth, (_, frame)) in self.frames.iter().rev().enumerate() {
-            if let Some(thunk) = &frame.catch_all {
+            if base.is_none()
+                && let Some(thunk) = &frame.catch_all
+            {
                 return Some(HandlerLookup::Frame(
                     Box::new(HandlerEntry {
                         name: Cow::Owned(name.to_string()),
@@ -201,7 +200,7 @@ impl HandlerStack {
                 ));
             }
         }
-        None
+        base.cloned().map(HandlerLookup::ArgvBuiltin)
     }
 
     /// Every per-name entry on the stack, innermost first.  A shadowed name
@@ -223,26 +222,22 @@ impl HandlerStack {
         self.frames.iter().map(|(_, frame)| frame)
     }
 
-    /// Lift the frame at `depth`, as returned by [`Self::lookup`], off the
-    /// stack; pair with [`Self::restore_matched`].  Only that frame goes, so
-    /// outer handlers for *other* names stay visible to the running body.
-    pub(crate) fn strip_matched(&mut self, depth: usize) -> (FrameHandle, HandlerFrame) {
-        let index = self.frames.len() - depth;
-        self.frames.remove(index)
+    /// Hide the frame at `depth` and every frame nearer the call; pair with
+    /// [`Self::restore_matched`].
+    pub(crate) fn strip_matched(&mut self, depth: usize) -> Vec<(FrameHandle, HandlerFrame)> {
+        self.frames.split_off(self.frames.len() - depth)
     }
 
-    /// Put a frame taken by [`Self::strip_matched`] back where it was.
-    ///
-    /// Handles are monotonic, so inserting after the rightmost strictly older
-    /// handle restores the original order; the only newer frames are those the
-    /// masked body pushed itself.
-    pub(crate) fn restore_matched(&mut self, (handle, frame): (FrameHandle, HandlerFrame)) {
-        let insert_at = self
-            .frames
-            .iter()
-            .rposition(|(h, _)| h.0 < handle.0)
-            .map_or(0, |i| i + 1);
-        self.frames.insert(insert_at, (handle, frame));
+    /// Put back what [`Self::strip_matched`] hid. The arm's scoped frames have
+    /// already unwound, and persistent edits are forbidden during evaluation.
+    pub(crate) fn restore_matched(&mut self, hidden: Vec<(FrameHandle, HandlerFrame)>) {
+        debug_assert!(
+            self.frames
+                .last()
+                .zip(hidden.first())
+                .is_none_or(|((top, _), (first, _))| top.0 < first.0)
+        );
+        self.frames.extend(hidden);
     }
 }
 
@@ -250,6 +245,21 @@ impl HandlerStack {
 mod tests {
     use super::*;
     use crate::fact::{InvalidCause, Projection};
+
+    #[test]
+    fn masking_restores_the_suffix_in_handle_order() {
+        let mut stack = HandlerStack::default();
+        let handles = [(); 3].map(|()| stack.push(Vec::new(), None));
+
+        let hidden = stack.strip_matched(2);
+        assert!(matches!(stack.frames.as_slice(), [(handle, _)] if *handle == handles[0]));
+
+        stack.restore_matched(hidden);
+        assert_eq!(
+            stack.frames.iter().map(|(h, _)| *h).collect::<Vec<_>>(),
+            handles
+        );
+    }
 
     #[test]
     fn a_handler_closure_expectation_excludes_natives() {

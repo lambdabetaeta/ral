@@ -10,12 +10,12 @@ within [handler: { |name args| echo intercepted $name }] {
     nonexistent-command
 }
 
-# Catch-all does NOT intercept builtins — they are language-internal
+# A catch-all skips echo, a base command
 within [handler: { |name args| echo caught $name }] {
     echo 'builtin runs normally'
 }
 
-# A per-name entry beats a catch-all, whichever frame holds it
+# The innermost handling frame wins
 within [handlers: [:, other: { |args| echo outer }]] {
     within [handler: { |n _a| echo catch }] { other }
 }

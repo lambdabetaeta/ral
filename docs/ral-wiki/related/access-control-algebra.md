@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 403ba93c
-verified_at_date: 2026-12-17
+verified_at_commit: b1339c083
+verified_at_date: 2026-12-19
 against: [design/grant, design/authority-tables]
 ---
 
@@ -45,13 +45,13 @@ From Bruns and Huth:
 
 PBel composes policies and says nothing of objects, filesystems or kernels. ral adds, each argued on its own page:
 
-- **Request domains.** Running reads and writing reads; a layer reads the run places of the layers beneath it ([[design/authority-tables|authority-tables]]).
+- **Request domains.** Running reads and writing reads; a layer pairs its fs authority with running reads only within its own lexical chain ([[design/authority-tables|authority-tables]]).
 - **Polarity-dependent identity.** An allowance holds by position under the name as stored; an exclusion under every spelling and by the object its walk held ([[invariants/grants-judge-objects|grants-judge-objects]], [[invariants/a-deny-holds-under-every-spelling|a-deny-holds-under-every-spelling]]).
 - **Omission indexed by role.** An omitted axis is `t` in a policy and `⊥` in an extension fragment, and the two roles are two types.
 - **Verbs, net and GPU.** Verbs are sets of positive evidence; net and GPU are sticky vetoes, decisions rather than evidence.
 - **Support.** Carriers and the dynamic linker enter the kernel's tables as `⊕` allowances that every exclusion beats, a contract the in-process guard does not share ([[design/two-enforcers|two-enforcers]], [[invariants/support-yields-to-every-exclusion|support-yields-to-every-exclusion]]).
 - **Denotational activation.** A layer restricts exactly where some axis does not denote `t`.
-- **Restriction is stacking.** The authored form is not closed under intersection, so a stack keeps its layers and folds their answers at the concrete access ([[internals/capability-enforcement|capability-enforcement]]).
+- **Restriction is stacking.** The authored form is not closed under intersection, so a stack keeps its chains and meets their answers at the concrete access ([[internals/capability-enforcement|capability-enforcement]]).
 - **Exclusions are guardrails.** A copy, a newly written program or a script fed to an interpreter is a different request ([[internals/exec-judgment|exec-judgment]]).
 
 See also [[design/grant|grant]] and [[related/system-c|system-c]], the typed account of the same restriction.

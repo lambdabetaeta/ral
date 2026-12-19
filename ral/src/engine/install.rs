@@ -259,8 +259,10 @@ mod tests {
     use crate::protocol::failure::{
         BuiltinKeyAction, KeyNotationFailure, KeybindingFailure, RalFailure,
     };
-    use crate::repl::{PluginRuntime, ReplHost, line_run, lock};
-    use crate::testkit::{booted, eval, in_temp, listing, prelude_runtime, unit_thunk};
+    use crate::repl::{PluginRuntime, ReplHost, lock};
+    use crate::testkit::{
+        booted, dispatch_native_hook, eval, listing, prelude_runtime, unit_thunk,
+    };
     use ral_core::builtin::{BuiltinBody, BuiltinEntry};
     use ral_core::shell::runtime::Env;
     use std::borrow::Cow;
@@ -437,39 +439,6 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let manifests: Arc<Mutex<Option<Value>>> = Arc::default();
-        let installed: Arc<Mutex<Vec<Held>>> = Arc::default();
-        let entry = BuiltinEntry::new(
-            Cow::Borrowed("_commit"),
-            unit_thunk,
-            "_commit  — test builtin vetting and committing manifests.",
-            BuiltinBody::Captured(Arc::new({
-                let (manifests, installed) = (manifests.clone(), installed.clone());
-                move |_, mooring, shell| {
-                    let value = manifests.lock().unwrap().take().expect("committed once");
-                    let View::List(list) = value.view() else {
-                        panic!("a list of manifests")
-                    };
-                    let plugins = vet(list, &[], shell).expect("sound manifests");
-                    commit(plugins, mooring, shell)?;
-                    *installed.lock().unwrap() = names
-                        .iter()
-                        .map(|name| {
-                            (
-                                shell.has_hook(&HookName::plugin(*name, "chpwd")),
-                                shell.has_handler(&format!("{name}-h")),
-                            )
-                        })
-                        .collect();
-                    Ok(Value::UNIT)
-                }
-            })),
-        );
-        let mut runtime = prelude_runtime();
-        runtime.install_captured_builtins(&vec![entry].into());
-        let t = in_temp::engine(runtime, move |shell| {
-            *manifests.lock().unwrap() = Some(eval(shell, &format!("[{list}]")));
-        });
         let held = Manifest {
             name: held.into(),
             hooks: Vec::new(),
@@ -478,7 +447,35 @@ mod tests {
         let host_runtime = Arc::new(Mutex::new(PluginRuntime::default()));
         lock(&host_runtime).admit(held).expect("admit");
         let host = ReplHost::new(host_runtime);
-        let _ = host.dispatch(&t, line_run("_commit"), None);
+        let installed: Arc<Mutex<Vec<Held>>> = Arc::default();
+        dispatch_native_hook(&host, prelude_runtime(), {
+            let installed = installed.clone();
+            move |shell| {
+                let value = eval(shell, &format!("[{list}]"));
+                BuiltinEntry::new(
+                    Cow::Borrowed("_commit"),
+                    unit_thunk,
+                    "_commit  — test hook vetting and committing manifests.",
+                    BuiltinBody::Captured(Arc::new(move |_, mooring, shell| {
+                        let View::List(list) = value.view() else {
+                            panic!("a list of manifests")
+                        };
+                        let plugins = vet(list, &[], shell).expect("sound manifests");
+                        commit(plugins, mooring, shell)?;
+                        *installed.lock().unwrap() = names
+                            .iter()
+                            .map(|name| {
+                                (
+                                    shell.has_hook(&HookName::plugin(*name, "chpwd")),
+                                    shell.has_handler(&format!("{name}-h")),
+                                )
+                            })
+                            .collect();
+                        Ok(Value::UNIT)
+                    })),
+                )
+            }
+        });
         let plugins = lock(&host.runtime)
             .plugins
             .iter()

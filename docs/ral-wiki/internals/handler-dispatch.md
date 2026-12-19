@@ -1,37 +1,28 @@
 ---
-verified_at_commit: e7f8f874
+verified_at_commit: b1339c083
 verified_at_date: 2026-12-19
-anchors: [HandlerStack, HandlerStack::lookup, HandlerLookup, HandlerStack::over, split_builtins, HandlerStack::strip_matched, HandlerStack::restore_matched, dispatch_exec, render_handler_args, Frame::Unmask, WithinScope::parse, WithinUndo]
+anchors: [HandlerStack, HandlerStack::lookup, HandlerLookup, HandlerStack::strip_matched, HandlerStack::restore_matched, dispatch_exec, render_handler_args, Frame::Unmask, Frame::abandon, WithinScope::parse, WithinUndo, assert_handler_edits_allowed]
 ---
 
 # Handler dispatch: deep, self-masking, by frame
 
-**A bare head not bound in the environment reaches a handler stack searched per name innermost-first, then argv builtins, then catch-alls, and the matched frame is lifted off for its body's extent so a handler never reaches itself.** [[design/effects-handlers|The effects design]] argues the discipline; this page is the mechanism, in `HandlerStack` (`shell/runtime/handler.rs`) and the dispatch in `shell/exec/resolve.rs` and `shell/evaluator/machine.rs`.
+**Dispatch searches handler frames innermost-first, then hides the suffix from the matched frame through the innermost until the arm exits.** The discipline is [[design/effects-handlers|effects-handlers]]; the code is mapped in [[map/core/shell-state|shell-state]], [[map/core/evaluator|evaluator]] and [[map/core/exec|exec]].
 
-**The stack is what a head reaches when the environment does not hold the name.** Resolution is environment, then handlers, then external program ([[design/name-resolution|name-resolution]]). `^name` and a path head skip the environment and the stack alike.
+**Frames and argv builtins have separate lifetimes.**
 
-**The stack has two layers.**
+- The stack stores scoped `within` and host-installed persistent frames in installation order. The runtime supplies its argv builtins separately.
+- `WithinScope::parse` builds the named and catch-all entries from the checked options; it decodes `env:` through `Value::read_env`. Naming either handler option installs a frame, even `handlers: [:]`. The `WithinUndo` in `Frame::Within` removes the frame when its scope ends.
 
-- Above are scoped frames pushed by `within` and persistent frames installed by the host between units from the rc's or a manifest's `handlers:` map. A program never installs or removes a persistent frame.
-- The runtime supplies the argv builtins (`echo` and host-installed rows). Stack mutation acts only on handler frames.
-- `detach` is a native value reached before this stack, so no handler intercepts it, and its program lookup bypasses the stack as `^program` does.
-- A receiving shell installs argv builtins from its own runtime; the wire carries only the handler frames and their captures.
-
-**Lookup is per-name first, catch-all last.** `HandlerStack::lookup(name)` scans frames innermost-first for a named entry, checks the argv builtins, then scans frames innermost-first for a catch-all (`handler:`). The result is `HandlerLookup::Frame` with the matched entry and its depth, or `HandlerLookup::ArgvBuiltin`.
+**Lookup returns the arm and the size of the suffix to hide.** After [[design/name-resolution|value lookup]], `HandlerStack::lookup` finds whether the name has an argv builtin, then traverses frames backwards. It takes a named arm, or the frame's catch-all if there is no argv builtin. If it finds no arm it returns the argv builtin, or leaves the name to program lookup.
 
 **A handler runs its thunk; an argv builtin calls its Rust body.**
 
-- A user arm runs under the convention its position fixes: a per-name entry takes one parameter, the argument list; a catch-all takes the name and the list. `render_handler_args` renders every argument through the total `to-string` as it packs the list, so an arm consumes what an exec call would ([[design/exec|exec]]). The type is [[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]].
-- An argv builtin receives the original argument values. A forwarding handler reaches it if no other named handler matches.
-- `WithinScope::parse` builds per-name entries from the checked `handlers:` map and takes `handler:` as checked. Naming either option installs a frame, even for `handlers: [:]`; naming neither leaves the stack alone.
-- The checker imports handled names for diagnostics alone; Σ and lexical bindings determine the head's type and argument gate.
+- `render_handler_args` packs rendered strings into the argument list and prepends the name for a catch-all ([[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]]). An argv builtin receives the original values.
+- Handled names inform diagnostics; Σ and lexical bindings determine the head's type and argument gate.
 
-**Self-masking is a strip-and-restore of one frame** ([[invariants/a-handler-never-reaches-itself|a-handler-never-reaches-itself]]). For the dynamic extent of the matched arm's body, `strip_matched(depth)` lifts only that frame off the stack and the machine holds it in a `Frame::Unmask`, so the restore is a continuation frame run on the returning, halting and abandon paths alike.
+**`Unmask` owns the hidden suffix, not the ambient state.** Dispatch installs the call's redirects, reserves a continuation slot, strips the suffix and pushes `Unmask` before entering the arm. The rest of the shell remains live ([[design/scoping|scoping]]); a worker born in the arm inherits the visible frames.
 
-- Frames newer or older than it stay in place, so outer handlers for other names remain visible, and a same-name call inside the body reaches the next outer handler or the program.
-- `restore_matched` reinserts the frame at the position the monotonically allocated `FrameHandle` fixes, even if the body pushed frames of its own.
-- This is what makes `within [handlers: [:, git: { |args| my-git ...$args }]] { … }` terminate rather than diverge.
-
-**Deep** means the frame persists across the body's whole extent, re-reached by each successive operation: the stack lives in the dynamic environment and is not consumed at first use. `WithinScope::enter` pushes the frame and its `WithinUndo` rides in a `Frame::Within`. At an IPC boundary a deserialised stack is rebuilt with fresh handles, since the wire does not carry them.
+- Frames installed by the arm unwind before `Unmask`. Persistent edits are refused while an evaluator machine is running, so the surviving prefix is in place when `restore_matched` appends the hidden frames in order.
+- The machine restores the suffix on every exit from the arm ([[internals/evaluator-machine#Capture and shell frames|shell frame cleanup]]).
 
 See also [[design/effects-handlers|effects-handlers]], [[design/builtins|builtins]], [[map/core/shell-state|shell-state]], [[map/core/exec|exec]]; `docs/SPEC.md` §9.4–§9.6.

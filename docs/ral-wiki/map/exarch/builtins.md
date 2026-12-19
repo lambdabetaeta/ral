@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 3c7f7ba7b
+generated_at_commit: b1339c083
 generated_at_date: 2026-12-19
 covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins/, exarch/src/skill.rs, exarch/src/skill/, exarch/src/enquiry.rs, exarch/src/library.rs, exarch/data/agent.ral]
 ---
@@ -8,7 +8,7 @@ covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins
 
 **exarch's builtins are one host surface: Rust atoms in `shell_eval/builtins.rs` and harness verbs in `shell_eval/builtins/harness.rs` answered by the enquiry handler; this page names where each family lives.** Core never inspects these entries ([[design/builtins|builtins]]); each verb's type and refusals are its `help` and `explain` text.
 
-- `shell_eval/builtins.rs`: `host_surface()` returns the `HostSurface` carrying `EXARCH_BUILTINS` and `HARNESS_BUILTINS`. `boot::engine_runtime` installs it on either carrier, `INSTALLER_TAG` (`"exarch-agent"`) names it in the wire `EngineSpec`, and the prompt's builtin index reads the same surface.
+- `shell_eval/builtins.rs`: `host_surface()` returns the `HostSurface` carrying `EXARCH_BUILTINS` and `HARNESS_BUILTINS`. `boot::engine_runtime` installs it on either carrier, `ENGINE_TAG` (`"exarch-agent"`) names its engine definition in `EngineSpec`, and the prompt's builtin index reads the same surface.
 - Atoms in `builtins.rs`, by family:
   - read: `view-text`, `view-hash`.
   - search: `grep-files`, `grep-hidden`, `explore-dir`, `find-files`. Every walk is core's (`Shell::admitted_walk` over `Walk::search`); exarch owns the matching and the ranking, and `next_read` reports an entry the walk could not read on stderr and skips it.
@@ -19,6 +19,6 @@ covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins
 - `skill.rs`: `roots(cwd)` gives the skill roots, `discover_metadata` serves the prompt's `Skills` section and `discover_all` the builtins, both judging reads by the same grant stack; `BUILTIN` holds the compiled-in skill.
 - `library.rs` and `data/agent.ral`: `install_agent_library` sources the helper library (`view-text-around`, `view-hash-around`, `exarch-tasks`, `exarch-goal`) into the session from `boot::boot_engine`; `agent_library_docs` gives `help` their entries.
 - `shell_eval/builtins/harness.rs`: `exarch-agents`, `exarch-schedules`, `exarch-pins`, `exarch-context`, `exarch-transcript`. A verb decodes the model's argument as a `Request`, enquires through `Mooring`'s enquiry handler, and admits the answer only in the shape `Request::owed` names. `exarch-agents`, `exarch-pins` and `exarch-transcript` are boundary builtins ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]).
-- `enquiry.rs`: the one vocabulary both sides speak: `Request` has five classes, each a `Family` with its tags, and a `Datum` codec decodes strictly by key. The builtin decodes so the model sees the decoder's message, and the handler decodes again because a guest may send anything.
+- `enquiry.rs`: the shared `Datum` codecs for `Request` and its five command families; `Word` decodes the model's `exarch-agents` argument before the builtin marshals the parent for `start`.
 - The handler that answers the verbs is on [[map/exarch/tools|tools]]. The behaviour behind them: [[design/agents|agents]], [[design/pins|pins]], [[design/context|context]], [[internals/context-fold|context-fold]].
 - `workers` is core's ([[map/core/builtins|core builtins]]); exarch adds no builtin that reaches the network.

@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 403ba93c
-verified_at_date: 2026-12-17
+verified_at_commit: b1339c083
+verified_at_date: 2026-12-19
 against: [design/types, design/capture, internals/type-inference, decisions/261206_single-pass-graph-hm]
 ---
 
@@ -20,7 +20,7 @@ In ML with shape-dependent elaboration, such as disambiguating nominal record pr
 
 ## Why ral does not adopt it
 
-One local coercion does not pay for a second elaboration phase and a deferred solver.
+One local coercion site does not pay for a second elaboration phase and a deferred solver.
 
 - **Application has no shape dispatch.** Application is plain CBPV and never splits a returned thunk implicitly. Records are structural open rows ([[design/row-types|row-types]]) and the form of a key selects record, list or map indexing syntactically ([[decisions/261102_a-written-key-is-a-name|a-written-key-is-a-name]]). Nothing waits for a constructor.
 - **The binding's coercion is decided eagerly.** Only a binding inspects a computation head to choose between running, capturing and suspending ([[invariants/only-a-binding-captures|only-a-binding-captures]], [[design/capture|capture]]). Deciding at the binding needs no pending nodes, suspended-match queue or defaulting diagnostics.

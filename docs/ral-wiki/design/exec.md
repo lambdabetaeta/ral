@@ -52,7 +52,7 @@ A *failure* `↯` is an error record that `try` can catch; a *stop* `⇑` is an 
 
 - **The lookup order for a bare name is [[design/name-resolution|name-resolution]]'s.** `^name` and path heads skip bindings and the whole handler stack, argv builtins included, so `^echo` is the system's `echo`. They remain subject to the grant.
 - **A bundled tool wins over a host file of the same bare name**, and `^` does not change that: `^ls` is the bundled `ls`; only a path head reaches `/bin/ls`. A bundled tool is a child process like any external, so it shares an external's pipes, failures, audit and confinement ([[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]).
-- **A handled command is not a performance of the operation.** A named arm receives the rendered argument list and the catch-all receives the name as well ([[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]]). While the arm runs its frame is masked, so a same-name call inside it reaches the next frame or the OS. No process starts for the handled call itself, and audit records only the externals the arm runs. A handler cannot widen the head's argument gate: `ls [1, 2]` is refused even when `ls` is handled (`docs/SPEC.md` §6).
+- **Dispatch to an arm does not itself launch a process.** If the arm forwards, its command resolves under the visible handler prefix ([[design/effects-handlers|effects-handlers]]) and uses the caller's ambient execution context ([[design/scoping|scoping]]). Audit records what the arm does, not a process launch for the intercepted call. A handler cannot widen the head's argument gate: `ls [1, 2]` is refused even when `ls` is handled (`docs/SPEC.md` §6).
 
 ## Inputs
 
@@ -90,7 +90,7 @@ The handoff and its refusal are [[internals/an-external-end-to-end|an-external-e
 
 ## Confined launch
 
-**A restrictive grant confines each external at its own spawn**, when its projection has something to enforce: a restricted filesystem, an offline network, a withheld GPU, or an exec table the kernel can render. On macOS ral re-execs itself as a trampoline that enters a Seatbelt profile and becomes the program ([[internals/seatbelt-profile|seatbelt-profile]]); on Linux the same trampoline runs inside `bwrap`, enters Landlock and seccomp, and supervises the program ([[internals/linux-envelope|linux-envelope]], [[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]]); on Windows the program's own `CreateProcessW` carries an AppContainer token ([[internals/windows-appcontainer|windows-appcontainer]]). The mechanism is [[internals/confined-launch|confined-launch]].
+**A restrictive grant confines each external at its own spawn**, when its projection has something to enforce: a restricted filesystem, an offline network, a withheld GPU, or an exec table the kernel can render. On macOS the trampoline enters Seatbelt and becomes the program ([[internals/seatbelt-profile|seatbelt-profile]]); on a Linux host it runs inside `bwrap` and supervises the program ([[internals/linux-envelope|linux-envelope]], [[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]]). In the guest, every command runs under the guest jail, with an additional exec layer for projected commands ([[internals/the-guest|the-guest]]). On Windows the child runs under an AppContainer token ([[internals/windows-appcontainer|windows-appcontainer]]). The mechanism is [[internals/confined-launch|confined-launch]].
 
 ## A process's obligations
 
