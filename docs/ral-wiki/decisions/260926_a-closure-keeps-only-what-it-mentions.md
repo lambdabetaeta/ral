@@ -23,7 +23,7 @@ By the standard lemma ⟦M⟧ρ = ⟦M⟧(ρ|occ(M)), narrowing ρ changes nothi
 - **occ is cached on the node.** A node's occurrence set is computed on first use and shared, so a nested node contributes its stored set rather than being walked again; a node built at run time pays only if something restricts to it.
 - **Restriction that drops nothing is the identity.** The allocation is shared, and every empty capture is `Env::EMPTY`, refcount-free. Marshalling identifies environments by allocation, so shared captures stay shared on the wire.
 - **Computation closures are transient and unrestricted.** The machine's ⟨M, ρ⟩ holds the whole environment `M` was reached in; it is never stored, sent, or kept alive by a binding. Scrubbing it per step would be Clinger's safe-for-space closure conversion, a cost per step this decision does not pay. A `Rec` group restricts once, at its unfolding.
-- **U-β.** `Force(Thunk M)` puts `M` in focus under the current environment: a literal `!{ … }` closes nothing and walks nothing.
+- **U-β.** `Force(Thunk M)` enters `M` under the current environment: a literal `!{ … }` closes nothing and walks nothing.
 - **A worker starts from its creator's session.** `spawn` and a pipeline stage seed the child's `shell.env` from the spawning shell, and the body's capture rides in its closure, so session reads inside a worker (`use`, `explain`) agree with the creator's.
 
 The law is stated as an invariant in [[invariants/a-closure-keeps-only-what-it-mentions|a closure keeps only what it mentions]].

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: a31af0f9
-generated_at_date: 2026-12-18
+generated_at_commit: 4acbde62
+generated_at_date: 2026-12-19
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/]
 ---
 
@@ -27,8 +27,8 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 
 - `marshal.rs` — `write` and `read` over `protocol::Marshalled` (re-exported here), one JSON document over a parent's `Image` (carrying `Terms.ceiling_len` so post-ceiling narrowings stay delimited across children) and a spawn's `SpawnGrant`; the host relays it unread, just as it relays `protocol::SealedGrants` (`SealedGrants::{seal, open}`, [[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). `Shell::marshal` and `Shell::child_of` (`shell/runtime/state/construct.rs`) are the two ends; both carriers read it through `child_of` ([[map/core/shell-state|shell-state]]).
 - `marshal/wire.rs` — flat-DAG `Wire` (`Row::{Env, List, Map}`, `WireValue { tags, foot }`, `Foot`), generic over `D: IrData`: the writer emits `RuntimeData`, the reader decodes `RawData`, with one spelling.
-- `marshal/write.rs` — one borrowed iterative walk (`NodeKey::{Env, List, Map, Supplied}`) interns shared heap nodes and emits rows dependencies-first with flattened variant tag spines; writing refuses only a non-Unicode cwd ([[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]]).
-- `marshal/read.rs`, `marshal/read/ir.rs` — `read` bounds depth (`NESTING_LIMIT` 65 536, a 64 MiB decode stack), decodes structurally, then admits and constructs rows in wire order: `admit_val`, `admit_comp` and `admit_module` rebuild pure-syntax IR through its constructors, schemes and sites through their own checks. Row `i` refers only to rows `j < i` of the expected `RowKind`; map rows validate ascending distinct keys; builtins resolve through Σ (refusing empty or saturated `supplied` rows as `SaturatedBuiltin`); a `ceiling_len` past the stack is `CeilingOverrun`; handles arrive withheld.
+- `marshal/write.rs` — one borrowed iterative walk (`NodeKey::{Env, List, Map}`) interns shared heap nodes and emits rows dependencies-first with flattened variant tag spines; writing refuses only a non-Unicode cwd ([[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]]).
+- `marshal/read.rs`, `marshal/read/ir.rs` — `read` bounds depth (`NESTING_LIMIT` 65 536, a 64 MiB decode stack), decodes structurally, then admits and constructs rows in wire order: `admit_val`, `admit_comp` and `admit_module` rebuild pure-syntax IR through its constructors, schemes and sites through their own checks. Row `i` refers only to rows `j < i` of the expected `RowKind`; map rows validate ascending distinct keys; a builtin is its name alone and resolves through Σ; a `ceiling_len` past the stack is `CeilingOverrun`; handles arrive withheld.
 
 ## Spawn grant
 

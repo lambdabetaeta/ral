@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [HandlerStack, HandlerStack::lookup, HandlerLookup, HandlerStack::over, natives_and_base, HandlerStack::strip_matched, HandlerStack::restore_matched, step_exec, render_handler_args, Frame::Unmask, WithinScope::parse, WithinUndo]
+verified_at_commit: 4acbde62
+verified_at_date: 2026-12-19
+anchors: [HandlerStack, HandlerStack::lookup, HandlerLookup, HandlerStack::over, natives_and_base, HandlerStack::strip_matched, HandlerStack::restore_matched, dispatch_exec, render_handler_args, Frame::Unmask, WithinScope::parse, WithinUndo]
 ---
 
 # Handler dispatch: deep, self-masking, by frame
@@ -22,7 +22,7 @@ anchors: [HandlerStack, HandlerStack::lookup, HandlerLookup, HandlerStack::over,
 **A run-frame hit applies the user thunk; a base hit calls the Rust body.**
 
 - A user arm runs under the convention its position fixes: a per-name entry takes one parameter, the argument list; a catch-all takes the name and the list. `render_handler_args` renders every argument through the total `to-string` as it packs the list, so an arm consumes what an exec call would ([[design/exec|exec]]). The type is [[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]].
-- A base hit calls the row's body directly with the argument slice, with no adapter and no masking, because a Rust body never self-forwards (`step_exec`'s `Base` arm).
+- A base hit calls the row's body directly with the argument slice, with no adapter and no masking, because a Rust body never self-forwards (`dispatch_exec`'s `Base` arm).
 - A user frame stacks above a base frame and forwards into it by the wrap-and-forward idiom that reaches an outer handler.
 - `WithinScope::parse` builds per-name entries from the checked `handlers:` map and takes `handler:` as checked. Naming either option installs a frame, even for `handlers: [:]`; naming neither leaves the stack alone.
 - The checker imports handled names for diagnostics alone; Σ and lexical bindings determine the head's type and argument gate.

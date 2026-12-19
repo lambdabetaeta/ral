@@ -37,11 +37,6 @@ fn builtin(shell: &Shell, name: &str) -> Value {
     Value::builtin(Arc::new(shell.lookup_builtin(name).unwrap()))
 }
 
-/// `has` holding its map: `String → F Bool`.
-fn awaits_key() -> Ty {
-    Ty::thunk(CompTy::fun(Ty::string(), CompTy::pure(Ty::bool())))
-}
-
 fn apply(shell: &mut Shell, value: &Value, args: Vec<Value>) -> Settled<Value> {
     crate::shell::evaluator::apply(value, args, &Mooring::adrift(), shell)
 }
@@ -142,14 +137,7 @@ fn live_handles_cross_withheld_in_every_value_position() {
         Binders::close(|b| Ty::list(handle(b))),
     );
     let map = Value::map(vec![("worker".into(), live.clone())]);
-    parent.set_var(
-        "map".into(),
-        map.clone(),
-        Binders::close(|b| Ty::map(handle(b))),
-    );
-    let has = builtin(&parent, "has");
-    let partial = apply(&mut parent, &has, vec![map]).unwrap();
-    parent.set_var("partial".into(), partial, Binders::close(|_| awaits_key()));
+    parent.set_var("map".into(), map, Binders::close(|b| Ty::map(handle(b))));
     parent.set_var(
         "tagged".into(),
         Value::variant("worker", Some(live)),
@@ -188,10 +176,6 @@ fn live_handles_cross_withheld_in_every_value_position() {
         map.get("worker").unwrap().clone()
     };
     let mut child = child(&parent);
-    let View::Builtin { supplied, .. } = child.env.get("partial").unwrap().view() else {
-        panic!("partial builtin remains a partial builtin");
-    };
-    assert_eq!(supplied.len(), 1);
     let mut handles = vec![
         child.env.get("live").unwrap().clone(),
         captured(child.env.get("capture"))
@@ -199,7 +183,6 @@ fn live_handles_cross_withheld_in_every_value_position() {
             .unwrap()
             .clone(),
         worker(child.env.get("map").unwrap()),
-        worker(&supplied[0]),
     ];
     let View::List(items) = child.env.get("list").unwrap().view() else {
         panic!("list remains a list")
@@ -236,83 +219,22 @@ fn live_handles_cross_withheld_in_every_value_position() {
 }
 
 #[test]
-fn bare_zero_supplied_and_partial_builtins_saturate_in_the_child() {
+fn a_bare_builtin_saturates_in_the_child() {
     let mut parent = crate::test_helper::core_shell();
     let has = builtin(&parent, "has");
     let has_scheme = parent.lookup_builtin("has").unwrap().decl.scheme().clone();
     let map = Value::map(vec![("present".into(), Value::int(7))]);
-    let zero = apply(&mut parent, &has, Vec::new()).unwrap();
-    let partial = apply(&mut parent, &has, vec![map.clone()]).unwrap();
-    assert!(matches!(
-        zero.view(),
-        View::Builtin { supplied, .. } if supplied.is_empty()
-    ));
-    assert!(matches!(
-        partial.view(),
-        View::Builtin { supplied, .. } if supplied.len() == 1
-    ));
-    parent.set_var(
-        "map".into(),
-        map.clone(),
-        Binders::close(|_| Ty::map(Ty::int())),
-    );
-    parent.set_var("bare".into(), has, has_scheme.clone());
-    parent.set_var("zero".into(), zero, has_scheme);
-    parent.set_var(
-        "partial".into(),
-        partial.clone(),
-        Binders::close(|_| awaits_key()),
-    );
-    parent.set_var(
-        "tagged".into(),
-        outcome_value(Ok(partial)),
-        Binders::close(|_| outcome_ty(awaits_key())),
-    );
+    parent.set_var("bare".into(), has, has_scheme);
 
     let mut child = child(&parent);
-    for name in ["bare", "zero"] {
-        assert!(matches!(
-            child.env.get(name).unwrap().view(),
-            View::Builtin { supplied, .. } if supplied.is_empty()
-        ));
-    }
-    let View::Map(root_map) = child.env.get("map").unwrap().view() else {
-        panic!("map remains a map");
-    };
-    let View::Builtin { supplied, .. } = child.env.get("partial").unwrap().view() else {
-        panic!("partial remains a partial builtin");
-    };
-    let View::Map(arg_map) = supplied[0].view() else {
-        panic!("partial's supplied argument remains a map");
-    };
-    assert_ne!(root_map.alloc_addr(), 0);
-    assert_eq!(
-        arg_map.alloc_addr(),
-        root_map.alloc_addr(),
-        "a partial builtin's supplied arguments share their container rows"
-    );
-
-    for name in ["bare", "zero", "partial", "tagged"] {
-        let value = child.env.get(name).unwrap().clone();
-        let value = if name == "tagged" {
-            let (tags, payload) = value.peel_variants();
-            assert_eq!(tags.iter().map(AsRef::as_ref).collect::<Vec<_>>(), ["ok"]);
-            payload.clone()
-        } else {
-            value
-        };
-        for (key, expected) in [("present", true), ("absent", false)] {
-            let mut args = Vec::new();
-            if matches!(name, "bare" | "zero") {
-                args.push(map.clone());
-            }
-            args.push(Value::string(key));
-            assert_eq!(
-                apply(&mut child, &value, args).unwrap(),
-                Value::bool(expected),
-                "{name}"
-            );
-        }
+    let bare = child.env.get("bare").unwrap().clone();
+    assert!(matches!(bare.view(), View::Builtin(_)));
+    for (key, expected) in [("present", true), ("absent", false)] {
+        assert_eq!(
+            apply(&mut child, &bare, vec![map.clone(), Value::string(key)]).unwrap(),
+            Value::bool(expected),
+            "{key}"
+        );
     }
 }
 
@@ -321,29 +243,17 @@ fn unknown_builtins_are_refused_at_the_value_that_names_them() {
     let runtime = crate::test_helper::core_runtime();
     assert!(runtime.builtins.get("echo").is_some());
     assert!(runtime.sig.native("echo").is_none());
-    for (name, supplied) in [
-        ("not-installed", None),
-        ("not-installed", Some(0)),
-        ("echo", None),
-        ("echo", Some(0)),
-    ] {
+    for name in ["not-installed", "echo"] {
         let mut wire = raw();
-        wire.rows = vec![
-            Row::List(vec![unit()]),
-            Row::Env(vec![(
-                "unknown".into(),
-                binding(wire_val(Foot::Builtin {
-                    name: name.into(),
-                    supplied,
-                })),
-            )]),
-        ];
-        wire.env = Some(1);
-        let mut path = binding_path(1, 0);
+        wire.rows = vec![Row::Env(vec![(
+            "unknown".into(),
+            binding(wire_val(Foot::Builtin(name.into()))),
+        )])];
+        wire.env = Some(0);
+        let mut path = binding_path(0, 0);
         path.extend([
             DataStep::Field("foot".into()),
             DataStep::Payload("Builtin".into()),
-            DataStep::Field("name".into()),
         ]);
         assert_eq!(
             refused(&encoded(&wire)),
@@ -356,44 +266,9 @@ fn unknown_builtins_are_refused_at_the_value_that_names_them() {
 }
 
 #[test]
-fn partial_builtins_require_between_one_and_arity_minus_one_arguments() {
-    for count in [0usize, 2, 3] {
-        let mut wire = raw();
-        wire.rows = vec![
-            Row::List((0..count).map(|_| unit()).collect()),
-            Row::Env(vec![(
-                "partial".into(),
-                binding(wire_val(Foot::Builtin {
-                    name: "has".into(),
-                    supplied: Some(0),
-                })),
-            )]),
-        ];
-        wire.env = Some(1);
-        let mut path = binding_path(1, 0);
-        path.extend([
-            DataStep::Field("foot".into()),
-            DataStep::Payload("Builtin".into()),
-        ]);
-        assert_eq!(
-            refused(&encoded(&wire)),
-            DecodeFailure {
-                path,
-                cause: Box::new(DecodeCause::SaturatedBuiltin {
-                    name: "has".into(),
-                    arity: 2usize.into(),
-                    supplied: count.into(),
-                }),
-            },
-            "supplied={count}"
-        );
-    }
-}
-
-#[test]
 fn row_references_refuse_forward_and_out_of_range_rows_at_their_paths() {
     type FootAt = fn(u32) -> Foot;
-    let cases: [(&str, FootAt, Vec<DataStep>); 4] = [
+    let cases: [(&str, FootAt, Vec<DataStep>); 3] = [
         (
             "thunk",
             |row| Foot::Thunk {
@@ -420,18 +295,6 @@ fn row_references_refuse_forward_and_out_of_range_rows_at_their_paths() {
             vec![
                 DataStep::Field("foot".into()),
                 DataStep::Payload("Map".into()),
-            ],
-        ),
-        (
-            "builtin",
-            |row| Foot::Builtin {
-                name: "has".into(),
-                supplied: Some(row),
-            },
-            vec![
-                DataStep::Field("foot".into()),
-                DataStep::Payload("Builtin".into()),
-                DataStep::Field("supplied".into()),
             ],
         ),
     ];
@@ -495,7 +358,7 @@ fn row_references_refuse_wrong_row_kind_at_their_paths() {
         _ => unreachable!(),
     };
     type FootAt = fn(u32) -> Foot;
-    let cases: [(RowKind, FootAt, Vec<DataStep>, [u32; 2]); 4] = [
+    let cases: [(RowKind, FootAt, Vec<DataStep>, [u32; 2]); 3] = [
         (
             RowKind::Env,
             |row| Foot::Thunk {
@@ -526,19 +389,6 @@ fn row_references_refuse_wrong_row_kind_at_their_paths() {
                 DataStep::Payload("Map".into()),
             ],
             [0, 1],
-        ),
-        (
-            RowKind::List,
-            |row| Foot::Builtin {
-                name: "has".into(),
-                supplied: Some(row),
-            },
-            vec![
-                DataStep::Field("foot".into()),
-                DataStep::Payload("Builtin".into()),
-                DataStep::Field("supplied".into()),
-            ],
-            [0, 2],
         ),
     ];
     for (expected, make, suffix, wrong_rows) in cases {

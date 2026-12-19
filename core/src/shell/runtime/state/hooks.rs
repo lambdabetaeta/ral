@@ -108,12 +108,12 @@ pub struct Hook {
 
 impl Hook {
     /// The registration gate: `value` must be a block or a native, and a
-    /// native must take `sig`'s remaining arity. The registering host supplies
+    /// native must take `sig`'s arity. The registering host supplies
     /// a block of the slot's type; nothing here checks it.
     ///
     /// # Errors
     /// [`RegisterError::NotFunction`] if it is neither,
-    /// [`RegisterError::ArityMismatch`] if a native's remaining arity differs.
+    /// [`RegisterError::ArityMismatch`] if a native's arity differs.
     pub fn vet(
         name: &HookName,
         value: Value,
@@ -122,8 +122,8 @@ impl Hook {
     ) -> Result<Self, RegisterError> {
         let expected = sig.expected_arity();
         match value.view() {
-            View::Builtin { entry, supplied } => {
-                let actual = entry.decl.fixed_arity() - supplied.len();
+            View::Builtin(entry) => {
+                let actual = entry.decl.fixed_arity();
                 if actual == expected {
                     Ok(Self { value, policy })
                 } else {
@@ -292,36 +292,6 @@ mod tests {
     fn register(shell: &mut Shell, name: HookName) -> Result<(), RegisterError> {
         let body = block_over(&shell.env);
         shell.register_hook(name, body, HookSig::Block, DefaultPolicy::denied())
-    }
-
-    #[test]
-    fn a_partial_native_hook_uses_its_remaining_arity() {
-        let mut shell = crate::test_helper::core_shell();
-        let entry = shell.lookup_builtin("has").expect("has builtin");
-        let native = crate::shell::evaluator::machine::apply(
-            &Value::builtin(entry.into()),
-            vec![Value::EMPTY_MAP],
-            &crate::shell::runtime::Mooring::adrift(),
-            &mut shell,
-        )
-        .expect("one argument leaves a partial builtin");
-        Hook::vet(
-            &prompt(),
-            native.clone(),
-            HookSig::Hook {
-                kind: "test".into(),
-            },
-            DefaultPolicy::denied(),
-        )
-        .expect("one held argument leaves a one-argument hook");
-        assert!(matches!(
-            Hook::vet(&prompt(), native, HookSig::Block, DefaultPolicy::denied()),
-            Err(RegisterError::ArityMismatch {
-                expected: 0,
-                actual: 1,
-                ..
-            })
-        ));
     }
 
     #[test]

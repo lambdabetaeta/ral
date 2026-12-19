@@ -87,7 +87,7 @@ impl FOValue {
                     pending.push(Pending::Value(payload));
                     Token::Tag(label.to_string())
                 }
-                View::Thunk { .. } | View::Builtin { .. } | View::Handle(_) => {
+                View::Thunk { .. } | View::Builtin(_) | View::Handle(_) => {
                     let opaque = value.opacity().expect("a block or handle is opaque");
                     let placeholder = match leaf(opaque) {
                         Ok(placeholder) => placeholder,

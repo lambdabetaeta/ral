@@ -6,7 +6,7 @@ anchors: [compile_and_typecheck, CompileError, elaborate, Refusal, Loader, Unit,
 
 # The compilation ladder: source to checked IR
 
-**Source descends text → tokens → flat AST → CBPV IR → checked IR, and each rung owns one job: the parser classifies heads, the elaborator alone desugars and links modules, the checker alone inserts captures and seals boundary sites.**
+**Source descends text → tokens → flat AST → CBPV IR → checked IR, and each rung owns one job: the parser classifies heads, the elaborator alone desugars and links modules, the checker alone inserts captures and suspensions and seals boundary sites.**
 
 `compile_and_typecheck` (`core/src/compile.rs`) runs the whole descent on the compile stack, parse then elaborate then typecheck, and returns a `Toplevel` or a `CompileError` that is `Parse`, `Types` or `Use`.
 

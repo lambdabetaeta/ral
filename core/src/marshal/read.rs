@@ -1,7 +1,6 @@
 //! Reconstruct rows in wire order; only completed rows can be referenced.
 
 use super::wire::{self, Foot, RawData, Row, RowId, Wire, WireValue};
-use crate::builtin::BuiltinEntry;
 use crate::data::Bytes;
 use crate::data::json::JsonRef;
 use crate::fact::{
@@ -12,7 +11,6 @@ use crate::shell::runtime::{
     Binding, Env, HandlerEntry, HandlerFrame, Image, Runtime, Signature, Value, View,
 };
 use crate::ty::Scheme;
-use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -131,39 +129,9 @@ fn schemed(rows: &[Row<RawData>], root: RowId) -> Result<(), DecodeFailure> {
         })
 }
 
-struct DecodedList {
-    items: Option<Arc<imbl::Vector<Value>>>,
-    supplied: OnceCell<Arc<[Value]>>,
-}
-
-impl DecodedList {
-    fn from_vec(items: Vec<Value>) -> Self {
-        Self {
-            items: (!items.is_empty()).then(|| Arc::new(imbl::Vector::from(items))),
-            supplied: OnceCell::new(),
-        }
-    }
-
-    fn to_value(&self) -> Value {
-        Value::from_list_arc(self.items.clone())
-    }
-
-    fn len(&self) -> usize {
-        self.items.as_deref().map_or(0, imbl::Vector::len)
-    }
-
-    fn as_supplied(&self) -> Arc<[Value]> {
-        Arc::clone(self.supplied.get_or_init(|| {
-            self.items
-                .as_deref()
-                .map_or_else(|| Arc::from([]), |items| items.iter().cloned().collect())
-        }))
-    }
-}
-
 enum DecodedRow {
     Env(Env),
-    List(DecodedList),
+    List(Value),
     Map(Value),
 }
 
@@ -222,49 +190,31 @@ impl Reader<'_> {
         }
     }
 
-    fn earlier_list(&self, row: RowId) -> Result<&DecodedList, DecodeFailure> {
-        match self
-            .earlier(row)
-            .map_err(|defect| unresolved(row, defect))?
-        {
-            DecodedRow::List(list) => Ok(list),
-            other => Err(unresolved(
+    /// The value of the earlier list or map row `row`, which must be a `kind`.
+    fn earlier_value(&self, row: RowId, kind: RowKind) -> Result<&Value, DecodeFailure> {
+        match (
+            self.earlier(row)
+                .map_err(|defect| unresolved(row, defect))?,
+            kind,
+        ) {
+            (DecodedRow::List(value), RowKind::List) | (DecodedRow::Map(value), RowKind::Map) => {
+                Ok(value)
+            }
+            (other, _) => Err(unresolved(
                 row,
                 RowDefect::Kind {
-                    expected: RowKind::List,
+                    expected: kind,
                     found: other.kind(),
                 },
             )),
         }
     }
 
-    fn map_row(&self, row: RowId) -> Result<&Value, DecodeFailure> {
-        match self
-            .earlier(row)
-            .map_err(|defect| unresolved(row, defect))?
-        {
-            DecodedRow::Map(value) => Ok(value),
-            other => Err(unresolved(
-                row,
-                RowDefect::Kind {
-                    expected: RowKind::Map,
-                    found: other.kind(),
-                },
-            )),
-        }
-    }
-
-    /// Σ's own value and entry for `name`.
-    fn builtin(&self, name: &str) -> Result<(&Value, &Arc<BuiltinEntry>), DecodeFailure> {
+    /// Σ's own builtin value for `name`.
+    fn builtin(&self, name: &str) -> Result<&Value, DecodeFailure> {
         self.sig
             .native(name)
-            .and_then(|value| match value.view() {
-                View::Builtin {
-                    entry,
-                    supplied: [],
-                } => Some((value, entry)),
-                _ => None,
-            })
+            .filter(|value| matches!(value.view(), View::Builtin(_)))
             .ok_or_else(|| DecodeFailure::new(DecodeCause::UnknownBuiltin(name.into())))
     }
 
@@ -302,7 +252,7 @@ impl Reader<'_> {
                 .enumerate()
                 .map(|(index, value)| self.value(value).map_err(|error| error.index(index.into())))
                 .collect::<Result<Vec<_>, _>>()
-                .map(|items| DecodedRow::List(DecodedList::from_vec(items)))
+                .map(|items| DecodedRow::List(Value::list(items)))
                 .map_err(|error| error.payload("List")),
             Row::Map(entries) => {
                 ir::check_sorted_keys(entries).map_err(|error| error.payload("Map"))?;
@@ -356,11 +306,11 @@ impl Reader<'_> {
                 .map(Value::bytes)
                 .map_err(|error| error.payload("Bytes")),
             Foot::List(row) => self
-                .earlier_list(*row)
-                .map(DecodedList::to_value)
+                .earlier_value(*row, RowKind::List)
+                .cloned()
                 .map_err(|error| error.payload("List")),
             Foot::Map(row) => self
-                .map_row(*row)
+                .earlier_value(*row, RowKind::Map)
                 .cloned()
                 .map_err(|error| error.payload("Map")),
             Foot::Thunk { comp, env } => {
@@ -371,31 +321,10 @@ impl Reader<'_> {
                     ir::admit_comp(comp).map_err(|error| error.field("comp").payload("Thunk"))?;
                 Ok(Value::thunk(Arc::new(comp), &env))
             }
-            Foot::Builtin { name, supplied } => {
-                let (value, entry) = self
-                    .builtin(name)
-                    .map_err(|error| error.field("name").payload("Builtin"))?;
-                let Some(row) = *supplied else {
-                    return Ok(value.clone());
-                };
-                let list = self
-                    .earlier_list(row)
-                    .map_err(|error| error.field("supplied").payload("Builtin"))?;
-                let arity = entry.decl.fixed_arity();
-                let count = list.len();
-                if count == 0 || count >= arity {
-                    return Err(DecodeFailure::new(DecodeCause::SaturatedBuiltin {
-                        name: name.clone(),
-                        arity: arity.into(),
-                        supplied: count.into(),
-                    })
-                    .payload("Builtin"));
-                }
-                Ok(Value::partial_builtin(
-                    Arc::clone(entry),
-                    list.as_supplied(),
-                ))
-            }
+            Foot::Builtin(name) => self
+                .builtin(name)
+                .cloned()
+                .map_err(|error| error.payload("Builtin")),
             Foot::Handle(title) => Ok(Value::withheld(title.as_str())),
         }
     }

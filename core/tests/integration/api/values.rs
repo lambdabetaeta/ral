@@ -9,7 +9,7 @@ use ral_core::{Value, View};
 fn return_deref_name_is_bound_value() {
     let v = must_succeed("return $upper");
     match v.view() {
-        View::Builtin { entry, .. } => {
+        View::Builtin(entry) => {
             assert_eq!(entry.decl.name, "upper");
         }
         other => panic!("expected the native itself, got {other:?}"),

@@ -89,9 +89,9 @@ Six layers, each with a different relationship to staleness:
 
 ### Compilation and evaluation
 
-- [[internals/compilation-ladder|compilation-ladder]] — Source descends text, tokens, flat AST, CBPV IR, checked IR; the parser classifies heads, the elaborator alone desugars and links, the checker alone inserts captures.
+- [[internals/compilation-ladder|compilation-ladder]] — Source descends text, tokens, flat AST, CBPV IR, checked IR; the parser classifies heads, the elaborator alone desugars and links, the checker alone inserts captures and suspensions.
 - [[internals/type-inference|type-inference]] — Inference is one syntax-directed pass of Algorithm J over a ranked union-find graph that builds checked IR directly; only closed graphs leave the unit.
-- [[internals/evaluator-machine|evaluator-machine]] — The evaluator is a CEK machine over checked CBPV: lexical bindings travel with code, while shell effects act on the caller's live state.
+- [[internals/evaluator-machine|evaluator-machine]] — The evaluator is a CEK machine over checked CBPV: a configuration ⟨M, ρ | K⟩ delivers every value and failure to K at once, while shell effects act on the caller's live state.
 - [[internals/handler-dispatch|handler-dispatch]] — A bare head not bound in the environment is searched innermost-first through handlers, then base frames, then catch-alls; the matched frame is lifted off for its body.
 - [[internals/a-run-end-to-end|a-run-end-to-end]] — Every host runs a program the same way: enter the shell, compile under the run's wall, evaluate in a frame of mooring and loaned streams, report one ending.
 
@@ -348,7 +348,7 @@ Chronological within a topic.
 - [[decisions/261105_the-error-record|the-error-record]] — A failure is one reason and one provenance; its message and code are projections, and a program reads only the projection.
 - [[decisions/261111_a-guard-acquires|a-guard-acquires]] — `guard ACQUIRE BODY RELEASE` owns acquisition and release as one shielded extent; release observes the body's ending but cannot consume it.
 - [[decisions/261206_single-pass-graph-hm|single-pass-graph-hm]] — Type inference is one syntax-directed pass over a ranked first-order union-find graph, with plain CBPV application and eager binding-mode selection.
-- [[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]] — A runtime value is evaluated semantic data where only thunks carry an environment, partial builtins hold their supplied arguments directly, and the CEK machine steps one focus.
+- [[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]] — A runtime value is evaluated semantic data where only thunks carry an environment, a builtin is a bare descriptor, and the CEK machine steps ⟨M, ρ | K⟩, delivering every value and failure to K at once.
 
 ### Core and hosting
 
@@ -430,7 +430,7 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 - [[map/core/ir|core/ir]] — `core/src/ir.rs` is the one pure syntactic `Val`/`Comp` call-by-push-value grammar, parameterised only by representation (`D: IrData = RuntimeData`).
 - [[map/core/ty|core/ty]] — `ty.rs` and `ty/` are the type language as data, below the IR and the checker: finite declaration types and the one checked `Graph`.
 - [[map/core/typecheck|core/typecheck]] — `core/src/typecheck/` runs single-pass Algorithm J over a ranked graph unifier (`Unifier`) and emits checked IR directly.
-- [[map/core/evaluator|core/evaluator]] — `shell/evaluator/` is a CEK machine over checked CBPV IR: a `Focus` (`Comp`, `Native`, `Ret`) or break as focus, a stack of frames as continuation, the live `Shell` as store.
+- [[map/core/evaluator|core/evaluator]] — `shell/evaluator/` is a CEK machine over checked CBPV IR: a configuration ⟨M, ρ | K⟩ of computation closure and stack of frames, the live `Shell` as store.
 - [[map/core/shell-state|core/shell-state]] — `shell/runtime/` holds evaluated runtime values, a shell's state partitioned by lifetime, and the mooring; `shell/concurrency/` holds workers.
 - [[map/core/builtins|core/builtins]] — A builtin is a manifest row binding a declared scheme to a Rust body; the page points at the row type, manifest, body modules and bundled-tool table.
 - [[map/core/prelude|core/prelude]] — `core/src/shell/prelude.ral` is the standard library in ral, baked at build time and seated once into the runtime's Σ, shared by its shells.
@@ -482,7 +482,7 @@ Each page sets one published system or tight cluster beside ral's own pages: wha
 - [[related/rows-and-handlers|rows-and-handlers]] — Links types effects with the row machinery ral reserves for data; ral keeps rows off arrows and makes the world effects the handleable ones.
 - [[related/system-c|system-c]] — System C is the typed account of what `grant` does dynamically: boxing is thunking, self-masking is capability-set subtraction, and ral keeps only the restriction half.
 - [[related/extensible-records|extensible-records]] — ral keeps the update of one base, which has principal types, and refuses record concatenation, which has none.
-- [[related/omnidirectional-type-inference|omnidirectional-type-inference]] — ral has one local coercion at a binding, decided eagerly, so it keeps single-pass Algorithm J and accepts left-to-right sensitivity there.
+- [[related/omnidirectional-type-inference|omnidirectional-type-inference]] — ral's coercions are local to a binding and decided eagerly, so it keeps single-pass Algorithm J and accepts left-to-right sensitivity there.
 
 ### Concurrency and protocol
 

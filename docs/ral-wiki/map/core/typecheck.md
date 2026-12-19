@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 21dcee55
-generated_at_date: 2026-12-17
+generated_at_commit: 4acbde62
+generated_at_date: 2026-12-19
 covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 ---
 
@@ -14,7 +14,7 @@ covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
   - `data.rs` — values, records, maps, primitives, updates, indexing.
   - `control.rs` — `if`, `case`, `try`, `guard`, pipelines, redirects, capture, linked `use`; `if_` and `case` check `Arc<Comp>` arms directly against one target (`join_target`), while `check_arm` checks `Val`-arm forms.
   - `scope.rs` — `within`, `grant`, options, `audit`, `spawn`, `gather`, and the typing of a host file's tail against its `Table`.
-  - `bind_rhs` picks a binding's `BindMode::{Run, Capture}` once ([[design/capture|capture]]).
+  - `bind_rhs` picks a binding's `BindMode::{Run, Suspend, Capture}` once ([[design/capture|capture]]); `coerced` (`generate.rs`) writes a binder's coercion, capture or suspension; a `guard`'s acquisition, a producer, meets only capture.
 - `env.rs` — `TyEnv`: bound names to `(SchemeId, BindingOrigin)`.
 - `unify.rs`, `unify/` — the `Unifier`: CBPV, row, kind and grade unification; `generalize`, `instantiate`, `SchemeId`; failed equations return a boxed `UnifyError` and roll back ([[invariants/a-failed-equation-leaves-the-graph-clean|a-failed-equation-leaves-the-graph-clean]]).
   - `unify/store.rs` — ranked union-find arenas per sort (`Rank`, `Slot`), the grade watch table and the undo trail; `transactional` and `probe`.

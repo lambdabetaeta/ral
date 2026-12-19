@@ -67,8 +67,6 @@ enum NodeKey {
     List(usize),
     /// `0` keys the empty map (`None`); every non-empty map uses its `Arc` address.
     Map(usize),
-    /// Non-empty partial builtin `supplied` slice, keyed by its shared `Arc<[Value]>` address.
-    Supplied(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -76,7 +74,6 @@ enum Node<'a> {
     Env(&'a Env),
     List(ListRef<'a>),
     Map(MapRef<'a>),
-    Supplied(&'a [Value]),
 }
 
 impl Node<'_> {
@@ -85,9 +82,6 @@ impl Node<'_> {
             Self::Env(env) => env.addr().map(NodeKey::Env),
             Self::List(list) => Some(NodeKey::List(list.alloc_addr())),
             Self::Map(map) => Some(NodeKey::Map(map.alloc_addr())),
-            Self::Supplied(supplied) => {
-                (!supplied.is_empty()).then(|| NodeKey::Supplied(supplied.as_ptr().addr()))
-            }
         }
     }
 }
@@ -97,14 +91,13 @@ fn node_of(value: &Value) -> Option<Node<'_>> {
         View::List(list) => Some(Node::List(list)),
         View::Map(map) => Some(Node::Map(map)),
         View::Thunk { env, .. } => env.addr().map(|_| Node::Env(env)),
-        View::Builtin { supplied, .. } if !supplied.is_empty() => Some(Node::Supplied(supplied)),
         View::Unit
         | View::Bool(_)
         | View::Int(_)
         | View::Float(_)
         | View::String(_)
         | View::Bytes(_)
-        | View::Builtin { .. }
+        | View::Builtin(_)
         | View::Handle(_) => None,
         View::Variant { .. } => unreachable!("Value::foot stripped the tag spine"),
     }
@@ -150,9 +143,6 @@ impl Writer {
                                     .map(Visit::Open),
                             );
                         }
-                        Node::Supplied(supplied) => {
-                            stack.extend(supplied.iter().filter_map(node_of).map(Visit::Open));
-                        }
                     }
                 }
                 // Runtime values form a DAG: all edges have closed.
@@ -193,9 +183,6 @@ impl Writer {
                     .map(|(key, value)| (key.to_owned(), self.value(value)))
                     .collect(),
             ),
-            Node::Supplied(supplied) => {
-                Row::List(supplied.iter().map(|item| self.value(item)).collect())
-            }
         }
     }
 
@@ -215,11 +202,7 @@ impl Writer {
                 comp: (**comp).clone(),
                 env: self.env_id(env),
             },
-            View::Builtin { entry, supplied } => Foot::Builtin {
-                name: entry.decl.name.to_string(),
-                supplied: (!supplied.is_empty())
-                    .then(|| self.ids[&NodeKey::Supplied(supplied.as_ptr().addr())]),
-            },
+            View::Builtin(entry) => Foot::Builtin(entry.decl.name.to_string()),
             View::Handle(handle) => Foot::Handle(handle.title().into()),
             View::Variant { .. } => unreachable!("peel_variants stripped the tag spine"),
         };

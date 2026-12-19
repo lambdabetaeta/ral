@@ -48,6 +48,8 @@ pub(super) enum ArgvBoundary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BindMode {
     Run,
+    /// The right-hand side is function-typed: its written prefix runs, and its tail is bound as a thunk.
+    Suspend,
     /// The output is captured and decoded into a `String`.
     Capture,
 }
@@ -78,7 +80,16 @@ pub(super) fn in_span_order(fields: &Fields) -> Vec<(&Name, &Spanned<Val>)> {
     written
 }
 
-pub(super) fn captured_string(body: Comp, counter: &mut usize) -> CompKind {
+/// `node` as a binder of `mode` receives it: the checker's two coercions.
+pub(super) fn coerced(node: Comp, mode: BindMode, counter: &mut usize) -> Comp {
+    match mode {
+        BindMode::Run => node,
+        BindMode::Suspend => suspended(node),
+        BindMode::Capture => Spanned::with_span(node.span, captured_string(node, counter)),
+    }
+}
+
+fn captured_string(body: Comp, counter: &mut usize) -> CompKind {
     let span = body.span;
     let name = fresh_name(counter, "decode");
     CompKind::bind(
@@ -86,6 +97,33 @@ pub(super) fn captured_string(body: Comp, counter: &mut usize) -> CompKind {
         Spanned::with_span(span, CompKind::Capture(Arc::new(body))),
         Spanned::with_span(span, CompKind::Prim(Prim::Decode(Val::Variable(name)))),
     )
+}
+
+/// `comp` with the tail `T` of its written spine (`to`, `;`, a block forced in
+/// place) replaced by `return {T}`, by `(M to y. T) to x. N ≡ M to y. (T to x. N)`
+/// for `y ∉ fv(N)`, and `force {M} ≡ M`.
+fn suspended(comp: Comp) -> Comp {
+    let Spanned { span, item } = comp;
+    let item = match item {
+        CompKind::Bind {
+            comp,
+            pattern,
+            rest,
+        } => CompKind::Bind {
+            comp,
+            pattern,
+            rest: Arc::new(suspended(Arc::unwrap_or_clone(rest))),
+        },
+        CompKind::Seq { first, rest } => CompKind::Seq {
+            first,
+            rest: Arc::new(suspended(Arc::unwrap_or_clone(rest))),
+        },
+        CompKind::Force(Val::Thunk(block)) => {
+            CompKind::Force(Val::thunk(Arc::new(suspended(Comp::clone(block.shape())))))
+        }
+        tail => CompKind::Return(Val::thunk(Arc::new(Spanned::with_span(span, tail)))),
+    };
+    Spanned::with_span(span, item)
 }
 
 pub(super) fn exec_node(
@@ -673,7 +711,7 @@ impl Generator {
     /// computation `head` names when it is written.
     pub(super) fn bind_rhs(&mut self, cty: CompId, head: Option<String>) -> (TyId, BindMode) {
         match self.u.inspect_comp(cty) {
-            CompHead::Fun(..) => (self.u.thunk(cty), BindMode::Run),
+            CompHead::Fun(..) => (self.u.thunk(cty), BindMode::Suspend),
             CompHead::Return(GradeHead::Output, _) => (self.u.string(), BindMode::Capture),
             CompHead::Return(GradeHead::Value, ty) => (ty, BindMode::Run),
             CompHead::Return(GradeHead::Free(g), ty) => {
@@ -700,14 +738,7 @@ impl Generator {
             this.bind_pattern(pattern, |this| {
                 let (cty, node) = this.comp(rhs);
                 let (bound_ty, mode) = this.bind_rhs(cty, called_head(rhs));
-                let node = match mode {
-                    BindMode::Capture => Spanned::with_span(
-                        node.span,
-                        captured_string(node, &mut this.synth_counter),
-                    ),
-                    BindMode::Run => node,
-                };
-                (node, bound_ty)
+                (coerced(node, mode, &mut this.synth_counter), bound_ty)
             })
         });
         self.note_called(pattern, rhs);
@@ -1176,8 +1207,12 @@ mod tests {
         let source = Spanned::new(at(0), CompKind::Rec { group, index: 0 });
         let first = generator.let_(&Pattern::Name("first".into()), &source);
         let second = generator.let_(&Pattern::Name("second".into()), &source);
+        // A function-typed projection is bound suspended.
         let group_of = |node: &Comp| {
-            let CompKind::Rec { group, .. } = &node.item else {
+            let CompKind::Return(Val::Thunk(block)) = &node.item else {
+                panic!("suspended projection")
+            };
+            let CompKind::Rec { group, .. } = &block.shape().item else {
                 panic!("rec projection")
             };
             Arc::clone(group)

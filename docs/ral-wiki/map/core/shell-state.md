@@ -1,6 +1,6 @@
 ---
-generated_at_commit: a31af0f9
-generated_at_date: 2026-12-18
+generated_at_commit: 4acbde62
+generated_at_date: 2026-12-19
 covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shell/concurrency.rs, core/src/shell/concurrency/]
 ---
 
@@ -10,7 +10,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 
 ## Values
 
-- `value.rs` — `Value` (evaluated data, `≤ 48` bytes, derives `Clone` in O(1) time and stack; only `Thunk` carries an `Env`; `Repr::Variant` holds `Option<Arc<Value>>` so bare tags allocate nothing; `Repr::Builtin` holds `Option<Arc<[Value]>>`), `View`, `Value::{thunk, thunk_node, builtin, partial_builtin, withheld}`, and thread-local `DISMANTLE_QUEUE` `Drop` queuing `Handle::Live` alongside other nesting representations with refcount-aware iterative spine peeling ([[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]], [[invariants/a-drop-costs-what-dies|a-drop-costs-what-dies]]).
+- `value.rs` — `Value` (evaluated data, `≤ 48` bytes, derives `Clone` in O(1) time and stack; only `Thunk` carries an `Env`; `Repr::Variant` holds `Option<Arc<Value>>` so bare tags allocate nothing; `Repr::Builtin` holds the `Arc<BuiltinEntry>` alone), `View`, `Value::{thunk, thunk_node, builtin, withheld}`, and thread-local `DISMANTLE_QUEUE` `Drop` queuing `Handle::Live` alongside other nesting representations with refcount-aware iterative spine peeling ([[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]], [[invariants/a-drop-costs-what-dies|a-drop-costs-what-dies]]).
 - `value/list.rs` — `ListRef` over `Option<Arc<imbl::Vector<Value>>>` (`EMPTY_LIST` refcount-free; `cons`, `snoc`, small-side-push `concat` up to `SMALL_CONCAT = 64`, `prefix`, `suffix`, `alloc_addr`).
 - `value/map.rs` — `MapRef` over `Option<Arc<imbl::OrdMap<Name, Value>>>` (`EMPTY_MAP` refcount-free; `insert_many` in `O(k log M)`, `alloc_addr`).
 - `value/first_order.rs` — between `Value` and `FOValue`: iterative `FOValue::walk` and `FOValue::scrubbed`, `TryFrom<&Value>` refusing blocks and handles with `NotData`, and `Assemble for Value` (`From<FOValue> for Value`, last duplicate key wins; [[map/core/transport|transport]]).

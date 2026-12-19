@@ -1,8 +1,8 @@
 ---
 status: active
 amended_by: [decisions/261216_runtime-values-are-evaluated-data]
-verified_at_commit: f0f06629
-verified_at_date: 2026-12-17
+verified_at_commit: 4acbde62
+verified_at_date: 2026-12-19
 anchors: [Unifier, Generator, Rank, SchemeId, Graph, Scheme, Site, SiteMap, comp_in, generalizing, bind_rhs, snapshot_scheme, import_scheme, typecheck]
 ---
 
@@ -21,7 +21,7 @@ Inference must choose two things that change the checked program: whether a `let
 - **A scheme is a graph.** `Scheme` and `Site` share one node-graph representation: free nodes carry `kind`, `deep` and `weak` inline, and cycles are back-edges. `generalize` marks every reachable node in a deeper region `Generic`; `instantiate` copies only the `Generic` subgraph at the current rank and shares the rest; `import_scheme` allocates `weak` nodes at `Weak` and every other node at `Generic`; `snapshot_scheme` closes a scheme through `Graph::new` ([[invariants/schemes-leave-closed|schemes leave closed]]). A free grade stays quantified, weak or not.
 - **Application is plain CBPV `C-App`.** `M v₁ … vₙ` equates `M` with `A₁ → … → Aₙ → C`. A computation returning a block is never forced at a call: the caller binds or forces it (`let h = make 1; h 2`, or `!{make 1} 2`), and applying it is refused with both spellings in the hint. Non-block arguments are checked before literal block arguments, so siblings guide a block's parameter types.
 - **One pass builds checked IR.** `Generator` owns `Unifier` and returns each node with its type; there is no inferring phase and no hole. Checking runs through tail positions (`comp_in`, `Expected`): a `let` or sequence hands its expected type to its rest, and each arm of a join meets the join target as soon as it is checked.
-- **The binding mode is chosen eagerly.** `bind_rhs` reads the right-hand side's resolved head when a `let` or a `guard`'s acquisition closes, and nothing later ([[design/capture|capture]]): a function is boxed and run, `F^w Unit` is wrapped in capture and decode and binds a `String`, `F^p A` runs and binds `A`, a free grade is fixed to `p`, and an undescribed computation is unified with `F^p α` for fresh `α`.
+- **The binding mode is chosen eagerly.** `bind_rhs` reads the right-hand side's resolved head when a `let` or a `guard`'s acquisition closes, and nothing later ([[design/capture|capture]]): a function-typed right-hand side has the tail of its written spine suspended as syntax and binds a thunk, `F^w Unit` is wrapped in capture and decode and binds a `String`, `F^p A` runs and binds `A`, a free grade is fixed to `p`, and an undescribed computation is unified with `F^p α` for fresh `α`.
 - **A unit seals at its end.** After the pass, `Generator::finish` checks the deferred argv gates and sorts diagnostics by span. For a module, `undecided_exports` refuses any public export that reaches a weak node. Only on success does `typecheck` snapshot each `Define` scheme, replace every boundary call's placeholder site with a snapshot under one fresh `UnitId` through `SiteMap`, and record the residual uses a later unit readmits.
 
 ## Rejected

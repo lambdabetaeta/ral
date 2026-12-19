@@ -4,7 +4,7 @@
 
 ## Why
 
-- Application is curried: a binary function given the argument list alone returns a partial application, so a wrong-arity arm would not fail, it would hand the caller a closure as the intercepted command's result.
+- Application is curried: a binary function given the argument list alone waits for a second argument, so a wrong-arity arm would fail far from its cause, or take an argument meant for something else.
 - The type is the evidence, not the spelling: `{ forward 'git' }` is an arm when `forward 'git'` takes the argv, `{ echo hi }` is not, and a computed block of the right type is admitted, not only a lambda.
 - A handler stands in for a command, so it receives the rendered argument list and its result is the command's output: `curl: { |args| '{"ok":1}' }` is refused because it returns a `String` where a command writes.
 

@@ -1,10 +1,15 @@
-//! CBPV CEK machine: computations, partial natives, and returned values step in one loop.
+//! CBPV machine ⟨M, ρ | K⟩: a computation `M` closed by `ρ`, and the stack
+//! `K` of frames waiting on it. A rule produces a value for `K` or enters
+//! another closure; [`Stack::resume`] delivers values and failures to `K`;
+//! a λ or a native takes its arguments from `K` ([`Stack::next_arg`]). No
+//! state holds a returned value or a function awaiting arguments.
 
 use crate::fact::{
     CallOrForce, CountRule, DepthKind, ErrorFact, EvalFailure, ExitCase, Expected, InvalidCause,
     InvariantFailure, Reason, StateFailure, ValueShape, tag,
 };
 use crate::shell::runtime::invalid;
+use either::Either;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -35,94 +40,26 @@ use super::scope::{WithinScope, WithinUndo};
 
 // ── The stack ─────────────────────────────────────────────────────────
 
-/// The machine's active computation focus; `Err(b)` is `raise b`.
-enum Focus {
-    Comp(Arc<Comp>, Env),
-    Native {
-        entry: Arc<BuiltinEntry>,
-        supplied: Vec<Value>,
-    },
-    Ret(Value),
-}
+/// The M and ρ of ⟨M, ρ | K⟩.
+type Next = (Arc<Comp>, Env);
 
-/// A function computation awaiting an argument or a boxing boundary (`λ` or unsaturated native).
-enum FnFocus {
-    Lam(Arc<Comp>, Env),
-    Native {
-        entry: Arc<BuiltinEntry>,
-        supplied: Vec<Value>,
-    },
-}
+/// One transition: the next closure, or the run's answer once K is empty.
+type Step = ControlFlow<Settled<Value>, Next>;
 
-impl FnFocus {
-    fn into_focus(self) -> Focus {
-        match self {
-            Self::Lam(comp, env) => Focus::Comp(comp, env),
-            Self::Native { entry, supplied } => Focus::Native { entry, supplied },
-        }
-    }
+/// What a rule or an entry yields before delivery: a value for K, or the next
+/// closure.
+type Flow = ControlFlow<Value, Next>;
 
-    fn box_value(self) -> Value {
-        match self {
-            Self::Lam(comp, env) => Value::thunk(comp, &env),
-            Self::Native { entry, supplied } if supplied.is_empty() => Value::builtin(entry),
-            Self::Native { entry, supplied } => Value::partial_builtin(entry, supplied),
-        }
-    }
+/// What forcing a block enters: a closure, or a native to saturate.
+type Target = Either<Next, Arc<BuiltinEntry>>;
 
-    fn apply_arg(
-        self,
-        stk: &Stack<'_>,
-        value: Value,
-        span: Option<Span>,
-        shell: &mut Shell,
-    ) -> Settled<Focus> {
-        match self {
-            Self::Lam(comp, mut env) => {
-                let CompKind::Lam { param, body } = &comp.item else {
-                    unreachable!("FnFocus::Lam always holds CompKind::Lam")
-                };
-                env.bind(
-                    param.clone(),
-                    Binding {
-                        value,
-                        scheme: None,
-                    },
-                );
-                Ok(Focus::Comp(Arc::clone(body), env))
-            }
-            Self::Native {
-                entry,
-                mut supplied,
-            } => {
-                supplied.push(value);
-                if supplied.len() == entry.decl.fixed_arity() {
-                    stk.run_native(&entry, &supplied, span, shell)
-                        .map(Focus::Ret)
-                } else {
-                    Ok(Focus::Native { entry, supplied })
-                }
-            }
-        }
-    }
-}
+/// A target and the arguments a rule applies it to, entered after the rule.
+type Call = (Target, Vec<Value>);
 
-/// A validated force target, before running a nullary native.
-enum Forced {
-    Comp(Arc<Comp>, Env),
-    Native {
-        entry: Arc<BuiltinEntry>,
-        supplied: Vec<Value>,
-    },
-}
-
-fn prepare_force(v: &Value) -> Result<Forced, Error> {
+fn target(v: &Value) -> Result<Target, Error> {
     match v.view() {
-        View::Thunk { comp, env } => Ok(Forced::Comp(Arc::clone(comp), env.clone())),
-        View::Builtin { entry, supplied } => Ok(Forced::Native {
-            entry: Arc::clone(entry),
-            supplied: supplied.to_vec(),
-        }),
+        View::Thunk { comp, env } => Ok(Either::Left((Arc::clone(comp), env.clone()))),
+        View::Builtin(entry) => Ok(Either::Right(Arc::clone(entry))),
         _ => Err(Error::new(Reason::Evaluation(Box::new(
             EvalFailure::Apply {
                 operation: CallOrForce::Force,
@@ -133,11 +70,55 @@ fn prepare_force(v: &Value) -> Result<Forced, Error> {
 }
 
 /// A literal block runs in place, without forming a [`Value`].
-fn prepare_force_val(val: &Val, env: Env, sig: &Signature) -> Result<Forced, Error> {
+fn target_val(val: &Val, env: Env, sig: &Signature) -> Result<Target, Error> {
     match val {
-        Val::Thunk(node) => Ok(Forced::Comp(Arc::clone(node.shape()), env)),
-        _ => prepare_force(&Value::close(val, &env, sig)?),
+        Val::Thunk(node) => Ok(Either::Left((Arc::clone(node.shape()), env))),
+        _ => target(&Value::close(val, &env, sig)?),
     }
+}
+
+/// A rule's result as the `Step` it stands for: `Break` is an outcome still
+/// to be delivered to K.
+fn settle(flow: Settled<Flow>) -> Step {
+    match flow {
+        Ok(ControlFlow::Continue(next)) => ControlFlow::Continue(next),
+        Ok(ControlFlow::Break(v)) => ControlFlow::Break(Ok(v)),
+        Err(b) => ControlFlow::Break(Err(b)),
+    }
+}
+
+/// The rule entering the closure `comp` in `env`.
+fn goto(comp: &Arc<Comp>, env: Env) -> ControlFlow<Value, Call> {
+    ControlFlow::Continue((Either::Left((Arc::clone(comp), env)), Vec::new()))
+}
+
+/// `case`: the chosen arm, applied to the payload.
+fn step_case(
+    scrutinee: &Spanned<Val>,
+    arms: &[CaseArm],
+    env: Env,
+    sig: &Signature,
+) -> Result<Call, Error> {
+    let value = Value::close(&scrutinee.item, &env, sig)?;
+    let View::Variant { label, payload } = value.view() else {
+        return Err(value.expected("case", Expected::Shape(ValueShape::Variant)));
+    };
+    let Some(arm) = arms
+        .iter()
+        .find(|arm| arm.tag.item.as_str() == label.as_ref())
+    else {
+        let handled: Vec<String> = arms.iter().map(|a| a.tag.item.clone()).collect();
+        return Err(Error::new(Reason::Evaluation(Box::new(
+            EvalFailure::CaseArm {
+                tag: label.to_string(),
+                handled,
+            },
+        ))));
+    };
+    Ok((
+        Either::Left((Arc::clone(&arm.body), env)),
+        vec![payload.clone()],
+    ))
 }
 
 /// One elimination form with a pending sub-computation. Frames hold `Arc`s
@@ -211,7 +192,7 @@ enum Frame {
 /// Large frame states are boxed: any alone would exceed the cap.
 const _: () = assert!(std::mem::size_of::<Frame>() <= 128);
 
-/// The continuation K under the run's mooring.
+/// The continuation K, under the run's mooring.
 struct Stack<'m> {
     frames: Vec<Frame>,
     /// Provenance frames do not consume the computational stack budget.
@@ -229,9 +210,10 @@ impl<'m> Stack<'m> {
     }
 }
 
-/// The configuration ⟨F, K⟩.
+/// The configuration ⟨M, ρ | K⟩.
 struct Machine<'m> {
-    focus: Settled<Focus>,
+    comp: Arc<Comp>,
+    env: Env,
     stk: Stack<'m>,
 }
 
@@ -282,6 +264,21 @@ fn operation_name(comp: &CompKind) -> Option<FrameName> {
     Some(FrameName::Static(name))
 }
 
+/// A call's name: its head as written, or what it forces or applies.
+fn call_name(comp: &CompKind) -> FrameName {
+    let forced = |val| forced_name(val).map(FrameName::from);
+    match comp {
+        CompKind::Force(val) => forced(val).unwrap_or(FrameName::Static("!")),
+        CompKind::App { head, .. } => match &head.item {
+            CompKind::Force(val) => forced(val),
+            _ => None,
+        }
+        .unwrap_or(FrameName::Static("apply")),
+        CompKind::Exec(exec) => FrameName::from(exec.head.name().written().into_owned()),
+        _ => unreachable!("only a call is named by its head"),
+    }
+}
+
 /// Compiler binders name no call.
 fn forced_name(value: &Val) -> Option<&Name> {
     match value {
@@ -320,7 +317,7 @@ fn not_a_function(v: &Value) -> Error {
     )))
 }
 
-/// A function focus reaching a producer-only boundary: unreachable on checked IR.
+/// A λ or native finding no argument in K: unreachable on checked IR.
 fn unapplied_function() -> Error {
     Error::new(Reason::Invariant(Box::new(
         InvariantFailure::UnappliedFunction,
@@ -342,19 +339,21 @@ fn run_boundary(
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    let arity = entry.decl.fixed_arity();
-    if argv.len() != arity {
-        let name = &entry.decl.name;
-        return Err(invalid(
-            name,
-            InvalidCause::Arity {
-                expected: CountRule::Exactly(arity.into()),
-                got: argv.len().into(),
-            },
-        )
-        .into());
+    if argv.len() != entry.decl.fixed_arity() {
+        return Err(wrong_arity(entry, argv.len()));
     }
     super::call::run_native(entry, argv, site, span, mooring, shell)
+}
+
+fn wrong_arity(entry: &BuiltinEntry, got: usize) -> Break {
+    invalid(
+        &entry.decl.name,
+        InvalidCause::Arity {
+            expected: CountRule::Exactly(entry.decl.fixed_arity().into()),
+            got: got.into(),
+        },
+    )
+    .into()
 }
 
 pub(crate) fn close_redirects(
@@ -458,56 +457,64 @@ impl<'m> Stack<'m> {
         Ok(())
     }
 
-    fn step_fn_focus(
-        &mut self,
-        func: FnFocus,
-        shell: &mut Shell,
-    ) -> ControlFlow<Settled<Value>, Settled<Focus>> {
-        match self.pop_frame() {
-            None => ControlFlow::Break(Ok(func.box_value())),
-            Some(Frame::Arg { value, span }) => {
-                if let Err(b) = shell.poll().map_err(|b| b.locate("apply", span, shell)) {
-                    return ControlFlow::Continue(Err(b));
+    /// A function's next argument, from K: only provenance and `try` frames
+    /// lie between a function and its arguments. Any other frame is left in
+    /// place for [`Self::resume`] to unwind.
+    fn next_arg(&mut self, shell: &mut Shell) -> Settled<(Value, Option<Span>)> {
+        loop {
+            let Some(Frame::CallSite(_) | Frame::Try { .. } | Frame::Arg { .. }) =
+                self.frames.last()
+            else {
+                return Err(unapplied_function().into());
+            };
+            match self.pop_frame() {
+                Some(Frame::CallSite(prev)) => shell.local.audit.restore_site(*prev),
+                Some(Frame::Try { .. }) => {}
+                Some(Frame::Arg { value, span }) => {
+                    shell.poll().map_err(|b| b.locate("apply", span, shell))?;
+                    return Ok((value, span));
                 }
-                ControlFlow::Continue(func.apply_arg(self, value, span, shell))
-            }
-            Some(Frame::To { bind, env }) => {
-                let boxed = func.box_value();
-                ControlFlow::Continue(Self::resume_to(&bind, env, &boxed, shell))
-            }
-            Some(Frame::CallSite(prev)) => {
-                shell.local.audit.restore_site(*prev);
-                ControlFlow::Continue(Ok(func.into_focus()))
-            }
-            Some(Frame::Try { .. }) => ControlFlow::Continue(Ok(func.into_focus())),
-            Some(other) => {
-                ControlFlow::Continue(self.unwind(other, unapplied_function().into(), shell))
+                _ => unreachable!("the top frame was just inspected"),
             }
         }
     }
 
-    fn step(
-        &mut self,
-        focus: Settled<Focus>,
-        shell: &mut Shell,
-    ) -> ControlFlow<Settled<Value>, Settled<Focus>> {
-        match focus {
-            Err(b) => match self.pop_frame() {
-                None => ControlFlow::Break(Err(b)),
-                Some(frame) => ControlFlow::Continue(self.unwind(frame, b, shell)),
-            },
-            Ok(Focus::Ret(v)) => match self.pop_frame() {
-                None => ControlFlow::Break(Ok(v)),
-                Some(frame) => ControlFlow::Continue(self.resume_ret(frame, v, shell)),
-            },
-            Ok(Focus::Comp(comp, env)) if matches!(comp.item, CompKind::Lam { .. }) => {
-                self.step_fn_focus(FnFocus::Lam(comp, env), shell)
-            }
-            Ok(Focus::Native { entry, supplied }) => {
-                self.step_fn_focus(FnFocus::Native { entry, supplied }, shell)
-            }
-            Ok(Focus::Comp(comp, env)) => ControlFlow::Continue(self.eval(&comp, env, shell)),
+    fn step(&mut self, comp: &Arc<Comp>, mut env: Env, shell: &mut Shell) -> Step {
+        let flow = if let CompKind::Lam { param, body } = &comp.item {
+            self.next_arg(shell).map(|(value, _)| {
+                env.bind(
+                    param.clone(),
+                    Binding {
+                        value,
+                        scheme: None,
+                    },
+                );
+                ControlFlow::Continue((Arc::clone(body), env))
+            })
+        } else {
+            let span = or_call_site(comp.span, shell);
+            self.eval(comp, span, env, shell)
+        };
+        match settle(flow) {
+            ControlFlow::Break(outcome) => self.resume(outcome, shell),
+            next @ ControlFlow::Continue(_) => next,
         }
+    }
+
+    /// Deliver `outcome` to K: each frame's return or unwind rule, until one
+    /// enters a closure or K is empty.
+    fn resume(&mut self, mut outcome: Settled<Value>, shell: &mut Shell) -> Step {
+        while let Some(frame) = self.pop_frame() {
+            let flow = match outcome {
+                Ok(v) => self.returned(frame, v, shell),
+                Err(b) => self.unwound(frame, b, shell),
+            };
+            match settle(flow) {
+                ControlFlow::Break(next) => outcome = next,
+                entered @ ControlFlow::Continue(_) => return entered,
+            }
+        }
+        ControlFlow::Break(outcome)
     }
 
     // ── call, force ────────────────────────────────────────────────────
@@ -520,47 +527,62 @@ impl<'m> Stack<'m> {
         }
     }
 
-    fn enter_forced(
-        &self,
-        forced: Forced,
+    /// Force `target` on `args` as the call `at`. A closure gets its
+    /// arguments pushed; a native runs once it has its arity, taking the
+    /// missing arguments from K and running at the last one's span. Never
+    /// call it inside an `at_site` bracket: it may pop frames.
+    fn enter(
+        &mut self,
+        target: Target,
+        mut args: Vec<Value>,
+        at: &FrameName,
         span: Option<Span>,
         shell: &mut Shell,
-    ) -> Settled<Focus> {
-        match forced {
-            Forced::Comp(comp, env) => Ok(Focus::Comp(comp, env)),
-            Forced::Native { entry, supplied } if supplied.len() == entry.decl.fixed_arity() => {
-                Ok(Focus::Ret(self.run_native(&entry, &supplied, span, shell)?))
+    ) -> Settled<Flow> {
+        let entry = match target {
+            Either::Left(next) => {
+                if !args.is_empty() {
+                    self.push_args(args, span, shell)
+                        .map_err(|b| b.locate(at, span, shell))?;
+                }
+                return Ok(ControlFlow::Continue(next));
             }
-            Forced::Native { entry, supplied } => Ok(Focus::Native { entry, supplied }),
+            Either::Right(entry) => entry,
+        };
+        let arity = entry.decl.fixed_arity();
+        if args.len() > arity {
+            return Err(wrong_arity(&entry, args.len()).locate(at, span, shell));
         }
+        if !args.is_empty() {
+            shell.poll().map_err(|b| b.locate("apply", span, shell))?;
+        }
+        let mut last = span;
+        while args.len() < arity {
+            let (value, arg_span) = self.next_arg(shell)?;
+            args.push(value);
+            last = arg_span;
+        }
+        self.run_native(&entry, &args, last, shell)
+            .map(ControlFlow::Break)
     }
 
-    fn call(
+    fn enter_value(&mut self, f: &Value, args: Vec<Value>, shell: &mut Shell) -> Settled<Flow> {
+        let target = target(f)?;
+        self.enter(target, args, &FrameName::Static("apply"), None, shell)
+    }
+
+    /// A frame's rule calling `block` on `args` as the call `name`.
+    fn call_block(
         &mut self,
-        f: &Value,
+        block: &Value,
         args: Vec<Value>,
+        name: &'static str,
         span: Option<Span>,
         shell: &mut Shell,
-    ) -> Settled<Focus> {
-        if let View::Builtin { entry, supplied } = f.view()
-            && supplied.len() + args.len() == entry.decl.fixed_arity()
-        {
-            if !args.is_empty() {
-                shell.poll().map_err(|b| b.locate("apply", span, shell))?;
-            }
-            let full = if supplied.is_empty() {
-                args
-            } else {
-                let mut all = Vec::with_capacity(supplied.len() + args.len());
-                all.extend_from_slice(supplied);
-                all.extend(args);
-                all
-            };
-            return Ok(Focus::Ret(self.run_native(entry, &full, span, shell)?));
-        }
-        let forced = prepare_force(f)?;
-        self.push_args(args, span, shell)?;
-        self.enter_forced(forced, span, shell)
+    ) -> Settled<Flow> {
+        self.enter_call(name, span, shell);
+        let target = target(block).map_err(|e| Break::from(e).locate(name, span, shell))?;
+        self.enter(target, args, &FrameName::Static(name), span, shell)
     }
 
     fn guard_release(
@@ -570,15 +592,13 @@ impl<'m> Stack<'m> {
         outcome: Settled<Value>,
         span: Option<Span>,
         shell: &mut Shell,
-    ) -> Settled<Focus> {
+    ) -> Settled<Flow> {
         let mooring = self.mooring;
         let ending = exit_case(&outcome, shell);
         let slot = self.reserve(shell).expect("room reserved at guard entry");
         let prev = shell.shield(mooring.cleanup_grace);
         slot.push(Frame::Cleanup { outcome, prev });
-        self.enter_call("guard", span, shell);
-        self.call(release, vec![resource, ending], span, shell)
-            .map_err(|b| b.locate("guard", span, shell))
+        self.call_block(release, vec![resource, ending], "guard", span, shell)
     }
 
     fn run_native(
@@ -616,36 +636,81 @@ impl<'m> Stack<'m> {
         Ok(())
     }
 
-    // ── Rules on a computation closure in focus ────────────────────────
+    // ── Rules on a computation closure ─────────────────────────────────
 
-    fn eval(&mut self, comp: &Arc<Comp>, env: Env, shell: &mut Shell) -> Settled<Focus> {
-        let span = or_call_site(comp.span, shell);
-        match operation_name(&comp.item) {
-            Some(name) => shell.at_site(name.clone(), span, |shell| {
+    /// No frame is popped inside a rule's provenance bracket: it closes,
+    /// checks, installs and pushes there, and `enter` runs after.
+    fn eval(
+        &mut self,
+        comp: &Arc<Comp>,
+        span: Option<Span>,
+        env: Env,
+        shell: &mut Shell,
+    ) -> Settled<Flow> {
+        let (name, flow) = if let Some(name) = operation_name(&comp.item) {
+            let flow = shell.at_site(name.clone(), span, |shell| {
                 self.eval_rules(comp, span, env, shell)
                     .map_err(|b| b.locate(&name, span, shell))
-            }),
-            None => self.eval_rules(comp, span, env, shell),
+            });
+            (name, flow)
+        } else {
+            let name = call_name(&comp.item);
+            self.enter_call(name.clone(), span, shell);
+            let flow = self
+                .eval_call(comp, span, env, shell)
+                .map_err(|b| b.locate(&name, span, shell));
+            (name, flow)
+        };
+        match flow? {
+            ControlFlow::Break(v) => Ok(ControlFlow::Break(v)),
+            ControlFlow::Continue((target, args)) => self.enter(target, args, &name, span, shell),
         }
     }
 
-    /// Dispatch claims its own refusals; other operations use `eval`.
+    /// The calls, whose site a `CallSite` frame restores rather than a bracket.
+    fn eval_call(
+        &mut self,
+        comp: &Arc<Comp>,
+        span: Option<Span>,
+        env: Env,
+        shell: &mut Shell,
+    ) -> Settled<ControlFlow<Value, Call>> {
+        match &comp.item {
+            CompKind::Force(val) => Ok(ControlFlow::Continue((
+                target_val(val, env, shell.sig())?,
+                Vec::new(),
+            ))),
+            CompKind::App { head, args } => {
+                shell.poll()?;
+                let args = args
+                    .iter()
+                    .map(|arg| Value::close(&arg.item, &env, shell.sig()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(ControlFlow::Continue((
+                    Either::Left((Arc::clone(head), env)),
+                    args,
+                )))
+            }
+            CompKind::Exec(exec) => self.dispatch_exec(exec, span, &env, shell),
+            _ => unreachable!("only a call lacks an operation name"),
+        }
+    }
+
+    /// The rules under an `at_site` bracket: a value, or a call to enter.
     fn eval_rules(
         &mut self,
         comp: &Arc<Comp>,
         span: Option<Span>,
         env: Env,
         shell: &mut Shell,
-    ) -> Settled<Focus> {
+    ) -> Settled<ControlFlow<Value, Call>> {
         let mooring = self.mooring;
         Ok(match &comp.item {
-            CompKind::Return(val) => Focus::Ret(Value::close(val, &env, shell.sig())?),
+            CompKind::Return(val) => ControlFlow::Break(Value::close(val, &env, shell.sig())?),
 
             CompKind::Use(module) => {
-                Focus::Ret(crate::shell::load::run_module(module, mooring, shell)?)
+                ControlFlow::Break(crate::shell::load::run_module(module, mooring, shell)?)
             }
-
-            CompKind::Lam { .. } => unreachable!("`step` meets a λ against the frame below"),
 
             CompKind::Rec { group, index } => {
                 shell.poll()?;
@@ -653,7 +718,7 @@ impl<'m> Stack<'m> {
                 let restricted = env.restrict(group.occ());
                 let mut env2 = restricted.clone();
                 env2.extend(group.shape().iter().enumerate().map(|(j, (name, _))| {
-                    // The focused member's thunk is `comp` itself, no allocation.
+                    // The unfolded member's thunk is `comp` itself, no allocation.
                     let thunk_comp = if j == *index {
                         Arc::clone(comp)
                     } else {
@@ -670,24 +735,14 @@ impl<'m> Stack<'m> {
                         },
                     )
                 }));
-                Focus::Comp(Arc::clone(&group.shape()[*index].1), env2)
+                goto(&group.shape()[*index].1, env2)
             }
 
             CompKind::Tilde(path) => {
-                Focus::Ret(Value::string(path.shown(&shell.context.require_home()?)))
+                ControlFlow::Break(Value::string(path.shown(&shell.context.require_home()?)))
             }
 
-            CompKind::Force(val) => {
-                let name = forced_name(val).map_or(FrameName::Static("!"), FrameName::from);
-                self.enter_call(name.clone(), span, shell);
-                let forced = prepare_force_val(val, env, shell.sig())
-                    .map_err(Break::from)
-                    .map_err(|b| b.locate(&name, span, shell))?;
-                self.enter_forced(forced, span, shell)
-                    .map_err(|b| b.locate(&name, span, shell))?
-            }
-
-            CompKind::Prim(prim) => Focus::Ret(expr::eval_prim(prim, env, shell)?),
+            CompKind::Prim(prim) => ControlFlow::Break(expr::eval_prim(prim, env, shell)?),
 
             CompKind::Bind {
                 comp: rhs,
@@ -699,7 +754,7 @@ impl<'m> Stack<'m> {
                     bind: Arc::clone(comp),
                     env: env.clone(),
                 });
-                Focus::Comp(Arc::clone(rhs), env)
+                goto(rhs, env)
             }
 
             CompKind::Seq { first, rest } => {
@@ -708,7 +763,7 @@ impl<'m> Stack<'m> {
                     rest: Arc::clone(rest),
                     env: env.clone(),
                 });
-                Focus::Comp(Arc::clone(first), env)
+                goto(first, env)
             }
 
             CompKind::If { cond, then, else_ } => {
@@ -718,35 +773,14 @@ impl<'m> Stack<'m> {
                         .expected("if", Expected::Shape(ValueShape::Bool))
                         .into());
                 };
-                Focus::Comp(Arc::clone(if b { then } else { else_ }), env)
+                goto(if b { then } else { else_ }, env)
             }
 
             CompKind::Case { scrutinee, arms } => {
-                self.step_case(scrutinee, arms, span, env, shell)?
+                ControlFlow::Continue(step_case(scrutinee, arms, env, shell.sig())?)
             }
 
-            CompKind::App { head, args } => {
-                let name = match &head.item {
-                    CompKind::Force(val) => forced_name(val),
-                    _ => None,
-                }
-                .map_or(FrameName::Static("apply"), FrameName::from);
-                self.enter_call(name.clone(), span, shell);
-                let call = (|| {
-                    shell.poll()?;
-                    let args = args
-                        .iter()
-                        .map(|arg| Value::close(&arg.item, &env, shell.sig()))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    self.push_args(args, span, shell)?;
-                    Ok(Focus::Comp(Arc::clone(head), env))
-                })();
-                call.map_err(|b: Break| b.locate(&name, span, shell))?
-            }
-
-            CompKind::Exec(exec) => self.step_exec(exec, span, &env, shell)?,
-
-            CompKind::Pipeline { stages } => Focus::Ret(pipeline::PipeNode::run(
+            CompKind::Pipeline { stages } => ControlFlow::Break(pipeline::PipeNode::run(
                 stages, &env, evaluate, mooring, shell,
             )?),
 
@@ -755,41 +789,41 @@ impl<'m> Stack<'m> {
                 let (sink, buf) = io::new_buffer();
                 let prev = std::mem::replace(&mut shell.io.stdout, sink);
                 slot.push(Frame::Capture { prev, buf, span });
-                Focus::Comp(Arc::clone(body), env)
+                goto(body, env)
             }
 
             CompKind::Redirect { body, redirects } => {
                 let redirs = close_redirects(redirects, &env, shell.sig())?;
                 self.push_redirect(&redirs, span, shell)?;
-                Focus::Comp(Arc::clone(body), env)
+                goto(body, env)
             }
 
             CompKind::Within { opts, body } => {
                 let opts = Value::close(&Val::Record(Arc::clone(opts)), &env, shell.sig())?;
                 let scope = WithinScope::parse(opts.as_map("within")?, shell)?;
-                let body = prepare_force_val(body, env, shell.sig())?;
+                let body = target_val(body, env, shell.sig())?;
                 let slot = self.reserve(shell)?;
                 slot.push(Frame::Within(scope.enter(shell)));
-                self.enter_forced(body, span, shell)?
+                ControlFlow::Continue((body, Vec::new()))
             }
 
             CompKind::Grant { caps, body } => {
                 let c = Value::close(&Val::Record(Arc::clone(caps)), &env, shell.sig())?;
                 let caps = decode_capability_map(&c, "grant", &shell.freeze_ctx())?;
-                let body = prepare_force_val(body, env, shell.sig())?;
+                let body = target_val(body, env, shell.sig())?;
                 let slot = self.reserve(shell)?;
                 let at = shell.context.grants.len();
                 shell.context.grants.push(caps);
                 shell.audit_deputy_prefixes();
                 slot.push(Frame::Grant(at));
-                self.enter_forced(body, span, shell)?
+                ControlFlow::Continue((body, Vec::new()))
             }
 
             CompKind::Try { body, handler } => {
                 let handler = Value::close(handler, &env, shell.sig())?;
-                let body = prepare_force_val(body, env, shell.sig())?;
+                let body = target_val(body, env, shell.sig())?;
                 self.reserve(shell)?.push(Frame::Try { handler, span });
-                self.enter_forced(body, span, shell)?
+                ControlFlow::Continue((body, Vec::new()))
             }
 
             CompKind::Guard {
@@ -803,7 +837,7 @@ impl<'m> Stack<'m> {
                 let acquire = Value::close(acquire, &env, shell.sig())?;
                 let body = Value::close(body, &env, shell.sig())?;
                 let release = Value::close(release, &env, shell.sig())?;
-                let acquire = prepare_force(&acquire)?;
+                let acquire = target(&acquire)?;
                 let slot = self.reserve(shell).expect("room reserved at guard entry");
                 let prev = shell.shield(mooring.cleanup_grace);
                 slot.push(Frame::Acquire {
@@ -812,16 +846,16 @@ impl<'m> Stack<'m> {
                     prev,
                     span,
                 });
-                self.enter_forced(acquire, span, shell)?
+                ControlFlow::Continue((acquire, Vec::new()))
             }
 
             CompKind::Audit { body } => {
-                let body = prepare_force_val(body, env, shell.sig())?;
+                let body = target_val(body, env, shell.sig())?;
                 let slot = self.reserve(shell)?;
                 slot.push(Frame::Audit {
                     scope: shell.local.audit.open(CapturePolicy::Bytes),
                 });
-                self.enter_forced(body, span, shell)?
+                ControlFlow::Continue((body, Vec::new()))
             }
 
             CompKind::Spawn { title, body } => {
@@ -830,11 +864,11 @@ impl<'m> Stack<'m> {
                     .map(|t| legible_title(&Value::close(&t.item, &env, shell.sig())?, "spawn"))
                     .transpose()?;
                 let body = Value::close(body, &env, shell.sig())?;
-                Focus::Ret(spawn(title, body, mooring, shell)?)
+                ControlFlow::Break(spawn(title, body, mooring, shell)?)
             }
 
             CompKind::Gather { body } => {
-                let body = prepare_force_val(body, env, shell.sig())?;
+                let body = target_val(body, env, shell.sig())?;
                 let slot = self.reserve(shell)?;
                 let owner = BroodGuard::new(BroodOwner::Gather);
                 let prev = std::mem::replace(
@@ -842,84 +876,39 @@ impl<'m> Stack<'m> {
                     Cradle::owning(shell.scope.clone(), owner.brood()),
                 );
                 slot.push(Frame::Gather { owner, prev, span });
-                self.enter_forced(body, span, shell)?
+                ControlFlow::Continue((body, Vec::new()))
+            }
+
+            CompKind::Force(_)
+            | CompKind::App { .. }
+            | CompKind::Exec(_)
+            | CompKind::Lam { .. } => {
+                unreachable!("these rules name no operation")
             }
         })
     }
 
-    /// `case`: the payload is pushed, and the chosen arm entered directly.
-    fn step_case(
-        &mut self,
-        scrutinee: &Spanned<Val>,
-        arms: &[CaseArm],
-        span: Option<Span>,
-        env: Env,
-        shell: &Shell,
-    ) -> Settled<Focus> {
-        let value = Value::close(&scrutinee.item, &env, shell.sig())?;
-        let View::Variant { label, payload } = value.view() else {
-            return Err(value
-                .expected("case", Expected::Shape(ValueShape::Variant))
-                .into());
-        };
-        let Some(arm) = arms
-            .iter()
-            .find(|arm| arm.tag.item.as_str() == label.as_ref())
-        else {
-            let handled: Vec<String> = arms.iter().map(|a| a.tag.item.clone()).collect();
-            return Err(
-                Error::new(Reason::Evaluation(Box::new(EvalFailure::CaseArm {
-                    tag: label.to_string(),
-                    handled,
-                })))
-                .into(),
-            );
-        };
-        self.push_args(vec![payload.clone()], span, shell)?;
-        Ok(Focus::Comp(Arc::clone(&arm.body), env))
-    }
-
-    fn step_exec(
-        &mut self,
-        exec: &crate::ir::Exec,
-        span: Option<Span>,
-        env: &Env,
-        shell: &mut Shell,
-    ) -> Settled<Focus> {
-        let name = FrameName::from(exec.head.name().written().into_owned());
-        self.enter_call(name.clone(), span, shell);
-        self.dispatch_exec(exec, span, env, shell)
-            .map_err(|b| b.locate(&name, span, shell))
-    }
-
+    /// The command's result, or the block it calls and its arguments, with
+    /// its redirect (and a handler's `Unmask`) already installed.
     fn dispatch_exec(
         &mut self,
         exec: &crate::ir::Exec,
         span: Option<Span>,
         env: &Env,
         shell: &mut Shell,
-    ) -> Settled<Focus> {
+    ) -> Settled<ControlFlow<Value, (Target, Vec<Value>)>> {
         let mooring = self.mooring;
         shell.poll()?;
         let argv = Value::close_argv(&exec.argv, env, shell.sig())?;
         let redirs = close_redirects(&exec.redirects, env, shell.sig())?;
-        match Resolution::of(&exec.head, env, shell) {
+        Ok(match Resolution::of(&exec.head, env, shell) {
             Resolution::Env(v) => {
                 self.push_redirect(&redirs, span, shell)?;
                 match v.view() {
-                    View::Builtin { entry, supplied }
-                        if entry.decl.is_boundary() && supplied.is_empty() =>
-                    {
-                        Ok(Focus::Ret(run_boundary(
-                            entry,
-                            &argv,
-                            exec.site.as_ref(),
-                            span,
-                            mooring,
-                            shell,
-                        )?))
-                    }
-                    _ => self.call(&v, argv, span, shell),
+                    View::Builtin(entry) if entry.decl.is_boundary() => ControlFlow::Break(
+                        run_boundary(entry, &argv, exec.site.as_ref(), span, mooring, shell)?,
+                    ),
+                    _ => ControlFlow::Continue((target(&v)?, argv)),
                 }
             }
             Resolution::Handler(HandlerLookup::Frame(entry, depth)) => {
@@ -928,13 +917,14 @@ impl<'m> Stack<'m> {
                 let frame = Box::new(shell.context.handlers.strip_matched(depth));
                 slot.push(Frame::Unmask { frame });
                 let args = render_handler_args(&entry.name, entry.arity, &argv);
-                self.call(&entry.thunk, args, span, shell)
+                ControlFlow::Continue((target(&entry.thunk)?, args))
             }
             Resolution::Handler(HandlerLookup::Base(entry)) => {
                 self.push_redirect(&redirs, span, shell)?;
                 // Unlike a handler arm's, a native body's argv is not rendered.
-                let v = super::call::run_native(&entry, &argv, None, span, mooring, shell)?;
-                Ok(Focus::Ret(v))
+                ControlFlow::Break(super::call::run_native(
+                    &entry, &argv, None, span, mooring, shell,
+                )?)
             }
             Resolution::External(command) => {
                 let offer = |e| offer_path_as_text(e, &exec.head, &argv);
@@ -947,35 +937,37 @@ impl<'m> Stack<'m> {
                     .admit(mooring, shell)
                     .map_err(|b| b.map_error(offer))?
                     .map_lookup_error(|e| if names_no_program { offer(e) } else { e });
-                let v = command.run(&argv, &redirs, span, mooring, shell)?;
-                Ok(Focus::Ret(v))
+                ControlFlow::Break(command.run(&argv, &redirs, span, mooring, shell)?)
             }
-        }
+        })
     }
 
     // ── Frames, and their two rules each ───────────────────────────────
 
-    fn resume_to(bind: &Arc<Comp>, env: Env, value: &Value, shell: &Shell) -> Settled<Focus> {
+    fn resume_to(bind: &Arc<Comp>, env: Env, value: &Value, shell: &Shell) -> Settled<Next> {
         let CompKind::Bind { pattern, rest, .. } = &bind.item else {
             unreachable!("a To frame's `bind` is always a Bind comp")
         };
         let env =
             pattern::bind(pattern, value, env).map_err(|b| b.locate("let", bind.span, shell))?;
-        Ok(Focus::Comp(Arc::clone(rest), env))
+        Ok((Arc::clone(rest), env))
     }
 
-    fn resume_ret(&mut self, frame: Frame, v: Value, shell: &mut Shell) -> Settled<Focus> {
+    /// A frame's rule for the value `v` reaching it.
+    fn returned(&mut self, frame: Frame, v: Value, shell: &mut Shell) -> Settled<Flow> {
         let mooring = self.mooring;
         match frame {
             Frame::CallSite(prev) => {
                 shell.local.audit.restore_site(*prev);
-                Ok(Focus::Ret(v))
+                Ok(ControlFlow::Break(v))
             }
-            Frame::To { bind, env } => Self::resume_to(&bind, env, &v, shell),
+            Frame::To { bind, env } => {
+                Self::resume_to(&bind, env, &v, shell).map(ControlFlow::Continue)
+            }
 
             Frame::Seq { rest, env } => {
                 drop(v);
-                Ok(Focus::Comp(rest, env))
+                Ok(ControlFlow::Continue((rest, env)))
             }
 
             Frame::Arg { span, .. } => {
@@ -986,7 +978,7 @@ impl<'m> Stack<'m> {
                 shell.io.stdout = prev;
                 let retained = buf.take();
                 if retained.is_whole() {
-                    Ok(Focus::Ret(Value::bytes(retained.bytes)))
+                    Ok(ControlFlow::Break(Value::bytes(retained.bytes)))
                 } else {
                     Err(Break::from(capture_overflowed()).locate("capture", span, shell))
                 }
@@ -994,10 +986,10 @@ impl<'m> Stack<'m> {
 
             Frame::Redirect(state) => {
                 state.commit(mooring, shell)?;
-                Ok(Focus::Ret(v))
+                Ok(ControlFlow::Break(v))
             }
 
-            Frame::Try { .. } => Ok(Focus::Ret(v)),
+            Frame::Try { .. } => Ok(ControlFlow::Break(v)),
 
             Frame::Acquire {
                 body,
@@ -1013,9 +1005,7 @@ impl<'m> Stack<'m> {
                         resource: v.clone(),
                         span,
                     });
-                self.enter_call("guard", span, shell);
-                self.call(&body, vec![v], span, shell)
-                    .map_err(|b| b.locate("guard", span, shell))
+                self.call_block(&body, vec![v], "guard", span, shell)
             }
 
             Frame::Guard {
@@ -1026,29 +1016,30 @@ impl<'m> Stack<'m> {
 
             Frame::Cleanup { outcome, prev } => {
                 shell.scope = prev;
-                outcome.map(Focus::Ret)
+                outcome.map(ControlFlow::Break)
             }
 
             undo @ (Frame::Unmask { .. } | Frame::Within(_) | Frame::Grant(_)) => {
                 undo.abandon(shell);
-                Ok(Focus::Ret(v))
+                Ok(ControlFlow::Break(v))
             }
 
             Frame::Audit { scope } => {
                 let trail = shell.local.audit.close(scope);
-                Ok(Focus::Ret(report_value(Ok(v), trail)))
+                Ok(ControlFlow::Break(report_value(Ok(v), trail)))
             }
 
             Frame::Gather { owner, prev, span } => {
                 shell.local.cradle = prev;
                 let v = exit_brood(&owner, Ok(v), mooring.cleanup_grace, shell)
                     .map_err(|b| b.locate("gather", span, shell))?;
-                Ok(Focus::Ret(v))
+                Ok(ControlFlow::Break(v))
             }
         }
     }
 
-    fn unwind(&mut self, frame: Frame, s: Break, shell: &mut Shell) -> Settled<Focus> {
+    /// A frame's rule for the break `s` reaching it.
+    fn unwound(&mut self, frame: Frame, s: Break, shell: &mut Shell) -> Settled<Flow> {
         let mooring = self.mooring;
         match frame {
             Frame::CallSite(prev) => {
@@ -1105,9 +1096,7 @@ impl<'m> Stack<'m> {
             Frame::Try { handler, span } => match s {
                 Break::Error(e) => {
                     let record = Value::from_datum(e.fact(shell).record());
-                    self.enter_call("try", span, shell);
-                    self.call(&handler, vec![record], span, shell)
-                        .map_err(|b| b.locate("try", span, shell))
+                    self.call_block(&handler, vec![record], "try", span, shell)
                 }
                 escape @ Break::Escape(_) => Err(escape),
             },
@@ -1122,7 +1111,7 @@ impl<'m> Stack<'m> {
                 Break::Error(e) => {
                     let trail = shell.local.audit.close(scope);
                     let record = e.fact(shell);
-                    Ok(Focus::Ret(report_value(Err(record), trail)))
+                    Ok(ControlFlow::Break(report_value(Err(record), trail)))
                 }
                 escape @ Break::Escape(_) => {
                     drop(shell.local.audit.close(scope));
@@ -1183,12 +1172,16 @@ impl Machine<'_> {
             .into());
         }
         shell.local.machine_depth += 1;
-        let Self { mut focus, mut stk } = self;
+        let Self {
+            mut comp,
+            mut env,
+            mut stk,
+        } = self;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             loop {
-                match stk.step(focus, shell) {
+                match stk.step(&comp, env, shell) {
                     ControlFlow::Break(answer) => break answer,
-                    ControlFlow::Continue(next) => focus = next,
+                    ControlFlow::Continue((c, e)) => (comp, env) = (c, e),
                 }
             }
         }));
@@ -1231,7 +1224,7 @@ fn spawn(
     Ok(Value::handle(handle))
 }
 
-/// The initial configuration ⟨(M, ρ), ε⟩, run to an answer.
+/// The initial configuration ⟨M, ρ | ε⟩, run to an answer.
 pub(crate) fn evaluate(
     comp: Arc<Comp>,
     env: Env,
@@ -1239,25 +1232,22 @@ pub(crate) fn evaluate(
     shell: &mut Shell,
 ) -> Settled<Value> {
     Machine {
-        focus: Ok(Focus::Comp(comp, env)),
+        comp,
+        env,
         stk: Stack::new(mooring),
     }
     .run(shell)
 }
 
-fn run_applied(initial: Settled<Focus>, stk: Stack<'_>, shell: &mut Shell) -> Settled<Value> {
-    match initial {
-        Ok(Focus::Ret(value)) if stk.frames.is_empty() => Ok(value),
-        Ok(focus) => Machine {
-            focus: Ok(focus),
-            stk,
-        }
-        .run(shell),
-        Err(halt) => Err(halt),
+/// Run what entering a closed value left: an answer needs no machine.
+fn run_entered(entered: Settled<Flow>, stk: Stack<'_>, shell: &mut Shell) -> Settled<Value> {
+    match entered? {
+        ControlFlow::Break(v) => Ok(v),
+        ControlFlow::Continue((comp, env)) => Machine { comp, env, stk }.run(shell),
     }
 }
 
-/// Enter a closed value with arguments; a value meeting none is forced. A
+/// Force a closed value on its arguments; a host supplies all of them. A
 /// saturated builtin runs without a machine.
 pub(crate) fn apply(
     f: &Value,
@@ -1266,8 +1256,8 @@ pub(crate) fn apply(
     shell: &mut Shell,
 ) -> Settled<Value> {
     let mut stk = Stack::new(mooring);
-    let initial = stk.call(f, args, None, shell);
-    run_applied(initial, stk, shell)
+    let entered = stk.enter_value(f, args, shell);
+    run_entered(entered, stk, shell)
 }
 
 /// Like [`apply`], consuming `f` so its captured environment drops before the
@@ -1279,9 +1269,9 @@ pub(crate) fn apply_owned(
     shell: &mut Shell,
 ) -> Settled<Value> {
     let mut stk = Stack::new(mooring);
-    let initial = stk.call(&f, args, None, shell);
+    let entered = stk.enter_value(&f, args, shell);
     drop(f);
-    run_applied(initial, stk, shell)
+    run_entered(entered, stk, shell)
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────
@@ -1297,23 +1287,17 @@ mod tests {
     use crate::ty::{Binders, Ty};
     use std::borrow::Cow;
 
-    /// Run every phrase of `source` through the machine: a `Define` binds
+    fn run_with(source: &str, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
+        let top = compile(source, shell);
+        run_top(&top, mooring, shell)
+    }
+
+    /// Run every phrase of `top` through the machine: a `Define` binds
     /// into a local `Env` with `pattern::bind`, a `Run` phrase's
     /// value is the previous one, mirroring `run_phrases`'s shape without
     /// its lease machinery, irrelevant to what these tests probe. The
     /// session env is left untouched: these bindings carry no scheme.
-    fn run_with(source: &str, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-        let file =
-            shell.install_script_context(&crate::source::SourceOrigin::named("<machine>"), source);
-        let top = crate::compile::compile_and_typecheck(
-            source,
-            crate::test_helper::core_schemes(),
-            file,
-            None,
-            crate::typecheck::Unit::Script,
-            &mut crate::compile::no_modules,
-        )
-        .expect("compile");
+    fn run_top(top: &crate::ir::Toplevel, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
         let mut env = shell.env.clone();
         let mut value = Ok(Value::UNIT);
         for phrase in &top.phrases {
@@ -1332,16 +1316,23 @@ mod tests {
         value
     }
 
-    fn new_shell() -> Shell {
-        crate::test_helper::core_shell()
+    /// `source` checked as a script whose spans name a file of the shell.
+    fn compile(source: &str, shell: &mut Shell) -> crate::ir::Toplevel {
+        let file =
+            shell.install_script_context(&crate::source::SourceOrigin::named("<machine>"), source);
+        crate::compile::compile_and_typecheck(
+            source,
+            crate::test_helper::core_schemes(),
+            file,
+            None,
+            crate::typecheck::Unit::Script,
+            &mut crate::compile::no_modules,
+        )
+        .expect("compile")
     }
 
-    /// The state a `step` leaves for the next `step`.
-    fn continued(flow: ControlFlow<Settled<Value>, Settled<Focus>>) -> Settled<Focus> {
-        match flow {
-            ControlFlow::Continue(state) => state,
-            ControlFlow::Break(answer) => panic!("expected a further step, got {answer:?}"),
-        }
+    fn new_shell() -> Shell {
+        crate::test_helper::core_shell()
     }
 
     /// The hints `source` fails with, when it fails.
@@ -1633,51 +1624,6 @@ mod tests {
     }
 
     #[test]
-    fn function_typed_right_hand_sides_run_once_in_order() {
-        for (source, expected) in [
-            (
-                "let add = { |a b| return $[$a + $b] }; \
-                 let g = if true { echo effect-ran; add 1 } else { add 2 }; \
-                 echo 'bound g'; echo !{g 3}",
-                "effect-ran\nbound g\n4\n",
-            ),
-            (
-                "let add = { |a b| return $[$a + $b] }; \
-                 let g = try { echo body-ran; fail boom; add 1 } { |e| add 2 }; \
-                 echo 'bound g'; echo !{g 3}",
-                "body-ran\nbound g\n5\n",
-            ),
-            (
-                "let add = { |a b| return $[$a + $b] }; \
-                 let h = { |x| echo once; add $x }; let g = h 1; \
-                 echo !{g 2}; echo !{g 3}",
-                "once\n3\n4\n",
-            ),
-        ] {
-            let mut shell = new_shell();
-            let (result, retained) = with_capture(&mut shell, |shell| run_source(source, shell));
-            result.expect("function-typed right-hand side must run");
-            assert!(retained.is_whole());
-            assert_eq!(retained.bytes, expected.as_bytes(), "{source}");
-        }
-    }
-
-    #[test]
-    fn apply_returns_a_residual_closure_over_the_supplied_argument() {
-        let mut shell = new_shell();
-        let f = run_source("{ |a b| return $[$a + $b] }", &mut shell).expect("closure");
-        let mooring = Mooring::adrift();
-        let partial = apply(&f, vec![Value::int(1)], &mooring, &mut shell).expect("partial");
-        let View::Thunk { comp, env } = partial.view() else {
-            panic!("expected a residual closure, got {partial:?}")
-        };
-        assert!(matches!(&comp.item, CompKind::Lam { param, .. } if param.as_ref() == "b"));
-        assert_eq!(env.get("a"), Some(&Value::int(1)));
-        let out = apply(&partial, vec![Value::int(2)], &mooring, &mut shell).expect("sum");
-        assert_eq!(out, Value::int(3));
-    }
-
-    #[test]
     fn a_partial_map_runs_when_saturated() {
         let mut shell = crate::test_helper::fresh_shell();
         let out = run_source(
@@ -1702,31 +1648,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_returns_a_partial_builtin_over_its_supplied_arguments() {
-        let mut shell = new_shell();
-        let entry = shell.lookup_builtin("has").expect("has builtin");
-        let has = Value::builtin(entry.into());
-        assert_eq!(has.to_string(), "<native has>");
-        let mooring = Mooring::adrift();
-        let record = Value::map(vec![("present".into(), Value::int(7))]);
-        let partial = apply(&has, vec![record], &mooring, &mut shell).expect("partial has");
-        assert!(matches!(
-            partial.view(),
-            View::Builtin { entry, supplied } if entry.decl.name == "has" && supplied.len() == 1
-        ));
-        assert_eq!(partial.to_string(), "<native has, 1 of 2 arguments>");
-        assert_eq!(partial.type_name(), "Block");
-        let out = apply(
-            &partial,
-            vec![Value::string("present")],
-            &mooring,
-            &mut shell,
-        )
-        .expect("saturated has");
-        assert_eq!(out, Value::bool(true));
-    }
-
-    #[test]
     fn blocks_respect_alpha_equivalence_and_cbpv_extensionality() {
         let mut shell = new_shell();
         run_source("let add = { |a b| return $[$a + $b] }", &mut shell).expect("add");
@@ -1746,50 +1667,54 @@ mod tests {
     fn an_under_applied_builtin_in_a_body_takes_the_callers_next_argument() {
         let mut shell = new_shell();
         let out = run_source("let at = { |i| nth $i }; at 1 [2, 3]", &mut shell)
-            .expect("the partial native crosses the body's call site");
+            .expect("the native crosses the body's call site");
         assert_eq!(out, Value::int(3));
     }
 
+    /// A λ or a native meeting any frame but its argument, or none: checked
+    /// code never does, so it is an invariant failure, and each frame unwinds.
     #[test]
-    fn an_unapplied_function_at_a_producer_boundary_raises_invariant_and_unwinds() {
-        let mut shell = new_shell();
+    fn a_function_meeting_no_argument_is_an_invariant_failure() {
+        let unit = || Arc::new(Spanned::synthetic(CompKind::Return(Val::Unit)));
         let lam = Arc::new(Spanned::synthetic(CompKind::Lam {
             param: "x".into(),
-            body: Arc::new(Spanned::synthetic(CompKind::Return(Val::Unit))),
+            body: unit(),
         }));
-        let seq = Arc::new(Spanned::synthetic(CompKind::Seq {
-            first: Arc::clone(&lam),
-            rest: Arc::new(Spanned::synthetic(CompKind::Return(Val::Unit))),
-        }));
-        let Err(Break::Error(error)) = evaluate(seq, Env::EMPTY, &Mooring::adrift(), &mut shell)
-        else {
-            panic!("unapplied lambda at Seq boundary")
-        };
-        assert_eq!(
-            error.reason,
-            Reason::Invariant(Box::new(InvariantFailure::UnappliedFunction))
-        );
-
-        let before = matches!(shell.io.stdout, Sink::Stdout);
-        let capture = Arc::new(Spanned::synthetic(CompKind::Capture(Arc::new(
-            Spanned::synthetic(CompKind::Force(Val::Variable("has".into()))),
+        let native = Arc::new(Spanned::synthetic(CompKind::Force(Val::Variable(
+            "has".into(),
         ))));
-        let Err(Break::Error(error)) =
-            evaluate(capture, Env::EMPTY, &Mooring::adrift(), &mut shell)
-        else {
-            panic!("unapplied native at Capture boundary")
-        };
-        assert_eq!(
-            error.reason,
-            Reason::Invariant(Box::new(InvariantFailure::UnappliedFunction))
-        );
-        assert_eq!(matches!(shell.io.stdout, Sink::Stdout), before);
+        for function in [lam, native] {
+            for comp in [
+                CompKind::Bind {
+                    comp: Arc::clone(&function),
+                    pattern: Arc::new(Pattern::Name("y".into())),
+                    rest: unit(),
+                },
+                CompKind::Seq {
+                    first: Arc::clone(&function),
+                    rest: unit(),
+                },
+                CompKind::Capture(Arc::clone(&function)),
+                function.item.clone(),
+            ] {
+                let mut shell = new_shell();
+                let shown = format!("{comp:?}");
+                let out = evaluate(
+                    Arc::new(Spanned::synthetic(comp)),
+                    Env::EMPTY,
+                    &Mooring::adrift(),
+                    &mut shell,
+                );
+                assert!(is_unapplied(&out), "{shown}: {out:?}");
+                assert!(matches!(shell.io.stdout, Sink::Stdout), "{shown}");
+            }
+        }
     }
 
     #[test]
     fn native_arg_errors_name_the_builtin_at_the_saturating_call() {
         let mut shell = new_shell();
-        run_source("let held = nth 0", &mut shell).expect("partial nth");
+        run_source("let held = nth 0", &mut shell).expect("a suspended nth");
         let file = shell.install_script_context(
             &crate::source::SourceOrigin::named("<native-call>"),
             "held           held 1",
@@ -1816,15 +1741,15 @@ mod tests {
     }
 
     #[test]
-    fn a_boxed_boundary_lambda_captures_only_what_it_mentions() {
+    fn a_suspended_boundary_lambda_captures_only_what_it_mentions() {
         let mut shell = new_shell();
         let source = format!(
             "let big = '{}'; let decode = from-json-at; return $decode",
             "payload".repeat(4096),
         );
-        let out = run_source(&source, &mut shell).expect("partial boundary");
+        let out = run_source(&source, &mut shell).expect("suspended boundary");
         let View::Thunk { comp, env } = out.view() else {
-            panic!("expected a boxed boundary lambda, got {out:?}")
+            panic!("expected a suspended boundary lambda, got {out:?}")
         };
         assert!(matches!(comp.item, CompKind::Lam { .. }));
         assert!(env.binding("big").is_none());
@@ -1848,7 +1773,7 @@ mod tests {
     /// unfolding again from its own environment yields new siblings whose
     /// environment is the same root, `ptr_eq`, as the one that forced them —
     /// `restrict` recognises it need not rebuild. A group of one binds its
-    /// own member to the node already in focus, no allocation.
+    /// own member to the node being unfolded, no allocation.
     #[test]
     fn a_recursive_call_reuses_its_node_and_its_environment() {
         let mut shell = new_shell();
@@ -1872,17 +1797,17 @@ mod tests {
         }));
 
         let mut stk = Stack::new(&mooring);
-        let state = continued(stk.step(Ok(Focus::Comp(rec_even, shell.env.clone())), &mut shell));
-        let Ok(Focus::Comp(_, env1)) = &state else {
+        let ControlFlow::Continue((_, env1)) = stk.step(&rec_even, shell.env.clone(), &mut shell)
+        else {
             panic!("first unfold")
         };
         let odd1 = env1.get("odd").expect("odd bound");
-        let Forced::Comp(odd_comp, forced_env) = prepare_force(odd1).expect("odd must be a thunk")
+        let Either::Left((odd_comp, forced_env)) = target(odd1).expect("odd must be a thunk")
         else {
             panic!("odd must be a thunk")
         };
-        let state = continued(stk.step(Ok(Focus::Comp(odd_comp, forced_env.clone())), &mut shell));
-        let Ok(Focus::Comp(_, env2)) = &state else {
+        let ControlFlow::Continue((_, env2)) = stk.step(&odd_comp, forced_env.clone(), &mut shell)
+        else {
             panic!("second unfold")
         };
         let even2 = env2.get("even").expect("even bound");
@@ -1891,18 +1816,16 @@ mod tests {
             "a later unfold's siblings hold the environment that forced it, unchanged"
         );
 
-        // A group of one: its own member is the node already in focus.
+        // A group of one: its own member is the node being unfolded.
         let self_body = Arc::new(Spanned::synthetic(CompKind::Return(Val::Unit)));
         let solo = GroupNode::new(Box::from([(Name::from("f"), self_body)]));
         let rec_solo = Arc::new(Spanned::synthetic(CompKind::Rec {
             group: Arc::clone(&solo),
             index: 0,
         }));
-        let state = continued(stk.step(
-            Ok(Focus::Comp(Arc::clone(&rec_solo), shell.env.clone())),
-            &mut shell,
-        ));
-        let Ok(Focus::Comp(_, solo_env)) = &state else {
+        let ControlFlow::Continue((_, solo_env)) =
+            stk.step(&rec_solo, shell.env.clone(), &mut shell)
+        else {
             panic!("solo unfold")
         };
         let solo_closure = solo_env.get("f").expect("f bound");
@@ -1911,7 +1834,7 @@ mod tests {
         };
         assert!(
             Arc::ptr_eq(comp, &rec_solo),
-            "a group of one's own member is the node already in focus"
+            "a group of one's own member is the node being unfolded"
         );
     }
 
@@ -2029,23 +1952,13 @@ mod tests {
         assert!(stk.reserve(&shell).is_err());
         assert_eq!((stk.frames.len(), stk.call_site_frames), (4, 2));
 
-        let state = continued(stk.step(Ok(Focus::Ret(Value::UNIT)), &mut shell));
-        assert_eq!((stk.frames.len(), stk.call_site_frames), (3, 1));
-        assert!(matches!(state, Ok(Focus::Ret(_))));
-        let state = continued(stk.step(state, &mut shell));
-        assert_eq!((stk.frames.len(), stk.call_site_frames), (2, 1));
-        assert!(
-            state.is_err(),
-            "step restores the call site, then the value meets an Arg"
-        );
-        let state = continued(stk.step(state, &mut shell));
-        assert_eq!((stk.frames.len(), stk.call_site_frames), (1, 1));
-        let state = continued(stk.step(state, &mut shell));
-        assert_eq!((stk.frames.len(), stk.call_site_frames), (0, 0));
+        // The value restores the call site, meets an `Arg`, and the failure
+        // unwinds the rest, restoring the outer site on its way.
         assert!(matches!(
-            stk.step(state, &mut shell),
+            stk.resume(Ok(Value::UNIT), &mut shell),
             ControlFlow::Break(Err(_))
         ));
+        assert_eq!((stk.frames.len(), stk.call_site_frames), (0, 0));
         assert!(stk.pop_frame().is_none());
         assert!(stk.room(2, &shell).is_ok());
         assert_eq!(shell.local.audit.call_site(), &before);
@@ -2086,11 +1999,7 @@ mod tests {
             let comp = Arc::new(Spanned::synthetic(CompKind::Force(Val::Variable(
                 "p".into(),
             ))));
-            let _ = Machine {
-                focus: Ok(Focus::Comp(comp, env)),
-                stk,
-            }
-            .run(&mut shell);
+            let _ = Machine { comp, env, stk }.run(&mut shell);
         }));
         assert!(result.is_err());
         assert_eq!(shell.local.audit.call_site(), &before);
@@ -2406,14 +2315,11 @@ mod tests {
             tag: Spanned::synthetic("other".into()),
             body: unit_comp(),
         }];
-        let mooring = Mooring::adrift();
-        let mut stk = Stack::new(&mooring);
-        let Err(Break::Error(error)) = stk.step_case(
+        let Err(error) = step_case(
             &Spanned::synthetic(Val::Int(1)),
             &arms,
-            None,
             Env::new(),
-            &shell,
+            shell.sig(),
         ) else {
             panic!("invalid scrutinee")
         };
@@ -2427,8 +2333,7 @@ mod tests {
             label: "tag".into(),
             payload: Box::new(Val::Unit),
         });
-        let Err(Break::Error(error)) = stk.step_case(&scrutinee, &arms, None, Env::new(), &shell)
-        else {
+        let Err(error) = step_case(&scrutinee, &arms, Env::new(), shell.sig()) else {
             panic!("missing arm")
         };
         assert_eq!(
@@ -2453,6 +2358,130 @@ mod tests {
         assert!(
             matches!(error.reason, Reason::Invalid(f) if f.cause == InvalidCause::Arity { expected: CountRule::Exactly(arity.into()), got: (arity + 1).into() })
         );
+    }
+
+    fn is_unapplied(out: &Settled<Value>) -> bool {
+        matches!(out, Err(Break::Error(e))
+            if e.reason == Reason::Invariant(Box::new(InvariantFailure::UnappliedFunction)))
+    }
+
+    /// A host supplies every argument: fewer is unapplied, more than a
+    /// builtin's arity is its arity refusal, exactly its arity runs it with
+    /// no machine (a full nesting budget does not refuse it).
+    #[test]
+    fn host_apply_needs_exactly_the_arguments_a_function_takes() {
+        let mut shell = new_shell();
+        let mooring = Mooring::adrift();
+        let block = run_source("{ |a b| return $[$a + $b] }", &mut shell).expect("a block");
+        let entry = shell.lookup_builtin("nth").expect("nth builtin");
+        let nth = Value::builtin(entry.into());
+        for f in [&block, &nth] {
+            for supplied in 0..2 {
+                let out = apply(f, vec![Value::UNIT; supplied], &mooring, &mut shell);
+                assert!(is_unapplied(&out), "{supplied} of 2, got {out:?}");
+            }
+        }
+        let Err(Break::Error(error)) = apply(&nth, vec![Value::UNIT; 3], &mooring, &mut shell)
+        else {
+            panic!("3 arguments to a binary builtin")
+        };
+        assert!(
+            matches!(error.reason, Reason::Invalid(f) if f.cause == InvalidCause::Arity { expected: CountRule::Exactly(2usize.into()), got: 3usize.into() })
+        );
+
+        shell.local.machine_depth = NESTED_MACHINE_LIMIT;
+        let list = Value::list(vec![Value::int(5), Value::int(6)]);
+        let out = apply(&nth, vec![Value::int(0), list], &mooring, &mut shell);
+        assert_eq!(
+            out.expect("a saturated builtin needs no machine"),
+            Value::int(5)
+        );
+        let out = apply(&block, vec![Value::int(1); 2], &mooring, &mut shell);
+        assert!(out.is_err(), "a block does need one");
+    }
+
+    /// A native taking its last argument from its caller crosses the call
+    /// sites and the `try` between them, written or held: it fails at the
+    /// caller's command, outside that `try`, and the caller's site is restored.
+    #[test]
+    fn a_native_crossing_a_try_fails_at_its_callers_command() {
+        for definition in [
+            "let at = { |i| try { nth $i } { |_| nth 0 } }",
+            "let at = { try $nth { |_| nth } }",
+        ] {
+            let mut shell = new_shell();
+            let top = compile(&format!("{definition}\nat 5 [1]"), &mut shell);
+            let Phrase::Run(call) = &top.phrases[1].item else {
+                panic!("the call runs")
+            };
+            let before = shell.local.audit.call_site().clone();
+            let out = run_top(&top, &Mooring::adrift(), &mut shell);
+            assert_eq!(shell.local.audit.call_site(), &before, "{definition}");
+            let Err(Break::Error(error)) = out else {
+                panic!("{definition}: expected nth's range refusal, got {out:?}")
+            };
+            let prov = error.prov.as_ref().expect("located refusal");
+            assert_eq!(prov.name(), "nth", "{definition}");
+            assert_eq!(prov.span(), call.span, "{definition}");
+        }
+    }
+
+    /// Delivery is one loop: native handlers that fail at once feed the next
+    /// frame, never the host stack.
+    #[test]
+    fn delivering_a_failure_through_native_handlers_never_grows_the_host_stack() {
+        use crate::typecheck::builtins::{fun, pure, thunk};
+
+        std::thread::spawn(|| {
+            let mut shell = new_shell();
+            let before = shell.local.audit.call_site().clone();
+            let refusing = Value::builtin(Arc::new(BuiltinEntry::new(
+                Cow::Borrowed("machine-refuse"),
+                |_| thunk(fun(Ty::unit(), pure(Ty::unit()))),
+                "test-only: always fails",
+                crate::builtin::BuiltinBody::Static(|_, _, _| Err(capture_overflowed().into())),
+            )));
+            let mooring = Mooring::adrift();
+            let mut stk = Stack::new(&mooring);
+            for _ in 0..10_000 {
+                stk.push_frame(Frame::Try {
+                    handler: refusing.clone(),
+                    span: None,
+                });
+            }
+            let outcome = stk.resume(Err(capture_overflowed().into()), &mut shell);
+            assert!(matches!(outcome, ControlFlow::Break(Err(_))));
+            assert!(stk.frames.is_empty());
+            assert_eq!(shell.local.audit.call_site(), &before);
+        })
+        .join()
+        .expect("failing handlers must be delivered iteratively on a 2 MiB host stack");
+    }
+
+    /// A refusal by a builtin its command saturates is located at that command.
+    #[test]
+    fn a_saturated_builtins_refusal_is_located_at_its_command() {
+        let mut shell = new_shell();
+        let top = compile("nth 5 [1]", &mut shell);
+        let [phrase] = &top.phrases[..] else {
+            panic!("one phrase")
+        };
+        let Phrase::Run(comp) = &phrase.item else {
+            panic!("a command to run")
+        };
+        assert!(matches!(comp.item, CompKind::Exec(_)));
+        let out = evaluate(
+            comp.clone(),
+            shell.env.clone(),
+            &Mooring::adrift(),
+            &mut shell,
+        );
+        let Err(Break::Error(error)) = out else {
+            panic!("expected nth's range refusal, got {out:?}")
+        };
+        let prov = error.prov.as_ref().expect("located native refusal");
+        assert_eq!(prov.name(), "nth");
+        assert_eq!(prov.span(), comp.span);
     }
 
     #[test]

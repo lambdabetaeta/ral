@@ -6,7 +6,7 @@ against: [design/types, design/capture, internals/type-inference, decisions/2612
 
 # Omnidirectional inference: why ral stays single-pass
 
-**Omnidirectional inference exists to settle shape-dependent elaboration. ral has none beyond one local coercion at `let`, so it keeps single-pass Algorithm J over integer ranks and accepts left-to-right sensitivity at `let`.**
+**Omnidirectional inference exists to settle shape-dependent elaboration. ral has none beyond the coercions local to `let`, so it keeps single-pass Algorithm J over integer ranks and accepts left-to-right sensitivity at `let`.**
 
 The paper is O'Brien, Rémy and Scherer's; ral's side is [[decisions/261206_single-pass-graph-hm|single-pass-graph-hm]] and [[internals/type-inference|type-inference]].
 
@@ -23,7 +23,7 @@ In ML with shape-dependent elaboration, such as disambiguating nominal record pr
 One local coercion does not pay for a second elaboration phase and a deferred solver.
 
 - **Application has no shape dispatch.** Application is plain CBPV and never splits a returned thunk implicitly. Records are structural open rows ([[design/row-types|row-types]]) and the form of a key selects record, list or map indexing syntactically ([[decisions/261102_a-written-key-is-a-name|a-written-key-is-a-name]]). Nothing waits for a constructor.
-- **The one coercion is decided eagerly.** Only a binding inspects a computation head to choose between running and capturing ([[invariants/only-a-binding-captures|only-a-binding-captures]], [[design/capture|capture]]). Deciding at the binding needs no pending nodes, suspended-match queue or defaulting diagnostics.
+- **The binding's coercion is decided eagerly.** Only a binding inspects a computation head to choose between running, capturing and suspending ([[invariants/only-a-binding-captures|only-a-binding-captures]], [[design/capture|capture]]). Deciding at the binding needs no pending nodes, suspended-match queue or defaulting diagnostics.
 - **Integer ranks suffice.** Every `let` closes and generalises at the exit of its region, schemes leave closed ([[invariants/schemes-leave-closed|schemes-leave-closed]]), and each definition has one checked body before it runs ([[internals/type-inference|type-inference]]).
 - **Grade entailment is local to unification.** A returner or handle payload that excludes `Unit` entails the value grade at the moment it is unified, with no general constraint solver.
 

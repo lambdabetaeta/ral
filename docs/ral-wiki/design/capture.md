@@ -26,7 +26,7 @@ One rule governs local `let`s, top-level definitions, hoisted `!{…}` and a `gu
 
 | head | the binder receives |
 |---|---|
-| function | the boxed block, `U C`; every `let` runs its right-hand side |
+| function | the block, `U C`: the right-hand side's written prefix runs at the binding and its function-typed tail is suspended |
 | `F^w Unit` | the output captured as a `String` |
 | `F^p A` | the value `A` |
 | free grade `F^ν A` | `ν := p`; the value `A` |
@@ -35,8 +35,8 @@ One rule governs local `let`s, top-level definitions, hoisted `!{…}` and a `gu
 - **The binder's demanded type never selects capture.** Only the right-hand side's head is read, never a later use of the bound name.
 - **The choice is left to right.** It sees every constraint written before the binding, including the context and earlier arms of a join, and none after. A constraint that establishes an unconstrained parameter as a command must precede a `let` that would otherwise commit it to `p`. A later clash with that guess cites the binding and the way out: move the constraining use above it, or bind `$f` rather than running it.
 - **Nothing else coerces.** Arguments and handler arms unify with their demands; the arms of `if`, `case`, `try` and `?` meet one join. A tail command is never captured.
-- Neither capture nor decode has surface syntax, so a session cannot redefine them ([[decisions/260811_a-coercion-is-syntax|a-coercion-is-syntax]]).
-- The rule is one syntactic coercion, not an omnidirectional elaboration ([[related/omnidirectional-type-inference|omnidirectional-type-inference]], [[decisions/261206_single-pass-graph-hm|single-pass graph HM]]).
+- Neither capture, decode nor suspension has surface syntax, so a session cannot redefine them ([[decisions/260811_a-coercion-is-syntax|a-coercion-is-syntax]]).
+- The rule is one syntactic coercion site, at a binding, not an omnidirectional elaboration ([[related/omnidirectional-type-inference|omnidirectional-type-inference]], [[decisions/261206_single-pass-graph-hm|single-pass graph HM]]).
 
 ## Capture is exactly the bytes written
 

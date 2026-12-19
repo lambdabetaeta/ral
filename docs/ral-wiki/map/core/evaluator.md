@@ -1,18 +1,18 @@
 ---
-generated_at_commit: a31af0f9
-generated_at_date: 2026-12-18
+generated_at_commit: 4acbde62
+generated_at_date: 2026-12-19
 covers_paths: [core/src/shell/evaluator.rs, core/src/shell/evaluator/]
 ---
 
 # Map: core / evaluator
 
-**`core/src/shell/evaluator/` is a CEK machine over checked CBPV IR: the focus is a `Focus` (`Comp`, `Native`, `Ret`) or `Err(Break)`, the continuation is a stack of frames, and the live `Shell` is the store.** The machine's rules are told in [[internals/evaluator-machine|evaluator-machine]]; the IR partition it interprets is [[invariants/a-primitive-takes-only-values|a-primitive-takes-only-values]].
+**`core/src/shell/evaluator/` is a CEK machine over checked CBPV IR: a configuration ⟨M, ρ | K⟩ is a computation closure over a stack of frames, and the live `Shell` is the store.** The machine's rules are told in [[internals/evaluator-machine|evaluator-machine]]; the IR partition it interprets is [[invariants/a-primitive-takes-only-values|a-primitive-takes-only-values]].
 
 - `evaluator.rs` — phrase-level entry.
   - `run_phrases(top, env, mode, mooring, shell)` readmits `top.admits` against `env`, then runs each `Phrase` as its own machine; a landed `Define` extends `Ran::env`, so earlier definitions survive a later failure. `Mode::Session` also writes bindings to the shell and its lease ledger; `Mode::Local` does not.
   - `apply(val, args, mooring, shell)` is the public entry for `fold-lines`, host builtins and hooks. `with_capture` is re-exported from `shell::exec::capture`.
-- `evaluator/machine.rs` — `Machine`, `Focus::{Comp, Native, Ret}`, `Stack` (the frames and the run's `mooring`), `Frame`, and `Stack::step` (stepping every focus in one loop; unsaturated `λ` and `Native` pass through only `CallSite` and `Try`, boxing at `To` or `ε`).
-  - `evaluate` runs ⟨(M, ρ), ε⟩; `apply` forces a thunk or builtin to arguments; both are `pub(crate)`.
+- `evaluator/machine.rs` — `Machine { comp, env, stk }`, `Stack` (the frames and the run's `mooring`), `Frame`, and its methods: `step` (one rule on the closure `M` under `ρ`), `resume` (the one loop delivering a value or failure to K), `next_arg` (a `λ` or builtin takes an argument across only `CallSite` and `Try` frames, else `unapplied_function`) and `enter` (force a thunk or builtin on arguments).
+  - `evaluate` runs ⟨M, ρ | ε⟩; `apply` is `enter` on an empty stack, so a host supplies every argument; both are `pub(crate)`.
   - `spawn`, beside `evaluate`, is the `CompKind::Spawn` arm: it refuses an untitled `spawn` under `TitlePolicy::Required` and hands `shell::concurrency::spawn_child` the body `evaluate` runs ([[map/core/shell-state|shell-state]], [[internals/workers|workers]]).
   - `shell/exec/` pipeline stages re-enter the machine through `machine::evaluate`, handed in as the `StageEval` ([[map/core/exec|exec]]).
   - `NESTED_MACHINE_LIMIT` (24) bounds nested machines on one host stack (`fold-lines` callbacks, host re-entry and `use`). Recursion through [[map/core/prelude|prelude]] list combinators uses the ordinary frame stack, capped by `session.stack_limit` before any effect is installed.

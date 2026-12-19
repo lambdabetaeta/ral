@@ -1,12 +1,10 @@
-effect-ran
-bound g
-4
-body-ran
-bound g
-5
-once
+picked
+bound inc
 3
 4
+prefix-ran
+bound f
+3
 a
 b
 3

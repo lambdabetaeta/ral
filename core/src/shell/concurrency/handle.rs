@@ -28,8 +28,7 @@ impl Stamp {
     }
 }
 
-/// Pins live work through data, never descending a block's capture; a partial
-/// builtin's supplied arguments are data.
+/// Pins live work through data, never descending a block's capture.
 pub(crate) fn pins_live_work(v: &Value) -> bool {
     let mut work = vec![v];
     while let Some(value) = work.pop() {
@@ -37,7 +36,6 @@ pub(crate) fn pins_live_work(v: &Value) -> bool {
             View::Handle(Handle::Live(h)) if h.sample().is_live() => return true,
             View::List(items) => work.extend(items.iter().rev()),
             View::Map(entries) => work.extend(entries.iter().rev().map(|(_, item)| item)),
-            View::Builtin { supplied, .. } => work.extend(supplied.iter().rev()),
             _ => {}
         }
     }

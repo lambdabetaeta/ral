@@ -36,7 +36,7 @@ anchors: [BindingLedger, BindingLease, BindingLedger::prune, Shell::run_under, S
   - absent from ρ (the host replaced the environment without that name, as `Staged::publish` over a stale stage does): there is nothing to prune, so its entry is dropped silently;
   - its value reaches a live (`running` or `stopping`) handle by `pins_live_work`: kept and re-examined next boundary;
   - otherwise unset, value and scheme together, and reported as one `Notice::Prune` of `Pruned { name, idle_calls, kind }`.
-- `pins_live_work` walks lists, maps, tag spines and a partial builtin's supplied arguments in a loop, never a block's capture. A `Handle::Withheld` pins nothing ([[invariants/no-live-handle-reaches-a-child|no live handle reaches a child]]).
+- `pins_live_work` walks lists, maps and tag spines in a loop, never a block's capture. A `Handle::Withheld` pins nothing ([[invariants/no-live-handle-reaches-a-child|no live handle reaches a child]]).
 - exarch records the notice as a forensic `Prune` row; the model is told nothing. Naming the name again is an ordinary static `undefined variable` error.
 - A run's panic checkpoint is the environment, the context and the ledger that annotates the environment. It is taken at run entry, after the tick and any earlier prune, so a restore brings back no pruned name, and a binding the panicked run wrote leaves no lease and no large-binding notice.
 

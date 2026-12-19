@@ -1,25 +1,23 @@
 ---
-verified_at_commit: f0f06629
-verified_at_date: 2026-12-17
-anchors: [Focus, Machine, Stack, Stack::step, Frame, Frame::abandon, Value::close, Value::thunk, Env::restrict, run_phrases, NESTED_MACHINE_LIMIT]
+verified_at_commit: 4acbde62
+verified_at_date: 2026-12-19
+anchors: [Machine, Stack, Stack::step, Stack::resume, Stack::next_arg, Stack::enter, Frame, Frame::abandon, Value::close, Env::restrict, run_phrases, NESTED_MACHINE_LIMIT]
 ---
 
 # The evaluator: a CEK machine for CBPV
 
-**The evaluator is a CEK machine over checked CBPV: every configuration steps a
-computation focus — a term with its environment, a partially supplied native, a
-returned value, or an unwinding break — against a continuation stack over
-evaluated values, while lexical bindings travel with code and shell effects act
-on the caller's live state.**
+**The evaluator is a CEK machine over checked CBPV: a configuration ⟨M, ρ | K⟩
+steps a computation with its environment against a continuation stack over
+evaluated values, a returned value or a failure is delivered to K at once, and
+shell effects act on the caller's live state.**
 
 - The rules below describe checked `Val` / `CompKind` IR, not surface ral
   ([[internals/compilation-ladder|compilation ladder]],
   [[invariants/a-primitive-takes-only-values|IR invariant]]).
-- `Machine { focus, stk }` is the configuration. `focus: Settled<Focus>` is
-  `Focus::Comp(Arc<Comp>, Env)`, `Focus::Native { entry, supplied }`,
-  `Focus::Ret(Value)` or `Err(Break)`. `Stack` is `K` plus the run's `Mooring`;
-  `step`, `eval`, `resume_ret`, `unwind` and `call` are its methods, so
-  `Machine::run` keeps ownership of every frame across a panic.
+- `Machine { comp, env, stk }` is the configuration. `Stack` is `K` plus the
+  run's `Mooring`; `step`, `resume`, `next_arg` and `enter` are its methods, so
+  `Machine::run` keeps ownership of every frame across a panic. No state holds a
+  returned value, a break, or a function awaiting arguments.
 - Value representation: [[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]].
   Symbol map: [[map/core/evaluator|evaluator]].
 
@@ -36,11 +34,11 @@ on the caller's live state.**
 ```text
 v ∈ Value ::= () | Bool(b) | Int(n) | Float(r) | String(s) | Bytes(β)
             | List(v⃗) | Map({fᵢ ↦ vᵢ}) | Variant(ℓ, v)
-            | Thunk(M, ρ) | Builtin(c, v⃗) | Handle(h)
+            | Thunk(M, ρ) | Builtin(c) | Handle(h)
 
-F ∈ Focus ::= (M, ρ) | Native(c, v⃗) | ret v | raise b
 K ::= ε | φ :: K       leftmost frame is the top
 b ::= Error(e) | Escape(a)
+o ::= Ok(v) | Err(b)   an outcome
 ```
 
 - `v` is an evaluated `Value`; `ρ[x ↦ v]` is persistent extension. `Σ` is the
@@ -48,30 +46,35 @@ b ::= Error(e) | Escape(a)
   the run's `Mooring`; `σ` is live `Shell` state: cwd, env overrides, handlers,
   grants, sinks, scopes, workers, audit. Popping a frame does not roll back an
   external effect.
-- Write `H ∈ {(λx. M, ρ), Native(c, v⃗)}` for an unsaturated function focus and
-  `P ∈ {Try(h), CallSite(p)}` for the two frames that pass `H` through, with
-  `σ ◁ P` restoring `CallSite`'s provenance and leaving `σ` unchanged on `Try`.
-  Boxing turns a stopped focus into a `Value`:
+- **Delivery is one loop.** A rule that finishes without entering a closure
+  yields an outcome, and `Stack::resume` hands it to K. Each frame has two rules,
+  `returned(φ, v, K; σ)` and `unwound(φ, b, K; σ)`, and each yields another
+  outcome for the rest of K or a closure to enter:
 
 ```text
-box(λx. M, ρ)     = Thunk(λx. M, ρ↾occ(λx. M))
-box(Native(c, v⃗)) = Builtin(c, v⃗)
-box(ret v)        = v
+deliver(o, ε; σ) = finish o
+deliver(Ok v, φ :: K; σ)  = returned(φ, v, K; σ)
+deliver(Err b, φ :: K; σ) = unwound(φ, b, K; σ)
 ```
 
-- `Stack::step` dispatches every configuration in one loop:
+- `Stack::step` applies the rule for the closure `M` under `ρ`, then `deliver`s an
+  outcome. A frame is popped before its rule runs, and a rule's failure is an
+  outcome on the stack as it then stands. An outcome produced by a handler, body
+  or release call that finishes at once feeds back into the same loop, never
+  into the host stack.
+- **A function takes its arguments from K.** `λ` and a forced builtin call
+  `next_arg`, which crosses only provenance and `try` frames:
 
 ```text
-⟨ret v | ε; σ⟩ → finish Ok(v)            ⟨ret v | φ :: K; σ⟩ → resume_ret(φ, v, K; σ)
-⟨H | ε; σ⟩ → finish Ok(box(H))           ⟨H | P :: K; σ⟩ → ⟨H | K; σ ◁ P⟩
-⟨raise b | ε; σ⟩ → finish Err(b)         ⟨raise b | φ :: K; σ⟩ → unwind(φ, b, K; σ)
+next_arg(CallSite(p) :: K; σ) = next_arg(K; σ ◁ p)       σ ◁ p restores provenance
+next_arg(Try(h) :: K; σ)      = next_arg(K; σ)
+next_arg(Arg(w) :: K; σ)      = (w, K; σ)                polls after the pop
+next_arg(K; σ)                = fail unapplied-function   otherwise (To, any other frame, ε)
 ```
 
-- `step` pops before `resume_ret`, `resume_to` or `unwind`. A helper failure
-  installs `raise b` with stack and shell as they then stand.
-- For any frame `φ ∉ {Arg, To, Try, CallSite}`, an unsaturated `H` is
-  unreachable on checked IR (the checker enforces producer return shapes on
-  every other frame) and unwinds `φ` with `Error(unapplied-function)`.
+- `unapplied-function` is unreachable on checked IR: `M to x. N` requires
+  `M : F A`, so a function meets only an argument frame. A refusal is delivered
+  to K as it stands, so the frame in the way unwinds.
 
 ## Values and environments
 
@@ -91,8 +94,8 @@ box(ret v)        = v
 - Only `Thunk` carries an `Env`. A node's `Occ` (`Occ::of`, computed on first
   use) over-approximates the names it mentions; `Value::thunk` and
   `Value::thunk_node` restrict `ρ` to `occ` at formation, and names under a
-  thunk resolve `ρ` then `Σ` when it runs. Lists, maps, variants and partial
-  builtins hold evaluated `Value`s directly and carry no environment
+  thunk resolve `ρ` then `Σ` when it runs. Lists, maps and variants hold
+  evaluated `Value`s directly and carry no environment
   ([[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]]).
 - `Env::EMPTY` is refcount-free; small environments are `ThinArc`. Compiled
   bounds: `Env ≤ 16`, `Value ≤ 48`, `Frame ≤ 128` bytes.
@@ -103,55 +106,54 @@ box(ret v)        = v
 
 ## Application and force
 
-**Forcing a thunk enters its body; forcing a builtin enters `Native(c, v⃗)` — or
-runs immediately when its arity is zero — so partial application is argument
-accumulation on `Focus::Native`.**
+**Forcing a thunk enters its body; forcing a builtin runs it once it has its
+arity, taking the missing arguments from K — so under-application is a function
+meeting its arguments, and no value holds a partial application.**
 
 ```text
-⟨return V, ρ | K; σ⟩ → ⟨ret ⟦V⟧_{ρ,Σ} | K; σ⟩
+⟨return V, ρ | K; σ⟩ → deliver(Ok ⟦V⟧_{ρ,Σ}, K; σ)
 
-⟨force (thunk M), ρ | K; σ⟩ → ⟨M, ρ | K; σ⟩
-⟨force V, ρ | K; σ⟩ → ⟨M, ρc | K; σ⟩                ⟦V⟧_{ρ,Σ} = Thunk(M, ρc)
-⟨force V, ρ | K; σ⟩ → ⟨ret u | K; σ′⟩               ⟦V⟧_{ρ,Σ} = Builtin(c, []), arity(c) = 0,
-                                                     native(c, [], μ, σ) = (Ok(u), σ′)
-⟨force V, ρ | K; σ⟩ → ⟨Native(c, v⃗) | K; σ⟩         ⟦V⟧_{ρ,Σ} = Builtin(c, v⃗), |v⃗| < arity(c)
-⟨force V, ρ | K; σ⟩ → ⟨raise Error(cannot-force) | K; σ⟩   otherwise
+⟨force V, ρ | K; σ⟩ → enter(⟦V⟧_{ρ,Σ}, [], K; σ)
+
+enter(Thunk(M, ρc), v⃗, K; σ) → ⟨M, ρc | Arg(v₁) :: … :: Arg(vₙ) :: K; σ⟩
+enter(Builtin(c), v⃗, K; σ)   → deliver(native(c, [v⃗, w⃗], μ, σ′), K′; σ′)
+                                 |v⃗| ≤ arity(c), (w⃗, K′; σ′) = next_arg^(arity(c) − |v⃗|)(K; σ)
+enter(Builtin(c), v⃗, K; σ)   → deliver(Err(arity), K; σ)             |v⃗| > arity(c)
+enter(v, v⃗, K; σ)            → deliver(Err(cannot-force), K; σ)      otherwise
 
 ⟨M · (V₁, …, Vₙ), ρ | K; σ⟩ → ⟨M, ρ | Arg(⟦V₁⟧_{ρ,Σ}) :: … :: Arg(⟦Vₙ⟧_{ρ,Σ}) :: K; σ⟩
-⟨λx. M, ρc | Arg(v) :: K; σ⟩ → ⟨M, ρc[x ↦ v] | K; σ⟩                        (β)
-⟨Native(c, v⃗) | Arg(w) :: K; σ⟩ → ⟨Native(c, [v⃗, w]) | K; σ⟩               |v⃗| + 1 < arity(c)
-⟨Native(c, v⃗) | Arg(w) :: K; σ⟩ → ⟨ret u | K; σ′⟩                          |v⃗| + 1 = arity(c),
-                                                                            native(c, [v⃗, w], μ, σ) = (Ok(u), σ′)
-⟨ret v | Arg(w) :: K; σ⟩ → ⟨raise Error(not-a-function) | K; σ⟩
+⟨λx. M, ρc | K; σ⟩ → ⟨M, ρc[x ↦ v] | K′; σ′⟩         (v, K′; σ′) = next_arg(K; σ)   (β)
+returned(Arg(w), v, K; σ) → deliver(Err(not-a-function), K; σ)
 ```
 
-- `prepare_force_val` enters a literal `thunk M` in the current `ρ` without
-  forming a `Value::Thunk`; `prepare_force` validates a closed `Thunk` or
-  `Builtin`, and `enter_forced` runs a nullary builtin at once. Neither pushes a
-  restoration frame or polls.
+- A literal `thunk M` enters in the current `ρ` without forming a
+  `Value::Thunk`; a nullary builtin runs at once.
 - `App` closes arguments in order and pushes them right-to-left, reserving all
-  frames at once. Both β and `Native` meeting `Arg` poll after popping the
-  argument. A tail call consumes the caller's remaining arguments, so no call
-  frame survives. A returned value meeting `Arg` is an error, never an implicit
-  force.
-- `Stack::call` runs a builtin directly when `|v⃗| + |args| = arity(c)`, without
-  pushing `Arg` frames; otherwise it pushes the arguments and enters
-  `prepare_force`. Bound heads, handlers, `try`, `guard` and host `apply` share
-  it. Builtins run from their captured `Arc<BuiltinEntry>`, never a
-  name-dispatched `Σ` row.
+  frames at once. `enter` on a closure pushes its arguments under one
+  reservation. β and a builtin poll after popping each argument. A tail call
+  consumes the caller's remaining arguments, so no call frame survives. A
+  returned value meeting `Arg` is an error, never an implicit force.
+- `enter` is the one entry for bound heads, handlers, `try`, `guard` and host
+  `apply`. Builtins run from their captured `Arc<BuiltinEntry>`, never a
+  name-dispatched `Σ` row. A host `apply` is `enter` on an empty K, so it must
+  supply every argument: nothing lies beneath to supply the rest.
+- **No rule pops a frame inside its `at_site` bracket.** A rule closes, checks,
+  installs and pushes there; `enter` and `resume` run after it returns, so no
+  bracket consumes K. A native runs in its own frame (`BuiltinEntry::framed`),
+  at the span of the last argument it takes from K, or at the call's when it takes
+  none.
 - Boundary builtins run saturated with the checker's `Site`; inference expands
   partial boundaries over `Exec`.
-- An unsaturated `λ` or `Native` passes through only `Try` and `CallSite`, and
-  boxes into `Thunk` or `Builtin` only at `To` or `ε`. Every `Thunk` prints
-  `<block>`, a bare `Builtin` prints `<native NAME>`, and a partial `Builtin`
-  prints `<native NAME, k of n arguments>`; all carry type name `Block`. A
-  partial builtin crosses the child wire as its builtin name and a `Row::List`
-  of supplied arguments ([[map/core/transport|transport]]).
+- Every `Thunk` prints `<block>` and a `Builtin` prints `<native NAME>`; both
+  carry type name `Block`. A builtin crosses the child wire as its name alone
+  ([[map/core/transport|transport]]).
 - `run_native` may write, fail, escape or apply a callback in a nested machine;
   its break is located at the builtin call.
 - A returned thunk is data: the checker inserts no force, so a program applies
-  one by binding or forcing it, `let h = M; h V` or `!{M} V`. Every `let` runs
-  its RHS.
+  one by binding or forcing it, `let h = M; h V` or `!{M} V`. `M to x. N`
+  requires `M : F A`: the checker suspends a function-typed right-hand side as
+  syntax, so `let inc = add 1` binds a thunk of `add 1`
+  ([[internals/type-inference|type-inference]]).
 
 ## Sequencing, choice and recursion
 
@@ -160,10 +162,10 @@ accumulation on `Focus::Native`.**
 
 ```text
 ⟨M to p. N, ρ | K; σ⟩ → ⟨M, ρ | To(p, N, ρ) :: K; σ⟩
-⟨F | To(p, N, ρ) :: K; σ⟩ → ⟨N, ρ ⊕ θ | K; σ⟩              F ∈ {ret v} ∪ H, match(p, box(F)) = θ
-⟨F | To(p, N, ρ) :: K; σ⟩ → ⟨raise Error(e) | K; σ⟩        F ∈ {ret v} ∪ H, match(p, box(F)) = Error(e)
+returned(To(p, N, ρ), v, K; σ) → ⟨N, ρ ⊕ θ | K; σ⟩             match(p, v) = θ
+returned(To(p, N, ρ), v, K; σ) → deliver(Err(Error(e)), K; σ)  match(p, v) = Error(e)
 ⟨M ⨟ N, ρ | K; σ⟩ → ⟨M, ρ | Seq(N, ρ) :: K; σ⟩
-⟨ret v | Seq(N, ρ) :: K; σ⟩ → ⟨N, ρ | K; σ⟩
+returned(Seq(N, ρ), v, K; σ) → ⟨N, ρ | K; σ⟩
 
 ⟨if V then M₁ else M₂, ρ | K; σ⟩ → ⟨Mᵢ, ρ | K; σ⟩          ⟦V⟧_{ρ,Σ} = Bool(b), i = 1 if b else 2
 ⟨case V of {ℓᵢ ⇒ Mᵢ}, ρ | K; σ⟩ → ⟨Mⱼ, ρ | Arg(v) :: K; σ⟩  ⟦V⟧_{ρ,Σ} = Variant(ℓⱼ, v)
@@ -171,16 +173,15 @@ accumulation on `Focus::Native`.**
 G = [(xⱼ, Mⱼ)]    ρ₀ = ρ↾occ(G)    ρG = ρ₀[xⱼ ↦ Thunk(rec G j, ρ₀)]
 ⟨rec G i, ρ | K; σ⟩ → ⟨Mᵢ, ρG | K; σ⟩                       (polls first)
 
-v⃗ = ⟦V⃗⟧_{ρ,Σ}    δq(v⃗) = Ok(v)    ⟨prim q(V⃗), ρ | K; σ⟩ → ⟨ret v | K; σ⟩
+v⃗ = ⟦V⃗⟧_{ρ,Σ}    δq(v⃗) = Ok(v)    ⟨prim q(V⃗), ρ | K; σ⟩ → deliver(Ok v, K; σ)
 ```
 
 - Destructuring collects all bindings before installing any. A list pattern
   without rest needs exact length. A mismatch occurs after `To` is popped: no
   partial binding, no resurrected frame.
-- `To` boxes `ret v`, `λ`, or `Native`; `Seq` discards a returned value. On a
-  break `Arg` propagates and `To`/`Seq` abandon the rest; only errors through
-  written `let`s and sequences gain the abandoned-tail fact, compiler binds do
-  not.
+- `To` binds the returned value and `Seq` discards it. On a break `Arg`
+  propagates and `To`/`Seq` abandon the rest; only errors through written `let`s
+  and sequences gain the abandoned-tail fact, compiler binds do not.
 - Both `if` and `case` carry `Arc<Comp>` arms: literal block arms unwrap to
   their bodies during elaboration and held values wrap in `Force`. `case` pushes
   `Arg(v)` before entering the chosen arm; a bare tag supplies unit. A malformed
@@ -198,37 +199,33 @@ v⃗ = ⟦V⃗⟧_{ρ,Σ}    δq(v⃗) = Ok(v)    ⟨prim q(V⃗), ρ | K; σ⟩
 Neither is an IR constructor.
 
 ```text
-h = ⟦W⟧_{ρ,Σ}    ⟨try V W, ρ | K; σ⟩ → enter_forced(V, ρ, Try(h) :: K; σ)
-⟨ret v | Try(h) :: K; σ⟩ → ⟨ret v | K; σ⟩
-⟨H | Try(h) :: K; σ⟩ → ⟨H | K; σ⟩
-unwind(Try(h), Error(e), K; σ) = call(h, [record(e, σ)], K; σ)
-unwind(Try(h), Escape(a), K; σ) = ⟨raise Escape(a) | K; σ⟩
+h = ⟦W⟧_{ρ,Σ}    ⟨try V W, ρ | K; σ⟩ → enter(⟦V⟧_{ρ,Σ}, [], Try(h) :: K; σ)
+returned(Try(h), v, K; σ)          = deliver(Ok v, K; σ)
+unwound(Try(h), Error(e), K; σ)    = enter(h, [record(e, σ)], K; σ)
+unwound(Try(h), Escape(a), K; σ)   = deliver(Err(Escape(a)), K; σ)
 ```
 
-- The handler `W` is closed to `h` and the body `V` validated before `Try(h)` is
-  pushed: a literal thunk enters `(M, ρ)` directly, a held-variable thunk enters
-  `(M, ρc)`, and a builtin enters `Native(c, v⃗)` or runs at once if nullary.
-  Because `Try(h)` is popped before `call`, it cannot catch its handler's
-  failure; `call` handles literal thunk, held-variable and builtin handlers
-  uniformly. `record` is the plain error record
-  ([[decisions/261105_the-error-record|the error record]]), which replaces the
-  error; a returned block or partial builtin runs later, outside the catch.
+- The handler `W` is closed to `h` and the body `V` resolved before `Try(h)` is
+  pushed: a literal thunk enters `(M, ρ)` directly, and a builtin short of
+  arguments takes them from K across `Try(h)`. Because `Try(h)` is popped before
+  the handler is entered, it cannot catch its handler's failure; a native
+  crossing an inner `Try` meets the outer handler. `record` is the plain error
+  record ([[decisions/261105_the-error-record|the error record]]), which
+  replaces the error; a returned block runs later, outside the catch.
 
 **`guard` shields acquisition and installs release before the body's first
-poll.** With `o ::= Ok(v) | Err(b)`, `restore(Ok(v)) = ret v`,
-`restore(Err(b)) = raise b`, and `shield(σ, μ.grace) = (σs, s₀)` saving the
-displaced scope `s₀`:
+poll.** With `shield(σ, μ.grace) = (σs, s₀)` saving the displaced scope `s₀`:
 
 ```text
 room(3, K)   poll(σ) = ()   a, k, r = ⟦A⟧_{ρ,Σ}, ⟦V⟧_{ρ,Σ}, ⟦W⟧_{ρ,Σ}
-⟨guard A V W, ρ | K; σ⟩ → enter_forced(a, Acquire(k, r, s₀) :: K; σs)
+⟨guard A V W, ρ | K; σ⟩ → enter(a, [], Acquire(k, r, s₀) :: K; σs)
 
-resume_ret(Acquire(k, r, s₀), v, K; σ) = call(k, [v], Guard(r, v) :: K; σ[scope := s₀])
-unwind(Acquire(k, r, s₀), b, K; σ)     = ⟨raise b | K; σ[scope := s₀]⟩
-resume_ret(Guard(r, u), v, K; σ)       = call(r, [u, exit_case(Ok(v))], Cleanup(Ok(v), s₀) :: K; σs)
-unwind(Guard(r, u), b, K; σ)           = call(r, [u, exit_case(Err(b))], Cleanup(Err(b), s₀) :: K; σs)
-resume_ret(Cleanup(o, s₀), v, K; σ)    = ⟨restore(o) | K; σ[scope := s₀]⟩
-unwind(Cleanup(o, s₀), b′, K; σ)       = ⟨raise b′ | K; σ[scope := s₀]⟩
+returned(Acquire(k, r, s₀), v, K; σ) = enter(k, [v], Guard(r, v) :: K; σ[scope := s₀])
+unwound(Acquire(k, r, s₀), b, K; σ)  = deliver(Err(b), K; σ[scope := s₀])
+returned(Guard(r, u), v, K; σ)       = enter(r, [u, exit_case(Ok(v))], Cleanup(Ok(v), s₀) :: K; σs)
+unwound(Guard(r, u), b, K; σ)        = enter(r, [u, exit_case(Err(b))], Cleanup(Err(b), s₀) :: K; σs)
+returned(Cleanup(o, s₀), v, K; σ)    = deliver(o, K; σ[scope := s₀])
+unwound(Cleanup(o, s₀), b′, K; σ)    = deliver(Err(b′), K; σ[scope := s₀])
 ```
 
 - Entry reserves the deepest need, `Cleanup` plus two `Arg`s; popping `Acquire`
@@ -254,9 +251,9 @@ unwind(Cleanup(o, s₀), b′, K; σ)       = ⟨raise b′ | K; σ[scope := s�
 ```text
 s = σ.stdout    β = freshbuf()
 ⟨capture M, ρ | K; σ⟩ → ⟨M, ρ | Capture(s, β) :: K; σ[stdout := β]⟩
-⟨ret v | Capture(s, β) :: K; σ⟩ → ⟨ret Bytes(β) | K; σ[stdout := s]⟩                  β whole
-                                → ⟨raise Error(capture-overflow) | K; σ[stdout := s]⟩ otherwise
-⟨raise b | Capture(s, β) :: K; σ⟩ → ⟨raise discard(b, total(β)) | K; σ[stdout := s]⟩
+returned(Capture(s, β), v, K; σ) = deliver(Ok(Bytes(β)), K; σ[stdout := s])               β whole
+                                 = deliver(Err(Error(capture-overflow)), K; σ[stdout := s])  otherwise
+unwound(Capture(s, β), b, K; σ)  = deliver(Err(discard(b, total(β))), K; σ[stdout := s])
 ```
 
 - Capture ignores the returned value `v`. On a break it drops the bytes;
@@ -268,19 +265,19 @@ s = σ.stdout    β = freshbuf()
 **A shell frame owns its undo, not a snapshot of the shell.** Installation
 closes inputs, reserves, installs state, pushes the undo, then forces the body.
 
-| Frame | `resume_ret(…, v, …)` after pop | `unwind(…, b, …)` after pop |
+| Frame | `returned(…, v, …)` | `unwound(…, b, …)` |
 | --- | --- | --- |
-| `Redirect` | commit; `ret v` | abort; keep `b` |
-| `Within`, `Grant`, `Unmask` | undo; `ret v` | undo; keep `b` |
-| `Audit` | close trail; `ret report(Ok(v), trail)` | close; `ret report(Err(e), trail)` on error, pass escape |
-| `Gather` | restore cradle; `ret exit_brood(Ok(v))` | restore cradle; end brood; keep `b` |
-| `CallSite` | restore provenance; `ret v` (also passes `H` through) | locate; restore provenance; keep `b` |
+| `Redirect` | commit; deliver `v` | abort; keep `b` |
+| `Within`, `Grant`, `Unmask` | undo; deliver `v` | undo; keep `b` |
+| `Audit` | close trail; deliver `report(Ok(v), trail)` | close; deliver `report(Err(e), trail)` on error, pass escape |
+| `Gather` | restore cradle; deliver `exit_brood(Ok(v))` | restore cradle; end brood; keep `b` |
+| `CallSite` | restore provenance; deliver `v` | locate; restore provenance; keep `b` |
 
 - `Within` restores cwd, overrides and handlers; `Grant` removes its layer by
   position; `Unmask` restores a removed handler
   ([[internals/handler-dispatch|handler dispatch]]). The checker enforces
-  producer return shapes on `Redirect`, `Within`, `Grant` and `Unmask`, so none
-  needs to pass an unsaturated function through.
+  producer return shapes on `Redirect`, `Within`, `Grant` and `Unmask`, so no
+  function meets them.
 - Redirect commit cannot unstream bytes; atomic writes can abort. A commit
   failure is a break on the remaining stack.
 - `Gather` owns a `BroodGuard` and the displaced cradle, with the current scope
@@ -301,7 +298,7 @@ With `ρ₀ = [x ↦ Int(7)]`, `f = Thunk(λy. return x, ρ₀)` and
 ```text
 ⟨(force f) · (1), ρ₁ | ε⟩ → ⟨force f, ρ₁ | Arg(Int(1)) :: ε⟩
 → ⟨λy. return x, ρ₀ | Arg(Int(1)) :: ε⟩ → ⟨return x, ρ₀[y ↦ Int(1)] | ε⟩
-→ ⟨ret Int(7) | ε⟩ → finish Ok(Int(7))
+→ deliver(Ok(Int(7)), ε) = finish Ok(Int(7))
 ```
 
 Caller `x = 99` never replaces captured `x = 7`; a literal
@@ -314,11 +311,11 @@ subshell.
 A body fails with `e₁` holding `u`; release fails with `e₂`:
 
 ```text
-⟨raise Error(e₁) | Guard(r, u) :: Try(h) :: K; σ⟩
-→ call(r, [u, exit_case(Err(Error(e₁)))], Cleanup(Err(Error(e₁)), s₀) :: Try(h) :: K; σs)
-⇒* ⟨raise Error(e₂) | Cleanup(Err(Error(e₁)), s₀) :: Try(h) :: K; σs′⟩
-→ ⟨raise Error(e₂) | Try(h) :: K; σs′[scope := s₀]⟩
-→ call(h, [record(e₂, σs′[scope := s₀])], K; σs′[scope := s₀])
+deliver(Err(Error(e₁)), Guard(r, u) :: Try(h) :: K; σ)
+→ enter(r, [u, exit_case(Err(Error(e₁)))], Cleanup(Err(Error(e₁)), s₀) :: Try(h) :: K; σs)
+⇒* deliver(Err(Error(e₂)), Cleanup(Err(Error(e₁)), s₀) :: Try(h) :: K; σs′)
+→ deliver(Err(Error(e₂)), Try(h) :: K; σs′[scope := s₀])
+→ enter(h, [record(e₂, σs′[scope := s₀])], K; σs′[scope := s₀])
 ```
 
 A successful release restores `e₁`. The handler sees the winning error with
@@ -332,10 +329,11 @@ continuation.**
 - `run_phrases` readmits imported residual data at its solved type, then runs
   each `Phrase::{Define, Run}` as its own machine. A landed `Define` survives a
   later failure; block-local binds do not escape.
-- `evaluate(M, ρ)` starts `(M, ρ)` over `ε`. `apply(f, args)` runs `call` first
-  and starts a machine unless `call` already answered `ret v` over `ε`. In
-  `Machine::run`'s loop, `ret v` finishes at `ε`, an unsaturated `λ` or `Native`
-  finishes boxed at `ε`, and `raise b` finishes after every frame unwinds.
+- `evaluate(M, ρ)` starts ⟨M, ρ | ε⟩. `apply(f, args)` is `enter` on a fresh
+  `ε` and starts a machine unless `enter` already answered; a host supplies
+  every argument. In `Machine::run`'s loop, `step` yields the next closure, or
+  the answer once delivery reaches `ε`: `Ok v` after a value, `Err b` after
+  every frame unwinds.
 - β consumes its `Arg`, and force retains no consumed frame, so tail recursion
   needs bounded stack, not bounded data. Pending binds, cleanup and captures
   retain their work. The [[map/core/prelude|prelude]]'s list combinators run

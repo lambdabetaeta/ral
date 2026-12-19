@@ -71,7 +71,7 @@ impl Value {
     /// # Errors
     /// `self` is not a block.
     pub(crate) fn expect_block(&self, ctx: &str) -> Result<(), Error> {
-        if matches!(self.view(), View::Thunk { .. } | View::Builtin { .. }) {
+        if matches!(self.view(), View::Thunk { .. } | View::Builtin(_)) {
             Ok(())
         } else {
             Err(self.expected(ctx, Expected::Shape(ValueShape::Block)))

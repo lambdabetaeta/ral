@@ -17,7 +17,7 @@ against: [design/cbpv, design/capture, design/pipelines]
 
 ## Divergences
 
-- **`F` carries a producer grade.** `F^p A` produces a value; `F^w Unit` is a command and produces output. Grades unify like type variables and the adjunction is unchanged. The one coercion, `cap : F^w Unit ⇝ F^p String`, is inserted only where a binding receives a command ([[design/capture|capture]]).
+- **`F` carries a producer grade.** `F^p A` produces a value; `F^w Unit` is a command and produces output. Grades unify like type variables and the adjunction is unchanged. Its coercion, `cap : F^w Unit ⇝ F^p String`, is inserted only where a binding receives a command ([[design/capture|capture]]); a binding that receives a function suspends it instead, so `to` takes only producers ([[internals/type-inference|type-inference]]).
 - **The pipe is outside the calculus.** CBPV composes computations by sequencing and application only. `|` is an added combinator whose static rule says only that a stage feeds the next by writing; its content, connecting stdout to stdin, is operational ([[design/pipelines|pipelines]]). It is where ral is a shell rather than a λ-calculus.
 - **No computation products.** Computation types are `F A` and `A → C`; Levy's `Πᵢ Bᵢ` is absent, and a record of thunks, a value product of `U`s, serves in its place.
 - **The effect interface is fixed.** Levy's calculus is effect-agnostic; ral pins one operation signature, external-command execution ([[design/exec|exec]]), the Plotkin–Power layer over CBPV ([[related/handlers-of-algebraic-effects|handlers-of-algebraic-effects]]).
@@ -44,7 +44,7 @@ A monoid whose multiplication is its join satisfies it with `e′ = e₁ ⊔ e�
 **Where ral would narrow CBPVE** if it graded by effect:
 
 - **No subtyping.** CBPVE relates value types (`U C <: U D`, componentwise at products and sums) and makes the arrow contravariant in its domain. ral has no subtyping, so a thunk with slack cannot be re-typed and every arrow is invariant.
-- **One coercion, not a subtyping derivation.** CBPVE has `coerce_D M` over all of `<:`; ral has `cap`, written by the checker only at a binding.
+- **Coercions at a binding, not a subtyping derivation.** CBPVE has `coerce_D M` over all of `<:`; ral has `cap` and suspension, written by the checker only at a binding.
 
 ## What ral could borrow
 

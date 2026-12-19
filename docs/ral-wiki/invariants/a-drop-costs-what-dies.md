@@ -8,7 +8,7 @@
 
 ## Where
 
-- `Value::drop`, `release`, `nests` and `dismantle` (`core/src/shell/runtime/value.rs`): every nesting `Repr` (`List`, `Map`, payload-bearing `Variant`, non-empty-env `Thunk`, partial `Builtin`, `Handle::Live`) goes onto the thread-local `DISMANTLE_QUEUE` and its slot becomes `Repr::Unit`; `Option<Arc<Value>>` variant spines peel iteratively only while uniquely referenced (stopping at shared payloads), `imbl::Vector<Value>` and `imbl::OrdMap<Name, Value>` drop shared chunks by reference count alone, and only dead elements re-enter `Value::drop`.
+- `Value::drop`, `release`, `nests` and `dismantle` (`core/src/shell/runtime/value.rs`): every nesting `Repr` (`List`, `Map`, payload-bearing `Variant`, non-empty-env `Thunk`, `Handle::Live`) goes onto the thread-local `DISMANTLE_QUEUE` and its slot becomes `Repr::Unit`; `Option<Arc<Value>>` variant spines peel iteratively only while uniquely referenced (stopping at shared payloads), `imbl::Vector<Value>` and `imbl::OrdMap<Name, Value>` drop shared chunks by reference count alone, and only dead elements re-enter `Value::drop`.
 - Pinned by the corpus test `tests/run/lang/list-recursion-is-linear.ral`, which walks and builds lists of 100 000 elements, and `fifo_queue_drops_every_dequeued_element` (`core/src/shell/runtime/value/list.rs`).
 
 ## See also

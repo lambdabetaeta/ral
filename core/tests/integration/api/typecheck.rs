@@ -12,7 +12,7 @@ mod perimeter;
 mod prelude;
 mod spans;
 
-use ral_core::ir::{CompKind, GroupNode, Phrase, Toplevel, Unchecked, Val};
+use ral_core::ir::{Comp, CompKind, GroupNode, Phrase, Toplevel, Unchecked, Val};
 use ral_core::test_helper::rc_source;
 use ral_core::ty::Ty;
 use ral_core::typecheck::table::declared;
@@ -378,10 +378,10 @@ fn both_names_in_a_list_pattern_remain_polymorphic() {
     }
 }
 
-/// A function-typed right-hand side stays a call at any depth; only its
-/// result is boxed, and the binding still generalises.
+/// A function-typed right-hand side is suspended at any depth, and the
+/// binding still generalises.
 #[test]
-fn a_function_typed_rhs_runs_at_any_depth() {
+fn a_function_typed_rhs_is_suspended_at_any_depth() {
     let top = toplevel_ok(
         "let f = { |a b| return $a }\n\
          let g = f 1\n\
@@ -392,8 +392,8 @@ fn a_function_typed_rhs_runs_at_any_depth() {
         panic!("expected g's Define, got {:?}", top.phrases[1].item);
     };
     assert!(
-        matches!(comp.item, CompKind::App { .. }),
-        "g runs the call itself: {:?}",
+        matches!(suspended_tail(comp).item, CompKind::App { .. }),
+        "g suspends the call: {:?}",
         comp.item
     );
     let rendered = schemes[0].1.to_string();
@@ -414,10 +414,18 @@ fn a_function_typed_rhs_runs_at_any_depth() {
         panic!("expected k's Bind, got {:?}", body.item);
     };
     assert!(
-        matches!(k.item, CompKind::App { .. }),
-        "an inner let of function type runs the call too: {:?}",
+        matches!(suspended_tail(k).item, CompKind::App { .. }),
+        "an inner let of function type suspends the call too: {:?}",
         k.item
     );
+}
+
+/// The call a function-typed `let` suspended: `comp` is `Return(Thunk(call))`.
+fn suspended_tail(comp: &Comp) -> &Comp {
+    let CompKind::Return(Val::Thunk(node)) = &comp.item else {
+        panic!("expected Return(Thunk(..)), got {:?}", comp.item);
+    };
+    node.shape()
 }
 
 // ─── Reads: the key form determines the container ─────────────────────────
@@ -2110,4 +2118,112 @@ fn discarded_join_and_scope_statements_push_ready_shape_to_offending_leaf() {
         assert_eq!(codes_of(&errs), ["T0050"], "{src}: {errs:?}");
         assert_error_in(src, &errs[0], "upper");
     }
+}
+
+// ─── Suspension is syntax ─────────────────────────────────────────────────
+
+/// The computation the `let` at phrase `index` runs.
+fn defined(top: &Toplevel, index: usize) -> &Comp {
+    let Phrase::Define { comp, .. } = &top.phrases[index].item else {
+        panic!(
+            "expected a Define at {index}, got {:?}",
+            top.phrases[index].item
+        );
+    };
+    comp
+}
+
+/// The hoist stays outside the suspension: it runs once, at the binding, and
+/// only the function-typed call is suspended.
+#[test]
+fn a_function_typed_let_hoists_its_operand_outside_the_suspension() {
+    let top = toplevel_ok(
+        "let c = { return 0 }\n\
+         let get = nth !{c}\n\
+         return ()",
+    );
+    let comp = defined(&top, 1);
+    let CompKind::Bind {
+        comp: hoist, rest, ..
+    } = &comp.item
+    else {
+        panic!("expected the hoist's Bind, got {:?}", comp.item);
+    };
+    assert!(
+        matches!(hoist.item, CompKind::Force(_)),
+        "the hoisted operand runs at the binding: {:?}",
+        hoist.item
+    );
+    let call = suspended_tail(rest);
+    assert!(
+        !matches!(call.item, CompKind::Bind { .. } | CompKind::Seq { .. }),
+        "the suspension holds the call alone: {:?}",
+        call.item
+    );
+}
+
+/// A tail that is not a `to` or `;` is suspended whole.
+#[test]
+fn a_function_typed_if_is_suspended_whole() {
+    let top = toplevel_ok(
+        "let add = { |a b| return $[$a + $b] }\n\
+         let g = if true { add 1 } else { add 2 }\n\
+         return ()",
+    );
+    let branch = suspended_tail(defined(&top, 1));
+    assert!(
+        matches!(branch.item, CompKind::If { .. }),
+        "the whole `if` is the suspended body: {:?}",
+        branch.item
+    );
+}
+
+/// A right-hand side that already produces a value is bound as it stands.
+#[test]
+fn a_producer_let_gets_no_suspension() {
+    let top = toplevel_ok(
+        "let k = { |x| return $x }\n\
+         let n = 3\n\
+         return ()",
+    );
+    let CompKind::Return(Val::Thunk(block)) = &defined(&top, 0).item else {
+        panic!(
+            "expected k's Return(Thunk(..)), got {:?}",
+            defined(&top, 0).item
+        );
+    };
+    assert!(
+        matches!(block.shape().item, CompKind::Lam { .. }),
+        "k's block is the lambda itself: {:?}",
+        block.shape().item
+    );
+    assert!(
+        matches!(defined(&top, 1).item, CompKind::Return(Val::Int(3))),
+        "n is the value itself: {:?}",
+        defined(&top, 1).item
+    );
+}
+
+/// A block forced in place is part of the written spine, by `force {M} ≡ M`:
+/// its prefix runs at the binding, and only its function-typed tail is suspended.
+#[test]
+fn a_function_typed_let_runs_a_forced_blocks_prefix() {
+    let top = toplevel_ok(
+        "let add = { |a b| return $[$a + $b] }\n\
+         let f = !{ echo hi; add 1 }\n\
+         return ()",
+    );
+    let comp = defined(&top, 1);
+    let CompKind::Force(Val::Thunk(block)) = &comp.item else {
+        panic!("expected the forced block, got {:?}", comp.item);
+    };
+    let CompKind::Seq { rest, .. } = &block.shape().item else {
+        panic!("expected the block's `;`, got {:?}", block.shape().item);
+    };
+    let call = suspended_tail(rest);
+    assert!(
+        !matches!(call.item, CompKind::Seq { .. }),
+        "the echo runs at the binding: {:?}",
+        call.item
+    );
 }

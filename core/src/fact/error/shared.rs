@@ -314,15 +314,12 @@ pub enum Expected {
     Kind(DataKind),
     /// A block where a bare builtin was given.
     BlockNotBuiltin(String),
-    /// A block where a partially applied builtin was given.
-    BlockNotPartialBuiltin(String),
 }
 variant!(Expected {
     Shape(ValueShape): "shape", AnyOf(Vec<ValueShape>): "any-of", Record(Vec<String>): "record",
     Tags(Vec<String>): "tags", StringLiterals(Vec<String>): "string-literals",
     Kind(DataKind): "kind",
     BlockNotBuiltin(String): "block-not-builtin",
-    BlockNotPartialBuiltin(String): "block-not-partial-builtin",
 });
 
 impl Expected {
@@ -364,9 +361,6 @@ impl Expected {
             Self::BlockNotBuiltin(name) => format!(
                 "a block, not the builtin `{name}`; wrap it as `{{ |args| {name} ...$args }}`"
             ),
-            Self::BlockNotPartialBuiltin(name) => format!(
-                "a block, not a partially applied builtin `{name}`; bind it and wrap it in a block"
-            ),
         }
     }
 }
@@ -387,9 +381,6 @@ impl ShapeFailure {
         match &self.expected {
             Expected::BlockNotBuiltin(name) => format!(
                 "expected a block, got the builtin `{name}`; wrap it as `{{ |args| {name} ...$args }}`"
-            ),
-            Expected::BlockNotPartialBuiltin(name) => format!(
-                "expected a block, got a partially applied builtin `{name}`; bind it and wrap it in a block"
             ),
             expected => format!(
                 "expected {}, got {}",
@@ -648,7 +639,6 @@ mod tests {
                 deep: true,
             }),
             Expected::BlockNotBuiltin("length".into()),
-            Expected::BlockNotPartialBuiltin("nth".into()),
         ];
         for expected in expectations {
             assert_eq!(Expected::decode(&expected.clone().encode()), Ok(expected));
@@ -669,14 +659,6 @@ mod tests {
             }
             .describe(),
             "expected a block, got the builtin `length`; wrap it as `{ |args| length ...$args }`"
-        );
-        assert_eq!(
-            ShapeFailure {
-                expected: Expected::BlockNotPartialBuiltin("nth".into()),
-                found: Found::Block,
-            }
-            .describe(),
-            "expected a block, got a partially applied builtin `nth`; bind it and wrap it in a block"
         );
     }
 

@@ -858,9 +858,8 @@ interactive hosts. They serve different purposes.
 Text conversion writes strings without quotes and every other scalar value in
 its usual form. It shows lists, records, maps, and variants with brackets and
 tags. It shows bytes as lossy UTF-8, every user block (plain or parameterised)
-as `<block>`, a bare builtin as `<native NAME>`, a partially applied builtin of
-arity n with k supplied arguments as `<native NAME, k of n arguments>`, and a
-handle as `<handle:TITLE>`. Every user block and builtin has runtime shape
+as `<block>`, a builtin as `<native NAME>`, and a handle as
+`<handle:TITLE>`. Every user block and builtin has runtime shape
 `Block` (`ValueShape::Block`, type name `"Block"`). `str` and `to-string` expose
 it on data; every value has a text conversion. This form is readable but is not
 always valid ral source and is not a serialization format.
@@ -1410,14 +1409,13 @@ let add-two = add 2
 let five = add-two 3
 ```
 
-A call to a parameterized block or builtin with too few arguments binds the
-parameters it was given and returns the remaining function as a block;
-nothing of its body has run. `add 2` returns a block of one parameter.
-Every user block displays as `<block>`. An ordinary builtin of arity n displays
-as `<native NAME>`, or as `<native NAME, k of n arguments>` when 0 < k < n
-arguments are supplied; its body runs only at saturation. All user blocks and
-builtins share the runtime shape `Block` (`ValueShape::Block`, type name
-`"Block"`). Boundary builtins are η-expanded during inference into blocks
+A call to a parameterized block or builtin with too few arguments, when bound,
+binds a block that suspends the call: `let inc = add 1` binds a block of one
+parameter, displayed `<block>`. Nothing of the call has run at the binding; each
+application of the block runs the call, with its arguments, afresh (§17.5).
+Every user block displays as `<block>`, and a builtin as `<native NAME>`. All
+user blocks and builtins share the runtime shape `Block` (`ValueShape::Block`,
+type name `"Block"`). Boundary builtins are η-expanded during inference into blocks
 carrying the call's checked site (§17.9).
 
 Application always passes arguments directly to a function (`A -> C`). A
@@ -1544,7 +1542,8 @@ still running when the stage reading it ended.
 
 A command can return a ral value and emit bytes independently.
 
-- A `let` always runs its right-hand side.
+- A `let` runs its right-hand side, except the function tail of one that runs
+  out of arguments, which it binds as a block (§17.5).
 - In statement position, bytes go to the current output unless redirected. The
   returned value is discarded.
 - A command's value is its output: a `let` whose right-hand side is a command,
@@ -1658,8 +1657,9 @@ In statement position, byte output goes to standard output unless a redirect sen
 What `let` binds is decided by type (§6.8). A command — an external, a builtin declared
 to write, or a handler arm standing in for one — has type `Command`. Only
 when it is a `let`'s whole right-hand side does the checker wrap it in a
-**capture frame**. A right-hand side that runs out of arguments binds the
-block it returns; a value producer is run for its value.
+**capture frame**. A right-hand side that runs out of arguments runs its
+written prefix and binds its function tail as a block (§17.5); a value producer
+is run for its value.
 
 The choice is made when the right-hand side has been checked, from what the
 program has said by then: a right-hand side whose type is still undecided is
@@ -5568,7 +5568,7 @@ Script arguments are returned by `args`. Arguments are text: one that is not UTF
 
 ### 16.2. Batch processing
 
-A batch run parses, elaborates, typechecks, and only then evaluates. Typechecking is always performed: single-pass inference builds the checked IR beside its types, inserting capture/decode at command bindings. After inference succeeds, the unit's `Define` schemes are snapshotted and its boundary sites sealed. A pipeline carries no per-stage type annotations.
+A batch run parses, elaborates, typechecks, and only then evaluates. Typechecking is always performed: single-pass inference builds the checked IR beside its types, inserting capture/decode at command bindings and suspending the function tail of function bindings. After inference succeeds, the unit's `Define` schemes are snapshotted and its boundary sites sealed. A pipeline carries no per-stage type annotations.
 
 The batch-only checking and reporting flags are:
 
@@ -6182,8 +6182,8 @@ K ⊢ C1 ~ C2                        graph unification
 **Inference is single-pass Algorithm J over a ranked graph unifier.** One
 syntax-directed pass walks the elaborated IR, mutates one union-find graph
 unifier (`Unifier`), and constructs the checked `Comp` directly — inserting
-capture/decode immediately at command bindings and checking host-file options
-inline.
+capture/decode immediately at command bindings, suspending the function tail
+of function bindings, and checking host-file options inline.
 
 Every type node in `Unifier` — both variables and constructors across value
 types, computation types, rows and grades — is a ranked slot in one union-find
@@ -6398,29 +6398,48 @@ decides the binding's mode immediately by inspecting the resolved head of `C`
 
 | resolved head of `C` | binder type `τ` | action / elaboration |
 | --- | --- | --- |
-| `A -> D` | `U (A -> D)` | run `M` (`to-box`) |
+| `A -> D` | `U (A -> D)` | run `susp(M)` (`to`) |
 | `F_w Unit` | `String` | wrap `M` in `⌈M⌉` (capture + decode) |
 | `F_p A` | `A` | run `M` (`to`) |
 | `F_ν A` (`ν` free) | `A` | bind `ν := p`; run `M` (`to`) |
 | `β` (free) | `α` (fresh) | unify `β ≐ F_p α`; run `M` (`to`) |
 
-The value-producing binding rules are CBPV's `to` and its boxing case:
+The value-producing binding is CBPV's `to`, and the only one: `M to x. N`
+requires `M : F_p A`, as typed and as run. A function-typed right-hand side is
+made to have that type by elaboration, which suspends its function tail with
+`susp`:
 
 ```text
 Γ ⊢c M : F_p A    Γ, x : A ⊢c N : D
 ------------------------------------- to
 Γ ⊢c M to x. N : D
 
-Γ ⊢c M : A -> C    Γ, x : U (A -> C) ⊢c N : D
------------------------------------------------ to-box
-Γ ⊢c M to x. N : D
+Γ ⊢c M ⇝ M' : A -> C    Γ, x : U (A -> C) ⊢c N ⇝ N' : D
+-------------------------------------------------------- bind-fun
+Γ ⊢c let x = M; N ⇝ susp(M') to x. N' : D
+
+susp(P to y. T) = P to y. susp(T)
+susp(P ; T)     = P ; susp(T)
+susp(force {T}) = force {susp(T)}
+susp(T)         = return {T}         (any other T)
 ```
 
-Both run `M`; `to-box` binds the residual function as a block. Output-producing
-bindings wrap `M` directly in `⌈M⌉` below. A `guard`'s acquisition passes its
-forced body through the same `bind_rhs` rule: if capture is chosen, the
-acquisition thunk is wrapped as `{ ⌈force acquire⌉ }`, so the checked `Guard`
-rule (§17.7) always sees `F_p R`.
+`susp(M)` follows the written spine of `M`, its `to`s and `;`s and the blocks it
+forces in place, to its tail `T` and replaces `T` with `return {T}`, so
+`susp(M) : F (U (A -> C))` and the binding is an ordinary `to`. It relies on
+associativity, `(M to y. T) to x. N ≡ M to y. (T to x. N)` for `y ∉ fv(N)`, and
+on `force {M} ≡ M`: the prefix (hoisted `!{…}` operands included) runs once, at the
+binding, in written order, and only the tail is suspended. Any other tail (an
+`if`, `case`, `try`, an application, the force of a held block, or a command) is
+suspended whole, so its head is resolved
+and its effects run each time the block is applied, not at the binding.
+Effects a function performs before its remaining parameters likewise run at
+each call. Output-producing bindings wrap `M` directly in `⌈M⌉` below.
+
+A `guard`'s acquisition passes its forced body through the same `bind_rhs` rule.
+It is a scope body, so a producer by typing, and capture is the only coercion it
+can meet: the acquisition thunk is then wrapped as `{ ⌈force acquire⌉ }`, so the
+checked `Guard` rule (§17.7) always sees `F_p R`.
 
 `bind_rhs` reads only `C`, never the binder's later uses. For `F_ν A` with a
 non-unit payload `A`, grade watchers already bound `ν := p` before `bind_rhs`
@@ -6481,8 +6500,9 @@ REPL units admit (§17.3).
 A unit runs in three steps:
 
 1. Walk all phrases in a single pass, inferring types, checking any host-file
-   options inline (§15.3), inserting capture/decode at command bindings, and
-   stamping pending site placeholders on boundary `Exec`s.
+   options inline (§15.3), inserting capture/decode at command bindings and
+   `susp` at function bindings, and stamping pending site placeholders on
+   boundary `Exec`s.
 2. Call `finish`: check deferred argv gates (§17.3) and attach `()` notes on
    error. For `Unit::Module`, then refuse any public export reaching a weak
    variable (§10.3).
@@ -6522,14 +6542,15 @@ rule too. The user-facing rule is §6.8's: **a command's value is its output; a
 `"today: !{date +%F}"` interpolates the date. `let _ = cmd` captures and drops:
 a surface `_` is a fresh name, not a discard.
 
-With `let add = { |a b| return $[$a + $b] }`, the binding
-`let g = try { echo body-ran; fail boom; add 1 } { |e| add 2 }` prints
-`body-ran` at the `let`; `g 3` later returns `5`, outside that `try`.
-The binding `let g = if true { fail boom; add 1 } else { add 2 }` fails
-at the `let` with `boom`; a following statement does not run.
-A right-hand side of type `A -> C` runs like any other; running stops at
-the first λ or unsaturated native that finds no argument, which is bound as a
-block (§17.8, Box).
+A right-hand side of type `A -> C` runs its written prefix at the binding like
+any other; its function tail is bound as a block (`susp`, above). With
+`let add = { |a b| return $[$a + $b] }`, `let f = !{ echo hi; add 1 }` runs
+`echo hi` once, at the `let`, and binds `f` to the block `{ add 1 }`;
+`let g = !{ fail boom; add 1 }` fails at the `let` with `boom`, and a following
+statement does not run. A function-typed `if` or `try` is suspended whole:
+`let g = try { echo body-ran; fail boom; add 1 } { |e| add 2 }` prints nothing
+at the `let`, and `g 3` prints `body-ran` and returns `5`, its handler's
+function applied outside that `try`.
 
 A discarded statement is never captured on its own. The whole captured
 computation is one buffer, so `let x = !{ echo a; echo b }` prints nothing and
@@ -6732,20 +6753,21 @@ imports handled names for diagnostics alone.
 
 ### 17.8. Operational outcomes
 
-Evaluation is a small-step CBPV CEK machine stepping a **focus** `F` over a
-**continuation stack** `κ` and dynamic shell state `Σ`:
+Evaluation is a small-step CBPV CEK machine over configurations ⟨M, Γ | κ ; Σ⟩:
+a computation `M` closed by its lexical environment `Γ`, a **continuation
+stack** `κ` of frames waiting on it, and dynamic shell state `Σ`. No other
+state exists: no state holds a returned value, a break, or a function awaiting
+arguments.
 
 ```text
 v ∈ Value ::= () | Bool(b) | Int(n) | Float(r) | String(s) | Bytes(β)
             | List(v⃗) | Map({l_i ↦ v_i}) | Variant(`l, v)
-            | Thunk(M, Γ) | Builtin(c, v⃗) | Handle(h)
+            | Thunk(M, Γ) | Builtin(c) | Handle(h)
 
-F ∈ Focus ::= (M, Γ) | Native(c, v⃗) | ret v | raise X
+o ∈ Outcome ::= v | X
 
-box(λx. M, Γ_c)   = Thunk(λx. M, Γ_c|occ(λx. M))
-box(Native(c, v⃗)) = Builtin(c, v⃗)
-
-⟨F | κ ; Σ⟩  ⟶  ⟨F' | κ' ; Σ'⟩
+⟨M, Γ | κ ; Σ⟩  ⟶  ⟨M', Γ' | κ' ; Σ'⟩
+⟨κ ; Σ⟩ ⊳ o     ⟶  ⟨M', Γ' | κ' ; Σ'⟩ | final o
 ```
 
 - Runtime values belong to the evaluated domain `Value`, separate from
@@ -6754,17 +6776,20 @@ box(Native(c, v⃗)) = Builtin(c, v⃗)
   `Variant`) hold evaluated `Value`s with no environment, so projecting a
   field, element, or payload never retains sibling captures. Records and maps
   share the key-ordered `Map` carrier; a bare tag stores unit without an
-  extra payload allocation. `Builtin(c, v⃗)` holds a native entry `c` together
-  with `0 ≤ |v⃗| < arity(c)` supplied arguments.
+  extra payload allocation. `Builtin(c)` holds a native entry `c`; it carries
+  no arguments.
 - Value denotation `⟦V⟧_{Γ,Σ}` evaluates syntactic value terms into `Value`:
   scalars denote themselves; a variable `x` looks up `Γ` first and then the
   host signature `Σ`; `thunk M` forms `Thunk(M, Γ|occ(M))`; and literal
   lists, records, maps, and variants evaluate their sub-values eagerly.
-- Every machine configuration holds a computation focus: `(M, Γ)` evaluates a
-  core term under lexical environment `Γ`; `Native(c, v⃗)` holds an
-  unsaturated native computation accumulating arguments (`|v⃗| < arity(c)`);
-  `ret v` hands a produced `Value` to the top frame of `κ`; and `raise X`
-  unwinds `κ` with break `X`.
+- A rule either enters a closure, `⟨M', Γ' | κ' ; Σ'⟩`, or produces an outcome
+  `o` for the stack. An outcome is a value `v` or a break `X`, where `X` is
+  `error e` or `escape q`, and `q` is `exit n` or a stop (§8.10). The outcome
+  is delivered at once, by `⟨κ ; Σ⟩ ⊳ o`: the top frame of `κ` either enters a
+  closure or passes `o` on, and delivery continues until a frame enters a
+  closure or `κ` is empty, when the run ends with `o`. A break climbs `κ` past
+  frames whose rules do not catch it, each closing what it opened. `try` and
+  `?` catch ordinary errors; escapes reach their owning boundary.
 - `κ` holds pending binds, sequences, arguments, and scopes. Bind (`to`) and
   sequence (`seq`) frames carry their resumption environment, so a binder's
   extent is structural. Application pushes one argument frame `□ · v` per
@@ -6774,74 +6799,64 @@ box(Native(c, v⃗)) = Builtin(c, v⃗)
 - `Σ` supplies the host signature and dynamic shell state: current directory,
   environment overrides, handlers, capabilities, and audit state. Lexical
   bindings live in `Γ`; the signature supplies fallback names.
-- A lambda `(λx. M, Γ)` and an unsaturated native `Native(c, v⃗)` are
-  computations, not values (§17.2). Let `H ∈ {(λx. M, Γ_c), Native(c, v⃗)}`
-  range over unsaturated function focuses and `P ∈ {Try(h), CallSite(p)}` over
-  the frames they pass through. An `Arg` frame consumes `λ` by β and feeds
-  `Native` (running its body when `|v⃗| + 1 = arity(c)`). `Try` and `CallSite`
-  pop and restore without stopping `H`. A `To` frame or the empty stack `ε`
-  boxes `H` via `box(H)`. Any other frame is unreachable on checked IR and
-  raises `unapplied-function`. Likewise, `ret v` meeting an `Arg` frame is
-  unreachable on checked IR and raises `applied-unforced-value`: no rule
-  applies a returned value or forces implicitly (`C-App`).
-- `X` is `error e` or `escape q`, where `q` is `exit n` or a stop (§8.10).
-  `raise X` climbs `κ` past frames whose rules do not catch it, each closing
-  what it opened. `try` and `?` catch ordinary errors; escapes reach their
-  owning boundary.
+- A lambda `(λx. M, Γ)` is a computation, not a value (§17.2). It and a forced
+  builtin take their arguments from `κ`. Let `P ∈ {Try(h), CallSite(p)}` range
+  over the frames between a function and its arguments, and write
+  `⟨κ ; Σ⟩ ⊢ w⃗ ⇒ ⟨κ' ; Σ'⟩` when `κ` is `(□ · w₁)`, …, `(□ · wₙ)`, each
+  preceded by any number of `P` frames, followed by `κ'`; each `P` pops and
+  restores, as `Σ ◁ P`. If the first frame that is not a `P` is not an `Arg`
+  frame (a `To` frame, a `Seq` frame, or the empty stack), the function has no
+  argument: this is unreachable on checked IR and delivers the break
+  `unapplied-function` to that frame. Likewise, a value delivered to an `Arg`
+  frame is unreachable on checked IR and delivers the break
+  `applied-unforced-value`: no rule applies a returned value or forces
+  implicitly (`C-App`).
 
-The core CBPV, application, native, boxing, continuation, and branch rules are:
+The core CBPV, application, native, continuation, and branch rules are:
 
 ```text
-⟨return V, Γ | κ ; Σ⟩  ⟶  ⟨ret ⟦V⟧_{Γ,Σ} | κ ; Σ⟩
+⟨return V, Γ | κ ; Σ⟩  ⟶  ⟨κ ; Σ⟩ ⊳ ⟦V⟧_{Γ,Σ}
 
 ⟨force (thunk M), Γ | κ ; Σ⟩  ⟶  ⟨M, Γ | κ ; Σ⟩
 ⟨force V, Γ | κ ; Σ⟩          ⟶  ⟨M, Γ_c | κ ; Σ⟩
     when ⟦V⟧_{Γ,Σ} = Thunk(M, Γ_c)
-⟨force V, Γ | κ ; Σ⟩          ⟶  ⟨ret v | κ ; Σ'⟩
-    when ⟦V⟧_{Γ,Σ} = Builtin(c, []), arity(c) = 0, run(c, [], Σ) = (Ok(v), Σ')
-⟨force V, Γ | κ ; Σ⟩          ⟶  ⟨Native(c, v⃗) | κ ; Σ⟩
-    when ⟦V⟧_{Γ,Σ} = Builtin(c, v⃗), |v⃗| < arity(c)
+⟨force V, Γ | κ ; Σ⟩          ⟶  ⟨κ' ; Σ''⟩ ⊳ u
+    when ⟦V⟧_{Γ,Σ} = Builtin(c), ⟨κ ; Σ⟩ ⊢ w⃗ ⇒ ⟨κ' ; Σ'⟩, |w⃗| = arity(c),
+         run(c, w⃗, Σ') = (Ok(u), Σ'')
 
 ⟨M (V1 ... Vn), Γ | κ ; Σ⟩    ⟶  ⟨M, Γ | (□ · ⟦V1⟧_{Γ,Σ}) :: ... :: (□ · ⟦Vn⟧_{Γ,Σ}) :: κ ; Σ⟩
-⟨λx. M, Γ_c | (□ · v) :: κ ; Σ⟩          ⟶  ⟨M, Γ_c[x ↦ v] | κ ; Σ⟩                          (β)
-⟨Native(c, v⃗) | (□ · w) :: κ ; Σ⟩        ⟶  ⟨Native(c, [v⃗, w]) | κ ; Σ⟩                      (|v⃗| + 1 < arity(c))
-⟨Native(c, v⃗) | (□ · w) :: κ ; Σ⟩        ⟶  ⟨ret u | κ ; Σ'⟩                                  (|v⃗| + 1 = arity(c), run(c, [v⃗, w], Σ) = (Ok(u), Σ'))
-⟨H | P :: κ ; Σ⟩                         ⟶  ⟨H | κ ; Σ ◁ P⟩                                   (P ∈ {Try, CallSite})
+⟨λx. M, Γ_c | κ ; Σ⟩          ⟶  ⟨M, Γ_c[x ↦ w] | κ' ; Σ'⟩                          (β)
+    when ⟨κ ; Σ⟩ ⊢ w ⇒ ⟨κ' ; Σ'⟩
 
-⟨M to p. N, Γ | κ ; Σ⟩                   ⟶  ⟨M, Γ | (to p. N, Γ) :: κ ; Σ⟩                    (To-push)
-⟨ret v | (to p. N, Γ) :: κ ; Σ⟩          ⟶  ⟨N, Γ[p ↦ v] | κ ; Σ⟩                             (To-return)
-⟨H | (to p. N, Γ) :: κ ; Σ⟩              ⟶  ⟨N, Γ[p ↦ box(H)] | κ ; Σ⟩                        (Box)
-⟨H | ε ; Σ⟩                              final: box(H)                                        (Box at run end)
-⟨ret v | ε ; Σ⟩                          final: v
-⟨raise X | (to p. N, Γ) :: κ ; Σ⟩        ⟶  ⟨raise X | κ ; Σ⟩                                 (Propagate)
+⟨(to p. N, Γ) :: κ ; Σ⟩ ⊳ v    ⟶  ⟨N, Γ[p ↦ v] | κ ; Σ⟩                             (To-return)
+⟨(to p. N, Γ) :: κ ; Σ⟩ ⊳ X    ⟶  ⟨κ ; Σ⟩ ⊳ X                                       (Propagate)
+⟨M to p. N, Γ | κ ; Σ⟩         ⟶  ⟨M, Γ | (to p. N, Γ) :: κ ; Σ⟩                    (To-push)
+⟨ε ; Σ⟩ ⊳ o                    final: o
 
-⟨M ; N, Γ | κ ; Σ⟩                       ⟶  ⟨M, Γ | (seq N, Γ) :: κ ; Σ⟩
-⟨ret v | (seq N, Γ) :: κ ; Σ⟩            ⟶  ⟨N, Γ | κ ; Σ⟩
+⟨M ; N, Γ | κ ; Σ⟩             ⟶  ⟨M, Γ | (seq N, Γ) :: κ ; Σ⟩
+⟨(seq N, Γ) :: κ ; Σ⟩ ⊳ v      ⟶  ⟨N, Γ | κ ; Σ⟩
 
-⟨if V M N, Γ | κ ; Σ⟩                    ⟶  ⟨M, Γ | κ ; Σ⟩                                    (⟦V⟧_{Γ,Σ} = Bool(true))
-⟨if V M N, Γ | κ ; Σ⟩                    ⟶  ⟨N, Γ | κ ; Σ⟩                                    (⟦V⟧_{Γ,Σ} = Bool(false))
+⟨if V M N, Γ | κ ; Σ⟩          ⟶  ⟨M, Γ | κ ; Σ⟩                                    (⟦V⟧_{Γ,Σ} = Bool(true))
+⟨if V M N, Γ | κ ; Σ⟩          ⟶  ⟨N, Γ | κ ; Σ⟩                                    (⟦V⟧_{Γ,Σ} = Bool(false))
 ⟨case V [`l1: M1, ..., `ln: Mn], Γ | κ ; Σ⟩
-                                         ⟶  ⟨Mj, Γ | (□ · v) :: κ ; Σ⟩                        (⟦V⟧_{Γ,Σ} = Variant(`lj, v))
+                               ⟶  ⟨Mj, Γ | (□ · v) :: κ ; Σ⟩                        (⟦V⟧_{Γ,Σ} = Variant(`lj, v))
 ```
 
-When `run(c, args, Σ)` fails or escapes with `X`, the transition enters
-`⟨raise X | κ ; Σ'⟩`. Forcing a literal `thunk M` enters `M` directly under
-`Γ` without forming a `Thunk` value. A tail call still consumes its caller's
-remaining `Arg` frames.
+A builtin of arity zero runs without arguments. A builtin runs once, when it has
+all its arguments, at the span of the last one. When `run(c, args, Σ)` fails or
+escapes with `X`, the transition is `⟨κ ; Σ'⟩ ⊳ X`. Forcing a literal `thunk M`
+enters `M` directly under `Γ` without forming a `Thunk` value. A tail call still
+consumes its caller's remaining `Arg` frames. A host applying a value supplies
+every argument.
 
-An under-applied builtin boxes into `Builtin(c, v⃗)`: its runtime shape is
-`Block` (`ValueShape::Block`, type name `"Block"`), matching every `Thunk`,
-and its display shows `<native NAME>` when `v⃗` is empty or
-`<native NAME, k of n arguments>` when `0 < k < n` (§4.9, §6.5). Every
-`Thunk` displays as `<block>`, preserving α-equivalence and extensionality of
-`U(C)`. A direct call supplying all remaining arguments to a `Builtin(c, v⃗)`
-runs `c` directly; forcing an arity-zero builtin runs it without arguments.
-
-A partial builtin crosses the child-shell wire directly as a builtin value
-naming the entry and its list of supplied arguments (with
-`1 ≤ |v⃗| < arity(c)` checked on decode). Boundary builtins remain
-inference-built λ-closures over `Exec` with their per-use checked site; that
-site crosses as IR.
+No rule produces a function awaiting arguments as a result: a call with too few
+arguments is suspended by the checker where it is bound (§17.5), so it is a
+`Thunk` of the call. `Builtin(c)` has runtime shape `Block`
+(`ValueShape::Block`, type name `"Block"`), matching every `Thunk`, and displays
+`<native NAME>` (§4.9, §6.5). Every `Thunk` displays as `<block>`, preserving
+α-equivalence and extensionality of `U(C)`. A builtin crosses the child-shell
+wire as its name alone. Boundary builtins remain inference-built λ-closures over
+`Exec` with their per-use checked site; that site crosses as IR.
 
 `M to p. N` pushes its frame *before* `M` runs, carrying the environment `N`
 resumes under; `p ↦ v` is built from that frame's own `Γ` when `M` finishes, so
@@ -6950,7 +6965,8 @@ children are torn down and reaped before their cancelled computation returns.
 ### 17.9. Grounding and execution
 
 Each inference rule builds its checked IR node directly beside its type.
-Command bindings wrap their RHS in capture/decode immediately (§17.5);
+Command bindings wrap their RHS in capture/decode, and function bindings
+suspend its function tail, immediately (§17.5);
 boundary calls are saturated or η-expanded at their inference rule and carry a
 pending site placeholder (`Site::placeholder`). A stored name whose scheme delays a
 weak residual is refused at its use in a later unit (§17.3). An admitted
@@ -6980,8 +6996,8 @@ the standard-output sink it replaces:
 
 ```text
 ⟨capture M, Γ | κ ; Σ⟩            ⟶  ⟨M, Γ | (cap prev) :: κ ; Σ[stdout ↦ buf]⟩           Cap-push
-⟨ret v | (cap prev) :: κ ; Σ⟩     ⟶  ⟨ret Bytes(buf) | κ ; Σ[stdout ↦ prev]⟩              Cap-return
-⟨raise X | (cap prev) :: κ ; Σ⟩   ⟶  ⟨raise X | κ ; Σ[stdout ↦ prev]⟩                     Cap-halt
+⟨(cap prev) :: κ ; Σ⟩ ⊳ v         ⟶  ⟨κ ; Σ[stdout ↦ prev]⟩ ⊳ Bytes(buf)                 Cap-return
+⟨(cap prev) :: κ ; Σ⟩ ⊳ X         ⟶  ⟨κ ; Σ[stdout ↦ prev]⟩ ⊳ X                          Cap-halt
 ```
 
 `Cap-return` ignores `v`. `Cap-halt` drops `buf`: a capture that does not become

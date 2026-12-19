@@ -4,7 +4,7 @@ use crate::ir::{Comp, CompKind, Val};
 use crate::marshal::wire::{self, Foot, Row, Wire, WireValue};
 use crate::marshal::{Marshalled, read};
 use crate::shell::grant::SpawnGrant;
-use crate::shell::runtime::{Binding, Env, Mooring, Value, View, deep_block_chain};
+use crate::shell::runtime::{Binding, Env, Value, View, deep_block_chain};
 use crate::source::Spanned;
 use crate::ty::{Binders, CompTy, Grade, Kind, Scheme, Ty};
 use crate::{Shell, test_helper};
@@ -93,22 +93,9 @@ fn captured(value: &Value) -> &Env {
     env
 }
 
-fn supplied_slice(value: &Value) -> &[Value] {
-    let View::Builtin { supplied, .. } = value.view() else {
-        panic!("expected a partial builtin");
-    };
-    assert!(!supplied.is_empty(), "expected a partial builtin");
-    supplied
-}
-
 fn check_wire_value(value: &WireValue, before: usize) {
     match &value.foot {
-        Foot::List(id)
-        | Foot::Map(id)
-        | Foot::Thunk { env: Some(id), .. }
-        | Foot::Builtin {
-            supplied: Some(id), ..
-        } => {
+        Foot::List(id) | Foot::Map(id) | Foot::Thunk { env: Some(id), .. } => {
             assert!(
                 usize::try_from(*id).expect("RowId fits in usize") < before,
                 "a row names only earlier rows"
@@ -121,7 +108,7 @@ fn check_wire_value(value: &WireValue, before: usize) {
         | Foot::String(_)
         | Foot::Bytes(_)
         | Foot::Thunk { env: None, .. }
-        | Foot::Builtin { supplied: None, .. }
+        | Foot::Builtin(_)
         | Foot::Handle(_) => {}
     }
 }
@@ -201,7 +188,7 @@ fn marker() -> (Value, Weak<BuiltinEntry>) {
 }
 
 fn builtin_owner(value: &Value) -> Weak<BuiltinEntry> {
-    let View::Builtin { entry, .. } = value.view() else {
+    let View::Builtin(entry) = value.view() else {
         panic!("the chain's builtin foot survives");
     };
     Arc::downgrade(entry)
@@ -294,55 +281,6 @@ fn empty_containers_intern_to_one_row_per_kind() {
     assert_eq!(list_addr(image.env.get("l2").unwrap()), 0);
     assert_eq!(map_addr(image.env.get("m1").unwrap()), 0);
     assert_eq!(map_addr(image.env.get("m2").unwrap()), 0);
-}
-
-#[test]
-fn partial_builtins_share_supplied_slice_by_allocation_across_round_trip() {
-    let mut shell = test_helper::core_shell();
-    let ran = shell
-        .run(crate::protocol::Run::captured(
-            "let m = [:, x: 1]; let p = has $m; let a = $p; let b = $p; let c = has $m",
-            crate::source::SourceOrigin::named("<partial-alias>"),
-        ))
-        .expect_ran()
-        .into_settled()
-        .unwrap();
-    assert_eq!(ran, Value::UNIT);
-
-    let before_p = supplied_slice(shell.env.get("p").unwrap()).as_ptr();
-    assert_eq!(
-        before_p,
-        supplied_slice(shell.env.get("a").unwrap()).as_ptr()
-    );
-    assert_eq!(
-        before_p,
-        supplied_slice(shell.env.get("b").unwrap()).as_ptr()
-    );
-    assert_ne!(
-        before_p,
-        supplied_slice(shell.env.get("c").unwrap()).as_ptr()
-    );
-
-    let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
-    let encoded = wire(&parent);
-    assert_eq!(
-        encoded.rows.len(),
-        4,
-        "one map, two supplied slices and the session"
-    );
-
-    let (image, _) = read(&shell.session.runtime, &parent).unwrap();
-    let p = supplied_slice(image.env.get("p").unwrap());
-    let a = supplied_slice(image.env.get("a").unwrap());
-    let b = supplied_slice(image.env.get("b").unwrap());
-    let c = supplied_slice(image.env.get("c").unwrap());
-    assert_eq!(p.as_ptr(), a.as_ptr());
-    assert_eq!(a.as_ptr(), b.as_ptr());
-    assert_ne!(a.as_ptr(), c.as_ptr());
-    let m_addr = map_addr(image.env.get("m").unwrap());
-    assert_ne!(m_addr, 0);
-    assert_eq!(map_addr(&a[0]), m_addr);
-    assert_eq!(map_addr(&c[0]), m_addr);
 }
 
 #[test]
@@ -528,38 +466,6 @@ fn a_hundred_thousand_blocks_round_trip_and_drop_on_small_stacks() {
         }
         let decoded_owner = builtin_owner(cursor);
         release_concurrently(chain);
-        release_concurrently(back);
-        assert!(original_owner.upgrade().is_none());
-        assert!(decoded_owner.upgrade().is_none());
-    });
-}
-
-#[test]
-fn thirty_thousand_partial_builtins_round_trip_and_drop_on_small_stacks() {
-    small_stack(|| {
-        let mut shell = test_helper::core_shell();
-        let entry = Arc::new(shell.lookup_builtin("has").expect("has builtin"));
-        let (mut value, original_owner) = marker();
-        for _ in 0..30_000 {
-            value = crate::shell::evaluator::apply(
-                &Value::builtin(Arc::clone(&entry)),
-                vec![value],
-                &Mooring::adrift(),
-                &mut shell,
-            )
-            .expect("partial has");
-        }
-        let back = round_trip(&value);
-        let mut cursor = &back;
-        for _ in 0..30_000 {
-            let View::Builtin { supplied, .. } = cursor.view() else {
-                panic!("partial builtin stays a partial builtin");
-            };
-            assert_eq!(supplied.len(), 1);
-            cursor = &supplied[0];
-        }
-        let decoded_owner = builtin_owner(cursor);
-        release_concurrently(value);
         release_concurrently(back);
         assert!(original_owner.upgrade().is_none());
         assert!(decoded_owner.upgrade().is_none());

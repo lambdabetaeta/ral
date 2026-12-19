@@ -1,6 +1,6 @@
 //! Joins, cases, pipelines, redirects and capture.
 
-use super::{BindMode, Expected, Generator, called_head, captured_string};
+use super::{BindMode, Expected, Generator, called_head, coerced};
 use crate::fact::{ErrorRecord, ExitCase};
 use crate::ir::{CaseArm, Comp, CompKind, Val};
 use crate::source::{Span, Spanned, WithSpan};
@@ -308,12 +308,11 @@ impl Generator {
         let (acquired, _, acquire) = self.scope_body(acquire, None);
         let (resource, mode) = self.bind_rhs(acquired, None);
         let acquire = match mode {
-            BindMode::Capture => {
-                let forced = Spanned::with_span(span, CompKind::Force(acquire));
-                let captured = captured_string(forced, &mut self.synth_counter);
-                Val::thunk(Arc::new(Spanned::with_span(span, captured)))
-            }
             BindMode::Run => acquire,
+            mode => {
+                let forced = Spanned::with_span(span, CompKind::Force(acquire));
+                Val::thunk(Arc::new(coerced(forced, mode, &mut self.synth_counter)))
+            }
         };
         let (target, _, body) = self.body_block(
             body,

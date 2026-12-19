@@ -27,10 +27,6 @@ impl Value {
             Self(Repr::List(Some(Arc::new(items))))
         }
     }
-
-    pub(crate) fn from_list_arc(items: Option<Arc<imbl::Vector<Self>>>) -> Self {
-        Self(Repr::List(items.filter(|v| !v.is_empty())))
-    }
 }
 
 impl<'a> ListRef<'a> {
@@ -177,16 +173,7 @@ mod tests {
     fn empty_lists_share_zero_address_and_non_empty_preserve_identity() {
         assert_eq!(list(&Value::EMPTY_LIST).alloc_addr(), 0);
         assert_eq!(list(&Value::list(vec![])).alloc_addr(), 0);
-        assert_eq!(list(&Value::from_list_arc(None)).alloc_addr(), 0);
-        assert_eq!(
-            list(&Value::from_list_arc(Some(Arc::new(Items::new())))).alloc_addr(),
-            0
-        );
-        let shared = Arc::new(Items::from(vec![Value::int(1)]));
-        assert_eq!(
-            list(&Value::from_list_arc(Some(Arc::clone(&shared)))).alloc_addr(),
-            Arc::as_ptr(&shared).addr()
-        );
+        assert_eq!(list(&Value::from_vec(Items::new())).alloc_addr(), 0);
         assert!(list(&Value::EMPTY_LIST).is_empty());
         assert_eq!(list(&Value::EMPTY_LIST).iter().count(), 0);
 

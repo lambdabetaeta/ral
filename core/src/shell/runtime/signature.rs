@@ -59,7 +59,7 @@ impl Signature {
         self.natives
             .extend(entries.into_iter().map(|(name, value)| {
                 let scheme = match value.view() {
-                    View::Builtin { entry, .. } => {
+                    View::Builtin(entry) => {
                         (!entry.decl.is_boundary()).then(|| entry.decl.scheme().clone())
                     }
                     View::Bool(_) => Some(Binders::close(|_| Ty::bool())),

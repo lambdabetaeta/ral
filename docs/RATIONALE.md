@@ -282,9 +282,9 @@ they receive.
 Arity is the handler's type, not its spelling, and every handler is checked
 statically: in `within` and the rc where it is written, and in a plugin's
 manifest at the rc's `plugins:` element. Installation checks nothing again.
-Inferring arity at dispatch would be unsafe under currying: applying one
-argument to a binary lambda returns a closure, so a malformed handler could
-otherwise succeed with a plausible but nonsensical result.
+Inferring arity at dispatch would be unsafe under currying: a binary lambda
+given one argument waits for a second, so a malformed handler would fail far
+from its cause, or take an argument meant for something else.
 
 `handlers:` is a map everywhere, with type `Map(U([String] → Command))`.
 Its keys are data, so a table may be computed, bound, or extended by a spread;

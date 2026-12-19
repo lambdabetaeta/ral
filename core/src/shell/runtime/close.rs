@@ -145,7 +145,7 @@ mod tests {
         assert_eq!(first(&value), Some(&Value::int(7)));
         assert!(matches!(
             items.get(1).map(Value::view),
-            Some(View::Builtin { entry, supplied }) if entry.decl.name == "has" && supplied.is_empty()
+            Some(View::Builtin(entry)) if entry.decl.name == "has"
         ));
         assert_eq!(items.get(2), Some(&Value::bool(true)));
     }

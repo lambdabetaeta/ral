@@ -260,7 +260,7 @@ impl Walk<'_> {
                 | (ValShape::String, View::String(_))
                 | (ValShape::Bytes, View::Bytes(_))
                 | (ValShape::Handle(..), View::Handle(_))
-                | (ValShape::Thunk(_), View::Thunk { .. } | View::Builtin { .. }) => Ok(()),
+                | (ValShape::Thunk(_), View::Thunk { .. } | View::Builtin(_)) => Ok(()),
                 (ValShape::List(elem), View::List(items)) => {
                     for (index, item) in items.iter().enumerate() {
                         self.below(Step::At(index), |w| w.run(*elem, item, at))?;
@@ -390,7 +390,7 @@ impl Walk<'_> {
             self.path
                 .extend(std::iter::repeat_n(Step::Payload, labels.len()));
             match terminal.view() {
-                View::Thunk { .. } | View::Builtin { .. } | View::Handle(_) => {
+                View::Thunk { .. } | View::Builtin(_) | View::Handle(_) => {
                     let err = self.uses(terminal, Expected::Kind(Kind::Data.into()), at);
                     self.path.truncate(saved);
                     return Err(err);

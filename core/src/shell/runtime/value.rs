@@ -49,10 +49,7 @@ enum Repr {
         node: Arc<ThunkNode>,
         env: Env,
     },
-    Builtin {
-        entry: Arc<BuiltinEntry>,
-        supplied: Option<Arc<[Value]>>,
-    },
+    Builtin(Arc<BuiltinEntry>),
     Handle(Handle),
 }
 
@@ -67,9 +64,6 @@ fn nests(repr: &Repr) -> bool {
         | Repr::Variant {
             payload: Some(_), ..
         }
-        | Repr::Builtin {
-            supplied: Some(_), ..
-        }
         | Repr::Handle(Handle::Live(_)) => true,
         Repr::Thunk { env, .. } => !env.is_empty(),
         Repr::Unit
@@ -81,7 +75,7 @@ fn nests(repr: &Repr) -> bool {
         | Repr::List(None)
         | Repr::Map(None)
         | Repr::Variant { payload: None, .. }
-        | Repr::Builtin { supplied: None, .. }
+        | Repr::Builtin(_)
         | Repr::Handle(Handle::Withheld(_)) => false,
     }
 }
@@ -161,10 +155,7 @@ pub enum View<'a> {
         comp: &'a Arc<Comp>,
         env: &'a Env,
     },
-    Builtin {
-        entry: &'a Arc<BuiltinEntry>,
-        supplied: &'a [Value],
-    },
+    Builtin(&'a Arc<BuiltinEntry>),
     Handle(&'a Handle),
 }
 
@@ -196,28 +187,7 @@ impl Value {
         })
     }
     pub fn builtin(entry: Arc<BuiltinEntry>) -> Self {
-        Self(Repr::Builtin {
-            entry,
-            supplied: None,
-        })
-    }
-    /// A native holding `supplied` arguments, fewer than its fixed arity.
-    ///
-    /// # Panics
-    /// If `supplied.len() >= entry.decl.fixed_arity()`.
-    pub fn partial_builtin(entry: Arc<BuiltinEntry>, supplied: impl Into<Arc<[Self]>>) -> Self {
-        let supplied: Arc<[Self]> = supplied.into();
-        assert!(
-            supplied.len() < entry.decl.fixed_arity(),
-            "partial builtin `{}` given {} of {} arguments",
-            entry.decl.name,
-            supplied.len(),
-            entry.decl.fixed_arity(),
-        );
-        Self(Repr::Builtin {
-            entry,
-            supplied: (!supplied.is_empty()).then_some(supplied),
-        })
+        Self(Repr::Builtin(entry))
     }
     pub fn thunk(comp: Arc<Comp>, env: &Env) -> Self {
         Self::thunk_node(Node::new(comp), env)
@@ -251,10 +221,7 @@ impl Value {
                 comp: node.shape(),
                 env,
             },
-            Repr::Builtin { entry, supplied } => View::Builtin {
-                entry,
-                supplied: supplied.as_deref().unwrap_or(&[]),
-            },
+            Repr::Builtin(entry) => View::Builtin(entry),
             Repr::Handle(handle) => View::Handle(handle),
         }
     }
@@ -301,7 +268,7 @@ impl Value {
             Repr::List(_) => ValueShape::List,
             Repr::Map(_) => ValueShape::Map,
             Repr::Variant { .. } => ValueShape::Variant,
-            Repr::Thunk { .. } | Repr::Builtin { .. } => ValueShape::Block,
+            Repr::Thunk { .. } | Repr::Builtin(_) => ValueShape::Block,
             Repr::Handle(_) => ValueShape::Handle,
         }
     }
@@ -317,7 +284,7 @@ impl Value {
             View::List(_) => Found::List,
             View::Map(_) => Found::Map,
             View::Variant { label, .. } => Found::Variant(label.to_string()),
-            View::Thunk { .. } | View::Builtin { .. } => Found::Block,
+            View::Thunk { .. } | View::Builtin(_) => Found::Block,
             View::Handle(_) => Found::Handle,
         }
     }
@@ -403,7 +370,7 @@ impl Value {
                     entries.keys().map(str::len).sum::<usize>()
                 }
                 View::Variant { .. } => unreachable!("the tag spine was peeled above"),
-                View::Thunk { .. } | View::Builtin { .. } | View::Handle(_) => 32,
+                View::Thunk { .. } | View::Builtin(_) | View::Handle(_) => 32,
             };
         }
         size
@@ -532,18 +499,7 @@ fn fmt_head<'a>(
         }
         View::Variant { .. } => unreachable!("the tag spine was peeled above"),
         View::Thunk { .. } => write!(f, "<block>"),
-        View::Builtin { entry, supplied } => {
-            write!(f, "<native {}", entry.decl.name)?;
-            if !supplied.is_empty() {
-                write!(
-                    f,
-                    ", {} of {} arguments",
-                    supplied.len(),
-                    entry.decl.fixed_arity()
-                )?;
-            }
-            write!(f, ">")
-        }
+        View::Builtin(entry) => write!(f, "<native {}>", entry.decl.name),
         View::Handle(h) => write!(f, "<handle:{}>", h.title()),
     }
 }
@@ -710,19 +666,6 @@ mod tests {
         on_small_stack(|| {
             let items = vec![deep_spine(DEPTH)].into();
             drop(Value::from(FOValue::List { items }));
-        });
-    }
-
-    #[test]
-    fn a_deep_partial_builtin_chain_clones_and_drops_on_a_small_stack() {
-        let shell = crate::test_helper::core_shell();
-        let entry = Arc::new(shell.lookup_builtin("has").unwrap());
-        on_small_stack(move || {
-            let chain = (0..30_000).fold(Value::UNIT, |acc, _| {
-                Value::partial_builtin(Arc::clone(&entry), [acc])
-            });
-            drop(chain.clone());
-            drop(chain);
         });
     }
 

@@ -83,10 +83,8 @@ pub(super) enum Foot<D: IrData = RawData> {
         comp: Comp<D>,
         env: Option<RowId>,
     },
-    Builtin {
-        name: String,
-        supplied: Option<RowId>,
-    },
+    /// A builtin's name, resolved against the child's Σ.
+    Builtin(String),
     /// A handle's title; it arrives withheld.
     Handle(String),
 }

@@ -353,12 +353,6 @@ pub enum DecodeCause {
         defect: RowDefect,
     },
     UnknownBuiltin(String),
-    /// A partial builtin whose supplied arguments are empty or saturate its arity.
-    SaturatedBuiltin {
-        name: String,
-        arity: Count,
-        supplied: Count,
-    },
     /// A JSON document nests deeper than this many levels.
     TooDeep(Count),
     /// A field that sorts before the one preceding it.
@@ -419,7 +413,6 @@ variant!(DecodeCause {
     CeilingOverrun { ceiling_len: "ceiling-len", grants: "grants" }: "ceiling-overrun",
     UnresolvedRow { row: "row", defect: "defect" }: "unresolved-row",
     UnknownBuiltin(String): "unknown-builtin",
-    SaturatedBuiltin { name: "name", arity: "arity", supplied: "supplied" }: "saturated-builtin",
     TooDeep(Count): "too-deep",
     UnorderedField(String): "unordered-field",
     RecIndex { index: "index", members: "members" }: "rec-index",
@@ -560,23 +553,6 @@ impl DecodeCause {
             }
             Self::UnknownBuiltin(name) => {
                 format!("the receiving runtime has no builtin `{name}`; a builtin crosses by name")
-            }
-            Self::SaturatedBuiltin {
-                name,
-                arity,
-                supplied,
-            } => {
-                if supplied.to_u64() == 0 {
-                    format!(
-                        "partial builtin `{name}` supplies 0 of its {}; a bare builtin carries no supplied row",
-                        crate::text::plural(arity.to_u64(), "argument")
-                    )
-                } else {
-                    format!(
-                        "partial builtin `{name}` supplies {supplied} of its {}; a partial builtin awaits at least one argument",
-                        crate::text::plural(arity.to_u64(), "argument")
-                    )
-                }
             }
             Self::TooDeep(limit) => format!(
                 "the document nests more than {} deep",
@@ -873,50 +849,6 @@ mod tests {
             ),
             "the receiving runtime has no builtin `has`; a builtin crosses by name",
         );
-    }
-
-    #[test]
-    fn saturated_builtin_projects_name_arity_and_supplied_count() {
-        for (supplied, description) in [
-            (
-                0u64,
-                "partial builtin `has` supplies 0 of its 2 arguments; a bare builtin carries no supplied row",
-            ),
-            (
-                2,
-                "partial builtin `has` supplies 2 of its 2 arguments; a partial builtin awaits at least one argument",
-            ),
-            (
-                3,
-                "partial builtin `has` supplies 3 of its 2 arguments; a partial builtin awaits at least one argument",
-            ),
-        ] {
-            let expected = tag(
-                "saturated-builtin",
-                Some(FOValue::Map {
-                    entries: vec![
-                        ("arity".into(), Count::from_u64(2).encode()),
-                        (
-                            "name".into(),
-                            FOValue::String {
-                                value: "has".into(),
-                            },
-                        ),
-                        ("supplied".into(), Count::from_u64(supplied).encode()),
-                    ]
-                    .into(),
-                }),
-            );
-            check_projection(
-                &DecodeCause::SaturatedBuiltin {
-                    name: "has".into(),
-                    arity: Count::from_u64(2),
-                    supplied: Count::from_u64(supplied),
-                },
-                &expected,
-                description,
-            );
-        }
     }
 
     #[test]

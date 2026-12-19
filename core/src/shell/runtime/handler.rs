@@ -65,13 +65,7 @@ impl HandlerEntry {
 fn arm_closure(value: &Value, subject: &str) -> Result<(), Error> {
     let expected = match value.view() {
         View::Thunk { .. } => return Ok(()),
-        View::Builtin {
-            entry,
-            supplied: [],
-        } => Expected::BlockNotBuiltin(entry.decl.name.to_string()),
-        View::Builtin { entry, .. } => {
-            Expected::BlockNotPartialBuiltin(entry.decl.name.to_string())
-        }
+        View::Builtin(entry) => Expected::BlockNotBuiltin(entry.decl.name.to_string()),
         _ => Expected::Shape(ValueShape::Block),
     };
     Err(Error::new(Reason::Invalid(Box::new(
@@ -281,46 +275,6 @@ impl HandlerStack {
 mod tests {
     use super::*;
     use crate::fact::DataStep;
-    use std::sync::Arc;
-
-    #[test]
-    fn a_partial_builtin_is_refused_as_a_handler_arm() {
-        let mut shell = crate::test_helper::core_shell();
-        let entry = shell.lookup_builtin("nth").expect("nth builtin");
-        let partial = crate::shell::evaluator::machine::apply(
-            &Value::builtin(Arc::new(entry)),
-            vec![Value::int(0)],
-            &crate::shell::runtime::Mooring::adrift(),
-            &mut shell,
-        )
-        .expect("one argument leaves a partial builtin");
-        assert!(matches!(
-            partial.view(),
-            View::Builtin { supplied, .. } if supplied.len() == 1
-        ));
-        let Err(error) = shell.install_handler("echo".into(), partial.clone()) else {
-            panic!("a partial builtin is not a handler closure")
-        };
-        let Reason::Invalid(failure) = error.reason else {
-            panic!("invalid handler closure")
-        };
-        assert_eq!(failure.operation, "handler");
-        assert_eq!(failure.path, [DataStep::Field("echo".into())]);
-        assert_eq!(
-            failure.cause,
-            InvalidCause::Shape(ShapeFailure {
-                expected: Expected::BlockNotPartialBuiltin("nth".into()),
-                found: partial.found(),
-            })
-        );
-        let described = failure.describe();
-        assert!(
-            described.contains("expected a block, got a partially applied builtin `nth`"),
-            "{described}"
-        );
-        assert!(!described.contains("got a block"), "{described}");
-        assert!(!shell.has_handler("echo"));
-    }
 
     #[test]
     fn a_handler_closure_expectation_excludes_natives() {

@@ -142,8 +142,12 @@ impl Ran {
 /// Builtins that take function arguments call this, as does the hook
 /// arm of [`crate::Shell::run`], which establishes that frame first.
 ///
+/// `args` must supply every parameter: a function value is a thunk or a
+/// builtin, and neither takes arguments from a continuation here.
+///
 /// # Errors
-/// If `val` is not a function value, or the applied body fails.
+/// If `val` is not a function value, `args` fall short of its parameters, or
+/// the applied body fails.
 pub fn apply(
     val: &Value,
     args: Vec<Value>,
@@ -151,7 +155,7 @@ pub fn apply(
     shell: &mut Shell,
 ) -> Settled<Value> {
     match val.view() {
-        View::Thunk { .. } | View::Builtin { .. } => machine::apply(val, args, mooring, shell),
+        View::Thunk { .. } | View::Builtin(_) => machine::apply(val, args, mooring, shell),
         _ => Err(Error::new(Reason::Evaluation(Box::new(EvalFailure::Apply {
             operation: CallOrForce::Call,
             found: val.found(),
