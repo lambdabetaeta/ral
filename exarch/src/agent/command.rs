@@ -1,5 +1,6 @@
 //! Commands are prepared before take-up and applied only after it commits.
 
+use crate::agent::arrival::join;
 use crate::agent::fleet::Fleet;
 use crate::agent::{AgentHandle, Body, EngineState, resources, spawn};
 use crate::bus::{Command, Emitter, Hand, Read, Rewrite, Then, Unit};
@@ -16,18 +17,40 @@ pub(super) enum AfterTake {
     Close,
 }
 
+/// Take the command or join at the front of a hand; inputs are the caller's.
+pub(super) fn take_front(
+    hand: &mut Hand<'_>,
+    body: &mut Body,
+    state: &EngineState,
+    fleet: &Arc<Fleet>,
+    handle: &AgentHandle,
+    emit: &Emitter,
+) -> Result<Option<AfterTake>, Unavailable> {
+    match hand.front() {
+        Some(Unit::Command(..)) => take_command(hand, body, state, fleet, handle, emit),
+        Some(Unit::Join(_)) => {
+            if let Some(id) = hand.join()? {
+                join(body, id);
+            }
+            Ok(None)
+        }
+        Some(Unit::Input(_)) => unreachable!("inputs are taken by the caller"),
+        None => Ok(None),
+    }
+}
+
 pub(super) fn take_command(
     hand: &mut Hand<'_>,
     body: &mut Body,
     state: &EngineState,
     fleet: &Arc<Fleet>,
     handle: &AgentHandle,
-    recorder: &crate::record::Emitter,
     emit: &Emitter,
 ) -> Result<Option<AfterTake>, Unavailable> {
     let Some(Unit::Command(_, command)) = hand.front() else {
         unreachable!("take_command requires a command at the front of the hand");
     };
+    let recorder = body.log.record_emitter();
     match command {
         Command::Model(pick) => {
             let Pick { choice, tuning } = pick.clone();
@@ -39,7 +62,7 @@ pub(super) fn take_command(
             {
                 Ok(client) => {
                     let then = Then::Model(client.selected().clone());
-                    if take(hand, &mut body.log, then, Vec::new())?.is_some() {
+                    if take(hand, &mut body.log, then, Vec::new())? {
                         recorder.sync()?;
                         body.client = client;
                     }
@@ -56,7 +79,7 @@ pub(super) fn take_command(
             match body.log.context().rewindable(anchor) {
                 Ok(()) => {
                     let tail = vec![Transcript::Rewound { anchor }.into()];
-                    if take(hand, &mut body.log, Then::Nothing, tail)?.is_some() {
+                    if take(hand, &mut body.log, Then::Nothing, tail)? {
                         body.readings.nudges = body.readings.nudges.reborn();
                     }
                 }
@@ -86,7 +109,7 @@ pub(super) fn take_command(
                             })
                             .into(),
                         ];
-                        if take(hand, &mut body.log, Then::Nothing, tail)?.is_some() {
+                        if take(hand, &mut body.log, Then::Nothing, tail)? {
                             recorder.transient(Transient::State(AgentState::Evicting));
                         }
                     }
@@ -97,61 +120,62 @@ pub(super) fn take_command(
                     )?,
                 }
             } else {
-                let _taken = take(hand, &mut body.log, Then::Nothing, Vec::new())?;
+                take(hand, &mut body.log, Then::Nothing, Vec::new())?;
             }
         }
         Command::Read(Read::Context) => {
             let survey = body.log.context().context_survey();
             let tail = vec![Display::Context { rows: survey.rows }.into()];
-            let _taken = take(hand, &mut body.log, Then::Nothing, tail)?;
+            take(hand, &mut body.log, Then::Nothing, tail)?;
         }
         Command::Read(Read::Resources) => match resources::probe(body, state, fleet, handle) {
             Ok(card) => {
-                if take(hand, &mut body.log, Then::Nothing, Vec::new())?.is_some() {
+                if take(hand, &mut body.log, Then::Nothing, Vec::new())? {
                     recorder.transient(Transient::Resources { card });
                 }
             }
             Err(text) => {
                 let tail = vec![Forensic::SystemNote { text }.into()];
-                let _taken = take(hand, &mut body.log, Then::Nothing, tail)?;
+                take(hand, &mut body.log, Then::Nothing, tail)?;
             }
         },
-        Command::Read(Read::Hatch { .. }) | Command::Rewrite(Rewrite::Clear | Rewrite::Close) => {
-            match take(hand, &mut body.log, Then::Nothing, Vec::new())? {
-                Some(Command::Read(Read::Hatch { memory, name })) => {
-                    let note = match spawn::human_child(fleet, body, memory, name, emit) {
-                        Ok(root) => Forensic::SystemNote {
-                            text: format!("session {} opened (agent {})", root.0.name, root.id()),
-                        },
-                        Err(error) => Forensic::Error {
-                            text: format!("could not open a session: {error}"),
-                        },
-                    };
-                    drop(recorder.emit(note)?);
-                }
-                Some(Command::Rewrite(Rewrite::Clear)) => return Ok(Some(AfterTake::Clear)),
-                Some(Command::Rewrite(Rewrite::Close)) => return Ok(Some(AfterTake::Close)),
-                None => (),
-                _ => unreachable!("take returned a different command"),
+        Command::Read(Read::Hatch { memory, name }) => {
+            let (memory, name) = (*memory, name.clone());
+            if take(hand, &mut body.log, Then::Nothing, Vec::new())? {
+                let note = match spawn::human_child(fleet, body, memory, name, emit) {
+                    Ok(root) => Forensic::SystemNote {
+                        text: format!("session {} opened (agent {})", root.0.name, root.id()),
+                    },
+                    Err(error) => Forensic::Error {
+                        text: format!("could not open a session: {error}"),
+                    },
+                };
+                drop(recorder.emit(note)?);
             }
+        }
+        Command::Rewrite(rewrite @ (Rewrite::Clear | Rewrite::Close)) => {
+            let after = match rewrite {
+                Rewrite::Clear => AfterTake::Clear,
+                _ => AfterTake::Close,
+            };
+            return Ok(take(hand, &mut body.log, Then::Nothing, Vec::new())?.then_some(after));
         }
     }
     Ok(None)
 }
 
+/// Whether the command was still lent and is now taken.
 fn take(
     hand: &mut Hand<'_>,
     log: &mut AgentLog,
     then: Then,
     tail: Vec<Record>,
-) -> Result<Option<Command>, Unavailable> {
-    Ok(hand.take(then, tail)?.map(|(commit, unit)| {
-        log.advance(&commit);
-        let Unit::Command(_, command) = unit else {
-            unreachable!("take returned a different unit");
-        };
-        command
-    }))
+) -> Result<bool, Unavailable> {
+    let Some((commit, _)) = hand.take(then, tail)? else {
+        return Ok(false);
+    };
+    log.advance(&commit);
+    Ok(true)
 }
 
 fn refuse(hand: &mut Hand<'_>, log: &mut AgentLog, text: String) -> Result<(), Unavailable> {

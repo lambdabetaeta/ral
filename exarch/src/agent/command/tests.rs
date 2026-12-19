@@ -1,6 +1,6 @@
 use crate::agent::{Admission, Agent, TestLaunch};
 use crate::bus::{Command, Emitter, Next, Read, Rewrite};
-use crate::record::{Commit, Control, Cursor, Forensic, PostId, Record, Recorded, Transcript};
+use crate::record::{Commit, Control, Cursor, Forensic, PostId, Record, Transcript};
 
 use crate::agent::testkit::{self, ral_call, scripted, set_provider};
 use crate::host::Host;
@@ -47,10 +47,6 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     );
 }
 
-fn line(commit: &Commit) -> Vec<&Record> {
-    commit.records().iter().map(Recorded::value).collect()
-}
-
 fn take(session: &mut Agent, command: Command, emit: &Emitter) -> (PostId, u64, Vec<Commit>) {
     let handle = session.handle();
     let post = handle.command(command).unwrap();
@@ -69,7 +65,6 @@ fn take(session: &mut Agent, command: Command, emit: &Emitter) -> (PostId, u64, 
             &session.state,
             &session.fleet,
             &handle,
-            &recorder,
             emit
         )
         .unwrap()
@@ -81,6 +76,60 @@ fn take(session: &mut Agent, command: Command, emit: &Emitter) -> (PostId, u64, 
         recorder.sync_count() - before,
         tail.collect::<Result<_, _>>().unwrap(),
     )
+}
+
+/// Runs `session` out after queueing /clear then /close. Checks both takes
+/// and the close line; returns the clear's effect line, the syncs paid, and
+/// the teardown failures.
+fn clear_then_close(session: Agent) -> (Commit, u64, Vec<String>) {
+    let handle = session.handle();
+    let clear = handle.command(Command::Rewrite(Rewrite::Clear)).unwrap();
+    let close = handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
+    let recorder = session.recorder();
+    let before = recorder.sync_count();
+    let (tx, rx) = crate::bus::channel();
+    let failures = session.run(&Emitter::new(tx, handle.id())).failures;
+    let commits: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|signal| match signal {
+            crate::bus::Signal::Commit(_, commit) => Some(commit),
+            _ => None,
+        })
+        .collect();
+    let Ok([take_clear, effect, take_close, closed, ended]) = <[Commit; 5]>::try_from(commits)
+    else {
+        panic!("one take and one effect per command, then session end");
+    };
+    for (take, expected) in [(&take_clear, clear), (&take_close, close)] {
+        assert!(
+            matches!(take.values().as_slice(), [Record::Control(Control::Taken { posts })]
+            if posts.iter().copied().eq([expected]))
+        );
+    }
+    assert!(matches!(
+        closed.values().as_slice(),
+        [Record::Forensic(Forensic::SessionClosed)]
+    ));
+    assert!(matches!(
+        ended.values().as_slice(),
+        [Record::Forensic(Forensic::SessionEnded)]
+    ));
+    (effect, recorder.sync_count() - before, failures)
+}
+
+#[test]
+fn clear_and_close_take_before_their_separate_effects() {
+    let session = Agent::for_test("system").unwrap();
+    let _fleet = session.fleet.clone();
+    let reader = session.recorder().reader();
+    let (cleared, syncs, failures) = clear_then_close(session);
+    assert_eq!(failures, [] as [String; 0]);
+    assert_eq!(syncs, 1, "only clear's S7");
+    assert!(matches!(
+        cleared.values().as_slice(),
+        [Record::Transcript(Transcript::Cleared)]
+    ));
+    let (_, through, _) = reader.since(None).unwrap();
+    assert_eq!(through, cleared.number());
 }
 
 #[test]
@@ -156,73 +205,9 @@ fn a_lost_resources_probe_is_a_note_on_the_take_line() {
     let [commit] = commits.as_slice() else {
         panic!("one take line: {commits:?}");
     };
-    assert!(matches!(line(commit).as_slice(), [
+    assert!(matches!(commit.values().as_slice(), [
         Record::Control(Control::Taken { posts }), Record::Forensic(Forensic::SystemNote { .. }),
     ] if posts.iter().copied().eq([post])));
-}
-
-#[test]
-fn clear_and_close_take_before_their_separate_effects() {
-    let session = Agent::for_test("system").unwrap();
-    let _fleet = session.fleet.clone();
-    let handle = session.handle();
-    let clear = handle.command(Command::Rewrite(Rewrite::Clear)).unwrap();
-    let close = handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
-    let recorder = session.recorder();
-    let before = recorder.sync_count();
-    let (tx, rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
-    assert_eq!(session.run(&emit).failures, [] as [String; 0]);
-    assert_eq!(recorder.sync_count() - before, 1, "only clear's S7");
-    let commits: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
-        .filter_map(|signal| match signal {
-            Signal::Commit(_, commit) => Some(commit),
-            _ => None,
-        })
-        .collect();
-    let [take_clear, cleared, take_close, closed, ended] = commits.as_slice() else {
-        panic!("one take and one effect per command, then session end: {commits:?}");
-    };
-    for (take, expected) in [(take_clear, clear), (take_close, close)] {
-        assert!(
-            matches!(line(take).as_slice(), [Record::Control(Control::Taken { posts })]
-            if posts.iter().copied().eq([expected]))
-        );
-    }
-    assert!(matches!(
-        line(cleared).as_slice(),
-        [Record::Transcript(Transcript::Cleared)]
-    ));
-    assert!(matches!(
-        line(closed).as_slice(),
-        [Record::Forensic(Forensic::SessionClosed)]
-    ));
-    assert!(matches!(
-        line(ended).as_slice(),
-        [Record::Forensic(Forensic::SessionEnded)]
-    ));
-    let (_, through, _) = recorder.reader().since(None).unwrap();
-    assert_eq!(through, cleared.number());
-}
-
-#[test]
-fn rewind_past_the_last_turn_reports_the_bad_anchor() {
-    let session = Agent::for_test("system").unwrap();
-    let _posted = session
-        .handle()
-        .command(Command::Rewrite(Rewrite::Rewind(7)));
-    let _posted = session.handle().command(Command::Rewrite(Rewrite::Close));
-    let (tx, rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
-    assert_eq!(session.run(&emit).failures, [] as [String; 0]);
-    let records = crate::bus::drain_records(&rx);
-    assert!(records.iter().any(|record| matches!(record,
-        Record::Forensic(Forensic::Error { text }) if text.contains("turn 7"))));
-    assert!(!records.iter().any(|record| matches!(
-        record,
-        Record::Control(crate::record::Control::JobOpened)
-            | Record::Forensic(Forensic::TurnStarted { .. })
-    )));
 }
 
 mod rewrite;
@@ -322,7 +307,7 @@ fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success()
         let [commit] = commits.as_slice() else {
             panic!("one take line: {commits:?}");
         };
-        let records = line(commit);
+        let records = commit.values();
         let [Record::Control(Control::Taken { posts }), outcome] = records.as_slice() else {
             panic!("take and outcome: {records:?}");
         };

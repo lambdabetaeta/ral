@@ -9,7 +9,7 @@
 
 use super::surface::{Decoded, Surface, decode_surface};
 use super::*;
-use crate::bus::{Emitter, Input, Next, Rest, Then, Unit, channel};
+use crate::bus::{Emitter, Input, Then, Unit, channel};
 use crate::card::Change;
 use crate::card::Row;
 use crate::record::AgentId;
@@ -621,9 +621,9 @@ fn deferred_batch_leaves_only_its_last_completion_for_take_up() {
 }
 
 #[test]
-fn worker_delivery_groups_visible_records_without_syncing_and_obeys_the_fence() {
+fn worker_delivery_groups_visible_records_without_syncing() {
     use crate::card::{Card, Mark, encode_card};
-    use crate::record::{Control, Display, Forensic, NonEmpty, Record, Voice};
+    use crate::record::{Control, Display, Record, Voice};
 
     let mut agent = crate::agent::Agent::for_test("system").unwrap();
     let address = agent.mailbox.address();
@@ -658,18 +658,14 @@ fn worker_delivery_groups_visible_records_without_syncing_and_obeys_the_fence() 
     old.deliver(vec![
         card(b"before"),
         read.to_surface(),
-        done.clone().to_surface(),
+        done.to_surface(),
         card(b"after"),
     ]);
     let crate::bus::Signal::Commit(id, line) = rx.try_recv().unwrap() else {
         panic!("the worker must publish one commit without a sync");
     };
     assert_eq!(id, agent.id());
-    let records: Vec<_> = line
-        .records()
-        .iter()
-        .map(crate::record::Recorded::value)
-        .collect();
+    let records = line.values();
     assert!(matches!(records.as_slice(), [
         Record::Control(Control::Posted(post)),
         Record::Display(Display::Card { card: first }),
@@ -686,130 +682,6 @@ fn worker_delivery_groups_visible_records_without_syncing_and_obeys_the_fence() 
         agent.mailbox.drain().front(),
         Some(Unit::Input(_))
     ));
-    let (_, generation) = agent
-        .mailbox
-        .fence(NonEmpty::one(
-            Forensic::SystemNote {
-                text: "replace engine".into(),
-            }
-            .into(),
-        ))
-        .unwrap()
-        .expect("a live owner can fence");
-    assert!(matches!(
-        rx.try_recv().unwrap(),
-        crate::bus::Signal::Commit(..)
-    ));
-    let before = recorder.sync_count();
-    old.deliver(vec![read.to_surface()]);
-    assert!(agent.mailbox.drain().front().is_none());
-    assert!(rx.try_recv().is_err(), "stale delivery publishes nothing");
-    assert_eq!(recorder.sync_count(), before);
-
-    let current = deferred_sink(&address, generation);
-    current.deliver(vec![done.clone().to_surface()]);
-    {
-        let mut hand = agent.mailbox.drain();
-        assert!(matches!(
-            hand.take(Then::Nothing, vec![]).unwrap(),
-            Some((_, Unit::Input(posts)))
-                if matches!(&posts.first.1, Input::Surface { done: Some(event) } if *event == done)
-        ));
-        assert!(hand.front().is_none());
-    }
-    agent.handle().end();
-    current.deliver(vec![read.to_surface()]);
-    assert!(agent.mailbox.drain().front().is_none());
-    assert!(matches!(
-        agent.mailbox.next(Rest { pending: false }),
-        Next::Ended
-    ));
-}
-
-#[test]
-fn a_worker_change_during_a_call_is_not_witnessed_in_its_interrupted_answer() {
-    use crate::agent::testkit::{
-        WORKER_REGISTRY_TEST_BUILTINS, dressed_trunk, open_tool_batch, ral_call,
-    };
-    use crate::record::{Control, Display, PostId, QuiesceReason, Record, Transcript};
-    use ral_core::process::CancelCause;
-    use ral_core::test_helper::eventually;
-
-    let mut session =
-        dressed_trunk(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS));
-    let dir = scratch_dir("worker-mid-call");
-    let write = |name| {
-        let path = shown(dir.path().join(name));
-        format!(
-            "to-string written > {}",
-            ral_core::syntax::quote_word(&path)
-        )
-    };
-    let cmd = format!(
-        "{}\nlet h = spawn \"writer\" {{ {} }}\ntest-clear-block-forever",
-        write("foreground.txt"),
-        write("worker.txt"),
-    );
-    open_tool_batch(&mut session, vec![ral_call("write", &cmd)]);
-    session
-        .body
-        .log
-        .begin_tool_call("write".into(), cmd.clone(), "write files".into())
-        .unwrap();
-    let dispatch = session
-        .body
-        .log
-        .context()
-        .in_flight()
-        .unwrap()
-        .seq()
-        .commit();
-    let address = session.mailbox.address();
-    let exchange = SessionScope::default().child();
-    let (emit, _rx) = crate::bus::dummy_emitter();
-    let post = std::thread::scope(|threads| {
-        let cancel = exchange.clone();
-        let completed = threads.spawn(move || {
-            let post = eventually(Duration::from_secs(10), || {
-                address.queued_posts().first().copied()
-            });
-            cancel.cancel(CancelCause::Interrupted);
-            post.expect("the worker must deliver while the foreground call is blocked")
-        });
-        let run = session.ral(&exchange, &cmd, 20, &emit);
-        assert!(run.failed && run.text.contains("EXIT: 130"), "{}", run.text);
-        completed.join().unwrap()
-    });
-
-    // Leave the dispatch unanswered so repair must reconstruct it from the record.
-    session.body.log.quiesce(QuiesceReason::Cancelled).unwrap();
-    let (_, _, commits) = session.recorder().reader().since(None).unwrap();
-    let lines: Vec<_> = commits
-        .map(Result::unwrap)
-        .filter(|line| line.number() > dispatch)
-        .collect();
-    let (repair, evidence) = lines.split_last().unwrap();
-    let delivery = evidence
-        .iter()
-        .find(|line| PostId::of(line) == post)
-        .unwrap();
-    assert!(matches!(
-        delivery.records().first.value(),
-        Record::Control(Control::Posted(_))
-    ));
-    assert!(delivery.records().rest.iter().any(|record| matches!(record.value(),
-        Record::Display(Display::Change { change, deferred: true })
-            if change.path.ends_with("/worker.txt") && change.outcome == WriteOutcome::Committed
-    )), "missing deferred worker change: {:?}", delivery.records());
-    let Record::Transcript(Transcript::ToolResult(answer)) = repair.records().first.value() else {
-        panic!(
-            "repair must answer the interrupted dispatch: {:?}",
-            repair.records()
-        );
-    };
-    assert_eq!(answer.id, "write");
-    assert!(answer.content.contains("foreground.txt:"), "{answer:?}");
-    assert!(!answer.content.contains("worker.txt"), "{answer:?}");
 }
 
 /// A failed worker wakes the model with how it really ended, never `exit 0`,

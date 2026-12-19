@@ -57,22 +57,6 @@ fn parse_args(input: &Value) -> Result<RalArgs, String> {
     })
 }
 
-/// Answer a malformed call without dispatching it.
-fn invalid_input(id: String, reason: &str, session: &mut Agent) -> Result<(), Uncommitted> {
-    session.body.log.answer_call(
-        Display::ToolCall {
-            tool: RAL_TOOL.into(),
-            cmd: INVALID_INPUT.into(),
-            summary: None,
-        }
-        .into(),
-        ToolResult {
-            id,
-            content: input_error(reason),
-        },
-    )
-}
-
 /// Run only after the dispatch is recorded and synced.
 pub(super) fn dispatch(
     id: String,
@@ -87,7 +71,20 @@ pub(super) fn dispatch(
         timeout_secs,
     } = match parse_args(input) {
         Ok(args) => args,
-        Err(reason) => return invalid_input(id, &reason, session),
+        Err(reason) => {
+            return session.body.log.answer_call(
+                Display::ToolCall {
+                    tool: RAL_TOOL.into(),
+                    cmd: INVALID_INPUT.into(),
+                    summary: None,
+                }
+                .into(),
+                ToolResult {
+                    id,
+                    content: input_error(&reason),
+                },
+            );
+        }
     };
     session
         .body

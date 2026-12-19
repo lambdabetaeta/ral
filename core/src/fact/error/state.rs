@@ -262,14 +262,6 @@ mod tests {
     }
 
     #[test]
-    fn a_host_without_an_enquiry_handler_names_that_state() {
-        assert_eq!(
-            StateFailure::NoEnquiryHandler.encode(),
-            crate::data::datum::tag("no-enquiry-handler", None)
-        );
-    }
-
-    #[test]
     fn depth_and_capture_use_the_actual_limit_without_losing_bytes() {
         for (kind, description, advice) in [
             (

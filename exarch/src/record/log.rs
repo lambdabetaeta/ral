@@ -195,48 +195,8 @@ impl Unavailable {
 
 impl fmt::Display for Unavailable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (record, cause, stage) = match &*self.0 {
-            Failure::Recording {
-                record,
-                cause,
-                stage,
-            } => (record, cause, stage),
-            Failure::CellPoisoned(agent) => {
-                return write!(
-                    f,
-                    "a thread panicked inside agent {agent}'s transaction, so its state may no longer match its log; it has ended, and resuming the run rebuilds its state from the log"
-                );
-            }
-        };
-        match (stage, record) {
-            (RecordingStage::Append, Some(path)) => {
-                write!(f, "recording to {} failed", ral_core::path::shown(path))
-            }
-            (RecordingStage::Append, None) => f.write_str("recording failed"),
-            (RecordingStage::Sync, Some(path)) => {
-                write!(f, "syncing {} to disk failed", ral_core::path::shown(path))
-            }
-            (RecordingStage::Sync, None) => f.write_str("syncing to disk failed"),
-            (RecordingStage::ReadEvidence, Some(path)) => write!(
-                f,
-                "reading interrupted-call evidence from {} failed",
-                ral_core::path::shown(path)
-            ),
-            (RecordingStage::ReadEvidence, None) => {
-                f.write_str("reading interrupted-call evidence failed")
-            }
-        }?;
-        if *stage == RecordingStage::ReadEvidence {
-            write!(
-                f,
-                ": {cause}; this session has ended without recording a repair. Fix the evidence read failure before resuming."
-            )
-        } else {
-            write!(
-                f,
-                ": {cause}; this session has ended, since it can record nothing more. Its record keeps everything before the failure, so the run can be resumed once the cause is fixed."
-            )
-        }
+        let failure = self.failure();
+        write!(f, "{}; {}", failure.describe(), failure.advice().join("; "))
     }
 }
 
@@ -710,37 +670,40 @@ impl Log {
         mut pos: u64,
         until: u64,
     ) -> io::Result<impl Iterator<Item = io::Result<Commit>> + use<>> {
-        let mut source = source
+        let mut lines = source
             .map(|(path, mut file)| {
                 let _at = file.seek(SeekFrom::Start(pos))?;
-                Ok::<_, io::Error>((path, BufReader::new(file.take(until.saturating_sub(pos)))))
+                Ok::<_, io::Error>((
+                    path,
+                    BufReader::new(file.take(until.saturating_sub(pos))).split(b'\n'),
+                ))
             })
             .transpose()?;
         Ok(std::iter::from_fn(move || {
-            let (path, reader) = source.as_mut()?;
-            if pos >= until {
-                return None;
-            }
-            number += 1;
-            let mut line = Vec::new();
-            let result = reader.read_until(b'\n', &mut line).and_then(|count| {
-                let start = pos;
-                pos += count as u64;
-                if line.pop() != Some(b'\n') {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        format!(
-                            "{} ended at byte {pos} without the newline for commit {number}; expected a complete prefix through byte {until}",
-                            ral_core::path::shown(path)
-                        ),
-                    ));
+            let (path, split) = lines.as_mut()?;
+            let result = match split.next()? {
+                Err(error) => Err(error),
+                Ok(line) => {
+                    let start = pos;
+                    pos += line.len() as u64 + 1;
+                    number += 1;
+                    if pos > until {
+                        Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            format!(
+                                "{} ends commit {number} without the newline that completes it",
+                                ral_core::path::shown(path)
+                            ),
+                        ))
+                    } else {
+                        unseal(&line)
+                            .and_then(|line| commit_of(line.sum, line.body(), number, start..pos))
+                            .map_err(|fault| fault.at(number, path))
+                    }
                 }
-                unseal(&line)
-                    .and_then(|line| commit_of(line.sum, line.body(), number, start..pos))
-                    .map_err(|fault| fault.at(number, path))
-            });
+            };
             if result.is_err() {
-                pos = until;
+                lines = None;
             }
             Some(result)
         }))
@@ -865,7 +828,7 @@ impl LocusReader {
     }
 
     /// The line `locus` lies on, read, sum-checked and only then parsed.
-    pub(super) fn line_at(&mut self, locus: &Locus) -> Result<Commit, RecordReadFailure> {
+    fn line_at(&mut self, locus: &Locus) -> Result<Commit, RecordReadFailure> {
         let (number, bytes) = (locus.seq().commit(), locus.bytes());
         let _ = self
             .file

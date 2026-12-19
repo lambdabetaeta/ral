@@ -1,8 +1,7 @@
 //! Resume from disk: fold `record.jsonl`, then quarantine a torn tail.
 
 use super::Context;
-use crate::record::inflight::check_dispatch;
-use crate::record::log::{LocusReader, Log};
+use crate::record::log::Log;
 use crate::record::{
     AgentId, Control, Fold as _, Mail, Model, RECORD, Record, Refusal, Replay, Schedules,
 };
@@ -94,12 +93,6 @@ pub fn resume(sessions: &OwnDir, id: AgentId) -> io::Result<(Context, (Mail, Sch
         let record = record?;
         replay.step(&record).map_err(refused)?;
         Context::step(&mut context, record).map_err(refused)?;
-    }
-    if let Some(dispatch) = context.in_flight() {
-        let line = LocusReader::new(session.open(RECORD)?)
-            .line_at(dispatch)
-            .map_err(|cause| io::Error::new(io::ErrorKind::InvalidData, cause.describe()))?;
-        check_dispatch(dispatch, Some(&line))?;
     }
     quarantine_tail(&session)?;
     Ok((context, replay.finish()))

@@ -11,7 +11,7 @@
 use super::context::{
     Context, ContextStepFailure, Eviction, ItemKind, Linked, Span, checked_call_ids,
 };
-use super::inflight::{UNRUN_TOOL_CALL, check_dispatch, in_flight_answer};
+use super::inflight::{UNRUN_TOOL_CALL, in_flight_answer};
 use super::{
     AgentId, BlockId, Commit, Control, Cursor, Display, EditAuthority, Folds, Forensic, Locus,
     Mail, Model, NonEmpty, Post, QuiesceReason, RECORD, Record, Recorded, Role, Schedules,
@@ -575,7 +575,7 @@ impl AgentLog {
         cmd: String,
         intent: String,
     ) -> Result<(), Uncommitted> {
-        self.undispatched_call(&id, ContextOperation::DispatchCall)?;
+        self.expect_call(&id, ContextOperation::DispatchCall, false)?;
         drop(self.record_line(NonEmpty {
             first: Transcript::ToolDispatched { id }.into(),
             rest: vec![Display::ToolCall {
@@ -594,12 +594,11 @@ impl AgentLog {
         result: ToolResult,
         failed: bool,
     ) -> Result<(), Uncommitted> {
-        let operation = ContextOperation::CompleteCall;
+        self.expect_call(&result.id, ContextOperation::CompleteCall, true)?;
         let dispatch = self
             .context
             .in_flight()
-            .ok_or_else(|| Uncommitted::Refused(self.context.mutation_failure(operation)))?;
-        self.next_call(&result.id, operation)?;
+            .expect("a dispatched call is in flight");
         self.record_line(completion(dispatch, result, failed))
             .map(drop)
             .map_err(Uncommitted::from)
@@ -615,7 +614,7 @@ impl AgentLog {
             matches!(shown, Record::Display(_) | Record::Forensic(_)),
             "a call's display must be Display or Forensic"
         );
-        self.undispatched_call(&result.id, ContextOperation::AnswerCall)?;
+        self.expect_call(&result.id, ContextOperation::AnswerCall, false)?;
         self.record_line(NonEmpty {
             first: shown,
             rest: vec![Transcript::ToolResult(result).into()],
@@ -651,9 +650,7 @@ impl AgentLog {
         }
         let (engine, marker) = match reason {
             QuiesceReason::Cancelled => (None, Some(Forensic::Cancelled.into())),
-            QuiesceReason::Replied
-                if self.context.is_awaiting_assistant() || !self.context.is_ready() =>
-            {
+            QuiesceReason::Replied if self.context.is_mid_turn() => {
                 let reply = Transcript::AssistantMessage {
                     turn: self.context.next_id(),
                     message: ChatMessage::assistant(
@@ -733,33 +730,31 @@ impl AgentLog {
 
     // ── Internal helpers ──────────────────────────────────────────────────
 
-    fn next_call(&self, id: &str, operation: ContextOperation) -> Result<(), Uncommitted> {
+    /// Refuse unless `id` is the next call to answer and its dispatch is
+    /// recorded exactly when `dispatched`.
+    fn expect_call(
+        &self,
+        id: &str,
+        operation: ContextOperation,
+        dispatched: bool,
+    ) -> Result<(), Uncommitted> {
+        let refused = |failure| Err(Uncommitted::Refused(failure));
+        if self.context.in_flight().is_some() != dispatched {
+            return refused(self.context.mutation_failure(operation));
+        }
         match self.context.pending_calls().next() {
             Some(next) if next == id => Ok(()),
-            Some(next) => Err(Uncommitted::Refused(ContextFailure::NotNextCall {
+            Some(next) => refused(ContextFailure::NotNextCall {
                 next: next.into(),
                 got: id.into(),
-            })),
-            None => Err(Uncommitted::Refused(
-                self.context.mutation_failure(operation),
-            )),
+            }),
+            None => refused(self.context.mutation_failure(operation)),
         }
-    }
-
-    fn undispatched_call(&self, id: &str, operation: ContextOperation) -> Result<(), Uncommitted> {
-        if self.context.in_flight().is_some() {
-            return Err(Uncommitted::Refused(
-                self.context.mutation_failure(operation),
-            ));
-        }
-        self.next_call(id, operation)
     }
 
     fn interrupted_answer(&self, dispatch: &Locus, restarted: bool) -> Result<String, Unavailable> {
         let read = || {
-            let (_, _, mut commits) = self.seam.reader().since(Some(Cursor::before(dispatch)))?;
-            let line = commits.next().transpose()?;
-            check_dispatch(dispatch, line.as_ref())?;
+            let (_, _, commits) = self.seam.reader().since(Some(Cursor::before(dispatch)))?;
             in_flight_answer(commits, restarted)
         };
         read().map_err(|error| self.seam.fail(error))
@@ -835,16 +830,14 @@ impl AgentLog {
             at_unix_ms: crate::app::now_unix_ms(),
             grants: grants.clone(),
         };
-        let mut tail = Vec::new();
-        if let Some(Inherited { turns, evictions }) = inherited {
-            tail.push(Transcript::Inherited { turns, evictions }.into());
-        }
-        tail.push(
-            Transcript::System {
+        let tail = inherited
+            .map(|Inherited { turns, evictions }| Transcript::Inherited { turns, evictions }.into())
+            .into_iter()
+            .chain([Transcript::System {
                 text: system.into(),
             }
-            .into(),
-        );
+            .into()])
+            .collect();
         let (folds, commit) = self
             .seam
             .begin(started, Vec::new(), tail)

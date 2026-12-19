@@ -1,13 +1,13 @@
 //! The pins family of the enquiries.
 
 use crate::card::{Card, encode_card};
-use crate::record::{Forensic, NonEmpty, Transient};
+use crate::record::{Forensic, Transient};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::shell::runtime::no_enquiry_handler;
 
-use super::{AgentEnquiries, Call, EnquiryAction, recording};
+use super::{AgentEnquiries, EnquiryAction};
 
 impl AgentEnquiries {
     pub(super) fn apply_pin(&self, key: String, card: Option<Card>) -> Result<FOValue, Error> {
@@ -18,16 +18,14 @@ impl AgentEnquiries {
             (EnquiryAction::Unpin, Forensic::Unpin { key: key.clone() })
         };
         let subject = Some(key.as_str());
-        let row = Call::row(act, subject, String::new(), false, act.done(subject));
-        drop(
-            body.log
-                .record_line(NonEmpty {
-                    first: effect.into(),
-                    rest: row.into(),
-                })
-                .map_err(|why| recording(&why))?,
-        );
-        self.call.stood(act, subject);
+        self.call.stand(
+            &mut body.log,
+            Some(effect.into()),
+            act,
+            subject,
+            String::new(),
+            act.done(subject),
+        )?;
         let transient = if let Some(card) = card {
             body.pins.insert(key.clone(), card.clone());
             Transient::Pin { key, card }

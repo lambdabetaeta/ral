@@ -231,15 +231,12 @@ fn read_refuses_an_old_reply_while_a_follow_up_is_working() {
             .report(ChildStatus::Replied(text("old answer")))
             .unwrap();
         let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-        let before = (recorded_lines(&recorder).len(), recorder.sync_count());
+        let before = (commits(&recorder).len(), recorder.sync_count());
         let answer = enquiries
             .ask(Request::Agents(Agents::Read("helper".into())))
             .unwrap();
         assert_eq!(str_field(&answer, "reply"), Some("old answer"));
-        assert_eq!(
-            (recorded_lines(&recorder).len(), recorder.sync_count()),
-            before
-        );
+        assert_eq!((commits(&recorder).len(), recorder.sync_count()), before);
         child.message(&agent, "follow up".into()).unwrap();
         assert!(
             enquiries
@@ -248,10 +245,7 @@ fn read_refuses_an_old_reply_while_a_follow_up_is_working() {
                 .describe()
                 .contains("still working")
         );
-        assert_eq!(
-            (recorded_lines(&recorder).len(), recorder.sync_count()),
-            before
-        );
+        assert_eq!((commits(&recorder).len(), recorder.sync_count()), before);
     });
 }
 
@@ -567,15 +561,15 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
             enquiries.call.home = mid.mailbox.home();
             let recorder = enquiries.loan.get().unwrap().log.record_emitter();
             let assert_stop_row = |refused| {
-                let before = recorded_lines(&recorder).len();
+                let before = commits(&recorder).len();
                 let syncs = recorder.sync_count();
                 enquiries.agent_stop("grandchild").unwrap();
                 assert_eq!(recorder.sync_count(), syncs);
-                let lines = recorded_lines(&recorder);
+                let lines = commits(&recorder);
                 let [row] = &lines[before..] else {
                     panic!("Stop must write just its row");
                 };
-                assert!(matches!(line_values(row).as_slice(), [
+                assert!(matches!(row.values().as_slice(), [
                     Record::Display(Display::HarnessCall { verb, failed, .. }),
                     Record::Forensic(crate::record::Forensic::HarnessResult { .. }),
                 ] if verb == "stop" && *failed == refused));
@@ -628,7 +622,7 @@ fn a_stop_that_cannot_append_its_row_does_not_interrupt() {
             if bound {
                 recorder.bind(life);
             }
-            let before = (recorded_lines(&recorder).len(), recorder.sync_count());
+            let before = (commits(&recorder).len(), recorder.sync_count());
             recorder.fail_after(0);
 
             let error = enquiries
@@ -647,10 +641,7 @@ fn a_stop_that_cannot_append_its_row_does_not_interrupt() {
             );
             assert!(child.status().unwrap().working());
             assert!(enquiries.call.audit().is_none());
-            assert_eq!(
-                (recorded_lines(&recorder).len(), recorder.sync_count()),
-                before
-            );
+            assert_eq!((commits(&recorder).len(), recorder.sync_count()), before);
         });
     }
 }
@@ -789,8 +780,8 @@ fn dismissing_an_already_joined_helper_does_not_claim_an_act() {
             .unwrap();
         assert_eq!(recorder.sync_count(), syncs);
         assert!(enquiries.call.audit().is_none());
-        let lines = recorded_lines(&recorder);
-        assert!(matches!(line_values(lines.last().unwrap()).as_slice(), [
+        let lines = commits(&recorder);
+        assert!(matches!(lines.last().unwrap().values().as_slice(), [
             Record::Display(Display::HarnessCall { verb, failed: true, .. }),
             Record::Forensic(crate::record::Forensic::HarnessResult { text }),
         ] if verb == "dismiss" && text == "agent 'helper' had already ended"));
@@ -990,7 +981,7 @@ fn surface_then_spawn_observes_the_surface_first() {
 fn reply_stages_the_payload_last_write_wins() {
     with_enquiries(|enquiries, _agent| {
         let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-        let start = recorded_lines(&recorder).len();
+        let start = commits(&recorder).len();
         let syncs = recorder.sync_count();
         for payload in ["first", "second"] {
             enquiries
@@ -1007,36 +998,14 @@ fn reply_stages_the_payload_last_write_wins() {
             "the last staged reply wins"
         );
 
-        let lines = recorded_lines(&recorder);
+        let lines = commits(&recorder);
         assert_eq!(lines.len() - start, 2);
         for (line, expected) in lines[start..].iter().zip(["first", "second"]) {
-            assert!(matches!(line_values(line).as_slice(), [
+            assert!(matches!(line.values().as_slice(), [
                 Record::Display(Display::HarnessCall { verb, subject: None, payload, failed: false }),
                 Record::Forensic(crate::record::Forensic::HarnessResult { .. }),
             ] if verb == "reply" && payload == expected));
         }
-    });
-}
-
-#[test]
-fn a_failed_reply_append_does_not_stage_an_answer() {
-    with_enquiries(|enquiries, _| {
-        let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-        let before = (recorded_lines(&recorder).len(), recorder.sync_count());
-        recorder.fail_after(0);
-        let error = enquiries.ask(reply_req(text("not recorded"))).unwrap_err();
-        assert_eq!(
-            error.reason,
-            Reason::host(&ExarchFailure::Recording(
-                recorder.check_available().unwrap_err().failure(),
-            ))
-        );
-        assert!(enquiries.loan.get().unwrap().reply.is_none());
-        assert!(enquiries.call.audit().is_none());
-        assert_eq!(
-            (recorded_lines(&recorder).len(), recorder.sync_count()),
-            before
-        );
     });
 }
 

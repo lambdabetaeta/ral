@@ -378,12 +378,7 @@ fn a_self_nudge_continues_one_prompt_inside_one_job() {
             .recv_timeout(remaining)
             .expect("the nudged job settles within five seconds");
         if let crate::bus::Signal::Commit(_, commit) = signal {
-            records.extend(
-                commit
-                    .records()
-                    .iter()
-                    .map(|recorded| recorded.value().clone()),
-            );
+            records.extend(commit.values().into_iter().cloned());
             if records.iter().any(|r| {
                 matches!(
                     r,

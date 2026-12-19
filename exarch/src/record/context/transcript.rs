@@ -7,7 +7,7 @@ use super::state::admissible_prefix;
 use super::table::Item;
 use super::{
     Body, Context, ItemKind, Linked, Location, Pointer, Span, Turn, chat_messages,
-    not_recorded_refusal_turn, resident_messages, turn_identity,
+    not_recorded_refusal_turn, resident_messages,
 };
 use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::tools::{COMMAND, RAL_TOOL};
@@ -245,25 +245,14 @@ pub(super) fn read_seeds(
                 })?;
             let record =
                 || ral_core::text::quote_native(record_name(sessions, at.source).as_os_str());
-            let (id, role) = records
-                .first()
-                .and_then(|first| turn_identity(first.value()))
-                .ok_or_else(|| ContextFailure::MissingInheritedOpener {
+            if records.is_empty() {
+                return Err(ContextFailure::EmptyInheritedPointer {
                     turn: row.id.into(),
                     source: at.source.get().into(),
                     record: record(),
-                })?;
-            if (id, role) != (row.id, row.role) {
-                return Err(ContextFailure::MismatchedInheritedOpener {
-                    turn: row.id.into(),
-                    source: at.source.get().into(),
-                    record: record(),
-                    expected_role: row.role.as_str().into(),
-                    found_turn: id.into(),
-                    found_role: role.as_str().into(),
                 });
             }
-            let end = admissible_prefix(&records).map_err(|recorded| {
+            let end = admissible_prefix(&records, (row.id, row.role)).map_err(|recorded| {
                 let seq = recorded.locus().seq();
                 ContextFailure::InadmissibleInheritedRecord {
                     turn: row.id.into(),

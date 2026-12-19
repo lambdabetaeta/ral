@@ -1,14 +1,6 @@
 //! The context and transcript families.
 
 use super::*;
-use crate::record::Span;
-
-fn context_evict_request(from: u64, to: u64, note: &str) -> Request {
-    Request::Context(Context::Evict(Evict {
-        span: Span::new(from, to).expect("a test names a run first turn first"),
-        note: Note(note.to_string()),
-    }))
-}
 
 /// An empty address is well-typed, so a read naming no turn is the shape
 /// the fold refuses rather than one the encoder cannot build.
@@ -352,7 +344,7 @@ fn a_failed_s3_reports_the_sync_failure_without_repeating_or_undoing_eviction() 
             append_prompt_and_answer(&mut body.log, "one", "answer");
             body.log.record_emitter()
         };
-        let start = recorded_lines(&recorder).len();
+        let start = commits(&recorder).len();
         let syncs = recorder.sync_count();
         recorder.before_sync(|| Err(std::io::Error::other("injected S3 failure")));
 
@@ -366,11 +358,11 @@ fn a_failed_s3_reports_the_sync_failure_without_repeating_or_undoing_eviction() 
             ))
         );
         assert_eq!(recorder.sync_count(), syncs + 1);
-        let lines = recorded_lines(&recorder);
+        let lines = commits(&recorder);
         let [line] = &lines[start..] else {
             panic!("S3 failure must leave just the already appended line");
         };
-        assert!(matches!(line_values(line).as_slice(), [
+        assert!(matches!(line.values().as_slice(), [
             Record::Transcript(crate::record::Transcript::Evicted(eviction)),
             Record::Display(Display::HarnessCall { verb, failed: false, .. }),
             Record::Forensic(Forensic::HarnessResult { .. }),
@@ -383,14 +375,6 @@ fn a_failed_s3_reports_the_sync_failure_without_repeating_or_undoing_eviction() 
         );
         assert!(enquiries.call.audit().unwrap().contains("evicted context"));
     });
-}
-
-/// The survey rows an answer carries, in id order.
-fn survey_rows(answer: &FOValue) -> &[FOValue] {
-    answer
-        .field("rows")
-        .and_then(FOValue::as_list)
-        .expect("a context answer carries its survey rows")
 }
 
 /// The eviction keeps a note as one short line for the rest of the session,
@@ -661,7 +645,7 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
         }
         let recorder = enquiries.loan.get().unwrap().log.record_emitter();
         let survey = enquiries.ask(Request::Context(Context::Survey)).unwrap();
-        let before = (recorded_lines(&recorder).len(), recorder.sync_count());
+        let before = (commits(&recorder).len(), recorder.sync_count());
         recorder.fail_after(0);
         let Request::Context(Context::Evict(evict)) = context_evict_request(1, 2, "cannot append")
         else {
@@ -681,10 +665,7 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
             enquiries.ask(Request::Context(Context::Survey)).unwrap(),
             survey
         );
-        assert_eq!(
-            (recorded_lines(&recorder).len(), recorder.sync_count()),
-            before
-        );
+        assert_eq!((commits(&recorder).len(), recorder.sync_count()), before);
         assert!(enquiries.call.audit().is_none());
         let unavailable = enquiries
             .ask(context_evict_request(1, 2, "unavailable"))
@@ -707,21 +688,17 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
 #[test]
 fn context_requests_preserve_no_enquiries_after_the_loan_returns() {
     let enquiries = with_enquiries(|enquiries, _| enquiries);
-    let original = no_enquiry_handler();
+    let original = ral_core::shell::runtime::no_enquiry_handler();
     for request in [
         transcript_read_request(&[]),
         transcript_grep_request("answer", Some(&[])),
         context_evict_request(1, 2, "no enquiries"),
     ] {
         let request = request.encode();
-        for error in [
-            enquiries.dispatch(&request).unwrap_err(),
-            enquiries.handle(&request).unwrap_err(),
-        ] {
-            assert_eq!(error.reason, original.reason);
-            assert_eq!(error.context(), original.context());
-            assert_eq!(error.hints(), original.hints());
-            assert_eq!(error.plain(), original.plain());
-        }
+        let error = enquiries.handle(&request).unwrap_err();
+        assert_eq!(error.reason, original.reason);
+        assert_eq!(error.context(), original.context());
+        assert_eq!(error.hints(), original.hints());
+        assert_eq!(error.plain(), original.plain());
     }
 }

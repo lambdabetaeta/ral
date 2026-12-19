@@ -3,7 +3,7 @@ use crate::agent::TestLaunch;
 use crate::agent::testkit::*;
 use crate::bus::{Input, Next, Rest, Signal, Then, Unit};
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{AgentId, NonEmpty, PostId, RECORD, Record, read_records};
+use crate::record::{AgentId, PostId, RECORD, Record, read_records};
 use ral_core::carrier::{Disconnect, Transport as _};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -391,9 +391,7 @@ fn an_unwinding_helper_publishes_failure_before_its_parent_settles() {
     assert!(
         matches!(&child_report.1, Input::Child { id, status: ChildStatus::Failed(_), .. } if *id == helper.id())
     );
-    assert!(
-        crate::agent::arrival::admit(&parent.body.nursery, &NonEmpty::one(child_report)).is_some()
-    );
+    assert!(crate::agent::arrival::admit(&parent.body.nursery, &child_report.1, &[]).is_some());
     let id = next_join(&mut parent);
     assert_eq!(id, helper.id());
     crate::agent::arrival::join(&mut parent.body, id);
@@ -448,7 +446,7 @@ fn a_poisoned_helper_owner_tears_down_delivers_one_failure_and_lets_the_parent_s
         .is_err()
     );
     let expected = format!(
-        "a thread panicked inside agent {}'s transaction, so its state may no longer match its log; it has ended, and resuming the run rebuilds its state from the log",
+        "session ended because agent {}'s state cell is poisoned; a thread panicked inside the agent's transaction, so its state may no longer match its log; resuming the run rebuilds its state from the log",
         handle.id()
     );
     assert_eq!(

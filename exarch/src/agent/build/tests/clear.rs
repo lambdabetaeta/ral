@@ -10,7 +10,6 @@ use std::time::Instant;
 thread_local! {
     static REFUSE_BOOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BOOTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    static BOOT_ROOTS: std::cell::RefCell<Vec<SessionScope>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 static ENGINE_DEFINITIONS: [EngineDefinition; 1] = [EngineDefinition {
     tag: crate::shell_eval::builtins::ENGINE_TAG,
@@ -28,9 +27,7 @@ static ENGINE_DEFINITIONS: [EngineDefinition; 1] = [EngineDefinition {
                 )),
             )));
         }
-        let ceiling = crate::boot::boot_engine(session, shell)?;
-        BOOT_ROOTS.with_borrow_mut(|roots| roots.push(shell.cancel_handle()));
-        Ok(ceiling)
+        crate::boot::boot_engine(session, shell)
     },
     resolve_profile: crate::policy::resolve_profile,
 }];
@@ -99,7 +96,7 @@ fn clear_dismisses_and_joins_helpers_drops_reports_and_keeps_human_and_peer_inpu
 fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
     use crate::bus::Signal;
     use crate::card::testkit::card_value;
-    use crate::record::{Control, Display, PostId, Recorded};
+    use crate::record::{Control, Display, PostId};
     use ral_core::carrier::Disconnect;
 
     #[derive(Debug)]
@@ -133,7 +130,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         let Signal::Commit(_, delivery) = rx.try_recv().unwrap() else {
             panic!("a current worker delivers one line");
         };
-        let line: Vec<_> = delivery.records().iter().map(Recorded::value).collect();
+        let line = delivery.values();
         assert!(matches!(
             line.as_slice(),
             [
@@ -178,7 +175,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         let Signal::Commit(_, cut) = rx.try_recv().unwrap() else {
             panic!("{fence:?} commits its fence before syncing");
         };
-        let line: Vec<_> = cut.records().iter().map(Recorded::value).collect();
+        let line = cut.values();
         let [Record::Control(Control::Withdrawn { posts }), transition] = line.as_slice() else {
             panic!("{fence:?} withdraws the surface on its fence line: {line:?}");
         };
@@ -196,7 +193,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         let Signal::Commit(_, fresh) = rx.try_recv().unwrap() else {
             panic!("the next generation can deliver as soon as the fence commits");
         };
-        let line: Vec<_> = fresh.records().iter().map(Recorded::value).collect();
+        let line = fresh.values();
         assert!(matches!(
             line.as_slice(),
             [
@@ -398,42 +395,32 @@ fn a_clear_after_the_record_fails_keeps_state_without_joining_the_helper() {
             .is_err()
     );
     assert_ne!(seeded.agent.clear().unwrap_err(), "");
-    assert_eq!(BOOTS.get(), seeded.boots);
+    assert_eq!(BOOTS.get(), seeded.boots, "nothing was prepared");
     seeded.assert_state_kept();
     assert!(!seeded.helper.is_live());
     assert!(seeded.agent.body.nursery.named("helper").is_some());
 }
 
 #[test]
-fn failed_clear_commit_keeps_the_outgoing_engine_and_ends_the_life() {
-    let mut agent = Agent::for_test_with(TestLaunch {
-        definitions: &ENGINE_DEFINITIONS,
-        ..TestLaunch::new("system")
-    })
-    .unwrap();
-    let outgoing = identity(&agent);
-    let boots = BOOTS.get();
-    let address = agent.mailbox.address();
-    address.post_surface(agent.generation(), None, Vec::new());
+fn a_failed_clear_commit_keeps_the_outgoing_engine_and_ends_the_life() {
+    let mut seeded = seeded(false);
+    let address = seeded.agent.mailbox.address();
+    address.post_surface(seeded.agent.generation(), None, Vec::new());
     let queued = address.queued_posts();
-    assert_eq!(queued.len(), 1);
-    agent.recorder().fail_after(1);
-    assert!(agent.clear().is_err());
-    assert_eq!(BOOTS.get(), boots + 1, "a prepared engine was booted");
-    BOOT_ROOTS.with_borrow(|roots| {
-        assert!(
-            !roots[roots.len() - 2].is_cancelled(),
-            "the outgoing engine is still owned"
-        );
-    });
-    assert!(!agent.handle().is_live());
-    assert!(Arc::ptr_eq(&outgoing, &identity(&agent)));
-    assert_eq!(agent.generation(), 0);
+    seeded.agent.recorder().fail_after(1);
+    assert!(seeded.agent.clear().is_err());
+    assert_eq!(
+        BOOTS.get() - seeded.boots,
+        1,
+        "a prepared engine was booted"
+    );
+    seeded.assert_state_kept();
+    assert_eq!(seeded.agent.generation(), 0);
+    assert!(!seeded.agent.handle().is_live());
     assert_eq!(address.queued_posts(), queued);
-    assert_eq!(outgoing.session_ended().unwrap(), None);
-    assert_eq!(agent.teardown().failures, [] as [String; 0]);
-    assert_eq!(outgoing.session_ended().unwrap(), Some(143));
-    assert_eq!(agent.teardown().failures, [] as [String; 0]);
+    assert_eq!(seeded.agent.teardown().failures, [] as [String; 0]);
+    assert_eq!(seeded.outgoing.session_ended().unwrap(), Some(143));
+    assert_eq!(seeded.agent.teardown().failures, [] as [String; 0]);
 }
 
 #[test]
@@ -464,16 +451,7 @@ fn a_ring_answered_after_clear_posts_no_wakeup() {
     );
     agent.body.schedules.ring("old", &agent.mailbox.address());
     agent.clear().unwrap();
-    let commits = |agent: &Agent| {
-        let (_, _, commits) = agent
-            .body
-            .log
-            .record_emitter()
-            .reader()
-            .since(None)
-            .unwrap();
-        commits.map(Result::unwrap).count()
-    };
+    let commits = |agent: &Agent| crate::record::commits(&agent.body.log.record_emitter()).len();
     let before = commits(&agent);
     agent.fire_schedules().unwrap();
     assert!(agent.mailbox.drain().front().is_none());
@@ -545,7 +523,6 @@ fn rewind_validates_the_anchor_and_rearms_nudge_edges() {
         handle
             .command(Command::Rewrite(Rewrite::Rewind(anchor)))
             .unwrap();
-        let recorder = agent.recorder();
         let Next::Hand(mut hand) = agent.mailbox.next(Rest { pending: false }) else {
             panic!("the owner takes the rewind command");
         };
@@ -556,7 +533,6 @@ fn rewind_validates_the_anchor_and_rearms_nudge_edges() {
                 &agent.state,
                 &agent.fleet,
                 &handle,
-                &recorder,
                 &emit,
             )
             .unwrap()

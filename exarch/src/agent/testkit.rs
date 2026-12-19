@@ -563,7 +563,7 @@ fn take_single(mailbox: &mut AgentMailbox, rest: Rest, then: Then) -> Option<(In
     Some((single_input(unit), exchange))
 }
 
-pub(super) fn single_input(unit: Unit) -> Input {
+pub(crate) fn single_input(unit: Unit) -> Input {
     let Unit::Input(NonEmpty {
         first: (_, input),
         rest,
@@ -573,6 +573,18 @@ pub(super) fn single_input(unit: Unit) -> Input {
     };
     assert!(rest.is_empty(), "expected a single input, not a human run");
     input
+}
+
+/// Take the one queued input of `mailbox` without opening a job, and assert
+/// nothing else is queued.
+pub(crate) fn drain_one(mailbox: &mut AgentMailbox) -> Input {
+    let mut hand = mailbox.drain();
+    let (_, unit) = hand
+        .take(Then::Nothing, vec![])
+        .expect("fixture take-up records")
+        .expect("one queued input");
+    assert!(hand.front().is_none(), "expected no further items");
+    single_input(unit)
 }
 
 /// Take up the parent's opening task without opening a job.

@@ -418,15 +418,14 @@ impl Cell {
 
     fn lend_post(&mut self, index: usize) -> (PostId, Queued) {
         let slot = &mut self.queue[index];
-        let Item::Posted(id, queued) = slot else {
-            unreachable!("only a posted slot can be lent");
-        };
-        let id = *id;
-        let source = queued.source();
-        let Item::Posted(_, queued) = std::mem::replace(slot, Item::Lent(id, source)) else {
-            unreachable!();
-        };
-        (id, queued)
+        let (id, source) = (
+            slot.post().expect("a join is not lent as a post"),
+            slot.source(),
+        );
+        match std::mem::replace(slot, Item::Lent(id, source)) {
+            Item::Posted(_, queued) => (id, queued),
+            Item::Join(_) | Item::Lent(..) => unreachable!("only a posted slot can be lent"),
+        }
     }
 }
 
@@ -454,19 +453,19 @@ fn runs<T>(parts: impl Iterator<Item = Part<T>>) -> impl Iterator<Item = Group<T
             Part::Post(item) | Part::Aside(item) => return Some(Group::One(item)),
         };
         let mut rest = Vec::new();
-        while matches!(
-            parts.peek(),
-            Some(
+        while let Some(part) = parts.next_if(|part| {
+            matches!(
+                part,
                 Part::Human {
                     prefaced: false,
                     ..
                 } | Part::Aside(_)
             )
-        ) {
-            match parts.next().expect("peeked a part") {
+        }) {
+            match part {
                 Part::Human { item, .. } => rest.push(item),
                 Part::Aside(item) => asides.push_back(item),
-                Part::Post(_) => unreachable!(),
+                Part::Post(_) => unreachable!("only humans and asides continue a run"),
             }
         }
         Some(Group::Run(NonEmpty { first, rest }))
@@ -494,14 +493,14 @@ fn pending(mail: &Mail) -> impl Iterator<Item = Group<(PostId, &Post)>> {
 }
 
 impl Item {
-    fn part(&self, item: usize) -> Part<usize> {
+    fn part(&self, index: usize) -> Part<usize> {
         match self {
             Self::Posted(_, Queued::Input(Input::Human { preface, .. })) => Part::Human {
-                item,
+                item: index,
                 prefaced: preface.is_some(),
             },
-            Self::Posted(..) => Part::Post(item),
-            Self::Join(_) => Part::Aside(item),
+            Self::Posted(..) => Part::Post(index),
+            Self::Join(_) => Part::Aside(index),
             Self::Lent(..) => unreachable!("the owner holds no hand when lending"),
         }
     }
@@ -612,6 +611,11 @@ impl Txn<'_> {
         Ok(commit)
     }
 
+    fn append_line(&mut self, line: NonEmpty<Control>) -> Result<(), Unavailable> {
+        drop(self.commit(line, Vec::new())?);
+        Ok(())
+    }
+
     fn retire_schedules(&self) -> Vec<Control> {
         self.schedules()
             .iter()
@@ -644,16 +648,13 @@ impl Txn<'_> {
             rest.push(Control::Withdrawn { posts });
         }
         if let Err(failure) = self
-            .commit(
-                NonEmpty {
-                    first: Control::Status {
-                        status: status.clone(),
-                    },
-                    rest,
+            .append_line(NonEmpty {
+                first: Control::Status {
+                    status: status.clone(),
                 },
-                Vec::new(),
-            )
-            .and_then(|_| self.shared.journal.sync())
+                rest,
+            })
+            .and_then(|()| self.shared.journal.sync())
         {
             if owed {
                 self.shared.report_failure(notice(ChildStatus::Failed(
@@ -716,7 +717,7 @@ impl Txn<'_> {
                 Vec::new(),
             )?;
         } else {
-            drop(self.commit(NonEmpty::one(change), Vec::new())?);
+            self.append_line(NonEmpty::one(change))?;
         }
         Ok(true)
     }
@@ -729,13 +730,10 @@ impl Txn<'_> {
         if !self.model().narrows(model, limit) {
             return Ok(false);
         }
-        drop(self.commit(
-            NonEmpty::one(Control::WindowNarrowed {
-                model: model.to_string(),
-                context_window: limit,
-            }),
-            Vec::new(),
-        )?);
+        self.append_line(NonEmpty::one(Control::WindowNarrowed {
+            model: model.to_string(),
+            context_window: limit,
+        }))?;
         Ok(true)
     }
 
@@ -751,7 +749,7 @@ impl Txn<'_> {
             .into_iter()
             .chain(self.retire_schedules());
         if let Some(line) = NonEmpty::collect(line) {
-            drop(self.commit(line, Vec::new())?);
+            self.append_line(line)?;
         }
         self.cell
             .queue
@@ -768,7 +766,7 @@ impl Txn<'_> {
             .collect();
         let texts = runs.iter().map(joined).collect();
         if let Some(posts) = NonEmpty::collect(runs.iter().flatten().map(|(id, _)| *id)) {
-            drop(self.commit(NonEmpty::one(Control::Withdrawn { posts }), Vec::new())?);
+            self.append_line(NonEmpty::one(Control::Withdrawn { posts }))?;
         }
         Ok(texts)
     }
@@ -799,22 +797,17 @@ impl Txn<'_> {
 }
 
 impl Unit {
-    fn posts(&self) -> impl Iterator<Item = PostId> {
-        let (first, rest) = match self {
-            Self::Input(inputs) => (Some(inputs.first.0), inputs.rest.as_slice()),
-            Self::Command(id, _) => (Some(*id), &[][..]),
-            Self::Join(_) => (None, &[][..]),
+    /// A lent unit's posts, which leave the mail together; none once it no longer holds them.
+    fn lent_posts(&self, mail: &Mail) -> Option<NonEmpty<PostId>> {
+        let posts = match self {
+            Self::Input(inputs) => NonEmpty {
+                first: inputs.first.0,
+                rest: inputs.rest.iter().map(|(id, _)| *id).collect(),
+            },
+            Self::Command(id, _) => NonEmpty::one(*id),
+            Self::Join(_) => return None,
         };
-        first.into_iter().chain(rest.iter().map(|(id, _)| *id))
-    }
-
-    fn still_lent(&self, mail: &Mail) -> bool {
-        // While this unit is lent, its posts can only leave together.
-        let mut posts = self.posts();
-        let first = posts.next().expect("only a posted unit can be taken");
-        let pending = mail.post(first).is_some();
-        debug_assert!(self.posts().all(|id| mail.post(id).is_some() == pending));
-        pending
+        mail.post(posts.first).is_some().then_some(posts)
     }
 }
 
@@ -833,11 +826,10 @@ impl Hand<'_> {
             let Some(unit) = units.front() else {
                 return Ok(None);
             };
-            if !unit.still_lent(txn.mail()) {
+            let Some(posts) = unit.lent_posts(txn.mail()) else {
                 drop(units.pop_front());
                 return Ok(None);
-            }
-            let posts = NonEmpty::collect(unit.posts()).expect("a posted unit has posts");
+            };
             let taken = Control::Taken { posts };
             let job = matches!(then, Then::Job);
             let opens = job && txn.mail().job().is_none();
@@ -882,8 +874,8 @@ impl Hand<'_> {
             let mut posts = Vec::new();
             let mut tail = Vec::new();
             for (unit, records) in units.iter().zip(prepared) {
-                if unit.still_lent(txn.mail()) {
-                    posts.extend(unit.posts());
+                if let Some(unit_posts) = unit.lent_posts(txn.mail()) {
+                    posts.extend(unit_posts);
                     tail.extend(records);
                 }
             }
@@ -943,13 +935,11 @@ impl Hand<'_> {
                 Unit::Join(_) => {}
             }
         }
-        if !payloads.is_empty() {
-            for slot in &mut cell.queue {
-                if let Item::Lent(id, _) = slot
-                    && let Some(payload) = payloads.remove(id)
-                {
-                    *slot = Item::Posted(*id, payload);
-                }
+        for slot in &mut cell.queue {
+            if let Item::Lent(id, _) = slot
+                && let Some(payload) = payloads.remove(id)
+            {
+                *slot = Item::Posted(*id, payload);
             }
         }
         if cell.mail.job().is_none() {
@@ -1118,10 +1108,7 @@ impl AgentMailbox {
                 (Some(job), _) if !held && !rest.pending && !txn.cell.schedules_pending() => {
                     let stopped = txn.cell.stopped;
                     if txn
-                        .commit(
-                            NonEmpty::one(Control::JobSettled { job, stopped }),
-                            Vec::new(),
-                        )
+                        .append_line(NonEmpty::one(Control::JobSettled { job, stopped }))
                         .is_err()
                     {
                         return Next::Ended;
@@ -1193,10 +1180,6 @@ impl AgentMailbox {
             if !txn.is_live() {
                 return Ok(None);
             }
-            let generation = txn
-                .generation()
-                .checked_add(1)
-                .expect("engine generation overflow");
             let surfaces = NonEmpty::collect(txn.cell.queue.iter().filter_map(|slot| match slot {
                 Item::Posted(id, Queued::Input(Input::Surface { .. })) => Some(*id),
                 _ => None,
@@ -1208,8 +1191,8 @@ impl AgentMailbox {
                 )?,
                 None => txn.shared.journal.commit(tail)?,
             };
-            txn.cell.generation = generation;
-            Ok(Some((commit, generation)))
+            txn.cell.generation += 1;
+            Ok(Some((commit, txn.cell.generation)))
         })
     }
 
@@ -1248,6 +1231,7 @@ impl Drop for AgentMailbox {
         let mut cell = self.shared.cell.lock_ignore_poison();
         cell.activity = None;
         cell.rebind = None;
+        cell.queue.clear();
     }
 }
 

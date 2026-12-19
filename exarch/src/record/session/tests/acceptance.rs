@@ -74,7 +74,7 @@ fn live_folds_match_disk_at_input_steering_and_command_cuts() {
     let emitter = log.record_emitter();
     let reader = emitter.reader();
     // Catch up the opening, then drive the live view only from publications.
-    let [opening]: [_; 1] = commits(&log).try_into().unwrap();
+    let [opening]: [_; 1] = commits(&log.record_emitter()).try_into().unwrap();
     let mut blocks = Blocks::default();
     for record in opening.records() {
         drop(blocks.step(record));
@@ -171,11 +171,9 @@ fn live_folds_match_disk_at_input_steering_and_command_cuts() {
         .unwrap()
         .unwrap();
     drop(hand);
-    assert!(
-        matches!(cut.records().iter().map(Recorded::value).collect::<Vec<_>>().as_slice(),
+    assert!(matches!(cut.values().as_slice(),
         [Record::Control(Control::JobOpened), Record::Control(Control::Taken { posts }), Record::Transcript(Transcript::UserPrompt { .. })]
-        if posts == &NonEmpty::one(input))
-    );
+        if posts == &NonEmpty::one(input)));
     advance_and_check(&mut log, &cut);
 
     log.append_assistant(assistant_with_tool("call"), None)
@@ -205,11 +203,9 @@ fn live_folds_match_disk_at_input_steering_and_command_cuts() {
         })
         .unwrap()
         .unwrap();
-    assert!(
-        matches!(cut.records().iter().map(Recorded::value).collect::<Vec<_>>().as_slice(),
+    assert!(matches!(cut.values().as_slice(),
         [Record::Control(Control::Taken { posts }), Record::Transcript(Transcript::Steering { .. })]
-        if posts == &NonEmpty::one(steering))
-    );
+        if posts == &NonEmpty::one(steering)));
     advance_and_check(&mut log, &cut);
 
     let rows = log.context().context_survey().rows;
@@ -217,11 +213,9 @@ fn live_folds_match_disk_at_input_steering_and_command_cuts() {
         .take(Then::Nothing, vec![Display::Context { rows }.into()])
         .unwrap()
         .unwrap();
-    assert!(
-        matches!(cut.records().iter().map(Recorded::value).collect::<Vec<_>>().as_slice(),
+    assert!(matches!(cut.values().as_slice(),
         [Record::Control(Control::Taken { posts }), Record::Display(Display::Context { .. })]
-        if posts == &NonEmpty::one(command))
-    );
+        if posts == &NonEmpty::one(command)));
     advance_and_check(&mut log, &cut);
     drop((hand, exchange));
 }
@@ -375,7 +369,7 @@ fn reopen_reconciles_one_line_and_its_cell_equals_the_reopened_file() {
         })
         .unwrap();
     let rows = log.context().transcript_index();
-    let before = commits(&log).len();
+    let before = commits(&log.record_emitter()).len();
     drop((timers, mailbox, log));
 
     let (log, mail, schedules, model) =
@@ -392,17 +386,13 @@ fn reopen_reconciles_one_line_and_its_cell_equals_the_reopened_file() {
         })
         .unwrap();
     assert_eq!(log.context().transcript_index(), rows);
-    let lines = commits(&log);
+    let lines = commits(&log.record_emitter());
     assert_eq!(
         lines.len(),
         before + 2,
         "one resume, then the changed system prompt"
     );
-    let line: Vec<_> = lines[before]
-        .records()
-        .iter()
-        .map(Recorded::value)
-        .collect();
+    let line = lines[before].values();
     assert!(matches!(line.as_slice(), [
         Record::Control(Control::SessionResumed { selected: choice, returns: true, at_unix_ms: 42 }),
         Record::Control(Control::Withdrawn { posts }),
@@ -435,7 +425,7 @@ fn reopen_reconciles_one_line_and_its_cell_equals_the_reopened_file() {
         serde_json::to_value(log.context().rendered()).unwrap()
     );
     assert_eq!(
-        commits(&again).len(),
+        commits(&again.record_emitter()).len(),
         lines.len() + 1,
         "an already reconciled reopen adds only its resume"
     );

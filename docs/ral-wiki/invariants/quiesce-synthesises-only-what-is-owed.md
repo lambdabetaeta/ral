@@ -10,8 +10,8 @@
 
 ## Where
 
-- `AgentLog::quiesce` (`exarch/src/record/session.rs`) uses `Context::pending_calls` and `Context::in_flight` to answer the remainder on one line. The writer checks the dispatch line before `in_flight_answer` (`exarch/src/record/inflight.rs`) reads its surviving suffix. A failed or incomplete evidence read latches the writer and appends no repair. The capstone is only for `QuiesceReason::Replied`, when not `ReadyForUser`.
-- Tests: `batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_record` and `a_live_evidence_read_failure_latches_the_writer_without_appending_repair` and `reopen_never_invents_a_verdict_target_for_a_malformed_dispatch_line` (`exarch/src/record/session/tests/dispatch.rs`); `a_reply_keeps_its_capstone_and_stays_visible` (`exarch/src/record/session/tests.rs`).
+- `AgentLog::quiesce` (`exarch/src/record/session.rs`) uses `Context::pending_calls` and `Context::in_flight` to answer the remainder on one line. `in_flight_answer` (`exarch/src/record/inflight.rs`) reads the surviving suffix from the dispatch line, which the fold already admitted. A failed or incomplete evidence read latches the writer and appends no repair. The capstone is only for `QuiesceReason::Replied`, when not `ReadyForUser`.
+- Tests: `batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_record` and `a_live_evidence_read_failure_latches_the_writer_without_appending_repair` (`exarch/src/record/session/tests/dispatch.rs`); `a_reply_keeps_its_capstone_and_stays_visible` (`exarch/src/record/session/tests.rs`).
 
 ## See also
 

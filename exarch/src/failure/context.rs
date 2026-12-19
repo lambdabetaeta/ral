@@ -46,18 +46,10 @@ pub enum ContextFailure {
         record: String,
         cause: RecordReadFailure,
     },
-    MissingInheritedOpener {
+    EmptyInheritedPointer {
         turn: Count,
         source: Count,
         record: String,
-    },
-    MismatchedInheritedOpener {
-        turn: Count,
-        source: Count,
-        record: String,
-        expected_role: String,
-        found_turn: Count,
-        found_role: String,
     },
     InadmissibleInheritedRecord {
         turn: Count,
@@ -86,8 +78,7 @@ variant!(ContextFailure {
     CurrentlyWritten(Count): "currently-written",
     StraddledEviction { requested: "requested", covering: "covering" }: "straddled-eviction",
     ReadBack { turn: "turn", source: "source", record: "record", cause: "cause" }: "read-back",
-    MissingInheritedOpener { turn: "turn", source: "source", record: "record" }: "missing-inherited-opener",
-    MismatchedInheritedOpener { turn: "turn", source: "source", record: "record", expected_role: "expected-role", found_turn: "found-turn", found_role: "found-role" }: "mismatched-inherited-opener",
+    EmptyInheritedPointer { turn: "turn", source: "source", record: "record" }: "empty-inherited-pointer",
     InadmissibleInheritedRecord { turn: "turn", source: "source", record: "record", commit: "commit", index: "index" }: "inadmissible-inherited-record",
     Mutation { operation: "operation", state: "state" }: "mutation",
     SteeringWithoutTurn: "steering-without-turn",
@@ -200,18 +191,12 @@ impl ContextFailure {
                 "turn {turn} could not be read back from {record} (source agent {source}): {}",
                 cause.describe()
             ),
-            Self::MissingInheritedOpener { turn, source, record } => format!(
-                "turn {turn} cannot be inherited from {record} (source agent {source}): its pointer does not begin with a turn opener"
-            ),
-            Self::MismatchedInheritedOpener {
+            Self::EmptyInheritedPointer {
                 turn,
                 source,
                 record,
-                expected_role,
-                found_turn,
-                found_role,
             } => format!(
-                "turn {turn} cannot be inherited from {record} (source agent {source}): expected an opener for {expected_role} turn {turn}, found one for {found_role} turn {found_turn}"
+                "turn {turn} cannot be inherited from {record} (source agent {source}): its pointer names no records, so there is no record to open it"
             ),
             Self::InadmissibleInheritedRecord {
                 turn,
@@ -220,7 +205,7 @@ impl ContextFailure {
                 commit,
                 index,
             } => format!(
-                "turn {turn} cannot be inherited from {record} (source agent {source}): record {index} of commit {commit} is inadmissible in that turn"
+                "turn {turn} cannot be inherited from {record} (source agent {source}): record {index} of commit {commit} is inadmissible in that turn: it must open as turn {turn}, with every later record extending it in log order"
             ),
             Self::Mutation { operation, state } => {
                 let state_text = state.describe();
@@ -308,9 +293,7 @@ impl ContextFailure {
             Self::ReadBack { .. } => vec![
                 "check that the recorded session file is present, readable, and unchanged; was its directory moved, copied or edited?".into(),
             ],
-            Self::MissingInheritedOpener { .. }
-            | Self::MismatchedInheritedOpener { .. }
-            | Self::InadmissibleInheritedRecord { .. } => vec![
+            Self::EmptyInheritedPointer { .. } | Self::InadmissibleInheritedRecord { .. } => vec![
                 "check that the inherited turn points to its original records in log order".into(),
             ],
             Self::EmptySelection

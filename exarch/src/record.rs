@@ -959,8 +959,8 @@ impl Locus {
 pub struct Commit(NonEmpty<Recorded<Record>>);
 
 impl Commit {
-    #[cfg(test)]
-    pub(crate) fn placeholder(number: u64, records: NonEmpty<Record>) -> Self {
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn placeholder(number: u64, records: NonEmpty<Record>) -> Self {
         Self::new(number, 0..0, Sum::of(&[]), 0, records)
     }
 
@@ -1001,6 +1001,11 @@ impl Commit {
     }
     pub fn records(&self) -> &NonEmpty<Recorded<Record>> {
         &self.0
+    }
+    /// The bare records, for tests that match on the line's shape.
+    #[cfg(test)]
+    pub(crate) fn values(&self) -> Vec<&Record> {
+        self.0.iter().map(Recorded::value).collect()
     }
     /// Whether `locus` names this line: its commit, byte range and sum.
     #[must_use]
@@ -1093,13 +1098,13 @@ pub trait Fold {
 }
 
 #[cfg(test)]
-pub(crate) use testkit::{fixture_dir, read_records};
+pub(crate) use testkit::{commits, commits_after, fixture_dir, read_records};
 
 /// What a test of the record needs that touches the host's directories.
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod testkit {
-    use super::{AgentId, Born, Emitter, Record, Recorded, log};
+    use super::{AgentId, Born, Commit, Cursor, Emitter, Record, Recorded, log};
     use ral_core::own::OwnDir;
     use std::path::Path;
 
@@ -1121,6 +1126,21 @@ mod testkit {
                 reader: Emitter::none().reader(),
             }
         }
+    }
+
+    /// Every commit of `emit`.
+    pub(crate) fn commits(emit: &Emitter) -> Vec<Commit> {
+        commits_after(emit, None)
+    }
+
+    /// The commits of `emit` past `after`.
+    pub(crate) fn commits_after(emit: &Emitter, after: Option<Cursor>) -> Vec<Commit> {
+        emit.reader()
+            .since(after)
+            .unwrap()
+            .2
+            .collect::<std::io::Result<_>>()
+            .unwrap()
     }
 
     /// Read the [`Record`]s of the log file at `path` back, past their `Entry`

@@ -1,6 +1,5 @@
-use super::{Commit, Display, Locus, NonEmpty, Record, Transcript};
+use super::{Commit, Display, Record};
 use crate::card::{self, Change};
-use crate::provider::tools::RAL_TOOL;
 use ral_core::fact::WriteOutcome;
 use std::fmt::Write as _;
 use std::io;
@@ -9,37 +8,6 @@ pub(crate) const UNRUN_TOOL_CALL: &str =
     "[EXARCH // No result: the deliberation ended before this call ran.]";
 
 const WITNESS_LIMIT: usize = 40;
-
-/// An interrupted verdict can name only the call on this dispatch's own line.
-pub(super) fn check_dispatch(dispatch: &Locus, line: Option<&Commit>) -> io::Result<()> {
-    let found = line.is_some_and(|line| {
-        let NonEmpty { first, rest } = line.records();
-        let [call] = rest.as_slice() else {
-            return false;
-        };
-        match (first.value(), call.value()) {
-            (
-                Record::Transcript(Transcript::ToolDispatched { .. }),
-                Record::Display(Display::ToolCall {
-                    tool,
-                    summary: Some(_),
-                    ..
-                }),
-            ) => first.locus() == dispatch && tool == RAL_TOOL,
-            _ => false,
-        }
-    });
-    if !found {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "commit {} must contain the recorded dispatch followed by its {RAL_TOOL} tool call",
-                dispatch.seq().commit()
-            ),
-        ));
-    }
-    Ok(())
-}
 
 pub(super) fn in_flight_answer(
     commits: impl Iterator<Item = io::Result<Commit>>,

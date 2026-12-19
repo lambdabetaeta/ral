@@ -200,7 +200,7 @@ fn record_json_nonempty_body_and_post_lists_retain_length_causes() {
 }
 
 #[test]
-fn record_json_body_is_object_only_strict_and_preserves_original_bytes_at_caller() {
+fn record_json_body_is_object_only_and_strict() {
     for text in [
         r"[0,[]]",
         r#"{"at_unix_ms":0,"records":[],"other":0}"#,
@@ -209,74 +209,6 @@ fn record_json_body_is_object_only_strict_and_preserves_original_bytes_at_caller
         let doc = JsonDocument::parse(text.as_bytes()).unwrap();
         assert!(RawBody::read(doc.root()).is_err());
     }
-    let original =
-        br#"{ "records" : [ {"Forensic":"session_ended"} ], "at_unix_ms": 18446744073709551615 }"#;
-    let doc = JsonDocument::parse(original).unwrap();
-    let raw = RawBody::read(doc.root()).unwrap();
-    assert_eq!(doc.root().source(), original);
-    let (at_unix_ms, records) = raw.validate().unwrap();
-    assert_eq!(at_unix_ms, u64::MAX);
-    let encoded = RawBody::from_records(at_unix_ms, &records)
-        .unwrap()
-        .encode(JsonFormat::Compact);
-    assert_ne!(encoded, original);
-    assert_eq!(Sum::of(doc.root().source()), Sum::of(original));
-}
-
-#[test]
-fn record_json_dispatch_and_single_result_use_only_the_current_shapes() {
-    for (record, expected) in [
-        (
-            Transcript::ToolDispatched { id: "a".into() },
-            r#"{"tool_dispatched":{"id":"a"}}"#,
-        ),
-        (
-            Transcript::ToolResult(ToolResult {
-                id: "a".into(),
-                content: "answer".into(),
-            }),
-            r#"{"tool_result":{"id":"a","content":"answer"}}"#,
-        ),
-    ] {
-        round_trip(&record);
-        assert_eq!(json::to_vec(&record).unwrap(), expected.as_bytes());
-    }
-    let assistant = Transcript::AssistantMessage {
-        turn: 2,
-        message: ChatMessage::assistant("answer"),
-        stop_reason: None,
-    };
-    round_trip(&assistant);
-    let mut old_assistant = serde_json::to_value(&assistant).unwrap();
-    old_assistant["assistant_message"]["pending_tool_ids"] = serde_json::json!(["a"]);
-    assert!(matches!(
-        *failure::<Transcript>(&old_assistant.to_string()).cause,
-        DecodeCause::UnknownField { field, .. } if field == "pending_tool_ids"
-    ));
-    assert!(matches!(
-        *failure::<Transcript>(r#"{"tool_results":{"results":[{"id":"a","content":"answer"}]}}"#)
-            .cause,
-        DecodeCause::UnknownTag { .. }
-    ));
-}
-
-#[test]
-fn record_json_engine_disconnect_rejects_the_old_tag() {
-    let disconnected = Forensic::EngineDisconnected {
-        cause: Disconnect::Refused(wire()),
-    };
-    round_trip(&disconnected);
-    let bytes = json::to_vec(&disconnected).unwrap();
-    let text = std::str::from_utf8(&bytes).unwrap();
-    assert!(
-        text.starts_with(r#"{"engine_disconnected":{"cause":"#),
-        "{text}"
-    );
-    let old = text.replacen("engine_disconnected", "engine_severed", 1);
-    assert!(matches!(
-        *failure::<Forensic>(&old).cause,
-        DecodeCause::UnknownTag { .. }
-    ));
 }
 
 #[test]

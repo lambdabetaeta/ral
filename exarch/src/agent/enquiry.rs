@@ -104,7 +104,7 @@ impl Call {
         act: EnquiryAction,
         subject: Option<&str>,
         payload: String,
-        refused: bool,
+        failed: bool,
         text: String,
     ) -> [Record; 2] {
         [
@@ -112,7 +112,7 @@ impl Call {
                 verb: act.verb().to_string(),
                 subject: subject.map(str::to_string),
                 payload,
-                failed: refused,
+                failed,
             }
             .into(),
             Forensic::HarnessResult { text }.into(),
@@ -124,9 +124,52 @@ impl Call {
             .borrow_mut()
             .push((act, subject.map(str::to_string)));
     }
+
+    /// Commit `effect` with the act's row, then count the act as done.
+    fn stand(
+        &self,
+        log: &mut AgentLog,
+        effect: Option<Record>,
+        act: EnquiryAction,
+        subject: Option<&str>,
+        payload: String,
+        text: String,
+    ) -> Result<(), Error> {
+        let [call, result] = Self::row(act, subject, payload, false, text);
+        let line = match effect {
+            Some(effect) => NonEmpty {
+                first: effect,
+                rest: vec![call, result],
+            },
+            None => NonEmpty {
+                first: call,
+                rest: vec![result],
+            },
+        };
+        drop(log.record_line(line).map_err(|why| recording(&why))?);
+        self.stood(act, subject);
+        Ok(())
+    }
+
+    /// Record a refusal's row; the act did not happen.
+    fn decline(
+        log: &mut AgentLog,
+        act: EnquiryAction,
+        subject: Option<&str>,
+        payload: String,
+        text: String,
+    ) -> Result<(), Error> {
+        let [call, result] = Self::row(act, subject, payload, true, text);
+        log.record_line(NonEmpty {
+            first: call,
+            rest: vec![result],
+        })
+        .map(drop)
+        .map_err(|why| recording(&why))
+    }
 }
 
-/// The loan is the only access to owner state; dispatch returns it.
+/// The loan is the only access to owner state; handling returns it.
 pub(crate) struct AgentEnquiries {
     pub(crate) loan: Arc<Loan<Body>>,
     pub(crate) call: Call,
@@ -140,10 +183,6 @@ impl AgentEnquiries {
     /// The decoder's refusal, or the addressed handler's.
     pub(crate) fn handle(&self, req: &FOValue) -> Result<FOValue, Error> {
         drop(self.loan.get().ok_or_else(no_enquiry_handler)?);
-        self.dispatch(req)
-    }
-
-    fn dispatch(&self, req: &FOValue) -> Result<FOValue, Error> {
         match Request::decode(req).map_err(|cause| {
             Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
                 kind: ProtocolData::Request,
@@ -225,21 +264,11 @@ mod context;
 mod pins;
 mod schedules;
 
-fn record_row(log: &mut AgentLog, [first, result]: [Record; 2]) -> Result<(), Unavailable> {
-    log.record_line(NonEmpty {
-        first,
-        rest: vec![result],
-    })
-    .map(drop)
-}
-
 fn refuse(log: &mut AgentLog, act: EnquiryAction, subject: Option<&str>, error: Error) -> Error {
     let text = error.plain();
-    let row = Call::row(act, subject, format!("refused: {text}"), true, text);
-    match record_row(log, row) {
-        Ok(()) => error,
-        Err(why) => recording(&why),
-    }
+    Call::decline(log, act, subject, format!("refused: {text}"), text)
+        .err()
+        .unwrap_or(error)
 }
 
 fn sync_answer(log: &AgentLog) -> Result<(), Error> {

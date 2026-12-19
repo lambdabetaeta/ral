@@ -23,7 +23,7 @@ variant!(RecordingFailure {
 pub enum RecordingStage {
     Append,
     Sync,
-    ReadEvidence,
+    InterruptedCallEvidenceRead,
 }
 label!(RecordingStage);
 
@@ -39,12 +39,9 @@ impl RecordingFailure {
                     Some(path) => format!("record '{}'", path.escape_debug()),
                     None => "recording".into(),
                 };
-                let operation = match stage {
-                    RecordingStage::ReadEvidence => "interrupted-call evidence read",
-                    _ => <&str>::from(*stage),
-                };
                 format!(
-                    "session ended because {subject} {operation} failed: {}",
+                    "session ended because {subject} {} failed: {}",
+                    <&str>::from(*stage),
                     cause.describe()
                 )
             }
@@ -54,11 +51,8 @@ impl RecordingFailure {
         }
     }
 
-    pub(super) fn advice(&self) -> Vec<String> {
+    pub(crate) fn advice(&self) -> Vec<String> {
         match self {
-            Self::Recording { stage: RecordingStage::ReadEvidence, .. } => vec![
-                "no repair was recorded; fix the evidence read failure before resuming".into(),
-            ],
             Self::Recording { .. } => vec![
                 "this session can record nothing more; its record keeps everything before the failure, so the run can be resumed once the cause is fixed".into(),
             ],

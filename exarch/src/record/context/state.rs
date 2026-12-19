@@ -1,7 +1,7 @@
 //! Where the protocol rests and what may follow: the sequencing automaton
 //! [`Context::step`](crate::record::Fold::step) runs, and the readings of it the agent asks for.
 
-use super::{Context, checked_call_ids};
+use super::{Context, Role, checked_call_ids, turn_identity};
 use crate::failure::{ContextFailure, ContextOperation, ContextState};
 use crate::record::{Locus, Recorded, Transcript};
 use genai::chat::ChatRole;
@@ -49,8 +49,13 @@ impl Context {
         self.table
             .turns()
             .last()
-            .filter(|turn| turn.is_resident() && !matches!(self.state, State::ReadyForUser))
+            .filter(|turn| turn.is_resident() && self.is_mid_turn())
             .map(|turn| turn.id)
+    }
+
+    /// Whether a turn is open: a reply or a tool result is still owed.
+    pub(crate) fn is_mid_turn(&self) -> bool {
+        !matches!(self.state, State::ReadyForUser)
     }
 
     pub(crate) fn is_awaiting_assistant(&self) -> bool {
@@ -148,8 +153,10 @@ pub(super) fn transition(state: &State, record: &Recorded<Transcript>) -> Option
             Some(if pending.len() == 1 {
                 State::AwaitingAssistantAfterToolResults
             } else {
+                let mut pending = pending.clone();
+                let _ = pending.pop_front();
                 State::AwaitingToolResults {
-                    pending: pending.iter().skip(1).cloned().collect(),
+                    pending,
                     dispatched: None,
                 }
             })
@@ -185,9 +192,11 @@ pub(super) fn resting(records: &[Recorded<Transcript>]) -> State {
     })
 }
 
-/// The longest prefix of a valid turn that owes no tool result.
+/// The longest prefix of a valid turn that owes no tool result, the turn
+/// being opened by `opener` and its records in strictly increasing log order.
 pub(super) fn admissible_prefix(
     records: &[Recorded<Transcript>],
+    opener: (u64, Role),
 ) -> Result<usize, &Recorded<Transcript>> {
     let mut state = turn_start(records);
     let mut end = 0;
@@ -196,7 +205,9 @@ pub(super) fn admissible_prefix(
         let belongs = match record.value() {
             Transcript::UserPrompt { .. }
             | Transcript::Import { .. }
-            | Transcript::AssistantMessage { .. } => index == 0,
+            | Transcript::AssistantMessage { .. } => {
+                index == 0 && turn_identity(record.value()) == Some(opener)
+            }
             Transcript::Steering { .. } | Transcript::ToolResult(_) => index > 0,
             Transcript::System { .. }
             | Transcript::ToolDispatched { .. }

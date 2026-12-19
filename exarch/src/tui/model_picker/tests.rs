@@ -302,14 +302,7 @@ fn births_and_reopens_do_not_persist_a_next_launch_selection() {
         crate::app::now_unix_ms(),
     )
     .unwrap();
-    let commits: Vec<_> = log
-        .record_emitter()
-        .reader()
-        .since(None)
-        .unwrap()
-        .2
-        .map(Result::unwrap)
-        .collect();
+    let commits = crate::record::commits(&log.record_emitter());
     assert!(commits.iter().any(|commit| commit.records().iter().any(|record| matches!(record.value(), Record::Control(Control::SessionResumed { selected, .. }) if selected.model == "reopened-model"))));
     let reopened = Born {
         reader: log.record_emitter().reader(),

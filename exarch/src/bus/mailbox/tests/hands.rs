@@ -4,16 +4,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[test]
 fn recall_during_steering_preparation_leaves_only_the_peers_line() {
-    let dir = OwnDir::for_test("recall-lent-steering").unwrap();
-    let journal = Recorder::create(&dir).unwrap();
-    let mut mailbox = recorded_mailbox(Admission::Free, journal.clone());
+    let (_dir, journal, mut mailbox) = journaled(Admission::Free, "recall-lent-steering");
     let address = mailbox.address();
     let exchange = start(&mut mailbox);
     address.steer("A".into(), None).unwrap();
     address.post(message("B", false)).unwrap();
     address.steer("C".into(), None).unwrap();
     let [a, b, c]: [_; 3] = address.queued_posts().try_into().unwrap();
-    let before = commits(&journal).count();
+    let before = commits(&journal).len();
     let syncs = journal.sync_count();
 
     let mut hand = mailbox.drain();
@@ -51,17 +49,17 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
     assert_eq!(address.queued_posts(), [] as [PostId; 0]);
     assert_eq!(journal.sync_count() - syncs, 1);
 
-    let lines: Vec<_> = commits(&journal).skip(before).collect();
+    let lines = commits(&journal).split_off(before);
     let [withdrawal, taken] = lines.as_slice() else {
         panic!("expected exactly the recall and steering lines");
     };
     assert!(
-        matches!(values(withdrawal).as_slice(), [Record::Control(Control::Withdrawn { posts })]
+        matches!(withdrawal.values().as_slice(), [Record::Control(Control::Withdrawn { posts })]
         if posts.iter().copied().eq([a, c]))
     );
     assert_eq!(taken.number(), steering.number());
     assert!(
-        matches!(values(taken).as_slice(), [Record::Control(Control::Taken { posts }),
+        matches!(taken.values().as_slice(), [Record::Control(Control::Taken { posts }),
         Record::Transcript(Transcript::Steering { text, voice: Voice::Peer, preface: None })]
         if posts == &NonEmpty::one(b) && text == "B")
     );
@@ -70,15 +68,13 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
 
 #[test]
 fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
-    let dir = OwnDir::for_test("stop-lent-steering").unwrap();
-    let journal = Recorder::create(&dir).unwrap();
-    let mut mailbox = recorded_mailbox(Admission::Free, journal.clone());
+    let (_dir, journal, mut mailbox) = journaled(Admission::Free, "stop-lent-steering");
     let address = mailbox.address();
     let exchange = start(&mut mailbox);
     let job = address.status().unwrap().job.unwrap();
     address.post(message("peer", false)).unwrap();
     let pending = address.queued_posts();
-    let before = commits(&journal).count();
+    let before = commits(&journal).len();
     let syncs = journal.sync_count();
 
     let mut hand = mailbox.drain();
@@ -107,7 +103,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     drop(hand);
     assert_eq!(exchange.cause(), Some(CancelCause::Interrupted));
     assert_eq!(address.queued_posts(), pending);
-    assert_eq!(commits(&journal).count(), before);
+    assert_eq!(commits(&journal).len(), before);
     assert_eq!(journal.sync_count() - syncs, 1, "only Stop syncs");
 
     let (input, resumed) = take(&mut mailbox);
@@ -119,9 +115,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
 #[test]
 fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place() {
     for unwind in [false, true] {
-        let dir = OwnDir::for_test("partial-hand").unwrap();
-        let journal = Recorder::create(&dir).unwrap();
-        let mut mailbox = recorded_mailbox(Admission::Free, journal.clone());
+        let (_dir, journal, mut mailbox) = journaled(Admission::Free, "partial-hand");
         let address = mailbox.address();
         let _exchange = start(&mut mailbox);
         address.steer("taken".into(), None).unwrap();
@@ -132,7 +126,7 @@ fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place(
         address.post(message("keep", false)).unwrap();
         let rewrite = address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
         let [taken, _, withdrawn, kept, _]: [_; 5] = address.queued_posts().try_into().unwrap();
-        let before = commits(&journal).count();
+        let before = commits(&journal).len();
         let syncs = journal.sync_count();
 
         let walked = catch_unwind(AssertUnwindSafe(|| {
@@ -152,16 +146,16 @@ fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place(
         }
         assert_eq!(address.queued_posts(), [command, kept, rewrite]);
         assert_eq!(journal.sync_count() - syncs, 1);
-        let lines: Vec<_> = commits(&journal).skip(before).collect();
+        let lines = commits(&journal).split_off(before);
         let [take, recall] = lines.as_slice() else {
             panic!("dropping the hand must not write another line");
         };
         assert!(
-            matches!(values(take).as_slice(), [Record::Control(Control::Taken { posts })]
+            matches!(take.values().as_slice(), [Record::Control(Control::Taken { posts })]
             if posts == &NonEmpty::one(taken))
         );
         assert!(
-            matches!(values(recall).as_slice(), [Record::Control(Control::Withdrawn { posts })]
+            matches!(recall.values().as_slice(), [Record::Control(Control::Withdrawn { posts })]
             if posts == &NonEmpty::one(withdrawn))
         );
         assert!(matches!(drain(&mut mailbox).as_slice(),

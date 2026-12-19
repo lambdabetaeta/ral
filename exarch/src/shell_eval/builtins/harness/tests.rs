@@ -1,6 +1,6 @@
-use crate::agent::testkit::{close_exchange, ral_call, scripted, set_provider};
+use crate::agent::testkit::{close_exchange, ral_call, scripted, set_provider, single_input};
 use crate::agent::{Agent, Prompt};
-use crate::bus::{Emitter, Input, Then, Unit, channel};
+use crate::bus::{Emitter, Input, Then, channel};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::ChildStatus;
 use ral_core::process::SessionScope;
@@ -39,11 +39,11 @@ fn no_children(session: &Agent) {
 fn take_input(session: &mut Agent) -> Option<Input> {
     let mut hand = session.mailbox.drain();
     hand.front()?;
-    let Some((_, Unit::Input(posts))) = hand.take(Then::Nothing, vec![]).unwrap() else {
-        panic!("expected a posted input");
-    };
-    assert!(posts.rest.is_empty(), "expected a single post");
-    Some(posts.first.1)
+    let (_, unit) = hand
+        .take(Then::Nothing, vec![])
+        .unwrap()
+        .expect("a posted input");
+    Some(single_input(unit))
 }
 
 fn bare_grant_tags() -> impl Iterator<Item = &'static str> {

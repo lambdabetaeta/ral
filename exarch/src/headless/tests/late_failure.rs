@@ -205,9 +205,8 @@ fn headless_reply_is_not_clean_when_its_helpers_engine_teardown_fails() {
     assert!(!helper.is_live());
     assert!(fleet.registry.is_empty(), "end joins both owner and helper");
     assert_eq!(failures.len(), 1, "{failures:?}");
-    let (_, _, commits) = child_recorder.reader().since(None).unwrap();
-    let recorded: Vec<_> = commits
-        .map(Result::unwrap)
+    let recorded: Vec<_> = crate::record::commits(&child_recorder)
+        .into_iter()
         .flat_map(Commit::into_records)
         .filter_map(|record| match record.into_value() {
             Record::Forensic(Forensic::TeardownFailed { failure }) => Some(failure),

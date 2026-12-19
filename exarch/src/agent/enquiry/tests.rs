@@ -2,10 +2,10 @@ use super::*;
 use crate::agent::loan::Loanable;
 use crate::agent::nursery::Nursery;
 use crate::agent::roster::summary;
-use crate::agent::testkit::{TestAgent, ral_call};
+use crate::agent::testkit::{TestAgent, ral_call, single_input};
 use crate::agent::{Body, Readings};
 use crate::bus::FleetSink;
-use crate::bus::{Input, Next, Rest, Then, Unit};
+use crate::bus::{Input, Next, Rest, Then};
 use crate::bus::{Signal, channel};
 use crate::card::Card;
 use crate::enquiry::AgentInfo;
@@ -16,16 +16,17 @@ use crate::provider::{
     Provider,
     scripted::{Reply, Script},
 };
-use crate::record::AgentLog;
 use crate::record::ChildStatus;
 use crate::record::EditAuthority;
 use crate::record::{AgentId, Memory, Voice};
-use crate::record::{Display, Record, Transient};
+use crate::record::{AgentLog, commits};
+use crate::record::{Display, Record, Span, Transient};
 use crate::schedule::{Asked, parse_duration};
 use ral_core::data::datum::tag;
 use ral_core::fact::ExitCode as _;
 use ral_core::fact::{DecodeCause, DecodeFailure};
 use ral_core::protocol::Marshalled;
+use ral_core::shell::runtime::no_enquiry_handler;
 use regex::Regex;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -100,21 +101,19 @@ impl AgentEnquiries {
     }
 }
 
-fn recorded_lines(recorder: &crate::record::Emitter) -> Vec<crate::record::Commit> {
-    recorder
-        .reader()
-        .since(None)
-        .unwrap()
-        .2
-        .map(Result::unwrap)
-        .collect()
+fn context_evict_request(from: u64, to: u64, note: &str) -> Request {
+    Request::Context(Context::Evict(Evict {
+        span: Span::new(from, to).expect("a test names a run first turn first"),
+        note: Note(note.to_string()),
+    }))
 }
 
-fn line_values(line: &crate::record::Commit) -> Vec<&Record> {
-    line.records()
-        .iter()
-        .map(crate::record::Recorded::value)
-        .collect()
+/// The survey rows an answer carries, in id order.
+fn survey_rows(answer: &FOValue) -> &[FOValue] {
+    answer
+        .field("rows")
+        .and_then(FOValue::as_list)
+        .expect("a context answer carries its survey rows")
 }
 
 fn int_field(value: &FOValue, key: &str) -> i64 {
@@ -236,11 +235,7 @@ fn next_input(mailbox: &mut crate::bus::AgentMailbox) -> Input {
     else {
         panic!("expected a queued input before timeout");
     };
-    let (_, Unit::Input(posts)) = hand.take(Then::Nothing, vec![]).unwrap().unwrap() else {
-        panic!("expected a lent input");
-    };
-    assert!(posts.rest.is_empty());
-    posts.first.1
+    single_input(hand.take(Then::Nothing, vec![]).unwrap().unwrap().1)
 }
 
 fn wait_at_rest(helper: &crate::agent::AgentHandle) {
@@ -388,10 +383,10 @@ fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
                 text: "unsynced work".into(),
             })
             .unwrap();
-        let start = recorded_lines(&recorder).len();
+        let start = commits(&recorder).len();
         let syncs = recorder.sync_count();
         enquiries.ask(Request::Schedules(Schedules::List)).unwrap();
-        assert_eq!(recorded_lines(&recorder).len(), start);
+        assert_eq!(commits(&recorder).len(), start);
         assert_eq!(recorder.sync_count(), syncs);
 
         enquiries
@@ -405,20 +400,20 @@ fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
         enquiries.ask(remove_req("nightly")).unwrap();
         assert_eq!(recorder.sync_count(), syncs + 2);
 
-        let lines = recorded_lines(&recorder);
+        let lines = commits(&recorder);
         let [refusal, booking, removal] = &lines[start..] else {
             panic!("expected one line for each attempted act");
         };
-        assert!(matches!(line_values(refusal).as_slice(), [
+        assert!(matches!(refusal.values().as_slice(), [
             Record::Display(Display::HarnessCall { verb, failed: true, .. }),
             Record::Forensic(Forensic::HarnessResult { .. }),
         ] if verb == "message"));
-        assert!(matches!(line_values(booking).as_slice(), [
+        assert!(matches!(booking.values().as_slice(), [
             Record::Control(Control::Scheduled { label, .. }),
             Record::Display(Display::HarnessCall { verb, failed: false, .. }),
             Record::Forensic(Forensic::HarnessResult { text }),
         ] if label == "nightly" && verb == "schedule" && text == "scheduled 'nightly'"));
-        assert!(matches!(line_values(removal).as_slice(), [
+        assert!(matches!(removal.values().as_slice(), [
             Record::Control(Control::Unscheduled { label }),
             Record::Display(Display::HarnessCall { verb, failed: false, .. }),
             Record::Forensic(Forensic::HarnessResult { .. }),

@@ -37,17 +37,16 @@ pub(super) fn dispatch(
         (true, name) if name == THINKING.name => {
             thinking::dispatch(call_id, &fn_arguments, session)
         }
-        _ => {
-            let text = format!("unknown tool `{fn_name}`");
-            session.body.log.answer_call(
-                Forensic::Error { text: text.clone() }.into(),
-                ToolResult {
-                    id: call_id,
-                    content: text,
-                },
-            )
-        }
+        _ => reject(session, call_id, format!("unknown tool `{fn_name}`")),
     }
+}
+
+/// Answer a call with an error the model and the forensic lane both see.
+fn reject(session: &mut Agent, id: String, text: String) -> Result<(), Uncommitted> {
+    session.body.log.answer_call(
+        Forensic::Error { text: text.clone() }.into(),
+        ToolResult { id, content: text },
+    )
 }
 
 /// A required string field of the model's input, or the reason it is not one.

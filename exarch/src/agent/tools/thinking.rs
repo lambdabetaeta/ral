@@ -2,9 +2,9 @@
 //! lane and answered with nothing, so it may narrate between calls without
 //! ending its turn.
 
-use super::{input_error, required_str};
+use super::{input_error, reject, required_str};
 use crate::agent::Agent;
-use crate::record::{Display, Forensic, ToolResult, Uncommitted};
+use crate::record::{Display, ToolResult, Uncommitted};
 use serde_json::Value;
 
 const ACK: &str = "relayed";
@@ -18,23 +18,21 @@ fn thought(input: &Value) -> Result<&str, String> {
 }
 
 pub(super) fn dispatch(id: String, input: &Value, session: &mut Agent) -> Result<(), Uncommitted> {
-    let (shown, content) = match thought(input) {
-        Ok(text) => (
+    match thought(input) {
+        // The fold extends one thinking block with each following thinking
+        // record, so a thought without a newline would be continued mid-line.
+        Ok(text) => session.body.log.answer_call(
             Display::Thinking {
                 text: format!("{}\n", text.trim_end()),
             }
             .into(),
-            ACK.to_string(),
+            ToolResult {
+                id,
+                content: ACK.to_string(),
+            },
         ),
-        Err(reason) => {
-            let text = input_error(&reason);
-            (Forensic::Error { text: text.clone() }.into(), text)
-        }
-    };
-    session
-        .body
-        .log
-        .answer_call(shown, ToolResult { id, content })
+        Err(reason) => reject(session, id, input_error(&reason)),
+    }
 }
 
 #[cfg(test)]

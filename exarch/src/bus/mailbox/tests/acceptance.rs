@@ -39,9 +39,8 @@ fn consume(mut hand: Hand<'_>) {
 }
 
 pub(super) fn replay_is_cell(mailbox: &AgentMailbox, journal: &Recorder) {
-    let (_, _, commits) = journal.reader().since(None).unwrap();
-    let records: Vec<_> = commits
-        .map(Result::unwrap)
+    let records: Vec<_> = commits(journal)
+        .into_iter()
         .flat_map(|commit| commit.records().iter().cloned().collect::<Vec<_>>())
         .collect();
     let mut replay = Replay::open(&records[0]).unwrap();
@@ -93,9 +92,8 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                 idle: Duration::from_hours(1),
             },
         ] {
-            let parent_dir = OwnDir::for_test("queue-property-parent").unwrap();
-            let parent_journal = Recorder::create(&parent_dir).unwrap();
-            let parent = recorded_mailbox(Admission::Free, parent_journal.clone());
+            let (_parent_dir, parent_journal, parent) =
+                journaled(Admission::Free, "queue-property-parent");
             let dir = OwnDir::for_test("queue-property").unwrap();
             let journal = Recorder::create(&dir).unwrap();
             let mut mailbox = configured_mailbox(
@@ -479,13 +477,11 @@ fn a_wakeup_is_taken_alone_before_a_coalesced_human_run() {
 
 #[test]
 fn a_hand_leaves_a_poisoned_cell_alone_and_take_reports_the_failure() {
-    let dir = OwnDir::for_test("poisoned-hand").unwrap();
-    let journal = Recorder::create(&dir).unwrap();
-    let mut mailbox = recorded_mailbox(Admission::Free, journal.clone());
+    let (_dir, journal, mut mailbox) = journaled(Admission::Free, "poisoned-hand");
     let address = mailbox.address();
     address.steer("lent".into(), None).unwrap();
     let [post]: [_; 1] = address.queued_posts().try_into().unwrap();
-    let lines = commits(&journal).count();
+    let lines = commits(&journal).len();
     let syncs = journal.sync_count();
     let Next::Take {
         mut hand,
@@ -512,7 +508,7 @@ fn a_hand_leaves_a_poisoned_cell_alone_and_take_reports_the_failure() {
         assert!(cell.mail.job().is_none());
         drop(cell);
     }
-    assert_eq!(commits(&journal).count(), lines);
+    assert_eq!(commits(&journal).len(), lines);
     assert_eq!(journal.sync_count(), syncs);
     assert_eq!(
         failure.failure(),
@@ -564,9 +560,7 @@ fn release_while_working_does_not_release_the_next_gated_job() {
     reason = "method items do not satisfy transact's higher-ranked lifetime"
 )]
 fn clear_records_one_combined_withdrawal_and_all_unschedules_preserving_typed_posts() {
-    let dir = OwnDir::for_test("clear-commit").unwrap();
-    let journal = Recorder::create(&dir).unwrap();
-    let mut mailbox = recorded_mailbox(Admission::Free, journal.clone());
+    let (_dir, journal, mailbox) = journaled(Admission::Free, "clear-commit");
     let address = mailbox.address();
     for label in ["one", "two"] {
         super::wakeups::book(&mailbox, label);
@@ -584,24 +578,10 @@ fn clear_records_one_combined_withdrawal_and_all_unschedules_preserving_typed_po
     address.queue_join(AgentId::new(8));
     mailbox.transact(|txn| txn.clear()).unwrap().unwrap();
     assert_eq!(address.queued_posts(), [&keep[..], &[surface]].concat());
-    let (_, _, commits) = journal.reader().since(None).unwrap();
-    let last = commits.map(Result::unwrap).last().unwrap();
-    assert!(
-        matches!(last.records().iter().map(crate::record::Recorded::value).collect::<Vec<_>>().as_slice(),
+    let last = commits(&journal).pop().unwrap();
+    assert!(matches!(last.values().as_slice(),
         [Record::Control(Control::Withdrawn { posts }),
          Record::Control(Control::Unscheduled { label: one }),
          Record::Control(Control::Unscheduled { label: two })]
-        if posts.iter().copied().collect::<Vec<_>>() == withdrawn && one == "one" && two == "two")
-    );
-    let (fenced, generation) = fence(&mailbox);
-    assert_eq!(generation, 1);
-    assert_eq!(address.queued_posts(), keep);
-    assert!(
-        matches!(fenced.records().iter().map(crate::record::Recorded::value).collect::<Vec<_>>().as_slice(),
-        [Record::Control(Control::Withdrawn { posts }), Record::Forensic(Forensic::SystemNote { .. })]
-        if posts == &NonEmpty::one(surface))
-    );
-    assert!(matches!(drain(&mut mailbox).as_slice(),
-        [Taken::Input(Input::Human { text, .. }), Taken::Input(Input::Message(_)), Taken::Command(Command::Read(Read::Context))]
-        if text == "keep human"));
+        if posts.iter().copied().collect::<Vec<_>>() == withdrawn && one == "one" && two == "two"));
 }

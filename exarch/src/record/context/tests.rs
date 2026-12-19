@@ -589,63 +589,45 @@ fn refused_seed(source: &AgentLog, turns: Vec<Linked>) -> ContextFailure {
 }
 
 #[test]
-fn an_inherited_resident_pointer_requires_an_opener() {
-    let mut source = log();
-    source
-        .append_user("first".into(), None, Voice::Human, None)
-        .unwrap();
-    source
-        .append_steering("second".into(), Voice::Human, None)
-        .unwrap();
-    let turns = source.context().linked();
-
-    for loci in [vec![], turns[0].at.loci[1..].to_vec()] {
-        let mut turns = turns.clone();
-        turns[0].at.loci = loci;
-        let cause = refused_seed(&source, turns);
-        assert!(matches!(
-            cause,
-            ContextFailure::MissingInheritedOpener { .. }
-        ));
-        let message = cause.describe();
-        assert!(message.contains("turn 1 cannot be inherited"), "{message}");
-        assert!(message.contains("source agent 0"), "{message}");
-        assert!(
-            message.contains("does not begin with a turn opener"),
-            "{message}"
-        );
-    }
-}
-
-#[test]
-fn an_inherited_resident_opener_must_match_the_row_id_and_role() {
+fn an_inherited_resident_pointer_must_open_as_its_row() {
     let mut source = log();
     rounds(&mut source, 2);
     let turns = source.context().linked();
+    let mut headless = turns.clone();
+    drop(headless[0].at.loci.remove(0));
+    let mut permuted = turns.clone();
+    permuted[0].at.loci.swap(0, 1);
     let mut wrong_id = turns.clone();
     wrong_id[0].at = turns[2].at.clone();
-    let mut wrong_role = turns;
+    let mut wrong_role = turns.clone();
     wrong_role[0].row.role = Role::Assistant;
+    let mut pointless = turns;
+    pointless[0].at.loci.clear();
 
-    for (turns, expected, found) in [
-        (wrong_id, "user turn 1", "user turn 3"),
-        (wrong_role, "assistant turn 1", "user turn 1"),
+    for (case, turns) in [
+        ("no opener", headless),
+        ("out of log order", permuted),
+        ("another turn's opener", wrong_id),
+        ("another role's opener", wrong_role),
     ] {
         let cause = refused_seed(&source, turns);
-        assert!(matches!(
-            cause,
-            ContextFailure::MismatchedInheritedOpener { .. }
-        ));
-        let message = cause.describe();
-        assert!(message.contains("turn 1 cannot be inherited"), "{message}");
-        assert!(message.contains("source agent 0"), "{message}");
         assert!(
-            message.contains(&format!(
-                "expected an opener for {expected}, found one for {found}"
-            )),
-            "{message}"
+            matches!(cause, ContextFailure::InadmissibleInheritedRecord { .. }),
+            "{case}: {cause:?}"
         );
+        let message = cause.describe();
+        assert!(
+            message.contains("turn 1 cannot be inherited"),
+            "{case}: {message}"
+        );
+        assert!(message.contains("source agent 0"), "{case}: {message}");
     }
+
+    let cause = refused_seed(&source, pointless);
+    assert!(
+        matches!(cause, ContextFailure::EmptyInheritedPointer { .. }),
+        "no records: {cause:?}"
+    );
 }
 
 /// A span is never inverted: neither constructed nor read back so.

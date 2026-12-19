@@ -127,7 +127,10 @@ impl ScheduleFailure {
                 vec!["pick another label, or remove it first with exarch-schedules `remove".into()]
             }
             Self::Recording { cause, .. } => cause.advice(),
-            Self::NoFutureOccurrence(_) | Self::Reserved(_) => Vec::new(),
+            Self::Reserved(_) => vec![
+                "it retires itself when it fires; choose another label for your own wakeup".into(),
+            ],
+            Self::NoFutureOccurrence(_) => Vec::new(),
         }
     }
 }

@@ -11,9 +11,7 @@ enum Park {
 #[test]
 fn parking_syncs_only_a_dirty_prefix_including_a_settlement() {
     for park in [Park::Clean, Park::Dirty, Park::Settled, Park::Reported] {
-        let dir = OwnDir::for_test("mailbox-park").unwrap();
-        let journal = Recorder::create(&dir).unwrap();
-        let mut mailbox = recorded_mailbox(Admission::Free, journal.clone());
+        let (_dir, journal, mut mailbox) = journaled(Admission::Free, "mailbox-park");
         let address = mailbox.address();
         let _exchange = match park {
             Park::Settled | Park::Reported => Some(start(&mut mailbox)),
@@ -27,7 +25,7 @@ fn parking_syncs_only_a_dirty_prefix_including_a_settlement() {
             }
         };
         journal.sync().unwrap();
-        let before = commits(&journal).count();
+        let before = commits(&journal).len();
         let syncs = journal.sync_count();
         let (lines, budget) = match park {
             Park::Clean => (0, 0),
@@ -80,7 +78,7 @@ fn parking_syncs_only_a_dirty_prefix_including_a_settlement() {
         );
         assert!(done.recv_timeout(WAIT).unwrap());
         owner.join().unwrap();
-        let log: Vec<_> = commits(&journal).collect();
+        let log = commits(&journal);
         assert_eq!(log.len() - before, lines, "{park:?}");
         assert_eq!(journal.sync_count() - syncs, budget, "{park:?}");
         journal.assert_synced_through(log.last().unwrap().number());
@@ -93,16 +91,14 @@ fn parking_syncs_only_a_dirty_prefix_including_a_settlement() {
     reason = "the method item is not general enough for transact's higher-ranked lifetime"
 )]
 fn dirty_immediate_work_does_not_sync_before_a_ring_input_command_or_join() {
-    let dir = OwnDir::for_test("mailbox-immediate-work").unwrap();
-    let journal = Recorder::create(&dir).unwrap();
-    let mut mailbox = recorded_mailbox(Admission::Free, journal.clone());
+    let (_dir, journal, mut mailbox) = journaled(Admission::Free, "mailbox-immediate-work");
     let address = mailbox.address();
     address.steer("ready".into(), None).unwrap();
     address.command(Command::Read(Read::Context)).unwrap();
     let join = AgentId::new(8);
     address.queue_join(join);
     address.ring("timer".into(), ScheduleId::new(0));
-    let before = commits(&journal).count();
+    let before = commits(&journal).len();
     let syncs = journal.sync_count();
     let _note = journal
         .emit(Forensic::SystemNote {
@@ -122,7 +118,7 @@ fn dirty_immediate_work_does_not_sync_before_a_ring_input_command_or_join() {
     ));
     assert_eq!(next_join(&mut mailbox), join);
     assert_eq!(
-        commits(&journal).count() - before,
+        commits(&journal).len() - before,
         3,
         "only the note and two take lines"
     );
@@ -132,11 +128,9 @@ fn dirty_immediate_work_does_not_sync_before_a_ring_input_command_or_join() {
 
 #[test]
 fn a_failed_park_sync_ends_without_another_line_or_retry() {
-    let dir = OwnDir::for_test("mailbox-failed-park").unwrap();
-    let journal = Recorder::create(&dir).unwrap();
-    let mut mailbox = recorded_mailbox(Admission::Free, journal.clone());
+    let (_dir, journal, mut mailbox) = journaled(Admission::Free, "mailbox-failed-park");
     let address = mailbox.address();
-    let before = commits(&journal).count();
+    let before = commits(&journal).len();
     let syncs = journal.sync_count();
     journal.before_sync(|| Err(std::io::Error::other("cannot sync at park")));
     let (send, done) = mpsc::channel();
@@ -152,7 +146,7 @@ fn a_failed_park_sync_ends_without_another_line_or_retry() {
     assert!(ended.unwrap());
     owner.join().unwrap();
     assert!(!address.is_live());
-    assert_eq!(commits(&journal).count(), before);
+    assert_eq!(commits(&journal).len(), before);
     assert_eq!(journal.sync_count() - syncs, 1);
     assert!(matches!(
         journal.check_available().unwrap_err().failure(),

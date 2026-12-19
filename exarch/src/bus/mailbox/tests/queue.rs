@@ -56,9 +56,7 @@ fn recall_extracts_only_human_text_preserving_other_inputs() {
 
 #[test]
 fn recall_preserves_an_untaken_parent_task_and_its_debt() {
-    let dir = OwnDir::for_test("recall-task").unwrap();
-    let journal = Recorder::create(&dir).unwrap();
-    let mut mailbox = recorded_mailbox(Admission::Parent { idle: WAIT }, journal.clone());
+    let (_dir, journal, mut mailbox) = journaled(Admission::Parent { idle: WAIT }, "recall-task");
     let address = mailbox.address();
     assert!(!address.status().unwrap().owes);
     address.post(task("first line\nsecond line")).unwrap();
@@ -183,9 +181,7 @@ fn a_fence_withdraws_an_earlier_worker_line_and_refuses_a_later_stale_line() {
     }
 
     for post_first in [true, false] {
-        let dir = OwnDir::for_test("surface-versus-fence").unwrap();
-        let journal = Recorder::create(&dir).unwrap();
-        let mailbox = recorded_mailbox(Admission::Free, journal.clone());
+        let (_dir, journal, mailbox) = journaled(Admission::Free, "surface-versus-fence");
         let address = mailbox.address();
         address.steer("keep".into(), None).unwrap();
         let [human]: [_; 1] = address.queued_posts().try_into().unwrap();
@@ -234,6 +230,7 @@ fn a_fence_withdraws_an_earlier_worker_line_and_refuses_a_later_stale_line() {
         assert_eq!(journal.sync_count(), syncs);
 
         let lines: Vec<_> = commits(&journal)
+            .into_iter()
             .filter(|line| line.number() > boundary)
             .collect();
         let (old, [fenced, current]) = lines.split_at(usize::from(post_first)) else {
@@ -241,22 +238,22 @@ fn a_fence_withdraws_an_earlier_worker_line_and_refuses_a_later_stale_line() {
         };
         if let [old] = old {
             assert!(
-                matches!(values(old).as_slice(), [Record::Control(Control::Posted(_)),
+                matches!(old.values().as_slice(), [Record::Control(Control::Posted(_)),
                 Record::Forensic(Forensic::SystemNote { text })] if text == "old worker")
             );
             assert!(
-                matches!(values(fenced).as_slice(), [Record::Control(Control::Withdrawn { posts }),
+                matches!(fenced.values().as_slice(), [Record::Control(Control::Withdrawn { posts }),
                 Record::Forensic(Forensic::SystemNote { text })]
                 if posts == &NonEmpty::one(PostId::of(old)) && text == "new engine")
             );
         } else {
             assert!(
-                matches!(values(fenced).as_slice(), [Record::Forensic(Forensic::SystemNote { text })]
+                matches!(fenced.values().as_slice(), [Record::Forensic(Forensic::SystemNote { text })]
                 if text == "new engine")
             );
         }
         assert!(
-            matches!(values(current).as_slice(), [Record::Control(Control::Posted(_)),
+            matches!(current.values().as_slice(), [Record::Control(Control::Posted(_)),
             Record::Forensic(Forensic::SystemNote { text })] if text == "current worker")
         );
         assert_eq!(address.queued_posts(), [human, PostId::of(current)]);

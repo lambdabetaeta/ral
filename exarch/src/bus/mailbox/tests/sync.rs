@@ -14,9 +14,7 @@ fn last(journal: &Recorder) -> u64 {
 
 #[test]
 fn post_command_recall_and_stop_return_only_after_sync_outside_the_cell() {
-    let dir = OwnDir::for_test("mailbox-sync-boundaries").unwrap();
-    let journal = Recorder::create(&dir).unwrap();
-    let mut mailbox = recorded_mailbox(Admission::Free, journal.clone());
+    let (_dir, journal, mut mailbox) = journaled(Admission::Free, "mailbox-sync-boundaries");
     let address = mailbox.address();
     let observing = address.clone();
     journal.before_sync(move || {
@@ -73,9 +71,7 @@ fn post_command_recall_and_stop_return_only_after_sync_outside_the_cell() {
 
 #[test]
 fn a_post_sync_failure_is_queued_possibly_read_and_never_safe_to_resend() {
-    let dir = OwnDir::for_test("post-unsynced").unwrap();
-    let journal = Recorder::create(&dir).unwrap();
-    let mailbox = recorded_mailbox(Admission::Free, journal.clone());
+    let (_dir, journal, mailbox) = journaled(Admission::Free, "post-unsynced");
     let address = mailbox.address();
     journal.before_sync(|| Err(std::io::Error::other("injected sync failure")));
     let error = address.steer("accepted".into(), None).unwrap_err();
@@ -99,9 +95,7 @@ fn a_post_sync_failure_is_queued_possibly_read_and_never_safe_to_resend() {
 #[test]
 fn recall_and_stop_do_not_swallow_failed_withdrawal_or_sync() {
     for stop in [false, true] {
-        let dir = OwnDir::for_test("withdraw-unsynced").unwrap();
-        let journal = Recorder::create(&dir).unwrap();
-        let mut mailbox = recorded_mailbox(Admission::Free, journal.clone());
+        let (_dir, journal, mut mailbox) = journaled(Admission::Free, "withdraw-unsynced");
         let exchange = start(&mut mailbox);
         let address = mailbox.address();
         address.steer("queued".into(), None).unwrap();
@@ -125,10 +119,9 @@ fn recall_and_stop_do_not_swallow_failed_withdrawal_or_sync() {
 
 #[test]
 fn report_syncs_its_status_before_parent_delivery_and_parent_sync() {
-    let parent_dir = OwnDir::for_test("report-parent-sync").unwrap();
     let helper_dir = OwnDir::for_test("report-helper-sync").unwrap();
-    let parent_journal = Recorder::create(&parent_dir).unwrap();
-    let mut parent = recorded_mailbox(Admission::Free, parent_journal.clone());
+    let (_parent_dir, parent_journal, mut parent) =
+        journaled(Admission::Free, "report-parent-sync");
     let helper_journal = Recorder::create(&helper_dir).unwrap();
     let helper = configured_mailbox(
         Admission::Parent { idle: WAIT },
@@ -200,9 +193,7 @@ fn failed_status_sync_uses_precommit_debt_and_sends_only_one_failed_fallback() {
 
 #[test]
 fn a_parentless_report_still_syncs_status() {
-    let dir = OwnDir::for_test("parentless-status-sync").unwrap();
-    let journal = Recorder::create(&dir).unwrap();
-    let mailbox = recorded_mailbox(Admission::Free, journal.clone());
+    let (_dir, journal, mailbox) = journaled(Admission::Free, "parentless-status-sync");
     mailbox
         .address()
         .report(ChildStatus::Stopped, child)

@@ -10,7 +10,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 ## Facade
 
-- `provider.rs`: `Provider` (a `Backend` of `Live` or `Scripted`, an `Account`, an immutable `Selected`), `Provider::complete` (checks holds, streams, settles), `meter_after_sync` (attempt callback), `admit_login`, `credential_files` (every file holding one of our credentials, denied by `policy::for_invocation`).
+- `provider.rs`: `Provider` (a `Backend` of `Live` or `Scripted`, an `Account`, an immutable `Selected`), `Provider::complete` (admits through `Rations`, streams, settles), `admit_login`, `credential_files` (every file holding one of our credentials, denied by `policy::for_invocation`).
 - `bureau.rs`: `Bureau` (`Live { engine, holdings }` or `Scripted`) is the only place a live `Provider` is minted (`Bureau::build`, taking a `Choice`); `Holdings` bundles the credential store, model catalog and `Rations` behind two mutexes (store first), with `Holdings::change` as the one route for store changes.
 - `scripted.rs`: `Script`, canned replies for `Backend::Scripted`.
 
@@ -35,7 +35,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 ## Allowances and cost
 
 - `allowance.rs`: `Allowance`, `Scope`, `Consumption`, the `MeterSource` seam, `LiveMeters`, `Survey`; `allowance/meters/`: `codex.rs` and `openrouter.rs`, one module per `Meter` variant.
-- `rations.rs`: `Rations`, the per-account record of the last meter reading, the user's rung latches and the instants refusals hold a model or account until; `check_hold` before a send, `refresh` after its first sync, and `settle` after the response.
+- `rations.rs`: `Rations`, the per-account record of the last meter reading, the user's rung latches and the instants refusals hold a model or account until; `admit` before a send and `settle` after.
 - `pricing.rs`: the OpenRouter catalog fetched once per process, `ModelPricing::dollars`, `ModelCaps`, and the native DeepSeek rate table.
 - `usage.rs`: `Usage` (with `unreported`, `measured_input`), `UsageParts` and `humanize_tokens`, the one token formatter.
 

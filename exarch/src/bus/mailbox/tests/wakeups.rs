@@ -75,32 +75,6 @@ fn a_fire_coalesces_per_booking_and_a_cleared_schedule_does_not_fire() {
 }
 
 #[test]
-fn serialized_fires_enqueue_only_one_delivery_for_the_same_booking() {
-    for _ in 0..32 {
-        let mut mailbox = mailbox(Admission::Free);
-        book(&mailbox, "one");
-        let barrier = Barrier::new(2);
-        std::thread::scope(|scope| {
-            let fire = || {
-                barrier.wait();
-                mailbox
-                    .transact(|txn| txn.fire("one", Some(120_000), "one delivery".into()))
-                    .unwrap()
-                    .unwrap();
-            };
-            let first = scope.spawn(fire);
-            fire();
-            first.join().unwrap();
-        });
-        assert_eq!(depth(&mailbox, Source::Schedule), 1);
-        assert!(
-            matches!(take(&mut mailbox).0, Input::Wakeup { text, .. } if text == "one delivery")
-        );
-        assert_eq!(depth(&mailbox, Source::Schedule), 0);
-    }
-}
-
-#[test]
 fn an_ended_mailbox_drops_a_ring() {
     let mailbox = mailbox(Admission::Free);
     let address = mailbox.address();

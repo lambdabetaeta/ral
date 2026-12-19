@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::agent::Admission;
+use crate::agent::arrival::join;
 use crate::agent::nursery::Joined;
 use crate::bus::{Refused, Source};
 use crate::record::{ChildStatus, RECORD, read_records};

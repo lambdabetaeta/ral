@@ -3,7 +3,7 @@
 use crate::agent::nursery::Nursery;
 use crate::agent::{Body, EngineState};
 use crate::bus::{Input, notice, surface_notice};
-use crate::record::{AgentId, Display, NonEmpty, PostId, Voice};
+use crate::record::{AgentId, Display, NonEmpty, PostId, Record, Transcript, Voice};
 use crate::shell_eval::surface::completion_display;
 
 pub(crate) struct Prompt {
@@ -27,7 +27,7 @@ pub(super) fn join(body: &mut Body, id: AgentId) {
     body.failures.extend(body.nursery.join(id));
 }
 
-pub(super) fn vet(state: &EngineState, input: &Input) -> bool {
+fn vet(state: &EngineState, input: &Input) -> bool {
     let Input::Surface { done: Some(done) } = input else {
         return true;
     };
@@ -36,26 +36,43 @@ pub(super) fn vet(state: &EngineState, input: &Input) -> bool {
         .is_ok_and(|rows| done.unclaimed_in(&rows)))
 }
 
-pub(super) fn admit(
+/// The records a lent run becomes, its prompt cast by `into`; none when declined.
+pub(super) fn prepare(
+    state: &EngineState,
     nursery: &Nursery,
     inputs: &NonEmpty<(PostId, Input)>,
-) -> Option<(Option<Display>, Prompt)> {
-    admit_run(
-        nursery,
-        &inputs.first.1,
-        inputs.rest.iter().map(|(_, input)| input),
-    )
+    into: impl FnOnce(String, Voice, Option<String>) -> Transcript,
+) -> Vec<Record> {
+    if !vet(state, &inputs.first.1) {
+        return Vec::new();
+    }
+    let Some((
+        display,
+        Prompt {
+            text,
+            voice,
+            preface,
+        },
+    )) = admit(nursery, &inputs.first.1, &inputs.rest)
+    else {
+        return Vec::new();
+    };
+    display
+        .into_iter()
+        .map(Into::into)
+        .chain([into(text, voice, preface).into()])
+        .collect()
 }
 
-fn admit_run<'a>(
+pub(super) fn admit(
     nursery: &Nursery,
     head: &Input,
-    rest: impl IntoIterator<Item = &'a Input>,
+    rest: &[(PostId, Input)],
 ) -> Option<(Option<Display>, Prompt)> {
     let (display, text, voice, preface) = match head {
         Input::Human { text, preface } => {
             let mut text = text.clone();
-            for input in rest {
+            for (_, input) in rest {
                 let Input::Human { text: fragment, .. } = input else {
                     unreachable!("only human input forms a run");
                 };
@@ -106,7 +123,7 @@ impl crate::agent::Agent {
         if !vet(&self.state, input) {
             return None;
         }
-        admit_run(&self.body.nursery, input, []).map(|(_, prompt)| prompt)
+        admit(&self.body.nursery, input, &[]).map(|(_, prompt)| prompt)
     }
 }
 

@@ -6,8 +6,8 @@
 //! warnings ride the steering channel at a tool boundary.
 //! The owner loop runs one exchange per accepted input.
 
-use crate::agent::arrival::{Prompt, admit, join, vet};
-use crate::agent::command::take_command;
+use crate::agent::arrival::prepare;
+use crate::agent::command::take_front;
 use crate::agent::engine::Engine;
 use crate::agent::gauge::Warning;
 use crate::agent::outcome::{Fault, Outcome};
@@ -279,64 +279,40 @@ impl Agent {
     }
 
     fn steer(&mut self, emit: &Emitter) -> Result<(), Fault> {
-        let recorder = self.recorder();
         let mut hand = self.mailbox.drain();
         while let Some(unit) = hand.front() {
-            match unit {
-                Unit::Input(_) => {
-                    if let Some(commit) = hand.take_steering(|unit| {
-                        let Unit::Input(inputs) = unit else {
-                            unreachable!("only inputs prepare steering");
-                        };
-                        if !vet(&self.state, &inputs.first.1) {
-                            return vec![];
-                        }
-                        let Some((
-                            display,
-                            Prompt {
-                                text,
-                                voice,
-                                preface,
-                            },
-                        )) = admit(&self.body.nursery, inputs)
-                        else {
-                            return vec![];
-                        };
-                        display
-                            .into_iter()
-                            .map(Into::into)
-                            .chain([Transcript::Steering {
-                                text,
-                                voice,
-                                preface,
-                            }
-                            .into()])
-                            .collect()
-                    })? {
-                        self.body.log.advance(&commit);
-                        #[cfg(test)]
-                        if let Some(hook) = AFTER_STEERING.take() {
-                            hook();
-                        }
-                    }
-                }
-                Unit::Command(..) => {
-                    let rewrite = take_command(
-                        &mut hand,
-                        &mut self.body,
+            if let Unit::Input(_) = unit {
+                if let Some(commit) = hand.take_steering(|unit| {
+                    let Unit::Input(inputs) = unit else {
+                        unreachable!("only inputs prepare steering");
+                    };
+                    prepare(
                         &self.state,
-                        &self.fleet,
-                        &self.handle,
-                        &recorder,
-                        emit,
-                    )?;
-                    assert!(rewrite.is_none(), "steering lends no rewrites");
-                }
-                Unit::Join(_) => {
-                    if let Some(id) = hand.join()? {
-                        join(&mut self.body, id);
+                        &self.body.nursery,
+                        inputs,
+                        |text, voice, preface| Transcript::Steering {
+                            text,
+                            voice,
+                            preface,
+                        },
+                    )
+                })? {
+                    self.body.log.advance(&commit);
+                    #[cfg(test)]
+                    if let Some(hook) = AFTER_STEERING.take() {
+                        hook();
                     }
                 }
+            } else {
+                let rewrite = take_front(
+                    &mut hand,
+                    &mut self.body,
+                    &self.state,
+                    &self.fleet,
+                    &self.handle,
+                    emit,
+                )?;
+                assert!(rewrite.is_none(), "steering lends no rewrites");
             }
         }
         Ok(())

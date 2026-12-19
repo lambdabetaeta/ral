@@ -11,7 +11,7 @@ use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::shell::runtime::no_enquiry_handler;
 
-use super::{AgentEnquiries, Call, EnquiryAction, record_row, refuse, sync_answer};
+use super::{AgentEnquiries, Call, EnquiryAction, refuse, sync_answer};
 
 impl AgentEnquiries {
     /// The self-wakeup guard the whole schedule family runs first. It is
@@ -42,8 +42,7 @@ impl AgentEnquiries {
         self.require_schedule_grant("exarch-schedules `add")
             .map_err(|error| refuse(&mut body.log, act, subject, error))?;
         if label == RESUME_LABEL {
-            let error =
-                failure(ScheduleFailure::Reserved(label.clone())).with_hint("choose another label");
+            let error = failure(ScheduleFailure::Reserved(label.clone()));
             return Err(refuse(&mut body.log, act, subject, error));
         }
         let trigger = Trigger::from(trigger);
@@ -72,7 +71,7 @@ impl AgentEnquiries {
                     )
                     .map(|()| live_table(txn))
             })
-            .map_err(|why| failure(recording(subject, Some(&described), &why)))?;
+            .map_err(|why| recording_failed(subject, Some(&described), &why))?;
         match result {
             Ok(table) => {
                 self.call.stood(act, subject);
@@ -93,7 +92,7 @@ impl AgentEnquiries {
             .0
             .address
             .transact(live_table)
-            .map_err(|why| failure(recording(None, None, &why)))
+            .map_err(|why| recording_failed(None, None, &why))
     }
 
     /// An absent label answers the table without committing an `Unscheduled`.
@@ -127,23 +126,20 @@ impl AgentEnquiries {
                 };
                 Ok(Ok((removed, live_table(txn))))
             })
-            .map_err(|why| failure(recording(subject, None, &why)))?;
-        let (removed, table) = result.map_err(|cause| {
-            let error = failure(cause).with_hint("it retires itself when it fires");
-            refuse(&mut body.log, act, subject, error)
-        })?;
+            .map_err(|why| recording_failed(subject, None, &why))?;
+        let (removed, table) =
+            result.map_err(|cause| refuse(&mut body.log, act, subject, failure(cause)))?;
         if removed {
             self.call.stood(act, subject);
             sync_answer(&body.log)?;
         } else {
-            let row = Call::row(
+            Call::decline(
+                &mut body.log,
                 act,
                 subject,
                 "no live schedule by that label".into(),
-                true,
                 format!("no live schedule labelled '{label}'"),
-            );
-            record_row(&mut body.log, row).map_err(|why| super::recording(&why))?;
+            )?;
         }
         Ok(table)
     }
@@ -162,10 +158,10 @@ fn failure(cause: ScheduleFailure) -> Error {
     super::failure(&ExarchFailure::Schedule(cause))
 }
 
-fn recording(label: Option<&str>, trigger: Option<&str>, why: &Unavailable) -> ScheduleFailure {
-    ScheduleFailure::Recording {
+fn recording_failed(label: Option<&str>, trigger: Option<&str>, why: &Unavailable) -> Error {
+    failure(ScheduleFailure::Recording {
         label: label.map(str::to_owned),
         trigger: trigger.map(str::to_owned),
         cause: why.failure(),
-    }
+    })
 }

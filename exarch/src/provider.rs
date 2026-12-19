@@ -55,8 +55,7 @@ pub use via::Via;
 
 pub use genai::chat::{ReasoningEffort, StopReason, ToolCall};
 
-use crate::failure::RecordingFailure;
-use allowance::{Allowance, LiveMeters, MeterSource};
+use allowance::{Allowance, LiveMeters};
 use ral_core::process::Scope;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -225,7 +224,7 @@ impl Provider {
         &self,
         request: Request<'_>,
         on_delta: &mut F,
-        before_attempt: &mut dyn FnMut() -> Result<(), RecordingFailure>,
+        before_attempt: &mut dyn FnMut() -> Result<(), crate::failure::RecordingFailure>,
         cancel: &Scope,
     ) -> Result<StepOut, ProviderError> {
         match &self.backend {
@@ -235,13 +234,13 @@ impl Provider {
                 meters,
                 rations,
             } => {
-                rations.check_hold(&self.account, self.model())?;
+                rations.admit(&self.account, self.model(), meters)?;
                 let outcome = engine.complete(
                     transport,
                     &self.selected,
                     request,
                     on_delta,
-                    &mut meter_after_sync(before_attempt, rations, &self.account, meters),
+                    before_attempt,
                     cancel,
                 );
                 rations.settle(&self.account.id, self.model(), &outcome);
@@ -249,22 +248,6 @@ impl Provider {
             }
             Backend::Scripted(script) => script.complete(self.model(), on_delta, before_attempt),
         }
-    }
-}
-
-fn meter_after_sync<'a>(
-    sync: &'a mut dyn FnMut() -> Result<(), RecordingFailure>,
-    rations: &'a Arc<Rations>,
-    account: &'a Account,
-    meters: &'a impl MeterSource,
-) -> impl FnMut() -> Result<(), RecordingFailure> + 'a {
-    let mut refresh = Some(move || rations.refresh(account, meters));
-    move || {
-        sync()?;
-        if let Some(refresh) = refresh.take() {
-            refresh();
-        }
-        Ok(())
     }
 }
 

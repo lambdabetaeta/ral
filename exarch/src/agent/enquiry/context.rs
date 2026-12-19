@@ -3,13 +3,13 @@
 use crate::enquiry::{Evict, Note, Survey};
 use crate::failure::{ContextFailure, ExarchFailure};
 use crate::record::context::ContextSurvey;
-use crate::record::{AgentLog, EditAuthority, Eviction, NonEmpty, Transcript};
+use crate::record::{AgentLog, EditAuthority, Eviction, Transcript};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::shell::runtime::no_enquiry_handler;
 
-use super::{AgentEnquiries, Call, EnquiryAction, recording, refuse, sync_answer};
+use super::{AgentEnquiries, EnquiryAction, refuse, sync_answer};
 
 #[derive(Clone, Copy)]
 pub(super) enum TranscriptOp {
@@ -88,27 +88,20 @@ impl AgentEnquiries {
             refuse(&mut body.log, act, subject, error)
         })?;
         let stand = if span.is_single() { "stands" } else { "stand" };
-        let row = Call::row(
+        let payload = format!("note {note}");
+        let evicted = Transcript::Evicted(Eviction {
+            span,
+            note: Some(note),
+            by: EditAuthority::Model,
+        });
+        self.call.stand(
+            &mut body.log,
+            Some(evicted.into()),
             act,
             subject,
-            format!("note {note}"),
-            false,
+            payload,
             format!("{span} now {stand} under your note"),
-        );
-        drop(
-            body.log
-                .record_line(NonEmpty {
-                    first: Transcript::Evicted(Eviction {
-                        span,
-                        note: Some(note),
-                        by: EditAuthority::Model,
-                    })
-                    .into(),
-                    rest: row.into(),
-                })
-                .map_err(|why| recording(&why))?,
-        );
-        self.call.stood(act, subject);
+        )?;
         sync_answer(&body.log)?;
         Ok(Survey::from(body.log.context().context_survey()).encode())
     }

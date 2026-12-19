@@ -1,7 +1,9 @@
 use super::*;
 use crate::agent::fleet::Fleet;
-use crate::agent::testkit::{TestAgent, TestAgentSpec, take_job, test_agent, trunk};
-use crate::bus::{AgentMailbox, Input, Next, Rest, Then, Unit};
+use crate::agent::testkit::{
+    TestAgent, TestAgentSpec, drain_one, take_input_without_job, take_job, test_agent, trunk,
+};
+use crate::bus::{Input, Next, Rest, Unit};
 use ral_core::data::FOValue;
 
 const REST: Rest = Rest { pending: false };
@@ -34,37 +36,11 @@ fn empty(owner: &TestAgent) -> bool {
         .all(|(_, depth)| *depth == 0)
 }
 
-fn single_input(unit: Unit) -> Input {
-    let Unit::Input(posts) = unit else {
-        panic!("expected a lent input");
-    };
-    assert!(posts.rest.is_empty());
-    posts.first.1
-}
-
-fn take(owner: &mut TestAgent) -> Input {
-    let Next::Take {
-        mut hand,
-        exchange: _exchange,
-    } = owner.mailbox.next(REST)
-    else {
-        panic!("expected a queued input");
-    };
-    single_input(hand.take(Then::Nothing, vec![]).unwrap().unwrap().1)
-}
-
-fn drain_one(mailbox: &mut AgentMailbox) -> Input {
-    let mut hand = mailbox.drain();
-    let (_, unit) = hand.take(Then::Nothing, vec![]).unwrap().unwrap();
-    assert!(hand.front().is_none());
-    single_input(unit)
-}
-
 fn report(parent: &mut TestAgent, helper: &TestAgent, status: &ChildStatus) {
     helper.report(status.clone()).unwrap();
     let Input::Child {
         id, status: actual, ..
-    } = take(parent)
+    } = take_input_without_job(&mut parent.mailbox, REST).expect("a queued input")
     else {
         panic!("a helper report")
     };
@@ -95,8 +71,10 @@ fn an_accepted_message_survives_its_senders_end() {
     receiver.message(&sender, "already said".into()).unwrap();
     parent.end();
     assert!(!sender.is_live());
-    assert!(matches!(take(&mut receiver), Input::Message(message)
-        if message.text == "already said" && message.from == sender.id()));
+    assert!(
+        matches!(take_input_without_job(&mut receiver.mailbox, REST).expect("a queued input"), Input::Message(message)
+        if message.text == "already said" && message.from == sender.id())
+    );
 }
 
 #[test]
@@ -104,7 +82,10 @@ fn one_report_answers_every_parent_message_taken_up() {
     let (_fleet, mut parent, mut helper) = family();
     for text in ["one", "two"] {
         helper.message(&parent, text.into()).unwrap();
-        assert!(matches!(take(&mut helper), Input::Message(_)));
+        assert!(matches!(
+            take_input_without_job(&mut helper.mailbox, REST).expect("a queued input"),
+            Input::Message(_)
+        ));
     }
     report(&mut parent, &helper, &ChildStatus::Replied(FOValue::Unit));
     assert!(!helper.status().unwrap().working());
@@ -232,7 +213,7 @@ fn a_poisoned_helpers_report_delivers_its_failure_once_and_the_parent_settles() 
     );
     let unavailable = helper.report(ChildStatus::Stopped).unwrap_err();
     assert!(
-        matches!(take(&mut parent), Input::Child { id, status: ChildStatus::Failed(reason), .. }
+        matches!(take_input_without_job(&mut parent.mailbox, REST).expect("a queued input"), Input::Child { id, status: ChildStatus::Failed(reason), .. }
         if id == helper.id() && reason == crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(unavailable.failure())))
     );
     assert_eq!(
@@ -283,23 +264,8 @@ fn an_ended_helper_commits_status_and_withdrawal_in_the_same_line() {
         [Record::Control(Control::Status { status: ChildStatus::Failed(reason) }),
          Record::Control(Control::Withdrawn { posts })]
         if reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting) && posts.iter().copied().collect::<Vec<_>>() == pending));
-    let (_, _, commits) = helper
-        .body
-        .log
-        .record_emitter()
-        .reader()
-        .since(None)
-        .unwrap();
-    assert_eq!(
-        commits
-            .map(Result::unwrap)
-            .last()
-            .unwrap()
-            .records()
-            .iter()
-            .count(),
-        2
-    );
+    let commits = crate::record::commits(&helper.body.log.record_emitter());
+    assert_eq!(commits.last().unwrap().records().iter().count(), 2);
     assert!(!nursery.owing());
     assert!(matches!(drain_one(&mut parent.mailbox),
         Input::Child { status: ChildStatus::Failed(reason), .. } if reason == crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting)));

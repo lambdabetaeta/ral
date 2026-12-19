@@ -34,14 +34,6 @@ fn surface(id: u64, title: &str) -> Input {
     }
 }
 
-fn line(commit: &Commit) -> Vec<&Record> {
-    commit
-        .records()
-        .iter()
-        .map(crate::record::Recorded::value)
-        .collect()
-}
-
 fn take_line(session: &mut Agent, rx: &crate::bus::BusReceiver, accepted: bool) -> Commit {
     let recorder = session.recorder();
     let before = recorder.sync_count();
@@ -71,7 +63,7 @@ fn a_child_report_is_taken_alone_or_with_its_display_and_prompt() {
     let declined = address.queued_posts();
     let _ = crate::bus::drain_records(&rx);
     let take = take_line(&mut session, &rx, false);
-    assert!(matches!(line(&take).as_slice(),
+    assert!(matches!(take.values().as_slice(),
         [Record::Control(Control::Taken { posts })] if posts.iter().copied().eq(declined)
     ));
     assert!(session.handle().status().unwrap().job.is_none());
@@ -86,7 +78,7 @@ fn a_child_report_is_taken_alone_or_with_its_display_and_prompt() {
     let accepted = address.queued_posts();
     let _ = crate::bus::drain_records(&rx);
     let take = take_line(&mut session, &rx, true);
-    let records = line(&take);
+    let records = take.values();
     assert!(
         matches!(records.as_slice(), [
         Record::Control(Control::JobOpened),
@@ -114,7 +106,7 @@ fn surface_batch_without_done_event_records_cards_and_wakes_model() {
         panic!("one delivery line");
     };
     assert!(matches!(
-        line(&delivery).as_slice(),
+        delivery.values().as_slice(),
         [
             Record::Control(Control::Posted(_)),
             Record::Display(Display::Card { .. }),
@@ -123,7 +115,7 @@ fn surface_batch_without_done_event_records_cards_and_wakes_model() {
     assert_eq!(recorder.sync_count(), before, "delivery does not sync");
     let take = take_line(&mut session, &rx, true);
     assert_eq!(take.number(), delivery.number() + 1);
-    assert!(matches!(line(&take).as_slice(), [
+    assert!(matches!(take.values().as_slice(), [
         Record::Control(Control::JobOpened),
         Record::Control(Control::Taken { posts }),
         Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Harness, .. }),
@@ -167,7 +159,7 @@ fn an_unclaimed_worker_completion_is_taken_with_its_display_and_prompt() {
         let _ = crate::bus::drain_records(&rx);
 
         let take = take_line(&mut session, &rx, true);
-        let records = line(&take);
+        let records = take.values();
         let (job, tail) = match (prior_job, records.as_slice()) {
             (Some(job), tail) => (job, tail),
             (None, [Record::Control(Control::JobOpened), tail @ ..]) => {
@@ -208,7 +200,7 @@ fn a_claimed_worker_does_not_wake_the_model() {
     let _ = crate::bus::drain_records(&rx);
     let take = take_line(&mut session, &rx, false);
     assert!(
-        matches!(line(&take).as_slice(), [Record::Control(Control::Taken { posts })]
+        matches!(take.values().as_slice(), [Record::Control(Control::Taken { posts })]
         if posts.iter().copied().eq([posted]))
     );
     assert!(address.status().unwrap().job.is_none());
@@ -232,7 +224,7 @@ fn decline_completion(session: &mut Agent, input: Input) {
     let _ = crate::bus::drain_records(&rx);
     let take = take_line(session, &rx, false);
     assert!(
-        matches!(line(&take).as_slice(), [Record::Control(Control::Taken { posts })]
+        matches!(take.values().as_slice(), [Record::Control(Control::Taken { posts })]
         if posts.iter().copied().eq(posted))
     );
     assert!(session.handle().status().unwrap().job.is_none());

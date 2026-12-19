@@ -350,7 +350,8 @@ mod tests {
     use super::*;
     use crate::wire::MarkDto;
     use exarch::card::Mark;
-    use exarch::record::AgentState;
+    use exarch::port::Signal;
+    use exarch::record::{AgentState, NonEmpty};
     use ral_core::data::datum::Datum as _;
     use ral_core::fact::Done;
     use ral_core::fact::{Read, Worker};
@@ -938,114 +939,34 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_line_sends_one_ordered_batch_and_rewind_stays_in_feed_order() {
-        use exarch::app::{SYNOD, Scratch};
-        use exarch::host::{Host, LaunchConfig, LaunchEngine};
-        use exarch::port::{Command, Rewrite, Signal};
-        use exarch::provider::scripted::{Reply, Script};
-        use exarch::provider::{Provider, ToolCall, Toolset};
-        use exarch::record::Control;
-        use std::sync::Arc;
-        use std::time::{Duration, Instant};
-
-        let dir = ral_core::own::OwnDir::for_test("narration-batch").unwrap();
-        let config = LaunchConfig {
-            tools: Toolset::offered(false),
-            ..LaunchConfig::for_test(&dir)
-        };
-        let engine = LaunchEngine::Identity {
-            scratch: Arc::new(Scratch::for_test(SYNOD, "narration-batch").unwrap()),
-            cwd: ral_core::host::cwd().unwrap(),
-            grants: ral_core::authority::policy::GrantStack::default(),
-            terminal: ral_core::io::terminal::TerminalState::default(),
-        };
-        let script = Script::new()
-            .then(Reply::tool_calls(vec![ToolCall {
-                call_id: "cards".into(),
-                fn_name: "ral".into(),
-                fn_arguments: serde_json::json!({
-                    "description": "show two cards",
-                    "command": concat!(
-                        "let h = spawn 'two cards' {\n",
-                        "  exarch-surface `card [`raw [bytes: 'first']]\n",
-                        "  exarch-surface `card [`raw [bytes: 'second']]\n",
-                        "}\n",
-                        "await $h",
-                    ),
-                }),
-                thought_signatures: None,
-            }]))
-            .then(Reply::text("done"));
-        let host = Host::start(
-            config,
-            engine,
-            Arc::new(Provider::scripted("test-model", script)),
-            ral_core::protocol::RecordedGrants::default(),
-        )
-        .unwrap();
-        let root = host.children()[0];
-        let port = host.port();
-        port.submit(root, "show cards".into(), None).unwrap();
-        assert!(host.release(root));
-
-        let mut batches = Vec::new();
-        {
-            let mut narrator = Narrator::new(|events| batches.push(events));
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let recv = || {
-                host.feed()
-                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                    .expect("the scripted root should publish its cards, settlement and rewind")
-            };
-            let (mut cards, mut settled) = (false, false);
-            while !(cards && settled) {
-                let signal = recv();
-                if let Signal::Commit(id, line) = &signal
-                    && *id == root
-                {
-                    for record in line.records() {
-                        cards |= matches!(record.value(), Record::Display(Display::Card { .. }));
-                        settled |=
-                            matches!(record.value(), Record::Control(Control::JobSettled { .. }));
-                    }
-                }
-                narrator.accept(signal);
-            }
-
-            port.command(root, Command::Rewrite(Rewrite::Rewind(1)))
-                .unwrap();
-            loop {
-                let signal = recv();
-                let rewound = matches!(&signal, Signal::Commit(id, line) if *id == root && line.records().iter().any(|record|
-                    matches!(record.value(), Record::Transcript(Transcript::Rewound { .. }))));
-                narrator.accept(signal);
-                if rewound {
-                    break;
-                }
-            }
-        }
-        assert_eq!(host.end(), Vec::<String>::new());
-
-        let visible: Vec<_> = batches
-            .iter()
-            .filter(|events| {
-                events.iter().any(|event| {
-                    matches!(
-                        event,
-                        DesktopEvent::Human { .. }
-                            | DesktopEvent::Card { .. }
-                            | DesktopEvent::Rewound { .. }
-                    )
-                })
+    fn a_worker_line_is_one_ordered_batch_and_a_rewind_its_own() {
+        let card = |bytes: &str| {
+            Record::Display(Display::Card {
+                card: Card(vec![Mark::Raw {
+                    bytes: bytes.into(),
+                }]),
             })
-            .map(Vec::as_slice)
-            .collect();
-        assert!(matches!(visible.as_slice(), [
-            [DesktopEvent::Human { text, turn: Some(1) }],
+        };
+        let root = AgentId::new(0);
+        let line = |number, records| Signal::Commit(root, Commit::placeholder(number, records));
+        let mut batches = Vec::new();
+        let mut narrator = Narrator::new(|events| batches.push(events));
+        narrator.accept(line(
+            1,
+            NonEmpty {
+                first: card("first"),
+                rest: vec![card("second")],
+            },
+        ));
+        narrator.accept(line(
+            2,
+            NonEmpty::one(Record::Transcript(Transcript::Rewound { anchor: 1 })),
+        ));
+        let batches: Vec<_> = batches.iter().map(Vec::as_slice).collect();
+        assert!(matches!(batches.as_slice(), [
             [DesktopEvent::Card { marks: first }, DesktopEvent::Card { marks: second }],
             [DesktopEvent::Rewound { turn: 1 }],
-        ] if text == "show cards"
-            && matches!(first.as_slice(), [MarkDto::Raw { text }] if text == "first")
+        ] if matches!(first.as_slice(), [MarkDto::Raw { text }] if text == "first")
             && matches!(second.as_slice(), [MarkDto::Raw { text }] if text == "second")
         ));
     }

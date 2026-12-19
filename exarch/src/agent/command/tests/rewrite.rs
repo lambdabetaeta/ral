@@ -1,11 +1,11 @@
 //! The refusal arms of the session commands: each leaves the context as it
 //! was and says so once.
 
-use super::{line, take};
+use super::{clear_then_close, take};
 use crate::agent::Agent;
 use crate::agent::testkit::{close_exchange, ral_call};
 use crate::bus::{Command, Emitter, Read, Rewrite};
-use crate::record::{AgentLog, Control, Forensic, Memory, Record, Transcript, Voice};
+use crate::record::{AgentLog, Commit, Control, Forensic, Memory, Record, Transcript, Voice};
 use genai::chat::{ChatMessage, ContentPart};
 
 fn emitter(session: &Agent) -> (Emitter, crate::bus::BusReceiver) {
@@ -26,43 +26,30 @@ fn owe_a_tool_result(session: &mut Agent) {
 
 #[test]
 fn a_refused_clear_reports_after_its_take_without_sync() {
-    use crate::bus::Signal;
     let mut session = Agent::for_test("system").unwrap();
     owe_a_tool_result(&mut session);
-    let handle = session.handle();
-    let clear = handle.command(Command::Rewrite(Rewrite::Clear)).unwrap();
-    let close = handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
-    let recorder = session.recorder();
-    let before = recorder.sync_count();
-    let (emit, rx) = emitter(&session);
-    let _teardown = session.run(&emit);
-    let commits: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
-        .filter_map(|signal| match signal {
-            Signal::Commit(_, commit) => Some(commit),
-            _ => None,
-        })
-        .collect();
-    let [taken, refusal, take_close, closed, ended] = commits.as_slice() else {
-        panic!("clear must take before reporting its refusal: {commits:?}");
-    };
-    for (commit, post) in [(taken, clear), (take_close, close)] {
-        assert!(
-            matches!(line(commit).as_slice(), [Record::Control(Control::Taken { posts })]
-            if posts.iter().copied().eq([post]))
-        );
-    }
+    let (refusal, syncs, _teardown) = clear_then_close(session);
     assert!(
-        matches!(line(refusal).as_slice(), [Record::Forensic(Forensic::Error { text })] if text.starts_with("clear failed:"))
+        matches!(refusal.values().as_slice(), [Record::Forensic(Forensic::Error { text })] if text.starts_with("clear failed:"))
     );
-    assert!(matches!(
-        line(closed).as_slice(),
-        [Record::Forensic(Forensic::SessionClosed)]
-    ));
-    assert!(matches!(
-        line(ended).as_slice(),
-        [Record::Forensic(Forensic::SessionEnded)]
-    ));
-    assert_eq!(recorder.sync_count(), before);
+    assert_eq!(syncs, 0);
+}
+
+/// Takes /evict on `session`: the one line it commits, without sync, after
+/// its take; returns that line.
+fn evict_line(session: &mut Agent) -> Commit {
+    let (emit, _rx) = emitter(session);
+    let (post, syncs, mut commits) = take(session, Command::Rewrite(Rewrite::Evict), &emit);
+    assert_eq!(syncs, 0);
+    let (Some(commit), None) = (commits.pop(), commits.pop()) else {
+        panic!("one evict line");
+    };
+    assert!(
+        matches!(commit.values().first(), Some(Record::Control(Control::Taken { posts }))
+        if posts.iter().copied().eq([post])),
+        "eviction must take first"
+    );
+    commit
 }
 
 #[test]
@@ -76,44 +63,28 @@ fn evict_sheds_the_older_context_once_the_session_is_ready() {
         );
     }
     let before = session.body.log.context().history_bytes();
-    let (emit, _rx) = emitter(&session);
-    let (post, syncs, commits) = take(&mut session, Command::Rewrite(Rewrite::Evict), &emit);
-    assert_eq!(syncs, 0);
-    let [commit] = commits.as_slice() else {
-        panic!("one evict line: {commits:?}");
-    };
-    assert!(matches!(line(commit).as_slice(), [
-        Record::Control(Control::Taken { posts }), Record::Transcript(Transcript::Evicted(_)),
-    ] if posts.iter().copied().eq([post])));
+    let commit = evict_line(&mut session);
+    assert!(matches!(
+        &commit.values()[1..],
+        [Record::Transcript(Transcript::Evicted(_))]
+    ));
     assert!(session.body.log.context().history_bytes() < before);
 }
 
 #[test]
-fn evict_without_a_cut_or_while_owing_a_result_takes_without_sync() {
-    for owed in [false, true] {
-        let mut session = Agent::for_test("system").unwrap();
-        if owed {
-            owe_a_tool_result(&mut session);
-        }
-        let (emit, _rx) = emitter(&session);
-        let (post, syncs, commits) = take(&mut session, Command::Rewrite(Rewrite::Evict), &emit);
-        assert_eq!(syncs, 0);
-        let [commit] = commits.as_slice() else {
-            panic!("one evict line: {commits:?}");
-        };
-        let records = line(commit);
-        let [Record::Control(Control::Taken { posts }), tail @ ..] = records.as_slice() else {
-            panic!("eviction must take: {records:?}");
-        };
-        assert!(posts.iter().copied().eq([post]));
-        if owed {
-            assert!(
-                matches!(tail, [Record::Forensic(Forensic::Error { text })] if text.contains("tool results are pending"))
-            );
-        } else {
-            assert!(tail.is_empty(), "there is nothing to evict");
-        }
-    }
+fn evict_without_a_cut_only_takes() {
+    let mut session = Agent::for_test("system").unwrap();
+    assert_eq!(evict_line(&mut session).values().len(), 1);
+}
+
+#[test]
+fn evict_while_owing_a_result_is_refused() {
+    let mut session = Agent::for_test("system").unwrap();
+    owe_a_tool_result(&mut session);
+    assert!(matches!(
+        &evict_line(&mut session).values()[1..],
+        [Record::Forensic(Forensic::Error { text })] if text.contains("tool results are pending")
+    ));
 }
 
 #[test]
@@ -132,7 +103,7 @@ fn rewind_takes_and_records_the_rewind_or_refusal_without_sync() {
         let [commit] = commits.as_slice() else {
             panic!("one rewind line: {commits:?}");
         };
-        let records = line(commit);
+        let records = commit.values();
         let [Record::Control(Control::Taken { posts }), outcome] = records.as_slice() else {
             panic!("rewind takes with its outcome: {records:?}");
         };
@@ -171,11 +142,11 @@ fn a_hatch_that_cannot_open_a_session_reports_and_opens_nothing() {
         panic!("take, then refusal: {commits:?}");
     };
     assert!(
-        matches!(line(taken).as_slice(), [Record::Control(Control::Taken { posts })]
+        matches!(taken.values().as_slice(), [Record::Control(Control::Taken { posts })]
         if posts.iter().copied().eq([post]))
     );
     assert!(
-        matches!(line(refusal).as_slice(), [Record::Forensic(Forensic::Error { text })]
+        matches!(refusal.values().as_slice(), [Record::Forensic(Forensic::Error { text })]
         if text.contains("could not open a session"))
     );
     assert_eq!(AgentLog::human_children(&sessions).unwrap().len(), 1);

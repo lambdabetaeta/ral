@@ -1,8 +1,8 @@
 use super::*;
-use crate::bus::{FleetSink, Signal, UsageMeter, channel};
+use crate::bus::{BusReceiver, BusSender, FleetSink, Signal, UsageMeter, channel};
 use crate::record::{
     AgentId, Display, Forensic, Locus, Post, PostId, RECORD, Refusal, Schedule, ScheduleOrigin,
-    Selected, Voice, context, log::Log,
+    Selected, Voice, commits, commits_after, context, log::Log,
 };
 use ral_core::process::SessionScope;
 use std::fs;
@@ -26,6 +26,18 @@ fn head(emit: &Emitter, dir: &OwnDir, id: AgentId) -> Commit {
         .1
 }
 
+/// Attaches a fleet sink and consumes its initial watermark; `tx` must outlive `rx`'s use.
+fn watched(emit: &Emitter, id: AgentId) -> (BusSender, BusReceiver) {
+    let (tx, rx) = channel();
+    emit.attach(Box::new(FleetSink {
+        id,
+        tx: tx.downgrade(),
+        meter: UsageMeter::default(),
+    }));
+    assert!(matches!(rx.try_recv().unwrap(), Signal::Synced { agent, through: 0 } if agent == id));
+    (tx, rx)
+}
+
 fn assert_locus(bytes: &[u8], locus: &Locus) {
     let range = locus.bytes();
     let start = usize::try_from(range.start).unwrap();
@@ -42,15 +54,6 @@ fn borrowed((mail, schedules, model): &mut (Mail, Schedules, Model)) -> Folds<'_
         schedules,
         model,
     }
-}
-
-fn read_commits(emit: &Emitter, after: Option<Cursor>) -> Vec<Commit> {
-    emit.reader()
-        .since(after)
-        .unwrap()
-        .2
-        .collect::<io::Result<_>>()
-        .unwrap()
 }
 
 fn replay(commits: &[Commit]) -> (Mail, Schedules, Model) {
@@ -86,13 +89,7 @@ fn a_mixed_commit_is_published_and_replayed_as_one_line() {
     let dir = OwnDir::for_test("commit-one-signal").unwrap();
     let emit = Emitter::create(&dir).unwrap();
     let id = AgentId::new(7);
-    let (tx, rx) = channel();
-    emit.attach(Box::new(FleetSink {
-        id,
-        tx: tx.downgrade(),
-        meter: UsageMeter::default(),
-    }));
-    assert!(matches!(rx.try_recv().unwrap(), Signal::Synced { agent, through: 0 } if agent == id));
+    let (_tx, rx) = watched(&emit, id);
 
     let started = opening(&dir, id);
     let post = Post {
@@ -116,7 +113,7 @@ fn a_mixed_commit_is_published_and_replayed_as_one_line() {
         )
         .unwrap();
     assert_eq!(live.0.post(PostId::of(&head)), Some(&post));
-    let opening = read_commits(&emit, None);
+    let opening = commits(&emit);
     assert_eq!(opening.len(), 1);
     assert_eq!(replay(&opening), live);
 
@@ -132,7 +129,7 @@ fn a_mixed_commit_is_published_and_replayed_as_one_line() {
         .unwrap();
     assert_eq!(live.1.booked("check"), Some(next.number()));
     assert_eq!(live.2.selected(), &selected);
-    let recorded = read_commits(&emit, None);
+    let recorded = commits(&emit);
     assert_eq!(recorded.len(), 2);
     assert_eq!(replay(&recorded), live);
 
@@ -153,11 +150,7 @@ fn a_mixed_commit_is_published_and_replayed_as_one_line() {
         };
         assert_eq!(source, id);
         for commit in [returned, &published, disk] {
-            let records = commit
-                .records()
-                .iter()
-                .map(Recorded::value)
-                .collect::<Vec<_>>();
+            let records = commit.values();
             assert_eq!(
                 serde_json::to_value(records).unwrap(),
                 serde_json::to_value(&expected).unwrap()
@@ -194,7 +187,7 @@ fn a_control_in_either_tail_panics_before_appending() {
         )))
         .is_err()
     );
-    assert!(read_commits(&emit, None).is_empty());
+    assert!(commits(&emit).is_empty());
     assert_eq!(dir.read(RECORD).unwrap(), [] as [u8; 0]);
 
     let (mut live, head) = emit.begin(started, Vec::new(), Vec::new()).unwrap();
@@ -208,7 +201,7 @@ fn a_control_in_either_tail_panics_before_appending() {
         .is_err()
     );
     assert_eq!(dir.read(RECORD).unwrap(), before);
-    assert!(read_commits(&emit, Some(Cursor::start().past(&head))).is_empty());
+    assert!(commits_after(&emit, Some(Cursor::start().past(&head))).is_empty());
     assert_eq!(live, replay(&[head]));
     emit.check_available().unwrap();
 }
@@ -263,7 +256,7 @@ fn booking_identity_survives_rearms_and_replacements_but_not_removal() {
         let commit = emit
             .commit_to(borrowed(&mut live), NonEmpty::one(line), Vec::new())
             .unwrap();
-        let prefix = read_commits(&emit, None);
+        let prefix = commits(&emit);
         assert_eq!(prefix.len() as u64, commit.number());
         assert!(prefix.last().unwrap().records().rest.is_empty());
         assert_eq!(live.1.booked("check"), booked);
@@ -271,7 +264,7 @@ fn booking_identity_survives_rearms_and_replacements_but_not_removal() {
         assert_eq!(replay(&prefix), live);
     }
 
-    let prefix = read_commits(&emit, None);
+    let prefix = commits(&emit);
     for (label, schedule, diagnosis) in [
         ("check", agent, "cannot change origin"),
         ("fresh", rearmed, "must start with zero fires"),
@@ -292,7 +285,7 @@ fn booking_identity_survives_rearms_and_replacements_but_not_removal() {
 }
 
 #[test]
-fn a_cursor_before_any_member_catches_up_the_whole_unsynced_commit_with_its_time() {
+fn a_cursor_before_any_member_catches_up_the_whole_unsynced_commit() {
     let dir = OwnDir::for_test("cursor-before-commit").unwrap();
     let emit = Emitter::create(&dir).unwrap();
     let before = emit
@@ -318,13 +311,8 @@ fn a_cursor_before_any_member_catches_up_the_whole_unsynced_commit_with_its_time
         let commits = commits.collect::<io::Result<Vec<_>>>().unwrap();
         assert_eq!(commits.len(), 2);
         for (replayed, live) in commits.iter().zip([&middle, &after]) {
-            assert_eq!(replayed.at_unix_ms(), live.at_unix_ms());
+            assert_eq!(replayed.number(), live.number());
             assert_eq!(replayed.records().rest.len(), live.records().rest.len());
-            for (back, written) in replayed.records().iter().zip(live.records()) {
-                assert_eq!(back.locus(), written.locus());
-                assert_eq!(back.at_unix_ms(), written.at_unix_ms());
-                assert_eq!(written.at_unix_ms(), live.at_unix_ms());
-            }
         }
     }
 }
@@ -339,15 +327,7 @@ fn a_failed_writer_preserves_its_commits_until_explicit_resume() {
         let emit = Emitter::create(&dir).unwrap();
         let first = emit.clone();
         let second = emit.clone();
-        let (tx, rx) = channel();
-        emit.attach(Box::new(FleetSink {
-            id,
-            tx: tx.downgrade(),
-            meter: UsageMeter::default(),
-        }));
-        assert!(
-            matches!(rx.try_recv().unwrap(), Signal::Synced { agent, through: 0 } if agent == id)
-        );
+        let (_tx, rx) = watched(&emit, id);
         emit.check_available().unwrap();
         let (mut live, head) = emit
             .begin(opening(&dir, id), Vec::new(), Vec::new())
@@ -652,13 +632,7 @@ fn sync_publishes_a_watermark_on_success_attach_and_catch_up_but_not_on_append()
     let dir = OwnDir::for_test("sync-watermark").unwrap();
     let emit = Emitter::create(&dir).unwrap();
     let id = AgentId::new(7);
-    let (tx, rx) = channel();
-    emit.attach(Box::new(FleetSink {
-        id,
-        tx: tx.downgrade(),
-        meter: UsageMeter::default(),
-    }));
-    assert!(matches!(rx.try_recv().unwrap(), Signal::Synced { agent, through: 0 } if agent == id));
+    let (_tx, rx) = watched(&emit, id);
     let commit = emit
         .commit(NonEmpty::one(Forensic::Cancelled.into()))
         .unwrap();

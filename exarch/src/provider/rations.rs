@@ -59,27 +59,26 @@ impl Standing {
 }
 
 impl Rations {
-    /// Refuse a held request locally, before any attempt.
-    pub(super) fn check_hold(&self, account: &Account, model: &str) -> Result<(), ProviderError> {
-        self.accounts
-            .lock_ignore_poison()
-            .get(&account.id)
-            .and_then(|standing| standing.hold(account, model, jiff::Timestamp::now()))
-            .map_or(Ok(()), |refusal| Err(ProviderError::Refused(refusal)))
-    }
-
-    /// Spawn a meter read if due, after the first attempt sync succeeds.
-    pub(super) fn refresh(self: &Arc<Self>, account: &Account, source: &impl MeterSource) {
-        if matches!(account.service.meter, Meter::Unpublished) {
-            return;
-        }
+    /// The gate before a request: refused by a [`Standing::hold`], nothing
+    /// sent — else a read of the account's meter spawned when one is due, its
+    /// reading landing in the record when it does.
+    pub(crate) fn admit<S: MeterSource>(
+        self: &Arc<Self>,
+        account: &Account,
+        model: &str,
+        source: &S,
+    ) -> Result<(), ProviderError> {
         let due = self.with(&account.id, |standing| {
-            let due = standing.asked.is_none_or(|at| at.elapsed() >= INTERVAL);
+            if let Some(refusal) = standing.hold(account, model, jiff::Timestamp::now()) {
+                return Err(ProviderError::Refused(refusal));
+            }
+            let due = !matches!(account.service.meter, Meter::Unpublished)
+                && standing.asked.is_none_or(|at| at.elapsed() >= INTERVAL);
             if due {
                 standing.asked = Some(Instant::now());
             }
-            due
-        });
+            Ok(due)
+        })?;
         if due {
             let (rations, source, account) = (Arc::clone(self), source.clone(), account.clone());
             std::thread::spawn(move || {
@@ -88,6 +87,7 @@ impl Rations {
                 }
             });
         }
+        Ok(())
     }
 
     /// After a request: a refusal's reset is kept, the later of old and new,
@@ -159,11 +159,8 @@ impl Rations {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::failure::RecordingFailure;
     use crate::provider::allowance::Consumption;
-    use crate::provider::meter_after_sync;
     use ral_core::test_helper::eventually;
-    use std::cell::Cell;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn reading(fraction: f64) -> Vec<Allowance> {
@@ -222,14 +219,15 @@ mod tests {
     #[test]
     fn a_hold_refuses_what_ran_out_while_its_reset_is_deferred() {
         let account = Account::built_in("anthropic");
-        let check = |limit, resets_at, model: &str| {
-            let rations = Rations::default();
+        let source = FakeSource::answering(Ok(Vec::new()));
+        let admit = |limit, resets_at, model: &str| {
+            let rations = Arc::new(Rations::default());
             rations.settle(&account.id, "a", &refused(limit, resets_at));
-            rations.check_hold(&account, model)
+            rations.admit(&account, model, &source)
         };
         let now = jiff::Timestamp::now();
         let hour = now + Duration::from_hours(1);
-        let Err(ProviderError::Refused(refusal)) = check(Limit::Allowance, hour, "b") else {
+        let Err(ProviderError::Refused(refusal)) = admit(Limit::Allowance, hour, "b") else {
             panic!("an allowance holds every model");
         };
         assert!(matches!(
@@ -237,10 +235,10 @@ mod tests {
             crate::failure::ProviderRefusalCause::Held { service, model }
                 if service == account.service.name.as_str() && model == "b"
         ));
-        assert!(check(Limit::Rate, hour, "a").is_err());
-        assert!(check(Limit::Rate, hour, "b").is_ok());
-        assert!(check(Limit::Allowance, now + Duration::from_secs(10), "a").is_ok());
-        assert!(check(Limit::Allowance, now - Duration::from_secs(1), "a").is_ok());
+        assert!(admit(Limit::Rate, hour, "a").is_err());
+        assert!(admit(Limit::Rate, hour, "b").is_ok());
+        assert!(admit(Limit::Allowance, now + Duration::from_secs(10), "a").is_ok());
+        assert!(admit(Limit::Allowance, now - Duration::from_secs(1), "a").is_ok());
     }
 
     #[test]
@@ -273,68 +271,19 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_attempt_sync_does_not_ask_for_a_meter_read() {
-        let rations = Arc::new(Rations::default());
-        let account = Account::built_in("openrouter");
-        let source = FakeSource::answering(Ok(reading(0.5)));
-        let failure = RecordingFailure::CellPoisoned(1u64.into());
-        let mut sync = || Err(failure.clone());
-        let mut before_attempt = meter_after_sync(&mut sync, &rations, &account, &source);
-
-        assert_eq!(before_attempt().as_ref(), Err(&failure));
-        assert_eq!(rations.with(&account.id, |standing| standing.asked), None);
-        assert_eq!(source.calls(), 0);
-    }
-
-    #[test]
-    fn each_attempt_syncs_but_only_the_first_success_can_ask_for_a_meter_read() {
-        let rations = Arc::new(Rations::default());
-        let account = Account::built_in("openrouter");
-        let source = FakeSource::answering(Ok(reading(0.5)));
-        let syncs = Cell::new(0);
-        let mut sync = || {
-            assert_eq!(rations.with(&account.id, |standing| standing.asked), None);
-            syncs.set(syncs.get() + 1);
-            Ok(())
-        };
-        let mut before_attempt = meter_after_sync(&mut sync, &rations, &account, &source);
-
-        before_attempt().unwrap();
-        assert_eq!(syncs.get(), 1);
-        eventually(Duration::from_secs(5), || {
-            (rations.reading(&account.id) == reading(0.5)).then_some(())
-        })
-        .expect("a read landed after the first sync");
-
-        // Make the meter due again before the retry.
-        rations.with(&account.id, |standing| standing.asked = None);
-        before_attempt().unwrap();
-        assert_eq!(syncs.get(), 2);
-        assert_eq!(rations.with(&account.id, |standing| standing.asked), None);
-        assert_eq!(source.calls(), 1);
-    }
-
-    #[test]
     fn a_published_account_is_read_once_per_interval() {
         let rations = Arc::new(Rations::default());
         let account = Account::built_in("openrouter");
         let source = FakeSource::answering(Ok(reading(0.5)));
-        rations.refresh(&account, &source);
+        rations.admit(&account, "m", &source).unwrap();
         // A read lands on a thread of its own.
         eventually(Duration::from_secs(5), || {
             (!rations.reading(&account.id).is_empty()).then_some(())
         })
         .expect("the read landed");
         assert_eq!(rations.reading(&account.id), reading(0.5));
-        let asked = rations
-            .with(&account.id, |standing| standing.asked)
-            .expect("the read reserved the interval");
-        rations.refresh(&account, &source);
-        assert_eq!(
-            rations.with(&account.id, |standing| standing.asked),
-            Some(asked)
-        );
-        assert_eq!(source.calls(), 1);
+        rations.admit(&account, "m", &source).unwrap();
+        assert_eq!(source.calls(), 1, "the second admit is inside INTERVAL");
     }
 
     #[test]
@@ -343,7 +292,7 @@ mod tests {
         let account = Account::built_in("openrouter");
         rations.land(&account.id, reading(0.5));
         let source = FakeSource::answering(Err("network is down".into()));
-        rations.refresh(&account, &source);
+        rations.admit(&account, "m", &source).unwrap();
         eventually(Duration::from_secs(5), || {
             (source.calls() == 1).then_some(())
         })

@@ -4,12 +4,15 @@ mod scripted;
 mod unoffered;
 
 use super::*;
+use crate::agent::Prompt;
+use crate::agent::command::take_command;
 use crate::agent::gauge::{EVICT_THRESHOLD, Measure};
 use crate::agent::nursery::{Joined, Teardown};
 use crate::agent::testkit::*;
 use crate::bus::{Command, Input, Next, Rest};
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{ChildStatus, Commit, Display, Publish, Record, Transcript};
+use crate::record::context::Context;
+use crate::record::{ChildStatus, Commit, Display, Publish, Record, Recorded, Transcript, commits};
 use genai::chat::ChatRole;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::process::{CancelCause, SessionScope};
@@ -21,25 +24,6 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 
-fn commits(session: &Agent) -> Vec<Commit> {
-    session
-        .recorder()
-        .reader()
-        .since(None)
-        .unwrap()
-        .2
-        .collect::<Result<_, _>>()
-        .unwrap()
-}
-
-fn line(commit: &Commit) -> Vec<&Record> {
-    commit
-        .records()
-        .iter()
-        .map(crate::record::Recorded::value)
-        .collect()
-}
-
 fn open_for_drain(session: &mut Agent) -> crate::bus::Lease {
     session.handle().steer("open".into(), None).unwrap();
     let (input, exchange) = take_job(&mut session.mailbox, Rest { pending: false }).unwrap();
@@ -49,7 +33,6 @@ fn open_for_drain(session: &mut Agent) -> crate::bus::Lease {
 
 fn take_posted_command(session: &mut Agent, emit: &Emitter) {
     let rest = session.rest();
-    let recorder = session.recorder();
     let Next::Hand(mut hand) = session.mailbox.next(rest) else {
         panic!("the next item is a command");
     };
@@ -59,7 +42,6 @@ fn take_posted_command(session: &mut Agent, emit: &Emitter) {
         &session.state,
         &session.fleet,
         &session.handle,
-        &recorder,
         emit,
     )
     .unwrap();
@@ -77,23 +59,17 @@ fn turn_started_precedes_the_first_sync_and_a_sync_failure_ends_the_life() {
     let before = recorder.sync_count();
     let observed = recorder.clone();
     recorder.before_sync(move || {
-        let records = observed
-            .reader()
-            .since(None)
-            .unwrap()
-            .2
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
+        let records = commits(&observed);
         let [.., take, started] = records.as_slice() else {
             panic!("take-up and request precede S1");
         };
-        assert!(matches!(line(take).as_slice(), [
+        assert!(matches!(take.values().as_slice(), [
             Record::Control(crate::record::Control::JobOpened),
             Record::Control(crate::record::Control::Taken { .. }),
             Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Human, .. }),
         ] if text == "request"));
         assert!(matches!(
-            line(started).as_slice(),
+            started.values().as_slice(),
             [Record::Forensic(Forensic::TurnStarted { .. })]
         ));
         Err(std::io::Error::other("request sync failed"))
@@ -504,11 +480,31 @@ fn steering_typed_during_a_tool_batch_is_committed_between_results_and_reply() {
     assert!(session.is_ready());
 }
 
+/// The context folded from the transcript records of `commits` numbered below `n`.
+fn context_before(session: &Agent, commits: &[Commit], n: u64) -> Context {
+    let mut context = Context::new(session.id(), session.fleet.launch.sessions_root.clone());
+    for record in commits
+        .iter()
+        .take_while(|commit| commit.number() < n)
+        .flat_map(Commit::records)
+    {
+        if let Record::Transcript(transcript) = record.value() {
+            context
+                .step_live(Recorded::new(
+                    record.locus().clone(),
+                    record.at_unix_ms(),
+                    transcript.clone(),
+                ))
+                .unwrap();
+        }
+    }
+    context
+}
+
 #[test]
 fn steering_context_and_hatch_take_in_order_between_requests() {
     use crate::bus::{Read, Signal};
-    use crate::record::context::Context;
-    use crate::record::{Control, Memory, PostId, Recorded};
+    use crate::record::{Control, Memory, PostId};
 
     let mut session = dressed_trunk(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS));
     set_provider(
@@ -560,7 +556,7 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
     assert_eq!(session.generation(), generation);
     assert!(!session.mailbox.has_input());
 
-    let durable = commits(&session);
+    let durable = commits(&session.recorder());
     assert_eq!(dispatch_ids(&durable), ["arrival", "last"]);
     let posts: Vec<_> = durable
         .iter()
@@ -620,12 +616,12 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
         (steer2, second, "second"),
         (steer3, third, "third"),
     ] {
-        assert!(matches!(line(commit).as_slice(), [
+        assert!(matches!(commit.values().as_slice(), [
             Record::Control(Control::Taken { posts }),
             Record::Transcript(Transcript::Steering { text, voice: Voice::Human, .. }),
         ] if posts.iter().eq([post]) && text == expected));
     }
-    let survey_line = line(survey);
+    let survey_line = survey.values();
     let [
         Record::Control(Control::Taken { posts }),
         Record::Display(Display::Context { rows }),
@@ -634,41 +630,26 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
         panic!("the survey belongs to the read's take: {survey_line:?}");
     };
     assert!(posts.iter().eq([read]));
-    let mut prefix = Context::new(session.id(), session.fleet.launch.sessions_root.clone());
-    for commit in durable
-        .iter()
-        .take_while(|commit| commit.number() < survey.number())
-    {
-        for record in commit.records() {
-            if let Record::Transcript(transcript) = record.value() {
-                prefix
-                    .step_live(Recorded::new(
-                        record.locus().clone(),
-                        record.at_unix_ms(),
-                        transcript.clone(),
-                    ))
-                    .unwrap();
-            }
-        }
-    }
     assert_eq!(
         rows.as_slice(),
-        prefix.context_survey().rows,
+        context_before(&session, &durable, survey.number())
+            .context_survey()
+            .rows,
         "the read sees only the first steering line"
     );
     assert!(
-        matches!(line(take_hatch).as_slice(), [Record::Control(Control::Taken { posts })]
+        matches!(take_hatch.values().as_slice(), [Record::Control(Control::Taken { posts })]
         if posts.iter().eq([hatch]))
     );
     assert!(
-        matches!(line(call).as_slice(), [Record::Display(Display::ToolCall { tool, .. })] if tool == "/new")
+        matches!(call.values().as_slice(), [Record::Display(Display::ToolCall { tool, .. })] if tool == "/new")
     );
     assert!(matches!(
-        line(verdict).as_slice(),
+        verdict.values().as_slice(),
         [Record::Display(Display::Verdict { .. })]
     ));
     assert!(
-        matches!(line(note).as_slice(), [Record::Forensic(Forensic::SystemNote { text })] if text.contains("session walk-child opened"))
+        matches!(note.values().as_slice(), [Record::Forensic(Forensic::SystemNote { text })] if text.contains("session walk-child opened"))
     );
     let signals: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
     let root_commit =
@@ -957,7 +938,7 @@ fn stop_mid_batch_answers_untouched_calls_together_and_keeps_queued_prompts() {
     let outcome = session.deliberate_with_prompt(&exchange, Prompt::human("go".into()), &emit);
     T2_QUEUE.with(|cell| *cell.borrow_mut() = None);
     assert!(matches!(outcome, Ok(Outcome::Cancelled)), "{outcome:?}");
-    let commits = commits(&session);
+    let commits = commits(&session.recorder());
     assert_eq!(dispatch_ids(&commits), ["c1", "c2"]);
     let line = commits.last().unwrap().records();
     assert!(matches!(
@@ -1122,7 +1103,7 @@ fn a_mid_exchange_input_segment_commits_all_steering_on_one_line() {
         let (emit, _rx) = crate::bus::dummy_emitter();
         let outcome = session.deliberate_with_prompt(&exchange, Prompt::human("go".into()), &emit);
         assert!(matches!(outcome, Ok(Outcome::Replied)), "{outcome:?}");
-        let durable = commits(&session);
+        let durable = commits(&session.recorder());
         let result = durable
             .iter()
             .find(|commit| {
@@ -1135,7 +1116,7 @@ fn a_mid_exchange_input_segment_commits_all_steering_on_one_line() {
             Record::Control(Control::Taken { posts }) if posts.iter().copied().eq(expected.iter().copied())
         )).expect("one take for the whole steering segment");
         assert_eq!(take.number(), result.number() + 1);
-        let records = line(take);
+        let records = take.values();
         let [
             Record::Control(Control::Taken { .. }),
             Record::Transcript(Transcript::Steering {
@@ -1665,7 +1646,7 @@ fn mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacemen
         };
         assert_eq!(factory.dialled(), if replace { 2 } else { 1 });
         assert!(session.is_ready());
-        let commits = commits(&session);
+        let commits = commits(&session.recorder());
         let dispatched: &[&str] = if replace {
             &["killed", "fresh"]
         } else {
@@ -1725,7 +1706,7 @@ fn an_uncertified_engine_end_takes_precedence_over_cancellation_in_the_walk() {
     session.run_batch(&exchange, calls, &emit).unwrap();
     assert_eq!(recorder.sync_count(), before);
     assert!(session.is_ready());
-    let commits = commits(&session);
+    let commits = commits(&session.recorder());
     assert_eq!(dispatch_ids(&commits), [] as [&str; 0]);
     let answers: Vec<_> = commits
         .last()

@@ -572,14 +572,12 @@ impl<S: Default> Blocks<S> {
         else {
             return Delta::Quiet;
         };
-        let Landed::Effect(effect) = landed else {
-            return self.open(BlockKind::Observation { landed });
+        let effect = match landed {
+            Landed::Effect(effect) if !deferred => effect,
+            landed @ (Landed::Effect(_) | Landed::Surfaced(_) | Landed::Announced(_)) => {
+                return self.open(BlockKind::Observation { landed });
+            }
         };
-        if deferred {
-            return self.open(BlockKind::Observation {
-                landed: Landed::Effect(effect),
-            });
-        }
         let owner = self
             .blocks
             .iter_mut()

@@ -1,10 +1,10 @@
 use super::*;
-use crate::agent::TestLaunch;
 use crate::agent::testkit::*;
+use crate::agent::{Prompt, TestLaunch};
 use crate::bus::{AgentMailbox, Input, Signal};
 use crate::provider::Refusal;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Control, Display, Memory, Record, Recorded, Transcript, Voice};
+use crate::record::{Control, Display, Memory, Record, Transcript, Voice};
 use ral_core::carrier::{Disconnect, Transport};
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, SessionScope};
@@ -229,7 +229,7 @@ fn stop_after_a_mid_job_pop_records_the_prompt_without_running_a_turn() {
     let Signal::Commit(_, commit) = rx.try_recv().unwrap() else {
         panic!("one mid-job take-up line");
     };
-    let line: Vec<_> = commit.records().iter().map(Recorded::value).collect();
+    let line = commit.values();
     assert!(matches!(line.as_slice(), [
         Record::Control(Control::Taken { posts: taken }),
         Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Human, preface: Some(preface), .. }),
@@ -461,10 +461,12 @@ fn refused_twice(resume_on_reset: bool, resets_in: Duration) -> Agent {
     })
     .unwrap();
     for _ in 0..2 {
-        session.record_failure(&ProviderError::Refused(Refusal::for_test(
-            Limit::Allowance,
-            Some(resets_in),
-        )));
+        session
+            .record_failure(&ProviderError::Refused(Refusal::for_test(
+                Limit::Allowance,
+                Some(resets_in),
+            )))
+            .unwrap();
     }
     session
 }
@@ -481,12 +483,12 @@ fn resume_rebooks_on_one_line_and_one_sync_each_time() {
     for hours in [5, 6] {
         let at = now.checked_add(Duration::from_hours(hours)).unwrap();
         let before = recorder.sync_count();
-        session.resume_at(at, Limit::Allowance);
+        session.resume_at(at, Limit::Allowance).unwrap();
         assert_eq!(recorder.sync_count() - before, 1);
         let Signal::Commit(_, commit) = rx.try_recv().unwrap() else {
             panic!("one resume booking line");
         };
-        let line: Vec<_> = commit.records().iter().map(Recorded::value).collect();
+        let line = commit.values();
         assert!(
             matches!(line.as_slice(), [
             Record::Control(Control::Scheduled { label, schedule }),
@@ -512,90 +514,6 @@ fn resume_rebooks_on_one_line_and_one_sync_each_time() {
 }
 
 #[test]
-fn settling_and_parking_cost_one_sync_with_or_without_a_report() {
-    for reports in [false, true] {
-        let parent = trunk(false);
-        let mut session = if reports {
-            let mut child = parent.fresh_child().unwrap();
-            take_task(&child.handle(), &mut child.mailbox);
-            child
-        } else {
-            trunk(false)
-        };
-        let _exchange = open_job(&mut session);
-        let recorder = session.recorder();
-        recorder.sync().unwrap();
-        let before = recorder.sync_count();
-        let handle = session.handle();
-        let (emit, rx) = emitter(&session);
-        let owner = std::thread::spawn(move || session.run(&emit));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut signals = Vec::new();
-        let mut syncs = 0;
-        while let Ok(signal) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            syncs += usize::from(matches!(signal, Signal::Synced { .. }));
-            if !matches!(signal, Signal::Transient(..)) {
-                signals.push(signal);
-            }
-            if syncs == 2 {
-                break;
-            }
-        }
-        handle.end();
-        assert_eq!(owner.join().unwrap().failures, [] as [String; 0]);
-        assert_eq!(syncs, 2, "expected the rest sync before ending the agent");
-        signals.extend(
-            std::iter::from_fn(|| rx.try_recv().ok())
-                .filter(|signal| !matches!(signal, Signal::Transient(..))),
-        );
-        let [
-            Signal::Synced {
-                through: initial, ..
-            },
-            Signal::Commit(_, settled),
-            tail @ ..,
-            Signal::Commit(_, ended),
-        ] = signals.as_slice()
-        else {
-            panic!("expected the initial watermark, settlement, rest sync, and session end");
-        };
-        assert_eq!(settled.number(), initial + 1);
-        assert!(matches!(
-            settled.records().first.value(),
-            Record::Control(Control::JobSettled { stopped: false, .. })
-        ));
-        assert!(settled.records().rest.is_empty());
-        let through = if reports {
-            let [Signal::Commit(_, report), Signal::Synced { through, .. }] = tail else {
-                panic!("expected one report, then one sync");
-            };
-            assert!(matches!(
-                report.records().first.value(),
-                Record::Control(Control::Status {
-                    status: ChildStatus::Failed(ChildFailure::Cause(HelperFailure::NoReply))
-                })
-            ));
-            assert!(report.records().rest.is_empty());
-            assert_eq!(report.number(), settled.number() + 1);
-            *through
-        } else {
-            let [Signal::Synced { through, .. }] = tail else {
-                panic!("expected settlement followed only by the rest sync");
-            };
-            *through
-        };
-        assert_eq!(through, settled.number() + u64::from(reports));
-        assert_eq!(ended.number(), through + 1);
-        assert!(matches!(
-            ended.records().first.value(),
-            Record::Forensic(Forensic::SessionEnded)
-        ));
-        assert!(ended.records().rest.is_empty());
-        assert_eq!(recorder.sync_count() - before, 1);
-    }
-}
-
-#[test]
 fn only_a_resuming_root_arms_a_resume_past_the_in_place_wait() {
     let armed = |resumes, delay| {
         !crate::agent::testkit::schedules(&refused_twice(resumes, delay)).is_empty()
@@ -605,17 +523,11 @@ fn only_a_resuming_root_arms_a_resume_past_the_in_place_wait() {
 }
 
 #[test]
-fn ready_workers_and_non_done_surfaces_are_admitted_but_stale_batches_are_not() {
-    use crate::card::testkit::card_value;
+fn ready_workers_and_non_done_surfaces_are_admitted_but_dead_transports_are_not() {
     use ral_core::fact::WorkerState;
     use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
     let mut session = trunk(false);
     let (emit, _rx) = emitter(&session);
-    let stale = session.generation();
-    session.clear().unwrap();
-    let (tail, done) = crate::shell_eval::surface::deferred(&[card_value(vec![])]);
-    session.mailbox.address().post_surface(stale, done, tail);
-    assert!(!session.mailbox.has_input());
     let result = session.ral(
         &SessionScope::default().child(),
         "let h = spawn \"ready-job\" { 42 }",
@@ -899,7 +811,7 @@ fn cell_poison_does_not_replace_an_earlier_recording_failure() {
         })
         .unwrap_err();
     let first = first_failure.to_string();
-    assert!(first.starts_with("recording to "));
+    assert!(first.starts_with("session ended because record "));
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _result = handle

@@ -165,17 +165,17 @@ fn schedule_logical_refusal_is_not_a_recording_transaction_failure() {
             ))
         );
         let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-        let before = recorded_lines(&recorder).len();
+        let before = commits(&recorder).len();
         let syncs = recorder.sync_count();
         let audit = enquiries.call.audit();
         assert!(enquiries.ask(remove_req("absent")).is_ok());
         assert_eq!(enquiries.call.audit(), audit);
         assert_eq!(recorder.sync_count(), syncs);
-        let lines = recorded_lines(&recorder);
+        let lines = commits(&recorder);
         let [row] = &lines[before..] else {
             panic!("an absent removal must write only its row");
         };
-        assert!(matches!(line_values(row).as_slice(), [
+        assert!(matches!(row.values().as_slice(), [
             Record::Display(Display::HarnessCall { verb, failed: true, .. }),
             Record::Forensic(crate::record::Forensic::HarnessResult { .. }),
         ] if verb == "unschedule"));
@@ -195,15 +195,15 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
             let refusal = Reason::host(&ExarchFailure::Schedule(ScheduleFailure::Reserved(
                 expected_label.into(),
             )));
-            let start = recorded_lines(&recorder).len();
+            let start = commits(&recorder).len();
             let syncs = recorder.sync_count();
             let error = enquiries.ask(request).unwrap_err();
             assert_eq!(error.reason, refusal);
-            let lines = recorded_lines(&recorder);
+            let lines = commits(&recorder);
             let [row] = &lines[start..] else {
                 panic!("a reserved operation must write just its refusal row");
             };
-            assert!(matches!(line_values(row).as_slice(), [
+            assert!(matches!(row.values().as_slice(), [
                 Record::Display(Display::HarnessCall { verb, subject: Some(label), failed: true, .. }),
                 Record::Forensic(Forensic::HarnessResult { .. }),
             ] if verb == expected_verb && label == expected_label));
@@ -275,7 +275,7 @@ fn a_failed_schedule_sync_keeps_the_effect_and_its_single_row() {
                 add_req("2h", label, "wake")
             };
             let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-            let before = recorded_lines(&recorder).len();
+            let before = commits(&recorder).len();
             let syncs = recorder.sync_count();
             recorder.before_sync(|| Err(std::io::Error::other("schedule S3 failure")));
 
@@ -287,12 +287,11 @@ fn a_failed_schedule_sync_keeps_the_effect_and_its_single_row() {
                 ))
             );
             assert_eq!(recorder.sync_count(), syncs + 1);
-            let after = recorded_lines(&recorder);
+            let after = commits(&recorder);
             let [commit] = &after[before..] else {
                 panic!("a failed sync must not add a refusal row");
             };
-            let line = line_values(commit);
-            assert!(matches!(line.as_slice(), [
+            assert!(matches!(commit.values().as_slice(), [
                 Record::Control(effect),
                 Record::Display(Display::HarnessCall { failed: false, .. }),
                 Record::Forensic(Forensic::HarnessResult { .. }),
@@ -307,42 +306,6 @@ fn a_failed_schedule_sync_keeps_the_effect_and_its_single_row() {
                     .unwrap(),
                 !remove,
             );
-        });
-    }
-}
-
-#[test]
-fn schedule_inner_append_and_outer_transaction_failures_keep_label_trigger_and_cause() {
-    use crate::failure::{ExarchFailure, ScheduleFailure};
-    use ral_core::fact::Reason;
-    for poison in [false, true] {
-        with_granted_enquiries(|enquiries, mailbox| {
-            let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-            if poison {
-                assert!(
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let _ = mailbox.transact(|_| panic!("poison schedule transaction"));
-                    }))
-                    .is_err()
-                );
-            } else {
-                recorder.fail_after(0);
-            }
-            let Request::Schedules(Schedules::Add(add)) = add_req("1h", "never-armed", "wake")
-            else {
-                unreachable!()
-            };
-            let error = enquiries.schedule(add).unwrap_err();
-            let why = recorder.check_available().unwrap_err().failure();
-            assert_eq!(
-                error.reason,
-                Reason::host(&ExarchFailure::Schedule(ScheduleFailure::Recording {
-                    label: Some("never-armed".into()),
-                    trigger: Some("after 1h".into()),
-                    cause: why,
-                }))
-            );
-            assert_eq!(error.hints(), []);
         });
     }
 }

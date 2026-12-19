@@ -2,7 +2,7 @@ use super::*;
 use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::Tuning;
 use crate::record::context::{ItemKind, Location};
-use crate::record::{Spent, TurnKind};
+use crate::record::{Spent, TurnKind, commits};
 use genai::chat::{ContentPart, ToolCall};
 use ral_core::own::TestDir;
 use regex::Regex;
@@ -81,16 +81,6 @@ fn record_path(log: &AgentLog) -> PathBuf {
 
 fn records(log: &AgentLog) -> Vec<Record> {
     crate::record::read_records(&record_path(log)).expect("record.jsonl round-trip")
-}
-
-fn commits(log: &AgentLog) -> Vec<Commit> {
-    log.record_emitter()
-        .reader()
-        .since(None)
-        .unwrap()
-        .2
-        .collect::<io::Result<_>>()
-        .unwrap()
 }
 
 /// Every id-bearing record opens a turn; everything else extends the last.
@@ -1948,7 +1938,7 @@ fn a_mnemon_child_reads_an_ancestors_evicted_turns_and_mints_ids_above_it() {
         .unwrap();
 
     let mut child = mnemon(&parent, AgentId::new(1));
-    let lines = commits(&child);
+    let lines = commits(&child.record_emitter());
     let [head] = lines.as_slice() else {
         panic!("an inherited opening is one line");
     };
@@ -2859,13 +2849,7 @@ fn a_corrupt_inherited_ancestor_fails_opening_as_context_not_recording() {
     );
     let dir = parent.sessions_root().dir("5").unwrap();
     let emitter = crate::record::Emitter::append_to(&dir).unwrap();
-    let lines = emitter
-        .reader()
-        .since(None)
-        .unwrap()
-        .2
-        .collect::<io::Result<Vec<_>>>()
-        .unwrap();
+    let lines = commits(&emitter);
     let [head] = lines.as_slice() else {
         panic!("ancestor read failure leaves only the sealed head");
     };
@@ -2922,7 +2906,7 @@ fn recorded_grants_persist_across_create_and_reopen() {
         },
     )
     .unwrap();
-    let lines = commits(&log);
+    let lines = commits(&log.record_emitter());
     let [head] = lines.as_slice() else {
         panic!("a root opening is one line");
     };

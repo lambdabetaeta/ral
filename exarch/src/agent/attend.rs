@@ -1,7 +1,7 @@
 //! One life, attending exchanges until teardown joins its helpers.
 
-use crate::agent::arrival::{Prompt, admit, join, vet};
-use crate::agent::command::{AfterTake, take_command};
+use crate::agent::arrival::prepare;
+use crate::agent::command::{AfterTake, take_front};
 use crate::agent::nursery::Teardown;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
@@ -24,8 +24,7 @@ enum Work {
     Fire,
     Settle { stopped: bool, owes: bool },
     Exchange(Lease),
-    Clear,
-    Close,
+    After(AfterTake),
     Rebind(RebindRequest),
 }
 
@@ -37,34 +36,20 @@ pub(super) fn take_input(
     let Some(Unit::Input(inputs)) = hand.front() else {
         unreachable!("Next::Take lends an input");
     };
-    let admitted = vet(state, &inputs.first.1)
-        .then(|| admit(&body.nursery, inputs))
-        .flatten();
-    let Some((
-        display,
-        Prompt {
+    let context = body.log.context();
+    let tail = prepare(state, &body.nursery, inputs, |text, voice, preface| {
+        assert!(context.is_ready(), "take-up requires a ready context");
+        Transcript::UserPrompt {
+            turn: context.next_id(),
             text,
             voice,
             preface,
-        },
-    )) = admitted
-    else {
+        }
+    });
+    if tail.is_empty() {
         hand.take(Then::Nothing, vec![])?;
         return Ok(false);
-    };
-    let context = body.log.context();
-    assert!(context.is_ready(), "take-up requires a ready context");
-    let prompt = Transcript::UserPrompt {
-        turn: context.next_id(),
-        text,
-        voice,
-        preface,
-    };
-    let tail = display
-        .into_iter()
-        .map(Into::into)
-        .chain([prompt.into()])
-        .collect();
+    }
     let Some((commit, _)) = hand.take(Then::Job, tail)? else {
         return Ok(false);
     };
@@ -100,31 +85,17 @@ impl Agent {
                         Err(_) => break,
                     }
                 }
-                Next::Hand(mut hand) => match hand.front() {
-                    Some(Unit::Command(..)) => match take_command(
-                        &mut hand,
-                        &mut self.body,
-                        &self.state,
-                        &self.fleet,
-                        &self.handle,
-                        &recorder,
-                        emit,
-                    ) {
-                        Ok(Some(AfterTake::Clear)) => Work::Clear,
-                        Ok(Some(AfterTake::Close)) => Work::Close,
-                        Ok(None) => continue,
-                        Err(_) => break,
-                    },
-                    Some(Unit::Join(_)) => {
-                        match hand.join() {
-                            Ok(Some(id)) => join(&mut self.body, id),
-                            Ok(None) => (),
-                            Err(_) => break,
-                        }
-                        continue;
-                    }
-                    Some(Unit::Input(_)) => unreachable!("a rest hand is not an input"),
-                    None => continue,
+                Next::Hand(mut hand) => match take_front(
+                    &mut hand,
+                    &mut self.body,
+                    &self.state,
+                    &self.fleet,
+                    &self.handle,
+                    emit,
+                ) {
+                    Ok(Some(after)) => Work::After(after),
+                    Ok(None) => continue,
+                    Err(_) => break,
                 },
             };
             match work {
@@ -134,7 +105,7 @@ impl Agent {
                     }
                 }
                 Work::Settle { stopped, owes } => self.settled(stopped, owes, last.take()),
-                Work::Clear => {
+                Work::After(AfterTake::Clear) => {
                     if let Err(error) = self.clear() {
                         self.note_error(&format!("clear failed: {error}"));
                     }
@@ -142,7 +113,7 @@ impl Agent {
                         break;
                     }
                 }
-                Work::Close => {
+                Work::After(AfterTake::Close) => {
                     recorder.emit_or_end(Forensic::SessionClosed);
                     self.handle.end();
                     break;
@@ -186,18 +157,14 @@ impl Agent {
         loop {
             let outcome = match attempted {
                 Ok(outcome) => Ok(outcome),
-                Err(Fault::Provider(error)) => {
-                    self.record_failure(&error);
-                    Err(error)
-                }
+                Err(Fault::Provider(error)) => match self.record_failure(&error) {
+                    Ok(()) => Err(error),
+                    Err(failure) => return unrecorded(&failure),
+                },
                 Err(Fault::Disconnected(cause)) => {
                     return AgentOutcome::Failed(ChildFailure::disconnected(&cause));
                 }
-                Err(Fault::Unavailable(failure)) => {
-                    return AgentOutcome::Failed(ChildFailure::Cause(HelperFailure::Recording(
-                        failure.failure(),
-                    )));
-                }
+                Err(Fault::Unavailable(failure)) => return unrecorded(&failure),
                 Err(Fault::Refused(why)) => {
                     self.note_error(&why.describe());
                     return AgentOutcome::Failed(ChildFailure::Cause(HelperFailure::Context(why)));
@@ -332,7 +299,7 @@ impl Agent {
         (!lines.is_empty()).then(|| lines.join("; "))
     }
 
-    fn record_failure(&mut self, error: &ProviderError) {
+    fn record_failure(&mut self, error: &ProviderError) -> Result<(), Unavailable> {
         self.recorder().emit_or_end(Forensic::ProviderError {
             error: error.clone(),
         });
@@ -340,11 +307,12 @@ impl Agent {
             && self.resumes_at_reset()
             && let Recovery::Deferred(at) = refusal.recovery()
         {
-            self.resume_at(at, refusal.limit);
+            self.resume_at(at, refusal.limit)?;
         }
+        Ok(())
     }
 
-    fn resume_at(&mut self, resets_at: jiff::Timestamp, limit: Limit) {
+    fn resume_at(&mut self, resets_at: jiff::Timestamp, limit: Limit) -> Result<(), Unavailable> {
         let now = jiff::Timestamp::now();
         let prompt = format!(
             "The provider refused requests at {} until {}; that time has passed. Carry on where you left off.",
@@ -360,31 +328,27 @@ impl Agent {
             ),
         };
         let body = &mut *self.body;
-        let scheduled = self
-            .mailbox
-            .transact(|txn| {
-                body.schedules.schedule(
-                    txn,
-                    Trigger::At(resets_at),
-                    prompt,
-                    RESUME_LABEL.into(),
-                    ScheduleOrigin::ProviderReset,
-                    vec![note.into()],
-                )
-            })
-            .map_err(|failure| ScheduleFailure::Recording {
-                label: Some(RESUME_LABEL.into()),
-                trigger: Some(Trigger::At(resets_at).describe()),
-                cause: failure.failure(),
-            })
-            .flatten();
+        let scheduled = self.mailbox.transact(|txn| {
+            body.schedules.schedule(
+                txn,
+                Trigger::At(resets_at),
+                prompt,
+                RESUME_LABEL.into(),
+                ScheduleOrigin::ProviderReset,
+                vec![note.into()],
+            )
+        })?;
         match scheduled {
-            Ok(()) => drop(self.recorder().sync()),
-            Err(refusal) => self.note_error(&format!(
-                "{}: the resume could not be scheduled: {}",
-                limit.label(),
-                refusal.describe()
-            )),
+            // A failed append has latched the log, so `sync` reports it.
+            Ok(()) | Err(ScheduleFailure::Recording { .. }) => self.recorder().sync(),
+            Err(refusal) => {
+                self.note_error(&format!(
+                    "{}: the resume could not be scheduled: {}",
+                    limit.label(),
+                    refusal.describe()
+                ));
+                Ok(())
+            }
         }
     }
 
@@ -403,6 +367,12 @@ impl Agent {
         }
         Ok(())
     }
+}
+
+fn unrecorded(failure: &Unavailable) -> AgentOutcome {
+    AgentOutcome::Failed(ChildFailure::Cause(HelperFailure::Recording(
+        failure.failure(),
+    )))
 }
 
 fn agent_outcome(result: &Result<Outcome, ProviderError>) -> AgentOutcome {

@@ -1,6 +1,8 @@
 use super::*;
 use crate::agent::fleet::Fleet;
-use crate::agent::testkit::{TestAgent, TestAgentSpec, take_job, test_agent};
+use crate::agent::testkit::{
+    TestAgent, TestAgentSpec, single_input, take_input_without_job, take_job, test_agent,
+};
 use crate::bus::{Next, Signal, Then, Unit, UsageMeter};
 use crate::record::AgentState;
 use crate::record::Control;
@@ -365,23 +367,11 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
             if died {
                 assert_eq!(faults, 1, "the fault precedes Died");
                 assert!(!handle.is_live());
-                let Next::Take {
-                    mut hand,
-                    exchange: _exchange,
-                } = parent.mailbox.next(REST)
-                else {
-                    panic!("the already-owed reply precedes retirement");
-                };
-                let (_, Unit::Input(posts)) = hand.take(Then::Nothing, vec![]).unwrap().unwrap()
-                else {
-                    panic!("the helper's reply is a lent input");
-                };
-                assert!(
-                    matches!(posts.first.1, Input::Child {
+                let reply = take_input_without_job(&mut parent.mailbox, REST)
+                    .expect("the already-owed reply precedes retirement");
+                assert!(matches!(reply, Input::Child {
                     id: child_id, status: ChildStatus::Replied(_), ..
-                } if child_id == id)
-                        && posts.rest.is_empty()
-                );
+                } if child_id == id));
             }
             apply_signal(&mut app, rx, signal);
             if died {
@@ -534,14 +524,9 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             else {
                 panic!("a new exchange takes the next prompt");
             };
-            let (_, Unit::Input(posts)) = hand.take(Then::Nothing, vec![]).unwrap().unwrap() else {
-                panic!("the next prompt is a lent input");
-            };
+            let prompt = single_input(hand.take(Then::Nothing, vec![]).unwrap().unwrap().1);
             drop(hand);
-            assert!(
-                matches!(posts.first.1, Input::Human { text, .. } if text == "next")
-                    && posts.rest.is_empty()
-            );
+            assert!(matches!(prompt, Input::Human { text, .. } if text == "next"));
             assert!(!next.is_cancelled());
             assert!(child_handle.is_live());
         }

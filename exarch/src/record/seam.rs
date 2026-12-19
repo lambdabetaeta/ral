@@ -124,7 +124,8 @@ impl Emitter {
 
     /// Latch an evidence read failure and end the bound home.
     pub(crate) fn fail(&self, cause: io::Error) -> Unavailable {
-        self.log.fail(RecordingStage::ReadEvidence, cause)
+        self.log
+            .fail(RecordingStage::InterruptedCallEvidenceRead, cause)
     }
 
     pub(crate) fn is_synced(&self) -> bool {

@@ -2,9 +2,7 @@ use super::*;
 
 #[test]
 fn begin_records_one_job_before_its_exchange_records_and_settles_the_same_id() {
-    let dir = OwnDir::for_test("mailbox-job-records").unwrap();
-    let record = Recorder::create(&dir).unwrap();
-    let mut mailbox = recorded_mailbox(Admission::Free, record.clone());
+    let (dir, record, mut mailbox) = journaled(Admission::Free, "mailbox-job-records");
     let _first = start(&mut mailbox);
     let id = mailbox.address().status().unwrap().job.unwrap();
     let _recorded = record
@@ -32,9 +30,8 @@ fn begin_records_one_job_before_its_exchange_records_and_settles_the_same_id() {
         Record::Forensic(Forensic::SystemNote { text }),
         Record::Control(Control::JobSettled { job, stopped: false }),
     ] if text == "first exchange" && *job == id));
-    let (_, _, commits) = record.reader().since(None).unwrap();
-    let opened = commits
-        .map(Result::unwrap)
+    let opened = commits(&record)
+        .into_iter()
         .find(|commit| {
             commit
                 .records()
@@ -44,12 +41,7 @@ fn begin_records_one_job_before_its_exchange_records_and_settles_the_same_id() {
         .unwrap();
     assert_eq!(id, JobId::from(opened.number()));
     assert!(matches!(
-        opened
-            .records()
-            .iter()
-            .map(crate::record::Recorded::value)
-            .collect::<Vec<_>>()
-            .as_slice(),
+        opened.values().as_slice(),
         [
             Record::Control(Control::JobOpened),
             Record::Control(Control::Taken { .. })
@@ -78,14 +70,12 @@ fn stop_with_a_stale_id_leaves_the_job_exchange_and_queued_text_unchanged() {
 #[test]
 fn stop_winning_or_losing_a_take_syncs_one_line_and_interrupts_its_exchange() {
     for stop_first in [true, false] {
-        let dir = OwnDir::for_test("stop-versus-take").unwrap();
-        let journal = Recorder::create(&dir).unwrap();
-        let mut mailbox = recorded_mailbox(Admission::Free, journal.clone());
+        let (_dir, journal, mut mailbox) = journaled(Admission::Free, "stop-versus-take");
         let address = mailbox.address();
         let first = start(&mut mailbox);
         address.steer("next".into(), None).unwrap();
         let [post]: [_; 1] = address.queued_posts().try_into().unwrap();
-        let before = commits(&journal).count();
+        let before = commits(&journal).len();
         let syncs = journal.sync_count();
         let Next::Take { mut hand, exchange } = mailbox.next(QUIET) else {
             panic!("expected input")
@@ -108,11 +98,11 @@ fn stop_winning_or_losing_a_take_syncs_one_line_and_interrupts_its_exchange() {
         assert_eq!(exchange.cause(), Some(CancelCause::Interrupted));
         assert!(!first.is_cancelled(), "Stop names the latest exchange only");
         assert_eq!(journal.sync_count() - syncs, 1);
-        let lines: Vec<_> = commits(&journal).skip(before).collect();
+        let lines = commits(&journal).split_off(before);
         let [line] = lines.as_slice() else {
             panic!("expected only the winner's line");
         };
-        assert!(matches!((stop_first, values(line).as_slice()),
+        assert!(matches!((stop_first, line.values().as_slice()),
             (true, [Record::Control(Control::Withdrawn { posts })])
             | (false, [Record::Control(Control::Taken { posts })]) if posts == &NonEmpty::one(post)
         ));
@@ -361,9 +351,7 @@ fn stop_racing_settlement_has_the_same_verdict_as_the_settled_record() {
 #[test]
 fn a_failed_job_open_or_settlement_ends_the_bound_life() {
     for fail_on_open in [false, true] {
-        let dir = OwnDir::for_test("mailbox-writer-failure").unwrap();
-        let record = Recorder::create(&dir).unwrap();
-        let mut mailbox = recorded_mailbox(Admission::Free, record.clone());
+        let (dir, record, mut mailbox) = journaled(Admission::Free, "mailbox-writer-failure");
         let address = mailbox.address();
         if fail_on_open {
             address.steer("opening input".into(), None).unwrap();

@@ -1,7 +1,9 @@
 use super::*;
-use crate::record::{Control, Forensic, RECORD, Record, ScheduleOrigin, Started, read_records};
+use crate::record::{
+    Control, Forensic, RECORD, Record, ScheduleOrigin, Started, commits, read_records,
+};
 use ral_core::data::FOValue;
-use ral_core::own::OwnDir;
+use ral_core::own::{OwnDir, TestDir};
 use ral_core::process::SessionScope;
 use ral_core::test_helper::eventually;
 use std::sync::{Barrier, mpsc};
@@ -22,18 +24,6 @@ mod wakeups;
 const QUIET: Rest = Rest { pending: false };
 const WAIT: Duration = Duration::from_secs(5);
 
-fn commits(journal: &Recorder) -> impl Iterator<Item = Commit> + use<> {
-    journal.reader().since(None).unwrap().2.map(Result::unwrap)
-}
-
-fn values(commit: &Commit) -> Vec<&Record> {
-    commit
-        .records()
-        .iter()
-        .map(crate::record::Recorded::value)
-        .collect()
-}
-
 fn mailbox(admission: Admission) -> AgentMailbox {
     recorded_mailbox(admission, Recorder::none())
 }
@@ -46,6 +36,13 @@ fn recorded_mailbox(admission: Admission, record: Recorder) -> AgentMailbox {
         None,
         matches!(admission, Admission::Parent { .. }),
     )
+}
+
+fn journaled(admission: Admission, label: &str) -> (TestDir, Recorder, AgentMailbox) {
+    let dir = OwnDir::for_test(label).unwrap();
+    let journal = Recorder::create(&dir).unwrap();
+    let mailbox = recorded_mailbox(admission, journal.clone());
+    (dir, journal, mailbox)
 }
 
 fn configured_mailbox(

@@ -17,7 +17,7 @@ use ral_core::protocol::{Marshalled, Origin};
 use ral_core::shell::runtime::no_enquiry_handler;
 use std::sync::Arc;
 
-use super::{AgentEnquiries, Call, EnquiryAction, record_row, recording, refuse, sync_answer};
+use super::{AgentEnquiries, Call, EnquiryAction, recording, refuse, sync_answer};
 
 impl AgentEnquiries {
     /// Child construction runs on the parent's thread.
@@ -119,9 +119,7 @@ impl AgentEnquiries {
                     IoSubject::Thread(handle.id().to_string()),
                     &error.cause,
                 );
-                let text = error.plain();
-                record_row(&mut body.log, Call::row(act, subject, prompt, true, text))
-                    .map_err(|why| recording(&why))?;
+                Call::decline(&mut body.log, act, subject, prompt, error.plain())?;
                 sync_answer(&body.log)?;
                 return Err(error);
             }
@@ -147,44 +145,37 @@ impl AgentEnquiries {
         let subject = Some(name);
         match call.fleet.registry.resolve(name) {
             None => {
-                let row = Call::row(
+                Call::decline(
+                    &mut body.log,
                     act,
                     subject,
                     "no live agent by that name".into(),
-                    true,
                     format!("no live agent named '{name}'"),
-                );
-                record_row(&mut body.log, row).map_err(|why| recording(&why))?;
+                )?;
             }
             Some(found) => {
                 let target = call.handle.descendant(&found).ok_or_else(|| {
                     let error = agent_failure(AgentFailure::NotDescendant(name.into()));
                     refuse(&mut body.log, act, subject, error)
                 })?;
-                let stopped = target
+                target
                     .0
                     .address
-                    .try_transact(|txn| {
-                        let stopped = txn.stoppable(None);
-                        let text = if stopped {
-                            format!(
+                    .transact(|txn| {
+                        if txn.stoppable(None) {
+                            let text = format!(
                                 "stopped agent '{name}': its current exchange is cancelled; \
                              its own helpers work on"
-                            )
-                        } else {
-                            format!("agent '{name}' is at rest")
-                        };
-                        let row = Call::row(act, subject, text.clone(), !stopped, text);
-                        record_row(&mut body.log, row)?;
-                        if stopped {
+                            );
+                            call.stand(&mut body.log, None, act, subject, text.clone(), text)?;
                             txn.interrupt();
+                            Ok(())
+                        } else {
+                            let text = format!("agent '{name}' is at rest");
+                            Call::decline(&mut body.log, act, subject, text.clone(), text)
                         }
-                        Ok(stopped)
                     })
-                    .map_err(|why| recording(&why))?;
-                if stopped {
-                    call.stood(act, subject);
-                }
+                    .map_err(|why| recording(&why))??;
             }
         }
         Ok(self.summary())
@@ -199,8 +190,7 @@ impl AgentEnquiries {
         })?;
         if !body.nursery.holds(helper.id()) {
             let text = format!("agent '{name}' had already ended");
-            let row = Call::row(act, Some(name), String::new(), true, text);
-            record_row(&mut body.log, row).map_err(|why| recording(&why))?;
+            Call::decline(&mut body.log, act, Some(name), String::new(), text)?;
             return Ok(self.summary());
         }
         helper.end();
@@ -269,10 +259,7 @@ impl AgentEnquiries {
         payload: String,
         text: String,
     ) -> Result<(), Error> {
-        let subject = Some(name);
-        record_row(log, Call::row(act, subject, payload, false, text))
-            .map_err(|why| recording(&why))?;
-        self.call.stood(act, subject);
+        self.call.stand(log, None, act, Some(name), payload, text)?;
         sync_answer(log)
     }
 
@@ -297,10 +284,15 @@ impl AgentEnquiries {
         } else {
             display
         };
-        let row = Call::row(act, None, payload, false, "staged your reply".into());
-        record_row(&mut body.log, row).map_err(|why| recording(&why))?;
+        s.stand(
+            &mut body.log,
+            None,
+            act,
+            None,
+            payload,
+            "staged your reply".into(),
+        )?;
         body.reply = Some(value);
-        s.stood(act, None);
         Ok(self.summary())
     }
 
