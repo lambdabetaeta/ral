@@ -25,7 +25,8 @@ use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_INVALID_PARAMETER, FILETIME, HANDLE,
 };
 use windows_sys::Win32::NetworkManagement::WindowsFirewall::{
-    NetworkIsolationEnumAppContainers, NetworkIsolationFreeAppContainers,
+    INET_FIREWALL_APP_CONTAINER, NetworkIsolationEnumAppContainers,
+    NetworkIsolationFreeAppContainers,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::Isolation::{
@@ -272,6 +273,15 @@ fn creation_time(handle: HANDLE) -> io::Result<u64> {
 
 /// Copy the names of registered profiles belonging to the process's token user.
 pub(super) fn registered_profiles() -> Result<Vec<String>, AppContainerError> {
+    struct AppContainerList(ptr::NonNull<INET_FIREWALL_APP_CONTAINER>);
+
+    impl Drop for AppContainerList {
+        fn drop(&mut self) {
+            // SAFETY: the guard owns the non-null result of a successful enumeration.
+            unsafe { NetworkIsolationFreeAppContainers(self.0.as_ptr()) };
+        }
+    }
+
     let user = crate::path::current_process_owner()?;
     // SAFETY: `user` holds an aligned TOKEN_USER and keeps its SID alive.
     let user_sid = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
@@ -282,31 +292,45 @@ pub(super) fn registered_profiles() -> Result<Vec<String>, AppContainerError> {
     if rc != 0 {
         return Err(io::Error::from_raw_os_error(rc.cast_signed()).into());
     }
-    let names = if count == 0 {
-        Vec::new()
-    } else {
-        // SAFETY: enumeration succeeded and supplied `count` entries.
-        let entries = unsafe { std::slice::from_raw_parts(list, count as usize) };
-        entries
-            .iter()
-            .filter_map(|entry| {
-                if entry.userSid.is_null() || entry.appContainerName.is_null() {
-                    return None;
-                }
-                // SAFETY: both SIDs and the terminated name stay live until
-                // their respective buffers are freed, after collection.
-                unsafe {
-                    (EqualSid(user_sid, entry.userSid.cast()) != 0)
-                        .then(|| wide_ptr_to_string(entry.appContainerName))
-                }
-            })
-            .collect()
-    };
-    if !list.is_null() {
-        // SAFETY: `list` is the non-null result of the successful enumeration above.
-        unsafe { NetworkIsolationFreeAppContainers(list) };
+    let list = ptr::NonNull::new(list).map(AppContainerList);
+    if count == 0 {
+        return Ok(Vec::new());
     }
-    Ok(names)
+    let list = list.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "NetworkIsolationEnumAppContainers returned {count} entries with a null buffer"
+            ),
+        )
+    })?;
+    let count = count as usize;
+    if count > isize::MAX as usize / size_of::<INET_FIREWALL_APP_CONTAINER>() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "NetworkIsolationEnumAppContainers returned {count} entries, exceeding Rust's slice size limit"
+            ),
+        )
+        .into());
+    }
+    // SAFETY: Win32 supplies `count` initialized, aligned entries in the buffer
+    // owned by `list`, and their total size fits within `isize::MAX` bytes.
+    let entries = unsafe { std::slice::from_raw_parts(list.0.as_ptr(), count) };
+    Ok(entries
+        .iter()
+        .filter_map(|entry| {
+            if entry.userSid.is_null() || entry.appContainerName.is_null() {
+                return None;
+            }
+            // SAFETY: both SIDs and the terminated name stay live until
+            // their respective buffers are freed, after collection.
+            unsafe {
+                (EqualSid(user_sid, entry.userSid.cast()) != 0)
+                    .then(|| wide_ptr_to_string(entry.appContainerName))
+            }
+        })
+        .collect())
 }
 
 // after mxc appcontainer_runner.rs::OwnedCapabilitySid

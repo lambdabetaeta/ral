@@ -413,9 +413,12 @@ pub(super) fn wrapped(
         super::linux::Shown::of(&rendered).map_err(|e| refused(LaunchFailure::Projection(e)))?;
     let mut fds = FdPlan::default();
     let confinement = landlock::build(
-        &rendered.exec,
-        &rendered.fs,
-        View::Wrapper(&shown),
+        &projection.exec,
+        &projection.fs,
+        View::Wrapper {
+            shown: &shown,
+            writes: rendered.fs.lists().map(|lists| lists.write.as_slice()),
+        },
         wrapper.host.landlock,
         &mut fds,
     )?;
@@ -438,13 +441,10 @@ pub(super) fn guest_trampolined(
         crate::process::group::pidfd::group_signalling().map_err(kernel_floor)?;
     }
     let exec = projection.exec.meet_read(&projection.fs);
-    let rendered = projection
-        .rendered()
-        .map_err(|e| refused(LaunchFailure::Projection(e)))?;
     let mut fds = FdPlan::default();
     let confinement = landlock::build(
         &exec,
-        &rendered.fs,
+        &projection.fs,
         View::Guest,
         landlock::Landlock::probe(),
         &mut fds,

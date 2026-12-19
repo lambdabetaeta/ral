@@ -15,8 +15,8 @@ use super::super::launch::refused as launch_refused;
 use super::super::warrant::{FdPlan, FdSlot};
 use super::Shown;
 use super::shown::{leaf_fd, open_dir_nofollow, open_nofollow};
-use crate::authority::policy::{ExecDeny, KernelRules, Subject};
-use crate::authority::sandbox::{ExecProjection, RenderedFs};
+use crate::authority::policy::{ExecDeny, FsAllow, KernelRules, Subject};
+use crate::authority::sandbox::{ExecProjection, FsProjection};
 use crate::error::Error;
 use crate::fact::{
     KernelFeatureFailure, LaunchFailure, OsFailure, ParcelRole, RulesetFailure, UnavailableFailure,
@@ -25,18 +25,17 @@ use crate::path::{
     Dir, ExclusionEvidence, Installing, Kind, LeafMode, Located, Object, ObjectId, RealPath,
     mutable_by,
 };
+use crate::process::landlock::{Rights, Ruleset, Scoped};
 use crate::site::{Silent, site};
-use libc::{c_int, c_uint};
+use libc::c_uint;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::LazyLock;
 
 /// `LANDLOCK_CREATE_RULESET_VERSION` in the UAPI; not exported by `libc`.
 const CREATE_RULESET_VERSION: c_uint = 1;
-/// `LANDLOCK_RULE_PATH_BENEATH`.
-const RULE_PATH_BENEATH: c_uint = 1;
 
 /// A Landlock ABI level, as `landlock_create_ruleset` reports it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -138,143 +137,6 @@ impl fmt::Display for Landlock {
 
 pub(crate) const RENDERS_EXEC: bool = true;
 
-/// `struct landlock_ruleset_attr` at ABI 6; older kernels accept its zero
-/// tail.
-#[repr(C)]
-struct RulesetAttr {
-    handled_access_fs: u64,
-    handled_access_net: u64,
-    scoped: u64,
-}
-
-/// `struct landlock_path_beneath_attr`, packed in the UAPI.
-#[repr(C, packed)]
-struct PathBeneathAttr {
-    allowed_access: u64,
-    parent_fd: c_int,
-}
-
-/// A set of `LANDLOCK_ACCESS_FS_*` rights.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Rights(u64);
-
-impl Rights {
-    const NONE: Self = Self(0);
-    pub(crate) const EXECUTE: Self = Self(1 << 0);
-    pub(crate) const REFER: Self = Self(1 << 13);
-    /// `LANDLOCK_ACCESS_FS_RESOLVE_UNIX`, Linux 7.1.
-    pub(crate) const RESOLVE_UNIX: Self = Self(1 << 16);
-
-    fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-}
-
-impl std::ops::BitOr for Rights {
-    type Output = Self;
-    fn bitor(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-}
-
-/// A set of `LANDLOCK_SCOPE_*` scopes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Scoped(u64);
-
-impl Scoped {
-    const NONE: Self = Self(0);
-    /// `ABSTRACT_UNIX_SOCKET | SIGNAL`: without `--unshare-net` the abstract
-    /// namespace is the host's, and a socket there reaches a daemon acting
-    /// with the user's authority.
-    pub(crate) const ENVELOPE: Self = Self(1 | 1 << 1);
-}
-
-/// A ruleset not yet entered: built by the parent, entered by the payload.
-struct Ruleset(OwnedFd);
-
-impl Ruleset {
-    fn create(handled: Rights, scoped: Scoped) -> io::Result<Self> {
-        let attr = RulesetAttr {
-            handled_access_fs: handled.0,
-            handled_access_net: 0,
-            scoped: scoped.0,
-        };
-        // SAFETY: `attr` is a live `landlock_ruleset_attr` of the size passed.
-        let fd = unsafe {
-            site!(
-                Silent::LandlockCreate,
-                libc::syscall(
-                    libc::SYS_landlock_create_ruleset,
-                    &raw const attr,
-                    size_of::<RulesetAttr>(),
-                    0 as c_uint,
-                )
-            )
-        };
-        match c_int::try_from(fd) {
-            // SAFETY: a fresh descriptor the kernel just returned to us alone.
-            Ok(fd) if fd >= 0 => Ok(Self(unsafe { OwnedFd::from_raw_fd(fd) })),
-            _ => Err(io::Error::last_os_error()),
-        }
-    }
-
-    /// `rights` on `object` and, for a directory, everything beneath it.
-    fn admit(&self, object: BorrowedFd<'_>, rights: Rights) -> io::Result<()> {
-        let attr = PathBeneathAttr {
-            allowed_access: rights.0,
-            parent_fd: object.as_raw_fd(),
-        };
-        // SAFETY: `attr` is a live `landlock_path_beneath_attr`; both fds are open.
-        let added = unsafe {
-            site!(
-                Silent::LandlockAdmit,
-                libc::syscall(
-                    libc::SYS_landlock_add_rule,
-                    self.0.as_raw_fd(),
-                    RULE_PATH_BENEATH,
-                    &raw const attr,
-                    0 as c_uint,
-                )
-            )
-        };
-        if added == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    }
-
-    /// Confine this process and everything it execs; the descriptor closes.
-    fn restrict_self(self) -> Result<(), RulesetFailure> {
-        let off = 0 as libc::c_ulong;
-        // SAFETY: `prctl` and the syscall touch only this process's own state.
-        let restricted = unsafe {
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, off, off, off) == 0
-                && site!(
-                    Silent::LandlockRestrict,
-                    libc::syscall(
-                        libc::SYS_landlock_restrict_self,
-                        self.0.as_raw_fd(),
-                        0 as c_uint,
-                    )
-                ) == 0
-        };
-        if restricted {
-            Ok(())
-        } else {
-            Err(RulesetFailure::Restrict(OsFailure::from(
-                &io::Error::last_os_error(),
-            )))
-        }
-    }
-}
-
-impl AsFd for Ruleset {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0.as_fd()
-    }
-}
-
 /// The inherited ruleset slot and whether to add `Refer` on the payload's
 /// mount root before entering it.
 #[derive(Debug, PartialEq, Eq)]
@@ -287,7 +149,7 @@ impl Landlocked {
     /// Abort setup if entering the promised ruleset fails.
     pub(crate) fn enter(&self) -> Result<(), RulesetFailure> {
         let at = self.at;
-        let ruleset = Ruleset(
+        let ruleset = Ruleset::adopt(
             at.take()
                 .ok_or_else(|| RulesetFailure::MissingFd(at.fd()))?,
         );
@@ -299,7 +161,14 @@ impl Landlocked {
                 .admit(root.as_fd(), Rights::REFER)
                 .map_err(|e| admit_failure("/", &e))?;
         }
-        ruleset.restrict_self()
+        let restrict_failure = |e| RulesetFailure::Restrict(OsFailure::from(&e));
+        let on: libc::c_ulong = 1;
+        let off: libc::c_ulong = 0;
+        // SAFETY: prctl only sets this thread's no-new-privileges bit.
+        if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, on, off, off, off) } != 0 {
+            return Err(restrict_failure(io::Error::last_os_error()));
+        }
+        ruleset.restrict_self().map_err(restrict_failure)
     }
 }
 
@@ -319,12 +188,16 @@ fn kernel_table(exec: &ExecProjection) -> Option<&KernelRules> {
     (!bare).then_some(table)
 }
 
-/// The rights a ruleset handles and the scopes it sets, for what a kernel at
-/// `landlock` can hold of `exec`; `None` where there is nothing to enter.
+/// The rights and scopes this view needs on the probed kernel.
+/// `None` where there is nothing to enter.
 ///
 /// # Errors
 /// A failed probe on any projection, or restricted exec without Landlock.
-fn plan(exec: &ExecProjection, landlock: Landlock) -> Result<Option<(Rights, Scoped)>, Error> {
+fn plan(
+    exec: &ExecProjection,
+    landlock: Landlock,
+    view: View<'_>,
+) -> Result<Option<(Rights, Scoped)>, Error> {
     let restricted = kernel_table(exec).is_some();
     let abi = match landlock {
         Landlock::At(abi) => abi,
@@ -345,20 +218,26 @@ fn plan(exec: &ExecProjection, landlock: Landlock) -> Result<Option<(Rights, Sco
     let when = |condition, rights| if condition { rights } else { Rights::NONE };
     let fs =
         when(restricted, Rights::EXECUTE) | when(abi >= Abi::RESOLVE_UNIX, Rights::RESOLVE_UNIX);
-    let handled = fs | when(fs != Rights::NONE && abi >= Abi::REFER, Rights::REFER);
-    let scoped = if abi >= Abi::SCOPES {
-        Scoped::ENVELOPE
+    let scoped = if abi >= Abi::SCOPES && matches!(view, View::Wrapper { .. }) {
+        Scoped::ABSTRACT_UNIX_AND_SIGNAL
     } else {
         Scoped::NONE
     };
-    Ok((handled != Rights::NONE || scoped != Scoped::NONE).then_some((handled, scoped)))
+    let enter = fs != Rights::NONE || scoped != Scoped::NONE;
+    // Even a scope-only layer would deny REFER when stacked with fs rights.
+    let handled = fs | when(enter && abi >= Abi::REFER, Rights::REFER);
+    Ok(enter.then_some((handled, scoped)))
 }
 
 /// The tree a payload's `execve` resolves in, and the uid that writes it.
 #[derive(Clone, Copy)]
 pub(crate) enum View<'a> {
     /// A bwrap envelope: its bind roots and scratch masks; the payload is ral's euid.
-    Wrapper(&'a Shown),
+    Wrapper {
+        shown: &'a Shown,
+        /// Rendered writes and their aliases; `None` for unrestricted fs.
+        writes: Option<&'a [Object]>,
+    },
     /// A guest's own tree from `/`, masking nothing; the payload is `GUEST_ID`.
     #[cfg(seccomp)]
     Guest,
@@ -367,7 +246,7 @@ pub(crate) enum View<'a> {
 impl View<'_> {
     fn roots(self) -> Vec<RealPath> {
         match self {
-            Self::Wrapper(shown) => shown.roots.clone(),
+            Self::Wrapper { shown, .. } => shown.roots.clone(),
             #[cfg(seccomp)]
             Self::Guest => vec![RealPath::universal()],
         }
@@ -375,18 +254,17 @@ impl View<'_> {
 
     fn masks(self) -> Vec<RealPath> {
         match self {
-            Self::Wrapper(shown) => shown.scratch(),
+            Self::Wrapper { shown, .. } => shown.scratch(),
             #[cfg(seccomp)]
             Self::Guest => Vec::new(),
         }
     }
 
-    fn may_write(self, fs: &RenderedFs, d: &Dir<Installing>) -> io::Result<bool> {
+    fn may_write(self, d: &Dir<Installing>) -> io::Result<bool> {
         let uid = match self {
-            Self::Wrapper(_) => {
-                if fs.lists().is_some_and(|lists| {
-                    !lists
-                        .write
+            Self::Wrapper { writes, .. } => {
+                if writes.is_some_and(|writes| {
+                    !writes
                         .iter()
                         .flat_map(Object::names)
                         .any(|w| w.holds_position(d.real()))
@@ -407,28 +285,22 @@ impl View<'_> {
 ///
 /// # Errors
 /// As [`plan`]; a ruleset or rule the kernel refuses; an admit that cannot be
-/// opened, or that a symlink has replaced since the grant was rendered, or a
+/// opened, or that a symlink has replaced since the grant was frozen, or a
 /// lend the descriptor limit refuses.
 pub(crate) fn build(
     exec: &ExecProjection,
-    fs: &RenderedFs,
+    fs: &FsProjection,
     view: View<'_>,
     landlock: Landlock,
     fds: &mut FdPlan,
 ) -> Result<Option<Landlocked>, Error> {
-    let Some((handled, scoped)) = plan(exec, landlock)? else {
+    let Some((handled, scoped)) = plan(exec, landlock, view)? else {
         return Ok(None);
-    };
-    #[cfg(seccomp)]
-    let scoped = match view {
-        View::Wrapper(_) => scoped,
-        View::Guest if handled == Rights::NONE => return Ok(None),
-        View::Guest => Scoped::NONE,
     };
     let ruleset = Ruleset::create(handled, scoped)
         .map_err(|e| refused(RulesetFailure::Create(OsFailure::from(&e))))?;
     if let Some(table) = kernel_table(exec) {
-        admit_exec(&ruleset, table, fs, view).map_err(refused)?;
+        admit_exec(&ruleset, table, view).map_err(refused)?;
     }
     if handled.contains(Rights::RESOLVE_UNIX) {
         admit_sockets(fs, view, &mut |_, fd| {
@@ -469,28 +341,37 @@ fn admit_leaf(
     sink(at, fd).map_err(|e| admit_failure(at, &e))
 }
 
-/// Stated writes alone admit sockets. In a guest, skip writes holding any deny:
+/// Stated writes alone admit sockets. In a guest, skip writes overlapping a deny:
 /// a Landlock directory rule cannot subtract it, and there is no mask.
 fn admit_sockets(
-    fs: &RenderedFs,
+    fs: &FsProjection,
     view: View<'_>,
     sink: &mut Sink<'_>,
 ) -> Result<(), RulesetFailure> {
     let Some(lists) = fs.lists() else {
         return Ok(());
     };
+    let root = RealPath::universal();
+    let writes: BTreeSet<_> = lists
+        .write
+        .iter()
+        .filter_map(|allow| match allow {
+            FsAllow::Prefix(prefix) => Some(prefix.real.real().unwrap_or(&root)),
+            FsAllow::RunPlace(_) => None,
+        })
+        .collect();
+    #[cfg(seccomp)]
+    let denied = if matches!(view, View::Guest) && !writes.is_empty() {
+        lists.exclusion_positions()
+    } else {
+        Vec::new()
+    };
     let mut dirs = Vec::new();
-    for object in &lists.write {
+    for path in writes {
         #[cfg(seccomp)]
-        if matches!(view, View::Guest)
-            && lists.deny.iter().any(|deny| {
-                RealPath::off_the_wire(deny.as_str().as_ref())
-                    .map_or(true, |position| object.position.contains_folded(&position))
-            })
-        {
+        if denied.iter().any(|deny| path.overlaps_folded(deny)) {
             continue;
         }
-        let path = &object.position;
         let Some(held) = open_nofollow(path).map_err(RulesetFailure::Open)? else {
             continue;
         };
@@ -514,12 +395,11 @@ fn admit_sockets(
 fn admit_exec(
     ruleset: &Ruleset,
     table: &KernelRules,
-    fs: &RenderedFs,
     view: View<'_>,
 ) -> Result<(), RulesetFailure> {
     let sink = &mut |_: &RealPath, fd: BorrowedFd<'_>| ruleset.admit(fd, Rights::EXECUTE);
     admit_files(table, sink)?;
-    expand(table, view, &vetoes_walk(table, fs, view), sink)
+    expand(table, view, &vetoes_walk(table, view), sink)
 }
 
 /// Each file `table` allows, as itself, into `sink`.
@@ -543,14 +423,13 @@ fn admit_files(table: &KernelRules, sink: &mut Sink<'_>) -> Result<(), RulesetFa
 
 fn vetoes_walk<'a>(
     table: &KernelRules,
-    fs: &'a RenderedFs,
     view: View<'a>,
 ) -> impl Fn(&Dir<Installing>) -> io::Result<bool> + 'a {
     let vetoes =
         !admits_every(table) && table.denies().any(|deny| matches!(deny, ExecDeny::Name(_)));
     move |d| {
         if vetoes {
-            view.may_write(fs, d).map(|writable| !writable)
+            view.may_write(d).map(|writable| !writable)
         } else {
             Ok(false)
         }

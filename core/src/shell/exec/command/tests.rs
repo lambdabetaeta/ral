@@ -1455,28 +1455,16 @@ mod process {
         #[cfg(target_os = "macos")]
         #[test]
         fn a_confined_fork_brake_hint_reads_only_an_exit_status_of_128() {
-            use crate::authority::sandbox::Denials;
-            use crate::process::{Launch, Placement, SessionScope};
+            use super::fork_brake_hint;
 
             let braked = crate::process::limits::failure_hint(128).expect("the fork-brake hint");
-            let scope = SessionScope::default().child();
-            let mut cmd = Launch::new("/bin/sh");
-            cmd.args(["-c", "exit 0"]);
-            let begun = Denials::begin();
-            let mut spawned = cmd
-                .spawn(Placement::Inherit, &scope)
-                .expect("spawn a child");
-            let denials = begun(&spawned);
-            spawned.child.reap().expect("reap the child");
             for (failure, hint) in [
                 (Failure::Exited(128), Some(braked.as_str())),
                 (Failure::Exited(384), None),
                 (Failure::Exited(-1), None),
                 (Failure::Signaled(128), None),
             ] {
-                let error = exit_error("tool", failure.clone(), Some(&denials));
-                assert_eq!(error.reason, Reason::process("tool", failure));
-                assert_eq!(error.hints().first().map(|h| &**h), hint);
+                assert_eq!(fork_brake_hint(&failure).as_deref(), hint, "{failure:?}");
             }
         }
     }
@@ -1895,7 +1883,7 @@ mod process {
             let pid = spawned.child.id();
             let _ = spawned.child.reap();
             assert_eq!(
-                denials.expect("a confined start's denial evidence").pid,
+                denials.expect("a confined start's denial evidence").pid(),
                 pid
             );
         }

@@ -69,6 +69,14 @@ impl FsLists {
     ) -> Option<Withheld<GrantPath<Excluded>>> {
         FsRules::new(self.read.iter().cloned(), self.deny.iter().cloned()).withheld(s)
     }
+
+    /// Snapshot the recorded and current positions of excluded names and targets.
+    pub(crate) fn exclusion_positions(&self) -> Vec<RealPath> {
+        self.deny
+            .iter()
+            .flat_map(|deny| deny.real.positions())
+            .collect()
+    }
 }
 
 /// OS-renderable view of the meet-folded fs policy.
@@ -175,8 +183,6 @@ pub struct SandboxProjection<A = FsAllow, X = GrantPath<Excluded>, P = ()> {
 /// Unix backend emits.
 #[cfg(unix)]
 pub(crate) type RenderedProjection = SandboxProjection<Object, Rendered, Vec<Rendered>>;
-#[cfg(target_os = "linux")]
-pub(crate) type RenderedFs = FsProjection<Object, Rendered, Vec<Rendered>>;
 #[cfg(target_os = "macos")]
 pub(crate) type RenderedLists = FsLists<Object, Rendered, Vec<Rendered>>;
 
@@ -205,18 +211,11 @@ impl SandboxProjection {
         let Self { fs, net, gpu, exec } = self;
         let fs = match fs {
             FsProjection::Unrestricted => FsProjection::Unrestricted,
-            FsProjection::Restricted(FsLists {
-                read,
-                write,
-                deny,
-                pinned_dirs: (),
-                #[cfg(target_os = "linux")]
-                tolerated,
-            }) => {
-                let positions: Vec<_> = (deny.iter())
-                    .flat_map(|deny| deny.real.positions())
-                    .collect();
-                let prefixes: Vec<_> = (write.iter())
+            FsProjection::Restricted(lists) => {
+                let positions = lists.exclusion_positions();
+                let prefixes: Vec<_> = lists
+                    .write
+                    .iter()
                     .map(|scope| {
                         scope
                             .real()
@@ -224,12 +223,12 @@ impl SandboxProjection {
                     })
                     .collect();
                 FsProjection::Restricted(FsLists {
-                    read: objects(read)?,
+                    read: objects(&lists.read)?,
                     pinned_dirs: pinned_dirs(&positions, &prefixes)?,
-                    write: objects(write)?,
+                    write: objects(&lists.write)?,
                     deny: render_excluded(&positions)?,
                     #[cfg(target_os = "linux")]
-                    tolerated: tolerated.clone(),
+                    tolerated: lists.tolerated.clone(),
                 })
             }
         };

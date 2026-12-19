@@ -36,9 +36,9 @@ pub(crate) mod windows;
 pub(crate) use projection::ExecProjection;
 #[cfg(target_os = "macos")]
 pub(crate) use projection::RenderedLists;
-pub use projection::{FsLists, FsProjection, SandboxProjection};
 #[cfg(target_os = "linux")]
-pub(crate) use projection::{RenderedFs, RenderedProjection};
+pub(crate) use projection::RenderedProjection;
+pub use projection::{FsLists, FsProjection, SandboxProjection};
 pub use reexec::pinned_arg0;
 
 // Command preparation selects one confinement mechanism. The trampoline

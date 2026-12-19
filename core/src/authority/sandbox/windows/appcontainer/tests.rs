@@ -19,7 +19,13 @@ fn profile_create_sid_string_and_delete_round_trip() {
 
     let profile = AppContainerProfile::create(&name).expect("first create succeeds");
     let sid_string = profile.sid_string();
+    let duplicate = AppContainerProfile::create(&name);
     profile.delete().expect("delete succeeds");
+    assert_eq!(
+        duplicate.err().map(|failure| failure.cause),
+        Some(PrepareCause::Invalid(PrepareInvalid::ProfileExists)),
+        "creating {name} again while registered must reject reuse"
+    );
     let sid_string = sid_string.expect("SID converts to string form");
     assert!(
         sid_string.starts_with("S-1-15-2-"),

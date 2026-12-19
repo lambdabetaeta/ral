@@ -366,7 +366,7 @@ fn positions(region: &[FsAllow], excluding: bool) -> Result<Vec<&RealPath>, Erro
 fn refuse_deny_meeting_grant(granted: &[&RealPath], denied: &[RealPath]) -> Result<(), Error> {
     for d in denied {
         for g in granted {
-            if d.contains_folded(g) || g.contains_folded(d) {
+            if d.overlaps_folded(g) {
                 let (d, g) = (shown(d.as_path()), shown(g.as_path()));
                 return Err(refused(LaunchFailure::Unavailable(
                     UnavailableFailure::Unsupported(

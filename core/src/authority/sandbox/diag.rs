@@ -16,7 +16,7 @@ mod macos;
 pub(crate) struct Denials {
     /// macOS: the program's pid, `execve`d in place, which Seatbelt's records name.
     #[cfg(target_os = "macos")]
-    pub(crate) pid: u32,
+    pid: u32,
     /// macOS: read immediately before the spawn, where the log read begins.
     #[cfg(target_os = "macos")]
     since: std::time::Instant,
@@ -38,16 +38,21 @@ impl Denials {
         }
     }
 
+    #[cfg(all(target_os = "macos", test))]
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid
+    }
+
     #[cfg(seccomp)]
     pub(crate) fn hint(&self, failure: &Failure) -> Option<String> {
         let Self {} = self;
         const SIGSYS_STATUS: i32 = 128 + libc::SIGSYS;
         let lead = match *failure {
-            Failure::Signaled(libc::SIGSYS) => "it was killed by SIGSYS.",
-            Failure::Exited(SIGSYS_STATUS) => {
-                "exit status 159 may be a shell reporting a child killed by SIGSYS; \
-                 an ordinary program can also exit 159."
-            }
+            Failure::Signaled(libc::SIGSYS) => format_args!("it was killed by SIGSYS."),
+            Failure::Exited(SIGSYS_STATUS) => format_args!(
+                "exit status {SIGSYS_STATUS} may be a shell reporting a child killed by SIGSYS; \
+                 an ordinary program can also exit {SIGSYS_STATUS}."
+            ),
             _ => return None,
         };
         let lines = super::linux::seccomp::killed()

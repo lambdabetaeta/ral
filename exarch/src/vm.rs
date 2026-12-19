@@ -165,7 +165,7 @@ impl Folder {
 
     /// Whether either root equals or lies inside the other, under every spelling.
     pub fn meets(&self, other: &Self) -> bool {
-        self.root.contains_folded(&other.root) || other.root.contains_folded(&self.root)
+        self.root.overlaps_folded(&other.root)
     }
 
     /// This root's leaf, at most `NAME_BASE` bytes, then ` 2`, ` 3`, … until it is not `taken`.

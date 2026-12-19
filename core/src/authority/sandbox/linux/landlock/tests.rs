@@ -1,6 +1,6 @@
 use super::*;
 use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, Extent, GrantPath, Rule};
-use crate::authority::sandbox::{FsLists, FsProjection};
+use crate::authority::sandbox::FsLists;
 use crate::environ::EnvVars;
 use crate::path::{Excluded, GrantSpelling, Trace, render_objects, render_real, utf8};
 use crate::test_helper::confinement::skip;
@@ -21,6 +21,17 @@ fn unmasked() -> Shown {
         roots: whole(),
         denies: Vec::new(),
     }
+}
+
+fn wrapper_view(shown: &Shown) -> View<'_> {
+    View::Wrapper {
+        shown,
+        writes: None,
+    }
+}
+
+fn host_plan(exec: &ExecProjection, landlock: Landlock) -> Result<Option<(Rights, Scoped)>, Error> {
+    plan(exec, landlock, wrapper_view(&unmasked()))
 }
 
 fn restricted() -> ExecProjection {
@@ -47,8 +58,8 @@ fn only_the_two_absence_errnos_read_as_a_kernel_without_landlock() {
 /// Refuse a restricted exec projection without Landlock; refuse any projection if probing fails.
 #[test]
 fn an_exec_restricting_grant_is_refused_without_landlock() {
-    let error =
-        plan(&restricted(), Landlock::Absent).expect_err("a restricted exec grant needs Landlock");
+    let error = host_plan(&restricted(), Landlock::Absent)
+        .expect_err("a restricted exec grant needs Landlock");
     let why = error.describe();
     assert!(
         error
@@ -61,11 +72,11 @@ fn an_exec_restricting_grant_is_refused_without_landlock() {
     assert!(error.plain().contains("5.13"));
     assert!(error.hints().is_empty(), "intrinsic advice is not stored");
     assert_eq!(
-        plan(&ExecProjection::Unrestricted, Landlock::Absent).expect("nothing to enforce"),
+        host_plan(&ExecProjection::Unrestricted, Landlock::Absent).expect("nothing to enforce"),
         None
     );
     for exec in [restricted(), ExecProjection::Unrestricted] {
-        let error = plan(&exec, Landlock::Unprobed(libc::EPERM))
+        let error = host_plan(&exec, Landlock::Unprobed(libc::EPERM))
             .expect_err("a failed probe is not a kernel without Landlock");
         assert_eq!(error.reason.advice(), [] as [String; 0]);
         assert!(!error.plain().contains("5.13"));
@@ -80,18 +91,22 @@ fn a_restricted_projection_handles_refer_from_abi_two_and_scopes_from_six() {
         (Abi::EXEC, exec, Scoped::NONE),
         (Abi::REFER, refer, Scoped::NONE),
         (Abi(5), refer, Scoped::NONE),
-        (Abi::SCOPES, refer, Scoped::ENVELOPE),
-        (Abi(7), refer, Scoped::ENVELOPE),
-        (Abi(8), refer, Scoped::ENVELOPE),
+        (Abi::SCOPES, refer, Scoped::ABSTRACT_UNIX_AND_SIGNAL),
+        (Abi(7), refer, Scoped::ABSTRACT_UNIX_AND_SIGNAL),
+        (Abi(8), refer, Scoped::ABSTRACT_UNIX_AND_SIGNAL),
         (
             Abi::RESOLVE_UNIX,
             refer | Rights::RESOLVE_UNIX,
-            Scoped::ENVELOPE,
+            Scoped::ABSTRACT_UNIX_AND_SIGNAL,
         ),
-        (Abi(10), refer | Rights::RESOLVE_UNIX, Scoped::ENVELOPE),
+        (
+            Abi(10),
+            refer | Rights::RESOLVE_UNIX,
+            Scoped::ABSTRACT_UNIX_AND_SIGNAL,
+        ),
     ] {
         assert_eq!(
-            plan(&restricted(), Landlock::At(abi)).expect("a kernel with Landlock"),
+            host_plan(&restricted(), Landlock::At(abi)).expect("a kernel with Landlock"),
             Some((handled, scoped)),
             "abi {abi}"
         );
@@ -99,27 +114,46 @@ fn a_restricted_projection_handles_refer_from_abi_two_and_scopes_from_six() {
 }
 
 #[test]
-fn an_unrestricted_exec_projection_handles_sockets_from_abi_nine() {
+fn a_scoped_host_layer_handles_refer_even_with_no_other_fs_rights() {
+    let exec = ExecProjection::Unrestricted;
     for abi in [Abi::EXEC, Abi::REFER, Abi(5)] {
         assert_eq!(
-            plan(&ExecProjection::Unrestricted, Landlock::At(abi)).expect("plans"),
+            host_plan(&exec, Landlock::At(abi)).expect("plans"),
             None,
             "abi {abi} has no scopes, so there is nothing to enter"
         );
     }
     for (abi, handled) in [
-        (Abi::SCOPES, Rights::NONE),
-        (Abi(7), Rights::NONE),
-        (Abi(8), Rights::NONE),
+        (Abi::SCOPES, Rights::REFER),
+        (Abi(7), Rights::REFER),
+        (Abi(8), Rights::REFER),
         (Abi::RESOLVE_UNIX, Rights::REFER | Rights::RESOLVE_UNIX),
         (Abi(10), Rights::REFER | Rights::RESOLVE_UNIX),
     ] {
         assert_eq!(
-            plan(&ExecProjection::Unrestricted, Landlock::At(abi)).expect("plans"),
-            Some((handled, Scoped::ENVELOPE)),
+            host_plan(&exec, Landlock::At(abi)).expect("plans"),
+            Some((handled, Scoped::ABSTRACT_UNIX_AND_SIGNAL)),
             "abi {abi}"
         );
     }
+}
+
+#[cfg(seccomp)]
+#[test]
+fn the_guest_adds_no_layer_without_an_fs_right_beyond_refer() {
+    let guest_plan =
+        |exec: &ExecProjection, abi| plan(exec, Landlock::At(abi), View::Guest).unwrap();
+    for abi in [Abi::SCOPES, Abi(7), Abi(8)] {
+        assert_eq!(guest_plan(&ExecProjection::Unrestricted, abi), None);
+        assert_eq!(
+            guest_plan(&restricted(), abi),
+            Some((Rights::EXECUTE | Rights::REFER, Scoped::NONE))
+        );
+    }
+    assert_eq!(
+        guest_plan(&ExecProjection::Unrestricted, Abi::RESOLVE_UNIX),
+        Some((Rights::RESOLVE_UNIX | Rights::REFER, Scoped::NONE))
+    );
 }
 
 /// Live ruleset tests require Landlock.
@@ -197,7 +231,7 @@ fn an_absent_admit_and_a_file_admit_now_a_directory_are_dropped() {
     let built = build(
         &ExecProjection::Restricted(table_of(&rules)),
         &FsProjection::Unrestricted,
-        View::Wrapper(&unmasked()),
+        wrapper_view(&unmasked()),
         landlock,
         &mut FdPlan::default(),
     )
@@ -224,7 +258,7 @@ fn an_admit_now_reached_through_a_symlink_refuses_the_launch() {
     let Err(why) = build(
         &ExecProjection::Restricted(table_of(&[rule(trace.real(), true, true)])),
         &FsProjection::Unrestricted,
-        View::Wrapper(&unmasked()),
+        wrapper_view(&unmasked()),
         landlock,
         &mut FdPlan::default(),
     ) else {
@@ -287,7 +321,7 @@ fn expanded_masking(
     let mut seen = BTreeSet::new();
     expand(
         &table_of(rules),
-        View::Wrapper(&shown),
+        wrapper_view(&shown),
         &|_| Ok(walks),
         &mut |real, fd| {
             let path = real.as_path();
@@ -552,40 +586,38 @@ fn a_root_now_a_symlink_refuses_the_expansion() {
     );
 }
 
-/// The write prefixes of an fs projection, each a rendered object.
-fn writing(prefixes: &[RealPath]) -> RenderedFs {
-    let none: &[RealPath] = &[];
-    let write = render_objects(prefixes.iter().map(|p| (p, None, none))).expect("renders");
-    FsProjection::Restricted(FsLists {
-        write,
-        ..FsLists::default()
-    })
-}
-
 #[test]
 fn a_name_veto_walks_where_the_payload_cannot_write() {
     let tmp = tempfile::tempdir().unwrap();
     let d = open_dir_nofollow(&real(tmp.path())).unwrap().unwrap();
     let shown = unmasked();
-    let view = View::Wrapper(&shown);
     let table = table_of(&[rule(d.real(), true, true), veto("n")]);
     assert!(!admits_every(&table));
-    for (fs, writable) in [
-        (writing(&[]), false),
-        (
-            writing(&[trace(d.real().as_path().join("out")).real().clone()]),
-            false,
-        ),
-        (writing(std::slice::from_ref(d.real())), true),
-        (FsProjection::Unrestricted, true),
+    let out = trace(d.real().as_path().join("out"));
+    let alias = GrantSpelling::from_path(d.real().as_path()).unwrap();
+    let writes = |place, spelling| render_objects([(place, spelling, &[][..])]).unwrap();
+    for (aliases, writable) in [
+        (Some(vec![]), false),
+        (Some(writes(out.real(), None)), false),
+        (Some(writes(d.real(), None)), true),
+        (Some(writes(out.real(), Some(&alias))), true),
+        (None, true),
     ] {
-        assert_eq!(view.may_write(&fs, &d).unwrap(), writable);
-        assert_eq!(vetoes_walk(&table, &fs, view)(&d).unwrap(), !writable);
+        let view = View::Wrapper {
+            shown: &shown,
+            writes: aliases.as_deref(),
+        };
+        assert_eq!(view.may_write(&d).unwrap(), writable);
+        assert_eq!(vetoes_walk(&table, view)(&d).unwrap(), !writable);
     }
     for allow in [any(), root_dir()] {
         let every = table_of(&[allow, veto("n")]);
+        let view = View::Wrapper {
+            shown: &shown,
+            writes: Some(&[]),
+        };
         assert!(admits_every(&every));
-        assert!(!vetoes_walk(&every, &writing(&[]), view)(&d).unwrap());
+        assert!(!vetoes_walk(&every, view)(&d).unwrap());
     }
 }
 
@@ -646,12 +678,12 @@ fn an_every_table_with_only_name_vetoes_handles_no_exec() {
         let bare = of(&[allow, veto("rm")]);
         assert!(kernel_table(&bare).is_none());
         assert_eq!(
-            plan(&bare, Landlock::At(Abi::SCOPES)).expect("plans"),
-            Some((Rights::NONE, Scoped::ENVELOPE))
+            host_plan(&bare, Landlock::At(Abi::SCOPES)).expect("plans"),
+            Some((Rights::REFER, Scoped::ABSTRACT_UNIX_AND_SIGNAL))
         );
-        assert_eq!(plan(&bare, Landlock::At(Abi(5))).expect("plans"), None);
+        assert_eq!(host_plan(&bare, Landlock::At(Abi(5))).expect("plans"), None);
         assert_eq!(
-            plan(&bare, Landlock::Absent).expect("nothing to enforce"),
+            host_plan(&bare, Landlock::Absent).expect("nothing to enforce"),
             None
         );
     }
@@ -730,32 +762,147 @@ fn moved_exclusions_are_judged_when_enumerated_and_at_exact_allowances() {
     );
 }
 
+fn socket_positions(fs: &FsProjection, view: View<'_>) -> BTreeSet<RealPath> {
+    let mut seen = BTreeSet::new();
+    admit_sockets(fs, view, &mut |at, _| {
+        seen.insert(at.clone());
+        Ok(())
+    })
+    .unwrap();
+    seen
+}
+
+#[test]
+fn only_stated_socket_writes_are_lowered_onto_the_bind_roots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shown = Shown {
+        roots: vec![real(tmp.path())],
+        ..unmasked()
+    };
+    let view = wrapper_view(&shown);
+    let everywhere = FsAllow::Prefix(GrantPath::everywhere());
+    assert!(socket_positions(&FsProjection::Unrestricted, view).is_empty());
+    let fs = |write| {
+        FsProjection::Restricted(FsLists {
+            read: vec![everywhere.clone()],
+            write,
+            ..FsLists::default()
+        })
+    };
+    assert!(socket_positions(&fs(vec![]), view).is_empty());
+    assert_eq!(
+        socket_positions(&fs(vec![everywhere.clone()]), view),
+        BTreeSet::from([real(tmp.path())])
+    );
+}
+
+#[cfg(seccomp)]
+fn write_prefix(path: &Path) -> FsAllow {
+    FsAllow::Prefix(GrantPath::<Trace>::walk(GrantSpelling::from_path(path).unwrap()).unwrap())
+}
+
+#[cfg(seccomp)]
+fn excluded(path: &Path) -> GrantPath<Excluded> {
+    GrantPath::<Excluded>::walk(GrantSpelling::from_path(path).unwrap()).unwrap()
+}
+
 #[cfg(seccomp)]
 #[test]
-fn a_guest_write_holding_an_exclusion_admits_no_socket() {
+fn a_guest_write_overlapping_an_exclusion_admits_no_socket() {
     let tmp = tempfile::tempdir().unwrap();
-    let tree = Tree::lay(tmp.path(), ["/blocked/deny", "/clear/file"]);
-    let blocked = real(tree.path("/blocked"));
-    let clear = real(tree.path("/clear"));
-    let mut fs = writing(&[blocked, clear.clone()]);
+    let tree = Tree::lay(tmp.path(), ["/blocked/nested/deny", "/clear/file"]);
+    let write = ["/blocked/nested", "/clear"].map(|name| write_prefix(&tree.path(name)));
+    let clear = BTreeSet::from([real(tree.path("/clear"))]);
     for denied in [
-        "/blocked/deny",
-        "/BLOCKED/deny",
-        "/blocked/missing",
+        "/blocked/nested/deny",
+        "/BLOCKED/nested/deny",
+        "/blocked/nested/missing",
+        "/blocked/nested",
         "/blocked",
     ] {
-        let FsProjection::Restricted(lists) = &mut fs else {
-            unreachable!();
-        };
-        lists.deny = render_real(trace(tree.path(denied)).real()).unwrap();
-        let mut seen = Vec::new();
-        admit_sockets(&fs, View::Guest, &mut |at, _| {
-            seen.push(at.clone());
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(seen.as_slice(), std::slice::from_ref(&clear), "{denied}");
+        let fs = FsProjection::Restricted(FsLists {
+            write: write.to_vec(),
+            deny: vec![excluded(&tree.path(denied))],
+            ..FsLists::default()
+        });
+        assert_eq!(socket_positions(&fs, View::Guest), clear, "{denied}");
     }
+}
+
+#[cfg(seccomp)]
+#[test]
+fn guest_socket_admission_keeps_recorded_and_moved_native_exclusions() {
+    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+    use std::{ffi::OsStr, fs};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let native = |name| root.join(OsStr::from_bytes(name));
+    let old_target = root.join("old-target");
+    let new_target = native(b"target-\xff");
+    let clear = native(b"clear-\xfe");
+    for dir in ["old-name", "new-name", "old-target"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    fs::create_dir(&new_target).unwrap();
+    fs::create_dir(&clear).unwrap();
+    let target = old_target.join(OsStr::from_bytes(b"target-\xfd"));
+    fs::write(&target, b"").unwrap();
+    let named = root.join("old-name/link");
+    symlink(&target, &named).unwrap();
+    let deny = excluded(&named);
+    fs::rename(named, root.join("new-name/link")).unwrap();
+    fs::rename(&target, new_target.join(target.file_name().unwrap())).unwrap();
+    symlink(&new_target, root.join("target-alias")).unwrap();
+    symlink(&clear, root.join("clear-alias")).unwrap();
+    let fs = FsProjection::Restricted(FsLists {
+        write: [
+            "old-name",
+            "new-name",
+            "old-target",
+            "target-alias",
+            "clear-alias",
+        ]
+        .map(|name| write_prefix(&root.join(name)))
+        .to_vec(),
+        deny: vec![deny],
+        ..FsLists::default()
+    });
+    assert_eq!(
+        socket_positions(&fs, View::Guest),
+        BTreeSet::from([real(clear)])
+    );
+}
+
+#[cfg(seccomp)]
+#[test]
+fn a_guest_trampoline_accepts_non_utf8_fs_positions() {
+    use crate::authority::sandbox::launch::{Image, guest_trampolined};
+    use crate::authority::sandbox::{SandboxProjection, reexec};
+    use crate::process::Ownership;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    crate::require_landlock!(6);
+    reexec::pin_self();
+    let tmp = tempfile::tempdir().unwrap();
+    let native = tmp.path().join(OsStr::from_bytes(b"read-\xff"));
+    std::fs::create_dir(&native).unwrap();
+    let projection = SandboxProjection {
+        fs: FsProjection::Restricted(FsLists {
+            read: vec![FsAllow::RunPlace(real(native))],
+            ..FsLists::default()
+        }),
+        ..SandboxProjection::default()
+    };
+    assert!(projection.rendered().is_err());
+    guest_trampolined(
+        &projection,
+        &Image::Tool("basename"),
+        &[],
+        Ownership::Surrendered,
+    )
+    .expect("native bytes do not prevent guest launch setup");
 }
 
 #[test]
@@ -786,14 +933,11 @@ fn a_socket_write_grant_admits_only_its_opened_file() {
     let resolver = GrantResolver::at(EnvVars::default(), crate::test_helper::process_cwd());
     let layer = crate::shell::grant::decode_capability_map(&grant, "test", &resolver).unwrap();
     let stack = crate::test_helper::stack([layer]);
-    let projection = SandboxProjection::of(&stack, &Baseline::default(), None)
-        .unwrap()
-        .rendered()
-        .unwrap();
+    let projection = SandboxProjection::of(&stack, &Baseline::default(), None).unwrap();
     let mut seen = Vec::new();
     admit_sockets(
         &projection.fs,
-        View::Wrapper(&unmasked()),
+        wrapper_view(&unmasked()),
         &mut |real, fd| {
             let opened = rustix::fs::fstat(fd)?;
             assert_eq!(FileType::from_raw_mode(opened.st_mode), FileType::Socket);

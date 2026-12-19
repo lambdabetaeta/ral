@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: bb71ca623
+verified_at_date: 2026-12-19
 anchors: [admit_sockets, socket_clauses, Rights::RESOLVE_UNIX, RESOLVER_SOCKET]
 ---
 
@@ -36,6 +36,6 @@ anchors: [admit_sockets, socket_clauses, Rights::RESOLVE_UNIX, RESOLVER_SOCKET]
 
 ## Where
 
-- `admit_sockets` and `Rights::RESOLVE_UNIX`: `core/src/authority/sandbox/linux/landlock.rs`.
+- `admit_sockets`: `core/src/authority/sandbox/linux/landlock.rs`; `Rights::RESOLVE_UNIX`: `core/src/process/landlock.rs`.
 - `socket_clauses` and `RESOLVER_SOCKET`: `core/src/authority/sandbox/macos.rs`.
 - See also [[internals/linux-envelope|linux-envelope]], [[map/core/authority|authority]].

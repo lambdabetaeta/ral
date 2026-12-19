@@ -13,9 +13,9 @@ A server outside the envelope acts with the user's authority, not the client's p
 
 ## Where
 
-- Linux: `admit_sockets` (`core/src/authority/sandbox/linux/landlock.rs`) opens each stated write object without following symlinks and admits `RESOLVE_UNIX`: a file as itself, a directory lowered onto the shown bind roots by `lowered`. `plan` handles the right from ABI 9. On a host bwrap masks fs denies. In a projected guest launch a write holding an exclusion admits no socket: `RealPath::off_the_wire` parses rendered denies as typed positions without walking them again, and a parse failure also withholds the rule.
+- Linux: `admit_sockets` (`core/src/authority/sandbox/linux/landlock.rs`) opens the typed write prefixes without following symlinks and admits `RESOLVE_UNIX`: a file as itself, a directory lowered onto the shown bind roots by `lowered`. `plan` handles the right from ABI 9. On a host bwrap masks fs denies. In a guest a write overlapping an exclusion admits no socket: `RealPath::overlaps_folded` tests it against one `FsLists::exclusion_positions` snapshot, including recorded and current names and targets, without rendering them.
 - macOS: `socket_clauses` (`macos.rs`) emits `network-outbound`, `network-bind` and `network-inbound` allows beside each write prefix's `file-write*`, and the same three as denies for each fs deny, after the allows.
-- Tests: `a_socket_write_grant_admits_only_its_opened_file` and `a_guest_write_holding_an_exclusion_admits_no_socket` (`linux/landlock/tests.rs`); `mac_read_only_and_unrestricted_fs_admit_no_unix_socket`, `mac_fs_deny_withholds_unix_sockets_after_write_allows`, `mac_net_profile_admits_no_unix_socket_but_the_resolver` (`macos.rs`).
+- Tests: `a_socket_write_grant_admits_only_its_opened_file`, `only_stated_socket_writes_are_lowered_onto_the_bind_roots`, `a_guest_write_overlapping_an_exclusion_admits_no_socket` and `guest_socket_admission_keeps_recorded_and_moved_native_exclusions` (`linux/landlock/tests.rs`); `mac_read_only_and_unrestricted_fs_admit_no_unix_socket`, `mac_fs_deny_withholds_unix_sockets_after_write_allows`, `mac_net_profile_admits_no_unix_socket_but_the_resolver` (`macos.rs`).
 
 ## See also
 

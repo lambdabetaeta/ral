@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 9d8a10b1e
+verified_at_commit: bb71ca623
 verified_at_date: 2026-12-19
 anchors: [Shown::of, Binds::open, bwrap_argv, bwrap_command, Layer, DenyMask, SandboxFeatures, Wrapper::of_process, render_dev, GpuNodes, cgroup_tree, Landlocked]
 ---
@@ -54,7 +54,7 @@ A deny that would hide `/proc`, through which bwrap execs the trampoline, is ref
 
 **The payload is ral's own trampoline, which enters the Landlock ruleset the parent built and only then runs the program;** the order is forced, since a domain handling any fs right forbids the `mount(2)` bwrap opens with.
 
-- **The parent builds one ruleset** against the `Shown` it already planned, opening every admission without following a symlink, and lends its descriptor in the warrant. It handles `Execute` where exec is restricted ([[internals/exec-judgment|exec-judgment]]) and `RESOLVE_UNIX` from ABI 9, admitting only stated writes ([[invariants/a-unix-socket-needs-a-stated-write|a-unix-socket-needs-a-stated-write]]). The trampoline adds `REFER` on the sandbox's own root before entering, because handling any fs right otherwise forbids cross-directory hard links, which cargo needs.
+- **The parent builds one ruleset** against the `Shown` it already planned, opening every admission without following a symlink, and lends its descriptor in the warrant. It handles `Execute` where exec is restricted ([[internals/exec-judgment|exec-judgment]]) and `RESOLVE_UNIX` from ABI 9, admitting only stated writes ([[invariants/a-unix-socket-needs-a-stated-write|a-unix-socket-needs-a-stated-write]]). From ABI 2 the trampoline adds `REFER` on the sandbox's own root before entering, even when the layer otherwise only scopes ([[decisions/260906_landlock-exec-layer|Landlock exec layer]]).
 - **From ABI 6 the domain also scopes** abstract Unix sockets and signals to the sandbox, so a child can signal no outside process even where no pid namespace could be built.
 - **seccomp** is one typed deny-set compiled to a program per verdict, stacked by bwrap, on x86-64 and aarch64; it kills the mount family and refuses user-namespace creation.
 - **An exec restriction is refused** on a kernel without Landlock; a grant that restricts no exec runs with no ruleset.

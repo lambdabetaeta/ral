@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 9d8a10b1e
+generated_at_commit: bb71ca623
 generated_at_date: 2026-12-19
 covers_paths: [core/src/path/, core/src/path.rs]
 ---
@@ -22,7 +22,7 @@ covers_paths: [core/src/path/, core/src/path.rs]
 
 - `handle.rs`, `handle/` — the physical resolver. `object.rs` defines `OpenDirectory`, `Dir`, `Located`, and the authority markers `Unjudged`, `Reading`, `Writing`, `Installing`; `object/{directory,read,write}.rs` define handle-relative operations; `resolve.rs` defines `walk`, `walk_dir`, `walk_lenient`, `walk_excluded`; `trace.rs` defines `Trace`, `RealPath` (`off_the_wire`), `ObjectId`, `ObjectStat`, `Step`; `exclusion.rs` defines `Excluded` (`evidence`), `ExclusionEvidence`, `Walked`; `names.rs` defines `EntryName`, `RootName` and the lossless `Datum` forms of `OsString` and `PathBuf`; `error.rs` defines `failure_trace`.
 - `handle/{linux,macos,windows,unix}.rs` — the per-host step primitive; Linux also provides `mutable_by` for a held object and `kinds` for directory entry types.
-- `identity.rs` — `RealPath::contains` (an allowance by position, names as stored), `contains_folded`, `same_folded`, `Excluded::matches` (an exclusion under `collision_key`, or `windows_collision_key` on Windows), `command_name_key`, `MatchedBy` ([[internals/name-identity|name-identity]]).
+- `identity.rs` — `RealPath::contains` (an allowance by position, names as stored), `contains_folded`, `same_folded`, `overlaps_folded`, `Excluded::matches` (an exclusion under `collision_key`, or `windows_collision_key` on Windows), `command_name_key`, `MatchedBy` ([[internals/name-identity|name-identity]]).
 - `canon.rs` — `twins`, the names one object answers to (firmlinks); `render.rs` — `render_real`, `render_objects`, `render_excluded`, `pinned_dirs`: the names a kernel sandbox rule may mention.
 - `tree.rs`, `tree/` — `Walk`, the one directory-tree enumeration, judging each entry as it goes; `glob.rs` (`Glob`, a `Filter` automaton) and `ignore.rs` (the ignore rules).
 - `which.rs` — the one `PATH` search: `locate`, `path_dirs`, `search`, `Candidate`. `path_entries` is the one splitter and drops an empty element on every platform, so a stray `:` or `;` never puts the cwd on the search list (`.` is honoured as written); a relative entry anchors to the shell's cwd cell, or is dropped with none; on Windows each `%PATHEXT%` suffix is appended to the name (`build.ps1` tries `build.ps1.EXE`, never `build.exe`).

@@ -13,6 +13,8 @@ mod first_failure;
 mod fork;
 pub(crate) mod group;
 pub(crate) mod jail;
+#[cfg(target_os = "linux")]
+pub(crate) mod landlock;
 pub(crate) mod launch;
 pub(crate) mod limits;
 pub(crate) mod outcome;

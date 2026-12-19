@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 9d8a10b1e
+verified_at_commit: bb71ca623
 verified_at_date: 2026-12-19
 anchors: [Fleet, Serial, Request::Reap, Request::Halt, Cgroup::finish, ENGINE_CGROUP, FROZEN_BUDGET, GuestJail, Domain::finish, enter_scope, landlock_scopes, guest_trampolined]
 ---
@@ -36,11 +36,11 @@ One engine is one session ([[decisions/261212_a-commands-remnants-belong-to-its-
 
 ## The jail
 
-**Every command enters the jail; a projected command enters a further kernel layer below it.** The jail does not create per-grant mounts ([[internals/capability-enforcement|capability-enforcement]]).
+**Every command enters the jail. A projected command enters a further kernel layer below it for restricted exec or pathname socket resolution.** The jail does not create per-grant mounts ([[internals/capability-enforcement|capability-enforcement]]).
 
 - **A budgeted leaf.** `Session::admit` makes `exec-<k>` with `mkdirat` on the held session directory, and `JailLimits` writes `memory.max` (6 GiB), `pids.max` (1024) and `cpu.max` (400%) into it. The budget is per command; the `detached` leaf carries one budget for all survivors together. A budget that cannot be written abandons the leaf and refuses the launch: no command runs uncapped.
 - **Entry, in the child before exec.** Join the leaf's `cgroup.procs`; under ``net: `offline`` unshare the network namespace and raise loopback; drop supplementary groups; set gid then uid to `GUEST_ID`; set `NO_NEW_PRIVS`; enter a Landlock domain scoped to signals and abstract Unix sockets; mark inherited descriptors close-on-exec if starting the program directly; install seccomp. Each failed step refuses the launch. Signals and abstract Unix sockets cannot reach outside the command's domain. The jail handles only `REFER` and grants it on `/` so that Landlock does not deny ordinary cross-directory rename or hard link.
-- **A projection is entered by the trampoline.** The jail leaves descriptor handling to this launcher. It enters the kernel exec layer, which meets the exec and read regions, and sweeps inherited descriptors before starting the program ([[internals/confined-launch|confined-launch]]). If that layer handles filesystem rights, it grants `REFER` independently of the jail ([[decisions/260906_landlock-exec-layer|Landlock exec layer]]).
+- **A projection is entered by the trampoline.** The jail leaves descriptor handling to this launcher. It enters any ruleset built from the typed projection, without rendering filesystem names, and sweeps inherited descriptors before starting the program ([[internals/confined-launch|confined-launch]]). The projected layer grants `REFER` independently of the jail and adds no scopes ([[decisions/260906_landlock-exec-layer|Landlock exec layer]]).
 - **Kernel settings, fatal if absent.** The guest refuses to boot without Landlock ABI 6 or later. Before any engine runs, `user.max_user_namespaces` is 0 and `kernel.yama.ptrace_scope` is 3, so commands sharing a uid cannot attach to one another or read one another's memory. Other accessible `/proc` entries remain visible.
 - **A closed environment.** An engine gets only `HOME`, `PATH`, `TMPDIR`, `LANG`, `TERM=dumb`, and the proxy variables when the machine has a network ([[design/egress|egress]]). A command's file perimeter is the machine's mounts and Unix modes; its destination gate is the host's.
 

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 9d8a10b1e
+generated_at_commit: bb71ca623
 generated_at_date: 2026-12-19
 covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 ---
@@ -29,7 +29,7 @@ covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 
 - `linux.rs` — `pin_bwrap`, `pinned_bwrap`, `Wrapper`, `bwrap_command`, `bwrap_argv`: the launch wrapper and its bwrap options.
 - `linux/shown.rs` — `Shown`, `Bind`, `Binds`, `Layer`, `Deny`: the mount plan. `DenyMask` is one of `EmptyDir`, `UnopenableNode`, `OnItsTarget`, `LeftAbsent`.
-- `linux/landlock.rs` — `plan`, `build`, `View`, `Landlocked`, `Walk::clean`, `Walk::whole`, `admit_sockets`, `BASELINE_ABI`, `RENDERS_EXEC`: the exec and socket ruleset ([[decisions/260906_landlock-exec-layer|landlock-exec-layer]]).
+- `linux/landlock.rs` — `plan`, `build`, `View`, `Landlocked`, `Walk::clean`, `Walk::whole`, `admit_sockets`, `BASELINE_ABI`, `RENDERS_EXEC`: the exec, scope and socket ruleset ([[decisions/260906_landlock-exec-layer|landlock-exec-layer]]).
 - `linux/seccomp.rs` — `DENY_RULES`, `confinement_programs`, `killed`: the typed syscall deny-set ([[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]]).
 - `linux/host.rs` — `SandboxFeatures`, probed once per process by `Wrapper::of_process`; `linux/gpu.rs` — `GpuNodes`.
 

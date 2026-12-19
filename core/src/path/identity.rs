@@ -104,6 +104,11 @@ impl RealPath {
         self.contains_folded(other) && other.contains_folded(self)
     }
 
+    /// Whether the path prefixes rooted here and at `other` intersect under `collision_key`.
+    pub fn overlaps_folded(&self, other: &Self) -> bool {
+        self.contains_folded(other) || other.contains_folded(self)
+    }
+
     /// The names of this position past `root`, for a key or a shown name;
     /// `None` where `root` does not contain it.
     ///
@@ -638,17 +643,23 @@ mod tests {
     }
 
     #[test]
-    fn same_folded_matches_exact_positions_under_collision_key() {
+    fn folded_prefixes_intersect_when_equal_or_nested_in_either_direction() {
         let p = |parts: &[&str]| {
             let base = if cfg!(windows) { r"C:\w" } else { "/w" };
             let sep = std::path::MAIN_SEPARATOR_STR;
             RealPath::unwalked_for_test(&format!("{base}{sep}{}", parts.join(sep)))
         };
-        assert!(p(&["Out"]).same_folded(&p(&["out"])));
         assert!(p(&["caf\u{e9}"]).same_folded(&p(&["cafe\u{301}"])));
-        assert!(!p(&["out"]).same_folded(&p(&["out", "sub"])));
-        assert!(!p(&["out", "sub"]).same_folded(&p(&["out"])));
-        assert!(!p(&["out"]).same_folded(&p(&["err"])));
+        let out = p(&["Out"]);
+        for (other, same, overlap) in [
+            (p(&["out"]), true, true),
+            (p(&["out", "sub"]), false, true),
+            (p(&["outside"]), false, false),
+        ] {
+            assert_eq!(out.same_folded(&other), same);
+            assert_eq!(out.overlaps_folded(&other), overlap);
+            assert_eq!(other.overlaps_folded(&out), overlap);
+        }
     }
 
     /// The Windows split, pinned on every host: heads and

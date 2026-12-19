@@ -709,15 +709,15 @@ pub(crate) fn ending(
 
 /// A confined failure can carry a denial hint, or resource-limit advice on macOS.
 fn exit_error(name: &str, failure: Failure, denials: Option<&Denials>) -> Error {
-    let exited = match failure {
-        Failure::Exited(n) => Some(n),
-        _ => None,
-    };
-    let hint = denials.and_then(|d| {
-        d.hint(&failure)
-            .or_else(|| exited.and_then(crate::process::limits::failure_hint))
-    });
+    let hint = denials.and_then(|d| d.hint(&failure).or_else(|| fork_brake_hint(&failure)));
     Error::new(Reason::process(name, failure)).with_hints(hint)
+}
+
+fn fork_brake_hint(failure: &Failure) -> Option<String> {
+    match *failure {
+        Failure::Exited(code) => crate::process::limits::failure_hint(code),
+        _ => None,
+    }
 }
 
 // ── Running alone ───────────────────────────────────────────────────────

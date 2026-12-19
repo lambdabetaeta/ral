@@ -4,13 +4,14 @@ use super::{GuestJail, JailLimits, Network};
 use crate::fact::{CgroupLimitFile, JailFailure, LaunchFailure, MembershipStep, OsFailure};
 use crate::process::Ownership;
 use crate::process::domain::{Admission, Domain, cgroup_dir, cgroup_name, write_control};
+use crate::process::landlock::{Rights, Ruleset, Scoped};
 use crate::process::launch::refused;
 use crate::process::seccomp::Programs;
 use crate::process::site::Silent;
 use crate::site::site;
 use guest_abi::layout::GUEST_ID;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
 #[allow(clippy::cast_possible_wrap, reason = "ASCII fits c_char")]
 const LO: [libc::c_char; 2] = [b'l' as libc::c_char, b'o' as libc::c_char];
@@ -268,94 +269,28 @@ fn isolate_network() -> Result<(), (MembershipStep, io::Error)> {
 }
 
 fn enter_scope() -> io::Result<()> {
-    // landlock_ruleset_attr at ABI 6.
-    #[repr(C)]
-    struct RulesetAttr {
-        handled_access_fs: u64,
-        handled_access_net: u64,
-        scoped: u64,
-    }
+    // A later layer cannot restore REFER if the jail omits it.
+    let ruleset = Ruleset::create(Rights::REFER, Scoped::ABSTRACT_UNIX_AND_SIGNAL)?;
+    ruleset.admit(scope_root()?.as_fd(), Rights::REFER)?;
+    ruleset.restrict_self()
+}
 
-    #[repr(C, packed)]
-    struct PathBeneathAttr {
-        allowed_access: u64,
-        parent_fd: libc::c_int,
-    }
-    const _: () = assert!(size_of::<PathBeneathAttr>() == 12);
-
-    const REFER: u64 = 1_u64 << 13;
-    const RULE_PATH_BENEATH: libc::c_uint = 1;
-    const ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
-    const SIGNAL: u64 = 1 << 1;
-    let attr = RulesetAttr {
-        // Even an unhandled REFER is denied by default and cannot be restored by a later layer.
-        handled_access_fs: REFER,
-        handled_access_net: 0,
-        scoped: SIGNAL | ABSTRACT_UNIX_SOCKET,
-    };
-    // SAFETY: the attribute is live stack data of the size passed.
-    let fd = unsafe {
+fn scope_root() -> io::Result<OwnedFd> {
+    // SAFETY: the path is a static C string.
+    let root = unsafe {
         site!(
-            crate::site::Silent::LandlockCreate,
-            libc::syscall(
-                libc::SYS_landlock_create_ruleset,
-                &raw const attr,
-                size_of::<RulesetAttr>(),
-                0 as libc::c_uint,
+            Silent::JailScopeRoot,
+            libc::open(
+                c"/".as_ptr(),
+                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
             )
         )
     };
-    if fd < 0 {
+    if root < 0 {
         return Err(io::Error::last_os_error());
     }
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "success returns a Linux fd"
-    )]
-    let ruleset = fd as RawFd;
-    // SAFETY: the path is static, the rule is live stack data, and both fds are owned here.
-    unsafe {
-        let result = 'install: {
-            let root = site!(
-                Silent::JailScopeRoot,
-                libc::open(
-                    c"/".as_ptr(),
-                    libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
-                )
-            );
-            if root < 0 {
-                break 'install Err(io::Error::last_os_error());
-            }
-            let rule = PathBeneathAttr {
-                allowed_access: REFER,
-                parent_fd: root,
-            };
-            let added = site!(
-                crate::site::Silent::LandlockAdmit,
-                libc::syscall(
-                    libc::SYS_landlock_add_rule,
-                    ruleset,
-                    RULE_PATH_BENEATH,
-                    &raw const rule,
-                    0 as libc::c_uint,
-                )
-            );
-            let error = (added < 0).then(io::Error::last_os_error);
-            libc::close(root);
-            if let Some(error) = error {
-                break 'install Err(error);
-            }
-            let restricted = site!(
-                crate::site::Silent::LandlockRestrict,
-                libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0 as libc::c_uint)
-            );
-            (restricted < 0)
-                .then(io::Error::last_os_error)
-                .map_or(Ok(()), Err)
-        };
-        libc::close(ruleset);
-        result
-    }
+    // SAFETY: open returned this fresh descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(root) })
 }
 
 fn mark_descriptors() -> io::Result<()> {
@@ -390,7 +325,6 @@ mod tests {
     mod confinement {
         use super::*;
         use crate::authority::sandbox::in_child;
-        use std::os::fd::OwnedFd;
         use std::os::unix::process::CommandExt;
 
         fn checked(result: libc::c_int) -> io::Result<libc::c_int> {
@@ -443,30 +377,41 @@ mod tests {
             fs::write(&source, b"").expect("create source file");
             let before = source.symlink_metadata().expect("stat source file");
             let identity = (before.dev(), before.ino());
-            let [source_c, destination_c] = [&source, &destination].map(|path| {
-                CString::new(path.as_os_str().as_bytes()).expect("fixture path has no NUL")
-            });
+            for (stacked, from, to) in [
+                (false, &source, &destination),
+                (true, &destination, &source),
+            ] {
+                let [from_c, to_c] = [from, to].map(|path| {
+                    CString::new(path.as_os_str().as_bytes()).expect("fixture path has no NUL")
+                });
+                // SAFETY: prctl affects only the child; both paths are live C strings.
+                in_child(move || unsafe {
+                    let on: libc::c_ulong = 1;
+                    let off: libc::c_ulong = 0;
+                    checked(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, on, off, off, off))?;
+                    enter_scope()?;
+                    if stacked {
+                        // The second layer must not change either path's rights.
+                        let rights = Rights::EXECUTE | Rights::REFER;
+                        let ruleset = Ruleset::create(rights, Scoped::NONE)?;
+                        ruleset.admit(scope_root()?.as_fd(), rights)?;
+                        ruleset.restrict_self()?;
+                    }
+                    checked(libc::rename(from_c.as_ptr(), to_c.as_ptr())).map(|_| ())
+                })
+                .unwrap_or_else(|e| {
+                    panic!("rename under jail scope (second layer: {stacked}): {e}")
+                });
 
-            // SAFETY: prctl affects only the child; both paths are live C strings.
-            in_child(move || unsafe {
-                let on: libc::c_ulong = 1;
-                let off: libc::c_ulong = 0;
-                checked(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, on, off, off, off))?;
-                enter_scope()?;
-                checked(libc::rename(source_c.as_ptr(), destination_c.as_ptr())).map(|_| ())
-            })
-            .expect("rename between sibling directories under the jail scope alone");
-
-            let missing = source.symlink_metadata().expect_err("source must be gone");
-            assert_eq!(missing.kind(), io::ErrorKind::NotFound);
-            let after = destination.symlink_metadata().expect("stat renamed file");
-            assert_eq!((after.dev(), after.ino()), identity);
+                let missing = from.symlink_metadata().expect_err("source must be gone");
+                assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+                let after = to.symlink_metadata().expect("stat renamed file");
+                assert_eq!((after.dev(), after.ino()), identity);
+            }
         }
 
         #[test]
         fn descriptors_above_stdio_are_marked_close_on_exec() {
-            use std::os::fd::FromRawFd;
-
             // SAFETY: the path is static; the returned descriptor is owned here.
             let fd = checked(unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY) }).unwrap();
             // SAFETY: open returned this fresh descriptor.
