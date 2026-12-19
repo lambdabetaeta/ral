@@ -1,10 +1,10 @@
 use super::*;
 use crate::agent::TestLaunch;
 use crate::agent::testkit::*;
-use crate::bus::{Input, Signal};
+use crate::bus::{AgentMailbox, Input, Signal};
 use crate::provider::Refusal;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Display, Memory, Record, Transcript, Voice};
+use crate::record::{Control, Display, Memory, Record, Recorded, Transcript, Voice};
 use ral_core::carrier::{Disconnect, Transport};
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, SessionScope};
@@ -16,14 +16,12 @@ fn emitter(session: &Agent) -> (Emitter, crate::bus::BusReceiver) {
 }
 
 fn human_exchange(session: &mut Agent, text: &str, emit: &Emitter) -> AgentOutcome {
+    session.couple(emit);
     session.handle().steer(text.into(), None).unwrap();
-    let Next::Take { input, exchange } = session.mailbox.next(session.rest()) else {
-        panic!("a queued human input is taken up")
-    };
-    let prompt = session.admit(input).unwrap();
-    assert!(session.mailbox.begin());
-    session.body.readings.nudges.reset();
-    session.exchange(&exchange, prompt, emit)
+    let exchange = session
+        .take_exchange()
+        .expect("a queued human input is taken up");
+    session.exchange(&exchange, emit)
 }
 
 fn task_exchange(session: &mut Agent, text: &str, emit: &Emitter) -> AgentOutcome {
@@ -38,13 +36,32 @@ fn task_exchange(session: &mut Agent, text: &str, emit: &Emitter) -> AgentOutcom
             text: text.into(),
         }))
         .unwrap();
-    let Next::Take { input, exchange } = session.mailbox.next(session.rest()) else {
-        panic!("a queued task is taken up")
-    };
-    let prompt = session.admit(input).unwrap();
-    assert!(session.mailbox.begin());
-    session.body.readings.nudges.reset();
-    session.exchange(&exchange, prompt, emit)
+    session.couple(emit);
+    let exchange = session.take_exchange().expect("a queued task is taken up");
+    session.exchange(&exchange, emit)
+}
+
+fn open_job(session: &mut Agent) -> Lease {
+    session.handle().steer("fixture job".into(), None).unwrap();
+    let rest = session.rest();
+    take_job(&mut session.mailbox, rest).unwrap().1
+}
+
+fn next_input(session: &mut Agent) -> Option<Input> {
+    let rest = session.rest();
+    take_input_without_job(&mut session.mailbox, rest)
+}
+
+fn drain_inputs(mailbox: &mut AgentMailbox) -> Vec<Input> {
+    let mut hand = mailbox.drain();
+    let mut inputs = Vec::new();
+    while matches!(hand.front(), Some(Unit::Input(_))) {
+        if let Some((_, unit)) = hand.take(Then::Nothing, vec![]).unwrap() {
+            inputs.push(single_input(unit));
+        }
+    }
+    assert!(hand.front().is_none(), "a fixture expected only inputs");
+    inputs
 }
 
 fn settle(session: &mut Agent, last: AgentOutcome) {
@@ -104,10 +121,10 @@ fn an_ended_life_takes_nothing_and_announces_no_idle_state() {
 
 #[test]
 fn failed_mandatory_repair_ends_the_child_not_its_parent() {
-    let parent = Agent::for_test("system").unwrap();
+    let mut parent = Agent::for_test("system").unwrap();
     let mut child = parent.fresh_child().unwrap();
     let descendant = child.fresh_child().unwrap();
-    take_task(&child.handle(), &child.mailbox);
+    take_task(&child.handle(), &mut child.mailbox);
     leave_tool_owed(&mut child);
     child.recorder().fail_after(0);
     assert!(child.abort_unready().is_err());
@@ -116,14 +133,11 @@ fn failed_mandatory_repair_ends_the_child_not_its_parent() {
     assert!(!descendant.handle().is_live());
     let _teardown = child.teardown();
     assert!(matches!(
-        parent.mailbox.next(parent.rest()),
-        Next::Take {
-            input: Input::Child {
-                status: ChildStatus::Failed(_),
-                ..
-            },
+        next_input(&mut parent),
+        Some(Input::Child {
+            status: ChildStatus::Failed(_),
             ..
-        }
+        })
     ));
     assert!(parent.handle().is_live());
     assert!(parent.check_available().is_ok());
@@ -133,9 +147,9 @@ fn failed_mandatory_repair_ends_the_child_not_its_parent() {
 fn a_recording_failure_is_announced_even_when_the_life_was_already_ended() {
     for ended in [false, true] {
         let mut parent = trunk(false);
-        let child = parent.fresh_child().unwrap();
+        let mut child = parent.fresh_child().unwrap();
         let handle = child.handle();
-        take_task(&handle, &child.mailbox);
+        take_task(&handle, &mut child.mailbox);
         let recorder = child.recorder();
         if ended {
             handle.end();
@@ -159,14 +173,11 @@ fn a_recording_failure_is_announced_even_when_the_life_was_already_ended() {
             .collect();
         assert_eq!(faults, vec![failure]);
         assert!(matches!(
-            parent.mailbox.next(parent.rest()),
-            Next::Take {
-                input: Input::Child {
-                    status: ChildStatus::Failed(_),
-                    ..
-                },
+            next_input(&mut parent),
+            Some(Input::Child {
+                status: ChildStatus::Failed(_),
                 ..
-            }
+            })
         ));
         assert_eq!(
             handle.status().unwrap().report,
@@ -181,13 +192,14 @@ fn ordinary_log_refusal_repairs_and_remains_usable() {
     let mut session = Agent::for_test("system").unwrap();
     leave_tool_owed(&mut session);
     let (emit, _rx) = emitter(&session);
-    let outcome = human_exchange(&mut session, "refused while results owed", &emit);
-    assert!(
-        matches!(&outcome, AgentOutcome::Failed(reason) if matches!(reason, crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Context(_))))
+    let outcome = session.deliberate_with_prompt(
+        &SessionScope::default().child(),
+        Prompt::human("refused while results owed".into()),
+        &emit,
     );
+    assert!(matches!(outcome, Err(Fault::Refused(_))));
     assert!(session.is_ready());
     assert!(session.handle().is_live());
-    settle(&mut session, outcome);
     set_provider(
         &mut session,
         scripted("test-model", Script::new().then(reply("42"))),
@@ -203,26 +215,42 @@ fn stop_after_a_mid_job_pop_records_the_prompt_without_running_a_turn() {
     let mut session = Agent::for_test("system").unwrap();
     let (emit, rx) = emitter(&session);
     session.couple(&emit);
-    assert!(session.mailbox.begin());
-    session.handle().steer("old".into(), None).unwrap();
-    let Next::Take { input, exchange } = session.mailbox.next(session.rest()) else {
-        panic!("human input")
+    let _prior = open_job(&mut session);
+    let handle = session.handle();
+    handle
+        .steer("old".into(), Some("head preface".into()))
+        .unwrap();
+    handle.steer("fragment".into(), None).unwrap();
+    let posts = handle.0.address.queued_posts();
+    let _ = crate::bus::drain_records(&rx);
+    let before = session.recorder().sync_count();
+    let exchange = session.take_exchange().expect("human input");
+    assert_eq!(session.recorder().sync_count(), before);
+    let Signal::Commit(_, commit) = rx.try_recv().unwrap() else {
+        panic!("one mid-job take-up line");
     };
-    let prompt = session.admit(input).unwrap();
+    let line: Vec<_> = commit.records().iter().map(Recorded::value).collect();
+    assert!(matches!(line.as_slice(), [
+        Record::Control(Control::Taken { posts: taken }),
+        Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Human, preface: Some(preface), .. }),
+    ] if taken.iter().copied().eq(posts) && text == "old\nfragment" && preface == "head preface"));
+    assert!(rx.try_recv().is_err());
     let job = session.handle().status().unwrap().job.unwrap();
     assert_eq!(session.handle().stop(job).unwrap(), Some(vec![]));
     session.handle().steer("fresh".into(), None).unwrap();
     assert!(matches!(
-        session.exchange(&exchange, prompt, &emit),
+        session.exchange(&exchange, &emit),
         AgentOutcome::Cancelled
     ));
     assert_eq!(exchange.cause(), Some(CancelCause::Interrupted));
     assert_eq!(session.handle().queued(), vec!["fresh"]);
     assert!(session.is_ready());
     let records = crate::bus::drain_records(&rx);
-    assert_eq!(records.iter().filter(|record| matches!(record,
-        Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Human, .. }) if text == "old"
-    )).count(), 1);
+    assert!(
+        !records
+            .iter()
+            .any(|record| matches!(record, Record::Transcript(Transcript::UserPrompt { .. })))
+    );
     assert!(
         !records
             .iter()
@@ -442,17 +470,129 @@ fn refused_twice(resume_on_reset: bool, resets_in: Duration) -> Agent {
 }
 
 #[test]
-fn a_deferred_refusal_arms_only_one_resume_wakeup() {
-    let mut session = refused_twice(true, Duration::from_hours(5));
-    let body = &mut *session.body;
-    assert!(
+fn resume_rebooks_on_one_line_and_one_sync_each_time() {
+    let mut session = Agent::for_test("system").unwrap();
+    let (emit, rx) = emitter(&session);
+    session.couple(&emit);
+    assert!(matches!(rx.try_recv().unwrap(), Signal::Synced { .. }));
+    let recorder = session.recorder();
+    let now = jiff::Timestamp::now();
+    let mut booking = None;
+    for hours in [5, 6] {
+        let at = now.checked_add(Duration::from_hours(hours)).unwrap();
+        let before = recorder.sync_count();
+        session.resume_at(at, Limit::Allowance);
+        assert_eq!(recorder.sync_count() - before, 1);
+        let Signal::Commit(_, commit) = rx.try_recv().unwrap() else {
+            panic!("one resume booking line");
+        };
+        let line: Vec<_> = commit.records().iter().map(Recorded::value).collect();
+        assert!(
+            matches!(line.as_slice(), [
+            Record::Control(Control::Scheduled { label, schedule }),
+            Record::Forensic(Forensic::SystemNote { text }),
+        ] if label == RESUME_LABEL && schedule.origin == ScheduleOrigin::ProviderReset
+            && schedule.next_unix_ms == u64::try_from(at.as_millisecond()).unwrap()
+            && schedule.fires == 0 && text.contains("resuming")),
+            "{line:?}"
+        );
+        assert!(
+            matches!(rx.try_recv().unwrap(), Signal::Synced { through, .. } if through == commit.number())
+        );
+        assert!(rx.try_recv().is_err(), "no Unscheduled or separate note");
+        let booked = *booking.get_or_insert_with(|| commit.number());
         session
             .mailbox
-            .transact(|txn| body.schedules.unschedule(txn, RESUME_LABEL))
-            .unwrap()
-            .unwrap()
-    );
-    assert!(crate::agent::testkit::schedules(&session).is_empty());
+            .transact(|txn| {
+                assert_eq!(txn.schedules().booked(RESUME_LABEL), Some(booked));
+                assert_eq!(txn.schedules().iter().count(), 1);
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn settling_and_parking_cost_one_sync_with_or_without_a_report() {
+    for reports in [false, true] {
+        let parent = trunk(false);
+        let mut session = if reports {
+            let mut child = parent.fresh_child().unwrap();
+            take_task(&child.handle(), &mut child.mailbox);
+            child
+        } else {
+            trunk(false)
+        };
+        let _exchange = open_job(&mut session);
+        let recorder = session.recorder();
+        recorder.sync().unwrap();
+        let before = recorder.sync_count();
+        let handle = session.handle();
+        let (emit, rx) = emitter(&session);
+        let owner = std::thread::spawn(move || session.run(&emit));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut signals = Vec::new();
+        let mut syncs = 0;
+        while let Ok(signal) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            syncs += usize::from(matches!(signal, Signal::Synced { .. }));
+            if !matches!(signal, Signal::Transient(..)) {
+                signals.push(signal);
+            }
+            if syncs == 2 {
+                break;
+            }
+        }
+        handle.end();
+        assert_eq!(owner.join().unwrap().failures, [] as [String; 0]);
+        assert_eq!(syncs, 2, "expected the rest sync before ending the agent");
+        signals.extend(
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .filter(|signal| !matches!(signal, Signal::Transient(..))),
+        );
+        let [
+            Signal::Synced {
+                through: initial, ..
+            },
+            Signal::Commit(_, settled),
+            tail @ ..,
+            Signal::Commit(_, ended),
+        ] = signals.as_slice()
+        else {
+            panic!("expected the initial watermark, settlement, rest sync, and session end");
+        };
+        assert_eq!(settled.number(), initial + 1);
+        assert!(matches!(
+            settled.records().first.value(),
+            Record::Control(Control::JobSettled { stopped: false, .. })
+        ));
+        assert!(settled.records().rest.is_empty());
+        let through = if reports {
+            let [Signal::Commit(_, report), Signal::Synced { through, .. }] = tail else {
+                panic!("expected one report, then one sync");
+            };
+            assert!(matches!(
+                report.records().first.value(),
+                Record::Control(Control::Status {
+                    status: ChildStatus::Failed(ChildFailure::Cause(HelperFailure::NoReply))
+                })
+            ));
+            assert!(report.records().rest.is_empty());
+            assert_eq!(report.number(), settled.number() + 1);
+            *through
+        } else {
+            let [Signal::Synced { through, .. }] = tail else {
+                panic!("expected settlement followed only by the rest sync");
+            };
+            *through
+        };
+        assert_eq!(through, settled.number() + u64::from(reports));
+        assert_eq!(ended.number(), through + 1);
+        assert!(matches!(
+            ended.records().first.value(),
+            Record::Forensic(Forensic::SessionEnded)
+        ));
+        assert!(ended.records().rest.is_empty());
+        assert_eq!(recorder.sync_count() - before, 1);
+    }
 }
 
 #[test]
@@ -473,14 +613,9 @@ fn ready_workers_and_non_done_surfaces_are_admitted_but_stale_batches_are_not() 
     let (emit, _rx) = emitter(&session);
     let stale = session.generation();
     session.clear().unwrap();
-    assert!(
-        session
-            .admit(Input::Surface {
-                generation: stale,
-                values: vec![card_value(vec![])]
-            })
-            .is_none()
-    );
+    let (tail, done) = crate::shell_eval::surface::deferred(&[card_value(vec![])]);
+    session.mailbox.address().post_surface(stale, done, tail);
+    assert!(!session.mailbox.has_input());
     let result = session.ral(
         &SessionScope::default().child(),
         "let h = spawn \"ready-job\" { 42 }",
@@ -503,20 +638,15 @@ fn ready_workers_and_non_done_surfaces_are_admitted_but_stale_batches_are_not() 
         .into_iter()
         .find(|worker| worker.title == "ready-job" && matches!(worker.state, WorkerState::Ready(_)))
         .expect("the ready worker is visible");
-    let generation = session.generation();
     let batch = || Input::Surface {
-        generation,
-        values: vec![
-            DoneEvent {
-                id: WorkerId(worker.id),
-                title: "ready-job".into(),
-                elapsed_ms: 5,
-                outcome: Done::Ok(()),
-            }
-            .to_surface(),
-        ],
+        done: Some(DoneEvent {
+            id: WorkerId(worker.id),
+            title: "ready-job".into(),
+            elapsed_ms: 5,
+            outcome: Done::Ok(()),
+        }),
     };
-    let prompt = session.admit(batch()).unwrap();
+    let prompt = session.prompt_for_input(&batch()).unwrap();
     assert!(
         prompt
             .text
@@ -525,28 +655,25 @@ fn ready_workers_and_non_done_surfaces_are_admitted_but_stale_batches_are_not() 
         prompt.text
     );
     let prompt = session
-        .admit(Input::Surface {
-            generation: session.generation(),
-            values: vec![card_value(vec![])],
-        })
+        .prompt_for_input(&Input::Surface { done: None })
         .unwrap();
     assert!(prompt.text.contains("errand finished."), "{}", prompt.text);
     session.engine().transport().disconnect(Disconnect::Closed(
         ral_core::fact::ConnectionClosed::TransportDropped,
     ));
-    assert!(session.admit(batch()).is_none());
+    assert!(session.prompt_for_input(&batch()).is_none());
     assert!(session.handle().is_live());
 }
 
 #[test]
 fn a_returning_agent_waits_for_armed_schedules_and_reports_clear_them() {
-    let parent = Agent::for_test_with(TestLaunch {
+    let mut parent = Agent::for_test_with(TestLaunch {
         allow_schedule: true,
         ..TestLaunch::new("system")
     })
     .unwrap();
     let mut child = parent.fresh_child_named("helper").unwrap();
-    take_task(&child.handle(), &child.mailbox);
+    take_task(&child.handle(), &mut child.mailbox);
     crate::agent::testkit::schedule(
         &mut child,
         Trigger::After(Duration::from_hours(2)),
@@ -557,7 +684,7 @@ fn a_returning_agent_waits_for_armed_schedules_and_reports_clear_them() {
     assert!(child.handle().status().unwrap().owes);
     assert!(!child.rest().pending);
     assert!(!child.mailbox.has_input());
-    assert!(child.mailbox.drain().is_empty());
+    assert!(child.mailbox.drain().front().is_none());
     let child_handle = child.handle();
     let _child_timeout = ral_core::process::arm_callback(Duration::from_secs(10), move || {
         child_handle.end();
@@ -593,40 +720,34 @@ fn a_returning_agent_waits_for_armed_schedules_and_reports_clear_them() {
     let _parent_timeout = ral_core::process::arm_callback(Duration::from_secs(10), move || {
         parent_handle.end();
     });
-    let Next::Take {
-        input,
-        exchange: _parent_exchange,
-    } = parent.mailbox.next(parent.rest())
-    else {
-        panic!("the child's explicit report")
-    };
+    let input = next_input(&mut parent).expect("the child's explicit report");
     assert!(matches!(
         input,
         Input::Child { id, status: ChildStatus::Replied(FOValue::Unit), .. }
             if id == child.id()
     ));
-    assert!(parent.mailbox.drain().is_empty());
+    assert!(parent.mailbox.drain().front().is_none());
 }
 
 #[test]
 fn a_grandchild_report_wakes_a_reported_child_without_nudging_it() {
-    let parent = trunk(false);
+    let mut parent = trunk(false);
     let mut child = parent.fresh_child_named("helper").unwrap();
-    take_task(&child.handle(), &child.mailbox);
+    take_task(&child.handle(), &mut child.mailbox);
     child.report(ChildStatus::Replied(FOValue::Unit));
-    assert_eq!(parent.mailbox.drain().len(), 1);
+    assert_eq!(drain_inputs(&mut parent.mailbox).len(), 1);
     let child_handle = child.handle();
     let _child_timeout = ral_core::process::arm_callback(Duration::from_secs(10), move || {
         child_handle.end();
     });
     let (emit, rx) = emitter(&child);
-    let grandchild = test_agent(
+    let mut grandchild = test_agent(
         &child.fleet,
         TestAgentSpec::child("grandchild", &child.handle(), child.mailbox.home().child()),
     )
     .unwrap();
-    take_task(&grandchild, &grandchild.mailbox);
     let handle = (*grandchild).clone();
+    take_task(&handle, &mut grandchild.mailbox);
     child.body.nursery.adopt(
         handle.clone(),
         crate::agent::nursery::Joined::new(std::thread::spawn(move || {
@@ -639,12 +760,8 @@ fn a_grandchild_report_wakes_a_reported_child_without_nudging_it() {
     handle.report(ChildStatus::Replied(FOValue::Unit)).unwrap();
     assert!(!handle.status().unwrap().owes);
     assert!(!child.rest().pending);
-    let Next::Take { input, exchange } = child.mailbox.next(child.rest()) else {
-        panic!("grandchild report")
-    };
-    assert!(matches!(&input, Input::Child { id, .. } if *id == handle.id()));
-    let prompt = child.admit(input).unwrap();
-    assert!(child.mailbox.begin());
+    child.couple(&emit);
+    let exchange = child.take_exchange().expect("grandchild report");
     assert!(!child.handle().status().unwrap().owes);
     set_provider(
         &mut child,
@@ -653,7 +770,7 @@ fn a_grandchild_report_wakes_a_reported_child_without_nudging_it() {
             Script::new().then(Reply::text("noted the helper report")),
         ),
     );
-    let outcome = child.exchange(&exchange, prompt, &emit);
+    let outcome = child.exchange(&exchange, &emit);
     settle(&mut child, outcome);
     let records = crate::bus::drain_records(&rx);
     assert_eq!(
@@ -674,7 +791,7 @@ fn a_grandchild_report_wakes_a_reported_child_without_nudging_it() {
         child.handle().status().unwrap().report,
         Some(ChildStatus::Replied(FOValue::Unit))
     ));
-    assert!(parent.mailbox.drain().is_empty());
+    assert!(parent.mailbox.drain().front().is_none());
     let failures = child.body.nursery.dismiss_all();
     assert_eq!(failures, Vec::<String>::new());
     assert!(!child.rest().pending);
@@ -687,13 +804,13 @@ mod probe;
 #[test]
 fn a_failed_status_append_delivers_one_terminal_failure_only_when_owed() {
     for owed in [false, true] {
-        let parent = trunk(false);
+        let mut parent = trunk(false);
         let mut child = parent.fresh_child().unwrap();
         let handle = child.handle();
-        take_task(&handle, &child.mailbox);
+        take_task(&handle, &mut child.mailbox);
         if !owed {
             handle.report(ChildStatus::Replied(FOValue::Unit)).unwrap();
-            assert_eq!(parent.mailbox.drain().len(), 1);
+            assert_eq!(drain_inputs(&mut parent.mailbox).len(), 1);
         }
         handle.steer("unread local input".into(), None).unwrap();
         crate::agent::testkit::schedule(
@@ -721,14 +838,12 @@ fn a_failed_status_append_delivers_one_terminal_failure_only_when_owed() {
         assert_eq!(child.log_dir().read(crate::record::RECORD).unwrap(), bytes);
         let _teardown = child.teardown();
         assert!(handle.report(ChildStatus::Stopped).is_err());
-        let notices = parent.mailbox.drain();
+        let notices = drain_inputs(&mut parent.mailbox);
         assert_eq!(notices.len(), usize::from(owed));
         if owed {
-            assert!(
-                matches!(&notices[..], [crate::bus::Drained::Input(Input::Child {
+            assert!(matches!(&notices[..], [Input::Child {
                 id, status: ChildStatus::Failed(reason), ..
-            })] if *id == handle.id() && reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(failure.failure())))
-            );
+            }] if *id == handle.id() && reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(failure.failure()))));
         }
         assert!(parent.handle().is_live());
         assert!(parent.check_available().is_ok());
@@ -737,12 +852,12 @@ fn a_failed_status_append_delivers_one_terminal_failure_only_when_owed() {
 
 #[test]
 fn a_poison_report_then_owner_teardown_delivers_only_one_failure() {
-    let parent = trunk(false);
+    let mut parent = trunk(false);
     let mut child = parent.fresh_child().unwrap();
     let handle = child.handle();
-    take_task(&handle, &child.mailbox);
+    take_task(&handle, &mut child.mailbox);
     let engine = std::sync::Arc::clone(child.engine().identity());
-    assert!(parent.mailbox.begin());
+    let _exchange = open_job(&mut parent);
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _result = handle
@@ -759,25 +874,23 @@ fn a_poison_report_then_owner_teardown_delivers_only_one_failure() {
     assert!(engine.session_ended().unwrap().is_some());
     assert!(!handle.is_live());
     assert!(handle.report(ChildStatus::Stopped).is_err());
-    let notices = parent.mailbox.drain();
-    assert!(
-        matches!(&notices[..], [crate::bus::Drained::Input(Input::Child {
+    let notices = drain_inputs(&mut parent.mailbox);
+    assert!(matches!(&notices[..], [Input::Child {
         id, status: ChildStatus::Failed(reason), ..
-    })] if *id == handle.id() && reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(failure.failure())))
-    );
+    }] if *id == handle.id() && reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(failure.failure()))));
     assert!(matches!(
         parent.mailbox.next(parent.rest()),
         Next::Settled { stopped: false, .. }
     ));
-    assert!(parent.mailbox.drain().is_empty());
+    assert!(parent.mailbox.drain().front().is_none());
 }
 
 #[test]
 fn cell_poison_does_not_replace_an_earlier_recording_failure() {
-    let parent = trunk(false);
+    let mut parent = trunk(false);
     let mut child = parent.fresh_child().unwrap();
     let handle = child.handle();
-    take_task(&handle, &child.mailbox);
+    take_task(&handle, &mut child.mailbox);
     let recorder = child.recorder();
     recorder.fail_after(0);
     let first_failure = recorder
@@ -803,9 +916,9 @@ fn cell_poison_does_not_replace_an_earlier_recording_failure() {
     );
     let _teardown = child.teardown();
     assert!(
-        matches!(&parent.mailbox.drain()[..], [crate::bus::Drained::Input(Input::Child {
+        matches!(&drain_inputs(&mut parent.mailbox)[..], [Input::Child {
         status: ChildStatus::Failed(reason), ..
-    })] if reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(first_failure.failure())))
+    }] if reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(first_failure.failure())))
     );
     assert_eq!(recorder.check_available().unwrap_err().to_string(), first);
 }

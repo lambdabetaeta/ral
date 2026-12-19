@@ -910,9 +910,11 @@ pub(crate) enum RawDisplay {
     },
     Observation {
         value: RawFOValue,
+        deferred: bool,
     },
     Change {
         change: RawChange,
+        deferred: bool,
     },
     Card {
         card: RawCard,
@@ -983,12 +985,12 @@ impl Mirror for RawDisplay {
                 "observation" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
-                    (|| read_fields!(fields, true, Self::Observation, { value: RawFOValue => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                    (|| read_fields!(fields, true, Self::Observation, { value: RawFOValue => required, deferred: bool => required }))().map_err(|e: DecodeFailure| e.payload(tag))
                 }
                 "change" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
-                    (|| read_fields!(fields, true, Self::Change, { change: RawChange => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                    (|| read_fields!(fields, true, Self::Change, { change: RawChange => required, deferred: bool => required }))().map_err(|e: DecodeFailure| e.payload(tag))
                 }
                 "card" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
@@ -1059,16 +1061,12 @@ impl Mirror for RawDisplay {
                 Ok(())
             })()
             .map_err(|e: DecodeFailure| e.payload("subagent_done")),
-            Self::Observation { value } => (|| {
-                value.check().map_err(|e| e.field("value"))?;
-                Ok(())
-            })()
-            .map_err(|e: DecodeFailure| e.payload("observation")),
-            Self::Change { change } => (|| {
-                change.check().map_err(|e| e.field("change"))?;
-                Ok(())
-            })()
-            .map_err(|e: DecodeFailure| e.payload("change")),
+            Self::Observation { value, .. } => value
+                .check()
+                .map_err(|e| e.field("value").payload("observation")),
+            Self::Change { change, .. } => change
+                .check()
+                .map_err(|e| e.field("change").payload("change")),
             Self::Card { card } => (|| {
                 card.check().map_err(|e| e.field("card"))?;
                 Ok(())
@@ -1131,11 +1129,13 @@ impl Mirror for RawDisplay {
                 outcome: outcome.hydrate(),
                 elapsed_ms: elapsed_ms.hydrate(),
             },
-            Self::Observation { value } => Display::Observation {
+            Self::Observation { value, deferred } => Display::Observation {
                 value: value.hydrate(),
+                deferred: *deferred,
             },
-            Self::Change { change } => Display::Change {
+            Self::Change { change, deferred } => Display::Change {
                 change: change.hydrate(),
+                deferred: *deferred,
             },
             Self::Card { card } => Display::Card {
                 card: card.hydrate(),
@@ -1217,20 +1217,16 @@ impl Mirror for RawDisplay {
                 })
             })()
             .map_err(|e: JsonEncodeFailure| e.payload("subagent_done")),
-            Display::Observation { value } => (|| {
-                Ok(Self::Observation {
-                    value: <RawFOValue as Mirror>::from_value(value)
-                        .map_err(|e| e.field("value"))?,
-                })
-            })()
-            .map_err(|e: JsonEncodeFailure| e.payload("observation")),
-            Display::Change { change } => (|| {
-                Ok(Self::Change {
-                    change: <RawChange as Mirror>::from_value(change)
-                        .map_err(|e| e.field("change"))?,
-                })
-            })()
-            .map_err(|e: JsonEncodeFailure| e.payload("change")),
+            Display::Observation { value, deferred } => Ok(Self::Observation {
+                value: <RawFOValue as Mirror>::from_value(value)
+                    .map_err(|e| e.field("value").payload("observation"))?,
+                deferred: *deferred,
+            }),
+            Display::Change { change, deferred } => Ok(Self::Change {
+                change: <RawChange as Mirror>::from_value(change)
+                    .map_err(|e| e.field("change").payload("change"))?,
+                deferred: *deferred,
+            }),
             Display::Card { card } => (|| {
                 Ok(Self::Card {
                     card: <RawCard as Mirror>::from_value(card).map_err(|e| e.field("card"))?,

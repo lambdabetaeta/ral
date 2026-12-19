@@ -3,7 +3,7 @@
 use crate::card::elapsed_phrase;
 use crate::failure::{HelperFailure, ProviderStop};
 use crate::record::{AgentId, ChildFailure, Memory, Settlement};
-use ral_core::data::FOValue;
+use ral_core::shell::runtime::DoneEvent;
 use std::{fmt, time::Duration};
 
 /// Monotonic and never reused, including across `/clear`.
@@ -150,20 +150,21 @@ impl fmt::Display for Source {
         })
     }
 }
-pub(crate) fn surface_notice(values: &[FOValue]) -> String {
-    values
-        .iter()
-        .rev()
-        .find_map(crate::card::value_to_done)
-        .map_or_else(
-            || "errand finished.".to_string(),
-            |(id, title, elapsed, outcome)| {
-                let settled = crate::card::settled_text(Some(id), &title, Some(elapsed), &outcome);
-                format!(
-                    "{settled}. If you kept its handle and the result is still unclaimed, \
-                     `await $h` replays its output and returns its result. `workers` shows \
-                     current status; an ID cannot recover a handle."
-                )
-            },
-        )
+pub(crate) fn surface_notice(done: Option<&DoneEvent>) -> String {
+    done.map_or_else(
+        || "errand finished.".to_string(),
+        |done| {
+            let settled = crate::card::settled_text(
+                Some(done.id.0),
+                &done.title,
+                Some(Duration::from_millis(done.elapsed_ms)),
+                &done.outcome,
+            );
+            format!(
+                "{settled}. If you kept its handle and the result is still unclaimed, \
+                 `await $h` replays its output and returns its result. `workers` shows \
+                 current status; an ID cannot recover a handle."
+            )
+        },
+    )
 }

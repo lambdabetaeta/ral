@@ -36,8 +36,8 @@ impl Emitter {
         self.emit(ConversationUpdate::Opening { opening });
     }
 
-    pub(crate) fn event(&self, event: DesktopEvent) {
-        self.emit(ConversationUpdate::Event { event });
+    fn event(&self, event: DesktopEvent) {
+        self.events(vec![event]);
     }
 
     #[allow(
@@ -68,21 +68,10 @@ impl Emitter {
         publish(&self.app, handle, ConversationUpdate::Folders { tenures });
     }
 
-    #[allow(
-        clippy::significant_drop_tightening,
-        reason = "queue snapshots and publication must stay ordered"
-    )]
-    fn queue(&self) {
-        let held = self.slot.lock_ignore_poison();
-        if let Some(handle) = held.owned_by(self.generation) {
-            publish(
-                &self.app,
-                handle,
-                ConversationUpdate::Queue {
-                    messages: handle.inlet.queued(),
-                },
-            );
-        }
+    fn events(&self, events: Vec<DesktopEvent>) {
+        publish_events(&self.slot, self.generation, events, |handle, update| {
+            publish(&self.app, handle, update);
+        });
     }
 
     #[allow(
@@ -121,6 +110,33 @@ impl Emitter {
         if let Some(handle) = held.owned_by(self.generation) {
             publish(&self.app, handle, ConversationUpdate::Ended { explained });
             *held = Owner::default();
+        }
+    }
+}
+
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "batch publication and its queue refresh must stay ordered"
+)]
+fn publish_events(
+    slot: &Mutex<Owner>,
+    generation: u64,
+    events: Vec<DesktopEvent>,
+    mut publish: impl FnMut(&Handle, ConversationUpdate),
+) {
+    let human = events
+        .iter()
+        .any(|event| matches!(event, DesktopEvent::Human { .. }));
+    let held = slot.lock_ignore_poison();
+    if let Some(handle) = held.owned_by(generation) {
+        publish(handle, ConversationUpdate::Events { events });
+        if human {
+            publish(
+                handle,
+                ConversationUpdate::Queue {
+                    messages: handle.inlet.queued(),
+                },
+            );
         }
     }
 }
@@ -522,13 +538,7 @@ fn attend(
             return Err(true);
         }
     };
-    let mut sink = crate::seam::narration::Narrator::new(|event| {
-        let human = matches!(&event, DesktopEvent::Human { .. });
-        emitter.event(event);
-        if human {
-            emitter.queue();
-        }
-    });
+    let mut sink = crate::seam::narration::Narrator::new(|events| emitter.events(events));
     let conversation = begun.insert(conversation);
     if stop.is_stopped() {
         return Ok(());
@@ -570,8 +580,8 @@ impl Stage for Emitter {
                 publish(
                     &self.app,
                     handle,
-                    ConversationUpdate::Event {
-                        event: DesktopEvent::Failure { message },
+                    ConversationUpdate::Events {
+                        events: vec![DesktopEvent::Failure { message }],
                     },
                 );
             },
@@ -731,6 +741,49 @@ fn finish_conversation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_current_human_batch_refreshes_the_queue_once_after_publication() {
+        let mut inlet = Inlet::default();
+        inlet.steer("pending".into()).unwrap();
+        let slot = Mutex::new(Owner::Open(Some(Handle {
+            generation: 2,
+            attempt: "current".into(),
+            inlet,
+            join: std::thread::spawn(|| {}),
+            baseline_stop: Stop::default(),
+        })));
+        let human = |text: &str| DesktopEvent::Human {
+            text: text.into(),
+            turn: None,
+        };
+        let helper = DesktopEvent::HelperDone {
+            name: "worker".into(),
+            ok: true,
+            elapsed_secs: 1.0,
+        };
+        let batch = vec![human("before"), helper.clone(), human("after")];
+        let mut updates = Vec::new();
+        let mut collect = |_: &Handle, update| updates.push(update);
+        publish_events(&slot, 1, batch.clone(), &mut collect);
+        publish_events(&slot, 2, vec![helper], &mut collect);
+        publish_events(&slot, 2, batch, collect);
+
+        assert_eq!(
+            serde_json::to_value(updates).unwrap(),
+            serde_json::json!([
+                {"type": "events", "events": [
+                    {"type": "helper_done", "name": "worker", "ok": true, "elapsed_secs": 1.0},
+                ]},
+                {"type": "events", "events": [
+                    {"type": "human", "text": "before", "turn": null},
+                    {"type": "helper_done", "name": "worker", "ok": true, "elapsed_secs": 1.0},
+                    {"type": "human", "text": "after", "turn": null},
+                ]},
+                {"type": "queue", "messages": ["pending"]},
+            ])
+        );
+    }
 
     #[test]
     fn failure_withdraws_current_review_but_never_a_successors_review() {

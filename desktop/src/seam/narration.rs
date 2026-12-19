@@ -6,9 +6,8 @@ use exarch::card::{Card, change_card, observation_display_card};
 use exarch::port::Sink;
 use exarch::provider::ProviderError;
 use exarch::record::fault::Readout;
-use exarch::record::{AgentId, Born};
 use exarch::record::{
-    Display, Forensic, Record, Recorded, Settlement, Transcript, Transient, Voice,
+    AgentId, Born, Commit, Display, Forensic, Record, Settlement, Transcript, Transient, Voice,
     context_rows_card,
 };
 use std::collections::BTreeSet;
@@ -21,6 +20,12 @@ enum Role {
 
 fn process_card(card: Card) -> DesktopEvent {
     DesktopEvent::ProcessCard {
+        marks: marks_dto(card),
+    }
+}
+
+fn standalone_card(card: Card) -> DesktopEvent {
+    DesktopEvent::Card {
         marks: marks_dto(card),
     }
 }
@@ -78,14 +83,19 @@ fn project_transcript(role: Role, transcript: &Transcript) -> Option<DesktopEven
 
 fn display(role: Role, display: &Display) -> Option<DesktopEvent> {
     match display {
-        Display::ToolCall { .. } | Display::HarnessCall { .. } | Display::Observation { .. }
-            if role == Role::Helper =>
-        {
-            None
-        }
-        Display::Change { change } if role == Role::Helper => {
-            Some(process_card(change_card(change)))
-        }
+        Display::Observation {
+            value,
+            deferred: true,
+        } => observation_display_card(value).map(standalone_card),
+        Display::ToolCall { .. }
+        | Display::HarnessCall { .. }
+        | Display::Observation {
+            deferred: false, ..
+        } if role == Role::Helper => None,
+        Display::Change {
+            change,
+            deferred: false,
+        } if role == Role::Helper => Some(process_card(change_card(change))),
         Display::Card { card } if role == Role::Helper => Some(process_card(card.clone())),
         Display::ToolCall { tool, cmd, summary } => Some(DesktopEvent::ToolCall {
             tool: tool.clone(),
@@ -103,13 +113,12 @@ fn display(role: Role, display: &Display) -> Option<DesktopEvent> {
             payload: payload.clone(),
             failed: *failed,
         }),
-        Display::Observation { value } => observation_display_card(value).map(process_card),
-        Display::Change { change } => Some(DesktopEvent::Card {
-            marks: marks_dto(change_card(change)),
-        }),
-        Display::Card { card } => Some(DesktopEvent::Card {
-            marks: marks_dto(card.clone()),
-        }),
+        Display::Observation {
+            value,
+            deferred: false,
+        } => observation_display_card(value).map(process_card),
+        Display::Change { change, .. } => Some(standalone_card(change_card(change))),
+        Display::Card { card } => Some(standalone_card(card.clone())),
         Display::Context { rows } => Some(process_card(context_rows_card(rows))),
         Display::Done { .. }
         | Display::Thinking { .. }
@@ -293,12 +302,12 @@ impl Router {
     }
 }
 
-pub(crate) struct Narrator<F: FnMut(DesktopEvent)> {
+pub(crate) struct Narrator<F> {
     emit: F,
     router: Router,
 }
 
-impl<F: FnMut(DesktopEvent)> Narrator<F> {
+impl<F: FnMut(Vec<DesktopEvent>)> Narrator<F> {
     pub(crate) fn new(emit: F) -> Self {
         Self {
             emit,
@@ -306,27 +315,33 @@ impl<F: FnMut(DesktopEvent)> Narrator<F> {
         }
     }
 
-    fn send(&mut self, event: Option<DesktopEvent>) {
+    fn send_one(&mut self, event: Option<DesktopEvent>) {
         if let Some(event) = event {
-            (self.emit)(event);
+            (self.emit)(vec![event]);
         }
     }
 }
 
-impl<F: FnMut(DesktopEvent)> Sink for Narrator<F> {
-    fn fact(&mut self, id: AgentId, rec: &Recorded<Record>) {
-        let event = self.router.route_fact(id, rec.value());
-        self.send(event);
+impl<F: FnMut(Vec<DesktopEvent>)> Sink for Narrator<F> {
+    fn commit(&mut self, id: AgentId, commit: &Commit) {
+        let events: Vec<_> = commit
+            .records()
+            .iter()
+            .filter_map(|rec| self.router.route_fact(id, rec.value()))
+            .collect();
+        if !events.is_empty() {
+            (self.emit)(events);
+        }
     }
 
     fn born(&mut self, id: AgentId, _born: &Born) {
         let event = self.router.route_born(id);
-        self.send(event);
+        self.send_one(event);
     }
 
     fn transient(&mut self, id: AgentId, t: &Transient) {
         let event = self.router.route_transient(id, t);
-        self.send(event);
+        self.send_one(event);
     }
 }
 
@@ -437,6 +452,7 @@ mod tests {
     fn context_and_a_lone_observation_both_collapse_to_process_card() {
         let context = Record::Display(Display::Context { rows: Vec::new() });
         let observation = Record::Display(Display::Observation {
+            deferred: false,
             value: observation_wire(Observed::Worker(Worker {
                 id: ral_core::shell::runtime::WorkerId(1),
                 title: "watch build".to_string(),
@@ -453,11 +469,51 @@ mod tests {
     #[test]
     fn a_helpers_observation_reaches_the_window_not_at_all() {
         let observation = Record::Display(Display::Observation {
+            deferred: false,
             value: observation_wire(Observed::Read(Read {
                 path: "src/lib.rs".to_string(),
             })),
         });
         assert!(project(Role::Helper, &observation).is_none());
+    }
+
+    #[test]
+    fn deferred_worker_evidence_stands_alone_for_both_roles() {
+        let observation = Display::Observation {
+            deferred: true,
+            value: observation_wire(Observed::Read(Read {
+                path: "source.txt".into(),
+            })),
+        };
+        let change = Display::Change {
+            deferred: true,
+            change: exarch::card::Change {
+                path: "result.txt".into(),
+                outcome: ral_core::shell::runtime::WriteOutcome::Committed,
+                diff: None,
+            },
+        };
+        for (fact, text) in [
+            (observation, "read source.txt"),
+            (change, "write result.txt committed"),
+        ] {
+            let record = Record::Display(fact);
+            for role in [Role::Trunk, Role::Helper] {
+                let Some(DesktopEvent::Card { marks }) = project(role, &record) else {
+                    panic!("expected a standalone card for {record:?}");
+                };
+                let [MarkDto::Text { spans }] = marks.as_slice() else {
+                    panic!("expected one text mark for {record:?}");
+                };
+                assert_eq!(
+                    spans
+                        .iter()
+                        .map(|span| span.text.as_str())
+                        .collect::<String>(),
+                    text
+                );
+            }
+        }
     }
 
     #[test]
@@ -684,6 +740,7 @@ mod tests {
         }
 
         let change = Record::Display(Display::Change {
+            deferred: false,
             change: exarch::card::Change {
                 path: "a.txt".into(),
                 outcome: ral_core::shell::runtime::WriteOutcome::Committed,
@@ -864,13 +921,16 @@ mod tests {
     #[test]
     fn a_second_conversation_routes_its_nonzero_root_through_the_callback() {
         for root in [0, 7] {
-            let mut events = Vec::new();
-            let mut narrator = Narrator::new(|event| events.push(event));
+            let mut batches = Vec::new();
+            let mut narrator = Narrator::new(|events| batches.push(events));
             narrator.transient(AgentId::new(root), &Transient::Token("root prose".into()));
             narrator.transient(
                 AgentId::new(root + 1),
                 &Transient::Token("helper prose".into()),
             );
+            let [events] = batches.as_slice() else {
+                panic!("only the root's transient sends a batch");
+            };
             assert!(
                 matches!(events.as_slice(), [DesktopEvent::Token { text }] if text == "root prose")
             );
@@ -878,9 +938,121 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_line_sends_one_ordered_batch_and_rewind_stays_in_feed_order() {
+        use exarch::app::{SYNOD, Scratch};
+        use exarch::host::{Host, LaunchConfig, LaunchEngine};
+        use exarch::port::{Command, Rewrite, Signal};
+        use exarch::provider::scripted::{Reply, Script};
+        use exarch::provider::{Provider, ToolCall, Toolset};
+        use exarch::record::Control;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let dir = ral_core::own::OwnDir::for_test("narration-batch").unwrap();
+        let config = LaunchConfig {
+            tools: Toolset::offered(false),
+            ..LaunchConfig::for_test(&dir)
+        };
+        let engine = LaunchEngine::Identity {
+            scratch: Arc::new(Scratch::for_test(SYNOD, "narration-batch").unwrap()),
+            cwd: ral_core::host::cwd().unwrap(),
+            grants: ral_core::authority::policy::GrantStack::default(),
+            terminal: ral_core::io::terminal::TerminalState::default(),
+        };
+        let script = Script::new()
+            .then(Reply::tool_calls(vec![ToolCall {
+                call_id: "cards".into(),
+                fn_name: "ral".into(),
+                fn_arguments: serde_json::json!({
+                    "description": "show two cards",
+                    "command": concat!(
+                        "let h = spawn 'two cards' {\n",
+                        "  exarch-surface `card [`raw [bytes: 'first']]\n",
+                        "  exarch-surface `card [`raw [bytes: 'second']]\n",
+                        "}\n",
+                        "await $h",
+                    ),
+                }),
+                thought_signatures: None,
+            }]))
+            .then(Reply::text("done"));
+        let host = Host::start(
+            config,
+            engine,
+            Arc::new(Provider::scripted("test-model", script)),
+            ral_core::protocol::RecordedGrants::default(),
+        )
+        .unwrap();
+        let root = host.children()[0];
+        let port = host.port();
+        port.submit(root, "show cards".into(), None).unwrap();
+        assert!(host.release(root));
+
+        let mut batches = Vec::new();
+        {
+            let mut narrator = Narrator::new(|events| batches.push(events));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let recv = || {
+                host.feed()
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("the scripted root should publish its cards, settlement and rewind")
+            };
+            let (mut cards, mut settled) = (false, false);
+            while !(cards && settled) {
+                let signal = recv();
+                if let Signal::Commit(id, line) = &signal
+                    && *id == root
+                {
+                    for record in line.records() {
+                        cards |= matches!(record.value(), Record::Display(Display::Card { .. }));
+                        settled |=
+                            matches!(record.value(), Record::Control(Control::JobSettled { .. }));
+                    }
+                }
+                narrator.accept(signal);
+            }
+
+            port.command(root, Command::Rewrite(Rewrite::Rewind(1)))
+                .unwrap();
+            loop {
+                let signal = recv();
+                let rewound = matches!(&signal, Signal::Commit(id, line) if *id == root && line.records().iter().any(|record|
+                    matches!(record.value(), Record::Transcript(Transcript::Rewound { .. }))));
+                narrator.accept(signal);
+                if rewound {
+                    break;
+                }
+            }
+        }
+        assert_eq!(host.end(), Vec::<String>::new());
+
+        let visible: Vec<_> = batches
+            .iter()
+            .filter(|events| {
+                events.iter().any(|event| {
+                    matches!(
+                        event,
+                        DesktopEvent::Human { .. }
+                            | DesktopEvent::Card { .. }
+                            | DesktopEvent::Rewound { .. }
+                    )
+                })
+            })
+            .map(Vec::as_slice)
+            .collect();
+        assert!(matches!(visible.as_slice(), [
+            [DesktopEvent::Human { text, turn: Some(1) }],
+            [DesktopEvent::Card { marks: first }, DesktopEvent::Card { marks: second }],
+            [DesktopEvent::Rewound { turn: 1 }],
+        ] if text == "show cards"
+            && matches!(first.as_slice(), [MarkDto::Raw { text }] if text == "first")
+            && matches!(second.as_slice(), [MarkDto::Raw { text }] if text == "second")
+        ));
+    }
+
+    #[test]
     fn a_diff_mark_reaches_the_window_with_its_path_as_written() {
-        let mut events = Vec::new();
-        let mut narrator = Narrator::new(|e| events.push(e));
+        let mut router = Router::default();
         let card = Card(vec![Mark::Diff {
             path: "/work/Repo/src/lib.rs".into(),
             diff: exarch::card::Diff {
@@ -889,10 +1061,9 @@ mod tests {
                 removed: 0,
             },
         }]);
-        let event =
-            (narrator.router).route_fact(AgentId::new(0), &Record::Display(Display::Card { card }));
-        narrator.send(event);
+        let trunk = router.route_fact(AgentId::new(0), &Record::Display(Display::Card { card }));
         let change = Display::Change {
+            deferred: false,
             change: exarch::card::Change {
                 path: "letter.txt".into(),
                 outcome: ral_core::shell::runtime::WriteOutcome::Committed,
@@ -903,13 +1074,11 @@ mod tests {
                 }),
             },
         };
-        let event = (narrator.router).route_fact(AgentId::new(1), &Record::Display(change));
-        narrator.send(event);
-
-        let [
-            DesktopEvent::Card { marks: trunk },
-            DesktopEvent::ProcessCard { marks: helper },
-        ] = events.as_slice()
+        let helper = router.route_fact(AgentId::new(1), &Record::Display(change));
+        let (
+            Some(DesktopEvent::Card { marks: trunk }),
+            Some(DesktopEvent::ProcessCard { marks: helper }),
+        ) = (trunk, helper)
         else {
             panic!("a trunk card and a helper's process card");
         };
@@ -922,8 +1091,8 @@ mod tests {
                 }
             })
         };
-        assert_eq!(diff_path(trunk).as_deref(), Some("/work/Repo/src/lib.rs"));
-        assert_eq!(diff_path(helper).as_deref(), Some("letter.txt"));
+        assert_eq!(diff_path(&trunk).as_deref(), Some("/work/Repo/src/lib.rs"));
+        assert_eq!(diff_path(&helper).as_deref(), Some("letter.txt"));
     }
 
     #[test]
@@ -968,8 +1137,10 @@ mod tests {
 
         let selected = exarch::provider::Selected::for_test("m");
         let post = json!({"voice": "wakeup", "text": "wake"});
-        let schedule =
-            json!({"prompt": "wake", "trigger": "after 1s", "next_unix_ms": 1000, "fires": 1});
+        let schedule = json!({
+            "prompt": "wake", "trigger": "after 1s", "next_unix_ms": 1000, "fires": 1,
+            "origin": "agent"
+        });
         let lines = [
             (
                 "report",

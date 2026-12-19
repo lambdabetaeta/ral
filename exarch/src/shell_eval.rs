@@ -12,7 +12,7 @@ pub(crate) mod clip;
 pub(crate) mod report;
 pub mod surface;
 
-use crate::bus::{AgentAddress, Input};
+use crate::bus::AgentAddress;
 use ral_core::Shell;
 use ral_core::data::FOValue;
 use ral_core::data::json::write::JsonDialect;
@@ -70,10 +70,8 @@ struct SurfacePoster {
 
 impl DeferredSink for SurfacePoster {
     fn deliver(&self, values: Vec<FOValue>) {
-        let _ = self.address.post(Input::Surface {
-            generation: self.generation,
-            values,
-        });
+        let (tail, done) = surface::deferred(&values);
+        self.address.post_surface(self.generation, done, tail);
     }
 }
 

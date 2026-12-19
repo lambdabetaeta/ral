@@ -342,6 +342,49 @@ fn context_evict_answers_the_survey_it_leaves_behind_and_commits_the_act() {
     });
 }
 
+#[test]
+fn a_failed_s3_reports_the_sync_failure_without_repeating_or_undoing_eviction() {
+    use crate::record::Forensic;
+
+    with_enquiries(|enquiries, _| {
+        let recorder = {
+            let mut body = enquiries.loan.get().unwrap();
+            append_prompt_and_answer(&mut body.log, "one", "answer");
+            body.log.record_emitter()
+        };
+        let start = recorded_lines(&recorder).len();
+        let syncs = recorder.sync_count();
+        recorder.before_sync(|| Err(std::io::Error::other("injected S3 failure")));
+
+        let error = enquiries
+            .ask(context_evict_request(1, 2, "kept despite S3"))
+            .unwrap_err();
+        assert_eq!(
+            error.reason,
+            Reason::host(&ExarchFailure::Recording(
+                recorder.check_available().unwrap_err().failure(),
+            ))
+        );
+        assert_eq!(recorder.sync_count(), syncs + 1);
+        let lines = recorded_lines(&recorder);
+        let [line] = &lines[start..] else {
+            panic!("S3 failure must leave just the already appended line");
+        };
+        assert!(matches!(line_values(line).as_slice(), [
+            Record::Transcript(crate::record::Transcript::Evicted(eviction)),
+            Record::Display(Display::HarnessCall { verb, failed: false, .. }),
+            Record::Forensic(Forensic::HarnessResult { .. }),
+        ] if eviction.note.as_deref() == Some("kept despite S3") && verb == "evict"));
+        assert!(recorder.reader().since(None).unwrap().1 < line.number());
+        let survey = enquiries.ask(Request::Context(Context::Survey)).unwrap();
+        assert_eq!(
+            str_field(&survey_rows(&survey)[0], "label"),
+            Some("kept despite S3")
+        );
+        assert!(enquiries.call.audit().unwrap().contains("evicted context"));
+    });
+}
+
 /// The survey rows an answer carries, in id order.
 fn survey_rows(answer: &FOValue) -> &[FOValue] {
     answer
@@ -617,6 +660,8 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
             assert_eq!(error.hints(), []);
         }
         let recorder = enquiries.loan.get().unwrap().log.record_emitter();
+        let survey = enquiries.ask(Request::Context(Context::Survey)).unwrap();
+        let before = (recorded_lines(&recorder).len(), recorder.sync_count());
         recorder.fail_after(0);
         let Request::Context(Context::Evict(evict)) = context_evict_request(1, 2, "cannot append")
         else {
@@ -632,15 +677,29 @@ fn context_requests_keep_refusal_separate_from_recording_unavailability() {
         assert_eq!(error.context(), None);
         assert_eq!(error.hints(), []);
         assert!(!error.plain().contains("an eviction keeps the work in hand"));
+        assert_eq!(
+            enquiries.ask(Request::Context(Context::Survey)).unwrap(),
+            survey
+        );
+        assert_eq!(
+            (recorded_lines(&recorder).len(), recorder.sync_count()),
+            before
+        );
+        assert!(enquiries.call.audit().is_none());
+        let unavailable = enquiries
+            .ask(context_evict_request(1, 2, "unavailable"))
+            .unwrap_err();
+        assert_eq!(unavailable.reason, error.reason);
+        assert_eq!(unavailable.context(), None);
+        assert_eq!(unavailable.hints(), []);
         for request in [
             transcript_read_request(&[]),
             transcript_grep_request("answer", Some(&[])),
-            context_evict_request(1, 2, "unavailable"),
         ] {
-            let unavailable = enquiries.ask(request).unwrap_err();
-            assert_eq!(unavailable.reason, error.reason);
-            assert_eq!(unavailable.context(), None);
-            assert_eq!(unavailable.hints(), []);
+            assert_eq!(
+                enquiries.ask(request).unwrap_err().reason,
+                Reason::host(&ExarchFailure::Context(ContextFailure::EmptySelection))
+            );
         }
     });
 }

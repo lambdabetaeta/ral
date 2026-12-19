@@ -1,8 +1,8 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [Port, AgentRow, Registry, Host, Selected, Agent::switch_model, Tabs::settled, Leaving]
+verified_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
+verified_at_date: 2026-12-19
+anchors: [Port, AgentRow, Registry, Host, Selected, take_command, Tabs::settled, Leaving]
 ---
 
 # A frontend holds a port
@@ -29,7 +29,7 @@ exarch has two frontends, the TUI and Synod, and both outlive individual agents.
 ## Consequences
 
 - `host` exports construction, admission and engine types; `port` exports operations, signals and commands.
-- `Command::Model(Pick)` asks the owner to build a client. Success records `Control::ModelChanged` with the bureau's `Selected` stamp, not the requested `Pick`, syncs outside the cell, then replaces the client. A failed build records an error and changes nothing; a failed recording ends the life and prevents the switch.
+- `Command::Model(Pick)` asks the owner to build a client. Success records `Control::ModelChanged` with the bureau's `Selected` stamp on the take-up line, syncs outside the cell, then replaces the client. A failed build takes the command with its error and leaves the selection unchanged; a failed recording ends the life and prevents the switch.
 - A switch takes effect at the next request: an in-flight request keeps its client. Helpers launched with `inherit` take the current client. Resume builds the launch's client and does not restore a recorded switch.
 - The TUI persists a selection only from a live `ModelChanged` once `Signal::Synced` covers it; replay, catch-up, birth and reopen change no project selection.
 - `Port::end(agent)` ends that agent and its descendants, which their owners still join. No port operation ends the fleet, and the port offers no feed subscription: the host owns the single feed and the fleet-wide end.

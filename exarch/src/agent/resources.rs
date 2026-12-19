@@ -2,14 +2,16 @@
 //! accumulator — name, size, cap, pressure policy — rendered as one card.
 //!
 //! The fold has two halves, split by who may legally read what: the agent
-//! assembles its own rows on its attend thread ([`Agent::resource_rows`]),
+//! assembles its own rows on its attend thread ([`resource_rows`]),
 //! and the TUI appends the rows for the accumulators *it* owns
 //! (`tui::resources`).  Neither half reaches across a thread for the other's
 //! figures. Probing mutates nothing and never delays a helper's idle end.
 
-use crate::agent::Agent;
 use crate::agent::engine::Engine;
-use crate::agent::gauge::{EVICT_THRESHOLD, eviction_trigger};
+use crate::agent::fleet::Fleet;
+use crate::agent::gauge::{EVICT_THRESHOLD, eviction_trigger, scratch_bytes};
+use crate::agent::{AgentHandle, Body, EngineState};
+use crate::bus::AgentAddress;
 use crate::card::resources::{Policy, ProbeRow, rows_mark};
 use crate::card::{Card, Mark};
 use crate::shell_eval;
@@ -26,7 +28,7 @@ pub(crate) fn resources_card(rows: &[ProbeRow]) -> Card {
 /// the pressure shown is the pressure that fires: a known window evicts on
 /// tokens against that window, and only the unknown-window fallback still
 /// runs on serialised bytes. `measured` is `None` when the token count is
-/// stale ([`Agent::measured_input`]) — a stale read must report unknown,
+/// stale ([`Body::measured_input`]) — a stale read must report unknown,
 /// never a number that could sit at or over the trigger, so the
 /// `context.tokens` row is omitted rather than shown with a fabricated figure.
 fn pressure_rows(measured: Option<u64>, history_bytes: u64, window: Option<u64>) -> Vec<ProbeRow> {
@@ -90,197 +92,165 @@ fn retained_cgroups_note(rows: &[RetainedCgroupRow]) -> String {
     format!("{}; killed when the session ends", listed.join("; "))
 }
 
-impl Agent {
-    /// Assemble this agent's half of the fold — one [`ProbeRow`] per
-    /// accumulator this attend thread may legally read: the shell's worker
-    /// registry, the guest session's retained cgroups and the bindings, the mailbox,
-    /// the event log, the log-dir and scratch footprint (walked here at
-    /// invocation, not on a timer), and the helper idle limit. Nothing
-    /// mutated, no idle clock renewed.
-    ///
-    /// # Errors
-    /// The engine's disconnect cause.
-    fn resource_rows(&self, engine: &Engine) -> Result<Vec<ProbeRow>, Disconnect> {
-        let mut rows = Vec::new();
+/// Read the accumulators without draining the queue or renewing the idle clock.
+fn resource_rows(
+    body: &Body,
+    engine: &Engine,
+    fleet: &Fleet,
+    address: &AgentAddress,
+) -> Result<Vec<ProbeRow>, Disconnect> {
+    let mut rows = Vec::new();
 
-        let entries = engine.read(|t| t.workers())?;
-        let mut running = 0u64;
-        let mut settled = 0u64;
-        let mut nearest_expiry: Option<u64> = None;
-        for entry in &entries {
-            match entry.state {
-                WorkerState::Running | WorkerState::Stopping => {
-                    running += 1;
-                }
-                WorkerState::Ready(_) => {
-                    settled += 1;
-                    // The engine's own figure, on its own clock.
-                    if let Some(left) = entry.retention_left {
-                        nearest_expiry = Some(nearest_expiry.map_or(left, |m| m.min(left)));
-                    }
+    let entries = engine.read(|t| t.workers())?;
+    let mut running = 0u64;
+    let mut settled = 0u64;
+    let mut nearest_expiry: Option<u64> = None;
+    for entry in &entries {
+        match entry.state {
+            WorkerState::Running | WorkerState::Stopping => {
+                running += 1;
+            }
+            WorkerState::Ready(_) => {
+                settled += 1;
+                // The engine's own figure, on its own clock.
+                if let Some(left) = entry.retention_left {
+                    nearest_expiry = Some(nearest_expiry.map_or(left, |m| m.min(left)));
                 }
             }
         }
-        rows.push(ProbeRow::new(
-            "workers.running",
-            running,
-            Some(shell_eval::LIVE_WORKER_CAP as u64),
-            Policy::Reject,
-            None,
-        ));
-        rows.push(ProbeRow::new(
-            "workers.settled",
-            settled,
-            None,
-            Policy::Reap,
-            nearest_expiry.map(|n| format!("nearest expiry in {n} ral calls")),
-        ));
-
-        let retained_cgroups = engine.read(|t| t.retained_cgroups())?;
-        rows.push(ProbeRow::new(
-            "remnants",
-            retained_cgroups.len() as u64,
-            None,
-            Policy::Unbounded,
-            Some(retained_cgroups_note(&retained_cgroups)),
-        ));
-
-        for (source, depth) in self.mailbox.source_depths() {
-            let (policy, note) = if source.coalesces() {
-                (Policy::Coalesce, "merges/dedupes")
-            } else {
-                (Policy::Queue, "one per child, worker, or keystroke")
-            };
-            rows.push(ProbeRow::new(
-                format!("inbox[{source}]"),
-                depth,
-                None,
-                policy,
-                Some(note.to_string()),
-            ));
-        }
-
-        let (events, history_bytes) = (
-            self.body.log.context().event_count() as u64,
-            self.body.log.context().history_bytes() as u64,
-        );
-        rows.push(ProbeRow::new(
-            "log.events",
-            events,
-            None,
-            Policy::Evict,
-            Some("counts the events the context still owns".to_string()),
-        ));
-        rows.extend(pressure_rows(
-            self.measured_input(),
-            history_bytes,
-            self.mailbox
-                .transact(|txn| txn.model().window())
-                .ok()
-                .flatten(),
-        ));
-
-        rows.push(ProbeRow::new(
-            "bindings.count",
-            engine.read(|t| t.binding_count())?,
-            None,
-            Policy::Reap,
-            Some("baseline (prelude, agent library, host seeds) never expires".to_string()),
-        ));
-        rows.push(ProbeRow::new(
-            "bindings.leased",
-            engine.read(|t| t.leased_binding_count())?,
-            None,
-            Policy::Reap,
-            Some(format!(
-                "idle {} calls prunes",
-                shell_eval::BINDING_IDLE_CALLS
-            )),
-        ));
-        rows.push(ProbeRow::new(
-            "bindings.largest_bytes",
-            engine.read(|t| t.largest_binding_bytes())?,
-            Some(shell_eval::LARGE_BINDING_BYTES),
-            Policy::Warn,
-            Some("shallow estimate; a closure's captures are never chased".to_string()),
-        ));
-
-        let log_dir = self.body.log.dir().path().to_path_buf();
-        rows.push(ProbeRow::new(
-            "disk.log_dir",
-            ral_core::path::tree::bytes(&log_dir),
-            None,
-            Policy::Warn,
-            Some(ral_core::path::shown(&log_dir)),
-        ));
-        if let Some((scratch, bytes)) = self.scratch_bytes()? {
-            rows.push(ProbeRow::new(
-                "disk.scratch",
-                bytes,
-                None,
-                Policy::Warn,
-                Some(ral_core::path::shown(scratch)),
-            ));
-        }
-
-        let idle = self.fleet.launch.idle;
-        let nearest = self
-            .fleet
-            .registry
-            .live()
-            .iter()
-            .filter(|agent| agent.parent().is_some())
-            .filter_map(|agent| agent.status().ok()?.rest)
-            .map(|rest| idle.saturating_sub(rest.elapsed()))
-            .min();
-        rows.push(ProbeRow::new(
-            "agents.idle",
-            nearest.unwrap_or(idle).as_secs(),
-            Some(idle.as_secs()),
-            Policy::Reap,
-            Some("helpers end after resting with no admissible input".to_string()),
-        ));
-
-        Ok(rows)
     }
+    rows.push(ProbeRow::new(
+        "workers.running",
+        running,
+        Some(shell_eval::LIVE_WORKER_CAP as u64),
+        Policy::Reject,
+        None,
+    ));
+    rows.push(ProbeRow::new(
+        "workers.settled",
+        settled,
+        None,
+        Policy::Reap,
+        nearest_expiry.map(|n| format!("nearest expiry in {n} ral calls")),
+    ));
 
-    /// Publish the fold as one [`crate::record::Transient::Resources`] card, drawn live and
-    /// never recorded — a probe fold is an interactive diagnostic, not a
-    /// session fact.  Run by `Agent::read` at whichever boundary drains the
-    /// `/resources`; transcript and TUI only, never model-facing.
-    pub(crate) fn emit_resources(&self, recorder: &crate::record::Emitter) {
-        let rows = match self
-            .state
-            .live(self.run_dir())
-            .map(|engine| self.resource_rows(engine))
-        {
-            Ok(Ok(rows)) => rows,
-            Ok(Err(s)) => {
-                self.note(format!(
-                    "the ral engine was lost ({}): {s}; it will be replaced on the next turn",
-                    s.code()
-                ));
-                return;
-            }
-            Err(ended) => {
-                self.note(ended);
-                return;
-            }
+    let retained_cgroups = engine.read(|t| t.retained_cgroups())?;
+    rows.push(ProbeRow::new(
+        "remnants",
+        retained_cgroups.len() as u64,
+        None,
+        Policy::Unbounded,
+        Some(retained_cgroups_note(&retained_cgroups)),
+    ));
+
+    for (source, depth) in address.source_depths() {
+        let (policy, note) = if source.coalesces() {
+            (Policy::Coalesce, "merges/dedupes")
+        } else {
+            (Policy::Queue, "one per child, worker, or keystroke")
         };
-        recorder.transient(crate::record::Transient::Resources {
-            card: resources_card(&rows),
-        });
+        rows.push(ProbeRow::new(
+            format!("inbox[{source}]"),
+            depth,
+            None,
+            policy,
+            Some(note.to_string()),
+        ));
     }
 
-    /// `/context`'s one fact: the survey's rows as they stand, for the
-    /// scrollback fold to draw.
-    pub(crate) fn emit_context_survey(&self) {
-        let survey = self.body.log.context().context_survey();
-        // The card is a rendering the scrollback fold rebuilds at draw time,
-        // never what the log carries.
-        self.recorder()
-            .emit_or_end(crate::record::Display::Context { rows: survey.rows });
+    let context = body.log.context();
+    let (events, history_bytes) = (context.event_count() as u64, context.history_bytes() as u64);
+    rows.push(ProbeRow::new(
+        "log.events",
+        events,
+        None,
+        Policy::Evict,
+        Some("counts the events the context still owns".to_string()),
+    ));
+    rows.extend(pressure_rows(
+        body.measured_input(),
+        history_bytes,
+        address.transact(|txn| txn.model().window()).ok().flatten(),
+    ));
+
+    rows.push(ProbeRow::new(
+        "bindings.count",
+        engine.read(|t| t.binding_count())?,
+        None,
+        Policy::Reap,
+        Some("baseline (prelude, agent library, host seeds) never expires".to_string()),
+    ));
+    rows.push(ProbeRow::new(
+        "bindings.leased",
+        engine.read(|t| t.leased_binding_count())?,
+        None,
+        Policy::Reap,
+        Some(format!(
+            "idle {} calls prunes",
+            shell_eval::BINDING_IDLE_CALLS
+        )),
+    ));
+    rows.push(ProbeRow::new(
+        "bindings.largest_bytes",
+        engine.read(|t| t.largest_binding_bytes())?,
+        Some(shell_eval::LARGE_BINDING_BYTES),
+        Policy::Warn,
+        Some("shallow estimate; a closure's captures are never chased".to_string()),
+    ));
+
+    let log_dir = body.log.dir().path();
+    rows.push(ProbeRow::new(
+        "disk.log_dir",
+        ral_core::path::tree::bytes(log_dir),
+        None,
+        Policy::Warn,
+        Some(ral_core::path::shown(log_dir)),
+    ));
+    if let Some((scratch, bytes)) = scratch_bytes(engine)? {
+        rows.push(ProbeRow::new(
+            "disk.scratch",
+            bytes,
+            None,
+            Policy::Warn,
+            Some(ral_core::path::shown(scratch)),
+        ));
     }
+
+    let idle = fleet.launch.idle;
+    let nearest = fleet
+        .registry
+        .live()
+        .iter()
+        .filter(|agent| agent.parent().is_some())
+        .filter_map(|agent| agent.status().ok()?.rest)
+        .map(|rest| idle.saturating_sub(rest.elapsed()))
+        .min();
+    rows.push(ProbeRow::new(
+        "agents.idle",
+        nearest.unwrap_or(idle).as_secs(),
+        Some(idle.as_secs()),
+        Policy::Reap,
+        Some("helpers end after resting with no admissible input".to_string()),
+    ));
+
+    Ok(rows)
+}
+
+/// Prepare the live `/resources` card, or the note explaining why it is unavailable.
+pub(super) fn probe(
+    body: &Body,
+    state: &EngineState,
+    fleet: &Fleet,
+    handle: &AgentHandle,
+) -> Result<Card, String> {
+    let engine = state.live(handle.run_dir())?;
+    let rows = resource_rows(body, engine, fleet, &handle.0.address).map_err(|cause| {
+        format!(
+            "the ral engine was lost ({}): {cause}; it will be replaced on the next turn",
+            cause.code()
+        )
+    })?;
+    Ok(resources_card(&rows))
 }
 
 #[cfg(test)]

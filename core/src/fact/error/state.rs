@@ -103,7 +103,7 @@ variant!(StateFailure {
     MissingHook(HookName): "missing-hook",
     HookRegistration(HookRegistrationFailure): "hook-registration",
     HandlerConflict(String): "handler-conflict",
-    NoEnquiryHandler: "no-desk",
+    NoEnquiryHandler: "no-enquiry-handler",
     NoChildEngines: "no-child-engines",
 });
 
@@ -259,6 +259,14 @@ mod tests {
         assert_eq!(&decoded, failure);
         assert_eq!(decoded.describe(), description);
         assert_eq!(decoded.advice(), advice);
+    }
+
+    #[test]
+    fn a_host_without_an_enquiry_handler_names_that_state() {
+        assert_eq!(
+            StateFailure::NoEnquiryHandler.encode(),
+            crate::data::datum::tag("no-enquiry-handler", None)
+        );
     }
 
     #[test]

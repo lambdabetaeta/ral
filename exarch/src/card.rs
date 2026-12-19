@@ -38,7 +38,6 @@ pub use diff::{Diff, Hunk, Row, Seg};
 
 pub(crate) use change::settled;
 pub(crate) use decode::{value_to_card, value_to_edit};
-pub(crate) use done::value_to_done;
 pub(crate) use encode::{encode_card, encode_edit};
 pub(crate) use observation::{Effect, Landed, observation_card, observation_spans};
 /// The listings a run's effects lay out as; `pub(crate)` because only the

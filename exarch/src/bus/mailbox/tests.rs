@@ -1,5 +1,6 @@
 use super::*;
-use crate::record::{Control, Forensic, RECORD, Record, Started, read_records};
+use crate::record::{Control, Forensic, RECORD, Record, ScheduleOrigin, Started, read_records};
+use ral_core::data::FOValue;
 use ral_core::own::OwnDir;
 use ral_core::process::SessionScope;
 use ral_core::test_helper::eventually;
@@ -7,17 +8,31 @@ use std::sync::{Barrier, mpsc};
 
 mod acceptance;
 mod admission;
+mod hands;
 mod hold;
 mod integration;
 mod jobs;
 mod preface;
 mod queue;
 mod reports;
+mod rest;
 mod sync;
 mod wakeups;
 
 const QUIET: Rest = Rest { pending: false };
 const WAIT: Duration = Duration::from_secs(5);
+
+fn commits(journal: &Recorder) -> impl Iterator<Item = Commit> + use<> {
+    journal.reader().since(None).unwrap().2.map(Result::unwrap)
+}
+
+fn values(commit: &Commit) -> Vec<&Record> {
+    commit
+        .records()
+        .iter()
+        .map(crate::record::Recorded::value)
+        .collect()
+}
 
 fn mailbox(admission: Admission) -> AgentMailbox {
     recorded_mailbox(admission, Recorder::none())
@@ -43,17 +58,21 @@ fn configured_mailbox(
     record.bind(home.clone());
     let helper = matches!(admission, Admission::Parent { .. });
     let id = AgentId::new(if helper { 8 } else { 7 });
-    let folds = record
-        .begin(Started {
-            session_id: id,
-            name: if helper { "helper" } else { "parent" }.into(),
-            parent: helper.then_some(AgentId::new(7)),
-            returns,
-            selected: Selected::for_test("test-model"),
-            log_dir: std::path::PathBuf::default(),
-            at_unix_ms: 0,
-            grants: ral_core::protocol::RecordedGrants::default(),
-        })
+    let (folds, _) = record
+        .begin(
+            Started {
+                session_id: id,
+                name: if helper { "helper" } else { "parent" }.into(),
+                parent: helper.then_some(AgentId::new(7)),
+                returns,
+                selected: Selected::for_test("test-model"),
+                log_dir: std::path::PathBuf::default(),
+                at_unix_ms: 0,
+                grants: ral_core::protocol::RecordedGrants::default(),
+            },
+            Vec::new(),
+            Vec::new(),
+        )
         .unwrap();
     AgentMailbox::new(
         id,
@@ -91,19 +110,92 @@ fn publish(address: &AgentAddress, status: ChildStatus) {
         .unwrap();
 }
 
-fn take(mailbox: &AgentMailbox) -> (Input, Lease) {
+fn combined(inputs: NonEmpty<(PostId, Input)>) -> Input {
+    let (_, input) = inputs.first;
+    if inputs.rest.is_empty() {
+        return input;
+    }
+    let Input::Human { mut text, preface } = input else {
+        panic!("only humans are grouped");
+    };
+    for (_, fragment) in inputs.rest {
+        let Input::Human {
+            text: fragment,
+            preface: None,
+        } = fragment
+        else {
+            panic!("only the head can carry a preface");
+        };
+        text.push('\n');
+        text.push_str(&fragment);
+    }
+    Input::Human { text, preface }
+}
+
+fn take_input(mut hand: Hand<'_>, then: Then) -> Input {
+    let (_, Unit::Input(inputs)) = hand.take(then, Vec::new()).unwrap().unwrap() else {
+        panic!("expected an input unit");
+    };
+    combined(inputs)
+}
+
+fn take_with(mailbox: &mut AgentMailbox, then: Then) -> (Input, Lease) {
     match mailbox.next(QUIET) {
-        Next::Take { input, exchange } => (input, exchange),
+        Next::Take { hand, exchange } => (take_input(hand, then), exchange),
         _ => panic!("expected an input and its exchange"),
     }
 }
 
-fn start(mailbox: &AgentMailbox) -> Lease {
+fn take(mailbox: &mut AgentMailbox) -> (Input, Lease) {
+    take_with(mailbox, Then::Nothing)
+}
+
+fn next_command(mailbox: &mut AgentMailbox) -> Command {
+    let Next::Hand(mut hand) = mailbox.next(QUIET) else {
+        panic!("expected a command hand");
+    };
+    let (_, Unit::Command(_, command)) = hand.take(Then::Nothing, Vec::new()).unwrap().unwrap()
+    else {
+        panic!("expected a command");
+    };
+    command
+}
+
+fn next_join(mailbox: &mut AgentMailbox) -> AgentId {
+    let Next::Hand(mut hand) = mailbox.next(QUIET) else {
+        panic!("expected a join hand");
+    };
+    hand.join().unwrap().expect("expected a join")
+}
+
+fn start(mailbox: &mut AgentMailbox) -> Lease {
     mailbox.address().steer("start".into(), None).unwrap();
-    let (input, exchange) = take(mailbox);
+    let (input, exchange) = take_with(mailbox, Then::Job);
     assert!(matches!(input, Input::Human { text, .. } if text == "start"));
-    assert!(mailbox.begin());
     exchange
+}
+
+enum Taken {
+    Input(Input),
+    Command(Command),
+    Join(AgentId),
+}
+
+fn drain(mailbox: &mut AgentMailbox) -> Vec<Taken> {
+    let mut hand = mailbox.drain();
+    let mut taken = Vec::new();
+    while let Some(unit) = hand.front() {
+        if matches!(unit, Unit::Join(_)) {
+            taken.extend(hand.join().unwrap().map(Taken::Join));
+        } else if let Some((_, unit)) = hand.take(Then::Nothing, Vec::new()).unwrap() {
+            taken.push(match unit {
+                Unit::Input(inputs) => Taken::Input(combined(inputs)),
+                Unit::Command(_, command) => Taken::Command(command),
+                Unit::Join(_) => unreachable!(),
+            });
+        }
+    }
+    taken
 }
 
 fn task(text: &str) -> Input {
@@ -131,22 +223,32 @@ fn child(status: ChildStatus) -> Input {
     }
 }
 
-fn wakeup(id: u64, text: &str) -> Input {
+fn wakeup(booking: u64, text: &str) -> Input {
     Input::Wakeup {
-        id: ScheduleId::new(id),
+        booking,
         text: text.into(),
     }
 }
 
 fn surface() -> Input {
-    Input::Surface {
-        generation: 4,
-        values: vec![FOValue::Unit],
-    }
+    Input::Surface { done: None }
+}
+
+fn fence(mailbox: &AgentMailbox) -> (Commit, u64) {
+    mailbox
+        .fence(NonEmpty::one(
+            Forensic::SystemNote {
+                text: "new engine".into(),
+            }
+            .into(),
+        ))
+        .unwrap()
+        .unwrap()
 }
 
 fn depth(mailbox: &AgentMailbox, source: Source) -> u64 {
     mailbox
+        .address()
         .source_depths()
         .into_iter()
         .find(|(kind, _)| *kind == source)
@@ -154,7 +256,7 @@ fn depth(mailbox: &AgentMailbox, source: Source) -> u64 {
         .1
 }
 
-fn settled(mailbox: &AgentMailbox, stopped: bool) {
+fn settled(mailbox: &mut AgentMailbox, stopped: bool) {
     assert!(matches!(mailbox.next(QUIET), Next::Settled { stopped: mark, .. } if mark == stopped));
     let status = mailbox.address().status().unwrap();
     assert!(status.job.is_none());

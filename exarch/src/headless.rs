@@ -488,7 +488,7 @@ impl Headless<'_> {
             K::ProviderError { error } => self.print_readout(&record::fault::Readout::fatal(error)),
             K::Stalled { error } => self.print_readout(&record::fault::Readout::stall(error)),
             K::Observation { landed } => self.print_card(&observation_card(landed)),
-            K::Changes { changes } => {
+            K::Changes { changes, .. } => {
                 if let Some(change) = changes.last() {
                     self.print_card(&card::change_card(change));
                 }

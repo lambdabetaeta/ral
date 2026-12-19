@@ -6,6 +6,7 @@ use crate::failure::{
     CredentialCause, CredentialService, InvertedTurnSpan, ProviderStop, ServiceCause,
     ServiceOperation, StreamTimeoutKind, ViaFailure,
 };
+use crate::record::ScheduleOrigin;
 use ral_core::data::datum::tag;
 use ral_core::data::json::{self, JsonDocument};
 use ral_core::fact::{
@@ -521,7 +522,7 @@ fn record_json_deep_data_prefixes_are_not_hydrated_before_later_refusal() {
             "]}}".repeat(DEPTH)
         );
         let text = format!(
-            r#"{{"at_unix_ms":0,"records":[{{"Display":{{"observation":{{"value":{deep}}}}}}},{{"Transcript":{{"evicted":{{"span":{{"from":2,"to":1}},"by":"model"}}}}}}]}}"#
+            r#"{{"at_unix_ms":0,"records":[{{"Display":{{"observation":{{"value":{deep},"deferred":false}}}}}},{{"Transcript":{{"evicted":{{"span":{{"from":2,"to":1}},"by":"model"}}}}}}]}}"#
         );
         let doc = JsonDocument::parse(text.as_bytes()).unwrap();
         let raw = RawBody::read(doc.root()).unwrap();
@@ -534,7 +535,7 @@ fn record_json_deep_data_prefixes_are_not_hydrated_before_later_refusal() {
         );
         drop(raw);
         let structural = format!(
-            r#"{{"at_unix_ms":0,"records":[{{"Display":{{"observation":{{"value":{deep}}}}}}},{{"Transcript":{{"system":{{"text":false}}}}}}]}}"#
+            r#"{{"at_unix_ms":0,"records":[{{"Display":{{"observation":{{"value":{deep},"deferred":false}}}}}},{{"Transcript":{{"system":{{"text":false}}}}}}]}}"#
         );
         let doc = JsonDocument::parse(structural.as_bytes()).unwrap();
         assert!(RawBody::read(doc.root()).is_err());
@@ -749,6 +750,42 @@ fn record_json_ordinary_products_keep_sequence_optional_unknown_and_duplicate_ru
 }
 
 #[test]
+fn record_json_schedule_origin_is_required_and_closed() {
+    let mut wire = serde_json::json!({
+        "scheduled": {
+            "label": "provider-reset",
+            "schedule": {
+                "prompt": "retry",
+                "trigger": "at reset",
+                "next_unix_ms": 100,
+                "fires": 0,
+            },
+        },
+    });
+    assert!(matches!(
+        *failure::<Control>(&wire.to_string()).cause,
+        DecodeCause::MissingField(field) if field == "origin"
+    ));
+    wire["scheduled"]["schedule"]["origin"] = "other".into();
+    assert!(matches!(
+        *failure::<Control>(&wire.to_string()).cause,
+        DecodeCause::UnknownTag { tag, .. } if tag == "other"
+    ));
+    for (tag, origin) in [
+        ("agent", ScheduleOrigin::Agent),
+        ("provider_reset", ScheduleOrigin::ProviderReset),
+    ] {
+        wire["scheduled"]["schedule"]["origin"] = tag.into();
+        let control: Control = json::from_slice(wire.to_string().as_bytes()).unwrap();
+        assert!(
+            matches!(&control, Control::Scheduled { schedule, .. } if schedule.origin == origin)
+        );
+        round_trip(&control);
+        assert_eq!(serde_json::to_value(control).unwrap(), wire);
+    }
+}
+
+#[test]
 fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
     let eviction = Eviction {
         span: Span::single(1),
@@ -859,6 +896,7 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
                 cron: None,
                 next_unix_ms: 0,
                 fires: u64::MAX,
+                origin: ScheduleOrigin::Agent,
             },
         },
         Control::Unscheduled {
@@ -904,6 +942,7 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
             value: FOValue::Float {
                 value: ral_core::data::Finite::new(1.5).unwrap(),
             },
+            deferred: false,
         },
         Display::Change {
             change: Change {
@@ -911,6 +950,7 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
                 outcome: WriteOutcome::Failed,
                 diff: None,
             },
+            deferred: true,
         },
         Display::Card { card: card() },
         Display::Done {

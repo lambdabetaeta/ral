@@ -30,6 +30,7 @@ pub(crate) mod tools;
 
 pub use crate::bus::{Admission, RebindMode, RebindOutcome};
 pub use crate::failure::{LocationError, ReapRefusal};
+#[cfg(test)]
 pub(crate) use arrival::Prompt;
 #[cfg(test)]
 pub(crate) use build::TestLaunch;
@@ -67,7 +68,6 @@ const ENGINE_ENDED: &str = "the ral engine has ended";
 pub(crate) enum EngineState {
     Live {
         engine: Engine,
-        generation: u64,
     },
     /// Between engines: the outgoing one ended, its successor not yet installed.
     Replacing,
@@ -87,7 +87,7 @@ impl EngineState {
     /// The live engine, or what a caller hears of its end.
     pub(crate) fn live(&self, run_dir: &OwnDir) -> Result<&Engine, String> {
         match self {
-            Self::Live { engine, .. } => Ok(engine),
+            Self::Live { engine } => Ok(engine),
             Self::Lost(Loss::Disconnected(cause)) => {
                 Err(EngineLost::running(cause, run_dir).to_string())
             }
@@ -158,13 +158,7 @@ impl Agent {
     }
     pub(crate) fn live_engine(&self) -> Option<&Engine> {
         match &self.state {
-            EngineState::Live { engine, .. } => Some(engine),
-            EngineState::Replacing | EngineState::Lost(_) | EngineState::Retired => None,
-        }
-    }
-    pub(crate) fn live_generation(&self) -> Option<u64> {
-        match &self.state {
-            EngineState::Live { generation, .. } => Some(*generation),
+            EngineState::Live { engine } => Some(engine),
             EngineState::Replacing | EngineState::Lost(_) | EngineState::Retired => None,
         }
     }
@@ -178,7 +172,9 @@ impl Agent {
     }
     #[cfg(test)]
     pub(crate) fn generation(&self) -> u64 {
-        self.live_generation().expect("expected a live engine")
+        self.mailbox
+            .transact(|txn| txn.generation())
+            .expect("expected a readable mailbox")
     }
     /// A root owns the console; a helper never does.
     fn owns_console(&self) -> bool {

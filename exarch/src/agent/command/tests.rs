@@ -1,6 +1,6 @@
 use crate::agent::{Admission, Agent, TestLaunch};
-use crate::bus::{Command, Emitter, Read, Rewrite};
-use crate::record::{Forensic, Record};
+use crate::bus::{Command, Emitter, Next, Read, Rewrite};
+use crate::record::{Commit, Control, Cursor, Forensic, PostId, Record, Recorded, Transcript};
 
 use crate::agent::testkit::{self, ral_call, scripted, set_provider};
 use crate::host::Host;
@@ -47,6 +47,42 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     );
 }
 
+fn line(commit: &Commit) -> Vec<&Record> {
+    commit.records().iter().map(Recorded::value).collect()
+}
+
+fn take(session: &mut Agent, command: Command, emit: &Emitter) -> (PostId, u64, Vec<Commit>) {
+    let handle = session.handle();
+    let post = handle.command(command).unwrap();
+    let recorder = session.recorder();
+    let reader = recorder.reader();
+    let posted = reader.since(None).unwrap().2.last().unwrap().unwrap();
+    assert_eq!(PostId::of(&posted), post);
+    let before = recorder.sync_count();
+    let Next::Hand(mut hand) = session.mailbox.next(session.rest()) else {
+        panic!("a queued command lends a hand");
+    };
+    assert!(
+        super::take_command(
+            &mut hand,
+            &mut session.body,
+            &session.state,
+            &session.fleet,
+            &handle,
+            &recorder,
+            emit
+        )
+        .unwrap()
+        .is_none()
+    );
+    let (_, _, tail) = reader.since(Some(Cursor::start().past(&posted))).unwrap();
+    (
+        post,
+        recorder.sync_count() - before,
+        tail.collect::<Result<_, _>>().unwrap(),
+    )
+}
+
 #[test]
 fn resources_command_runs_at_gated_rest_once_without_opening_a_job() {
     let session = Agent::for_test_with(TestLaunch {
@@ -54,39 +90,119 @@ fn resources_command_runs_at_gated_rest_once_without_opening_a_job() {
         ..TestLaunch::new("system")
     })
     .unwrap();
-    let _posted = session.handle().command(Command::Read(Read::Resources));
-    let _posted = session.handle().command(Command::Rewrite(Rewrite::Close));
+    let post = session
+        .handle()
+        .command(Command::Read(Read::Resources))
+        .unwrap();
+    session
+        .handle()
+        .command(Command::Rewrite(Rewrite::Close))
+        .unwrap();
+    let recorder = session.recorder();
+    let before = recorder.sync_count();
     let (tx, rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
     assert_eq!(session.run(&emit).failures, [] as [String; 0]);
-    let mut folds = Vec::new();
-    let mut records = Vec::new();
-    for signal in std::iter::from_fn(|| rx.try_recv().ok()) {
-        match signal {
-            crate::bus::Signal::Transient(_, crate::record::Transient::Resources { card }) => {
-                folds.push(card);
+    let signals: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    let (at, taken) = signals
+        .iter()
+        .enumerate()
+        .find_map(|(i, signal)| match signal {
+            Signal::Commit(_, commit)
+                if matches!(commit.records().first.value(),
+            Record::Control(Control::Taken { posts }) if posts.iter().copied().eq([post])) =>
+            {
+                Some((i, commit))
             }
-            crate::bus::Signal::Commit(_, commit) => records.extend(
-                commit
-                    .into_records()
-                    .into_iter()
-                    .map(crate::record::Recorded::into_value),
-            ),
-            _ => {}
-        }
-    }
-    assert_eq!(folds.len(), 1);
-    let card = &folds[0];
+            _ => None,
+        })
+        .expect("the read is taken");
+    assert!(taken.records().rest.is_empty());
+    let cards: Vec<_> = signals
+        .iter()
+        .enumerate()
+        .filter_map(|(i, signal)| match signal {
+            Signal::Transient(_, crate::record::Transient::Resources { card }) => Some((i, card)),
+            _ => None,
+        })
+        .collect();
+    let [(published, card)] = cards.as_slice() else {
+        panic!("one resource transient");
+    };
+    assert!(at < *published, "the command takes before publishing");
+    assert_eq!(recorder.sync_count(), before);
     assert_eq!(card.marks().len(), 2);
     let crate::card::Mark::Fields { rows } = &card.marks()[1] else {
         panic!("the agent's resource matrix")
     };
     assert!(rows.iter().any(|row| row.label == "workers.running"));
-    assert!(!records.iter().any(|record| matches!(
-        record,
-        Record::Control(crate::record::Control::JobOpened)
-            | Record::Forensic(Forensic::TurnStarted { .. })
-    )));
+    assert!(!signals.iter().any(|signal| matches!(signal, Signal::Commit(_, commit) if
+        commit.records().iter().any(|record| matches!(record.value(), Record::Control(Control::JobOpened)
+            | Record::Forensic(Forensic::TurnStarted { .. }))))));
+}
+
+#[test]
+fn a_lost_resources_probe_is_a_note_on_the_take_line() {
+    let mut session = Agent::for_test("system").unwrap();
+    session
+        .engine()
+        .transport()
+        .disconnect(ral_core::carrier::Disconnect::Closed(
+            ral_core::fact::ConnectionClosed::TransportDropped,
+        ));
+    let (emit, _rx) = crate::bus::dummy_emitter();
+    let (post, syncs, commits) = take(&mut session, Command::Read(Read::Resources), &emit);
+    assert_eq!(syncs, 0);
+    let [commit] = commits.as_slice() else {
+        panic!("one take line: {commits:?}");
+    };
+    assert!(matches!(line(commit).as_slice(), [
+        Record::Control(Control::Taken { posts }), Record::Forensic(Forensic::SystemNote { .. }),
+    ] if posts.iter().copied().eq([post])));
+}
+
+#[test]
+fn clear_and_close_take_before_their_separate_effects() {
+    let session = Agent::for_test("system").unwrap();
+    let _fleet = session.fleet.clone();
+    let handle = session.handle();
+    let clear = handle.command(Command::Rewrite(Rewrite::Clear)).unwrap();
+    let close = handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
+    let recorder = session.recorder();
+    let before = recorder.sync_count();
+    let (tx, rx) = crate::bus::channel();
+    let emit = Emitter::new(tx, session.id());
+    assert_eq!(session.run(&emit).failures, [] as [String; 0]);
+    assert_eq!(recorder.sync_count() - before, 1, "only clear's S7");
+    let commits: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|signal| match signal {
+            Signal::Commit(_, commit) => Some(commit),
+            _ => None,
+        })
+        .collect();
+    let [take_clear, cleared, take_close, closed, ended] = commits.as_slice() else {
+        panic!("one take and one effect per command, then session end: {commits:?}");
+    };
+    for (take, expected) in [(take_clear, clear), (take_close, close)] {
+        assert!(
+            matches!(line(take).as_slice(), [Record::Control(Control::Taken { posts })]
+            if posts.iter().copied().eq([expected]))
+        );
+    }
+    assert!(matches!(
+        line(cleared).as_slice(),
+        [Record::Transcript(Transcript::Cleared)]
+    ));
+    assert!(matches!(
+        line(closed).as_slice(),
+        [Record::Forensic(Forensic::SessionClosed)]
+    ));
+    assert!(matches!(
+        line(ended).as_slice(),
+        [Record::Forensic(Forensic::SessionEnded)]
+    ));
+    let (_, through, _) = recorder.reader().since(None).unwrap();
+    assert_eq!(through, cleared.number());
 }
 
 #[test]
@@ -187,6 +303,57 @@ fn settled(record: &Record) -> bool {
         record,
         Record::Control(crate::record::Control::JobSettled { .. })
     )
+}
+
+#[test]
+fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success() {
+    for mint in [false, true] {
+        let mut session = with_minting(
+            testkit::trunk(false),
+            mint.then(Script::new).into_iter().collect(),
+        );
+        let (tx, rx) = crate::bus::channel();
+        let emit = Emitter::new(tx, session.id());
+        session.couple(&emit);
+        assert!(matches!(rx.try_recv().unwrap(), Signal::Synced { .. }));
+        let pick = routed_pick();
+        let old = session.body.client.selected().clone();
+        let (post, syncs, commits) = take(&mut session, Command::Model(pick.clone()), &emit);
+        let [commit] = commits.as_slice() else {
+            panic!("one take line: {commits:?}");
+        };
+        let records = line(commit);
+        let [Record::Control(Control::Taken { posts }), outcome] = records.as_slice() else {
+            panic!("take and outcome: {records:?}");
+        };
+        assert!(posts.iter().copied().eq([post]));
+        let signals: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        if mint {
+            assert!(
+                matches!(outcome, Record::Control(Control::ModelChanged { selected }) if is_pick(selected, &pick))
+            );
+            assert!(
+                matches!(signals.as_slice(), [Signal::Commit(..), Signal::Synced { .. }, Signal::Commit(..), Signal::Synced { through, .. }]
+                if *through == commit.number())
+            );
+            assert_eq!(syncs, 1, "S4");
+            assert!(is_pick(session.body.client.selected(), &pick));
+        } else {
+            assert!(
+                matches!(outcome, Record::Forensic(Forensic::Error { text }) if text.contains("could not switch"))
+            );
+            assert!(matches!(
+                signals.as_slice(),
+                [
+                    Signal::Commit(..),
+                    Signal::Synced { .. },
+                    Signal::Commit(..)
+                ]
+            ));
+            assert_eq!(syncs, 0);
+            assert_eq!(session.body.client.selected(), &old);
+        }
+    }
 }
 
 #[test]

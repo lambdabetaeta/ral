@@ -3,21 +3,18 @@
 #[cfg(test)]
 use super::BusReceiver;
 use super::Signal;
-use crate::record::{AgentId, Born, Record, Recorded, Transient};
+use crate::record::{AgentId, Born, Commit, Record, Recorded, Transient};
 
 /// A frontend fold over records and live signals.
 pub trait Sink {
-    /// Each record of a [`Signal::Commit`], in order, within one `accept`:
-    /// witnessed, since a fold is stepped by the record *and* its locus.
-    ///
-    /// The default does nothing: a frontend draws whichever half of the seam
-    /// it has a use for, and one that folds a session into blocks (headless)
-    /// or narrates it as a stream (synod) overrides this.  A sink is handed
-    /// the record only to step its own memo — never to render the record
-    /// vocabulary from it, which it draws from
-    /// [`BlockKind`](crate::record::BlockKind) off the memo instead, so a
-    /// second hand-rolled projection cannot compile.  A sink narrates one
-    /// exchange and keeps no cursor into the log.
+    /// One committed line, stepped record by record unless the frontend batches it.
+    fn commit(&mut self, id: AgentId, commit: &Commit) {
+        for rec in commit.records() {
+            self.fact(id, rec);
+        }
+    }
+
+    /// One record of a commit, witnessed so a fold can use its locus.
     fn fact(&mut self, _id: AgentId, _rec: &Recorded<Record>) {}
 
     /// An agent's birth, ahead of anything it sends.
@@ -31,14 +28,10 @@ pub trait Sink {
     /// A stable-storage watermark for this agent.
     fn synced(&mut self, _id: AgentId, _through: u64) {}
 
-    /// Route one raw signal to `fact`, `born` or `transient`.
+    /// Route one signal to its handler.
     fn accept(&mut self, sig: Signal) {
         match sig {
-            Signal::Commit(id, commit) => {
-                for rec in commit.records() {
-                    self.fact(id, rec);
-                }
-            }
+            Signal::Commit(id, commit) => self.commit(id, &commit),
             Signal::Synced { agent, through } => self.synced(agent, through),
             Signal::Born(id, born) => self.born(id, &born),
             Signal::Transient(id, t) => self.transient(id, &t),

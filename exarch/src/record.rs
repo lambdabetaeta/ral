@@ -348,6 +348,14 @@ pub struct Schedule {
     pub cron: Option<String>,
     pub next_unix_ms: u64,
     pub fires: u64,
+    pub origin: ScheduleOrigin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleOrigin {
+    Agent,
+    ProviderReset,
 }
 
 /// What was said in the conversation and done to it; the `Context` folds it.
@@ -544,10 +552,14 @@ pub enum Display {
     /// one display content the protocol records cannot supply.
     Observation {
         value: FOValue,
+        /// Recorded from a background worker's surface batch.
+        deferred: bool,
     },
     /// What a write or an edit did to one file.
     Change {
         change: Change,
+        /// Recorded from a background worker's surface batch.
+        deferred: bool,
     },
     /// A render document a ral kit composed for the `surface` builtin: the
     /// mark tree *is* the fact here, so unlike the other records in

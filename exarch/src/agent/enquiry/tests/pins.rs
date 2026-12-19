@@ -49,7 +49,12 @@ fn slot(answer: FOValue) -> Option<FOValue> {
 /// `` `read ``/`` `list `` answer from.
 #[test]
 fn pin_set_and_clear_round_trip_through_the_enquiries() {
+    use crate::record::Forensic;
+
     with_enquiries(|d, _agent| {
+        let recorder = d.loan.get().unwrap().log.record_emitter();
+        let start = recorded_lines(&recorder).len();
+        let syncs = recorder.sync_count();
         assert!(
             slot(d.ask(pin_read_req("tasks")).expect("a read answers")).is_none(),
             "an unset key must read `none"
@@ -78,6 +83,21 @@ fn pin_set_and_clear_round_trip_through_the_enquiries() {
             slot(d.ask(pin_read_req("tasks")).expect("a read answers")).is_none(),
             "`clear` must empty the slot `set` wrote"
         );
+        let lines = recorded_lines(&recorder);
+        let [set, clear] = &lines[start..] else {
+            panic!("only set and clear should append, one line each");
+        };
+        assert!(matches!(line_values(set).as_slice(), [
+            Record::Forensic(Forensic::Pin { key }),
+            Record::Display(Display::HarnessCall { verb, failed: false, .. }),
+            Record::Forensic(Forensic::HarnessResult { .. }),
+        ] if key == "tasks" && verb == "pin"));
+        assert!(matches!(line_values(clear).as_slice(), [
+            Record::Forensic(Forensic::Unpin { key }),
+            Record::Display(Display::HarnessCall { verb, failed: false, .. }),
+            Record::Forensic(Forensic::HarnessResult { .. }),
+        ] if key == "tasks" && verb == "unpin"));
+        assert_eq!(recorder.sync_count(), syncs);
     });
 }
 
@@ -86,6 +106,30 @@ fn pin_set_and_clear_round_trip_through_the_enquiries() {
 /// the order it arrived.  A pin/unpin additionally publishes a `Transient`
 /// beside its `Forensic` twin: the durable breadcrumb and the live
 /// register the process is holding, two records for one act.
+#[test]
+fn a_failed_pin_append_does_not_set_the_pin() {
+    with_enquiries(|enquiries, _| {
+        let recorder = enquiries.loan.get().unwrap().log.record_emitter();
+        let before = (recorded_lines(&recorder).len(), recorder.sync_count());
+        recorder.fail_after(0);
+        let error = enquiries
+            .ask(pin_set_req("draft", "not recorded"))
+            .unwrap_err();
+        assert_eq!(
+            error.reason,
+            Reason::host(&ExarchFailure::Recording(
+                recorder.check_available().unwrap_err().failure(),
+            ))
+        );
+        assert!(!enquiries.loan.get().unwrap().pins.contains_key("draft"));
+        assert!(enquiries.call.audit().is_none());
+        assert_eq!(
+            (recorded_lines(&recorder).len(), recorder.sync_count()),
+            before
+        );
+    });
+}
+
 #[test]
 fn live_surfaces_record_their_seam_twins() {
     use crate::bus::Signal;

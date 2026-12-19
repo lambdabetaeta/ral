@@ -15,6 +15,7 @@ fn read(path: &str) -> Record {
             what: Observed::Read(Read { path: path.into() }),
         }
         .encode(),
+        deferred: false,
     }
     .into()
 }
@@ -26,6 +27,7 @@ fn change(path: &str, outcome: WriteOutcome, diff: Option<Diff>) -> Record {
             outcome,
             diff,
         },
+        deferred: false,
     }
     .into()
 }
@@ -112,6 +114,7 @@ fn interrupted_evidence_without_witnesses_says_no_effect_was_recorded() {
     let records = [
         Display::Observation {
             value: FOValue::Unit,
+            deferred: false,
         }
         .into(),
         Display::ToolCall {

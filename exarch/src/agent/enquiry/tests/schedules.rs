@@ -69,9 +69,7 @@ fn schedules_lists_what_add_registered() {
     });
 }
 
-/// A duplicate label is refused and registers nothing.  Its row goes up after
-/// the registry call precisely so `failed` can carry the outcome; emitted
-/// before, every schedule would read as one that landed.
+/// A duplicate label is refused with its own row, not a second booking.
 #[test]
 fn a_duplicate_schedule_is_refused_and_tiers_its_act_row() {
     let (tx, rx) = channel();
@@ -137,7 +135,7 @@ fn a_duplicate_schedule_is_refused_and_tiers_its_act_row() {
     reason = "method items do not satisfy try_transact's higher-ranked lifetime"
 )]
 fn schedules_list_reads_the_cell_even_when_the_timer_resource_is_empty() {
-    with_granted_enquiries(|enquiries, agent| {
+    with_granted_enquiries(|enquiries, mailbox| {
         enquiries.ask(add_req("2h", "fold-backed", "wake")).unwrap();
         // Dropping timers changes no recorded booking.
         enquiries.loan.get().unwrap().schedules.clear();
@@ -145,7 +143,7 @@ fn schedules_list_reads_the_cell_even_when_the_timer_resource_is_empty() {
         assert_eq!(rows.len(), 1);
         assert_eq!(str_field(&rows[0], "label"), Some("fold-backed"));
         assert_eq!(str_field(&rows[0], "trigger"), Some("after 2h"));
-        agent.mailbox.try_transact(|txn| txn.clear()).unwrap();
+        mailbox.try_transact(|txn| txn.clear()).unwrap();
         assert_eq!(
             table(enquiries.ask(Request::Schedules(Schedules::List)).unwrap()),
             Vec::<FOValue>::new()
@@ -166,8 +164,151 @@ fn schedule_logical_refusal_is_not_a_recording_transaction_failure() {
                 ScheduleFailure::DuplicateLiveLabel("same".into())
             ))
         );
+        let recorder = enquiries.loan.get().unwrap().log.record_emitter();
+        let before = recorded_lines(&recorder).len();
+        let syncs = recorder.sync_count();
+        let audit = enquiries.call.audit();
         assert!(enquiries.ask(remove_req("absent")).is_ok());
+        assert_eq!(enquiries.call.audit(), audit);
+        assert_eq!(recorder.sync_count(), syncs);
+        let lines = recorded_lines(&recorder);
+        let [row] = &lines[before..] else {
+            panic!("an absent removal must write only its row");
+        };
+        assert!(matches!(line_values(row).as_slice(), [
+            Record::Display(Display::HarnessCall { verb, failed: true, .. }),
+            Record::Forensic(crate::record::Forensic::HarnessResult { .. }),
+        ] if verb == "unschedule"));
     });
+}
+
+#[test]
+fn provider_reset_is_reserved_for_both_add_and_remove() {
+    use crate::failure::{ExarchFailure, ScheduleFailure};
+    use crate::record::{Forensic, ScheduleOrigin};
+    use crate::schedule::{RESUME_LABEL, Trigger};
+    use jiff::Timestamp;
+
+    with_granted_enquiries(|enquiries, mailbox| {
+        let recorder = enquiries.loan.get().unwrap().log.record_emitter();
+        let assert_refused = |request, expected_verb, expected_label: &str| {
+            let refusal = Reason::host(&ExarchFailure::Schedule(ScheduleFailure::Reserved(
+                expected_label.into(),
+            )));
+            let start = recorded_lines(&recorder).len();
+            let syncs = recorder.sync_count();
+            let error = enquiries.ask(request).unwrap_err();
+            assert_eq!(error.reason, refusal);
+            let lines = recorded_lines(&recorder);
+            let [row] = &lines[start..] else {
+                panic!("a reserved operation must write just its refusal row");
+            };
+            assert!(matches!(line_values(row).as_slice(), [
+                Record::Display(Display::HarnessCall { verb, subject: Some(label), failed: true, .. }),
+                Record::Forensic(Forensic::HarnessResult { .. }),
+            ] if verb == expected_verb && label == expected_label));
+            assert_eq!(recorder.sync_count(), syncs);
+            assert!(enquiries.call.audit().is_none());
+        };
+        assert_refused(
+            add_req("2h", RESUME_LABEL, "fake reset"),
+            "schedule",
+            RESUME_LABEL,
+        );
+        let booking = mailbox
+            .transact(|txn| txn.schedules().booked(RESUME_LABEL))
+            .unwrap();
+        assert!(booking.is_none());
+
+        let at = Timestamp::now()
+            .checked_add(Duration::from_hours(2))
+            .unwrap();
+        let label = "harness-booking";
+        {
+            let mut body = enquiries.loan.get().unwrap();
+            mailbox
+                .transact(|txn| {
+                    body.schedules.schedule(
+                        txn,
+                        Trigger::At(at),
+                        "real reset".into(),
+                        label.into(),
+                        ScheduleOrigin::ProviderReset,
+                        vec![],
+                    )
+                })
+                .unwrap()
+                .unwrap();
+        }
+        let booking = || {
+            mailbox
+                .transact(|txn| {
+                    (
+                        txn.schedules().booked(label),
+                        txn.schedules().get(label).map(|schedule| schedule.origin),
+                    )
+                })
+                .unwrap()
+        };
+        let before = booking();
+        assert!(matches!(
+            before,
+            (Some(_), Some(ScheduleOrigin::ProviderReset))
+        ));
+        assert_refused(remove_req(label), "unschedule", label);
+        assert_eq!(booking(), before);
+    });
+}
+
+#[test]
+fn a_failed_schedule_sync_keeps_the_effect_and_its_single_row() {
+    use crate::failure::ExarchFailure;
+    use crate::record::{Control, Forensic};
+
+    for remove in [false, true] {
+        with_granted_enquiries(|enquiries, mailbox| {
+            let label = "tonight";
+            let request = if remove {
+                enquiries.ask(add_req("2h", label, "wake")).unwrap();
+                remove_req(label)
+            } else {
+                add_req("2h", label, "wake")
+            };
+            let recorder = enquiries.loan.get().unwrap().log.record_emitter();
+            let before = recorded_lines(&recorder).len();
+            let syncs = recorder.sync_count();
+            recorder.before_sync(|| Err(std::io::Error::other("schedule S3 failure")));
+
+            let error = enquiries.ask(request).unwrap_err();
+            assert_eq!(
+                error.reason,
+                Reason::host(&ExarchFailure::Recording(
+                    recorder.check_available().unwrap_err().failure(),
+                ))
+            );
+            assert_eq!(recorder.sync_count(), syncs + 1);
+            let after = recorded_lines(&recorder);
+            let [commit] = &after[before..] else {
+                panic!("a failed sync must not add a refusal row");
+            };
+            let line = line_values(commit);
+            assert!(matches!(line.as_slice(), [
+                Record::Control(effect),
+                Record::Display(Display::HarnessCall { failed: false, .. }),
+                Record::Forensic(Forensic::HarnessResult { .. }),
+            ] if match effect {
+                Control::Scheduled { label: seen, .. } => !remove && seen == label,
+                Control::Unscheduled { label: seen } => remove && seen == label,
+                _ => false,
+            }));
+            assert_eq!(
+                mailbox
+                    .transact(|txn| txn.schedules().get(label).is_some())
+                    .unwrap(),
+                !remove,
+            );
+        });
+    }
 }
 
 #[test]
@@ -175,23 +316,12 @@ fn schedule_inner_append_and_outer_transaction_failures_keep_label_trigger_and_c
     use crate::failure::{ExarchFailure, ScheduleFailure};
     use ral_core::fact::Reason;
     for poison in [false, true] {
-        let actual = crate::agent::Agent::for_test_with(crate::agent::TestLaunch {
-            allow_schedule: true,
-            ..crate::agent::TestLaunch::new("system")
-        })
-        .unwrap();
-        with_granted_enquiries(|mut enquiries, _| {
-            enquiries.call.handle = actual.handle();
-            enquiries.call.fleet = actual.fleet.clone();
-            let recorder = actual.recorder();
+        with_granted_enquiries(|enquiries, mailbox| {
+            let recorder = enquiries.loan.get().unwrap().log.record_emitter();
             if poison {
                 assert!(
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let _ = actual
-                            .handle()
-                            .0
-                            .address
-                            .transact(|_| panic!("poison schedule transaction"));
+                        let _ = mailbox.transact(|_| panic!("poison schedule transaction"));
                     }))
                     .is_err()
                 );

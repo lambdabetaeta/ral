@@ -1,102 +1,167 @@
-//! The session commands, run by the attend thread, which owns the context:
-//! a [`Read`] at whichever boundary drains it, a [`Rewrite`] at the exchange
-//! boundary alone.  View-only commands never reach here.
+//! Commands are prepared before take-up and applied only after it commits.
 
-use std::ops::ControlFlow;
-
-use crate::agent::Agent;
-use crate::bus::{Command, Emitter, Read, Rewrite};
+use crate::agent::fleet::Fleet;
+use crate::agent::{AgentHandle, Body, EngineState, resources, spawn};
+use crate::bus::{Command, Emitter, Hand, Read, Rewrite, Then, Unit};
 use crate::provider::Pick;
-use crate::record::Forensic;
+use crate::record::{
+    AgentLog, AgentState, Display, EditAuthority, Eviction, Forensic, Record, Transcript,
+    Transient, Unavailable,
+};
+use std::sync::Arc;
 
-impl Agent {
-    pub(super) fn command(&mut self, command: Command, emit: &Emitter) -> ControlFlow<()> {
-        match command {
-            Command::Read(read) => {
-                self.read(&read, emit);
-                ControlFlow::Continue(())
-            }
-            Command::Rewrite(rewrite) => self.rewrite(&rewrite, emit),
-            Command::Model(pick) => {
-                self.switch_model(pick);
-                ControlFlow::Continue(())
-            }
-        }
-    }
+/// Commands whose effects need the mailbox after the hand has been dropped.
+pub(super) enum AfterTake {
+    Clear,
+    Close,
+}
 
-    /// Build the provider, record the switch, then run on it and publish it.
-    pub(crate) fn switch_model(&mut self, pick: Pick) {
-        let bureau = &self.fleet.launch.bureau;
-        let Pick { choice, tuning } = pick;
-        let model = choice.model.clone();
-        let built = match bureau.build(choice, &tuning, self.fleet.launch.max_tokens) {
-            Ok(built) => built,
-            Err(e) => {
-                self.note_error(&format!("could not switch to {model}: {e}"));
-                return;
-            }
-        };
-        if self
-            .mailbox
-            .try_transact(|txn| txn.change_model(built.selected().clone()))
-            .and_then(|()| self.recorder().sync())
-            .is_ok()
-        {
-            self.body.client = built;
-        }
-    }
-
-    /// Survey the context or open a session from it; it is left as it was.
-    pub(crate) fn read(&mut self, cmd: &Read, emit: &Emitter) {
-        match cmd {
-            Read::Hatch { memory, name } => {
-                match crate::agent::spawn::human_child(self, *memory, name.clone(), emit) {
-                    Ok(root) => {
-                        self.note(format!(
-                            "session {} opened (agent {})",
-                            root.0.name,
-                            root.id()
-                        ));
+pub(super) fn take_command(
+    hand: &mut Hand<'_>,
+    body: &mut Body,
+    state: &EngineState,
+    fleet: &Arc<Fleet>,
+    handle: &AgentHandle,
+    recorder: &crate::record::Emitter,
+    emit: &Emitter,
+) -> Result<Option<AfterTake>, Unavailable> {
+    let Some(Unit::Command(_, command)) = hand.front() else {
+        unreachable!("take_command requires a command at the front of the hand");
+    };
+    match command {
+        Command::Model(pick) => {
+            let Pick { choice, tuning } = pick.clone();
+            let model = choice.model.clone();
+            match fleet
+                .launch
+                .bureau
+                .build(choice, &tuning, fleet.launch.max_tokens)
+            {
+                Ok(client) => {
+                    let then = Then::Model(client.selected().clone());
+                    if take(hand, &mut body.log, then, Vec::new())?.is_some() {
+                        recorder.sync()?;
+                        body.client = client;
                     }
-                    Err(e) => self.note_error(&format!("could not open a session: {e}")),
+                }
+                Err(error) => refuse(
+                    hand,
+                    &mut body.log,
+                    format!("could not switch to {model}: {error}"),
+                )?,
+            }
+        }
+        Command::Rewrite(Rewrite::Rewind(anchor)) => {
+            let anchor = *anchor;
+            match body.log.context().rewindable(anchor) {
+                Ok(()) => {
+                    let tail = vec![Transcript::Rewound { anchor }.into()];
+                    if take(hand, &mut body.log, Then::Nothing, tail)?.is_some() {
+                        body.readings.nudges = body.readings.nudges.reborn();
+                    }
+                }
+                Err(error) => refuse(
+                    hand,
+                    &mut body.log,
+                    format!("could not rewind to turn {anchor}: {}", error.describe()),
+                )?,
+            }
+        }
+        Command::Rewrite(Rewrite::Evict) => {
+            let context = body.log.context();
+            if !context.can_evict() {
+                refuse(
+                    hand,
+                    &mut body.log,
+                    "cannot evict while tool results are pending".into(),
+                )?;
+            } else if let Some(span) = body.planned_forced_eviction() {
+                match context.resolve_cut(span) {
+                    Ok(()) => {
+                        let tail = vec![
+                            Transcript::Evicted(Eviction {
+                                span,
+                                note: None,
+                                by: EditAuthority::Harness,
+                            })
+                            .into(),
+                        ];
+                        if take(hand, &mut body.log, Then::Nothing, tail)?.is_some() {
+                            recorder.transient(Transient::State(AgentState::Evicting));
+                        }
+                    }
+                    Err(error) => refuse(
+                        hand,
+                        &mut body.log,
+                        format!("evict failed: {}", error.describe()),
+                    )?,
+                }
+            } else {
+                let _taken = take(hand, &mut body.log, Then::Nothing, Vec::new())?;
+            }
+        }
+        Command::Read(Read::Context) => {
+            let survey = body.log.context().context_survey();
+            let tail = vec![Display::Context { rows: survey.rows }.into()];
+            let _taken = take(hand, &mut body.log, Then::Nothing, tail)?;
+        }
+        Command::Read(Read::Resources) => match resources::probe(body, state, fleet, handle) {
+            Ok(card) => {
+                if take(hand, &mut body.log, Then::Nothing, Vec::new())?.is_some() {
+                    recorder.transient(Transient::Resources { card });
                 }
             }
-            Read::Context => self.emit_context_survey(),
-            Read::Resources => self.emit_resources(&self.recorder()),
+            Err(text) => {
+                let tail = vec![Forensic::SystemNote { text }.into()];
+                let _taken = take(hand, &mut body.log, Then::Nothing, tail)?;
+            }
+        },
+        Command::Read(Read::Hatch { .. }) | Command::Rewrite(Rewrite::Clear | Rewrite::Close) => {
+            match take(hand, &mut body.log, Then::Nothing, Vec::new())? {
+                Some(Command::Read(Read::Hatch { memory, name })) => {
+                    let note = match spawn::human_child(fleet, body, memory, name, emit) {
+                        Ok(root) => Forensic::SystemNote {
+                            text: format!("session {} opened (agent {})", root.0.name, root.id()),
+                        },
+                        Err(error) => Forensic::Error {
+                            text: format!("could not open a session: {error}"),
+                        },
+                    };
+                    drop(recorder.emit(note)?);
+                }
+                Some(Command::Rewrite(Rewrite::Clear)) => return Ok(Some(AfterTake::Clear)),
+                Some(Command::Rewrite(Rewrite::Close)) => return Ok(Some(AfterTake::Close)),
+                None => (),
+                _ => unreachable!("take returned a different command"),
+            }
         }
     }
+    Ok(None)
+}
 
-    /// Rewrite or end the context; `Break` ends the attend loop.
-    pub(crate) fn rewrite(&mut self, cmd: &Rewrite, emit: &Emitter) -> ControlFlow<()> {
-        match cmd {
-            Rewrite::Clear => {
-                if let Err(error) = self.clear() {
-                    self.note_error(&format!("clear failed: {error}"));
-                }
-            }
-            Rewrite::Evict => {
-                if self.body.log.context().can_evict() {
-                    self.force_eviction();
-                } else {
-                    self.note_error("cannot evict while tool results are pending");
-                }
-            }
-            Rewrite::Rewind(anchor) => {
-                if let Err(error) = self.rewind(*anchor, emit) {
-                    self.note_error(&format!("could not rewind to turn {anchor}: {error}"));
-                }
-            }
-            Rewrite::Close => {
-                self.recorder().emit_or_end(Forensic::SessionClosed);
-                self.handle.end();
-            }
-        }
-        if self.handle.is_live() {
-            ControlFlow::Continue(())
-        } else {
-            ControlFlow::Break(())
-        }
-    }
+fn take(
+    hand: &mut Hand<'_>,
+    log: &mut AgentLog,
+    then: Then,
+    tail: Vec<Record>,
+) -> Result<Option<Command>, Unavailable> {
+    Ok(hand.take(then, tail)?.map(|(commit, unit)| {
+        log.advance(&commit);
+        let Unit::Command(_, command) = unit else {
+            unreachable!("take returned a different unit");
+        };
+        command
+    }))
+}
+
+fn refuse(hand: &mut Hand<'_>, log: &mut AgentLog, text: String) -> Result<(), Unavailable> {
+    take(
+        hand,
+        log,
+        Then::Nothing,
+        vec![Forensic::Error { text }.into()],
+    )
+    .map(drop)
 }
 
 #[cfg(test)]

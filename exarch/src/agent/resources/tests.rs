@@ -1,8 +1,19 @@
 use super::*;
+use crate::agent::Agent;
 use crate::agent::testkit::*;
-use crate::bus::{Emitter, Input};
+use crate::bus::{Command, Emitter, Input, Read, Rewrite};
 use crate::record::Voice;
 use ral_core::process::SessionScope;
+
+fn probe_rows(session: &Agent) -> Vec<ProbeRow> {
+    resource_rows(
+        &session.body,
+        session.engine(),
+        &session.fleet,
+        &session.mailbox.address(),
+    )
+    .expect("an identity engine never disconnects")
+}
 
 fn row<'a>(rows: &'a [ProbeRow], name: &str) -> &'a ProbeRow {
     rows.iter()
@@ -14,7 +25,7 @@ fn row<'a>(rows: &'a [ProbeRow], name: &str) -> &'a ProbeRow {
 /// resumed scrollback rebuild the survey card the user saw.
 #[test]
 fn context_survey_records_a_display_commit() {
-    use crate::record::{Display, Record};
+    use crate::record::{Control, Display, NonEmpty, Record};
 
     let mut session = Agent::for_test("system").unwrap();
     {
@@ -24,21 +35,31 @@ fn context_survey_records_a_display_commit() {
         log.append_assistant(genai::chat::ChatMessage::assistant("answer"), None)
             .unwrap();
     }
+    let handle = session.handle();
+    let post = handle.command(Command::Read(Read::Context)).unwrap();
+    handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
     let (tx, rx) = crate::bus::channel();
-    session.recorder().attach(Box::new(crate::bus::FleetSink {
-        id: session.id(),
-        tx: tx.downgrade(),
-        meter: crate::bus::UsageMeter::default(),
-    }));
-    session.emit_context_survey();
+    let emit = Emitter::new(tx, session.id());
+    assert_eq!(session.run(&emit).failures, [] as [String; 0]);
 
-    let fact = crate::bus::drain_records(&rx)
-        .into_iter()
-        .find_map(|rec| match rec {
-            Record::Display(Display::Context { rows }) => Some(rows),
-            _ => None,
+    let fact = std::iter::from_fn(|| rx.try_recv().ok())
+        .find_map(|signal| {
+            let crate::bus::Signal::Commit(_, commit) = signal else {
+                return None;
+            };
+            let NonEmpty { first, rest } = commit.records();
+            let [survey] = rest.as_slice() else {
+                return None;
+            };
+            match (first.value(), survey.value()) {
+                (
+                    Record::Control(Control::Taken { posts }),
+                    Record::Display(Display::Context { rows }),
+                ) if *posts == NonEmpty::one(post) => Some(rows.clone()),
+                _ => None,
+            }
         })
-        .expect("the survey records a Display::Context commit");
+        .expect("the survey and its take-up commit together");
     assert_eq!(
         (fact[0].span, fact[0].role),
         (crate::record::Span::single(1), crate::record::Role::User)
@@ -108,22 +129,14 @@ fn resource_rows_survey_the_agents_accumulators() {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
 
-    let before = row(
-        &session
-            .resource_rows(session.engine())
-            .expect("an identity engine never disconnects"),
-        "bindings.count",
-    )
-    .current;
+    let before = row(&probe_rows(&session), "bindings.count").current;
     session.ral(
         &SessionScope::default().child(),
         "let probe_marker = 1",
         30,
         &emit,
     );
-    let rows = session
-        .resource_rows(session.engine())
-        .expect("an identity engine never disconnects");
+    let rows = probe_rows(&session);
     assert_eq!(
         row(&rows, "bindings.count").current,
         before + 1,
@@ -189,10 +202,9 @@ fn resource_rows_survey_the_agents_accumulators() {
             text: "go on".into(),
         }))
         .unwrap();
-    let depths_before = session.mailbox.source_depths();
-    let rows = session
-        .resource_rows(session.engine())
-        .expect("an identity engine never disconnects");
+    let address = session.mailbox.address();
+    let depths_before = address.source_depths();
+    let rows = probe_rows(&session);
     assert_eq!(row(&rows, "inbox[user]").current, 1);
     assert_eq!(row(&rows, "inbox[message]").current, 1);
     assert_eq!(
@@ -201,7 +213,7 @@ fn resource_rows_survey_the_agents_accumulators() {
         "an idle source still emits its zero row: the row set is stable"
     );
     assert_eq!(
-        session.mailbox.source_depths(),
+        address.source_depths(),
         depths_before,
         "probing drained nothing"
     );
@@ -223,9 +235,7 @@ fn resource_rows_survey_the_agents_accumulators() {
 #[test]
 fn resource_rows_unknown_window_falls_back_to_capped_log_bytes() {
     let session = Agent::for_test("system").unwrap();
-    let rows = session
-        .resource_rows(session.engine())
-        .expect("an identity engine never disconnects");
+    let rows = probe_rows(&session);
     let bytes = row(&rows, "log.bytes");
     assert_eq!(
         bytes.cap,

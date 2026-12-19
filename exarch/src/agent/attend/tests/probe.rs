@@ -58,12 +58,8 @@ fn an_engine_lost_during_provider_streaming_cancels_nothing() {
         Arc::new(Pool::loopback_for_test(endpoint, Billing::Metered)),
     );
     session.handle().steer("go".into(), None).unwrap();
-    let Next::Take { input, .. } = session.mailbox.next(session.rest()) else {
-        panic!("the prompt is taken")
-    };
-    let prompt = session.admit(input).unwrap();
-    assert!(session.mailbox.begin());
-    let _outcome = session.exchange(&SessionScope::default().child(), prompt, &emit);
+    let exchange = session.take_exchange().expect("the prompt is taken");
+    let _outcome = session.exchange(&exchange, &emit);
     server.join().unwrap();
     assert!(session.handle().is_live());
     assert_eq!(

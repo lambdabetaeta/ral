@@ -6,7 +6,8 @@
 
 pub(crate) mod ration;
 
-use crate::agent::Agent;
+use crate::agent::engine::Engine;
+use crate::agent::{Agent, Body};
 use crate::latch::Latch;
 use crate::provider::{Served, Usage};
 use crate::record::{Forensic, Span, Unavailable};
@@ -183,6 +184,32 @@ pub(crate) fn suffix_keep_budget(history_bytes: usize) -> usize {
     history_bytes / 2
 }
 
+impl Body {
+    /// The provider's last input-token count, if still current.
+    pub(super) fn measured_input(&self) -> Option<u64> {
+        let Measure { tokens, at } = self.readings.measure?;
+        (!self.log.context().token_measure_is_stale(at)).then_some(tokens)
+    }
+
+    /// The span a forced eviction would take now, never the newest item.
+    pub(super) fn planned_forced_eviction(&self) -> Option<Span> {
+        let context = self.log.context();
+        if !context.can_evict() {
+            return None;
+        }
+        context.plan_forced_eviction(suffix_keep_budget(context.history_bytes()))
+    }
+}
+
+/// The engine's scratch and its size, both read where the scratch is.
+pub(super) fn scratch_bytes(engine: &Engine) -> Result<Option<(String, u64)>, Disconnect> {
+    let Some(scratch) = engine.read(|t| t.env_var(crate::app::SCRATCH_VAR))? else {
+        return Ok(None);
+    };
+    let bytes = engine.read(|t| t.path_bytes(&scratch))?;
+    Ok(Some((scratch, bytes)))
+}
+
 impl Agent {
     /// Record a completion's usage; its input count, where reported, becomes
     /// the measure the gauges weigh.
@@ -204,52 +231,17 @@ impl Agent {
         Ok(())
     }
 
-    /// The provider's last input-token count, `None` until one has been
-    /// reported for the context as it now stands: a count measured before an
-    /// edit says nothing about what is left.
-    pub(crate) fn measured_input(&self) -> Option<u64> {
-        let Measure { tokens, at } = self.body.readings.measure?;
-        (!self.body.log.context().token_measure_is_stale(at)).then_some(tokens)
-    }
-
     /// Forced eviction tracks real context pressure: the tokens the model last
     /// saw against its window, firing once they grow into the reserve.  An
     /// unknown window falls back to the byte heuristic.
     pub(super) fn must_force_evict(&self) -> Result<bool, Unavailable> {
         Ok(match self.mailbox.transact(|txn| txn.model().window())? {
             Some(window) => self
+                .body
                 .measured_input()
                 .is_some_and(|tokens| forced_eviction_due(tokens, window)),
             None => self.body.log.context().history_bytes() >= EVICT_THRESHOLD,
         })
-    }
-
-    /// The span an eviction would take were it to run now, `None` when
-    /// nothing is old enough to shed.
-    /// [`crate::record::context::Context::plan_forced_eviction`] never names the
-    /// newest item, so neither does this.
-    pub(super) fn planned_forced_eviction(&self) -> Option<Span> {
-        let log = &self.body.log;
-        let context = log.context();
-        context
-            .can_evict()
-            .then(|| context.plan_forced_eviction(suffix_keep_budget(context.history_bytes())))
-            .flatten()
-    }
-
-    /// The engine's scratch and its size, both read where the scratch is.
-    ///
-    /// # Errors
-    /// The engine's disconnect cause.
-    pub(super) fn scratch_bytes(&self) -> Result<Option<(String, u64)>, Disconnect> {
-        let Some(engine) = self.live_engine() else {
-            return Ok(None);
-        };
-        let Some(scratch) = engine.read(|t| t.env_var(crate::app::SCRATCH_VAR))? else {
-            return Ok(None);
-        };
-        let bytes = engine.read(|t| t.path_bytes(&scratch))?;
-        Ok(Some((scratch, bytes)))
     }
 
     /// Every standing condition newly climbed, for the tool boundary to tell.
@@ -286,12 +278,12 @@ impl Agent {
     /// [`pressure_due`], one reserve ahead of a forced eviction; an unknown window
     /// falls back to the byte heuristic against
     /// [`PRESSURE_THRESHOLD_FALLBACK`].  Either way the reading carries the
-    /// cut [`Agent::planned_forced_eviction`] would make, so the reminder can name it.
+    /// cut [`Body::planned_forced_eviction`] would make, so the reminder can name it.
     fn pressure(&self) -> Result<Pressure, Unavailable> {
         let (used, total, trigger, unit) =
             match self.mailbox.transact(|txn| txn.model().window())? {
                 Some(window) if window > 0 => {
-                    let Some(tokens) = self.measured_input() else {
+                    let Some(tokens) = self.body.measured_input() else {
                         return Ok(Pressure::Unknown);
                     };
                     if !pressure_due(tokens, window) {
@@ -312,7 +304,7 @@ impl Agent {
             total,
             trigger,
             unit,
-            planned: self.planned_forced_eviction(),
+            planned: self.body.planned_forced_eviction(),
         }))
     }
 
@@ -330,7 +322,9 @@ impl Agent {
             return Ok(None);
         }
         let mut total = ral_core::path::tree::bytes(self.body.log.dir().path());
-        if let Some((_, bytes)) = self.scratch_bytes()? {
+        if let Some(engine) = self.live_engine()
+            && let Some((_, bytes)) = scratch_bytes(engine)?
+        {
             total += bytes;
         }
         Ok(self.body.readings.gauges.disk(total, ceiling))

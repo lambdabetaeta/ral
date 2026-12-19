@@ -447,7 +447,8 @@ fn a_clear_withdraws_every_turn_in_the_same_file() {
     complete_round(&mut s, "two", "two");
     s.evict(span(3, 4), None, EditAuthority::Model).unwrap();
 
-    s.clear().expect("clear");
+    s.prepare_clear().expect("clear is admissible");
+    s.record_transcript(Transcript::Cleared).expect("clear");
     assert_eq!(
         fs::read_dir(s.dir().path())
             .unwrap()
@@ -483,7 +484,7 @@ fn a_clear_withdraws_every_turn_in_the_same_file() {
     s.append_assistant(assistant_with_tool("call"), None)
         .unwrap();
     assert!(matches!(
-        s.clear(),
+        s.prepare_clear(),
         Err(Uncommitted::Refused(ContextFailure::Mutation {
             operation: ContextOperation::Clear,
             state: crate::failure::ContextState::AwaitingToolResults { pending, dispatched: false },
@@ -535,7 +536,7 @@ fn resume_after_a_clear_and_a_rewind_yields_the_live_table() {
     complete_round(&mut live, "two", "two");
     live.evict(span(1, 2), Some("note".into()), EditAuthority::Model)
         .unwrap();
-    live.clear().unwrap();
+    live.record_transcript(Transcript::Cleared).unwrap();
     complete_round(&mut live, "three", "three");
     complete_round(&mut live, "four", "four");
     live.rewind(7).unwrap();
@@ -1947,6 +1948,26 @@ fn a_mnemon_child_reads_an_ancestors_evicted_turns_and_mints_ids_above_it() {
         .unwrap();
 
     let mut child = mnemon(&parent, AgentId::new(1));
+    let lines = commits(&child);
+    let [head] = lines.as_slice() else {
+        panic!("an inherited opening is one line");
+    };
+    let [inherited, system] = head.records().rest.as_slice() else {
+        panic!("inheritance and system follow the head");
+    };
+    assert!(matches!(
+        head.records().first.value(),
+        Record::Control(Control::SessionStarted(started))
+            if started.parent == Some(parent.id()) && started.session_id == child.id()
+    ));
+    assert!(matches!(
+        inherited.value(),
+        Record::Transcript(Transcript::Inherited { turns, evictions })
+            if turns.iter().map(|link| link.row.id).eq(1..=8) && *evictions == parent.context().evictions()
+    ));
+    assert!(
+        matches!(system.value(), Record::Transcript(Transcript::System { text }) if text.is_empty())
+    );
     assert_eq!(
         survey(&child),
         [(1, 6), (7, 7), (8, 8)],
@@ -2590,7 +2611,7 @@ fn a_fork_carries_withdrawn_rows_unmarked_and_readable() {
 
     let mut cleared = fresh_root();
     complete_round(&mut cleared, "one", "one");
-    cleared.clear().unwrap();
+    cleared.record_transcript(Transcript::Cleared).unwrap();
     let child = mnemon(&cleared, AgentId::new(1));
     assert_eq!(child.context().rendered().len(), 0);
     assert_eq!(
@@ -2686,17 +2707,19 @@ fn an_unreadable_parent_refuses_the_fork_by_file() {
         ]
     );
     let orphan_path = parent.sessions_root().path().join("5").join(RECORD);
-    let prefix = crate::record::read_records(&orphan_path).unwrap();
+    let records = crate::record::read_records(&orphan_path).unwrap();
     assert!(
         matches!(
-            prefix.as_slice(),
+            records.as_slice(),
             [
                 Record::Control(Control::SessionStarted(_)),
-                Record::Transcript(Transcript::Inherited { .. })
-            ]
+                Record::Transcript(Transcript::Inherited { .. }),
+                Record::Transcript(Transcript::System { text })
+            ] if text.is_empty()
         ),
-        "the failed opening keeps its prefix, but appends no System: {prefix:?}"
+        "the whole head was written before opening read the ancestor: {records:?}"
     );
+    assert_eq!(fs::read_to_string(&orphan_path).unwrap().lines().count(), 1);
 }
 
 #[test]
@@ -2834,15 +2857,32 @@ fn a_corrupt_inherited_ancestor_fails_opening_as_context_not_recording() {
             cause: RecordReadFailure::LocusSealMismatch(commit.into()),
         }))
     );
-    let prefix =
-        crate::record::read_records(&parent.sessions_root().path().join("5").join(RECORD)).unwrap();
+    let dir = parent.sessions_root().dir("5").unwrap();
+    let emitter = crate::record::Emitter::append_to(&dir).unwrap();
+    let lines = emitter
+        .reader()
+        .since(None)
+        .unwrap()
+        .2
+        .collect::<io::Result<Vec<_>>>()
+        .unwrap();
+    let [head] = lines.as_slice() else {
+        panic!("ancestor read failure leaves only the sealed head");
+    };
+    let [inherited, system] = head.records().rest.as_slice() else {
+        panic!("inheritance and system are on the sealed head");
+    };
     assert!(matches!(
-        prefix.as_slice(),
-        [
-            Record::Control(Control::SessionStarted(_)),
-            Record::Transcript(Transcript::Inherited { .. })
-        ]
+        head.records().first.value(),
+        Record::Control(Control::SessionStarted(_))
     ));
+    assert!(matches!(
+        inherited.value(),
+        Record::Transcript(Transcript::Inherited { .. })
+    ));
+    assert!(
+        matches!(system.value(), Record::Transcript(Transcript::System { text }) if text == "system")
+    );
 }
 
 #[test]
@@ -2868,7 +2908,7 @@ fn recorded_grants_persist_across_create_and_reopen() {
     let sessions = sessions_root("grants-persist");
     let grants = RecordedGrants::seal(ral_core::authority::policy::GrantStack::root());
     let selected = Selected::for_test("model");
-    AgentLog::create(
+    let (log, ..) = AgentLog::create(
         &sessions,
         AgentId::new(0),
         Opening {
@@ -2882,7 +2922,24 @@ fn recorded_grants_persist_across_create_and_reopen() {
         },
     )
     .unwrap();
+    let lines = commits(&log);
+    let [head] = lines.as_slice() else {
+        panic!("a root opening is one line");
+    };
+    let [system] = head.records().rest.as_slice() else {
+        panic!("only the system prompt follows the root head");
+    };
+    assert!(
+        matches!(head.records().first.value(), Record::Control(Control::SessionStarted(started))
+        if started.session_id == log.id() && started.parent.is_none() && started.grants == grants)
+    );
+    assert!(
+        matches!(system.value(), Record::Transcript(Transcript::System { text }) if text == "sys")
+    );
+    assert_eq!(&**log.context().system(), "sys");
+    drop(log);
     let (resumed, _, _, _) =
         AgentLog::reopen(&sessions, AgentId::new(0), &selected, false, "sys", 1).unwrap();
+    assert_eq!(&**resumed.context().system(), "sys");
     assert_eq!(resumed.grants(), &grants);
 }

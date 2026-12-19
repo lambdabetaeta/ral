@@ -483,7 +483,7 @@ fn an_s1_failure_prevents_the_initial_or_retried_http_request() {
         }
         let before = recorder.sync_count();
         let (emit, _rx) = crate::bus::dummy_emitter();
-        let result = root.deliberate(
+        let result = root.deliberate_with_prompt(
             &ral_core::process::SessionScope::default().child(),
             Prompt::human("certify before sending".into()),
             &emit,

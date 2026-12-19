@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::fleet::Fleet;
-use crate::agent::testkit::{TestAgent, TestAgentSpec, test_agent, trunk};
-use crate::bus::{Drained, Input, Next, Rest};
+use crate::agent::testkit::{TestAgent, TestAgentSpec, take_job, test_agent, trunk};
+use crate::bus::{AgentMailbox, Input, Next, Rest, Then, Unit};
 use ral_core::data::FOValue;
 
 const REST: Rest = Rest { pending: false };
@@ -28,19 +28,39 @@ fn family() -> (Arc<Fleet>, TestAgent, TestAgent) {
 fn empty(owner: &TestAgent) -> bool {
     owner
         .mailbox
+        .address()
         .source_depths()
         .iter()
         .all(|(_, depth)| *depth == 0)
 }
 
-fn take(owner: &TestAgent) -> Input {
-    let Next::Take { input, .. } = owner.mailbox.next(REST) else {
-        panic!("expected a queued input")
+fn single_input(unit: Unit) -> Input {
+    let Unit::Input(posts) = unit else {
+        panic!("expected a lent input");
     };
-    input
+    assert!(posts.rest.is_empty());
+    posts.first.1
 }
 
-fn report(parent: &TestAgent, helper: &TestAgent, status: &ChildStatus) {
+fn take(owner: &mut TestAgent) -> Input {
+    let Next::Take {
+        mut hand,
+        exchange: _exchange,
+    } = owner.mailbox.next(REST)
+    else {
+        panic!("expected a queued input");
+    };
+    single_input(hand.take(Then::Nothing, vec![]).unwrap().unwrap().1)
+}
+
+fn drain_one(mailbox: &mut AgentMailbox) -> Input {
+    let mut hand = mailbox.drain();
+    let (_, unit) = hand.take(Then::Nothing, vec![]).unwrap().unwrap();
+    assert!(hand.front().is_none());
+    single_input(unit)
+}
+
+fn report(parent: &mut TestAgent, helper: &TestAgent, status: &ChildStatus) {
     helper.report(status.clone()).unwrap();
     let Input::Child {
         id, status: actual, ..
@@ -71,29 +91,29 @@ fn the_scope_climb_refuses_self_and_non_descendants() {
 #[test]
 fn an_accepted_message_survives_its_senders_end() {
     let (fleet, parent, sender) = family();
-    let receiver = root(&fleet, "receiver");
+    let mut receiver = root(&fleet, "receiver");
     receiver.message(&sender, "already said".into()).unwrap();
     parent.end();
     assert!(!sender.is_live());
-    assert!(matches!(take(&receiver), Input::Message(message)
+    assert!(matches!(take(&mut receiver), Input::Message(message)
         if message.text == "already said" && message.from == sender.id()));
 }
 
 #[test]
 fn one_report_answers_every_parent_message_taken_up() {
-    let (_fleet, parent, helper) = family();
+    let (_fleet, mut parent, mut helper) = family();
     for text in ["one", "two"] {
         helper.message(&parent, text.into()).unwrap();
-        assert!(matches!(take(&helper), Input::Message(_)));
+        assert!(matches!(take(&mut helper), Input::Message(_)));
     }
-    report(&parent, &helper, &ChildStatus::Replied(FOValue::Unit));
+    report(&mut parent, &helper, &ChildStatus::Replied(FOValue::Unit));
     assert!(!helper.status().unwrap().working());
     assert!(empty(&parent));
 }
 
 #[test]
 fn owner_drop_reports_failure_for_a_queued_parent_follow_up() {
-    let parent = trunk(false);
+    let mut parent = trunk(false);
     let child = parent.fresh_child_named("helper").unwrap();
     child
         .handle()
@@ -118,10 +138,9 @@ fn owner_drop_reports_failure_for_a_queued_parent_follow_up() {
         handle.0.address.queued_posts(),
         Vec::<crate::record::PostId>::new()
     );
-    let inputs = parent.mailbox.drain();
     assert!(
-        matches!(&inputs[..], [Drained::Input(Input::Child { status: ChildStatus::Failed(reason), .. })]
-        if reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting))
+        matches!(drain_one(&mut parent.mailbox), Input::Child { status: ChildStatus::Failed(reason), .. }
+        if reason == crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting))
     );
 }
 
@@ -130,12 +149,10 @@ fn human_taken_up_before_stop_is_recorded_once_without_a_provider_turn() {
     use crate::agent::outcome::Outcome;
     use crate::record::{Forensic, Record, Transcript, Voice};
     let mut owner = trunk(false);
+    let (emit, rx) = crate::bus::dummy_emitter();
+    owner.couple(&emit);
     owner.handle().steer("taken up".into(), None).unwrap();
-    let Next::Take { input, exchange } = owner.mailbox.next(REST) else {
-        panic!("human exchange")
-    };
-    let prompt = owner.admit(input).unwrap();
-    assert!(owner.mailbox.begin());
+    let exchange = owner.take_exchange().expect("human exchange");
     assert_eq!(
         owner
             .handle()
@@ -143,8 +160,7 @@ fn human_taken_up_before_stop_is_recorded_once_without_a_provider_turn() {
             .unwrap(),
         Some(Vec::new())
     );
-    let (emit, rx) = crate::bus::dummy_emitter();
-    let outcome = owner.deliberate(&exchange, prompt, &emit).unwrap();
+    let outcome = owner.deliberate(&exchange, &emit).unwrap();
     assert!(matches!(outcome, Outcome::Cancelled));
     let records = crate::bus::drain_records(&rx);
     assert_eq!(records.iter().filter(|record| matches!(record,
@@ -166,10 +182,8 @@ fn human_taken_up_before_stop_is_recorded_once_without_a_provider_turn() {
 fn a_claimed_surface_declines_without_cancelling_the_current_exchange() {
     let mut owner = trunk(false);
     owner.handle().steer("opening".into(), None).unwrap();
-    let Next::Take { exchange, .. } = owner.mailbox.next(REST) else {
-        panic!("an exchange")
-    };
-    assert!(owner.mailbox.begin());
+    let (_, exchange) =
+        take_job(&mut owner.mailbox, REST).expect("the opening prompt starts a job");
     let (emit, _rx) = crate::bus::dummy_emitter();
     let result = owner.ral(
         &exchange,
@@ -179,25 +193,24 @@ fn a_claimed_surface_declines_without_cancelling_the_current_exchange() {
     );
     assert!(!result.failed, "{}", result.text);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    let surface = loop {
-        if let Some(input) = owner
-            .mailbox
-            .drain()
-            .into_iter()
-            .find_map(|drained| match drained {
-                Drained::Input(input @ Input::Surface { .. }) => Some(input),
-                _ => None,
-            })
+    loop {
+        let mut hand = owner.mailbox.drain();
+        if matches!(hand.front(), Some(Unit::Input(posts))
+            if matches!(&posts.first.1, Input::Surface { .. }))
         {
-            break input;
+            assert!(
+                !crate::agent::attend::take_input(&mut hand, &mut owner.body, &owner.state)
+                    .unwrap()
+            );
+            break;
         }
+        drop(hand);
         assert!(
             std::time::Instant::now() < deadline,
             "the claimed worker never surfaced"
         );
         std::thread::sleep(Duration::from_millis(2));
-    };
-    assert!(owner.admit(surface).is_none());
+    }
     assert!(!exchange.is_cancelled());
     assert!(owner.handle().status().unwrap().job.is_some());
 }
@@ -205,9 +218,12 @@ fn a_claimed_surface_declines_without_cancelling_the_current_exchange() {
 #[test]
 fn a_poisoned_helpers_report_delivers_its_failure_once_and_the_parent_settles() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    let (_fleet, parent, helper) = family();
-    crate::agent::testkit::take_task(&helper, &helper.mailbox);
-    assert!(parent.mailbox.begin());
+    let (_fleet, mut parent, mut helper) = family();
+    let handle = AgentHandle::clone(&helper);
+    crate::agent::testkit::take_task(&handle, &mut helper.mailbox);
+    parent.steer("go".into(), None).unwrap();
+    let (_, _exchange) =
+        take_job(&mut parent.mailbox, REST).expect("the human prompt starts the parent's job");
     assert!(
         catch_unwind(AssertUnwindSafe(|| {
             let _result = helper.0.address.transact(|_| panic!("poison the helper"));
@@ -216,7 +232,7 @@ fn a_poisoned_helpers_report_delivers_its_failure_once_and_the_parent_settles() 
     );
     let unavailable = helper.report(ChildStatus::Stopped).unwrap_err();
     assert!(
-        matches!(take(&parent), Input::Child { id, status: ChildStatus::Failed(reason), .. }
+        matches!(take(&mut parent), Input::Child { id, status: ChildStatus::Failed(reason), .. }
         if id == helper.id() && reason == crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(unavailable.failure())))
     );
     assert_eq!(
@@ -232,7 +248,7 @@ fn a_poisoned_helpers_report_delivers_its_failure_once_and_the_parent_settles() 
 #[test]
 fn an_ended_helper_commits_status_and_withdrawal_in_the_same_line() {
     use crate::record::{Control, RECORD, Record, read_records};
-    let parent = trunk(false);
+    let mut parent = trunk(false);
     let helper = parent.fresh_child_named("ended-helper").unwrap();
     let handle = helper.handle();
     handle.message(&parent.handle(), "unread".into()).unwrap();
@@ -285,10 +301,10 @@ fn an_ended_helper_commits_status_and_withdrawal_in_the_same_line() {
         2
     );
     assert!(!nursery.owing());
-    assert!(matches!(parent.mailbox.drain().as_slice(),
-        [Drained::Input(Input::Child { status: ChildStatus::Failed(reason), .. })] if reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting)));
-    parent.mailbox.address().gone(handle.id());
-    assert!(!nursery.owing(), "a queued Gone cannot resurrect paid debt");
+    assert!(matches!(drain_one(&mut parent.mailbox),
+        Input::Child { status: ChildStatus::Failed(reason), .. } if reason == crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting)));
+    parent.mailbox.address().queue_join(handle.id());
+    assert!(!nursery.owing(), "a queued join cannot resurrect paid debt");
     assert_eq!(nursery.dismiss_all(), Vec::<String>::new());
 }
 

@@ -164,16 +164,17 @@ fn mnemon_root_imports_context_withholds_reply_and_resumes() {
 
 #[test]
 fn a_closed_root_is_not_resumable() {
-    let mut session = Agent::for_test("system").unwrap();
-    let sessions = session.fleet.launch.sessions_root.clone();
-    assert_eq!(AgentLog::human_children(&sessions).unwrap().len(), 1);
+    let session = Agent::for_test("system").unwrap();
+    let fleet = session.fleet.clone();
+    let sessions = &fleet.launch.sessions_root;
+    assert_eq!(AgentLog::human_children(sessions).unwrap().len(), 1);
+    session
+        .handle()
+        .command(crate::bus::Command::Rewrite(crate::bus::Rewrite::Close))
+        .unwrap();
     let (emit, _rx) = crate::bus::dummy_emitter();
-    assert!(
-        session
-            .rewrite(&crate::bus::Rewrite::Close, &emit)
-            .is_break()
-    );
-    assert_eq!(AgentLog::human_children(&sessions).unwrap(), vec![]);
+    assert_eq!(session.run(&emit).failures, [] as [String; 0]);
+    assert_eq!(AgentLog::human_children(sessions).unwrap(), vec![]);
 }
 
 #[test]
@@ -494,6 +495,7 @@ fn failed_inherited_opening_never_assembles_or_binds_a_child() {
     assert!(matches!(prefix.as_slice(), [
         Record::Control(crate::record::Control::SessionStarted(started)),
         Record::Transcript(crate::record::Transcript::Inherited { .. }),
+        Record::Transcript(crate::record::Transcript::System { .. }),
     ] if started.name == "unopened"));
 }
 

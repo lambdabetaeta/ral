@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::provider::Selected;
-use crate::record::Voice;
+use crate::record::{Control, NonEmpty, Voice};
 
 const CEILING: u64 = 512 * 1024;
 const MIB: usize = 1024 * 1024;
@@ -57,8 +57,7 @@ fn the_disk_walk_is_throttled_to_its_interval() {
 fn scratch_bytes_count_toward_the_disk_total() {
     let mut session = under_ceiling();
     let log_bytes = ral_core::path::tree::bytes(session.log_dir().path());
-    let (scratch, _) = session
-        .scratch_bytes()
+    let (scratch, _) = scratch_bytes(session.engine())
         .expect("an identity engine never disconnects")
         .expect("a test trunk names its scratch");
     std::fs::write(
@@ -89,15 +88,18 @@ fn a_window_under_the_reserve_floor_is_always_due_for_eviction() {
 }
 
 fn with_window(session: &Agent, window: Option<u64>) {
-    session
-        .mailbox
-        .try_transact(|txn| {
-            txn.change_model(Selected {
-                context_window: window,
-                ..Selected::for_test("test-model")
+    let selected = Selected {
+        context_window: window,
+        ..Selected::for_test("test-model")
+    };
+    drop(
+        session
+            .mailbox
+            .try_transact(|txn| {
+                txn.commit(NonEmpty::one(Control::ModelChanged { selected }), vec![])
             })
-        })
-        .expect("a fixture's model change records");
+            .expect("a fixture's model change records"),
+    );
 }
 
 /// A window of zero is no window: pressure falls back to serialised bytes,

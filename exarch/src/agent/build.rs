@@ -375,10 +375,7 @@ impl Agent {
                 schedules: crate::schedule::ScheduleRegistry::new(),
                 readings,
             }),
-            state: EngineState::Live {
-                engine,
-                generation: 0,
-            },
+            state: EngineState::Live { engine },
             losses: 0,
             fleet,
             _name: name,

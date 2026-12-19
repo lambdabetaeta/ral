@@ -186,6 +186,7 @@ fn a_large_observation_replays_exactly_from_compact_bytes() {
     let _commit = log
         .append(NonEmpty::one(Record::Display(Display::Observation {
             value: observation.clone().encode(),
+            deferred: false,
         })))
         .unwrap();
     assert!(std::fs::metadata(&path).unwrap().len() < 1_400_000);
@@ -194,8 +195,10 @@ fn a_large_observation_replays_exactly_from_compact_bytes() {
         .collect::<io::Result<Vec<_>>>()
         .unwrap();
     assert_eq!(records.len(), 1);
-    let Record::Display(Display::Observation { value }) =
-        records.into_iter().next().unwrap().into_value()
+    let Record::Display(Display::Observation {
+        value,
+        deferred: false,
+    }) = records.into_iter().next().unwrap().into_value()
     else {
         panic!("the observation replays as an observation")
     };

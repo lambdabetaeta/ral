@@ -10,6 +10,7 @@ pub(crate) enum ScheduleFailure {
     NoGrant(String),
     NoFutureOccurrence(String),
     DuplicateLiveLabel(String),
+    Reserved(String),
     Recording {
         label: Option<String>,
         trigger: Option<String>,
@@ -96,6 +97,10 @@ impl ScheduleFailure {
                     label.escape_debug()
                 )
             }
+            Self::Reserved(label) => format!(
+                "'{}' is the harness's booking to resume after a provider limit",
+                label.escape_debug()
+            ),
             Self::Recording {
                 label,
                 trigger,
@@ -122,7 +127,7 @@ impl ScheduleFailure {
                 vec!["pick another label, or remove it first with exarch-schedules `remove".into()]
             }
             Self::Recording { cause, .. } => cause.advice(),
-            Self::NoFutureOccurrence(_) => Vec::new(),
+            Self::NoFutureOccurrence(_) | Self::Reserved(_) => Vec::new(),
         }
     }
 }

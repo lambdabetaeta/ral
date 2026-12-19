@@ -1,5 +1,5 @@
 ---
-verified_at_commit: dbb9e994d13b56b9476a77a1a14a493f7db25245
+verified_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
 verified_at_date: 2026-12-19
 anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, FirstFailure, Folds, Replay, Blocks::try_step, Delta, BLOCKS_WINDOW, Scrollback::commit, context::resume]
 ---
@@ -10,7 +10,7 @@ anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, FirstFail
 
 - Workers author facts through one cloneable `record::Emitter`. The model's context, the agent's mail, schedules and model, each frontend's blocks and the exported transcript are folds or renderings of that file.
 - The bus is delivery, not a second authority: a consumer that misses a signal reads the file.
-- A posted input and its later admission to the transcript are two facts, each recorded when it happens.
+- Posting and taking are distinct transitions. A take commits the consumed posts with their prompt or command records; lending the posts is not a transition of the log.
 - The decision is [[decisions/260814_one-seam-one-log|one-seam-one-log]]; the commit boundary is [[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]].
 
 ## The seam
@@ -18,7 +18,7 @@ anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, FirstFail
 **One commit is one sealed line, and every append goes through `Log::append`.**
 
 - `Emitter::commit` takes non-control records and returns the `Commit`, each record located by a `Locus` of `(commit, index)`, the line's byte range and its sum; `emit` commits one record. It asserts that no record is `Control`: control lines go only through `begin` and `commit_to`.
-- A control line is appended by `Emitter::begin` (the head `SessionStarted`, returning the `Mail`, `Schedules` and `Model` that `control::seed` makes) or by `Emitter::commit_to(Folds, line, tail)`: append, then step the three borrowed folds, so a failed append steps nothing. `Folds` is held only by the cell under its lock and by reopen ([[invariants/control-commits-belong-to-record-and-bus|control-commits-belong-to-record-and-bus]]).
+- `Emitter::begin` appends the head with its inheritance, if any, and system prompt, then seeds and steps the control folds as replay does. `Emitter::commit_to` appends a control line with its non-control tail and then steps the borrowed folds. A failed append steps nothing ([[invariants/control-commits-belong-to-record-and-bus|control-commits-belong-to-record-and-bus]]).
 - `Log::append` holds the writer's mutex across four steps: refuse if the latch stands; seal the records under one timestamp and sum; write the one line; advance the commit count and byte cursor and publish the whole commit as one `Signal::Commit`. Usage is metered at that publication, so a muted child still counts.
 - `Emitter::transient` takes the same mutex but writes no line and takes no commit number: a `Signal::Transient` is live-only and has no replay path. `Transient` is outside `Record`: token and thinking deltas, state changes, boundaries, deaths, live pins and resources, and recording faults.
 
@@ -47,23 +47,23 @@ anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, FirstFail
 **A fold is a pure step over one record; live and replay take the same step.** Folds see no commit boundary.
 
 - `record::replay` drives any `Fold` over `Log::read`, which yields one commit at a time and flattens it, so a resume holds the memo it builds, never the file. An unparseable or unrecognised record is a `Refusal`, never a silent skip.
-- The context fold is `Context::step` over `Transcript` records, applied live in line order after the seam returns and by `context::resume` from disk. Its structure (turns, evictions, the frontier, rendering) is [[internals/context-fold|context-fold]].
+- The context fold steps only `Transcript` records, applied live by `AgentLog::advance` in line order after the seam returns and by `context::resume` from disk. Its structure (turns, evictions, the frontier, rendering) is [[internals/context-fold|context-fold]].
 - The control folds are `Mail`, `Schedules` and `Model`, driven by `Folds`; `Replay` rebuilds all three from the head, refusing a second head or a transition the live fold would refuse ([[invariants/replaying-the-log-rebuilds-the-live-state|replaying-the-log-rebuilds-the-live-state]]). The cell that holds them, jobs, posts, debt and reports are [[internals/agent-lifecycle|agent-lifecycle]].
 - `Model` is the model in force. `ModelChanged` installs a choice and clears narrowing; `SessionResumed` installs the launch choice and keeps narrowing only for the same model name; `WindowNarrowed` must name the model in force and tighten its window (`Model::narrows`, used by the writer and the fold alike). The effective window is the smaller of catalog and narrowing.
 - The view fold is `Blocks`, below.
 
 ## The view fold and the frontends
 
-**A frontend is a fold over the one log: it steps its own `Blocks` memo with each record, acts on the `Delta` that step reports, and draws blocks it cannot mint.**
+**A frontend is a fold over the one log.** Headless and the TUI use `Blocks`; Synod projects records of a commit directly.
 
 - `Blocks::try_step` folds one witnessed record (`step` is its live form and panics on a refusal, which is an authorship bug) and returns the `Delta` and the blocks that left the window. A record whose `Seq` was already folded is `Quiet`, so redelivery is harmless.
 - `Delta` is `Opened` (a block at the tail), `Grew` (the tail's lane or burst thinking grew), `Joined` (a member joined the tail), `Observed(i)` (an effect joined a call of the burst at block index `i`), `Patched(i)` (a verdict settled it), `Rewound`, `Cleared` or `Quiet`.
-- **Grouping is the fold's.** A `Burst` holds deliberation and the calls it ordered, with each call's effects and verdict; consecutive changes form one run; an observation no call owns and barriers are blocks of their own.
-- **An effect joins the call still running.** It attaches to the last call made, past whatever landed since, until that call's verdict; one arriving after the verdict (a worker's) stands alone. A call absorbs a repeat of one fact (the same path read, argv and status, or pattern and scope) once, so an effect list's length is its count. A frontend only glosses and draws. `Block`'s constructor is private to the fold.
+- **Grouping is the fold's.** A `Burst` holds deliberation and the calls it ordered, with each call's effects and verdict. Consecutive changes of one delivery kind form one run; an observation no call owns and barriers are blocks of their own.
+- **A foreground effect joins the call still running.** It attaches to the last call made, past intervening cards and notes, until that call's verdict. A deferred observation stands alone, and a deferred change cannot extend a foreground change run. A call absorbs repeated facts once. `Block`'s constructor is private to the fold.
 - **The fold's window is the only window.** `BLOCKS_WINDOW` bounds the resident blocks; what leaves the fold leaves the screen, and no frontend keeps a second trim. The window is a bound on memory, never the transcript: the full transcript is rendered from the file on demand.
 - A producer's cut means nothing. `record/stream.rs` cuts prose and reasoning at newlines before the seam, and the fold joins consecutive records of one lane into one block; the open line is drawn inside the block the fold's own rule says will absorb it (`takes_answer`, `takes_thinking`), so the record that completes it changes the text and not the picture.
 - Beside the blocks the memo holds ambient facts no block draws: cumulative usage from `UsageDelta` rows, and the `Model` in force, stepped by the same control records.
-- Frontends read blocks through `BlockKind`, never the record vocabulary. A `bus::Sink` receives `fact(id, record)` for each record of a commit within one `accept`: headless keeps one memo for its root and prints what each step opened. The TUI drains the feed on its own cadence and steps `Scrollback::commit` per agent ([[map/exarch/tui|tui]]). The graphic the blocks become is [[design/transcript-graphic|transcript-graphic]].
+- A `bus::Sink` receives each whole commit. Headless uses the default ordered record walk; Synod projects the line as one webview update. The TUI drains the feed on its own cadence and steps `Scrollback::commit` per agent ([[map/exarch/tui|tui]]). The graphic the blocks become is [[design/transcript-graphic|transcript-graphic]].
 
 ## Resume, clear and export
 
@@ -72,7 +72,7 @@ anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, FirstFail
 - `context::resume` checks the head, folds `Context` and `Replay`, and checks any outstanding dispatch line before quarantining a torn tail, so a refused resume leaves the file as found ([[invariants/a-damaged-line-ends-the-record|a-damaged-line-ends-the-record]], [[invariants/the-record-only-grows|the-record-only-grows]]). A missing `record.jsonl` is a named refusal, not an empty session.
 - `AgentLog::human_children` names each root to reopen with the grants its head records, which its fresh engine boots under. `AgentLog::reopen` answers any interrupted batch before committing a separate line: `SessionResumed`, `Withdrawn` for every pending post, `JobSettled` for an open job and `Unscheduled` for every booking, with a forensic note naming the withdrawn inputs; `System` is recorded again only if the freshly built prompt differs. Debt for what was taken but not answered survives. No helper, shell worker or timer revives.
 - A tab's `Scrollback` is a cursor counted in commits: `Scrollback::commit` steps the next commit, ignores one heard twice and otherwise catches up from the file, so birth, a gap and a resumed session read history as if it had arrived live. A resumed root reads only the bytes that predate this run, draws the "resumed" note at that boundary, then catches up the new run.
-- `/clear` commits `Transcript::Cleared` through the owner between joining helpers and swapping engines ([[internals/agent-lifecycle|agent-lifecycle]]); a failed commit ends life through the latch. The view fold drops every block and opens `BlockKind::Cleared`; the file keeps everything.
+- `/clear` commits `Transcript::Cleared` on the engine fence line ([[internals/agent-lifecycle|agent-lifecycle]]); a failed commit ends life through the latch. The view fold drops every block and opens `BlockKind::Cleared`; the file keeps everything.
 - **A transcript is rendered from a certified, fixed prefix.** `/export` takes a `Snapshot` through `Reader::snapshot`, which requires the writer's watermark to cover the extent; no frontend syncs a live file. Standalone `exarch export` accepts a session directory or `record.jsonl` only of an inactive run under the run's existing lock; it syncs the source and its held directories before creating any output. Both replay the snapshot through the scrollback's `Mirror`, each block forced whole, and never read a torn tail.
 
 ## See also

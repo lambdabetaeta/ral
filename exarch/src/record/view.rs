@@ -61,10 +61,10 @@ pub enum BlockKind {
     Observation {
         landed: Landed,
     },
-    /// A run of file changes, read as one patch: whatever the work between
-    /// two calls wrote.
+    /// A run of file changes from foreground or deferred work, read as one patch.
     Changes {
         changes: Vec<Change>,
+        deferred: bool,
     },
     Card {
         card: Card,
@@ -526,13 +526,17 @@ impl<S: Default> Blocks<S> {
         }
     }
 
-    /// Add `change` to the run of changes at the tail, or open one.
-    fn change(&mut self, change: Change) -> Delta {
+    fn change(&mut self, change: Change, deferred: bool) -> Delta {
         if let Some(Block {
-            kind: BlockKind::Changes { changes },
+            kind:
+                BlockKind::Changes {
+                    changes,
+                    deferred: tail_deferred,
+                },
             rev,
             ..
         }) = self.blocks.back_mut()
+            && *tail_deferred == deferred
         {
             changes.push(change);
             *rev += 1;
@@ -540,6 +544,7 @@ impl<S: Default> Blocks<S> {
         }
         self.open(BlockKind::Changes {
             changes: vec![change],
+            deferred,
         })
     }
 
@@ -558,15 +563,9 @@ impl<S: Default> Blocks<S> {
         Delta::Quiet
     }
 
-    /// Attach an effect to the call it was made under: the last one made,
-    /// past whatever landed since (a redirect writes at the seam mid-call, so
-    /// `read a · write b · read c` is one call's), until its verdict.  A
-    /// call's effects all land before its verdict; one after is a worker's,
-    /// replayed as it settles, and no observation names the call that spawned
-    /// it.  Such an effect stands alone, as does one after a bare
-    /// [`BlockKind::Tool`], which owns nothing, or with no call resident, and
-    /// any observation that is not an effect.
-    fn observe(&mut self, value: &FOValue) -> Delta {
+    /// Only a foreground effect can join a call, across intervening blocks
+    /// but not a bare call or the owning call's verdict.
+    fn observe(&mut self, value: &FOValue, deferred: bool) -> Delta {
         let Some(landed) = Observation::decode(value)
             .ok()
             .and_then(|obs| Landed::of(&obs.what))
@@ -576,6 +575,11 @@ impl<S: Default> Blocks<S> {
         let Landed::Effect(effect) = landed else {
             return self.open(BlockKind::Observation { landed });
         };
+        if deferred {
+            return self.open(BlockKind::Observation {
+                landed: Landed::Effect(effect),
+            });
+        }
         let owner = self
             .blocks
             .iter_mut()
@@ -703,8 +707,8 @@ impl<S: Default> Blocks<S> {
                 outcome,
                 elapsed_ms,
             }),
-            Display::Observation { value } => self.observe(&value),
-            Display::Change { change } => self.change(change),
+            Display::Observation { value, deferred } => self.observe(&value, deferred),
+            Display::Change { change, deferred } => self.change(change, deferred),
             Display::Card { card } => self.open(BlockKind::Card { card }),
             Display::Done {
                 id,

@@ -1,5 +1,5 @@
 ---
-verified_at_commit: e7f8f874
+verified_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
 verified_at_date: 2026-12-19
 anchors: [spawn_child, WorkerParent, WorkerGroupGuard, exit_worker_group, HandleInner, CompletionPermit, Sample, first_ready, convert_own_stop, DeferredSurface, WorkerRegistryHandle, outlive]
 ---
@@ -64,7 +64,7 @@ When the worker's base ends, its thread runs these steps in order:
 2. The permit publishes the ending: `ready`, or `consumed` if the worker was `stopping`.
 3. Only then does a session worker's `DeferredSurface` flush its buffered events with one `done` record to the session's deferred sink ([[invariants/a-worker-never-holds-the-live-sink|a-worker-never-holds-the-live-sink]], [[decisions/260622_surface-delivers-itself|surface-delivers-itself]]). The buffer holds a bounded number of events and ends in an overflow marker past it.
 
-A gather's child flushes no `done`: its result reaches the session through its owner. A host announces a session worker's `done` only if the registry still has an unclaimed row for it, so a worker awaited, raced or cancelled meanwhile is not announced; batch announces none.
+A gather's child flushes no `done`: its result reaches the session through its enclosing frame. Exarch decodes a delivery before locking the cell and appends its records with the post on one line, if its generation is current. The completion itself rides take-up only if the worker probe still shows an unclaimed row. The engine fence and the record's deferred marking keep old deliveries and foreground call evidence separate ([[internals/agent-lifecycle|agent-lifecycle]], [[internals/session-record|session-record]]). The batch frontend announces no completion.
 
 ## The session's workers
 

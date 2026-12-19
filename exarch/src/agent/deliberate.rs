@@ -6,15 +6,19 @@
 //! warnings ride the steering channel at a tool boundary.
 //! The owner loop runs one exchange per accepted input.
 
+use crate::agent::arrival::{Prompt, admit, join, vet};
+use crate::agent::command::take_command;
 use crate::agent::engine::Engine;
 use crate::agent::gauge::Warning;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
-use crate::agent::{Agent, EngineLost, EngineState, Loss, Prompt};
-use crate::bus::{Drained, Emitter};
+use crate::agent::{Agent, EngineLost, EngineState, Loss};
+use crate::bus::{Emitter, Unit};
 use crate::provider::{Delta, ProviderError, StepOut, StopReason, ToolCall};
 use crate::record::stream::Stream;
-use crate::record::{AgentState, EditAuthority, Forensic, QuiesceReason, Transient, Voice};
+use crate::record::{
+    AgentState, EditAuthority, Forensic, QuiesceReason, Transcript, Transient, Voice,
+};
 use genai::chat::{ChatMessage, ContentPart, MessageContent};
 use ral_core::data::FOValue;
 use ral_core::process::Scope;
@@ -31,41 +35,25 @@ enum Turn {
 }
 
 impl Agent {
-    /// Run one deliberation: commit `prompt`, then drive
-    /// round-trips to quiescence, reading the client at each request.
+    /// Drive a committed prompt to quiescence, reading the client at each request.
     ///
     /// # Errors
     /// A provider round-trip failed, the engine was lost, a session-log mutation
     /// was refused, or recording failed ([`Fault::Unavailable`]), which has ended the session.
-    pub fn deliberate(
+    pub(super) fn deliberate(
         &mut self,
         exchange: &Scope,
-        prompt: Prompt,
         emit: &Emitter,
     ) -> Result<Outcome, Fault> {
         self.couple(emit);
-        let deliberated = self.deliberation(exchange, prompt, emit);
+        self.body.reply = None;
+        let deliberated = self.deliberation(exchange, emit);
         // Every return repairs; an unwind is `attempt`'s.
         self.abort_unready()?;
         deliberated
     }
 
-    fn deliberation(
-        &mut self,
-        exchange: &Scope,
-        prompt: Prompt,
-        emit: &Emitter,
-    ) -> Result<Outcome, Fault> {
-        // Entry is the one point every route into a deliberation crosses, so a
-        // reply staged by a batch a cancel or an error cut short dies here.
-        self.body.reply = None;
-        let Prompt {
-            text,
-            voice,
-            preface,
-            continues,
-        } = prompt;
-        self.body.log.append_user(text, continues, voice, preface)?;
+    fn deliberation(&mut self, exchange: &Scope, emit: &Emitter) -> Result<Outcome, Fault> {
         if self.live_engine().is_none() {
             return self.halted();
         }
@@ -270,28 +258,8 @@ impl Agent {
         if let Some(payload) = reply {
             return self.replied(payload).map(ControlFlow::Break);
         }
-        // Arrivals are taken in the order typed: a read runs against the
-        // context as it stands at its place in the queue, a delivery lands as
-        // a steering line of its own.  The warnings trail them.
         self.fire_schedules()?;
-        for drained in self.mailbox.drain() {
-            match drained {
-                Drained::Gone(id) => self.gone(id),
-                Drained::Read(read) => self.read(&read, emit),
-                Drained::Model(pick) => self.switch_model(pick),
-                Drained::Input(input) => {
-                    if let Some(prompt) = self.admit(input) {
-                        self.body
-                            .log
-                            .append_steering(prompt.text, prompt.voice, prompt.preface)?;
-                        #[cfg(test)]
-                        if let Some(hook) = AFTER_STEERING.take() {
-                            hook();
-                        }
-                    }
-                }
-            }
-        }
+        self.steer(emit)?;
         if exchange.is_cancelled() {
             return self.halted().map(ControlFlow::Break);
         }
@@ -308,6 +276,70 @@ impl Agent {
                 .append_steering(steering.join("\n"), Voice::Harness, None)?;
         }
         Ok(ControlFlow::Continue(()))
+    }
+
+    fn steer(&mut self, emit: &Emitter) -> Result<(), Fault> {
+        let recorder = self.recorder();
+        let mut hand = self.mailbox.drain();
+        while let Some(unit) = hand.front() {
+            match unit {
+                Unit::Input(_) => {
+                    if let Some(commit) = hand.take_steering(|unit| {
+                        let Unit::Input(inputs) = unit else {
+                            unreachable!("only inputs prepare steering");
+                        };
+                        if !vet(&self.state, &inputs.first.1) {
+                            return vec![];
+                        }
+                        let Some((
+                            display,
+                            Prompt {
+                                text,
+                                voice,
+                                preface,
+                            },
+                        )) = admit(&self.body.nursery, inputs)
+                        else {
+                            return vec![];
+                        };
+                        display
+                            .into_iter()
+                            .map(Into::into)
+                            .chain([Transcript::Steering {
+                                text,
+                                voice,
+                                preface,
+                            }
+                            .into()])
+                            .collect()
+                    })? {
+                        self.body.log.advance(&commit);
+                        #[cfg(test)]
+                        if let Some(hook) = AFTER_STEERING.take() {
+                            hook();
+                        }
+                    }
+                }
+                Unit::Command(..) => {
+                    let rewrite = take_command(
+                        &mut hand,
+                        &mut self.body,
+                        &self.state,
+                        &self.fleet,
+                        &self.handle,
+                        &recorder,
+                        emit,
+                    )?;
+                    assert!(rewrite.is_none(), "steering lends no rewrites");
+                }
+                Unit::Join(_) => {
+                    if let Some(id) = hand.join()? {
+                        join(&mut self.body, id);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Replace an engine found disconnected at rest: the model's notice of it.
@@ -343,11 +375,7 @@ impl Agent {
     /// own: the model's own `` exarch-context `evict `` is where a note comes
     /// from. Whether anything was evicted.
     pub(crate) fn force_eviction(&mut self) -> bool {
-        if !self.body.log.context().can_evict() {
-            return false;
-        }
-        // No turn old enough to shed is a no-op, not an event.
-        let Some(span) = self.planned_forced_eviction() else {
+        let Some(span) = self.body.planned_forced_eviction() else {
             return false;
         };
         self.recorder()
@@ -366,11 +394,11 @@ impl Agent {
         tool_calls: Vec<ToolCall>,
         emit: &Emitter,
     ) -> Result<(), Fault> {
-        let generation = self.live_generation();
+        let generation = self.mailbox.transact(|txn| txn.generation())?;
         for call in tool_calls {
             let lost = match self.state.live(self.run_dir()) {
                 Err(ended) => Some(ended),
-                Ok(_) if self.live_generation() != generation => {
+                Ok(_) if self.mailbox.transact(|txn| txn.generation())? != generation => {
                     Some(EngineLost::UNRUN_AFTER_REPLACEMENT.to_string())
                 }
                 Ok(_) => None,

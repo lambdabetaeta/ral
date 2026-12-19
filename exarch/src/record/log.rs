@@ -535,6 +535,12 @@ impl Log {
         );
     }
 
+    pub(super) fn is_synced(&self) -> bool {
+        self.inner
+            .lock_strict()
+            .is_ok_and(|inner| inner.synced == inner.commits)
+    }
+
     /// Sync a noted prefix without holding the append lock during disk IO.
     pub(super) fn sync(&self) -> Result<(), Unavailable> {
         #[cfg(test)]

@@ -1,6 +1,6 @@
 use super::Sink;
-use crate::bus::FleetBus;
-use crate::record::{AgentId, Born, Forensic, NonEmpty, Record, Recorded, Transient};
+use crate::bus::{FleetBus, Signal};
+use crate::record::{AgentId, Born, Commit, Forensic, NonEmpty, Record, Recorded, Transient};
 
 #[derive(Default)]
 struct Trace(Vec<(AgentId, String)>);
@@ -44,7 +44,7 @@ fn accept_routes_birth_sync_commit_records_and_transient_in_feed_order() {
         },
     );
     recorder.attach(child.fleet_sink());
-    let _commit = recorder
+    let committed = recorder
         .commit(NonEmpty {
             first: Forensic::SystemNote {
                 text: "first".into(),
@@ -60,10 +60,25 @@ fn accept_routes_birth_sync_commit_records_and_transient_in_feed_order() {
         .unwrap();
     recorder.transient(Transient::Boundary);
 
+    #[derive(Default)]
+    struct Batches(Vec<(AgentId, u64, usize)>);
+
+    impl Sink for Batches {
+        fn commit(&mut self, id: AgentId, commit: &Commit) {
+            self.0
+                .push((id, commit.number(), commit.records().iter().count()));
+        }
+    }
+
+    let mut batches = Batches::default();
     let mut trace = Trace::default();
     while let Ok(signal) = bus.rx().try_recv() {
+        if let Signal::Commit(id, line) = &signal {
+            batches.accept(Signal::Commit(*id, line.clone()));
+        }
         trace.accept(signal);
     }
+    assert_eq!(batches.0, [(id, committed.number(), 2)]);
 
     assert_eq!(
         trace.0,

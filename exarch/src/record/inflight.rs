@@ -57,11 +57,17 @@ pub(super) fn in_flight_answer(
                 continue;
             };
             let line = match shown {
-                Display::Observation { value } => match card::observation_display_card(value) {
+                Display::Observation {
+                    value,
+                    deferred: false,
+                } => match card::observation_display_card(value) {
                     Some(card) if witness() => card::summary_line(&card),
                     None | Some(_) => continue,
                 },
-                Display::Change { change } if witness() => change_line(change),
+                Display::Change {
+                    change,
+                    deferred: false,
+                } if witness() => change_line(change),
                 Display::HarnessCall {
                     verb,
                     subject,
@@ -80,6 +86,7 @@ pub(super) fn in_flight_answer(
                 | Display::ToolCall { .. }
                 | Display::Verdict { .. }
                 | Display::SubagentDone { .. }
+                | Display::Observation { deferred: true, .. }
                 | Display::Change { .. }
                 | Display::Card { .. }
                 | Display::Done { .. }

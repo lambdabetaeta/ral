@@ -4,20 +4,21 @@
 use crate::agent::build::Parent;
 use crate::agent::fleet::{Fleet, Name, Unborn};
 use crate::agent::handle::Shared;
-use crate::agent::{Admission, Agent, AgentHandle, TestLaunch};
-use crate::bus::{AgentMailbox, Emitter};
+use crate::agent::outcome::{Fault, Outcome};
+use crate::agent::{Admission, Agent, AgentHandle, Prompt, TestLaunch};
+use crate::bus::{AgentMailbox, Emitter, Input, Lease, Next, Rest, Then, Unit};
 use crate::host::Host;
 use crate::provider::Toolset;
 use crate::provider::scripted::Script;
 use crate::provider::{Provider, ToolCall};
-use crate::record::{Born, Voice};
+use crate::record::{Born, Control, NonEmpty, Voice};
 use ral_core::Runtime;
 use ral_core::Shell;
 use ral_core::Value;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::engine::EngineDefinition;
 use ral_core::own::{OwnDir, TestDir};
-use ral_core::process::ScopeNode;
+use ral_core::process::{Scope, ScopeNode};
 use ral_core::shell::runtime::{Mooring, Settled};
 use ral_core::ty::{Binders, Ty};
 use ral_core::typecheck::builtins::{pure, thunk};
@@ -193,17 +194,21 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
     let home = home.unwrap_or_else(|| fleet.registry.root.child());
     let recorder = crate::record::Emitter::none();
     recorder.bind(home.clone());
-    let folds = recorder
-        .begin(crate::record::Started {
-            session_id: id,
-            name: name.clone(),
-            parent: parent.as_ref().map(AgentHandle::id),
-            returns,
-            selected: crate::provider::Selected::for_test("test-model"),
-            log_dir: fleet.launch.run_dir().path().to_path_buf(),
-            at_unix_ms: 0,
-            grants: ral_core::protocol::RecordedGrants::default(),
-        })
+    let (folds, _) = recorder
+        .begin(
+            crate::record::Started {
+                session_id: id,
+                name: name.clone(),
+                parent: parent.as_ref().map(AgentHandle::id),
+                returns,
+                selected: crate::provider::Selected::for_test("test-model"),
+                log_dir: fleet.launch.run_dir().path().to_path_buf(),
+                at_unix_ms: 0,
+                grants: ral_core::protocol::RecordedGrants::default(),
+            },
+            vec![],
+            vec![],
+        )
         .expect("a synthetic agent's head");
     let mailbox = AgentMailbox::new(
         id,
@@ -318,7 +323,15 @@ pub(crate) fn tmp(tag: &str) -> TestDir {
 pub(crate) fn set_provider(session: &mut Agent, provider: Arc<Provider>) {
     session
         .mailbox
-        .try_transact(|txn| txn.change_model(provider.selected().clone()))
+        .try_transact(|txn| {
+            txn.commit(
+                NonEmpty::one(Control::ModelChanged {
+                    selected: provider.selected().clone(),
+                }),
+                vec![],
+            )
+        })
+        .map(drop)
         .expect("a fixture's model change records");
     session.body.client = provider;
 }
@@ -328,13 +341,22 @@ pub(crate) fn schedule(
     trigger: crate::schedule::Trigger,
     prompt: String,
     label: String,
-) -> crate::schedule::ScheduleReceipt {
+) {
     let body = &mut *session.body;
     session
         .mailbox
-        .transact(|txn| body.schedules.schedule(txn, trigger, prompt, label))
+        .transact(|txn| {
+            body.schedules.schedule(
+                txn,
+                trigger,
+                prompt,
+                label,
+                crate::record::ScheduleOrigin::Agent,
+                Vec::new(),
+            )
+        })
         .expect("the fixture mailbox is intact")
-        .expect("a fixture's schedule records")
+        .expect("a fixture's schedule records");
 }
 
 pub(crate) fn schedules(session: &Agent) -> Vec<crate::schedule::ScheduleInfo> {
@@ -489,24 +511,91 @@ pub(crate) fn human_child(
     .map_err(|error| error.to_string())
 }
 
-/// Take up the parent's opening task without running an exchange.
-pub(crate) fn take_task(handle: &AgentHandle, mailbox: &AgentMailbox) {
+impl Agent {
+    /// Drive a synthetic prompt not originating in the mailbox.
+    pub(crate) fn deliberate_with_prompt(
+        &mut self,
+        exchange: &Scope,
+        prompt: Prompt,
+        emit: &Emitter,
+    ) -> Result<Outcome, Fault> {
+        self.couple(emit);
+        let Prompt {
+            text,
+            voice,
+            preface,
+        } = prompt;
+        if let Err(refused) = self.body.log.append_user(text, None, voice, preface) {
+            self.body.reply = None;
+            self.abort_unready()?;
+            return Err(refused.into());
+        }
+        self.deliberate(exchange, emit)
+    }
+
+    /// Admit and commit a queued exchange's prompt without deliberating.
+    pub(crate) fn take_exchange(&mut self) -> Option<Lease> {
+        let rest = self.rest();
+        let Next::Take { mut hand, exchange } = self.mailbox.next(rest) else {
+            return None;
+        };
+        super::attend::take_input(&mut hand, &mut self.body, &self.state)
+            .expect("fixture take-up records")
+            .then_some(exchange)
+    }
+}
+
+/// Open a job for a single queued input without preparing transcript records.
+pub(crate) fn take_job(mailbox: &mut AgentMailbox, rest: Rest) -> Option<(Input, Lease)> {
+    take_single(mailbox, rest, Then::Job)
+}
+
+/// Take a single queued input without opening a job or entering the context.
+pub(crate) fn take_input_without_job(mailbox: &mut AgentMailbox, rest: Rest) -> Option<Input> {
+    take_single(mailbox, rest, Then::Nothing).map(|(input, _)| input)
+}
+
+fn take_single(mailbox: &mut AgentMailbox, rest: Rest, then: Then) -> Option<(Input, Lease)> {
+    let Next::Take { mut hand, exchange } = mailbox.next(rest) else {
+        return None;
+    };
+    let (_, unit) = hand.take(then, vec![]).expect("fixture take-up records")?;
+    Some((single_input(unit), exchange))
+}
+
+pub(super) fn single_input(unit: Unit) -> Input {
+    let Unit::Input(NonEmpty {
+        first: (_, input),
+        rest,
+    }) = unit
+    else {
+        panic!("expected an input");
+    };
+    assert!(rest.is_empty(), "expected a single input, not a human run");
+    input
+}
+
+/// Take up the parent's opening task without opening a job.
+pub(crate) fn take_task(handle: &AgentHandle, mailbox: &mut AgentMailbox) {
     let parent = handle
         .parent()
         .expect("a task's sender is the agent's parent");
     handle
         .0
         .address
-        .post(crate::bus::Input::Task(crate::bus::AgentMessage {
+        .post(Input::Task(crate::bus::AgentMessage {
             from: parent.id(),
             from_name: parent.0.name.clone(),
             text: "task".into(),
         }))
         .unwrap();
-    assert!(matches!(
-        &mailbox.drain()[..],
-        [crate::bus::Drained::Input(crate::bus::Input::Task(_))]
-    ));
+    let mut hand = mailbox.drain();
+    let (_, unit) = hand
+        .take(Then::Nothing, vec![])
+        .expect("fixture task records")
+        .expect("a queued task");
+    assert!(matches!(single_input(unit), Input::Task(_)));
+    assert!(hand.front().is_none());
 }
 
 /// Launch a child and put its joined thread in the parent's nursery.

@@ -39,17 +39,21 @@ fn export_refuses_to_overwrite() {
         reader: recorder.reader(),
     };
     let (mut app, _rx, root) = app_born(&born);
-    recorder
-        .begin(Started {
-            session_id: root.id(),
-            name: "main".into(),
-            parent: None,
-            returns: false,
-            selected: crate::provider::Selected::for_test("test"),
-            log_dir: dir.path().to_path_buf(),
-            at_unix_ms: 0,
-            grants: ral_core::protocol::RecordedGrants::default(),
-        })
+    let _head = recorder
+        .begin(
+            Started {
+                session_id: root.id(),
+                name: "main".into(),
+                parent: None,
+                returns: false,
+                selected: crate::provider::Selected::for_test("test"),
+                log_dir: dir.path().to_path_buf(),
+                at_unix_ms: 0,
+                grants: ral_core::protocol::RecordedGrants::default(),
+            },
+            vec![],
+            vec![],
+        )
         .unwrap();
     let _ = recorder
         .emit(Transcript::UserPrompt {

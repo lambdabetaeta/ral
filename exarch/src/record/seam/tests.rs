@@ -1,6 +1,9 @@
 use super::*;
 use crate::bus::{FleetSink, Signal, UsageMeter, channel};
-use crate::record::{AgentId, Display, Forensic, Locus, RECORD, context, log::Log};
+use crate::record::{
+    AgentId, Display, Forensic, Locus, Post, PostId, RECORD, Refusal, Schedule, ScheduleOrigin,
+    Selected, Voice, context, log::Log,
+};
 use ral_core::process::SessionScope;
 use std::fs;
 
@@ -18,14 +21,9 @@ fn opening(dir: &OwnDir, id: AgentId) -> Started {
 }
 
 fn head(emit: &Emitter, dir: &OwnDir, id: AgentId) -> Commit {
-    drop(emit.begin(opening(dir, id)).unwrap());
-    emit.reader()
-        .since(None)
+    emit.begin(opening(dir, id), Vec::new(), Vec::new())
         .unwrap()
-        .2
-        .next()
-        .unwrap()
-        .unwrap()
+        .1
 }
 
 fn assert_locus(bytes: &[u8], locus: &Locus) {
@@ -38,8 +36,53 @@ fn assert_locus(bytes: &[u8], locus: &Locus) {
     assert_eq!(sum, locus.sum());
 }
 
+fn borrowed((mail, schedules, model): &mut (Mail, Schedules, Model)) -> Folds<'_> {
+    Folds {
+        mail,
+        schedules,
+        model,
+    }
+}
+
+fn read_commits(emit: &Emitter, after: Option<Cursor>) -> Vec<Commit> {
+    emit.reader()
+        .since(after)
+        .unwrap()
+        .2
+        .collect::<io::Result<_>>()
+        .unwrap()
+}
+
+fn replay(commits: &[Commit]) -> (Mail, Schedules, Model) {
+    let (head, rest) = commits.split_first().unwrap();
+    let mut replay = Replay::open(&head.records().first).unwrap();
+    for record in head
+        .records()
+        .rest
+        .iter()
+        .chain(rest.iter().flat_map(Commit::records))
+    {
+        replay.step(record).unwrap();
+    }
+    replay.finish()
+}
+
+fn scheduled() -> Control {
+    Control::Scheduled {
+        label: "check".into(),
+        schedule: Schedule {
+            prompt: "check the build".into(),
+            trigger: "tomorrow".into(),
+            cron: None,
+            next_unix_ms: 3600,
+            fires: 0,
+            origin: ScheduleOrigin::Agent,
+        },
+    }
+}
+
 #[test]
-fn a_commit_is_published_as_one_signal() {
+fn a_mixed_commit_is_published_and_replayed_as_one_line() {
     let dir = OwnDir::for_test("commit-one-signal").unwrap();
     let emit = Emitter::create(&dir).unwrap();
     let id = AgentId::new(7);
@@ -49,42 +92,203 @@ fn a_commit_is_published_as_one_signal() {
         tx: tx.downgrade(),
         meter: UsageMeter::default(),
     }));
-    let returned = emit
-        .commit(NonEmpty {
-            first: Forensic::Error {
-                text: "first".into(),
-            }
-            .into(),
-            rest: vec![
-                Forensic::Error {
-                    text: "second".into(),
-                }
-                .into(),
-                Forensic::Error {
-                    text: "third".into(),
-                }
-                .into(),
-            ],
-        })
-        .unwrap();
     assert!(matches!(rx.try_recv().unwrap(), Signal::Synced { agent, through: 0 } if agent == id));
-    let Signal::Commit(source, published) = rx.try_recv().unwrap() else {
-        panic!("one whole commit is published")
+
+    let started = opening(&dir, id);
+    let post = Post {
+        voice: Some(Voice::Human),
+        text: "initial task".into(),
+        from: None,
+        preface: None,
     };
-    assert_eq!(source, id);
-    let loci = |commit: &Commit| {
-        commit
-            .records()
-            .iter()
-            .map(|rec| rec.locus().clone())
-            .collect::<Vec<_>>()
+    let selected = Selected::for_test("new-model");
+    let changed = Control::ModelChanged {
+        selected: selected.clone(),
     };
-    assert_eq!(loci(&published), loci(&returned));
-    assert_eq!(published.records().iter().count(), 3);
+    let answer = Display::Answer {
+        text: "display tail".into(),
+    };
+    let (mut live, head) = emit
+        .begin(
+            started.clone(),
+            vec![Control::Posted(post.clone())],
+            Vec::new(),
+        )
+        .unwrap();
+    assert_eq!(live.0.post(PostId::of(&head)), Some(&post));
+    let opening = read_commits(&emit, None);
+    assert_eq!(opening.len(), 1);
+    assert_eq!(replay(&opening), live);
+
+    let next = emit
+        .commit_to(
+            borrowed(&mut live),
+            NonEmpty {
+                first: scheduled(),
+                rest: vec![changed.clone()],
+            },
+            vec![answer.clone().into()],
+        )
+        .unwrap();
+    assert_eq!(live.1.booked("check"), Some(next.number()));
+    assert_eq!(live.2.selected(), &selected);
+    let recorded = read_commits(&emit, None);
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(replay(&recorded), live);
+
+    let expected = [
+        vec![
+            Record::Control(Control::SessionStarted(started)),
+            Record::Control(Control::Posted(post)),
+        ],
+        vec![
+            Record::Control(scheduled()),
+            Record::Control(changed),
+            answer.into(),
+        ],
+    ];
+    for ((returned, disk), expected) in [head, next].iter().zip(&recorded).zip(expected) {
+        let Signal::Commit(source, published) = rx.try_recv().unwrap() else {
+            panic!("one whole commit is published")
+        };
+        assert_eq!(source, id);
+        for commit in [returned, &published, disk] {
+            let records = commit
+                .records()
+                .iter()
+                .map(Recorded::value)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                serde_json::to_value(records).unwrap(),
+                serde_json::to_value(&expected).unwrap()
+            );
+            for (record, written) in commit.records().iter().zip(returned.records()) {
+                assert_eq!(record.locus(), written.locus());
+                assert_eq!(record.at_unix_ms(), returned.at_unix_ms());
+            }
+        }
+    }
     assert!(matches!(
         rx.try_recv(),
         Err(std::sync::mpsc::TryRecvError::Empty)
     ));
+    assert_eq!(emit.sync_count(), 0);
+}
+
+#[test]
+fn a_control_in_either_tail_panics_before_appending() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let dir = OwnDir::for_test("control-in-tail").unwrap();
+    let emit = Emitter::create(&dir).unwrap();
+    let started = opening(&dir, AgentId::new(7));
+    let tail = || {
+        vec![Record::Control(Control::ModelChanged {
+            selected: Selected::for_test("other"),
+        })]
+    };
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| emit.begin(
+            started.clone(),
+            Vec::new(),
+            tail()
+        )))
+        .is_err()
+    );
+    assert!(read_commits(&emit, None).is_empty());
+    assert_eq!(dir.read(RECORD).unwrap(), [] as [u8; 0]);
+
+    let (mut live, head) = emit.begin(started, Vec::new(), Vec::new()).unwrap();
+    let before = dir.read(RECORD).unwrap();
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| emit.commit_to(
+            borrowed(&mut live),
+            NonEmpty::one(scheduled()),
+            tail()
+        )))
+        .is_err()
+    );
+    assert_eq!(dir.read(RECORD).unwrap(), before);
+    assert!(read_commits(&emit, Some(Cursor::start().past(&head))).is_empty());
+    assert_eq!(live, replay(&[head]));
+    emit.check_available().unwrap();
+}
+
+#[test]
+fn booking_identity_survives_rearms_and_replacements_but_not_removal() {
+    let dir = OwnDir::for_test("booking-fold").unwrap();
+    let emit = Emitter::create(&dir).unwrap();
+    let (mut live, _) = emit
+        .begin(opening(&dir, AgentId::new(7)), Vec::new(), Vec::new())
+        .unwrap();
+    let agent = Schedule {
+        prompt: "check the build".into(),
+        trigger: "daily".into(),
+        cron: Some("0 0 * * *".into()),
+        next_unix_ms: 100,
+        fires: 0,
+        origin: ScheduleOrigin::Agent,
+    };
+    let rearmed = Schedule {
+        next_unix_ms: 200,
+        fires: 1,
+        ..agent.clone()
+    };
+    let reset = Schedule {
+        trigger: "at reset".into(),
+        cron: None,
+        next_unix_ms: 300,
+        origin: ScheduleOrigin::ProviderReset,
+        ..agent.clone()
+    };
+    let replacement = Schedule {
+        next_unix_ms: 400,
+        ..reset.clone()
+    };
+    for (schedule, booked) in [
+        (Some(&agent), Some(2)),
+        (Some(&rearmed), Some(2)),
+        (None, None),
+        (Some(&reset), Some(5)),
+        (Some(&replacement), Some(5)),
+    ] {
+        let line = match schedule {
+            Some(schedule) => Control::Scheduled {
+                label: "check".into(),
+                schedule: schedule.clone(),
+            },
+            None => Control::Unscheduled {
+                label: "check".into(),
+            },
+        };
+        let commit = emit
+            .commit_to(borrowed(&mut live), NonEmpty::one(line), Vec::new())
+            .unwrap();
+        let prefix = read_commits(&emit, None);
+        assert_eq!(prefix.len() as u64, commit.number());
+        assert!(prefix.last().unwrap().records().rest.is_empty());
+        assert_eq!(live.1.booked("check"), booked);
+        assert_eq!(live.1.get("check"), schedule);
+        assert_eq!(replay(&prefix), live);
+    }
+
+    let prefix = read_commits(&emit, None);
+    for (label, schedule, diagnosis) in [
+        ("check", agent, "cannot change origin"),
+        ("fresh", rearmed, "must start with zero fires"),
+    ] {
+        let invalid = Commit::placeholder(
+            prefix.last().unwrap().number() + 1,
+            NonEmpty::one(Record::Control(Control::Scheduled {
+                label: label.into(),
+                schedule,
+            })),
+        );
+        let refusal = borrowed(&mut live)
+            .step(&invalid.records().first)
+            .unwrap_err();
+        assert!(matches!(refusal, Refusal::Foreign { reason, .. } if reason.contains(diagnosis)));
+        assert_eq!(replay(&prefix), live);
+    }
 }
 
 #[test]
@@ -145,7 +349,9 @@ fn a_failed_writer_preserves_its_commits_until_explicit_resume() {
             matches!(rx.try_recv().unwrap(), Signal::Synced { agent, through: 0 } if agent == id)
         );
         emit.check_available().unwrap();
-        let head = head(&emit, &dir, id);
+        let (mut live, head) = emit
+            .begin(opening(&dir, id), Vec::new(), Vec::new())
+            .unwrap();
         let retained = first
             .commit(NonEmpty::one(
                 Display::Answer {
@@ -163,9 +369,24 @@ fn a_failed_writer_preserves_its_commits_until_explicit_resume() {
 
         second.fail_after(allowed);
         let error = second
-            .emit(Display::Answer {
-                text: "x".repeat(64 * 1024),
-            })
+            .commit_to(
+                borrowed(&mut live),
+                NonEmpty {
+                    first: Control::JobOpened,
+                    rest: vec![
+                        scheduled(),
+                        Control::ModelChanged {
+                            selected: Selected::for_test("uncommitted"),
+                        },
+                    ],
+                },
+                vec![
+                    Display::Answer {
+                        text: "x".repeat(64 * 1024),
+                    }
+                    .into(),
+                ],
+            )
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::StorageFull);
         let detail = error.to_string();
@@ -198,6 +419,11 @@ fn a_failed_writer_preserves_its_commits_until_explicit_resume() {
         assert_eq!(from, Cursor::start());
         let records = records.collect::<io::Result<Vec<_>>>().unwrap();
         assert_eq!(records.len(), 2);
+        assert_eq!(
+            replay(&records),
+            live,
+            "a failed mixed append steps no fold"
+        );
         for (record, expected) in records.iter().zip([
             head.records().first.locus(),
             retained.records().first.locus(),

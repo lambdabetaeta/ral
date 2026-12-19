@@ -288,8 +288,10 @@ function syncConfirmedChoice({ account, model, effort }) {
 /** @param {import("./bindings/ConversationUpdate.ts").ConversationUpdate} update */
 function heardEnding(update) {
   if (update.type === "ended") ending = null;
-  else if (update.type === "event" && update.event.type === "failure") {
-    addSystemMessage(`While the previous conversation ended: ${update.event.message}`);
+  else if (update.type === "events") {
+    for (const event of update.events) {
+      if (event.type === "failure") addSystemMessage(`While the previous conversation ended: ${event.message}`);
+    }
   }
 }
 
@@ -303,9 +305,11 @@ onConversationEvent(({ attempt, update }) => {
     case "model_changed":
       syncConfirmedChoice(update.opening);
       break;
-    case "event":
-      if (update.event.type === "rewound") rewound(update.event.turn);
-      else onDesktopEvent(update.event);
+    case "events":
+      for (const event of update.events) {
+        if (event.type === "rewound") rewound(event.turn);
+        else onDesktopEvent(event);
+      }
       break;
     case "job_began":
       if (transition({ attempt, type: "job_began", job: update.job })) setStatus("Working…");

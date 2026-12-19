@@ -16,7 +16,7 @@ fn last(journal: &Recorder) -> u64 {
 fn post_command_recall_and_stop_return_only_after_sync_outside_the_cell() {
     let dir = OwnDir::for_test("mailbox-sync-boundaries").unwrap();
     let journal = Recorder::create(&dir).unwrap();
-    let mailbox = recorded_mailbox(Admission::Free, journal.clone());
+    let mut mailbox = recorded_mailbox(Admission::Free, journal.clone());
     let address = mailbox.address();
     let observing = address.clone();
     journal.before_sync(move || {
@@ -49,10 +49,10 @@ fn post_command_recall_and_stop_return_only_after_sync_outside_the_cell() {
     assert_eq!(address.recall().unwrap(), ["first"]);
     journal.assert_synced_through(last(&journal));
     assert!(matches!(
-        mailbox.next(QUIET),
-        Next::Command(Command::Read(Read::Resources))
+        next_command(&mut mailbox),
+        Command::Read(Read::Resources)
     ));
-    let _exchange = start(&mailbox);
+    let _exchange = start(&mut mailbox);
     address.steer("withdraw".into(), None).unwrap();
     let observing = address.clone();
     journal.before_sync(move || {
@@ -101,8 +101,8 @@ fn recall_and_stop_do_not_swallow_failed_withdrawal_or_sync() {
     for stop in [false, true] {
         let dir = OwnDir::for_test("withdraw-unsynced").unwrap();
         let journal = Recorder::create(&dir).unwrap();
-        let mailbox = recorded_mailbox(Admission::Free, journal.clone());
-        let exchange = start(&mailbox);
+        let mut mailbox = recorded_mailbox(Admission::Free, journal.clone());
+        let exchange = start(&mut mailbox);
         let address = mailbox.address();
         address.steer("queued".into(), None).unwrap();
         journal.before_sync(|| Err(std::io::Error::other("withdraw sync failed")));
@@ -128,7 +128,7 @@ fn report_syncs_its_status_before_parent_delivery_and_parent_sync() {
     let parent_dir = OwnDir::for_test("report-parent-sync").unwrap();
     let helper_dir = OwnDir::for_test("report-helper-sync").unwrap();
     let parent_journal = Recorder::create(&parent_dir).unwrap();
-    let parent = recorded_mailbox(Admission::Free, parent_journal.clone());
+    let mut parent = recorded_mailbox(Admission::Free, parent_journal.clone());
     let helper_journal = Recorder::create(&helper_dir).unwrap();
     let helper = configured_mailbox(
         Admission::Parent { idle: WAIT },
@@ -151,7 +151,7 @@ fn report_syncs_its_status_before_parent_delivery_and_parent_sync() {
     helper_journal.assert_synced_through(status_commit);
     parent_journal.assert_synced_through(last(&parent_journal));
     assert!(matches!(
-        take(&parent).0,
+        take(&mut parent).0,
         Input::Child {
             status: ChildStatus::Replied(_),
             ..
@@ -162,9 +162,9 @@ fn report_syncs_its_status_before_parent_delivery_and_parent_sync() {
 #[test]
 fn failed_status_sync_uses_precommit_debt_and_sends_only_one_failed_fallback() {
     let dir = OwnDir::for_test("report-status-unsynced").unwrap();
-    let parent = mailbox(Admission::Free);
+    let mut parent = mailbox(Admission::Free);
     let journal = Recorder::create(&dir).unwrap();
-    let helper = configured_mailbox(
+    let mut helper = configured_mailbox(
         Admission::Parent { idle: WAIT },
         journal.clone(),
         parent.home().child(),
@@ -172,7 +172,7 @@ fn failed_status_sync_uses_precommit_debt_and_sends_only_one_failed_fallback() {
         true,
     );
     helper.address().post(task("owed")).unwrap();
-    let (input, _exchange) = take(&helper);
+    let (input, _exchange) = take(&mut helper);
     assert!(matches!(input, Input::Task(message) if message.text == "owed"));
     assert!(helper.address().status().unwrap().owes);
     journal.before_sync(|| Err(std::io::Error::other("status sync failed")));
@@ -194,7 +194,7 @@ fn failed_status_sync_uses_precommit_debt_and_sends_only_one_failed_fallback() {
     );
     assert_eq!(parent.address().queued_posts().len(), 1);
     assert!(
-        matches!(take(&parent).0, Input::Child { status: ChildStatus::Failed(reason), .. } if matches!(reason, crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(crate::failure::RecordingFailure::Recording { stage, .. })) if stage == crate::failure::RecordingStage::Sync))
+        matches!(take(&mut parent).0, Input::Child { status: ChildStatus::Failed(reason), .. } if matches!(reason, crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(crate::failure::RecordingFailure::Recording { stage, .. })) if stage == crate::failure::RecordingStage::Sync))
     );
 }
 

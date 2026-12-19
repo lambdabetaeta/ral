@@ -349,7 +349,7 @@ fn a_helper_without_a_reply_reports_failure_before_the_parent_settles() {
     let mut child = testkit::marshalled_child(&root, "flaky", "`inherit");
     set_provider(&mut child, scripted("test-model", no_reply_script()));
     let (emit, _unused_feed) = crate::bus::dummy_emitter();
-    testkit::take_task(&child.handle(), &child.mailbox);
+    testkit::take_task(&child.handle(), &mut child.mailbox);
     let helper = testkit::launch_child(&mut root, child, None, &emit);
     let host = testkit::host(root);
     let root_handle = host
@@ -396,7 +396,7 @@ fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
     let mut child = testkit::marshalled_child(&root, "helper", "`inherit");
     set_provider(&mut child, scripted("test-model", reply_script("42")));
     let (emit, _unused_feed) = crate::bus::dummy_emitter();
-    testkit::take_task(&child.handle(), &child.mailbox);
+    testkit::take_task(&child.handle(), &mut child.mailbox);
     let helper = testkit::launch_child(&mut root, child, None, &emit);
     let host = testkit::host(root);
     let root_handle = host
@@ -572,7 +572,7 @@ fn a_reused_helper_keeps_its_thread_and_live_feed() {
         ),
     );
     let (emit, child_feed) = crate::bus::dummy_emitter();
-    testkit::take_task(&child.handle(), &child.mailbox);
+    testkit::take_task(&child.handle(), &mut child.mailbox);
     let helper = testkit::launch_child(&mut root, child, None, &emit);
     let host = testkit::host(root);
     let root_handle = host

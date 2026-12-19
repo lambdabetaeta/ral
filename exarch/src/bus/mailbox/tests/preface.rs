@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn a_preface_heads_a_run_of_its_own_and_no_human_projection_shows_it() {
-    let mailbox = mailbox(Admission::Free);
+    let mut mailbox = mailbox(Admission::Free);
     let address = mailbox.address();
     address.steer("first".into(), None).unwrap();
     address
@@ -12,11 +12,11 @@ fn a_preface_heads_a_run_of_its_own_and_no_human_projection_shows_it() {
     assert_eq!(address.queued(), ["first", "second\nthird"]);
     assert_eq!(depth(&mailbox, Source::User), 2);
     assert!(matches!(
-        take(&mailbox).0,
+        take(&mut mailbox).0,
         Input::Human { text, preface: None } if text == "first"
     ));
     assert!(matches!(
-        take(&mailbox).0,
+        take(&mut mailbox).0,
         Input::Human { text, preface: Some(preface) }
             if text == "second\nthird" && preface == "the folders changed"
     ));
@@ -24,17 +24,17 @@ fn a_preface_heads_a_run_of_its_own_and_no_human_projection_shows_it() {
 
 #[test]
 fn drain_never_coalesces_across_a_preface() {
-    let mailbox = mailbox(Admission::Free);
-    let _exchange = start(&mailbox);
+    let mut mailbox = mailbox(Admission::Free);
+    let _exchange = start(&mut mailbox);
     let address = mailbox.address();
     address.steer("a".into(), None).unwrap();
     address.steer("b".into(), Some("p".into())).unwrap();
     address.steer("c".into(), None).unwrap();
     assert!(matches!(
-        mailbox.drain().as_slice(),
+        drain(&mut mailbox).as_slice(),
         [
-            Drained::Input(Input::Human { text: a, preface: None }),
-            Drained::Input(Input::Human { text: bc, preface: Some(p) }),
+            Taken::Input(Input::Human { text: a, preface: None }),
+            Taken::Input(Input::Human { text: bc, preface: Some(p) }),
         ] if a == "a" && bc == "b\nc" && p == "p"
     ));
 }

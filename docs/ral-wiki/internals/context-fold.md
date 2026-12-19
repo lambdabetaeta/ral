@@ -1,5 +1,5 @@
 ---
-verified_at_commit: dbb9e994d13b56b9476a77a1a14a493f7db25245
+verified_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
 verified_at_date: 2026-12-19
 anchors: [Context::step, transition, Context::pending_calls, Context::in_flight, read_seeds, Context::resolve_cut, Context::plan_forced_eviction, Table::evict, Table::withdraw, Table::frontier, render_eviction, forced_eviction_due]
 ---
@@ -20,11 +20,11 @@ anchors: [Context::step, transition, Context::pending_calls, Context::in_flight,
 
 ## 2. One step judges, then applies
 
-- `Context::step` judges a record before applying it. One partial `transition` both admits a transcript record and supplies its next sequencing state, live and on replay.
+- `Context::step` judges a record before applying it. One partial `transition` both admits a transcript record and supplies its next sequencing state, live and on replay. For a mixed line, the owner checks admissibility before the cell transaction and advances the context only over the returned commit, after unlocking.
 - An assistant message supplies distinct, nonempty call ids in order. The state holds the unanswered suffix and at most one dispatch locus. Only the front call can dispatch or receive a result; a result pops it and clears the dispatch. The last result unblocks the next turn ([[invariants/an-exchange-ends-ready|an-exchange-ends-ready]]).
 - The judge refuses a record the sequencing automaton does not admit, a prompt, import or assistant message under an id the log has passed, a steering line with no turn, a record extending a turn that has left, a `Rewound` anchor that is unknown, withdrawn or inside an eviction, and an `Evicted` that `resolve_cut` refuses.
 - A link is judged for its position and content ([[invariants/a-log-inherits-only-at-its-opening|a-log-inherits-only-at-its-opening]]): rows in id order, eviction ends among the rows, evictions laminar, every row's `Location` agreeing with them.
-- `step_live` refuses a link outright. `step_transcript`, the replay path, reads the parent's records before installing the link and mutates nothing if that read fails.
+- `step_live` refuses a link outright. `step_transcript`, used for the opening line and replay, reads the parent's records before installing the link and mutates nothing if that read fails.
 
 ## 3. The table
 
@@ -37,7 +37,7 @@ anchors: [Context::step, transition, Context::pending_calls, Context::in_flight,
 
 ## 4. The cut planner
 
-`Context::resolve_cut(span)` is the one statement of what a cut may take, used by the writer (`AgentLog::evict`) and the judge. The model's `exarch-context` `evict` runs inside its own tool batch, so `resolve_cut` is its only gate.
+`Context::resolve_cut(span)` is the one statement of what a cut may take, used in preparing the write and in judging its record. The model's `exarch-context` `evict` runs inside its own tool batch, so `resolve_cut` is its only gate.
 
 - Both ends are recorded and not withdrawn.
 - The unclosed turn is not within the span ([[invariants/no-edit-touches-the-unclosed-turn|no-edit-touches-the-unclosed-turn]]).

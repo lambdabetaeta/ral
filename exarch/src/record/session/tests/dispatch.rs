@@ -1,10 +1,11 @@
 use super::*;
 use crate::bus::{FleetSink, Signal, UsageMeter, channel};
-use crate::card::Change;
+use crate::card::{Card, Change, Effect, Landed, Mark};
 use crate::failure::{RecordingFailure, RecordingStage};
 use crate::record::{BlockKind, Blocks, Burst, View, replay};
 use genai::chat::ToolResponse;
-use ral_core::fact::WriteOutcome;
+use ral_core::data::datum::Datum as _;
+use ral_core::fact::{Observation, Observed, Read, WriteOutcome};
 use ral_core::process::SessionScope;
 use serde_json::to_value;
 
@@ -89,16 +90,33 @@ fn begin(log: &mut AgentLog, id: &str) -> BlockId {
     BlockId::new(line.records().rest[0].locus().seq())
 }
 
+fn read(path: &str, deferred: bool) -> Display {
+    Display::Observation {
+        value: Observation {
+            site: ral_core::test_helper::site(),
+            start: 0,
+            end: 0,
+            principal: None,
+            what: Observed::Read(Read { path: path.into() }),
+        }
+        .encode(),
+        deferred,
+    }
+}
+
+fn change(path: &str, deferred: bool) -> Display {
+    Display::Change {
+        change: Change {
+            path: path.into(),
+            outcome: WriteOutcome::Committed,
+            diff: None,
+        },
+        deferred,
+    }
+}
+
 fn witness(log: &AgentLog, path: &str) -> Recorded<Record> {
-    log.record_emitter()
-        .emit(Display::Change {
-            change: Change {
-                path: path.into(),
-                outcome: WriteOutcome::Committed,
-                diff: None,
-            },
-        })
-        .unwrap()
+    log.record_emitter().emit(change(path, false)).unwrap()
 }
 
 fn result(id: &str, content: &str) -> ToolResult {
@@ -134,15 +152,17 @@ fn assert_answers_line<'a>(
     assert_line(line, &expected);
 }
 
-fn interrupted(stop: &str, write: Option<&str>) -> String {
+fn interrupted(stop: &str, witnesses: &[&str]) -> String {
     let header = format!(
         "[EXARCH // {stop} after this call was dispatched: it may have run in part, and processes it started may still be running."
     );
-    match write {
-        Some(path) => format!(
-            "{header} Witnessed before the stop:]\n- {path}: written\n[EXARCH // nothing else of this call was recorded.]"
-        ),
-        None => format!("{header}]\n[EXARCH // it recorded no effect before the stop.]"),
+    if witnesses.is_empty() {
+        format!("{header}]\n[EXARCH // it recorded no effect before the stop.]")
+    } else {
+        format!(
+            "{header} Witnessed before the stop:]\n- {}\n[EXARCH // nothing else of this call was recorded.]",
+            witnesses.join("\n- ")
+        )
     }
 }
 
@@ -189,8 +209,8 @@ enum Step {
 fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_record() {
     use Step::{CompleteA, Dispatch, TearCompletionA, WitnessA};
     const TEAR_AT: usize = 17;
-    let empty = interrupted("exarch stopped", None);
-    let observed = interrupted("exarch stopped", Some("a.txt"));
+    let empty = interrupted("exarch stopped", &[]);
+    let observed = interrupted("exarch stopped", &["a.txt: written"]);
     let unrun = UNRUN_TOOL_CALL;
     let cases: &[(&[Step], [&str; 3])] = &[
         (&[], [unrun, unrun, unrun]),
@@ -298,14 +318,51 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
     live.complete_tool_call(result("a", FIRST_RESULT), false)
         .unwrap();
     let b = begin(&mut live, "b");
-    let witness = witness(&live, "b.txt");
-    let (_, synced, _) = live.record_emitter().reader().since(None).unwrap();
-    assert!(witness.locus().seq().commit() > synced);
+    let emitter = live.record_emitter();
+    let syncs = emitter.sync_count();
+    drop(witness(&live, "b.txt"));
+    let seen = emitter.emit(read("seen.txt", false)).unwrap();
+    let worker = NonEmpty {
+        first: change("worker-a.txt", true).into(),
+        rest: vec![
+            change("worker-b.txt", true).into(),
+            read("later.txt", true).into(),
+            Display::Card {
+                card: Card(vec![Mark::heading("worker status")]),
+            }
+            .into(),
+            change("worker-c.txt", true).into(),
+        ],
+    };
+    drop(emitter.commit(worker.clone()).unwrap());
+    let (_, synced, lines) = emitter
+        .reader()
+        .since(Some(Cursor::before(seen.locus())))
+        .unwrap();
+    let lines = lines.collect::<io::Result<Vec<_>>>().unwrap();
+    let [foreground, background] = lines.as_slice() else {
+        panic!("the worker batch is one line after the foreground read");
+    };
+    assert_eq!(foreground.records().first.locus(), seen.locus());
+    assert_line(background, &worker.into_iter().collect::<Vec<_>>());
+    assert!(foreground.number() > synced && background.number() > synced);
+    drop(emitter.emit(read("seen.txt", false)).unwrap());
+    drop(emitter.emit(read("later.txt", false)).unwrap());
+    drop(witness(&live, "b-after.txt"));
+    assert_eq!(emitter.sync_count(), syncs);
+    drop(emitter);
     let path = record_path(&live);
     let cut = fs::read(&path).unwrap();
 
     live.quiesce(QuiesceReason::Aborted).unwrap();
-    let faulted = interrupted("the deliberation faulted", Some("b.txt"));
+    let witnesses = [
+        "b.txt: written",
+        "read seen.txt",
+        "read seen.txt",
+        "read later.txt",
+        "b-after.txt: written",
+    ];
+    let faulted = interrupted("the deliberation faulted", &witnesses);
     let live_answers = [FIRST_RESULT, &faulted, UNRUN_TOOL_CALL];
     assert_settled(&live, live_answers);
     let rows = live.context().transcript_index();
@@ -333,26 +390,66 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
                 _ => None,
             })
             .flat_map(Burst::calls)
-            .map(|call| (call.id(), call.intent(), call.verdict()))
+            .map(|call| {
+                let reads = call
+                    .effects()
+                    .iter()
+                    .map(|effect| {
+                        let Effect::Read(read) = effect else {
+                            panic!("unexpected call effect: {effect:?}")
+                        };
+                        read.path.as_str()
+                    })
+                    .collect::<Vec<_>>();
+                (call.id(), call.intent(), call.verdict(), reads)
+            })
             .collect::<Vec<_>>();
         assert_eq!(
             calls,
             [
-                (a, "run a", Some(Verdict::of(FIRST_RESULT, false))),
-                (b, "run b", Some(Verdict::of(interrupted, true))),
+                (a, "run a", Some(Verdict::of(FIRST_RESULT, false)), vec![]),
+                (
+                    b,
+                    "run b",
+                    Some(Verdict::of(interrupted, true)),
+                    vec!["seen.txt", "later.txt"]
+                ),
             ]
         );
-        let changes = blocks
+        let outside = blocks
             .blocks()
             .iter()
             .filter_map(|block| match block.kind() {
-                BlockKind::Changes { changes } => Some(changes),
+                BlockKind::Changes { changes, deferred } => Some((
+                    if *deferred {
+                        "worker changes"
+                    } else {
+                        "foreground changes"
+                    },
+                    changes
+                        .iter()
+                        .map(|change| change.path.as_str())
+                        .collect::<Vec<_>>(),
+                )),
+                BlockKind::Observation {
+                    landed: Landed::Effect(Effect::Read(read)),
+                } => Some(("worker read", vec![read.path.as_str()])),
+                BlockKind::Card { .. } => Some(("worker card", vec![])),
                 _ => None,
             })
-            .flatten()
-            .map(|change| change.path.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(changes, ["a.txt", "b.txt"]);
+        assert_eq!(
+            outside,
+            [
+                ("foreground changes", vec!["a.txt"]),
+                ("foreground changes", vec!["b.txt"]),
+                ("worker changes", vec!["worker-a.txt", "worker-b.txt"]),
+                ("worker read", vec!["later.txt"]),
+                ("worker card", vec![]),
+                ("worker changes", vec!["worker-c.txt"]),
+                ("foreground changes", vec!["b-after.txt"]),
+            ]
+        );
     };
     assert_display(&blocks, &faulted);
     drop(live);
@@ -385,7 +482,7 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
 
     fs::write(&path, cut).unwrap();
     let restarted = reopen(&sessions, 2);
-    let stopped = interrupted("exarch stopped", Some("b.txt"));
+    let stopped = interrupted("exarch stopped", &witnesses);
     assert_settled(&restarted, [FIRST_RESULT, &stopped, UNRUN_TOOL_CALL]);
     assert_display(&fold(&restarted), &stopped);
 }

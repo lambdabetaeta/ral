@@ -19,7 +19,7 @@ use crate::failure::{
     CronCause, CronFailure, CronField, CronFieldCause, DurationCause, DurationFailure,
     ScheduleFailure,
 };
-use crate::record::{Schedule, Unavailable};
+use crate::record::{Control, NonEmpty, Record, Schedule, ScheduleOrigin, Unavailable};
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
@@ -32,6 +32,8 @@ use std::time::Duration;
 /// stops while the machine sleeps, so after a wake a fire is late by at most
 /// this.
 const WALL_CHECK: Duration = Duration::from_mins(1);
+
+pub(crate) const RESUME_LABEL: &str = "provider-reset";
 
 const MONTHS: &[(&str, u8)] = &[
     ("jan", 1),
@@ -422,16 +424,6 @@ fn unix_ms(at: Timestamp) -> u64 {
     u64::try_from(at.as_millisecond()).unwrap_or_default()
 }
 
-/// What [`ScheduleRegistry::schedule`] answers: the label the caller named,
-/// and the delay to the first fire.
-///
-/// Model-facing, a schedule is known by its label and nothing else.
-#[derive(Debug)]
-pub struct ScheduleReceipt {
-    pub label: String,
-    pub next_in: Duration,
-}
-
 /// The owner's timers, one per booked label: a resource made from `Schedules`.
 pub struct ScheduleRegistry {
     next_id: u64,
@@ -459,53 +451,67 @@ impl ScheduleRegistry {
         }
     }
 
-    /// Commit the booking before arming its first occurrence.
+    /// Commit the booking before arming its timer. A provider reset can replace another.
     ///
     /// # Errors
-    /// No next occurrence, a booked label, or a recording failure.
+    /// No next occurrence, an incompatible live booking, or a recording failure.
     pub(crate) fn schedule(
         &mut self,
         txn: &mut Txn<'_>,
         trigger: Trigger,
         prompt: String,
         label: String,
-    ) -> Result<ScheduleReceipt, ScheduleFailure> {
-        let now = Timestamp::now();
+        origin: ScheduleOrigin,
+        tail: Vec<Record>,
+    ) -> Result<(), ScheduleFailure> {
+        let fires = match txn.schedules().get(&label) {
+            None => 0,
+            Some(current)
+                if current.origin == ScheduleOrigin::ProviderReset
+                    && origin == ScheduleOrigin::ProviderReset =>
+            {
+                current.fires
+            }
+            Some(_) => return Err(ScheduleFailure::DuplicateLiveLabel(label)),
+        };
         let next = trigger
-            .next_after(now)
+            .next_after(Timestamp::now())
             .ok_or_else(|| ScheduleFailure::NoFutureOccurrence(trigger.describe()))?;
+        let next_unix_ms = unix_ms(next);
         let schedule = Schedule {
             prompt,
             trigger: trigger.describe(),
             cron: trigger.cron().map(str::to_string),
-            next_unix_ms: unix_ms(next),
-            fires: 0,
+            next_unix_ms,
+            fires,
+            origin,
         };
-        if !txn
-            .schedule(label.clone(), schedule)
+        drop(
+            txn.commit(
+                NonEmpty::one(Control::Scheduled {
+                    label: label.clone(),
+                    schedule,
+                }),
+                tail,
+            )
             .map_err(|why| ScheduleFailure::Recording {
                 label: Some(label.clone()),
                 trigger: Some(trigger.describe()),
                 cause: why.failure(),
-            })?
-        {
-            return Err(ScheduleFailure::DuplicateLiveLabel(label));
-        }
+            })?,
+        );
         let id = ScheduleId::new(self.next_id);
         self.next_id += 1;
-        let deadline = Self::arm_deadline(txn.weak(), label.clone(), id, unix_ms(next));
+        let deadline = Self::arm_deadline(txn.weak(), label.clone(), id, next_unix_ms);
         drop(self.by_label.insert(
-            label.clone(),
+            label,
             Timer {
                 id,
                 trigger,
                 deadline,
             },
         ));
-        Ok(ScheduleReceipt {
-            label,
-            next_in: clock::until(next, now),
-        })
+        Ok(())
     }
 
     /// An absent label is a successful no-op; dropping its timer disarms it.
@@ -513,8 +519,17 @@ impl ScheduleRegistry {
         &mut self,
         txn: &mut Txn<'_>,
         label: &str,
+        tail: Vec<Record>,
     ) -> Result<bool, Unavailable> {
-        let removed = txn.unschedule(label)?;
+        let removed = txn.schedules().get(label).is_some();
+        if removed {
+            drop(txn.commit(
+                NonEmpty::one(Control::Unscheduled {
+                    label: label.to_string(),
+                }),
+                tail,
+            )?);
+        }
         drop(self.by_label.remove(label));
         Ok(removed)
     }
@@ -543,7 +558,7 @@ impl ScheduleRegistry {
                 "[scheduled '{label}' · {}] {}",
                 schedule.trigger, schedule.prompt
             );
-            txn.fire(&label, id, next, text)?;
+            txn.fire(&label, next, text)?;
             if let Some(next) = next {
                 timer.deadline = Self::arm_deadline(txn.weak(), label, id, next);
             } else {
@@ -587,12 +602,13 @@ impl ScheduleRegistry {
 mod tests {
     use super::*;
 
-    use crate::agent::testkit::{host, ral_call, scripted, set_provider, trunk};
-    use crate::bus::{AgentMailbox, Drained, Input, Next, Rest, Signal};
+    use crate::agent::testkit::{
+        host, ral_call, scripted, set_provider, take_job, take_task, trunk,
+    };
+    use crate::bus::{AgentMailbox, Input, Next, Rest, Signal, Then, Unit};
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{
-        AgentId, AgentLog, AgentState, ChildStatus, Control, Forensic, JobId, Record, Transcript,
-        Transient, Voice,
+        AgentId, AgentLog, AgentState, ChildStatus, Forensic, JobId, Transcript, Transient, Voice,
     };
     use jiff::civil::date;
     use ral_core::process::{CancelCause, SessionScope};
@@ -623,9 +639,18 @@ mod tests {
         trigger: Trigger,
         prompt: &str,
         label: &str,
-    ) -> Result<ScheduleReceipt, ScheduleFailure> {
+    ) -> Result<(), ScheduleFailure> {
         mailbox
-            .transact(|txn| registry.schedule(txn, trigger, prompt.into(), label.into()))
+            .transact(|txn| {
+                registry.schedule(
+                    txn,
+                    trigger,
+                    prompt.into(),
+                    label.into(),
+                    ScheduleOrigin::Agent,
+                    Vec::new(),
+                )
+            })
             .unwrap()
     }
 
@@ -643,7 +668,7 @@ mod tests {
 
     fn remove(registry: &mut ScheduleRegistry, mailbox: &AgentMailbox, label: &str) -> bool {
         mailbox
-            .transact(|txn| registry.unschedule(txn, label))
+            .transact(|txn| registry.unschedule(txn, label, Vec::new()))
             .unwrap()
             .unwrap()
     }
@@ -653,6 +678,26 @@ mod tests {
             .transact(|txn| registry.fire(txn, now))
             .unwrap()
             .unwrap();
+    }
+
+    fn take_only_input(mailbox: &mut AgentMailbox) -> Input {
+        let mut hand = mailbox.drain();
+        let (
+            _,
+            Unit::Input(NonEmpty {
+                first: (_, input),
+                rest,
+            }),
+        ) = hand
+            .take(Then::Nothing, Vec::new())
+            .unwrap()
+            .expect("one queued input")
+        else {
+            panic!("expected an input unit");
+        };
+        assert!(rest.is_empty(), "expected an input, not a human run");
+        assert!(hand.front().is_none(), "expected no further items");
+        input
     }
 
     fn sched(expr: &str) -> CronSchedule {
@@ -835,7 +880,7 @@ mod tests {
     #[test]
     fn after_fires_once_then_is_removed() {
         let mut reg = ScheduleRegistry::new();
-        let (mailbox, _log) = mailbox();
+        let (mut mailbox, _log) = mailbox();
         book(
             &mut reg,
             &mailbox,
@@ -846,8 +891,7 @@ mod tests {
         .unwrap();
         assert!(matches!(mailbox.next(QUIET), Next::Rung));
         fire(&mut reg, &mailbox, Timestamp::now());
-        let fired = mailbox.drain();
-        let [Drained::Input(Input::Wakeup { text, .. })] = fired.as_slice() else {
+        let Input::Wakeup { text, .. } = take_only_input(&mut mailbox) else {
             panic!("exactly one tagged wakeup must be delivered");
         };
         assert!(text.contains("ping"), "delivered the prompt: {text}");
@@ -859,14 +903,14 @@ mod tests {
     #[test]
     fn a_fire_before_its_instant_rearms_and_posts_nothing() {
         let mut reg = ScheduleRegistry::new();
-        let (mailbox, _log) = mailbox();
+        let (mut mailbox, _log) = mailbox();
         let at = Timestamp::now()
             .checked_add(Duration::from_hours(1))
             .unwrap();
         book(&mut reg, &mailbox, Trigger::At(at), "later", "later").unwrap();
         reg.ring("later", &mailbox.address());
         fire(&mut reg, &mailbox, Timestamp::now());
-        assert!(mailbox.drain().is_empty());
+        assert!(mailbox.drain().front().is_none());
         let live = listed(&mailbox);
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].fires, 0);
@@ -893,6 +937,14 @@ mod tests {
 
     const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
     const QUIET: Rest = Rest { pending: false };
+
+    fn open_job(mailbox: &mut AgentMailbox) {
+        mailbox.address().steer("start".into(), None).unwrap();
+        assert!(matches!(
+            take_job(mailbox, QUIET),
+            Some((Input::Human { .. }, _))
+        ));
+    }
 
     #[derive(Clone, Copy)]
     enum Terminal {
@@ -937,14 +989,14 @@ mod tests {
     #[test]
     fn every_terminal_family_queues_its_wakeup_before_the_job_can_settle() {
         for family in [Terminal::After, Terminal::At, Terminal::ExhaustedCron] {
-            let (mut registry, mailbox, _log, now) = terminal(family);
-            assert!(mailbox.begin());
+            let (mut registry, mut mailbox, _log, now) = terminal(family);
+            open_job(&mut mailbox);
             registry.ring("last", &mailbox.address());
             assert!(matches!(mailbox.next(QUIET), Next::Rung));
             fire(&mut registry, &mailbox, now);
-            assert!(matches!(mailbox.next(QUIET), Next::Take {
-                input: Input::Wakeup { text, .. }, ..
-            } if text.contains("last wakeup")));
+            assert!(matches!(take_job(&mut mailbox, QUIET),
+                Some((Input::Wakeup { text, .. }, _)) if text.contains("last wakeup")
+            ));
             assert!(registry.by_label.is_empty());
             assert!(matches!(mailbox.next(QUIET), Next::Settled { .. }));
         }
@@ -952,7 +1004,7 @@ mod tests {
 
     #[test]
     fn clear_before_answering_a_ring_suppresses_the_old_id_and_keeps_the_new_one() {
-        let (mut registry, mailbox, _log, now) = terminal(Terminal::After);
+        let (mut registry, mut mailbox, _log, now) = terminal(Terminal::After);
         registry.ring("last", &mailbox.address());
         #[allow(
             clippy::redundant_closure_for_method_calls,
@@ -969,7 +1021,7 @@ mod tests {
         )
         .unwrap();
         fire(&mut registry, &mailbox, now);
-        assert!(mailbox.drain().is_empty());
+        assert!(mailbox.drain().front().is_none());
         assert_eq!(registry.by_label.len(), 1);
         assert_eq!(registry.by_label["last"].id, ScheduleId::new(1));
         assert_eq!(listed(&mailbox).len(), 1);
@@ -977,61 +1029,64 @@ mod tests {
 
     #[test]
     fn unschedule_before_answering_a_ring_suppresses_publication() {
-        let (mut registry, mailbox, _log, now) = terminal(Terminal::After);
+        let (mut registry, mut mailbox, _log, now) = terminal(Terminal::After);
         registry.ring("last", &mailbox.address());
         assert!(remove(&mut registry, &mailbox, "last"));
         fire(&mut registry, &mailbox, now);
-        assert!(mailbox.drain().is_empty());
+        assert!(mailbox.drain().front().is_none());
         assert!(registry.by_label.is_empty());
     }
 
     #[test]
     fn unschedule_after_publication_does_not_recall_the_queued_wakeup() {
-        let (mut registry, mailbox, _log, now) = terminal(Terminal::After);
+        let (mut registry, mut mailbox, _log, now) = terminal(Terminal::After);
         registry.ring("last", &mailbox.address());
         fire(&mut registry, &mailbox, now);
         assert!(!remove(&mut registry, &mailbox, "last"));
-        assert!(matches!(mailbox.drain().as_slice(),
-            [Drained::Input(Input::Wakeup { text, .. })] if text.contains("last wakeup")
+        assert!(matches!(take_only_input(&mut mailbox),
+            Input::Wakeup { text, .. } if text.contains("last wakeup")
         ));
     }
 
     #[test]
     fn a_terminal_overlap_retires_without_posting_a_second_wakeup() {
         for family in [Terminal::After, Terminal::At, Terminal::ExhaustedCron] {
-            let (mut registry, mailbox, _log, now) = terminal(family);
+            let (mut registry, mut mailbox, _log, now) = terminal(family);
+            let booking = mailbox
+                .transact(|txn| txn.schedules().booked("last").unwrap())
+                .unwrap();
             mailbox
                 .address()
                 .post(Input::Wakeup {
-                    id: ScheduleId::new(0),
+                    booking,
                     text: "already queued".into(),
                 })
                 .unwrap();
             registry.ring("last", &mailbox.address());
             fire(&mut registry, &mailbox, now);
             assert!(registry.by_label.is_empty());
-            assert!(matches!(mailbox.drain().as_slice(),
-                [Drained::Input(Input::Wakeup { text, .. })] if text == "already queued"
+            assert!(matches!(take_only_input(&mut mailbox),
+                Input::Wakeup { text, .. } if text == "already queued"
             ));
         }
     }
 
     #[test]
     fn repeated_terminal_rings_publish_only_one_wakeup() {
-        let (mut registry, mailbox, _log, now) = terminal(Terminal::After);
+        let (mut registry, mut mailbox, _log, now) = terminal(Terminal::After);
         registry.ring("last", &mailbox.address());
         registry.ring("last", &mailbox.address());
         fire(&mut registry, &mailbox, now);
         assert!(registry.by_label.is_empty());
         assert!(matches!(
-            mailbox.drain().as_slice(),
-            [Drained::Input(Input::Wakeup { .. })]
+            take_only_input(&mut mailbox),
+            Input::Wakeup { .. }
         ));
     }
 
     #[test]
     fn recurring_publication_stays_armed_and_skips_queued_overlap() {
-        let (mut registry, mailbox, _log, _) = terminal(Terminal::ExhaustedCron);
+        let (mut registry, mut mailbox, _log, _) = terminal(Terminal::ExhaustedCron);
         let now = next_fire(&mailbox);
         registry.ring("last", &mailbox.address());
         fire(&mut registry, &mailbox, now);
@@ -1041,8 +1096,8 @@ mod tests {
         fire(&mut registry, &mailbox, next);
         assert_eq!(listed(&mailbox)[0].fires, 1);
         assert!(matches!(
-            mailbox.drain().as_slice(),
-            [Drained::Input(Input::Wakeup { .. })]
+            take_only_input(&mut mailbox),
+            Input::Wakeup { .. }
         ));
         assert!(!registry.by_label.is_empty());
         let next = next_fire(&mailbox);
@@ -1050,32 +1105,32 @@ mod tests {
         fire(&mut registry, &mailbox, next);
         assert_eq!(listed(&mailbox)[0].fires, 2);
         assert!(matches!(
-            mailbox.drain().as_slice(),
-            [Drained::Input(Input::Wakeup { .. })]
+            take_only_input(&mut mailbox),
+            Input::Wakeup { .. }
         ));
     }
 
     #[test]
     fn a_recurring_ring_for_an_ended_life_posts_nothing_and_the_owner_drops_its_timer() {
-        let (mut registry, mailbox, _log, now) = terminal(Terminal::ExhaustedCron);
+        let (mut registry, mut mailbox, _log, now) = terminal(Terminal::ExhaustedCron);
         mailbox.address().end(CancelCause::Cancelled);
         registry.ring("last", &mailbox.address());
         fire(&mut registry, &mailbox, now);
-        assert!(mailbox.drain().is_empty());
+        assert!(mailbox.drain().front().is_none());
         registry.clear();
         assert!(registry.by_label.is_empty());
     }
 
     #[test]
     fn a_scheduled_job_can_end_before_the_owner_answers_its_ring() {
-        let (mut registry, mailbox, _log, now) = terminal(Terminal::After);
-        assert!(mailbox.begin());
+        let (mut registry, mut mailbox, _log, now) = terminal(Terminal::After);
+        open_job(&mut mailbox);
         registry.ring("last", &mailbox.address());
         mailbox.address().end(CancelCause::Cancelled);
         assert!(matches!(mailbox.next(QUIET), Next::Ended));
         registry.clear();
         fire(&mut registry, &mailbox, now);
-        assert!(mailbox.drain().is_empty());
+        assert!(mailbox.drain().front().is_none());
         assert!(registry.by_label.is_empty());
     }
 
@@ -1145,6 +1200,8 @@ mod tests {
                         trigger,
                         "wake from rest".into(),
                         label.into(),
+                        ScheduleOrigin::Agent,
+                        Vec::new(),
                     )
                 })
                 .unwrap()
@@ -1238,6 +1295,8 @@ mod tests {
                         Trigger::After(Duration::from_hours(2)),
                         "never due".into(),
                         label.into(),
+                        ScheduleOrigin::Agent,
+                        Vec::new(),
                     )
                 })
                 .unwrap()
@@ -1319,6 +1378,8 @@ mod tests {
                     Trigger::After(Duration::from_hours(2)),
                     "stale wakeup".into(),
                     "old".into(),
+                    ScheduleOrigin::Agent,
+                    Vec::new(),
                 )
             })
             .unwrap()
@@ -1360,7 +1421,7 @@ mod tests {
 
     #[test]
     fn a_removed_then_readded_label_ignores_its_old_ring_without_a_commit() {
-        let (mut registry, mailbox, log, _) = terminal(Terminal::After);
+        let (mut registry, mut mailbox, log, _) = terminal(Terminal::After);
         registry.ring("last", &mailbox.address());
         assert!(remove(&mut registry, &mailbox, "last"));
         book(
@@ -1381,8 +1442,123 @@ mod tests {
         assert_eq!(listed(&mailbox)[0].fires, 0);
         registry.ring("last", &mailbox.address());
         fire(&mut registry, &mailbox, next_fire(&mailbox));
-        assert!(matches!(mailbox.drain().as_slice(),
-            [Drained::Input(Input::Wakeup { text, .. })] if text.contains("replacement")));
+        assert!(matches!(take_only_input(&mut mailbox),
+            Input::Wakeup { text, .. } if text.contains("replacement")
+        ));
+    }
+
+    #[test]
+    fn reset_overwrite_keeps_the_booking_not_its_timer_and_coalesces_a_due_wakeup() {
+        fn records(line: &crate::record::Commit) -> Vec<&Record> {
+            line.records()
+                .iter()
+                .map(crate::record::Recorded::value)
+                .collect()
+        }
+
+        let (mut mailbox, log) = mailbox();
+        let mut registry = ScheduleRegistry::new();
+        let address = mailbox.address();
+        let journal = log.record_emitter();
+        let book_reset = |registry: &mut ScheduleRegistry, trigger, prompt: &str| {
+            mailbox
+                .transact(|txn| {
+                    registry.schedule(
+                        txn,
+                        trigger,
+                        prompt.into(),
+                        RESUME_LABEL.into(),
+                        ScheduleOrigin::ProviderReset,
+                        Vec::new(),
+                    )
+                })
+                .unwrap()
+                .unwrap();
+        };
+        let current = || {
+            mailbox
+                .transact(|txn| {
+                    let schedules = txn.schedules();
+                    let schedule = schedules.get(RESUME_LABEL).unwrap();
+                    (
+                        schedules.booked(RESUME_LABEL).unwrap(),
+                        schedule.next_unix_ms,
+                        schedule.fires,
+                    )
+                })
+                .unwrap()
+        };
+        let now = Timestamp::now();
+        // A recurring fixture leaves the fired booking live for the overwrite.
+        let recurring = ["0 0 1 jan *", "0 0 1 jul *"]
+            .into_iter()
+            .map(|expr| Trigger::Cron {
+                schedule: sched(expr),
+                expr: expr.into(),
+            })
+            .max_by_key(|trigger| trigger.next_after(now))
+            .unwrap();
+        let syncs = journal.sync_count();
+        let before = commit_count(&log);
+        book_reset(&mut registry, recurring, "original reset");
+        let (booking, next, _) = current();
+        let old_timer = registry.by_label[RESUME_LABEL].id;
+        registry.ring(RESUME_LABEL, &address);
+        let due = Timestamp::from_millisecond(i64::try_from(next).unwrap()).unwrap();
+        fire(&mut registry, &mailbox, due);
+        let (rearmed, _, fires) = current();
+        assert_eq!((rearmed, fires), (booking, 1));
+        let [queued]: [_; 1] = address.queued_posts().try_into().unwrap();
+
+        let reset = now.checked_add(Duration::from_hours(2)).unwrap();
+        book_reset(&mut registry, Trigger::At(reset), "replacement reset");
+        assert_eq!(current(), (booking, unix_ms(reset), 1));
+        assert_ne!(registry.by_label[RESUME_LABEL].id, old_timer);
+        address.ring(RESUME_LABEL.into(), old_timer);
+        fire(&mut registry, &mailbox, reset);
+        assert_eq!(
+            commit_count(&log) - before,
+            3,
+            "the stale ring writes nothing"
+        );
+        assert_eq!(address.queued_posts(), [queued]);
+        assert_eq!(current().0, booking);
+
+        registry.ring(RESUME_LABEL, &address);
+        fire(&mut registry, &mailbox, reset);
+        assert!(registry.by_label.is_empty());
+        assert!(listed(&mailbox).is_empty());
+        assert_eq!(address.queued_posts(), [queued]);
+        let lines: Vec<_> = journal
+            .reader()
+            .since(None)
+            .unwrap()
+            .2
+            .map(Result::unwrap)
+            .skip(before)
+            .collect();
+        let [booked, fired, replaced, retired] = lines.as_slice() else {
+            panic!("expected only book, fire, overwrite and retire lines");
+        };
+        assert_eq!(booked.number(), booking);
+        assert!(
+            matches!(records(fired).as_slice(), [Record::Control(Control::Posted(post)),
+            Record::Control(Control::Scheduled { schedule, .. })]
+            if post.voice == Some(Voice::Wakeup) && schedule.fires == 1)
+        );
+        assert!(
+            matches!(records(replaced).as_slice(), [Record::Control(Control::Scheduled { label, schedule })]
+            if label == RESUME_LABEL && schedule.origin == ScheduleOrigin::ProviderReset && schedule.fires == 1)
+        );
+        assert!(
+            matches!(records(retired).as_slice(), [Record::Control(Control::Unscheduled { label })]
+            if label == RESUME_LABEL)
+        );
+        assert!(
+            matches!(take_only_input(&mut mailbox), Input::Wakeup { booking: received, text }
+            if received == booking && text.ends_with("original reset"))
+        );
+        assert_eq!(journal.sync_count(), syncs);
     }
 
     #[test]
@@ -1420,11 +1596,11 @@ mod tests {
     #[test]
     fn report_withdraws_a_queued_recurring_or_already_retired_one_shot_wakeup() {
         for family in [Terminal::After, Terminal::ExhaustedCron] {
-            let parent = trunk(false);
+            let mut parent = trunk(false);
             let mut helper = parent.fresh_child_named("scheduled-helper").unwrap();
             let handle = helper.handle();
-            crate::agent::testkit::take_task(&handle, &helper.mailbox);
-            let mailbox = &helper.mailbox;
+            let mailbox = &mut helper.mailbox;
+            take_task(&handle, mailbox);
             let body = &mut *helper.body;
             let log = &body.log;
             let registry = &mut body.schedules;
@@ -1451,11 +1627,11 @@ mod tests {
                 .report(ChildStatus::Replied(ral_core::data::FOValue::Unit))
                 .unwrap();
             assert!(matches!(
-                parent.mailbox.drain().as_slice(),
-                [Drained::Input(Input::Child {
+                take_only_input(&mut parent.mailbox),
+                Input::Child {
                     status: ChildStatus::Replied(ral_core::data::FOValue::Unit),
                     ..
-                })]
+                }
             ));
             assert_eq!(commit_count(log), before + 1);
             let (_, _, commits) = log.record_emitter().reader().since(None).unwrap();
@@ -1481,7 +1657,7 @@ mod tests {
                 Vec::<crate::record::PostId>::new()
             );
             registry.clear();
-            assert!(mailbox.begin());
+            open_job(mailbox);
             assert!(matches!(
                 mailbox.next(QUIET),
                 Next::Settled { stopped: false, .. }
@@ -1491,7 +1667,7 @@ mod tests {
 
     #[test]
     fn a_ring_blocked_by_the_cell_records_nothing_and_only_the_owner_fires() {
-        let (mut registry, mailbox, log, now) = terminal(Terminal::After);
+        let (mut registry, mut mailbox, log, now) = terminal(Terminal::After);
         let address = mailbox.address();
         let before = commit_count(&log);
         let (started, start) = std::sync::mpsc::channel();
@@ -1526,7 +1702,7 @@ mod tests {
 
     #[test]
     fn the_real_deadline_callback_only_rings_without_committing_or_posting() {
-        let (mailbox, log) = mailbox();
+        let (mut mailbox, log) = mailbox();
         let mut registry = ScheduleRegistry::new();
         book(
             &mut registry,
@@ -1540,8 +1716,8 @@ mod tests {
         let address = mailbox.address();
         let (done, finished) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let next = mailbox.next(QUIET);
-            done.send(matches!(next, Next::Rung)).unwrap();
+            let rung = matches!(mailbox.next(QUIET), Next::Rung);
+            done.send(rung).unwrap();
             mailbox
         });
         let rung = finished.recv_timeout(SYNC_TIMEOUT);
@@ -1607,6 +1783,8 @@ mod tests {
                     Trigger::After(Duration::MAX),
                     "never".into(),
                     "never".into(),
+                    ScheduleOrigin::Agent,
+                    Vec::new(),
                 )
             })
             .unwrap()

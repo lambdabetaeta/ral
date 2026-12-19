@@ -583,8 +583,8 @@ pub(crate) enum ConversationUpdate {
     ModelChanged {
         opening: Opening,
     },
-    Event {
-        event: DesktopEvent,
+    Events {
+        events: Vec<DesktopEvent>,
     },
     JobBegan {
         job: JobId,

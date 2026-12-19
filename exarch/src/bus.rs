@@ -31,7 +31,7 @@ pub(crate) use channel::MERGE_TEXT_CAP;
 pub(crate) use emitter::{FleetBus, UsageMeter};
 pub(crate) use lease::Lease;
 pub(crate) use mailbox::{
-    AgentAddress, AgentMailbox, Drained, Input, Next, RebindRequest, Rest, Status, Txn,
+    AgentAddress, AgentMailbox, Hand, Input, Next, RebindRequest, Rest, Status, Then, Txn, Unit,
     WeakAgentAddress,
 };
 #[cfg(test)]

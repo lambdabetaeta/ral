@@ -1,5 +1,5 @@
 use super::*;
-use crate::bus::{Drained, Input};
+use crate::bus::{Command, Input, Next, Rest, Rewrite, Then, Unit};
 use crate::record::{ChildStatus, Forensic, Record, Transcript};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::Transport as _;
@@ -68,11 +68,7 @@ fn clear_dismisses_and_joins_helpers_drops_reports_and_keeps_human_and_peer_inpu
     parent
         .mailbox
         .address()
-        .post(Input::Surface {
-            generation: parent.generation(),
-            values: vec![FOValue::Unit],
-        })
-        .unwrap();
+        .post_surface(parent.generation(), None, Vec::new());
     parent.clear().unwrap();
     assert!(!helper.is_live());
     assert_eq!(child_engine.session_ended().unwrap(), Some(143));
@@ -83,38 +79,148 @@ fn clear_dismisses_and_joins_helpers_drops_reports_and_keeps_human_and_peer_inpu
     assert!(!parent.rest().pending);
     assert!(parent.body.nursery.named("helper").is_none());
     assert!(parent.fleet.registry.name("helper").is_ok());
-    let inputs = parent.mailbox.drain();
-    assert!(
-        matches!(&inputs[..], [Drained::Input(Input::Human { text, .. }), Drained::Input(Input::Message(message))]
-        if text == "human before clear" && message.text == "peer before clear")
-    );
+    let mut hand = parent.mailbox.drain();
+    assert!(matches!(
+        hand.front(),
+        Some(Unit::Input(posts)) if matches!(&posts.first.1, Input::Human { text, .. }
+            if text == "human before clear")
+    ));
+    drop(hand.take(Then::Nothing, Vec::new()).unwrap().unwrap());
+    assert!(matches!(
+        hand.front(),
+        Some(Unit::Input(posts)) if matches!(&posts.first.1, Input::Message(message)
+            if message.text == "peer before clear")
+    ));
+    drop(hand.take(Then::Nothing, Vec::new()).unwrap().unwrap());
+    assert!(hand.front().is_none());
 }
 
 #[test]
-fn a_batch_from_the_old_generation_is_declined_but_the_new_sink_is_live() {
-    let mut agent = Agent::for_test("system").unwrap();
-    let old = crate::shell_eval::deferred_sink(&agent.mailbox.address(), agent.generation());
-    old.deliver(vec![FOValue::Unit]);
-    agent.seed("keep queued".into());
-    let outgoing = identity(&agent);
-    agent.clear().unwrap();
-    assert_eq!(outgoing.session_ended().unwrap(), Some(143));
-    assert_eq!(agent.generation(), 1);
-    assert_eq!(agent.handle().queued(), ["keep queued"]);
-    let queued = agent.mailbox.drain();
-    assert!(matches!(&queued[..], [Drained::Input(Input::Human { .. })]));
-    old.deliver(vec![FOValue::Unit]);
-    let Some(Drained::Input(input)) = agent.mailbox.drain().pop() else {
-        panic!("late old batch")
-    };
-    assert!(agent.admit(input).is_none());
-    assert!(agent.handle().status().unwrap().job.is_none());
-    let fresh = crate::shell_eval::deferred_sink(&agent.mailbox.address(), agent.generation());
-    fresh.deliver(vec![FOValue::Unit]);
-    let Some(Drained::Input(input)) = agent.mailbox.drain().pop() else {
-        panic!("new batch")
-    };
-    assert!(agent.admit(input).is_some());
+fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
+    use crate::bus::Signal;
+    use crate::card::testkit::card_value;
+    use crate::record::{Control, Display, PostId, Recorded};
+    use ral_core::carrier::Disconnect;
+
+    #[derive(Debug)]
+    enum Fence {
+        Clear,
+        Rebind,
+        Replace,
+    }
+
+    for fence in [Fence::Clear, Fence::Rebind, Fence::Replace] {
+        let mut agent = Agent::for_test("system").unwrap();
+        let address = agent.mailbox.address();
+        agent.seed("keep queued".into());
+        let human = address.queued_posts();
+        let old = crate::shell_eval::deferred_sink(&address, agent.generation());
+        let next = crate::shell_eval::deferred_sink(&address, agent.generation() + 1);
+        let (tx, rx) = crate::bus::channel();
+        agent.couple(&Emitter::new(tx, agent.id()));
+        assert!(matches!(rx.try_recv().unwrap(), Signal::Synced { .. }));
+        let recorder = agent.recorder();
+        let before = recorder.sync_count();
+
+        next.deliver(vec![card_value(vec![])]);
+        assert_eq!(
+            address.queued_posts(),
+            human,
+            "future generation is refused"
+        );
+        assert!(rx.try_recv().is_err());
+        old.deliver(vec![card_value(vec![])]);
+        let Signal::Commit(_, delivery) = rx.try_recv().unwrap() else {
+            panic!("a current worker delivers one line");
+        };
+        let line: Vec<_> = delivery.records().iter().map(Recorded::value).collect();
+        assert!(matches!(
+            line.as_slice(),
+            [
+                Record::Control(Control::Posted(_)),
+                Record::Display(Display::Card { .. }),
+            ]
+        ));
+        assert_eq!(recorder.sync_count(), before);
+        let posted = PostId::of(&delivery);
+        assert_eq!(address.queued_posts(), [human[0], posted]);
+
+        let during = address.clone();
+        let old_during = old.clone();
+        let human_during = human.clone();
+        recorder.before_sync(move || {
+            old_during.deliver(vec![card_value(vec![])]);
+            assert_eq!(
+                during.queued_posts(),
+                human_during,
+                "the fence already withdrew the old post"
+            );
+            next.deliver(vec![card_value(vec![])]);
+            Ok(())
+        });
+        match fence {
+            Fence::Clear => agent.clear().unwrap(),
+            Fence::Rebind => assert_eq!(
+                agent.rebind(
+                    GrantStack::default(),
+                    None,
+                    Some("rebound".into()),
+                    crate::host::RebindMode::DismissAll
+                ),
+                crate::host::RebindOutcome::Rebound
+            ),
+            Fence::Replace => {
+                let cause = Disconnect::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
+                agent.engine().transport().disconnect(cause.clone());
+                agent.replace_engine(cause).unwrap();
+            }
+        }
+        let Signal::Commit(_, cut) = rx.try_recv().unwrap() else {
+            panic!("{fence:?} commits its fence before syncing");
+        };
+        let line: Vec<_> = cut.records().iter().map(Recorded::value).collect();
+        let [Record::Control(Control::Withdrawn { posts }), transition] = line.as_slice() else {
+            panic!("{fence:?} withdraws the surface on its fence line: {line:?}");
+        };
+        assert!(posts.iter().copied().eq([posted]));
+        assert!(matches!(
+            (&fence, transition),
+            (Fence::Clear, Record::Transcript(Transcript::Cleared))
+                | (Fence::Rebind, Record::Transcript(Transcript::System { .. }))
+                | (
+                    Fence::Replace,
+                    Record::Forensic(Forensic::EngineReplacing { .. })
+                )
+        ));
+        assert_eq!(cut.number(), delivery.number() + 1);
+        let Signal::Commit(_, fresh) = rx.try_recv().unwrap() else {
+            panic!("the next generation can deliver as soon as the fence commits");
+        };
+        let line: Vec<_> = fresh.records().iter().map(Recorded::value).collect();
+        assert!(matches!(
+            line.as_slice(),
+            [
+                Record::Control(Control::Posted(_)),
+                Record::Display(Display::Card { .. }),
+            ]
+        ));
+        assert_eq!(fresh.number(), cut.number() + 1);
+        assert!(
+            matches!(rx.try_recv().unwrap(), Signal::Synced { through, .. } if through == cut.number())
+        );
+        assert_eq!(agent.generation(), 1);
+        old.deliver(vec![card_value(vec![])]);
+        assert_eq!(
+            address.queued_posts(),
+            [human[0], PostId::of(&fresh)],
+            "the fresh post survives the swap"
+        );
+        assert_eq!(recorder.sync_count(), before + 1);
+        assert!(
+            rx.try_recv().is_err(),
+            "a stale delivery appends and syncs nothing"
+        );
+    }
 }
 
 /// An agent holding everything a failed `/clear` must leave alone.
@@ -148,8 +254,8 @@ exarch-pins `set [key: "goal", body: `text [spans: [[text: "keep this pin"]]]]"#
     assert!(!result.failed, "{}", result.text);
     let entries = workers(&agent);
     assert_eq!(entries.len(), 1);
-    let child = agent.fresh_child_named("helper").unwrap();
-    take_task(&child.handle(), &child.mailbox);
+    let mut child = agent.fresh_child_named("helper").unwrap();
+    take_task(&child.handle(), &mut child.mailbox);
     let helper_engine = identity(&child);
     let helper = launch_child(&mut agent, child, None, &emit);
     crate::agent::testkit::schedule(
@@ -280,7 +386,7 @@ fn a_clear_whose_engine_will_not_boot_changes_nothing() {
 }
 
 #[test]
-fn a_clear_after_the_record_fails_keeps_state_but_ends_the_helper() {
+fn a_clear_after_the_record_fails_keeps_state_without_joining_the_helper() {
     let mut seeded = seeded(false);
     let recorder = seeded.agent.recorder();
     recorder.fail_after(1);
@@ -295,16 +401,7 @@ fn a_clear_after_the_record_fails_keeps_state_but_ends_the_helper() {
     assert_eq!(BOOTS.get(), seeded.boots);
     seeded.assert_state_kept();
     assert!(!seeded.helper.is_live());
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !seeded
-        .helper
-        .status()
-        .is_ok_and(|status| matches!(status.report, Some(ChildStatus::Failed(_))))
-    {
-        assert!(Instant::now() < deadline, "ended helper did not report");
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    assert!(!seeded.agent.rest().pending);
+    assert!(seeded.agent.body.nursery.named("helper").is_some());
 }
 
 #[test]
@@ -316,6 +413,10 @@ fn failed_clear_commit_keeps_the_outgoing_engine_and_ends_the_life() {
     .unwrap();
     let outgoing = identity(&agent);
     let boots = BOOTS.get();
+    let address = agent.mailbox.address();
+    address.post_surface(agent.generation(), None, Vec::new());
+    let queued = address.queued_posts();
+    assert_eq!(queued.len(), 1);
     agent.recorder().fail_after(1);
     assert!(agent.clear().is_err());
     assert_eq!(BOOTS.get(), boots + 1, "a prepared engine was booted");
@@ -328,10 +429,28 @@ fn failed_clear_commit_keeps_the_outgoing_engine_and_ends_the_life() {
     assert!(!agent.handle().is_live());
     assert!(Arc::ptr_eq(&outgoing, &identity(&agent)));
     assert_eq!(agent.generation(), 0);
+    assert_eq!(address.queued_posts(), queued);
     assert_eq!(outgoing.session_ended().unwrap(), None);
     assert_eq!(agent.teardown().failures, [] as [String; 0]);
     assert_eq!(outgoing.session_ended().unwrap(), Some(143));
     assert_eq!(agent.teardown().failures, [] as [String; 0]);
+}
+
+#[test]
+fn a_failed_clear_sync_advances_the_committed_cut_but_keeps_the_outgoing_engine() {
+    let mut seeded = seeded(false);
+    seeded
+        .agent
+        .recorder()
+        .before_sync(|| Err(io::Error::other("injected clear sync failure")));
+    let error = seeded.agent.clear().unwrap_err();
+    assert!(error.contains("injected clear sync failure"), "{error}");
+    assert_eq!(seeded.agent.generation(), 1);
+    assert!(seeded.agent.rendered_messages().is_empty());
+    assert!(Arc::ptr_eq(&seeded.outgoing, &identity(&seeded.agent)));
+    assert_eq!(seeded.outgoing.session_ended().unwrap(), None);
+    assert!(seeded.agent.body.nursery.named("helper").is_some());
+    assert!(!seeded.agent.handle().is_live());
 }
 
 #[test]
@@ -357,7 +476,7 @@ fn a_ring_answered_after_clear_posts_no_wakeup() {
     };
     let before = commits(&agent);
     agent.fire_schedules().unwrap();
-    assert!(agent.mailbox.drain().is_empty());
+    assert!(agent.mailbox.drain().front().is_none());
     assert_eq!(commits(&agent), before);
 }
 
@@ -420,11 +539,37 @@ fn rewind_validates_the_anchor_and_rearms_nudge_edges() {
     assert!(react(&mut agent).is_some());
     assert!(react(&mut agent).is_none());
     let (emit, rx) = crate::bus::dummy_emitter();
-    assert_eq!(
-        agent.rewind(9, &emit).unwrap_err(),
-        "turn 9 is not recorded: the latest is 6"
-    );
-    agent.rewind(3, &emit).unwrap();
+    agent.couple(&emit);
+    let rewind = |agent: &mut Agent, anchor| {
+        let handle = agent.handle();
+        handle
+            .command(Command::Rewrite(Rewrite::Rewind(anchor)))
+            .unwrap();
+        let recorder = agent.recorder();
+        let Next::Hand(mut hand) = agent.mailbox.next(Rest { pending: false }) else {
+            panic!("the owner takes the rewind command");
+        };
+        assert!(
+            crate::agent::command::take_command(
+                &mut hand,
+                &mut agent.body,
+                &agent.state,
+                &agent.fleet,
+                &handle,
+                &recorder,
+                &emit,
+            )
+            .unwrap()
+            .is_none()
+        );
+    };
+    rewind(&mut agent, 9);
+    assert!(crate::bus::drain_records(&rx).iter().any(|record| matches!(
+        record,
+        Record::Forensic(Forensic::Error { text }) if text.contains("turn 9 is not recorded: the latest is 6")
+    )));
+    assert!(react(&mut agent).is_none());
+    rewind(&mut agent, 3);
     assert_eq!(
         agent
             .body
@@ -579,11 +724,7 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
             handle
                 .0
                 .address
-                .post(Input::Surface {
-                    generation: old_generation,
-                    values: vec![FOValue::Unit],
-                })
-                .unwrap();
+                .post_surface(old_generation, None, Vec::new());
             assert!(handle.steer("during teardown".into(), None).is_ok());
             release_old.send(()).unwrap();
         });
@@ -603,13 +744,13 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
             .count(),
         1
     );
-    assert!(
-        session
-            .mailbox
-            .drain()
-            .into_iter()
-            .all(|drained| matches!(drained, Drained::Input(Input::Human { .. })))
-    );
+    let mut hand = session.mailbox.drain();
+    assert!(matches!(
+        hand.front(),
+        Some(Unit::Input(posts)) if posts.iter().all(|(_, input)| matches!(input, Input::Human { .. }))
+    ));
+    drop(hand.take(Then::Nothing, Vec::new()).unwrap().unwrap());
+    assert!(hand.front().is_none());
 }
 
 #[test]
@@ -674,23 +815,28 @@ fn clear_resets_pins_schedules_and_readings_without_resetting_the_address() {
 
 #[test]
 fn clear_in_one_root_leaves_another_roots_queued_report_alone() {
-    let parent = Agent::for_test("system").unwrap();
-    let helper = test_agent(
+    let mut parent = Agent::for_test("system").unwrap();
+    let mut helper = test_agent(
         &parent.fleet,
         TestAgentSpec::child("helper", &parent.handle(), parent.mailbox.home().child()),
     )
     .unwrap();
-    take_task(&helper, &helper.mailbox);
+    let helper_handle = (*helper).clone();
+    take_task(&helper_handle, &mut helper.mailbox);
     let mut branch =
         crate::agent::testkit::human_child(&parent, Memory::Amnemon, Some("branch".into()))
             .unwrap();
     branch.clear().unwrap();
     assert!(helper.is_live());
     helper.report(ChildStatus::Replied(FOValue::Unit)).unwrap();
-    let inputs = parent.mailbox.drain();
-    assert!(
-        matches!(&inputs[..], [Drained::Input(Input::Child { id, status: ChildStatus::Replied(FOValue::Unit), .. })] if *id == helper.id())
-    );
+    let mut hand = parent.mailbox.drain();
+    assert!(matches!(
+        hand.front(),
+        Some(Unit::Input(posts)) if matches!(&posts.first.1,
+            Input::Child { id, status: ChildStatus::Replied(FOValue::Unit), .. } if *id == helper.id())
+    ));
+    drop(hand.take(Then::Nothing, Vec::new()).unwrap().unwrap());
+    assert!(hand.front().is_none());
 }
 
 #[cfg(unix)]

@@ -72,7 +72,7 @@ impl Mirror {
                 self.touch(tail);
                 self.stamp();
                 self.count(|kind| match kind {
-                    BlockKind::Changes { changes } => {
+                    BlockKind::Changes { changes, .. } => {
                         changes.last().map_or(0, crate::card::Change::lines)
                     }
                     _ => 0,

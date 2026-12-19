@@ -44,7 +44,7 @@ fn drive_deliberate(session: &mut Agent, prompt: &str) -> Drive {
     let id: AgentId = session.id();
     let (tx, rx) = channel();
     let emit = Emitter::new(tx, id);
-    let outcome = session.deliberate(
+    let outcome = session.deliberate_with_prompt(
         &SessionScope::default().child(),
         Prompt::human(prompt.to_string()),
         &emit,

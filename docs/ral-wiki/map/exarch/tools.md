@@ -1,5 +1,5 @@
 ---
-generated_at_commit: dbb9e994d13b56b9476a77a1a14a493f7db25245
+generated_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
 generated_at_date: 2026-12-19
 covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/agent/spawn.rs, exarch/src/agent/spawn/, exarch/src/agent/enquiry.rs, exarch/src/agent/enquiry/]
 ---
@@ -17,7 +17,7 @@ covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/ag
 
 ## Enquiry handling
 
-- `agent/enquiry.rs`: `Agent::ral` builds one `RunHost { enquiries, apply }` per call; `AgentEnquiries` reaches the agent's `Body` only through its loan, and `handle` decodes a request, dispatches it and syncs the record before answering. Verbs live in `enquiry/{agents,context,pins,schedules}.rs`, raising `crate::failure::*` via `Reason::host` and attaching situational hints via `Error::with_hint` ([[invariants/core-names-no-host|core-names-no-host]]).
-- `Call` holds the call's committed `EnquiryAction`s: `commit_act` emits a `Display::HarnessCall` for every attempt and files a landed act for `Call::audit`, the sentence a failed run owes the model ([[map/exarch/shell-eval|shell-eval]]). Listings and reads commit none.
+- `agent/enquiry.rs`: `Agent::ral` builds one `RunHost { enquiries, apply }` per call; `AgentEnquiries` reaches the agent's `Body` only through its loan, and `handle` decodes a request and dispatches it. Verbs live in `enquiry/{agents,context,pins,schedules}.rs`, raising `crate::failure::*` via `Reason::host` and attaching situational hints via `Error::with_hint` ([[invariants/core-names-no-host|core-names-no-host]]).
+- `Call` holds the call's committed `EnquiryAction`s: `row` prepares `Display::HarnessCall` and `Forensic::HarnessResult`; committed acts feed `Call::audit` ([[map/exarch/shell-eval|shell-eval]]). Listings and reads commit none.
 - Acts render as acts, not observations ([[design/transcript-graphic|transcript-graphic]]).
 - `agent/index.rs`'s `BuiltinIndex` withholds from the prompt the verbs an agent can never use; the handler still checks authority.

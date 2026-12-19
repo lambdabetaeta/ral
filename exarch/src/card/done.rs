@@ -1,11 +1,7 @@
 //! How a worker's completion reads.
-//!
-//! Core flushes a single `` `done `` value at the end of a background block's
-//! deferred buffer; [`value_to_done`] decodes it, [`settled_spans`] words it.
 
 use jiff::fmt::friendly::{Designator, Spacing, SpanPrinter};
-use ral_core::data::FOValue;
-use ral_core::shell::runtime::{Done, DoneEvent};
+use ral_core::shell::runtime::Done;
 use std::time::Duration;
 
 use super::{Role, Span};
@@ -18,20 +14,6 @@ pub fn elapsed_phrase(elapsed: Duration) -> String {
         .designator(Designator::Short)
         .spacing(Spacing::BetweenUnitsAndDesignators);
     PRINTER.unsigned_duration_to_string(&Duration::from_secs(elapsed.as_secs()))
-}
-
-/// Decode a `` `done `` value into the worker's id, title, run time and how
-/// it settled, `None` for anything else — and since
-/// `shell_eval::surface::decode_surface` tries this branch last, `None` drops
-/// the value rather than passing it on.
-pub(crate) fn value_to_done(v: &FOValue) -> Option<(u64, String, Duration, Done)> {
-    let DoneEvent {
-        id,
-        title,
-        elapsed_ms,
-        outcome,
-    } = DoneEvent::from_surface(v)?;
-    Some((id.0, title, Duration::from_millis(elapsed_ms), outcome))
 }
 
 /// How a settled worker reads: its id and title, how long it ran, and muted
@@ -88,42 +70,4 @@ pub fn settled_text(
         .iter()
         .map(|s| s.text.as_str())
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ral_core::process::CancelCause;
-    use ral_core::shell::runtime::{ErrorFact, Reason};
-
-    fn done(outcome: Done) -> FOValue {
-        DoneEvent {
-            id: ral_core::shell::runtime::WorkerId(7),
-            title: "building".into(),
-            elapsed_ms: 192_000,
-            outcome,
-        }
-        .to_surface()
-    }
-
-    #[test]
-    fn value_to_done_decodes_each_outcome() {
-        let named = |outcome| Some((7, "building".to_string(), Duration::from_secs(192), outcome));
-        for outcome in [
-            Done::Ok(()),
-            Done::Err(
-                ErrorFact::new(
-                    Reason::raised("boom"),
-                    "run".into(),
-                    ral_core::test_helper::site(),
-                )
-                .record(),
-            ),
-            Done::Panic("kaput".into()),
-            Done::Exited(3),
-            Done::Stopped(CancelCause::Cancelled),
-        ] {
-            assert_eq!(value_to_done(&done(outcome.clone())), named(outcome));
-        }
-    }
 }

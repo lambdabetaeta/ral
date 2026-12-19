@@ -51,7 +51,7 @@ fn kind_contains(blocks: &Blocks, needle: &str) -> bool {
 fn drive(session: &mut Agent, prompt: &str) {
     let (tx, _rx) = channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(
+    let outcome = session.deliberate_with_prompt(
         &SessionScope::default().child(),
         Prompt::human(prompt.to_string()),
         &emit,

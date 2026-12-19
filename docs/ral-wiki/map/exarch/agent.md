@@ -1,5 +1,5 @@
 ---
-generated_at_commit: dbb9e994d13b56b9476a77a1a14a493f7db25245
+generated_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
 generated_at_date: 2026-12-19
 covers_paths: [exarch/src/agent.rs, exarch/src/agent/arrival.rs, exarch/src/agent/arrival/, exarch/src/agent/attend.rs, exarch/src/agent/attend/, exarch/src/agent/build.rs, exarch/src/agent/build/, exarch/src/agent/command.rs, exarch/src/agent/command/, exarch/src/agent/deliberate.rs, exarch/src/agent/deliberate/, exarch/src/agent/digest.rs, exarch/src/agent/digest/, exarch/src/agent/engine.rs, exarch/src/agent/engine/, exarch/src/agent/engine_lost.rs, exarch/src/agent/engine_lost/, exarch/src/agent/factory.rs, exarch/src/agent/fleet.rs, exarch/src/agent/fleet/, exarch/src/agent/gauge.rs, exarch/src/agent/gauge/, exarch/src/agent/handle.rs, exarch/src/agent/handle/, exarch/src/agent/index.rs, exarch/src/agent/index/, exarch/src/agent/loan.rs, exarch/src/agent/loan/, exarch/src/agent/location.rs, exarch/src/agent/location/, exarch/src/agent/nudge.rs, exarch/src/agent/nudge/, exarch/src/agent/nursery.rs, exarch/src/agent/nursery/, exarch/src/agent/outcome.rs, exarch/src/agent/resources.rs, exarch/src/agent/resources/, exarch/src/agent/roster.rs, exarch/src/agent/shell.rs, exarch/src/agent/shell/, exarch/src/agent/testkit.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/mailbox/, exarch/src/bus/transaction.rs, exarch/src/bus/barrier.rs, exarch/src/bus/lease.rs, exarch/src/host.rs, exarch/src/host/, exarch/src/schedule.rs]
 ---
@@ -19,9 +19,9 @@ covers_paths: [exarch/src/agent.rs, exarch/src/agent/arrival.rs, exarch/src/agen
 
 - `bus/mailbox.rs`: the agent's cell, one mutex over the `Mail`, `Schedules` and `Model` folds and the queued payloads.
   - `AgentMailbox` (the owner's end; its drop ends the home scope), `AgentAddress`, `WeakAgentAddress` (held by timers).
-  - `Txn`: `post`, `report`, `schedule`, `unschedule`, `fire`, `change_model`, `narrow`, `clear`.
-  - `Input` (`Human`, `Task`, `Message`, `Child`, `Wakeup`, `Surface`), `Command` (`Read`, `Rewrite`, `Model`), `Queued`, `Drained`.
-  - `Next` (`Take`, `Command`, `Rung`, `Gone`, `Settled`, `Ended`, `Rebind`), `Admission` (`Free`, `Gated`, `Parent`), `Gate`, `Refused`, `Status`, `Rest`, `RebindMode`, `RebindOutcome` (`Rebound`, `Busy`, `Failed`, `LogRefused`, `Ended`); `PARK_POLL` (100 ms).
+  - `Txn`: `commit`, `post`, `report`, `schedule`, `unschedule`, `fire`, `narrow`, `clear`, `generation`, `stoppable`, `interrupt`; `AgentMailbox::fence` and `AgentAddress::post_surface`.
+  - `Input` (`Human`, `Task`, `Message`, `Child`, `Wakeup`, `Surface`), `Command` (`Read`, `Rewrite`, `Model`), `Queued`.
+  - `Hand` (`front`, `take`, `take_steering`, `join`), `Unit`, `Then`, `Next` (`Take`, `Hand`, `Rung`, `Settled`, `Ended`, `Rebind`), `Admission` (`Free`, `Gated`, `Parent`), `Gate`, `Refused`, `Status`, `Rest`, `RebindMode`, `RebindOutcome` (`Rebound`, `Busy`, `Failed`, `LogRefused`, `Ended`); `PARK_POLL` (100 ms).
 - `bus/transaction.rs`: `Entered`, the debug-build guard against re-entering a cell's transaction.
 - `bus/barrier.rs`: `Barrier`, `Activity` (an item's lease), `Hold` (`Hold::belongs_to`).
 - `bus/lease.rs`: `Lease`, an exchange's scope, cancelled on drop.
@@ -29,17 +29,17 @@ covers_paths: [exarch/src/agent.rs, exarch/src/agent/arrival.rs, exarch/src/agen
 ## Attending
 
 - `agent/attend.rs`: `Agent::run` (the attend loop), `Agent::exchange`, `Agent::teardown`, `Agent::abort_unready`, schedule firing, the resume-at-reset booking.
-- `agent/arrival.rs`: `Agent::admit` turns an `Input` into a prompt; `gone` joins a finished helper.
+- `agent/arrival.rs`: `vet` probes completion claims; `admit` prepares a prompt and its display record.
 - `agent/deliberate.rs`: `Agent::deliberate` drives provider turns; `admit_assistant` normalises the reply and extracts its calls, and `run_batch` and `answer` drive the ordered batch; `replace_disconnected_engine` replaces an engine found disconnected at a turn boundary. `agent/outcome.rs`: `Outcome`, `Fault`.
 - `agent/nudge.rs`: `Nudges`, `Facts`, `BUDGET`, `REPLY_MESSAGE`. `agent/gauge.rs`: context-pressure readings and their rungs. `agent/digest.rs`: per-section caps on model-visible results.
-- `agent/command.rs`: `Agent::command` runs `Read`, `Rewrite` (`/clear`, `/evict`, `/rewind`, `/close`) and `Model`.
+- `agent/command.rs`: `take_command` prepares and commits `Read`, `Rewrite` and `Model` commands.
 - `agent/resources.rs`: the agent's `/resources` probe rows (reading `ral_core::protocol::probe::{RetainedCgroupRow, WorkerState}`). `agent/roster.rs`: roster and summary projections. `agent/index.rs`: `BuiltinIndex`, `Grants`, the prompt's builtin index filtered by grants.
 - The enquiry handler (`agent/enquiry.rs`, `agent/enquiry/`) and tool dispatch (`agent/tools.rs`) are on [[map/exarch/tools|tools]].
 
 ## Children
 
 - `agent/nursery.rs`: `Nursery` (adopted helpers), `Joined`, `Teardown`.
-- `agent/build.rs`: `Fleet::start` (with explicit recorded grants), `Agent::born`, `Agent::resume`, `reopen`, `assemble`; `Parent`, `Parent::terms`; `LaunchConfig`, `LaunchEngine`, `WireLaunch`, and `LaunchEngine::guest_session` for the guest's shared engine spec and `FreshSession`. `agent/build/lifecycle.rs`: `Agent::replace_engine`, `Agent::lose`, `Agent::rebind`, `Agent::clear`, `Agent::rewind`.
+- `agent/build.rs`: `Fleet::start` (with explicit recorded grants), `Agent::born`, `Agent::resume`, `reopen`, `assemble`; `Parent`, `Parent::terms`; `LaunchConfig`, `LaunchEngine`, `WireLaunch`, and `LaunchEngine::guest_session` for the guest's shared engine spec and `FreshSession`. `agent/build/lifecycle.rs`: `Agent::replace_engine`, `Agent::lose`, `Agent::rebind`, `Agent::clear`.
 - `agent/spawn.rs` (`Agent::launch`, the `Terminal` guard, `human_child`) is on [[map/exarch/tools|tools]].
 
 ## Engines, fleet, host
@@ -53,7 +53,7 @@ covers_paths: [exarch/src/agent.rs, exarch/src/agent/arrival.rs, exarch/src/agen
 
 ## Schedules
 
-- `schedule.rs`: `CronSchedule`, `Trigger`, `Asked`, `parse_duration`, `ScheduleRegistry` (the owner's timers, one per label), `ScheduleInfo`, `WALL_CHECK` (one minute).
+- `schedule.rs`: `CronSchedule`, `Trigger`, `Asked`, `parse_duration`, `ScheduleRegistry` (the owner's timers, one per label), `ScheduleInfo`, `RESUME_LABEL`, `WALL_CHECK` (one minute).
 
 ## See also
 

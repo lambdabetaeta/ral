@@ -4,15 +4,38 @@ use crate::schedule::{CronSchedule, ScheduleRegistry, Trigger};
 use jiff::Timestamp;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-fn queue_is_mail(mailbox: &AgentMailbox, seed: u64, turn: usize) {
-    let pending: Vec<_> = mailbox
-        .transact(|txn| txn.mail().pending().map(|(id, _)| id).collect())
+fn queue_is_mail(address: &AgentAddress, seed: u64, turn: usize) {
+    address
+        .transact(|txn| {
+            assert!(
+                txn.cell
+                    .queue
+                    .iter()
+                    .filter_map(Item::post)
+                    .eq(txn.mail().pending().map(|(id, _)| id)),
+                "seed {seed}, turn {turn}"
+            );
+        })
         .unwrap();
-    assert_eq!(
-        mailbox.address().queued_posts(),
-        pending,
-        "seed {seed}, turn {turn}"
-    );
+}
+
+fn open_job_fixture(mailbox: &AgentMailbox) {
+    mailbox
+        .try_transact(|txn| {
+            if txn.mail().job().is_none() {
+                drop(txn.commit(NonEmpty::one(Control::JobOpened), Vec::new())?);
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn consume(mut hand: Hand<'_>) {
+    if matches!(hand.front(), Some(Unit::Join(_))) {
+        let _joined = hand.join().unwrap();
+    } else {
+        let _taken = hand.take(Then::Nothing, Vec::new()).unwrap();
+    }
 }
 
 pub(super) fn replay_is_cell(mailbox: &AgentMailbox, journal: &Recorder) {
@@ -75,7 +98,7 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
             let parent = recorded_mailbox(Admission::Free, parent_journal.clone());
             let dir = OwnDir::for_test("queue-property").unwrap();
             let journal = Recorder::create(&dir).unwrap();
-            let mailbox = configured_mailbox(
+            let mut mailbox = configured_mailbox(
                 admission,
                 journal.clone(),
                 parent.home().child(),
@@ -83,6 +106,7 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                 true,
             );
             let address = mailbox.address();
+            let parent_address = parent.address();
             let mut registry = ScheduleRegistry::new();
             let mut random = seed;
             let mut visits = [0; 29];
@@ -90,8 +114,8 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
             macro_rules! step {
                 ($operation:expr) => {{
                     let result = $operation;
-                    queue_is_mail(&mailbox, seed, turn);
-                    queue_is_mail(&parent, seed, turn);
+                    queue_is_mail(&address, seed, turn);
+                    queue_is_mail(&parent_address, seed, turn);
                     turn += 1;
                     result
                 }};
@@ -142,15 +166,25 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                                 .unwrap();
                         }
                         9 => {
-                            step!(address.gone(AgentId::new(11)));
+                            step!(address.queue_join(AgentId::new(11)));
                         }
                         10 => {
                             // A command bounds next even when admission would hold all prompts.
                             step!(address.command(Command::Read(Read::Context))).unwrap();
-                            let _next = step!(mailbox.next(QUIET));
+                            match step!(mailbox.next(QUIET)) {
+                                Next::Take {
+                                    hand,
+                                    exchange: _exchange,
+                                } => {
+                                    let _input = step!(take_input(hand, Then::Job));
+                                }
+                                Next::Hand(hand) => step!(consume(hand)),
+                                Next::Rung => {}
+                                _ => panic!("the queued command or a ring bounds next"),
+                            }
                         }
                         11 => {
-                            assert!(step!(mailbox.begin()));
+                            step!(open_job_fixture(&mailbox));
                         }
                         12 => {
                             step!(mailbox.transact(|txn| txn.clear())).unwrap().unwrap();
@@ -158,13 +192,24 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                             step!(mailbox.transact(|txn| registry.fire(txn, Timestamp::now())))
                                 .unwrap()
                                 .unwrap();
-                            assert!(step!(mailbox.begin()));
-                            let budget = step!(address.queued_posts()).len() + 2;
+                            step!(open_job_fixture(&mailbox));
+                            let budget =
+                                step!(address.transact(|txn| txn.cell.queue.len())).unwrap() + 2;
                             let mut settled = false;
                             for _ in 0..budget {
-                                if matches!(step!(mailbox.next(QUIET)), Next::Settled { .. }) {
-                                    settled = true;
-                                    break;
+                                match step!(mailbox.next(QUIET)) {
+                                    Next::Take {
+                                        hand,
+                                        exchange: _exchange,
+                                    } => {
+                                        let _input = step!(take_input(hand, Then::Nothing));
+                                    }
+                                    Next::Hand(hand) => step!(consume(hand)),
+                                    Next::Settled { .. } => {
+                                        settled = true;
+                                        break;
+                                    }
+                                    _ => panic!("the cleared registry cannot interrupt settling"),
                                 }
                             }
                             assert!(
@@ -173,7 +218,11 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                             );
                         }
                         13 => {
-                            let _drained = step!(mailbox.drain());
+                            let mut hand = step!(mailbox.drain());
+                            if matches!(hand.front(), Some(Unit::Input(_))) {
+                                let _steered = step!(hand.take_steering(|_| Vec::new())).unwrap();
+                            }
+                            step!(drop(hand));
                         }
                         14 => {
                             step!(address.steer("recall target".into(), None)).unwrap();
@@ -181,14 +230,14 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                             assert!(recalled.last().unwrap().ends_with("recall target"));
                         }
                         15 => {
-                            assert!(step!(mailbox.begin()));
+                            step!(open_job_fixture(&mailbox));
                             step!(address.steer("stop target".into(), None)).unwrap();
                             let job = step!(address.status()).unwrap().job.unwrap();
                             let recalled = step!(address.stop(job)).unwrap().unwrap();
                             assert!(recalled.last().unwrap().ends_with("stop target"));
                         }
                         16 => {
-                            assert!(step!(mailbox.begin()));
+                            step!(open_job_fixture(&mailbox));
                             assert!(step!(address.stop_current()));
                         }
                         17 => {
@@ -200,7 +249,9 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                                 txn,
                                 recurring(),
                                 "cron".into(),
-                                "clock".into()
+                                "clock".into(),
+                                ScheduleOrigin::Agent,
+                                Vec::new(),
                             )))
                             .unwrap();
                         }
@@ -209,7 +260,9 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                                 txn,
                                 Trigger::After(Duration::from_hours(2)),
                                 "once".into(),
-                                "once".into()
+                                "once".into(),
+                                ScheduleOrigin::Agent,
+                                Vec::new(),
                             )))
                             .unwrap();
                         }
@@ -218,13 +271,19 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                                 txn,
                                 recurring(),
                                 "remove target".into(),
-                                "clock".into()
+                                "clock".into(),
+                                ScheduleOrigin::Agent,
+                                Vec::new(),
                             )))
                             .unwrap();
                             assert!(
-                                step!(mailbox.transact(|txn| registry.unschedule(txn, "clock")))
-                                    .unwrap()
-                                    .unwrap()
+                                step!(mailbox.transact(|txn| registry.unschedule(
+                                    txn,
+                                    "clock",
+                                    Vec::new()
+                                )))
+                                .unwrap()
+                                .unwrap()
                             );
                         }
                         21 => {
@@ -243,7 +302,13 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                         }
                         24 => {
                             step!(mailbox.transact(|txn| {
-                                txn.change_model(Selected::for_test(&format!("model-{turn}")))
+                                txn.commit(
+                                    NonEmpty::one(Control::ModelChanged {
+                                        selected: Selected::for_test(&format!("model-{turn}")),
+                                    }),
+                                    Vec::new(),
+                                )
+                                .map(drop)
                             }))
                             .unwrap()
                             .unwrap();
@@ -257,7 +322,9 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                                 txn,
                                 recurring(),
                                 "overlap".into(),
-                                "clock".into()
+                                "clock".into(),
+                                ScheduleOrigin::Agent,
+                                Vec::new(),
                             )))
                             .unwrap();
                             for _ in 0..2 {
@@ -269,33 +336,42 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                             }
                         }
                         27 => {
-                            // Append a human run through Gone, then take it in a bounded prefix.
+                            // Append a human run through a join, then take it in a bounded prefix.
                             step!(address.steer("coalesce a".into(), None)).unwrap();
-                            step!(address.gone(AgentId::new(12)));
+                            step!(address.queue_join(AgentId::new(12)));
                             step!(address.steer("coalesce b".into(), None)).unwrap();
-                            assert!(step!(mailbox.begin()));
+                            step!(open_job_fixture(&mailbox));
                             let budget =
                                 step!(mailbox.transact(|txn| txn.cell.queue.len())).unwrap() + 1;
                             let mut taken = false;
                             for _ in 0..budget {
-                                match step!(mailbox.next(QUIET)) {
-                                    Next::Rung => {
-                                        step!(
-                                            mailbox.transact(
-                                                |txn| registry.fire(txn, Timestamp::now())
-                                            )
-                                        )
-                                        .unwrap()
-                                        .unwrap();
-                                    }
+                                let rung = match step!(mailbox.next(QUIET)) {
+                                    Next::Rung => true,
                                     Next::Take {
-                                        input: Input::Human { text, .. },
-                                        ..
-                                    } if text.ends_with("coalesce a\ncoalesce b") => {
-                                        taken = true;
-                                        break;
+                                        hand,
+                                        exchange: _exchange,
+                                    } => {
+                                        if matches!(step!(take_input(hand, Then::Nothing)),
+                                            Input::Human { text, .. } if text.ends_with("coalesce a\ncoalesce b"))
+                                        {
+                                            taken = true;
+                                            break;
+                                        }
+                                        false
                                     }
-                                    _ => {}
+                                    Next::Hand(hand) => {
+                                        step!(consume(hand));
+                                        false
+                                    }
+                                    _ => panic!("the queued human run bounds next"),
+                                };
+                                if rung {
+                                    step!(
+                                        mailbox
+                                            .transact(|txn| registry.fire(txn, Timestamp::now()))
+                                    )
+                                    .unwrap()
+                                    .unwrap();
                                 }
                             }
                             assert!(
@@ -308,7 +384,9 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                                 txn,
                                 Trigger::After(Duration::from_hours(2)),
                                 "one-shot fire".into(),
-                                "once".into()
+                                "once".into(),
+                                ScheduleOrigin::Agent,
+                                Vec::new(),
                             )))
                             .unwrap();
                             let now = step!(due(&mailbox, "once"));
@@ -348,7 +426,7 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                     Err(Refused::Ended)
                 ));
             }
-            step!(address.gone(AgentId::new(11)));
+            step!(address.queue_join(AgentId::new(11)));
             step!(registry.ring("clock", &address));
             assert!(matches!(step!(mailbox.next(QUIET)), Next::Ended));
             assert_eq!(std::fs::read(dir.path().join(RECORD)).unwrap(), before);
@@ -366,50 +444,76 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
 }
 
 #[test]
-fn gone_does_not_split_human_posts_in_queue_next_or_drain() {
-    for drain in [false, true] {
-        let mailbox = mailbox(Admission::Free);
+fn a_join_does_not_split_human_posts_in_queue_next_or_drain() {
+    for draining in [false, true] {
+        let mut mailbox = mailbox(Admission::Free);
         let address = mailbox.address();
         address.steer("a".into(), None).unwrap();
-        address.gone(AgentId::new(8));
+        address.queue_join(AgentId::new(8));
         address.steer("b".into(), None).unwrap();
         assert_eq!(address.queued(), ["a\nb"]);
         assert_eq!(depth(&mailbox, Source::User), 1);
-        if drain {
-            assert!(matches!(mailbox.drain().as_slice(),
-                [Drained::Input(Input::Human { text, .. }), Drained::Gone(id)]
+        if draining {
+            assert!(matches!(drain(&mut mailbox).as_slice(),
+                [Taken::Input(Input::Human { text, .. }), Taken::Join(id)]
                 if text == "a\nb" && *id == AgentId::new(8)));
         } else {
-            assert!(matches!(take(&mailbox).0, Input::Human { text, .. } if text == "a\nb"));
-            assert!(matches!(mailbox.next(QUIET), Next::Gone(id) if id == AgentId::new(8)));
+            assert!(matches!(take(&mut mailbox).0, Input::Human { text, .. } if text == "a\nb"));
+            assert_eq!(next_join(&mut mailbox), AgentId::new(8));
         }
-        queue_is_mail(&mailbox, 0, 0);
+        queue_is_mail(&address, 0, 0);
     }
 }
 
 #[test]
 fn a_wakeup_is_taken_alone_before_a_coalesced_human_run() {
-    let mailbox = mailbox(Admission::Free);
+    let mut mailbox = mailbox(Admission::Free);
     let address = mailbox.address();
     address.post(wakeup(0, "tick")).unwrap();
     address.steer("a".into(), None).unwrap();
     address.steer("b".into(), None).unwrap();
-    assert!(matches!(take(&mailbox).0, Input::Wakeup { text, .. } if text == "tick"));
+    assert!(matches!(take(&mut mailbox).0, Input::Wakeup { text, .. } if text == "tick"));
     assert_eq!(address.queued(), ["a\nb"]);
-    assert!(matches!(take(&mailbox).0, Input::Human { text, .. } if text == "a\nb"));
+    assert!(matches!(take(&mut mailbox).0, Input::Human { text, .. } if text == "a\nb"));
 }
 
 #[test]
-fn a_poisoned_cell_latches_an_actionable_failure_and_refuses_posts() {
-    let mailbox = helper();
+fn a_hand_leaves_a_poisoned_cell_alone_and_take_reports_the_failure() {
+    let dir = OwnDir::for_test("poisoned-hand").unwrap();
+    let journal = Recorder::create(&dir).unwrap();
+    let mut mailbox = recorded_mailbox(Admission::Free, journal.clone());
     let address = mailbox.address();
+    address.steer("lent".into(), None).unwrap();
+    let [post]: [_; 1] = address.queued_posts().try_into().unwrap();
+    let lines = commits(&journal).count();
+    let syncs = journal.sync_count();
+    let Next::Take {
+        mut hand,
+        exchange: _exchange,
+    } = mailbox.next(QUIET)
+    else {
+        panic!("expected an input hand");
+    };
     assert!(
         catch_unwind(AssertUnwindSafe(|| {
             let _result = address.transact(|_| panic!("transaction panic"));
         }))
         .is_err()
     );
-    let failure = address.transact(|_| ()).unwrap_err();
+    let Err(failure) = hand.take(Then::Job, Vec::new()) else {
+        panic!("poison must not be mistaken for a declined input");
+    };
+    drop(hand);
+    {
+        let cell = address.0.cell.lock_ignore_poison();
+        assert!(matches!(cell.queue.front(), Some(Item::Lent(id, Source::User)) if *id == post));
+        assert_eq!(cell.queue.len(), 1);
+        assert!(cell.exchange.is_some());
+        assert!(cell.mail.job().is_none());
+        drop(cell);
+    }
+    assert_eq!(commits(&journal).count(), lines);
+    assert_eq!(journal.sync_count(), syncs);
     assert_eq!(
         failure.failure(),
         crate::failure::RecordingFailure::CellPoisoned(address.0.id.get().into())
@@ -435,23 +539,23 @@ fn reentering_the_same_cell_names_the_agent_instead_of_deadlocking() {
 
 #[test]
 fn release_while_working_does_not_release_the_next_gated_job() {
-    let mailbox = mailbox(Admission::Gated);
+    let mut mailbox = mailbox(Admission::Gated);
     let address = mailbox.address();
     address.release();
-    let _exchange = start(&mailbox);
+    let _exchange = start(&mut mailbox);
     assert!(address.release());
-    settled(&mailbox, false);
+    settled(&mut mailbox, false);
     address.steer("held".into(), None).unwrap();
     // An always-admitted command bounds next and exposes any leaked release.
     address.command(Command::Read(Read::Resources)).unwrap();
     assert!(matches!(
-        mailbox.next(QUIET),
-        Next::Command(Command::Read(Read::Resources))
+        next_command(&mut mailbox),
+        Command::Read(Read::Resources)
     ));
     assert_eq!(address.queued(), ["held"]);
     assert!(address.status().unwrap().job.is_none());
     assert!(address.release());
-    assert!(matches!(take(&mailbox).0, Input::Human { text, .. } if text == "held"));
+    assert!(matches!(take(&mut mailbox).0, Input::Human { text, .. } if text == "held"));
 }
 
 #[test]
@@ -462,7 +566,7 @@ fn release_while_working_does_not_release_the_next_gated_job() {
 fn clear_records_one_combined_withdrawal_and_all_unschedules_preserving_typed_posts() {
     let dir = OwnDir::for_test("clear-commit").unwrap();
     let journal = Recorder::create(&dir).unwrap();
-    let mailbox = recorded_mailbox(Admission::Free, journal.clone());
+    let mut mailbox = recorded_mailbox(Admission::Free, journal.clone());
     let address = mailbox.address();
     for label in ["one", "two"] {
         super::wakeups::book(&mailbox, label);
@@ -474,10 +578,12 @@ fn clear_records_one_combined_withdrawal_and_all_unschedules_preserving_typed_po
     address.post(wakeup(0, "withdraw")).unwrap();
     address.post(child(ChildStatus::Stopped)).unwrap();
     address.post(surface()).unwrap();
-    let withdrawn = address.queued_posts()[keep.len()..].to_vec();
-    address.gone(AgentId::new(8));
+    let all = address.queued_posts();
+    let withdrawn = &all[keep.len()..all.len() - 1];
+    let surface = all[all.len() - 1];
+    address.queue_join(AgentId::new(8));
     mailbox.transact(|txn| txn.clear()).unwrap().unwrap();
-    assert_eq!(address.queued_posts(), keep);
+    assert_eq!(address.queued_posts(), [&keep[..], &[surface]].concat());
     let (_, _, commits) = journal.reader().since(None).unwrap();
     let last = commits.map(Result::unwrap).last().unwrap();
     assert!(
@@ -487,7 +593,15 @@ fn clear_records_one_combined_withdrawal_and_all_unschedules_preserving_typed_po
          Record::Control(Control::Unscheduled { label: two })]
         if posts.iter().copied().collect::<Vec<_>>() == withdrawn && one == "one" && two == "two")
     );
-    assert!(matches!(mailbox.drain().as_slice(),
-        [Drained::Input(Input::Human { text, .. }), Drained::Input(Input::Message(_)), Drained::Read(Read::Context)]
+    let (fenced, generation) = fence(&mailbox);
+    assert_eq!(generation, 1);
+    assert_eq!(address.queued_posts(), keep);
+    assert!(
+        matches!(fenced.records().iter().map(crate::record::Recorded::value).collect::<Vec<_>>().as_slice(),
+        [Record::Control(Control::Withdrawn { posts }), Record::Forensic(Forensic::SystemNote { .. })]
+        if posts == &NonEmpty::one(surface))
+    );
+    assert!(matches!(drain(&mut mailbox).as_slice(),
+        [Taken::Input(Input::Human { text, .. }), Taken::Input(Input::Message(_)), Taken::Command(Command::Read(Read::Context))]
         if text == "keep human"));
 }

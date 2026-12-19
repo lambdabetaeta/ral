@@ -4,39 +4,49 @@ use crate::agent::build::Parent;
 use crate::agent::roster::summary;
 use crate::agent::{Agent, Body};
 use crate::bus::{AgentMessage, Input, Refused};
-use crate::enquiry::{Deposit, Message, Name, Selection, Start};
+use crate::enquiry::{Deposit, Message, Name, Selection, Spec, Start};
 use crate::failure::{AgentFailure, ExarchFailure, HelperFailure};
 use crate::provider::Provider;
-use crate::record::{Born, ChildFailure, ChildStatus, Memory};
+use crate::record::{AgentLog, Born, ChildFailure, ChildStatus, Memory};
 use crate::shell_eval;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{IoOperation, IoSubject};
-use ral_core::protocol::Origin;
+use ral_core::protocol::{Marshalled, Origin};
 use ral_core::shell::runtime::no_enquiry_handler;
 use std::sync::Arc;
 
-use super::{AgentEnquiries, EnquiryAction};
+use super::{AgentEnquiries, Call, EnquiryAction, record_row, recording, refuse, sync_answer};
 
 impl AgentEnquiries {
     /// Child construction runs on the parent's thread.
     pub(super) fn launch(&self, Start { spec, parent }: Start) -> Result<FOValue, Error> {
         let mut body = self.loan.get().ok_or_else(no_enquiry_handler)?;
+        body.log.check_available().map_err(|why| recording(&why))?;
+        let child = self.birth_child(&body, &spec, parent).map_err(|error| {
+            refuse(
+                &mut body.log,
+                EnquiryAction::Spawn,
+                Some(&spec.name.0),
+                error,
+            )
+        })?;
+        self.spawn_child(&mut body, child, &spec.name.0, spec.prompt)
+    }
+
+    fn birth_child(&self, body: &Body, spec: &Spec, parent: Marshalled) -> Result<Agent, Error> {
         let call = &self.call;
-        body.log
-            .check_available()
-            .map_err(|why| super::failure(&ExarchFailure::Recording(why.failure())))?;
-        let Name(name) = spec.name;
+        let Name(name) = &spec.name;
         if call.handle.0.fuel == 0 {
             return Err(agent_failure(AgentFailure::NoFuel));
         }
         let reserved = call
             .fleet
             .registry
-            .name(&name)
+            .name(name)
             .map_err(|why| agent_failure(why.failure()).with_context("exarch-agents `start"))?;
-        let provider = self.child_provider(&body, &spec.model)?;
+        let provider = self.child_provider(body, &spec.model)?;
         let inherited = (spec.memory == Memory::Mnemon).then(|| body.log.inherited_context());
         let child_engine = call
             .fleet
@@ -46,7 +56,7 @@ impl AgentEnquiries {
             .map_err(|unbooted| {
                 Error::from(unbooted).with_context("`` exarch-agents `start `` refused")
             })?;
-        let child = Agent::born(
+        Agent::born(
             &call.fleet,
             Parent::Agent(&call.handle, call.home.child()),
             reserved,
@@ -55,8 +65,7 @@ impl AgentEnquiries {
             provider,
             inherited,
         )
-        .map_err(|why| why.with_context("exarch-agents `start"))?;
-        self.spawn_child(&mut body, child, &name, spec.prompt)
+        .map_err(|why| why.with_context("exarch-agents `start"))
     }
 
     /// The child's provider: the parent's own `Arc` for `Inherit`, else the
@@ -99,23 +108,31 @@ impl AgentEnquiries {
             from_name: call.handle.0.name.clone(),
             text: prompt.clone(),
         });
-        let thread = child.launch(born, Some(task), &call.emit);
-        call.commit_act(
-            body,
-            EnquiryAction::Spawn,
-            Some(name),
+        let act = EnquiryAction::Spawn;
+        let subject = Some(name);
+        match child.launch(born, Some(task), &call.emit) {
+            Ok(thread) => body.nursery.adopt(handle, thread),
+            Err(error) => {
+                body.failures.extend(error.failures);
+                let error = Error::io(
+                    IoOperation::StartThread,
+                    IoSubject::Thread(handle.id().to_string()),
+                    &error.cause,
+                );
+                let text = error.plain();
+                record_row(&mut body.log, Call::row(act, subject, prompt, true, text))
+                    .map_err(|why| recording(&why))?;
+                sync_answer(&body.log)?;
+                return Err(error);
+            }
+        }
+        self.record_cross_log(
+            &mut body.log,
+            act,
+            name,
             prompt,
-            thread.is_err(),
-        );
-        let thread = thread.map_err(|error| {
-            body.failures.extend(error.failures);
-            Error::io(
-                IoOperation::StartThread,
-                IoSubject::Thread(handle.id().to_string()),
-                &error.cause,
-            )
-        })?;
-        body.nursery.adopt(handle, thread);
+            format!("started agent '{name}'"),
+        )?;
         Ok(self.summary())
     }
 
@@ -124,117 +141,139 @@ impl AgentEnquiries {
     }
 
     pub(super) fn agent_stop(&self, name: &str) -> Result<FOValue, Error> {
-        let body = self.loan.get().ok_or_else(no_enquiry_handler)?;
+        let mut body = self.loan.get().ok_or_else(no_enquiry_handler)?;
         let call = &self.call;
-        let verdict = match call.fleet.registry.resolve(name) {
-            None => Ok(Said::new(
-                "no live agent by that name",
-                format!("no live agent named '{name}'"),
-            )),
-            Some(found) => match call.handle.descendant(&found) {
-                Some(target) => {
-                    let text = if target.stop_current() {
-                        format!(
-                            "stopped agent '{name}': its current exchange is cancelled; its own helpers work on"
-                        )
-                    } else {
-                        format!("agent '{name}' is at rest")
-                    };
-                    Ok(Said::new(text.clone(), text))
+        let act = EnquiryAction::Stop;
+        let subject = Some(name);
+        match call.fleet.registry.resolve(name) {
+            None => {
+                let row = Call::row(
+                    act,
+                    subject,
+                    "no live agent by that name".into(),
+                    true,
+                    format!("no live agent named '{name}'"),
+                );
+                record_row(&mut body.log, row).map_err(|why| recording(&why))?;
+            }
+            Some(found) => {
+                let target = call.handle.descendant(&found).ok_or_else(|| {
+                    let error = agent_failure(AgentFailure::NotDescendant(name.into()));
+                    refuse(&mut body.log, act, subject, error)
+                })?;
+                let stopped = target
+                    .0
+                    .address
+                    .try_transact(|txn| {
+                        let stopped = txn.stoppable(None);
+                        let text = if stopped {
+                            format!(
+                                "stopped agent '{name}': its current exchange is cancelled; \
+                             its own helpers work on"
+                            )
+                        } else {
+                            format!("agent '{name}' is at rest")
+                        };
+                        let row = Call::row(act, subject, text.clone(), !stopped, text);
+                        record_row(&mut body.log, row)?;
+                        if stopped {
+                            txn.interrupt();
+                        }
+                        Ok(stopped)
+                    })
+                    .map_err(|why| recording(&why))?;
+                if stopped {
+                    call.stood(act, subject);
                 }
-                None => Err(AgentFailure::NotDescendant(name.into())),
-            },
-        };
-        self.conclude(&body, EnquiryAction::Stop, name, verdict)
+            }
+        }
+        Ok(self.summary())
     }
 
     pub(super) fn agent_dismiss(&self, name: &str) -> Result<FOValue, Error> {
         let mut body = self.loan.get().ok_or_else(no_enquiry_handler)?;
-        let verdict = match body.nursery.named(name).cloned() {
-            Some(helper) => {
-                let ended = !body.nursery.holds(helper.id());
-                helper.end();
-                let failures = body.nursery.join(helper.id());
-                body.failures.extend(failures);
-                let outcome = if ended {
-                    "had already ended"
-                } else {
-                    "dismissed"
-                };
-                Ok(Said::new("", format!("agent '{name}' {outcome}")))
-            }
-            None => Err(AgentFailure::NotOwned(name.into())),
-        };
-        self.conclude(&body, EnquiryAction::Dismiss, name, verdict)
+        let act = EnquiryAction::Dismiss;
+        let helper = body.nursery.named(name).cloned().ok_or_else(|| {
+            let error = agent_failure(AgentFailure::NotOwned(name.into()));
+            refuse(&mut body.log, act, Some(name), error)
+        })?;
+        if !body.nursery.holds(helper.id()) {
+            let text = format!("agent '{name}' had already ended");
+            let row = Call::row(act, Some(name), String::new(), true, text);
+            record_row(&mut body.log, row).map_err(|why| recording(&why))?;
+            return Ok(self.summary());
+        }
+        helper.end();
+        let failures = body.nursery.join(helper.id());
+        body.failures.extend(failures);
+        self.record_cross_log(
+            &mut body.log,
+            act,
+            name,
+            String::new(),
+            format!("agent '{name}' dismissed"),
+        )?;
+        Ok(self.summary())
     }
 
     pub(super) fn message(&self, Message { to: name, text }: Message) -> Result<FOValue, Error> {
-        let body = self.loan.get().ok_or_else(no_enquiry_handler)?;
+        let mut body = self.loan.get().ok_or_else(no_enquiry_handler)?;
         let call = &self.call;
-        let verdict = match call.fleet.registry.resolve(&name) {
-            None => Err(AgentFailure::NoLiveAgent(name.clone())),
-            Some(to) if to.id() == call.handle.id() => Err(AgentFailure::SelfMessage(name.clone())),
-            Some(to) => {
-                let said = Said::new(text.clone(), format!("sent message to agent '{name}'"));
-                match to.message(&call.handle, text) {
-                    Ok(()) => Ok(said),
-                    Err(Refused::Ended) => Err(AgentFailure::Ended(name.clone())),
-                    Err(Refused::Unsynced(why)) => {
-                        let error = agent_failure(AgentFailure::QueuedUnsynced {
-                            name: name.clone(),
-                            cause: why.failure(),
-                        });
-                        let message = error.plain();
-                        call.commit_act(
-                            &body,
-                            EnquiryAction::Message,
-                            Some(&name),
-                            message.clone(),
-                            false,
-                        );
-                        body.log
-                            .record_emitter()
-                            .emit_or_end(crate::record::Forensic::HarnessResult { text: message });
-                        return Err(error);
-                    }
-                    Err(Refused::Resting) => {
-                        let parent = to.parent().expect("a resting helper has a parent");
-                        let parent = &parent.0.name;
-                        Err(AgentFailure::Resting {
-                            name: name.clone(),
-                            parent: parent.clone(),
-                        })
+        let act = EnquiryAction::Message;
+        let refusal = match call.fleet.registry.resolve(&name) {
+            None => AgentFailure::NoLiveAgent(name.clone()),
+            Some(to) if to.id() == call.handle.id() => AgentFailure::SelfMessage(name.clone()),
+            Some(to) => match to.message(&call.handle, text.clone()) {
+                Ok(()) => {
+                    self.record_cross_log(
+                        &mut body.log,
+                        act,
+                        &name,
+                        text,
+                        format!("sent message to agent '{name}'"),
+                    )?;
+                    return Ok(self.summary());
+                }
+                Err(Refused::Ended) => AgentFailure::Ended(name.clone()),
+                Err(Refused::Unsynced(why)) => {
+                    let error = agent_failure(AgentFailure::QueuedUnsynced {
+                        name: name.clone(),
+                        cause: why.failure(),
+                    });
+                    let text = error.plain();
+                    self.record_cross_log(&mut body.log, act, &name, text.clone(), text)?;
+                    return Err(error);
+                }
+                Err(Refused::Resting) => {
+                    let parent = to.parent().expect("a resting helper has a parent");
+                    AgentFailure::Resting {
+                        name: name.clone(),
+                        parent: parent.0.name.clone(),
                     }
                 }
-            }
+            },
         };
-        self.conclude(&body, EnquiryAction::Message, &name, verdict)
+        Err(refuse(
+            &mut body.log,
+            act,
+            Some(&name),
+            agent_failure(refusal),
+        ))
     }
 
-    /// Commit `verdict`, `Err` being a refusal, and answer: the summary for an
-    /// act that stands, a raise for a refusal, since the raise is the model's
-    /// only copy of it.
-    fn conclude(
+    fn record_cross_log(
         &self,
-        body: &Body,
+        log: &mut AgentLog,
         act: EnquiryAction,
-        subject: &str,
-        verdict: Result<Said, AgentFailure>,
-    ) -> Result<FOValue, Error> {
-        let s = &self.call;
-        let (payload, text, answer) = match verdict {
-            Ok(Said { payload, text }) => (payload, text, Ok(())),
-            Err(cause) => {
-                let error = agent_failure(cause);
-                let text = error.plain();
-                (format!("refused: {text}"), text, Err(error))
-            }
-        };
-        s.commit_act(body, act, Some(subject), payload, answer.is_err());
-        body.log
-            .record_emitter()
-            .emit_or_end(crate::record::Forensic::HarnessResult { text });
-        answer.map(|()| self.summary())
+        name: &str,
+        payload: String,
+        text: String,
+    ) -> Result<(), Error> {
+        let subject = Some(name);
+        record_row(log, Call::row(act, subject, payload, false, text))
+            .map_err(|why| recording(&why))?;
+        self.call.stood(act, subject);
+        sync_answer(log)
     }
 
     /// The loop takes the staged reply after this batch returns.
@@ -246,9 +285,11 @@ impl AgentEnquiries {
             .0
             .address
             .transact(|txn| txn.mail().returns())
-            .map_err(|why| super::failure(&ExarchFailure::Recording(why.failure())))?;
+            .map_err(|why| recording(&why))?;
+        let act = EnquiryAction::Reply;
         if !returns {
-            return Err(agent_failure(AgentFailure::NoReturnRecipient));
+            let error = agent_failure(AgentFailure::NoReturnRecipient);
+            return Err(refuse(&mut body.log, act, None, error));
         }
         let display = shell_eval::ral_value_to_text(&value).unwrap_or_default();
         let payload = if display.is_empty() {
@@ -256,9 +297,10 @@ impl AgentEnquiries {
         } else {
             display
         };
-        // No subject: a returning agent has exactly one recipient.
-        s.commit_act(&body, EnquiryAction::Reply, None, payload, false);
+        let row = Call::row(act, None, payload, false, "staged your reply".into());
+        record_row(&mut body.log, row).map_err(|why| recording(&why))?;
         body.reply = Some(value);
+        s.stood(act, None);
         Ok(self.summary())
     }
 
@@ -287,30 +329,7 @@ impl AgentEnquiries {
                 }
             }
         };
-        let text = match &content {
-            Ok(_) => format!("read agent '{name}'s reply"),
-            Err(error) => error.plain(),
-        };
-        body.log
-            .record_emitter()
-            .emit_or_end(crate::record::Forensic::HarnessResult { text });
         content.map(|reply| Deposit { name, reply }.encode())
-    }
-}
-
-/// An act's two traces: the payload its rail row carries, and the sentence
-/// its harness note says.
-struct Said {
-    payload: String,
-    text: String,
-}
-
-impl Said {
-    fn new(payload: impl Into<String>, text: String) -> Self {
-        Self {
-            payload: payload.into(),
-            text,
-        }
     }
 }
 

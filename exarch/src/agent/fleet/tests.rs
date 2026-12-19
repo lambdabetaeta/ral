@@ -1,5 +1,5 @@
 use super::{Fleet, Unborn};
-use crate::agent::testkit::{TestAgent, TestAgentSpec, marshalled_child, test_agent};
+use crate::agent::testkit::{TestAgent, TestAgentSpec, marshalled_child, take_job, test_agent};
 use crate::agent::{Agent, TestLaunch};
 use crate::bus::{Next, Rest};
 use crate::record::ChildStatus;
@@ -27,13 +27,11 @@ fn configured_helper_idle_reaches_the_child_mailbox() {
     })
     .unwrap();
     assert_eq!(parent.fleet.launch.idle, Duration::ZERO);
-    let helper = marshalled_child(&parent, "short-lived", "`inherit");
+    let mut helper = marshalled_child(&parent, "short-lived", "`inherit");
     let rest = Rest { pending: false };
     helper.handle().steer("task".into(), None).unwrap();
-    let Next::Take { exchange, .. } = helper.mailbox.next(rest) else {
-        panic!("admitted input takes precedence over the idle limit");
-    };
-    assert!(helper.mailbox.begin());
+    let (_, exchange) = take_job(&mut helper.mailbox, rest)
+        .expect("admitted input takes precedence over the idle limit");
     assert!(!exchange.is_cancelled());
     helper
         .handle()

@@ -13,7 +13,7 @@
 
 - **Every fact that outlives the agent's engine and threads is a fold of its log.** The transcript folds to the context; control commits fold to mail, schedules and model, and the head records the narrowings above the launch ceiling, sealed ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). Working memory (readings, a staged reply) starts empty at every launch.
 - **An engine is replaceable; the log endures.** A lost engine ends nothing by itself: a successor booted under the launch's ceiling met with the narrowings the log recorded at birth is installed in its place once its location certifies it stopped. Shell state starts again from the launch recipe; transcript, helpers, pins and schedules stand, and the model is told what the loss cut short ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]). `/clear` does the same on request, on every location. `/new` and `/branch` start a child of the human under the launch ceiling alone, since the human, not the tab that typed the command, is its parent.
-- One commit appends its line and steps its folds together, so no fold holds a fact the log lacks ([[invariants/control-commits-belong-to-record-and-bus|control-commits-belong-to-record-and-bus]]).
+- A transition is one commit, even when it changes more than one fold: taking a post and recording its prompt are inseparable, so no fold holds a fact the log lacks ([[invariants/control-commits-belong-to-record-and-bus|control-commits-belong-to-record-and-bus]]).
 - Replaying the log from its head rebuilds the live state ([[invariants/replaying-the-log-rebuilds-the-live-state|replaying-the-log-rebuilds-the-live-state]]); a resumed agent is that fold with fresh engines, workers, pins and timers ([[internals/session-record|session-record]]).
 
 ## Launched, not called
@@ -55,7 +55,7 @@
 
 - **A wakeup schedules the agent, not a worker: a timer posts a prompt to the mailbox, and the agent takes it at a turn boundary.** A spawned worker yields a value the runtime observes; a wakeup yields a prompt the model acts on.
 - A trigger is a five-field cron expression in the host's timezone, recurring, or `after <n><s|m|h|d>`, one-shot. Cron because a resident agent's schedules are calendar-anchored and models write cron fluently. The harness also books a one-shot at an instant, to resume a root after a provider reset; the model cannot spell it.
-- A label is required and names the schedule everywhere; it is unique among the agent's live schedules. The family exists only under `--allow-schedule`.
+- A label is required and unique among live schedules. A booking keeps its identity across re-arms but not across removal and reuse. A booking's origin, not its label or trigger, says whose it is; the model cannot replace or remove the harness's reset booking. The family exists only under `--allow-schedule`.
 - Every occurrence is a wall-clock instant, so a machine suspend delays a fire by at most a minute.
 - A conversing agent's schedules survive its jobs and may open a later one. A returning agent's armed schedules hold its job open until it reports; reporting, `/clear` and resuming retire them.
 

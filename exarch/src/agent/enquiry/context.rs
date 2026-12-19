@@ -3,13 +3,13 @@
 use crate::enquiry::{Evict, Note, Survey};
 use crate::failure::{ContextFailure, ExarchFailure};
 use crate::record::context::ContextSurvey;
-use crate::record::{AgentLog, EditAuthority, Uncommitted};
+use crate::record::{AgentLog, EditAuthority, Eviction, NonEmpty, Transcript};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::shell::runtime::no_enquiry_handler;
 
-use super::{AgentEnquiries, EnquiryAction};
+use super::{AgentEnquiries, Call, EnquiryAction, recording, refuse, sync_answer};
 
 #[derive(Clone, Copy)]
 pub(super) enum TranscriptOp {
@@ -76,43 +76,40 @@ impl AgentEnquiries {
         }: Evict,
     ) -> Result<FOValue, Error> {
         let mut body = self.loan.get().ok_or_else(no_enquiry_handler)?;
-        let payload = format!("note {note}");
-        let evicted = body
-            .log
-            .evict(span, Some(note), EditAuthority::Model)
-            .map_err(|why| match why {
-                Uncommitted::Refused(cause) => {
-                    let hint = matches!(cause, ContextFailure::CurrentlyWritten(_))
-                        .then_some("an eviction keeps the work in hand");
-                    super::failure(&ExarchFailure::Context(cause))
-                        .with_context("exarch-context `evict")
-                        .with_hints(hint)
-                }
-                Uncommitted::Unavailable(why) => {
-                    super::failure(&ExarchFailure::Recording(why.failure()))
-                }
-            });
-        self.call.commit_act(
-            &body,
-            EnquiryAction::ContextEvict,
-            Some(&span.to_string()),
-            payload,
-            evicted.is_err(),
+        let act = EnquiryAction::ContextEvict;
+        let subject = span.to_string();
+        let subject = Some(subject.as_str());
+        body.log.context().resolve_cut(span).map_err(|cause| {
+            let hint = matches!(cause, ContextFailure::CurrentlyWritten(_))
+                .then_some("an eviction keeps the work in hand");
+            let error = super::failure(&ExarchFailure::Context(cause))
+                .with_context("exarch-context `evict")
+                .with_hints(hint);
+            refuse(&mut body.log, act, subject, error)
+        })?;
+        let stand = if span.is_single() { "stands" } else { "stand" };
+        let row = Call::row(
+            act,
+            subject,
+            format!("note {note}"),
+            false,
+            format!("{span} now {stand} under your note"),
         );
-        let survey = evicted.map(|()| body.log.context().context_survey());
-        let text = match &survey {
-            Ok(survey) => {
-                let stand = if span.is_single() { "stands" } else { "stand" };
-                format!(
-                    "{span} now {stand} under your note; context is now {} serialized bytes",
-                    survey.total_bytes
-                )
-            }
-            Err(error) => error.plain(),
-        };
-        body.log
-            .record_emitter()
-            .emit_or_end(crate::record::Forensic::HarnessResult { text });
-        survey.map(|survey| Survey::from(survey).encode())
+        drop(
+            body.log
+                .record_line(NonEmpty {
+                    first: Transcript::Evicted(Eviction {
+                        span,
+                        note: Some(note),
+                        by: EditAuthority::Model,
+                    })
+                    .into(),
+                    rest: row.into(),
+                })
+                .map_err(|why| recording(&why))?,
+        );
+        self.call.stood(act, subject);
+        sync_answer(&body.log)?;
+        Ok(Survey::from(body.log.context().context_survey()).encode())
     }
 }

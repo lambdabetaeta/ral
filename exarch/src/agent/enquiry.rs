@@ -9,6 +9,7 @@ use crate::enquiry::{
     Agents, Context, Hits, Indexed, Material, Pins, Request, Schedules, Survey, Transcript,
 };
 use crate::failure::ExarchFailure;
+use crate::record::{AgentLog, Display, Forensic, NonEmpty, Record, Unavailable};
 use crate::shell_eval::surface::SurfaceApplier;
 use atomic_refcell::AtomicRefCell;
 use ral_core::carrier::Host;
@@ -31,6 +32,8 @@ pub(crate) enum EnquiryAction {
     Unschedule,
     Reply,
     ContextEvict,
+    Pin,
+    Unpin,
 }
 
 impl EnquiryAction {
@@ -45,6 +48,8 @@ impl EnquiryAction {
             Self::Unschedule => "unschedule",
             Self::Reply => "reply",
             Self::ContextEvict => "evict",
+            Self::Pin => "pin",
+            Self::Unpin => "unpin",
         }
     }
 
@@ -63,6 +68,8 @@ impl EnquiryAction {
             Self::Unschedule => named("removed the wakeup"),
             Self::Reply => "staged your reply".to_string(),
             Self::ContextEvict => named("evicted context"),
+            Self::Pin => named("set pin"),
+            Self::Unpin => named("cleared pin"),
         }
     }
 }
@@ -93,28 +100,29 @@ impl Call {
         ))
     }
 
-    /// Every attempt draws a row; only committed acts enter the audit.
-    fn commit_act(
-        &self,
-        body: &Body,
+    fn row(
         act: EnquiryAction,
         subject: Option<&str>,
         payload: String,
         refused: bool,
-    ) {
-        body.log
-            .record_emitter()
-            .emit_or_end(crate::record::Display::HarnessCall {
+        text: String,
+    ) -> [Record; 2] {
+        [
+            Display::HarnessCall {
                 verb: act.verb().to_string(),
                 subject: subject.map(str::to_string),
                 payload,
                 failed: refused,
-            });
-        if !refused {
-            self.acts
-                .borrow_mut()
-                .push((act, subject.map(str::to_string)));
-        }
+            }
+            .into(),
+            Forensic::HarnessResult { text }.into(),
+        ]
+    }
+
+    fn stood(&self, act: EnquiryAction, subject: Option<&str>) {
+        self.acts
+            .borrow_mut()
+            .push((act, subject.map(str::to_string)));
     }
 }
 
@@ -131,17 +139,8 @@ impl AgentEnquiries {
     /// # Errors
     /// The decoder's refusal, or the addressed handler's.
     pub(crate) fn handle(&self, req: &FOValue) -> Result<FOValue, Error> {
-        let recorder = self
-            .loan
-            .get()
-            .ok_or_else(no_enquiry_handler)?
-            .log
-            .record_emitter();
-        let answer = self.dispatch(req);
-        recorder
-            .sync()
-            .map_err(|failure| self::failure(&ExarchFailure::Recording(failure.failure())))?;
-        answer
+        drop(self.loan.get().ok_or_else(no_enquiry_handler)?);
+        self.dispatch(req)
     }
 
     fn dispatch(&self, req: &FOValue) -> Result<FOValue, Error> {
@@ -225,6 +224,31 @@ mod agents;
 mod context;
 mod pins;
 mod schedules;
+
+fn record_row(log: &mut AgentLog, [first, result]: [Record; 2]) -> Result<(), Unavailable> {
+    log.record_line(NonEmpty {
+        first,
+        rest: vec![result],
+    })
+    .map(drop)
+}
+
+fn refuse(log: &mut AgentLog, act: EnquiryAction, subject: Option<&str>, error: Error) -> Error {
+    let text = error.plain();
+    let row = Call::row(act, subject, format!("refused: {text}"), true, text);
+    match record_row(log, row) {
+        Ok(()) => error,
+        Err(why) => recording(&why),
+    }
+}
+
+fn sync_answer(log: &AgentLog) -> Result<(), Error> {
+    log.record_emitter().sync().map_err(|why| recording(&why))
+}
+
+fn recording(why: &Unavailable) -> Error {
+    failure(&ExarchFailure::Recording(why.failure()))
+}
 
 fn failure(cause: &ExarchFailure) -> Error {
     Error::new(Reason::host(cause))

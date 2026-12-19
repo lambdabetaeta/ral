@@ -7,7 +7,7 @@ use super::*;
 use crate::agent::gauge::{EVICT_THRESHOLD, Measure};
 use crate::agent::nursery::{Joined, Teardown};
 use crate::agent::testkit::*;
-use crate::bus::{Command, Drained, Input, Next, Rest};
+use crate::bus::{Command, Input, Next, Rest};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{ChildStatus, Commit, Display, Publish, Record, Transcript};
 use genai::chat::ChatRole;
@@ -32,17 +32,38 @@ fn commits(session: &Agent) -> Vec<Commit> {
         .unwrap()
 }
 
-fn open_for_drain(session: &Agent) -> crate::bus::Lease {
+fn line(commit: &Commit) -> Vec<&Record> {
+    commit
+        .records()
+        .iter()
+        .map(crate::record::Recorded::value)
+        .collect()
+}
+
+fn open_for_drain(session: &mut Agent) -> crate::bus::Lease {
     session.handle().steer("open".into(), None).unwrap();
-    let crate::bus::Next::Take {
-        input: Input::Human { .. },
-        exchange,
-    } = session.mailbox.next(crate::bus::Rest { pending: false })
-    else {
-        panic!("the queued prompt opens an exchange")
-    };
-    assert!(session.mailbox.begin());
+    let (input, exchange) = take_job(&mut session.mailbox, Rest { pending: false }).unwrap();
+    assert!(matches!(input, Input::Human { .. }));
     exchange
+}
+
+fn take_posted_command(session: &mut Agent, emit: &Emitter) {
+    let rest = session.rest();
+    let recorder = session.recorder();
+    let Next::Hand(mut hand) = session.mailbox.next(rest) else {
+        panic!("the next item is a command");
+    };
+    let rewrite = take_command(
+        &mut hand,
+        &mut session.body,
+        &session.state,
+        &session.fleet,
+        &session.handle,
+        &recorder,
+        emit,
+    )
+    .unwrap();
+    assert!(rewrite.is_none());
 }
 
 // The first sync sees TurnStarted; its original recording failure surfaces as
@@ -51,6 +72,7 @@ fn open_for_drain(session: &Agent) -> crate::bus::Lease {
 fn turn_started_precedes_the_first_sync_and_a_sync_failure_ends_the_life() {
     let mut session = Agent::for_test("system").unwrap();
     set_provider(&mut session, scripted("never consumed", Script::new()));
+    session.handle().steer("request".into(), None).unwrap();
     let recorder = session.recorder();
     let before = recorder.sync_count();
     let observed = recorder.clone();
@@ -62,23 +84,23 @@ fn turn_started_precedes_the_first_sync_and_a_sync_failure_ends_the_life() {
             .2
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        assert!(
-            records
-                .iter()
-                .flat_map(crate::record::Commit::records)
-                .any(|record| matches!(
-                    record.value(),
-                    Record::Forensic(Forensic::TurnStarted { .. })
-                ))
-        );
+        let [.., take, started] = records.as_slice() else {
+            panic!("take-up and request precede S1");
+        };
+        assert!(matches!(line(take).as_slice(), [
+            Record::Control(crate::record::Control::JobOpened),
+            Record::Control(crate::record::Control::Taken { .. }),
+            Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Human, .. }),
+        ] if text == "request"));
+        assert!(matches!(
+            line(started).as_slice(),
+            [Record::Forensic(Forensic::TurnStarted { .. })]
+        ));
         Err(std::io::Error::other("request sync failed"))
     });
     let (emit, _) = crate::bus::dummy_emitter();
-    let result = session.deliberate(
-        &session.mailbox.home().child(),
-        Prompt::human("request".into()),
-        &emit,
-    );
+    let exchange = session.take_exchange().expect("prompt is taken before S1");
+    let result = session.deliberate(&exchange, &emit);
     assert!(
         matches!(result, Err(Fault::Unavailable(ref failure)) if failure.to_string().contains("request sync failed"))
     );
@@ -101,7 +123,7 @@ fn public_deliberate_refuses_a_display_first_recording_failure_before_any_reques
     let bytes = session.log_dir().read("record.jsonl").unwrap();
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let result = session.deliberate(
+    let result = session.deliberate_with_prompt(
         &SessionScope::default().child(),
         Prompt::human("refused".into()),
         &emit,
@@ -139,7 +161,7 @@ fn a_completion_append_failure_stops_the_batch_and_the_next_model_request() {
     let before = recorder.sync_count();
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let result = session.deliberate(
+    let result = session.deliberate_with_prompt(
         &SessionScope::default().child(),
         Prompt::human("run both".into()),
         &emit,
@@ -274,41 +296,36 @@ static T2_CANCEL_BUILTINS_ARR: [BuiltinEntry; 4] = [
 static T2_CANCEL_BUILTINS: &[BuiltinEntry] = &T2_CANCEL_BUILTINS_ARR;
 
 #[test]
-fn stop_after_mid_exchange_draw_records_all_removed_humans_without_another_request() {
+fn stop_after_the_first_steering_recalls_the_remaining_human_input() {
     let mut session = dressed_trunk(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS));
-    let _opened = open_for_drain(&session);
-    let job = session.handle().status().unwrap().job.unwrap();
-    let exchange = SessionScope::default().child();
+    let handle = session.handle();
+    handle.steer("go".into(), None).unwrap();
+    let exchange = session.take_exchange().unwrap();
+    let job = handle.status().unwrap().job.unwrap();
     let (tx, rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let recorder = session.recorder();
-    let handle = session.handle();
     let stop_handle = handle.clone();
-    let stop_exchange = exchange.clone();
     super::AFTER_STEERING.set(Some(Box::new(move || {
-        assert_eq!(stop_handle.stop(job).unwrap(), Some(vec![]));
-        stop_exchange.cancel(CancelCause::Cancelled);
+        assert_eq!(stop_handle.stop(job).unwrap(), Some(vec!["second".into()]));
         stop_handle.steer("fresh".into(), None).unwrap();
     })));
-    let sink = emit.fleet_sink();
     T2_ARRIVAL.set(Some(Box::new(move || {
         handle.steer("first".into(), None).unwrap();
-        let _posted = handle.command(Command::Read(crate::bus::Read::Resources));
+        handle
+            .command(Command::Read(crate::bus::Read::Resources))
+            .unwrap();
         handle.steer("second".into(), None).unwrap();
-        recorder.attach(sink);
     })));
     let provider = scripted(
         "test-model",
         Script::new().then(Reply::tool_calls(vec![ral_call("one", "t2-arrive")])),
     );
     set_provider(&mut session, provider);
-    let outcome = session
-        .deliberate(&exchange, Prompt::human("go".into()), &emit)
-        .unwrap();
+    let outcome = session.deliberate(&exchange, &emit).unwrap();
     assert!(matches!(outcome, Outcome::Cancelled));
     assert!(exchange.is_cancelled());
     assert!(session.is_ready());
-    assert_eq!(session.handle().queued(), vec!["fresh"]);
+    assert_eq!(session.handle().queued(), ["/resources", "fresh"]);
     let records = crate::bus::drain_records(&rx);
     let humans: Vec<_> = records
         .iter()
@@ -321,7 +338,7 @@ fn stop_after_mid_exchange_draw_records_all_removed_humans_without_another_reque
             _ => None,
         })
         .collect();
-    assert_eq!(humans, vec!["first", "second"]);
+    assert_eq!(humans, ["first"]);
     assert_eq!(
         records
             .iter()
@@ -334,10 +351,10 @@ fn stop_after_mid_exchange_draw_records_all_removed_humans_without_another_reque
 #[test]
 fn sub_agent_returns_through_reply() {
     let mut parent = trunk(false);
-    let exchange = open_for_drain(&parent);
+    let exchange = open_for_drain(&mut parent);
     let job = parent.handle().status().unwrap().job;
     let mut child = marshalled_child(&parent, "helper", "`inherit");
-    take_task(&child.handle(), &child.mailbox);
+    take_task(&child.handle(), &mut child.mailbox);
     parent.body.nursery.adopt(
         child.handle(),
         Joined::new(std::thread::spawn(|| Teardown { failures: vec![] })),
@@ -352,7 +369,7 @@ fn sub_agent_returns_through_reply() {
     set_provider(&mut child, provider);
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, child.id());
-    let outcome = child.deliberate(
+    let outcome = child.deliberate_with_prompt(
         &child.mailbox.home().child(),
         Prompt::human("write a report".into()),
         &emit,
@@ -374,7 +391,8 @@ fn sub_agent_returns_through_reply() {
             .then(Reply::text("acknowledged")),
     );
     set_provider(&mut parent, provider);
-    let outcome = parent.deliberate(&exchange, Prompt::human("parent task".into()), &emit);
+    let outcome =
+        parent.deliberate_with_prompt(&exchange, Prompt::human("parent task".into()), &emit);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     assert_eq!(
         parent.handle().status().unwrap().job,
@@ -426,7 +444,7 @@ fn reply_preserves_live_descendants_and_queued_input() {
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, child.id());
     assert!(matches!(
-        child.deliberate(
+        child.deliberate_with_prompt(
             &child.mailbox.home().child(),
             Prompt::human("return early".into()),
             &emit
@@ -448,7 +466,7 @@ fn reply_preserves_live_descendants_and_queued_input() {
 #[test]
 fn steering_typed_during_a_tool_batch_is_committed_between_results_and_reply() {
     let mut session = Agent::for_test("system").unwrap();
-    let exchange = open_for_drain(&session);
+    let exchange = open_for_drain(&mut session);
     session
         .handle()
         .steer("actually, stop after this".into(), None)
@@ -463,7 +481,7 @@ fn steering_typed_during_a_tool_batch_is_committed_between_results_and_reply() {
     set_provider(&mut session, provider);
     let (tx, rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
+    let outcome = session.deliberate_with_prompt(&exchange, Prompt::human("go".into()), &emit);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     let ms = session.rendered_messages();
     assert_eq!(
@@ -484,6 +502,186 @@ fn steering_typed_during_a_tool_batch_is_committed_between_results_and_reply() {
         Record::Transcript(Transcript::Steering { text, voice: Voice::Human, .. }) if text.contains("and report")
     )));
     assert!(session.is_ready());
+}
+
+#[test]
+fn steering_context_and_hatch_take_in_order_between_requests() {
+    use crate::bus::{Read, Signal};
+    use crate::record::context::Context;
+    use crate::record::{Control, Memory, PostId, Recorded};
+
+    let mut session = dressed_trunk(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS));
+    set_provider(
+        &mut session,
+        scripted(
+            "test-model",
+            Script::new()
+                .then(Reply::tool_calls(vec![
+                    ral_call("arrival", "t2-arrive"),
+                    ral_call("last", "2"),
+                ]))
+                .then(Reply::text("finished")),
+        ),
+    );
+    let handle = session.handle();
+    handle.steer("start".into(), None).unwrap();
+    let exchange = session.take_exchange().unwrap();
+    T2_ARRIVAL.set(Some(Box::new(move || {
+        handle.steer("first".into(), None).unwrap();
+        handle.command(Command::Read(Read::Context)).unwrap();
+        handle.steer("second".into(), None).unwrap();
+        handle
+            .command(Command::Read(Read::Hatch {
+                memory: Memory::Amnemon,
+                name: Some("walk-child".into()),
+            }))
+            .unwrap();
+        handle.steer("third".into(), None).unwrap();
+    })));
+    let recorder = session.recorder();
+    let before = recorder.sync_count();
+    let generation = session.generation();
+    let (tx, rx) = crate::bus::channel();
+    let emit = Emitter::new(tx, session.id());
+    let outcome = session.deliberate(&exchange, &emit);
+    session
+        .fleet
+        .registry
+        .resolve("walk-child")
+        .expect("the hatch starts a root")
+        .end();
+    assert_eq!(session.fleet.join_children(), [] as [String; 0]);
+    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+    assert_eq!(
+        recorder.sync_count() - before,
+        9,
+        "two S1s, two S2s, and five ingress syncs"
+    );
+    assert_eq!(session.generation(), generation);
+    assert!(!session.mailbox.has_input());
+
+    let durable = commits(&session);
+    assert_eq!(dispatch_ids(&durable), ["arrival", "last"]);
+    let posts: Vec<_> = durable
+        .iter()
+        .filter_map(|commit| match commit.records().first.value() {
+            Record::Control(Control::Posted(post)) if post.text != "start" => {
+                Some(PostId::of(commit))
+            }
+            _ => None,
+        })
+        .collect();
+    let [first, read, second, hatch, third] = posts.as_slice() else {
+        panic!("five posts arrived during the batch: {posts:?}");
+    };
+    assert_eq!(
+        durable
+            .iter()
+            .flat_map(Commit::records)
+            .filter(|record| matches!(
+                record.value(),
+                Record::Transcript(Transcript::UserPrompt { .. })
+            ))
+            .count(),
+        1
+    );
+    let walk: Vec<_> = durable
+        .iter()
+        .skip_while(|commit| {
+            !commit.records().iter().any(|record| {
+                matches!(record.value(),
+                    Record::Transcript(Transcript::ToolResult(result)) if result.id == "last"
+                )
+            })
+        })
+        .skip(1)
+        .take_while(|commit| {
+            !matches!(
+                commit.records().first.value(),
+                Record::Forensic(Forensic::TurnStarted { .. })
+            )
+        })
+        .collect();
+    let [
+        steer1,
+        survey,
+        steer2,
+        take_hatch,
+        call,
+        verdict,
+        note,
+        steer3,
+    ] = walk.as_slice()
+    else {
+        panic!("unexpected lines in the steering walk: {walk:?}");
+    };
+    for (commit, post, expected) in [
+        (steer1, first, "first"),
+        (steer2, second, "second"),
+        (steer3, third, "third"),
+    ] {
+        assert!(matches!(line(commit).as_slice(), [
+            Record::Control(Control::Taken { posts }),
+            Record::Transcript(Transcript::Steering { text, voice: Voice::Human, .. }),
+        ] if posts.iter().eq([post]) && text == expected));
+    }
+    let survey_line = line(survey);
+    let [
+        Record::Control(Control::Taken { posts }),
+        Record::Display(Display::Context { rows }),
+    ] = survey_line.as_slice()
+    else {
+        panic!("the survey belongs to the read's take: {survey_line:?}");
+    };
+    assert!(posts.iter().eq([read]));
+    let mut prefix = Context::new(session.id(), session.fleet.launch.sessions_root.clone());
+    for commit in durable
+        .iter()
+        .take_while(|commit| commit.number() < survey.number())
+    {
+        for record in commit.records() {
+            if let Record::Transcript(transcript) = record.value() {
+                prefix
+                    .step_live(Recorded::new(
+                        record.locus().clone(),
+                        record.at_unix_ms(),
+                        transcript.clone(),
+                    ))
+                    .unwrap();
+            }
+        }
+    }
+    assert_eq!(
+        rows.as_slice(),
+        prefix.context_survey().rows,
+        "the read sees only the first steering line"
+    );
+    assert!(
+        matches!(line(take_hatch).as_slice(), [Record::Control(Control::Taken { posts })]
+        if posts.iter().eq([hatch]))
+    );
+    assert!(
+        matches!(line(call).as_slice(), [Record::Display(Display::ToolCall { tool, .. })] if tool == "/new")
+    );
+    assert!(matches!(
+        line(verdict).as_slice(),
+        [Record::Display(Display::Verdict { .. })]
+    ));
+    assert!(
+        matches!(line(note).as_slice(), [Record::Forensic(Forensic::SystemNote { text })] if text.contains("session walk-child opened"))
+    );
+    let signals: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    let root_commit =
+        |number| {
+            signals.iter().position(|signal| matches!(signal,
+        Signal::Commit(id, commit) if *id == session.id() && commit.number() == number
+    )).unwrap()
+        };
+    let birth = signals
+        .iter()
+        .position(|signal| matches!(signal, Signal::Born(_, born) if born.name == "walk-child"))
+        .unwrap();
+    assert!(root_commit(call.number()) < birth && birth < root_commit(verdict.number()));
 }
 
 #[test]
@@ -519,7 +717,7 @@ fn pressure_rides_the_steering_channel_once_per_excursion() {
     set_provider(&mut session, provider);
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(
+    let outcome = session.deliberate_with_prompt(
         &SessionScope::default().child(),
         Prompt::human("go".into()),
         &emit,
@@ -550,14 +748,14 @@ fn provider_error_mid_deliberation_does_not_wedge_session() {
     set_provider(&mut session, provider);
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let first = session.deliberate(
+    let first = session.deliberate_with_prompt(
         &session.mailbox.home().child(),
         Prompt::human("first exchange".into()),
         &emit,
     );
     assert!(matches!(first, Err(Fault::Provider(_))), "{first:?}");
     assert!(session.is_ready());
-    let second = session.deliberate(
+    let second = session.deliberate_with_prompt(
         &session.mailbox.home().child(),
         Prompt::human("second exchange after error".into()),
         &emit,
@@ -612,7 +810,7 @@ fn an_overflow_narrows_the_window_evicts_and_retries_once() {
     let before = recorder.sync_count();
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(
+    let outcome = session.deliberate_with_prompt(
         &SessionScope::default().child(),
         Prompt::human("go".into()),
         &emit,
@@ -645,7 +843,7 @@ fn a_second_overflow_ends_the_exchange_with_the_prior_window_stamped() {
     set_provider(&mut session, provider);
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    match session.deliberate(
+    match session.deliberate_with_prompt(
         &SessionScope::default().child(),
         Prompt::human("go".into()),
         &emit,
@@ -669,13 +867,13 @@ fn stale_token_measure_is_unknown_until_the_next_completion() {
     }
     let at = session.body.log.context().log_len();
     session.body.readings.measure = Some(Measure { tokens: 99_000, at });
-    assert_eq!(session.measured_input(), Some(99_000));
+    assert_eq!(session.body.measured_input(), Some(99_000));
     session
         .body
         .log
         .evict(crate::record::Span::single(2), None, EditAuthority::Model)
         .unwrap();
-    assert_eq!(session.measured_input(), None);
+    assert_eq!(session.body.measured_input(), None);
     let provider = scripted(
         "test-model",
         Script::new().then(Reply::text("fresh completion")),
@@ -683,13 +881,13 @@ fn stale_token_measure_is_unknown_until_the_next_completion() {
     set_provider(&mut session, provider);
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(
+    let outcome = session.deliberate_with_prompt(
         &SessionScope::default().child(),
         Prompt::human("new context".into()),
         &emit,
     );
     assert!(matches!(outcome, Ok(Outcome::Complete)));
-    assert_eq!(session.measured_input(), Some(0));
+    assert_eq!(session.body.measured_input(), Some(0));
 }
 
 #[test]
@@ -710,7 +908,7 @@ fn cancel_between_run_batch_and_drain_does_not_leak_reply_into_next_deliberation
     set_provider(&mut session, provider);
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
+    let outcome = session.deliberate_with_prompt(&exchange, Prompt::human("go".into()), &emit);
     assert!(matches!(outcome, Ok(Outcome::Cancelled)), "{outcome:?}");
     assert!(session.handle().status().unwrap().report.is_none());
     let provider = scripted(
@@ -720,7 +918,7 @@ fn cancel_between_run_batch_and_drain_does_not_leak_reply_into_next_deliberation
             .then(Reply::text("done")),
     );
     set_provider(&mut session, provider);
-    let outcome = session.deliberate(
+    let outcome = session.deliberate_with_prompt(
         &SessionScope::default().child(),
         Prompt::human("continue".into()),
         &emit,
@@ -734,7 +932,7 @@ fn cancel_between_run_batch_and_drain_does_not_leak_reply_into_next_deliberation
 #[test]
 fn stop_mid_batch_answers_untouched_calls_together_and_keeps_queued_prompts() {
     let mut session = dressed_trunk(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS));
-    let exchange = open_for_drain(&session);
+    let exchange = open_for_drain(&mut session);
     let handle = session.handle();
     T2_CANCEL.set(Some(Box::new(move || {
         assert!(handle.stop_current());
@@ -756,7 +954,7 @@ fn stop_mid_batch_answers_untouched_calls_together_and_keeps_queued_prompts() {
     set_provider(&mut session, provider);
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
+    let outcome = session.deliberate_with_prompt(&exchange, Prompt::human("go".into()), &emit);
     T2_QUEUE.with(|cell| *cell.borrow_mut() = None);
     assert!(matches!(outcome, Ok(Outcome::Cancelled)), "{outcome:?}");
     let commits = commits(&session);
@@ -771,16 +969,9 @@ fn stop_mid_batch_answers_untouched_calls_together_and_keeps_queued_prompts() {
                     if r.id == "c4" && r.content == third.content)
                 && matches!(cancelled.value(), Record::Forensic(Forensic::Cancelled))
     ));
-    let Next::Take {
-        input: Input::Human { text, .. },
-        exchange,
-    } = session.mailbox.next(Rest { pending: false })
-    else {
-        panic!("a fresh exchange")
-    };
-    assert_eq!(text, "queued prompt\nfresh prompt");
+    let exchange = session.take_exchange().expect("a fresh exchange");
     assert!(!exchange.is_cancelled());
-    let outcome = session.deliberate(&exchange, Prompt::human(text), &emit);
+    let outcome = session.deliberate(&exchange, &emit);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     let rendered = session.rendered_messages();
     let position = |text: &str| {
@@ -812,10 +1003,10 @@ fn a_read_queued_mid_exchange_runs_at_the_tool_boundary_ahead_of_the_next_step()
                 .then(Reply::text("ok")),
         ),
     );
-    let exchange = open_for_drain(&session);
+    let exchange = open_for_drain(&mut session);
     let (tx, rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
+    let outcome = session.deliberate_with_prompt(&exchange, Prompt::human("go".into()), &emit);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     T2_QUEUE.with(|cell| *cell.borrow_mut() = None);
     let signals: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
@@ -866,10 +1057,10 @@ fn a_read_queued_after_a_prompt_runs_after_it_lands() {
                 .then(Reply::text("ok")),
         ),
     );
-    let exchange = open_for_drain(&session);
+    let exchange = open_for_drain(&mut session);
     let (tx, rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
+    let outcome = session.deliberate_with_prompt(&exchange, Prompt::human("go".into()), &emit);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     T2_QUEUE.with(|cell| *cell.borrow_mut() = None);
     let signals: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
@@ -889,34 +1080,35 @@ fn a_read_queued_after_a_prompt_runs_after_it_lands() {
 }
 
 #[test]
-fn current_reports_and_batches_reach_the_model_mid_exchange() {
+fn a_mid_exchange_input_segment_commits_all_steering_on_one_line() {
+    use crate::record::Control;
+
     for surface in [false, true] {
         let mut session = Agent::for_test("system").unwrap();
-        let exchange = open_for_drain(&session);
+        let exchange = open_for_drain(&mut session);
         let worker = marshalled_child(&session, "worker", "`inherit");
         session.body.nursery.adopt(
             worker.handle(),
             Joined::new(std::thread::spawn(|| Teardown { failures: vec![] })),
         );
-        session
-            .mailbox
-            .address()
-            .post(if surface {
-                Input::Surface {
-                    generation: session.generation(),
-                    values: Vec::new(),
-                }
-            } else {
-                Input::Child {
+        let address = session.mailbox.address();
+        address.steer("before".into(), None).unwrap();
+        if surface {
+            address.post_surface(session.generation(), None, vec![]);
+        } else {
+            address
+                .post(Input::Child {
                     id: worker.id(),
                     name: "worker".into(),
                     status: ChildStatus::Failed(crate::record::ChildFailure::Cause(
                         crate::failure::HelperFailure::NoReply,
                     )),
                     elapsed: Duration::ZERO,
-                }
-            })
-            .unwrap();
+                })
+                .unwrap();
+        }
+        address.steer("after".into(), None).unwrap();
+        let expected = address.queued_posts();
         let provider = scripted(
             "test-model",
             Script::new()
@@ -927,127 +1119,108 @@ fn current_reports_and_batches_reach_the_model_mid_exchange() {
                 )])),
         );
         set_provider(&mut session, provider);
-        let (tx, rx) = crate::bus::channel();
-        let emit = Emitter::new(tx, session.id());
-        let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
+        let (emit, _rx) = crate::bus::dummy_emitter();
+        let outcome = session.deliberate_with_prompt(&exchange, Prompt::human("go".into()), &emit);
         assert!(matches!(outcome, Ok(Outcome::Replied)), "{outcome:?}");
-        let rendered = serde_json::to_string(&session.rendered_messages()).unwrap();
-        assert!(
-            rendered.contains(if surface {
-                "errand finished"
-            } else {
-                "ended without calling `reply`"
-            }),
-            "{rendered}"
-        );
-        let records = crate::bus::drain_records(&rx);
-        let first_tool = records
+        let durable = commits(&session);
+        let result = durable
             .iter()
-            .position(|r| matches!(r, Record::Transcript(Transcript::ToolResult(_))))
-            .unwrap();
-        let notice = records
-            .iter()
-            .position(|r| {
-                matches!(
-                    r,
-                    Record::Transcript(Transcript::Steering {
-                        voice: Voice::Harness,
-                        ..
-                    })
+            .find(|commit| {
+                matches!(commit.records().first.value(),
+                    Record::Transcript(Transcript::ToolResult(result)) if result.id == "c1"
                 )
             })
             .unwrap();
-        assert!(first_tool < notice);
+        let take = durable.iter().find(|commit| matches!(commit.records().first.value(),
+            Record::Control(Control::Taken { posts }) if posts.iter().copied().eq(expected.iter().copied())
+        )).expect("one take for the whole steering segment");
+        assert_eq!(take.number(), result.number() + 1);
+        let records = line(take);
+        let [
+            Record::Control(Control::Taken { .. }),
+            Record::Transcript(Transcript::Steering {
+                text: before,
+                voice: Voice::Human,
+                ..
+            }),
+            notice @ ..,
+            Record::Transcript(Transcript::Steering {
+                text: after,
+                voice: Voice::Human,
+                ..
+            }),
+        ] = records.as_slice()
+        else {
+            panic!("the notice must land between the human posts: {records:?}");
+        };
+        assert_eq!((before.as_str(), after.as_str()), ("before", "after"));
+        if surface {
+            assert!(
+                matches!(notice, [Record::Transcript(Transcript::Steering { text, voice: Voice::Harness, .. })]
+                if text == "errand finished.")
+            );
+        } else {
+            assert!(
+                matches!(notice, [Record::Display(Display::SubagentDone { name, .. }),
+                Record::Transcript(Transcript::Steering { text, voice: Voice::Harness, .. })]
+                if name == "worker" && text.contains("ended without calling `reply`"))
+            );
+        }
     }
 }
 
 #[test]
 fn answer_propagates_disconnect_from_arrival_worker_probe() {
-    use crate::card::testkit::card_value;
     use ral_core::carrier::Disconnect;
     use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
-    struct SeverOnCard {
+    struct SeverOnResult {
         transport: Arc<ral_core::carrier::IdentityTransport>,
         cause: Disconnect,
     }
-    impl Publish for SeverOnCard {
+    impl Publish for SeverOnResult {
         fn commit(&self, commit: Commit) {
-            if commit
-                .records()
-                .iter()
-                .any(|recorded| matches!(recorded.value(), Record::Display(Display::Card { .. })))
-            {
+            if commit.records().iter().any(|recorded| {
+                matches!(recorded.value(), Record::Transcript(Transcript::ToolResult(r)) if r.id == "c1")
+            }) {
                 use ral_core::carrier::Transport as _;
                 self.transport.disconnect(self.cause.clone());
             }
         }
         fn synced(&self, _through: u64) {}
-
         fn transient(&self, _transient: Transient) {}
     }
-    static ARM_SEVER: std::sync::Mutex<Option<(crate::record::Emitter, SeverOnCard)>> =
-        std::sync::Mutex::new(None);
-    #[allow(clippy::unnecessary_wraps, reason = "fixed builtin signature")]
-    fn builtin_disconnect_on_card(
-        _args: &[Value],
-        _mooring: &Mooring,
-        _shell: &mut Shell,
-    ) -> Settled<Value> {
-        use ral_core::sync::LockExt as _;
-        let armed = ARM_SEVER.lock_ignore_poison().take();
-        if let Some((recorder, sink)) = armed {
-            recorder.attach(Box::new(sink));
-        }
-        Ok(Value::UNIT)
-    }
-    static ARM_SEVER_BUILTINS: [BuiltinEntry; 1] = [BuiltinEntry::new(
-        Cow::Borrowed("test-disconnect-on-card"),
-        scheme_t2_cancel_now,
-        "test-only: attach SeverOnCard after coupling.",
-        BuiltinBody::Static(builtin_disconnect_on_card),
-    )];
-    let mut session = dressed_trunk(|runtime| runtime.install_builtins(&ARM_SEVER_BUILTINS));
-    let exchange = open_for_drain(&session);
+    let mut session = dressed_trunk(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS));
+    let exchange = open_for_drain(&mut session);
     let transport = Arc::clone(session.engine().identity());
     let cause = Disconnect::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
-    {
-        use ral_core::sync::LockExt as _;
-        *ARM_SEVER.lock_ignore_poison() = Some((
-            session.recorder(),
-            SeverOnCard {
-                transport,
-                cause: cause.clone(),
-            },
-        ));
-    }
+    let recorder = session.recorder();
+    let sever = cause.clone();
+    T2_ARRIVAL.set(Some(Box::new(move || {
+        recorder.attach(Box::new(SeverOnResult {
+            transport,
+            cause: sever,
+        }));
+    })));
     let done = DoneEvent {
         id: WorkerId(1),
         title: "boom".into(),
         elapsed_ms: 10,
         outcome: Done::Ok(()),
-    }
-    .to_surface();
+    };
     session
         .mailbox
         .address()
-        .post(Input::Surface {
-            generation: session.generation(),
-            values: vec![card_value(vec![]), done],
-        })
-        .unwrap();
+        .post_surface(session.generation(), Some(done), vec![]);
     let provider = scripted(
         "test-model",
         Script::new()
-            .then(Reply::tool_calls(vec![ral_call(
-                "c1",
-                "test-disconnect-on-card",
-            )]))
+            .then(Reply::tool_calls(vec![ral_call("c1", "t2-arrive")]))
             .then(Reply::text("recovered")),
     );
     set_provider(&mut session, provider);
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(&exchange, Prompt::human("go".into()), &emit);
+    let outcome = session.deliberate_with_prompt(&exchange, Prompt::human("go".into()), &emit);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     assert!(session.handle().is_live());
     assert_eq!(session.generation(), 1);
@@ -1091,8 +1264,7 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
             1 => recipient.steer("boundary delivery".into(), None).unwrap(),
             2 => address
                 .post(Input::Wakeup {
-                    id: crate::bus::ScheduleId::new(17),
-
+                    booking: 17,
                     text: "boundary delivery".into(),
                 })
                 .unwrap(),
@@ -1122,7 +1294,7 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
         set_provider(&mut child, provider);
         let (tx, rx) = crate::bus::channel();
         let emit = Emitter::new(tx, child.id());
-        let outcome = child.deliberate(
+        let outcome = child.deliberate_with_prompt(
             &child.mailbox.home().child(),
             Prompt::human("original task".into()),
             &emit,
@@ -1141,23 +1313,18 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
                 .iter()
                 .any(|r| matches!(r, Record::Display(Display::SubagentDone { .. })))
         );
-        let queued = child.mailbox.drain();
         if source == 2 {
-            assert!(queued.is_empty(), "report withdraws queued wakeups");
-        } else {
-            assert_eq!(queued.len(), 1, "input stays queued at the reply boundary");
-            let Some(Drained::Input(input)) = queued.into_iter().next() else {
-                panic!("an input stays queued")
-            };
-            let prompt = child.admit(input).expect("live input survives reply");
-            let outcome = child.deliberate(
-                &child.mailbox.home().child(),
-                Prompt {
-                    continues: None,
-                    ..prompt
-                },
-                &emit,
+            assert!(
+                !child.mailbox.has_input(),
+                "report withdraws queued wakeups"
             );
+        } else {
+            assert!(
+                child.mailbox.has_input(),
+                "input stays queued at the reply boundary"
+            );
+            let exchange = child.take_exchange().expect("live input survives reply");
+            let outcome = child.deliberate(&exchange, &emit);
             assert!(matches!(outcome, Ok(Outcome::Replied)), "{outcome:?}");
             assert!(
                 serde_json::to_string(&child.rendered_messages())
@@ -1198,31 +1365,17 @@ fn a_rewrite_queued_before_reply_boundary_input_runs_before_admission() {
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, child.id());
     assert!(matches!(
-        child.deliberate(
+        child.deliberate_with_prompt(
             &child.mailbox.home().child(),
             Prompt::human("before rewind".into()),
             &emit
         ),
         Ok(Outcome::Replied)
     ));
-    let Next::Command(command) = child.mailbox.next(Rest { pending: false }) else {
-        panic!("rewrite precedes later input")
-    };
-    assert!(child.command(command, &emit).is_continue());
-    let Next::Take { input, exchange } = child.mailbox.next(Rest { pending: false }) else {
-        panic!("follow-up input")
-    };
-    let prompt = child.admit(input).unwrap();
-    assert!(child.mailbox.begin());
+    take_posted_command(&mut child, &emit);
+    let exchange = child.take_exchange().expect("follow-up input");
     assert!(matches!(
-        child.deliberate(
-            &exchange,
-            Prompt {
-                continues: None,
-                ..prompt
-            },
-            &emit
-        ),
+        child.deliberate(&exchange, &emit),
         Ok(Outcome::Replied)
     ));
     let view = serde_json::to_string(&child.rendered_messages()).unwrap();
@@ -1250,7 +1403,7 @@ fn a_returning_roots_reply_leaves_arrivals_queued_without_an_extra_request() {
     set_provider(&mut root, provider);
     let (tx, rx) = crate::bus::channel();
     let emit = Emitter::new(tx, root.id());
-    let outcome = root.deliberate(
+    let outcome = root.deliberate_with_prompt(
         &root.mailbox.home().child(),
         Prompt::human("one task".into()),
         &emit,
@@ -1295,7 +1448,7 @@ fn two_new_roots_share_a_client_but_only_the_overflowing_root_learns_its_window(
     let (emit, _rx) = crate::bus::dummy_emitter();
     for agent in [&mut first, &mut second] {
         assert!(matches!(
-            agent.deliberate(
+            agent.deliberate_with_prompt(
                 &SessionScope::default().child(),
                 Prompt::human("go".into()),
                 &emit
@@ -1329,14 +1482,19 @@ fn an_old_models_late_overflow_after_switch_records_nothing() {
     let mut session = trunk(false);
     Arc::get_mut(&mut session.fleet).unwrap().launch.bureau =
         Arc::new(crate::provider::Bureau::scripted([Script::new()]));
-    session.switch_model(crate::provider::Pick {
-        choice: crate::provider::Choice {
-            account: crate::provider::Account::built_in("openai"),
-            model: "new-model".into(),
-            via: None,
-        },
-        tuning: crate::provider::Tuning::default(),
-    });
+    session
+        .handle()
+        .command(Command::Model(crate::provider::Pick {
+            choice: crate::provider::Choice {
+                account: crate::provider::Account::built_in("openai"),
+                model: "new-model".into(),
+                via: None,
+            },
+            tuning: crate::provider::Tuning::default(),
+        }))
+        .unwrap();
+    let (emit, _rx) = crate::bus::dummy_emitter();
+    take_posted_command(&mut session, &emit);
     let before = session.log_dir().read(crate::record::RECORD).unwrap();
     let error = ProviderError::Overflow {
         model: "test-model".into(),
@@ -1402,7 +1560,7 @@ fn a_ring_pending_through_a_shell_call_is_answered_once_after_its_results() {
         .ring("inside", &session.mailbox.address());
     let (emit, _rx) = crate::bus::dummy_emitter();
     assert!(matches!(
-        session.deliberate(
+        session.deliberate_with_prompt(
             &SessionScope::default().child(),
             Prompt::human("go".into()),
             &emit
@@ -1475,25 +1633,21 @@ fn mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacemen
              /bin/sh -c '[ \"$PPID\" != \"{}\" ] && kill -9 \"$PPID\"'",
             std::process::id()
         );
-        set_provider(
-            &mut session,
-            scripted(
-                "test-model",
-                Script::new()
-                    .then(Reply::tool_calls(vec![
-                        ral_call("killed", &kill),
-                        ral_call("next", "return 2"),
-                        ral_call("last", "return 3"),
-                    ]))
-                    .then(if replace {
-                        Reply::text("recovered")
-                    } else {
-                        Reply::panicking()
-                    }),
-            ),
-        );
+        let script = Script::new().then(Reply::tool_calls(vec![
+            ral_call("killed", &kill),
+            ral_call("next", "return 2"),
+            ral_call("last", "return 3"),
+        ]));
+        let script = if replace {
+            script
+                .then(Reply::tool_calls(vec![ral_call("fresh", "4")]))
+                .then(Reply::text("recovered"))
+        } else {
+            script.then(Reply::panicking())
+        };
+        set_provider(&mut session, scripted("test-model", script));
         let (emit, _rx) = crate::bus::dummy_emitter();
-        let outcome = session.deliberate(
+        let outcome = session.deliberate_with_prompt(
             &SessionScope::default().child(),
             Prompt::human("run the batch".into()),
             &emit,
@@ -1506,13 +1660,18 @@ fn mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacemen
             let Err(Fault::Disconnected(cause)) = outcome else {
                 panic!("expected terminal engine loss, got {outcome:?}");
             };
-            assert!(session.live_generation().is_none());
+            assert!(session.live_engine().is_none());
             EngineLost::running(&cause, session.run_dir()).to_string()
         };
         assert_eq!(factory.dialled(), if replace { 2 } else { 1 });
         assert!(session.is_ready());
         let commits = commits(&session);
-        assert_eq!(dispatch_ids(&commits), ["killed"]);
+        let dispatched: &[&str] = if replace {
+            &["killed", "fresh"]
+        } else {
+            &["killed"]
+        };
+        assert_eq!(dispatch_ids(&commits), dispatched);
         let answers: Vec<_> = commits
             .iter()
             .filter_map(|commit| {
@@ -1525,8 +1684,9 @@ fn mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacemen
                 }
             })
             .collect();
+        let (interrupted, fresh) = answers.split_at(2);
         assert!(
-            matches!(answers.as_slice(), [(killed, [verdict]), (next, [last])]
+            matches!(interrupted, [(killed, [verdict]), (next, [last])]
             if killed.id == "killed"
                 && (!replace || killed.content.contains("Partial effects"))
                 && killed.content.contains("TURN:")
@@ -1536,6 +1696,18 @@ fn mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacemen
                     if r.id == "last" && r.content == expected)),
             "{answers:?}"
         );
+        if replace {
+            assert!(
+                matches!(fresh, [(result, [verdict])] if result.id == "fresh"
+                && matches!(verdict.value(), Record::Display(Display::Verdict { verdict, .. }) if !verdict.failed)),
+                "the replacement may dispatch only a new batch: {fresh:?}"
+            );
+        } else {
+            assert!(
+                fresh.is_empty(),
+                "terminal loss has no later batch: {fresh:?}"
+            );
+        }
     }
 }
 
@@ -1593,7 +1765,7 @@ fn a_fourth_loss_with_no_completed_run_between_ends_the_agent() {
             session,
             scripted("test-model", Script::new().then(Reply::text("ok"))),
         );
-        session.deliberate(
+        session.deliberate_with_prompt(
             &SessionScope::default().child(),
             Prompt::human("at rest".into()),
             &emit,

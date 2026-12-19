@@ -1,8 +1,9 @@
 //! Every agent attends on its own, joined thread.
 
 use crate::agent::build::Parent;
+use crate::agent::fleet::Fleet;
 use crate::agent::nursery::{Joined, Teardown};
-use crate::agent::{Agent, AgentHandle};
+use crate::agent::{Agent, AgentHandle, Body};
 use crate::bus::{Emitter, Input, WORKER_PANIC_PREFIX, panic_msg};
 use crate::record::{
     BlockId, Born, ChildStatus, Display, Forensic, Memory, Transient, Unavailable, Verdict,
@@ -10,6 +11,7 @@ use crate::record::{
 use ral_core::error::Error;
 use ral_core::protocol::{FreshSession, Origin};
 use std::io;
+use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
 use std::thread;
 
@@ -20,7 +22,7 @@ pub(crate) struct LaunchError {
     pub(crate) failures: Vec<String>,
 }
 
-/// Publishes `Died`, then posts `Gone` to the parent, when dropped.
+/// Publishes `Died`, then queues a join in the parent's mailbox.
 struct Terminal {
     emit: Emitter,
     handle: AgentHandle,
@@ -45,7 +47,7 @@ impl Drop for Terminal {
             }),
         });
         if let Some(parent) = self.handle.parent() {
-            parent.0.address.gone(self.handle.id());
+            parent.0.address.queue_join(self.handle.id());
         }
     }
 }
@@ -100,7 +102,7 @@ impl Agent {
     }
 }
 
-/// A launched agent's thread: its life, then `Died` and `Gone`, also on unwind.
+/// Attend, then notify the fleet and parent, also on unwind.
 fn live(agent: Agent, emit: Emitter) -> Teardown {
     let mut terminal = Terminal {
         handle: agent.handle(),
@@ -134,19 +136,19 @@ pub(crate) fn announce(failure: &Unavailable, emit: &Emitter) {
 }
 
 /// Open and launch a new child of the human, with a fresh engine.
-pub(crate) fn human_child(
-    session: &mut Agent,
+pub(super) fn human_child(
+    fleet: &Arc<Fleet>,
+    body: &mut Body,
     memory: Memory,
     name: Option<String>,
     emit: &Emitter,
-) -> Result<crate::agent::AgentHandle, String> {
-    let registry = &session.fleet.registry;
+) -> Result<AgentHandle, String> {
+    let registry = &fleet.registry;
     let reserved = name
         .map_or_else(|| Ok(registry.unnamed()), |name| registry.name(&name))
         .map_err(|error| error.to_string())?;
-    let recipe = session.fleet.launch.recipe();
-    let engine = session
-        .fleet
+    let recipe = fleet.launch.recipe();
+    let engine = fleet
         .launch
         .location
         .make(Origin::Fresh(FreshSession {
@@ -154,14 +156,14 @@ pub(crate) fn human_child(
             ..recipe.engine
         }))
         .map_err(|unbooted| Error::from(unbooted).to_string())?;
-    let inherited = (memory == Memory::Mnemon).then(|| session.body.log.inherited_context());
+    let inherited = (memory == Memory::Mnemon).then(|| body.log.inherited_context());
     let root = Agent::born(
-        &session.fleet,
+        fleet,
         Parent::Human,
         reserved,
         engine,
         &recipe.template,
-        session.body.client.clone(),
+        body.client.clone(),
         inherited,
     )
     .map_err(|error| error.to_string())?;
@@ -170,8 +172,8 @@ pub(crate) fn human_child(
         Memory::Amnemon => "/new",
         Memory::Mnemon => "/branch",
     };
-    let call = session
-        .recorder()
+    let recorder = body.log.record_emitter();
+    let call = recorder
         .emit(Display::ToolCall {
             tool: tool.to_string(),
             cmd: "(waiting for you)".to_string(),
@@ -180,9 +182,9 @@ pub(crate) fn human_child(
         .ok()
         .map(|recorded| BlockId::new(recorded.locus().seq()));
     // Settled at launch, so no later effect can join it.
-    let settle = |session: &Agent, failed| {
+    let settle = |failed| {
         if let Some(call) = call {
-            session.recorder().emit_or_end(Display::Verdict {
+            recorder.emit_or_end(Display::Verdict {
                 call,
                 verdict: Verdict::of("", failed),
             });
@@ -199,8 +201,8 @@ pub(crate) fn human_child(
     let thread = match root.launch(born, None, emit) {
         Ok(thread) => thread,
         Err(error) => {
-            settle(session, true);
-            session.body.failures.extend(error.failures);
+            settle(true);
+            body.failures.extend(error.failures);
             return Err(format!(
                 "could not spawn a worker thread for agent {}: {}",
                 handle.id(),
@@ -208,8 +210,8 @@ pub(crate) fn human_child(
             ));
         }
     };
-    session.fleet.adopt(handle.clone(), thread);
-    settle(session, false);
+    fleet.adopt(handle.clone(), thread);
+    settle(false);
     Ok(handle)
 }
 

@@ -122,8 +122,8 @@ pub struct AgentLog {
     #[cfg(test)]
     _scratch: Option<TestDir>,
     /// The model fold's own structure over `record.jsonl` — the type every
-    /// query in this file answers from; advanced inline through
-    /// [`Self::record_line`] after opening.
+    /// query in this file answers from; advanced through [`Self::advance`]
+    /// after opening.
     context: Context,
     /// The one seam: every fact this log authors crosses here as a `Record` —
     /// appended to `sessions/<n>/record.jsonl` and published on whatever bus
@@ -461,10 +461,6 @@ impl AgentLog {
             .map_err(Uncommitted::from)
     }
 
-    pub(crate) fn set_system(&mut self, text: String) -> Result<(), Unavailable> {
-        self.record_transcript(Transcript::System { text })
-    }
-
     // ── Transcript mutations ────────────────────────────────────────────────
 
     /// Commit a top-level user prompt, opening a turn of its own — or
@@ -735,16 +731,6 @@ impl AgentLog {
         Ok(())
     }
 
-    /// `/clear`: withdraw every turn; the transcript and system prompt stay.
-    ///
-    /// # Errors
-    /// Refused as not ready (`Refused`), or the writer failed (`Unavailable`).
-    pub(crate) fn clear(&mut self) -> Result<(), Uncommitted> {
-        self.prepare_clear()?;
-        self.record_transcript(Transcript::Cleared)
-            .map_err(Uncommitted::from)
-    }
-
     // ── Internal helpers ──────────────────────────────────────────────────
 
     fn next_call(&self, id: &str, operation: ContextOperation) -> Result<(), Uncommitted> {
@@ -839,44 +825,43 @@ impl AgentLog {
             grants,
         }: Opening<'_>,
     ) -> Result<(Mail, Schedules, Model), Error> {
-        self.grants = grants.clone();
-        let folds = self
-            .seam
-            .begin(Started {
-                session_id: self.id,
-                name: name.to_string(),
-                parent,
-                returns,
-                selected: selected.clone(),
-                log_dir: self.dir.path().to_path_buf(),
-                at_unix_ms: crate::app::now_unix_ms(),
-                grants,
-            })
-            .map_err(|failure| recording_error(&failure))?;
+        let started = Started {
+            session_id: self.id,
+            name: name.to_string(),
+            parent,
+            returns,
+            selected: selected.clone(),
+            log_dir: self.dir.path().to_path_buf(),
+            at_unix_ms: crate::app::now_unix_ms(),
+            grants: grants.clone(),
+        };
+        let mut tail = Vec::new();
         if let Some(Inherited { turns, evictions }) = inherited {
-            let (locus, at_unix_ms, record) = self
-                .seam
-                .emit(Transcript::Inherited { turns, evictions })
-                .map_err(|failure| recording_error(&failure))?
-                .into_parts();
-            let Record::Transcript(link) = record else {
-                unreachable!("the emitter returns the record it appended")
-            };
+            tail.push(Transcript::Inherited { turns, evictions }.into());
+        }
+        tail.push(
+            Transcript::System {
+                text: system.into(),
+            }
+            .into(),
+        );
+        let (folds, commit) = self
+            .seam
+            .begin(started, Vec::new(), tail)
+            .map_err(|failure| recording_error(&failure))?;
+        for witness in commit.records().iter().filter_map(transcript_witness) {
             self.context
-                .step_transcript(Recorded::new(locus, at_unix_ms, link))
+                .step_transcript(witness)
                 .map_err(|failure| match failure {
                     ContextStepFailure::ReadBack(cause) => {
                         Error::new(Reason::host(&ExarchFailure::Context(cause)))
                     }
                     ContextStepFailure::Foreign(foreign) => {
-                        unreachable!("model fold refused a live opening: {}", foreign.reason)
+                        panic!("model fold refused a live opening: {}", foreign.reason)
                     }
                 })?;
         }
-        self.record_transcript(Transcript::System {
-            text: system.to_string(),
-        })
-        .map_err(|failure| recording_error(&failure))?;
+        self.grants = grants;
         Ok(folds)
     }
 
@@ -884,14 +869,20 @@ impl AgentLog {
         self.record_line(NonEmpty::one(record.into())).map(drop)
     }
 
-    fn record_line(&mut self, records: NonEmpty<Record>) -> Result<Commit, Unavailable> {
+    /// Commit a prepared line and advance the context over its transcript.
+    pub(crate) fn record_line(&mut self, records: NonEmpty<Record>) -> Result<Commit, Unavailable> {
         let commit = self.seam.commit(records)?;
+        self.advance(&commit);
+        Ok(commit)
+    }
+
+    /// Advance over a committed line whose transcript was checked before append.
+    pub(crate) fn advance(&mut self, commit: &Commit) {
         for witness in commit.records().iter().filter_map(transcript_witness) {
             self.context.step_live(witness).unwrap_or_else(|foreign| {
-                unreachable!("model fold refused a live record: {}", foreign.reason)
+                panic!("model fold refused a live record: {}", foreign.reason)
             });
         }
-        Ok(commit)
     }
 }
 
@@ -916,7 +907,7 @@ fn recording_error(failure: &Unavailable) -> Error {
 }
 
 /// What a restart tells the log about the inputs it withdrew unread.
-fn withdrawn_note(pending: &[&Post]) -> Forensic {
+fn withdrawn_note(pending: &[&Post]) -> Record {
     let descriptions = pending
         .iter()
         .map(|post| {
@@ -938,6 +929,7 @@ fn withdrawn_note(pending: &[&Post]) -> Forensic {
             pending.len()
         ),
     }
+    .into()
 }
 
 fn started_grants(dir: &OwnDir, record_path: &Path) -> io::Result<RecordedGrants> {

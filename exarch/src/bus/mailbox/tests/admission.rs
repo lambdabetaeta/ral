@@ -2,23 +2,33 @@ use super::*;
 
 #[test]
 fn a_gated_root_holds_text_but_runs_commands_before_release() {
-    let mailbox = mailbox(Admission::Gated);
+    let mut mailbox = mailbox(Admission::Gated);
     let address = mailbox.address();
     address.steer("held".into(), None).unwrap();
     address.command(Command::Read(Read::Resources)).unwrap();
     assert!(matches!(
-        mailbox.next(QUIET),
-        Next::Command(Command::Read(Read::Resources))
+        next_command(&mut mailbox),
+        Command::Read(Read::Resources)
     ));
     assert_eq!(address.queued(), ["held"]);
     assert!(address.status().unwrap().job.is_none());
     assert!(address.release());
-    assert!(matches!(take(&mailbox).0, Input::Human { text, .. } if text == "held"));
-    assert!(mailbox.begin());
-    settled(&mailbox, false);
+    assert!(
+        matches!(take_with(&mut mailbox, Then::Job).0, Input::Human { text, .. } if text == "held")
+    );
+    settled(&mut mailbox, false);
     address.steer("second job".into(), None).unwrap();
     let (send, recv) = mpsc::channel();
-    let worker = std::thread::spawn(move || send.send(mailbox.next(QUIET)).unwrap());
+    let worker = std::thread::spawn(move || {
+        let input = match mailbox.next(QUIET) {
+            Next::Take {
+                hand,
+                exchange: _exchange,
+            } => Some(take_input(hand, Then::Nothing)),
+            _ => None,
+        };
+        send.send(input).unwrap();
+    });
     let parked = wait_until(|| address.status().unwrap().waiting_for_input);
     let held = recv.try_recv();
     let released = address.release();
@@ -28,14 +38,12 @@ fn a_gated_root_holds_text_but_runs_commands_before_release() {
     assert!(parked, "the held owner must park awaiting a release");
     assert!(matches!(held, Err(mpsc::TryRecvError::Empty)));
     assert!(released);
-    assert!(
-        matches!(next.unwrap(), Next::Take { input: Input::Human { text, .. }, .. } if text == "second job")
-    );
+    assert!(matches!(next.unwrap(), Some(Input::Human { text, .. }) if text == "second job"));
 }
 
 #[test]
 fn release_cannot_revive_an_ended_gated_root() {
-    let mailbox = mailbox(Admission::Gated);
+    let mut mailbox = mailbox(Admission::Gated);
     let address = mailbox.address();
     address.steer("held".into(), None).unwrap();
     address.end(CancelCause::Cancelled);
@@ -51,22 +59,22 @@ fn quiet_inputs_bypass_every_admission_without_consuming_release_or_opening_jobs
         Admission::Gated,
         Admission::Parent { idle: WAIT },
     ] {
-        let mailbox = mailbox(admission);
+        let mut mailbox = mailbox(admission);
         let address = mailbox.address();
         address
             .post(wakeup(1, "held for parent admission"))
             .unwrap();
         address.post(child(ChildStatus::Stopped)).unwrap();
-        address.gone(AgentId::new(8));
+        address.queue_join(AgentId::new(8));
         address.command(Command::Rewrite(Rewrite::Evict)).unwrap();
         if admission == Admission::Free {
-            assert!(matches!(take(&mailbox).0, Input::Wakeup { .. }));
+            assert!(matches!(take(&mut mailbox).0, Input::Wakeup { .. }));
         }
-        assert!(matches!(take(&mailbox).0, Input::Child { .. }));
-        assert!(matches!(mailbox.next(QUIET), Next::Gone(_)));
+        assert!(matches!(take(&mut mailbox).0, Input::Child { .. }));
+        assert_eq!(next_join(&mut mailbox), AgentId::new(8));
         assert!(matches!(
-            mailbox.next(QUIET),
-            Next::Command(Command::Rewrite(Rewrite::Evict))
+            next_command(&mut mailbox),
+            Command::Rewrite(Rewrite::Evict)
         ));
         assert!(address.status().unwrap().job.is_none());
         if admission != Admission::Free {
@@ -77,22 +85,23 @@ fn quiet_inputs_bypass_every_admission_without_consuming_release_or_opening_jobs
 
 #[test]
 fn quiet_inputs_leave_an_existing_gate_release_for_the_next_accepted_prompt() {
-    let mailbox = mailbox(Admission::Gated);
+    let mut mailbox = mailbox(Admission::Gated);
     let address = mailbox.address();
     assert!(address.release());
     address.post(child(ChildStatus::Stopped)).unwrap();
-    assert!(matches!(take(&mailbox).0, Input::Child { .. }));
+    assert!(matches!(take(&mut mailbox).0, Input::Child { .. }));
     address.steer("accepted".into(), None).unwrap();
-    assert!(matches!(take(&mailbox).0, Input::Human { text, .. } if text == "accepted"));
-    assert!(mailbox.begin());
-    settled(&mailbox, false);
+    assert!(
+        matches!(take_with(&mut mailbox, Then::Job).0, Input::Human { text, .. } if text == "accepted")
+    );
+    settled(&mut mailbox, false);
     assert!(!mailbox.transact(|txn| txn.cell.released).unwrap());
 }
 
 #[test]
 fn resting_helpers_refuse_peers_and_resume_on_their_parent_or_the_human() {
     for parent in [false, true] {
-        let mailbox = helper();
+        let mut mailbox = helper();
         let address = mailbox.address();
         publish(&address, ChildStatus::Replied(FOValue::Unit));
         assert!(!address.status().unwrap().working());
@@ -108,20 +117,26 @@ fn resting_helpers_refuse_peers_and_resume_on_their_parent_or_the_human() {
             address.steer("human".into(), None).unwrap();
             assert!(!address.status().unwrap().owes);
         }
-        let (input, _exchange) = take(&mailbox);
+        let Next::Take {
+            hand,
+            exchange: _exchange,
+        } = mailbox.next(QUIET)
+        else {
+            panic!("expected input")
+        };
+        assert!(address.status().unwrap().job.is_none());
+        let input = take_input(hand, Then::Job);
         assert!(matches!(
             (parent, input),
             (true, Input::Message(_)) | (false, Input::Human { .. })
         ));
-        assert!(address.status().unwrap().job.is_none());
-        assert!(mailbox.begin());
         assert!(address.status().unwrap().working());
         assert!(address.post(message("peer while working", false)).is_ok());
-        assert!(matches!(take(&mailbox).0, Input::Wakeup { .. }));
+        assert!(matches!(take(&mut mailbox).0, Input::Wakeup { .. }));
         assert!(
-            matches!(take(&mailbox).0, Input::Message(message) if message.from == AgentId::new(9))
+            matches!(take(&mut mailbox).0, Input::Message(message) if message.from == AgentId::new(9))
         );
-        settled(&mailbox, false);
+        settled(&mut mailbox, false);
         assert!(matches!(
             address.post(message("resting peer", false)),
             Err(Refused::Resting)
@@ -133,14 +148,14 @@ fn resting_helpers_refuse_peers_and_resume_on_their_parent_or_the_human() {
 fn a_resting_helper_times_out_and_refuses_later_input() {
     let idle = Duration::from_millis(25);
     let started = Instant::now();
-    let mailbox = mailbox(Admission::Parent { idle });
+    let mut mailbox = mailbox(Admission::Parent { idle });
     let address = mailbox.address();
     address.post(wakeup(1, "held")).unwrap();
-    let worker = std::thread::spawn(move || mailbox.next(QUIET));
+    let worker = std::thread::spawn(move || matches!(mailbox.next(QUIET), Next::Ended));
     let finished = wait_until(|| worker.is_finished());
     let cause = address.0.home.cause();
     address.end(CancelCause::Cancelled);
-    assert!(matches!(worker.join().unwrap(), Next::Ended));
+    assert!(worker.join().unwrap());
     assert!(finished, "a resting helper must enforce its idle deadline");
     assert!(started.elapsed() >= idle);
     assert_eq!(cause, Some(CancelCause::TimedOut));
@@ -152,11 +167,11 @@ fn a_resting_helper_times_out_and_refuses_later_input() {
 
 #[test]
 fn idle_expiry_does_not_end_an_open_job_before_it_settles() {
-    let mailbox = mailbox(Admission::Parent {
+    let mut mailbox = mailbox(Admission::Parent {
         idle: Duration::ZERO,
     });
-    let _exchange = start(&mailbox);
-    settled(&mailbox, false);
+    let _exchange = start(&mut mailbox);
+    settled(&mut mailbox, false);
     assert!(mailbox.address().is_live());
     assert!(matches!(mailbox.next(QUIET), Next::Ended));
     assert_eq!(mailbox.home().cause(), Some(CancelCause::TimedOut));
@@ -165,7 +180,7 @@ fn idle_expiry_does_not_end_an_open_job_before_it_settles() {
 #[test]
 fn a_parent_message_racing_the_idle_limit_is_taken_or_refused_ended() {
     for _ in 0..32 {
-        let mailbox = mailbox(Admission::Parent {
+        let mut mailbox = mailbox(Admission::Parent {
             idle: Duration::ZERO,
         });
         let address = mailbox.address();
@@ -180,20 +195,15 @@ fn a_parent_message_racing_the_idle_limit_is_taken_or_refused_ended() {
             (post.join().unwrap(), next)
         });
         match (posted, next) {
-            (
-                Ok(()),
-                Next::Take {
-                    input: Input::Message(message),
-                    exchange,
-                },
-            ) => {
-                assert_eq!(message.text, "at the deadline");
+            (Ok(()), Next::Take { hand, exchange }) => {
+                assert!(
+                    matches!(take_input(hand, Then::Job), Input::Message(message) if message.text == "at the deadline")
+                );
                 assert!(!exchange.is_cancelled());
-                assert!(mailbox.begin());
                 assert!(address.status().unwrap().job.is_some());
             }
             (Err(Refused::Ended), Next::Ended) => {
-                assert_eq!(mailbox.home().cause(), Some(CancelCause::TimedOut));
+                assert_eq!(address.0.home.cause(), Some(CancelCause::TimedOut));
             }
             _ => panic!("idle expiry and posting must linearize under the same lock"),
         }
@@ -204,7 +214,7 @@ fn a_parent_message_racing_the_idle_limit_is_taken_or_refused_ended() {
 fn waiting_for_input_and_busy_distinguish_human_wait_from_pending_helpers() {
     for (pending, schedules) in [(false, false), (true, false), (false, true)] {
         let rest = Rest { pending };
-        let mailbox = configured_mailbox(
+        let mut mailbox = configured_mailbox(
             Admission::Free,
             Recorder::none(),
             SessionScope::default().child(),
@@ -214,27 +224,41 @@ fn waiting_for_input_and_busy_distinguish_human_wait_from_pending_helpers() {
         if schedules {
             mailbox
                 .transact(|txn| {
-                    txn.schedule(
-                        "waiting".into(),
-                        Schedule {
-                            prompt: "wake".into(),
-                            trigger: "after 1h".into(),
-                            cron: None,
-                            next_unix_ms: 3_600_000,
-                            fires: 0,
-                        },
+                    txn.commit(
+                        NonEmpty::one(Control::Scheduled {
+                            label: "waiting".into(),
+                            schedule: Schedule {
+                                prompt: "wake".into(),
+                                trigger: "after 1h".into(),
+                                cron: None,
+                                next_unix_ms: 3_600_000,
+                                fires: 0,
+                                origin: ScheduleOrigin::Agent,
+                            },
+                        }),
+                        Vec::new(),
                     )
+                    .map(drop)
                 })
                 .unwrap()
                 .unwrap();
         }
         let address = mailbox.address();
-        let _exchange = start(&mailbox);
+        let _exchange = start(&mut mailbox);
         let job = address.status().unwrap().job;
         if !pending && !schedules {
-            settled(&mailbox, false);
+            settled(&mut mailbox, false);
         }
-        let worker = std::thread::spawn(move || mailbox.next(rest));
+        let worker = std::thread::spawn(move || {
+            let input = match mailbox.next(rest) {
+                Next::Take {
+                    hand,
+                    exchange: _exchange,
+                } => Some(take_input(hand, Then::Nothing)),
+                _ => None,
+            };
+            (input, mailbox)
+        });
         let waiting = wait_until(|| {
             let status = address.status().unwrap();
             status.busy == pending && status.waiting_for_input == (!pending && !schedules)
@@ -242,12 +266,10 @@ fn waiting_for_input_and_busy_distinguish_human_wait_from_pending_helpers() {
         address.steer("resume".into(), None).unwrap();
         let finished = wait_until(|| worker.is_finished());
         address.end(CancelCause::Cancelled);
-        let next = worker.join().unwrap();
+        let (next, _mailbox) = worker.join().unwrap();
         assert!(waiting);
         assert!(finished);
-        assert!(
-            matches!(next, Next::Take { input: Input::Human { text, .. }, .. } if text == "resume")
-        );
+        assert!(matches!(next, Some(Input::Human { text, .. }) if text == "resume"));
         if pending || schedules {
             assert_eq!(address.status().unwrap().job, job);
         }

@@ -167,7 +167,7 @@ fn worker_panic_preserves_completed_bindings_and_clean_context() {
     );
     let (tx, _rx) = crate::bus::channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(
+    let outcome = session.deliberate_with_prompt(
         &session.mailbox.home().child(),
         Prompt::human("compute then crash".into()),
         &emit,
@@ -185,7 +185,7 @@ fn worker_panic_preserves_completed_bindings_and_clean_context() {
     assert!(session.is_ready());
     let provider = scripted("test-model", Script::new().then(Reply::text("ok")));
     set_provider(&mut session, provider);
-    let outcome = session.deliberate(
+    let outcome = session.deliberate_with_prompt(
         &SessionScope::default().child(),
         Prompt::human("continue".into()),
         &emit,
@@ -300,7 +300,7 @@ fn panic_after_prune_does_not_resurrect_binding() {
                 .then(Reply::text("recovered")),
         ),
     );
-    let outcome = session.deliberate(
+    let outcome = session.deliberate_with_prompt(
         &session.mailbox.home().child(),
         Prompt::human("compute then crash".into()),
         &emit,

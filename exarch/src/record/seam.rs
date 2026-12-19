@@ -1,6 +1,5 @@
-//! The emit seam: [`Emitter::commit`] is the only publisher; [`Emitter::emit`]
-//! is a commit of one record. Append-then-publish is one
-//! critical section inside [`Log`]'s own mutex, so the channel a printer
+//! The emit seam: [`Emitter::emit`] is a commit of one record.
+//! [`Log`] appends and publishes under one lock, so the channel a printer
 //! drains can never run ahead of the file a resume replays.
 //!
 //! The channel is the fleet-wide bus, unbounded for facts on purpose: a
@@ -11,7 +10,7 @@
 
 use super::log::Log;
 use super::{
-    Commit, Control, Cursor, Folds, Forensic, Mail, Model, NonEmpty, Publish, Record, Recorded,
+    Commit, Control, Cursor, Folds, Mail, Model, NonEmpty, Publish, Record, Recorded, Replay,
     Schedules, Started, Transient, Unavailable,
 };
 use crate::failure::RecordingStage;
@@ -128,6 +127,10 @@ impl Emitter {
         self.log.fail(RecordingStage::ReadEvidence, cause)
     }
 
+    pub(crate) fn is_synced(&self) -> bool {
+        self.log.is_synced()
+    }
+
     /// Persist every commit preceding this call, or end the bound home.
     pub(crate) fn sync(&self) -> Result<(), Unavailable> {
         self.log.sync()
@@ -185,23 +188,14 @@ impl Emitter {
     /// # Errors
     /// The append failed and latched the writer.
     /// # Panics
-    /// A fold refuses a live record, which is an authorship bug.
+    /// `tail` carries a `Control`, or a fold refuses a live record.
     pub(crate) fn commit_to(
         &self,
         mut folds: Folds<'_>,
         line: NonEmpty<Control>,
-        tail: Vec<Forensic>,
+        tail: Vec<Record>,
     ) -> Result<Commit, Unavailable> {
-        let records = NonEmpty {
-            first: Record::Control(line.first),
-            rest: line
-                .rest
-                .into_iter()
-                .map(Record::Control)
-                .chain(tail.into_iter().map(Record::Forensic))
-                .collect(),
-        };
-        let commit = self.log.append(records)?;
+        let commit = self.append_control(line, tail)?;
         for record in commit.records() {
             folds
                 .step(record)
@@ -210,18 +204,53 @@ impl Emitter {
         Ok(commit)
     }
 
-    /// Append the head and return the folds of that one-line log.
+    /// Append the head and return its folds and commit.
     /// # Errors
     /// The append failed and latched the writer.
-    pub(crate) fn begin(&self, started: Started) -> Result<(Mail, Schedules, Model), Unavailable> {
-        let folds = super::control::seed(&started);
-        drop(
-            self.log
-                .append(NonEmpty::one(Record::Control(Control::SessionStarted(
-                    started,
-                ))))?,
+    /// # Panics
+    /// `tail` carries a `Control`, or a fold refuses a live record.
+    pub(crate) fn begin(
+        &self,
+        started: Started,
+        rest: Vec<Control>,
+        tail: Vec<Record>,
+    ) -> Result<((Mail, Schedules, Model), Commit), Unavailable> {
+        let commit = self.append_control(
+            NonEmpty {
+                first: Control::SessionStarted(started),
+                rest,
+            },
+            tail,
+        )?;
+        let records = commit.records();
+        let mut replay = Replay::open(&records.first)
+            .unwrap_or_else(|refusal| panic!("control fold refused a live opening: {refusal}"));
+        for record in &records.rest {
+            replay
+                .step(record)
+                .unwrap_or_else(|refusal| panic!("control fold refused a live record: {refusal}"));
+        }
+        Ok((replay.finish(), commit))
+    }
+
+    fn append_control(
+        &self,
+        line: NonEmpty<Control>,
+        tail: Vec<Record>,
+    ) -> Result<Commit, Unavailable> {
+        assert!(
+            !tail.iter().any(Record::is_control),
+            "the tail must contain no Control records"
         );
-        Ok(folds)
+        self.log.append(NonEmpty {
+            first: Record::Control(line.first),
+            rest: line
+                .rest
+                .into_iter()
+                .map(Record::Control)
+                .chain(tail)
+                .collect(),
+        })
     }
 
     /// End the bound home when its cell can no longer be trusted.

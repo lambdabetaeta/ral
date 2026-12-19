@@ -1,51 +1,29 @@
-//! What a surfaced value becomes in the record: decoded once, then recorded
-//! live as a run drains, or replayed from a `spawn` worker's deferred batch.
+//! What a surfaced value becomes in the record, whether a run drains it
+//! live or a worker delivers a deferred batch.
 
-use crate::card::{Change, Landed, value_to_card, value_to_done, value_to_edit};
-use crate::record::{Display, Emitter, Forensic, Transient};
+use crate::card::{Change, Landed, value_to_card, value_to_edit};
+use crate::record::{Display, Emitter, Forensic, Record};
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
 use ral_core::fact::Worker;
-use ral_core::shell::runtime::{Notice, Observation, Observed, no_enquiry_handler};
+use ral_core::shell::runtime::{DoneEvent, Notice, Observation, Observed, no_enquiry_handler};
 use ral_core::sync::LockExt;
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-/// What the record absorbs: the shapes the `surface` channel carries, plus
-/// the register writes `exarch-pins` makes — closed and named rather than
-/// borrowed from the bus's vocabulary.
-///
-/// `Surface` carries the fact a card *is* (`Card`, `Pin`) rather than one a
-/// printer merely wants a copy of — an observation, a change, a notice, and
-/// a done keep only their structured value, so a printer's own mark tree is
-/// built once, by whoever renders, not eagerly here and thrown away by
-/// whoever records.
+/// The decoded facts the `surface` channel carries, before rendering.
 pub enum Surface {
     Observation(Box<Observation>),
     /// What a write or an edit did to a file.
     Change(Change),
     Card(crate::card::Card),
     Notice(Notice),
-    Done {
-        id: Option<u64>,
-        title: String,
-        elapsed: Option<std::time::Duration>,
-        outcome: ral_core::fact::Done,
-    },
-    Pin {
-        key: String,
-        card: crate::card::Card,
-    },
-    Unpin {
-        key: String,
-    },
+    Done(DoneEvent),
 }
 
-/// What [`decode_surface`] made of one surfaced value — its two silences are
-/// not the same fact, so a caller that must tell them apart (the extension
-/// law's loud-unknown-class clause) can.
+/// A known but hidden observation is not an unknown surface class.
 pub enum Decoded {
     /// A recognised surface class, ready to apply.
     Surface(Surface),
@@ -53,7 +31,7 @@ pub enum Decoded {
     /// chooses to keep off the rail, not a decode failure.
     Landed,
     /// No surface class recognises this value's shape at all.
-    Unknown,
+    Unknown { shape: String },
 }
 
 /// Decode one surfaced `Value` into the [`Surface`] it names — the single
@@ -74,10 +52,12 @@ pub fn decode_surface(ev: &FOValue) -> Decoded {
         // observation, so a rejected one is dropped outright rather than
         // offered to the decoders below — deliberately, so it is `Landed`,
         // not `Unknown`.
-        match (Change::of(&event.what), Landed::of(&event.what)) {
-            (Some(change), _) => Decoded::Surface(Surface::Change(change)),
-            (None, Some(_)) => Decoded::Surface(Surface::Observation(Box::new(event))),
-            (None, None) => Decoded::Landed,
+        if let Some(change) = Change::of(&event.what) {
+            Decoded::Surface(Surface::Change(change))
+        } else if Landed::of(&event.what).is_some() {
+            Decoded::Surface(Surface::Observation(Box::new(event)))
+        } else {
+            Decoded::Landed
         }
     } else if let Some(change) = value_to_edit(ev) {
         Decoded::Surface(Surface::Change(change))
@@ -85,34 +65,49 @@ pub fn decode_surface(ev: &FOValue) -> Decoded {
         Decoded::Surface(Surface::Notice(notice))
     } else if let Some(card) = value_to_card(ev) {
         Decoded::Surface(Surface::Card(card))
-    } else if let Some((id, title, elapsed, outcome)) = value_to_done(ev) {
-        Decoded::Surface(Surface::Done {
-            id: Some(id),
-            title,
-            elapsed: Some(elapsed),
-            outcome,
-        })
+    } else if let Some(done) = DoneEvent::from_surface(ev) {
+        Decoded::Surface(Surface::Done(done))
     } else {
-        Decoded::Unknown
+        Decoded::Unknown { shape: ev.shape() }
     }
 }
 
-/// Decode `val`, noting a shape no surface class recognises: the extension
-/// law's loud case.  An observation `Landed::of` declines stays silent, since
-/// that is a class this host chose not to render, not an unknown one.
-fn decode_loudly(recorder: &Emitter, val: &FOValue) -> Option<Surface> {
-    match decode_surface(val) {
-        Decoded::Surface(surface) => Some(surface),
-        Decoded::Landed => None,
-        Decoded::Unknown => {
-            recorder.emit_or_end(Forensic::SystemNote {
-                text: format!(
-                    "surface: no rendering for a {} value; it was dropped",
-                    val.shape()
-                ),
-            });
-            None
-        }
+impl Decoded {
+    fn into_record(self, deferred: bool) -> Option<Record> {
+        Some(match self {
+            Self::Landed => return None,
+            Self::Unknown { shape } => Forensic::SystemNote {
+                text: format!("surface: no rendering for a {shape} value; it was dropped"),
+            }
+            .into(),
+            Self::Surface(Surface::Observation(event)) => Display::Observation {
+                value: event.encode(),
+                deferred,
+            }
+            .into(),
+            Self::Surface(Surface::Change(change)) => Display::Change { change, deferred }.into(),
+            Self::Surface(Surface::Card(card)) => Display::Card { card }.into(),
+            Self::Surface(Surface::Done(done)) => completion_display(done).into(),
+            Self::Surface(Surface::Notice(Notice::Reap(reap))) => Forensic::Reap {
+                title: reap.title,
+                cause: <&str>::from(reap.cause).to_string(),
+            }
+            .into(),
+            Self::Surface(Surface::Notice(Notice::Prune(pruned))) => {
+                let (names, idle_calls) =
+                    pruned.into_iter().map(|p| (p.name, p.idle_calls)).unzip();
+                Forensic::Prune { names, idle_calls }.into()
+            }
+        })
+    }
+}
+
+pub(crate) fn completion_display(done: DoneEvent) -> Display {
+    Display::Done {
+        id: Some(done.id.0),
+        title: done.title,
+        elapsed_ms: Some(done.elapsed_ms),
+        outcome: done.outcome,
     }
 }
 
@@ -144,15 +139,15 @@ impl SurfaceApplier {
 /// nothing answers.
 impl Host for SurfaceApplier {
     fn surface(&self, val: &FOValue) {
-        let Some(surface) = decode_loudly(&self.recorder, val) else {
-            return;
-        };
-        if let Surface::Observation(event) = &surface
+        let decoded = decode_surface(val);
+        if let Decoded::Surface(Surface::Observation(event)) = &decoded
             && let Observed::Worker(Worker { id, .. }) = &event.what
         {
             self.births.lock_ignore_poison().insert(id.0);
         }
-        record(&self.recorder, &surface);
+        if let Some(record) = decoded.into_record(false) {
+            self.recorder.emit_or_end(record);
+        }
     }
 
     fn enquire(&self, _req: FOValue) -> Result<FOValue, Error> {
@@ -160,60 +155,15 @@ impl Host for SurfaceApplier {
     }
 }
 
-/// A `spawn` worker's deferred batch, recorded as the live drain would have.
-pub(crate) fn replay(recorder: &Emitter, values: &[FOValue]) {
-    for surface in values.iter().filter_map(|v| decode_loudly(recorder, v)) {
-        record(recorder, &surface);
-    }
-}
-
-/// Record one decoded [`Surface`].
-///
-/// The record carries raw facts in arrival order: one [`Display::Observation`]
-/// per observation, one [`Display::Change`] per write or edit, one
-/// [`Display::Card`] per card.  Grouping a call's effects and a run's changes
-/// belongs to the frontend, which derives them online and so needs no
-/// coalesced log to rebuild from.
-///
-/// A pin publishes a key-only forensic row and a card-bearing transient.
-pub(crate) fn record(recorder: &Emitter, surface: &Surface) {
-    match surface {
-        Surface::Observation(event) => recorder.emit_or_end(Display::Observation {
-            value: (**event).clone().encode(),
-        }),
-        Surface::Change(change) => recorder.emit_or_end(Display::Change {
-            change: change.clone(),
-        }),
-        Surface::Card(card) => recorder.emit_or_end(Display::Card { card: card.clone() }),
-        Surface::Done {
-            id,
-            title,
-            elapsed,
-            outcome,
-        } => recorder.emit_or_end(Display::Done {
-            id: *id,
-            title: title.clone(),
-            elapsed_ms: elapsed.map(|e| u64::try_from(e.as_millis()).unwrap_or(u64::MAX)),
-            outcome: outcome.clone(),
-        }),
-        Surface::Notice(Notice::Reap(reap)) => recorder.emit_or_end(Forensic::Reap {
-            title: reap.title.clone(),
-            cause: <&str>::from(reap.cause).to_string(),
-        }),
-        Surface::Notice(Notice::Prune(pruned)) => recorder.emit_or_end(Forensic::Prune {
-            names: pruned.iter().map(|p| p.name.clone()).collect(),
-            idle_calls: pruned.iter().map(|p| p.idle_calls).collect(),
-        }),
-        Surface::Pin { key, card } => {
-            recorder.emit_or_end(Forensic::Pin { key: key.clone() });
-            recorder.transient(Transient::Pin {
-                key: key.clone(),
-                card: card.clone(),
-            });
-        }
-        Surface::Unpin { key } => {
-            recorder.emit_or_end(Forensic::Unpin { key: key.clone() });
-            recorder.transient(Transient::Unpin { key: key.clone() });
+/// Keep a worker's records in order, leaving its last completion for take-up.
+pub(crate) fn deferred(values: &[FOValue]) -> (Vec<Record>, Option<DoneEvent>) {
+    let mut tail = Vec::new();
+    let mut done = None;
+    for value in values {
+        match decode_surface(value) {
+            Decoded::Surface(Surface::Done(event)) => done = Some(event),
+            decoded => tail.extend(decoded.into_record(true)),
         }
     }
+    (tail, done)
 }

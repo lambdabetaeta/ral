@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::fleet::Name;
 use crate::agent::{AgentHandle, roster};
-use crate::bus::{Input, Next, Rest};
+use crate::bus::{Input, Next, Rest, Then, Unit};
 use crate::enquiry::RosterState;
 use crate::record::ChildStatus;
 use ral_core::data::FOValue;
@@ -211,13 +211,11 @@ fn a_child_constructed_beneath_an_ended_parent_is_born_cancelled() {
 fn stopping_an_exchange_spares_the_helper_subtree_and_the_next_exchange() {
     let fleet = Fleet::for_test();
     let root = agent(&fleet, "root", None);
-    let child = agent(&fleet, "child", Some(&root));
+    let mut child = agent(&fleet, "child", Some(&root));
     let grandchild = agent(&fleet, "grandchild", Some(&child));
     child.steer("work".into(), None).unwrap();
-    let Next::Take { exchange, .. } = child.mailbox.next(REST) else {
-        panic!("a human prompt starts an exchange");
-    };
-    assert!(child.mailbox.begin());
+    let (_, exchange) =
+        take_job(&mut child.mailbox, REST).expect("a human prompt starts an exchange");
     child.steer("queued".into(), None).unwrap();
     assert!(child.stop_current());
     assert_eq!(child.queued(), ["queued"]);
@@ -226,9 +224,14 @@ fn stopping_an_exchange_spares_the_helper_subtree_and_the_next_exchange() {
     assert!(child.is_live());
     assert!(grandchild.is_live());
     child.steer("next".into(), None).unwrap();
-    let Next::Take { exchange: next, .. } = child.mailbox.next(REST) else {
+    let Next::Take {
+        mut hand,
+        exchange: next,
+    } = child.mailbox.next(REST)
+    else {
         panic!("the next prompt starts a fresh exchange");
     };
+    assert!(hand.take(Then::Nothing, vec![]).unwrap().is_some());
     assert!(!next.is_cancelled());
 }
 
@@ -238,7 +241,7 @@ fn the_summary_counts_only_resting_replies_to_the_reader() {
     let root = agent(&fleet, "root", None);
     let mid = agent(&fleet, "mid", Some(&root));
     let _sibling = agent(&fleet, "sibling", Some(&root));
-    let child = agent(&fleet, "child", Some(&mid));
+    let mut child = agent(&fleet, "child", Some(&mid));
     let before = roster::summary(&mid, &fleet);
     assert_eq!(before.live, 3);
     assert_eq!(before.replied, 0);
@@ -250,8 +253,7 @@ fn the_summary_counts_only_resting_replies_to_the_reader() {
     assert_eq!(answered.replied, 1);
     assert_eq!(roster::summary(&root, &fleet).replied, 0);
     child.steer("a quiet human follow-up".into(), None).unwrap();
-    assert!(matches!(child.mailbox.next(REST), Next::Take { .. }));
-    assert!(child.mailbox.begin());
+    let (_, _exchange) = take_job(&mut child.mailbox, REST).expect("the follow-up starts a job");
     assert_eq!(roster::summary(&mid, &fleet).replied, 0);
     assert!(matches!(
         roster::listing(&mid, &fleet).last().unwrap().state,
@@ -299,21 +301,29 @@ fn a_second_root_is_outside_the_first_roots_tree_and_roots_are_sorted() {
 #[test]
 fn beginning_an_exchange_stamps_its_clock_without_observation_renewing_rest() {
     let fleet = Fleet::for_test();
-    let root = agent(&fleet, "root", None);
-    let resting = root.status().unwrap().rest;
-    assert!(root.status().unwrap().last_exchange.is_none());
-    root.steer("hi".into(), None).unwrap();
-    assert!(root.status().unwrap().last_exchange.is_none());
-    assert_eq!(root.status().unwrap().rest, resting);
-    assert!(matches!(
-        root.mailbox.next(REST),
-        Next::Take { input: Input::Human { text, .. }, .. } if text == "hi"
-    ));
+    let mut root = agent(&fleet, "root", None);
+    let handle = AgentHandle::clone(&root);
+    let resting = handle.status().unwrap().rest;
+    assert!(handle.status().unwrap().last_exchange.is_none());
+    handle.steer("hi".into(), None).unwrap();
+    assert!(handle.status().unwrap().last_exchange.is_none());
+    assert_eq!(handle.status().unwrap().rest, resting);
+    let Next::Take {
+        mut hand,
+        exchange: _exchange,
+    } = root.mailbox.next(REST)
+    else {
+        panic!("the human prompt is lent");
+    };
+    assert!(matches!(hand.front(), Some(Unit::Input(posts))
+        if matches!(&posts.first.1, Input::Human { text, .. } if text == "hi")
+            && posts.rest.is_empty()));
     assert!(
-        root.status().unwrap().last_exchange.is_none(),
-        "a quiet input begins nothing"
+        handle.status().unwrap().last_exchange.is_none(),
+        "lending alone does not stamp the exchange"
     );
-    assert!(root.mailbox.begin());
-    assert!(root.status().unwrap().rest.is_none());
-    assert!(root.status().unwrap().last_exchange.is_some());
+    assert!(hand.take(Then::Job, vec![]).unwrap().is_some());
+    drop(hand);
+    assert!(handle.status().unwrap().rest.is_none());
+    assert!(handle.status().unwrap().last_exchange.is_some());
 }

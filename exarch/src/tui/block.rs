@@ -248,7 +248,7 @@ impl<'a> Shape<'a> {
                     framed: matches!(landed, Landed::Surfaced(_)),
                 },
             },
-            K::Changes { changes } => Self::Changes(changes),
+            K::Changes { changes, .. } => Self::Changes(changes),
             K::Card { card } => Self::Card {
                 card: Cow::Borrowed(card),
                 framed: true,
@@ -817,7 +817,7 @@ pub(super) fn renders(kind: &BlockKind) -> bool {
 /// else.  The matrix's "lines touched" is a write footprint, not a volume.
 pub(super) fn lines_changed(kind: &BlockKind) -> Option<u32> {
     match kind {
-        BlockKind::Changes { changes } => Some(changes.iter().map(Change::lines).sum()),
+        BlockKind::Changes { changes, .. } => Some(changes.iter().map(Change::lines).sum()),
         BlockKind::Card { card } => card.magnitude(),
         _ => None,
     }

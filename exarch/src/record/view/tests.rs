@@ -35,6 +35,7 @@ fn observation(what: Observed) -> Display {
             what,
         )
         .encode(),
+        deferred: false,
     }
 }
 
@@ -284,6 +285,7 @@ fn an_effect_joins_its_call_across_a_run_of_changes() {
             outcome: ral_core::shell::runtime::WriteOutcome::Committed,
             diff: None,
         },
+        deferred: false,
     };
     let mut memo = Blocks::default();
     let _ = step(&mut memo, 1, call("edit"));
@@ -295,7 +297,10 @@ fn an_effect_joins_its_call_across_a_run_of_changes() {
         panic!("one burst and one run of changes");
     };
     assert_eq!(reads(burst(work).calls().next().unwrap()), ["a", "c"]);
-    assert!(matches!(changes.kind(), BlockKind::Changes { changes } if changes.len() == 2));
+    assert!(matches!(
+        changes.kind(),
+        BlockKind::Changes { changes, deferred: false } if changes.len() == 2
+    ));
 }
 
 /// A call that read one file twice did one thing, so the second read moves
@@ -312,8 +317,7 @@ fn a_repeated_effect_moves_nothing() {
     );
 }
 
-/// A call's effects all land before its verdict, so an effect after it — a
-/// worker's, replayed as it settles — is not that call's and stands alone.
+/// A settled call no longer accepts effects.
 #[test]
 fn an_effect_after_the_last_calls_verdict_stands_alone() {
     let mut memo = Blocks::default();

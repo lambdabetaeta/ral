@@ -1,9 +1,9 @@
 use super::*;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{self, TestAgentSpec, scripted, set_provider, test_agent};
-use crate::bus::{Next, Rest};
+use crate::bus::Rest;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Control, Forensic, Record, Selected};
+use crate::record::{Control, Forensic, NonEmpty, Record, Selected};
 use std::time::Instant;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -63,21 +63,26 @@ fn submit_and_command_preserve_post_commit_sync_failures_through_handle_and_port
 fn roster_orders_live_mailbox_rows_by_id_with_their_recorded_selection_and_waiting_state() {
     let fleet = Fleet::for_test();
     let first = test_agent(&fleet, TestAgentSpec::new("z-first")).unwrap();
-    let second = test_agent(&fleet, TestAgentSpec::new("a-second")).unwrap();
+    let mut second = test_agent(&fleet, TestAgentSpec::new("a-second")).unwrap();
     let ended = test_agent(&fleet, TestAgentSpec::new("ended")).unwrap();
     ended.end();
     let selected = Selected::for_test("published-model");
     second
         .mailbox
-        .transact(|txn| txn.change_model(selected.clone()))
-        .unwrap()
+        .try_transact(|txn| {
+            txn.commit(
+                NonEmpty::one(Control::ModelChanged {
+                    selected: selected.clone(),
+                }),
+                vec![],
+            )
+        })
+        .map(drop)
         .unwrap();
     let port = Port::new(fleet.registry.clone(), UsageMeter::default());
     port.submit(second.id(), "working".into(), None).unwrap();
-    let Next::Take { exchange, .. } = second.mailbox.next(Rest { pending: false }) else {
-        panic!("the second agent takes its queued prompt")
-    };
-    assert!(second.mailbox.begin());
+    let (_, exchange) = testkit::take_job(&mut second.mailbox, Rest { pending: false })
+        .expect("the second agent takes its queued prompt");
     let rows = port.roster();
     assert_eq!(
         rows.iter().map(|row| row.id).collect::<Vec<_>>(),

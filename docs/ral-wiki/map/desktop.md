@@ -1,5 +1,5 @@
 ---
-generated_at_commit: dbb9e994d13b56b9476a77a1a14a493f7db25245
+generated_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
 generated_at_date: 2026-12-19
 covers_paths: [desktop/]
 ---
@@ -24,7 +24,7 @@ The layers depend downward only: folder < wire < assistant < seam < window. `sit
 
 ## Wire
 
-- `wire.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `WindowReport::of`, `DesktopEvent` (including `DesktopEvent::Warning`), `FolderAccount::{Kept, Unavailable}`, `Withdrawal::of`, `FolderOutcome`, `TenureDto`, `RequestId`, `open_as` (the `OPENABLE` list).
+- `wire.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `WindowReport::of`, `ConversationUpdate::Events`, `DesktopEvent` (including `DesktopEvent::Warning`), `FolderAccount::{Kept, Unavailable}`, `Withdrawal::of`, `FolderOutcome`, `TenureDto`, `RequestId`, `open_as` (the `OPENABLE` list).
 
 ## Assistant
 
@@ -39,7 +39,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 ## Seam
 
-- `seam/narration.rs`: `Narrator`, `Router`, `Role::{Trunk, Helper}`; folds the host feed (narrating `Forensic::EngineReplacing` on `Trunk` as `DesktopEvent::Warning`, and `exarch::failure` persistence causes) into `DesktopEvent`s.
+- `seam/narration.rs`: `Narrator`, `Router`, `Role::{Trunk, Helper}`; `Sink::commit` projects the host feed into batches of `DesktopEvent`s.
 - `seam/ipc.rs`: the `desktop:*` event names (`CONVERSATION_EVENT`, `MODELS_REFRESHED`, `SIGN_IN_STEP`, `SIGN_IN_DONE`).
 
 ## Window

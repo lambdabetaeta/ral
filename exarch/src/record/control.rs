@@ -1,14 +1,6 @@
 //! The head seeds the folds; every later control record steps them.
 
-use super::{Control, Mail, Model, Record, Recorded, Refusal, Schedules, Started};
-
-pub(super) fn seed(started: &Started) -> (Mail, Schedules, Model) {
-    (
-        Mail::new(started),
-        Schedules::new(),
-        Model::new(started.selected.clone()),
-    )
-}
+use super::{Control, Mail, Model, Record, Recorded, Refusal, Schedules};
 
 /// Borrowed for one commit; only the cell and reopen hold this capability.
 pub(crate) struct Folds<'a> {
@@ -55,11 +47,10 @@ impl Replay {
                     .into(),
             });
         };
-        let (mail, schedules, model) = seed(started);
         Ok(Self {
-            mail,
-            schedules,
-            model,
+            mail: Mail::new(started),
+            schedules: Schedules::new(),
+            model: Model::new(started.selected.clone()),
         })
     }
     pub(crate) fn step(&mut self, record: &Recorded<Record>) -> Result<(), Refusal> {

@@ -1,6 +1,6 @@
 use crate::agent::testkit::{close_exchange, ral_call, scripted, set_provider};
 use crate::agent::{Agent, Prompt};
-use crate::bus::{Drained, Emitter, Input, channel};
+use crate::bus::{Emitter, Input, Then, Unit, channel};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::ChildStatus;
 use ral_core::process::SessionScope;
@@ -34,6 +34,16 @@ fn no_children(session: &Agent) {
         crate::agent::roster::summary(&session.handle(), &session.fleet).live,
         0,
     );
+}
+
+fn take_input(session: &mut Agent) -> Option<Input> {
+    let mut hand = session.mailbox.drain();
+    hand.front()?;
+    let Some((_, Unit::Input(posts))) = hand.take(Then::Nothing, vec![]).unwrap() else {
+        panic!("expected a posted input");
+    };
+    assert!(posts.rest.is_empty(), "expected a single post");
+    Some(posts.first.1)
 }
 
 fn bare_grant_tags() -> impl Iterator<Item = &'static str> {
@@ -102,27 +112,28 @@ fn start_child(session: &mut Agent, name: &str, prompt: &str, command: &str) -> 
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
-        for input in session.mailbox.drain() {
-            if let Drained::Input(Input::Child {
+        if let Some(input) = take_input(session) {
+            let Input::Child {
                 name: from, status, ..
-            }) = input
-            {
-                assert_eq!(&*from, name);
-                let helper = session
-                    .fleet
-                    .registry
-                    .resolve(name)
-                    .expect("the replying helper is live");
-                while helper.status().unwrap().working() {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "the helper never rested"
-                    );
-                    assert!(helper.is_live(), "the helper ended before resting");
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-                return status;
+            } = input
+            else {
+                panic!("expected a child report");
+            };
+            assert_eq!(&*from, name);
+            let helper = session
+                .fleet
+                .registry
+                .resolve(name)
+                .expect("the replying helper is live");
+            while helper.status().unwrap().working() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the helper never rested"
+                );
+                assert!(helper.is_live(), "the helper ended before resting");
+                std::thread::sleep(std::time::Duration::from_millis(2));
             }
+            return status;
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -216,12 +227,12 @@ fn schedule_full_stack_round_trip_answers_the_table_and_posts_a_wakeup() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         session.fire_schedules().unwrap();
-        if let Some(input) = session.mailbox.drain().into_iter().next() {
-            if let Drained::Input(Input::Wakeup { text, .. }) = input {
-                assert!(text.contains("wake"), "{text}");
-                return;
-            }
-            panic!("expected a scheduled wakeup");
+        if let Some(input) = take_input(&mut session) {
+            let Input::Wakeup { text, .. } = input else {
+                panic!("expected a scheduled wakeup");
+            };
+            assert!(text.contains("wake"), "{text}");
+            return;
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -288,7 +299,7 @@ fn double_reply_in_one_exchange_is_last_wins() {
     );
     let (tx, _rx) = channel();
     let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate(
+    let outcome = session.deliberate_with_prompt(
         &SessionScope::default().child(),
         Prompt::human("go".into()),
         &emit,

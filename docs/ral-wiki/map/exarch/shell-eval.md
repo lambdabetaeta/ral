@@ -1,5 +1,5 @@
 ---
-generated_at_commit: b1339c083
+generated_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
 generated_at_date: 2026-12-19
 covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/src/shell_eval/clip/, exarch/src/shell_eval/report.rs, exarch/src/shell_eval/report/, exarch/src/shell_eval/surface.rs, exarch/src/shell_eval/tests.rs]
 ---
@@ -14,7 +14,7 @@ covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/s
 - Run fields exarch sets: `wall` (`timeout_secs`), `cleanup_grace` (2 s), `worker_cap` (`LIVE_WORKER_CAP`, 64), `worker_title: TitlePolicy::Required`, and `trail: Some(CapturePolicy::Off)`; the surface already carries every observation. The run holds no terminal and reads an empty stdin.
 - Session grants are boot inputs, not `Run` fields ([[map/exarch/policy|policy]], [[design/engine-protocol|engine protocol]]). `boot::boot_engine` installs the scratch overlay from `FreshSession::env`.
 - `arm_session_ledgers` is the one site of ledger policy, called from `boot::boot_engine`: `BINDING_IDLE_CALLS` (256, [[internals/binding-leases|binding-leases]]), `LARGE_BINDING_BYTES` (1 MiB) and `SETTLED_WORKER_RETENTION` (256 ral calls, the figure `BINDING_IDLE_CALLS` shares). The worker lifecycle is [[internals/workers|workers]].
-- `deferred_sink(address, generation)` is the sink a `spawn` worker's batches arrive on, posted as `Input::Surface` through the agent's address; an old generation's batches are declined ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]).
+- `deferred_sink(address, generation)` installs `SurfacePoster`, whose `deliver` passes the decoded batch and completion to `AgentAddress::post_surface` ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]).
 - `ToolResult` is the model's sections, `ral_value_to_text` renders the `VALUE` section with `VALUE_PRINT_PARAMS`, and `user_json` is the JSON of a headless `reply`: core's writer in `JsonDialect::Conventional`, a variant keyed by its label and bytes in base64.
 - `PRELUDE` is the baked prelude both carriers boot with.
 
@@ -29,9 +29,9 @@ covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/s
 
 ## `surface.rs`
 
-- `decode_surface` is the one decoder both delivery regimes share: the live drain (`SurfaceApplier`, a `Host` whose `enquire` answers `no_enquiry_handler()`) and the deferred batch (`replay`). Each class is a variant with its own label, so arm order carries no meaning.
-- Arms and where each decodes: an observation through `Observation::from_surface`, then `Change::of` or `Landed::of` (`card/change.rs`, `card/observation.rs`); an edit through `value_to_edit`; a `Notice`; a card through `value_to_card` (`card/decode.rs`); a worker's completion through `value_to_done` (`card/done.rs`). `Decoded::Landed` is an observation the host keeps off the rail; `Decoded::Unknown` records a `Forensic::SystemNote` naming the dropped shape.
+- `decode_surface` is the one decoder both delivery regimes share: the live drain (`SurfaceApplier`, a `Host` whose `enquire` answers `no_enquiry_handler()`) and the deferred batch (`deferred`). Each class is a variant with its own label, so arm order carries no meaning.
+- Arms and where each decodes: an observation through `Observation::from_surface`, then `Change::of` or `Landed::of` (`card/change.rs`, `card/observation.rs`); an edit through `value_to_edit`; a `Notice`; a card through `value_to_card` (`card/decode.rs`); a worker's completion through `DoneEvent::from_surface`. `Decoded::Landed` is an observation the host keeps off the rail; `Decoded::Unknown` records a `Forensic::SystemNote` naming the dropped shape.
 - No pin arm: `exarch-pins` is answered by the enquiry handler ([[design/pins|pins]]).
-- `record` writes one `Display` per surface, as raw facts in arrival order; the card for an observation is built where it is drawn (`observation_card`, [[map/exarch/cards|cards]]), and grouping is the view fold's (`record/view.rs`, [[map/exarch/frontend|frontend]]; `tui/group.rs`, [[map/exarch/tui|tui]]).
-- Admission of a `done` is [[design/endings|endings]]'s: `Agent::admit` (`agent/arrival.rs`) probes once and admits the card and wake-up only for a present unclaimed worker.
+- `SurfaceApplier` writes foreground records; `deferred` collects a `Vec<Record>` and the last completion. Observation cards are built in [[map/exarch/cards|cards]] and grouping is the view fold's ([[map/exarch/frontend|frontend]]).
+- `vet` and `admit` for the completion are in `agent/arrival.rs` ([[map/exarch/agent|agent]]).
 - Core reports each operation and exarch gives it its appearance ([[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]); redirect observations are always the model's own I/O ([[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]]); every exempt call site in core is typed ([[invariants/a-banned-call-is-exempt-only-at-a-typed-site|a-banned-call-is-exempt-only-at-a-typed-site]]).

@@ -8,7 +8,7 @@ use crate::agent::{Admission, TestLaunch};
 use crate::bus::Input;
 use crate::bus::{Command, Read, Rewrite, Signal, WORKER_PANIC_PREFIX};
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{ChildStatus, Forensic, Memory, Record, Transcript, Voice};
+use crate::record::{ChildStatus, Control, Forensic, Memory, Record, Transcript, Voice};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -372,18 +372,29 @@ fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
         .get(host.children()[0])
         .expect("a live root");
     let id = root.id();
-    let cleared = |signal: &Signal| {
-        matches!(signal, Signal::Commit(agent, commit) if *agent == id
-            && commit.records().iter().any(|record|
-                matches!(record.value(), Record::Transcript(Transcript::Cleared))))
-    };
+    // The fence records Cleared before teardown; report withdrawal follows the join.
+    let mut cleared = false;
     loop {
-        let signal = host.feed().recv_timeout(WAIT).expect("the root clears");
-        if cleared(&signal) {
+        let Signal::Commit(agent, commit) =
+            host.feed().recv_timeout(WAIT).expect("the root clears")
+        else {
+            continue;
+        };
+        if agent != id {
+            continue;
+        }
+        let records = commit.records();
+        cleared |= records
+            .iter()
+            .any(|record| matches!(record.value(), Record::Transcript(Transcript::Cleared)));
+        if records
+            .iter()
+            .any(|record| matches!(record.value(), Record::Control(Control::Withdrawn { .. })))
+        {
             break;
         }
     }
-
+    assert!(cleared);
     assert!(!helper.is_live());
     assert_eq!(root.queued(), ["human before clear"]);
     assert!(root.release());

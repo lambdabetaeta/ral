@@ -35,17 +35,21 @@ fn rendered(record: &Path) -> String {
 fn session(dir: &OwnDir) -> (Recorder, std::path::PathBuf) {
     let path = dir.path().join(RECORD);
     let recorder = Recorder::create(dir).expect("a record log");
-    recorder
-        .begin(crate::record::Started {
-            session_id: crate::record::AgentId::new(0),
-            name: "export".into(),
-            parent: None,
-            returns: false,
-            selected: crate::record::Selected::for_test("test"),
-            log_dir: dir.path().to_path_buf(),
-            at_unix_ms: 0,
-            grants: ral_core::protocol::RecordedGrants::default(),
-        })
+    let _head = recorder
+        .begin(
+            crate::record::Started {
+                session_id: crate::record::AgentId::new(0),
+                name: "export".into(),
+                parent: None,
+                returns: false,
+                selected: crate::record::Selected::for_test("test"),
+                log_dir: dir.path().to_path_buf(),
+                at_unix_ms: 0,
+                grants: ral_core::protocol::RecordedGrants::default(),
+            },
+            Vec::new(),
+            Vec::new(),
+        )
         .unwrap();
     let emit = |record: Record| recorder.emit(record).expect("the log appends");
     let _ = emit(prompt(1, "first prompt").into());
@@ -73,6 +77,7 @@ fn session(dir: &OwnDir) -> (Recorder, std::path::PathBuf) {
                 }),
             )
             .encode(),
+            deferred: false,
         }
         .into(),
     );

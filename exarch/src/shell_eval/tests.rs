@@ -9,7 +9,7 @@
 
 use super::surface::{Decoded, Surface, decode_surface};
 use super::*;
-use crate::bus::{Drained, Emitter, Input, Next, Rest, channel};
+use crate::bus::{Emitter, Input, Next, Rest, Then, Unit, channel};
 use crate::card::Change;
 use crate::card::Row;
 use crate::record::AgentId;
@@ -592,39 +592,224 @@ fn decode_surface_round_trips_each_class() {
         outcome: Done::Ok(()),
     };
     assert!(matches!(
-        decode_surface(&done.to_surface()),
-        Decoded::Surface(Surface::Done {
-            id: Some(7),
-            title,
-            elapsed: Some(elapsed),
-            outcome: ral_core::fact::Done::Ok(()),
-        }) if title == "building" && elapsed == std::time::Duration::from_millis(1_500)
+        decode_surface(&done.clone().to_surface()),
+        Decoded::Surface(Surface::Done(event)) if event == done
     ));
-    assert!(matches!(decode_surface(&s("nope")), Decoded::Unknown));
+    assert!(matches!(
+        decode_surface(&s("nope")),
+        Decoded::Unknown { .. }
+    ));
 }
 
-/// Deferred batches carry their producer's generation until the owner ends.
 #[test]
-fn deferred_batches_keep_the_engine_generation_and_refuse_an_ended_owner() {
-    use crate::agent::testkit::{TestAgentSpec, test_agent};
+fn deferred_batch_leaves_only_its_last_completion_for_take_up() {
+    let first = DoneEvent {
+        id: WorkerId(1),
+        title: "first".into(),
+        elapsed_ms: 10,
+        outcome: Done::Ok(()),
+    };
+    let last = DoneEvent {
+        id: WorkerId(2),
+        title: "last".into(),
+        elapsed_ms: 20,
+        outcome: Done::Ok(()),
+    };
+    let (tail, done) = surface::deferred(&[first.to_surface(), last.clone().to_surface()]);
+    assert!(tail.is_empty(), "neither completion belongs in delivery");
+    assert_eq!(done, Some(last));
+}
 
-    let fleet = crate::agent::fleet::Fleet::for_test();
-    let agent = test_agent(&fleet, TestAgentSpec::new("root")).unwrap();
-    let deferred = deferred_sink(&agent.mailbox.address(), 7);
-    for _ in 0..2 {
-        deferred.deliver(vec![FOValue::Unit]);
-        let inputs = agent.mailbox.drain();
-        assert!(
-            matches!(inputs.as_slice(), [Drained::Input(Input::Surface { generation: 7, values })] if values == &[FOValue::Unit])
-        );
+#[test]
+fn worker_delivery_groups_visible_records_without_syncing_and_obeys_the_fence() {
+    use crate::card::{Card, Mark, encode_card};
+    use crate::record::{Control, Display, Forensic, NonEmpty, Record, Voice};
+
+    let mut agent = crate::agent::Agent::for_test("system").unwrap();
+    let address = agent.mailbox.address();
+    let recorder = agent.recorder();
+    let (tx, rx) = channel();
+    let emit = Emitter::new(tx, agent.id());
+    agent.couple(&emit);
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        crate::bus::Signal::Synced { .. }
+    ));
+    let before = recorder.sync_count();
+    let read = Observation::instant(
+        ral_core::test_helper::site(),
+        None,
+        Observed::Read(Read {
+            path: "a.rs".into(),
+        }),
+    );
+    let done = DoneEvent {
+        id: WorkerId(7),
+        title: "build".into(),
+        elapsed_ms: 1,
+        outcome: Done::Ok(()),
+    };
+    let card = |bytes: &[u8]| {
+        encode_card(&Card(vec![Mark::Raw {
+            bytes: bytes.to_vec(),
+        }]))
+    };
+    let old = deferred_sink(&address, 0);
+    old.deliver(vec![
+        card(b"before"),
+        read.to_surface(),
+        done.clone().to_surface(),
+        card(b"after"),
+    ]);
+    let crate::bus::Signal::Commit(id, line) = rx.try_recv().unwrap() else {
+        panic!("the worker must publish one commit without a sync");
+    };
+    assert_eq!(id, agent.id());
+    let records: Vec<_> = line
+        .records()
+        .iter()
+        .map(crate::record::Recorded::value)
+        .collect();
+    assert!(matches!(records.as_slice(), [
+        Record::Control(Control::Posted(post)),
+        Record::Display(Display::Card { card: first }),
+        Record::Display(Display::Observation { value, deferred: true }),
+        Record::Display(Display::Card { card: last }),
+    ] if post.voice == Some(Voice::Harness)
+        && matches!(first.0.as_slice(), [Mark::Raw { bytes }] if bytes == b"before")
+        && Observation::decode(value).is_ok_and(|recorded| recorded == read)
+        && matches!(last.0.as_slice(), [Mark::Raw { bytes }] if bytes == b"after")
+    ));
+    assert!(rx.try_recv().is_err(), "delivery only publishes this line");
+    assert_eq!(recorder.sync_count(), before);
+    assert!(matches!(
+        agent.mailbox.drain().front(),
+        Some(Unit::Input(_))
+    ));
+    let (_, generation) = agent
+        .mailbox
+        .fence(NonEmpty::one(
+            Forensic::SystemNote {
+                text: "replace engine".into(),
+            }
+            .into(),
+        ))
+        .unwrap()
+        .expect("a live owner can fence");
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        crate::bus::Signal::Commit(..)
+    ));
+    let before = recorder.sync_count();
+    old.deliver(vec![read.to_surface()]);
+    assert!(agent.mailbox.drain().front().is_none());
+    assert!(rx.try_recv().is_err(), "stale delivery publishes nothing");
+    assert_eq!(recorder.sync_count(), before);
+
+    let current = deferred_sink(&address, generation);
+    current.deliver(vec![done.clone().to_surface()]);
+    {
+        let mut hand = agent.mailbox.drain();
+        assert!(matches!(
+            hand.take(Then::Nothing, vec![]).unwrap(),
+            Some((_, Unit::Input(posts)))
+                if matches!(&posts.first.1, Input::Surface { done: Some(event) } if *event == done)
+        ));
+        assert!(hand.front().is_none());
     }
-    agent.end();
-    deferred.deliver(vec![FOValue::Unit]);
-    assert!(agent.mailbox.drain().is_empty());
+    agent.handle().end();
+    current.deliver(vec![read.to_surface()]);
+    assert!(agent.mailbox.drain().front().is_none());
     assert!(matches!(
         agent.mailbox.next(Rest { pending: false }),
         Next::Ended
     ));
+}
+
+#[test]
+fn a_worker_change_during_a_call_is_not_witnessed_in_its_interrupted_answer() {
+    use crate::agent::testkit::{
+        WORKER_REGISTRY_TEST_BUILTINS, dressed_trunk, open_tool_batch, ral_call,
+    };
+    use crate::record::{Control, Display, PostId, QuiesceReason, Record, Transcript};
+    use ral_core::process::CancelCause;
+    use ral_core::test_helper::eventually;
+
+    let mut session =
+        dressed_trunk(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS));
+    let dir = scratch_dir("worker-mid-call");
+    let write = |name| {
+        let path = shown(dir.path().join(name));
+        format!(
+            "to-string written > {}",
+            ral_core::syntax::quote_word(&path)
+        )
+    };
+    let cmd = format!(
+        "{}\nlet h = spawn \"writer\" {{ {} }}\ntest-clear-block-forever",
+        write("foreground.txt"),
+        write("worker.txt"),
+    );
+    open_tool_batch(&mut session, vec![ral_call("write", &cmd)]);
+    session
+        .body
+        .log
+        .begin_tool_call("write".into(), cmd.clone(), "write files".into())
+        .unwrap();
+    let dispatch = session
+        .body
+        .log
+        .context()
+        .in_flight()
+        .unwrap()
+        .seq()
+        .commit();
+    let address = session.mailbox.address();
+    let exchange = SessionScope::default().child();
+    let (emit, _rx) = crate::bus::dummy_emitter();
+    let post = std::thread::scope(|threads| {
+        let cancel = exchange.clone();
+        let completed = threads.spawn(move || {
+            let post = eventually(Duration::from_secs(10), || {
+                address.queued_posts().first().copied()
+            });
+            cancel.cancel(CancelCause::Interrupted);
+            post.expect("the worker must deliver while the foreground call is blocked")
+        });
+        let run = session.ral(&exchange, &cmd, 20, &emit);
+        assert!(run.failed && run.text.contains("EXIT: 130"), "{}", run.text);
+        completed.join().unwrap()
+    });
+
+    // Leave the dispatch unanswered so repair must reconstruct it from the record.
+    session.body.log.quiesce(QuiesceReason::Cancelled).unwrap();
+    let (_, _, commits) = session.recorder().reader().since(None).unwrap();
+    let lines: Vec<_> = commits
+        .map(Result::unwrap)
+        .filter(|line| line.number() > dispatch)
+        .collect();
+    let (repair, evidence) = lines.split_last().unwrap();
+    let delivery = evidence
+        .iter()
+        .find(|line| PostId::of(line) == post)
+        .unwrap();
+    assert!(matches!(
+        delivery.records().first.value(),
+        Record::Control(Control::Posted(_))
+    ));
+    assert!(delivery.records().rest.iter().any(|record| matches!(record.value(),
+        Record::Display(Display::Change { change, deferred: true })
+            if change.path.ends_with("/worker.txt") && change.outcome == WriteOutcome::Committed
+    )), "missing deferred worker change: {:?}", delivery.records());
+    let Record::Transcript(Transcript::ToolResult(answer)) = repair.records().first.value() else {
+        panic!(
+            "repair must answer the interrupted dispatch: {:?}",
+            repair.records()
+        );
+    };
+    assert_eq!(answer.id, "write");
+    assert!(answer.content.contains("foreground.txt:"), "{answer:?}");
+    assert!(!answer.content.contains("worker.txt"), "{answer:?}");
 }
 
 /// A failed worker wakes the model with how it really ended, never `exit 0`,
@@ -642,12 +827,18 @@ fn a_failed_spawn_wakes_the_model_with_its_failure() {
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let text = loop {
-        let inputs = session.mailbox.drain();
-        if let Some(Drained::Input(Input::Surface { values, .. })) = inputs
-            .into_iter()
-            .find(|input| matches!(input, Drained::Input(Input::Surface { .. })))
         {
-            break crate::bus::surface_notice(&values);
+            let mut hand = session.mailbox.drain();
+            if hand.front().is_some() {
+                let Some((_, Unit::Input(posts))) = hand.take(Then::Nothing, vec![]).unwrap()
+                else {
+                    panic!("expected an input from the failed worker");
+                };
+                let Input::Surface { done } = posts.first.1 else {
+                    panic!("expected a surface from the failed worker");
+                };
+                break crate::bus::surface_notice(done.as_ref());
+            }
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -1625,14 +1816,16 @@ fn run_capturing(
     (result, crate::bus::drain_records(&rx))
 }
 
-/// The [`Observed`] fact carried by each captured [`Display::Observation`],
-/// in order, decoded off its recorded wire form and dropping the envelope
-/// (site/time/principal) and the card composed beside it.
+/// The [`Observed`] facts carried by a foreground run, in order.
 fn observations(records: &[crate::record::Record]) -> Vec<Observed> {
     records
         .iter()
         .filter_map(|r| match r {
-            crate::record::Record::Display(crate::record::Display::Observation { value }) => {
+            crate::record::Record::Display(crate::record::Display::Observation {
+                value,
+                deferred,
+            }) => {
+                assert!(!deferred, "foreground observation marked deferred");
                 Observation::decode(value).ok().map(|o| o.what)
             }
             _ => None,
@@ -1640,12 +1833,13 @@ fn observations(records: &[crate::record::Record]) -> Vec<Observed> {
         .collect()
 }
 
-/// The [`Change`] carried by each captured [`Display::Change`], in order.
+/// The [`Change`] facts carried by a foreground run, in order.
 fn changes(records: &[crate::record::Record]) -> Vec<Change> {
     records
         .iter()
         .filter_map(|r| match r {
-            crate::record::Record::Display(crate::record::Display::Change { change }) => {
+            crate::record::Record::Display(crate::record::Display::Change { change, deferred }) => {
+                assert!(!deferred, "foreground change marked deferred");
                 Some(change.clone())
             }
             _ => None,

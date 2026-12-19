@@ -57,24 +57,27 @@ fn run_commits_job_opened_before_the_first_prompt_record() {
 }
 
 #[test]
-fn run_declines_a_stale_worker_batch_at_rest_without_opening_a_job() {
+fn run_refuses_a_stale_worker_batch_at_delivery_without_opening_a_job() {
     let root = trunk(false);
     let handle = root.handle();
     let log = handle.log_dir().path().join(RECORD);
-    handle
-        .0
-        .address
-        .post(Input::Surface {
-            generation: u64::MAX,
-            values: vec![FOValue::Unit],
-        })
-        .unwrap();
+    handle.0.address.post_surface(
+        u64::MAX,
+        None,
+        vec![
+            Forensic::SystemNote {
+                text: "stale worker note".into(),
+            }
+            .into(),
+        ],
+    );
+    assert_eq!(handle.0.address.queued_posts(), [] as [PostId; 0]);
     let _posted = handle.command(Command::Read(Read::Context));
     let host = host(root);
     // Keep the test log's scratch alive after joining.
     let _fleet = host.fleet().clone();
     let deadline = Instant::now() + WAIT;
-    let mut declined = false;
+    let mut processed = false;
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
         let Ok(signal) = host.feed().recv_timeout(left) else {
             break;
@@ -86,18 +89,22 @@ fn run_declines_a_stale_worker_batch_at_rest_without_opening_a_job() {
                 .iter()
                 .any(|record| matches!(record.value(), Record::Display(Display::Context { .. })))
         {
-            declined = true;
+            processed = true;
             break;
         }
     }
     let failures = host.end();
     assert!(
-        declined,
-        "the owner must take up the stale batch within {WAIT:?}"
+        processed,
+        "the owner must take up the command within {WAIT:?}"
     );
     assert!(failures.is_empty(), "{failures:?}");
-    assert!(!read_records(&log).unwrap().iter().any(|record| matches!(
+    let records = read_records(&log).unwrap();
+    assert!(!records.iter().any(|record| matches!(
         record,
         Record::Control(Control::JobOpened | Control::JobSettled { .. })
+    )));
+    assert!(!records.iter().any(|record| matches!(
+        record, Record::Forensic(Forensic::SystemNote { text }) if text == "stale worker note"
     )));
 }

@@ -25,13 +25,13 @@ fn joined_waits_on_drop_even_during_unwind() {
 #[test]
 fn ended_helpers_without_debt_are_not_pending_and_failures_are_taken_once() {
     let parent = trunk(false);
-    let helper = test_agent(
+    let mut helper = test_agent(
         &parent.fleet,
         TestAgentSpec::child("helper", &parent.handle(), parent.mailbox.home().child()),
     )
     .unwrap();
-    crate::agent::testkit::take_task(&helper, &helper.mailbox);
     let handle = (*helper).clone();
+    crate::agent::testkit::take_task(&handle, &mut helper.mailbox);
     let mut nursery = Nursery::default();
     let (release, receiver) = std::sync::mpsc::channel();
     nursery.adopt(
@@ -166,8 +166,8 @@ fn report_commit_holds_the_helper_cell_until_its_parent_notice_is_posted() {
     const WAIT: Duration = Duration::from_secs(5);
     for crossing_message in [false, true] {
         let parent = trunk(false);
-        let helper = parent.fresh_child_named("barrier-helper").unwrap();
-        crate::agent::testkit::take_task(&helper.handle(), &helper.mailbox);
+        let mut helper = parent.fresh_child_named("barrier-helper").unwrap();
+        crate::agent::testkit::take_task(&helper.handle(), &mut helper.mailbox);
         let handle = helper.handle();
         let address = handle.0.address.clone();
         let mut nursery = Nursery::default();

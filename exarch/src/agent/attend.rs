@@ -1,73 +1,157 @@
 //! One life, attending exchanges until teardown joins its helpers.
 
-use crate::agent::arrival::Prompt;
+use crate::agent::arrival::{Prompt, admit, join, vet};
+use crate::agent::command::{AfterTake, take_command};
 use crate::agent::nursery::Teardown;
 use crate::agent::outcome::{Fault, Outcome};
-use crate::agent::{Agent, EngineState, Loss, nudge};
+use crate::agent::{Agent, Body, EngineState, Loss, nudge};
 use crate::bus::{
-    AgentOutcome, Emitter, Next, RebindOutcome, RebindRequest, Rest, WORKER_PANIC_PREFIX, panic_msg,
+    AgentOutcome, Emitter, Hand, Lease, Next, RebindOutcome, RebindRequest, Rest, Then, Unit,
+    WORKER_PANIC_PREFIX, panic_msg,
 };
 use crate::clock;
 use crate::failure::{HelperFailure, ScheduleFailure};
 use crate::provider::{Limit, ProviderError, Recovery};
 use crate::record::{
-    AgentState, ChildFailure, ChildStatus, Forensic, QuiesceReason, Transient, Unavailable,
+    AgentState, ChildFailure, ChildStatus, Forensic, QuiesceReason, ScheduleOrigin, Transcript,
+    Transient, Unavailable, Voice,
 };
-use crate::schedule::Trigger;
+use crate::schedule::{RESUME_LABEL, Trigger};
 use ral_core::process::Scope;
 
-const RESUME_LABEL: &str = "provider-reset";
+/// Work that needs the mailbox back.
+enum Work {
+    Fire,
+    Settle { stopped: bool, owes: bool },
+    Exchange(Lease),
+    Clear,
+    Close,
+    Rebind(RebindRequest),
+}
+
+pub(super) fn take_input(
+    hand: &mut Hand<'_>,
+    body: &mut Body,
+    state: &EngineState,
+) -> Result<bool, Unavailable> {
+    let Some(Unit::Input(inputs)) = hand.front() else {
+        unreachable!("Next::Take lends an input");
+    };
+    let admitted = vet(state, &inputs.first.1)
+        .then(|| admit(&body.nursery, inputs))
+        .flatten();
+    let Some((
+        display,
+        Prompt {
+            text,
+            voice,
+            preface,
+        },
+    )) = admitted
+    else {
+        hand.take(Then::Nothing, vec![])?;
+        return Ok(false);
+    };
+    let context = body.log.context();
+    assert!(context.is_ready(), "take-up requires a ready context");
+    let prompt = Transcript::UserPrompt {
+        turn: context.next_id(),
+        text,
+        voice,
+        preface,
+    };
+    let tail = display
+        .into_iter()
+        .map(Into::into)
+        .chain([prompt.into()])
+        .collect();
+    let Some((commit, _)) = hand.take(Then::Job, tail)? else {
+        return Ok(false);
+    };
+    body.log.advance(&commit);
+    Ok(true)
+}
 
 impl Agent {
     pub(crate) fn run(mut self, emit: &Emitter) -> Teardown {
         #[cfg(test)]
         hooks::before_run(self.id());
         self.couple(emit);
+        let recorder = self.recorder();
         let mut last = None;
         loop {
             let rest = self.rest();
             if self.handle.is_live() {
-                self.recorder().transient(Transient::State(if rest.pending {
+                recorder.transient(Transient::State(if rest.pending {
                     AgentState::WaitingOnAgents
                 } else {
                     AgentState::Ready
                 }));
             }
-            // Certify this boundary; concurrent submitters certify their own posts.
-            if self.recorder().sync().is_err() {
-                break;
-            }
-            match self.mailbox.next(rest) {
+            let work = match self.mailbox.next(rest) {
                 Next::Ended => break,
-                Next::Rung => {
+                Next::Rung => Work::Fire,
+                Next::Settled { stopped, owes } => Work::Settle { stopped, owes },
+                Next::Rebind(request) => Work::Rebind(request),
+                Next::Take { mut hand, exchange } => {
+                    match take_input(&mut hand, &mut self.body, &self.state) {
+                        Ok(true) => Work::Exchange(exchange),
+                        Ok(false) => continue,
+                        Err(_) => break,
+                    }
+                }
+                Next::Hand(mut hand) => match hand.front() {
+                    Some(Unit::Command(..)) => match take_command(
+                        &mut hand,
+                        &mut self.body,
+                        &self.state,
+                        &self.fleet,
+                        &self.handle,
+                        &recorder,
+                        emit,
+                    ) {
+                        Ok(Some(AfterTake::Clear)) => Work::Clear,
+                        Ok(Some(AfterTake::Close)) => Work::Close,
+                        Ok(None) => continue,
+                        Err(_) => break,
+                    },
+                    Some(Unit::Join(_)) => {
+                        match hand.join() {
+                            Ok(Some(id)) => join(&mut self.body, id),
+                            Ok(None) => (),
+                            Err(_) => break,
+                        }
+                        continue;
+                    }
+                    Some(Unit::Input(_)) => unreachable!("a rest hand is not an input"),
+                    None => continue,
+                },
+            };
+            match work {
+                Work::Fire => {
                     if self.fire_schedules().is_err() {
                         break;
                     }
                 }
-                Next::Gone(id) => self.gone(id),
-                Next::Settled { stopped, owes } => {
-                    if self.recorder().sync().is_err() {
-                        break;
+                Work::Settle { stopped, owes } => self.settled(stopped, owes, last.take()),
+                Work::Clear => {
+                    if let Err(error) = self.clear() {
+                        self.note_error(&format!("clear failed: {error}"));
                     }
-                    self.settled(stopped, owes, last.take());
-                }
-                Next::Command(command) => {
-                    if self.command(command, emit).is_break() {
+                    if !self.handle.is_live() {
                         break;
                     }
                 }
-                Next::Take { input, exchange } => {
-                    let Some(prompt) = self.admit(input) else {
-                        continue;
-                    };
-                    if !self.mailbox.begin() {
-                        break;
-                    }
-                    self.body.readings.nudges.reset();
-                    last = Some(self.exchange(&exchange, prompt, emit));
-                    self.recorder().transient(Transient::ExchangeEnded);
+                Work::Close => {
+                    recorder.emit_or_end(Forensic::SessionClosed);
+                    self.handle.end();
+                    break;
                 }
-                Next::Rebind(RebindRequest {
+                Work::Exchange(exchange) => {
+                    last = Some(self.exchange(&exchange, emit));
+                    recorder.transient(Transient::ExchangeEnded);
+                }
+                Work::Rebind(RebindRequest {
                     grants,
                     cwd,
                     system,
@@ -96,9 +180,11 @@ impl Agent {
         }
     }
 
-    fn exchange(&mut self, exchange: &Scope, mut prompt: Prompt, emit: &Emitter) -> AgentOutcome {
+    fn exchange(&mut self, exchange: &Scope, emit: &Emitter) -> AgentOutcome {
+        self.body.readings.nudges.reset();
+        let mut attempted = self.attempt(exchange, emit);
         loop {
-            let outcome = match self.attempt(exchange, prompt, emit) {
+            let outcome = match attempted {
                 Ok(outcome) => Ok(outcome),
                 Err(Fault::Provider(error)) => {
                     self.record_failure(&error);
@@ -158,23 +244,17 @@ impl Agent {
                 ));
                 return final_outcome;
             };
-            prompt = Prompt {
-                text,
-                voice: crate::record::Voice::Harness,
-                preface: None,
-                continues: Some(continues),
-            };
+            attempted = body
+                .log
+                .append_user(text, Some(continues), Voice::Harness, None)
+                .map_err(Fault::from)
+                .and_then(|()| self.attempt(exchange, emit));
         }
     }
 
-    fn attempt(
-        &mut self,
-        exchange: &Scope,
-        prompt: Prompt,
-        emit: &Emitter,
-    ) -> Result<Outcome, Fault> {
+    fn attempt(&mut self, exchange: &Scope, emit: &Emitter) -> Result<Outcome, Fault> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.deliberate(exchange, prompt, emit)
+            self.deliberate(exchange, emit)
         }))
         .unwrap_or_else(|payload| {
             self.abort_unready()?;
@@ -212,7 +292,7 @@ impl Agent {
                     failures: Vec::new(),
                 };
             }
-            EngineState::Live { engine, .. } => engine.disconnect_cause(),
+            EngineState::Live { engine } => engine.disconnect_cause(),
             EngineState::Lost(Loss::Disconnected(cause)) => Some(cause.clone()),
             EngineState::Lost(Loss::Uncertified) | EngineState::Replacing => None,
         };
@@ -271,19 +351,26 @@ impl Agent {
             clock::local(now),
             clock::local(resets_at)
         );
+        let note = Forensic::SystemNote {
+            text: format!(
+                "{}: resuming {}, in {}",
+                limit.label(),
+                clock::local(resets_at),
+                clock::hms(clock::until(resets_at, now).as_secs())
+            ),
+        };
         let body = &mut *self.body;
         let scheduled = self
             .mailbox
             .transact(|txn| {
-                body.schedules
-                    .unschedule(txn, RESUME_LABEL)
-                    .map_err(|failure| ScheduleFailure::Recording {
-                        label: Some(RESUME_LABEL.into()),
-                        trigger: Some(Trigger::At(resets_at).describe()),
-                        cause: failure.failure(),
-                    })?;
-                body.schedules
-                    .schedule(txn, Trigger::At(resets_at), prompt, RESUME_LABEL.into())
+                body.schedules.schedule(
+                    txn,
+                    Trigger::At(resets_at),
+                    prompt,
+                    RESUME_LABEL.into(),
+                    ScheduleOrigin::ProviderReset,
+                    vec![note.into()],
+                )
             })
             .map_err(|failure| ScheduleFailure::Recording {
                 label: Some(RESUME_LABEL.into()),
@@ -292,12 +379,7 @@ impl Agent {
             })
             .flatten();
         match scheduled {
-            Ok(_) => self.note(format!(
-                "{}: resuming {}, in {}",
-                limit.label(),
-                clock::local(resets_at),
-                clock::hms(clock::until(resets_at, now).as_secs())
-            )),
+            Ok(()) => drop(self.recorder().sync()),
             Err(refusal) => self.note_error(&format!(
                 "{}: the resume could not be scheduled: {}",
                 limit.label(),

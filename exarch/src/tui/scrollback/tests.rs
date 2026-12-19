@@ -231,6 +231,7 @@ fn session() -> Vec<Record> {
                 }),
             )
             .encode(),
+            deferred: false,
         })
     };
     let call = |intent: &str| {
@@ -253,6 +254,7 @@ fn session() -> Vec<Record> {
                 outcome: ral_core::shell::runtime::WriteOutcome::Committed,
                 diff: None,
             },
+            deferred: false,
         }),
         read("c.rs"),
         Record::Display(Display::Verdict {

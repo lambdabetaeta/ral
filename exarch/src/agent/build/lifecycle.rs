@@ -7,8 +7,7 @@ use crate::agent::{
     Agent, ENGINE_ENDED, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindMode,
     RebindOutcome,
 };
-use crate::bus::Emitter;
-use crate::record::Forensic;
+use crate::record::{Forensic, NonEmpty, Record, Transcript, Unavailable};
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::Disconnect;
 use ral_core::error::Error;
@@ -45,7 +44,7 @@ impl Agent {
     /// End the engine `displaced` holds, if any: its end's line, recorded, if
     /// that could not be certified.
     pub(in crate::agent) fn retire(&mut self, displaced: EngineState) -> Option<String> {
-        let EngineState::Live { engine, .. } = displaced else {
+        let EngineState::Live { engine } = displaced else {
             return None;
         };
         let why = engine.end().err()?;
@@ -60,26 +59,28 @@ impl Agent {
         Some(failure)
     }
 
-    /// Install `fresh` at the next generation once the live engine's end is
-    /// certified; else end the agent with `loss`, `fresh` dropped unused.
-    ///
-    /// # Errors
-    /// Why there was no live engine, or why its end could not be certified.
-    fn swap_engine(&mut self, fresh: Engine, loss: Loss) -> Result<(), String> {
-        let EngineState::Live { generation, .. } = self.state else {
-            return Err(ENGINE_ENDED.into());
+    /// Fence and sync (S7) before dismissing helpers or retiring the engine.
+    fn fence_engine(&mut self, record: Record) -> Result<Option<u64>, Unavailable> {
+        let Some((commit, generation)) = self.mailbox.fence(NonEmpty::one(record))? else {
+            return Ok(None);
         };
+        self.body.log.advance(&commit);
+        self.recorder().sync()?;
+        Ok(Some(generation))
+    }
+
+    /// Install `fresh` at the fenced generation once the live engine's end is
+    /// certified; else end the agent with `loss`, `fresh` dropped unused.
+    fn swap_engine(&mut self, fresh: Engine, generation: u64, loss: Loss) -> Result<(), String> {
+        assert!(matches!(self.state, EngineState::Live { .. }));
         let outgoing = mem::replace(&mut self.state, EngineState::Replacing);
         if let Some(failure) = self.retire(outgoing) {
             self.lose(loss);
             return Err(failure);
         }
-        fresh.install(&self.mailbox.address(), generation + 1);
+        fresh.install(&self.mailbox.address(), generation);
         self.body.readings.gauges.reset_engine_local();
-        self.state = EngineState::Live {
-            engine: fresh,
-            generation: generation + 1,
-        };
+        self.state = EngineState::Live { engine: fresh };
         Ok(())
     }
 
@@ -87,7 +88,7 @@ impl Agent {
     pub(in crate::agent) fn dismiss_helpers(&mut self) {
         let failures = mem::take(&mut self.body.nursery).dismiss_all();
         self.body.failures.extend(failures);
-        self.mailbox.clear_gone();
+        self.mailbox.clear_joins();
     }
 
     /// Replace a disconnected engine in place; transcript, helpers, pins and
@@ -99,12 +100,12 @@ impl Agent {
         let EngineState::Live { .. } = self.state else {
             return Err(cause);
         };
-        let Some(fresh) = self.successor(&cause) else {
+        let Some((fresh, generation)) = self.successor(&cause) else {
             self.lose(Loss::Disconnected(cause.clone()));
             return Err(cause);
         };
         if self
-            .swap_engine(fresh, Loss::Disconnected(cause.clone()))
+            .swap_engine(fresh, generation, Loss::Disconnected(cause.clone()))
             .is_err()
         {
             return Err(cause);
@@ -115,7 +116,7 @@ impl Agent {
 
     /// A booted successor to an engine disconnected by `cause`, its replacement
     /// recorded first; `None` where the agent must end instead.
-    fn successor(&self, cause: &Disconnect) -> Option<Engine> {
+    fn successor(&mut self, cause: &Disconnect) -> Option<(Engine, u64)> {
         if self.losses >= MAX_CONSECUTIVE_LOSSES {
             return None;
         }
@@ -123,15 +124,16 @@ impl Agent {
             .launch
             .location
             .lost(&EngineLost::replacing(cause, self.run_dir()));
-        let recorder = self.recorder();
-        recorder
-            .emit(Forensic::EngineReplacing {
-                cause: cause.clone(),
-            })
-            .and_then(|_| recorder.sync())
-            .ok()?;
+        let generation = self
+            .fence_engine(
+                Forensic::EngineReplacing {
+                    cause: cause.clone(),
+                }
+                .into(),
+            )
+            .ok()??;
         match self.fleet.launch.location.make(self.replacement()) {
-            Ok(fresh) => Some(fresh),
+            Ok(fresh) => Some((fresh, generation)),
             Err(unbooted) => {
                 self.note_error(&format!(
                     "could not replace the lost ral engine: {}",
@@ -168,7 +170,7 @@ impl Agent {
         template: Option<String>,
         mode: RebindMode,
     ) -> RebindOutcome {
-        let EngineState::Live { engine, .. } = &self.state else {
+        let EngineState::Live { engine } = &self.state else {
             return self.ended();
         };
         if mode == RebindMode::SpareBusy {
@@ -239,15 +241,20 @@ impl Agent {
                 ));
             }
         };
-        if let Err(why) = self.body.log.set_system(system) {
-            return RebindOutcome::LogRefused(why.to_string());
-        }
+        let generation = match self.fence_engine(Transcript::System { text: system }.into()) {
+            Ok(Some(generation)) => generation,
+            Ok(None) => return self.ended(),
+            Err(why) => return RebindOutcome::LogRefused(why.to_string()),
+        };
         self.dismiss_helpers();
         if !self.body.failures.is_empty() {
             self.lose(Loss::Uncertified);
             return self.ended();
         }
-        if self.swap_engine(fresh, Loss::Uncertified).is_err() {
+        if self
+            .swap_engine(fresh, generation, Loss::Uncertified)
+            .is_err()
+        {
             return self.ended();
         }
         *launch.recipe.lock_ignore_poison() = Recipe {
@@ -271,9 +278,12 @@ impl Agent {
             .location
             .make(self.replacement())
             .map_err(|unbooted| Error::from(unbooted).plain())?;
+        let generation = self
+            .fence_engine(Transcript::Cleared.into())
+            .map_err(|why| why.to_string())?
+            .ok_or_else(|| "cannot clear: the agent has ended".to_string())?;
         self.dismiss_helpers();
-        self.body.log.clear().map_err(|why| why.to_string())?;
-        self.swap_engine(fresh, Loss::Uncertified)?;
+        self.swap_engine(fresh, generation, Loss::Uncertified)?;
         self.body.pins.clear();
         #[allow(
             clippy::redundant_closure_for_method_calls,
@@ -283,15 +293,5 @@ impl Agent {
         self.body.schedules.clear();
         self.body.readings = self.body.readings.reborn();
         cleared.map_err(|why| why.to_string())
-    }
-
-    pub(crate) fn rewind(&mut self, anchor: u64, emit: &Emitter) -> Result<(), String> {
-        self.couple(emit);
-        self.body
-            .log
-            .rewind(anchor)
-            .map_err(|error| error.to_string())?;
-        self.body.readings.nudges = self.body.readings.nudges.reborn();
-        Ok(())
     }
 }

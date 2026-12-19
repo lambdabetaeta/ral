@@ -126,7 +126,7 @@ Six layers, each with a different relationship to staleness:
 
 - [[internals/session-record|session-record]] — One seam appends sealed commits to `sessions/<id>/record.jsonl`, and every fold reads the same records in commit order.
 - [[internals/context-fold|context-fold]] — The context fold tracks call debt and builds the turn table; evictions are laminar spans, and requests are rendered from the frontier.
-- [[internals/agent-lifecycle|agent-lifecycle]] — An agent's life runs on its own joined thread: it attends its mailbox, folds control commits, owes reports to its parent, and tears down after its children.
+- [[internals/agent-lifecycle|agent-lifecycle]] — An agent's joined thread lends items from its mailbox, commits their take-up, runs exchanges, pays reports and joins its children.
 - [[internals/binding-leases|binding-leases]] — An exarch agent's top-level names expire after 256 source runs without a textual mention; ral's binding semantics are otherwise untouched.
 - [[internals/provider-fault-recovery|provider-fault-recovery]] — Recovery from a provider failure is read from the error's typed structure, never its text; only a 5xx, a transport failure or a waitable 429 is retried.
 

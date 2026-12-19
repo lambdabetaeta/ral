@@ -1,7 +1,7 @@
 use super::super::*;
 use crate::agent::enquiry::{AgentEnquiries, Call, RunHost};
 use crate::agent::{Agent, Factory as _};
-use crate::bus::{Admission, AgentMailbox, Drained, Emitter, Input};
+use crate::bus::{Admission, AgentMailbox, Emitter, Input, Unit};
 use crate::shell_eval::surface::SurfaceApplier;
 use crate::test_helper::{FakeFactory, Guest};
 use atomic_refcell::AtomicRefCell;
@@ -138,7 +138,7 @@ fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
     let id = crate::record::AgentId::new(0);
     let (log, mail, schedules, model) =
         crate::record::AgentLog::for_test(id, "test-model").unwrap();
-    let mailbox = AgentMailbox::new(
+    let mut mailbox = AgentMailbox::new(
         id,
         SessionScope::default().child(),
         log.record_emitter(),
@@ -147,7 +147,7 @@ fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
         None,
         (mail, schedules, model),
     );
-    engine.install(&mailbox.address(), 17);
+    engine.install(&mailbox.address(), 0);
     let host: Arc<dyn Host> = Arc::new(SurfaceCollector(std::sync::Mutex::new(Vec::new())));
 
     let report = ral_core::carrier::dispatch_to_report(
@@ -172,24 +172,25 @@ fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
     );
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    let input = loop {
-        if let Some(Drained::Input(input)) = mailbox.drain().pop() {
-            break input;
+    loop {
+        let hand = mailbox.drain();
+        if let Some(unit) = hand.front() {
+            assert!(
+                matches!(
+                    unit,
+                    Unit::Input(posts) if matches!(&posts.first.1, Input::Surface { done: Some(_) })
+                ),
+                "the batch carries the worker's completion marker"
+            );
+            break;
         }
+        drop(hand);
         assert!(
             Instant::now() < deadline,
             "the settled worker's batch never reached the mailbox"
         );
         std::thread::sleep(Duration::from_millis(20));
-    };
-    let Input::Surface { generation, values } = input else {
-        panic!("a deferred surface batch")
-    };
-    assert_eq!(generation, 17);
-    assert!(
-        values.iter().any(|value| matches!(value, ral_core::data::FOValue::Variant { label, .. } if label == "done")),
-        "the batch carries the worker's completion marker: {values:?}"
-    );
+    }
 
     engine.end().expect("the reaper certifies retirement");
 }

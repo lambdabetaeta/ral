@@ -5,7 +5,7 @@ use crate::agent::roster::summary;
 use crate::agent::testkit::{TestAgent, ral_call};
 use crate::agent::{Body, Readings};
 use crate::bus::FleetSink;
-use crate::bus::{Input, Next, Rest};
+use crate::bus::{Input, Next, Rest, Then, Unit};
 use crate::bus::{Signal, channel};
 use crate::card::Card;
 use crate::enquiry::AgentInfo;
@@ -100,38 +100,21 @@ impl AgentEnquiries {
     }
 }
 
-#[test]
-fn enquiry_answers_certify_both_success_and_recorded_error_exits() {
-    with_enquiries(|enquiries, _| {
-        let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-        enquiries.ask(Request::Agents(Agents::List)).unwrap();
-        let last = || {
-            recorder
-                .reader()
-                .since(None)
-                .unwrap()
-                .2
-                .last()
-                .unwrap()
-                .unwrap()
-                .number()
-        };
-        recorder.assert_synced_through(last());
-        assert!(
-            enquiries
-                .ask(message_req("no-such-agent", "not delivered"))
-                .is_err()
-        );
-        recorder.assert_synced_through(last());
-        recorder.before_sync(|| Err(std::io::Error::other("answer sync failed")));
-        let _prerequisite = recorder
-            .emit(crate::record::Forensic::SystemNote {
-                text: "new prerequisite".into(),
-            })
-            .unwrap();
-        let error = enquiries.ask(Request::Agents(Agents::List)).unwrap_err();
-        assert!(error.describe().contains("answer sync failed"));
-    });
+fn recorded_lines(recorder: &crate::record::Emitter) -> Vec<crate::record::Commit> {
+    recorder
+        .reader()
+        .since(None)
+        .unwrap()
+        .2
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn line_values(line: &crate::record::Commit) -> Vec<&Record> {
+    line.records()
+        .iter()
+        .map(crate::record::Recorded::value)
+        .collect()
 }
 
 fn int_field(value: &FOValue, key: &str) -> i64 {
@@ -199,15 +182,29 @@ fn table(answer: FOValue) -> Vec<FOValue> {
     Vec::from(items)
 }
 
-fn with_granted_enquiries<R>(f: impl FnOnce(AgentEnquiries, TestAgent) -> R) -> R {
-    with_fleet_enquiries(
-        3,
-        crate::agent::fleet::Launch {
-            allow_schedule: true,
-            ..crate::agent::fleet::Launch::for_test()
-        },
-        |enquiries, _, agent| f(enquiries, agent),
-    )
+fn with_granted_enquiries<R>(f: impl FnOnce(AgentEnquiries, &crate::bus::AgentMailbox) -> R) -> R {
+    let mut agent = crate::agent::Agent::for_test_with(crate::agent::TestLaunch {
+        allow_schedule: true,
+        ..crate::agent::TestLaunch::new("system")
+    })
+    .unwrap();
+    let mailbox = &agent.mailbox;
+    let call = Call {
+        handle: agent.handle(),
+        home: mailbox.home(),
+        fleet: agent.fleet.clone(),
+        emit: crate::bus::dummy_emitter().0,
+        acts: AtomicRefCell::new(Vec::new()),
+    };
+    agent.body.lend(|loan| {
+        f(
+            AgentEnquiries {
+                loan: loan.clone(),
+                call,
+            },
+            mailbox,
+        )
+    })
 }
 
 fn with_spawnable_enquiries<R>(
@@ -221,7 +218,7 @@ fn with_spawnable_enquiries<R>(
     )
 }
 
-fn next_input(mailbox: &crate::bus::AgentMailbox) -> Input {
+fn next_input(mailbox: &mut crate::bus::AgentMailbox) -> Input {
     let address = mailbox.address();
     let (done, wait) = std::sync::mpsc::channel();
     let watchdog = std::thread::spawn(move || {
@@ -232,10 +229,18 @@ fn next_input(mailbox: &crate::bus::AgentMailbox) -> Input {
     let next = mailbox.next(Rest { pending: true });
     let _ = done.send(());
     watchdog.join().expect("the input watchdog joins");
-    match next {
-        Next::Take { input, .. } => input,
-        _ => panic!("expected a queued input before timeout"),
-    }
+    let Next::Take {
+        mut hand,
+        exchange: _exchange,
+    } = next
+    else {
+        panic!("expected a queued input before timeout");
+    };
+    let (_, Unit::Input(posts)) = hand.take(Then::Nothing, vec![]).unwrap().unwrap() else {
+        panic!("expected a lent input");
+    };
+    assert!(posts.rest.is_empty());
+    posts.first.1
 }
 
 fn wait_at_rest(helper: &crate::agent::AgentHandle) {
@@ -373,51 +378,57 @@ fn the_fragment_keeps_committed_acts_in_the_order_they_landed() {
 }
 
 #[test]
-fn rail_draws_every_attempt_the_fragment_holds_only_what_landed() {
-    let (tx, rx) = channel();
-    with_granted_enquiries(|mut enquiries, _agent| {
-        enquiries
-            .loan
-            .get()
-            .unwrap()
-            .log
-            .record_emitter()
-            .attach(Box::new(FleetSink {
-                id: AgentId::new(0),
-                tx: tx.downgrade(),
-                meter: crate::bus::UsageMeter::default(),
-            }));
-        enquiries.call.emit = Emitter::new(tx, AgentId::new(0));
+fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
+    use crate::record::{Control, Forensic};
 
-        enquiries
-            .ask(add_req("1s", "nightly", "wake"))
-            .expect("a valid schedule must land");
+    with_granted_enquiries(|enquiries, _agent| {
+        let recorder = enquiries.loan.get().unwrap().log.record_emitter();
+        let _prerequisite = recorder
+            .emit(Forensic::SystemNote {
+                text: "unsynced work".into(),
+            })
+            .unwrap();
+        let start = recorded_lines(&recorder).len();
+        let syncs = recorder.sync_count();
+        enquiries.ask(Request::Schedules(Schedules::List)).unwrap();
+        assert_eq!(recorded_lines(&recorder).len(), start);
+        assert_eq!(recorder.sync_count(), syncs);
+
         enquiries
             .ask(message_req("nobody", "hi"))
-            .expect_err("a message to an unknown name must be refused");
+            .expect_err("no such helper");
+        assert_eq!(recorder.sync_count(), syncs);
+        assert!(enquiries.call.audit().is_none());
 
-        let rows: Vec<(String, bool)> = crate::bus::drain_records(&rx)
-            .into_iter()
-            .filter_map(|rec| match rec {
-                Record::Display(Display::HarnessCall { verb, failed, .. }) => Some((verb, failed)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            rows.iter()
-                .map(|(v, f)| (v.as_str(), *f))
-                .collect::<Vec<_>>(),
-            vec![("schedule", false), ("message", true)],
-            "the rail draws one row per attempt, landed or refused"
-        );
+        enquiries.ask(add_req("2h", "nightly", "wake")).unwrap();
+        assert_eq!(recorder.sync_count(), syncs + 1);
+        enquiries.ask(remove_req("nightly")).unwrap();
+        assert_eq!(recorder.sync_count(), syncs + 2);
 
-        let audit = enquiries
-            .call
-            .audit()
-            .expect("the landed schedule owes an audit");
+        let lines = recorded_lines(&recorder);
+        let [refusal, booking, removal] = &lines[start..] else {
+            panic!("expected one line for each attempted act");
+        };
+        assert!(matches!(line_values(refusal).as_slice(), [
+            Record::Display(Display::HarnessCall { verb, failed: true, .. }),
+            Record::Forensic(Forensic::HarnessResult { .. }),
+        ] if verb == "message"));
+        assert!(matches!(line_values(booking).as_slice(), [
+            Record::Control(Control::Scheduled { label, .. }),
+            Record::Display(Display::HarnessCall { verb, failed: false, .. }),
+            Record::Forensic(Forensic::HarnessResult { text }),
+        ] if label == "nightly" && verb == "schedule" && text == "scheduled 'nightly'"));
+        assert!(matches!(line_values(removal).as_slice(), [
+            Record::Control(Control::Unscheduled { label }),
+            Record::Display(Display::HarnessCall { verb, failed: false, .. }),
+            Record::Forensic(Forensic::HarnessResult { .. }),
+        ] if label == "nightly" && verb == "unschedule"));
+        recorder.assert_synced_through(removal.number());
+
+        let audit = enquiries.call.audit().expect("the bookings landed");
         assert!(
-            audit.contains("armed the wakeup") && !audit.contains("message"),
-            "the fragment carries the landed schedule alone, got: {audit}"
+            !audit.contains("message"),
+            "refusals do not enter the audit"
         );
     });
 }

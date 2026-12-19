@@ -1,8 +1,7 @@
 use super::*;
 use crate::agent::fleet::Fleet;
-use crate::agent::testkit::{TestAgent, TestAgentSpec, test_agent};
-use crate::bus::Signal;
-use crate::bus::UsageMeter;
+use crate::agent::testkit::{TestAgent, TestAgentSpec, take_job, test_agent};
+use crate::bus::{Next, Signal, Then, Unit, UsageMeter};
 use crate::record::AgentState;
 use crate::record::Control;
 use crate::tui::palette::READ_W;
@@ -72,17 +71,14 @@ fn job_commit(app: &mut App, id: AgentId, number: u64, fact: crate::record::Cont
 }
 
 /// Keep the exchange lease alive while the UI addresses its recorded job.
-fn open_exchange(app: &mut App, root: &TestAgent) -> crate::bus::Lease {
+fn open_exchange(app: &mut App, root: &mut TestAgent) -> crate::bus::Lease {
     root.steer("busy".into(), None).unwrap();
-    let crate::bus::Next::Take { exchange, .. } = root.mailbox.next(REST) else {
-        panic!("the queued prompt starts an exchange");
-    };
-    assert!(root.mailbox.begin());
+    let (_, exchange) = take_job(&mut root.mailbox, REST).expect("the queued prompt starts a job");
     let job = root
         .status()
         .expect("the cell is available")
         .job
-        .expect("begin records a job");
+        .expect("taking the prompt records a job");
     job_commit(app, root.id(), job.get(), crate::record::Control::JobOpened);
     exchange
 }
@@ -242,7 +238,7 @@ fn recording_failure_with_independent_root(poison: bool) {
     );
     set_provider(&mut other, provider);
     assert!(matches!(
-        other.deliberate(
+        other.deliberate_with_prompt(
             &SessionScope::default().child(),
             Prompt::human("independent work".into()),
             &bus.emitter(other.id())
@@ -262,7 +258,7 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
     use crate::agent::Prompt;
     use crate::agent::outcome::Outcome;
     use crate::agent::testkit::{ral_call, scripted, set_provider, trunk};
-    use crate::bus::{FleetBus, Input, Next};
+    use crate::bus::{FleetBus, Input};
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{ChildStatus, Display};
     use ral_core::process::SessionScope;
@@ -369,11 +365,22 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
             if died {
                 assert_eq!(faults, 1, "the fault precedes Died");
                 assert!(!handle.is_live());
+                let Next::Take {
+                    mut hand,
+                    exchange: _exchange,
+                } = parent.mailbox.next(REST)
+                else {
+                    panic!("the already-owed reply precedes retirement");
+                };
+                let (_, Unit::Input(posts)) = hand.take(Then::Nothing, vec![]).unwrap().unwrap()
+                else {
+                    panic!("the helper's reply is a lent input");
+                };
                 assert!(
-                    matches!(parent.mailbox.next(REST), Next::Take {
-                    input: Input::Child { id: child_id, status: ChildStatus::Replied(_), .. }, ..
-                } if child_id == id),
-                    "the already-owed reply precedes retirement"
+                    matches!(posts.first.1, Input::Child {
+                    id: child_id, status: ChildStatus::Replied(_), ..
+                } if child_id == id)
+                        && posts.rest.is_empty()
                 );
             }
             apply_signal(&mut app, rx, signal);
@@ -410,7 +417,7 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
         );
         set_provider(&mut parent, provider);
         assert!(matches!(
-            parent.deliberate(
+            parent.deliberate_with_prompt(
                 &SessionScope::default().child(),
                 Prompt::human("independent work".into()),
                 &bus.emitter(parent.id())
@@ -426,7 +433,8 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
 
 #[test]
 fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
-    use crate::bus::{Command, Input, Next, Read};
+    use crate::agent::AgentHandle;
+    use crate::bus::Input;
     use ral_core::process::CancelCause;
 
     for helper_focused in [false, true] {
@@ -435,7 +443,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
         ] {
             let fleet = Fleet::for_test();
-            let root = test_agent(&fleet, TestAgentSpec::new("main")).unwrap();
+            let mut root = test_agent(&fleet, TestAgentSpec::new("main")).unwrap();
             let mut app = App::new(
                 root.id(),
                 &Born::for_test("main", None),
@@ -445,18 +453,30 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 Card(Vec::new()),
                 mpsc::channel().0,
             );
-            let child = test_agent(
+            let mut child = test_agent(
                 &fleet,
                 TestAgentSpec::child("child", &root, root.mailbox.home().child()),
             )
             .unwrap();
             born(&mut app, child.id(), "child", root.id());
-            let root_exchange = open_exchange(&mut app, &root);
-            let child_exchange = open_exchange(&mut app, &child);
-            let (focused, exchange, untouched) = if helper_focused {
-                (&child, &child_exchange, &root_exchange)
+            let root_exchange = open_exchange(&mut app, &mut root);
+            let child_exchange = open_exchange(&mut app, &mut child);
+            let root_handle = AgentHandle::clone(&root);
+            let child_handle = AgentHandle::clone(&child);
+            let (focused, mailbox, exchange, untouched) = if helper_focused {
+                (
+                    &child_handle,
+                    &mut child.mailbox,
+                    &child_exchange,
+                    &root_exchange,
+                )
             } else {
-                (&root, &root_exchange, &child_exchange)
+                (
+                    &root_handle,
+                    &mut root.mailbox,
+                    &root_exchange,
+                    &child_exchange,
+                )
             };
             app.tabs.set_focus(focused.id());
             let job = app.tabs.focused_job().expect("JobOpened addresses Stop");
@@ -469,7 +489,10 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
 
             assert_eq!(exchange.cause(), Some(CancelCause::Interrupted));
             assert!(!untouched.is_cancelled());
-            assert!(root.is_live() && child.is_live(), "Stop ends no lives");
+            assert!(
+                root_handle.is_live() && child_handle.is_live(),
+                "Stop ends no lives"
+            );
             assert_eq!(focused.queued(), ["/resources"]);
             let recalled = app.prompt_state.prompt_text();
             ["one", "two\n界", "unfinished draft"]
@@ -481,12 +504,16 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                     panic!("queued prompts and draft are all recalled: {recalled:?}")
                 });
             assert_eq!(app.tabs.focused_job(), Some(job), "Stop is not settlement");
+            let Next::Hand(mut hand) = mailbox.next(REST) else {
+                panic!("the unrecalled command is lent");
+            };
             assert!(matches!(
-                focused.mailbox.next(REST),
-                Next::Command(Command::Read(Read::Resources))
+                hand.take(Then::Nothing, vec![]).unwrap(),
+                Some((_, Unit::Command(_, Command::Read(Read::Resources))))
             ));
+            drop(hand);
             assert!(matches!(
-                focused.mailbox.next(REST),
+                mailbox.next(REST),
                 Next::Settled { stopped: true, .. }
             ));
             job_commit(
@@ -501,34 +528,43 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
 
             focused.steer("next".into(), None).unwrap();
             let Next::Take {
-                input: Input::Human { text, .. },
+                mut hand,
                 exchange: next,
-            } = focused.mailbox.next(REST)
+            } = mailbox.next(REST)
             else {
                 panic!("a new exchange takes the next prompt");
             };
-            assert_eq!(text, "next");
+            let (_, Unit::Input(posts)) = hand.take(Then::Nothing, vec![]).unwrap().unwrap() else {
+                panic!("the next prompt is a lent input");
+            };
+            drop(hand);
+            assert!(
+                matches!(posts.first.1, Input::Human { text, .. } if text == "next")
+                    && posts.rest.is_empty()
+            );
             assert!(!next.is_cancelled());
-            assert!(child.is_live());
+            assert!(child_handle.is_live());
         }
     }
 }
 
 #[test]
 fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_continues_the_job() {
-    use crate::bus::{Input, Next};
+    use crate::agent::AgentHandle;
+    use crate::bus::Input;
     use crate::record::ChildStatus;
     use ral_core::process::CancelCause;
 
-    let (mut app, _rx, root, fleet) = app_in_fleet(&Born::for_test("main", None));
-    let helper = test_agent(
+    let (mut app, _rx, mut root, fleet) = app_in_fleet(&Born::for_test("main", None));
+    let mut helper = test_agent(
         &fleet,
         TestAgentSpec::child("helper", &root, root.mailbox.home().child()),
     )
     .unwrap();
-    crate::agent::testkit::take_task(&helper, &helper.mailbox);
+    let handle = AgentHandle::clone(&helper);
+    crate::agent::testkit::take_task(&handle, &mut helper.mailbox);
     born(&mut app, helper.id(), "helper", root.id());
-    let root_exchange = open_exchange(&mut app, &root);
+    let root_exchange = open_exchange(&mut app, &mut root);
     let job = root
         .status()
         .expect("the cell is available")
@@ -543,16 +579,11 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
     helper
         .report(ChildStatus::Stopped)
         .expect("the helper reports");
-    let Next::Take {
-        input: Input::Child { id, .. },
-        exchange,
-    } = root.mailbox.next(REST)
-    else {
+    let Some((Input::Child { id, .. }, exchange)) = take_job(&mut root.mailbox, REST) else {
         panic!("the helper's report wakes the stopped root");
     };
     assert_eq!(id, helper.id());
     assert!(!exchange.is_cancelled(), "the report runs a live exchange");
-    assert!(root.mailbox.begin());
     assert_eq!(
         root.status().expect("the cell is available").job,
         Some(job),
@@ -573,18 +604,13 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
 
 #[test]
 fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
-    use crate::bus::Next;
-
-    let (mut app, _, root) = app();
+    let (mut app, _, mut root) = app();
     let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
     root.steer("waiting at rest".into(), None).unwrap();
     app.prompt_state.set_prompt("draft");
     app.key(esc, &ctx());
     assert_eq!(root.queued(), ["waiting at rest"]);
-    let Next::Take { exchange, .. } = root.mailbox.next(REST) else {
-        panic!("queued input");
-    };
-    assert!(root.mailbox.begin());
+    let (_, exchange) = take_job(&mut root.mailbox, REST).expect("the queued prompt starts a job");
     let job = root.status().expect("the cell is available").job.unwrap();
     app.key(esc, &ctx());
     assert!(
@@ -614,7 +640,7 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
 fn popup_and_overlay_own_escape_before_stop() {
     use crate::record::{NonEmpty, Record, Transcript, Voice};
 
-    let root = crate::agent::Agent::for_test("system").unwrap();
+    let mut root = crate::agent::Agent::for_test("system").unwrap();
     let born = Born {
         log_dir: root.log_dir().clone(),
         name: "main".into(),
@@ -636,10 +662,7 @@ fn popup_and_overlay_own_escape_before_stop() {
     root.recorder().attach(emit.fleet_sink());
     let handle = root.handle();
     handle.steer("busy".into(), None).unwrap();
-    let crate::bus::Next::Take { exchange, .. } = root.mailbox.next(REST) else {
-        panic!("the queued prompt starts an exchange");
-    };
-    assert!(root.mailbox.begin());
+    let (_, exchange) = take_job(&mut root.mailbox, REST).expect("the queued prompt starts a job");
     handle.steer("queued".into(), None).unwrap();
     for signal in rx.drain_pending() {
         apply_signal(&mut app, &rx, signal);
@@ -759,8 +782,8 @@ fn routing_boundaries_disarm_the_external_editor_prefix() {
 
 #[test]
 fn external_editor_chords_return_to_the_loop_without_submitting() {
-    let (mut app, _, root) = app();
-    let exchange = open_exchange(&mut app, &root);
+    let (mut app, _, mut root) = app();
+    let exchange = open_exchange(&mut app, &mut root);
     app.prompt_state.set_prompt("draft");
     let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
     assert_eq!(app.key(ctrl('g'), &ctx()), Some(Handoff::Compose));
@@ -834,8 +857,8 @@ fn select_prompt(app: &mut App) -> String {
 #[test]
 fn every_copy_alias_preserves_failed_selection_and_retries_without_interrupting() {
     for chord in copy_chords() {
-        let (mut app, _, root) = app();
-        let exchange = open_exchange(&mut app, &root);
+        let (mut app, _, mut root) = app();
+        let exchange = open_exchange(&mut app, &mut root);
         let selected = select_prompt(&mut app);
         let expected = selected.clone();
         let attempts = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -864,8 +887,8 @@ fn every_copy_alias_preserves_failed_selection_and_retries_without_interrupting(
 
 #[test]
 fn copy_chord_is_gated_like_right_click_copy() {
-    let (mut app, _, root) = app();
-    let exchange = open_exchange(&mut app, &root);
+    let (mut app, _, mut root) = app();
+    let exchange = open_exchange(&mut app, &mut root);
     let selected = select_prompt(&mut app);
     app.copy_sink = Some(Box::new(|_| panic!("copy is gated")));
     let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
@@ -891,8 +914,8 @@ fn copy_chord_is_gated_like_right_click_copy() {
 
 #[test]
 fn right_click_copies_only_an_explicit_prompt_selection() {
-    let (mut app, _, root) = app();
-    let exchange = open_exchange(&mut app, &root);
+    let (mut app, _, mut root) = app();
+    let exchange = open_exchange(&mut app, &mut root);
     let selected = select_prompt(&mut app);
     app.copy_sink = Some(Box::new(|_| panic!("right click outside prompt")));
     left_mouse(&mut app, MouseEventKind::Down(MouseButton::Right), 2, 1);
@@ -950,8 +973,8 @@ fn history_search_cancel_preserves_the_draft_without_interrupting() {
         KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
         KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
     ] {
-        let (mut app, _, root) = app();
-        let exchange = open_exchange(&mut app, &root);
+        let (mut app, _, mut root) = app();
+        let exchange = open_exchange(&mut app, &mut root);
         app.prompt_state.set_prompt("historical prompt");
         assert!(app.prompt_state.submit().is_some());
         app.prompt_state.set_prompt("unfinished draft");
@@ -1001,8 +1024,8 @@ fn matrix_cursor_does_not_change_focus_until_enter() {
 
 #[test]
 fn esc_leaves_the_matrix_without_moving_focus_or_stopping_the_job() {
-    let (mut app, _, root) = app();
-    let exchange = open_exchange(&mut app, &root);
+    let (mut app, _, mut root) = app();
+    let exchange = open_exchange(&mut app, &mut root);
     root.steer("queued".into(), None).unwrap();
     born(
         &mut app,
@@ -1171,11 +1194,10 @@ fn a_clear_wipes_the_pins_and_the_state() {
 /// tab has focus by then.
 #[test]
 fn rewind_acts_on_the_tab_it_was_opened_on() {
-    use crate::bus::{Command, Next, Rewrite};
     use crate::record::{Commit, NonEmpty, Record, Transcript, Voice};
 
     let fleet = Fleet::for_test();
-    let root = test_agent(&fleet, TestAgentSpec::new("main")).expect("a fresh root");
+    let mut root = test_agent(&fleet, TestAgentSpec::new("main")).expect("a fresh root");
     let mut app = App::new(
         root.id(),
         &Born::for_test("main", None),
@@ -1205,13 +1227,13 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
     app.overlay_input(&Input::Key(KeyCode::Enter), &ctx());
 
     assert!(app.overlay.is_none(), "Enter closes the overlay");
-    assert!(
-        matches!(
-            root.mailbox.next(REST),
-            Next::Command(Command::Rewrite(Rewrite::Rewind(1)))
-        ),
-        "the rewind went to the tab it was opened on"
-    );
+    let Next::Hand(mut hand) = root.mailbox.next(REST) else {
+        panic!("the rewind went to the tab it was opened on");
+    };
+    assert!(matches!(
+        hand.take(Then::Nothing, vec![]).unwrap(),
+        Some((_, Unit::Command(_, Command::Rewrite(Rewrite::Rewind(1)))))
+    ));
 }
 
 /// A frame of another tab drops the selection made on the last one.
@@ -1390,8 +1412,8 @@ fn a_key_ends_a_prompt_drag_whose_anchor_it_may_invalidate() {
 #[test]
 fn editor_search_owns_enter_escape_and_external_editor_shortcuts() {
     for finish in [KeyCode::Enter, KeyCode::Esc] {
-        let (mut app, _, root) = app();
-        let exchange = open_exchange(&mut app, &root);
+        let (mut app, _, mut root) = app();
+        let exchange = open_exchange(&mut app, &mut root);
         app.prompt_state = prompt(true);
         app.prompt_state.set_prompt("searchable draft");
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -1421,10 +1443,10 @@ fn editor_search_owns_enter_escape_and_external_editor_shortcuts() {
 
 #[test]
 fn successful_stop_with_no_recalled_text_consumes_vi_escape() {
-    let (mut app, _, root) = app();
+    let (mut app, _, mut root) = app();
     app.prompt_state = prompt(true);
     app.prompt_state.set_prompt("abc");
-    let exchange = open_exchange(&mut app, &root);
+    let exchange = open_exchange(&mut app, &mut root);
     app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &ctx());
     assert!(exchange.is_cancelled());
     app.key(
