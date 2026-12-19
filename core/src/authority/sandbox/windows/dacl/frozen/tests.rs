@@ -1,8 +1,8 @@
 use super::super::ensure_frozen_grant;
-use super::super::tests::{junction, labelled, mklink, pin, real, with_scoped_state_dir};
+use super::super::tests::{junction, labelled, mklink, pin, with_scoped_state_dir};
 use super::*;
 use crate::process::cancel::SessionScope;
-use crate::test_helper::place;
+use crate::test_helper::{real, trace};
 use std::path::PathBuf;
 
 const CAP_SID: &str = "S-1-15-3-1024-1-2-3-4-5-6-7-8";
@@ -23,7 +23,7 @@ fn through_share(path: &Path) -> PathBuf {
 #[test]
 fn a_share_is_refused() {
     let td = tempfile::tempdir().unwrap();
-    let shared = through_share(&real(td.path()));
+    let shared = through_share(real(td.path()).as_path());
     let refused = pin(&shared, GrantKind::ReadOnly);
     assert!(
         matches!(refused, Err(DaclError::NotLocal(_))),
@@ -35,7 +35,7 @@ fn a_share_is_refused() {
 #[test]
 fn an_absent_path_is_not_an_error() {
     let td = tempfile::tempdir().unwrap();
-    let absent = real(td.path()).join("absent").join("deeper");
+    let absent = real(td.path()).as_path().join("absent").join("deeper");
     assert!(pin(&absent, GrantKind::ReadOnly).unwrap().is_none());
 }
 
@@ -43,12 +43,12 @@ fn an_absent_path_is_not_an_error() {
 fn a_junction_on_the_leaf_is_refused() {
     let td = tempfile::tempdir().unwrap();
     let root = real(td.path());
-    let (outside, link) = (root.join("outside"), root.join("link"));
+    let [outside, link] = ["outside", "link"].map(|name| root.as_path().join(name));
     fs::create_dir(&outside).unwrap();
-    let position = place(&link);
+    let position = trace(&link);
     junction(&link, &outside);
     assert!(is_redirected(&FrozenPin::open(
-        &position,
+        position.real(),
         GrantKind::ReadOnly
     )));
 }
@@ -57,12 +57,12 @@ fn a_junction_on_the_leaf_is_refused() {
 fn a_junction_on_an_ancestor_is_refused() {
     let td = tempfile::tempdir().unwrap();
     let root = real(td.path());
-    let (outside, link) = (root.join("outside"), root.join("link"));
+    let [outside, link] = ["outside", "link"].map(|name| root.as_path().join(name));
     fs::create_dir_all(outside.join("inner")).unwrap();
-    let position = place(link.join("inner"));
+    let position = trace(link.join("inner"));
     junction(&link, &outside);
     assert!(is_redirected(&FrozenPin::open(
-        &position,
+        position.real(),
         GrantKind::ReadWrite
     )));
 }
@@ -89,10 +89,10 @@ fn a_directory_converted_to_a_junction_while_its_path_is_opened_is_never_descend
     // deletion: what it must never do is hold `b`.
     let td = tempfile::tempdir().unwrap();
     let root = real(td.path());
-    let (a, outside) = (root.join("a"), root.join("outside"));
+    let [a, outside] = ["a", "outside"].map(|name| root.as_path().join(name));
     fs::create_dir_all(outside.join("b")).unwrap();
     fs::create_dir(&a).unwrap();
-    let below = place(a.join("b"));
+    let below = trace(a.join("b"));
     std::thread::scope(|s| {
         // Bounded on its own, and the walks end when it does: a panic on
         // either side leaves nothing for the scope to wait on forever.
@@ -101,10 +101,9 @@ fn a_directory_converted_to_a_junction_while_its_path_is_opened_is_never_descend
                 flip(&a, &outside);
             }
         });
-        // Walk first, test after: a flipper that finishes before this thread
-        // is scheduled still meets one walk, so the test is never vacuous.
+        // Attempt a walk even if the flipper has already finished.
         loop {
-            let pinned = FrozenPin::open(&below, GrantKind::ReadOnly);
+            let pinned = FrozenPin::open(below.real(), GrantKind::ReadOnly);
             assert!(
                 !matches!(pinned, Ok(Some(_))),
                 "descended through a converted component"
@@ -121,10 +120,10 @@ fn a_grant_since_replaced_by_a_junction_is_refused_on_the_next_launch() {
     with_scoped_state_dir(|| {
         let td = tempfile::tempdir().unwrap();
         let root = real(td.path());
-        let (granted, outside) = (root.join("granted"), root.join("outside"));
+        let [granted, outside] = ["granted", "outside"].map(|name| root.as_path().join(name));
         fs::create_dir_all(&granted).unwrap();
         fs::create_dir(&outside).unwrap();
-        let position = place(&granted);
+        let position = real(&granted);
         {
             let pin = pin(&granted, GrantKind::ReadOnly).unwrap().unwrap();
             ensure_frozen_grant(
@@ -147,9 +146,9 @@ fn a_read_write_grant_stamps_dacl_and_label_through_the_held_handle() {
     with_scoped_state_dir(|| {
         let td = tempfile::tempdir().unwrap();
         let root = real(td.path());
-        let sub = root.join("sub");
+        let sub = root.as_path().join("sub");
         fs::create_dir(&sub).unwrap();
-        let pin = pin(&root, GrantKind::ReadWrite).unwrap().unwrap();
+        let pin = pin(root.as_path(), GrantKind::ReadWrite).unwrap().unwrap();
         ensure_frozen_grant(
             &pin,
             CAP_SID,

@@ -105,8 +105,9 @@ impl RcPlan {
                 ("umask", View::String(s)) => plan.umask = Some(decode_umask(s)?),
                 ("limits", View::Map(m)) => plan.child_limits = decode_limits(m)?,
                 ("env", _) => {
-                    plan.env =
-                        EnvVars::decode(value, "rc").map_err(|e| not_applied(e.describe()))?;
+                    plan.env = value
+                        .read_env("rc")
+                        .map_err(|e| not_applied(e.describe()))?;
                 }
                 ("plugins", _) => {}
                 ("theme", View::Map(m)) => {
@@ -773,7 +774,7 @@ mod tests {
         assert!(
             matches!(&error.reason, Reason::Invalid(failure)
                 if failure.operation == "from-json"
-                    && matches!(failure.located.cause, InvalidCause::Admission(_))),
+                    && matches!(failure.detail.cause, InvalidCause::Admission(_))),
             "{error:?}"
         );
         let fact = error.fact(&shell);

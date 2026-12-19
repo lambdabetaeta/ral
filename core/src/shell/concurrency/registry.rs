@@ -1,24 +1,7 @@
-//! The worker registry: a per-session directory, held by
-//! [`SessionState`](crate::shell::runtime::SessionState), of every
-//! worker (`spawn` and `watch`, a `gather`'s children included) spawned from
-//! it. Pure bookkeeping, never a policy itself.
-//!
-//! [`spawn_child`](super::birth::spawn_child) files an entry as it mints the
-//! handle. An entry remains in the directory while it is `running`, `stopping`,
-//! or `ready`, and is pruned once it reaches `consumed` (its result has been
-//! claimed and its execution has ended). Directory reads prune consumed entries
-//! eagerly, while uncapped admission compacts them lazily on an amortized
-//! threshold.
-//! One policy also removes `ready` entries: [`WorkerRegistry::sweep_retention`].
-//! It leaves a [`ReapNotice`] the host drains at its ready boundaries, so a
-//! vanished job still has an answer in the transcript.
-//!
-//! **Flow rule.** [`Shell::spawn_worker`](crate::shell::runtime::Shell::spawn_worker) and
-//! [`Shell::spawn_stage`](crate::shell::runtime::Shell::spawn_stage) `Arc`-share the registry
-//! into the new thread's `Shell`, so a nested `spawn` registers into the
-//! owning shell's directory; the other children of
-//! [`Shell::child`](crate::shell::runtime::Shell::child) do not, and a sub-agent fork starts
-//! empty.
+//! Worker threads and pipeline stages share the session registry. Sub-agent
+//! forks start with an empty registry. Reads prune claimed, ended workers;
+//! uncapped admission compacts them at an amortized threshold. Retention can
+//! also remove unclaimed, settled workers and records a [`ReapNotice`].
 
 use super::compacting::Compacting;
 use super::handle::{HandleInner, Sample};
@@ -48,7 +31,7 @@ impl WorkerId {
     }
 }
 
-/// Why policy removed a worker's entry: the one policy left.
+/// Why policy removed a worker's entry.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
 pub enum ReapCause {
@@ -128,11 +111,7 @@ impl WatchEvent {
     }
 }
 
-/// What a reap leaves for the transcript event, minus the handle it
-/// deliberately does not keep alive.
-///
-/// Recorded only for an entry present at reap time, so a worker a claimer
-/// removed first leaves none.
+/// Retention notices are emitted only for entries removed by reaping.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReapNotice {
     pub id: WorkerId,
@@ -146,18 +125,12 @@ record!(ReapNotice {
     cause: "cause",
 });
 
-/// One registered worker, paired with the handle a caller observes or cancels
-/// it through.
-///
-/// Storing the handle rather than a second by-id control plane keeps `poll`,
-/// `is-done`, `await`, `race`, and `cancel` the only verbs that touch a worker;
-/// listing an entry returns data projections, never a reconstructed handle.
+/// A registered worker and its handle.
 #[derive(Clone, Debug)]
 pub struct WorkerEntry {
     pub owner: Owner,
     /// The ral-call epoch at which [`WorkerRegistry::sweep_retention`] first
-    /// observed this entry `ready` — `None` while it is live, so retention
-    /// starts at the next call rather than retroactively.
+    /// observed this entry `ready`. Retention starts at that sweep.
     pub settled_epoch: Option<u64>,
     pub handle: HandleInner,
 }
@@ -180,14 +153,11 @@ struct RegistryInner {
     /// The armed ready-entry retention, in ral calls. `None` — no host armed
     /// it, as in the REPL — retains ready entries indefinitely.
     retention: Option<u64>,
-    /// One clone per live worker thread, each held by the thread itself for its
-    /// whole life; the strong count is therefore the session's live-thread
-    /// census and the only thing [`WorkerRegistry::drain`] can honestly wait on.
+    /// Each live worker thread holds a strong reference for its lifetime.
     live: Arc<()>,
     /// How long wipes wait, in all, for live worker threads to end.
     grace: Duration,
-    /// Fixed by the first wipe and shared by every later one, so a teardown
-    /// grants one grace, not one per wipe.
+    /// All wipes share the first wipe's deadline.
     deadline: Option<Instant>,
 }
 
@@ -413,11 +383,7 @@ impl WorkerRegistry {
         self.0.lock_ignore_poison().entries.visits()
     }
 
-    /// A live-thread ticket, held by the worker thread's own frame for as long
-    /// as it runs. The one thread-spawn primitive behind
-    /// [`Shell::spawn_worker`](crate::shell::runtime::Shell::spawn_worker) and
-    /// [`Shell::spawn_stage`](crate::shell::runtime::Shell::spawn_stage) takes one per thread,
-    /// so no spawn site can forget to.
+    /// A strong reference held for the lifetime of a worker thread.
     pub(crate) fn live_ticket(&self) -> Arc<()> {
         self.0.lock_ignore_poison().live.clone()
     }
@@ -432,11 +398,7 @@ impl WorkerRegistry {
         self.live_workers() == 0
     }
 
-    /// Wait, up to `deadline`, for every live-thread ticket to drop.  A cancel
-    /// lands at the worker's next observation point, and a host that exits in
-    /// the same breath outruns it, orphaning the child under PID 1.  Tickets,
-    /// not handles: a stage thread has no handle, and a worker's ticket drops
-    /// only after its `done` flush and its shell's drop.
+    /// Wait for worker tickets, which outlive each worker's `done` flush and shell.
     fn drain(&self, deadline: Instant) {
         wait_ended(deadline, || self.is_drained());
     }
@@ -502,11 +464,28 @@ mod tests {
         }
     }
 
-    // ── reservation (the admission/registration TOCTOU close) ───────────
+    #[test]
+    fn worker_events_round_trip_full_width_ids() {
+        let done = DoneEvent {
+            id: WorkerId(u64::MAX),
+            title: "job".into(),
+            elapsed_ms: u64::MAX,
+            outcome: Done::Ok(()),
+        };
+        assert_eq!(
+            DoneEvent::from_surface(&done.clone().to_surface()),
+            Some(done)
+        );
 
-    /// Eight threads race `reserve` against `cap = Some(2)`, each holding what
-    /// it was granted for a moment, so over-admission shows up as overlapping
-    /// reservations rather than successes that merely never overlapped.
+        let reap = ReapNotice {
+            id: WorkerId(u64::MAX),
+            title: "job".into(),
+            cause: ReapCause::Retention,
+        };
+        assert_eq!(ReapNotice::decode(&reap.clone().encode()), Ok(reap));
+    }
+
+    /// Hold every successful reservation until all eight threads have tried.
     #[test]
     fn reserve_admits_at_most_cap_under_concurrent_racing() {
         let registry = WorkerRegistry::default();

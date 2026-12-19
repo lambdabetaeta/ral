@@ -10,7 +10,8 @@
 
 ## Where
 
-- Every `Option<T>` a record carries across a boundary is this variant: `impl Datum for Option<T>` (`core/src/data/datum.rs`) encodes `` `some v `` and `` `none ``.
+- An `Option<T>` encoded as a value uses the `variant!` codec (`core/src/data/datum.rs`): `` `some v `` or `` `none ``. A required record key with an `Option<T>` value is still present.
+- A host codec can instead declare an optional key (`field?: "key"` in `record!`): `None` omits the key, and `Some(v)` encodes `v` directly. This is a codec convention, not a ral row type.
 - The grammar has no null literal, and no `Option` or `Maybe` builtin exists.
 
 ## See also

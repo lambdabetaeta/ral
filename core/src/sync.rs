@@ -1,9 +1,4 @@
-//! The workspace's poison policy, in one place.
-//!
-//! [`LockExt`] for a `Mutex`, [`RwLockExt`] for an `RwLock`, [`CondvarExt`] for
-//! the `Condvar` parked on one. The reasoning is [`LockExt`]'s, and a mutex
-//! that does not meet it takes [`lock_strict`](LockExt::lock_strict), which
-//! keeps poison; the lock's own doc says what tears.
+//! Poison recovery for mutexes, read-write locks and condition variables.
 //!
 //! A mutex with a single possible holder uses `try_lock` to detect re-entry:
 //! `WouldBlock` means the current thread already holds the guard.
@@ -16,49 +11,25 @@ mod site;
 use self::site::Silent;
 use crate::site::site;
 
-/// Lock, recovering the guard if a prior holder panicked.
+/// Mutex acquisition with explicit poison handling.
 ///
-/// Every mutation under a lock reached through this helper is total — a
-/// `HashMap`/`VecDeque` entry, an `Option` swap, an `Instant` overwrite — so
-/// poison marks an unrelated panic rather than torn data, and propagating it
-/// would disable the lock for everyone thereafter rather than the one run that
-/// panicked.
-///
-/// Totality is a question about unwind points, not about arity: can a panic land
-/// *between* two of the writes? `Vec::push` aborts rather than unwinds,
-/// `saturating_sub` cannot panic, an `extern "system"` call is no unwind point —
-/// so an update touching many fields through those is total, while a lone write
-/// fed by something fallible may not be.
-///
-/// A lock whose mutation is *not* total has no business here: it takes
-/// [`lock_strict`](Self::lock_strict).  The wire writer is the standing example,
-/// since a panic mid-frame leaves a partial frame on the socket and resuming
-/// into a torn stream is worse than refusing. Its own doc carries that
-/// reasoning.
+/// Recover only when no unwind point can leave a guarded invariant broken.
+/// Use [`Self::lock_strict`] if unwinding can leave a partial update.
 pub trait LockExt<T> {
     fn lock_ignore_poison(&self) -> std::sync::MutexGuard<'_, T>;
 
-    /// Take the value out, recovering it if a prior holder panicked.
-    ///
-    /// The argument is stronger here than at `lock`: `into_inner` consumes the
-    /// mutex, so the caller is its sole owner and no thread can be holding the
-    /// guard. Poison can only record a panic that has already finished; there
-    /// is no live writer left to tear anything, and nothing to protect the
-    /// value from.
+    /// Consume the mutex and return its value even if it is poisoned.
     fn into_inner_ignore_poison(self) -> T;
 
-    /// The other policy, poison kept: for a lock whose guarded state restates
-    /// something outside the process — a frame on a socket, a file's length —
-    /// so a panic between the outside change and its restatement leaves the two
-    /// disagreeing.  The lock's own doc says what tears.
+    /// Acquire the lock only if it is unpoisoned. A panic may leave guarded
+    /// state inconsistent with an external resource, such as the wire stream.
     ///
     /// # Errors
     /// [`Torn`] where a prior holder panicked.
     fn lock_strict(&self) -> Result<std::sync::MutexGuard<'_, T>, Torn>;
 }
 
-/// A lock refused because a holder panicked under it: what the state it
-/// guards restates outside the process may no longer agree with it.
+/// A poisoned lock whose invariant may be broken.
 #[derive(Debug)]
 pub struct Torn;
 
@@ -92,11 +63,8 @@ impl<T> LockExt<T> for std::sync::Mutex<T> {
     }
 }
 
-/// The same policy for an `RwLock`, on the same reading of poison.
-///
-/// A reader cannot tear anything, so `read_ignore_poison` is the only sane
-/// spelling; `write_ignore_poison` carries the totality obligation the mutex
-/// helper does.
+/// Poison recovery for an `RwLock`. Guarded updates must preserve invariants
+/// across unwinding, as with [`LockExt`].
 pub trait RwLockExt<T> {
     fn read_ignore_poison(&self) -> std::sync::RwLockReadGuard<'_, T>;
     fn write_ignore_poison(&self) -> std::sync::RwLockWriteGuard<'_, T>;
@@ -114,17 +82,8 @@ impl<T> RwLockExt<T> for std::sync::RwLock<T> {
     }
 }
 
-/// The same policy for a `Condvar`, which needs a trait of its own.
-///
-/// `wait` re-acquires the mutex before it returns, so it is a second acquisition
-/// of that very lock and observes poison exactly as `lock` does. A policy
-/// applied only at `lock` is half-applied — and `wait` is precisely where a
-/// thread sits while another panics, so the half left out is the one poison
-/// actually reaches.
-///
-/// Each method returns what `std`'s does minus the `LockResult`; the timeout
-/// form keeps its `WaitTimeoutResult`, since whether the wait timed out is the
-/// caller's business and not poison's.
+/// Apply [`LockExt`]'s recovery rule when a condition variable reacquires the
+/// mutex. Timed waits still return their timeout status.
 pub trait CondvarExt {
     fn wait_ignore_poison<'a, T>(
         &self,

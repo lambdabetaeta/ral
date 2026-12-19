@@ -1,9 +1,8 @@
-//! Open host-failure carrier: a host describes its own failure and optional
-//! advice once at [`HostFailure::of`].
+//! Host failures and optional advice, projected through [`HostFailure::of`].
 
 use crate::record;
 
-/// A downstream host's typed failure, projected once into [`HostFailure`].
+/// A downstream host's typed failure, projectable into [`HostFailure`].
 pub trait HostCause {
     const HOST: &'static str;
     fn describe(&self) -> String;

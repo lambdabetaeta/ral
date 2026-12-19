@@ -4,8 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fmt;
 
-/// Arithmetic, ordering, equality: the category is the constructor, so a
-/// handler matches exhaustively without a wildcard arm.
+/// Binary operators grouped by operand constraints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BinaryOp {
     Arith(ArithOp),

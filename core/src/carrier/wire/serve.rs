@@ -1,5 +1,4 @@
-//! The wire carrier's engine half: a connection-lived engine process, running
-//! what the front-end dispatches over a framed socket.
+//! Run an engine session over a framed socket.
 //!
 //! The first `Ping` arms a read deadline. On exit the reader cancels the
 //! in-flight dispatch and session scope, then waits for the worker.
@@ -62,8 +61,7 @@ fn engine_write(
     }
 }
 
-/// [`engine_write`] for a frame with no writer to refuse into: one the fuse
-/// refuses is diagnosed and dropped, and the wire stays alive.
+/// Log and drop an unencodable frame when no reply can carry the error.
 fn engine_send(writer: &Mutex<WireChannel>, wire_fault: &AtomicBool, frame: Frame) {
     let kind = frame.kind();
     if let Err(WriteError::Unencodable(e)) = engine_write(writer, wire_fault, frame) {
@@ -75,8 +73,7 @@ fn engine_send(writer: &Mutex<WireChannel>, wire_fault: &AtomicBool, frame: Fram
     }
 }
 
-/// A worker's batch outlives the run that spawned it, so it has no
-/// dispatch to stamp and rides `Frame::Session` instead.
+/// Workers can settle after their dispatch ends, so send batches as `Frame::Session`.
 struct ChannelDeferredSink {
     writer: Arc<Mutex<WireChannel>>,
     fault: Arc<AtomicBool>,
@@ -92,14 +89,11 @@ impl DeferredSink for ChannelDeferredSink {
     }
 }
 
-/// Wake cadence while armed: brisk enough to notice a death, slow enough that
-/// an idle engine does not spin.
+/// Poll interval after the first heartbeat.
 const TICK: Duration = Duration::from_secs(1);
 
-/// Bounds the settle against a run that ignores cancellation, so a dead peer
-/// can never wedge the exit. The bound is paid for in cleanup: the exit runs no
-/// destructor on the worker's thread, so an atomic write still in flight at the
-/// bound leaves its staged `.ral-write-` sibling behind.
+/// Bound teardown if a run ignores cancellation. Process exit skips worker
+/// destructors and can leave staged `.ral-write-` files behind.
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Enquiry ids are session-wide so late answers cannot reach a later dispatch.
@@ -174,17 +168,15 @@ impl EnquiryHandler for WireEnquiries {
     }
 }
 
-/// What the worker is handed. A probe rides the same rendezvous as a run, so it
-/// serialises with dispatches for free: sent mid-run it gets "engine busy", the
-/// same arm a second dispatch gets.
+/// Runs and probes are mutually exclusive; either receives a busy refusal
+/// while the worker holds a claim.
 enum WorkItem {
-    /// Boxed so a probe is not sized to `Run`'s stack footprint. The scope is
-    /// the one its frame is born under.
+    /// The run's frame is parented by this scope.
     Run(Box<Run>, Scope),
     Probe(Probe),
 }
 
-/// A busy rendezvous admits neither a run nor a probe. Nothing ran.
+/// Report that the worker rejected the request before starting it.
 fn refusal(probing: bool) -> Event {
     if probing {
         Event::Reading(Err(ProbeFailure::Busy))
@@ -195,7 +187,7 @@ fn refusal(probing: bool) -> Event {
     }
 }
 
-/// The run may have started; losing its report is not an admission refusal.
+/// Report a failure after admission; the run may have started.
 fn fault(probing: bool, fault: ReportFault) -> Event {
     if probing {
         Event::Reading(Err(match fault {
@@ -207,9 +199,8 @@ fn fault(probing: bool, fault: ReportFault) -> Event {
     }
 }
 
-/// The engine's rendezvous, held for one run or one probe. Winning a claim is
-/// the only way to mint one and only a `Dispatch` rides the channel, so the
-/// busy flag can never stand raised without work behind it.
+/// Admission guard for a run or probe. It releases the busy flag on drop,
+/// including during unwinding.
 struct Dispatch {
     id: DispatchId,
     busy: Arc<AtomicBool>,
@@ -226,9 +217,6 @@ impl Dispatch {
     }
 }
 
-/// The one place the flag is lowered, so no path can skip it — including an
-/// unwind out of the worker. Only infallible work belongs here: a panic raised
-/// during an unwind aborts the process.
 impl Drop for Dispatch {
     fn drop(&mut self) {
         self.busy.store(false, Ordering::Release);
@@ -237,17 +225,12 @@ impl Drop for Dispatch {
 
 /// Adopt the socket the front-end left on fd 3 and run the engine on it.
 ///
-/// Only the adoption and the final `exit` live here; the protocol itself is
-/// [`engine_session`], separated so a test can drive a real engine over a
-/// [`WireChannel`] pair without leaving the process.
-///
 /// # Panics
 /// Panics if the inherited wire channel cannot be cloned for the writer.
 pub fn run_engine(definitions: &'static [EngineDefinition]) -> ! {
     // SAFETY: fd 3 is the socket inherited from the front-end
     let stream = unsafe { UnixStream::from_raw_fd(guest_abi::layout::ENGINE_FD) };
-    // The handoff must leave fd 3 open across exec, so set CLOEXEC the instant
-    // the engine owns it: no external command a run spawns may inherit the wire.
+    // fd 3 survived exec into the engine. Set CLOEXEC before spawning any commands.
     if let Err(e) = rustix::io::fcntl_setfd(&stream, rustix::io::FdFlags::CLOEXEC) {
         crate::errln!("engine: failed to set CLOEXEC on the wire fd: {e}");
         site!(Silent::EngineAdoptExit, std::process::exit(1));
@@ -278,9 +261,7 @@ fn restore_process_dirs(attach: &Attach) {
         );
     }
     let home = attach.engine.home.native();
-    // The engine process's own HOME: process env, not Shell state, so no
-    // `within [env: …]` overlay applies.  It is compared and set as the OS
-    // holds it, which is why this reads `host::var_os` and not `host::home`.
+    // Compare HOME in its native OS spelling before updating the process environment.
     if crate::host::var_os("HOME").as_deref() != Some(home.as_os_str()) {
         // SAFETY: single-threaded engine startup, no other threads
         unsafe {
@@ -289,8 +270,7 @@ fn restore_process_dirs(attach: &Attach) {
     }
 }
 
-/// The engine's whole protocol life over one already-open channel: `Attach`
-/// handshake, worker rendezvous, reader loop, teardown settle.
+/// Serve an engine session over an open channel.
 ///
 /// Returns `0` after clean EOF or acknowledged detach, `1` after a refused
 /// attach, protocol or I/O fault, or failed teardown.
@@ -314,8 +294,7 @@ fn engine_session(
     let engine = match reader_ch.read_frame() {
         Ok(Some(Frame::Attach(attach))) => {
             restore_process_dirs(&attach);
-            // Colour follows the front end's terminal, not this process's
-            // null stdio.
+            // Colour follows the front end's terminal settings.
             attach.engine.terminal.seat();
             match Engine::boot(definitions, &attach) {
                 Ok(engine) => engine,
@@ -346,8 +325,7 @@ fn engine_session(
         }
     };
 
-    // This process is the engine's own, so it hears that process's shutdown;
-    // an interrupt is aimed only by the front-end that sent the dispatch.
+    // Handle engine shutdown signals here; dispatch interrupts arrive as controls.
     let _signals = {
         let scopes = engine.scopes().clone();
         crate::process::forward_ambient(move |ambient| {
@@ -357,16 +335,10 @@ fn engine_session(
         })
     };
 
-    // The engine now takes dispatches, and the front-end's `await_attached`
-    // unblocks.
     engine_send(&writer, &wire_fault, Frame::Session(SessionEvent::Attached));
 
-    // Taken before the engine moves into the worker: `Control` and the
-    // teardown reach its runs from this thread.
+    // Keep the scopes on the reader thread for controls and teardown.
     let scopes = engine.scopes().clone();
-    // Lowered by the claimed `Dispatch`'s `Drop`, right before the worker
-    // writes its Report, so a probe or dispatch the front-end sends the
-    // instant it has the Report in hand is never refused as busy.
     let busy = Arc::new(AtomicBool::new(false));
     let workers = engine.shell.session.workers.clone();
     let (run_tx, run_rx) = mpsc::channel::<(Dispatch, WorkItem)>();
@@ -387,10 +359,8 @@ fn engine_session(
             let mut engine = engine;
             while let Ok((claim, item)) = run_rx.recv() {
                 let id = claim.id;
-                // `Shell::run` already catches, rolls back, and reports a panic
-                // in the run itself; this outer catch is for one escaping the
-                // report plumbing or a probe, either of which would otherwise
-                // kill the thread unreported.
+                // `Shell::run` handles run panics. Also report panics in a probe
+                // or while forming the report.
                 let probing = matches!(item, WorkItem::Probe(_));
                 let event = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match item {
                     WorkItem::Run(run, scope) => {
@@ -410,19 +380,15 @@ fn engine_session(
                 }))
                 .unwrap_or_else(|_| fault(probing, ReportFault::WorkerPanicked));
 
-                // `claim` drops before this, never after: the same thread
-                // writes this answer and any later run's frames, so the wire
-                // order is unchanged, and a probe the front-end sends on
-                // receiving the Report is never refused "engine busy".
+                // Release admission before replying so the client can send its
+                // next request immediately. The worker still writes in order.
                 drop(claim);
                 let _ = send_event(id, event);
             }
         })
     };
 
-    // Only the frame that wins the `false → true` flip may hand the worker
-    // work; the rest are refused here, leaving the in-flight run's scope
-    // standing.
+    // Refuse a busy request before opening a scope for it.
     let admit = |id: DispatchId, probing: bool| {
         let claim = Dispatch::claim(&busy, id);
         if claim.is_none() {
@@ -439,14 +405,11 @@ fn engine_session(
     }
 
     let mut armed = false;
-    // Silence counted in ticks this loop observed, never in elapsed clock: a
-    // suspended guest resumes having watched one tick, not the thousands its
-    // clock ran through, so waking is not the front-end's death.
+    // Count observed poll timeouts so guest suspension does not consume the deadline.
     let mut silent_ticks: u32 = 0;
 
     let end = loop {
-        // Armed, park on a `TICK` so silence past the deadline is noticed;
-        // unarmed, block in `read_frame`, that front-end's death being EOF.
+        // Before the first ping, read without a silence deadline.
         let read = if armed {
             match reader_ch.poll_readable(Some(TICK)) {
                 Ok(true) => reader_ch.read_frame(),
@@ -475,12 +438,10 @@ fn engine_session(
                 break SessionEnd::Corrupt;
             }
         };
-        // Any frame at all is proof of life, not just a `Ping`.
+        // Every received frame resets the silence count.
         silent_ticks = 0;
 
-        // A closed work channel is a dead worker — an unwind lowers the claim
-        // on its way out — so nothing will report what was just admitted:
-        // corruption, not a requested end.
+        // A closed work channel means the request cannot be reported.
         match frame {
             Frame::Dispatch { id, run } => {
                 if let Some(claim) = admit(id, false)
@@ -610,16 +571,13 @@ mod wire_enquiry_tests {
         (enquiries_over(ours, 1), peer)
     }
 
-    /// A cancel raised *while* the enquiry is parked wakes it at the next poll
-    /// tick and deregisters it, so the answer that never came has nowhere to
-    /// land.
+    /// Cancelling a pending enquiry wakes it at the next poll and deregisters it.
     #[test]
     fn cancel_wakes_a_parked_enquiry() {
         let (enquiries, _peer) = unanswered_enquiries();
         let scope = SessionScope::default().child();
 
-        // Long enough that `enquire` is provably parked before the cancel
-        // lands, so this test cannot pass by the pre-park check alone.
+        // Allow `enquire` time to park before cancelling.
         let lead = POLL_SLICE * 2;
         let started = std::time::Instant::now();
         let canceller = {
@@ -709,14 +667,8 @@ mod wire_enquiry_tests {
     }
 }
 
-// ── Engine-session tests ────────────────────────────────────────────────
-//
-// A real `engine_session` on a thread over one end of a `WireChannel` pair, the
-// test playing the host on the other; timing is poll-until with multi-second
-// slack, the dev fleet including a jittery VM. `engine_session` hears this
-// process's signals, so every test that runs one must hold `REQUEST_SERIAL`
-// against the siblings that raise an ambient cause. Hold `env_guard` from
-// attach construction through join: startup can restore the snapshotted HOME.
+// Engine-session tests hold `REQUEST_SERIAL` to exclude concurrent signal
+// tests and `env_guard` from attach through join because startup restores HOME.
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod engine_session_tests {
@@ -851,7 +803,7 @@ mod engine_session_tests {
             });
         }
 
-        /// Every frame that does not match is buffered, not discarded.
+        /// Buffer unmatched frames for later waits.
         fn await_frame(&mut self, pred: impl Fn(&Frame) -> bool) -> Frame {
             if let Some(i) = self.seen.iter().position(&pred) {
                 return self.seen.remove(i);
@@ -983,7 +935,7 @@ mod engine_session_tests {
         }
     }
 
-    /// One rendezvous, so one refusal arm for both riders.
+    /// An active dispatch makes both a dispatch and a probe report busy.
     #[test]
     fn busy_refuses_a_second_dispatch_and_a_probe() {
         let _g = REQUEST_SERIAL.lock();
@@ -999,9 +951,8 @@ mod engine_session_tests {
         assert_eq!(host.hang_up_and_join(), 0, "teardown cancels the sleep");
     }
 
-    /// `sleep 30` proves promptness: it could not report inside the await
-    /// ceiling on its own. Cancelling with no delay proves the launch race is
-    /// closed — the scope exists before the worker has the work.
+    /// Cancel immediately after dispatch. The scope must exist before the worker
+    /// starts; the report deadline is shorter than the sleep.
     #[test]
     fn cancel_settles_an_in_flight_run_promptly() {
         let _g = REQUEST_SERIAL.lock();
@@ -1013,7 +964,7 @@ mod engine_session_tests {
         assert_eq!(host.hang_up_and_join(), 0);
     }
 
-    /// An interrupt names its dispatch: it ends that run, not the session.
+    /// An interrupt ends the named dispatch and leaves the session usable.
     #[test]
     fn an_interrupt_unwinds_the_run_it_names() {
         let _g = REQUEST_SERIAL.lock();
@@ -1069,12 +1020,8 @@ mod engine_session_tests {
         assert_eq!(host.hang_up_and_join(), 0);
     }
 
-    /// A front-end that keeps pinging, dispatches a run whose surface value
-    /// overflows the socket buffer, and then simply stops reading must be
-    /// treated exactly like one gone silent: the engine's own write stalls
-    /// past its `write_stall`, and that — not a graceful EOF — is what
-    /// ends the session. `engine_session` must return on its own, and with
-    /// `1`, never wedged in its reader loop forever.
+    /// A surface write that stalls past `write_stall` ends the session with
+    /// status `1` even if the front end continues to send pings.
     #[test]
     fn a_front_end_that_stops_reading_is_treated_as_dead() {
         let _g = REQUEST_SERIAL.lock();
@@ -1085,9 +1032,7 @@ mod engine_session_tests {
         let payload = "x".repeat(4 * 1024 * 1024);
         host.dispatch(1, &format!("let big = \"{payload}\"\nsurface `data $big\n"));
 
-        // No further read: the host abandons the connection exactly like a
-        // dead peer would, and never drains the surface write the engine now
-        // owes it.
+        // Leave the socket open and stop reading so the surface write stalls.
         let deadline = Instant::now() + WAIT;
         while !host.engine.is_finished() {
             assert!(

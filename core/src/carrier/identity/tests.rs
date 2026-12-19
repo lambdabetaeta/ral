@@ -1,5 +1,4 @@
-//! The identity carrier's laws: cancel races, enquiry hosts, durability and
-//! probes, all through one in-process engine.
+//! In-process transport tests: cancellation, enquiries, session recovery, and probes.
 use super::*;
 use crate::carrier::{Dispatching, dispatch_to_report};
 use crate::error::Error;
@@ -19,10 +18,8 @@ mod identity_cancel_tests {
     use crate::test_helper::SLEEP;
     use std::time::{Duration, Instant};
 
-    /// Dispatch `sleep 30` from another thread while this one holds the
-    /// session lock, so `dispatch` parks right after it opens its scope and
-    /// before it ever reaches the run; strike the scope with `strike`, then let
-    /// the run go. A failure here is the race, not an absence of wiring.
+    /// Hold the session lock until `dispatch` opens its scope, then invoke
+    /// `strike` before letting the run start.
     fn race(strike: impl FnOnce(&ControlSender)) {
         let transport = Arc::new(crate::carrier::testkit::boot(
             &crate::carrier::testkit::BARE,
@@ -46,8 +43,7 @@ mod identity_cancel_tests {
             })
         };
 
-        // `dispatch` opens its scope ahead of the session lock; wait for that
-        // rather than guessing at a delay.
+        // Wait for the scope to open while the session lock blocks evaluation.
         let deadline = Instant::now() + Duration::from_secs(5);
         while transport.scopes.current() != Some(DispatchId(1)) {
             assert!(
@@ -72,8 +68,7 @@ mod identity_cancel_tests {
         );
     }
 
-    /// The run's frame hangs off the scope a strike lands on, even one struck
-    /// before the frame exists.
+    /// A strike on the dispatch scope also cancels a frame installed later.
     #[test]
     fn a_cancel_racing_a_fresh_dispatch_is_not_dropped() {
         race(|control| control.cancel(DispatchId(1)));
@@ -118,8 +113,7 @@ mod identity_cancel_tests {
         (ending.code(), ended)
     }
 
-    /// Forwarding lags the key: an interrupt raised before a dispatch was
-    /// sent, heard only once it is in flight, must not unwind it.
+    /// A delayed interrupt raised before dispatch leaves that dispatch running.
     #[cfg(unix)]
     #[test]
     fn an_interrupt_raised_before_a_dispatch_never_reaches_it() {
@@ -159,8 +153,7 @@ mod identity_cancel_tests {
         );
     }
 
-    /// Ctrl-`\` arrives as `Control::End(Aborted)`, ending the session with
-    /// its own cause, reported 131 rather than a SIGTERM's 143.
+    /// Ctrl-`\` ends the session via `Control::End(Aborted)` with status 131.
     #[cfg(unix)]
     #[test]
     fn a_forwarded_root_abort_ends_the_session() {
@@ -447,9 +440,6 @@ mod teardown_tests {
 }
 
 // ── Probe tests ───────────────────────────────────────────────────────
-//
-// Identity-only. Engine-busy serialisation needs a second process racing the
-// wire engine's rendezvous, which no unit test can stage.
 mod probe_tests {
     use super::*;
     use crate::carrier::testkit::{BARE, attach, boot, boot_at, eval};
@@ -477,8 +467,7 @@ mod probe_tests {
         )
     }
 
-    /// The stack counts every layer, the ambient root's included, so a frame
-    /// left behind shows even where it restricts nothing.
+    /// Count all layers, including the ambient root and unrestricted layers.
     #[cfg(feature = "test-util")]
     #[test]
     fn the_grant_stack_counts_the_root_layer_and_every_frame() {
@@ -572,8 +561,7 @@ mod probe_tests {
         assert!(names.bindings.iter().any(|n| n == "probe_row"));
     }
 
-    /// A probe's path is a spelling read as it stands: `~` names the entry
-    /// of that name, never a home.
+    /// Probes resolve `~` as a literal path component.
     #[test]
     fn a_probe_path_expands_no_sigil() {
         let dir = tempfile::tempdir().expect("a tempdir");

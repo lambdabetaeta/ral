@@ -19,9 +19,8 @@ impl ObjectId {
 }
 
 impl<A: Authority> Located<A> {
-    /// The one executable predicate: a regular file, on Unix with an execute
-    /// bit.  Unjudged only inside `path`, where `PATH` search orders its
-    /// candidates by it; elsewhere [`Self::is_executable`].
+    /// A regular file, with an execute bit on Unix. PATH search can ask before
+    /// judgment; callers outside `path` use [`Self::is_executable`].
     pub(in crate::path) fn holds_program(&self) -> bool {
         self.observed().is_some_and(|stat| {
             #[cfg(unix)]
@@ -158,7 +157,6 @@ impl<O: Op> Located<O> {
     /// # Errors
     /// The open's, including `NotFound`.
     pub fn read(&self) -> io::Result<File> {
-        // A read makes nothing, so no visibility is asked.
         self.open(Access::Read, Visibility::Public)
     }
 
@@ -170,13 +168,9 @@ impl<O: Op> Located<O> {
     }
 }
 
-/// The discard device, opened by its fixed name — `/dev/null`, `\\.\NUL` —
-/// and never by a spelling: a spelling that folds to the device might open
-/// whatever a link on the way leads to.  No argument, so there is nothing to
-/// open but the device.
-///
-/// The one object this module opens without walking to it: exempt from the
-/// walk and from the grant alike, since there is nothing to locate.
+/// Opens the discard device by fixed name (`/dev/null` or `\\.\NUL`) without
+/// a walk or grant check. A spelling that folds to this name can resolve to a
+/// different object through a link.
 ///
 /// # Errors
 /// The open's.

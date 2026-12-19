@@ -1,5 +1,4 @@
-//! The collector's handle onto one running stage: its process or thread, the
-//! parent's hold on its outbound edge, and the cancel this collector sent it.
+//! Running stage handles and resources retained after a stage exits.
 
 use super::super::record::CommandRecord;
 use super::collect::{Settlement, Slot, StageEnd, StageObservation};
@@ -15,18 +14,15 @@ use crate::shell::runtime::Provenance;
 use std::sync::Arc;
 
 pub(super) struct StageHandle {
-    /// Before `kind`: a forced end drops the hold before it joins the writer,
-    /// which may be blocked on the edge.
+    /// Drop the pipe hold before `kind` can join a writer blocked on the edge.
     held: Option<HeldEdge>,
     kind: StageKind,
     slot: Slot,
-    /// What the collector sent this stage, joined by `max`.
+    /// The strongest cancellation the collector sent this stage.
     pub(super) sent: Option<CancelCause>,
 }
 
-/// A direct external stage: no dedicated waiter thread — the reaper's
-/// [`Watch`] holds the wait and posts the outcome.  Filing its end reaps the
-/// watch and hands the rest on as an [`ExternalEnd`].
+/// A running external stage. Its watch reports the exit to the collector.
 pub(super) struct LiveExternal {
     pub(super) watch: Arc<Watch>,
     /// A wrapped stage's payload group, outside the collector's group.
@@ -34,9 +30,7 @@ pub(super) struct LiveExternal {
     pub(super) end: ExternalEnd,
 }
 
-/// A filed external's remains: its domain, disposed of first, then its
-/// drains, joined or, at adoption, handed off, and finally what its
-/// settlement reads.
+/// Resources retained after exit. Domain disposition precedes drain settlement.
 pub(super) struct ExternalEnd {
     /// The guest command domain, `None` outside a real Linux guest.
     pub(super) domain: Option<Domain>,
@@ -44,8 +38,7 @@ pub(super) struct ExternalEnd {
     pub(super) settlement: Settlement,
 }
 
-/// A stage's launch frame, outlived: the site that claims the stage's
-/// failure, and the record its settlement ends.
+/// Failure provenance and audit record retained after the launch frame closes.
 pub(super) struct StageFrame {
     pub(super) provenance: Provenance,
     pub(super) record: CommandRecord,
@@ -66,8 +59,7 @@ impl StageHandle {
         }
     }
 
-    /// Records the cause; a thread is told, by the collector's write on its
-    /// node, an external hears it only as the signal the collector sends next.
+    /// Record the cause and cancel the thread's node. The caller signals externals.
     pub(super) fn cancel(&mut self, cause: CancelCause) {
         self.sent = self.sent.max(Some(cause));
         if let StageKind::Thread(t) = &self.kind {
@@ -75,9 +67,8 @@ impl StageHandle {
         }
     }
 
-    /// A reader-gone cancel, which an external can only hear as the kill:
-    /// its process's, its payload group's, and its domain's, which settlement
-    /// then finishes.
+    /// Cancel this writer and kill its external process, payload group, and
+    /// domain. Settlement finishes domain cleanup.
     pub(super) fn cut(&mut self) {
         self.cancel(CancelCause::ReaderGone);
         if let StageKind::External(e) = &self.kind {
@@ -91,7 +82,6 @@ impl StageHandle {
         }
     }
 
-    /// `Some` for a thread stage alone.
     pub(super) fn thread(&self) -> Option<&ThreadStage> {
         match &self.kind {
             StageKind::Thread(t) => Some(t),
@@ -99,7 +89,6 @@ impl StageHandle {
         }
     }
 
-    /// `None` for a thread stage, which has no pid of its own to address.
     pub(super) fn watch(&self) -> Option<&Watch> {
         match &self.kind {
             StageKind::External(e) => Some(e.watch.as_ref()),
@@ -122,9 +111,8 @@ impl StageHandle {
         }
     }
 
-    /// Set the sentinel on the outbound edge, once.  With `cut`, mark the
-    /// edge dead first, so a write completing before the sentinel snapshots
-    /// what is pending is caught by the sink's own post-check.
+    /// Start the sentinel once. With `cut`, mark the edge dead before it
+    /// snapshots pending bytes so the sink's post-write check covers that race.
     pub(super) fn listen(&self, cut: bool) {
         if let Some(held) = &self.held {
             if cut {
@@ -136,9 +124,8 @@ impl StageHandle {
         }
     }
 
-    /// Letting go of the watch here reaps the zombie, unless a handle on the
-    /// group it leads still holds it: safe only because this stage has
-    /// already left the collector's `stages`, so no kill can name its pid.
+    /// Reap only after the live slot is cleared and can no longer signal this
+    /// PID. A group handle keeps its leader unreaped.
     pub(super) fn file_external_end(self, outcome: WaitOutcome) -> StageEnd {
         let Self {
             held, kind, sent, ..
@@ -153,8 +140,7 @@ impl StageHandle {
         StageEnd::External { end, outcome, sent }
     }
 
-    /// The thread is already returning, so this reclaims the join rather than
-    /// waiting for it.
+    /// The thread reports after settling its streams, before returning.
     pub(super) fn file_thread_end(self, obs: StageObservation) -> StageEnd {
         let Self { held, kind, .. } = self;
         let StageKind::Thread(t) = kind else {
@@ -192,20 +178,15 @@ impl StageHandle {
         )
     }
 
-    /// An already-running external, for `collect.rs`'s own tests.
     #[cfg(test)]
     pub(super) fn for_test(slot: Slot, child: crate::process::ChildHandle) -> Self {
         let watch = slot.watch(child);
         Self::test_external(slot, watch, None, "test")
     }
 
-    /// A stage over `child`, which nobody watches for, for `step`'s
-    /// transition-table tests: they synthesize the events, so all this owes
-    /// them is `cut`'s dispatch and an already-dead pid to reap.
+    /// Use a real PID for signalling and a synthetic exit event for the collector.
     #[cfg(test)]
     pub(super) fn fake_external_for_step_test(slot: Slot, child: std::process::Child) -> Self {
-        // A throwaway channel: this pid's real exit must not reach the
-        // collector, whose own `Ended` the test synthesizes by hand.
         let (tx, _rx) = std::sync::mpsc::channel();
         let watch = Arc::new(
             crate::process::ChildHandle::from_std(child).into_watch(tx, std::convert::identity),
@@ -213,9 +194,7 @@ impl StageHandle {
         Self::test_external(slot, watch, None, "fake")
     }
 
-    /// No real thread, so an `Event::Returned` for it files as a real thread
-    /// stage's own end would; the stage's scope comes back, so a test can name
-    /// its reader-gone stop and read what the collector wrote.
+    /// Use a synthetic return event and a real scope for cancellation checks.
     #[cfg(test)]
     pub(super) fn fake_thread_for_step_test(slot: Slot) -> (Self, Scope) {
         let (stage, scope) = ThreadStage::fake();

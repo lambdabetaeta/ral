@@ -1,5 +1,4 @@
-//! Grants: the value one host hands another, and the resolution of what a
-//! grant names against the host environment.
+//! Written grants and their resolution against the host environment.
 
 pub mod freeze;
 pub(crate) mod host;

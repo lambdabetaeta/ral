@@ -1,11 +1,4 @@
-//! Filesystem queries, temp-path minting, and the `exists` / `is-file` /
-//! `is-dir` / `is-link` / `is-readable` / `is-writable` predicates.
-//!
-//! Every path routes through [`Shell::locate`], [`Shell::locate_dir`] or
-//! [`Shell::locate_existing`], so a probe answers about the `within [dir: …]`
-//! cwd, not the OS cwd — bare `Path::exists` would miss a file a redirect just
-//! wrote there.  `absolute-path` is exempt: lexical, with no filesystem to
-//! gate.
+//! Filesystem queries and temporary files, relative to the shell's cwd.
 
 use crate::error::Error;
 use crate::fact::{DirEntry, FileInfo};
@@ -31,10 +24,7 @@ pub(super) fn builtin_list_dir(args: &[Value], shell: &mut Shell) -> Settled<Val
         .read_dir()
         .map_err(|e| io_err("list-dir", dir.real().as_path(), &e))?
     {
-        // `locate_dir` admitted the directory; each entry is a distinct
-        // position the region judges, by what the listing saw of it.  Drop a
-        // denied entry rather than abort, as `grep-files` and `explore-dir`
-        // do, and one the listing could not state: a listing is not a manifest.
+        // An admitted directory's entries are judged individually.
         let Ok(stat) = entry.stat() else { continue };
         if region.admits(&entry) {
             entries.push(DirEntry::of(entry.name(), &stat.stat));
@@ -260,12 +250,7 @@ pub(super) fn builtin_abbreviate_home(args: &[Value], shell: &Shell) -> Settled<
     )))
 }
 
-/// Shared predicate body.  `leaf` is the whole difference between the two
-/// families: `Follow` gives `test -f`/`test -d`/`test -r` semantics, where a
-/// link to a file is `is-file` and a dangling link fails every probe;
-/// `NoFollow` gives `exists`/`is-link`, where a dangling link still exists and
-/// a link is a link.  Every predicate answers `false` where nothing is at the
-/// name rather than raising.
+/// A missing object is false. `NoFollow` probes a dangling link itself.
 fn fs_probe(
     name: &str,
     args: &[Value],
@@ -453,12 +438,12 @@ mod tests {
     #[test]
     fn a_denied_head_is_refused_not_empty() {
         use crate::authority::grant::value::{FsTable, Grant};
+        use crate::test_helper::absolute;
         let (_tmp, root, mut shell) = laid(&["secret"], &["secret/a.txt"]);
-        let place = |p: &std::path::Path| crate::test_helper::absolute(shown(p));
         let grant = crate::test_helper::layer(Grant {
             fs: Some(FsTable {
-                read: vec![place(&root)],
-                deny: vec![place(&root.join("secret"))],
+                read: vec![absolute(&root)],
+                deny: vec![absolute(root.join("secret"))],
                 ..FsTable::default()
             }),
             ..Grant::default()
@@ -561,7 +546,7 @@ mod typed_failure_tests {
             panic!("invalid glob")
         };
         assert!(
-            matches!(error.reason, crate::fact::Reason::Invalid(f) if matches!(&f.located.cause, InvalidCause::Path(PathFailure::Glob { pattern, cause: crate::fact::GlobFailure::ParentAfterWildcard }) if pattern == "*/.."))
+            matches!(error.reason, crate::fact::Reason::Invalid(f) if matches!(&f.detail.cause, InvalidCause::Path(PathFailure::Glob { pattern, cause: crate::fact::GlobFailure::ParentAfterWildcard }) if pattern == "*/.."))
         );
     }
 }

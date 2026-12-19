@@ -1,4 +1,4 @@
-//! The evaluator's control-flow currencies: `Escape` and `Break` for exits.
+//! Evaluator failures, escapes and thread endings.
 
 use super::{Shell, Value};
 use crate::error::{Error, Provenance};
@@ -78,7 +78,7 @@ impl Break {
         }
     }
 
-    /// The one slot a failure's provenance lives in; an `exit` has none.
+    /// The provenance slot for an error or stop.
     fn prov_slot(&mut self) -> Option<&mut Option<Provenance>> {
         match self {
             Self::Error(e) => Some(&mut e.provenance),
@@ -106,8 +106,7 @@ impl Break {
         }
     }
 
-    /// The one minting site for a stop: every poll point, every write a
-    /// sink stopped, every child's teardown.
+    /// Create a stop with unset provenance.
     pub(crate) fn stopped(cause: CancelCause, owner: Option<ScopeId>) -> Self {
         Self::Escape(Escape::Stopped(Stop {
             cause,
@@ -116,9 +115,8 @@ impl Break {
         }))
     }
 
-    /// The one order of endings, a pipeline's fold's and a closing poll's: a
-    /// reader-gone stop naming a node contributes nothing, being a collector
-    /// above's to consume; then `Error < Exit < Stopped c`, stops by cause.
+    /// Precedence: reader-gone stops naming an owner, errors, exits, then
+    /// other stops ordered by cause.
     pub(crate) fn rank(&self) -> u8 {
         match self {
             Self::Escape(Escape::Stopped(Stop {
@@ -141,11 +139,8 @@ impl Break {
         )
     }
 
-    /// A child cancelled under `scope`, the current scope it was waited
-    /// under: a stop carrying the join on it.  The join is `None` when the
-    /// cause came from a collector's own `sent` alone (an anchor's death,
-    /// written on an external stage): the stop is then unnamed, nobody's but
-    /// the host's.
+    /// Use the cancellation in force on the wait scope, or report the given
+    /// cause as an unnamed stop for the host.
     pub(crate) fn cancelled(cause: CancelCause, scope: &Scope) -> Self {
         match scope.in_force() {
             Some(join) => Self::from(join),
@@ -175,13 +170,9 @@ impl From<Cancellation> for Break {
     }
 }
 
-/// A base frame's closing poll, the first half of its return clause: the
-/// owner's node is read once more after the body settled, so a stop that
-/// landed after the body's last poll is not lost.  The join supersedes what
-/// the body ended in unless that outranks it ([`Break::rank`]) or is the join
-/// itself, located, kept for its caret; an equal stop naming another owner is
-/// superseded, or a worker's switch would convert the wrong owner's stop.  An
-/// `exit` has already left.
+/// Read the owner's cancellation after the body settles. Keep an explicit exit,
+/// a higher-ranked ending, or a stop with the same cause and owner (and its
+/// provenance). A tie between different stop owners goes to the closing poll.
 fn final_poll(settled: Settled<Value>, node: &Scope) -> Settled<Value> {
     let Some(join) = node.in_force().map(Break::from) else {
         return settled;
@@ -194,9 +185,8 @@ fn final_poll(settled: Settled<Value>, node: &Scope) -> Settled<Value> {
 }
 
 impl Shell {
-    /// The one base frame, a run's, a worker's or a stage's: `body` under
-    /// `catch_unwind`, then its return clause's closing poll on `home`, and an
-    /// unlocated failure or stop claimed for the last call site.
+    /// Run `body` with panic capture, poll `home` at exit, and give an unlocated
+    /// error or stop the last call site.
     pub(crate) fn base(
         &mut self,
         home: &Scope,

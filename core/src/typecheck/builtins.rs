@@ -1,8 +1,7 @@
 //! Type-checker side of the builtin registry.
 //!
-//! Value rows select a typing rule through `builtin_registry!`'s `ty:` field;
-//! argv rows share the named-handler type by construction. Here live those
-//! rules, the handler types and the record shapes the builtins share.
+//! Value entries select a rule through `builtin_registry!`'s `ty:` field.
+//! Argv entries have the named-handler type.
 //!
 //! Scheme factories draw their variables from a local [`Binders`] supply,
 //! independent of any inference session.
@@ -114,15 +113,13 @@ impl Spine {
     }
 }
 
-/// A manifest row minus its body: all the checker may know of a builtin.
-/// `doc` is the line `help` and `explain` print.
+/// A builtin declaration. `doc` supplies the `help` and `explain` synopsis.
 #[derive(Debug, Clone)]
 pub struct Decl {
     pub name: Cow<'static, str>,
     pub convention: Convention,
     pub doc: &'static str,
-    /// Which diagnostic an over-application or a literal misuse earns; `None`
-    /// for the overwhelming majority of rows.
+    /// Special diagnostics for overapplication or literal misuse.
     pub(crate) diagnostic: BuiltinDiagnostic,
     /// Set only by the boundary constructor: a call of the row carries a
     /// [`crate::ty::Site`].
@@ -295,15 +292,7 @@ pub fn command() -> CompTy {
 // constant, and `writes` a command in place of a result.  Each arm is
 // labelled with the spelling it accepts.
 //
-// It expands only inside `mod scheme` below, whose imports are what the
-// expansion resolves against.
-//
-// The arms expand to `pub fn`, deliberately: this one family sits outside the
-// `pub(crate)`-by-default discipline
-// (`docs/ral-wiki/decisions/260909_pub-crate-by-default.md`).  Per-arm
-// visibility would mean threading a `$vis` through every call site to narrow
-// members that a value row already names — and a row is a caller, so no
-// member of this family can be stranded silently the way a loose function can.
+// Expansions resolve against the imports of `mod scheme`.
 
 macro_rules! scheme {
     // scheme!(help: writes);
@@ -338,10 +327,8 @@ macro_rules! scheme {
     };
 }
 
-/// The record `audit { … }` produces, field for field the value
-/// `report_value` materialises.  The body's outcome is a variant, so a failure
-/// is read by `case` rather than by comparing a status against 0; the
-/// `` `err `` payload is the very record `try` hands its handler.
+/// The record `audit { … }` produces. Its `` `err `` outcome carries the
+/// same error record as a `try` handler receives.
 pub(super) fn audit_record(u: &mut Unifier, value_ty: TyId) -> TyId {
     // The declared types around it are closed, so `value` is the only variable.
     let value = TyVar(0);
@@ -385,9 +372,7 @@ pub(crate) fn poll_variant(value_ty: Ty) -> Ty {
     ])
 }
 
-/// Per-builtin scheme factories, one function per registered *shape*: entries
-/// that share one (`upper`, `lower`, `dedent`, `ral-quote`) reuse a single
-/// function here rather than duplicating the body.
+/// Scheme factories for builtin entries.
 pub mod scheme {
     use super::{
         Binders, CompTy, DirEntry, ErrorRecord, FileInfo, Grade, Kind, Receipt, Row, Ty, WorkerRow,
@@ -509,7 +494,7 @@ pub mod scheme {
     }
 
     // workers :: F [WorkerRow]
-    scheme!(workers_op: pure Ty::list(WorkerRow::ty()));
+    scheme!(workers_op: pure Ty::list(WorkerRow::ral_ty()));
 
     scheme!(detach: [Ty::string(), Ty::string(), Ty::argv()] -> Receipt::ty());
 
@@ -612,9 +597,8 @@ pub mod scheme {
 
 /// The formatted type of any manifest row, either half.
 ///
-/// What `help` and `explain` print: an argv builtin's type is worth printing
-/// even though no `$name` can hold it.  `None` only for a name the manifest
-/// does not carry.
+/// `help` and `explain` include argv builtins, although `$name` cannot
+/// reference them. An unknown name returns `None`.
 pub fn builtin_type_hint(manifest: &Manifest, name: &str) -> Option<String> {
     Some(manifest.get(name)?.scheme().to_string())
 }

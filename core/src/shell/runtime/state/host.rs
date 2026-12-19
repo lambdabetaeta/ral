@@ -1,7 +1,4 @@
-//! The host-embedding accessor surface: the intent verbs the REPL and exarch
-//! drive a session through, each a complete operation.  [`Shell`]'s fields are
-//! all `pub(crate)`, so no host reaches past them to swap a stream or a
-//! foreground scope behind a run guard's back.
+//! Host operations on a session.
 
 use super::Mooring;
 use super::Shell;
@@ -28,11 +25,8 @@ impl Shell {
         &self.session.sources
     }
 
-    /// The session scope, under which every run and worker
-    /// hangs, as a clonable handle: cancelling it unwinds the in-flight run at
-    /// the evaluator's poll points and stops the session's workers.  No
-    /// session folds the process's signals, so this — or a `Control` over it —
-    /// is how a host stops a running eval.
+    /// Clone the session cancellation scope. Cancellation reaches the active run
+    /// at its poll points and also stops the session's workers.
     pub fn cancel_handle(&self) -> SessionScope {
         self.session.root.clone()
     }
@@ -40,11 +34,8 @@ impl Shell {
     /// A cancel handle for a run the host has not started yet, to be passed back
     /// as [`Shell::run_under`]'s `under`.
     ///
-    /// Cancelling a scope is sticky and every poll re-walks the chain, so a host
-    /// minting this *before* it dispatches the work can record a cancel that
-    /// arrives before the run's own frame exists: the frame is born a descendant
-    /// and reads the flag on its first poll.  Hung under the session anchor like
-    /// every other top-level frame, so session teardown reaches it.
+    /// The run's first poll sees cancellation requested before dispatch.
+    /// The handle descends from the session anchor, so session teardown reaches it.
     pub(crate) fn run_cancel_handle(&self) -> ScopeNode {
         self.session.anchor.child()
     }
@@ -68,11 +59,8 @@ impl Shell {
         self.session.scratch.as_deref()
     }
 
-    /// Record `scratch`, the spelling of the directory the front end made for
-    /// the session, once, at boot: every child inherits it, so a grant frozen
-    /// anywhere in the session can name it.  The front end states it from its
-    /// own record of the directory, never from the overlay environment, which a
-    /// `within [env: …]` could redirect.
+    /// Set the grant's `scratch` base from the host's directory record at boot.
+    /// Children inherit this spelling independently of environment overlays.
     pub fn set_scratch(&mut self, scratch: impl Into<String>) {
         self.session.scratch = Some(scratch.into());
     }
@@ -101,14 +89,13 @@ impl Shell {
         self.session.runtime.builtins.get(name)
     }
 
-    /// Every non-consumed worker here; a pure read.
+    /// Snapshot non-consumed workers in ID order, pruning consumed entries.
     pub fn workers(&self) -> Vec<WorkerEntry> {
         self.session.workers.snapshot()
     }
 
-    /// One entry as data: the row `workers` and the probe both answer in,
-    /// `None` for one claimed since it was listed.  Reads a single coherent
-    /// snapshot without claiming the handle.
+    /// Project a coherent worker snapshot without claiming it. Return `None`
+    /// for a consumed entry.
     pub(crate) fn worker_row(&self, entry: &WorkerEntry) -> Option<WorkerRow> {
         let h = &entry.handle;
         let snap = h.snapshot(|c| c.end.done(self));
@@ -137,17 +124,15 @@ impl Shell {
         self.session.workers.count()
     }
 
-    /// One notice per entry removed by policy, retention expiry, never one
-    /// claimed.
+    /// Drain notices for retention expiry.
     pub(crate) fn take_worker_reap_notices(&self) -> Vec<ReapNotice> {
         self.session.workers.take_reap_notices()
     }
 
-    /// Arm settled-worker retention, in ral calls — the boot call beside
-    /// [`Self::arm_binding_lease`].  An entry whose unclaimed result has sat
-    /// settled a full `retention` of calls expires with a
-    /// [`ReapCause::Retention`](crate::shell::concurrency::ReapCause::Retention) notice;
-    /// a host that never arms (the REPL) keeps settled entries forever.
+    /// Enable expiry of eligible workers `retention` ral calls after a sweep
+    /// first sees them settled. Expiry emits a
+    /// [`ReapCause::Retention`](crate::shell::concurrency::ReapCause::Retention)
+    /// notice. Expiry is disabled by default.
     pub fn arm_worker_retention(&mut self, retention: u64) {
         self.session.workers.arm_retention(retention);
     }
@@ -158,9 +143,7 @@ impl Shell {
         self.session.workers.set_drain_grace(grace);
     }
 
-    /// Distinct lexical names visible in scope, a shadowed one counted once —
-    /// what `crate::carrier::Transport::binding_count` serves exarch's `/resources` fold.
-    /// Names only, never the values, and renewing nothing.
+    /// Count distinct visible names without reading values or renewing leases.
     pub(crate) fn binding_count(&self) -> usize {
         self.env.distinct_name_count(self.sig())
     }
@@ -204,7 +187,7 @@ impl Shell {
         }
     }
 
-    /// The active stack cap: frames, not host stack frames.
+    /// The cap on evaluator frames.
     pub fn stack_limit(&self) -> usize {
         self.session.stack_limit
     }
@@ -231,10 +214,8 @@ impl Shell {
         self.dynamic_env.principal()
     }
 
-    /// Set a dynamic env-var override for the rest of the session — how a host
-    /// seeds `NO_COLOR` and the like.  `within [env: …]` wants the scoped
-    /// [`WithinScope::enter`](crate::shell::evaluator::scope::WithinScope::enter)
-    /// instead, whose `WithinUndo` restores on exit.
+    /// Set a session env-var override. Scoped overrides installed by
+    /// `within [env: …]` are restored on exit.
     ///
     /// # Errors
     /// `k` is [`Reserved`].

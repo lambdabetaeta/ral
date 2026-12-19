@@ -1,12 +1,5 @@
-//! Windows reaper: `RegisterWaitForSingleObject` per watched handle, no
-//! polling thread and no stops — job control has no Windows counterpart.
-//!
-//! `watch` takes the child's own process handle and registers a one-shot wait
-//! whose callback posts the exit. `reap`, and `Drop`, block on the same handle
-//! themselves before unregistering: a process handle that has signalled
-//! stays signalled, so by the time either calls `UnregisterWaitEx` the
-//! thread-pool callback has already fired (or is finishing) and freed its
-//! context — never cancelled unfired, which would leak it.
+//! Windows reaper: a one-shot wait on the child's handle posts its exit.
+//! Wait for exit before unregistering so the callback can free its context.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
@@ -31,9 +24,7 @@ struct CallbackCtx<E: Send + 'static> {
     f: Box<dyn FnOnce(WaitOutcome) -> E + Send>,
 }
 
-/// The callback `RegisterWaitForSingleObject` invokes on a thread-pool
-/// thread once the handle signals. Windows has no stop to report, so the
-/// only event is the terminal one.
+/// The thread-pool callback posts the exit once the process handle signals.
 unsafe extern "system" fn wait_callback<E: Send + 'static>(
     context: *mut core::ffi::c_void,
     _timed_out: bool,
@@ -47,7 +38,7 @@ unsafe extern "system" fn wait_callback<E: Send + 'static>(
 }
 
 /// Deliver the exit of `process` to `tx`, shaped by `f`, exactly once.
-/// `group` is the one `process` leads, if any.
+/// `group` identifies the group led by `process`, if any.
 pub(crate) fn watch<E: Send + 'static>(
     process: OwnedHandle,
     group: Option<GroupHandle>,
@@ -104,9 +95,7 @@ unsafe impl Send for Watch {}
 unsafe impl Sync for Watch {}
 
 impl Watch {
-    /// No job control exists here, so the only sanctioned act is
-    /// termination, with ral's own kill exit code — Unix has signals,
-    /// Windows has this.
+    /// Terminate the process with ral's kill exit code.
     pub(crate) fn kill(&self) {
         unsafe { TerminateProcess(raw(&self.handle), KILL_EXIT_CODE as u32) };
     }
@@ -124,8 +113,6 @@ impl Watch {
     /// Returns `Err` if the wait fails.
     pub(crate) fn reap(self) -> io::Result<()> {
         block_until_exit(raw(&self.handle))
-        // `self` drops here: unregistering is then a formality, the
-        // callback having already fired on the same signalled handle.
     }
 }
 
@@ -147,16 +134,11 @@ fn block_until_exit(handle: HANDLE) -> io::Result<()> {
 impl Drop for Watch {
     fn drop(&mut self) {
         let _ = block_until_exit(raw(&self.handle));
-        // Taken before the `if let` rather than in its scrutinee: a guard
-        // there would hold the lock across the whole body, including the
-        // `UnregisterWaitEx` that waits a callback out.
+        // Release the lock before waiting for the callback.
         let wait_handle = self.wait_handle.lock_ignore_poison().take();
         if let Some(wh) = wait_handle {
-            // `INVALID_HANDLE_VALUE` is the sentinel that makes this call
-            // block until any in-flight callback finishes, rather than
-            // taking a completion-event HANDLE. The wait having already
-            // been satisfied above, this only waits one out — never cancels
-            // one unfired, which would leak its `ctx`.
+            // `INVALID_HANDLE_VALUE` waits for the callback before the process
+            // handle is dropped. The callback owns and frees its context.
             unsafe { UnregisterWaitEx(wh, INVALID_HANDLE_VALUE) };
         }
     }

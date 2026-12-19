@@ -1,5 +1,4 @@
-//! The wire carrier's two halves: [`WireTransport`], the front-end's, and
-//! `run_engine`, the engine process's.
+//! [`WireTransport`] connects the front end to the engine process.
 
 mod front;
 #[cfg(unix)]

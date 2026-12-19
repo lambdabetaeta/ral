@@ -1,9 +1,5 @@
-//! The report algebra and its one drawer.
-//!
-//! Every user-visible parse, type, and runtime error becomes a [`Report`] and
-//! is drawn here: through `ariadne` when a span points somewhere, as a
-//! one-liner when it does not.  Each error type builds its own report; none
-//! draws.
+//! Diagnostic reports render with `ariadne` when spanned and as one line
+//! otherwise.
 
 use crate::io::ansi::{BOLD_CYAN, BOLD_RED, RESET};
 use crate::io::terminal::stderr_color;
@@ -60,8 +56,7 @@ impl Rejection {
     }
 }
 
-/// `(error, hint, reset)`; empty strings when colour is off, so one `format!`
-/// serves both.
+/// `(error, hint, reset)`; empty strings when colour is off.
 pub(crate) fn palette() -> (&'static str, &'static str, &'static str) {
     if stderr_color() {
         (BOLD_RED, BOLD_CYAN, RESET)

@@ -1,4 +1,6 @@
 use super::*;
+use crate::authority::grant::freeze::WrittenPath;
+use crate::test_helper::{absolute, trace};
 
 fn file_rule(path: &RealPath, allow: bool) -> Rule {
     let written = GrantSpelling::from_surface(crate::path::utf8(path.as_path()).unwrap());
@@ -750,9 +752,9 @@ fn folded(
     use crate::authority::grant::value::{ExecTable, Target};
     let key = |p: &std::path::Path| {
         if p.is_dir() {
-            Target::Dir(place(p))
+            Target::Dir(absolute(p))
         } else {
-            Target::File(place(p))
+            Target::File(absolute(p))
         }
     };
     let exec = exec.map(|(allow, deny)| ExecTable {
@@ -822,7 +824,7 @@ fn an_fs_excluded_linker_candidate_is_not_admitted() {
     };
     let sh = std::path::Path::new("/bin/sh");
     let fs = |deny: Vec<WrittenPath>| FsTable {
-        read: vec![place(std::path::Path::new("/"))],
+        read: vec![absolute("/")],
         deny,
         ..FsTable::default()
     };
@@ -831,7 +833,7 @@ fn an_fs_excluded_linker_candidate_is_not_admitted() {
         exec_files(&open).contains(&linker),
         "support admits the linker unless excluded: {linker}"
     );
-    let denied = fs(vec![place(linker.as_path())]);
+    let denied = fs(vec![absolute(linker.as_path())]);
     let (shut, _) = folded(Some((&[], &[])), Some(denied), sh);
     assert!(
         !exec_files(&shut).contains(&linker),
@@ -848,7 +850,7 @@ fn an_exec_excluded_carrier_is_not_read() {
         return;
     };
     let reads = || FsTable {
-        read: vec![place(&std::env::temp_dir())],
+        read: vec![absolute(std::env::temp_dir())],
         ..FsTable::default()
     };
     let carried = |deny: &[&std::path::Path]| {
@@ -880,8 +882,7 @@ fn scripted(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
     (script, interp)
 }
 
-/// A script whose interpreter is excluded, by exec or by fs, fails in the
-/// kernel, and the hint names the exclusion rather than a missing admit.
+/// The refusal hint distinguishes an excluded interpreter from a missing allowance.
 #[test]
 fn a_script_whose_interpreter_is_excluded_fails_in_the_kernel_naming_it() {
     if !landlock_at_least(Abi::EXEC) {
@@ -891,8 +892,8 @@ fn a_script_whose_interpreter_is_excluded_fails_in_the_kernel_naming_it() {
     let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
     let (script, interp) = scripted(&dir);
     let fs = FsTable {
-        read: vec![place(&dir)],
-        deny: vec![place(&interp)],
+        read: vec![absolute(&dir)],
+        deny: vec![absolute(&interp)],
         ..FsTable::default()
     };
     for (axis, exec, fs) in [
@@ -943,7 +944,7 @@ fn a_script_whose_interpreter_is_unread_is_absent_and_the_hint_names_the_read() 
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
         .expect("make the script runnable");
     let reads = |dirs: &[&std::path::Path]| FsTable {
-        read: dirs.iter().map(|d| place(d)).collect(),
+        read: dirs.iter().map(absolute).collect(),
         ..FsTable::default()
     };
     let (unread, admitted) = folded(None, Some(reads(&[&shown])), &script);
@@ -989,7 +990,7 @@ fn a_trusted_script_starts_through_live_supports_reads() {
     };
     let dir = workdir("trusted-script");
     let reads = || FsTable {
-        read: vec![place(&dir)],
+        read: vec![absolute(&dir)],
         ..FsTable::default()
     };
     for (label, exec) in [
@@ -1236,8 +1237,8 @@ fn a_moved_exec_exclusion_is_refused_only_where_landlock_judges_it() {
     let ok = copy_true(&bin, "ok");
     let x = bin.join("x");
     let exclusion = file_rule(&crate::test_helper::real(&evil), false);
-    let trigger = file_rule(&crate::test_helper::place(bin.join("other")), false);
-    let exact = file_rule(&crate::test_helper::place(&x), true);
+    let trigger = file_rule(trace(bin.join("other")).real(), false);
+    let exact = file_rule(trace(&x).real(), true);
     let base = admitting_rules(&[bin.to_str().unwrap()], &[]);
     let with = |extra: Vec<Rule>| kernel(base.iter().cloned().chain(extra));
     let policies = [
@@ -1274,9 +1275,7 @@ fn a_refused_exec_hint_keeps_the_interpreter_read_before_spawn() {
     let (script, interpreter) = scripted(tmp.path());
     let other = copy_true(tmp.path(), "other");
     let fs = FsTable {
-        read: vec![WrittenPath::from(
-            &GrantSpelling::from_path(tmp.path()).unwrap(),
-        )],
+        read: vec![absolute(tmp.path())],
         ..FsTable::default()
     };
     let (policy, admitted) = folded(Some((&[script.as_path()], &[])), Some(fs), &script);

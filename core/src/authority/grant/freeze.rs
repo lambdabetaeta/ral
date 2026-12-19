@@ -33,7 +33,7 @@ use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::fact::{
     DecodeFailure, GitPointerFailure, GrantFailure, HomeClassification, InvalidCause,
-    MissingGrantBase, PathFailure, Projection, Reason, RuntimeSigilFailure, WorldRelation,
+    MissingGrantBase, PathFailure, RuntimeSigilFailure, WorldRelation,
 };
 use crate::path::git::{BadPointer, Pointer, discover_git_dir};
 use crate::path::{
@@ -51,26 +51,6 @@ use strum::VariantArray;
 
 pub(crate) fn grant_error(cause: GrantFailure) -> Error {
     Error::invalid("grant", InvalidCause::Grant(cause))
-}
-
-/// `error` one step deeper into the grant value: `step` leads to where it stood.
-fn at(mut error: Error, step: Projection) -> Error {
-    if let Reason::Invalid(failure) = &mut error.reason {
-        failure.located.path.insert(0, step);
-    }
-    error
-}
-
-pub(crate) fn at_field(error: Error, field: &str) -> Error {
-    at(error, Projection::Field(field.into()))
-}
-
-pub(crate) fn at_index(error: Error, index: usize) -> Error {
-    at(error, Projection::Index(index.into()))
-}
-
-pub(crate) fn at_payload(error: Error, tag: &str) -> Error {
-    at(error, Projection::Payload(tag.into()))
 }
 
 /// A path as written in a grant. Only `Absolute` takes an absolute payload.
@@ -507,8 +487,7 @@ pub(crate) fn live_absolute(raw: &str, rules: PathRules) -> Result<bool, Error> 
     live_under(raw, rules).map_err(|why| not_absolute(raw, why))
 }
 
-/// Whether `raw` is live under `rules`, by [`grant_eligibility`]: the one
-/// classification of an absolute spelling, a grant's payload or a host's path.
+/// Classify both grant payloads and host paths before folding their spellings.
 fn live_under(raw: &str, rules: PathRules) -> Result<bool, AbsolutePathRefusal> {
     let live = grant_eligibility(raw)?.admits(rules);
     if live {
@@ -671,6 +650,7 @@ mod tests {
     use crate::host::test_support::with_var;
     use crate::host::test_support::with_vars_cleared;
     use crate::path::{Excluded, expand_path_prefix};
+    use crate::test_helper::absolute;
 
     /// A fixture anchor written `/a/b`, as this host spells an absolute path:
     /// itself on Unix, `C:\a\b` on Windows.  Any other spelling is kept.
@@ -706,10 +686,6 @@ mod tests {
 
     fn cwd(s: &str) -> WrittenPath {
         PathBase::Cwd.path(s)
-    }
-
-    fn abs(s: &str) -> WrittenPath {
-        PathBase::Absolute.path(s)
     }
 
     fn xdg(kind: XdgKind, s: &str) -> WrittenPath {
@@ -995,12 +971,7 @@ mod tests {
         }
     }
 
-    /// Every root kind, under both rules: `absolute` classifies as it did
-    /// when POSIX absoluteness was "`/`, then a `Posix` or `Unc` root", now
-    /// that it is the kernel's "opens with `/`".  The verbatim roots spelled
-    /// with `/` stay dead on POSIX by the grant rule, the malformed ones stay
-    /// refused by the well-formedness check, and a refusal is the one its
-    /// root names.
+    /// Classify grant roots before folding, under POSIX and Windows rules.
     #[test]
     fn absolute_classification_survives_the_kernel_rule() {
         use PathRules::{Posix, Windows};
@@ -1083,7 +1054,7 @@ mod tests {
         let foreign = if cfg!(windows) { "/x" } else { r"C:\x" };
         assert!(
             resolver_at("/h", "/cwd")
-                .resolve_path(&abs(foreign))
+                .resolve_path(&absolute(foreign))
                 .unwrap()
                 .is_none()
         );
@@ -1107,11 +1078,11 @@ mod tests {
         for raw in ["//?/C:/../..", "//?/C:/..", r"\\?\C:\..\.."] {
             let resolver = resolver_at("/h", "/w");
             assert!(
-                matches!(resolver.walked::<Trace>(&abs(raw)), Ok(None)),
+                matches!(resolver.walked::<Trace>(&absolute(raw)), Ok(None)),
                 "{raw}"
             );
             assert!(
-                matches!(resolver.walked::<Excluded>(&abs(raw)), Ok(None)),
+                matches!(resolver.walked::<Excluded>(&absolute(raw)), Ok(None)),
                 "{raw}"
             );
         }
@@ -1120,8 +1091,8 @@ mod tests {
     #[test]
     fn a_malformed_root_is_refused_before_any_fold() {
         for refusal in [
-            refused_as::<Trace>(&abs("//")),
-            refused_as::<Excluded>(&abs("//")),
+            refused_as::<Trace>(&absolute("//")),
+            refused_as::<Excluded>(&absolute("//")),
         ] {
             assert!(refusal.contains("server and a share"), "{refusal}");
         }
@@ -1130,14 +1101,14 @@ mod tests {
     #[test]
     fn the_root_spelling_is_everywhere_on_every_host() {
         let root = resolver_at("/h", "/w")
-            .walked::<Trace>(&abs("/"))
+            .walked::<Trace>(&absolute("/"))
             .unwrap()
             .unwrap();
         assert_eq!(root.grant().unwrap().real, Extent::Everywhere);
-        assert!(refused_as::<Excluded>(&abs("/")).contains("filesystem root"));
+        assert!(refused_as::<Excluded>(&absolute("/")).contains("filesystem root"));
         #[cfg(windows)]
         assert!(matches!(
-            resolver_at("/h", "/w").walked::<Trace>(&abs("/x")),
+            resolver_at("/h", "/w").walked::<Trace>(&absolute("/x")),
             Ok(None)
         ));
     }
@@ -1147,12 +1118,12 @@ mod tests {
     fn a_spelling_that_folds_to_the_root_is_the_root() {
         for raw in ["/..", "/./"] {
             let root = resolver_at("/h", "/w")
-                .walked::<Trace>(&abs(raw))
+                .walked::<Trace>(&absolute(raw))
                 .unwrap()
                 .unwrap();
             assert_eq!(root.grant().unwrap().real, Extent::Everywhere, "{raw}");
             assert!(
-                refused_as::<Excluded>(&abs(raw)).contains("filesystem root"),
+                refused_as::<Excluded>(&absolute(raw)).contains("filesystem root"),
                 "{raw}"
             );
         }
@@ -1167,12 +1138,11 @@ mod tests {
         assert!(host_absolute(Path::new(r"\x")).is_err());
     }
 
-    /// `\??\` is refused under every tag, saying what it is rather than
-    /// that it names no drive.
+    /// Report an object-manager path as such under either base.
     #[test]
     fn an_object_manager_path_is_refused_as_such() {
         let resolver = resolver_at("/h", "/cwd");
-        for path in [abs(r"\??\C:\x"), cwd(r"\??\C:\x")] {
+        for path in [absolute(r"\??\C:\x"), cwd(r"\??\C:\x")] {
             let err = refusal(&path, &resolver);
             assert!(err.contains("NT object-manager path"), "{path:?}: {err}");
             assert!(!err.contains("names no drive"), "{path:?}: {err}");
@@ -1182,11 +1152,11 @@ mod tests {
     #[test]
     fn runtime_prefixes_are_refused_in_written_paths() {
         let resolver = resolver_at("/h", "/cwd");
-        for path in [abs("~/x"), cwd("~/x"), PathBase::Home.path("~")] {
+        for path in [absolute("~/x"), cwd("~/x"), PathBase::Home.path("~")] {
             let err = refusal(&path, &resolver);
             assert!(err.contains("`home x") || err.contains("`home ."), "{err}");
         }
-        for path in [abs("xdg:config/x"), cwd("xdg:config/x")] {
+        for path in [absolute("xdg:config/x"), cwd("xdg:config/x")] {
             let err = refusal(&path, &resolver);
             assert!(err.contains("`xdg-config x"), "{err}");
         }

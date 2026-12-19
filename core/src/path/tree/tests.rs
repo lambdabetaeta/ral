@@ -1,10 +1,9 @@
-//! The tree walk, on a real filesystem: its options, its ignore rules and
-//! what a grant takes from it.
+//! Tree walking, ignore rules, and grant filtering.
 
 use super::*;
 use crate::authority::grant::value::{FsTable, Grant};
 use crate::authority::policy::{Baseline, GrantStack};
-use crate::path::{shown, utf8};
+use crate::path::shown;
 use crate::process::{CancelCause, SessionScope};
 use crate::test_helper::{absolute, layer, stack};
 use std::path::PathBuf;
@@ -42,18 +41,16 @@ pub(super) fn lexical(path: &Path) -> LexicalPath {
     LexicalPath::absolute(path).expect("a test path is absolute")
 }
 
-/// No grant: the root stack's region, which withholds nothing.
 pub(super) fn open() -> ReadRegion {
     GrantStack::root().read_region(&Baseline::default())
 }
 
 /// A grant that reads under `allow` but for `deny`.
 fn reading(allow: &Path, deny: &[&Path]) -> ReadRegion {
-    let place = |path: &Path| absolute(utf8(path).unwrap());
     let grant = Grant {
         fs: Some(FsTable {
-            read: vec![place(allow)],
-            deny: deny.iter().map(|path| place(path)).collect(),
+            read: vec![absolute(allow)],
+            deny: deny.iter().map(absolute).collect(),
             ..FsTable::default()
         }),
         ..Grant::default()
@@ -803,7 +800,6 @@ fn a_link_the_walk_could_not_follow_is_reported() {
     ));
 }
 
-/// A missing directory reads zero rather than failing the fold.
 #[test]
 fn bytes_sums_files_recursively() {
     let dir = tempfile::tempdir().unwrap();

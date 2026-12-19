@@ -32,11 +32,7 @@ fn spawn_confined(
     (spawned, shell)
 }
 
-/// The whole regression: `xdg:config` readable, `xdg:config/gcloud`
-/// denied, and no gcloud ever installed — the mask over that absent name
-/// had bwrap `mkdir` a mountpoint on a read-only bind, and its `EROFS`
-/// killed every external command under the grant.  The options were
-/// well-formed throughout, so only a spawn catches it.
+/// An absent exclusion under a read-only bind must not abort the launch.
 #[test]
 fn an_absent_deny_under_a_read_only_bind_still_lets_the_body_run() {
     let dir = workdir("deny-absent-spawn");
@@ -76,13 +72,7 @@ fn an_absent_deny_under_a_read_only_bind_still_lets_the_body_run() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Building an envelope must leave the host tree exactly as it found it.
-/// Masking an absent deny under a *writable* identity bind had bwrap
-/// `mkdir` its mountpoint straight onto the host: one launch under
-/// `deny: ['cwd:/.env']` and the user's project held an `.env` directory
-/// their own tools could then never write.  Only a spawn sees it — the
-/// options were well-formed, and the mount was correct inside the
-/// namespace.
+/// An absent exclusion under a writable bind must not create a host directory.
 #[test]
 fn building_a_wrapper_never_creates_a_denied_name_on_the_host() {
     let dir = workdir("deny-absent-spawn-rw");
@@ -106,8 +96,6 @@ fn building_a_wrapper_never_creates_a_denied_name_on_the_host() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// No options assertion can catch a mask that makes bwrap exit before it
-/// execs anything, so this one spawns the envelope too.
 #[test]
 fn a_denied_path_refuses_every_access_while_the_body_still_runs() {
     let dir = workdir("deny-spawn");
@@ -165,11 +153,7 @@ fn a_denied_path_refuses_every_access_while_the_body_still_runs() {
         "the grant's own writable prefix stopped being readable: {stdout}"
     );
 
-    // The script's last move is the mask's known limit: a child that
-    // chmods the tmpfs it owns can write inside it.  What must hold is
-    // that none of it reaches the host, which the two assertions below
-    // are — the deny is over the real directory, not over the memory a
-    // child spends on believing otherwise.
+    // The child can make the tmpfs writable; those writes must stay off the host.
     assert_eq!(
         std::fs::read_to_string(&key).unwrap(),
         "PRIVATE-KEY-BYTES",
@@ -182,11 +166,8 @@ fn a_denied_path_refuses_every_access_while_the_body_still_runs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Only a spawn shows the trampoline's `execve` reaching the file the user
-/// named: `~/.local/bin/uv`, a link into `~/.local/share/uv`.  The image is
-/// shown by the reads alone, at its real path: a grant that reads it runs
-/// it by either name, and one that does not has the `execve` fail, the
-/// image being absent inside.
+/// A symlinked command can execute by either name if its target is visible.
+/// Withhold the read grant and the image is absent inside the sandbox.
 #[test]
 fn a_linked_image_runs_through_the_read_that_shows_its_real_path() {
     let (dir, real) = linked_tool("image-link-spawn");
@@ -270,8 +251,7 @@ fn a_destination_turned_into_a_symlink_after_the_open_runs_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Forced rather than probed: where `--dev` mounts, nothing else would
-/// exercise this arm.
+/// Force the fallback even when `--dev` is available.
 #[test]
 fn the_by_hand_dev_serves_a_confined_body() {
     let dir = workdir("dev-by-hand");
@@ -454,9 +434,7 @@ fn the_by_hand_dev_reaches_no_host_terminal() {
     denied(&proof, &control, &invoke(&|_| vec!["pty".into()]), "ok");
 }
 
-/// What the options cannot show: that a program inside reads its own limits
-/// where its `/proc/self/cgroup` says they are, and finds no interface
-/// the netns it is in does not have.
+/// Verify the in-sandbox cgroup path and network interface view.
 #[test]
 fn a_confined_program_reads_its_own_cgroup_and_none_of_the_hosts_interfaces() {
     use std::os::unix::fs::MetadataExt;
@@ -511,15 +489,8 @@ fn a_confined_program_reads_its_own_cgroup_and_none_of_the_hosts_interfaces() {
     }
 }
 
-/// The grace signal must reach the confined payload's
-/// own session, not bwrap's mortal monitor.  Spawns through the same
-/// `WrappedLaunch` + collector path a real command takes, so the group the
-/// trampoline hands over is exercised end to end, then cancels with
-/// `Explicit` and checks the trap ran well inside `TEARDOWN_GRACE`.
-///
-/// The trap's `exit 0` makes the outcome a plain exit; the file is the
-/// witness that the signal arrived.  `Unrestricted`: the ladder keys on
-/// there being an envelope, not on which axis was attenuated.
+/// The grace signal reaches the payload group, including with an unrestricted
+/// projection. The trap writes a marker and exits within `TEARDOWN_GRACE`.
 #[test]
 fn a_confined_payload_gets_its_grace_signal_not_the_monitors() {
     use crate::process::{CancelCause, SessionScope};
@@ -578,9 +549,7 @@ fn a_confined_payload_gets_its_grace_signal_not_the_monitors() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A kill sent to a group not yet made is lost.  The trampoline hands its
-/// group over only from inside it, so an abort's one kill, struck before the
-/// wait, ends a confined `sleep 30` at once.
+/// Group handoff guarantees that an abort can signal the group before waiting.
 #[test]
 fn a_confined_payloads_group_exists_when_its_spawn_returns() {
     use crate::process::{CancelCause, SessionScope};
@@ -930,8 +899,7 @@ fn a_confined_tool_releases_its_streams_before_it_exits() {
     assert_program_releases_its_streams(&env, &["/bin/sh", "-c"]);
 }
 
-/// Where the host cannot build the namespace, the shared table is
-/// asserted rather than skipped, so a masked host cannot read as a pass.
+/// Check the shared PID table when the host cannot build a private namespace.
 #[test]
 fn no_host_pid_is_nameable_inside_the_wrappers_pid_namespace() {
     let restricted = deny_within(&workdir("pidns"), &[]);
@@ -939,10 +907,7 @@ fn no_host_pid_is_nameable_inside_the_wrappers_pid_namespace() {
         .arg("30")
         .spawn()
         .expect("spawn a host-side sleeper");
-    // Nameability is asked of the table, never of `kill -0`: the Landlock
-    // signal scope refuses a host pid whether or not it is nameable, so a
-    // signal cannot tell the two apart — that is what makes the scope the
-    // hole's second closure (`a_confined_child_cannot_signal_a_host_process`).
+    // Inspect the PID table: Landlock can reject a signal to a visible host PID.
     let script = format!(
         "[ -d /proc/{me} ] && echo HOST-PID-VISIBLE\n\
          kill -TERM {sleeper} 2>/dev/null && echo SLEEPER-SIGNALLED\n\

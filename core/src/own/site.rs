@@ -1,20 +1,15 @@
-//! The user's own authority mints: see `lint/site.rs`.
+//! Typed sites for the user's own filesystem authority.
 
 use crate::site::Site;
 
 /// Sites that raise no card.
 #[derive(Clone, Copy)]
 pub(super) enum Silent {
-    /// The read mint of `own` (`reading`): a program-kept file, the user's
-    /// configuration or a name the user supplied, vouched for as the user's own
-    /// and handed on for reading.  It raises no card: no model names the
-    /// object, so no grant or read card applies.
+    /// Read program files, user configuration or user-supplied names outside
+    /// grant enforcement and read cards.
     Read,
-    /// The write mint of `own` (`writing`): a program-kept file, a directory
-    /// of the program's own layout, or a new file or a directory the user
-    /// named, vouched for as the user's own and handed on for writing.  It
-    /// raises no card: no model names the object, so no grant or write card
-    /// applies.
+    /// Write program files or layout directories, create user-named files,
+    /// or write user-named directories outside grants and write cards.
     Write,
 }
 

@@ -1,15 +1,5 @@
-//! Redirects: open a redirect list's targets, install them over the shell's
-//! streams, run a body, then restore the streams and settle the writes.
-//!
-//! [`RedirectState`] is the one interpreter of a redirect list.  The machine
-//! holds it in `Frame::Redirect`; [`with_redirects`] brackets a synchronous
-//! call with it.
-//!
-//! Redirects replace the shell's `Sink`s and `Source`, never the process's
-//! fds: libtest, the REPL frontend and sibling ral threads share those.
-//!
-//! Every target is opened through [`Shell::locate`], so the handle names the
-//! object the grant judged, and paths resolve against the shell's scoped cwd.
+//! Redirects replace shell-local streams without changing process descriptors.
+//! File targets resolve against scoped cwd and open through grant-checked handles.
 
 use crate::authority::policy::FsOp;
 use crate::fact::{InvalidCause, IoOperation, IoSubject, Read, Write};
@@ -28,11 +18,11 @@ use std::io::{self, Read as _, Seek as _, Write as _};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
-/// Run `body` under `redirects`.  Its writes commit if it returns and abort
-/// if it breaks; a panic restores the streams and drops the writes.
+/// Commit staged writes on success and abort them on a break. On panic,
+/// restore streams and discard staged writes without observations.
 ///
-/// An external runs this inside `Command::with_record`'s audit capture, so
-/// redirected bytes stay out of the `Command` record.
+/// External redirects are installed inside audit capture, excluding redirected
+/// bytes from the command's record.
 pub(crate) fn with_redirects(
     redirects: &Redirects<String>,
     span: Option<Span>,
@@ -46,7 +36,6 @@ pub(crate) fn with_redirects(
     let state = RedirectState::install(redirects, span, mooring, shell)?;
     match catch_unwind(AssertUnwindSafe(|| body(shell))) {
         Ok(Ok(value)) => state.commit(mooring, shell).map(|()| value),
-        // The body's break takes precedence over anything settling reports.
         Ok(Err(b)) => {
             state.abort(mooring, shell);
             Err(b)
@@ -58,20 +47,17 @@ pub(crate) fn with_redirects(
     }
 }
 
-/// An installed redirect.  It borrows nothing, so the machine can hold it
-/// across steps, and it must be ended explicitly by `commit`, `abort` or
-/// `abandon`.
+/// An installed redirect must be ended with `commit`, `abort`, or `abandon`
+/// to restore the previous streams.
 pub(crate) struct RedirectState {
-    /// The streams the redirect replaced.
     prior: IoPatch,
     writes: Vec<PendingWrite>,
-    /// The redirect's site, which every observation it makes carries.
+    /// The source span attached to redirect observations.
     span: Option<Span>,
 }
 
 impl RedirectState {
-    /// Open every target, then install them.  If an open fails, nothing is
-    /// installed and the writes already opened are aborted.
+    /// Install streams after all opens succeed. On failure, abort opened writes.
     pub(crate) fn install(
         redirects: &Redirects<String>,
         span: Option<Span>,
@@ -128,9 +114,7 @@ impl RedirectState {
     }
 }
 
-/// Swap the prior streams back, then flush the redirect's own sinks so their
-/// buffered bytes land, and drop them, closing their handles before the
-/// writes settle.
+/// Flush and close replaced sinks before settling writes.
 fn restore_streams(prior: IoPatch, shell: &mut Shell) {
     let own = shell.io.swap(prior);
     for mut sink in [own.stdout, own.stderr].into_iter().flatten() {
@@ -138,8 +122,7 @@ fn restore_streams(prior: IoPatch, shell: &mut Shell) {
     }
 }
 
-/// Publish every write, settling each even after one fails.  Returns the
-/// first failure.
+/// Settle all writes and return the first publication failure.
 fn commit_writes(writes: Vec<PendingWrite>, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
     let mut first_failure = Ok(());
     for write in writes {
@@ -149,7 +132,6 @@ fn commit_writes(writes: Vec<PendingWrite>, mooring: &Mooring, shell: &mut Shell
     first_failure
 }
 
-/// Abort every write.  Aborting publishes nothing, so it cannot fail.
 fn abort_writes(writes: Vec<PendingWrite>, mooring: &Mooring, shell: &mut Shell) {
     for write in writes {
         let aborted = write.settle(Fate::Abort, mooring, shell);
@@ -159,12 +141,8 @@ fn abort_writes(writes: Vec<PendingWrite>, mooring: &Mooring, shell: &mut Shell)
 
 // ── Opening ─────────────────────────────────────────────────────────────
 
-/// Open the targets of `redirects` as the streams to install, in the order
-/// stdin, stdout, stderr, so the audit trail is the same for a block and an
-/// external.  Paired outputs are checked before any stream is opened, so a
-/// refused pair neither opens stdin nor touches either file.  Each write
-/// opened is pushed onto `writes`, including those opened before a later open
-/// fails.
+/// Check paired outputs before opening any stream. Open in stdin, stdout,
+/// stderr order and retain each opened write for settlement on later failure.
 fn open_targets(
     redirects: &Redirects<String>,
     mooring: &Mooring,
@@ -182,7 +160,7 @@ fn open_targets(
         Some(StderrTarget::File(mode, path)) => {
             Some(open_output_sink(path, *mode, mooring, shell, writes)?)
         }
-        // `2>&1`: wherever stdout goes, redirected or not.
+        // `2>&1` uses the effective stdout.
         Some(StderrTarget::Stdout) => {
             Some(stdout.clone().unwrap_or_else(|| shell.io.stdout.clone()))
         }
@@ -195,8 +173,7 @@ fn open_targets(
     })
 }
 
-/// Open `< path` or `<< str` as a source.  A file read is observed here, so
-/// it precedes the body it feeds.
+/// Record the file read before the body starts.
 fn open_stdin_source(
     stdin: &StdinSource<String>,
     mooring: &Mooring,
@@ -215,8 +192,7 @@ fn open_stdin_source(
             SourceReader::file(file)
         }
         StdinSource::Here(word) => {
-            // Whatever its source, the value loses one leading LF or CRLF, so
-            // a multiline string can start on the line after the command.
+            // Strip one leading LF or CRLF from the evaluated here-string.
             let body = word
                 .strip_prefix("\r\n")
                 .or_else(|| word.strip_prefix('\n'))
@@ -234,12 +210,11 @@ fn open_stdin_source(
     Ok(Source::Reader(reader))
 }
 
-/// Locate both output files before either is opened, so that a refused one
-/// leaves the other untouched, and refuse one file bound to both streams:
-/// only `2>&1` shares it.
+/// Before opening either output, check both grants and reject two paths to
+/// the same file. Use `2>&1` to share stdout.
 ///
-/// Each open locates its own file again: opening stdout may wait on a FIFO,
-/// and stderr's name can change meanwhile.
+/// Locate each target again at open: opening stdout may block while stderr's
+/// target changes.
 fn check_outputs(
     redirects: &Redirects<String>,
     mooring: &Mooring,
@@ -272,8 +247,7 @@ fn locate_output(path: &str, shell: &mut Shell) -> Settled<Option<Located<Writin
     shell.locate(&rp).map(Some)
 }
 
-/// Run `attempt` at `path`, observing its failure as a failed write, since it
-/// never reaches a settle.
+/// Record failures that occur before a write can be settled.
 fn observing_failure<T>(
     path: &str,
     mode: WriteMode,
@@ -293,8 +267,6 @@ fn observing_failure<T>(
     })
 }
 
-/// Open a stdout or stderr target as a sink, pushing its write onto
-/// `writes`.
 fn open_output_sink(
     path: &str,
     mode: WriteMode,
@@ -330,7 +302,7 @@ fn open_write_target(
     let streaming = match mode {
         WriteMode::Append => Some(Streaming::Append),
         WriteMode::Stream => Some(Streaming::Truncate),
-        // A TTY or a FIFO has no inode to rename over.
+        // Non-regular targets must be written through their existing handles.
         WriteMode::Write => located
             .stat()
             .is_some_and(|s| s.kind != Kind::File)
@@ -381,8 +353,6 @@ enum Fate {
     Abort,
 }
 
-/// An opened write, kept until the redirect ends so it can be published or
-/// dropped, and reported.
 struct PendingWrite {
     path: String,
     mode: WriteMode,
@@ -392,8 +362,7 @@ struct PendingWrite {
 }
 
 impl PendingWrite {
-    /// Publish or drop the write by `fate`, and observe the outcome.  Fails
-    /// only if publishing fails.
+    /// Observe the write outcome; return any publication failure.
     fn settle(self, fate: Fate, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
         let Self {
             path,
@@ -413,11 +382,11 @@ impl PendingWrite {
                 Ok(()) => (WriteOutcome::Committed, Ok(())),
                 Err(e) => (WriteOutcome::Failed, Err(e)),
             },
-            // A stream's bytes landed as they were written: it cannot abort.
+            // Streamed writes are already visible.
             (WriteHandle::Stream(_), _) => (WriteOutcome::Committed, Ok(())),
         };
         let published = published.map_err(io_error(IoOperation::Write, &path));
-        // A write that did not land changed nothing, so it has no images.
+        // Include images only for writes that landed.
         let landed = outcome == WriteOutcome::Committed;
         let image = |bytes: Option<Vec<u8>>| bytes.filter(|_| landed).map(Bytes::from);
         let write = Write {
@@ -432,7 +401,6 @@ impl PendingWrite {
     }
 }
 
-/// The handle a write lands through.
 enum WriteHandle {
     /// `>` onto a regular file: a staging file beside it, renamed over it on
     /// publish and unlinked on drop.
@@ -476,11 +444,11 @@ impl WriteHandle {
         }
     }
 
-    /// What ral wrote, read through its own handle.  Never read by name: on
-    /// Unix another object may hold the name by now.
+    /// Read the written object through its handle; the name may now refer
+    /// to a different object.
     fn after_image(&mut self, shell: &Shell) -> Option<Vec<u8>> {
         match self {
-            // The staging file is ral's own; no grant applies to it.
+            // The staging file is shell-owned; reading it does not read the target.
             Self::Atomic(staged) => read_image(staged.file()),
             Self::Stream(streamed) if shell.admits_fs(FsOp::Read, streamed.trace()) => {
                 read_image(streamed.reader()?)
@@ -490,8 +458,7 @@ impl WriteHandle {
     }
 }
 
-/// Cap on an image, so a large file is never read into memory to show a
-/// change.
+/// Maximum file size for an audit image.
 const IMAGE_CAP: u64 = 64 * 1024;
 
 /// All of `file` from its start, or `None` if it exceeds [`IMAGE_CAP`].  The
@@ -509,10 +476,8 @@ fn read_image(file: &mut File) -> Option<Vec<u8>> {
 // ── Host writes ─────────────────────────────────────────────────────────
 
 impl Shell {
-    /// Overwrite `path` exactly as `>` would — following symlinks, keeping
-    /// the mode, syncing before the rename — but observe nothing.  For host
-    /// builtins such as exarch's `edit-hash` and `edit-replace`, which report
-    /// their writes themselves.
+    /// Overwrite `path` as `>` would: follow symlinks, preserve mode, and
+    /// sync before rename. The caller is responsible for audit observations.
     ///
     /// # Errors
     /// The open, the write, or the publish fails.
@@ -535,7 +500,6 @@ impl Shell {
     }
 }
 
-/// An I/O failure on `name`, as an error.
 fn io_error(operation: IoOperation, name: &str) -> impl Fn(io::Error) -> Error + '_ {
     move |e| {
         Error::io(

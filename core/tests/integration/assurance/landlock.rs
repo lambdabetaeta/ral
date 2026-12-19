@@ -2,7 +2,6 @@
 
 //! Landlock judges aliases encountered during subtraction by inode.
 
-use crate::common::place;
 use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
 use ral_core::test_helper::confinement::{admitted, denied, run};
 use ral_core::test_helper::{absolute, layer, stack};
@@ -52,14 +51,17 @@ fn exercise(root: &Path) {
     }
     let proof = ral_core::require_confinement!();
     ral_core::require_landlock!(1);
-    let under = |name: &str| place(root.join(name));
+    let under = |name: &str| absolute(root.join(name));
     let caps = Grant {
         fs: Some(FsTable {
-            read: vec![place(root)],
+            read: vec![absolute(root)],
             ..FsTable::default()
         }),
         exec: Some(ExecTable {
-            allow: vec![Target::File(absolute("/bin/sh")), Target::Dir(place(root))],
+            allow: vec![
+                Target::File(absolute("/bin/sh")),
+                Target::Dir(absolute(root)),
+            ],
             deny: vec![
                 Target::Dir(under("holding/excluded")),
                 Target::File(under("holding/blocked")),

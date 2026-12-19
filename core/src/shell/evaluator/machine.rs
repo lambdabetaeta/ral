@@ -121,9 +121,7 @@ fn step_case(
     ))
 }
 
-/// One elimination form with a pending sub-computation. Frames hold `Arc`s
-/// into the IR, never cloned IR, never a `DynamicEnv` clone, and an `Env` only
-/// with syntax to close over it: `To` and `Seq`. Large states are boxed.
+/// A pending elimination form. `To` and `Seq` retain the environment of their syntax.
 enum Frame {
     /// Adjacent tail calls share one restoration point.
     CallSite(Box<DisplacedSite>),
@@ -308,8 +306,7 @@ fn capture_overflowed() -> Error {
     ))))
 }
 
-/// `V` meeting an argument: unreachable for a checked program, which applies
-/// only what it has forced; kept a clean error, not a panic.
+/// A value reached an argument: checked applications force their heads.
 fn not_a_function(v: &Value) -> Error {
     Error::new(Reason::Invariant(Box::new(
         InvariantFailure::AppliedUnforcedValue(v.shape()),
@@ -666,7 +663,6 @@ impl<'m> Stack<'m> {
         }
     }
 
-    /// The calls, whose site a `CallSite` frame restores rather than a bracket.
     fn eval_call(
         &mut self,
         comp: &Arc<Comp>,
@@ -1136,13 +1132,7 @@ impl<'m> Stack<'m> {
 }
 
 impl Frame {
-    /// Undo what a checkpoint cannot hold — fds, staging files, audit scopes —
-    /// where the frame's effect is only undone: a panic's unwinding, or a rule
-    /// that has nothing to read back.  `Capture` restores `io.stdout`;
-    /// `Redirect` as its own rule; `Unmask` restores; `Audit` closes its scope,
-    /// discarding the trail no one is left to read; `Within` applies its undo;
-    /// `Grant` removes its layer; `Acquire` and `Cleanup` restore the scope;
-    /// `Gather` restores the worker parent and stops its group without waiting.
+    /// Unwind the frame's dynamic bindings and resources without producing a result.
     fn abandon(self, shell: &mut Shell) {
         match self {
             Self::CallSite(prev) => shell.local.audit.restore_site(*prev),
@@ -1430,8 +1420,6 @@ mod tests {
         );
     }
 
-    /// `M to x. N`: a `let` in `rest` is invisible once the `To` frame pops
-    /// — the extent is structural, not the session's persistent scope.
     #[test]
     fn to_extent_is_the_rest_of_its_block() {
         let mut shell = new_shell();
@@ -1777,11 +1765,7 @@ mod tests {
         assert_eq!(out, Value::int(3));
     }
 
-    /// The `Rec` rule reuses ρ|occ(g): forcing a sibling from one unfold and
-    /// unfolding again from its own environment yields new siblings whose
-    /// environment is the same root, `ptr_eq`, as the one that forced them —
-    /// `restrict` recognises it need not rebuild. A group of one binds its
-    /// own member to the node being unfolded, no allocation.
+    /// `Rec` reuses the restricted environment and the node for self-reference.
     #[test]
     fn a_recursive_call_reuses_its_node_and_its_environment() {
         let mut shell = new_shell();
@@ -2122,8 +2106,7 @@ mod tests {
         assert!(matches!(out, Err(Break::Escape(Escape::Exit(5)))));
     }
 
-    /// A cancelled `let f = { !f }; !f` returns rather than spinning: `Rec`
-    /// is the one polled rule such a loop reaches.
+    /// A tight recursive force must poll at `Rec`.
     #[test]
     fn a_cancelled_tight_loop_returns() {
         let mut shell = new_shell();
@@ -2366,7 +2349,7 @@ mod tests {
             panic!("arity backstop")
         };
         assert!(
-            matches!(error.reason, Reason::Invalid(f) if f.located.cause == InvalidCause::Arity { expected: CountRule::Exactly(arity.into()), got: (arity + 1).into() })
+            matches!(error.reason, Reason::Invalid(f) if f.detail.cause == InvalidCause::Arity { expected: CountRule::Exactly(arity.into()), got: (arity + 1).into() })
         );
     }
 
@@ -2396,7 +2379,7 @@ mod tests {
             panic!("3 arguments to a binary builtin")
         };
         assert!(
-            matches!(error.reason, Reason::Invalid(f) if f.located.cause == InvalidCause::Arity { expected: CountRule::Exactly(2usize.into()), got: 3usize.into() })
+            matches!(error.reason, Reason::Invalid(f) if f.detail.cause == InvalidCause::Arity { expected: CountRule::Exactly(2usize.into()), got: 3usize.into() })
         );
 
         shell.local.machine_depth = NESTED_MACHINE_LIMIT;

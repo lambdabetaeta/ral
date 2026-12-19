@@ -335,8 +335,7 @@ fn foreground_cancel_spares_worker() {
     );
 }
 
-/// A blocked `await` unwinds on a foreground cancel instead of sleeping on a
-/// bare `recv`, yet the root-parented worker it awaited stays awaitable.
+/// A foreground cancel interrupts `await` without claiming the session worker.
 #[test]
 fn await_unwinds_on_foreground_cancel_sparing_the_worker() {
     let mut shell = crate::test_helper::core_shell();
@@ -351,7 +350,6 @@ fn await_unwinds_on_foreground_cancel_sparing_the_worker() {
         Streams::default(),
     );
 
-    // Cancel the foreground (run deadline / interrupt), not the root.
     let m = Mooring::adrift();
     shell.scope = Scope::clone(&m.home);
     m.home.cancel(crate::process::CancelCause::Interrupted);
@@ -409,8 +407,7 @@ fn first_ready_reraises_mid_wait_cancel_without_claiming_the_worker() {
     assert_eq!(worker_scope.cause(), Some(CancelCause::Cancelled));
 }
 
-/// A body that stays `Running` until cancelled, polling its shell so
-/// a reap genuinely unwinds the thread rather than flag a scope nobody reads.
+/// A body that yields until it observes cancellation.
 fn check_loop(_mooring: &Mooring, child: &mut Shell) -> Settled<Value> {
     loop {
         child.poll()?;
@@ -640,8 +637,7 @@ fn births(trail: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// The one `` `worker `` fact of an `audit { }` report's trail, panicking
-/// if there is not exactly one.
+/// Extract a single expected worker birth from the trail.
 fn only_birth(trail: &Value) -> Value {
     match births(trail).as_mut_slice() {
         [birth] => std::mem::replace(birth, Value::UNIT),
@@ -796,8 +792,6 @@ fn a_second_await_finds_the_result_claimed() {
     );
 }
 
-/// A ready `poll` claims nothing: the handle stays awaitable, and the one
-/// `await` replays its bytes once.
 #[test]
 fn a_settled_poll_leaves_the_handle_to_await() {
     let mut shell = crate::test_helper::core_shell();
@@ -821,8 +815,6 @@ fn a_settled_poll_leaves_the_handle_to_await() {
     assert_eq!(String::from_utf8_lossy(&stdout), "out\n");
 }
 
-/// `cancel` after `await` is nothing: the result is claimed, so there is no
-/// worker left for it to stop.
 #[test]
 fn cancel_after_await_is_nothing() {
     let mut shell = crate::test_helper::core_shell();
@@ -984,8 +976,6 @@ fn race_fails_when_every_handle_is_claimed() {
     );
 }
 
-/// A handle claimed mid-wait is skipped; once the last pending one is
-/// claimed too, `race` fails rather than wait on nothing.
 #[test]
 fn race_fails_when_every_handle_is_claimed_mid_wait() {
     let mut shell = crate::test_helper::core_shell();
@@ -1177,7 +1167,7 @@ fn an_empty_program_is_refused_before_lookup() {
         panic!("an empty program must not reach lookup: {error:?}");
     };
     assert_eq!(failure.operation, "detach");
-    assert_eq!(failure.located.cause, InvalidCause::Empty);
+    assert_eq!(failure.detail.cause, InvalidCause::Empty);
 }
 
 /// A description is legible or refused, before any birth.
@@ -1630,8 +1620,6 @@ fn race_removes_winner_and_cancelled_losers() {
     );
 }
 
-/// The flow rule: a `spawn` nested in a worker's body registers into the
-/// *same* registry the owning shell reads, not a copy.
 #[test]
 fn nested_spawn_registers_into_the_owning_shells_registry() {
     let mut shell = crate::test_helper::core_shell();
@@ -2436,7 +2424,6 @@ fn a_top_level_birth_hangs_at_the_root() {
     assert!(handle.home.is_cancelled(), "the root reaches it");
 }
 
-/// A worker's title is the one written, else the line that spawned it.
 #[test]
 fn a_spawn_is_named_by_its_title_or_its_line() {
     let mut shell = crate::test_helper::core_shell();
@@ -2472,7 +2459,7 @@ fn an_untitled_spawn_is_refused_where_titles_are_required() {
                 panic!("title refusal")
             };
             assert_eq!(failure.operation, "spawn");
-            assert_eq!(failure.located.cause, InvalidCause::TitleRequired);
+            assert_eq!(failure.detail.cause, InvalidCause::TitleRequired);
             assert_eq!(e.hints(), []);
             assert!(e.reason.advice().join("\n").contains("spawn"));
         }
@@ -2501,7 +2488,7 @@ fn a_title_must_be_legible() {
             panic!("title refusal")
         };
         assert_eq!(failure.operation, "spawn");
-        assert_eq!(failure.located.cause, cause);
+        assert_eq!(failure.detail.cause, cause);
         assert_eq!(e.hints(), []);
         assert!(e.reason.advice().join("\n").contains("one line"));
     }
@@ -3783,7 +3770,7 @@ fn legible_title_shape_uses_the_canonical_found_preview() {
     };
     assert_eq!(failure.operation, "detach");
     assert_eq!(
-        failure.located.cause,
+        failure.detail.cause,
         InvalidCause::Decode(DecodeCause::Shape {
             expected: crate::fact::Expected::Shape(crate::fact::ValueShape::String),
             found: value.found(),

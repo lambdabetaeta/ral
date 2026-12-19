@@ -43,7 +43,7 @@ pub fn exact_name(module: &str, test: &str) -> String {
 pub fn isolated(test: &str, check: impl FnOnce()) {
     if std::env::var(HELPER).as_deref() == Ok(test) {
         check();
-        // Tested stdout and libtest output cannot stand in for completion.
+        // Require the completion marker independently of captured output.
         std::fs::write(
             std::env::var_os(DONE).expect("helper completion path"),
             b"completed",
@@ -120,7 +120,7 @@ impl Helper {
                     "helper did not exit",
                 ));
             }
-            // This bounds exit polling only, never proves event ordering.
+            // Use checkpoints for event ordering.
             std::thread::park_timeout(Duration::from_millis(10));
         }
     }

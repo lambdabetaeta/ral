@@ -118,12 +118,8 @@ impl<E> Elaborator<'_, E> {
         }
     }
 
-    /// Elaborate `ast` in a context that may not run it.  The fresh binds
-    /// vector is the whole point: whatever `ast` hoists is wrapped inside the
-    /// returned `Comp`, never threaded into the caller's accumulator, so an
-    /// untaken arm's effects physically cannot escape the guard.  A surface
-    /// `{ … }` here means "run these statements inline"; tail position
-    /// propagates through unchanged, so an inline branch still tail-calls.
+    /// Keep hoists inside the guarded computation. A surface `{ … }` runs
+    /// inline and inherits tail position.
     pub(super) fn elab_guarded(&mut self, ast: &Ast) -> Comp {
         let mut branch_binds = Vec::new();
         let body = match ast {
@@ -133,10 +129,8 @@ impl<E> Elaborator<'_, E> {
         wrap_binds(self.current_span, branch_binds, body)
     }
 
-    /// Isolates hoists like [`Self::elab_guarded`], but reads a surface `{ … }`
-    /// as the thunk value it denotes: a pipeline stage is data the pipeline
-    /// drives, with every interior handoff carried as bytes. Reading it inline
-    /// would splice the stage's statements into the surrounding computation.
+    /// Keep hoists inside the pipeline stage. A surface `{ … }` is a thunk
+    /// driven by the pipeline, whose interior handoffs carry bytes.
     pub(super) fn elab_isolated(&mut self, ast: &Ast) -> Comp {
         let mut stage_binds = Vec::new();
         let body = self.elab_expr(ast, &mut stage_binds);

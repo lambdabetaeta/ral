@@ -1,22 +1,6 @@
-//! Unix reaper: one `SIGCHLD` handler, one self-pipe, one thread.
-//!
-//! The handler does a single async-signal-safe `write` and nothing else; the
-//! reaper thread blocks reading the pipe and, per wake, scans every watched
-//! pid with two `waitid` calls:
-//!
-//! 1. `WSTOPPED | WNOHANG` — a stop is *consumed* and answered with
-//!    `SIGCONT` (to the child's foreign process group and `pid`) on the spot,
-//!    or it would be re-reported on every wake.  A stop never reaches a
-//!    subscriber.
-//! 2. `WEXITED | WNOHANG | WNOWAIT` — an exit is posted once and the pid
-//!    marked; the zombie is left for [`Watch::reap`], or the pid would be
-//!    free for reuse while its owner may still signal it.
-//!
-//! A child exiting between the two calls is caught on the next `SIGCHLD`,
-//! which its own exit raises.  No signal-mask discipline is needed: the
-//! handler coexists with `std::process`, the test harness's own threads, and
-//! children ral never registers (`Command::output()`, tests) — `waitid` is
-//! never called on a pid that was not `watch`ed.
+//! SIGCHLD wakes the reaper through an async-signal-safe self-pipe write.
+//! The reaper scans registered pids: it consumes stops and sends SIGCONT,
+//! then observes exits with `WNOWAIT` to keep each pid pinned until reap.
 
 use std::collections::HashMap;
 use std::io::{self, Read};
@@ -40,10 +24,7 @@ type Poster = Box<dyn FnOnce(WaitOutcome) + Send>;
 static SUBS: OnceLock<Mutex<HashMap<u32, Option<Poster>>>> = OnceLock::new();
 static WAKE_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 
-/// Idempotent: the first call installs the handler, the self-pipe, and the
-/// reaper thread. Called both from `watch` (so standalone use, including
-/// tests, needs no wiring) and from `install_handlers` (so the handler is
-/// armed at startup, ahead of any subscriber).
+/// Install the SIGCHLD handler and start the reaper on the first call.
 pub(crate) fn ensure_installed() {
     subs();
 }
@@ -51,13 +32,11 @@ pub(crate) fn ensure_installed() {
 fn subs() -> &'static Mutex<HashMap<u32, Option<Poster>>> {
     SUBS.get_or_init(|| {
         let (reader, writer) = cloexec_pipe().expect("create reaper self-pipe");
-        // Nonblocking write end: a full pipe means a wake is already pending
-        // and unread, so the handler drops the byte instead of blocking.
+        // A full nonblocking pipe already has a pending wake.
         rustix::fs::fcntl_setfl(&writer, rustix::fs::OFlags::NONBLOCK)
             .expect("set reaper pipe write end nonblocking");
         WAKE_WRITE_FD.store(writer.as_raw_fd(), Ordering::Release);
-        // Leaked deliberately: the self-pipe lives for the process, like the
-        // handler itself — there is no shutdown path.
+        // The signal handler can write this fd for the process lifetime.
         std::mem::forget(writer);
         install_sigchld();
         spawn_reaper_thread(reader);
@@ -92,9 +71,7 @@ extern "C" fn sigchld_handler(_sig: libc::c_int) {
     wake();
 }
 
-/// Wake the reaper thread without a `SIGCHLD`: the same async-signal-safe
-/// `write` the handler does, so an ambient cause raised from a signal handler
-/// is forwarded from the reaper thread without locking here.
+/// Wake the reaper with an async-signal-safe write for ambient forwarding.
 pub(crate) fn kick() {
     wake();
 }
@@ -106,8 +83,7 @@ fn spawn_reaper_thread(reader: os_pipe::PipeReader) {
         .expect("spawn reaper thread");
 }
 
-/// Restart the loop after a panic: a bug in one scan must not silently stop
-/// reaping every other watched pid.  A failed wake read cannot be survived.
+/// Restart after a scan panic. Abort if the wake pipe read fails.
 fn run_with_restart(mut reader: os_pipe::PipeReader) -> ! {
     let failure = loop {
         let run = std::panic::AssertUnwindSafe(|| reaper_loop(&mut reader));
@@ -122,8 +98,8 @@ fn run_with_restart(mut reader: os_pipe::PipeReader) -> ! {
     site!(Silent::ReaperWakeLost, std::process::abort())
 }
 
-/// Only returns the read's failure.  The write end is leaked for the life of
-/// the process, so EOF means something closed it behind the reaper's back.
+/// Run until the wake pipe fails. EOF is unexpected: the write end lives for
+/// the process lifetime.
 fn reaper_loop(reader: &mut os_pipe::PipeReader) -> io::Error {
     let mut buf = [0u8; 64];
     loop {
@@ -146,9 +122,6 @@ fn scan_all() {
     crate::process::cancel::scan_ambient();
 }
 
-/// A stop or exit already pending when `pid` is registered raised its
-/// `SIGCHLD` before the table knew about it, so no later wake will re-report
-/// it — `watch` calls this once, synchronously, right after inserting.
 fn scan_one(pid: u32, slot: &mut Option<Poster>) {
     if slot.is_none() {
         return;
@@ -157,8 +130,7 @@ fn scan_one(pid: u32, slot: &mut Option<Poster>) {
         return;
     };
     if poll_stop(target) {
-        // `target` cannot be recycled: only `Watch::reap` reaps it, after
-        // taking it off the table this scan holds locked.
+        // Unsubscription takes this lock before reaping can release the pid.
         crate::process::fork::resume_stopped(target);
     }
     if let Some(outcome) = poll_exit(target)
@@ -214,9 +186,7 @@ pub(crate) fn watch<E: Send + 'static>(
     });
     let mut table = subs().lock_ignore_poison();
     let slot = table.entry(pid).or_insert(Some(poster));
-    // A stop or exit that raced ahead of this registration raised its
-    // `SIGCHLD` before the table knew to look; catch it here rather
-    // than waiting for a wake that may never come.
+    // A stop or exit before registration may already have woken the reaper.
     scan_one(pid, slot);
     drop(table);
     Watch { pid }
@@ -236,8 +206,7 @@ impl Watch {
         LeaderGroup::pinned(Pgid::of_child(self.pid), self)
     }
 
-    /// Signal the watched child — the only sanctioned way to, since a bare
-    /// pid held outside a `Watch` is racy against reuse.
+    /// Signal the watched child while its pid is pinned.
     pub(crate) fn signal(&self, sig: Signal) {
         unsafe { libc::kill(self.pid.cast_signed(), sig.number()) };
     }
@@ -271,8 +240,7 @@ fn finish(pid: u32) -> io::Result<()> {
     blocking_reap(pid)
 }
 
-/// A real, consuming wait, made only after unsubscribing so the reaper
-/// thread's own `WNOWAIT` scan cannot race it for the same pid's exit status.
+/// Consume the exit status after removing the pid from the reaper's scan.
 fn blocking_reap(pid: u32) -> io::Result<()> {
     let pid = RawPid::from_raw(pid.cast_signed())
         .ok_or_else(|| io::Error::from_raw_os_error(libc::ECHILD))?;
@@ -302,7 +270,7 @@ mod tests {
             .expect("event within timeout")
     }
 
-    /// SIGCHLD cuts a blocked call rather than restarting it.
+    /// The SIGCHLD handler is installed without `SA_RESTART`.
     #[test]
     fn sigchld_restarts_nothing() {
         ensure_installed();
@@ -315,9 +283,7 @@ mod tests {
         assert_eq!(now.sa_flags & libc::SA_RESTART, 0);
     }
 
-    /// A stop is answered by the reaper itself with `SIGCONT` and never
-    /// reaches the subscriber: the only event this watch ever sees is the
-    /// kill's own exit, proving the stop did not wedge the entry.
+    /// A stop is resumed and only the exit reaches the subscriber.
     #[test]
     fn a_sigstopped_watched_child_is_running_again_when_killed() {
         let child = spawn_sleep("5");
@@ -334,9 +300,7 @@ mod tests {
         watch.reap().expect("reap");
     }
 
-    /// Exit-then-`reap` pins the pid: `kill(pid, 0)` still succeeds between
-    /// the posted exit and `reap`, proving the zombie is held rather than
-    /// reaped by the scanner itself.
+    /// The pid still exists after exit notification and before reap.
     #[test]
     fn exit_then_reap_pins_the_pid() {
         let child = spawn_sleep("0");

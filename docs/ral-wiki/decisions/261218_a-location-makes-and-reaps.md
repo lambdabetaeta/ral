@@ -1,6 +1,6 @@
 ---
 status: active
-verified_at_commit: e7f8f874
+verified_at_commit: 3c7f7ba7b
 verified_at_date: 2026-12-19
 anchors: [Origin::Fresh, RecordedGrants, GrantStack::slice_from, chain_region, Shell::fresh, Engine::make, Location, Reaper, Agent::replace_engine, Serial, Request::Reap, Request::Halt]
 ---

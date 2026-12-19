@@ -366,13 +366,9 @@ fn starts_with_collision(path: &Path, prefix: &Path, rules: PathRules) -> bool {
 /// rules by Windows path identity: `/` ≡ `\`, ASCII-case-insensitive
 /// components, a `\\?\`-verbatim prefix equivalent to its plain spelling.
 ///
-/// A display identity, not an authority one: the prompt's home-strip asks
-/// it whether to fold a path to `~`.  Grant containment, [`path_within`],
-/// never asks it: an allow there keeps case ([`Identity::Stored`]) and a
-/// deny folds by `collision_key`.
-///
-/// String logic rather than `std::path::Path`, whose separator and prefix
-/// parsing are fixed at compile time to the build target.
+/// Display only, for abbreviating home to `~`. Grant containment uses
+/// [`path_within`]: allowances compare stored names; exclusions compare
+/// collision keys.
 pub(crate) fn starts_with_identity(path: &str, prefix: &str, rules: PathRules) -> bool {
     if rules == PathRules::Posix {
         let (path, prefix) = (
@@ -390,14 +386,8 @@ pub(crate) fn starts_with_identity(path: &str, prefix: &str, rules: PathRules) -
 /// verbatim prefix stripped, a verbatim UNC head folded to `\server\share`,
 /// `/` and `\` alike as separators.
 ///
-/// The verbatim prefix is recognised in either slash spelling, though real
-/// Windows honours only `\\?\` at the `CreateFileW` boundary: this is an
-/// internal normalisation, and folding `//?/C:/work` differently from
-/// `\\?\C:\work` would leave a deny that a differently-spelled access slips
-/// past.  The case fold is ASCII-only, matching
-/// [`name_key_on`] so paths and command names fold alike, and
-/// erring below the real NTFS `$UpCase` table rather than above it: missing
-/// non-ASCII folds sooner than claiming equivalences the driver would refuse.
+/// For display, both separator spellings of the verbatim prefix normalise
+/// alike. The ASCII-only case fold can miss non-ASCII NTFS equivalences.
 fn windows_identity_components(p: &str) -> Vec<Vec<u8>> {
     windows_components(p.as_bytes())
         .map(<[u8]>::to_ascii_lowercase)
@@ -678,8 +668,6 @@ mod tests {
         ));
     }
 
-    // The Windows rules below pass `PathRules::Windows` directly rather than
-    // hiding behind `cfg(windows)`, so they are pinned on every host.
     const W: PathRules = PathRules::Windows;
 
     #[test]

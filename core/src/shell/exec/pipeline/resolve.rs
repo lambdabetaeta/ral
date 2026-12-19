@@ -17,11 +17,8 @@ pub(super) enum StageLaunch {
     Thread,
 }
 
-/// A thread unless the command is an external with no redirect and no
-/// byte-capturing audit in force: a redirect swaps sinks on a shell's `Io`, a
-/// capture tees them, and a direct stage has no shell.  Admission is
-/// `Command::admit`'s at launch, so a command the grant denies still routes through
-/// here and refuses as an ordinary error.
+/// Redirects and byte audit require a shell's streams, so they run on a
+/// stage thread. Grant admission is deferred until launch.
 fn resolve_launch(stage: &Comp, env: &Env, shell: &Shell) -> Settled<StageLaunch> {
     let CompKind::Exec(exec) = &stage.item else {
         return Ok(StageLaunch::Thread);

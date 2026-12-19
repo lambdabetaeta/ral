@@ -1,10 +1,9 @@
 //! Type schemes: closed or weak-residual type graphs, shared with
 //! [`super::Site`].
 //!
-//! A `Scheme` carries no unifier-local slots or explicit `μ` tables: cycles are
-//! direct back-edges, and every free variable records its own kind (or row
-//! depth) and whether it is universally quantified (`weak == false`) or a
-//! unit-scoped weak residual (`weak == true`).
+//! Cycles are graph back-edges. Free variables record kind or row depth as
+//! applicable, and are universally quantified (`weak == false`) or
+//! unit-scoped residuals (`weak == true`).
 
 use super::kind::Kind;
 use super::site::{
@@ -148,8 +147,7 @@ impl Scheme {
     }
 }
 
-/// A builtin scheme's own binder supply, borrowing no inference session:
-/// each binder distinct within its sort, and universally quantified.
+/// A local supply of universal binders, distinct within each sort.
 #[derive(Debug, Default)]
 pub struct Binders {
     /// Each type binder's kind, by id.

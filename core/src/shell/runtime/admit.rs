@@ -1,9 +1,7 @@
 //! Checked boundaries: a boundary admits a value against the type the checker
 //! solved at its call.
 //!
-//! The checker snapshots the [`Site`] (`ty::site`); this is the runtime
-//! walk over it.  A boundary that admits never converts: the value is what its
-//! source says, and admission only says whether the program may have it.
+//! Admission validates the original value without coercion.
 
 use crate::error::Error;
 use crate::fact::{
@@ -63,8 +61,7 @@ impl Fixings {
 
 // ── Mismatch ────────────────────────────────────────────────────────────
 
-/// Why a value is refused, and where: an RFC 6901 pointer into it, and the use
-/// in the script that imposed what it met.
+/// A type mismatch, its RFC 6901 value pointer, and the use that imposed the type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mismatch {
     failure: AdmissionFailure,
@@ -72,7 +69,7 @@ pub struct Mismatch {
 }
 
 impl Mismatch {
-    /// The use that imposed what the value met, when one is known.
+    /// The source use that imposed the expected type, if known.
     pub fn witness(&self) -> Option<Span> {
         self.witness
     }
@@ -82,7 +79,6 @@ impl Mismatch {
         &self.failure
     }
 
-    /// Advice is derived from the admitted shapes, never cached.
     pub fn hint(&self) -> Option<&'static str> {
         self.failure()
             .advice()

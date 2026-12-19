@@ -1,13 +1,10 @@
-//! What a command head names.
-//!
-//! A bare name is looked up in the env, then the handler stack, then `PATH`;
-//! `^name` and a path are always externals.
+//! Resolve a bare command head in the lexical environment, then the handler
+//! stack, then as an external. `^name` and paths are always external.
 
 use super::command::{Command, Request};
 use crate::ir::{CommandName, CommandWord};
 use crate::shell::runtime::{Env, HandlerLookup, Shell, Value, lookup};
 
-/// What a command head names.
 pub(crate) enum Resolution {
     Env(Value),
     Handler(HandlerLookup),
@@ -16,7 +13,7 @@ pub(crate) enum Resolution {
 }
 
 impl Resolution {
-    /// Resolve `word`. `env` is the lexical env, not `shell.env`.
+    /// `env` is the lexical environment at dispatch.
     pub(crate) fn of(word: &CommandWord, env: &Env, shell: &Shell) -> Self {
         let external = |name| Self::External(Command::from_name(name, &shell.dynamic_env));
         let CommandWord::Name(name @ CommandName::Bare(bare)) = word else {

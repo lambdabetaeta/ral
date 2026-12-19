@@ -113,17 +113,12 @@ fn detach_host() {
     std::fs::write(trace.with_extension("receipt"), receipt.to_string()).unwrap();
 }
 
-/// Poll `holds` to a deliberately generous ceiling: the dev box is a VM
-/// whose scheduler jitter dwarfs any honest guess at how long a fork, an
-/// exec, and a write take.
+/// Poll `holds` with a timeout that allows for VM scheduling delays.
 fn settles(holds: impl Fn() -> bool) -> bool {
     eventually(Duration::from_secs(10), || holds().then_some(())).is_some()
 }
 
-/// A process this session no longer owns, sent SIGKILL when the guard
-/// leaves scope — on the assertion path and the panic path alike.  A test
-/// that forgot would leak it past the whole run, since by construction
-/// nothing else in this process can name it.
+/// Kill the detached survivor on drop, including during a test unwind.
 struct Survivor(libc::pid_t);
 
 impl Survivor {

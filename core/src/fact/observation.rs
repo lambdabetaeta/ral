@@ -1,15 +1,7 @@
-//! One fact observed as an effect happens, and the one record shape it reifies as.
-//!
-//! The surface rail, the audit trail, `--audit`, and the wire all speak this
-//! vocabulary: an [`Observation`] encodes as a record of `site`, `start`,
-//! `end` and `principal`, the fact itself `what`, a variant whose tag is the
-//! kind, so no separate `kind` field can disagree with the payload beside it.
-//! On the surface channel, which carries other classes too, the record rides
-//! as `` `observed <record> `` ([`Observation::to_surface`]).  The checker
-//! reads its type off the declaration (`Observation::ty`).
+//! Audit records. The surface channel carries them under the `observed` tag.
 
 use super::WorkerId;
-use crate::data::datum::{Datum, field, tag, untag};
+use crate::data::datum::{Datum, UnsignedInt, exact_keys, field, record_map, tag, untag};
 use crate::data::{Bytes, FOValue};
 use crate::fact::{DecodeCause, DecodeFailure};
 use crate::io::{Retained, Streams};
@@ -43,12 +35,7 @@ record!(typed Observation {
     what: "what",
 });
 
-/// What was observed.
-///
-/// A command carries one fact whether it was an external or a detached spawn;
-/// how it started is `origin`.  A builtin application is not one:
-/// its effects are observed where they happen, as the `Write`,
-/// `Read`, or `Worker` they are.
+/// The effect observed. A command's `origin` distinguishes foreground and detached spawns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Observed {
     Command(Command),
@@ -85,15 +72,11 @@ pub struct Command {
     pub stdout_total: u64,
     pub stderr: Bytes,
     pub stderr_total: u64,
-    /// The runtime's own account of why the command failed: `Some` iff the
-    /// outcome was a runtime error.  The streams hold only what the child
-    /// wrote; this is the one place ral speaks in its own voice.
+    /// `Some` iff the outcome was a runtime error. The streams contain child output.
     pub error: Option<String>,
 }
 
 impl Command {
-    /// The one place a [`Command`] fact is built, so every caller that builds
-    /// one spells its argv the same way: the shown name, then its arguments.
     pub fn new(
         shown: &str,
         args: impl IntoIterator<Item = String>,
@@ -115,16 +98,67 @@ impl Command {
     }
 }
 
-record!(typed Command {
-    argv: "argv",
-    status: "status",
-    origin: "origin",
-    stdout: "stdout",
-    stdout_total: "stdout-total",
-    stderr: "stderr",
-    stderr_total: "stderr-total",
-    error: "error",
-});
+impl Datum for Command {
+    fn encode(self) -> FOValue {
+        record_map(vec![
+            ("argv".into(), self.argv.encode()),
+            ("status".into(), self.status.encode()),
+            ("origin".into(), self.origin.encode()),
+            ("stdout".into(), self.stdout.encode()),
+            (
+                "stdout-total".into(),
+                UnsignedInt(self.stdout_total).encode(),
+            ),
+            ("stderr".into(), self.stderr.encode()),
+            (
+                "stderr-total".into(),
+                UnsignedInt(self.stderr_total).encode(),
+            ),
+            ("error".into(), self.error.encode()),
+        ])
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(
+            v,
+            &[
+                "argv",
+                "status",
+                "origin",
+                "stdout",
+                "stdout-total",
+                "stderr",
+                "stderr-total",
+                "error",
+            ],
+        )?;
+        Ok(Self {
+            argv: field(v, "argv")?,
+            status: field(v, "status")?,
+            origin: field(v, "origin")?,
+            stdout: field(v, "stdout")?,
+            stdout_total: field::<UnsignedInt<u64>>(v, "stdout-total")?.0,
+            stderr: field(v, "stderr")?,
+            stderr_total: field::<UnsignedInt<u64>>(v, "stderr-total")?.0,
+            error: field(v, "error")?,
+        })
+    }
+}
+
+impl Typed for Command {
+    fn ty() -> Ty {
+        memoized_ty!(closed_record(&[
+            ("argv", Vec::<String>::ty()),
+            ("status", u8::ty()),
+            ("origin", CommandOrigin::ty()),
+            ("stdout", Bytes::ty()),
+            ("stdout-total", UnsignedInt::<u64>::ty()),
+            ("stderr", Bytes::ty()),
+            ("stderr-total", UnsignedInt::<u64>::ty()),
+            ("error", Option::<String>::ty()),
+        ]))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Write {
@@ -249,8 +283,7 @@ impl Resource {
     }
 }
 
-/// How a recorded capability check settled.  An admitted check is never
-/// recorded, so there is no `Allowed`.
+/// Outcomes recorded for capability checks; admitted checks are omitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
 pub enum Decision {
@@ -262,22 +295,38 @@ pub enum Decision {
 
 label!(typed Decision);
 
-/// A worker's birth, filed at `spawn_child` in the same breath as its
-/// registry entry.
-///
-/// After the reservation succeeds, so a spawn the cap refused observes
-/// nothing.  The fact a later reader joins against the registry, or the
-/// `` `workers `` probe, to ask what became of it.
+/// An admitted worker's birth.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worker {
     pub id: WorkerId,
     pub title: String,
 }
 
-record!(typed Worker {
-    id: "id",
-    title: "title",
-});
+impl Datum for Worker {
+    fn encode(self) -> FOValue {
+        record_map(vec![
+            ("id".into(), UnsignedInt(self.id.0).encode()),
+            ("title".into(), self.title.encode()),
+        ])
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(v, &["id", "title"])?;
+        Ok(Self {
+            id: WorkerId(field::<UnsignedInt<u64>>(v, "id")?.0),
+            title: field(v, "title")?,
+        })
+    }
+}
+
+impl Typed for Worker {
+    fn ty() -> Ty {
+        memoized_ty!(closed_record(&[
+            ("id", UnsignedInt::<u64>::ty()),
+            ("title", String::ty()),
+        ]))
+    }
+}
 
 /// A harness act, authored host-side at the arm where its outcome is known,
 /// never by the engine.  `subject` is the agent name or schedule label a spawn

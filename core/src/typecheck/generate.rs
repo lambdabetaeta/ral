@@ -472,9 +472,8 @@ impl Generator {
                 CompKind::Within { opts, body } => this.within(opts, body, expected),
                 CompKind::Grant { caps, body } => this.grant(caps, body, expected),
                 CompKind::Gather { body } => this.gather(body, expected),
-                // Each key is held to its field of the expected record, so
-                // the literal is not met again: checking changes blame, not
-                // acceptance.
+                // Checking per field preserves the expected record's constraints
+                // while attaching blame to each written value.
                 CompKind::Return(value @ (Val::Record(_) | Val::Unit))
                     if let Some((cty, &Reason::Declared(table))) = expected
                         && let CompHead::Return(_, record) = this.u.inspect_comp(cty) =>
@@ -718,7 +717,7 @@ impl Generator {
                 self.u.bind_grade_value(g);
                 (ty, BindMode::Run)
             }
-            // The one guess: nothing has described `cty`, so it returns a value.
+            // Default an unconstrained computation to a value producer.
             CompHead::Free => {
                 let ty = self.u.fresh_ty();
                 let pure = self.u.pure(ty);

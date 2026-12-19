@@ -1,7 +1,4 @@
 //! Runtime types for the ral evaluator.
-//!
-//! A re-export façade: every type lives in a private submodule and is named
-//! through this path, so the rest of the tree never tracks which one owns what.
 
 mod env;
 pub use env::{Binding, Env};
@@ -17,9 +14,6 @@ pub(crate) use signature::{PreludeMap, Signature, lookup};
 mod close;
 mod compare;
 mod union;
-
-// What the exec boundary refuses, declared once for the two sides that read it:
-// the checker before the spawn, `shell::exec::command::check_argv` at it.
 
 mod handler;
 pub use handler::{FrameHandle, HandlerEntry};
@@ -49,8 +43,6 @@ pub(crate) use flow::{UNREPORTED, panic_text};
 mod walk;
 pub use walk::AdmittedWalk;
 
-// `sig` rides along with the coercions: both sit below the builtins and the
-// capability layer, which reach them without importing each other.
 mod coerce;
 pub(crate) use coerce::decode_utf8_strict;
 
@@ -58,7 +50,6 @@ pub mod audit;
 pub(crate) use audit::DisplacedSite;
 pub use audit::{Audit, TrailScope, epoch_us, report_envelope, report_value};
 
-// Here because the session speaks them: the records `fact` declares.
 pub use crate::fact::{
     BufferChange, Candidate, Check, Chpwd, CommandAt, CommandOrigin, Decision, Done, ErrorFact,
     Guard, HookEvent, HookName, HookPayload, KeyPress, Observation, Observed, PostExec, PreExec,
@@ -66,7 +57,6 @@ pub use crate::fact::{
 };
 pub use crate::protocol::{CapturePolicy, TitlePolicy};
 
-// Here because every observation carries one.
 pub use crate::source::CallSite;
 
 mod mooring;

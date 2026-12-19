@@ -1,6 +1,4 @@
-//! Escapes observable at the public `run` entry: `guard` under an `exit`, an
-//! `exit` status as an escape rather than an error, and handler self-masking
-//! surviving a panic mid-body.
+//! Public `run` contracts for `exit`, guard cleanup, and unwinding handlers.
 
 use crate::common::top_level;
 use ral_core::Value;
@@ -14,19 +12,11 @@ const HOST: &str = "a test host resolves its baseline";
 
 // ── handler self-masking survives a panic mid-body ──
 //
-// `machine::apply_handler` lifts the matched handler frame off the stack for the
-// dynamic extent of the body (so a same-name call from inside reaches
-// the next outer match), then re-inserts it via an RAII guard whose
-// `Drop` runs on any exit, panic or otherwise.  A stripped persistent frame
-// is a permanently deleted user handler, the one part of the dynamic environment
-// with no save elsewhere to rebuild from, and exarch `catch_unwind`s
-// evaluation and continues the session on the same `Shell`, so a caught
-// panic must not silently delete the user's handler.
+// The matched frame is masked during the body so same-name calls reach the
+// next outer match. Unwinding must restore the frame because exarch resumes
+// with the same `Shell` after catching a panic.
 
-/// A nullary host builtin whose reducer raises a Rust panic.  Registered
-/// only by the test below, it is the panic trigger the RAII guard needs:
-/// no shipped builtin should panic, so the test owns one rather than
-/// leaning on whichever builtin happens to be panic-prone.
+/// A test-only nullary builtin that panics.
 fn panic_builtin(
     _args: &[Value],
     _mooring: &Mooring,
@@ -44,13 +34,7 @@ static PANIC_BUILTIN_ARR: [ral_core::builtin::BuiltinEntry; 1] =
     )];
 static PANIC_BUILTIN: &[ral_core::builtin::BuiltinEntry] = &PANIC_BUILTIN_ARR;
 
-/// A Rust panic raised inside a handler body must leave the handler
-/// still installed.  The body invokes `__test-panic`, a host builtin the
-/// test registers whose reducer panics unconditionally — any panic
-/// mid-handler-body would do, and a dedicated trigger keeps the test
-/// independent of which shipped builtin happens to be panic-prone.  The
-/// `catch_unwind` stands in for exarch's `pump`, which catches and
-/// continues on the same `Shell`.
+/// A handler remains installed after a panic unwinds its body.
 #[test]
 fn handler_self_mask_survives_panic_mid_body() {
     let mut shell = boot_shell(

@@ -1,6 +1,4 @@
-//! What a settled run's ready boundary tells its host: a settled worker whose
-//! retention expired, or idle top-level bindings the ledger pruned.  Both are
-//! recorded, neither drawn.
+//! Ready-boundary notices for worker retention expiry and binding pruning.
 
 use super::bindings::Pruned;
 use crate::data::FOValue;
@@ -25,8 +23,7 @@ impl Notice {
     /// The tag a notice carries on the surface channel.
     pub const SURFACE_TAG: &str = "notice";
 
-    /// The notice tagged for the surface channel, so a host dispatches on the
-    /// tag alone.
+    /// Encode the notice as a tagged surface event.
     pub fn to_surface(self) -> FOValue {
         tag(Self::SURFACE_TAG, Some(self.encode()))
     }

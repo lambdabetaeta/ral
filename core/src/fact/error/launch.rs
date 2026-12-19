@@ -624,7 +624,7 @@ pub enum DaclFailure {
         operation: DaclOperation,
         cause: DaclWin32Cause,
     },
-    LedgerIo(LedgerIoFailure),
+    LedgerIo(Box<IoCause>),
     LedgerParse {
         path: String,
         cause: JsonInputFailure,
@@ -643,7 +643,7 @@ variant!(DaclFailure {
     Reachable { denied: "denied", at: "at" }: "reachable",
     AccessCheck { operation: "operation", cause: "cause" }: "access-check",
     Win32 { path: "path", operation: "operation", cause: "cause" }: "win32",
-    LedgerIo(LedgerIoFailure): "ledger-io",
+    LedgerIo(Box<IoCause>): "ledger-io",
     LedgerParse { path: "path", cause: "cause" }: "ledger-parse",
     InvalidSid(SidFailure): "invalid-sid",
     MutexTimeout { path: "path", timeout_ms: "timeout-ms" }: "mutex-timeout",
@@ -699,14 +699,6 @@ pub enum DaclWin32Cause {
 variant!(DaclWin32Cause {
     Io(Box<IoCause>): "io",
     UnexpectedWaitResult(u32): "unexpected-wait-result",
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LedgerIoFailure {
-    Io(Box<IoCause>),
-}
-variant!(LedgerIoFailure {
-    Io(Box<IoCause>): "io",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -789,8 +781,7 @@ variant!(JailFailure {
     Membership { cgroup: "cgroup", step: "step", cause: "cause" }: "membership",
 });
 
-/// A guest command domain's lifetime step that failed: ral's cleanup
-/// failure, never the program's.
+/// Failure to manage a guest command's process domain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomainFailure {
     Os {
@@ -1739,14 +1730,6 @@ impl DaclWin32Cause {
             Self::UnexpectedWaitResult(value) => {
                 format!("unexpected wait result: {value}")
             }
-        }
-    }
-}
-
-impl LedgerIoFailure {
-    fn describe(&self) -> String {
-        match self {
-            Self::Io(value) => value.describe(),
         }
     }
 }

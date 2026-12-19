@@ -1,8 +1,4 @@
-//! Token classification shared by every syntax-highlighting front end.
-//!
-//! Exarch's TUI and synod's window both colour ral source by asking the
-//! language's own lexer what each token is, never a second parser of their
-//! own.
+//! Syntax highlighting from lexer tokens.
 
 use super::is_keyword;
 use crate::syntax::lexer::{Lexeme, Token, lex};
@@ -10,10 +6,8 @@ use std::ops::Range;
 
 /// The classes a highlighter distinguishes.
 ///
-/// Not one variant per [`Token`] case: several tokens (the braces, brackets,
-/// parens, comma, pipe, colon, spread, caret, question, bang, operators) share
-/// [`Class::Punct`], and every token with no hue of its own — an identifier,
-/// `Newline`, `Semi`, a redirect, `$[…]` — is [`Class::Plain`].
+/// Punctuation and operators share [`Class::Punct`]. Uncoloured tokens,
+/// including separators, redirects, and `$[…]`, are [`Class::Plain`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Class {
     Keyword,
@@ -26,11 +20,8 @@ pub enum Class {
 
 /// Classify `src` token by token, in source order.
 ///
-/// Total over every non-zero-width token — only the trailing `Eof` is
-/// skipped — so gaps between returned ranges are exactly the whitespace and
-/// comments the lexer never emits a token for.  A lex error — the common
-/// mid-stream case, an unterminated string or an unbalanced brace while the
-/// user is still typing — yields an empty vec rather than a guess.
+/// Includes every nonempty token span, leaving whitespace or comments in the
+/// gaps between spans. A lex error yields an empty vector.
 pub fn classify(src: &str) -> Vec<(Range<usize>, Class)> {
     let Ok(tokens) = lex(src) else {
         return Vec::new();
@@ -44,7 +35,6 @@ pub fn classify(src: &str) -> Vec<(Range<usize>, Class)> {
         .collect()
 }
 
-/// The class one token wears.
 fn class(tok: &Token) -> Class {
     match tok {
         Token::SingleQuoted(_) | Token::DoubleQuoted(_) => Class::String,

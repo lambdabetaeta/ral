@@ -1,18 +1,7 @@
-//! The confused-deputy verdict: the prefixes a grant makes both
-//! `exec`-admitted and `fs`-writable, where a binary dropped now is
-//! admitted on the next call.
-//!
-//! Within one projection that is no escalation: the dropped binary is
-//! spawned under the same confinement as the process that wrote it, and
-//! `cargo build && ./target/debug/app` requires the shape, so this
-//! reports and never denies.  What a finding locates is where a write
-//! becomes runnable; only a runner outside the projection turns that into
-//! an escape.  Takes the stack: an exec-granting base and a write-granting
-//! overlay are each innocent alone, and only the stack's meet-fold of both
-//! dimensions is a deputy.
+//! Reports prefixes that are both writable and runnable under the folded stack.
 
 use super::exec::{ExecAllow, ExecDeny, ExecRules};
-use super::fs::{FsAllow, FsDeny, FsRules};
+use super::fs::{FsAllow, FsRules};
 use super::lattice::GrantPath;
 use super::{Baseline, FsOp, GrantStack, Meet, region};
 use crate::path::GrantSpelling;
@@ -57,7 +46,7 @@ fn runnable(exec: &ExecRules) -> FsRules {
         ExecAllow::File { .. } | ExecAllow::Tool(_) => None,
     });
     let denies = exec.0.denies().filter_map(|deny| match deny {
-        ExecDeny::Dir(dir) => Some(FsDeny(dir.clone())),
+        ExecDeny::Dir(dir) => Some(dir.clone()),
         ExecDeny::File(_) | ExecDeny::Name(_) => None,
     });
     FsRules::new(allows.map(FsAllow::Prefix), denies)
@@ -70,8 +59,8 @@ mod tests {
     use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
     use crate::authority::policy::{Baseline, GrantStack, Resolved};
-    use crate::path::{GrantSpelling, shown, utf8};
-    use crate::test_helper::{Tree, layer, stack};
+    use crate::path::{GrantSpelling, shown};
+    use crate::test_helper::{Tree, absolute, layer, stack};
 
     /// A tempdir, whose real path the `/`-rooted names of a test lie under:
     /// what a grant names need not exist, the walk ends where the disk does.
@@ -89,11 +78,11 @@ mod tests {
 
         /// The spelling of `/`-rooted `p`; `/` itself is the universal prefix.
         fn lit(&self, p: &str) -> WrittenPath {
-            WrittenPath::from(&if p == "/" {
-                GrantSpelling::root()
+            if p == "/" {
+                absolute("/")
             } else {
-                GrantSpelling::from_surface(&self.tree.at(p))
-            })
+                absolute(self.tree.path(p))
+            }
         }
 
         /// The surfaces a finding of `paths` reports, as shown.
@@ -152,11 +141,7 @@ mod tests {
         std::os::unix::fs::symlink(root.join("bin/sub"), root.join("data")).unwrap();
         #[cfg(windows)]
         std::os::windows::fs::symlink_dir(root.join("bin/sub"), root.join("data")).unwrap();
-        let spelled = |name: &str| {
-            WrittenPath::from(&GrantSpelling::from_surface(
-                utf8(&root.join(name)).unwrap(),
-            ))
-        };
+        let spelled = |name: &str| absolute(root.join(name));
         let data = spelled("data");
         let stack = stack([layer(Grant {
             exec: Some(ExecTable {
@@ -169,7 +154,7 @@ mod tests {
             }),
             ..Grant::default()
         })]);
-        assert_eq!(report(&stack), [data.payload]);
+        assert_eq!(report(&stack), [shown(data.payload)]);
     }
 
     #[test]

@@ -14,9 +14,8 @@ fn over(own: &Pinned) -> Vec<String> {
         .collect()
 }
 
-/// Whether `pin`, unlinked, says so through its descriptor: FUSE (rootless
-/// podman's fuse-overlayfs) keeps the link count it cached, so a pin there
-/// never loses its name and an unlink cannot be tested on it.
+/// Skip unlink assertions if the filesystem still reports a link count
+/// after unlink, as fuse-overlayfs can.
 fn unlinked(pin: &Pinned) -> bool {
     let unlinked = pin.names().expect("read the pin").is_none();
     if !unlinked {
@@ -28,8 +27,7 @@ fn unlinked(pin: &Pinned) -> bool {
     unlinked
 }
 
-/// A pin is locked at the name its inode holds now, never the one it was
-/// pinned at; unlinked, it has none, and nothing is bound for it.
+/// Bind a pin at its current name; skip the bind if it has been unlinked.
 #[test]
 fn a_pin_is_locked_at_its_current_name_and_nowhere_once_unlinked() {
     let dir = workdir("pin-names");
@@ -120,10 +118,8 @@ fn run_trampoline(
     launch.output()
 }
 
-/// Swapped on disk after its pin, the trampoline still runs the pinned
-/// bytes, with no name left to lock: bwrap execs the inode by descriptor,
-/// and nothing on Linux re-stats the name to refuse the launch first.
-/// Needs a filesystem that execs an unlinked file (not virtiofs).
+/// bwrap execs the pinned inode even after replacement at its former path.
+/// Requires a filesystem that can execute unlinked files.
 #[test]
 fn a_trampoline_swapped_by_rename_still_runs_the_pinned_bytes() {
     let policy = unrestricted();
@@ -145,9 +141,8 @@ fn a_trampoline_swapped_by_rename_still_runs_the_pinned_bytes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Inside, the trampoline's `/proc/self/exe` is the pinned inode, which
-/// after the swap has no name but the one it lost: a bundled tool runs in
-/// a fork of the trampoline, its image unchanged.
+/// A bundled tool inherits the pinned trampoline image. After replacement,
+/// `/proc/self/exe` still identifies that unlinked inode.
 #[cfg(feature = "coreutils")]
 #[cfg_attr(
     ctor_without_argv,
@@ -181,9 +176,8 @@ fn the_trampoline_inside_is_the_pinned_inode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Inside a writable prefix holding it, the trampoline's file is the one
-/// name a confined child can neither write, link, rename nor unlink, and
-/// the host's bytes are intact after; a sibling stays writable.
+/// Within a writable prefix, the pinned trampoline resists writes, links,
+/// renames and removal; a sibling stays writable.
 #[test]
 fn a_pinned_binary_inside_a_writable_prefix_is_locked() {
     let dir = workdir("pin-locked");

@@ -1,4 +1,4 @@
-//! Handle publication belongs to the sole completion permit.
+//! Worker handle state and completion.
 
 use crate::data::Str;
 use crate::error::Error;
@@ -10,8 +10,7 @@ use crate::sync::LockExt as _;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
-/// One instant on both clocks: the monotonic one durations are measured on,
-/// the wall one a reader is shown.
+/// Monotonic time for durations and wall time for display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
     pub mono: Instant,
@@ -120,7 +119,7 @@ pub struct CompletedHandle {
     pub(crate) end: End,
 }
 
-/// One locked lifecycle/time projection of a [`HandleInner`].
+/// Lifecycle and timing sampled under the same lock.
 pub(crate) struct Snapshot<R, L = ()> {
     pub(crate) state: Sample<R, L>,
     pub(crate) elapsed: Duration,
@@ -136,7 +135,7 @@ pub struct HandleInner {
     /// watched handle, whose lines surface live through `Sink::Watch`.
     buffers: Streams<ByteBuffer>,
     pub id: WorkerId,
-    /// What the work is, for people; nothing looks a worker up by it.
+    /// Display title.
     pub title: String,
     pub started: Stamp,
     /// The worker's own node: a child of its worker parent's scope, the session
@@ -256,7 +255,6 @@ impl HandleInner {
         drop(discarded);
     }
 
-    /// Publish the worker's terminal outcome; only the sole permit reaches it.
     fn publish(&self, end: End) -> Stamp {
         self.install_terminal(self.state.lock_ignore_poison(), end)
     }
@@ -285,7 +283,7 @@ impl HandleInner {
     }
 }
 
-/// The worker's sole completion capability, minted by [`HandleInner::new`].
+/// The worker's completion permit, minted by [`HandleInner::new`].
 ///
 /// Consuming it with [`Self::finish`] publishes the worker's [`End`] and
 /// returns the terminal [`Stamp`].  Dropping it unfinished publishes

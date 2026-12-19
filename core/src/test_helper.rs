@@ -8,14 +8,22 @@ pub(crate) mod terminal;
 
 use crate::authority::grant::freeze::{PathBase, WrittenPath};
 use crate::authority::grant::value::Grant;
+#[cfg(test)]
+use crate::data::datum::Datum;
+#[cfg(test)]
+use crate::data::{FOValue, json};
 use crate::environ::EnvVars;
+#[cfg(test)]
+use crate::fact::{DecodeFailure, JsonInputFailure};
+#[cfg(test)]
+use std::fmt::Debug;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Unix process-control fixtures bypass bundled tools, which musl cannot serve before `main`.
 pub const SLEEP: &str = if cfg!(unix) { "/bin/sleep" } else { "sleep" };
 
-/// A ceiling no prompt wait nears: a hundred poll slices.  A test that only
-/// asks a wait to end bounds it here, so a loaded runner cannot flake it.
+/// Timeout for tests that expect a wait to be interrupted.
 pub const NEVER_RETURNS: Duration = crate::process::POLL_SLICE.saturating_mul(100);
 
 /// The first `Some` that `probe` answers within `within`, polled every 10ms;
@@ -44,28 +52,47 @@ pub fn site() -> crate::source::CallSite {
 
 /// Dynamic environment encoded without handler frames.
 #[cfg(test)]
-pub(crate) fn dynamic_env_datum<H>(
-    dynamic_env: &crate::shell::runtime::DynamicEnv<H>,
-) -> crate::data::FOValue {
-    crate::data::datum::Datum::encode(dynamic_env.with_handlers(()))
+pub(crate) fn dynamic_env_datum<H>(dynamic_env: &crate::shell::runtime::DynamicEnv<H>) -> FOValue {
+    dynamic_env.with_handlers(()).encode()
 }
 
-/// `record` with its field `key` replaced.
 #[cfg(test)]
-pub(crate) fn with_field(
-    mut record: crate::data::FOValue,
-    key: &str,
-    value: crate::data::FOValue,
-) -> crate::data::FOValue {
-    let crate::data::FOValue::Map { entries } = &mut record else {
-        panic!("a record")
+pub(crate) fn with_field(mut record: FOValue, key: &str, value: FOValue) -> FOValue {
+    let FOValue::Map { entries } = &mut record else {
+        panic!("expected a record containing {key:?}")
     };
-    entries.iter_mut().find(|(name, _)| name == key).unwrap().1 = value;
+    entries
+        .iter_mut()
+        .find(|(name, _)| name == key)
+        .unwrap_or_else(|| panic!("missing fixture field {key:?}"))
+        .1 = value;
     record
 }
 
-/// Core's Σ alone, no host dressing: what a checker with no live shell types
-/// against.
+#[cfg(test)]
+pub(crate) fn round_trip<T: Datum + Clone + PartialEq + Debug>(value: &T) -> T {
+    let datum = value.clone().encode();
+    assert_eq!(T::decode(&datum).as_ref(), Ok(value));
+    let decoded =
+        json::from_datum_slice(&json::to_datum_vec(datum)).expect("valid transport datum");
+    assert_eq!(&decoded, value);
+    decoded
+}
+
+#[cfg(test)]
+pub(crate) fn decode_error<T: Datum + Debug>(value: &FOValue) -> DecodeFailure {
+    T::decode(value).unwrap_err()
+}
+
+#[cfg(test)]
+pub(crate) fn json_refusal<T: Datum + Debug>(bytes: &[u8]) -> DecodeFailure {
+    match json::from_datum_slice::<T>(bytes).unwrap_err() {
+        JsonInputFailure::Decode(error) => error,
+        JsonInputFailure::Syntax(error) => panic!("expected a decode refusal, got {error:?}"),
+    }
+}
+
+/// Core's schemes without host additions.
 pub fn core_schemes() -> crate::typecheck::SessionSchemes {
     crate::typecheck::SessionSchemes::new(crate::HostSurface::default().manifest())
 }
@@ -104,9 +131,7 @@ pub fn rc_source(overrides: &[(&str, &str)]) -> String {
     format!("return [\n{fields}\n]")
 }
 
-/// A layer resolved from `grant`, a bare name found on the host's `PATH`: the
-/// helper a test authors a layer through.  A path the grant names need not
-/// exist, for the walk ends its steps where the disk does.
+/// Resolve a grant, including paths that do not yet exist.
 ///
 /// # Panics
 /// If a spelling cannot be resolved.
@@ -132,9 +157,12 @@ pub fn decoded(
     )
 }
 
-/// A test path written with the `absolute` base.
-pub fn absolute(path: impl Into<String>) -> WrittenPath {
-    PathBase::Absolute.path(path)
+/// An `absolute` grant path, preserving the payload for classification by the resolver.
+///
+/// # Panics
+/// If the spelling is not UTF-8.
+pub fn absolute(path: impl AsRef<Path>) -> WrittenPath {
+    PathBase::Absolute.path(crate::path::utf8(path.as_ref()).expect("a test path is UTF-8"))
 }
 
 /// The stack of `layers` over the ambient root.
@@ -148,32 +176,26 @@ pub fn stack(
     stack
 }
 
-/// The object at the absolute `path`, held as the walk holds it: what a
-/// program is made of.
+/// Walk an absolute path and retain its handle.
 ///
 /// # Panics
-/// If `path` is not absolute or names nothing the walk reaches.
-pub fn located(path: impl AsRef<std::path::Path>) -> crate::path::Located {
+/// If `path` is not absolute or its walk fails.
+pub fn located(path: impl AsRef<Path>) -> crate::path::Located {
     let spelled =
         crate::path::LexicalPath::absolute(path.as_ref()).expect("a test names an absolute path");
-    crate::path::walk(&spelled, crate::path::LeafMode::Follow).expect("a test names a file")
+    crate::path::walk(&spelled, crate::path::LeafMode::Follow).expect("a test path walks")
 }
 
-/// Empty files and directories laid on disk, for a test to judge programs at.
-///
-/// A program is the object a walk holds, and no walk holds a path that is
-/// nowhere.  A name is spelled `/`-rooted, as a grant writes it.
+/// A fixture directory addressed by slash-separated names.
 #[derive(Debug)]
 pub struct Tree(std::path::PathBuf);
 
 impl Tree {
-    /// Lays `names` under `dir`, a directory the caller owns (a tempdir): each
-    /// a directory when it ends in `/` and an empty file otherwise, its parents
-    /// made.  A name the volume folds onto another is the same object.
+    /// Create empty files and their parents under `dir`. A trailing `/` names a directory.
     ///
     /// # Panics
     /// If `dir` is missing or a name cannot be laid.
-    pub fn lay(dir: &std::path::Path, names: impl IntoIterator<Item: AsRef<str>>) -> Self {
+    pub fn lay(dir: &Path, names: impl IntoIterator<Item: AsRef<str>>) -> Self {
         let tree = Self(real(dir).as_path().to_path_buf());
         for name in names {
             let name = name.as_ref();
@@ -191,9 +213,7 @@ impl Tree {
         tree
     }
 
-    /// A tree nobody laid: its root is a name under the temp dir that nothing
-    /// occupies, so a walk of a name below it goes as far as the temp dir and
-    /// is lexical beyond.  For tests that judge names no disk need hold.
+    /// A synthetic tree beneath a nonexistent name in the temp directory.
     ///
     /// # Panics
     /// If the temp dir is not an existing, absolute path.
@@ -202,7 +222,7 @@ impl Tree {
     }
 
     /// The real path of the tree's root.
-    pub fn root(&self) -> &std::path::Path {
+    pub fn root(&self) -> &Path {
         &self.0
     }
 
@@ -223,31 +243,21 @@ impl Tree {
     }
 }
 
-/// The position of the existing, absolute `path`: where its walk ends.
+/// The resolved position of an existing object.
 ///
 /// # Panics
 /// If `path` is not absolute or names nothing the walk reaches.
-pub fn real(path: impl AsRef<std::path::Path>) -> crate::path::RealPath {
+pub fn real(path: impl AsRef<Path>) -> crate::path::RealPath {
     let spelled =
         crate::path::LexicalPath::absolute(path.as_ref()).expect("a test names an absolute path");
     crate::path::RealPath::of(&spelled).expect("a test names what exists")
 }
 
-/// The position where the walk of the absolute `path` ends, as far as the
-/// disk goes and the rest lexical: a place that need not exist.
+/// Walk an absolute path, retaining a lexical suffix for components that do not exist.
 ///
 /// # Panics
 /// If `path` is not absolute or its walk fails.
-pub fn place(path: impl AsRef<std::path::Path>) -> crate::path::RealPath {
-    trace(path).real().clone()
-}
-
-/// The walk of the absolute `path`, leniently: the transcript an access to it
-/// would be judged by.
-///
-/// # Panics
-/// If `path` is not absolute or its walk fails.
-pub fn trace(path: impl AsRef<std::path::Path>) -> crate::path::Trace {
+pub fn trace(path: impl AsRef<Path>) -> crate::path::Trace {
     let spelled =
         crate::path::LexicalPath::absolute(path.as_ref()).expect("a test names an absolute path");
     crate::path::walk_lenient(&spelled, crate::path::LeafMode::Follow).expect("a test path walks")
@@ -261,8 +271,7 @@ pub fn process_cwd() -> crate::path::CwdPath {
     crate::host::cwd().expect("the test process has a working directory")
 }
 
-/// A shell over core's own surface alone at [`process_cwd`]: no env vars, no
-/// prelude.  The scaffold unit tests start from.
+/// A shell at [`process_cwd`] without environment overrides or the prelude.
 pub fn core_shell() -> crate::Shell {
     crate::Shell::fresh(core_runtime().into(), process_cwd(), true)
 }
@@ -281,23 +290,7 @@ pub fn fresh_shell() -> crate::Shell {
     .expect("a test host resolves its baseline")
 }
 
-/// The record `value` is, with `key` replaced.
-///
-/// # Panics
-/// If `value` is not a record.
-pub fn replacing(
-    value: &crate::data::FOValue,
-    key: &str,
-    new: crate::data::FOValue,
-) -> crate::data::FOValue {
-    use crate::data::datum::Datum as _;
-    let mut fields = std::collections::BTreeMap::<String, crate::data::FOValue>::decode(value)
-        .expect("a record");
-    fields.insert(key.into(), new);
-    fields.encode()
-}
-
-/// Core's own surface as a runtime: what [`core_shell`] is a root over.
+/// A runtime without host additions.
 ///
 /// # Panics
 /// If the host's baseline does not resolve, which no test can run without.

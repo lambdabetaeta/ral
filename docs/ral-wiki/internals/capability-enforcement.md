@@ -1,5 +1,5 @@
 ---
-verified_at_commit: e7f8f874
+verified_at_commit: 3c7f7ba7b
 verified_at_date: 2026-12-19
 anchors: [check_exec, check_exec_name, check_flag, Admitted, GrantStack, Grant, Baseline, region, rules, SandboxProjection, KernelRules, Confinement::of]
 ---
@@ -26,7 +26,7 @@ The mechanisms are [[internals/path-judgment|path-judgment]], [[internals/exec-j
 Authored exec keys are not closed under intersection: a bare key means whatever file the receiving environment's `PATH` finds. `Grant::resolve` produces a layer there; the stack meets the resulting evidence ([[design/capability-freeze|capability-freeze]]).
 
 - `rules` meets every layer's exec table for each question.
-- `region` folds every layer's tables for one operation into a `Table<FsAllow, FsDeny>` and meets those. A read takes each layer's read and write allowances (writing reads) and its run places, then joins the system reads `Baseline` supplies.
+- `region` folds every layer's tables for one operation into a `Table<FsAllow, GrantPath<Excluded>>` and meets those. A read takes each layer's read and write allowances (writing reads) and its run places, then joins the system reads `Baseline` supplies.
 
 Both are a `Table`, whose meet is the pointwise law `⟦a ∧ b⟧ = ⟦a⟧ ∧ ⟦b⟧` ([[design/authority-tables|authority-tables]]).
 

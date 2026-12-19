@@ -137,8 +137,7 @@ pub enum ConnectionOperation {
 }
 label!(ConnectionOperation);
 
-/// One read of session state: the payload of `Frame::Probe`, and the probe a
-/// probe fault names.
+/// A session-state query carried by `Frame::Probe` and named in probe faults.
 ///
 /// A path is the engine's own spelling, read against its cwd with no sigil
 /// expansion.

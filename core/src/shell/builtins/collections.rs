@@ -10,9 +10,7 @@ use crate::shell::runtime::{Break, Mooring, Settled, Shell, Value, View};
 /// `range` pays one poll per chunk: a poll would dominate a single push.
 const INTERRUPT_POLL_CHUNK: usize = 1024;
 
-/// Ceiling on `range`'s pre-sized `Vec` — a huge span must not ask
-/// `with_capacity` for terabytes, which aborts the process rather than
-/// erroring.  Past it the vector just grows.
+/// Bound initial allocation for a `range` interrupted before it fills.
 const RANGE_INITIAL_CAP: usize = 1 << 16;
 
 /// `nth i xs`: the position read, at a position computed at run time.
@@ -196,7 +194,7 @@ mod tests {
                 panic!("invalid range operand")
             };
             assert!(
-                matches!(error.reason, Reason::Invalid(f) if f.located.path == [crate::fact::Projection::Index(index.into())] && matches!(&f.located.cause, InvalidCause::Decode(DecodeCause::Shape { .. })))
+                matches!(error.reason, Reason::Invalid(f) if f.detail.path == [crate::fact::Projection::Index(index.into())] && matches!(&f.detail.cause, InvalidCause::Decode(DecodeCause::Shape { .. })))
             );
         }
     }

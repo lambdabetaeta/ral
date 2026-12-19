@@ -83,9 +83,8 @@ pub(crate) fn discover_git_dir(
     })
 }
 
-/// The shared repository directory of the git directory `git_dir`: the one
-/// its `commondir` names where it is a linked worktree's, else itself.  What
-/// `info/exclude` lives in, not `.git/worktrees/<name>`.
+/// The shared repository directory holding `info/exclude`: the target of a
+/// linked worktree's `commondir`, or `git_dir` itself.
 pub(crate) fn common_dir(
     git_dir: &Path,
     mut read: impl FnMut(&LexicalPath) -> io::Result<String>,
@@ -176,12 +175,9 @@ fn against(dir: &Path, path: &str) -> Option<PathBuf> {
     )
 }
 
-/// Two spellings of one place: both walked, and the positions their
-/// transcripts reached compared, firmlink twins as one.  Not their
-/// identities: a transcript's is read once, and a held handle does not keep
-/// it the object's alone (an unmount revokes a macOS event-only descriptor
-/// and a remount may reuse the id; a FAT id is a directory slot).  Two absent
-/// names are not the same file.
+/// Walks both spellings and compares their positions, equating firmlink twins.
+/// Object IDs can be reused even while a descriptor is held (e.g. after a
+/// macOS unmount). Both walks must reach an existing entry.
 fn same_path(a: &Path, b: &Path) -> bool {
     let reached = |p: &Path| {
         let located = walk(&LexicalPath::absolute(p)?, LeafMode::Follow).ok()?;
@@ -200,11 +196,8 @@ fn core_worktree(
     core_worktree_of(&read_at(read, config).ok()?)
 }
 
-/// `core.worktree` from the text of a git config file.
-///
-/// A deliberately narrow reader — one key, in the one section that may hold it,
-/// with comments dropped — since the value is only ever compared against a path
-/// already in hand.  Whatever it cannot read is no claim, and no claim refuses.
+/// Reads `worktree` in `[core]`, ignoring comments. A missing or unreadable
+/// value does not claim the working tree.
 fn core_worktree_of(text: &str) -> Option<String> {
     let mut in_core = false;
     for line in text.lines() {

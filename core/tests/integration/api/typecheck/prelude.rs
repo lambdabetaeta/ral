@@ -1,10 +1,7 @@
 //! Regression test for the prelude bake.
 //!
-//! The prelude elaborates to unchecked phrases, one per top-level statement;
-//! `bake_prelude` checks them in order and returns a [`ral_core::ir::Toplevel`],
-//! each `Phrase::Define` carrying its settled schemes. This test pins that
-//! they reach every top-level `let`, and that interior checker-built nodes
-//! (`Capture`) land on the baked tree.
+//! The baked prelude carries closed schemes for top-level bindings and
+//! checker-inserted captures inside phrases.
 
 use ral_core::ir::{CompKind, Phrase, Toplevel};
 use ral_core::ty::Scheme;
@@ -51,9 +48,7 @@ fn bake_returns_top_level_let_bindings() {
     );
 }
 
-/// A prelude binding sharing a native's name seeds and shadows, so the
-/// checker and the env-first runtime agree.  A synthetic fixture stands in —
-/// the real prelude names nothing that collides.
+/// A prelude binding shadows a same-named native during checking and evaluation.
 #[test]
 fn a_prelude_binding_colliding_with_a_native_survives_the_harvest() {
     let ast =
@@ -70,13 +65,7 @@ fn a_prelude_binding_colliding_with_a_native_survives_the_harvest() {
     );
 }
 
-/// The bake parses, elaborates and typechecks: inference constructs the IR,
-/// then freeze snapshots sites and settles schemes. The embedded blob carries
-/// checked interior nodes, not just each phrase's own root.  The
-/// elaborator never emits a `Capture` node, so one below a phrase's root is
-/// proof the checked pass descended and inserted it — were the bake to embed
-/// the bare elaborated toplevel, none would exist anywhere in the tree.  A
-/// focused fixture binds an external's bytes as an argument.
+/// Check for a checker-inserted `Capture` inside a baked phrase.
 #[test]
 fn bake_inserts_an_interior_capture() {
     let ast = ral_core::syntax::parser::parse("let count = { |p| int !{wc -l < $p} }")
@@ -146,7 +135,7 @@ fn prelude_schemes_carry_their_grades() {
         shown("each-line"),
         "∀α ν ξ. {String → Command[ν] α} → Command[ξ] Unit"
     );
-    // `par` replays its callback's output rather than capturing it.
+    // `par` can replay output from a command callback.
     assert_eq!(
         shown("par"),
         "∀α β. {α → Returns β} → [α] → Integer → Returns [β]"

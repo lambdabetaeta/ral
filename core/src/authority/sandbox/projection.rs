@@ -1,30 +1,17 @@
-//! The sandbox's view of authority: the meet-folded residue of a
-//! [`GrantStack`] that the OS backends render.
-//!
-//! [`SandboxProjection::of`] folds a stack once, at spawn, because that is
-//! when the OS profile is written.  The in-process guard (`crate::authority::guard`)
-//! folds the same per-dimension tables afresh on every check: the fs
-//! [`region`] per op, the read one carrying the [`Baseline`] and the run places,
-//! and for exec the stack's [`rules`], which [`GrantStack::admit`] judges by.
-//! So guard and profile cannot disagree about what the stack permits; all
-//! that separates them is when the fold runs.  `detach` gates a verb rather
-//! than an OS rule, so it reaches no projection.
-//!
-//! Support, what a launch needs beyond the policy to start a program
-//! (carriers, the Linux linker), is joined into both tables here, as allows
-//! that yield to every exclusion, so that no backend knows support as such.
+//! At spawn, fold the same filesystem and exec tables the guard judges.
+//! Launch support joins as allowances subject to all exclusions.
 
 #[cfg(unix)]
 use crate::authority::policy::Extent;
 use crate::authority::policy::{
-    Admitted, Baseline, ExecRules, FsAllow, FsDeny, FsOp, FsRules, Gpu, GrantStack, Join,
+    Admitted, Baseline, ExecRules, FsAllow, FsOp, FsRules, Gpu, GrantPath, GrantStack, Join,
     KernelRules, Net, region, rules,
 };
 #[cfg(unix)]
-use crate::authority::policy::{GrantPath, Subject, Withheld};
+use crate::authority::policy::{Subject, Withheld};
 #[cfg(unix)]
 use crate::fact::ProjectionFailure;
-use crate::path::RealPath;
+use crate::path::{Excluded, RealPath};
 #[cfg(unix)]
 use crate::path::{Object, Rendered, pinned_dirs, render_excluded, render_objects};
 use std::collections::BTreeSet;
@@ -33,25 +20,19 @@ use std::collections::BTreeSet;
 ///
 /// Allowances and exclusions stay as the guard judges them, up to rendering:
 /// an exclusion with the objects its walk held.  `A` names an allowance and
-/// `X` an exclusion: [`FsAllow`] and [`FsDeny`] as folded, `Object` and
+/// `X` an exclusion: [`FsAllow`] and `GrantPath<Excluded>` as folded, `Object` and
 /// `Rendered` as rendered.  `P` holds the pins: `()` until rendered, so a
 /// folded projection cannot carry any.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FsLists<A = FsAllow, X = FsDeny, P = ()> {
+pub struct FsLists<A = FsAllow, X = GrantPath<Excluded>, P = ()> {
     /// The live read region: authored reads and writes, the run places, the
     /// live support and the [`Baseline`].
     pub(crate) read: Vec<A>,
     /// The live write prefixes.  Only prefixes: a place is never written.
     pub(crate) write: Vec<A>,
     pub(crate) deny: Vec<X>,
-    /// The ancestor closure of every *rendered* `deny` entry that lies within
-    /// some *rendered* write name.  Both Unix backends pin each against rename
-    /// and removal (Seatbelt refuses its unlink; Linux binds it onto itself),
-    /// or a confined child relocates the ancestor directory itself
-    /// (`mv /repo/.ssh /repo/x`, or `mv /repo /scratch/r` when the write
-    /// prefix root is the ancestor) and the denied bytes resurface at a name
-    /// no deny rule covers.  Derived after rendering, so both a deny's surface
-    /// chain and its resolved chain are pinned.
+    /// Unix pins rendered exclusion ancestors within rendered write prefixes,
+    /// including both surface and resolved chains, against rename and removal.
     pub(crate) pinned_dirs: P,
     /// The positions among `read` the [`Baseline`] supplies, which a host may
     /// keep from this user: Linux, opening what it shows, drops one it cannot.
@@ -80,7 +61,10 @@ impl FsLists {
     /// The read table's verdict on `s`: what the kernel reads, live
     /// support and the floor among it.  Dropping a dead allowance changes no
     /// verdict, since one supports only what an exclusion already holds.
-    pub(crate) fn read_withheld(&self, s: crate::path::Subject<'_>) -> Option<Withheld<FsDeny>> {
+    pub(crate) fn read_withheld(
+        &self,
+        s: crate::path::Subject<'_>,
+    ) -> Option<Withheld<GrantPath<Excluded>>> {
         FsRules::new(self.read.iter().cloned(), self.deny.iter().cloned()).withheld(s)
     }
 }
@@ -93,7 +77,7 @@ impl FsLists {
 /// the other extreme: fs was attenuated to nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-util"), derive(Default))]
-pub enum FsProjection<A = FsAllow, X = FsDeny, P = ()> {
+pub enum FsProjection<A = FsAllow, X = GrantPath<Excluded>, P = ()> {
     #[cfg_attr(any(test, feature = "test-util"), default)]
     Unrestricted,
     Restricted(FsLists<A, X, P>),
@@ -135,7 +119,7 @@ pub(crate) enum ExecProjection {
 /// in the launching process. Unlike a [`Grant<Resolved>`](crate::authority::policy::Grant<crate::authority::policy::Resolved>),
 /// no further composition can widen it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SandboxProjection<A = FsAllow, X = FsDeny, P = ()> {
+pub struct SandboxProjection<A = FsAllow, X = GrantPath<Excluded>, P = ()> {
     pub fs: FsProjection<A, X, P>,
     /// The stack's network veto; `None` is online.
     pub net: Option<Net>,
@@ -167,23 +151,8 @@ impl<A, X, P> Default for SandboxProjection<A, X, P> {
 }
 
 impl SandboxProjection {
-    /// Every fs name in the projection as the names the kernel may present it
-    /// by, ordering and deduping each set once on the way and deriving
-    /// `pinned_dirs` from the result.  After this call no rule a backend
-    /// emits can name a spelling the kernel will not present.
-    ///
-    /// The completeness guarantee is structural: the input is destructured
-    /// exhaustively, the output constructed exhaustively, and the only way to
-    /// obtain a [`Rendered`] is to render.  An allowance renders as its frozen
-    /// real path, never re-resolved ([`render_objects`]); an exclusion
-    /// renders as the real paths its walk held, its name's and its link's
-    /// target's ([`render_excluded`]).  Exec rules pass through as real
-    /// paths, for their backend to render with
-    /// [`render_real`](crate::path::render_real).
-    ///
-    /// Pins are derived here rather than carried because they are a function
-    /// of the deny and write positions: the ancestors of what a deny holds,
-    /// within a write prefix ([`pinned_dirs`]).
+    /// Render resolved filesystem positions and derive pins from the rendered
+    /// exclusion and write paths. Exec paths stay resolved for the backend.
     ///
     /// # Errors
     ///
@@ -203,7 +172,7 @@ impl SandboxProjection {
                 tolerated,
             }) => {
                 let positions: Vec<_> = (deny.iter())
-                    .flat_map(|deny| deny.grant().real.positions())
+                    .flat_map(|deny| deny.real.positions())
                     .collect();
                 let prefixes: Vec<_> = (write.iter())
                     .map(|scope| {
@@ -256,8 +225,7 @@ impl SandboxProjection {
         baseline: &Baseline,
         admitted: Option<&Admitted>,
     ) -> Option<Self> {
-        // Zipped because the two regions are `Some` on the same condition,
-        // some layer held an `fs` opinion, so there is no mixed case to weigh.
+        // Both regions are present exactly when a layer supplies an fs axis.
         let regions = region(grants, FsOp::Read, baseline)
             .zip(region(grants, FsOp::Write, baseline))
             .filter(|_| !grants.fs_is_top());
@@ -369,7 +337,7 @@ fn live_support(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod rendered_tests {
     use super::*;
-    use crate::path::{Excluded, GrantSpelling, Trace, utf8};
+    use crate::path::{GrantSpelling, Trace, utf8};
 
     fn prefix(path: &str) -> FsAllow {
         FsAllow::Prefix(
@@ -377,11 +345,8 @@ mod rendered_tests {
         )
     }
 
-    fn excluding(path: &str) -> FsDeny {
-        FsDeny(
-            GrantPath::<Excluded>::walk(GrantSpelling::from_surface(path))
-                .expect("an exclusion walks"),
-        )
+    fn excluding(path: &str) -> GrantPath<Excluded> {
+        GrantPath::<Excluded>::walk(GrantSpelling::from_surface(path)).expect("an exclusion walks")
     }
 
     fn projection(write: &[&str], deny: &[&str]) -> SandboxProjection {
@@ -464,10 +429,11 @@ mod rendered_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::{ExecProjection, FsProjection};
-    use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
     use crate::authority::policy::{Baseline, Gpu};
-    use crate::path::{GrantSpelling, utf8};
+    #[cfg(target_os = "linux")]
+    use crate::path::GrantSpelling;
+    use crate::path::utf8;
     use crate::test_access::fs_read_paths;
     use crate::test_helper::{absolute, layer, stack};
 
@@ -512,7 +478,7 @@ mod tests {
     fn the_read_lists_judge_as_the_read_table() {
         let tmp = tempfile::tempdir().unwrap();
         let tree = crate::test_helper::Tree::lay(tmp.path(), &["/w/a/f", "/w/secret/f", "/x/f"]);
-        let at = |p: &str| absolute(tree.at(p));
+        let at = |p: &str| absolute(tree.path(p));
         let grants = stack([layer(Grant {
             fs: Some(FsTable {
                 read: vec![at("/w"), at("/w/secret/f")],
@@ -550,12 +516,11 @@ mod tests {
                 crate::authority::policy::GrantPath::<crate::path::Trace>::walk(at(p)).unwrap(),
             )
         };
-        let place = |p: &str| WrittenPath::from(&at(p));
         let baseline: Baseline = [walked("/sys"), walked("/etc")].into_iter().collect();
         let grants = stack([layer(Grant {
             fs: Some(FsTable {
-                read: vec![place("/w")],
-                deny: vec![place("/etc")],
+                read: vec![absolute(tree.path("/w"))],
+                deny: vec![absolute(tree.path("/etc"))],
                 ..FsTable::default()
             }),
             ..Grant::default()
@@ -602,9 +567,7 @@ mod tests {
             return;
         };
         let only_script = ExecTable {
-            allow: vec![Target::File(WrittenPath::from(
-                &GrantSpelling::from_path(script.as_path()).expect("a Unicode path"),
-            ))],
+            allow: vec![Target::File(absolute(script.as_path()))],
             ..ExecTable::default()
         };
         for exec in [None, Some(only_script)] {
@@ -641,7 +604,7 @@ mod tests {
         );
         assert!(super::live_support(None, None, Some(&admitted)).contains(&interpreter));
         for by_exec in [true, false] {
-            let written = WrittenPath::from(&GrantSpelling::from_path(script.as_path()).unwrap());
+            let written = absolute(script.as_path());
             let caps = if by_exec {
                 Grant {
                     exec: Some(ExecTable {

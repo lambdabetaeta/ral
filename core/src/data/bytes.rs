@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 /// An immutable byte string, shared on clone.
 ///
-/// `Arc<Vec<u8>>`, not `Arc<[u8]>`: an owned buffer moves in without a copy,
-/// and, while the count is one, back out.
+/// Takes an owned buffer without copying and returns it without copying when
+/// unshared.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Bytes(Arc<Vec<u8>>);
 

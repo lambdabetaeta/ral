@@ -1,12 +1,5 @@
-//! A builtin application is not a fact.  The pure fragment performs no
-//! effect, and a builtin that reaches the world does so through an operation (a
-//! redirect, `atomic_write`, `spawn_child`) which observes it there, typed as
-//! the effect it is; its body runs in a frame that stamps nothing and tees
-//! nothing ([`BuiltinEntry::framed`]).  The fan-out is `shell::runtime::audit::fan_out`.
-//!
-//! `within`, `grant`, `guard`, `try`, and `audit` are collection boundaries,
-//! not observations.  Only `audit` collects: `evaluator::machine` opens a
-//! trail scope (`Audit::open` / `Audit::close`) around its body.
+//! Builtin call frames locate failures. Effect operations in the body report
+//! their own observations.
 
 use crate::builtin::BuiltinEntry;
 use crate::shell::runtime::{Mooring, Settled, Shell, Value};

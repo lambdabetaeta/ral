@@ -512,7 +512,7 @@ mod tests {
         }
     }
 
-    /// The one error of a refused unit, as its span and reason.
+    /// Assert a single error and return its span and reason.
     fn blame(generator: Generator) -> (Option<Span>, Option<Reason>) {
         let mut errors = refused(generator).1;
         assert_eq!(errors.len(), 1, "{errors:?}");

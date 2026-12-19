@@ -228,8 +228,7 @@ impl Generator {
         }
     }
 
-    /// The field `label` of `instance`: read, not met, so projecting stamps
-    /// no span on the instance.
+    /// Project `label` while preserving the instance's span.
     fn field_of(&self, instance: TyId, label: &str) -> TyId {
         let (field, _) = (self.u.record_field_at(instance, instance, label))
             .expect("a total table's instance has a field for each key it types");
@@ -1403,7 +1402,7 @@ mod tests {
         );
     }
 
-    /// The one error of `errors`, worded by `vocabulary` at `written`.
+    /// Assert a single error worded by `vocabulary` at `written`.
     fn worded_by_at(
         source: &str,
         errors: &[crate::TypeError],

@@ -1,21 +1,16 @@
-//! A spawned child, and the one way from it to the reaper.
+//! Spawned children and reaper registration.
 
 use super::outcome::WaitOutcome;
 use super::reaper::{Watch, watch};
 use crate::process::site::Silent;
 use crate::site::site;
 
-// ── Child handle ───────────────────────────────────────────────────────────
-//
-// Bare `Child::wait` / `try_wait` omit `WUNTRACED`: a SIGSTOP'd child reads as
-// "still running" and `wait` blocks forever.  `clippy.toml` disallows the raw
-// pair outside `ChildHandle`; the few exceptions are typed sites.
+// `Child::wait` and `try_wait` omit `WUNTRACED`, so they cannot report a stop.
 
 /// A spawned child.
 ///
-/// [`Self::into_watch`] is the way to the reaper, which owns the wait on
-/// both platforms; [`Self::reap`] is the blocking wait after a confirmed
-/// kill.
+/// Use [`Self::into_watch`] to register it with the reaper or [`Self::reap`]
+/// to wait after a confirmed kill.
 pub struct ChildHandle {
     repr: ChildRepr,
     /// What a Linux supervisor will say of its program's end.
@@ -130,8 +125,7 @@ impl ChildHandle {
         }
     }
 
-    /// Blocking reap after a confirmed SIGKILL, which terminates even a stopped
-    /// process — so the one raw `Child::wait` inside `ChildHandle` lives here.
+    /// Block until a killed child is reaped. SIGKILL also terminates a stopped child.
     ///
     /// # Errors
     /// Returns `Err` if the wait fails.
@@ -143,10 +137,8 @@ impl ChildHandle {
         }
     }
 
-    /// The one way from a spawned child to a [`Watch`]: consumes the
-    /// handle, so no later `wait` on this pid is writable behind the
-    /// reaper's back.  The stdio ends must already be taken.  On Linux the
-    /// outcome every subscriber sees is the supervisor's word on its program.
+    /// Transfer wait ownership to a [`Watch`]. Take the stdio ends first.
+    /// For a supervised Linux launch the outcome describes the payload.
     pub(crate) fn into_watch<E: Send + 'static>(
         self,
         tx: std::sync::mpsc::Sender<E>,

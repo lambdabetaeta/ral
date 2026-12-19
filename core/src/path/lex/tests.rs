@@ -1220,8 +1220,7 @@ fn a_subpath_joins_component_by_component() {
     }
 }
 
-/// Off Windows a backslash and a colon are filename bytes: `C:\x` is one
-/// component, and every root is the one root, so nothing is refused.
+/// POSIX joins a rooted suffix beneath the base and treats `C:\x` as one name.
 #[test]
 fn posix_rules_take_backslash_and_colon_as_bytes() {
     for (sub, want) in [
@@ -1264,9 +1263,7 @@ fn windows_rules_refuse_a_drive_at_any_position() {
     }
 }
 
-/// Under Windows rules a head of two separators names a share or a
-/// namespace, well formed or not, and is refused rather than flattened
-/// into components under the base.
+/// Windows joins reject doubled-separator heads, including malformed ones.
 #[test]
 fn windows_rules_refuse_a_share_or_namespace_head() {
     for sub in [

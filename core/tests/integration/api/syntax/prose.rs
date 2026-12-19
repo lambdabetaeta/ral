@@ -1,24 +1,8 @@
 //! Lexer / parser fuzz tests focused on diagnostic prose quality.
 //!
-//! There are two jobs here.  First, neither the lexer nor the parser may
-//! panic on any input — we throw both grammar-shaped noise and pure random
-//! bytes at `parse()` and require an `Ok` or an `Err`, never an unwind.
-//!
-//! Second — and this is the bar the user actually cares about — every
-//! rejection must read as English to a first-year undergraduate:
-//!
-//! - No Rust `Debug` dumps (variant names, struct headers, panic strings)
-//!   in the user-facing message.
-//! - No internal compiler vocabulary the reader hasn't been introduced to
-//!   ("deref", "IDENT" as an abbreviation, debug-only enum prefixes).
-//! - Every error carries a real source span (recovered to line/col at
-//!   render time by the ariadne layer).
-//! - The rendered ariadne report stays jargon-free under the same scan
-//!   (this is what the human actually sees on stderr).
-//!
-//! The catalogue of diagnostics — one program per message, each pinning an
-//! English fragment — is the `tests/reject/parse-*.ral` corpus, which
-//! `ral/tests/integration/corpus.rs` runs under the same jargon scan.
+//! Parsing must return without panicking. Errors must carry source spans,
+//! and both their messages and rendered reports must avoid compiler jargon
+//! and Rust `Debug` dumps. See `tests/reject/parse-*.ral` for pinned wording.
 
 use ral_core::source::{Source, SourceFile, SourceOrigin};
 use ral_core::syntax::parser::ParseError;
@@ -28,17 +12,8 @@ use ral_core::syntax::parser::parse;
 
 /// Internal vocabulary the user-facing message must not contain.
 ///
-/// The first group is Rust-internal noise: anything that suggests the
-/// renderer accidentally serialised a `Debug` dump rather than a message
-/// we wrote on purpose.  The second group is *language*-internal: terms
-/// the implementation uses to talk about itself that a first-year would
-/// not have met.
-///
-/// These are matched as plain substrings — no regex — so each entry must
-/// be specific enough that it doesn't false-positive on a sentence a
-/// user-facing message might legitimately use.  "atom" is jargon for a
-/// beginner; a message names the shapes instead ("an operand on each
-/// side").
+/// These are plain substrings; each must be specific enough to avoid
+/// matching ordinary diagnostic prose.
 const JARGON_FRAGMENTS: &[&str] = &[
     // Rust-internal: structural give-aways of an unintended Debug print.
     "ParseError {",
@@ -63,9 +38,7 @@ const JARGON_FRAGMENTS: &[&str] = &[
     "an IDENT",
 ];
 
-/// Heuristic: a message that *only* renders a Rust enum debug.  Catches
-/// regressions where someone wires `format!("{:?}", err)` instead of
-/// `err.to_string()`.
+/// Heuristic for a message consisting of a Rust enum debug dump.
 fn looks_like_debug_dump(msg: &str) -> bool {
     // The Debug impls in this crate print as `Variant(...)` with the
     // variant name CamelCased — distinctive enough that we can flag
@@ -153,9 +126,7 @@ fn must_not_panic_and_be_friendly(tag: &str, src: &str) {
 
 // ── Deterministic PRNG ────────────────────────────────────────────────────
 //
-// We avoid pulling in `proptest` / `rand` for this suite — splitmix64 is
-// short, drop-in, and deterministic.  Seeds are derived from the
-// iteration index so a failing case reproduces with no extra ceremony.
+// Seeds derived from the iteration index reproduce failing cases.
 
 struct SplitMix64(u64);
 
@@ -219,10 +190,7 @@ fn random_chars_never_panics_and_messages_are_friendly() {
     }
 }
 
-/// 4096 inputs drawn from a small alphabet of *language tokens* —
-/// keywords, operators, brackets, escape sequences.  This biases the
-/// fuzzer toward inputs that get past the first few characters of the
-/// lexer rather than spending most iterations on pure character noise.
+/// 4096 token-shaped inputs, biased toward reaching the parser.
 #[test]
 fn random_token_soup_never_panics_and_messages_are_friendly() {
     // Each entry is a snippet the lexer can chew on.  Mixing structural
@@ -384,12 +352,7 @@ fn pathological_structural_inputs() {
     }
 }
 
-/// A nested form inside a double-quoted string (`$[…]`, `$name[…]`) is
-/// lexed once, by the outer lexer, and its tokens are handed to the
-/// sub-parser as they are.  So a diagnostic raised deep inside one still
-/// underlines the outer file at the right column.  Re-lexing an inner body
-/// from a substring would restart every span at 0 and point every
-/// in-string error at column 1.
+/// Nested forms inside interpolated strings retain outer-source offsets.
 #[test]
 fn nested_stream_error_spans_point_into_the_outer_source() {
     let cases = &[

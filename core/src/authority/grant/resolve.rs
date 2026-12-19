@@ -1,15 +1,13 @@
 //! How a grant's axes become the layer they denote.
 
-use super::freeze::{
-    GrantResolver, Placed, WrittenPath, at_field, at_index, at_payload, grant_error, root_program,
-};
+use super::freeze::{GrantResolver, Placed, WrittenPath, grant_error, root_program};
 use super::paths::Polar;
 use super::value::{ExecTable, FsTable, Grant, Target};
 use crate::authority::policy::{
     ExecAllow, ExecDeny, ExecRules, Extension, Extent, FsLayer, GrantPath, Resolved, Rule, Veto,
 };
 use crate::error::Error;
-use crate::fact::GrantFailure;
+use crate::fact::{GrantFailure, Projection};
 use crate::path::{
     self, Excluded, GrantSpelling, Kind, PathRules, SigilHead, Trace, has_drive, names_a_path_for,
 };
@@ -28,7 +26,11 @@ impl Grant {
         resolver: &GrantResolver,
     ) -> Result<Grant<Resolved>, Error> {
         let within = |axis: &'static str| {
-            move |error| at_field(error, axis).with_context(format!("{err_prefix} {axis}"))
+            move |error: Error| {
+                error
+                    .at(Projection::Field(axis.into()))
+                    .with_context(format!("{err_prefix} {axis}"))
+            }
         };
         self.try_map(
             |exec| exec.rules(resolver).map_err(within("exec")),
@@ -51,17 +53,22 @@ impl Grant {
 
 impl ExecTable {
     fn rules(&self, resolver: &GrantResolver) -> Result<ExecRules, Error> {
-        let allow = targets::<Trace>(&self.allow, resolver).map_err(|e| at_field(e, "allow"))?;
-        let deny = targets::<Excluded>(&self.deny, resolver).map_err(|e| at_field(e, "deny"))?;
+        let allow = targets::<Trace>(&self.allow, resolver)
+            .map_err(|e| e.at(Projection::Field("allow".into())))?;
+        let deny = targets::<Excluded>(&self.deny, resolver)
+            .map_err(|e| e.at(Projection::Field("deny".into())))?;
         Ok(allow.into_iter().chain(deny).collect())
     }
 }
 
 impl FsTable {
     fn layer(&self, resolver: &GrantResolver) -> Result<FsLayer, Error> {
-        let read = paths::<Trace>(&self.read, resolver).map_err(|e| at_field(e, "read"))?;
-        let write = paths::<Trace>(&self.write, resolver).map_err(|e| at_field(e, "write"))?;
-        let deny = paths::<Excluded>(&self.deny, resolver).map_err(|e| at_field(e, "deny"))?;
+        let read = paths::<Trace>(&self.read, resolver)
+            .map_err(|e| e.at(Projection::Field("read".into())))?;
+        let write = paths::<Trace>(&self.write, resolver)
+            .map_err(|e| e.at(Projection::Field("write".into())))?;
+        let deny = paths::<Excluded>(&self.deny, resolver)
+            .map_err(|e| e.at(Projection::Field("deny".into())))?;
         Ok(FsLayer::new(read, write, deny))
     }
 }
@@ -73,7 +80,7 @@ fn paths<W: Polar>(
     (list.iter().enumerate())
         .filter_map(|(index, path)| {
             granted::<W>(path, resolver)
-                .map_err(|e| at_index(e, index))
+                .map_err(|e| e.at(Projection::Index(index.into())))
                 .transpose()
         })
         .collect()
@@ -86,12 +93,16 @@ fn granted<W: Polar>(
     resolver
         .walked::<W>(path)
         .and_then(|placed| placed.map(Placed::grant).transpose())
-        .map_err(|e| at_payload(e, &path.base.tag()))
+        .map_err(|e| e.at(Projection::Payload(path.base.tag().into_owned())))
 }
 
 fn targets<W: Keyed>(list: &[Target], resolver: &GrantResolver) -> Result<Vec<Rule>, Error> {
     let rules = (list.iter().enumerate())
-        .map(|(index, target)| target.rules::<W>(resolver).map_err(|e| at_index(e, index)))
+        .map(|(index, target)| {
+            target
+                .rules::<W>(resolver)
+                .map_err(|e| e.at(Projection::Index(index.into())))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rules.into_iter().flatten().collect())
 }
@@ -101,7 +112,7 @@ impl Target {
         match self {
             Self::Name(name) => bare_name(name)
                 .and_then(|()| name_rules::<W>(name, resolver.var("PATH").as_deref(), cfg!(unix)))
-                .map_err(|e| at_payload(e, "name")),
+                .map_err(|e| e.at(Projection::Payload("name".into()))),
             Self::File(path) => file_rules::<W>(path, resolver),
             Self::Dir(path) => dir_rules::<W>(granted::<W>(path, resolver).map(Vec::from_iter)),
             Self::Select(selector) => dir_rules::<W>(resolver.selector::<W>(*selector)),
@@ -115,12 +126,7 @@ fn bare_name(name: &str) -> Result<(), Error> {
     Err(grant_error(GrantFailure::BareNameRequired(name.into())))
 }
 
-/// Whether `name` reads as a place rather than a command name: empty,
-/// drive-headed, a path by [`names_a_path_for`], a dot directory, or
-/// sigil-headed.  A name is judged under Windows rules on every host, the
-/// stricter reading, so a profile refuses alike everywhere: `a\b` is a bare
-/// filename under Posix rules, but a profile that loaded on Linux must not
-/// fail on Windows.
+/// Use Windows path syntax on every host so bare-name validation is portable.
 fn path_shaped(name: &str) -> bool {
     name.is_empty()
         || has_drive(name)
@@ -143,12 +149,12 @@ fn file_rules<W: Keyed>(path: &WrittenPath, resolver: &GrantResolver) -> Result<
         }
         Ok(vec![W::file(placed.grant()?)?])
     };
-    rules().map_err(|e| at_payload(e, &path.base.tag()))
+    rules().map_err(|e: Error| e.at(Projection::Payload(path.base.tag().into_owned())))
 }
 
 fn dir_rules<W: Keyed>(dirs: Result<Vec<GrantPath<W::Grant>>, Error>) -> Result<Vec<Rule>, Error> {
     dirs.map(|dirs| dirs.into_iter().map(W::dir).collect())
-        .map_err(|e| at_payload(e, "dir"))
+        .map_err(|e| e.at(Projection::Payload("dir".into())))
 }
 
 /// How a walked key becomes a rule, by the polarity that walked it: an
@@ -215,12 +221,8 @@ impl Keyed for Excluded {
     }
 }
 
-/// The rules a bare `name` makes on `path`: the bundled tool, where this
-/// platform bundles it (`unix_available` says whether it counts the Unix-only
-/// ones), and the file the `PATH` finds, walked as its polarity walks; a name
-/// found nowhere makes no allowance and keeps its veto.  The `PATH` is read
-/// on its absolute entries: a relative entry is the environment's, not a
-/// grant's.
+/// Resolve a bundled tool and search absolute `PATH` entries for a file.
+/// Exclusions veto the bare name even when neither is found.
 ///
 /// # Errors
 /// A found file that no grant can hold (not UTF-8) or whose walk fails, named.

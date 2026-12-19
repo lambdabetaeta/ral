@@ -1,4 +1,4 @@
-//! Engines for core's own tests, booted as every engine is.
+//! Engine fixtures for core tests.
 
 use super::IdentityTransport;
 use crate::engine::EngineDefinition;
@@ -67,7 +67,7 @@ pub(crate) fn eval(transport: &IdentityTransport, src: &str) -> Report {
     .expect("an identity transport answers synchronously")
 }
 
-/// Report-only host state which neither carrier may import into the engine.
+/// Host state that must stay local when rendering engine reports.
 pub(crate) fn host_error(reason: crate::fact::Reason) -> Error {
     use crate::source::{FileId, Span};
     let span = Span::new(FileId::DUMMY, 0, 1);
@@ -101,7 +101,7 @@ pub(crate) fn assert_normalized(original: &Error, received: &Error) {
     assert_eq!(received.unwound(), crate::error::Unwound::default());
 }
 
-/// A real engine-side enquiry builtin, for provenance/report fixtures.
+/// Engine-side enquiry builtin for provenance and report fixtures.
 pub(crate) fn enquiring_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
     use crate::builtin::{BuiltinBody, BuiltinEntry};
     use crate::shell::runtime::Value;

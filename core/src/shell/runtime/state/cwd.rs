@@ -7,23 +7,17 @@ use crate::shell::runtime::Error;
 use std::path::PathBuf;
 
 impl Shell {
-    /// The logical cwd, [`DynamicEnv::launch_cwd`](super::DynamicEnv::launch_cwd).
-    ///
-    /// Every path-resolving builtin routes through here, so a `within` scope or
-    /// a prior `cd` binds the whole interpreter, not just spawned children.
+    /// The shell's logical working directory.
     pub fn cwd(&self) -> PathBuf {
         self.dynamic_env.launch_cwd()
     }
 
-    /// State the logical cwd outright, overriding the one the shell was
-    /// constructed at, for a host that never `chdir`s the process.
+    /// Set the shell's working directory without changing the process cwd.
     pub fn seed_cwd(&mut self, cwd: CwdPath) {
         self.dynamic_env.cwd = cwd;
     }
 
-    /// `within [dir: …]`'s entry: the cell becomes `dir`, and the prior cell
-    /// comes back for [`Self::restore_cwd`].  Not a `cd`, so no `chdir`
-    /// authority is asked.
+    /// Enter a lexical cwd scope without requiring `chdir` authority.
     pub(crate) fn enter_cwd(&mut self, dir: CwdPath) -> CwdPath {
         std::mem::replace(&mut self.dynamic_env.cwd, dir)
     }
@@ -68,17 +62,12 @@ impl Shell {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::value::{FsTable, Grant};
     use crate::fact::{IoKind, IoLeaf, IoSubject, Observed, Reason, Resource};
     use crate::path::utf8;
     use crate::shell::runtime::CapturePolicy;
-    use crate::test_helper::{layer, real};
+    use crate::test_helper::{absolute, layer, real};
     use crate::text::quote_native;
-
-    fn place(path: &std::path::Path) -> WrittenPath {
-        crate::test_helper::absolute(utf8(path).unwrap())
-    }
 
     #[test]
     fn apply_chdir_keeps_the_requested_path_and_does_not_move_on_failure() {
@@ -119,8 +108,8 @@ mod tests {
         }
         let policy = layer(Grant {
             fs: Some(FsTable {
-                read: vec![place(&allowed), place(&denied)],
-                deny: vec![place(&denied)],
+                read: vec![absolute(&allowed), absolute(&denied)],
+                deny: vec![absolute(&denied)],
                 ..FsTable::default()
             }),
             ..Grant::default()
@@ -174,8 +163,8 @@ mod tests {
 
         let policy = layer(Grant {
             fs: Some(FsTable {
-                read: vec![place(&allowed)],
-                deny: vec![place(&secret)],
+                read: vec![absolute(&allowed)],
+                deny: vec![absolute(&secret)],
                 ..FsTable::default()
             }),
             ..Grant::default()

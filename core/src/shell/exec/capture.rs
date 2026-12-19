@@ -13,8 +13,8 @@ const AUDIT_BUFFER_CAP: usize = 1024 * 1024;
 /// Run `f` with stdout going into a buffer.  Returns `f`'s result and what
 /// the buffer kept.
 ///
-/// The buffer is capped, and the write path cannot report the cut.  A caller
-/// that turns the bytes into a value must check [`Retained::is_whole`].
+/// Writes do not report truncation; callers making a value from the bytes
+/// must check [`Retained::is_whole`].
 pub fn with_capture<R>(shell: &mut Shell, f: impl FnOnce(&mut Shell) -> R) -> (R, Retained) {
     let (sink, buffer) = new_buffer();
     let patch = IoPatch {
@@ -28,9 +28,7 @@ pub fn with_capture<R>(shell: &mut Shell, f: impl FnOnce(&mut Shell) -> R) -> (R
 /// Run `f` with stdout and stderr each teed into a buffer, if the open
 /// audit records bytes.  Returns `f`'s result and what the buffers kept.
 ///
-/// `Command::with_record` wraps every external in this.  Under byte audit a
-/// pipeline stage always runs on a thread with a shell (`pipeline::resolve`),
-/// so no external escapes it.
+/// Byte audit routes external stages through a shell to tee their output.
 pub(crate) fn with_audit_capture<R>(
     shell: &mut Shell,
     f: impl FnOnce(&mut Shell) -> R,

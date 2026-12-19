@@ -1,7 +1,4 @@
-//! Payload group identity: signals reach the group ral was handed, never a number.
-//!
-//! Each case is acted out by a [`StandIn`] around the real
-//! `StartupReporter::hand_over_group`.
+//! Tests for payload group transfer and signaling through its pidfd.
 
 use super::wrapper::{Misspoken, StandIn};
 use super::{Spawned, Unstarted, WrappedLaunch};
@@ -26,8 +23,7 @@ fn stopped(why: &Unstarted) -> bool {
     matches!(why, Unstarted::Stopped(stop) if stop.cause == CancelCause::Cancelled)
 }
 
-/// `act` spawned kept on a thread, once its trampoline awaits its cue: the
-/// scope, the checkpoint, the spawn's failure to come, and the directory.
+/// Spawn `act` and return once its trampoline reaches the checkpoint.
 fn cued(
     act: StandIn,
 ) -> (
@@ -57,10 +53,8 @@ fn failed(failure: &mpsc::Receiver<Option<Unstarted>>) -> Unstarted {
         .expect("no program may land")
 }
 
-/// The test as the parent of a lone `Cued` trampoline, cued in advance: its
-/// group received, then `answer`ed in place of `ACK`, given the scope the
-/// group was received under, the report, and a copy of its reader. No
-/// program may run, and the trampoline must say it was never acknowledged.
+/// Run a cued trampoline and pass its report socket to `answer` after group
+/// receipt. Assert refusal and no payload startup in the absence of ACK.
 fn unacknowledged(answer: impl FnOnce(&ScopeNode, ReportReader, UnixStream)) {
     let scope = SessionScope::default().child();
     let dir = tempfile::tempdir().expect("the stand-in's directory");

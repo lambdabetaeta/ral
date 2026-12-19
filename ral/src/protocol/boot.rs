@@ -1,5 +1,4 @@
-//! The boot request and its answer, and the tags and root config the two
-//! engine definitions are named by.
+//! Boot requests, answers, and engine definition tags.
 
 use super::BOOT_HOOK;
 use super::rc::RcSettings;
@@ -16,7 +15,7 @@ use std::path::PathBuf;
 pub(crate) const REPL: &str = "repl";
 pub(crate) const BATCH: &str = "batch";
 
-/// The `batch` definition's `FreshSession.config`.
+/// The `batch` definition's `FreshSession.host_config`.
 pub(crate) struct BatchConfig {
     pub(crate) args: Vec<String>,
 }
@@ -51,16 +50,8 @@ record!(Boot {
 });
 
 impl Boot {
-    /// The `--capabilities` profiles as the record carries them: each path
-    /// anchored at the invocation cwd and spelled natively, which the boot hook
-    /// lifts back unchanged.
-    ///
-    /// A relative argument names a file beside the user who typed it, and the
-    /// rc and earlier profiles run before a profile loads and may `cd`, so the
-    /// argument is anchored here, before any of them runs: the shell's cwd at
-    /// load time is not the one the user meant.  The invocation cwd is the
-    /// process's own, which ral never moves.  The record is text, so a path
-    /// that is not UTF-8 cannot board it.
+    /// Anchor profiles at the invocation cwd before the rc or an earlier
+    /// profile can change the shell's cwd.
     ///
     /// # Errors
     /// The first path that is not UTF-8, or that is relative while the

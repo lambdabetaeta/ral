@@ -1,24 +1,8 @@
-//! The fs dimension: a rules table per op, as [`super::exec`] holds the exec
-//! dimension.
+//! Filesystem rules shared by the guard and sandbox projection.
 //!
-//! Both readers of fs authority consume it: the in-process guard
-//! (`crate::authority::guard`) judges an access by the table, the OS projection
-//! (`crate::authority::sandbox::SandboxProjection`) renders its live allows and its
-//! denies.  Agreement
-//! between guard and sandbox profile is then structural, one fold per op
-//! and two consumers, rather than a property two independent folds have to be
-//! tested into.
-//!
-//! A restricted read region is the layers' meet joined with the [`Baseline`]:
-//! the platform's fixed read-only system paths any program needs to start.
-//! No layer's `read` narrows it; only a `deny` removes a baseline path.  Writing
-//! reads, and running reads: each layer reads its own write prefixes and the
-//! run places of the exec meet over it and the layers beneath it.
-//!
-//! A layer is resolved where it is decoded: an allowance holds the position
-//! its spelling walked to, an exclusion the objects its walk held.  The guard
-//! folds the layers afresh on every check; the projection folds once, at
-//! spawn, because that is when the OS profile is written.
+//! Each layer's read region includes its write prefixes and the run places
+//! of its chain's exec meet through that layer. The [`Baseline`] is joined
+//! after meeting the layers; exclusions still apply to it.
 
 use super::exec::ExecRules;
 use super::lattice::{Extent, GrantPath};
@@ -47,11 +31,7 @@ pub enum FsOp {
     Write,
 }
 
-/// An fs judgment's say-so for the op `O`, which [`Handle::judged`] asks for.  Its
-/// field is private to this module, so only the judging functions make one, and they are
-/// the constructions to audit: [`GrantStack::judge`], [`ReadRegion::judge`]
-/// and [`Ungoverned`]'s two, its write side crate-private.  `pub` only to stand
-/// in that public signature: this module is private.
+/// Authority for [`Handle::judged`], minted by the filesystem judgments or [`Ungoverned`].
 pub struct Verdict<O: Op>(PhantomData<O>);
 
 /// An allowance of an fs table: a prefix as the author wrote it and resolved,
@@ -64,26 +44,15 @@ pub enum FsAllow {
     RunPlace(RealPath),
 }
 
-/// An exclusion of an fs table: a spelling and the objects its walk held.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FsDeny(pub(crate) GrantPath<Excluded>);
-
-impl std::fmt::Display for FsDeny {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0.written.shown())
-    }
-}
-
-/// Fs evidence over one op: an exclusion beating every allowance.  Only the
-/// read table holds a place.
-pub(crate) type FsRules = Table<FsAllow, FsDeny>;
+/// Only the read table includes exec run places.
+pub(crate) type FsRules = Table<FsAllow, GrantPath<Excluded>>;
 
 /// A layer's fs opinion: each allowed prefix at its highest op (`Read < Write`,
 /// so writing implies reading) against one shared set of exclusions.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FsLayer {
     allows: BTreeMap<GrantPath<Extent>, FsOp>,
-    denies: BTreeSet<FsDeny>,
+    denies: BTreeSet<GrantPath<Excluded>>,
 }
 
 impl FsLayer {
@@ -98,13 +67,13 @@ impl FsLayer {
         allows.extend(write.into_iter().map(|p| (p, FsOp::Write)));
         Self {
             allows,
-            denies: deny.into_iter().map(FsDeny).collect(),
+            denies: deny.into_iter().collect(),
         }
     }
 
     /// Take hold again of every exclusion's objects.
     pub(super) fn rehold(&mut self) {
-        rehold_each(&mut self.denies, FsDeny::rehold);
+        rehold_each(&mut self.denies, |deny| deny.real.rehold());
     }
 
     /// Prefixes granted for `op`: `Write` entries are also granted for `Read`.
@@ -124,7 +93,7 @@ impl FsLayer {
     /// What the layer excludes, as spelled and resolved.
     #[cfg(all(test, unix))]
     pub(super) fn denies(&self) -> impl Iterator<Item = &GrantPath<Excluded>> {
-        self.denies.iter().map(FsDeny::grant)
+        self.denies.iter()
     }
 
     fn table(&self, op: FsOp) -> FsRules {
@@ -142,7 +111,7 @@ impl FsLayer {
         }
         let read: BTreeSet<_> = self.only(FsOp::Read).map(|p| &p.written).collect();
         let write: BTreeSet<_> = self.only(FsOp::Write).map(|p| &p.written).collect();
-        let denies: BTreeSet<_> = self.denies.iter().map(|d| &d.0.written).collect();
+        let denies: BTreeSet<_> = self.denies.iter().map(|d| &d.written).collect();
         // An extension may resolve the same spelling to a different position.
         FsTable {
             read: places(read.difference(&write).copied()),
@@ -156,16 +125,17 @@ impl FsLayer {
 /// in both `read` and `write` decodes as written, as [`FsLayer::new`] has it.
 impl Datum for FsLayer {
     fn encode(self) -> FOValue {
-        let only = |op| self.only(op).cloned().collect::<Vec<_>>();
+        let (mut read, mut write) = (Vec::new(), Vec::new());
+        for (prefix, op) in self.allows {
+            match op {
+                FsOp::Read => read.push(prefix),
+                FsOp::Write => write.push(prefix),
+            }
+        }
         record_map(vec![
-            ("read".into(), only(FsOp::Read).encode()),
-            ("write".into(), only(FsOp::Write).encode()),
-            (
-                "denies".into(),
-                (self.denies.into_iter().map(|d| d.0))
-                    .collect::<Vec<_>>()
-                    .encode(),
-            ),
+            ("read".into(), read.encode()),
+            ("write".into(), write.encode()),
+            ("denies".into(), self.denies.encode()),
         ])
     }
 
@@ -173,8 +143,10 @@ impl Datum for FsLayer {
         exact_keys(v, &["read", "write", "denies"])?;
         let read: Vec<GrantPath<Extent>> = field(v, "read")?;
         let write: Vec<GrantPath<Extent>> = field(v, "write")?;
-        let denies: Vec<GrantPath<Excluded>> = field(v, "denies")?;
-        Ok(Self::new(read, write, denies))
+        Ok(Self {
+            denies: field(v, "denies")?,
+            ..Self::new(read, write, [])
+        })
     }
 }
 
@@ -222,17 +194,6 @@ impl FsAllow {
     }
 }
 
-impl FsDeny {
-    /// The exclusion as the walk made it: its spelling and the objects it held.
-    pub(crate) fn grant(&self) -> &GrantPath<Excluded> {
-        &self.0
-    }
-
-    fn rehold(&mut self) {
-        self.0.real.rehold();
-    }
-}
-
 /// `Everywhere` contains every subject, which only an allowance that holds
 /// everywhere does; a position contains what it is the prefix of, and never
 /// everywhere.
@@ -261,9 +222,9 @@ impl Allows for FsAllow {
     }
 }
 
-impl Denies<FsAllow> for FsDeny {
+impl Denies<FsAllow> for GrantPath<Excluded> {
     fn matches(&self, subject: Subject<'_>) -> Option<MatchedBy> {
-        self.0.real.matches(subject, Depth::Within)
+        self.real.matches(subject, Depth::Within)
     }
 }
 
@@ -361,12 +322,7 @@ pub(crate) fn region(grants: &GrantStack, op: FsOp, baseline: &Baseline) -> Opti
 /// where no layer held an fs opinion.
 pub struct ReadRegion(Option<FsRules>);
 
-/// The user's own authority: no grant governs these reads and writes.
-///
-/// A minting point beside [`GrantStack::judge`] and [`ReadRegion::judge`];
-/// clippy bans its methods except at documented typed sites. Its read side is
-/// public; its write side is crate-private, and [`crate::own`] is its one
-/// caller.
+/// Filesystem authority outside the grant stack, restricted to typed sites.
 pub struct Ungoverned;
 
 impl Ungoverned {
@@ -378,17 +334,13 @@ impl Ungoverned {
         ReadRegion(None)
     }
 
-    /// The write side of the user's own authority: the program's own
-    /// directories, the files the user writes at its places, and the one new
-    /// file a user names. [`crate::own`] is the one caller, with a typed site
-    /// documenting why no grant governs it.
     pub(crate) fn write<H: Handle>(h: H) -> H::As<Writing> {
         h.judged(Verdict(PhantomData))
     }
 }
 
 impl ReadRegion {
-    fn withheld(&self, s: Subject<'_>) -> Result<(), Withheld<FsDeny>> {
+    fn withheld(&self, s: Subject<'_>) -> Result<(), Withheld<GrantPath<Excluded>>> {
         self.0.as_ref().map_or(Ok(()), |region| region.admits(s))
     }
 
@@ -396,7 +348,10 @@ impl ReadRegion {
     ///
     /// # Errors
     /// What withholds it.
-    pub(crate) fn judge<H: Handle>(&self, h: H) -> Result<H::As<Reading>, Withheld<FsDeny>> {
+    pub(crate) fn judge<H: Handle>(
+        &self,
+        h: H,
+    ) -> Result<H::As<Reading>, Withheld<GrantPath<Excluded>>> {
         self.withheld(Subject::Access(h.trace()))?;
         Ok(h.judged(Verdict(PhantomData)))
     }
@@ -419,7 +374,7 @@ impl ReadRegion {
 #[derive(Debug)]
 pub enum Refused {
     Guarded(crate::fact::PinnedBinary),
-    Withheld(Withheld<FsDeny>),
+    Withheld(Withheld<GrantPath<Excluded>>),
 }
 
 /// Why a [`GrantStack::locate`] gave no handle: the walk failed, or the stack
@@ -432,7 +387,11 @@ pub enum LocateError {
 
 impl GrantStack {
     /// The read judgment: may the access `trace` be read?
-    pub(crate) fn read(&self, baseline: &Baseline, trace: &Trace) -> Result<(), Withheld<FsDeny>> {
+    pub(crate) fn read(
+        &self,
+        baseline: &Baseline,
+        trace: &Trace,
+    ) -> Result<(), Withheld<GrantPath<Excluded>>> {
         self.read_region(baseline).withheld(Subject::Access(trace))
     }
 
@@ -441,11 +400,7 @@ impl GrantStack {
         ReadRegion(region(self, FsOp::Read, baseline))
     }
 
-    /// The decision on `op` for the access `trace`: under `Write`, first the
-    /// pinned-binary veto, before the stack, since an empty stack is exactly
-    /// the case it must catch; then the fold for `op`.  The exclusions it
-    /// decides against are the ones their walks held; the sandbox's
-    /// projection folds the same tables once, at spawn.
+    /// Writes check pinned binary identities before consulting the stack.
     ///
     /// # Errors
     /// [`Refused`], the veto's or the stack's.
@@ -526,7 +481,11 @@ impl GrantStack {
     }
 
     /// The write judgment: may the access `trace` be written?
-    pub(crate) fn write(&self, baseline: &Baseline, trace: &Trace) -> Result<(), Withheld<FsDeny>> {
+    pub(crate) fn write(
+        &self,
+        baseline: &Baseline,
+        trace: &Trace,
+    ) -> Result<(), Withheld<GrantPath<Excluded>>> {
         region(self, FsOp::Write, baseline).map_or(Ok(()), |r| r.admits(Subject::Access(trace)))
     }
 
@@ -536,7 +495,7 @@ impl GrantStack {
         &self,
         baseline: &Baseline,
         trace: &Trace,
-    ) -> Result<(), Withheld<FsDeny>> {
+    ) -> Result<(), Withheld<GrantPath<Excluded>>> {
         let withheld =
             region(self, FsOp::Read, baseline).and_then(|r| r.withheld(Subject::Access(trace)));
         match withheld {
@@ -554,7 +513,7 @@ mod tests {
     use crate::authority::policy::{Evidence, ExecDenial, Program};
     use crate::path::utf8;
     use crate::path::{Dir, GrantSpelling, Located};
-    use crate::test_helper::{Tree, core_runtime, layer, located, real, stack, trace};
+    use crate::test_helper::{Tree, absolute, core_runtime, layer, located, real, stack, trace};
     use std::path::{Path, PathBuf};
 
     /// A `/`-rooted fixture name as a spelling on this host: a name below a
@@ -564,11 +523,6 @@ mod tests {
             "/" => GrantSpelling::root(),
             _ => GrantSpelling::from_surface(&Tree::nowhere().at(s)),
         }
-    }
-
-    /// [`lit`] as a grant writes it.
-    fn lit_place(s: &str) -> WrittenPath {
-        WrittenPath::from(&lit(s))
     }
 
     /// A Windows spelling taken exactly as written: the `cfg(windows)` tests
@@ -588,7 +542,10 @@ mod tests {
     fn table(allows: &[GrantSpelling], denies: &[GrantSpelling]) -> FsRules {
         FsRules::new(
             (allows.iter().cloned()).map(|p| FsAllow::Prefix(GrantPath::<Trace>::walk(p).unwrap())),
-            (denies.iter().cloned()).map(|p| FsDeny(GrantPath::<Excluded>::walk(p).unwrap())),
+            denies
+                .iter()
+                .cloned()
+                .map(|p| GrantPath::<Excluded>::walk(p).unwrap()),
         )
     }
 
@@ -632,11 +589,6 @@ mod tests {
         GrantSpelling::from_surface(utf8(path).unwrap())
     }
 
-    /// [`spelled`] as a grant writes it.
-    fn spelled_place(path: &Path) -> WrittenPath {
-        WrittenPath::from(&spelled(path))
-    }
-
     #[test]
     fn the_meet_keeps_the_deeper_prefix_of_each_overlapping_pair() {
         let met = table(&[lit("/a"), lit("/b")], &[]).meet(table(&[lit("/a/x"), lit("/c")], &[]));
@@ -670,9 +622,7 @@ mod tests {
         assert_eq!(
             region.withheld(Subject::Access(&access)),
             Some(Withheld::Excluded {
-                scope: Box::new(FsDeny(
-                    GrantPath::<Excluded>::walk(lit("/d/Secrets")).unwrap()
-                )),
+                scope: Box::new(GrantPath::<Excluded>::walk(lit("/d/Secrets")).unwrap()),
                 matched_by: MatchedBy::FoldedName
             })
         );
@@ -832,9 +782,13 @@ mod tests {
     }
 
     fn running(places: &[&str]) -> Grant<Resolved> {
+        let tree = Tree::nowhere();
         layer(Grant {
             exec: Some(ExecTable {
-                allow: places.iter().map(|p| Target::File(lit_place(p))).collect(),
+                allow: places
+                    .iter()
+                    .map(|p| Target::File(absolute(tree.path(p))))
+                    .collect(),
                 ..ExecTable::default()
             }),
             ..Grant::default()
@@ -859,7 +813,12 @@ mod tests {
     #[test]
     fn the_read_region_admits_the_system_reads_a_layer_never_named() {
         let runtime = core_runtime();
-        let read = region_of(FsOp::Read, &[lit_place("/work")], &[], runtime.baseline());
+        let read = region_of(
+            FsOp::Read,
+            &[absolute(Tree::nowhere().path("/work"))],
+            &[],
+            runtime.baseline(),
+        );
         for f in runtime.baseline().allows() {
             assert!(read.evidence(f.own()).permits(), "{f:?}");
         }
@@ -878,7 +837,7 @@ mod tests {
         };
         let read = region_of(
             FsOp::Read,
-            &[lit_place("/work")],
+            &[absolute(Tree::nowhere().path("/work"))],
             &[WrittenPath::from(&prefix.written)],
             runtime.baseline(),
         );
@@ -892,7 +851,12 @@ mod tests {
     #[test]
     fn the_write_region_admits_no_system_reads_path() {
         let runtime = core_runtime();
-        let write = region_of(FsOp::Write, &[lit_place("/work")], &[], runtime.baseline());
+        let write = region_of(
+            FsOp::Write,
+            &[absolute(Tree::nowhere().path("/work"))],
+            &[],
+            runtime.baseline(),
+        );
         for f in runtime.baseline().allows() {
             assert!(!write.evidence(f.own()).permits(), "{f:?}");
         }
@@ -905,7 +869,7 @@ mod tests {
         let work = made(&root, "work");
         let (baseline, file) = (Baseline::default(), trace(work.join("f")));
         let reads = stack([fs_layer(FsTable {
-            read: vec![spelled_place(&work)],
+            read: vec![absolute(&work)],
             ..FsTable::default()
         })]);
         assert!(reads.read(&baseline, &file).is_ok());
@@ -914,7 +878,7 @@ mod tests {
             Err(Withheld::MissingAllowance)
         ));
         let writes = stack([fs_layer(FsTable {
-            write: vec![spelled_place(&work)],
+            write: vec![absolute(&work)],
             ..FsTable::default()
         })]);
         assert!(writes.read(&baseline, &file).is_ok());
@@ -947,7 +911,7 @@ mod tests {
         );
         let baseline = baseline_of(&[&system]);
         let reads = stack([fs_layer(FsTable {
-            read: vec![spelled_place(&work)],
+            read: vec![absolute(&work)],
             ..FsTable::default()
         })]);
         for (path, named, system_read) in [
@@ -1007,7 +971,7 @@ mod tests {
         let surface = root.join("surface");
         link_dir(&real, &surface);
         let stack = stack([fs_layer(FsTable {
-            read: vec![spelled_place(&surface)],
+            read: vec![absolute(&surface)],
             ..FsTable::default()
         })]);
         #[cfg(unix)]
@@ -1027,7 +991,7 @@ mod tests {
     fn pairing_looks_down_the_stack() {
         let baseline = Baseline::default();
         let reads_work = fs_layer(FsTable {
-            read: vec![lit_place("/work")],
+            read: vec![absolute(Tree::nowhere().path("/work"))],
             ..FsTable::default()
         });
         let nested = stack([running(&["/x/prog"]), reads_work]);
@@ -1048,8 +1012,8 @@ mod tests {
         let stack = stack([
             running(&["/x/prog"]),
             fs_layer(FsTable {
-                read: vec![lit_place("/")],
-                deny: vec![lit_place("/x/prog")],
+                read: vec![absolute("/")],
+                deny: vec![absolute(Tree::nowhere().path("/x/prog"))],
                 ..FsTable::default()
             }),
         ]);
@@ -1120,10 +1084,10 @@ mod tests {
     fn reading_all_but(root: &Path, denied: &[&str]) -> GrantStack {
         stack([layer(Grant {
             fs: Some(FsTable {
-                read: vec![spelled_place(root)],
+                read: vec![absolute(root)],
                 deny: denied
                     .iter()
-                    .map(|name| spelled_place(&root.join(name)))
+                    .map(|name| absolute(root.join(name)))
                     .collect(),
                 ..FsTable::default()
             }),
@@ -1288,7 +1252,7 @@ mod tests {
 
     fn runs(path: &Path) -> ExecTable {
         ExecTable {
-            allow: vec![Target::File(spelled_place(path))],
+            allow: vec![Target::File(absolute(path))],
             ..ExecTable::default()
         }
     }
@@ -1322,7 +1286,7 @@ mod tests {
         }
         let reading = |dir: &Path| {
             Some(FsTable {
-                read: vec![spelled_place(dir)],
+                read: vec![absolute(dir)],
                 ..FsTable::default()
             })
         };

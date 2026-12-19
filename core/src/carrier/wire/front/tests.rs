@@ -1,9 +1,5 @@
-//! These drive `WireTransport::adopt` over a `UnixStream::pair`, a peer
-//! `WireChannel` on the far end standing in for the guest engine, to prove the
-//! two halves of the liveness law: any received frame is proof of life, and only
-//! genuine silence past the deadline is death. Margins are deliberately loose,
-//! since the dev fleet includes a jittery VM — nothing here asserts a tight
-//! upper bound, only that death is or is not reached within seconds of slack.
+//! Exercise `WireTransport` over a socket pair. Liveness tests use generous
+//! timing margins for slower hosts.
 use super::*;
 use crate::path::EnginePath;
 use crate::protocol::{Ending, PROTOCOL_VERSION, Ran, Report};
@@ -12,8 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Instant;
 
-/// Several pings fall inside one deadline window, and both are far below
-/// the slack the assertions wait.
+/// Allow several pings per deadline and extra time for assertions.
 fn brisk() -> Liveness {
     Liveness {
         interval: Duration::from_millis(25),
@@ -59,8 +54,7 @@ fn detach_requires_teardown_acknowledgment_not_eof() {
     }
 }
 
-/// Neither a sender nor the ticker keeps the line: it goes within a tick of
-/// the transport, and a stale sender's verbs are no-ops.
+/// Dropping the transport closes the line within a tick. Stale controls are no-ops.
 #[test]
 fn a_dropped_transport_leaves_no_owner_of_its_line() {
     let (front, _peer) = UnixStream::pair().unwrap();
@@ -82,8 +76,7 @@ fn a_dropped_transport_leaves_no_owner_of_its_line() {
     sender.cancel(DispatchId(1));
 }
 
-/// The attach is delayed past several ping intervals, so `Attach` arriving
-/// first proves the ordering is by construction, not by winning a race.
+/// Delay attach across several ping intervals to check that `Attach` arrives first.
 #[test]
 fn no_ping_precedes_the_attach_handshake() {
     let (front, back) = UnixStream::pair().unwrap();
@@ -99,8 +92,7 @@ fn no_ping_precedes_the_attach_handshake() {
     }
 }
 
-/// The law's positive half: a ponging peer is alive well past the
-/// deadline, since received frames are proof of life.
+/// Pong replies keep the transport alive past the silence deadline.
 #[test]
 fn a_ponging_peer_keeps_the_session_alive_past_the_deadline() {
     let (front, back) = UnixStream::pair().unwrap();
@@ -132,16 +124,14 @@ fn a_ponging_peer_keeps_the_session_alive_past_the_deadline() {
     let _ = peer.join();
 }
 
-/// The law's negative half. A closed event stream is also the mechanism
-/// that fails an in-flight dispatch as cancelled.
+/// Silence closes the event stream, failing any dispatch waiting for a report.
 #[test]
 fn a_silent_peer_is_declared_dead_and_closes_the_event_stream() {
     let (front, back) = UnixStream::pair().unwrap();
     let transport = WireTransport::adopt(front, brisk()).unwrap();
     attach(&transport);
 
-    // `back` is held open but never speaks: no EOF, so death can come from
-    // nothing but the heartbeat deadline.
+    // Leave `back` open and silent to trigger the heartbeat deadline.
     assert!(
         transport.events().recv().is_none(),
         "a silent peer past the deadline must close the event stream"
@@ -154,10 +144,7 @@ fn a_silent_peer_is_declared_dead_and_closes_the_event_stream() {
     drop(back);
 }
 
-/// Silence is counted in probes, not in clock, so the peer is condemned
-/// only after it has ignored a full deadline's worth of `Ping`s this
-/// process actually sent. A host asleep sends none and so accuses nobody —
-/// the sleep/wake false death this replaced.
+/// Disconnect only after a deadline's worth of probes have gone unanswered.
 #[test]
 fn a_peer_is_condemned_by_unanswered_probes_not_by_elapsed_time() {
     let (front, back) = UnixStream::pair().unwrap();
@@ -213,15 +200,12 @@ fn a_disconnected_transport_refuses_a_probe_before_writing() {
     assert!(peer.read_frame().unwrap().is_none());
 }
 
-/// The control path holds the same law as the data path: a `Cancel` the
-/// wire will not take is death now, not once the reader gets round to an
-/// EOF.
+/// A failed control write disconnects immediately, even while the read half stays open.
 #[test]
 fn a_failed_control_write_marks_the_transport_dead() {
     let (front, back) = UnixStream::pair().unwrap();
-    // Only the front's write half is shut, so a write fails while `back`,
-    // held open and unattached, leaves the reader nothing to read and the
-    // ticker unspawned: the control write is the sole possible cause.
+    // Shut the front's write half while leaving the reader blocked and the
+    // ticker stopped.
     front.shutdown(std::net::Shutdown::Write).unwrap();
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
 
@@ -240,11 +224,8 @@ fn a_failed_control_write_marks_the_transport_dead() {
     drop(back);
 }
 
-/// A batch settling with no dispatch in flight — the shape a
-/// worker's completion takes between runs — reaches a sink installed
-/// through `set_deferred_sink`, and a dispatch that follows still
-/// round-trips to its own Report: `Frame::Session` routing on the reader
-/// does not disturb `Frame::Event`.
+/// A worker batch between runs reaches the deferred sink. The next dispatch
+/// still receives its report.
 #[test]
 fn session_frame_with_no_dispatch_reaches_the_installed_sink() {
     use crate::shell::runtime::DeferredSink;

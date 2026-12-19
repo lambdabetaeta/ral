@@ -12,16 +12,11 @@ use crate::path::shown;
 use crate::site::site;
 use std::path::{Path, PathBuf};
 
-/// A working directory as ral holds one: a path a relative one is read
-/// against.
+/// A working directory is absolute under the host's rules. On Windows its
+/// root is a drive or share, including verbatim forms. This guarantees that
+/// [`anchor`](super::lex::anchor) returns an absolute path.
 ///
-/// Absolute under the host's rules and, on Windows, on a drive, a share, or
-/// the verbatim spelling of either ([`is_working_directory`]), so whatever
-/// [`anchor`](super::lex::anchor) reads against it, a relative, a root-relative
-/// or a drive-relative path, lands on that root and comes out absolute.
-///
-/// Checked at its constructor, [`new`](Self::new), which a copy read off the wire
-/// passes through again; there is no other.
+/// Wire decoding validates the path with [`Self::new`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CwdPath(PathBuf);
 
@@ -118,30 +113,17 @@ impl Datum for GrantSpelling {
     }
 }
 
-/// A lexically-resolved path: absolute, sigils expanded, anchored against
-/// the logical cwd, its `.`, `..` and any trailing separator kept as
-/// written.  No disk is consulted to make one.
+/// An absolute path prepared for a filesystem walk without consulting the
+/// filesystem.
 ///
-/// What reaches the disk takes it unfolded, for the physical resolvers to
-/// read as the kernel does; a logical consumer (`cd`, `absolute-path`, a
-/// display base) asks for [`folded`](Self::folded).  The walk refuses a head
-/// `std::path` cannot parse ([`is_unparsed_head`](super::lex::is_unparsed_head)).
-///
-/// Reified so that a walk can only follow resolution — there is no way to
-/// walk a path that has not first been anchored.
+/// Use [`Self::folded`] for the logical reading. A walk consumes the physical
+/// spelling and rejects Windows heads that `std::path` cannot
+/// parse ([`is_unparsed_head`](super::lex::is_unparsed_head)).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LexicalPath(PathBuf);
 
 impl LexicalPath {
-    /// Wrap the output of [`super::lex::anchor`], asserting exactly what
-    /// that kernel guarantees — no further normalisation happens here.  The
-    /// public entries are [`super::Resolver::resolve`] and
-    /// [`super::Resolver::anchor`].
-    ///
-    /// Asserted rather than checked, because the kernel is total on what it
-    /// is given: an absolute input it keeps, and every other it reads against
-    /// a [`CwdPath`], whose root each reading keeps, so the join is absolute,
-    /// hence not empty.  A check here would have no refusal to give a caller.
+    /// Wraps the absolute output of [`super::lex::anchor`] unchanged.
     pub(super) fn from_lexed(path: PathBuf) -> Self {
         debug_assert!(
             is_absolute(&path),
@@ -189,8 +171,7 @@ impl LexicalPath {
         self.0
     }
 
-    /// The spelling of the entry `name` of the directory this spells: the one
-    /// name more, and no resolution.
+    /// Appends the entry name without resolving it.
     #[must_use]
     pub(crate) fn join(&self, name: &EntryName) -> Self {
         // PathBuf::push folds dots in verbatim Windows paths.

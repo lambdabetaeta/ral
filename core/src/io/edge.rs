@@ -1,14 +1,10 @@
-//! Interior pipeline edge state, shared by its writer and the
-//! collector that holds the read end.
+//! Interior pipeline edge state shared by its writer and collector.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Marked dead once the reader stage has ended
-/// outside a teardown, which cuts nothing at an edge.
-///
-/// A stage is cut at its first write to a dead edge, and nowhere else — so
-/// whatever it does that the reader was never owed runs to completion.
+/// Marked dead when the reader stage ends outside teardown.
+/// A writer checks for a dead edge after each write attempt.
 pub struct Edge {
     dead: AtomicBool,
 }

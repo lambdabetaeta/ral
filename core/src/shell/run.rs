@@ -1,15 +1,7 @@
-//! One top-level run, lifted into core behind one host entry.
+//! Run source text or a registered hook on a persistent [`Shell`].
 //!
-//! A run is the unit a host evaluates over a persistent [`Shell`]. The REPL,
-//! exarch's tool evaluator and batch all enter through [`Shell::run`], which
-//! resolves the [`Run`]'s [`Program`] — source text or a registered hook — then
-//! drives [`compile_run`], [`build_run`] and [`run_framed`] to an [`End`].
-//!
-//! The frame splits by mutability. What a run fixes once is a [`Mooring`], an
-//! owned local every callee borrows, so the stack unwinding restores an outer
-//! run's. What changes — byte streams, current scope, call-site register — is taken
-//! on loan through [`IoLoan`], which restores on `Drop` even on unwind, since a
-//! host may catch a worker panic and carry the same `Shell` on.
+//! Run-local settings live in a borrowed [`Mooring`]. [`IoLoan`] restores the
+//! shell's streams, scope, and call-site register on drop, including during unwind.
 
 use crate::diagnostic::Rejection;
 use crate::fact::{FailureCode as _, IoOperation, IoSubject, Reason, StandardStream, StateFailure};
@@ -31,10 +23,8 @@ mod report;
 #[cfg(unix)]
 pub(crate) use report::ReportFault;
 
-/// Parse/type diagnostics from a run that never reached evaluation.
-///
-/// Not folded into [`Error`]: a loaded file's parse error would then raise
-/// status 2, not 1.
+/// Diagnostics from a run rejected before evaluation. A parse error at the
+/// run boundary exits with status 2; a loaded file's parse error uses status 1.
 pub enum StaticDiagnostics {
     Compile(Rejection),
     /// A host-level error that stopped the run before it started: hook not
@@ -52,22 +42,12 @@ impl StaticDiagnostics {
     }
 }
 
-/// A host-level error as the one-liner a host prints, and the status it exits on.
+/// Render a host error without a span and return its exit status.
 fn spanless(e: &Error, hints: &crate::shell::runtime::ExitHints) -> (String, NonZeroU8) {
     (e.render_spanless(hints), e.failure_code())
 }
 
-// ── The run entry: one synchronous, runtime-agnostic host entry ──────────────
-//
-// Hosts describe *policy*; core owns *resources*. The reduction primitive
-// behind the entry is crate-private, so no host can start an unframed
-// evaluation that would foreground or capture against a stale frame.
-
-/// The engine entry for one run: the protocol [`Run`] plus the live,
-/// non-transportable handles the host lends it.
-///
-/// Composition, not mirroring — a field added to [`Run`] reaches the engine
-/// in one declaration.
+/// A protocol [`Run`] and its local host callbacks.
 pub struct RunRequest {
     pub run: Run,
     /// Run-local sink for structured events; `None` is the identity.
@@ -90,11 +70,10 @@ impl From<Run> for RunRequest {
     }
 }
 
-/// One report the host matches once; only `Ran` reached evaluation.
+/// A run's outcome: static rejection, successful check, or evaluation.
 pub enum RunReport {
-    /// The run never reached evaluation, so no command ran and nothing was
-    /// bound; the host renders the diagnostics and exits on the status they
-    /// carry.
+    /// Rejected before evaluation. The host renders the diagnostics and uses
+    /// their exit status.
     Static {
         diagnostics: StaticDiagnostics,
         trail: Vec<Observation>,
@@ -103,12 +82,11 @@ pub enum RunReport {
     Checked { trail: Vec<Observation> },
     Ran {
         ending: End,
-        /// The run's origin at 1:1, siting the wire's data-boundary refusal.
+        /// The run's origin at 1:1, used when reporting a non-first-order result.
         base: Provenance,
         compact: Option<FileId>,
         captured: Option<Captured>,
-        /// This dispatch's own trail, filled in by [`Shell::run_under`] once
-        /// the scope it held closes; empty when `Run.trail` was `None`.
+        /// Observations from the dispatch scope; empty if unrequested or panicked.
         trail: Vec<Observation>,
     },
 }
@@ -136,35 +114,22 @@ impl RunReport {
 }
 
 impl Shell {
-    /// Run one whole [`Run`] synchronously and report it — the run entry for a
-    /// host with no run in hand and nothing to cancel it with but the session.
+    /// Run synchronously under the session's cancellation anchor.
     ///
-    /// A panic restores `env`, `dynamic_env` and the binding ledger, but
-    /// still counts as a run on both session clocks.
+    /// A panic restores `env`, `dynamic_env`, and the binding ledger. A
+    /// panicking source run still advances both session clocks.
     pub fn run(&mut self, req: impl Into<RunRequest>) -> RunReport {
         let anchor = self.session.anchor.clone();
         self.run_under(&anchor, req.into())
     }
 
-    /// Run `req` with its frame under a scope the host minted with
-    /// [`Shell::run_cancel_handle`] rather than under the session anchor — the
-    /// entry a host takes when it must be able to cancel this run from another
-    /// thread, including before the run has begun.  [`Shell::run`] is this entry
-    /// with the anchor.
+    /// Run `req` under `under`, which may already be cancelled. A host can create
+    /// a scope with [`Shell::run_cancel_handle`] and cancel it from another thread.
     ///
-    /// A dispatch that asks for a trail (`req.run.trail: Some`) gets its
-    /// scope held *here*, outside the `catch_unwind` below: the checkpoint
-    /// restored on a panic does not cover `local.audit`
-    /// (`LocalState` partitions it deliberately), so only a scope the panic
-    /// cannot skip keeps the opener's close law true at dispatch
-    /// granularity. A panic is an ending, caught at the run's base or out
-    /// here, and reported one way: the trail closes and is discarded, never
-    /// attached.
-    ///
+    /// Close the trail outside `catch_unwind`: rollback excludes `local.audit`.
+    /// Discard the closed trail if the run panicked.
     pub(crate) fn run_under(&mut self, under: &Scope, req: RunRequest) -> RunReport {
-        // A run is the extent of ral's picture of `PATH`: whatever happened to
-        // the filesystem between runs is admitted here, and within a run a
-        // walk is paid once per name.
+        // Invalidate cached PATH lookups at each run boundary.
         crate::path::forget_located_commands();
         if matches!(req.run.program, Program::Source(_)) {
             self.session.bindings.tick();
@@ -212,12 +177,8 @@ impl Shell {
     /// Resolve the run's [`Program`] and hand it to the framed scaffold, with
     /// this run's foreground frame minted under `under`.
     fn dispatch(&mut self, under: &Scope, mut req: RunRequest) -> RunReport {
-        // Armed *before* compiling, so the limit bounds compile and typecheck
-        // too: `compile_run`'s `process::clear` touches only the signal
-        // escalation count, never the reaper. The guard disarms on drop, so
-        // an early `Static` return leaves no entry.
-        // Nested under the frame it displaces, so the tree *is* the runs'
-        // dynamic extent: an outer run's cancel or wall reaches into the nest.
+        // Arm before compiling; clearing signal escalation leaves the deadline
+        // armed. Nested runs inherit cancellation from their parent scope.
         let foreground = under.child();
         let wall = req.run.wall.map(|d| arm_lifetime(foreground.clone(), d));
 
@@ -241,8 +202,7 @@ impl Shell {
                     .filter(|_| top.is_single_command())
                     .map(|span| span.file);
 
-                // Reaching evaluation is what renews a lease. Gated so an
-                // unarmed host skips the walk over referenced names.
+                // Renew leases only when the source reaches evaluation.
                 if self.session.bindings.armed() {
                     self.session.bindings.renew(top.referenced_names());
                 }
@@ -272,8 +232,7 @@ impl Shell {
                 // supplies the hook's payload, unchecked here.
                 let args: Vec<Value> = args.iter().cloned().map(Value::from).collect();
 
-                // Capture, terminal authority and aside are the registered
-                // hook's to decide, not the dispatching host's.
+                // Enforce the registered hook's capture, terminal, and aside policy.
                 if hook.policy.io == RunIo::Capture {
                     req.run.io = RunIo::Capture;
                 }
@@ -293,12 +252,8 @@ impl Shell {
         }
     }
 
-    /// The framed scaffold both program arms share, `body` being the resolved
-    /// program — `run_phrases` for source, `evaluator::apply` for a hook.
-    ///
-    /// The [`Mooring`] is an owned local on *this* stack frame and is only ever
-    /// lent onward, so an outer run's is restored by the unwinding rather than
-    /// by a guard, including on the panic path.
+    /// Run the resolved program with a stack-local [`Mooring`] borrowed by
+    /// the evaluator. Nested runs leave the outer mooring intact.
     fn run_built(
         &mut self,
         req: RunRequest,
@@ -356,19 +311,13 @@ impl Shell {
             base,
             compact,
             captured: buffers.map(|buffers| buffers.map(|buf| buf.take())),
-            // Filled in by `enter`, which holds this dispatch's scope.
+            // `run_under` fills the trail after closing the scope.
             trail: Vec::new(),
         }
     }
 }
 
-// ── The spine behind the entry: compile, build, install, classify ────────────
-
-/// Holds what a run takes on loan from the shell — the byte streams, the
-/// current scope, the call-site register — and restores it on `Drop`, so
-/// an unwinding run leaves nothing stale on the persistent `Shell`. Everything
-/// else a run installs lives on the [`Mooring`], which was never on the shell
-/// and so needs no restoring.
+/// Restore the shell's byte streams, scope, and call site on drop.
 struct IoLoan<'s> {
     shell: &'s mut Shell,
     saved: Io,
@@ -393,8 +342,7 @@ impl<'s> IoLoan<'s> {
 
 impl Drop for IoLoan<'_> {
     fn drop(&mut self) {
-        // Swap rather than assign, so the run's own streams move into `saved`
-        // and close with the guard.
+        // The swap leaves the run's streams in the guard to close on drop.
         std::mem::swap(&mut self.shell.io, &mut self.saved);
         std::mem::swap(&mut self.shell.scope, &mut self.saved_scope);
         if let Some(site) = self.saved_site.take() {
@@ -403,10 +351,8 @@ impl Drop for IoLoan<'_> {
     }
 }
 
-/// Build the `Io` a run installs, seeded from the ambient `shell` where
-/// `sinks` is `None`. `stdin` is installed independently of the sinks, so
-/// [`RunIo::Capture`] does not imply `Source::Terminal`; terminal authority is
-/// not here at all, but on the [`Mooring`] the caller builds separately.
+/// Install `stdin` independently of the output sinks. Inherit shell sinks
+/// when `sinks` is `None`; the [`Mooring`] governs terminal access.
 pub(crate) fn build_run(shell: &Shell, sinks: Option<Streams<Sink>>, stdin: Source) -> Io {
     let Streams { stdout, stderr } = sinks.unwrap_or_else(|| Streams {
         stdout: shell.io.stdout.clone(),
@@ -481,9 +427,7 @@ fn resolved_base(run: &Run) -> Provenance {
     )
 }
 
-/// Install the built run state, run `body` as the run's base, and tear the
-/// frame down. Both program arms end in one [`End`], so this spine is shared
-/// verbatim; the caller keeps the mooring and the limits.
+/// Run `body` in the supplied frame and restore the shell afterward.
 pub(crate) fn run_framed(
     mooring: &Mooring,
     shell: &mut Shell,
@@ -506,21 +450,16 @@ pub(crate) fn run_framed(
         } else {
             result
         };
-        // Before the closing poll the wall is disarmed, and a firing the
-        // daemon has already claimed is waited for (the node may already carry
-        // a weaker cause), so nothing fires after it.
+        // Disarm the deadline and await an already claimed firing before the
+        // closing poll reads the final cause.
         if let Some(claimed) = wall.and_then(Deadline::disarm) {
             claimed.wait();
         }
         result
     });
 
-    // Ready-boundary housekeeping — reap notices as `` `notice `` surface
-    // classes, the large-binding warning and session news onto stderr — must
-    // go out while this run's frame is still installed, so each rides this
-    // run's own stream and is ordered before its Report. Once `guard` drops
-    // there is no sink left. A hook run is no ready boundary, nor a panicked
-    // one, whose checkpoint `run_under` restores.
+    // Emit notices for settled source runs before restoring streams so they
+    // use this run's sinks and precede its report.
     if boundary && !matches!(ending, End::Panic(_)) {
         shell.emit_ready_boundary_notices(mooring);
     }
@@ -531,20 +470,10 @@ pub(crate) fn run_framed(
 }
 
 impl Shell {
-    /// This run's ready-boundary housekeeping: [`run_framed`] calls it once per
-    /// settled source run, *before* the frame tears down, so it rides the
-    /// run's own streams and lands ahead of its report.
-    ///
-    /// The large-binding warning and the guest session's news (what commands
-    /// left running, and cleanup failures their endings outranked) go to
-    /// stderr, reaching the model in its tool result rather than becoming a
-    /// frontend card, and are ungated: stderr is there whether a surface sink
-    /// is or not.  Reap and prune go out as [`Notice`]s; absent a sink that
-    /// half leaves the ledgers *untouched* rather than drained and dropped, so
-    /// their notices wait for a run that does install one.
+    /// Send large-binding warnings and guest session news to stderr. Defer
+    /// draining reap notices and pruning bindings until a surface sink is installed.
     fn emit_ready_boundary_notices(&mut self, mooring: &Mooring) {
-        // Above the sink guard: expiry is a fact regardless of anyone
-        // listening, and its notice waits in the ledger either way.
+        // Expiry runs even without a surface sink; the ledger holds its notices.
         self.session.workers.sweep_retention();
         for notice in self.session.bindings.take_large_binding_notices() {
             let _ = self.write_stderr(format!("{notice}\n").as_bytes());

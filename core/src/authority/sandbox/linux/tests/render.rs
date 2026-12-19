@@ -13,10 +13,8 @@ fn prefix(path: &str) -> FsAllow {
     )
 }
 
-fn excluding(path: &str) -> FsDeny {
-    FsDeny(
-        GrantPath::<Excluded>::walk(GrantSpelling::from_surface(path)).expect("an exclusion walks"),
-    )
+fn excluding(path: &str) -> GrantPath<Excluded> {
+    GrantPath::<Excluded>::walk(GrantSpelling::from_surface(path)).expect("an exclusion walks")
 }
 
 fn lent(policy: &SandboxProjection, host: SandboxFeatures) -> (Binds, FdPlan) {
@@ -148,8 +146,7 @@ fn an_existing_file_is_masked_by_an_unopenable_node_after_its_bind() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Without `--perms` the mask is writable and a child's write inside it
-/// succeeds into throwaway memory — a lie rather than a deny.
+/// A directory mask must deny writes even to the replacement tmpfs.
 #[test]
 fn a_directory_is_masked_by_a_tmpfs_with_no_permission_bits() {
     let dir = workdir("deny-dir");
@@ -474,8 +471,7 @@ fn a_write_beneath_a_linked_ancestor_stays_writable() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Writing does not withdraw run authority: a write that covers a run
-/// place leaves the one writable bind as the whole of the view there.
+/// A writable bind covers a nested run place without a second bind.
 #[test]
 fn a_write_covering_a_run_place_leaves_one_writable_bind() {
     let dir = workdir("binds-write-over-place");
@@ -571,8 +567,7 @@ fn an_unreachable_object_is_absent_only_where_no_grant_names_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A grant renders real paths; a symlink on one when the launch opens it
-/// was planted since, and refuses the launch rather than show its target.
+/// A symlink at a previously resolved prefix refuses the launch.
 #[test]
 fn a_prefix_whose_component_became_a_symlink_since_render_is_refused() {
     let dir = workdir("binds-race");
@@ -597,8 +592,7 @@ fn a_prefix_whose_component_became_a_symlink_since_render_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A directory removed and made again after the grant rendered it is what
-/// the launch mounts: the object at the position, not the one it named.
+/// An allowance grants a position, so the launch mounts its current directory.
 #[test]
 fn a_directory_recreated_after_the_render_is_what_the_bind_holds() {
     use std::os::unix::fs::MetadataExt;
@@ -846,7 +840,7 @@ fn a_bwrap_that_cannot_mount_by_descriptor_launches_nothing() {
 fn cgroup_masks_follow_the_tree_shown_by_the_overlaid_bind() {
     use crate::path::render_real;
     let name = |path: &str| {
-        render_real(&crate::test_helper::place(path))
+        render_real(crate::test_helper::trace(path).real())
             .unwrap()
             .remove(0)
     };
@@ -858,7 +852,10 @@ fn cgroup_masks_follow_the_tree_shown_by_the_overlaid_bind() {
                 Bind::read_only(
                     Layer::Shown,
                     name("/sys"),
-                    (crate::test_helper::place("/sys"), name("/sys")),
+                    (
+                        crate::test_helper::trace("/sys").real().clone(),
+                        name("/sys"),
+                    ),
                 ),
             ),
             (
@@ -866,7 +863,7 @@ fn cgroup_masks_follow_the_tree_shown_by_the_overlaid_bind() {
                 Bind::read_only(
                     Layer::Over,
                     name(CGROUP),
-                    (crate::test_helper::place(tree), name(tree)),
+                    (crate::test_helper::trace(tree).real().clone(), name(tree)),
                 ),
             ),
         ],
@@ -1353,7 +1350,7 @@ fn projection_open_errors_keep_custom_io_causes_before_os_fallback() {
     use crate::fact::{IoCause, IoLeaf, PathIoLeaf, ProjectionOpenFailure};
     let cause = IoCause::new(IoLeaf::Path(PathIoLeaf::NotHeld));
     let failure = super::super::shown::open_failure(
-        &crate::test_helper::place("/fixture"),
+        crate::test_helper::trace("/fixture").real(),
         &std::io::Error::other(cause.clone()),
     );
     assert!(

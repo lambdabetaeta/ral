@@ -1,25 +1,13 @@
 //! Rendering resolved grant paths as names for OS sandbox rules.
 //!
-//! A rule denotes a set of VFS objects; a path is one name for such an
-//! object, and on macOS one object answers to several.  Splicing a raw
-//! string into a rule therefore under-enforces on every other spelling — a
-//! deny of `/tmp/evil` never matching the `/private/tmp/evil` `execve`
-//! checks.  [`Rendered`] is all the emitters accept, and [`render_real`],
-//! [`render_objects`] and [`render_excluded`] all that mint one, each from a
-//! position, never re-resolved, so the gap cannot reopen.
+//! Render names from resolved positions without walking them again. macOS
+//! rules include both firmlink spellings because a kernel hook can see either.
 
 use super::site::Silent;
 use crate::site::site;
 
-/// One spelling of a VFS object: a member of a fully expanded name class.
-///
-/// Private field, no public constructor — bare strings in, opaque names
-/// out, which is the whole guarantee.
-///
-/// Deliberately neither `Serialize` nor `Deserialize`: these are this
-/// host's expansion of this host's filesystem, so the missing impls make
-/// serialising one a compile error rather than a leak of one machine's
-/// canonical forms into another's rules.
+/// A host-local spelling of a VFS object for an OS sandbox rule. The rendered
+/// name depends on this host's filesystem and must not cross the wire.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Rendered(String);
 
@@ -192,14 +180,8 @@ pub(crate) fn proper_ancestors<'a>(paths: impl IntoIterator<Item = &'a str>) -> 
 /// deduped, root excluded, exactly as [`proper_ancestors`]
 /// leaves them.
 ///
-/// No re-expansion is owed.  An ancestor of a rendered name is a name the
-/// kernel walks while looking up that rendered name, and the leaf's own
-/// expansion already put both firmlink spellings into the input set, whose
-/// ancestor chains cover each other's toggles.
-///
-/// Seatbelt alone gates each lookup in the walk separately from the rule on
-/// the leaf; bwrap gets the walk from its mounts, and an ACE hangs on the
-/// object rather than a name.
+/// Seatbelt checks each lookup along the path. The input already includes
+/// both firmlink spellings, so their ancestor chains need no further expansion.
 #[cfg(target_os = "macos")]
 pub(crate) fn rendered_ancestors<'a>(
     paths: impl IntoIterator<Item = &'a Rendered>,
@@ -230,10 +212,9 @@ pub(crate) fn render_excluded<'a>(
 /// The directories that hold each deny in place: every proper ancestor,
 /// root excepted, of a position `denies` hold that lies within some `writes`
 /// prefix, the prefix's root included, rendered with its firmlink twin;
-/// sorted and deduped.  A deny reached through a symlinked chain pins the
-/// chain it resolves to, the one the kernel walks.  Both Unix backends
-/// freeze a pinned directory's name in its parent and leave its entries
-/// changeable: Seatbelt refuses its unlink, bwrap binds it onto itself.
+/// sorted and deduplicated. A deny reached through symlinks pins the resolved
+/// chain. Both Unix backends fix a pinned directory's name in its parent
+/// while leaving its entries changeable.
 ///
 /// # Errors
 ///

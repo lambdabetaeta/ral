@@ -7,5 +7,5 @@ denied: cd requires shell: [`chdir]
 cd permitted
 denied: cd requires shell: [`chdir]
 denied: cd requires shell: [`chdir]
-cd permitted
+grant: field "shell": element 1: element occurs more than once in the set
 grant verbs tests done

@@ -1,22 +1,10 @@
-//! The files ral's programs touch on their own account, outside any shell.
+//! Files accessed with the user's own authority, outside shell grants and
+//! audit cards.
 //!
-//! Three kinds: what a program keeps for itself ([`OwnDir`]), what the user
-//! writes at the places it chooses ([`UserFile`]), and what the user names to
-//! it ([`read_named`], [`read_named_source`], [`open_named`], [`kind_named`],
-//! [`create_named`]).
-//!
-//! No grant judges any of them, and none raises a card: the authority is the
-//! user's own, minted by [`Ungoverned`], and no model named the object.  They
-//! differ in the address.  Beneath an [`OwnDir`] each name is one entry the
-//! program chose and no link is followed, since the program made none.  A
-//! [`UserFile`] and a user's name are walked with their links followed, since
-//! the user's links are how the user keeps them.
-//!
-//! Nothing here is made from an arbitrary path; the places are the program's
-//! layout, and the one write a user's name admits is a new file.
-//!
-//! Its typed sites mint the user's own authority; every syscall it needs is
-//! a primitive of [`crate::path`]'s walk.
+//! [`OwnDir`] operations use entry names relative to held handles and do not
+//! follow links below the root. [`UserFile`] resolves a path from
+//! the program's layout; it and reads of user-supplied paths follow links.
+//! Writes to user-supplied paths require exclusive creation.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -51,8 +39,7 @@ mod tests;
 /// How many times a name is made over, where another process makes it first.
 const MAKE_TRIES: usize = 3;
 
-/// The roots resolved so far, by the spelling of the base each was resolved
-/// for: [`OwnDir::xdg`] walks a base once and hands the handle out after.
+/// Cache XDG roots by their configured path spelling.
 static ROOTS: Mutex<BTreeMap<PathBuf, OwnDir>> = Mutex::new(BTreeMap::new());
 
 #[cfg(test)]
@@ -290,9 +277,7 @@ fn made(spelling: &LexicalPath, at: &Path) -> Result<Dir<Writing>, OwnError> {
         .map_err(|e| walked(OwnAct::Make, at, e))
 }
 
-/// A directory of the program's own, resolved from `path` afresh: not
-/// remembered.  It is spelled as it was walked, which makes a relative `path`
-/// absolute.
+/// Resolve a fresh directory handle and an absolute spelling for `path`.
 fn root(path: &Path) -> Result<OwnDir, OwnError> {
     let spelling = anchored(path)?;
     let dir = made(&spelling, path)?;
@@ -303,9 +288,8 @@ fn root(path: &Path) -> Result<OwnDir, OwnError> {
 
 /// A directory the program keeps for itself, held.
 ///
-/// Every operation is relative to its handle and names one entry, and no link
-/// is followed at a name beneath it.  Shows as its path.  `Clone` shares the
-/// handle.
+/// Entry operations are handle-relative and do not follow links. `Clone`
+/// shares the handle; display uses the stored path.
 #[derive(Clone)]
 pub struct OwnDir(Arc<Held>);
 
@@ -327,11 +311,9 @@ impl OwnDir {
         Self(Arc::new(Held { dir, path }))
     }
 
-    /// `app`'s directory under the host's `kind` base, `$XDG_<kind>_HOME/<app>/`
-    /// ([`app_dir`]): walked from the root with links
-    /// followed, each absent component made owner-only, as the XDG spec asks.
-    /// Resolved once per process for each base it spells: a second call is the
-    /// first's handle, and a host whose base has changed resolves a new root.
+    /// Hold [`app_dir`] under the host's `kind` base. Follow links on the way
+    /// to it and create absent components owner-only. Reuse the cached handle
+    /// for the same app directory spelling.
     ///
     /// # Errors
     /// [`OwnError::NoXdgBaseDir`] where the host names no `kind` base and the user
@@ -389,10 +371,8 @@ impl OwnDir {
             .map_err(|error| io_at(OwnAct::Sync, self.0.dir.real().as_path(), error))
     }
 
-    /// Where it is, for a consumer that takes names: a child's argv or
-    /// environment, a grant, a crate with sites of its own.  The spelling it
-    /// was reached by; the one place a name leaves the handle, and what the
-    /// consumer does with it is resolved again, by the consumer.
+    /// The spelling walked to obtain this handle. A consumer of that name
+    /// resolves it again and may reach a different object.
     pub fn path(&self) -> &Path {
         self.0.path.as_path()
     }
@@ -402,13 +382,9 @@ impl OwnDir {
         self.0.dir.trace().last_id() == other.0.dir.trace().last_id()
     }
 
-    /// The directory beneath this one that `path` names, reached again from
-    /// this handle by its entry names: how a user points at one of the
-    /// program's own directories.  `path` is walked with its links followed,
-    /// and compared by where it lands, not by its spelling, so a spelling
-    /// through a link above this directory, or in another case on Windows,
-    /// reaches it too.  A relative `path` is read against the process's cwd,
-    /// and this directory itself is beneath itself.
+    /// Walk `path` with links followed and relative to the process cwd if
+    /// needed. Compare the resolved position, then descend from this handle
+    /// by entry names. This directory counts as beneath itself.
     ///
     /// # Errors
     /// [`OwnError::Outside`] where it lands elsewhere; [`OwnError::NoCwd`];
@@ -455,8 +431,7 @@ impl OwnDir {
         self.make_entry(&self.entry(OwnAct::Make, name)?)
     }
 
-    /// The entries, in name order.  A name that is not Unicode is none of
-    /// the program's, and an entry gone before its stat is gone: both skipped.
+    /// List entries in name order, skipping non-Unicode names and vanished entries.
     ///
     /// # Errors
     /// The listing's, or the stat of an entry that is there and cannot be
@@ -490,9 +465,8 @@ impl OwnDir {
         self.find(OwnAct::Open, &name).ok()?.stat().cloned()
     }
 
-    /// The JSON value in `name`; `Ok(None)` where nothing is at `name`.  A
-    /// caller that reads a cache or a remembered choice, and wants a corrupt
-    /// file to read as none, writes `.ok().flatten()` and says so.
+    /// Read JSON from `name`. Return `Ok(None)` for an absent entry; invalid
+    /// JSON is an error.
     ///
     /// # Errors
     /// [`OwnError::Linked`] for a link; the read's; [`OwnError::Json`] for
@@ -557,8 +531,7 @@ impl OwnDir {
         Ok(bytes)
     }
 
-    /// A read handle on `name`: for a reader that seeks, and for a lock taken
-    /// only on a file already there ([`File::try_lock`]).
+    /// Open an existing file for reading.
     ///
     /// # Errors
     /// `NotFound`; [`OwnError::Linked`]; the open's.
@@ -588,8 +561,7 @@ impl OwnDir {
         self.open_made(name, Access::Append)
     }
 
-    /// `name` for writing in place, made where absent and never truncated: a
-    /// lock file to hold ([`File::lock`]), a log to cut back ([`File::set_len`]).
+    /// Open `name` for writing in place, creating it if absent without truncating.
     ///
     /// # Errors
     /// [`OwnError::Linked`]; the open's.
@@ -641,11 +613,8 @@ impl OwnDir {
         self.remove_entry(&self.entry(OwnAct::Remove, name)?)
     }
 
-    /// The host's temp directory itself, held, for a test double that names a
-    /// directory and makes nothing in it.  Each name of it that is not there
-    /// is made owner-only, as for [`xdg`](Self::xdg); nothing else is made and
-    /// nothing is removed.  A double that makes something holds a
-    /// [`TestDir`] ([`for_test`](Self::for_test)).
+    /// Hold the host temp directory itself. Absent path components are
+    /// created owner-only; this call creates no test subdirectory.
     ///
     /// # Errors
     /// The temp directory's.
@@ -669,8 +638,7 @@ impl OwnDir {
         })
     }
 
-    /// A directory made now under an invented name, exclusively: a taken name
-    /// is never adopted, so the caller is its only owner.
+    /// Create a directory exclusively; try a fresh name on collision.
     ///
     /// # Errors
     /// `AlreadyExists` where every name tried was taken; the make's.
@@ -751,8 +719,7 @@ impl OwnDir {
             .is_ok_and(|found| found.trace().kind() == Some(Kind::Symlink))
     }
 
-    /// [`find`](Self::find), refusing a link: where the program keeps a file
-    /// of its own, it is written through none.
+    /// [`find`](Self::find) with symlink entries refused.
     fn unlinked(&self, act: OwnAct, name: &EntryName) -> Result<Located<Writing>, OwnError> {
         let found = self.find(act, name)?;
         if found.trace().kind() == Some(Kind::Symlink) {
@@ -843,13 +810,9 @@ impl Drop for Removal {
 
 // ── UserFile ──────────────────────────────────────────────────────────
 
-/// A file the user writes, at a place the program chooses: an rc, a profile,
-/// a provider config, house rules.
-///
-/// Spelled from the program's layout alone and resolved afresh by each
-/// operation with links followed, since a dotfile manager's link is how the
-/// user keeps it: a replace lands beside the file the link reaches, so the
-/// link survives and the repository behind it keeps the change.
+/// User configuration at a path from the program's layout. Resolve it on
+/// each operation with links followed. Replacement is staged beside the
+/// target and preserves the link.
 #[derive(Clone, Debug)]
 pub struct UserFile {
     path: PathBuf,
@@ -928,9 +891,8 @@ impl UserFile {
         staged.publish().map_err(failed)
     }
 
-    /// Write `text` only where nothing at all is at the name; `false` where
-    /// something is, a link included, dangling or not: what stands there is
-    /// the user's.  The directory is made where absent.
+    /// Create with `text` if absent, creating parent directories as needed.
+    /// Return `false` for an existing entry, including a dangling link.
     ///
     /// # Errors
     /// The make's and the write's.
@@ -951,7 +913,7 @@ impl UserFile {
             .and_then(|()| file.sync_all());
         if let Err(e) = written {
             drop(file);
-            // A skeleton cut short must not stand as the user's own.
+            // Remove an incomplete seed on write failure.
             let _ = (dir.locate(&name, LeafMode::NoFollow))
                 .map(writing)
                 .and_then(Located::remove);
@@ -1053,12 +1015,11 @@ pub fn kind_named(path: &Path) -> Option<Kind> {
         .kind()
 }
 
-/// The file the user named, made now for writing: never over anything there,
-/// a link included.  The one write a user's name admits.
+/// Exclusively create the user-named file for writing.
 ///
 /// # Errors
-/// [`OwnError::NoCwd`]; `AlreadyExists` where anything is at the name, which
-/// reads as the sentence saying so; the make's.
+/// [`OwnError::NoCwd`], `AlreadyExists` for any existing entry (including a
+/// link), or an OS create error.
 pub fn create_named(path: &Path) -> Result<File, OwnError> {
     let found =
         walk(&anchored(path)?, LeafMode::NoFollow).map_err(|e| walked(OwnAct::Make, path, e))?;

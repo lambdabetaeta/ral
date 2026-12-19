@@ -1,9 +1,7 @@
 //! A first-order value is its pre-order tokens.
 //!
-//! Each head carries its arity, so the sequence is a prefix code and spells
-//! exactly one tree. Every walk over first-order data is [`FOValue::tokens`],
-//! which reads one, or [`assemble`], which builds one; each keeps its stack on
-//! the heap.
+//! Head arities make the sequence a prefix code for a single tree.
+//! [`FOValue::tokens`] and [`assemble`] keep their stacks on the heap.
 
 use super::{FOValue, Finite, Payload};
 use std::convert::Infallible;

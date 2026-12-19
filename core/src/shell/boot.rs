@@ -1,14 +1,6 @@
-//! Booting a `Shell` in a host process — the interactive `ral` REPL,
-//! `exarch`, a test binary.
-//!
-//! Probing the host *machine* (cwd, user, home, XDG bases) is [`crate::host`];
-//! evaluating on the booted shell is [`crate::shell::run`].
-//!
-//! The prelude arrives baked: a host's build script writes the blob
-//! [`bake_prelude`] returns to its `OUT_DIR`, and the host embeds it with
-//! [`baked_prelude!`](crate::baked_prelude).  Core cannot bake its own — a
-//! build script cannot depend on the crate it is building — so a test
-//! binary takes `BakedPrelude::runtime` instead.
+//! Boot a host shell. The host's build script writes the blob from
+//! [`bake_prelude`] to `OUT_DIR`; [`baked_prelude!`](crate::baked_prelude)
+//! embeds it. Tests can use `BakedPrelude::runtime`.
 
 use crate::authority::policy::Baseline;
 use crate::builtin::{BuiltinEntry, BuiltinTable, Set, language_constants};
@@ -24,11 +16,8 @@ use crate::site::{Silent, site};
 use crate::typecheck::Manifest;
 use std::sync::{Arc, OnceLock};
 
-/// A prelude baked ahead of time.
-///
-/// The annotated [`Toplevel`] is a postcard blob that decodes and memoises on
-/// first access; the map of values running it yields is evaluated once and
-/// [seated](Self::seat) in every shell.
+/// A baked prelude. Decode the annotated [`Toplevel`] on first access and
+/// [share](Self::seat) the evaluated bindings across runtimes using this bake.
 pub struct BakedPrelude {
     ir: &'static [u8],
     comp: OnceLock<Arc<Toplevel>>,
@@ -36,8 +25,7 @@ pub struct BakedPrelude {
 }
 
 impl BakedPrelude {
-    /// Wrap the blob a host embedded via [`baked_prelude!`](crate::baked_prelude).
-    /// `const` so a host can hold its prelude in a `static`.
+    /// Wrap the embedded postcard blob. Can be used in a `static`.
     pub const fn from_blob(ir: &'static [u8]) -> Self {
         Self {
             ir,
@@ -56,30 +44,22 @@ impl BakedPrelude {
         })
     }
 
-    /// Seat the prelude's bindings as `runtime`'s Σ prelude tier, whole.
-    ///
-    /// The prelude runs once per bake, on a core-only shell: every phrase is a
-    /// `Define` of `Return(V)` ([`validate_prelude_shape`]), so the run is a
-    /// fold of closing values, and the resulting map, frozen, is the one every
-    /// shell seated from this bake starts from.
+    /// Install the prelude tier in `runtime`. Evaluate it once per bake on a
+    /// core-only shell and share the resulting bindings.
     ///
     /// # Panics
-    /// Panics if the prelude fails to run: a partial prelude is never seated;
-    /// or if the process has no working directory for the shell it runs on
-    /// ([`crate::host::cwd`]), which a front end refuses to boot without
-    /// before it seats a prelude.
+    /// Panics if the prelude fails to decode or evaluate, or if the process
+    /// has no working directory.
     pub fn seat(&self, runtime: &mut Runtime) {
         let map = self.map.get_or_init(|| self.evaluate(runtime.baseline()));
         Arc::make_mut(&mut runtime.sig).install_prelude(Arc::clone(map));
     }
 
-    /// Run the prelude on a core-only shell over `baseline`, the baseline of the
-    /// runtime it is being seated in, which exists before the prelude runs.
+    /// Evaluate on a core-only shell using the receiving runtime's baseline.
     fn evaluate(&self, baseline: &Baseline) -> Arc<PreludeMap> {
         let cwd =
             crate::host::cwd().expect("the prelude runs in a process with a working directory");
-        // Shape-vetted Define/Return terms only close values; they cannot read
-        // stdin. This evaluator needs no second acquisition of the process fd 0.
+        // The checked prelude only closes values, so it can run with empty stdin.
         let runtime = HostSurface::default().install(Runtime::bare_on(
             baseline.clone(),
             TerminalState::default(),
@@ -134,16 +114,9 @@ fn bake() -> Toplevel {
     annotated
 }
 
-/// Reject a prelude phrase that is not a `Define` of `Return(V)` — a literal
-/// or a thunk — naming the bound name(s).
-///
-/// The wire ships the prelude tier by name alone, never by value: a
-/// child engine re-derives it by running the same
-/// prelude source under its own process.  A `Define` whose right-hand side
-/// is anything but `Return` — an `if`, a call, a store read — could close
-/// over *this* process's facts (its stdout, its args, its clock) and so
-/// differ from the child's own bake, silently.  `Return(V)` cannot: closing
-/// a literal or a thunk reads nothing about the process it runs in.
+/// Require every phrase to be a `Define` of `Return(V)`. Child engines resolve
+/// prelude references by name, so closing these values must be independent of
+/// process state.
 ///
 /// # Panics
 /// If any phrase fails the shape check.
@@ -190,11 +163,8 @@ fn describe_comp(kind: &CompKind) -> &'static str {
     }
 }
 
-/// Expand in a host crate whose build script wrote the blob [`bake_prelude`]
-/// returns to `prelude_baked.bin` in its `OUT_DIR`.
-///
-/// A macro, because `include_bytes!` has to expand against the *host's*
-/// `OUT_DIR`.
+/// Embed the blob from [`bake_prelude`] at `prelude_baked.bin` in the calling
+/// crate's `OUT_DIR`.
 #[macro_export]
 macro_rules! baked_prelude {
     () => {
@@ -207,9 +177,8 @@ macro_rules! baked_prelude {
 
 /// A host's builtin surface beyond [`CORE_SETS`](crate::shell::builtins::CORE_SETS).
 ///
-/// One value serves the runtime ([`Self::shell`], [`boot_shell`]) and
-/// shell-free typechecking ([`Self::manifest`]), so the checker's surface and
-/// the runtime's cannot drift.  `Default` is bare core.
+/// Used for runtime boot ([`Self::shell`], [`boot_shell`]) and shell-free
+/// typechecking ([`Self::manifest`]). The default adds no host builtins.
 #[derive(Default)]
 pub struct HostSurface {
     pub statics: Vec<&'static [BuiltinEntry]>,
@@ -218,8 +187,7 @@ pub struct HostSurface {
 }
 
 impl HostSurface {
-    /// Core first, then the host's own: exactly what a shell built from this
-    /// surface dispatches.
+    /// Core sets, then static and captured host sets.
     fn sets(&self) -> impl Iterator<Item = Set> + '_ {
         crate::shell::builtins::CORE_SETS
             .into_iter()
@@ -245,7 +213,7 @@ impl HostSurface {
         self.builtin_table().manifest().clone()
     }
 
-    /// Core plus this surface, no prelude: the process half of a session.
+    /// Construct a runtime with core and host builtins but no prelude.
     ///
     /// # Errors
     /// [`Runtime::bare`]'s: the host's baseline or stdin cannot be acquired.
@@ -269,8 +237,8 @@ impl HostSurface {
         runtime
     }
 
-    /// Core plus this surface at `cwd`, no env, no prelude: a loader's
-    /// scaffold.
+    /// Construct a shell at `cwd` with core and host builtins, an empty
+    /// environment overlay, and no prelude.
     ///
     /// # Errors
     /// As [`runtime`](Self::runtime).
@@ -282,11 +250,7 @@ impl HostSurface {
     }
 }
 
-/// The process half of a session as every front end boots one: `surface`
-/// installed, then the prelude seated.
-///
-/// `surface` lands before any rc file or user code is checked, so the
-/// typechecker and the runtime agree by construction.
+/// Install core and host builtins, then the prelude.
 ///
 /// # Errors
 /// [`HostSurface::runtime`]'s.
@@ -304,11 +268,8 @@ pub fn boot_runtime(
     Ok(runtime)
 }
 
-/// A shell as every front end boots one: [`boot_runtime`] over a root at
-/// `cwd`, the env seeded from the host.
-///
-/// Terminal handling, output capture, watchdogs, capability frames and rc
-/// files stay the host's, interposed around this call.
+/// Start a shell at `cwd` with [`boot_runtime`] and a host-seeded environment.
+/// The caller handles terminal I/O, output capture, watchdogs, grants, and rc files.
 ///
 /// # Errors
 /// As [`boot_runtime`].
@@ -326,18 +287,12 @@ pub fn boot_shell(
     Ok(shell)
 }
 
-/// Adopt the host process's env onto a fresh shell, defaulting anything
-/// unset.  The cwd is the root's own, given where it was constructed.
-///
-/// Ral code reads these as `!{env}[KEY]`, so every front end sees one
-/// baseline whoever launched the process.  `SHLVL` is incremented rather than
-/// passed through, as in every other shell.  `PWD` is no variable: it is the
-/// cwd cell, which [`EnvVars::for_child`]
-/// tells each child.  A host fact nothing binds stays unbound: seeding
-/// `HOME=.` once made every `~` in the session mean "here".
+/// Seed selected host variables and platform facts into the shell's `env`.
+/// Increment `SHLVL`; apply defaults only to variables with configured
+/// fallbacks. [`EnvVars::for_child`] supplies `PWD` from the shell's cwd.
 ///
 /// # Panics
-/// Never: no seeded name is reserved.
+/// Panics if the fixed seed list includes a reserved name.
 pub fn seed_host_env(shell: &mut Shell) {
     let user = site!(Silent::HostEnvSeed, crate::host::user());
     let shlvl = crate::host::var("SHLVL")
@@ -371,8 +326,6 @@ pub fn seed_host_env(shell: &mut Shell) {
         "TERM_PROGRAM_VERSION",
     ]
     .map(|key| (key, crate::host::var(key)));
-    // Compile-time facts, in `env` so rc can branch on the machine without
-    // shelling out to `uname`.
     let facts = [
         ("OS_NAME", std::env::consts::OS.to_string()),
         ("OS_ARCH", std::env::consts::ARCH.to_string()),
@@ -389,9 +342,8 @@ pub fn seed_host_env(shell: &mut Shell) {
     shell.dynamic_env.overlay_env(&seeded);
 }
 
-/// The host's `key`, else `default()` where the host binds nothing. A value
-/// that is not UTF-8 is `None`: no overlay entry, so children inherit its
-/// bytes rather than a default in their place.
+/// Default only if `key` is unset. Leave non-UTF-8 values out of the overlay
+/// so children inherit the original bytes.
 fn inherited(key: &str, default: impl FnOnce() -> Option<String>) -> Option<String> {
     match crate::host::var_os(key) {
         None => default(),
@@ -399,20 +351,12 @@ fn inherited(key: &str, default: impl FnOnce() -> Option<String>) -> Option<Stri
     }
 }
 
-/// The build-script half of the bake: the prelude as the postcard blob a host
-/// embeds with [`baked_prelude!`](crate::baked_prelude).
-///
-/// postcard carries no schema, so a field added to
-/// [`CompKind`], [`Val`](crate::ir::Val),
-/// [`Pattern`](crate::syntax::Pattern), or the scheme's type
-/// vocabulary would silently invalidate an old bake.  No rerun line guards
-/// it: `ral-core` is a build-dependency of each host, so a change to it
-/// recompiles the build script, which reruns and bakes afresh.  A file the
-/// script read from disk without core compiling it would need a line.
+/// Produce the postcard blob for [`baked_prelude!`](crate::baked_prelude).
+/// The baker and reader must use the same IR schema.
 ///
 /// # Panics
-/// Panics if the prelude fails to parse, elaborate or type-check, or if
-/// serialising the blob fails: a build script has no better way to report.
+/// Panics if parsing, elaboration, type checking, shape checking, or
+/// serialisation fails.
 pub fn bake_prelude() -> Vec<u8> {
     postcard::to_allocvec(&bake()).expect("prelude IR serialization failed")
 }
@@ -434,8 +378,7 @@ mod tests {
         });
     }
 
-    /// A bake of `src`, checked against core alone but not shape-vetted, so a
-    /// test can hand `seat` a prelude the real bake would refuse.
+    /// Compile `src` without the prelude shape check to test `seat` directly.
     fn baked(src: &str) -> BakedPrelude {
         let ast = crate::syntax::parser::parse(src).expect("parse");
         let top = crate::elaborator::elaborate(&ast, [], None, &mut crate::compile::no_modules)
@@ -446,8 +389,7 @@ mod tests {
         this
     }
 
-    /// Two bakes in one process each seat their own map: the evaluated prelude
-    /// belongs to the bake, never to the process.
+    /// Evaluated bindings are cached per bake.
     #[test]
     fn two_bakes_seat_two_preludes() {
         let (first, second) = (baked("let only_first = 1"), baked("let only_second = 2"));
@@ -461,8 +403,6 @@ mod tests {
         assert!(b.sig.prelude_binding("only_second").is_some());
     }
 
-    /// A prelude that fails to run is a bug in the bake, never a partial
-    /// prelude seated.
     #[test]
     #[should_panic(expected = "the prelude failed to run: exit 3")]
     fn a_prelude_that_fails_to_run_panics() {

@@ -49,8 +49,8 @@ pub(crate) fn fold_dots(path: &Path) -> PathBuf {
 /// device path Win32 normalises as it does any other: its [`HeadKind`] is
 /// still [`Drive`](super::HeadKind::Drive) or [`Unc`](super::HeadKind::Unc) under
 /// [`Namespace::Verbatim`], its head through the drive or share is kept as
-/// written, and the tail past it folds.  Under Posix rules the head is the one
-/// root, `/`, which a doubled `//` spells too.
+/// written, and the tail past it folds. Under POSIX rules `//` also folds
+/// to the `/` root.
 ///
 /// A head is spelled with the separator of `rules`, as its names are,
 /// wherever that keeps both its [`HeadKind`] and what Windows reads it as: a
@@ -62,9 +62,6 @@ pub(crate) fn fold_dots(path: &Path) -> PathBuf {
 /// verbatim head is verbatim to Win32 only as `\\?\`, and `//?/` a device
 /// path it normalises; a device, malformed or mixed head means what its exact
 /// spelling does.
-///
-/// A string, read under either rules from any host: the form a test proves
-/// the head kept in.
 ///
 /// [`HeadKind`]: super::HeadKind
 /// [`HeadKind::Device`]: super::HeadKind::Device

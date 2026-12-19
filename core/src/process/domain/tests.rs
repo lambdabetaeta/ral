@@ -1,9 +1,7 @@
 //! A domain's lifetime over stand-ins, then over a delegated cgroup2 tree.
 //!
-//! A stand-in session is a plain directory: a leaf without control files
-//! reads as empty, and its kill as that of a cgroup already gone. A regular
-//! file stands in for a control file the test sets or reads back; a
-//! directory in its place fails the step. Root cases opt in through
+//! Stand-ins use files for control values and directories for failed reads
+//! or writes. A leaf with no control files appears empty. Root tests need
 //! `RAL_TEST_CGROUP_ROOT`, an empty delegated cgroup2 directory.
 
 use super::{CgroupNotice, RetainedCgroupRow, Session};
@@ -622,8 +620,7 @@ impl Delegated {
         leaves
     }
 
-    /// A session over the tree's: each opens it afresh, numbering its leaves
-    /// from 0, so a test opens one.
+    /// Open once per test: each open resets the leaf counter to zero.
     pub(crate) fn opened(&self) -> &'static Session {
         Box::leak(Box::new(
             Session::open(&self.session())
@@ -644,9 +641,8 @@ impl Delegated {
         }
     }
 
-    /// Install the session as this process's, as a guest engine installs
-    /// the one its argument names: every external this process runs is then
-    /// admitted to it. Only an isolated helper may.
+    /// Install the process-wide session for external launches. Call only from
+    /// an isolated test helper.
     #[cfg(seccomp)]
     pub(crate) fn install(&self) {
         super::install(&[self.session().into_os_string()]).expect("install the delegated session");

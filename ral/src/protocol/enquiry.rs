@@ -1,15 +1,11 @@
-//! The REPL's three enquiry classes, typed once for both ends: the engine
-//! encodes a request, the host decodes it, and back.
-//!
-//! - `` `repl-editor `` — the `_ed-*` builtins' reads and writes of the editor
-//!   context the host installs around a plugin hook's dispatch;
-//! - `` `repl-plugin `` — the installer telling the host a vetted plugin's
-//!   first-order manifest before committing it, which the host may refuse;
-//! - `` `repl-clipboard `` — `_ed-clipboard`'s copy, which the host performs.
+//! REPL editor, plugin installation and clipboard enquiries.
 
 use ral_core::authority::policy::{EditorVerb, Flag};
 use ral_core::data::FOValue;
-use ral_core::{record, variant};
+use ral_core::data::datum::{Datum, UnsignedInt, exact_keys, field, record_map};
+use ral_core::fact::DecodeFailure;
+use ral_core::ty::{Ty, Typed, closed_record};
+use ral_core::{memoized_ty, record, variant};
 
 use super::manifest::Manifest;
 use super::rc::Keymap;
@@ -87,11 +83,34 @@ pub(crate) struct EditorSnapshot {
     pub(crate) keymap: Keymap,
 }
 
-record!(typed EditorSnapshot {
-    text: "text",
-    cursor: "cursor",
-    keymap: "keymap",
-});
+impl Typed for EditorSnapshot {
+    fn ty() -> Ty {
+        memoized_ty!(closed_record(&[
+            ("text", Ty::string()),
+            ("cursor", Ty::int()),
+            ("keymap", Keymap::ty()),
+        ]))
+    }
+}
+
+impl Datum for EditorSnapshot {
+    fn encode(self) -> FOValue {
+        record_map(vec![
+            ("text".into(), self.text.encode()),
+            ("cursor".into(), UnsignedInt(self.cursor).encode()),
+            ("keymap".into(), self.keymap.encode()),
+        ])
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(v, &["text", "cursor", "keymap"])?;
+        Ok(Self {
+            text: field(v, "text")?,
+            cursor: field::<UnsignedInt<_>>(v, "cursor")?.0,
+            keymap: field(v, "keymap")?,
+        })
+    }
+}
 
 /// A copy for the host to make; `osc52` is whether the terminal may be asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,16 +167,15 @@ variant!(Enquiry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ral_core::data::datum::{Datum, tag};
-
-    /// Every request survives its own round trip.
+    use ral_core::data::datum::tag;
+    use ral_core::fact::{DecodeCause, Expected, Found, ValueShape};
     #[test]
     fn requests_round_trip() {
         for op in [
             EditorOp::Get,
             EditorOp::Set {
                 text: Some("ls".into()),
-                cursor: None,
+                cursor: Some(usize::MAX),
             },
             EditorOp::Highlight(vec![HighlightReq {
                 start: 0,
@@ -182,6 +200,18 @@ mod tests {
             keybindings: vec![],
         });
         assert_eq!(Enquiry::decode(&plugin.clone().encode()), Ok(plugin));
+    }
+
+    #[test]
+    fn editor_snapshot_uses_a_written_int_cursor() {
+        let snapshot = EditorSnapshot {
+            text: "ab".into(),
+            cursor: 2,
+            keymap: Keymap::Emacs,
+        };
+        let wire = snapshot.clone().encode();
+        assert_eq!(wire.field("cursor"), Some(&2_i64.encode()));
+        assert_eq!(EditorSnapshot::decode(&wire), Ok(snapshot));
     }
 
     #[test]
@@ -210,8 +240,43 @@ mod tests {
     fn non_unit_editor_requests_still_require_their_payloads() {
         for label in ["set", "set-lbuffer", "insert", "ghost", "highlight"] {
             for payload in [None, Some(FOValue::Unit)] {
-                assert!(EditorOp::decode(&tag(label, payload)).is_err(), "{label}");
+                let why = EditorOp::decode(&tag(label, payload)).unwrap_err();
+                assert_eq!(why.to_string(), format!("tag {label:?} requires a value"));
+                assert_eq!(
+                    why,
+                    DecodeFailure::new(DecodeCause::MissingPayload(label.into()))
+                );
             }
         }
+    }
+
+    #[test]
+    fn a_malformed_edit_preserves_the_field_and_payload() {
+        let value = tag(
+            "set",
+            Some(record_map(vec![
+                ("text".into(), None::<String>.encode()),
+                ("cursor".into(), tag("some", Some(false.encode()))),
+            ])),
+        );
+        assert_eq!(
+            EditorOp::decode(&value),
+            Err(DecodeFailure::new(DecodeCause::Shape {
+                expected: Expected::Record(vec!["high".into(), "low".into()]),
+                found: Found::Bool(false),
+            })
+            .payload("some")
+            .field("cursor")
+            .payload("set")),
+        );
+        let why = EditorOp::decode(&tag("insert", Some(false.encode()))).unwrap_err();
+        assert_eq!(
+            why,
+            DecodeFailure::new(DecodeCause::Shape {
+                expected: Expected::Shape(ValueShape::String),
+                found: Found::Bool(false),
+            })
+            .payload("insert")
+        );
     }
 }

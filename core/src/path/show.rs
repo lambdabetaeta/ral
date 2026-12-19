@@ -22,8 +22,8 @@ pub fn shown(p: impl AsRef<Path>) -> String {
     .into_owned()
 }
 
-/// `p` as a ral string value: [`shown`], refused where `p` is not UTF-8, as
-/// `shown` would name another path.  Every path a builtin returns is made here.
+/// `p` as a ral string using [`shown`], with non-UTF-8 paths rejected before
+/// display conversion.
 ///
 /// # Errors
 /// [`NotUtf8`], naming `p`.

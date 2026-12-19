@@ -1,22 +1,7 @@
-//! The process reaper — one process-wide watcher over `waitid`/
-//! `RegisterWaitForSingleObject`, so a subscriber never blocks a thread on
-//! its own child.
-//!
-//! [`watch`] delivers a pid's exit to the subscriber's own channel,
-//! shaped by the subscriber's own closure — the pipeline collector receives
-//! its own event enum, [`crate::process::ChildHandle`]'s future caller
-//! whatever it likes.  A stop never reaches a subscriber: the reaper answers
-//! it with `SIGCONT` itself, the one rule in one place.  The reaper never
-//! reaps on its own: an exit is observed with `WNOWAIT` (Unix) and the pid
-//! stays a zombie — or the handle stays open (Windows) — until
-//! [`Watch::reap`].  That is what closes pid reuse structurally: a [`Watch`]
-//! is the only way to signal the child, and it holds the zombie open until
-//! its owner says otherwise.
-//!
-//! [`crate::process::ChildHandle::into_watch`] is the one way from a spawned
-//! child to a watch, `watch` being private to `process`: the pipeline
-//! collector, every external's one waiter, and `spawn_detached`'s
-//! intermediate all watch through it.
+//! Deliver child exits to subscribers. On Unix, the reaper resumes stopped
+//! children with SIGCONT and observes exits with `WNOWAIT`. A [`Watch`] pins
+//! the child's identity until reap or drop: an unreaped pid on Unix or an
+//! open process handle on Windows.
 
 #[cfg(unix)]
 mod unix;
@@ -34,8 +19,7 @@ pub(crate) use windows::Watch;
 #[cfg(windows)]
 pub(super) use windows::watch;
 
-/// No self-pipe on Windows: the console handler already runs on an ordinary
-/// thread, so a kick simply scans the forwarders itself.
+/// Scan forwarders directly on Windows: console handlers run on ordinary threads.
 #[cfg(windows)]
 pub(crate) fn kick() {
     super::cancel::scan_ambient();

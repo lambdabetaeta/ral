@@ -1,23 +1,21 @@
 //! The hook events a plugin manifest names, what each passes its handler and
 //! what the handler returns, and a keybinding's guard.
 
-use crate::ty::Typed;
+use crate::data::FOValue;
+use crate::data::datum::{Datum, UnsignedInt, exact_keys, field, record_map};
+use crate::fact::DecodeFailure;
+use crate::ty::{Ty, Typed, closed_record};
 use crate::{label, record, variant};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
-/// What a hook event passes its handler; the payload fixes the event, so a
-/// dispatcher cannot pass one event's payload to another's handlers.
+/// A hook event's argument and result types.
 pub trait HookPayload: Typed {
     const EVENT: HookEvent;
     /// What the event's handler returns.
     type Result: Typed;
 }
 
-/// Every hook event, a row each: its variant, its payload, its handler's
-/// result, its manifest label.  `$then` receives the rows, so `HookEvent` here
-/// and the checker's hook-event vocabulary are one list.  Payloads are
-/// distinct, as each is its event's [`HookPayload`], and fully qualified, so
-/// every invocation site names the same types.
+/// Hook variants, argument types, result types, and manifest labels.
 macro_rules! hook_events {
     ($then:ident) => {
         $then! {
@@ -27,7 +25,6 @@ macro_rules! hook_events {
             PreExec($crate::fact::PreExec) -> ::std::string::String: "pre-exec",
             PostExec($crate::fact::PostExec) -> (): "post-exec",
             Chpwd($crate::fact::Chpwd) -> (): "chpwd",
-            // `String` is the prompt's by this row alone: no other event may take it.
             Prompt(::std::string::String) -> ::std::string::String: "prompt",
         }
     };
@@ -36,8 +33,7 @@ pub(crate) use hook_events;
 
 macro_rules! hook_event_enum {
     ($($event:ident($payload:ty) -> $result:ty: $label:literal),+ $(,)?) => {
-        /// Hook events recognised in manifests.  A typo is a static error, so a
-        /// plugin cannot register a handler that never fires.
+        /// Hook events recognised in manifests.
         #[derive(
             Clone, Copy, Debug, PartialEq, Eq, Hash, EnumString, IntoStaticStr, VariantArray,
         )]
@@ -55,8 +51,6 @@ macro_rules! hook_event_enum {
 hook_events!(hook_event_enum);
 label!(HookEvent);
 
-// What each hook event passes its handler.
-
 #[derive(Clone, Debug)]
 pub struct BufferChange {
     pub old: String,
@@ -64,8 +58,7 @@ pub struct BufferChange {
 
 record!(typed BufferChange { old: "old" });
 
-/// The simple command around the cursor: `words[current]` is the word
-/// being typed, starting at char `offset`; the default, no command.
+/// `words[current]` starts at character `offset`. Empty `words` means no command.
 #[derive(Clone, Debug, Default)]
 pub struct CommandAt {
     pub words: Vec<String>,
@@ -73,17 +66,36 @@ pub struct CommandAt {
     pub offset: usize,
 }
 
-record!(typed CommandAt {
-    words: "words",
-    current: "current",
-    offset: "offset",
-});
+impl Datum for CommandAt {
+    fn encode(self) -> FOValue {
+        record_map(vec![
+            ("words".into(), self.words.encode()),
+            ("current".into(), UnsignedInt(self.current).encode()),
+            ("offset".into(), UnsignedInt(self.offset).encode()),
+        ])
+    }
 
-/// One completion candidate, as a `complete` handler returns them.
-///
-/// `replacement` is substituted into the buffer when chosen, and `display` is
-/// shown in a menu.  A path candidate's `replacement` is already
-/// source-quoted; a directory's `display` ends in `/`.
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(v, &["words", "current", "offset"])?;
+        Ok(Self {
+            words: field(v, "words")?,
+            current: field::<UnsignedInt<usize>>(v, "current")?.0,
+            offset: field::<UnsignedInt<usize>>(v, "offset")?.0,
+        })
+    }
+}
+
+impl Typed for CommandAt {
+    fn ty() -> Ty {
+        crate::memoized_ty!(closed_record(&[
+            ("words", Vec::<String>::ty()),
+            ("current", UnsignedInt::<usize>::ty()),
+            ("offset", UnsignedInt::<usize>::ty()),
+        ]))
+    }
+}
+
+/// A path candidate's `replacement` is source-quoted; a directory's `display` ends in `/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub replacement: String,
@@ -147,3 +159,23 @@ variant!(typed Guard {
     Always: "always",
     When(String): "when",
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_offsets_are_written_ints() {
+        let at = CommandAt {
+            words: vec!["ls".into(), "dir".into()],
+            current: 1,
+            offset: 3,
+        };
+        let record = at.clone().encode();
+        assert_eq!(record.field("current"), Some(&1_i64.encode()));
+        assert_eq!(record.field("offset"), Some(&3_i64.encode()));
+        assert!(matches!(CommandAt::decode(&record), Ok(decoded) if
+            decoded.words == at.words && decoded.current == at.current && decoded.offset == at.offset
+        ));
+    }
+}

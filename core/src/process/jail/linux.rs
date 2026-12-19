@@ -22,8 +22,7 @@ const IFF_UP: libc::c_short = libc::IFF_UP as libc::c_short;
 )]
 const SIOCSIFFLAGS: libc::Ioctl = libc::SIOCSIFFLAGS as libc::Ioctl;
 
-/// Write the budgets into the cgroup `dir`, named `cgroup`: a command that
-/// cannot be given its limits is refused rather than run uncapped.
+/// Set budgets in `dir`. Refuse launch if any limit cannot be set.
 fn budget(dir: BorrowedFd<'_>, cgroup: &str, limits: JailLimits) -> Result<(), JailFailure> {
     const PERIOD_US: u64 = 100_000;
     let quota_us = PERIOD_US * u64::from(limits.cpu_quota_pct) / 100;
@@ -551,9 +550,8 @@ mod tests {
             );
         }
 
-        /// Acceptance 7: a child that cannot join its domain runs nothing,
-        /// and its leaf goes. A leaf distributing a domain controller admits
-        /// no process (`EBUSY`).
+        /// A leaf distributing a domain controller rejects admission with EBUSY.
+        /// The launch refuses and removes the leaf.
         #[test]
         fn a_child_that_cannot_join_its_domain_runs_nothing_and_leaves_no_leaf() {
             use crate::process::domain::tests::{Delegated, control, ended};
@@ -595,9 +593,7 @@ mod tests {
             assert_eq!(ended(&mut ours), "", "nothing ran");
         }
 
-        /// Acceptance 10: a top-level `detach` survivor joins `detached`,
-        /// beside the session, and outlives the session's end, which kills
-        /// the session's kept commands.
+        /// A survivor in `detached` outlives the session's teardown.
         #[test]
         fn a_detached_survivor_outlives_its_sessions_end() {
             use crate::process::domain::tests::{Delegated, control, ended, pid, populated};

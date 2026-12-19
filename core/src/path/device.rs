@@ -3,14 +3,9 @@
 use super::PathRules;
 use super::lex::{HeadKind, parse_bytes};
 
-/// True iff `path` names the discard device: the sink that swallows every
-/// byte and keeps none.  `/dev/null` under POSIX rules; under Windows', the
-/// device-namespace spelling `\\.\NUL`, in either slash spelling and any case,
-/// and nothing else: every other path ending in a reserved name is turned
-/// away by [`reserved_device_refusal`].
-///
-/// The platform gate sits at the sole call site,
-/// [`LexicalPath::is_discard`](super::LexicalPath::is_discard).
+/// Matches `/dev/null` under POSIX rules or `\\.\NUL` under Windows rules
+/// (case-insensitive, with either separator). Other reserved names are
+/// rejected by [`reserved_device_refusal`].
 pub(crate) fn is_discard_device(path: &[u8], rules: PathRules) -> bool {
     match rules {
         PathRules::Posix => path == b"/dev/null",
@@ -30,13 +25,6 @@ pub(crate) fn is_discard_device(path: &[u8], rules: PathRules) -> bool {
 /// Windows reads as digits; in any case, with or without an extension,
 /// trailing dots and blanks as Win32 trims them), and `None` for every other
 /// path, the discard device's own spelling included.
-///
-/// Such a name is no file: most Windows tools read it as the device, so a file
-/// made under it is unusable to them, and ral does not take the device meaning
-/// either; the one discard it offers is [`is_discard_device`]'s.
-///
-/// The gate is
-/// [`LexicalPath::reserved_device_refusal`](super::LexicalPath::reserved_device_refusal).
 pub(crate) fn reserved_device_refusal(path: &[u8], rules: PathRules) -> Option<String> {
     if rules == PathRules::Posix || is_discard_device(path, rules) {
         return None;
@@ -52,11 +40,7 @@ pub(crate) fn reserved_device_refusal(path: &[u8], rules: PathRules) -> Option<S
     Some(String::from_utf8_lossy(last).into_owned())
 }
 
-/// A final component as Win32 reads it: trailing dots and blanks dropped,
-/// as the Win32 path parser drops them before the file system sees the
-/// name, so `NUL.` opens the device and `run.bat .` runs the batch file.
-/// The one copy of that rule, for every check that names a component by
-/// what Windows will make of it.
+/// Drops trailing dots and blanks as Win32 does before lookup.
 pub(crate) fn win32_trimmed(mut name: &[u8]) -> &[u8] {
     while let [rest @ .., b'.' | b' '] = name {
         name = rest;

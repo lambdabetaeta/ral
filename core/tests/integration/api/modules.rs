@@ -1,6 +1,7 @@
 //! Modules are closed units linked while their importer is checked.
 
-use crate::common::{place, top_level};
+use crate::common::top_level;
+use ral_core::test_helper::absolute;
 
 use ral_core::authority::grant::value::{FsTable, Grant};
 use ral_core::diagnostic::Rejection;
@@ -410,7 +411,7 @@ fn the_session_grant_judges_module_reads_before_lexical_grants_run() {
     let mut shell = fresh_shell();
     let allowed = layer(Grant {
         fs: Some(FsTable {
-            read: vec![place(&root)],
+            read: vec![absolute(&root)],
             ..FsTable::default()
         }),
         ..Grant::default()
@@ -467,8 +468,8 @@ fn check_time_read_refusals_survive_in_the_trail_at_the_responsible_use() {
     std::fs::write(&outer, "# nested load\n\nlet m = use 'inner.ral'\n").unwrap();
     let denied = layer(Grant {
         fs: Some(FsTable {
-            read: vec![place(&root)],
-            deny: vec![place(&inner)],
+            read: vec![absolute(&root)],
+            deny: vec![absolute(&inner)],
             ..FsTable::default()
         }),
         ..Grant::default()

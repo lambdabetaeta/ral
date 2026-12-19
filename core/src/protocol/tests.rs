@@ -11,32 +11,9 @@ use crate::path::EnginePath;
 use crate::process::RootCause;
 use crate::source::CallSite;
 use crate::test_helper::deep::{DEPTH, deep_list, deep_mixed, on_a_small_stack};
-use crate::test_helper::{reason_families, replacing};
+use crate::test_helper::{decode_error, json_refusal, reason_families, round_trip, with_field};
 use std::fmt::Debug;
 use std::time::Duration;
-
-/// `value` through the transport spelling and back.
-fn through_json<T: Datum + Clone>(value: &T) -> Result<T, JsonInputFailure> {
-    json::from_datum_slice(&json::to_datum_vec(value.clone()))
-}
-
-fn round_trips<T: Datum + Clone + PartialEq + Debug>(value: &T) {
-    assert_eq!(T::decode(&value.clone().encode()).as_ref(), Ok(value));
-    assert_eq!(through_json(value).as_ref(), Ok(value));
-}
-
-/// The refusal `value` meets as a `T`.
-fn refusal<T: Datum + Debug>(value: &FOValue) -> DecodeFailure {
-    T::decode(value).unwrap_err()
-}
-
-/// The refusal text `bytes` meets as a `T`, past syntax.
-fn json_refusal<T: Datum + Debug>(bytes: &[u8]) -> DecodeFailure {
-    let JsonInputFailure::Decode(error) = json::from_datum_slice::<T>(bytes).unwrap_err() else {
-        panic!("valid JSON syntax")
-    };
-    error
-}
 
 /// The transport steps into a map's `index`th entry's value.
 fn entry(index: u64) -> Vec<Projection> {
@@ -146,7 +123,7 @@ fn every_report_arm_round_trips_and_exits_on_its_code() {
         ),
     ] {
         assert_eq!(report.code(), code);
-        round_trips(&report);
+        round_trip(&report);
     }
 }
 
@@ -159,7 +136,7 @@ fn every_reason_family_keeps_reason_description_code_and_ordered_report_facts() 
                 context,
                 hints: vec!["one".into(), "two".into(), "one".into(), String::new()],
             };
-            round_trips(&refusal);
+            round_trip(&refusal);
             let error = refusal.to_error();
             assert_eq!(error.reason, reason);
             assert_eq!(error.describe(), reason.describe());
@@ -216,21 +193,21 @@ fn a_wire_error_is_exactly_its_reason_context_and_hints() {
     };
     let hints = || Vec::<String>::new().encode();
     assert_eq!(
-        refusal::<WireError>(&record(vec![("message", "old".to_owned().encode())])),
+        decode_error::<WireError>(&record(vec![("message", "old".to_owned().encode())])),
         DecodeFailure::new(DecodeCause::UnknownField {
             field: "message".into(),
             offered: vec!["reason".into(), "context".into(), "hints".into()],
         })
     );
     assert_eq!(
-        refusal::<WireError>(&record(vec![
+        decode_error::<WireError>(&record(vec![
             ("reason", timed_out.clone()),
             ("reason", timed_out.clone()),
         ])),
         DecodeFailure::new(DecodeCause::DuplicateField("reason".into()))
     );
     assert_eq!(
-        refusal::<WireError>(&record(vec![
+        decode_error::<WireError>(&record(vec![
             ("reason", timed_out.clone()),
             ("context", None::<String>.encode()),
         ])),
@@ -359,10 +336,10 @@ fn wire_errors_preserve_the_reason_without_host_provenance() {
             },
         );
         let report = Report::Ran(ran(Ending::Err(record.clone())));
-        let Ok(Report::Ran(Ran {
+        let Report::Ran(Ran {
             ending: Ending::Err(back),
             ..
-        })) = through_json(&report)
+        }) = round_trip(&report)
         else {
             panic!("err report")
         };
@@ -376,13 +353,15 @@ fn wire_errors_preserve_the_reason_without_host_provenance() {
     }
 }
 
-/// The wire's spelling, pinned: a change here is a protocol change.
 #[test]
 fn the_wire_spelling_is_pinned() {
     let text = |frame: Frame| String::from_utf8(json::to_datum_vec(frame)).unwrap();
     assert_eq!(
-        text(Frame::Ping(7)),
-        r#"{"variant":{"label":"ping","payload":{"int":{"value":7}}}}"#
+        text(Frame::Ping(u64::MAX)),
+        concat!(
+            r#"{"variant":{"label":"ping","payload":{"map":{"entries":["#,
+            r#"["high",{"int":{"value":4294967295}}],["low",{"int":{"value":4294967295}}]]}}}}"#,
+        )
     );
     assert_eq!(
         text(Frame::Probe {
@@ -391,7 +370,7 @@ fn the_wire_spelling_is_pinned() {
         }),
         concat!(
             r#"{"variant":{"label":"probe","payload":{"map":{"entries":["#,
-            r#"["id",{"int":{"value":1}}],"#,
+            r#"["id",{"map":{"entries":[["high",{"int":{"value":0}}],["low",{"int":{"value":1}}]]}}],"#,
             r#"["probe",{"variant":{"label":"binding-count","payload":null}}]]}}}}"#,
         )
     );
@@ -493,7 +472,7 @@ fn a_capture_keeping_more_than_its_total_is_refused() {
             ..ran(Ending::Ok(FOValue::Unit))
         })
     };
-    let error = refusal::<Report>(&captured(b"hi", 1).encode());
+    let error = decode_error::<Report>(&captured(b"hi", 1).encode());
     assert_eq!(
         error.path,
         [
@@ -515,7 +494,7 @@ fn a_capture_keeping_more_than_its_total_is_refused() {
         "a capture keeps 2 bytes of its stream, which wrote only 1: a kept prefix is never longer than the total"
     );
     for total in [2, 3] {
-        round_trips(&captured(b"hi", total));
+        round_trip(&captured(b"hi", total));
     }
 }
 
@@ -528,7 +507,7 @@ fn every_frame_and_event_arm_round_trips() {
         Frame::Attach(attach()),
         Frame::Detach,
         Frame::Dispatch {
-            id: DispatchId(i64::MAX as u64),
+            id: DispatchId(u64::MAX),
             run: Box::new(run()),
         },
         Frame::Probe {
@@ -542,7 +521,7 @@ fn every_frame_and_event_arm_round_trips() {
         Frame::Event {
             id: DispatchId(1),
             event: Event::Enquiry {
-                id: EnquiryId(i64::MAX as u64),
+                id: EnquiryId(u64::MAX),
                 request: FOValue::Bytes {
                     value: vec![0, 255],
                 },
@@ -577,11 +556,11 @@ fn every_frame_and_event_arm_round_trips() {
             id: EnquiryId(1),
             answer: Err(refusal),
         },
-        Frame::Ping(i64::MAX as u64),
-        Frame::Pong(i64::MAX as u64),
+        Frame::Ping(u64::MAX),
+        Frame::Pong(u64::MAX),
     ];
     for frame in &frames {
-        round_trips(frame);
+        round_trip(frame);
     }
 }
 
@@ -596,7 +575,7 @@ fn every_run_regime_and_terminal_snapshot_round_trips() {
     };
     let mut attach = attach();
     attach.engine.terminal = terminal;
-    round_trips(&attach);
+    round_trip(&attach);
     for (io, access, stdin, trail, title) in [
         (
             RunIo::Inherit,
@@ -613,7 +592,7 @@ fn every_run_regime_and_terminal_snapshot_round_trips() {
             TitlePolicy::Required,
         ),
     ] {
-        round_trips(&Run {
+        round_trip(&Run {
             io,
             terminal: access,
             stdin,
@@ -625,7 +604,7 @@ fn every_run_regime_and_terminal_snapshot_round_trips() {
             ..run()
         });
     }
-    round_trips(&HookName::plugin("plugin", "hook"));
+    round_trip(&HookName::plugin("plugin", "hook"));
 }
 
 #[test]
@@ -635,15 +614,15 @@ fn malformed_frame_shape_tag_and_missing_fields_are_typed() {
         Some(record_map(vec![("id".into(), DispatchId(1).encode())])),
     );
     assert_eq!(
-        refusal::<Frame>(&dispatch),
+        decode_error::<Frame>(&dispatch),
         DecodeFailure::new(DecodeCause::MissingField("run".into())).payload("dispatch")
     );
     assert_eq!(
-        refusal::<Frame>(&tag("attach", Some(record_map(vec![])))),
+        decode_error::<Frame>(&tag("attach", Some(record_map(vec![])))),
         DecodeFailure::new(DecodeCause::MissingField("engine".into())).payload("attach")
     );
     assert!(matches!(
-        *refusal::<Frame>(&tag("teleport", None)).cause,
+        *decode_error::<Frame>(&tag("teleport", None)).cause,
         DecodeCause::UnknownTag { .. }
     ));
     assert!(matches!(
@@ -654,14 +633,34 @@ fn malformed_frame_shape_tag_and_missing_fields_are_typed() {
         json::from_datum_slice::<Frame>(b"{").unwrap_err(),
         JsonInputFailure::Syntax(_)
     ));
-    let error = refusal::<Frame>(&tag("ping", Some((-1_i64).encode())));
-    assert_eq!(error.path, [Projection::Payload("ping".into())]);
+    let ping = tag(
+        "ping",
+        Some(with_field(
+            Count::from(0u64).encode(),
+            "low",
+            (-1_i64).encode(),
+        )),
+    );
     assert_eq!(
-        *error.cause,
-        DecodeCause::IntegerRange {
+        decode_error::<Frame>(&ping),
+        DecodeFailure::new(DecodeCause::IntegerRange {
             value: -1,
-            target: DecodeIntegerTarget::U64
-        }
+            target: DecodeIntegerTarget::U32,
+        })
+        .field("low")
+        .payload("ping")
+    );
+}
+
+#[test]
+fn bare_tags_supply_unit_only_to_payloads_that_accept_it() {
+    assert_eq!(
+        Ending::decode(&tag("ok", None)),
+        Ok(Ending::Ok(FOValue::Unit))
+    );
+    assert_eq!(
+        decode_error::<Ending>(&tag("err", None)),
+        DecodeFailure::new(DecodeCause::MissingPayload("err".into()))
     );
 }
 
@@ -674,7 +673,7 @@ fn records_refuse_unknown_and_duplicate_fields() {
     };
     entries.push(("ignored".into(), FOValue::Unit));
     assert_eq!(
-        refusal::<Attach>(&unknown),
+        decode_error::<Attach>(&unknown),
         DecodeFailure::new(DecodeCause::UnknownField {
             field: "ignored".into(),
             offered: vec!["engine".into(), "origin".into()],
@@ -686,13 +685,13 @@ fn records_refuse_unknown_and_duplicate_fields() {
     };
     entries.push(("engine".into(), FOValue::Unit));
     assert_eq!(
-        refusal::<Attach>(&duplicate),
+        decode_error::<Attach>(&duplicate),
         DecodeFailure::new(DecodeCause::DuplicateField("engine".into()))
     );
 }
 
 #[test]
-fn fresh_session_env_keeps_typed_paths_for_reserved_names_and_duplicate_replacement() {
+fn fresh_session_env_refuses_reserved_and_duplicate_names() {
     let session = FreshSession::new(EnginePath::Host("work".into())).encode();
     let env = |entries: &[(&str, &str)]| FOValue::Map {
         entries: entries
@@ -700,7 +699,11 @@ fn fresh_session_env_keeps_typed_paths_for_reserved_names_and_duplicate_replacem
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned().encode()))
             .collect(),
     };
-    let error = refusal::<FreshSession>(&replacing(&session, "env", env(&[("PWD", "forbidden")])));
+    let error = decode_error::<FreshSession>(&with_field(
+        session.clone(),
+        "env",
+        env(&[("PWD", "forbidden")]),
+    ));
     assert_eq!(
         error.path,
         [
@@ -715,16 +718,19 @@ fn fresh_session_env_keeps_typed_paths_for_reserved_names_and_duplicate_replacem
             reserved: ReservedVar::Pwd
         }
     );
-    let replaced = replacing(&session, "env", env(&[("A", "first"), ("A", "last")]));
-    let back = FreshSession::decode(&replacing(&replaced, "console", false.encode())).unwrap();
-    assert!(!back.console);
-    assert_eq!(
-        back.env
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.as_str()))
-            .collect::<Vec<_>>(),
-        vec![("A", "last")]
+    let duplicate = with_field(
+        session.clone(),
+        "env",
+        env(&[("A", "first"), ("A", "last")]),
     );
+    assert_eq!(
+        decode_error::<FreshSession>(&duplicate),
+        DecodeFailure::new(DecodeCause::DuplicateField("A".into())).field("env")
+    );
+    let session = with_field(session, "env", env(&[("A", "value")]));
+    let back = FreshSession::decode(&with_field(session, "console", false.encode())).unwrap();
+    assert!(!back.console);
+    assert_eq!(back.env.get("A").map(String::as_str), Some("value"));
 }
 
 /// A bad node is refused by the transport, wherever the frame holds data.
@@ -791,7 +797,7 @@ fn report_failure_status_outside_one_to_two_fifty_five_is_refused_at_its_field()
     };
     for label in ["static", "faulted"] {
         for status in [0, 256] {
-            let error = refusal::<Report>(&report(label, status));
+            let error = decode_error::<Report>(&report(label, status));
             assert_eq!(
                 error.path,
                 [
@@ -820,15 +826,15 @@ fn run_duration_normalization_overflow_and_strict_unknown_field_policy_survive()
         ])
     };
     let value = run().encode();
-    let back = Run::decode(&replacing(
-        &value,
+    let back = Run::decode(&with_field(
+        value.clone(),
         "wall",
         tag("some", Some(duration(1, 1_500_000_000))),
     ))
     .unwrap();
     assert_eq!(back.wall, Some(Duration::new(2, 500_000_000)));
-    let error = refusal::<Run>(&replacing(
-        &value,
+    let error = decode_error::<Run>(&with_field(
+        value.clone(),
         "wall",
         tag("some", Some(duration(u64::MAX, 1_000_000_000))),
     ));
@@ -851,7 +857,7 @@ fn run_duration_normalization_overflow_and_strict_unknown_field_policy_survive()
         panic!("record")
     };
     entries.push(("unknown".into(), true.encode()));
-    let error = refusal::<Run>(&replacing(&value, "cleanup-grace", grace));
+    let error = decode_error::<Run>(&with_field(value, "cleanup-grace", grace));
     assert_eq!(error.path, [Projection::Field("cleanup-grace".into())]);
     assert_eq!(
         *error.cause,
@@ -883,7 +889,7 @@ fn every_probe_crosses_a_frame_whole() {
         Probe::RetainedCgroups,
         Probe::RecordedGrants,
     ] {
-        round_trips(&Frame::Probe {
+        round_trip(&Frame::Probe {
             id: DispatchId(1),
             probe,
         });
@@ -900,9 +906,9 @@ fn typed_probe_refusals_keep_all_causes_in_the_existing_datum_convention() {
             limit: 100u64.into(),
         }),
     ] {
-        round_trips(&Event::Reading(Err(cause)));
+        round_trip(&Event::Reading(Err(cause)));
     }
-    let error = refusal::<Event>(&tag(
+    let error = decode_error::<Event>(&tag(
         "reading",
         Some(tag("err", Some(tag("unknown-probe-failure", None)))),
     ));
@@ -924,12 +930,12 @@ fn a_child_parent_stays_opaque_until_the_child_reads_it() {
         engine: attach().engine,
         origin: Origin::Child(parent),
     };
-    round_trips(&attach);
+    round_trip(&attach);
     let Origin::Child(parent) = attach.origin else {
         panic!("child")
     };
     assert!(crate::marshal::read(&crate::test_helper::core_runtime(), &parent).is_err());
-    let error = refusal::<Origin>(&tag("child", Some("!".to_owned().encode())));
+    let error = decode_error::<Origin>(&tag("child", Some("!".to_owned().encode())));
     assert_eq!(error.path, [Projection::Payload("child".into())]);
     assert!(matches!(*error.cause, DecodeCause::Shape { .. }));
 }
@@ -937,11 +943,10 @@ fn a_child_parent_stays_opaque_until_the_child_reads_it() {
 #[test]
 fn recorded_grants_round_trip_and_default_to_an_empty_stack() {
     let stack = GrantStack::root();
-    let recorded = RecordedGrants::seal(&stack);
-    round_trips(&recorded);
+    let recorded = round_trip(&RecordedGrants::seal(stack.clone()));
     assert_eq!(recorded.open().unwrap(), stack);
     assert!(!recorded.is_empty());
-    let empty = RecordedGrants::seal(&GrantStack::default());
+    let empty = RecordedGrants::seal(GrantStack::default());
     assert!(empty.is_empty());
     assert_eq!(empty, RecordedGrants::default());
     assert_eq!(empty.open().unwrap(), GrantStack::default());
@@ -949,7 +954,8 @@ fn recorded_grants_round_trip_and_default_to_an_empty_stack() {
 
 #[test]
 fn a_malformed_seal_is_refused_at_open_under_recorded_grants() {
-    let Err(error) = RecordedGrants(FOValue::Unit).open() else {
+    let recorded = RecordedGrants::decode(&FOValue::Unit).expect("recorded grants cross unread");
+    let Err(error) = recorded.open() else {
         panic!("a unit is no stack")
     };
     let Reason::Protocol(failure) = &error.reason else {
@@ -988,7 +994,7 @@ fn completed_deep_data_prefixes_are_drained_when_later_elements_or_durations_fai
             ("seconds".into(), Count::from(u64::MAX).encode()),
             ("nanos".into(), 1_000_000_000_u32.encode()),
         ]);
-        assert!(Run::decode(&replacing(&value, "wall", tag("some", Some(overflow)))).is_err());
+        assert!(Run::decode(&with_field(value, "wall", tag("some", Some(overflow)))).is_err());
     });
 }
 
@@ -999,15 +1005,15 @@ fn a_deep_surfaced_value_round_trips_in_a_frame() {
             id: DispatchId(1),
             event: Event::Surface(deep_mixed(DEPTH)),
         };
-        let back = through_json(&frame).unwrap();
+        let back = json::from_datum_slice::<Frame>(&json::to_datum_vec(frame.clone())).unwrap();
         assert!(back == frame, "a deep surfaced value crosses intact");
     });
 }
 
 #[test]
 fn an_error_record_refuses_a_misshapen_field_at_its_path() {
-    let value = replacing(
-        &ErrorFact::new(
+    let value = with_field(
+        ErrorFact::new(
             Reason::Cancelled,
             "original".into(),
             crate::test_helper::site(),
@@ -1016,12 +1022,12 @@ fn an_error_record_refuses_a_misshapen_field_at_its_path() {
         "frame",
         FOValue::Int { value: 3 },
     );
-    let ran = replacing(
-        &ran(Ending::Ok(FOValue::Unit)).encode(),
+    let ran = with_field(
+        ran(Ending::Ok(FOValue::Unit)).encode(),
         "ending",
         tag("err", Some(value)),
     );
-    let error = refusal::<Report>(&tag("ran", Some(ran)));
+    let error = decode_error::<Report>(&tag("ran", Some(ran)));
     assert_eq!(
         error.path,
         [
@@ -1044,7 +1050,7 @@ fn an_error_record_refuses_a_misshapen_field_at_its_path() {
 fn every_admitted_root_refuses_a_wrong_datum_shape() {
     fn shape<T: Datum + Debug>() {
         assert!(matches!(
-            *refusal::<T>(&FOValue::Int { value: 0 }).cause,
+            *decode_error::<T>(&FOValue::Int { value: 0 }).cause,
             DecodeCause::Shape { .. }
         ));
     }
@@ -1073,11 +1079,11 @@ fn a_non_unicode_host_path_crosses_every_path_slot_losslessly() {
     let bad = || EnginePath::Host(std::ffi::OsString::from_vec(vec![b'/', 0xff]).into());
     let mut home = attach();
     home.engine.home = bad();
-    round_trips(&home);
+    round_trip(&home);
     let mut cwd = attach();
     let Origin::Fresh(session) = &mut cwd.origin else {
         panic!("expected a fresh session")
     };
     session.cwd = bad();
-    round_trips(&cwd);
+    round_trip(&cwd);
 }

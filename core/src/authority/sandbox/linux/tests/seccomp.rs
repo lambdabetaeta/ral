@@ -1,16 +1,14 @@
 use super::*;
 
-// The filter is independent of the grant, so the open exec projection is the
-// right one to prove it on — these tests are not about exec at all.
+// The filter must apply even with unrestricted exec.
 
 fn on_path(tool: &str) -> bool {
     let path = std::env::var("PATH").unwrap_or_default();
     crate::path::locate(tool, Some(&path), None).is_some()
 }
 
-/// `RC=159` is `128 + SIGSYS`: an `EPERM` here (`RC=32`, the errno for a
-/// missing `CAP_SYS_ADMIN`) would mean the filter never ran and only the
-/// lack of capability refused the mount.  Requires `mount`.
+/// Check `128 + SIGSYS` to distinguish a seccomp kill from a capability
+/// refusal. Requires `mount`.
 #[test]
 fn a_mount_inside_the_wrapper_is_killed() {
     if !on_path("mount") {

@@ -1,8 +1,4 @@
 //! Held handles and the sealed authority that permits their use.
-//!
-//! Traversal, operations and host adapters are children to share the private
-//! representation. `host::step` opens one child without following links;
-//! `unix` supplies the primitives the Unix hosts share.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -14,7 +10,6 @@ use super::error::unsynced_error;
 use super::exclusion::ExclusionEvidence;
 use super::names::{EntryName, RootName};
 use super::trace::{Kind, ObjectId, ObjectStat, RealPath, Stat, Step, Trace};
-// Inverted edge, deliberate: `Verdict`'s field is private to its module.
 use crate::authority::policy::{FsOp, Verdict};
 use crate::path::LexicalPath;
 
@@ -191,8 +186,7 @@ impl Vouched for Installing {
 /// The two fs ops as types, so a judgment's op is in the handle's type;
 /// `FS` is the runtime value the fold uses.
 ///
-/// Writing reads, so every `Op` permits reading bytes.  `Reading` and
-/// `Writing`, not `Read` and `Write`: those are `std::io`'s traits.  Sealed.
+/// Every `Op` permits reading bytes. Sealed.
 pub trait Op: Vouched {
     const FS: FsOp;
 }
@@ -250,9 +244,7 @@ mod stamp {
 
 use stamp::Stamp;
 
-/// A handle the walk returns, unjudged: [`Located`] or [`Dir`].  Each fs check
-/// is written once over the two kinds and mints through
-/// [`judged`](Self::judged) alone.  Sealed.
+/// An unjudged [`Located`] or [`Dir`] returned by a walk. Sealed.
 pub trait Handle: private::Sealed + Sized {
     /// This handle under the marker `B`.
     type As<B: Authority>;
@@ -266,8 +258,7 @@ pub trait Handle: private::Sealed + Sized {
 
     fn trace(&self) -> &Trace;
 
-    /// This handle, vouched for: outside this module, the one way `Unjudged`
-    /// becomes `O`.
+    /// Applies the authority granted by the filesystem verdict.
     fn judged<O: Op>(self, _: Verdict<O>) -> Self::As<O>;
 }
 
@@ -329,11 +320,7 @@ struct OpenDirectory {
     info: host::DirInfo,
 }
 
-/// A directory the walk holds and the one it was opened from.
-///
-/// `above` is `None` exactly at a root.  Shared: every directory opened
-/// beneath holds this one by reference, so a walk of depth d holds d handles
-/// whatever it hands out.
+/// A held directory and its shared parent. `above` is `None` at a root.
 struct Node {
     directory: OpenDirectory,
     above: Option<Arc<Self>>,
@@ -444,10 +431,8 @@ pub struct DirEntry<'a> {
     stat: io::Result<ObjectStat>,
 }
 
-/// A listing's record of one entry: the parent's trace and one step made from
-/// the listing's kind and identity.  Not a [`Trace`]: its step was stated by
-/// name after the listing, not opened, and the type says so, so nothing that
-/// wants a walk's evidence can be handed a listing's.
+/// The parent's trace plus an entry stated by name after listing. This
+/// evidence is for judging the listing, not authorising operations on a leaf.
 pub(crate) struct Listed<'a> {
     parent: &'a Trace,
     step: Step,
@@ -456,10 +441,8 @@ pub(crate) struct Listed<'a> {
 /// An object named exactly: its trace and its leaf, which carries what the
 /// operations on it need.
 ///
-/// The leaf is absent exactly when `trace.tail()` is non-empty, and `trace` is
-/// the only copy of the leaf's name.  `linked` is where a link at the
-/// spelling's last name led, as its target spelled it, where the walk followed
-/// one there.  `A` says who vouched for it.
+/// A nonempty `trace.tail()` means the leaf is absent. `linked` retains the
+/// target spelling when a link at the last component was followed.
 #[must_use]
 pub struct Located<A: Authority = Unjudged> {
     trace: Trace,
@@ -468,8 +451,7 @@ pub struct Located<A: Authority = Unjudged> {
     stamp: Stamp<A>,
 }
 
-/// What the walk has of the leaf.  Host-neutral in the type; only the macOS
-/// host makes `Stated`, and nothing opens a `Stated` leaf afterwards.
+/// A leaf as reached by the walk.
 enum Leaf {
     /// Nothing at the name: a create target in `dir`, which keeps the
     /// directories above it, since what `create_dir` makes there is entered.
@@ -591,8 +573,7 @@ impl<A: Authority> Located<A> {
         )
     }
 
-    /// The leaf's name: the last step's, or the one name of a create target.
-    /// `None` for the root.
+    /// The last step's name or the create target's name. `None` for the root.
     fn leaf_name(&self) -> Option<&EntryName> {
         self.trace
             .tail()
@@ -698,13 +679,10 @@ pub(crate) struct Streamed {
     created: bool,
 }
 
-/// A staged atomic write: the target, the exclusive sibling and its name,
-/// owned together until [`publish`](Self::publish) consumes them, so the two
-/// never part and the sibling lands only over the leaf it was staged beside.
-/// `Drop` unlinks the sibling: a staged write never outlives the frame that
-/// staged it, whatever the frame does.  The rename mints a fresh inode: a
-/// hard link to the old one keeps the old contents, and owner, xattrs and
-/// ACLs fall to kernel inheritance.
+/// An atomic write owns its target and exclusive sibling together until
+/// [`publish`](Self::publish). Dropping it before publication unlinks the
+/// sibling. Replacement leaves existing hard links on the old inode; the
+/// new file's owner, xattrs and ACLs follow kernel inheritance.
 #[must_use]
 pub(crate) struct StagedWrite {
     target: Located<Writing>,

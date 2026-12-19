@@ -1,7 +1,4 @@
 //! ANSI escape constants, OSC sequence builders, and escape scanning.
-//!
-//! Vocabulary only: whether a sequence may be emitted is decided by
-//! [`TerminalState`](crate::io::terminal::TerminalState).
 
 // ── Constants ─────────────────────────────────────────────────────────────
 
@@ -28,10 +25,7 @@ pub const BOLD_CYAN: &str = "\x1b[1;36m";
 
 pub const UNDERLINE_RED: &str = "\x1b[4;31m";
 
-/// SGR escape for one of the eight standard color names, case-insensitively.
-///
-/// Every other name returns `None`; the caller decides how an unknown name
-/// is reported.
+/// SGR escape for an ASCII case-insensitive standard color name, or `None`.
 pub fn named_color(name: &str) -> Option<String> {
     match name.to_ascii_lowercase().as_str() {
         "black" => Some(BLACK.into()),
@@ -56,8 +50,7 @@ fn osc_payload(payload: &str) -> String {
 
 /// OSC 0 — set the terminal's window and icon title.
 ///
-/// Control characters are dropped from `title`. Terminated with BEL rather
-/// than ST, which every terminal and multiplexer in practice accepts.
+/// Drops control characters from `title` and terminates the sequence with BEL.
 pub fn osc_set_title(title: &str) -> String {
     format!("\x1b]0;{}\x07", osc_payload(title))
 }
@@ -75,10 +68,9 @@ const ESC: u8 = 0x1b;
 
 /// Byte length of the escape sequence at `bytes[at]`, which must be `ESC`.
 ///
-/// Covers CSI, the string sequences OSC/DCS/SOS/PM/APC (BEL- or ST-terminated),
-/// and plain two-byte escapes — every introducer carrying no visible payload.
-/// A non-ASCII byte after `ESC` is payload, not a final, so the lone `ESC` is
-/// consumed to avoid landing mid-codepoint; a trailing `ESC` measures 1 too.
+/// Covers CSI, OSC/DCS/SOS/PM/APC (BEL or ST), and two-byte escapes.
+/// A trailing `ESC` or `ESC` before non-ASCII text consumes one byte to
+/// preserve UTF-8 boundaries.
 pub fn escape_seq_len(bytes: &[u8], at: usize) -> usize {
     debug_assert_eq!(bytes[at], ESC);
     match bytes.get(at + 1) {
@@ -112,8 +104,7 @@ pub fn escape_seq_len(bytes: &[u8], at: usize) -> usize {
 
 /// Drop every ANSI escape sequence from `s`, leaving the visible text.
 ///
-/// Styling only: carriage returns and backspaces survive untouched, since
-/// nothing here replays cursor motion.  [`visible`] does.
+/// Preserves carriage returns and backspaces. See [`visible`] for cursor motion.
 pub fn strip(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
@@ -134,10 +125,8 @@ pub fn strip(s: &str) -> String {
 
 /// Reduce `s` to what a terminal would leave on screen.
 ///
-/// Escape sequences are dropped, a carriage return rewinds to column zero (a
-/// progress meter collapses to its final frame), and a backspace rewinds one
-/// cell (nroff overstrike keeps the last glyph).  A cell is one `char`, not a
-/// width-aware grapheme — exact for both, harmless beyond.
+/// Drops escape sequences. Carriage return rewinds to column zero; backspace
+/// rewinds one cell. Each cell holds one `char`, regardless of display width.
 pub fn visible(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
@@ -233,7 +222,7 @@ mod tests {
     fn visible_collapses_carriage_return_to_final_frame() {
         assert_eq!(visible("0%\r50%\r100%\n"), "100%\n");
         assert_eq!(visible("alpha\r\nbeta\r\n"), "alpha\nbeta\n");
-        // A terminal leaves the unoverwritten cells standing; so does this.
+        // Carriage return preserves cells that are not overwritten.
         assert_eq!(visible("loading\rdone"), "doneing");
     }
 

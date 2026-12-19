@@ -124,7 +124,7 @@ fn projecting_caps() -> Grant {
 }
 
 /// Everything readable but `denied`.
-fn reading_all_but(denied: impl Into<String>) -> FsTable {
+fn reading_all_but(denied: impl AsRef<std::path::Path>) -> FsTable {
     FsTable {
         read: vec![absolute("/")],
         deny: vec![absolute(denied)],
@@ -1928,7 +1928,7 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
     let path = shown(root.join("lib.ral"));
     std::fs::write(root.join("lib.ral"), "let answer = 42\n").expect("module fixture");
     let stack = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
-        fs: Some(reading_all_but(shown(&root))),
+        fs: Some(reading_all_but(&root)),
         ..Grant::default()
     })]);
     let engine = crate::boot::test_transport_under(stack);

@@ -1,28 +1,16 @@
-//! The process sandbox a confined payload enters *inside* the bwrap envelope:
-//! kernel exec confinement rendering `ExecProjection::Restricted`, and scopes
-//! closing the same-uid `kill` hole where the host cannot build a pid
-//! namespace and, under `net`, the host's abstract Unix sockets.  The parent
-//! builds the one ruleset ([`build`]), opening every admit in the host and
-//! never through a symlink; the payload inherits it at the slot its warrant
-//! names and enters it ([`Landlocked::enter`]), never before bwrap: a domain
-//! handling any fs right forbids `mount(2)`, bwrap's first act.
+//! Enforce restricted exec. Where supported, scope signals and abstract Unix
+//! sockets even when the corresponding namespaces are shared. The parent
+//! builds the ruleset with no-follow handles. The payload enters it after
+//! bwrap mounts, which a Landlock filesystem domain would forbid.
 //!
-//! Landlock is allow-list only, so an exclusion inside an allowed directory
-//! is rendered by subtraction ([`expand`]): the entries the table still
-//! admits, as the tree stands at launch.  A program added there afterwards is
-//! denied until the next launch, and a name veto is carried only into
-//! hierarchies no write reaches, never beneath `Any` ([`vetoes_walk`]); a
-//! directory the envelope masks is never covered from above.
+//! [`expand`] admits existing entries outside exclusions. Additions to an
+//! expanded directory need a new launch. Name vetoes apply during expansion
+//! only in hierarchies untouched by writes and do not apply to `Any`.
+//! Rules follow inode ancestry inside the sandbox, so directory admissions
+//! are mapped to bind roots and must not reach scratch masks from above.
 //!
-//! A rule attaches to a host object, and a walk from a file inside the
-//! envelope meets only the inodes above it there, so every directory
-//! admission is lowered against the envelope's bind roots ([`lowered`]).
-//!
-//! `LANDLOCK_ACCESS_FS_RESOLVE_UNIX` confines pathname socket connections on
-//! Linux 7.1 (ABI 9). Only stated fs writes admit outside sockets; an
-//! unrestricted fs admits none. Every ABI 9 envelope handles fs rights and
-//! therefore cannot mount; ral builds the ruleset before bwrap mounts and
-//! enters it afterwards.
+//! ABI 9 also restricts pathname socket connections: only stated filesystem
+//! writes admit outside sockets; unrestricted filesystem access admits none.
 
 use super::super::launch::refused as launch_refused;
 use super::super::warrant::{FdPlan, FdSlot};
@@ -71,9 +59,7 @@ impl Abi {
     }
 }
 
-/// The ABI ral itself needs: [`plan`] refuses an exec-restricting grant on a
-/// kernel without Landlock, and every ABI from `Execute` on can enforce it;
-/// `Refer` and the scopes only add to it.
+/// Minimum ABI for restricted exec. [`plan`] refuses it without Landlock.
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) const BASELINE_ABI: u32 = Abi::EXEC.0;
 
@@ -89,13 +75,12 @@ pub(crate) enum Landlock {
     /// Not built in (`ENOSYS`) or absent from the boot LSM list (`EOPNOTSUPP`).
     Absent,
     At(Abi),
-    /// Any other errno: not a kernel without Landlock, so never treated as one.
+    /// Any other errno fails planning, including for unrestricted exec.
     Unprobed(i32),
 }
 
 impl Landlock {
-    /// The syscall is the only honest source: a version is not a feature list,
-    /// so `uname` is never read.
+    /// Query the running kernel's Landlock ABI.
     pub(crate) fn probe() -> Self {
         static PROBED: LazyLock<Landlock> = LazyLock::new(|| {
             // SAFETY: the version query takes a null attr and a zero size.
@@ -151,8 +136,6 @@ impl fmt::Display for Landlock {
     }
 }
 
-/// Landlock carries the exec allow-list into the kernel via the `Execute`
-/// ruleset [`build`] makes below.
 pub(crate) const RENDERS_EXEC: bool = true;
 
 /// `struct landlock_ruleset_attr` at ABI 6; older kernels accept its zero
@@ -292,9 +275,8 @@ impl AsFd for Ruleset {
     }
 }
 
-/// What a launch promised its payload: a ruleset at `at`, and whether the
-/// payload must still grant `Refer` on its own root, which only exists in
-/// there.
+/// The inherited ruleset slot and whether to add `Refer` on the payload's
+/// mount root before entering it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Landlocked {
     pub(crate) refer_root: bool,
@@ -302,9 +284,7 @@ pub(crate) struct Landlocked {
 }
 
 impl Landlocked {
-    /// Enter the promised ruleset, fail-closed: there is nothing to degrade
-    /// to, and the kernel accepted the exact handled set when the parent
-    /// created it.
+    /// Abort setup if entering the promised ruleset fails.
     pub(crate) fn enter(&self) -> Result<(), RulesetFailure> {
         let at = self.at;
         let ruleset = Ruleset(
@@ -323,9 +303,7 @@ impl Landlocked {
     }
 }
 
-/// The table the kernel must enforce: a restricted exec projection, less
-/// one whose every exclusion is a name veto beneath `Any`, which nothing
-/// walks there ([`vetoes_walk`]) and so subtracts nothing.
+/// The kernel exec allow-list. `Any` with only name vetoes needs no exec rules.
 fn kernel_table(exec: &ExecProjection) -> Option<&KernelRules> {
     let ExecProjection::Restricted(table) = exec else {
         return None;
@@ -341,9 +319,7 @@ fn kernel_table(exec: &ExecProjection) -> Option<&KernelRules> {
 /// `landlock` can hold of `exec`; `None` where there is nothing to enter.
 ///
 /// # Errors
-/// A failed probe, whatever the projection, which tells nothing; and an
-/// exec-restricting grant on a kernel without Landlock, which would otherwise
-/// run with no kernel exec layer.
+/// A failed probe on any projection, or restricted exec without Landlock.
 fn plan(exec: &ExecProjection, landlock: Landlock) -> Result<Option<(Rights, Scoped)>, Error> {
     let restricted = kernel_table(exec).is_some();
     let abi = match landlock {
@@ -488,8 +464,7 @@ fn admit_files(table: &KernelRules, sink: &mut Sink<'_>) -> Result<(), RulesetFa
         let Some(held) = open_nofollow(file).map_err(RulesetFailure::Open)? else {
             continue;
         };
-        // A file admit names that file alone, never what a directory since
-        // put there holds.
+        // File admissions must still resolve to files.
         if held.trace().kind() == Some(Kind::Dir)
             || !table
                 .evidence(Subject::Program(crate::path::Subject::Access(held.trace())))
@@ -502,10 +477,8 @@ fn admit_files(table: &KernelRules, sink: &mut Sink<'_>) -> Result<(), RulesetFa
     Ok(())
 }
 
-/// Where a name veto is carried into an allowed directory: wherever no write
-/// reaches it, so the launch's snapshot stays exact and building then
-/// running in one command still works.  A veto beneath a write, and beneath
-/// `Any`, is advisory.
+/// Expand name vetoes only in directories untouched by writes. A name veto
+/// under a write or `Any` is not enforced by Landlock.
 fn vetoes_walk<'a>(table: &'a KernelRules, fs: &'a RenderedFs) -> impl Fn(&RealPath) -> bool + 'a {
     let any = table.supports(Subject::Any);
     move |dir: &RealPath| !any && !written(fs, dir)
@@ -521,12 +494,9 @@ fn written(fs: &RenderedFs, dir: &RealPath) -> bool {
         .any(|w| w.holds_position(dir) || w.under_position(dir))
 }
 
-/// The objects a live directory admission puts a rule on.  A rule on `dir`
-/// itself where some bind root lies at or above it, since a walk inside the
-/// envelope from a file in `dir` then meets `dir`'s inode; and one on every
-/// bind root inside `dir`, whatever its name, since a walk from there meets
-/// the root and the envelope's own directories, never `dir`: an alias, or a
-/// sub-bind under a ceiling that reads only it.  `Any` is `/`, so every root.
+/// Admit `dir` if a bind exposes its inode as an ancestor. Also admit each
+/// bind rooted within `dir`, since aliases and sub-binds can omit that inode.
+/// `Any` uses `/` and includes every bind root.
 fn lowered(dirs: impl IntoIterator<Item = RealPath>, roots: &[RealPath]) -> BTreeSet<RealPath> {
     dirs.into_iter()
         .flat_map(|dir| {
@@ -540,13 +510,9 @@ fn lowered(dirs: impl IntoIterator<Item = RealPath>, roots: &[RealPath]) -> BTre
         .collect()
 }
 
-/// What `table` admits of this host's tree, into `sink`: each root of
-/// [`lowered`] the table permits, whole where nothing is excluded beneath it,
-/// else entry by entry, each judged by the table, each subdirectory in turn.
-/// An excluded directory is never entered: what the table allows beneath it
-/// is a live scope of its own, admitted from the top.  A directory in `masks`
-/// is excluded likewise: the envelope shows a scratch tmpfs there that the
-/// payload may `chmod` open and write, so no rule may reach it from above.
+/// Expand permitted roots containing exclusions. Skip excluded directories;
+/// independent allowances below them are processed as roots. Also exclude
+/// scratch mounts from ancestor rules: the payload can `chmod` them writable.
 fn expand(
     table: &KernelRules,
     roots: &[RealPath],
@@ -591,10 +557,8 @@ fn expand(
     Ok(())
 }
 
-/// Whether a rule could speak strictly beneath `d` other than through `d`'s
-/// own evidence: an exclusion of a directory or file strictly within `d`
-/// under the folded reading (over-listing is cost, never a hole), a masked
-/// directory likewise, or any name veto where vetoes `walks` `d`.
+/// Expand for a folded descendant exclusion or mask, or an applicable name
+/// veto. Conservative matching can require extra enumeration.
 fn listed(table: &KernelRules, masks: &[RealPath], d: &RealPath, walks: bool) -> bool {
     let masked = masks.iter().any(|m| d.contains_folded(m) && !m.contains(d));
     masked
@@ -606,8 +570,7 @@ fn listed(table: &KernelRules, masks: &[RealPath], d: &RealPath, walks: bool) ->
         })
 }
 
-/// One expansion in progress.  Every handle is opened relative to its
-/// parent's, never through a symlink, handed to the sink, and closed.
+/// Expansion opens no-follow handles relative to held parents.
 struct Walk<'w> {
     table: &'w KernelRules,
     walks: &'w dyn Fn(&RealPath) -> bool,
@@ -653,8 +616,7 @@ impl Walk<'_> {
         admit_leaf(f, f.real(), self.sink)
     }
 
-    /// `d`'s entries, each judged by the table.  Symlinks are nothing: a rule
-    /// attaches to the inode one reaches, and the guard judges the real path.
+    /// Check each entry and skip symlinks. Rules attach to the admitted inode.
     fn list(&mut self, d: &Dir<Installing>) -> Result<(), RulesetFailure> {
         let Some(entries) = reached(d.read_dir(), d.real())? else {
             return Ok(());
@@ -686,9 +648,7 @@ impl Walk<'_> {
     }
 }
 
-/// `None` where the walk cannot reach an entry: gone since it was listed,
-/// not what it was listed as, or unreadable, which admits it nowhere and
-/// fails closed.
+/// Skip vanished, replaced, or unreadable entries without admitting them.
 fn reached<T>(opened: io::Result<T>, at: &RealPath) -> Result<Option<T>, RulesetFailure> {
     use io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
     match opened {

@@ -1,20 +1,4 @@
-//! Deadlines — one process-global daemon for every armed ceiling.
-//!
-//! Deadlines are data, not threads: a heap of `(when, action)` entries drained
-//! by a single lazily started daemon, so a session holding thousands of
-//! in-flight ceilings costs one thread rather than one watchdog apiece.
-//!
-//! An entry runs a closure: [`arm_lifetime`] cancels a [`ScopeNode`] with
-//! [`CancelCause::TimedOut`], [`arm_callback`] runs an opaque host closure —
-//! opaque so that no host notion of prompts, cron, or sessions leaks into
-//! core.  Entries are one-shot; recurrence is a producer re-arming the next
-//! occurrence from inside its own closure.
-//!
-//! Dropping the returned [`Deadline`] disarms the entry, so work that finishes
-//! before its ceiling is never fired by a late pop.  [`Deadline::keep`] leaves
-//! it armed for good, at the price of retaining whatever it captured until the
-//! ceiling elapses; a late cancel of a settled scope is harmless, since
-//! [`ScopeNode::cancel`] is a monotone `fetch_max` nobody is left to observe.
+//! One-shot deadline callbacks. A callback may re-arm itself to recur.
 
 use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,12 +16,8 @@ struct Entry {
     fired: Landed,
 }
 
-/// A scheduled action, skipped when it comes due if a disarmed [`Deadline`]
-/// has cleared `entry.armed`.
-///
-/// [`BinaryHeap`] is a max-heap, so the ordering below is inverted: the
-/// earliest `when` compares greatest and sits at the root.  Entries sharing an
-/// `Instant` are interchangeable, so `when` alone decides.
+/// A scheduled action ordered by earliest `when` first in the max-heap.
+/// A disarmed entry is skipped when due.
 struct Scheduled {
     when: Instant,
     run: Box<dyn FnOnce() + Send>,
@@ -75,8 +55,6 @@ struct Daemon {
     wake: Condvar,
 }
 
-/// The one schedule, built on the first arm.  The daemon thread carries its own
-/// `Arc` clone, so it never reads back through this still-unfilled slot.
 static DAEMON: LazyLock<Arc<Daemon>> = LazyLock::new(start_daemon);
 
 /// Cancel `node` with [`CancelCause::TimedOut`] once `after` has elapsed from
@@ -87,9 +65,8 @@ pub fn arm_lifetime(node: ScopeNode, after: Duration) -> Deadline {
 
 /// Invoke `run` once `after` has elapsed from now.
 ///
-/// The closure runs on the daemon thread with the heap lock released, so it may
-/// re-arm itself — how a lease and a scheduled wakeup get their recurrence.
-/// It must not block: a slow closure stalls every later entry.
+/// The callback runs with the heap unlocked and may re-arm itself.
+/// It must not block, since it runs on the deadline thread.
 pub fn arm_callback(after: Duration, run: impl FnOnce() + Send + 'static) -> Deadline {
     let daemon = &*DAEMON;
     let entry = Entry {
@@ -108,24 +85,23 @@ pub fn arm_callback(after: Duration, run: impl FnOnce() + Send + 'static) -> Dea
 
 /// A handle to an armed deadline.
 ///
-/// Dropping it disarms the entry, so work that completes before its ceiling
-/// is never cancelled; call [`Deadline::keep`] when the effect must outlive
-/// the call that armed it.
+/// Dropping the handle disarms an unclaimed entry. Use [`Deadline::keep`]
+/// to leave the deadline armed.
 #[must_use]
 pub struct Deadline(Option<Entry>);
 
 impl Deadline {
-    /// Leave the entry armed for good, so it fires at its ceiling whatever
-    /// becomes of this handle.
+    /// Leave the deadline armed after consuming its handle. The scheduler
+    /// retains the callback and its captures until the deadline is due.
     pub fn keep(mut self) {
         self.0.take();
     }
 
-    /// `None` if this call disarmed the entry, so it never fires; `Some` if
-    /// the daemon claimed it first, its action landing momentarily.
+    /// Return `None` if disarmed, or `Some` if the deadline thread already
+    /// claimed the action.
     ///
     /// # Panics
-    /// Never: only the consuming methods and `Drop` take the entry.
+    /// If the handle lacks its entry; a live handle always holds one.
     pub fn disarm(mut self) -> Option<Claimed> {
         let Entry { armed, fired } = self.0.take().expect("a live handle holds its entry");
         let disarmed = armed.swap(false, Ordering::AcqRel);
@@ -137,8 +113,7 @@ impl Deadline {
 pub struct Claimed(Landed);
 
 impl Claimed {
-    /// Block until the claimed action has landed; never call it from a
-    /// deadline action, which the daemon thread itself runs.
+    /// Block until the claimed action finishes. Do not call from a deadline action.
     pub fn wait(self) {
         let (landed, cv) = &*self.0;
         drop(cv.wait_while_ignore_poison(landed.lock_ignore_poison(), |done| !*done));
@@ -166,11 +141,7 @@ fn start_daemon() -> Arc<Daemon> {
     daemon
 }
 
-/// Fire every deadline as it arrives.  An empty heap blocks on the condvar
-/// untimed until an arm notifies; otherwise the daemon sleeps toward the
-/// soonest entry under `wait_timeout`, so a sooner arm cuts the sleep short.
-/// Every wake re-peeks, which is what makes a spurious one free.  Runs for the
-/// process lifetime — there is no shutdown path.
+/// Recheck the heap after every wake: the next deadline may have changed.
 fn daemon_loop(daemon: &Daemon) {
     let mut heap = daemon.heap.lock_ignore_poison();
     loop {
@@ -207,7 +178,6 @@ mod tests {
     use super::*;
     use crate::process::SessionScope;
 
-    /// Exercises the daemon's pop-and-re-peek, not just its first entry.
     #[test]
     fn multiple_armed_scopes_each_fire() {
         let one = SessionScope::default().child();
@@ -278,9 +248,7 @@ mod tests {
         );
     }
 
-    /// The recurrence a re-arming callback rides: were actions fired under the heap
-    /// lock, the re-arm inside the closure would deadlock instead of counting
-    /// to three.
+    /// A callback can re-arm itself without deadlocking on the heap lock.
     #[test]
     fn callback_can_rearm_itself() {
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));

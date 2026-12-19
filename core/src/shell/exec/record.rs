@@ -1,11 +1,6 @@
-//! An external's audit record: one `Command` observation, begun at its
-//! launch and ended with it.
-//!
-//! Every launch of an external keeps exactly one [`CommandRecord`], and only
-//! an admitted command can begin one, so a refusal is the grant's check
-//! record alone. The standalone external and `detach` end it before their
-//! frame closes, through [`Command::with_record`]; a pipeline stage carries it
-//! out of its frame and its settlement ends it.
+//! Begin command audit after admission. Refusals produce grant checks only.
+//! Pipeline stages retain the record after the launch frame closes and end
+//! it at settlement; standalone commands and `detach` end it in their frame.
 
 use super::capture::with_audit_capture;
 use super::command::Command;
@@ -15,13 +10,9 @@ use crate::fact::{self, AuditIo, ExitCode, Observation, Observed};
 use crate::shell::runtime::{Break, CommandOrigin, Mooring, Settled, Shell, Value, epoch_us};
 use crate::source::{CallSite, Span};
 
-/// One external's `Command` observation, from launch to end. Silent when
-/// nobody listened at launch: it then holds nothing and ending it records
-/// nothing, so a site ends it unconditionally.
+/// A command observation enabled by the audit policy at launch.
 pub(super) struct CommandRecord(Option<Begun>);
 
-/// What a listened-to launch fixes of its record: where and when it began,
-/// and the command as a standalone dispatch spells it.
 struct Begun {
     site: CallSite,
     time: i64,
@@ -31,8 +22,7 @@ struct Begun {
 }
 
 impl CommandRecord {
-    /// The record of `command` launching now, at the current site. `args`
-    /// are rendered only if somebody listens.
+    /// Capture the launch site and time. Render argv only when audit is enabled.
     pub(super) fn begin(
         command: &Command<Result<Admitted, Error>>,
         args: &[Value],
@@ -49,8 +39,7 @@ impl CommandRecord {
         }))
     }
 
-    /// The observation of a run ended as `broke`, status 0 if it did not,
-    /// for a site that reports it later.
+    /// Build the observation for later publication, with status zero on success.
     pub(super) fn end(
         self,
         broke: Option<&Break>,
@@ -79,7 +68,7 @@ impl CommandRecord {
         ))
     }
 
-    /// End it as [`Self::end`] does, and report it now.
+    /// Finish and publish the observation.
     pub(super) fn close(
         self,
         broke: Option<&Break>,
@@ -92,7 +81,6 @@ impl CommandRecord {
         }
     }
 
-    /// A record nobody listened to.
     #[cfg(test)]
     pub(super) fn silent() -> Self {
         Self(None)
@@ -112,9 +100,8 @@ impl CommandRecord {
 }
 
 impl Command<Result<Admitted, Error>> {
-    /// Run `launch` of this command in a frame of its own at `span`, its
-    /// record begun before and ended after, failed or stopped runs included,
-    /// and its failure claimed by that frame.
+    /// Start and end audit in the command's frame, which also claims failures
+    /// and stops.
     pub(super) fn with_record(
         self,
         args: &[Value],

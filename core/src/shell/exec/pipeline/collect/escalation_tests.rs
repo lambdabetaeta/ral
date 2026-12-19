@@ -7,14 +7,13 @@ use std::path::Path;
 
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// The signals logged to `hits`, in order.
 fn heard(hits: &Path) -> Vec<String> {
     let log = std::fs::read_to_string(hits).unwrap_or_default();
     log.lines().map(str::to_owned).collect()
 }
 
-/// Tear down an external that outlives SIGINT and SIGTERM for `first`, raising
-/// `then` once it has heard the first signal; the signals it heard.
+/// Raise `then` after the child receives the first grace signal. Return the
+/// child's signal log in delivery order.
 fn escalated(first: CancelCause, then: CancelCause) -> Vec<String> {
     let dir = tempfile::tempdir().expect("tempdir");
     let (hits, ready) = (dir.path().join("hits"), dir.path().join("ready"));

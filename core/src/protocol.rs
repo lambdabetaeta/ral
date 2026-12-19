@@ -33,7 +33,7 @@ mod tests;
 /// Checked at every `Attach`; a mismatch refuses even development media.
 ///
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
-pub const PROTOCOL_VERSION: u32 = 62;
+pub const PROTOCOL_VERSION: u32 = 63;
 
 // ── Wire policies & identity ──────────────────────────────────────────
 
@@ -97,7 +97,7 @@ impl Datum for RecordedGrants {
 
 impl Default for RecordedGrants {
     fn default() -> Self {
-        Self::seal(&GrantStack::default())
+        Self::seal(GrantStack::default())
     }
 }
 
@@ -108,8 +108,8 @@ impl RecordedGrants {
     }
 
     #[must_use]
-    pub fn seal(stack: &GrantStack) -> Self {
-        Self(stack.clone().encode())
+    pub fn seal(stack: GrantStack) -> Self {
+        Self(stack.encode())
     }
 
     /// The narrowings, opened on the engine that enforces them.
@@ -169,11 +169,8 @@ pub enum Frame {
     Detach,
     /// One whole run.  Boxed so no other variant is sized to `Run`.
     Dispatch { id: DispatchId, run: Box<Run> },
-    /// A pure, boundary-time read of session state — no wall, no sinks, no
-    /// clock, absent by type — hence a `Frame` and not a `Run`. It rides the
-    /// engine's worker rendezvous alongside dispatches, so a probe sent mid-run
-    /// gets the same "engine busy" answer a second dispatch would, and is
-    /// answered by an [`Event::Reading`] under the same `DispatchId`.
+    /// A read at a run boundary. Replies use [`Event::Reading`] with the same
+    /// `DispatchId`; a mid-run probe is refused as busy.
     Probe { id: DispatchId, probe: Probe },
     /// Engine → front-end, inside a dispatch's claim-to-Report window. May
     /// arrive while that Dispatch is outstanding.
@@ -189,15 +186,10 @@ pub enum Frame {
         id: EnquiryId,
         answer: Result<FOValue, WireError>,
     },
-    /// Front-end → engine heartbeat, never sent before `Attach`. Where the
-    /// failure mode is silence — a virtual socket into a guest, whose dead host
-    /// produces no EOF — liveness must be manufactured: *any* received frame is
-    /// proof of life, and pings exist only so that silence can mean nothing but
-    /// death. The first Ping arms the engine's read deadline; a front-end that
-    /// never pings leaves its patience infinite.
+    /// The first post-attach heartbeat arms the engine's read deadline.
+    /// Every received frame renews it.
     Ping(u64),
-    /// Engine → front-end: the echo of one `Ping`, keeping an *idle* engine
-    /// visibly alive.  A busy one already proves itself with `Event` traffic.
+    /// Engine → front-end: echoes the heartbeat sequence.
     Pong(u64),
 }
 

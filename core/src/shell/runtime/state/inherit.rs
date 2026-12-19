@@ -9,10 +9,9 @@ use crate::shell::concurrency::{WorkerParent, WorkerRegistryHandle};
 use crate::shell::runtime::{Audit, Error};
 use std::sync::Arc;
 
-/// What the three kinds of child differ in.
 struct Holding {
     root: SessionScope,
-    /// The child's session anchor and its current scope: one node at birth.
+    /// Initial node for both the child's anchor and current scope.
     scope: Scope,
     workers: WorkerRegistryHandle,
     worker_parent: WorkerParent,
@@ -75,8 +74,9 @@ impl Shell {
         }
     }
 
-    /// An aside shares the session scope and anchor. Its runs are siblings of
-    /// the parent's runs, so a run-local interrupt does not cross between them.
+    /// Create an aside with a fresh, owned worker registry and the parent's
+    /// session scope and anchor. Dropping the aside drains its own registry.
+    /// Its runs are siblings of the parent's, so run-local interrupts stay local.
     pub fn join_session(&self) -> Self {
         let root = self.session.root.clone();
         let worker_parent = WorkerParent::loose(Scope::clone(&root));
@@ -98,9 +98,8 @@ impl Shell {
         })
     }
 
-    /// A worker's thread: it reads nothing, writes `out`, and joins no
-    /// group, so its externals lead sessions of their own and none can steal
-    /// interactive input.
+    /// A worker thread uses empty stdin and writes to `out`. Its externals
+    /// start separate sessions.
     ///
     /// # Errors
     /// Returns `Err` if the OS refuses to start the thread.
@@ -152,7 +151,9 @@ impl Shell {
         self.spawn_thread(mooring, child_io, "pipeline stage", f)
     }
 
-    /// Thread children share the session registry without owning its teardown.
+    /// Thread children hold `Shared` registry handles. Dropping a `Shared`
+    /// handle leaves workers running; dropping the `Owned` handle cancels and
+    /// drains them.
     fn spawn_thread<F, R>(
         &self,
         mooring: Mooring,
@@ -176,9 +177,8 @@ impl Shell {
             .name(format!("ral {kind}"))
             .stack_size(8 << 20)
             .spawn(move || {
-                // Held across the inner block so reverse local destruction order
-                // releases `child` and `mooring` before `live` on both normal
-                // return and unwind.
+                // The live-thread ticket outlasts child and mooring teardown,
+                // including during unwind.
                 let result = {
                     let mooring = mooring;
                     let mut child = child;
@@ -234,9 +234,8 @@ mod tests {
         assert_eq!(join.join().expect("worker thread"), (false, true));
     }
 
-    /// A worker's isolation is its birth's, whatever its parent's place: it
-    /// joins no group and is not interactive, so its externals lead sessions
-    /// of their own.  A stage and an aside keep the parent's interactivity.
+    /// A worker starts noninteractive and outside the parent's process group.
+    /// A stage and an aside inherit the parent's interactivity.
     /// Unix alone: a Windows membership holds a live Job, not a label.
     #[cfg(unix)]
     #[test]
@@ -283,9 +282,7 @@ mod tests {
         assert_eq!(stack_limit, DEFAULT_STACK_LIMIT + 7);
     }
 
-    /// `session.sources` must ride into a spawned worker's shell, else a
-    /// `spawn` body's error span resolves against nothing and the diagnostic
-    /// falls back to caret-less rendering.
+    /// A worker inherits source text so diagnostics can resolve its spans.
     #[test]
     fn spawned_worker_renders_errors_against_the_parents_source() {
         let mut parent = crate::test_helper::core_shell();

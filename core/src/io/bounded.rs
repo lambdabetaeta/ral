@@ -2,11 +2,10 @@
 
 use std::io::{self, Read};
 
-/// All of `reader` if it holds at most `limit` bytes, else `None`.  Never
-/// consumes more than `limit + 1` bytes, so an oversized stream costs no more.
+/// Read up to `limit + 1` bytes. Return `None` if the stream exceeds `limit`.
 ///
 /// # Errors
-/// The read's.
+/// Returns an error if the read fails.
 pub fn read_bounded(reader: impl Read, limit: usize) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
     reader.take(limit as u64 + 1).read_to_end(&mut bytes)?;

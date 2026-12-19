@@ -1,10 +1,6 @@
-//! Coreutils, diffutils and ripgrep linked into the ral binary, and the
-//! exit-code protocol the two bundled-tool placements share.
+//! Bundled coreutils, diffutils, and ripgrep dispatch and exit status.
 
-/// Declare the bundled coreutils tools once — `cross`, plus a `unix` list
-/// whose `uu_*` crates pull in Unix-only uucore modules and so cannot link
-/// on Windows — and emit the name slices and the dispatch arms from it, so
-/// a tool added to one is added to all.
+/// The `unix` utilities depend on uucore modules unavailable on Windows.
 macro_rules! declare_coreutils {
     (
         cross: { $($cname:literal => $cmodule:ident),+ $(,)? }
@@ -19,7 +15,7 @@ macro_rules! declare_coreutils {
             use $umodule;
         )+)?
 
-        /// Every coreutils tool some build bundles, whatever this one does.
+        /// Coreutils names across all build configurations.
         const COREUTILS_NAMES: &[&str] = &[$($cname,)+ $($($uname,)+)?];
 
         /// Every coreutils tool this build can dispatch on this platform.
@@ -32,9 +28,7 @@ macro_rules! declare_coreutils {
             )+)?
         ];
 
-        /// The `unix:` names, listed on every platform — unlike their gated
-        /// [`COREUTILS_TOOLS`] entries — so [`bundled`]
-        /// can leave out the tools Windows cannot honour while compiling here.
+        /// Unix-only coreutils names, available for platform filtering on any build.
         pub const COREUTILS_UNIX_ONLY_TOOLS: &[&str] = &[
             $($( $uname, )+)?
         ];
@@ -53,25 +47,17 @@ macro_rules! declare_coreutils {
     };
 }
 
-/// The diffutils tools, bundled under the `diffutils` feature and shimmed by
-/// `cmp_main` and `diff_main` below.
 const DIFFUTILS_TOOLS: &[&str] = &["cmp", "diff"];
 
-/// The ripgrep tool, bundled under the `ripgrep` feature and shimmed by
-/// `rg_main` below.
 const RIPGREP_TOOLS: &[&str] = &["rg"];
 
-/// The static name of a bundled tool. `command::Command` looks these up as a
-/// `Program::Tool` and skips the PATH probe entirely, so the in-binary
-/// implementation wins over any same-named system binary.
+/// Bundled names take precedence over a PATH search.
 pub(crate) fn bundled_name(name: &std::ffi::OsStr) -> Option<&'static str> {
     bundled_tools().into_iter().find(|tool| name == *tool)
 }
 
-/// Whether this platform bundles `name`: [`bundled_name`], less the
-/// Unix-only coreutils where Unix is not `unix_available`.  A parameter
-/// rather than a `cfg!(unix)` read here, so the other shape is testable from
-/// a Unix host.
+/// Check this build's bundled names, excluding Unix-only tools if
+/// `unix_available` is false.
 pub(crate) fn bundled(name: &str, unix_available: bool) -> bool {
     bundled_name(name.as_ref()).is_some() && (unix_available || !unix_only(name))
 }
@@ -80,12 +66,10 @@ fn unix_only(name: &str) -> bool {
     COREUTILS_UNIX_ONLY_TOOLS.contains(&name)
 }
 
-/// Every bundled tool this build dispatches, in one slice.
+/// Bundled tools dispatched by this build.
 ///
-/// A capability profile that states its exec admissions as directory prefixes
-/// must name these outright: they are spawned by bare name and never resolved
-/// on disk, so no prefix can reach them. Exposed so exarch's bake-in profiles
-/// can be checked against the set rather than tracking it by hand.
+/// Exec grants must admit bundled tools by name. Directory prefixes do not
+/// match them because they have no resolved path.
 #[cfg_attr(
     not(any(feature = "coreutils", feature = "diffutils", feature = "ripgrep")),
     allow(
@@ -104,7 +88,7 @@ pub fn bundled_tools() -> Vec<&'static str> {
     names
 }
 
-/// Every tool some build of ral bundles, whatever this build does.
+/// Bundled tools across all build configurations.
 ///
 /// A profile may name these outright in every build. Where this build does
 /// not bundle one, its name admits the host binary found on PATH.
@@ -115,8 +99,7 @@ pub fn bundleable_tools() -> impl Iterator<Item = &'static str> {
         .copied()
 }
 
-/// Read uucore's process-global `EXIT_CODE`: a utility's error machinery
-/// reports through this cell, not through `uumain`'s return value.
+/// uucore utilities may report status through a process-global cell.
 #[cfg(any(feature = "coreutils", feature = "diffutils", feature = "ripgrep"))]
 fn get_exit_code() -> i32 {
     #[cfg(feature = "coreutils")]
@@ -129,23 +112,19 @@ fn get_exit_code() -> i32 {
     }
 }
 
-/// The exit code of bundled `tool` run in this process, the body of a re-exec
-/// child: the `Role::BundledTool` multicall, or a confined warrant once
-/// confined.  A name no tool answers to is said on stderr and is 127; a code
-/// outside a byte is 255.  uucore's exit-code cell is process-global: this
-/// runs only in a process of its own.
+/// Run a bundled tool in its dedicated child process: uucore's exit status
+/// is process-global. Report unknown names on stderr and return 127; map
+/// statuses outside a byte to 255.
 pub(crate) fn serve(tool: &std::ffi::OsStr, args: Vec<std::ffi::OsString>) -> u8 {
     #[cfg(any(feature = "coreutils", feature = "diffutils", feature = "ripgrep"))]
     if let Some(tool) = bundled_name(tool) {
-        // Rust's runtime ignores SIGPIPE, which would turn a write to a closed
-        // pipe into an error exit.
+        // Restore SIGPIPE termination for writes to a closed pipe.
         #[cfg(unix)]
         crate::process::install(libc::SIGPIPE, crate::process::Disposition::Default)
             .expect("SIGPIPE takes its default");
         return u8::try_from(invoke(tool, args)).unwrap_or(u8::MAX);
     }
-    // `{tool:?}`, not `.display()`: `Display` would paper over a name that is
-    // not Unicode with the very U+FFFD substitution it avoids.
+    // Debug formatting preserves non-Unicode names in diagnostics.
     #[allow(clippy::unnecessary_debug_formatting)]
     #[cfg(any(feature = "coreutils", feature = "diffutils", feature = "ripgrep"))]
     let unbundled = format!("{tool:?} is not a bundled tool");
@@ -159,9 +138,8 @@ pub(crate) fn serve(tool: &std::ffi::OsStr, args: Vec<std::ffi::OsString>) -> u8
     127
 }
 
-/// `tool`'s exit code, combining its shim's return with the exit-code cell.
-/// Argv slot 0 carries the tool name for every tool; `rg_main` drops it
-/// again.
+/// Prefix argv with the tool name. A nonzero global status overrides the
+/// tool's return value.
 #[cfg(any(feature = "coreutils", feature = "diffutils", feature = "ripgrep"))]
 fn invoke(tool: &str, args: Vec<std::ffi::OsString>) -> i32 {
     let argv = std::iter::once(std::ffi::OsString::from(tool)).chain(args);
@@ -183,8 +161,7 @@ fn invoke(tool: &str, args: Vec<std::ffi::OsString>) -> i32 {
     }
 }
 
-/// `rg` shim.  `ral_ripgrep_core::run_cli` wants argv without `argv[0]`, so
-/// drop the tool-name slot [`invoke`] puts there.
+/// ripgrep takes arguments without argv[0].
 #[cfg(feature = "ripgrep")]
 fn rg_main<I: Iterator<Item = std::ffi::OsString>>(mut args: I) -> i32 {
     let _argv0 = args.next();
@@ -249,11 +226,8 @@ declare_coreutils! {
     }
 }
 
-/// `cmp` shim, translating upstream `diffutilslib::cmp::main` minus two
-/// things its private `Params` fields put out of reach: the same-file /
-/// both-stdin shortcut (we re-read and report `Equal` — same exit code,
-/// more I/O) and `--quiet` suppression of the error line.  Re-audit
-/// against `cmp::main` when diffutils is bumped.
+/// Recheck against upstream `cmp::main` on upgrade. This shim rereads
+/// same-file or both-stdin inputs and reports comparison errors under `--quiet`.
 #[cfg(feature = "diffutils")]
 fn cmp_main<I: Iterator<Item = std::ffi::OsString>>(args: I) -> i32 {
     use diffutilslib::cmp::{self, Cmp};
@@ -274,11 +248,7 @@ fn cmp_main<I: Iterator<Item = std::ffi::OsString>>(args: I) -> i32 {
     }
 }
 
-/// `diff` shim.  Upstream's `diff::main` lives in the diffutils binary
-/// crate, out of a library's reach, so it is transcribed here; `Params` is
-/// fully public, so unlike `cmp_main` this loses nothing — it only returns
-/// `i32` rather than `ExitCode`, and a `Format::Ed` error returns 2 instead
-/// of killing the process.  Re-audit against `diff::main` on a bump.
+/// Recheck against upstream `diff::main` on upgrade. ED output errors return 2.
 #[cfg(feature = "diffutils")]
 fn diff_main<I: Iterator<Item = std::ffi::OsString>>(args: I) -> i32 {
     use crate::site::{Silent, site};

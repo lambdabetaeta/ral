@@ -1,11 +1,9 @@
-//! A compiled seccomp filter stack: what a jailed child installs before exec,
-//! and passed to bwrap.
+//! Compiled seccomp filters for pre-exec setup and bwrap.
 
 use std::io;
 
-/// Compiled BPF programs, stacked in installation order. The kernel evaluates
-/// every installed filter independently and keeps the most severe result, so
-/// the order carries no meaning.
+/// BPF programs in installation order. The kernel retains the highest-priority
+/// action from the installed filters.
 pub(crate) struct Programs(Vec<seccompiler::BpfProgram>);
 
 impl Programs {

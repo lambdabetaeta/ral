@@ -1,16 +1,6 @@
-//! A frozen allowance's real path, held open.
-//!
-//! The invariant: resolution meets no redirecting reparse point (a symlink,
-//! a junction, any name surrogate) anywhere on the path, and the grant lands
-//! on the very object checked. The walk holds the position root first, each
-//! component opened relative to its parent's handle without following: a
-//! name is looked up once, in a directory already held, and a component
-//! swapped for a link is refused, never followed. Only the leaf's handle is
-//! kept, reopened from the walk's handle without resolving a name: it carries
-//! the probes, the DACL and the mandatory label, so what was checked is stamped.
-//!
-//! A reparse point that names no path, a cloud placeholder, is the object it
-//! is: the walk refuses only name surrogates.
+//! Walk frozen allowances relative to held parents. Reject redirecting
+//! reparse points at any component; nonredirecting reparse points can be
+//! held. Reopen the leaf by handle so probes and stamps use the checked object.
 
 use std::fs;
 use std::io;
@@ -37,11 +27,9 @@ pub(crate) struct FrozenPin {
 }
 
 impl FrozenPin {
-    /// Hold `real`, refusing a reparse point on it or on any ancestor, a
-    /// position that is not Unicode, and a position that is not on a local
-    /// fixed volume; `None` is a path that is not on disk, whatever its name.
-    /// `kind` picks the rights the leaf is reopened with: a read-write
-    /// directory also needs `WRITE_OWNER`, for its label.
+    /// Hold `real` on a local fixed volume with a Unicode name. Reject
+    /// redirecting reparse points; return `None` for an absent path.
+    /// Reopening a read-write directory requests `WRITE_OWNER` for its label.
     pub(crate) fn open(real: &RealPath, kind: GrantKind) -> Result<Option<Self>, DaclError> {
         let held = match real.open_nofollow(&TOKEN) {
             Ok(Some(held)) => held,
@@ -73,9 +61,8 @@ impl FrozenPin {
         })? {
             return Err(DaclError::NotLocal(real.as_path().to_path_buf()));
         }
-        // The most stamping rights `kind` can use that the object grants: a
-        // file that refuses `WRITE_DAC` is still held, and only a stamp that
-        // needs the right fails, as `ERROR_ACCESS_DENIED` from the write.
+        // Keep the handle without denied stamping rights. A write that needs
+        // them reports `ERROR_ACCESS_DENIED`.
         let ladder: &[u32] = match kind {
             GrantKind::ReadWrite => &[WRITE_DAC | WRITE_OWNER, WRITE_DAC, 0],
             GrantKind::ReadOnly | GrantKind::List => &[WRITE_DAC, 0],
@@ -142,10 +129,8 @@ fn unheld(at: &Path, op: crate::fact::DaclOperation, e: &io::Error) -> DaclError
     super::acl::win32_io(at, op, e)
 }
 
-/// Check every frozen allowance of one kind, before the session's memo sees
-/// it: the pins are what the stamps then work from, so a path granted at an
-/// earlier launch and since replaced by a junction is refused here, memo or no
-/// memo. Paths that are not on disk drop out.
+/// Pin current allowances before consulting the session memo so replacements
+/// by junctions still cause refusal. Skip absent paths.
 pub(crate) fn pin_all(paths: &[RealPath], kind: GrantKind) -> Result<Vec<FrozenPin>, DaclError> {
     paths
         .iter()

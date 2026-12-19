@@ -89,10 +89,7 @@ pub enum Reason {
     PipelineStageShape {
         builtin: Option<UnderAppliedBuiltin>,
     },
-    /// A discarded statement forced to `Return` shape: its value is thrown
-    /// away, so it must be ready to run, not a `Fun` still waiting for an
-    /// argument — [`PipelineStageShape`](Self::PipelineStageShape)'s sibling
-    /// for a non-tail `Seq` part and the program's own value.
+    /// A statement in sequence or program tail checked for `Return` shape.
     DiscardedValueShape {
         builtin: Option<UnderAppliedBuiltin>,
     },
@@ -240,8 +237,7 @@ pub enum Unwritten {
 /// The structural cause of a type error, raised by the unifier or inferencer.
 /// The solver attaches the span; `explain.rs` renders it.
 ///
-/// The types an error shows are one snapshot entered at each of them, so a
-/// variable they share is one node and prints as one name.
+/// The types share a snapshot so shared variables print with the same name.
 #[derive(Debug, Clone)]
 pub enum TypeErrorKind {
     /// A module's public definition still leaves a boundary result undecided.
@@ -290,9 +286,7 @@ pub enum TypeErrorKind {
     RowMissingField {
         label: String,
     },
-    /// The same label written twice in one record literal.  Every other
-    /// precedence rule in a literal is first-wins; this one alone was
-    /// last-wins, so it is refused rather than given a direction.
+    /// A duplicate label in a record literal, blamed at its later occurrence.
     DuplicateField {
         label: String,
     },
@@ -381,12 +375,8 @@ pub enum TypeErrorKind {
     SpreadIntoApplication {
         head: SpreadHead,
     },
-    /// An argument whose type the exec boundary has no argument for.  An
-    /// operating-system argument is one word, and `ty` is a shape with no single
-    /// word to give — a list, a map, a block, a handle, bytes.
-    ///
-    /// Raised on a concrete type only: what a type variable hides here,
-    /// `shell::exec::command::check_argv` still refuses at the spawn.
+    /// A known argument type rejected by external argv validation. Deferred
+    /// shapes are still checked as values before spawning.
     ExecArgNotText {
         command: String,
         ty: Graph<[ValIx; 1]>,

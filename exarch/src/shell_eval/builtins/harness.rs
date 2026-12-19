@@ -1,21 +1,8 @@
-//! The harness builtins — `exarch-agents`, `exarch-schedules`, `exarch-pins`,
-//! `exarch-context`, `exarch-transcript` — with the type schemes that gate
-//! them. A returning agent's reply is a tag of `exarch-agents`
-//! (`` `reply ``), not a builtin of its own — the fleet is one family.
-//!
-//! Each builtin reads the model's argument as a [`Request`] before it enquires,
-//! so a malformed call never reaches the host, and is refused in the words
-//! the enquiries would use. `exarch-agents`'s `` `start `` tag marshals this shell
-//! for the host to build a child, in process or across a wire.
-//! [`crate::agent::enquiry::AgentEnquiries`] answers every enquiry on the other side.
-//!
-//! All but `exarch-transcript` name a state, and answer it afterwards.
-//! `exarch-transcript` names the record instead, which no tag of it writes,
-//! so its tags answer what they were asked for rather than a state.
+//! Harness builtin type schemes and request/answer validation.
 
 use crate::enquiry::{
     Agents, Context, Evict, Family, Launch, Pins, Reading, Request, Schedules, Start, Survey,
-    Transcript, Turns, Word, family,
+    Transcript, Turns, Word,
 };
 use crate::schedule::ScheduleInfo;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
@@ -110,7 +97,7 @@ fn builtin_family<F: Family>(
     shell: &mut Shell,
 ) -> Settled<Value> {
     let verb = format!("exarch-{}", F::CLASS);
-    let request = family::<F>(&first_order(&verb, &args[0])?)
+    let request = F::decode(&first_order(&verb, &args[0])?)
         .map_err(|cause| decode_error(&verb, ProtocolData::Request, cause))?;
     ask(&verb, request.request(), mooring, shell)
 }
@@ -158,38 +145,15 @@ fn agents(args: &[Value], mooring: &Mooring, shell: &Shell) -> Settled<Value> {
     }
 }
 
-/// A row a family's argument mentions.  `first_order` refuses a block or
-/// handle at any depth of the argument, so its rows are deep and its type
-/// variables `Kind::Data`. Answers are first-order data too; the boundary
-/// admits them against the shape the script uses.
+/// Enquiry arguments and answers must be first-order data at every depth.
 fn argument_row(binders: &mut Binders) -> RowVar {
     binders.row(true)
 }
 
 /// `exarch-agents :: ∀β:data α:data ρ1^d ρ2^d ρ3^d ρ4^d. <list | start [prompt: Str, name: Str, type: Variant ρ1, grant: Variant ρ2, model: Variant ρ3] | message [to: Str, text: Str] | stop Str | dismiss Str | reply β | read Str | ρ4> → F α`
 ///
-/// The outer tag row is open (`ρ4`) so an unrecognised tag reaches the
-/// runtime decoder that names the legal ones, rather than dying as a
-/// row-unification mismatch.
-///
-/// The answer is not one fixed shape: `` `list `` answers the roster
-/// `[[name, spawner, state, idle-s, elapsed-s, log-dir]]`, the acting tags the
-/// summary `[live, replied]`,
-/// and `` `read `` the value a
-/// descendant handed up, whose shape this call cannot know — so `α` ranges
-/// over data rather than being fixed to one of these. This is the
-/// `` `exarch-pins `read `` / `from-json` move ([`scheme_pins`]): the boundary
-/// admits whichever shape [`Request::owed`] names for the tag it sent.
-///
-/// `start`'s and `message`'s record rows are closed because a record
-/// literal with literal keys infers an exact one (`infer_map_val` builds on
-/// `Row::empty()`), so a missing or misspelled field is a static error naming
-/// it. The `type`, `grant` and `model` rows *inside* `start` stay
-/// open, because a literal tag infers its own open row: closing them would
-/// make `` `bogus `` a bare row-mismatch diagnostic that never reaches the
-/// vocabulary's decoders, which enumerate the legal labels.
-/// `reply`'s `β` is likewise trusted first-order data, checked at the boundary
-/// rather than by the row.
+/// Open variant rows leave unknown-label diagnostics to the decoder.
+/// [`Request::owed`] checks the answer shape selected by the request.
 fn scheme_agents(binders: &mut Binders) -> Ty {
     let type_row = argument_row(binders);
     let grant_row = argument_row(binders);
@@ -227,13 +191,6 @@ fn scheme_agents(binders: &mut Binders) -> Ty {
 }
 
 /// `exarch-schedules :: ∀ρ1 ρ2. <list | add [trigger: Variant ρ1, label: Str, prompt: Str] | remove Str | ρ2> → F [[label: Str, trigger: Str, next-s: Int, fires: Int]]`
-///
-/// Same shape as [`scheme_agents`]: an open outer tag row so an unknown tag
-/// reaches the decoder naming the three legal ones, a closed `add` record row
-/// so a missing or misspelled field is static, and an open `trigger` row
-/// inside it so an unrecognised trigger reaches the decoder, which names the
-/// legal shapes. `label` is a plain `Str` — every schedule names
-/// itself, so there is no shape left to leave open.
 fn scheme_schedules(binders: &mut Binders) -> Ty {
     let trigger_row = argument_row(binders);
     let tag_row = argument_row(binders);
@@ -258,15 +215,6 @@ fn scheme_schedules(binders: &mut Binders) -> Ty {
 }
 
 /// `exarch-pins :: ∀α:data ρ1^d ρ2^d. <set [key: Str, body: <| ρ1>] | clear Str | read Str | list | ρ2> → F α`
-///
-/// Same shape as [`scheme_agents`]: the outer tag row is open (`ρ2`) so an
-/// unrecognised tag reaches the decoder, and `set`'s record row is closed since
-/// a record literal infers an exact one. `body` is an open variant, the card
-/// type `surface_op` takes, with a deep row: the label check stays
-/// `Card::decode`'s, so one decoder owns it. `` `read ``'s
-/// answer is `α:data`, as with `from-json`
-/// ([`ral_core::typecheck::builtins::scheme::from_json`]): the boundary admits
-/// the returned card against the shape the script uses.
 fn scheme_pins(binders: &mut Binders) -> Ty {
     let card_row = argument_row(binders);
     let tag_row = argument_row(binders);
@@ -291,20 +239,7 @@ fn scheme_pins(binders: &mut Binders) -> Ty {
     ))
 }
 
-/// One item as both `` exarch-context `survey `` and `` exarch-transcript `index `` name
-/// it; the index adds `location`, which a closed row of this shape cannot carry,
-/// so `` `exarch-transcript ``'s own answer type is left free.
 /// `exarch-context :: ∀ρ. <survey | evict [from: Int, to: Int, note: Str] | ρ> → F [rows: [[from: Int, to: Int, role: Str, kind: Str, label: Str, bytes: Int]], total-bytes: Int]`
-///
-/// Same shape as [`scheme_agents`] and [`scheme_schedules`]: an open outer
-/// tag row so an unknown tag reaches the decoder naming the two legal ones.
-///
-/// `evict`'s record is closed, `note` included: an eviction stands on its note.
-/// The decoder refuses an empty, oversized, or multi-line one.
-///
-/// One answer for both tags: an edit changes what is addressable, so the
-/// survey the transition leaves behind is what the next edit must be written
-/// against.
 fn scheme_context(binders: &mut Binders) -> Ty {
     let tag_row = argument_row(binders);
     thunk(fun(
@@ -314,21 +249,6 @@ fn scheme_context(binders: &mut Binders) -> Ty {
 }
 
 /// `exarch-transcript :: ∀α:data ρ^d. <index | read [turns: [Int]] | grep [pattern: Str, turns: <all | only [Int]>] | ρ> → F α`
-///
-/// The outer tag row is open (`ρ`) so an unrecognised tag reaches the
-/// runtime decoder that names the three legal ones, rather than dying as a
-/// row-unification mismatch.
-///
-/// Each tag answers its own shape — a listing, one record per turn a read
-/// named, a hit table — so `α` ranges over data rather than being fixed to
-/// any one of them, as in [`scheme_agents`]'s `` `read ``. The
-/// answer's shape is then [`Request::owed`]'s to check and the docstring's to
-/// state.
-///
-/// `read`'s record is closed: its one field is the address it reads, so a
-/// misspelling is a type error rather than a call that reaches the host
-/// naming nothing. `grep`'s is closed too: `turns` is `` `all `` or `` `only [Int] ``, so
-/// absence is data.
 fn scheme_transcript(binders: &mut Binders) -> Ty {
     let tag_row = argument_row(binders);
     let answer_ty = binders.ty(Kind::Data);

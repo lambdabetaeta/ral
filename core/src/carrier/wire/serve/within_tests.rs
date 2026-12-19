@@ -60,7 +60,7 @@ fn with_engine<R>(run: impl FnOnce(&WireTransport) -> R) -> (R, Vec<Frame>) {
         )
     });
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
-    // The process's own cwd and HOME: an in-process engine must not move either.
+    // Match the test process's cwd and HOME to keep its settings unchanged.
     transport.attach(Attach::new(
         "bare",
         EnginePath::Host(std::env::current_dir().unwrap()),

@@ -6,8 +6,7 @@ use std::ffi::OsStr;
 
 use crate::path::PathRules;
 
-/// Whether a command name is a path rather than a name for `PATH` to find:
-/// it bears a separator under the host's rules.
+/// A command name is a path if it contains a separator under the host's rules.
 pub(crate) fn names_a_path(name: &str) -> bool {
     names_a_path_for(name, PathRules::HOST)
 }

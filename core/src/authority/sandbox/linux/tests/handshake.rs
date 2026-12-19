@@ -148,8 +148,7 @@ fn a_kill_through_the_payload_group_reaches_a_member_left_after_its_leaders_reap
     ours.ended().expect("the kill must end the member");
 }
 
-/// A detached launch's trampoline hands no group over: a record carrying
-/// one would refuse the spawn, as nothing here keeps the survivor.
+/// A detached launch must omit the group handoff; a group record rejects it.
 #[test]
 fn a_detached_wrapper_performs_no_handshake() {
     let policy = unrestricted();

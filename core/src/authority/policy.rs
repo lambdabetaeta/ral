@@ -27,7 +27,7 @@ pub(crate) use exec::Subject;
 pub(crate) use exec::{Admitted, ExecDenial, ExecRules, Program, Rule, rules};
 pub(crate) use exec::{ExecAllow, ExecDeny, KernelRules, Veto};
 pub(crate) use fs::Verdict;
-pub use fs::{Baseline, FsDeny, FsOp, LocateError, ReadRegion, Refused, Ungoverned};
+pub use fs::{Baseline, FsOp, LocateError, ReadRegion, Refused, Ungoverned};
 pub(crate) use fs::{FsAllow, FsLayer, FsRules, region};
 pub(crate) use lattice::Axis;
 pub use lattice::{

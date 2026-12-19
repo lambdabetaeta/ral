@@ -61,10 +61,8 @@ impl<A: Vouched> Dir<A> {
         })
     }
 
-    /// Open the entry `name` as a directory: one step with directory
-    /// sharing.  A link or a non-directory at `name` is an error.  The one
-    /// child-descent primitive, keeping its authority or losing it as
-    /// [`Vouched::Child`] says.
+    /// Opens `name` with directory sharing. The child carries the authority
+    /// specified by [`Vouched::Child`].
     ///
     /// # Errors
     /// The open's; `NotADirectory` for a link or anything else but a directory.
@@ -97,7 +95,7 @@ impl<A: Vouched> Dir<A> {
     /// opened from, and at a root stays.
     ///
     /// # Errors
-    /// The walk's; `NotFound` where there is no entry `name`.
+    /// Walk failures, or `NotFound` if `name` is absent.
     pub fn locate(&self, name: &EntryName, mode: LeafMode) -> io::Result<Located<A::Child>> {
         let located = self.target(name, mode)?;
         match located.leaf {
@@ -139,9 +137,8 @@ impl DirEntry<'_> {
         (self.name, self.stat)
     }
 
-    /// What the listing saw of this entry, for judging the name shown, never
-    /// an object used; an object used is walked.  `None` where the entry was
-    /// not seen, since it has no identity to record.
+    /// Listing evidence for judging this name. Using the object requires a
+    /// walk. Returns `None` if the listing could not stat the entry.
     pub(crate) fn listed(&self) -> Option<Listed<'_>> {
         let object = self.stat.as_ref().ok()?;
         Some(Listed {

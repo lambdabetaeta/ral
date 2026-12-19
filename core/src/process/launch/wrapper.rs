@@ -97,8 +97,7 @@ impl WrappedLaunch {
         Self { launch }
     }
 
-    /// Kept: its trampoline hands the payload's group over. Surrendered: it
-    /// survives us, and hands over nothing.
+    /// Whether the trampoline transfers its payload group to the session.
     fn kept(&self) -> bool {
         self.launch
             .launcher
@@ -115,7 +114,7 @@ impl WrappedLaunch {
         &mut self.launch
     }
 
-    /// Land on the payload's group, which the trampoline handed over.
+    /// Place the launch in the group transferred by the trampoline.
     #[allow(
         clippy::result_large_err,
         reason = "the request retains captured terminal state until the failed child is reaped"
@@ -363,7 +362,7 @@ mod stand_in {
         cmd
     }
 
-    /// The stand-in's two processes; nothing in a plain run.
+    /// Dispatch the wrapper fixture when the test binary is re-entered.
     #[test]
     fn reentry() {
         match std::env::var(ROLE).as_deref() {
@@ -376,8 +375,8 @@ mod stand_in {
         }
     }
 
-    /// bwrap's part: run the trampoline in a group of its own, outlive it,
-    /// and end as it did, a signal's death as `128 + n`.
+    /// Run the trampoline in its own group and wait for it. Encode a signal
+    /// death as `128 + n`, matching bwrap.
     fn monitor() {
         use std::os::unix::process::ExitStatusExt;
         let ended = harness(TRAMPOLINE)
@@ -485,8 +484,7 @@ mod stand_in {
         rustix::io::write(std::io::stdin(), &[marker]).expect("the checkpoint is written");
     }
 
-    /// Await a cue on stdin, a whole line, or its end. A byte left unread
-    /// would reset the test's end when the last holder closes.
+    /// Read a complete cue line or EOF. Unread bytes would reset the peer on close.
     fn heed() {
         let mut byte = [0];
         while rustix::io::read(std::io::stdin(), &mut byte) == Ok(1) && byte != *b"\n" {}

@@ -37,7 +37,7 @@ pub fn near_names<'a>(
     near.into_iter().take(limit).map(|(_, c)| c).collect()
 }
 
-/// `n` of `noun`, agreeing in number: the one spelling of a count in prose.
+/// `n` followed by `noun`, with number agreement.
 pub fn plural<N: std::fmt::Display + PartialEq + From<u8> + Copy>(n: N, noun: &str) -> String {
     if n == N::from(1) {
         format!("1 {noun}")
@@ -67,24 +67,16 @@ pub fn indefinite(noun: &str) -> String {
 
 /// Fuzzy-rank `items` against `needle`, best first, dropping non-matches.
 ///
-/// The matcher is `nucleo`, the Helix team's; exarch's pickers and command
-/// popup all match through this or through [`rank_by`] where an item is not its
-/// own haystack.  An empty needle matches everything.  Ties break
-/// alphabetically so the order is deterministic.
+/// An empty needle matches everything. Ties break alphabetically, then by
+/// input order.
 pub fn rank<T: AsRef<str>>(needle: &str, items: Vec<T>) -> Vec<T> {
     rank_by(needle, items, |item: &T| item.as_ref())
 }
 
-/// As [`rank`], for items that are not their own haystack.
-///
-/// `haystack` names the text each item matches by, borrowed from the item, so a
-/// row and the string it is ranked by cannot come apart into parallel vectors.
+/// As [`rank`], using the borrowed text returned by `haystack`.
 pub fn rank_by<T>(needle: &str, items: Vec<T>, haystack: impl Fn(&T) -> &str) -> Vec<T> {
     let mut matcher = Matcher::new(Config::DEFAULT);
-    // `Pattern::new`, not `Pattern::parse`: no operator syntax, so a needle like
-    // `'notes` or `^tmp` stays literal rather than being reinterpreted — the one
-    // variant fit for both a path name and a free-text query.  Whitespace still
-    // splits into atoms, so `claude 4` narrows by both words.
+    // Search operators such as `'` and `^` are literal; whitespace splits atoms.
     let pattern = Pattern::new(
         needle,
         CaseMatching::Smart,

@@ -1,5 +1,4 @@
-//! One borrowed DAG walk over heap nodes, with row identities assigned after
-//! their dependencies.
+//! Assign wire row IDs after their dependencies in the runtime DAG.
 
 use super::wire::{self, Foot, Frame, Row, RowId, Wire, WireValue};
 use crate::data::json::RawDatum;

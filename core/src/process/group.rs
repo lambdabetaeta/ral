@@ -74,8 +74,7 @@ impl std::fmt::Display for Pgid {
     }
 }
 
-/// A group signal borrowed from its leader's unreaped pin. Minted only by
-/// `Watch::leader_group` and `ChildHandle::leader_group`; on Windows it
+/// A group signal tied to its leader's unreaped lifetime. On Windows it
 /// carries the label alone.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LeaderGroup<'a> {
@@ -99,8 +98,7 @@ impl<'a> LeaderGroup<'a> {
 
 #[cfg(unix)]
 impl LeaderGroup<'_> {
-    /// `kill(-pgid, signal)`. Async-signal-safe. `ESRCH`, an emptied group, is
-    /// the outcome every caller wanted, so failure is ignored.
+    /// Send `kill(-pgid, signal)` and ignore errors. Async-signal-safe.
     pub(crate) fn signal(self, signal: Signal) {
         unsafe {
             libc::kill(-self.leader.as_raw(), signal.number());
@@ -202,11 +200,7 @@ impl std::fmt::Debug for GroupHandle {
 pub(crate) enum Placement {
     /// Inherit the parent's pgid — no `setpgid` call.
     Inherit,
-    /// Lead a fresh *session* (`setsid`): with no controlling terminal, the
-    /// child cannot signal — through the shared tty or `tcgetpgrp` — whatever
-    /// owns one. It still leads its own group, so a group signal still
-    /// reaches the subtree. Used by a headless child, which never takes a
-    /// terminal, and by `detach`'s intermediate.
+    /// Lead a fresh session and process group with no controlling terminal.
     NewSession,
     /// Join a pipeline's group as a non-leader, under the stage scope its
     /// owner delivers for.
@@ -216,8 +210,7 @@ pub(crate) enum Placement {
 }
 
 impl Placement {
-    /// What the child does before `execve`, without borrowing terminal state
-    /// or cloning a membership's scope into the child.
+    /// The child-side group placement step.
     pub(super) fn step(&self) -> Step {
         match self {
             Self::Inherit => Step::Inherit,
@@ -228,8 +221,7 @@ impl Placement {
     }
 }
 
-/// What a member holds of the group it joins: the label `setpgid` needs on
-/// Unix, where members never signal; the Job on Windows, where joining needs it.
+/// The group identifier for `setpgid`. On Windows, joining uses a Job handle.
 #[cfg(unix)]
 pub(crate) type Joined = Pgid;
 #[cfg(windows)]
@@ -277,9 +269,7 @@ impl Membership {
 /// The process group a child or pipeline landed in, and so who signals it.
 #[derive(Clone, Debug)]
 pub(crate) enum Group {
-    /// Its own, led by the child or the pipeline's anchor: signalled and
-    /// killed whole through a handle the collector mints from that leader's
-    /// watch.
+    /// A fresh group signalled through the child or anchor's pinned identity.
     Owns,
     /// The wrapped payload's group is signalled separately from its launcher.
     #[cfg(target_os = "linux")]

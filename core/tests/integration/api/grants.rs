@@ -6,8 +6,6 @@
 //! meet/extension semantics are the contract.  A grant holding an opinion about
 //! `exec` alone must still project, wherever a backend renders exec.
 
-#[cfg(unix)]
-use crate::common::place;
 use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
 use ral_core::test_access::check_file;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -30,11 +28,11 @@ fn name(name: &str) -> Target {
 }
 
 fn path(tree: &Tree, path: &str) -> Target {
-    Target::File(absolute(tree.at(path)))
+    Target::File(absolute(tree.path(path)))
 }
 
 fn dir(tree: &Tree, dir: &str) -> Target {
-    Target::Dir(absolute(tree.at(dir)))
+    Target::Dir(absolute(tree.path(dir)))
 }
 
 fn exec_only(exec: ExecTable) -> Grant {
@@ -86,14 +84,14 @@ fn sandbox_projection_intersects_path_components() {
     let mut shell = ral_core::test_helper::core_shell();
     let outer = Grant {
         fs: Some(FsTable {
-            read: vec![absolute(tree.at("/ral-prefix-a"))],
+            read: vec![absolute(tree.path("/ral-prefix-a"))],
             ..FsTable::default()
         }),
         ..Grant::default()
     };
     let inner = Grant {
         fs: Some(FsTable {
-            read: vec![absolute(tree.at("/ral-prefix-ab"))],
+            read: vec![absolute(tree.path("/ral-prefix-ab"))],
             ..FsTable::default()
         }),
         ..Grant::default()
@@ -121,14 +119,14 @@ fn sandbox_projection_does_not_leak_outer_raw_prefix() {
     let mut shell = ral_core::test_helper::core_shell();
     let outer = Grant {
         fs: Some(FsTable {
-            read: vec![place(&link)],
+            read: vec![absolute(&link)],
             ..FsTable::default()
         }),
         ..Grant::default()
     };
     let inner = Grant {
         fs: Some(FsTable {
-            read: vec![place(&inner_dir)],
+            read: vec![absolute(&inner_dir)],
             ..FsTable::default()
         }),
         ..Grant::default()
@@ -364,22 +362,7 @@ fn exec_projection_never_out_permits_the_guard() {
     }
 }
 
-/// A grant that holds an opinion about `exec` alone still yields an
-/// OS-renderable projection, wherever a backend carries the exec allow-list
-/// into the kernel.
-///
-/// That layer exists for exactly the re-execs the in-process guard cannot see —
-/// `sh -c`, `find -exec` — so a grant whose *whole content* is an exec rule is
-/// the shape that needs it most.  It was also the shape that skipped it: the
-/// trigger named macOS alone and stayed that way when Linux's Landlock ruleset
-/// landed, so adding an unrelated `fs:` key to the same grant turned kernel
-/// enforcement back on.  The trigger now reads
-/// `authority::sandbox::EXEC_ENFORCED`, one fact stated beside the backends, so
-/// this test is the law and not a platform list: both Unix backends render
-/// exec, so both must project.  On a host with no `bwrap` the projection is then
-/// refused at launch rather than run unconfined — the fail-closed direction
-/// every other grant shape already takes, and not a reason to weaken the
-/// trigger.
+/// An exec restriction requires an OS projection even when no other axis is restricted.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn exec_only_grant_still_projects() {

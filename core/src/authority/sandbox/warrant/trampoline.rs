@@ -100,8 +100,7 @@ impl Confined {
     }
 }
 
-/// Why a program did not begin: the failure is the program's only if its own
-/// `execve` raised it.
+/// Classify only a failure of the image's `execve` as a program failure.
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
 enum Unbegun {
@@ -240,8 +239,7 @@ fn start_file(
         })
 }
 
-/// Fork the bundled `tool`, which tells whether it began before it runs, so
-/// that a tool that cannot begin is refused, never a program that exited.
+/// Fork the bundled tool and report setup separately from its exit.
 #[cfg(target_os = "linux")]
 fn start_tool(
     tool: &'static str,
@@ -296,9 +294,8 @@ fn start_tool(
     }
 }
 
-/// Tell the start of `pid`, the program, and, waited for, its exact end;
-/// exit as it did.  What the payload's group is sent this process outlives,
-/// but `SIGKILL`, whose silence the parent reads as such.
+/// Report the program's start and exact termination, then mirror its exit.
+/// `SIGKILL` of the group prevents reporting; the parent handles that silence.
 #[cfg(target_os = "linux")]
 fn supervise(startup_report: StartupReporter, pid: Pid) -> u8 {
     use std::os::unix::process::ExitStatusExt;
@@ -323,9 +320,8 @@ fn supervise(startup_report: StartupReporter, pid: Pid) -> u8 {
         .unwrap_or(u8::MAX)
 }
 
-/// The forked tool's whole life: it tells whether it [`begin`]s, then runs,
-/// holding only what the trampoline's program would.  It never returns to the
-/// trampoline's frames, by a panic either.
+/// Report setup and run the tool in the child. A panic must exit the child
+/// without unwinding into trampoline frames.
 #[cfg(target_os = "linux")]
 fn tool_child(
     tool: &'static str,
@@ -521,8 +517,7 @@ mod tests {
         assert_eq!(crate::process::reap(pid).expect("reaped").code(), Some(3));
     }
 
-    /// A tool that cannot begin is refused with its cause; it never runs,
-    /// and never reads as a program that exited 126.
+    /// Report a bundled tool's setup failure before it runs, distinct from exit 126.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_tool_that_cannot_begin_is_refused_not_exited() {

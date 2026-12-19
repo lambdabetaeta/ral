@@ -63,10 +63,6 @@ pub(super) fn ensure_no_nuls(s: &OsStr) -> Result<(), crate::fact::PrepareInvali
     Ok(())
 }
 
-// ── Unicode round-trip ──────────────────────────────────────────────
-//
-// Non-BMP text through the argv UTF-16 conversion, so a wide-char
-// regression is caught apart from a quoting one.  Windows CI only.
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests;

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: e7f8f874
+generated_at_commit: 3c7f7ba7b
 generated_at_date: 2026-12-19
 covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/builtins.rs, core/src/uutils.rs]
 ---

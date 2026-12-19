@@ -59,7 +59,7 @@ fn assert_shared(result: Settled<Value>, writes: &[Write], err: &str) {
         panic!("{err}: {:?}", error.reason);
     };
     assert_eq!(
-        failure.located.cause,
+        failure.detail.cause,
         InvalidCause::SharedOutput(err.to_owned())
     );
     assert!(

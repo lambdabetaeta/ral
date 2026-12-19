@@ -1,19 +1,4 @@
-//! The reach tests have, and no host does.
-//!
-//! Core's integration tests and the front-ends' tests link `ral-core` as an
-//! external crate, so an internal they assert on would otherwise have to be
-//! public to every embedder
-//! (`docs/ral-wiki/decisions/260909_pub-crate-by-default.md`).
-//! Representation-local tests belong beside their implementations. The items
-//! here serve cross-component tests, and keep their test-only reach in one
-//! auditable list without widening the production API.
-//!
-//! Gated on `test-util`, which `core`'s own dev-dependency on itself turns on
-//! for every test, example and benchmark target of this package, and a
-//! front-end's dev-dependency on `core` turns on for its own.  With the
-//! feature off the module does not exist, so the items behind it stay
-//! `pub(crate)` and `dead_code` still names one whose last in-crate caller
-//! went away.
+//! Cross-component test access, gated by the `test-util` feature.
 
 use crate::authority::guard::check_exec;
 use crate::authority::policy::FsAllow;
@@ -52,8 +37,7 @@ pub fn call_args(comp: &Comp) -> Box<dyn Iterator<Item = &Val> + '_> {
     }
 }
 
-/// Whether an `Exec` carries redirects, which a fuzz invariant asserts it
-/// eventually generates.
+/// Whether an `Exec` carries redirects.
 pub fn exec_has_redirects(exec: &Exec) -> bool {
     !exec.redirects.is_empty()
 }
@@ -204,8 +188,7 @@ pub fn binding_scheme(shell: &Shell, name: &str) -> Option<Arc<Scheme>> {
         .find_map(|(n, scheme)| (n == name).then_some(scheme))
 }
 
-/// `elaborator::word_val`: the value a bare word denotes — the numeral doctrine's
-/// single point of decision.
+/// The literal value a bare word denotes during elaboration.
 pub fn val_from_word(word: &str) -> Val {
     crate::elaborator::word_val(word)
 }
@@ -237,9 +220,7 @@ pub fn wire_read_frame(
     channel.read_frame()
 }
 
-/// How many roots and path components this thread's walks have opened so
-/// far: what a test reads to show that something walked nothing, or walked
-/// once.
+/// Count roots and path components opened so far by this thread's walks.
 pub fn walk_steps() -> usize {
     crate::path::steps_taken()
 }
@@ -269,8 +250,7 @@ pub fn has_result_only_var(scheme: &Scheme) -> bool {
     scheme.has_result_only_var()
 }
 
-/// Whether a scheme leaves weak variables unquantified — the mark a boundary's
-/// result carries into a stored binding.
+/// Whether a scheme contains unquantified weak variables.
 pub fn has_weak_residuals(scheme: &Scheme) -> bool {
     scheme.has_weak()
 }

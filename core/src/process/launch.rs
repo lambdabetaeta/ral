@@ -1,12 +1,5 @@
-//! The owned process-launch value, built once and handed over once.
-//!
-//! Preparation owns the choices and resources; `ChildSetup::install` fixes
-//! their child-side order; spawning releases child-only descriptors before
-//! hearing the payload. No configuration method registers a launch-owned hook.
-//!
-//! Unix lowers it back to `std::process::Command`; Windows drives
-//! `CreateProcessW` itself, because handle admission and Job Object
-//! membership must be creation-time facts.
+//! Process launch preparation and startup. Release child-only descriptors
+//! before waiting for a payload report.
 
 use crate::environ::ChildEnv;
 use crate::error::Error;
@@ -59,10 +52,9 @@ struct Launcher {
 
 #[cfg(unix)]
 impl Launcher {
-    /// The first word, once the fork has left the child the writer's only
-    /// copies. A group handed over lands in `payload` before the trampoline
-    /// is told to go on, so every later failure kills it. `piped` reads the
-    /// stderr a launcher shares with its program.
+    /// Close the parent's writer and read the startup report. Store the
+    /// transferred group in `payload` before acknowledgement so later failures
+    /// can kill it. `piped` reads the launcher's shared stderr.
     #[cfg_attr(
         not(target_os = "linux"),
         allow(
@@ -103,9 +95,7 @@ impl Launcher {
     }
 }
 
-/// The child's steps between fork and exec, prepared in the parent. The
-/// order they are configured in is irrelevant: [`ChildSetup::install`] fixes
-/// it once.
+/// Child setup steps prepared in the parent for use between fork and exec.
 #[cfg(unix)]
 #[derive(Default)]
 pub(super) struct ChildSetup {
@@ -120,10 +110,8 @@ pub(super) struct ChildSetup {
 
 #[cfg(unix)]
 impl ChildSetup {
-    /// Register the child's one hook, in its one order. The incoming
-    /// command's descriptor handoff runs first; the spawn appends placement,
-    /// signal reset and the final exec-readiness mark. The hook owns every
-    /// descriptor it uses, so they live until the command is dropped.
+    /// Install setup after the incoming descriptor handoff and before placement,
+    /// signal reset and the exec marker. The hook owns its descriptors.
     fn install(self, cmd: &mut std::process::Command, evidence: &mut setup::Evidence) {
         use std::os::unix::process::CommandExt;
         let Self {
@@ -148,11 +136,9 @@ impl ChildSetup {
         let grant = crate::process::limits::GrantLimits::checks(evidence);
         #[cfg(seccomp)]
         let jail_checks = guest_jail.as_ref().map(|jail| jail.checks(evidence));
-        // SAFETY: all resources were prepared in the parent. The hook runs
-        // only in the forked child, before exec, as `capture` requires; it
-        // makes only async-signal-safe syscalls and neither allocates nor
-        // locks. `std` has installed stdio. Merge before capture, capture before a
-        // low RLIMIT_NOFILE, mandatory restrictions after session limits.
+        // SAFETY: resources are prepared before fork; the hook uses only
+        // async-signal-safe operations after std installs stdio. Merge before
+        // capture, capture before RLIMIT_NOFILE, grant limits after session limits.
         unsafe {
             cmd.pre_exec(move || {
                 if stderr_to_stdout && libc::dup2(1, 2) < 0 {
@@ -185,11 +171,8 @@ pub(crate) use wrapper::{WrappedLaunch, WrapperStdio};
 
 mod landing;
 
-/// Lifetime intent: whether the session keeps owning, and so tears down, what
-/// it launches. `Surrendered` is `detach`'s child, meant to outlive the
-/// session. The Linux envelope ties only a kept payload's death to the session
-/// and hands only its group over; the guest jail places a survivor outside its
-/// engine's cgroup.
+/// Whether session teardown owns the child. A Linux wrapper transfers only
+/// a kept payload's group; a surrendered child joins a cgroup outside the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ownership {
     Kept,
@@ -271,9 +254,9 @@ impl StdioSpec {
 }
 
 impl Launch {
-    /// Apply `env`: its cwd, then its sets, then its unsets. The one way to
-    /// give a launch a directory or environment, so none bypasses
-    /// [`EnvVars::for_child`](crate::environ::EnvVars::for_child).
+    /// Apply the cwd and environment prepared by
+    /// [`EnvVars::for_child`](crate::environ::EnvVars::for_child): set the cwd,
+    /// install assignments, then remove unset variables.
     pub(crate) fn situate(&mut self, env: &ChildEnv<'_>) -> Result<&mut Self, Error> {
         self.current_dir(env.cwd());
         for (key, value) in env.set() {
@@ -304,11 +287,9 @@ impl Launch {
         Self::from_command(cmd)
     }
 
-    /// Adopt an existing `Command`. Set stdio and redirections on the
-    /// returned `Launch`, never on the incoming one: `std` exposes no stdio
-    /// getters, so the Windows arm cannot carry them across. Existing hooks
-    /// (the descriptor handoff) precede [`ChildSetup::install`]; configure
-    /// limits and redirections through `Launch`, not through incoming hooks.
+    /// Adopt an existing `Command`. Configure stdio, redirections and limits
+    /// on the returned `Launch`. On Windows the incoming stdio is not carried
+    /// over. On Unix existing hooks precede [`ChildSetup::install`].
     pub fn from_command(cmd: std::process::Command) -> Self {
         Self {
             cmd,
@@ -496,16 +477,10 @@ impl Launch {
         Ok((crate::process::ChildHandle::from_std(child), domain, hear))
     }
 
-    /// Spawn *detached* by double fork: the survivor is this process's
-    /// grandchild, reparented onto init in a session of its own, and at most its
-    /// pid comes back.  Nothing here can then name it — the whole difference
-    /// from [`Self::spawn`].
-    ///
-    /// So point all three standard streams at something that outlives this
-    /// process; an inherited one dies with us, taking the survivor's writes
-    /// with it. Under a guest jail the survivor joins the one `detached`
-    /// cgroup every survivor shares, and its limits. Membership grants this
-    /// launch no teardown authority, even on failure.
+    /// Double-fork a survivor in its own session and return its pid if known.
+    /// Point all three standard streams at endpoints that outlive this process.
+    /// Under a guest jail the survivor joins `detached` and its limits; this
+    /// launch has no teardown authority over it.
     ///
     /// # Errors
     /// [`Unstarted`], as for [`Self::spawn`], but the survivor is never
@@ -590,11 +565,9 @@ fn output(spawned: Spawned<crate::process::Group>) -> std::process::Output {
     }
 }
 
-/// Fork, then release the parent's child-only descriptors before anything
-/// is heard. A failed `execve` is the program's own, unless `launcher` was
-/// to run in its place: then it is the launcher's, and a refusal. Ral's own
-/// callers refuse NULs earlier ([`nul_free`]); `Prepare` is the backstop for
-/// the rest.
+/// Fork and release the parent's child-only descriptors before reading
+/// the report. Attribute an `execve` failure to the image being executed:
+/// a failed wrapper exec refuses the launch.
 #[cfg(unix)]
 fn fork<T>(
     mut cmd: std::process::Command,
@@ -687,10 +660,8 @@ pub(crate) fn handover_refused(leader: LeaderGroup<'_>, error: &std::io::Error) 
     )
 }
 
-/// A child created and not yet landed. Unless it lands, its drop kills every
-/// group it holds for the child, then the child, and reaps it: no exit from a
-/// birth leaves either alive. The child, unreaped until then, pins the group
-/// it leads.
+/// A child pending placement. On failure, kill its groups before killing
+/// and reaping it. Until reap, the child pins the group it leads.
 struct Unlanded<'a> {
     child: &'a mut crate::process::ChildHandle,
     /// Whether the child leads a fresh group.

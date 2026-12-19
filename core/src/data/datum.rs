@@ -1,7 +1,4 @@
-//! First-order data, one Rust type at a time.
-//!
-//! A [`Datum`] encodes to an [`FOValue`] and decodes back strictly, naming
-//! whatever arrived ill-shaped; every protocol payload is typed through it.
+//! Typed codecs for first-order data.
 
 use crate::data::{FOValue, Finite, Payload};
 use crate::fact::{
@@ -100,12 +97,17 @@ pub fn carried<'a>(tag: &str, payload: Option<&'a FOValue>) -> Result<&'a FOValu
     payload.ok_or_else(|| DecodeFailure::new(DecodeCause::MissingPayload(tag.into())))
 }
 
-/// The payload a tag requires, decoded under the tag.
+/// Decode a tag's payload, interpreting absence as `Unit` if accepted.
 ///
 /// # Errors
-/// A missing payload, or its own decode error under the tag.
+/// `MissingPayload` at the tag if absence is not accepted; otherwise a
+/// present payload's decode error under the tag.
 pub fn payload<T: Datum>(tag: &str, payload: Option<&FOValue>) -> Result<T, DecodeFailure> {
-    T::decode(carried(tag, payload)?).map_err(|why| why.payload(tag))
+    match payload {
+        Some(value) => T::decode(value).map_err(|why| why.payload(tag)),
+        None => T::decode(&FOValue::Unit)
+            .map_err(|_| DecodeFailure::new(DecodeCause::MissingPayload(tag.into()))),
+    }
 }
 
 /// One record field, decoded.
@@ -134,7 +136,7 @@ pub fn optional_field<T: Datum>(v: &FOValue, key: &str) -> Result<Option<T>, Dec
     T::decode(value).map(Some).map_err(|why| why.field(key))
 }
 
-/// Refuse a record whose keys are not exactly `keys`, each once.
+/// Refuse duplicate keys and keys outside `keys`.
 ///
 /// # Errors
 /// The first duplicate or unknown key, or a value that is not a record.
@@ -179,64 +181,27 @@ pub fn record_map(mut entries: Vec<(String, FOValue)>) -> FOValue {
 /// record type, field types read off the fields themselves.
 #[macro_export]
 macro_rules! record {
-    (@encode $this:ident [$($entries:expr,)*]) => {{
-        let entries: ::std::vec::Vec<
-            ::std::option::Option<(::std::string::String, $crate::data::FOValue)>,
-        > = ::std::vec![$($entries),*];
-        $crate::data::datum::record_map(entries.into_iter().flatten().collect())
-    }};
-    (
-        @encode $this:ident [$($entries:expr,)*]
-        $field:ident ?: $key:literal $(, $($rest:tt)*)?
-    ) => {
-        $crate::record!(
-            @encode $this
-            [$($entries,)* $this.$field.map(|value| (
-                ::std::string::String::from($key),
-                $crate::data::datum::Datum::encode(value),
-            )),]
-            $($($rest)*)?
-        )
+    (@entry $value:expr, $key:literal) => {
+        (::std::string::String::from($key), $crate::data::datum::Datum::encode($value))
     };
-    (
-        @encode $this:ident [$($entries:expr,)*]
-        $field:ident : $key:literal $(, $($rest:tt)*)?
-    ) => {
-        $crate::record!(
-            @encode $this
-            [$($entries,)* ::std::option::Option::Some((
-                ::std::string::String::from($key),
-                $crate::data::datum::Datum::encode($this.$field),
-            )),]
-            $($($rest)*)?
-        )
+    (@entry_opt $value:expr, : $key:literal) => {
+        ::std::option::Option::Some($crate::record!(@entry $value, $key))
     };
-    (@decode $v:ident [$($keys:literal,)*] [$($inits:tt)*]) => {{
-        $crate::data::datum::exact_keys($v, &[$($keys),*])?;
-        ::std::result::Result::Ok(Self { $($inits)* })
-    }};
-    (
-        @decode $v:ident [$($keys:literal,)*] [$($inits:tt)*]
-        $field:ident ?: $key:literal $(, $($rest:tt)*)?
-    ) => {
-        $crate::record!(
-            @decode $v
-            [$($keys,)* $key,]
-            [$($inits)* $field: $crate::data::datum::optional_field($v, $key)?,]
-            $($($rest)*)?
-        )
+    (@entry_opt $value:expr, ?: $key:literal) => {
+        $value.map(|value| $crate::record!(@entry value, $key))
     };
-    (
-        @decode $v:ident [$($keys:literal,)*] [$($inits:tt)*]
-        $field:ident : $key:literal $(, $($rest:tt)*)?
-    ) => {
-        $crate::record!(
-            @decode $v
-            [$($keys,)* $key,]
-            [$($inits)* $field: $crate::data::datum::field($v, $key)?,]
-            $($($rest)*)?
-        )
+    (@encode $this:ident, $($field:ident : $key:literal),*) => {
+        $crate::data::datum::record_map(::std::vec![$(
+            $crate::record!(@entry $this.$field, $key)
+        ),*])
     };
+    (@encode $this:ident, $($field:ident $(: $key:literal)? $(?: $optional:literal)?),*) => {
+        $crate::data::datum::record_map([
+            $($crate::record!(@entry_opt $this.$field, $(: $key)? $(?: $optional)?)),*
+        ].into_iter().flatten().collect())
+    };
+    (@field $v:ident, : $key:literal) => { $crate::data::datum::field($v, $key)? };
+    (@field $v:ident, ?: $key:literal) => { $crate::data::datum::optional_field($v, $key)? };
     (typed $ty:ty { $($field:ident: $key:literal),* $(,)? }) => {
         $crate::record!($ty { $($field: $key),* });
         impl $crate::ty::Typed for $ty {
@@ -250,17 +215,20 @@ macro_rules! record {
     };
     (
         <$($param:ident: $first:ident $(+ $rest:ident)*),*>
-        $ty:ty { $($fields:tt)* }
+        $ty:ty { $($field:ident $(: $key:literal)? $(?: $optional:literal)?),* $(,)? }
     ) => {
         impl<$($param: $first $(+ $rest)*),*> $crate::data::datum::Datum for $ty {
             fn encode(self) -> $crate::data::FOValue {
-                $crate::record!(@encode self [] $($fields)*)
+                $crate::record!(@encode self, $($field $(: $key)? $(?: $optional)?),*)
             }
 
             fn decode(
                 v: &$crate::data::FOValue,
             ) -> ::std::result::Result<Self, $crate::fact::DecodeFailure> {
-                $crate::record!(@decode v [] [] $($fields)*)
+                $crate::data::datum::exact_keys(v, &[$($($key)? $($optional)?),*])?;
+                ::std::result::Result::Ok(Self {
+                    $($field: $crate::record!(@field v, $(: $key)? $(?: $optional)?)),*
+                })
             }
         }
     };
@@ -305,8 +273,10 @@ macro_rules! label {
 }
 
 /// A [`Datum`] for an enum whose variants are tags, each arm `Name: "label"`,
-/// `Name(Payload): "label"`, or `Name { field: "key", … }: "label"`.  With
-/// `typed`, also its closed variant type (unit and tuple arms only).
+/// `Name(Payload): "label"`, or `Name { field: "key", … }: "label"`.
+///
+/// Labels can also be string constants. Type parameters follow [`record!`].
+/// With `typed`, also its closed variant type (unit and tuple arms only).
 #[macro_export]
 macro_rules! variant {
     (@bind $t:ty, $x:ident) => { $x };
@@ -322,24 +292,13 @@ macro_rules! variant {
             $crate::data::datum::Datum::encode($field),
         )),+]))
     };
-    (@dec $label:literal, $self_ty:tt :: $arm:ident, $p:ident) => {
-        match $p {
-            ::std::option::Option::None => ::std::result::Result::Ok($self_ty::$arm),
-            ::std::option::Option::Some(x) => ::std::result::Result::Err(
-                $crate::fact::DecodeFailure::new(
-                    $crate::fact::DecodeCause::UnexpectedPayload {
-                        tag: ::std::string::String::from($label),
-                        found: $crate::fact::Found::of(x),
-                    },
-                ),
-            ),
-        }
+    (@dec $label:expr, $self_ty:tt::$arm:ident, $p:ident) => {
+        $crate::data::datum::bare($label, $p).map(|()| $self_ty::$arm)
     };
     (
-        @dec $label:literal, $self_ty:tt :: $arm:ident, $p:ident,
-        { $($field:ident: $key:literal),+ }
+        @dec $label:expr, $self_ty:tt::$arm:ident, $p:ident, { $($field:ident: $key:literal),+ }
     ) => {{
-        let map = $p.unwrap_or(&$crate::data::FOValue::Unit);
+        let map = $crate::data::datum::carried($label, $p)?;
         $crate::data::datum::exact_keys(map, &[$($key),+])
             .and_then(|()| {
                 ::std::result::Result::Ok($self_ty::$arm {
@@ -348,33 +307,32 @@ macro_rules! variant {
             })
             .map_err(|why| why.payload($label))
     }};
-    (@dec $label:literal, $self_ty:tt :: $arm:ident, $p:ident, $t:ty) => {
-        <$t as $crate::data::datum::Datum>::decode(
-            $p.unwrap_or(&$crate::data::FOValue::Unit),
-        )
-        .map($self_ty::$arm)
-        .map_err(|why| why.payload($label))
+    (@dec $label:expr, $self_ty:tt::$arm:ident, $p:ident, $t:ty) => {
+        $crate::data::datum::payload::<$t>($label, $p).map($self_ty::$arm)
     };
-    (typed $ty:ty { $($arm:ident $(($payload:ty))?: $label:literal),* $(,)? }) => {
-        $crate::variant!($ty { $($arm $(($payload))?: $label),* });
+    (typed $ty:ty { $($arm:ident $(($payload:ty))?: $label:tt $(::$part:ident)*),* $(,)? }) => {
+        $crate::variant!($ty { $($arm $(($payload))?: $label $(::$part)*),* });
         impl $crate::ty::Typed for $ty {
             fn ty() -> $crate::ty::Ty {
                 $crate::memoized_ty!($crate::ty::closed_variant(&[$((
-                    $label,
+                    $label $(::$part)*,
                     $crate::variant!(@ty $($payload)?),
                 )),*]))
             }
         }
     };
-    ($ty:ty {
-        $(
-            $arm:ident
-            $(($payload:ty))?
-            $({ $($field:ident: $key:literal),+ $(,)? })?
-            : $label:literal
-        ),* $(,)?
-    }) => {
-        impl $crate::data::datum::Datum for $ty {
+    (
+        <$($param:ident: $first:ident $(+ $rest:ident)*),*>
+        $ty:ty {
+            $(
+                $arm:ident
+                $(($payload:ty))?
+                $({ $($field:ident: $key:literal),+ $(,)? })?
+                : $label:tt $(::$part:ident)*
+            ),* $(,)?
+        }
+    ) => {
+        impl<$($param: $first $(+ $rest)*),*> $crate::data::datum::Datum for $ty {
             fn encode(self) -> $crate::data::FOValue {
                 match self {
                     $(Self::$arm
@@ -382,7 +340,7 @@ macro_rules! variant {
                         $({ $($field),+ })? =>
                     {
                         $crate::data::datum::tag(
-                            $label,
+                            $label $(::$part)*,
                             $crate::variant!(
                                 @enc $(payload $payload)? $({ $($field: $key),+ })?
                             ),
@@ -394,31 +352,19 @@ macro_rules! variant {
             fn decode(
                 v: &$crate::data::FOValue,
             ) -> ::std::result::Result<Self, $crate::fact::DecodeFailure> {
-                match $crate::data::datum::untag(v) {
-                    $(::std::option::Option::Some(($label, payload)) => $crate::variant!(
-                        @dec $label, Self::$arm, payload $(, $payload)? $(, { $($field: $key),+ })?
+                let tags: &[&str] = &[$($label $(::$part)*),*];
+                let (label, payload) = $crate::data::datum::tagged(v, tags)?;
+                match label {
+                    $($label $(::$part)* => $crate::variant!(
+                        @dec label, Self::$arm, payload $(, $payload)? $(, { $($field: $key),+ })?
                     ),)*
-                    ::std::option::Option::Some((other, _)) => ::std::result::Result::Err(
-                        $crate::fact::DecodeFailure::new(
-                            $crate::fact::DecodeCause::UnknownTag {
-                                tag: ::std::string::String::from(other),
-                                offered: ::std::vec![$(::std::string::String::from($label)),*],
-                            },
-                        ),
-                    ),
-                    ::std::option::Option::None => ::std::result::Result::Err(
-                        $crate::fact::DecodeFailure::new(
-                            $crate::fact::DecodeCause::Shape {
-                                expected: $crate::fact::Expected::Tags(
-                                    ::std::vec![$(::std::string::String::from($label)),*],
-                                ),
-                                found: $crate::fact::Found::of(v),
-                            },
-                        ),
-                    ),
+                    other => ::std::result::Result::Err($crate::data::datum::unknown_tag(other, tags)),
                 }
             }
         }
+    };
+    ($ty:ty { $($arms:tt)* }) => {
+        $crate::variant!(<> $ty { $($arms)* });
     };
 }
 
@@ -542,91 +488,54 @@ impl Datum for i32 {
     }
 }
 
-/// Legacy integer encoding saturates at `i64::MAX`; new failure counts use `Count`.
 impl Datum for u64 {
     fn encode(self) -> FOValue {
-        FOValue::Int {
-            value: i64::try_from(self).unwrap_or(i64::MAX),
-        }
+        Count::from(self).encode()
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let n = i64::decode(v)?;
-        Self::try_from(n).map_err(|_| integer_range(n, DecodeIntegerTarget::U64))
+        Count::decode(v).map(Count::to_u64)
     }
 }
 
 impl Datum for usize {
     fn encode(self) -> FOValue {
-        u64::try_from(self).unwrap_or(u64::MAX).encode()
+        Count::from(self).encode()
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let n = i64::decode(v)?;
-        Self::try_from(n).map_err(|_| integer_range(n, DecodeIntegerTarget::Usize))
+        let count = Count::decode(v)?;
+        Self::try_from(count.to_u64())
+            .map_err(|_| DecodeFailure::new(DecodeCause::UsizeRange(count)))
     }
 }
 
-impl<T: Datum> Datum for Option<T> {
-    fn encode(self) -> FOValue {
-        match self {
-            Some(x) => tag("some", Some(x.encode())),
-            None => tag("none", None),
-        }
-    }
+/// A `u64` or `usize` at a written RAL `Int` boundary. Encoding clamps at
+/// `i64::MAX`; decoding requires a nonnegative integer that fits the host type.
+pub struct UnsignedInt<T>(pub T);
 
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        match untag(v) {
-            Some(("none", None)) => Ok(None),
-            Some(("none", Some(payload))) => {
-                Err(DecodeFailure::new(DecodeCause::UnexpectedPayload {
-                    tag: "none".into(),
-                    found: Found::of(payload),
-                }))
+macro_rules! unsigned_int {
+    ($ty:ty, $target:ident) => {
+        impl Datum for UnsignedInt<$ty> {
+            fn encode(self) -> FOValue {
+                i64::try_from(self.0).unwrap_or(i64::MAX).encode()
             }
-            Some(("some", payload)) => T::decode(payload.unwrap_or(&FOValue::Unit))
-                .map(Some)
-                .map_err(|why| why.payload("some")),
-            Some((tag, _)) => Err(DecodeFailure::new(DecodeCause::UnknownTag {
-                tag: tag.into(),
-                offered: vec!["none".into(), "some".into()],
-            })),
-            None => Err(DecodeFailure::new(DecodeCause::Shape {
-                expected: Expected::Tags(vec!["none".into(), "some".into()]),
-                found: Found::of(v),
-            })),
+
+            fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+                let n = i64::decode(v)?;
+                <$ty>::try_from(n)
+                    .map(Self)
+                    .map_err(|_| integer_range(n, DecodeIntegerTarget::$target))
+            }
         }
-    }
+    };
 }
 
-impl<T: Datum, E: Datum> Datum for Result<T, E> {
-    fn encode(self) -> FOValue {
-        match self {
-            Ok(x) => tag("ok", Some(x.encode())),
-            Err(e) => tag("err", Some(e.encode())),
-        }
-    }
+unsigned_int!(u64, U64);
+unsigned_int!(usize, Usize);
 
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let offered = || vec!["ok".to_owned(), "err".to_owned()];
-        match untag(v) {
-            Some(("ok", payload)) => T::decode(payload.unwrap_or(&FOValue::Unit))
-                .map(Ok)
-                .map_err(|why| why.payload("ok")),
-            Some(("err", payload)) => E::decode(payload.unwrap_or(&FOValue::Unit))
-                .map(Err)
-                .map_err(|why| why.payload("err")),
-            Some((tag, _)) => Err(DecodeFailure::new(DecodeCause::UnknownTag {
-                tag: tag.into(),
-                offered: offered(),
-            })),
-            None => Err(DecodeFailure::new(DecodeCause::Shape {
-                expected: Expected::Tags(offered()),
-                found: Found::of(v),
-            })),
-        }
-    }
-}
+variant!(<T: Datum> Option<T> { None: "none", Some(T): "some" });
+variant!(<T: Datum, E: Datum> Result<T, E> { Ok(T): "ok", Err(E): "err" });
 
 impl<T: Datum> Datum for Box<T> {
     fn encode(self) -> FOValue {
@@ -728,21 +637,40 @@ impl<T: Datum> Datum for BTreeMap<String, T> {
         let FOValue::Map { entries } = v else {
             return Err(expected(ValueShape::Map, v));
         };
-        entries
-            .iter()
-            .map(|(k, x)| Ok((k.clone(), T::decode(x).map_err(|why| why.field(k))?)))
-            .collect()
+        use std::collections::btree_map::Entry;
+        let mut map = Self::new();
+        for (k, x) in entries {
+            match map.entry(k.clone()) {
+                Entry::Vacant(slot) => {
+                    slot.insert(T::decode(x).map_err(|why| why.field(k))?);
+                }
+                Entry::Occupied(_) => {
+                    return Err(DecodeFailure::new(DecodeCause::DuplicateField(k.clone())));
+                }
+            }
+        }
+        Ok(map)
     }
 }
 
-/// A set: a list in order, its duplicates collapsed as a map's keys are.
 impl<T: Datum + Ord> Datum for BTreeSet<T> {
     fn encode(self) -> FOValue {
-        self.into_iter().collect::<Vec<_>>().encode()
+        FOValue::List {
+            items: self.into_iter().map(Datum::encode).collect(),
+        }
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        Vec::<T>::decode(v).map(|items| items.into_iter().collect())
+        let items = v.as_list().ok_or_else(|| expected(ValueShape::List, v))?;
+        let mut set = Self::new();
+        for (index, item) in items.iter().enumerate() {
+            let index = Count::from(index);
+            let value = T::decode(item).map_err(|why| why.index(index))?;
+            if !set.insert(value) {
+                return Err(DecodeFailure::new(DecodeCause::DuplicateElement).index(index));
+            }
+        }
+        Ok(set)
     }
 }
 
@@ -808,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn an_absent_payload_decodes_as_unit_only_for_unit() {
+    fn an_absent_payload_decodes_when_the_decoder_accepts_unit() {
         #[derive(Debug, PartialEq, Eq)]
         enum Carrier {
             Carried(()),
@@ -834,20 +762,31 @@ mod tests {
                 Ok(Some(()))
             );
         }
-        let why = Carrier::decode(&tag("number", None)).unwrap_err();
+        for (why, label) in [
+            (Carrier::decode(&tag("number", None)).unwrap_err(), "number"),
+            (
+                Option::<i64>::decode(&tag("some", None)).unwrap_err(),
+                "some",
+            ),
+            (
+                Result::<(), i64>::decode(&tag("err", None)).unwrap_err(),
+                "err",
+            ),
+        ] {
+            assert_eq!(
+                why,
+                DecodeFailure::new(DecodeCause::MissingPayload(label.into()))
+            );
+        }
         assert_eq!(
-            why.path,
-            vec![crate::fact::Projection::Payload("number".into())]
+            Option::<FOValue>::decode(&tag("some", None)),
+            Ok(Some(FOValue::Unit))
         );
-        assert!(matches!(
-            *why.cause,
-            DecodeCause::Shape {
-                expected: Expected::Shape(ValueShape::Int),
-                found: Found::Unit,
-            }
-        ));
-        assert_eq!(Option::<()>::decode(&tag("some", None)), Ok(Some(())));
-        assert!(Option::<i64>::decode(&tag("some", None)).is_err());
+        assert_eq!(Result::<(), i64>::decode(&tag("ok", None)), Ok(Ok(())));
+        assert_eq!(
+            Result::<i64, FOValue>::decode(&tag("err", None)),
+            Ok(Err(FOValue::Unit))
+        );
     }
 
     #[test]
@@ -961,6 +900,37 @@ mod tests {
     }
 
     #[test]
+    fn records_can_mix_required_and_omitted_fields() {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct Record<T> {
+            value: T,
+            omitted: Option<T>,
+            tagged: Option<T>,
+        }
+        record!(<T: Datum> Record<T> { value: "value", omitted?: "omitted", tagged: "tagged" });
+        let record = Record {
+            value: true,
+            omitted: None,
+            tagged: None,
+        };
+        let wire = record.clone().encode();
+        assert_eq!(
+            wire,
+            record_map(vec![
+                ("value".into(), true.encode()),
+                ("tagged".into(), tag("none", None))
+            ])
+        );
+        assert_eq!(Record::decode(&wire), Ok(record));
+        let record = Record {
+            value: true,
+            omitted: Some(false),
+            tagged: Some(true),
+        };
+        assert_eq!(Record::decode(&record.clone().encode()), Ok(record));
+    }
+
+    #[test]
     fn labels_distinguish_shape_unknown_tag_and_excess_payload() {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr, strum::VariantArray)]
         #[strum(serialize_all = "kebab-case")]
@@ -1016,11 +986,11 @@ mod tests {
             Err(integer_range(-1, DecodeIntegerTarget::U32))
         );
         assert_eq!(
-            u64::decode(&(-1_i64).encode()),
+            UnsignedInt::<u64>::decode(&(-1_i64).encode()).map(|n| n.0),
             Err(integer_range(-1, DecodeIntegerTarget::U64))
         );
         assert_eq!(
-            usize::decode(&(-1_i64).encode()),
+            UnsignedInt::<usize>::decode(&(-1_i64).encode()).map(|n| n.0),
             Err(integer_range(-1, DecodeIntegerTarget::Usize))
         );
         assert_eq!(
@@ -1034,7 +1004,28 @@ mod tests {
     }
 
     #[test]
-    fn string_keyed_maps_keep_the_key_path_and_replacement_policy() {
+    fn wide_unsigned_datum_matches_count_at_full_width() {
+        for n in [0, u64::from(u32::MAX), 1_u64 << 63, u64::MAX] {
+            let wire = Count::from(n).encode();
+            assert_eq!(n.encode(), wire);
+            assert_eq!(u64::decode(&wire), Ok(n));
+            assert_eq!(
+                usize::decode(&wire),
+                usize::try_from(n)
+                    .map_err(|_| { DecodeFailure::new(DecodeCause::UsizeRange(Count::from(n))) })
+            );
+        }
+        assert_eq!(usize::decode(&usize::MAX.encode()), Ok(usize::MAX));
+        assert_eq!(u32::MAX.encode(), i64::from(u32::MAX).encode());
+        assert!(u64::decode(&1_i64.encode()).is_err());
+        assert_eq!(
+            UnsignedInt::<u64>::decode(&1_i64.encode()).map(|n| n.0),
+            Ok(1)
+        );
+    }
+
+    #[test]
+    fn string_keyed_maps_reject_duplicate_keys_and_project_bad_values() {
         let value = FOValue::Map {
             entries: vec![
                 ("key".into(), 1_i64.encode()),
@@ -1042,11 +1033,32 @@ mod tests {
             ]
             .into(),
         };
-        assert_eq!(BTreeMap::<String, i64>::decode(&value).unwrap()["key"], 2);
-        let failure = BTreeMap::<String, bool>::decode(&value).unwrap_err();
+        assert_eq!(
+            BTreeMap::<String, i64>::decode(&value),
+            Err(DecodeFailure::new(DecodeCause::DuplicateField(
+                "key".into()
+            )))
+        );
+        let failure =
+            BTreeMap::<String, bool>::decode(&record_map(vec![("key".into(), 1_i64.encode())]))
+                .unwrap_err();
         assert_eq!(
             failure.path,
             vec![crate::fact::Projection::Field("key".into())]
+        );
+    }
+
+    #[test]
+    fn sets_reject_duplicate_decoded_elements_at_the_repeat_index() {
+        let explicit_unit = FOValue::Variant {
+            label: "some".into(),
+            payload: Some(Payload::from(FOValue::Unit)),
+        };
+        assert_eq!(
+            BTreeSet::<Option<()>>::decode(
+                &vec![tag("some", None), tag("none", None), explicit_unit].encode()
+            ),
+            Err(DecodeFailure::new(DecodeCause::DuplicateElement).index(Count::from_u64(2))),
         );
     }
 
@@ -1230,22 +1242,14 @@ mod tests {
             ),
             (
                 tag("arm", None),
-                DecodeFailure::new(DecodeCause::Shape {
-                    expected: Expected::Record(offered.clone()),
-                    found: Found::Unit,
-                })
-                .payload("arm"),
+                DecodeFailure::new(DecodeCause::MissingPayload("arm".into())),
             ),
             (
                 FOValue::Variant {
                     label: "arm".into(),
                     payload: Some(Payload::from(FOValue::Unit)),
                 },
-                DecodeFailure::new(DecodeCause::Shape {
-                    expected: Expected::Record(offered.clone()),
-                    found: Found::Unit,
-                })
-                .payload("arm"),
+                DecodeFailure::new(DecodeCause::MissingPayload("arm".into())),
             ),
             (
                 tag("arm", Some(42_i64.encode())),

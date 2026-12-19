@@ -16,10 +16,8 @@ use crate::typecheck::builtin_type_hint;
 use std::fmt::{self, Write};
 use std::path::PathBuf;
 
-/// Syntax that the parser, rather than a binding, provides.
-///
-/// Keep this vocabulary paired with `syntax::is_keyword` and
-/// `LANGUAGE_CONSTANTS`; the test below makes drift loud.
+/// Parser forms documented by `help`. Keep in sync with `syntax::is_keyword`
+/// and `LANGUAGE_CONSTANTS`.
 static LANGUAGE_DOCS: &[(&str, &str)] = &[
     (
         "audit",
@@ -355,10 +353,8 @@ pub(super) fn builtin_explain(args: &[Value], shell: &mut Shell) -> Settled<Valu
     Ok(Value::UNIT)
 }
 
-/// What documents `name` over the frame that would run.  A name nothing binds
-/// and no registry documents falls to a search of the whole index; everything
-/// else prints the one entry block. Optional facts are omitted when no registry
-/// holds them, rather than rendered as unexplained placeholders.
+/// Print the resolved entry, omitting unavailable facts. If no entry resolves,
+/// search the whole index.
 fn explanation(name: &str, shell: &Shell, colors: Colors) -> String {
     if let Some(doc) = language_doc(name) {
         return fmt_entry(name, Some("language syntax"), Some(doc), &[], colors);
@@ -387,13 +383,8 @@ fn explanation(name: &str, shell: &Shell, colors: Colors) -> String {
 
 /// The doc and type held by the registry that owns `name`.
 ///
-/// A session binding answers alone: it shadows every other resolution at
-/// runtime, so no registry below it may speak for it, and its doc can only be
-/// the library table's — that is the one registry naming the bindings a
-/// sourced library installs.
-///
-/// Every other site sweeps the documented registries, since a frame stacked
-/// over a native inherits the native's doc.
+/// Session bindings use the library docs. Other bindings search the documented
+/// registries, so a handler over a native inherits the native's doc.
 fn documented(name: &str, site: Option<&Where>, shell: &Shell) -> (Option<String>, Option<String>) {
     let manifest = || builtin_type_hint(shell.session.runtime.builtins.manifest(), name);
     let library_doc = || shell.session.runtime.library_docs.get(name).cloned();
@@ -431,8 +422,8 @@ fn search(pattern: &str, shell: &Shell, colors: Colors) -> String {
     }
 }
 
-/// A case-insensitive regex over the whole index — compiled once, not per
-/// name — degrading to a substring test for a pattern that will not compile.
+/// Match the index with a case-insensitive regex, falling back to a substring
+/// match for invalid patterns.
 fn matcher(pattern: &str) -> impl Fn(&str) -> bool {
     let regex = regex::RegexBuilder::new(pattern)
         .case_insensitive(true)
@@ -445,9 +436,7 @@ fn matcher(pattern: &str) -> impl Fn(&str) -> bool {
     }
 }
 
-/// Which registry owns a name — the frame that would run, or the file
-/// dispatch would exec.  Both halves of `explain` read this one answer: the
-/// source line prints it, the doc ladder asks that registry for a doc.
+/// The runtime resolution used for `explain`'s source line and doc lookup.
 enum Where {
     Session,
     Prelude,
@@ -474,8 +463,7 @@ impl fmt::Display for Where {
 }
 
 /// Every registry holding `name`, in the order the runtime resolves it: the
-/// first is what runs, the rest are shadowed.  That tail is the whole answer
-/// `which` cannot give — a PATH binary this name will never reach.
+/// first is what runs, the rest are shadowed.
 ///
 /// Bare-head order (`resolve::Resolution::of`'s): session, prelude, the value
 /// half of the manifest (a native — the env hit), then the handler stack, then
@@ -637,8 +625,7 @@ mod tests {
         );
     }
 
-    /// Library docs hang off the session, not a process-global registry, so
-    /// a shell no host dressed shows no `Library:` section at all.
+    /// A shell without library docs omits the `Library:` section.
     #[test]
     fn bare_shell_help_has_no_library_section() {
         let mut shell = crate::test_helper::core_shell();
@@ -652,8 +639,6 @@ mod tests {
         );
     }
 
-    /// [`Runtime::install_library_docs`] is the one way onto
-    /// `runtime.library_docs`.
     #[test]
     fn installed_library_docs_surface_in_help_and_explain() {
         let mut runtime = crate::test_helper::core_runtime();

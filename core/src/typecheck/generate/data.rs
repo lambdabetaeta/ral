@@ -248,7 +248,7 @@ impl Generator {
         (ty, Val::Variable(entry.name.clone().into()))
     }
 
-    // End of unit, not this read, decides whether the value is unit.
+    // Record the read now; check whether its type is Unit at end of unit.
     fn note_unit_read(&mut self, name: &str, ty: TyId) {
         if let Some(callee) = self.env.lookup_called(name) {
             self.unit_read(

@@ -1,6 +1,4 @@
-//! Vocabulary shared by the scope IR nodes — `within`, `grant`, `try`,
-//! `guard`, `audit` — whose machine arms live in `evaluator::machine`:
-//! parsing and installing `within`'s options.
+//! Parse and install the dynamic bindings of `within`.
 
 use crate::environ::EnvVars;
 use crate::fact::{InvalidCause, InvalidFailure, Reason};
@@ -28,7 +26,7 @@ impl WithinScope {
 
         for (k, v) in opts.iter() {
             match k {
-                "env" => env_overrides = Some(EnvVars::decode(v, "within")?),
+                "env" => env_overrides = Some(v.read_env("within")?),
                 "dir" => cwd = Some(parse_dir(v, shell)?),
                 "handler" => {
                     catch_all = Some(v.clone());
@@ -82,10 +80,7 @@ impl WithinScope {
     }
 }
 
-/// `dir:` — resolved, permission-checked, and required to exist as a
-/// directory, and to be one a path can be read against ([`CwdPath`]), before
-/// the body runs rather than at the first command.  The cwd is where the
-/// directory is.
+/// Resolve and check the working directory before entering the scope.
 fn parse_dir(v: &Value, shell: &mut Shell) -> Settled<CwdPath> {
     let path = v.to_string();
     if path.is_empty() {
@@ -105,9 +100,7 @@ fn parse_dir(v: &Value, shell: &mut Shell) -> Settled<CwdPath> {
     )
 }
 
-/// The undo token `WithinScope::enter` returns: what to put back, and in
-/// what order, once `within`'s body has run.  Frames hold this, never a
-/// `DynamicEnv` clone.
+/// Saved dynamic bindings for leaving a `within` scope.
 pub(crate) struct WithinUndo {
     saved_env: Option<EnvVars>,
     /// The whole cell, so a `cd` in the body is undone with the entry.
@@ -173,10 +166,6 @@ mod tests {
             .collect()
     }
 
-    /// `try` names the failing command from the error's own stamp — the
-    /// innermost dispatch's shown name — and collects nothing to do it, so a
-    /// stage launched under or after it inherits no policy.
-    /// `Audit::active_policy` is exactly what `pipeline::thread` reads.
     #[test]
     fn try_names_the_failing_command_without_a_trail() {
         let mut shell = crate::test_helper::core_shell();
@@ -326,8 +315,6 @@ mod tests {
         assert_eq!(command_argv0s(&report), ["/bin/echo"]);
     }
 
-    /// The `audit { }` report: a body that returned gives `` `ok ``,
-    /// over a flat `trail` naming the one command it ran.
     #[test]
     #[cfg(unix)]
     fn audit_reports_ok_over_its_trail() {
@@ -373,9 +360,6 @@ mod tests {
         assert!(matches!(present.handlers, Some((entries, None)) if entries.is_empty()));
     }
 
-    /// A key the table declares but the parser lacks an arm for would reach
-    /// the parser's `unreachable!`, so walking the table is what turns "new
-    /// key, no arm" into a test failure.
     #[test]
     fn every_declared_within_key_is_handled_by_parse() {
         use crate::typecheck::table::{Form, declared};
@@ -388,18 +372,20 @@ mod tests {
     #[test]
     fn within_input_failures_keep_field_paths_and_reserved_names() {
         use crate::fact::{Expected, Projection, ReservedVar, ValueShape};
-        let failure = |value: Value| {
-            let Err(Error {
+        let mut shell = crate::test_helper::core_shell();
+        let mut failure = |value: Value| {
+            let opts = Value::map([("env".into(), value)]);
+            let Err(crate::shell::runtime::Break::Error(Error {
                 reason: Reason::Invalid(f),
                 ..
-            }) = EnvVars::decode(&value, "within")
+            })) = WithinScope::parse(opts.as_map("test").unwrap(), &mut shell)
             else {
                 panic!("invalid environment")
             };
             *f
         };
         assert_eq!(
-            failure(Value::int(1)).located.path,
+            failure(Value::int(1)).detail.path,
             vec![Projection::Field("env".into())]
         );
         let entry = Value::int(3);
@@ -407,14 +393,14 @@ mod tests {
         let refused = failure(Value::map(vec![("X".into(), entry)]));
         assert_eq!(refused.operation, "within");
         assert_eq!(
-            refused.located.path,
+            refused.detail.path,
             vec![
                 Projection::Field("env".into()),
                 Projection::Field("X".into())
             ]
         );
         assert_eq!(
-            refused.located.cause,
+            refused.detail.cause,
             InvalidCause::Decode(DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::String),
                 found,
@@ -422,20 +408,26 @@ mod tests {
         );
         let reserved = failure(Value::map(vec![("PWD".into(), Value::string("/tmp"))]));
         assert_eq!(
-            reserved.located.cause,
+            reserved.detail.path,
+            [
+                Projection::Field("env".into()),
+                Projection::Field("PWD".into())
+            ]
+        );
+        assert_eq!(
+            reserved.detail.cause,
             InvalidCause::Decode(DecodeCause::ReservedEnvironment {
                 name: "PWD".into(),
                 reserved: ReservedVar::Pwd,
             })
         );
-        let mut shell = crate::test_helper::core_shell();
         let Err(crate::shell::runtime::Break::Error(error)) =
             parse_dir(&Value::string(""), &mut shell)
         else {
             panic!("empty directory")
         };
         assert!(
-            matches!(error.reason, Reason::Invalid(f) if f.located.path == [Projection::Field("dir".into())] && f.located.cause == InvalidCause::EmptyPath)
+            matches!(error.reason, Reason::Invalid(f) if f.detail.path == [Projection::Field("dir".into())] && f.detail.cause == InvalidCause::EmptyPath)
         );
     }
 }

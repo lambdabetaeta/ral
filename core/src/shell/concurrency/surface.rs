@@ -1,5 +1,4 @@
-//! A worker's surface: the events it emits while no run listens, buffered
-//! until the worker settles and then handed once to the session's deferred sink.
+//! Deferred delivery of a worker's structured events.
 
 use crate::data::FOValue;
 use crate::shell::runtime::{DeferredSink, DoneEvent, EventSink};
@@ -10,10 +9,8 @@ use std::sync::{Arc, Mutex};
 /// marker is recorded and further events drop.
 const DEFERRED_SURFACE_CAP: usize = 4096;
 
-/// A worker's surface: it may outlive the run that spawned it, so it
-/// buffers into a bounded vector rather than hold that run's live sink.  The
-/// buffer leaves once, after the worker's [`CompletionPermit`](super::handle::CompletionPermit)
-/// publishes its terminal state, through [`Self::flush`] to the [`DeferredSink`].
+/// A bounded buffer for workers that can outlive the run. Flush to the session's
+/// [`DeferredSink`] after publishing the worker's terminal state.
 pub(crate) struct DeferredSurface {
     buf: Mutex<Vec<FOValue>>,
     deferred: Arc<dyn DeferredSink>,

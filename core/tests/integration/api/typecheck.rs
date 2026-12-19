@@ -1,11 +1,5 @@
-//! Behavioural oracle for the HM static type checker: what the checker
-//! computes and annotates, read off the checker's own data.
-//!
-//! Every test parses + elaborates a small ral program and runs `typecheck()`.
-//! Capture and grade refusals and hints (SPEC §17.6) are checked here too;
-//! the broader corpus lives under `tests/reject/` and `tests/accept/`, run by
-//! `ral/tests/integration/corpus.rs`.  One test pins an elaborator invariant, read off the
-//! same IR.
+//! Type inference, checked IR, and capture and grade diagnostics (SPEC §17.6).
+//! See `tests/reject/` and `tests/accept/` for the source corpus.
 
 mod binding_modes;
 mod perimeter;
@@ -25,10 +19,7 @@ fn raw_errors(src: &str) -> Vec<TypeError> {
     errors_against(src, &ral_core::HostSurface::default())
 }
 
-/// `src` as a session dressed with `surface` sees it.  Almost everything is
-/// checked against the bare core table `raw_errors` passes; a name only a host
-/// installs must be checked against a surface that carries it, or the checker
-/// reads it as an external and answers about something else.
+/// Check `src` under `surface`, including any host-installed builtin declarations.
 fn errors_against(src: &str, surface: &ral_core::HostSurface) -> Vec<TypeError> {
     let ast = parse(src).unwrap_or_else(|e| panic!("parse error in {src:?}: {e:?}"));
     let comp = elaborate(&ast, [], None, &mut crate::common::no_modules)
@@ -289,9 +280,7 @@ fn toplevel_ok(src: &str) -> Toplevel {
     })
 }
 
-/// A two-member recursive group generalises each member on its own type:
-/// the n-ary `Rec` types each member independently, not through one shared
-/// `Map` shape.
+/// A recursive group generalises each member's type independently.
 #[test]
 fn toplevel_rec_group_members_generalise_independently() {
     let top = toplevel_ok(
@@ -775,7 +764,7 @@ fn only_error(src: &str, errs: Vec<TypeError>) -> TypeError {
     err
 }
 
-/// The one error of the rc listing `manifest`, blamed on `manifest`.
+/// Assert that the rc's single error blames `manifest`.
 fn refused_manifest(manifest: &str) -> TypeError {
     let (src, errs) = listing(manifest);
     let err = only_error(&src, errs);
@@ -1951,20 +1940,12 @@ fn recursive_body_context_does_not_relabel_nonrecursive_or_shadowed_calls() {
     }
 }
 
-/// `Exec` heads carrying trailing redirects must elaborate to a plain
-/// `Exec` with `redirects` populated — `CompKind::Exec` is the only
-/// place redirects-on-shell-call live, and the pipeline analyser
-/// relies on that exclusivity at `runtime/pipeline/resolve.rs` (its
-/// External fast path destructures `CompKind::Exec` directly).
+/// Put trailing redirects on `Exec` itself so the pipeline's external fast
+/// path sees them when it matches the stage root.
 #[test]
 fn elaborator_never_wraps_exec_in_redirect() {
     use ral_core::ir::CompKind;
 
-    // Each source uses an `Exec` head (bare external name, `^name`,
-    // `./path`, `~/path`) with trailing redirects of every flavour
-    // (stdout, stderr, append, stdin, fd-dup).  All must elaborate to
-    // `Exec` with non-empty `redirects` — never to a `Scope::Redirect`
-    // wrapping an `Exec`.
     let sources = &[
         "cat < in.txt",
         "echo hi > out.txt",

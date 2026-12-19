@@ -5,9 +5,7 @@ use crate::authority::policy::{Extent, GrantPath};
 use crate::error::Error;
 use crate::path::{Excluded, GrantSpelling, Trace, Walked};
 
-/// A grant's polarity, which decides what a spelling resolves to: polarity
-/// is a grant notion, and the walk has none.  `Grant` is what the layer
-/// keeps: an allowance's extent, an exclusion's holds.
+/// Converts a walk to an allowance's extent or an exclusion's evidence.
 pub trait Polar: Walked {
     type Grant;
 
@@ -59,13 +57,13 @@ impl Polar for Excluded {
 
 impl<W: Polar> GrantPath<W> {
     /// `written` resolved as the decoder resolves an `absolute` place: a
-    /// test's rule, made without a grant value.
+    /// test fixture.
     ///
     /// # Errors
     /// What the decoder refuses of the place.
     ///
     /// # Panics
-    /// On a spelling the decoder drops as dead: no fixture's rule is one.
+    /// On a spelling absolute only on another platform.
     #[cfg(test)]
     pub(crate) fn walk(written: GrantSpelling) -> Result<GrantPath<W::Grant>, Error> {
         super::freeze::Placed::<W>::absolute(&written.into_string())?
@@ -73,9 +71,7 @@ impl<W: Polar> GrantPath<W> {
             .grant()
     }
 
-    /// `written` walked, as far as the disk goes, the root included where
-    /// the host has one (`/` on Unix); the refusals that read a trace ask
-    /// this and convert with `W::grant` after.
+    /// Walk `written`, including absent tails, before applying grant polarity.
     pub(crate) fn walked(written: GrantSpelling) -> Result<Self, Error> {
         let real = W::walk(&written.lexical()).map_err(|e| unwalkable(&written, &e))?;
         Ok(Self { written, real })

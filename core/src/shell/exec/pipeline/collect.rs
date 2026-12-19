@@ -1,9 +1,5 @@
-//! Collect phase: every lifecycle edge arrives as one [`Event`] on one
-//! channel.  [`step`] is pure over them — effects are returned, not performed,
-//! bar the heard key's strike of the run's node — an abandoned edge is armed
-//! from state before each wait, and however the stages ended, the verdict
-//! folds in launch order.  A lone external is collected as the one stage of
-//! its group, and settled as a command ends ([`CollectState::settle_lone`]).
+//! Collect stage events and fold outcomes in launch order. Standalone
+//! commands use the same collector, with separate terminal settlement.
 
 use super::super::command::{self, Started};
 use super::stage::{ExternalEnd, LiveExternal, StageFrame, StageHandle, StageKind};
@@ -20,9 +16,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-/// What a settlement reads of its collector: the window start for the
-/// sandbox-denial reader, the scope, the group it owns, if any, and the
-/// teardown it began, which a stage filed before it still falls under.
+/// Settlement context. Teardown applies even to stages filed before it began.
 #[derive(Clone, Copy)]
 struct Window<'a> {
     started: Instant,
@@ -31,24 +25,20 @@ struct Window<'a> {
     teardown: Option<CancelCause>,
 }
 
-/// ral's cleanup of a command's domain: a failure comes with the session
-/// whose notices hear it, and the command line it names there, for when the
-/// command's ending outranks it.
+/// Domain cleanup failure with the session and command for a deferred notice.
 type Cleanup = Result<(), (DomainFailure, &'static Session, String)>;
 
-/// What an external's ending reads once its process and pumps are done.
+/// Metadata for attributing and recording an external's ending.
 pub(super) struct Settlement {
     pub(super) name: String,
-    /// Absent for a lone command, whose own frame is still open to claim
-    /// and record when it settles.
+    /// A lone command settles within its original frame.
     pub(super) frame: Option<Box<StageFrame>>,
     /// The PIDs whose sandbox denials belong to it, taken at its start.
     pub(super) denial_pids: Option<HashSet<u32>>,
 }
 
 impl Settlement {
-    /// How the run ended under `cause`; siblings share the window from
-    /// `started`, so only denials by the stage's own PIDs are its.
+    /// Siblings share the audit window; use the stage's PIDs to attribute denials.
     fn ending(
         &self,
         outcome: WaitOutcome,
@@ -65,11 +55,8 @@ impl Settlement {
         )
     }
 
-    /// The shell-touching finish the reaper's posting closure, holding no
-    /// `&Shell`, could not give an external's raw outcome: the run's one
-    /// ending, amended by its domain's `cleanup`.  A death by what this
-    /// collector `sent` is its own doing: a cut succeeds, and a stop is
-    /// consumed as a thread's is.
+    /// A death matching `sent` consumes the collector's stop. A reader-gone
+    /// cut counts as success unless cleanup fails; other stops outrank cleanup.
     fn observe(
         self,
         outcome: WaitOutcome,
@@ -107,7 +94,6 @@ impl Settlement {
     }
 }
 
-/// The observation a stage leaves for the fold.
 pub(super) enum StageEnd {
     Thread {
         obs: StageObservation,
@@ -121,9 +107,7 @@ pub(super) enum StageEnd {
 }
 
 impl StageEnd {
-    /// An external is settled under the cause [`drained`] reads; a key the
-    /// tty delivered is attributed through the scope or not at all (wiki:
-    /// `internals/signals-and-gestures`).
+    /// Attribute terminal signals using the cause in scope at settlement.
     fn settle(self, shell: &Shell, window: Window<'_>) -> StageObservation {
         match self {
             Self::Thread { obs, stage } if obs.names(&stage) => obs.forgiven(),
@@ -149,7 +133,6 @@ impl StageEnd {
     }
 }
 
-/// `broke`, claimed by the stage's frame where it has one.
 fn claimed(broke: Break, frame: Option<&StageFrame>) -> Break {
     match frame {
         Some(frame) => broke.claimed_by(|| frame.provenance.clone()),
@@ -157,9 +140,8 @@ fn claimed(broke: Break, frame: Option<&StageFrame>) -> Break {
     }
 }
 
-/// ral's cleanup failure displaces `Ok`, or the program's own error, which
-/// it keeps as context.  By law 5 it never displaces an exit or a stop, so
-/// it reaches the session's notices instead.
+/// Cleanup failure replaces success or a program error, retaining the error
+/// as context. An exit or stop takes precedence and queues a cleanup notice.
 fn amend(ending: Settled<()>, cleanup: Cleanup) -> Settled<()> {
     let Err((failure, session, command)) = cleanup else {
         return ending;
@@ -186,15 +168,11 @@ fn outranked(cleanup: Cleanup) {
     }
 }
 
-/// Dispose of a filed external's domain, settle its pumps, and read the
-/// cause it ended under, beside the domain's cleanup.  A cause in force
-/// (`sent`, the scope's, or the collector's `teardown`) kills the domain
-/// before the join, which a straggler holding a pump's pipe would stall;
-/// with none, an empty domain is released and a populated one adopted, its
-/// pumps handed off.  A cause ending the join kills an `owned` group once; a
-/// cut for a dead write detaches the pumps.  The cause returned is the
-/// stronger of `sent` and the one in force once the pumps are done: a
-/// reader-gone stop this collector did not send attributes nothing.
+/// Kill a cancelled domain before joining its pumps: surviving members may
+/// hold pipe ends. Without cancellation, release an empty domain or adopt a
+/// populated one with its pumps. Cancellation during a join kills the owned
+/// group; a reader-gone cut detaches pumps. Attribute the stronger of `sent`
+/// and the final scope cause, ignoring reader-gone from the scope.
 fn drained(
     domain: Option<Domain>,
     drains: Drains,
@@ -223,9 +201,8 @@ fn drained(
     (cause, cleanup)
 }
 
-/// A domain's disposition, then its pumps' settlement.  One whose finish
-/// failed, or whose population cannot be read, has its pumps handed off:
-/// nothing waits on it, and the session's end kills it.
+/// Hand off pumps if domain cleanup fails or population is unreadable, so
+/// settlement does not wait for pipe holders. The session retains cleanup.
 #[cfg(target_os = "linux")]
 fn disposed(
     domain: Domain,
@@ -269,15 +246,13 @@ fn disposed(
     match domain {}
 }
 
-/// One thing a teardown signals or kills: a whole process group, or a lone
-/// external by pid.
 enum Address<'a> {
     Group(&'a GroupHandle),
     Pid(&'a Watch),
 }
 
 impl Address<'_> {
-    /// `SIGCONT` after: a stopped member cannot act on the first until it runs.
+    /// Resume the group after signalling so stopped members can act on it.
     #[cfg(unix)]
     fn signal(&self, signal: crate::process::Signal) {
         match self {
@@ -289,8 +264,7 @@ impl Address<'_> {
         }
     }
 
-    /// Only a console group takes Ctrl-Break: a pid, which no event reaches,
-    /// gets the kill as its opening.
+    /// Ctrl-Break can target a console group, not a PID. Kill PID targets directly.
     #[cfg(windows)]
     fn signal(&self, _: crate::process::Signal) {
         match self {
@@ -307,27 +281,20 @@ impl Address<'_> {
     }
 }
 
-/// The collector's one wire type: every lifecycle edge, from whichever
-/// producer sees it first.
 pub(super) enum Event {
     /// An external's raw exit, from the reaper.
     Ended(usize, WaitOutcome),
-    /// A thread stage's own report, or its [`SettleOnDrop`]'s.
+    /// A thread stage's report, including fallback from [`SettleOnDrop`].
     Returned(usize, StageObservation),
-    /// The sentinel heard a write past what this stage's outbound edge owed
-    /// its departed reader.
+    /// A write past the sentinel's buffer snapshot on an abandoned edge.
     Wrote(usize),
-    /// A cause on the current scope stronger than the teardown so far; minted
-    /// by [`CollectState::recv`] alone.
+    /// A scope cause stronger than the current teardown cause.
     Cancelled(CancelCause),
-    /// The anchor ended: on its own, that ends the pipeline.  Unix alone: the
-    /// Windows anchor has no watch.
+    /// Unexpected anchor death triggers teardown unless it is already underway.
     #[cfg(unix)]
     AnchorDied,
-    /// A signal the anchor swallowed, the kernel having already delivered it to
-    /// every member: a key only if the terminal was lent, and then teardown
-    /// sends no second copy.  Unix alone — the Windows anchor has no
-    /// group-wide delivery to hear.
+    /// A signal already delivered to the group. The terminal guard attributes
+    /// terminal cancellation and suppresses a duplicate group signal.
     #[cfg(unix)]
     Heard(crate::process::Signal),
 }
@@ -345,18 +312,16 @@ impl Slot {
         let _ = self.tx.send(event);
     }
 
-    /// Hand `child` to the reaper, whose posting closure files this stage's own
-    /// [`Event::Ended`]: no dedicated waiter thread anywhere.  Shared, so a
-    /// handle on the group it leads may hold the zombie past the stage's own end.
+    /// Register the exit event with the reaper. A group handle can keep its
+    /// leader unreaped after the stage is filed.
     pub(super) fn watch(&self, child: crate::process::ChildHandle) -> Arc<Watch> {
         let ix = self.ix;
         Arc::new(child.into_watch(self.tx.clone(), move |o| Event::Ended(ix, o)))
     }
 }
 
-/// A stage's dead-man's switch, owned by its own producer thread: disarmed by
-/// [`Self::send`], dropped armed it posts the observation itself, so no index
-/// can go silent whoever else still holds a sender.
+/// Drop posts a panic report if [`Self::send`] did not report the outcome.
+/// Other producers may still hold the channel open.
 pub(super) struct SettleOnDrop(Option<Slot>);
 
 impl SettleOnDrop {
@@ -379,18 +344,13 @@ impl Drop for SettleOnDrop {
     }
 }
 
-/// What [`step`] asks [`CollectState::run`] to perform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Effect {
-    /// Cut this stage, whose write to a dead edge the sentinel heard.
     KillStage(usize),
-    CancelAll {
-        cause: CancelCause,
-    },
+    CancelAll { cause: CancelCause },
 }
 
-/// One stage's observation, normalized across external children and ral stage
-/// threads.
+/// A stage's ending and audit trail.
 pub(super) struct StageObservation {
     pub(super) end: End,
     pub(super) audit: Vec<Observation>,
@@ -405,7 +365,6 @@ impl StageObservation {
         }
     }
 
-    /// A stage that never reported: a panic, which the fold re-raises.
     fn unreported() -> Self {
         Self {
             end: End::unreported(),
@@ -413,8 +372,7 @@ impl StageObservation {
         }
     }
 
-    /// A stop this collector owns: one naming `stage`, whatever its cause (a
-    /// reader-gone stop, or the teardown this collector ran).
+    /// The collector owns stops that name the stage's scope.
     fn names(&self, stage: &ScopeId) -> bool {
         matches!(
             &self.end,
@@ -422,9 +380,7 @@ impl StageObservation {
         )
     }
 
-    /// The teardown an escape out of `stage` calls for: `Cancelled` for an
-    /// `exit`; a stop's own cause unless it names `stage` (the collector's own
-    /// doing: a reader-gone stop, or a teardown already running).
+    /// Start teardown for an exit or a stop that does not name the stage.
     fn tears_down_for(&self, stage: &ScopeId) -> Option<CancelCause> {
         match &self.end {
             End::Exited(_) => Some(CancelCause::Cancelled),
@@ -437,8 +393,7 @@ impl StageObservation {
         matches!(self.end, End::Panic(_))
     }
 
-    /// A stop this collector owns is dropped; what the stage observed still
-    /// happened and is kept.
+    /// Consume a stage-owned stop but retain its audit trail.
     pub(super) fn forgiven(self) -> Self {
         Self {
             end: End::Ok(Value::UNIT),
@@ -447,12 +402,11 @@ impl StageObservation {
     }
 }
 
-/// By [`Break::rank`] (law 5); ties go to the earlier stage.
+/// Rank by [`Break::rank`], breaking ties in launch order.
 fn stronger(held: Break, new: Break) -> Break {
     if new.rank() > held.rank() { new } else { held }
 }
 
-/// Live collector state: every stage still running or already observed.
 pub(super) struct CollectState {
     stages: Vec<Option<StageHandle>>,
     observed: Vec<Option<StageEnd>>,
@@ -460,18 +414,15 @@ pub(super) struct CollectState {
     started: Instant,
     /// The collector's process group determines whether it must signal.
     group: Group,
-    /// A lone leader's group, a wrapper's payload group, or the anchor's group.
-    /// Without an owned group, signal external stages by pid.
+    /// Whole-group signal target. Without this handle, address external
+    /// stages by PID when delivery is owed.
     owned: Option<GroupHandle>,
     /// Restores the terminal and applies terminal cancellation to the run.
     terminal: TerminalGuard,
     rx: Receiver<Event>,
-    /// The launching computation's current scope, read between slices.
     scope: Scope,
     cleanup_grace: Duration,
-    /// The strongest cause this teardown has written on the stages; `None`
-    /// before any teardown.  Only rises (`escalate`); the slice still
-    /// synthesises `Cancelled` for a cause above it.
+    /// The strongest cause already applied to live stages.
     teardown: Option<CancelCause>,
 }
 
@@ -499,14 +450,11 @@ impl CollectState {
         }
     }
 
-    /// A collector over a standalone command's one child ([`Started::collect`]),
-    /// in the group it landed in: one it leads, with no anchor; its enclosing
-    /// stage's; or ral's own.  It has no thread stage to grant a grace.
+    /// Collect a standalone child in its launch group without thread cleanup grace.
     pub(super) fn lone(started: Started, since: Instant, shell: &Shell) -> Self {
         let group = started.spawned.group.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let slot = Slot { ix: 0, tx };
-        // Its payload, if any, is the group this collector owns.
         let (stage, terminal) = started.register(&slot, None, None);
         // A lone leader's zombie pins its group through settlement.
         let owned = match &group {
@@ -531,15 +479,14 @@ impl CollectState {
         state
     }
 
-    /// The key `signal` is, if the terminal was lent: struck on the node, and
-    /// read by the scope at the next slice; inert otherwise.
+    /// Apply terminal cancellation to the scope if the terminal was lent.
     #[cfg(unix)]
     fn hear(&mut self, signal: crate::process::Signal) {
         self.terminal.hear(signal);
     }
 
-    /// Hear every report still queued: once the anchor has ended, a key its
-    /// stages all survived or died of before `drive` read it is here.
+    /// Apply queued terminal reports after the anchor exits, including reports
+    /// that arrived after the last stage ended.
     #[cfg(unix)]
     fn hear_out(&mut self) {
         while let Ok(ev) = self.rx.try_recv() {
@@ -549,8 +496,6 @@ impl CollectState {
         }
     }
 
-    /// A `CollectState` for `step`'s own transition-table tests — no group, no
-    /// anchor, no processes — beside the sender its stages' slots address.
     #[cfg(test)]
     pub(super) fn for_step_test() -> (Self, Sender<Event>) {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -586,10 +531,8 @@ impl CollectState {
         self.live_threads().next().is_some()
     }
 
-    /// One event, or `None` at `deadline` or when every producer is gone.
-    /// Every edge a reader has left is swept first.  The deadline and scope
-    /// are read before each receive, which waits at most a slice; this alone
-    /// mints `Event::Cancelled`, for a cause above `teardown`.
+    /// Sweep abandoned edges before waiting. Check the deadline and scope
+    /// between receive slices; report causes stronger than `teardown`.
     fn recv(&self, deadline: Option<Instant>) -> Option<Event> {
         self.sweep_edges();
         loop {
@@ -618,7 +561,6 @@ impl CollectState {
         }
     }
 
-    /// File one stage's own terminal event.
     fn file(&mut self, ix: usize, end: impl FnOnce(StageHandle) -> StageEnd) {
         let handle = self.stages[ix]
             .take()
@@ -626,18 +568,15 @@ impl CollectState {
         self.observed[ix] = Some(end(handle));
     }
 
-    /// Every live stage whose reader is gone: filed, or never pushed.  The
-    /// last stage pushed is always one: the final stage (no edge, so a no-op)
-    /// or, after a launch that failed part-way, a writer whose reader never
-    /// came.  A writer already filed keeps its outcome, so
-    /// `!{ echo a; exit 3 } | head -1` stays honest.
+    /// Find live writers whose consumer ended or never launched. Filed
+    /// writers keep their outcome; the final stage has no outbound edge.
     fn abandoned(&self) -> impl Iterator<Item = usize> {
         let live = |ix: usize| matches!(self.stages.get(ix), Some(Some(_)));
         (0..self.stages.len()).filter(move |&ix| live(ix) && !live(ix + 1))
     }
 
-    /// Set the sentinel on every abandoned edge, marking it dead unless a
-    /// teardown, which cuts nothing at an edge, is under way.
+    /// Start sentinels on abandoned edges. During teardown they drain without
+    /// marking the edges dead.
     fn sweep_edges(&self) {
         let cut = self.teardown.is_none();
         for writer in self.abandoned().filter_map(|ix| self.stages[ix].as_ref()) {
@@ -645,7 +584,6 @@ impl CollectState {
         }
     }
 
-    /// Only a live stage can be cut.
     fn on_wrote(&self, ix: usize) -> Option<Effect> {
         self.stages[ix].is_some().then_some(Effect::KillStage(ix))
     }
@@ -671,9 +609,7 @@ impl CollectState {
         }
     }
 
-    /// Raise `teardown` to `cause` and write it on every live stage in one
-    /// sweep; `false` if already covered.  Monotone; with `cut`, the one
-    /// writer of a stage's node.
+    /// Raise the cause on every live stage before waiting on any of them.
     fn escalate(&mut self, cause: CancelCause) -> bool {
         if self.teardown.is_some_and(|t| t >= cause) {
             return false;
@@ -685,10 +621,9 @@ impl CollectState {
         true
     }
 
-    /// File events while `more`, escalating on a panic (to `Aborted`) or a
-    /// stronger cause, whose grace signal is sent only where it differs from
-    /// the one already sent.  A bounded wait ends at once under `Aborted`;
-    /// other effects are discarded.
+    /// Escalate on panic or a stronger cause. Send a new grace signal only if
+    /// it differs from the previous one. `Aborted` ends bounded waits; ignore
+    /// edge cuts during teardown.
     fn drain_while(&mut self, deadline: Option<Instant>, more: fn(&Self) -> bool) {
         let done = |s: &Self| deadline.is_some() && s.teardown == Some(CancelCause::Aborted);
         while more(self) && !done(self) {
@@ -717,8 +652,8 @@ impl CollectState {
         self.drain_while(None, Self::live);
     }
 
-    /// With `own`, address the owned group or each external by pid.
-    /// Always include wrapped stages' payload groups, which run in separate sessions.
+    /// Include payload groups in separate sessions regardless of `own`. With
+    /// `own`, also address the owned group or individual external PIDs.
     fn addresses(&self, own: bool) -> impl Iterator<Item = Address<'_>> {
         let group = self.owned.as_ref().filter(|_| own).map(Address::Group);
         let pids = (own && self.owned.is_none()).then(|| {
@@ -748,12 +683,13 @@ impl CollectState {
         let live = self.stages.iter().flatten().filter_map(StageHandle::domain);
         let filed = self.observed.iter().flatten().filter_map(StageEnd::domain);
         for domain in live.chain(filed) {
-            // Settlement, under the teardown, finishes it: kills again and reports.
+            // Settlement finishes domain cleanup and reports failures.
             let _ = domain.kill();
         }
     }
 
-    /// Send `cause`'s grace signal, if any, to every owed address; `true` if sent.
+    /// Skip duplicate delivery to the main group; wrapped payloads still
+    /// need the signal. Return whether the cause has a grace signal.
     fn send_grace_signal(&self, cause: CancelCause) -> bool {
         let Some(signal) = signal_before_kill(cause) else {
             return false;
@@ -765,13 +701,9 @@ impl CollectState {
         true
     }
 
-    /// Tear down for `cause`: write it on every stage, grace-signal unless the
-    /// terminal delivered it, wait out shielded thread stages up to the
-    /// grace, then kill and drain.  `Aborted` cuts every wait short.
-    ///
-    /// The kill precedes every pump join: a descendant that outlives its stage
-    /// holds the pump's pipe, and no join on that pump returns while it does —
-    /// so filing a stage's end never joins, and `fold` does, after.
+    /// Cancel the stages, send any owed grace signals, then kill and drain.
+    /// `Aborted` skips grace waits. Pump joins happen after the kill, not when
+    /// a stage is filed: a surviving descendant may still hold a pipe end.
     pub(super) fn cancel_all(&mut self, cause: CancelCause) {
         if !self.escalate(cause) {
             return;
@@ -779,9 +711,7 @@ impl CollectState {
         if self.send_grace_signal(cause) {
             self.drain_until(Instant::now() + TEARDOWN_GRACE);
         }
-        // A live thread stage may be in a shielded cleanup whose children
-        // share the group: it is waited for, up to the grace, before the
-        // kill.  No shield masks `Aborted`, so that wait ends on its own.
+        // Give shielded cleanup time before killing children in the group.
         if self.teardown < Some(CancelCause::Aborted) {
             self.drain_threads_until(Instant::now() + self.cleanup_grace);
         }
@@ -789,11 +719,10 @@ impl CollectState {
         self.drain();
     }
 
-    /// End what a launch that failed part-way started: under the cause in
-    /// force, as `recv` would mint it, else as an `exit` in a stage would.
+    /// Roll back under the active scope cause, or `Cancelled` if none is active.
     pub(super) fn roll_back(&mut self) {
-        // Even the first failed start may leave a descendant in our group.
-        // The owned handle pins it, whether any stage registered or not.
+        // The owned handle pins the group even if the first launch fails
+        // before registering a child and leaves descendants behind.
         self.cancel_all(self.scope.cause().unwrap_or(CancelCause::Cancelled));
     }
 
@@ -839,14 +768,11 @@ impl CollectState {
                 },
             }
         }
-        // On the run thread: the machine's `catch_unwind` abandons its frames
-        // and the top restores its checkpoint.
         if let Some(text) = panic {
             std::panic::resume_unwind(Box::new(text));
         }
         if let Some(cause) = self.teardown {
-            // The verdict only when no stage halted (law 5): the cause lives on
-            // the stages' nodes, which die with them, so it displaces no halt.
+            // A stage's recorded break takes precedence over teardown.
             let owner = self
                 .scope
                 .in_force()
@@ -861,7 +787,6 @@ impl CollectState {
     /// its domain and drains. Keep the process-group handle until the drains settle.
     pub(super) fn settle_lone(mut self) -> Settled<()> {
         let Some(Some(StageEnd::External { end, outcome, sent })) = self.observed.pop() else {
-            // Re-raised, as a panicked stage is.
             std::panic::resume_unwind(Box::new(UNREPORTED.to_owned()));
         };
         std::mem::take(&mut self.terminal).reclaim(outcome.death());
@@ -922,8 +847,7 @@ impl Started {
         (stage, terminal)
     }
 
-    /// Collect the child with its launch's opaque terminal responsibility.
-    /// The terminal returns before domain disposition and pump settlement.
+    /// Collect the child and reclaim the terminal before settling its domain and pumps.
     pub(crate) fn collect(self, since: Instant, shell: &Shell) -> Settled<()> {
         let mut collect = CollectState::lone(self, since, shell);
         collect.drive();
@@ -935,8 +859,7 @@ impl Started {
     }
 }
 
-/// What the collector waits a lone external out to before it settles it: its
-/// raw end, and the cause it sent.
+/// Read a standalone child's exit and sent cause before settlement.
 #[cfg(all(test, unix))]
 pub(crate) fn lone_end(
     spawned: Spawned<Group>,
@@ -972,9 +895,8 @@ pub(crate) fn collect_spawned(
     .collect(since, shell)
 }
 
-/// Pure over [`CollectState`]: filing an observation happens here too, being
-/// in-memory bookkeeping rather than the kill or cancel an [`Effect`] stands
-/// for.
+/// File terminal events and attribute terminal reports. Return kill and
+/// teardown requests to the caller.
 pub(super) fn step(state: &mut CollectState, ev: Event) -> Option<Effect> {
     match ev {
         Event::Ended(ix, outcome) => {
@@ -1010,11 +932,9 @@ pub(super) fn step(state: &mut CollectState, ev: Event) -> Option<Effect> {
 }
 
 impl Drop for CollectState {
-    /// A collector dropped with a stage unobserved is a forced end, so
-    /// something dies.  `Terminated` is written on every live stage in one
-    /// sweep before the kill, so the strikes are one instant and the joins in
-    /// the stages' own drops share one grace.  Nothing joins here — a
-    /// descendant the kill missed could hold a pump's pipe open for ever.
+    /// Cancel all live stages before field drops join their threads, so
+    /// cleanup grace runs concurrently. Kill without joining pumps: a
+    /// surviving descendant may still hold a pipe end.
     fn drop(&mut self) {
         if self.live() {
             self.escalate(CancelCause::Terminated);

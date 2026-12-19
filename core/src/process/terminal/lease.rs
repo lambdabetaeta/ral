@@ -1,4 +1,4 @@
-//! The session's terminal authority and the access that reaches it.
+//! Session terminal authority and per-run access.
 
 use strum::{IntoStaticStr, VariantArray};
 
@@ -11,8 +11,8 @@ pub(crate) struct TerminalLease {
 }
 
 impl TerminalLease {
-    /// Mint iff ral owned the terminal foreground at startup. On Windows,
-    /// console attachment grants authority to preserve console modes.
+    /// Grant a lease when ral starts in the terminal foreground. On Windows,
+    /// console attachment suffices for preserving console modes.
     pub(crate) fn mint_at_startup(startup_foreground: bool) -> Option<Self> {
         startup_foreground.then_some(Self { _seal: () })
     }
@@ -33,7 +33,7 @@ pub(crate) enum TerminalAccess {
     #[default]
     Denied,
     Leased,
-    /// Reach the lease even with captured stdout: the body draws on the tty.
+    /// Permit terminal use even with captured stdout.
     ExplicitLoan,
 }
 
@@ -46,7 +46,7 @@ impl From<RequestedTerminalAccess> for TerminalAccess {
     }
 }
 
-/// An authorised borrow permitting one capture; reported keys strike `home`.
+/// Borrow the lease for a capture. Terminal cancellation targets `home`.
 pub(crate) struct TerminalPermit<'a> {
     lease: &'a TerminalLease,
     home: &'a ScopeNode,
@@ -60,8 +60,7 @@ impl TerminalPermit<'_> {
 }
 
 impl TerminalAccess {
-    /// Permit capture where access reaches the lease, for a group whose output
-    /// goes to the terminal iff `to_terminal`.
+    /// Permit capture with a lease. Require terminal output for implicit access.
     pub(crate) fn reach<'a>(
         self,
         lease: Option<&'a TerminalLease>,

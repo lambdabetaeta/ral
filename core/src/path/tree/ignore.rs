@@ -113,7 +113,7 @@ impl Rules {
         self.layers.push(layer);
     }
 
-    /// The directory `name` of the one being walked.
+    /// Enters the child directory `name`.
     pub(super) fn enter(&mut self, name: &OsStr, layer: Layer) {
         self.names.push(name.to_owned());
         self.layers.push(layer);

@@ -1,8 +1,4 @@
-//! The external-editor contract the ral and exarch prompts share.
-//!
-//! Which command runs, split without a shell, and what text may cross its
-//! draft file.  Where the draft lives, and under whose authority, is each
-//! host's own.
+//! External-editor command parsing and draft IO.
 
 use crate::fact::{IoCause, Utf8Failure};
 use std::fmt;
@@ -151,7 +147,7 @@ impl EditorCommand {
     }
 
     fn parse(spec: &str) -> Result<Self, EditorCommandCause> {
-        // Splitting only drops and regroups characters: this covers every word.
+        // Check before splitting so every resulting argument is NUL-free.
         if spec.contains('\0') {
             return Err(EditorCommandCause::Nul);
         }
@@ -185,8 +181,8 @@ fn windows_words(spec: &str) -> Vec<String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
-    // Leading blanks would otherwise make an empty first word; an empty
-    // line would otherwise yield this executable's own path.
+    // CommandLineToArgvW treats leading blanks as an empty first word and
+    // an empty line as this executable's path.
     let spec = spec.trim_start();
     if spec.is_empty() {
         return Vec::new();
@@ -243,8 +239,7 @@ pub fn read_draft(reader: impl Read) -> Result<String, DraftFailure> {
     })
 }
 
-/// The edit's outcome once its draft is removed: a removal failure is never
-/// dropped, and where both fail, `both` reports the two together.
+/// Combine edit and cleanup outcomes; `both` receives both failures.
 ///
 /// # Errors
 /// `edited`'s, `removed`'s, or `both` of them.

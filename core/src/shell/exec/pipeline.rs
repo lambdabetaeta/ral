@@ -27,26 +27,19 @@ use launch::{PipelineLaunch, spawn_stage};
 use resolve::{StageLaunch, resolve_pipeline};
 use route::open_stage_routes;
 
-/// How a ral stage is evaluated, handed in by the evaluator so the runtime
-/// never names it: the one re-entry a stage thread makes.
+/// Evaluator entry point for a stage thread.
 pub(crate) type StageEval = fn(Arc<Comp>, Env, &Mooring, &mut Shell) -> Settled<Value>;
 
-/// A multi-stage pipeline from its launch to its join, its stages running in
-/// their own process group.
+/// A pipeline and the process group its stages join.
 pub(crate) struct PipeNode {
     collect: CollectState,
     group: PipelineGroup,
 }
 
 impl PipeNode {
-    /// Resolve the plan, spawn every stage into one process group, and fold
-    /// their observations into one value.  A launch that fails part-way is
-    /// rolled back and joined all the same, and its failure is the verdict.
-    /// No stage runs in the parent, so none is in tail position.
-    ///
-    /// `env` is the pipeline node's own lexical environment — the machine's
-    /// `E` in focus, not necessarily `shell.env` — and is what each stage
-    /// thread evaluates its stage under.
+    /// Run and join stages in a common process group. A partial launch is
+    /// rolled back and joined before its failure is returned. Stages do not
+    /// run in tail position. `env` is the pipeline's lexical environment.
     pub(crate) fn run(
         stages: &[Arc<Comp>],
         env: &Env,
@@ -68,13 +61,13 @@ impl PipeNode {
                 TerminalInput::Readable,
             ),
             GroupOwner::Session { permit, .. } => {
-                // A refused handover refuses the pipeline, so a permit is a lent terminal.
+                // Readable input requires handover to succeed before launch.
                 let input = if permit.is_some() {
                     TerminalInput::Readable
                 } else {
                     TerminalInput::Withheld
                 };
-                // Capture before even the anchor can run.
+                // Capture terminal modes before spawning the anchor.
                 let snapshot = permit.map(TerminalSnapshot::capture);
                 let (group, terminal) = PipelineGroup::prepare(tx.clone(), snapshot)?;
                 (group, terminal, input)
@@ -100,7 +93,7 @@ impl PipeNode {
             input,
         };
         let launched = launch(stages, launches, &mut pipeline, &mut node.collect, &tx);
-        // The collector keeps no sender: `recv` sees the last producer go.
+        // Let the channel close when the last producer drops its sender.
         drop(tx);
         node.finish(launched, mooring, shell)
     }
@@ -124,9 +117,8 @@ impl PipeNode {
             .and(value)
     }
 
-    /// Wait on every stage and fold their observations into one value.  The
-    /// anchor ends before the fold, so every key it heard is on the channel
-    /// and struck before the terminal returns.
+    /// End the anchor before folding so queued terminal reports are applied
+    /// before the terminal is reclaimed.
     fn join(self, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
         let Self {
             mut collect,
@@ -140,7 +132,6 @@ impl PipeNode {
     }
 }
 
-/// Spawn each stage in turn onto `collect`, stopping at the first that fails.
 fn launch(
     stages: &[Arc<Comp>],
     launches: Vec<StageLaunch>,
@@ -165,9 +156,8 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    /// Exercise the real failed-start boundary with no registered stage. A
-    /// directly launched confined child forks a descendant holding stderr while
-    /// `ReportReader::first` waits. Only the owning pipeline may kill that group.
+    /// A launch can leave a descendant holding stderr before any stage is
+    /// registered. Group rollback must release that pipe.
     #[test]
     fn a_joined_failed_start_rolls_back_before_settling_its_drains() {
         crate::test_helper::subprocess::isolated(
@@ -236,8 +226,7 @@ mod tests {
                         );
                         let command = crate::shell::exec::command::tests::joined_startup_report(
                             &mut shell,
-                            // Readiness follows the descendant's stderr write.
-                            // sleep bounds its life even if the regression fails.
+                            // Signal readiness after the stderr write; bound the descendant's life.
                             "(printf 'descendant retains stderr\n' >&2; printf D; exec /bin/sleep 20) & wait",
                             report,
                         );
@@ -274,7 +263,7 @@ mod tests {
                     observer.expect(b'B').expect("drain is blocked in the sink");
                     if cancelled {
                         home.cancel(CancelCause::Aborted);
-                        // Keep the report open: cancellation, not EOF, ends first().
+                        // Keep the report open so cancellation ends `first()`.
                     } else {
                         reporter.refused(crate::fact::LaunchFailure::Warrant(
                             crate::fact::WarrantFailure::Magic,
@@ -323,7 +312,6 @@ mod tests {
             self.0.path().join(name)
         }
 
-        /// The trapper's own `sh` script.
         fn script(&self) -> String {
             format!(
                 "trap \"echo x >> {}\" INT TERM; echo $$ > {}; while :; do sleep 0.05; done",
@@ -352,8 +340,7 @@ mod tests {
         }
     }
 
-    /// Run `src`, calling `strike` with the run's scope and the trapper's pid
-    /// once its trap is set; the run's own end is not what these tests read.
+    /// Call `strike` after the child installs its signal traps.
     fn run_struck(src: &str, trapper: &Trapper, strike: impl FnOnce(&ScopeNode, i32) + Send) {
         let mut shell = crate::test_helper::core_shell();
         let scope = shell.run_cancel_handle();
@@ -369,8 +356,7 @@ mod tests {
         });
     }
 
-    /// The owner's group signal is the member's one delivery: its own waiter
-    /// sends no second copy.
+    /// A member waiter must not repeat the owner's group signal.
     #[test]
     fn a_struck_frame_signals_a_stage_member_once() {
         let trapper = Trapper::new();
@@ -384,9 +370,8 @@ mod tests {
         assert_eq!(trapper.hits(), 1);
     }
 
-    /// The same when the kernel delivered to the group, as the tty does: with
-    /// no terminal lent the report is inert, so nothing sends a second copy,
-    /// and only a root abort, which has no grace, ends the trapper.
+    /// Without a terminal loan, the anchor's report does not trigger signal
+    /// delivery. Abort ends the trapper without a grace signal.
     #[test]
     fn a_group_signal_reaches_a_stage_member_once() {
         let trapper = Trapper::new();
@@ -401,7 +386,7 @@ mod tests {
                     (trapper.hits() > 0).then_some(())
                 })
                 .expect("the trapper never heard SIGINT");
-                // Room for a second copy, were anything to send one.
+                // Allow time for a duplicate signal to arrive.
                 std::thread::sleep(Duration::from_millis(300));
                 scope.cancel(CancelCause::Aborted);
             },
@@ -409,8 +394,7 @@ mod tests {
         assert_eq!(trapper.hits(), 1);
     }
 
-    /// A nested pipeline's collector answers to the outer stage's scope, so a
-    /// member of it hears the outermost owner's one SIGTERM.
+    /// Nested members receive SIGTERM from the outer owner without duplicates.
     #[test]
     fn a_nested_pipelines_member_hears_the_outer_owner_once() {
         let trapper = Trapper::new();
@@ -422,11 +406,8 @@ mod tests {
         assert_eq!(trapper.hits(), 1);
     }
 
-    /// Ctrl-C lands while the pipeline launches, then a later
-    /// stage fails to.  The rollback and join strike the key on the run's node
-    /// and tear the started stage down.  The stage traps the key and the grace
-    /// signal, so the kill waits out the grace and cannot race the anchor's
-    /// report of the key.
+    /// Rollback applies Ctrl-C received during launch. The stage traps both
+    /// signals so the grace wait lets the anchor report Ctrl-C before the kill.
     #[test]
     fn a_key_heard_while_a_launch_failed_is_struck() {
         crate::test_helper::subprocess::isolated(
@@ -469,7 +450,7 @@ mod tests {
                 );
                 collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
                 let pid = trapper.pid();
-                // As the tty delivers a key: to the whole group, the anchor included.
+                // Model terminal delivery to the whole process group.
                 group
                     .owned()
                     .expect("owning group")

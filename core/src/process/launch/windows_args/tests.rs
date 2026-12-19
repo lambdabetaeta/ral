@@ -7,9 +7,7 @@ fn decode(wide: &[u16]) -> String {
     String::from_utf16(body).expect("well-formed UTF-16")
 }
 
-/// A surrogate pair against the arg boundary and against an escaped
-/// embedded quote — the two places careless `u16`-unit walking in the
-/// backslash-doubling would split one.
+/// Preserve surrogate pairs at argument boundaries and beside escaped quotes.
 #[test]
 fn non_bmp_survives_adjacent_to_escaped_quote() {
     let q = '"';

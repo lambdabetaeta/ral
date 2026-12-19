@@ -1,10 +1,7 @@
 //! Environment variables in a ral session, and the environment an external
 //! command is launched with.
 //!
-//! A shell does not modify its process's environment. Variables set by
-//! `within [env: …]`, the rc file or an embedding host are kept in an
-//! [`EnvVars`] instead. A lookup ([`EnvVars::get_or_host`]) checks it first,
-//! then the process environment, read through [`crate::host`].
+//! [`EnvVars::get_or_host`] checks the session overlay, then the host environment.
 //!
 //! `PWD` and `OLDPWD` are [`Reserved`]. ral keeps its working directory in
 //! the shell, since `cd` never calls `chdir`, and keeps no previous directory.
@@ -198,9 +195,7 @@ impl EnvVars {
     }
 }
 
-/// A child's cwd and its edits to the inherited environment. The cwd is
-/// carried here so that it and `PWD` come from one place. `set` and `unset`
-/// are disjoint. Everything but the host's loader variables is borrowed.
+/// The child's cwd (also `PWD`) and its disjoint `set` and `unset` lists.
 #[derive(Debug)]
 pub(crate) struct ChildEnv<'a> {
     cwd: &'a Path,
@@ -407,8 +402,7 @@ impl From<Reserved> for crate::fact::ReservedVar {
     }
 }
 
-/// A map of names to values, a later duplicate replacing an earlier; a
-/// [`Reserved`] name is refused, at its key.
+/// Decoding rejects repeated keys and reserved names.
 impl Datum for EnvVars {
     fn encode(self) -> FOValue {
         self.0.into_iter().collect::<BTreeMap<_, _>>().encode()
@@ -416,8 +410,7 @@ impl Datum for EnvVars {
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         let map = BTreeMap::<String, String>::decode(v)?;
-        if let Some((name, reserved)) = (map.keys()).find_map(|key| Some((key, Reserved::of(key)?)))
-        {
+        if let Some((name, reserved)) = map.keys().find_map(|key| Some((key, Reserved::of(key)?))) {
             return Err(DecodeFailure::new(DecodeCause::ReservedEnvironment {
                 name: name.clone(),
                 reserved: reserved.into(),
@@ -435,35 +428,38 @@ mod datum_tests {
 
     fn entries(pairs: &[(&str, &str)]) -> FOValue {
         FOValue::Map {
-            entries: (pairs.iter())
-                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned().encode()))
+            entries: pairs
+                .iter()
+                .map(|&(k, v)| (k.to_owned(), v.to_owned().encode()))
                 .collect(),
         }
     }
 
     #[test]
-    fn env_decodes_after_map_replacement_and_round_trips() {
-        let env =
-            <EnvVars as Datum>::decode(&entries(&[("A", "first"), ("A", "last"), ("EMPTY", "")]))
-                .unwrap();
-        assert_eq!(env.get("A").map(String::as_str), Some("last"));
+    fn env_rejects_duplicate_keys() {
         assert_eq!(
-            <EnvVars as Datum>::decode(&env.clone().encode()).unwrap(),
-            env
+            EnvVars::decode(&entries(&[("A", "first"), ("A", "last")])),
+            Err(DecodeFailure::new(DecodeCause::DuplicateField("A".into())))
         );
+    }
+
+    #[test]
+    fn env_datum_round_trips() {
+        let env = EnvVars::from_pairs([("A", "value"), ("EMPTY", "")]).unwrap();
+        assert_eq!(EnvVars::decode(&env.clone().encode()), Ok(env));
     }
 
     #[test]
     fn a_reserved_name_is_refused_at_its_key() {
         for key in ["PWD", "OLDPWD"] {
-            let error = <EnvVars as Datum>::decode(&entries(&[(key, "x")])).unwrap_err();
+            let error = EnvVars::decode(&entries(&[(key, "x")])).unwrap_err();
             assert_eq!(error.path, vec![crate::fact::Projection::Field(key.into())]);
             assert!(
                 matches!(*error.cause, DecodeCause::ReservedEnvironment { name, .. } if name == key)
             );
         }
         assert_eq!(
-            <EnvVars as Datum>::decode(&entries(&[("pwd", "x")])).is_err(),
+            EnvVars::decode(&entries(&[("pwd", "x")])).is_err(),
             cfg!(windows)
         );
     }

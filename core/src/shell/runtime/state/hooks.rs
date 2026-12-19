@@ -1,13 +1,5 @@
-//! The hook table: a session-lived namespace of named run roots the host
-//! (rc file, plugin loader) registers and the engine dispatches at lifecycle
-//! moments — prompt render, startup, plugin events, keybindings.
-//!
-//! A hook is a function the host already holds — a compiled block or lambda,
-//! or a builtin; running one is a `Program::Hook` dispatch through
-//! [`Shell::run`],
-//! which looks it up here and applies it. The table is a namespace apart from
-//! the lexical scope and the handler stack: a hook is never resolved by
-//! `$name` and never consulted at command position.
+//! Session hooks registered by the host and dispatched through `Program::Hook`.
+//! Lexical and command lookup do not consult this table.
 
 use crate::fact::{
     HookName, HookRegistrationFailure, HookSignature, Reason, StateFailure, ValueShape,
@@ -55,9 +47,9 @@ impl From<HookSig> for HookSignature {
 
 /// The host-stated policy for a hook's runs.
 ///
-/// [`Shell::run`] applies it over the dispatching request: `terminal` replaces
-/// the requested authority, `io` can only tighten it to capture, and `aside`
-/// runs it on [`Shell::join_session`], so nothing it does flows back.
+/// [`Shell::run`] replaces requested terminal access, applies capture if
+/// requested by the policy, and runs `aside` hooks in [`Shell::join_session`]
+/// without committing their shell state to the parent.
 #[derive(Debug, Clone)]
 pub struct DefaultPolicy {
     pub terminal: RequestedTerminalAccess,
@@ -108,9 +100,8 @@ pub struct Hook {
 }
 
 impl Hook {
-    /// The registration gate: `value` must be a block or a native, and a
-    /// native must take `sig`'s arity. The registering host supplies
-    /// a block of the slot's type; nothing here checks it.
+    /// Validate that `value` is a block or a native of the required arity.
+    /// The registering host is responsible for the block's type.
     ///
     /// # Errors
     /// [`RegisterError::NotFunction`] if it is neither,
@@ -260,15 +251,12 @@ impl Shell {
         self.hook(name).is_some()
     }
 
-    /// The hook registered under `name`, for a host applying it directly
-    /// inside an existing command frame rather than through hook dispatch.
+    /// The registered hook, for direct application inside a host command frame.
     pub fn hook(&self, name: &HookName) -> Option<&Hook> {
         self.session.hooks.as_ref()?.get(name)
     }
 
-    /// Remove one hook by name, reporting whether it was there — the inverse of
-    /// [`Self::register_hook`] for a spent one-shot entry point, such as the
-    /// boot hook.
+    /// Remove the hook named `name`, returning whether it was present.
     pub fn unregister_hook(&mut self, name: &HookName) -> bool {
         let table = self.session.hooks.as_mut();
         table.is_some_and(|t| t.remove(name).is_some())
@@ -300,7 +288,7 @@ mod tests {
         assert!(shell.has_hook(&prompt()));
     }
 
-    /// An aside shares no session, so none of the session verbs apply.
+    /// An aside shares session cancellation but has no hook table.
     #[test]
     fn a_child_shell_has_no_session_to_keep_hooks() {
         let parent = crate::test_helper::core_shell();

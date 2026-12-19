@@ -1,9 +1,4 @@
-//! The one vocabulary exarch's enquiries speak: every class, tag and field a
-//! harness builtin sends and [`super::agent::enquiry`] answers, and the answers
-//! owed back.
-//!
-//! The builtin builds a [`Request`] and the enquiries decodes one, so an
-//! ill-shaped request is refused in the same words at either end.
+//! Request codecs and answer validation for the exarch harness.
 
 use crate::card::{Card, encode_card, value_to_card};
 use crate::failure::{CardFailure, DecodeRefusal, NoteFailure};
@@ -13,7 +8,8 @@ use crate::schedule::{Asked, CronSchedule, ScheduleInfo, fmt_duration, parse_dur
 use ral_core::SpawnGrant;
 use ral_core::data::FOValue;
 use ral_core::data::datum::{
-    self, Datum, bare, carried, exact_keys, field, tag, tagged, unknown_tag, untag,
+    self, Datum, UnsignedInt, bare, carried, exact_keys, field, record_map, tag, tagged,
+    unknown_tag, untag,
 };
 use ral_core::fact::{
     DecodeCause, DecodeFailure, Expected, Found, RegexCause, RegexFailure, ValueShape,
@@ -26,7 +22,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 use strum::{IntoStaticStr, VariantArray};
 
-/// One enquiry, as it crosses from a harness builtin to the enquiries.
 pub(crate) enum Request {
     Agents(Agents),
     Schedules(Schedules),
@@ -35,80 +30,27 @@ pub(crate) enum Request {
     Transcript(Transcript),
 }
 
-/// The tags beneath one enquiry class, which the model calls `exarch-<class>`.
-pub(crate) trait Family: Sized {
+/// The argument codec for `exarch-<class>`.
+pub(crate) trait Family: Datum {
     const CLASS: &'static str;
-    /// The tags a model may write, as a refusal offers them.
-    const TAGS: &'static [&'static str];
     fn request(self) -> Request;
-    fn encode(self) -> FOValue;
-    /// `None` for a tag the family does not know.
-    fn decode(label: &str, payload: Option<&FOValue>) -> Option<Result<Self, DecodeFailure>>;
 }
 
-/// A model's argument to `exarch-<class>`, read as the request it makes.
-///
-/// # Errors
-/// The typed refusal at its argument path.
-pub(crate) fn family<F: Family>(word: &FOValue) -> Result<F, DecodeFailure> {
-    read_tag::<F, F>(word, F::decode)
-}
-
-fn read_tag<F: Family, T>(
-    word: &FOValue,
-    decode: impl FnOnce(&str, Option<&FOValue>) -> Option<Result<T, DecodeFailure>>,
-) -> Result<T, DecodeFailure> {
-    let (label, payload) = tagged(word, F::TAGS)?;
-    decode(label, payload).ok_or_else(|| unknown_tag(label, F::TAGS))?
-}
-
-fn class<F: Family>(family: F) -> FOValue {
-    tag(F::CLASS, Some(family.encode()))
-}
-
-impl Datum for Request {
-    fn encode(self) -> FOValue {
-        match self {
-            Self::Agents(f) => class(f),
-            Self::Schedules(f) => class(f),
-            Self::Pins(f) => class(f),
-            Self::Context(f) => class(f),
-            Self::Transcript(f) => class(f),
-        }
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        const CLASSES: &[&str] = &[
-            Agents::CLASS,
-            Schedules::CLASS,
-            Pins::CLASS,
-            Context::CLASS,
-            Transcript::CLASS,
-        ];
-        let (label, word) = tagged(v, CLASSES)?;
-        let decode = |word| match label {
-            Agents::CLASS => family(word).map(Self::Agents),
-            Schedules::CLASS => family(word).map(Self::Schedules),
-            Pins::CLASS => family(word).map(Self::Pins),
-            Context::CLASS => family(word).map(Self::Context),
-            Transcript::CLASS => family(word).map(Self::Transcript),
-            _ => Err(unknown_tag(label, CLASSES)),
-        };
-        if !CLASSES.contains(&label) {
-            return Err(unknown_tag(label, CLASSES));
-        }
-        decode(carried(label, word)?).map_err(|why| why.payload(label))
-    }
-}
+variant!(Request {
+    Agents(Agents): Agents::CLASS,
+    Schedules(Schedules): Schedules::CLASS,
+    Pins(Pins): Pins::CLASS,
+    Context(Context): Context::CLASS,
+    Transcript(Transcript): Transcript::CLASS,
+});
 
 impl Request {
-    /// How the answer this request is owed is checked, named before the
-    /// request crosses.
+    /// Answer validator for this request.
     pub(crate) fn owed(&self) -> fn(&FOValue) -> Result<(), DecodeFailure> {
         match self {
             Self::Agents(Agents::List) => is::<Vec<AgentInfo>>,
             Self::Agents(Agents::Read(_)) => is::<Deposit>,
-            Self::Pins(Pins::Set(_) | Pins::Clear(_)) => unit,
+            Self::Pins(Pins::Set(_) | Pins::Clear(_)) => is::<()>,
             Self::Agents(_) => is::<Summary>,
             Self::Schedules(_) => is::<Vec<ScheduleInfo>>,
             Self::Pins(Pins::Read(_)) => is::<Option<Card>>,
@@ -125,10 +67,6 @@ fn is<T: Datum>(v: &FOValue) -> Result<(), DecodeFailure> {
     T::decode(v).map(drop)
 }
 
-fn unit(v: &FOValue) -> Result<(), DecodeFailure> {
-    <()>::decode(v)
-}
-
 // ── `exarch-agents` ──────────────────────────────────────────────────────
 
 pub(crate) enum Agents {
@@ -141,44 +79,27 @@ pub(crate) enum Agents {
     Read(String),
 }
 
+const START: &str = "start";
+
+variant!(Agents {
+    List: "list",
+    Start(Start): START,
+    Message(Message): "message",
+    Stop(String): "stop",
+    Dismiss(String): "dismiss",
+    Reply(FOValue): "reply",
+    Read(String): "read",
+});
+
 impl Family for Agents {
     const CLASS: &'static str = "agents";
-    const TAGS: &'static [&'static str] = &[
-        "list", "start", "message", "stop", "dismiss", "reply", "read",
-    ];
 
     fn request(self) -> Request {
         Request::Agents(self)
     }
-
-    fn encode(self) -> FOValue {
-        match self {
-            Self::List => tag("list", None),
-            Self::Start(start) => tag("start", Some(start.encode())),
-            Self::Message(message) => tag("message", Some(message.encode())),
-            Self::Stop(name) => tag("stop", Some(name.encode())),
-            Self::Dismiss(name) => tag("dismiss", Some(name.encode())),
-            Self::Reply(value) => tag("reply", Some(value)),
-            Self::Read(name) => tag("read", Some(name.encode())),
-        }
-    }
-
-    fn decode(label: &str, payload: Option<&FOValue>) -> Option<Result<Self, DecodeFailure>> {
-        Some(match label {
-            "list" => bare(label, payload).map(|()| Self::List),
-            "start" => datum::payload(label, payload).map(Self::Start),
-            "message" => datum::payload(label, payload).map(Self::Message),
-            "stop" => datum::payload(label, payload).map(Self::Stop),
-            "dismiss" => datum::payload(label, payload).map(Self::Dismiss),
-            "reply" => Ok(Self::Reply(payload.cloned().unwrap_or(FOValue::Unit))),
-            "read" => datum::payload(label, payload).map(Self::Read),
-            _ => return None,
-        })
-    }
 }
 
-/// A model's own `exarch-agents` argument: a whole request, or a spawn's
-/// spec alone, since its builtin marshals the parent.
+/// A model's `exarch-agents` argument. The builtin marshals the parent for `start`.
 pub(crate) enum Word {
     Ask(Agents),
     Spawn(Launch),
@@ -186,12 +107,12 @@ pub(crate) enum Word {
 
 impl Word {
     /// # Errors
-    /// The same typed refusal the enquiries would return.
+    /// The invalid field or payload, with its path.
     pub(crate) fn decode(word: &FOValue) -> Result<Self, DecodeFailure> {
-        read_tag::<Agents, _>(word, |label, payload| match label {
-            "start" => Some(datum::payload(label, payload).map(Self::Spawn)),
-            label => <Agents as Family>::decode(label, payload).map(|ask| ask.map(Self::Ask)),
-        })
+        match untag(word) {
+            Some((START, payload)) => datum::payload(START, payload).map(Self::Spawn),
+            _ => Agents::decode(word).map(Self::Ask),
+        }
     }
 }
 
@@ -254,12 +175,8 @@ record!(Spec {
     model: "model",
 });
 
-/// The tab-bar contract every agent name must meet.
-///
-/// Non-empty, at most 24 characters, ASCII alphanumeric plus `-`/`_`, since the
-/// tab bar lays a name out as a single token.  Stated here because this is where
-/// a name becomes identity — `Fleet::claim` refuses whatever this refuses,
-/// so no path can mint an agent around it, however a name reached it.
+/// Check that a name fits in a single tab-bar token: 1–24 ASCII letters,
+/// digits, hyphens or underscores.
 ///
 /// # Errors
 /// The name that violates the tab-bar contract.
@@ -275,8 +192,7 @@ pub fn check_name(name: &str) -> Result<(), String> {
     Err(name.into())
 }
 
-/// An agent's name, admitted by [`check_name`]; `Fleet::claim`
-/// is what makes that unskippable.
+/// An agent name validated by [`check_name`].
 pub(crate) struct Name(pub(crate) String);
 
 impl Datum for Name {
@@ -298,17 +214,14 @@ variant!(Memory {
     Mnemon: "mnemon",
 });
 
-/// The one layer a child's stack gains. `` `restrict ``'s grant is read here
-/// and frozen in the child, against its own anchor; every form only ever
-/// narrows.
+/// A spawn grant with host profile names spelled as bare tags.
 pub(crate) struct Grant(pub(crate) SpawnGrant);
 
 impl Datum for Grant {
     fn encode(self) -> FOValue {
         match self.0 {
-            SpawnGrant::Inherit => tag("inherit", None),
             SpawnGrant::Profile(profile) => tag(&profile, None),
-            SpawnGrant::Restrict(grant) => tag("restrict", Some(grant.encode())),
+            grant => grant.encode(),
         }
     }
 
@@ -319,8 +232,7 @@ impl Datum for Grant {
             .collect();
         let (label, payload) = tagged(v, &tags)?;
         match label {
-            "inherit" => bare(label, payload).map(|()| Self(SpawnGrant::Inherit)),
-            "restrict" => datum::payload(label, payload).map(|g| Self(SpawnGrant::Restrict(g))),
+            "inherit" | "restrict" => SpawnGrant::decode(v).map(Self),
             profile if crate::policy::spawn_profiles().any(|b| b == profile) => {
                 bare(label, payload).map(|()| Self(SpawnGrant::Profile(profile.into())))
             }
@@ -330,7 +242,6 @@ impl Datum for Grant {
 }
 
 /// A child's model: the spawner's own, or a role the human bound at launch.
-/// ral has no optional field, so the absence of a choice is data.
 pub(crate) enum Selection {
     Inherit,
     Role(String),
@@ -385,20 +296,30 @@ record!(Deposit {
     reply: "reply",
 });
 
-/// What every tag but `` `list `` and `` `read `` answers: the world after the
-/// transition, at O(1) to read rather than O(fleet) to carry.
+/// Agent counts after an enquiry other than `list` or `read`.
 pub struct Summary {
-    /// Other live agents in `reader`'s tree — company, not bookkeeping.  Zero
-    /// is the honest "you are alone here".
+    /// Other live agents in the caller's tree.
     pub live: usize,
     /// Direct children holding a reply; reading does not consume it.
     pub replied: usize,
 }
 
-record!(Summary {
-    live: "live",
-    replied: "replied",
-});
+impl Datum for Summary {
+    fn encode(self) -> FOValue {
+        record_map(vec![
+            ("live".into(), UnsignedInt(self.live).encode()),
+            ("replied".into(), UnsignedInt(self.replied).encode()),
+        ])
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(v, &["live", "replied"])?;
+        Ok(Self {
+            live: field::<UnsignedInt<_>>(v, "live")?.0,
+            replied: field::<UnsignedInt<_>>(v, "replied")?.0,
+        })
+    }
+}
 
 /// One live agent, for the `exarch-agents` listing.
 pub struct AgentInfo {
@@ -418,8 +339,11 @@ impl Datum for AgentInfo {
                 ("name".into(), self.name.encode()),
                 ("spawner".into(), self.spawner.encode()),
                 ("state".into(), self.state.encode()),
-                ("idle-s".into(), self.idle.as_secs().encode()),
-                ("elapsed-s".into(), self.elapsed.as_secs().encode()),
+                ("idle-s".into(), UnsignedInt(self.idle.as_secs()).encode()),
+                (
+                    "elapsed-s".into(),
+                    UnsignedInt(self.elapsed.as_secs()).encode(),
+                ),
                 (
                     "log-dir".into(),
                     ral_core::path::shown(&self.log_dir).encode(),
@@ -438,15 +362,14 @@ impl Datum for AgentInfo {
             name: field(v, "name")?,
             spawner: field(v, "spawner")?,
             state: field(v, "state")?,
-            idle: Duration::from_secs(field(v, "idle-s")?),
-            elapsed: Duration::from_secs(field(v, "elapsed-s")?),
+            idle: Duration::from_secs(field::<UnsignedInt<_>>(v, "idle-s")?.0),
+            elapsed: Duration::from_secs(field::<UnsignedInt<_>>(v, "elapsed-s")?.0),
             log_dir: field::<String>(v, "log-dir")?.into(),
         })
     }
 }
 
-/// Who started a listed agent — the edge that keeps a flat fleet listing a
-/// tree. The human has no agent name to give.
+/// Who started a listed agent.
 pub enum Spawner {
     Human,
     Agent(String),
@@ -457,9 +380,7 @@ variant!(Spawner {
     Agent(String): "agent",
 });
 
-/// What a listed agent is doing, as a roster row states it.  Derived at
-/// `listing` time from an agent's rest and deposit and from its own children;
-/// nothing stores it.
+/// Roster state derived from an agent's rest, deposit and children.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
 pub enum RosterState {
@@ -483,29 +404,13 @@ pub(crate) enum Schedules {
     Remove(String),
 }
 
+variant!(Schedules { List: "list", Add(Add): "add", Remove(String): "remove" });
+
 impl Family for Schedules {
     const CLASS: &'static str = "schedules";
-    const TAGS: &'static [&'static str] = &["list", "add", "remove"];
 
     fn request(self) -> Request {
         Request::Schedules(self)
-    }
-
-    fn encode(self) -> FOValue {
-        match self {
-            Self::List => tag("list", None),
-            Self::Add(add) => tag("add", Some(add.encode())),
-            Self::Remove(label) => tag("remove", Some(label.encode())),
-        }
-    }
-
-    fn decode(label: &str, payload: Option<&FOValue>) -> Option<Result<Self, DecodeFailure>> {
-        Some(match label {
-            "list" => bare(label, payload).map(|()| Self::List),
-            "add" => datum::payload(label, payload).map(Self::Add),
-            "remove" => datum::payload(label, payload).map(Self::Remove),
-            _ => return None,
-        })
     }
 }
 
@@ -521,8 +426,6 @@ record!(Add {
     prompt: "prompt",
 });
 
-/// Parsed on arrival at either end, so a malformed expression carries its
-/// parser's typed cause home.
 impl Datum for Asked {
     fn encode(self) -> FOValue {
         match self {
@@ -555,12 +458,37 @@ impl Datum for Asked {
     }
 }
 
-record!(typed ScheduleInfo {
-    label: "label",
-    trigger: "trigger",
-    next_s: "next-s",
-    fires: "fires",
-});
+impl Typed for ScheduleInfo {
+    fn ty() -> Ty {
+        memoized_ty!(closed_record(&[
+            ("label", Ty::string()),
+            ("trigger", Ty::string()),
+            ("next-s", Ty::int()),
+            ("fires", Ty::int()),
+        ]))
+    }
+}
+
+impl Datum for ScheduleInfo {
+    fn encode(self) -> FOValue {
+        record_map(vec![
+            ("label".into(), self.label.encode()),
+            ("trigger".into(), self.trigger.encode()),
+            ("next-s".into(), UnsignedInt(self.next_s).encode()),
+            ("fires".into(), UnsignedInt(self.fires).encode()),
+        ])
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(v, &["label", "trigger", "next-s", "fires"])?;
+        Ok(Self {
+            label: field(v, "label")?,
+            trigger: field(v, "trigger")?,
+            next_s: field::<UnsignedInt<_>>(v, "next-s")?.0,
+            fires: field::<UnsignedInt<_>>(v, "fires")?.0,
+        })
+    }
+}
 
 // ── `exarch-pins` ────────────────────────────────────────────────────────
 
@@ -571,31 +499,13 @@ pub(crate) enum Pins {
     List,
 }
 
+variant!(Pins { Set(Pin): "set", Clear(String): "clear", Read(String): "read", List: "list" });
+
 impl Family for Pins {
     const CLASS: &'static str = "pins";
-    const TAGS: &'static [&'static str] = &["set", "clear", "read", "list"];
 
     fn request(self) -> Request {
         Request::Pins(self)
-    }
-
-    fn encode(self) -> FOValue {
-        match self {
-            Self::Set(pin) => tag("set", Some(pin.encode())),
-            Self::Clear(key) => tag("clear", Some(key.encode())),
-            Self::Read(key) => tag("read", Some(key.encode())),
-            Self::List => tag("list", None),
-        }
-    }
-
-    fn decode(label: &str, payload: Option<&FOValue>) -> Option<Result<Self, DecodeFailure>> {
-        Some(match label {
-            "set" => datum::payload(label, payload).map(Self::Set),
-            "clear" => datum::payload(label, payload).map(Self::Clear),
-            "read" => datum::payload(label, payload).map(Self::Read),
-            "list" => bare(label, payload).map(|()| Self::List),
-            _ => return None,
-        })
     }
 }
 
@@ -636,32 +546,17 @@ pub(crate) enum Context {
     Evict(Evict),
 }
 
+variant!(Context { Survey: "survey", Evict(Evict): "evict" });
+
 impl Family for Context {
     const CLASS: &'static str = "context";
-    const TAGS: &'static [&'static str] = &["survey", "evict"];
 
     fn request(self) -> Request {
         Request::Context(self)
     }
-
-    fn encode(self) -> FOValue {
-        match self {
-            Self::Survey => tag("survey", None),
-            Self::Evict(evict) => tag("evict", Some(evict.encode())),
-        }
-    }
-
-    fn decode(label: &str, payload: Option<&FOValue>) -> Option<Result<Self, DecodeFailure>> {
-        Some(match label {
-            "survey" => bare(label, payload).map(|()| Self::Survey),
-            "evict" => datum::payload(label, payload).map(Self::Evict),
-            _ => return None,
-        })
-    }
 }
 
-/// The run `[from, to]` that leaves, both ends inclusive, and the note its
-/// eviction keeps in its place. An inverted run is refused here, once.
+/// An inclusive span and the note retained in its place.
 pub(crate) struct Evict {
     pub(crate) span: Span,
     pub(crate) note: Note,
@@ -670,8 +565,8 @@ pub(crate) struct Evict {
 impl Typed for Evict {
     fn ty() -> Ty {
         memoized_ty!(closed_record(&[
-            ("from", u64::ty()),
-            ("to", u64::ty()),
+            ("from", Ty::int()),
+            ("to", Ty::int()),
             ("note", Note::ty())
         ]))
     }
@@ -681,9 +576,9 @@ impl Datum for Evict {
     fn encode(self) -> FOValue {
         FOValue::Map {
             entries: vec![
-                ("from".into(), self.span.from().encode()),
+                ("from".into(), UnsignedInt(self.span.from()).encode()),
                 ("note".into(), self.note.encode()),
-                ("to".into(), self.span.to().encode()),
+                ("to".into(), UnsignedInt(self.span.to()).encode()),
             ]
             .into(),
         }
@@ -692,15 +587,13 @@ impl Datum for Evict {
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         exact_keys(v, &["from", "to", "note"])?;
         Ok(Self {
-            span: Span::new(field(v, "from")?, field(v, "to")?)
-                .map_err(|e| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::TurnSpan(e))))?,
+            span: span_fields(v)?,
             note: field(v, "note")?,
         })
     }
 }
 
-/// An eviction's note: one short line, since the eviction keeps it in place
-/// of the run for the rest of the session.
+/// A nonempty single-line eviction note, at most 240 bytes.
 pub(crate) struct Note(pub(crate) String);
 
 impl Note {
@@ -741,11 +634,10 @@ impl Datum for Note {
     }
 }
 
-/// The context as `` `survey `` rows it: one row per item in it, then what
-/// the whole of it weighs.
+/// Survey rows and their total serialized size.
 pub(crate) struct Survey {
     pub(crate) rows: Vec<Row>,
-    pub(crate) total_bytes: usize,
+    pub(crate) total_bytes: UnsignedInt<usize>,
 }
 
 record!(typed Survey {
@@ -755,12 +647,12 @@ record!(typed Survey {
 
 /// One item, turn or eviction, by its span.
 pub(crate) struct Row {
-    pub(crate) from: u64,
-    pub(crate) to: u64,
+    pub(crate) from: UnsignedInt<u64>,
+    pub(crate) to: UnsignedInt<u64>,
     pub(crate) role: String,
     pub(crate) kind: String,
     pub(crate) label: String,
-    pub(crate) bytes: usize,
+    pub(crate) bytes: UnsignedInt<usize>,
 }
 
 record!(typed Row {
@@ -776,7 +668,7 @@ impl From<ContextSurvey> for Survey {
     fn from(survey: ContextSurvey) -> Self {
         Self {
             rows: survey.rows.iter().map(Row::from).collect(),
-            total_bytes: survey.total_bytes,
+            total_bytes: UnsignedInt(survey.total_bytes),
         }
     }
 }
@@ -784,12 +676,12 @@ impl From<ContextSurvey> for Survey {
 impl From<&SpanRow> for Row {
     fn from(row: &SpanRow) -> Self {
         Self {
-            from: row.span.from(),
-            to: row.span.to(),
+            from: UnsignedInt(row.span.from()),
+            to: UnsignedInt(row.span.to()),
             role: row.role.as_str().into(),
             kind: row.kind.as_str().into(),
             label: row.label.clone(),
-            bytes: row.bytes,
+            bytes: UnsignedInt(row.bytes),
         }
     }
 }
@@ -802,29 +694,13 @@ pub(crate) enum Transcript {
     Grep(Grep),
 }
 
+variant!(Transcript { Index: "index", Read(Reading): "read", Grep(Grep): "grep" });
+
 impl Family for Transcript {
     const CLASS: &'static str = "transcript";
-    const TAGS: &'static [&'static str] = &["index", "read", "grep"];
 
     fn request(self) -> Request {
         Request::Transcript(self)
-    }
-
-    fn encode(self) -> FOValue {
-        match self {
-            Self::Index => tag("index", None),
-            Self::Read(read) => tag("read", Some(read.encode())),
-            Self::Grep(grep) => tag("grep", Some(grep.encode())),
-        }
-    }
-
-    fn decode(label: &str, payload: Option<&FOValue>) -> Option<Result<Self, DecodeFailure>> {
-        Some(match label {
-            "index" => bare(label, payload).map(|()| Self::Index),
-            "read" => datum::payload(label, payload).map(Self::Read),
-            "grep" => datum::payload(label, payload).map(Self::Grep),
-            _ => return None,
-        })
     }
 }
 
@@ -832,7 +708,37 @@ pub(crate) struct Reading {
     pub(crate) turns: Vec<u64>,
 }
 
-record!(typed Reading { turns: "turns" });
+impl Typed for Reading {
+    fn ty() -> Ty {
+        memoized_ty!(closed_record(&[("turns", Ty::list(Ty::int()))]))
+    }
+}
+
+impl Datum for Reading {
+    fn encode(self) -> FOValue {
+        record_map(vec![("turns".into(), encode_turn_ids(self.turns))])
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(v, &["turns"])?;
+        Ok(Self {
+            turns: turn_ids(field(v, "turns")?),
+        })
+    }
+}
+
+fn encode_turn_ids(turns: Vec<u64>) -> FOValue {
+    FOValue::List {
+        items: turns
+            .into_iter()
+            .map(|id| UnsignedInt(id).encode())
+            .collect(),
+    }
+}
+
+fn turn_ids(turns: Vec<UnsignedInt<u64>>) -> Vec<u64> {
+    turns.into_iter().map(|id| id.0).collect()
+}
 
 /// Which turns a `` `grep `` covers.
 pub(crate) enum Turns {
@@ -840,10 +746,33 @@ pub(crate) enum Turns {
     Only(Vec<u64>),
 }
 
-variant!(typed Turns {
-    All: "all",
-    Only(Vec<u64>): "only",
-});
+impl Typed for Turns {
+    fn ty() -> Ty {
+        memoized_ty!(ral_core::ty::closed_variant(&[
+            ("all", Ty::unit()),
+            ("only", Ty::list(Ty::int())),
+        ]))
+    }
+}
+
+impl Datum for Turns {
+    fn encode(self) -> FOValue {
+        match self {
+            Self::All => tag("all", None),
+            Self::Only(turns) => tag("only", Some(encode_turn_ids(turns))),
+        }
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        const TAGS: &[&str] = &["all", "only"];
+        let (label, payload) = tagged(v, TAGS)?;
+        match label {
+            "all" => bare(label, payload).map(|()| Self::All),
+            "only" => datum::payload(label, payload).map(|turns| Self::Only(turn_ids(turns))),
+            _ => Err(unknown_tag(label, TAGS)),
+        }
+    }
+}
 
 impl Turns {
     pub(crate) fn only(&self) -> Option<&[u64]> {
@@ -891,12 +820,12 @@ impl Datum for Grep {
 
 /// One row of `` `index ``: a survey's row, and where the item is.
 pub(crate) struct Indexed {
-    pub(crate) from: u64,
-    pub(crate) to: u64,
+    pub(crate) from: UnsignedInt<u64>,
+    pub(crate) to: UnsignedInt<u64>,
     pub(crate) role: String,
     pub(crate) kind: String,
     pub(crate) label: String,
-    pub(crate) bytes: usize,
+    pub(crate) bytes: UnsignedInt<usize>,
     pub(crate) location: Location,
 }
 
@@ -937,8 +866,8 @@ impl Datum for Span {
     fn encode(self) -> FOValue {
         FOValue::Map {
             entries: vec![
-                ("from".into(), self.from().encode()),
-                ("to".into(), self.to().encode()),
+                ("from".into(), UnsignedInt(self.from()).encode()),
+                ("to".into(), UnsignedInt(self.to()).encode()),
             ]
             .into(),
         }
@@ -946,9 +875,16 @@ impl Datum for Span {
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         exact_keys(v, &["from", "to"])?;
-        Self::new(field(v, "from")?, field(v, "to")?)
-            .map_err(|e| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::TurnSpan(e))))
+        span_fields(v)
     }
+}
+
+fn span_fields(v: &FOValue) -> Result<Span, DecodeFailure> {
+    Span::new(
+        field::<UnsignedInt<_>>(v, "from")?.0,
+        field::<UnsignedInt<_>>(v, "to")?.0,
+    )
+    .map_err(|e| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::TurnSpan(e))))
 }
 
 /// `` `resident ``, `` `evicted [from: Int, to: Int] `` naming the smallest
@@ -976,7 +912,7 @@ impl Datum for Location {
 /// `` `grep ``'s hits, and how many there were in all.
 pub(crate) struct Hits {
     pub(crate) hits: Vec<Hit>,
-    pub(crate) total: usize,
+    pub(crate) total: UnsignedInt<usize>,
 }
 
 record!(Hits {
@@ -986,11 +922,11 @@ record!(Hits {
 
 /// One matching line, naming the item it lies in by `(from, to, kind)`.
 pub(crate) struct Hit {
-    pub(crate) from: u64,
-    pub(crate) to: u64,
+    pub(crate) from: UnsignedInt<u64>,
+    pub(crate) to: UnsignedInt<u64>,
     pub(crate) kind: String,
     pub(crate) role: String,
-    pub(crate) line: usize,
+    pub(crate) line: UnsignedInt<usize>,
     pub(crate) text: String,
 }
 
@@ -1010,22 +946,22 @@ impl From<crate::record::GrepAnswer> for Hits {
                 .hits
                 .into_iter()
                 .map(|hit| Hit {
-                    from: hit.span.from(),
-                    to: hit.span.to(),
+                    from: UnsignedInt(hit.span.from()),
+                    to: UnsignedInt(hit.span.to()),
                     kind: hit.kind.as_str().into(),
                     role: crate::record::role_label(&hit.role).into(),
-                    line: hit.line,
+                    line: UnsignedInt(hit.line),
                     text: hit.text,
                 })
                 .collect(),
-            total: answer.total,
+            total: UnsignedInt(answer.total),
         }
     }
 }
 
 /// One turn a `` `read `` named, its messages narrowed to variant parts.
 pub(crate) struct Material {
-    pub(crate) turn: u64,
+    pub(crate) turn: UnsignedInt<u64>,
     pub(crate) role: String,
     pub(crate) messages: Vec<Said>,
 }
@@ -1049,7 +985,7 @@ record!(Said {
 impl From<crate::record::TranscriptTurn> for Material {
     fn from(read: crate::record::TranscriptTurn) -> Self {
         Self {
-            turn: read.turn,
+            turn: UnsignedInt(read.turn),
             role: read.role.as_str().into(),
             messages: read
                 .messages
@@ -1105,7 +1041,7 @@ impl Datum for TranscriptPart {
                 vec![
                     ("content-type", content_type.encode()),
                     ("name", name.encode()),
-                    ("bytes", bytes.encode()),
+                    ("bytes", UnsignedInt(bytes).encode()),
                 ],
             ),
             Self::Custom { provider, model } => (
@@ -1147,7 +1083,7 @@ impl Datum for TranscriptPart {
                 Ok(Self::Binary {
                     content_type: field(r, "content-type")?,
                     name: field(r, "name")?,
-                    bytes: field(r, "bytes")?,
+                    bytes: field::<UnsignedInt<_>>(r, "bytes")?.0,
                 })
             }
             "custom" => {
@@ -1169,8 +1105,6 @@ mod tests {
     use super::*;
     use ral_core::environ::EnvVars;
 
-    /// `encode` then `decode` is the identity, read back through `encode`
-    /// since a request holds types that compare no other way.
     fn round_trips(requests: impl IntoIterator<Item = Request>) {
         for request in requests {
             let wire = request.encode();
@@ -1238,7 +1172,7 @@ mod tests {
                 Word::decode(&word),
                 Ok(Word::Ask(Agents::Reply(FOValue::Unit)))
             ));
-            let reply = family::<Agents>(&word).unwrap_or_else(|why| panic!("{why}"));
+            let reply = Agents::decode(&word).unwrap_or_else(|why| panic!("{why}"));
             assert_eq!(reply.encode(), tag("reply", None));
         }
     }
@@ -1247,7 +1181,13 @@ mod tests {
     fn non_unit_agent_requests_still_require_their_payloads() {
         for label in ["start", "message", "stop", "dismiss", "read"] {
             for payload in [None, Some(FOValue::Unit)] {
-                assert!(family::<Agents>(&tag(label, payload)).is_err(), "{label}");
+                let Err(why) = Agents::decode(&tag(label, payload)) else {
+                    panic!("{label} requires a payload");
+                };
+                assert_eq!(
+                    why,
+                    DecodeFailure::new(DecodeCause::MissingPayload(label.into()))
+                );
             }
         }
     }
@@ -1307,8 +1247,6 @@ mod tests {
         ]);
     }
 
-    /// Each family's own answer passes the validator its request names, and
-    /// no record or scalar of the wrong shape does.
     #[test]
     fn every_request_owes_the_answer_of_its_own_shape() {
         let text = |t: &str| t.to_string();
@@ -1338,24 +1276,24 @@ mod tests {
             note: Note("n".into()),
         };
         let row = || Row {
-            from: 1,
-            to: 1,
+            from: UnsignedInt(1),
+            to: UnsignedInt(1),
             role: text("user"),
             kind: text("turn"),
             label: text("l"),
-            bytes: 2,
+            bytes: UnsignedInt(2),
         };
         let indexed = Indexed {
-            from: 1,
-            to: 1,
+            from: UnsignedInt(1),
+            to: UnsignedInt(1),
             role: text("user"),
             kind: text("turn"),
             label: text("l"),
-            bytes: 2,
+            bytes: UnsignedInt(2),
             location: Location::Resident,
         };
         let material = Material {
-            turn: 1,
+            turn: UnsignedInt(1),
             role: text("user"),
             messages: vec![Said {
                 role: Bare(text("user")),
@@ -1364,18 +1302,18 @@ mod tests {
         };
         let hits = Hits {
             hits: vec![Hit {
-                from: 1,
-                to: 1,
+                from: UnsignedInt(1),
+                to: UnsignedInt(1),
                 kind: text("turn"),
                 role: text("user"),
-                line: 1,
+                line: UnsignedInt(1),
                 text: text("x"),
             }],
-            total: 1,
+            total: UnsignedInt(1),
         };
         let survey = || Survey {
             rows: vec![row()],
-            total_bytes: 2,
+            total_bytes: UnsignedInt(2),
         };
         let table = [
             (Request::Agents(Agents::List), vec![agent].encode()),
@@ -1432,6 +1370,35 @@ mod tests {
     }
 
     #[test]
+    fn transcript_turns_and_binary_sizes_use_written_ints() {
+        let turns = vec![1_i64, 2].encode();
+        let reading = Reading { turns: vec![1, 2] }.encode();
+        let only = Turns::Only(vec![1, 2]).encode();
+        assert_eq!(reading.field("turns"), Some(&turns));
+        assert_eq!(only, tag("only", Some(turns)));
+        assert_eq!(Reading::decode(&reading).unwrap().turns, [1, 2]);
+        assert_eq!(
+            Turns::decode(&only).unwrap().only(),
+            Some([1_u64, 2].as_slice())
+        );
+
+        let part = TranscriptPart::Binary {
+            content_type: "image/png".into(),
+            name: "image".into(),
+            bytes: 23,
+        }
+        .encode();
+        let Some(("binary", Some(record))) = untag(&part) else {
+            panic!("expected binary transcript part");
+        };
+        assert_eq!(record.field("bytes"), Some(&23_i64.encode()));
+        assert!(matches!(
+            TranscriptPart::decode(&part),
+            Ok(TranscriptPart::Binary { bytes: 23, .. })
+        ));
+    }
+
+    #[test]
     fn every_transcript_tag_round_trips() {
         round_trips([
             Request::Transcript(Transcript::Index),
@@ -1447,7 +1414,6 @@ mod tests {
         ]);
     }
 
-    /// A model's `start` names its spec alone: its builtin marshals the parent.
     #[test]
     fn a_models_start_word_is_the_spec_awaiting_its_parent() {
         let launch = launch(Memory::Amnemon, Selection::Inherit).encode();
@@ -1461,8 +1427,6 @@ mod tests {
         ));
     }
 
-    /// Every bare tag a spawn may grant: the profiles, plus `` `inherit ``, which
-    /// names none and so is the one tag policy has nothing to resolve.
     fn bare_grant_tags() -> impl Iterator<Item = &'static str> {
         std::iter::once("inherit").chain(crate::policy::spawn_profiles())
     }
@@ -1519,18 +1483,39 @@ mod tests {
         );
     }
 
-    /// A profile carrying a payload is refused, never truncated to its label:
-    /// `` `restrict `` is the only tag that takes one.
     #[test]
-    fn a_grant_refuses_a_profile_carrying_a_payload() {
-        assert!(Grant::decode(&tag("confined", Some(FOValue::Int { value: 1 }))).is_err());
+    fn a_grant_admits_profiles_only_as_spawnable_bare_tags() {
+        for label in ["profile", "dangerous", "minimal"] {
+            let Err(why) = Grant::decode(&tag(label, Some("confined".to_owned().encode()))) else {
+                panic!("`{label} is not a spawn profile");
+            };
+            assert_eq!(
+                why,
+                unknown_tag(
+                    label,
+                    &bare_grant_tags().chain(["restrict"]).collect::<Vec<_>>()
+                )
+            );
+        }
+        let Err(why) = Grant::decode(&tag("confined", Some(1_i64.encode()))) else {
+            panic!("`confined takes no payload");
+        };
+        assert_eq!(
+            why,
+            DecodeFailure::new(DecodeCause::UnexpectedPayload {
+                tag: "confined".into(),
+                found: Found::Int(1),
+            })
+        );
+        let Err(why) = Grant::decode(&tag("restrict", None)) else {
+            panic!("`restrict requires a payload");
+        };
+        assert_eq!(
+            why,
+            DecodeFailure::new(DecodeCause::MissingPayload("restrict".into()))
+        );
     }
 
-    /// Every profile a spawn may grant must resolve to a bake-in profile — which
-    /// also parses and evaluates that profile's `data/*.exarch.ral` — so a
-    /// label added here alone shows up. The spawn's table is the narrower of
-    /// the two: the policy layer offers a launching human profiles a child is
-    /// not handed.
     #[test]
     fn every_grant_profile_resolves_to_a_bake_in_profile() {
         let cwd = ral_core::path::CwdPath::new(std::env::current_dir().unwrap()).unwrap();
@@ -1568,12 +1553,9 @@ mod tests {
             .iter()
             .map(|(key, value)| ((*key).to_string(), value.clone()))
             .collect();
-        family::<Context>(&tag("evict", Some(FOValue::Map { entries })))
+        Context::decode(&tag("evict", Some(FOValue::Map { entries })))
     }
 
-    /// An eviction stands on its note, so an eviction without one never reaches
-    /// the host; nor does the old `turns` address. The scheme closes the
-    /// record, so the decoder is the second line of defence.
     #[test]
     fn an_eviction_without_a_note_or_by_turns_is_refused() {
         let int = |value| FOValue::Int { value };
@@ -1594,7 +1576,6 @@ mod tests {
         );
     }
 
-    /// `location` is a variant, and `evicted` names the holder's span.
     #[test]
     fn an_index_row_encodes_its_span_and_holder() {
         let row = Indexed::from(SpanRow {
@@ -1667,7 +1648,6 @@ mod tests {
             .filter(|row| row.span.from() == 31)
             .map(Indexed::from)
             .collect::<Vec<_>>();
-        // No FOValue printer exists: spell each real row by hand and require the guide to contain it.
         let guide = include_str!("../data/context.md");
         let doc_rows: String = guide
             .lines()
@@ -1685,16 +1665,15 @@ mod tests {
             };
             let text = format!(
                 "[from: {}, to: {}, role: #'{}'#, kind: #'{}'#, label: #'{}'#, bytes: {}, location: {location}]",
-                row.from, row.to, row.role, row.kind, row.label, row.bytes
+                row.from.0, row.to.0, row.role, row.kind, row.label, row.bytes.0
             );
             assert!(doc_rows.contains(&text), "context.md lacks `{text}`");
         }
     }
 
-    /// A tag that reads nothing refuses a payload rather than dropping it.
     #[test]
     fn a_payload_on_a_bare_tag_is_refused() {
-        let Err(why) = family::<Pins>(&tag("list", Some(FOValue::Int { value: 1 }))) else {
+        let Err(why) = Pins::decode(&tag("list", Some(FOValue::Int { value: 1 }))) else {
             panic!("`list takes nothing");
         };
         assert_eq!(
@@ -1770,8 +1749,8 @@ mod tests {
         );
         let Err(error) = Evict::decode(&FOValue::Map {
             entries: vec![
-                ("from".into(), 1u64.encode()),
-                ("to".into(), 2u64.encode()),
+                ("from".into(), 1_i64.encode()),
+                ("to".into(), 2_i64.encode()),
                 ("note".into(), String::new().encode()),
             ]
             .into(),

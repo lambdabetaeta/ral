@@ -10,7 +10,7 @@ use crate::ty::{Binders, CompTy, Grade, Kind, Scheme, Ty};
 use crate::{Shell, test_helper};
 use std::sync::{Arc, Barrier, Weak};
 
-/// A withheld handle never succeeds, so it has every handle type.
+/// A withheld handle can inhabit any handle type.
 fn handle(b: &mut Binders) -> Ty {
     Ty::handle(Grade::Var(b.grade()), Ty::var(b.ty(Kind::Any)))
 }
@@ -36,8 +36,7 @@ fn discarding(env: &Env) -> Value {
     Value::thunk(Arc::new(body), env)
 }
 
-/// Bind `held`, a typed session block whose capture row holds `value`
-/// unschemed: the graph under test need not be typable.
+/// Bind a typed session block named `held`, capturing `value` without a scheme.
 fn hold(shell: &mut Shell, value: Value) {
     shell.set_var(
         "held".into(),

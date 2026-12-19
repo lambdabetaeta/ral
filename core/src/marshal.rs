@@ -1,4 +1,4 @@
-//! One codec from a parent's image to either kind of child.
+//! Encode a parent image for in-process and out-of-process children.
 
 use crate::data::json::{JsonDocument, JsonFormat, decode_structural, serialize_structural};
 use crate::fact::{DecodeCause, DecodeFailure, ProtocolData, ProtocolFailure, Reason};

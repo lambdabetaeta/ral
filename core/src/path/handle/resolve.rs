@@ -40,9 +40,8 @@ pub enum LeafMode {
     NoFollow,
 }
 
-/// How the walk treats a link anywhere: splice it (every operation but two), or
-/// refuse the walk (the position is already real, and a link met now is a
-/// redirection).
+/// Follow links or reject them anywhere in the path. At an already-resolved
+/// position, a link indicates redirection.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::path::handle) enum Links {
     Splice,
@@ -605,9 +604,8 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
     /// folded the stop away, and the walk resumes from the cursor with the
     /// names after it, as though those folded had never been spelled:
     /// `Continue`.  Under [`OnMissing::Pin`], `name` itself is pinned as the
-    /// failed access and is never folded away.  The strict ones fail,
-    /// but for an absent last name, which is a create target.  Nothing else
-    /// differs between the two.
+    /// failed access and is never folded away. Strict walks fail except at
+    /// an absent last name, which is a create target.
     fn stopped(&mut self, name: EntryName, error: io::Error) -> io::Result<ControlFlow<Ended>> {
         use io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
         let last = self.names.is_empty();
@@ -666,10 +664,8 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
     }
 }
 
-/// The engine behind every operation: `rp` walked from its root, `mode` deciding
-/// the last name, `missing` whether a name that cannot be entered fails or
-/// ends the steps, `links` whether a link is spliced or refused, and every
-/// object put to `vet`.  A directory spelling raises `mode` to `Enter`.
+/// Walks from the root, vetting each object. A directory spelling overrides
+/// `mode` with `Enter`.
 pub(in crate::path::handle) fn finish(
     rp: &Path,
     mode: Mode,
@@ -699,9 +695,8 @@ fn start<V: FnMut(&Vetted<'_>) -> bool>(
 
 /// An access to an object or a create target.
 ///
-/// An absent intermediate directory is an error.  A spelling that names a directory (`d/`, `d/..`,
-/// `/`, or a link target so spelled) yields the directory itself as the leaf,
-/// entered; there is no spelling `walk` refuses for its shape.
+/// A directory spelling (`d/`, `d/..`, `/`, or a link target so spelled)
+/// enters the directory and yields it as the leaf.
 ///
 /// # Errors
 /// A missing or untraversable intermediate directory, a name ending in a

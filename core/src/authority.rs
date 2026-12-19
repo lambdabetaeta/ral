@@ -1,4 +1,4 @@
-//! Authority construction, judgment, and its two enforcers.
+//! Grant resolution and enforcement.
 
 pub mod grant;
 pub mod guard;

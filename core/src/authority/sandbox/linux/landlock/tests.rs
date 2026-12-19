@@ -4,7 +4,7 @@ use crate::authority::sandbox::{FsLists, FsProjection};
 use crate::environ::EnvVars;
 use crate::path::{Excluded, GrantSpelling, render_objects, utf8};
 use crate::test_helper::confinement::skip;
-use crate::test_helper::{Tree, place, real};
+use crate::test_helper::{Tree, real, trace};
 use rustix::fs::FileType;
 use std::path::{Path, PathBuf};
 
@@ -21,12 +21,6 @@ fn unmasked() -> Shown {
         roots: whole(),
         denies: Vec::new(),
     }
-}
-
-/// The position of the `/`-rooted fixture name `spelled`, under a place
-/// nothing occupies.
-fn nowhere(spelled: &str) -> RealPath {
-    place(Tree::nowhere().path(spelled))
 }
 
 fn restricted() -> ExecProjection {
@@ -50,9 +44,7 @@ fn only_the_two_absence_errnos_read_as_a_kernel_without_landlock() {
     );
 }
 
-/// Landlock is the only kernel exec layer on Linux, so a grant that limits
-/// which programs run is refused where there is none, not run unchecked;
-/// a failed probe tells nothing, so it refuses every launch.
+/// Refuse a restricted exec projection without Landlock; refuse any projection if probing fails.
 #[test]
 fn an_exec_restricting_grant_is_refused_without_landlock() {
     let error =
@@ -130,9 +122,7 @@ fn an_unrestricted_exec_projection_handles_sockets_from_abi_nine() {
     }
 }
 
-/// The live kernel, where the build itself is under test: without one
-/// there is no ruleset to create, so the test stops, or fails where the
-/// sandbox is required.
+/// Live ruleset tests require Landlock.
 fn landlock() -> Option<Landlock> {
     let probed = Landlock::probe();
     matches!(probed, Landlock::At(_))
@@ -143,13 +133,13 @@ fn landlock() -> Option<Landlock> {
         })
 }
 
-fn rule(real: RealPath, dir: bool, allow: bool) -> Rule {
-    let written = GrantSpelling::from_surface(utf8(real.as_path()).unwrap());
+fn rule(position: &RealPath, dir: bool, allow: bool) -> Rule {
+    let written = GrantSpelling::from_surface(utf8(position.as_path()).unwrap());
     match (dir, allow) {
         (true, true) => Rule::Allow(ExecAllow::Dir(GrantPath {
             written,
             real: Extent::Under {
-                position: real,
+                position: position.clone(),
                 passed: Vec::new(),
             },
         })),
@@ -158,7 +148,7 @@ fn rule(real: RealPath, dir: bool, allow: bool) -> Rule {
         ))),
         (false, true) => Rule::Allow(ExecAllow::File {
             written,
-            real,
+            real: position.clone(),
             found_as: None,
         }),
         (false, false) => Rule::Deny(Box::new(ExecDeny::File(
@@ -168,11 +158,11 @@ fn rule(real: RealPath, dir: bool, allow: bool) -> Rule {
 }
 
 fn allow(path: &Path, dir: bool) -> Rule {
-    rule(place(path), dir, true)
+    rule(&real(path), dir, true)
 }
 
 fn deny(path: &Path, dir: bool) -> Rule {
-    rule(place(path), dir, false)
+    rule(&real(path), dir, false)
 }
 
 fn veto(name: &str) -> Rule {
@@ -194,8 +184,8 @@ fn an_absent_admit_and_a_file_admit_now_a_directory_are_dropped() {
     };
     let tmp = tempfile::tempdir().expect("temp dir");
     let rules = [
-        allow(&tmp.path().join("absent"), true),
-        allow(&tmp.path().join("absent/beneath"), false),
+        rule(trace(tmp.path().join("absent")).real(), true, true),
+        rule(trace(tmp.path().join("absent/beneath")).real(), false, true),
         allow(tmp.path(), false),
     ];
     let built = build(
@@ -223,10 +213,10 @@ fn an_admit_now_reached_through_a_symlink_refuses_the_launch() {
     let outside = tmp.path().join("outside");
     std::fs::create_dir(&outside).expect("outside");
     let allowed = tmp.path().join("allowed");
-    let position = place(&allowed);
+    let trace = trace(&allowed);
     std::os::unix::fs::symlink(&outside, &allowed).expect("symlink");
     let Err(why) = build(
-        &ExecProjection::Restricted(table_of(&[rule(position, true, true)])),
+        &ExecProjection::Restricted(table_of(&[rule(trace.real(), true, true)])),
         &FsProjection::Unrestricted,
         &unmasked(),
         landlock,
@@ -358,7 +348,10 @@ fn a_directory_with_no_block_beneath_it_is_one_whole_admit() {
 #[test]
 fn a_deny_by_another_spelling_blocks_the_entry() {
     let (_tmp, d) = tree();
-    let rules = [allow(&d, true), deny(&d.join("X"), false)];
+    let rules = [
+        allow(&d, true),
+        rule(trace(d.join("X")).real(), false, false),
+    ];
     let seen = expanded(&rules, true).expect("expands");
     assert!(!seen.contains(&(d.join("x"), false)), "{seen:?}");
     assert!(seen.contains(&(d.join("a"), false)), "{seen:?}");
@@ -440,7 +433,10 @@ fn a_recreated_excluded_directory_is_still_denied_by_name() {
 #[test]
 fn an_absent_exclusion_lists_its_last_ancestor_without_excluding_it() {
     let (_tmp, d) = tree();
-    let rules = [allow(&d, true), deny(&d.join("s/absent/tool"), false)];
+    let rules = [
+        allow(&d, true),
+        rule(trace(d.join("s/absent/tool")).real(), false, false),
+    ];
     std::fs::rename(d.join("s"), d.join("moved")).unwrap();
     let seen = expanded(&rules, true).unwrap();
     assert!(!seen.contains(&(d.join("moved"), true)), "{seen:?}");
@@ -489,15 +485,13 @@ fn an_allowed_executable_now_a_directory_admits_nothing_beneath() {
     assert_eq!(seen, BTreeSet::from([d.join("a")]), "a file is admitted");
 }
 
-/// A grant renders real paths, so a root that is a symlink now was
-/// planted since, which refuses rather than admit its target.
 #[test]
 fn a_root_now_a_symlink_refuses_the_expansion() {
     let (_tmp, d) = tree();
     let link = d.join("link");
-    let position = place(&link);
+    let trace = trace(&link);
     std::os::unix::fs::symlink(d.join("sub"), &link).expect("symlink");
-    let refused = expanded(&[rule(position, true, true)], true);
+    let refused = expanded(&[rule(trace.real(), true, true)], true);
     assert!(
         matches!(
             refused,
@@ -511,7 +505,11 @@ fn a_root_now_a_symlink_refuses_the_expansion() {
 
 /// The write prefixes of an fs projection, each a rendered object.
 fn writing(prefixes: &[&str]) -> RenderedFs {
-    let prefixes: Vec<_> = prefixes.iter().map(|p| nowhere(p)).collect();
+    let tree = Tree::nowhere();
+    let prefixes: Vec<_> = prefixes
+        .iter()
+        .map(|p| trace(tree.path(p)).real().clone())
+        .collect();
     let none: &[RealPath] = &[];
     let write = render_objects(prefixes.iter().map(|p| (p, None, none))).expect("renders");
     FsProjection::Restricted(FsLists {
@@ -525,18 +523,19 @@ fn writing(prefixes: &[&str]) -> RenderedFs {
 /// `Any` or under an unrestricted fs, where every write does.
 #[test]
 fn a_name_veto_walks_only_where_no_write_reaches() {
-    let bin = nowhere("/ral-test/w/bin");
-    let table = table_of(&[allow(bin.as_path(), true), veto("n")]);
-    let walks = |fs: &RenderedFs| vetoes_walk(&table, fs)(&bin);
+    let bin = trace(Tree::nowhere().path("/ral-test/w/bin"));
+    let admitted = rule(bin.real(), true, true);
+    let table = table_of(&[admitted.clone(), veto("n")]);
+    let walks = |fs: &RenderedFs| vetoes_walk(&table, fs)(bin.real());
     assert!(walks(&writing(&[])), "apart");
     assert!(walks(&writing(&["/ral-test/other"])), "elsewhere");
     assert!(!walks(&writing(&["/ral-test/w"])), "within a write");
     assert!(!walks(&writing(&["/ral-test/w/bin"])), "the write itself");
     assert!(!walks(&writing(&["/ral-test/w/bin/out"])), "a write inside");
     assert!(!walks(&FsProjection::Unrestricted), "every write reaches");
-    let beneath_any = table_of(&[any(), allow(bin.as_path(), true), veto("n")]);
+    let beneath_any = table_of(&[any(), admitted, veto("n")]);
     assert!(
-        !vetoes_walk(&beneath_any, &writing(&[]))(&bin),
+        !vetoes_walk(&beneath_any, &writing(&[]))(bin.real()),
         "beneath Any"
     );
 }
@@ -548,7 +547,10 @@ fn a_name_veto_walks_only_where_no_write_reaches() {
 fn a_directory_admission_is_lowered_onto_the_bind_roots() {
     let nowhere = Tree::nowhere();
     let lowered = |rules: &[Rule], roots: &[&str]| {
-        let roots: Vec<_> = roots.iter().map(|r| place(nowhere.path(r))).collect();
+        let roots: Vec<_> = roots
+            .iter()
+            .map(|r| trace(nowhere.path(r)).real().clone())
+            .collect();
         let table = table_of(rules);
         let dirs = table
             .allowed_dirs()
@@ -559,7 +561,7 @@ fn a_directory_admission_is_lowered_onto_the_bind_roots() {
             .collect::<Vec<_>>()
     };
     let at = |names: &[&str]| names.iter().map(|n| nowhere.at(n)).collect::<Vec<_>>();
-    let tools = [allow(&nowhere.path("/tools"), true)];
+    let tools = [rule(trace(nowhere.path("/tools")).real(), true, true)];
     assert_eq!(lowered(&tools, &["/"]), at(&["/tools"]), "a root above");
     assert_eq!(
         lowered(&tools, &["/tools"]),
@@ -602,10 +604,10 @@ fn an_every_table_with_only_name_vetoes_handles_no_exec() {
         plan(&bare, Landlock::Absent).expect("nothing to enforce"),
         None
     );
-    let x = Tree::nowhere().path("/x");
-    let cut = of(&[any(), deny(&x, false)]);
+    let x = trace(Tree::nowhere().path("/x"));
+    let cut = of(&[any(), rule(x.real(), false, false)]);
     assert!(kernel_table(&cut).is_some());
-    assert!(kernel_table(&of(&[allow(&x, true)])).is_some());
+    assert!(kernel_table(&of(&[rule(x.real(), true, true)])).is_some());
 }
 
 /// A bind root inside an admitted directory is a root of its own, and the
@@ -658,9 +660,9 @@ fn moved_exclusions_are_judged_when_enumerated_and_at_exact_allowances() {
     std::fs::write(bin.join("ok"), "").unwrap();
     std::fs::write(other.join("evil"), "").unwrap();
     let exclusion = deny(&other.join("evil"), false);
-    let trigger = deny(&bin.join("other"), false);
+    let trigger = rule(trace(bin.join("other")).real(), false, false);
     let directory = allow(&bin, true);
-    let exact = allow(&bin.join("x"), false);
+    let exact = rule(trace(bin.join("x")).real(), false, true);
     std::fs::rename(other.join("evil"), bin.join("x")).unwrap();
     let listed = expanded(&[directory.clone(), trigger, exclusion.clone()], true).unwrap();
     assert!(listed.contains(&(bin.join("ok"), false)), "{listed:?}");

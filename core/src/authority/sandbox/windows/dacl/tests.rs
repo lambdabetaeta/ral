@@ -1,11 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 //
-// A port of `filesystem_dacl.rs` from Microsoft's mxc at 0e7c3dd — the
-// `DaclManager` apply/restore engine — respelled for ral's error types and
-// `windows-sys` bindings, then rekeyed onto path-derived capability SIDs, so
-// crash recovery only reclaims profiles. Ported units keep upstream's names
-// so each diffs against the one it was taken from.
+// Ported from `filesystem_dacl.rs` in Microsoft's mxc at 0e7c3dd.
 
 use super::*;
 use crate::host::test_support::with_var;
@@ -16,25 +12,12 @@ use std::process::Command;
 use windows_sys::Win32::Security::SID_AND_ATTRIBUTES;
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 
-/// An uncancelled scope: every test here exercises the stamp itself, while
-/// the cancel path has its own test below.
 fn live() -> Scope {
     Scope::clone(&SessionScope::default())
 }
 
-/// A syntactically valid capability SID no real token carries: stamps for
-/// it are inert, which is exactly the persistence story under test.
+/// An inert capability SID unless explicitly installed in a test token.
 const CAP_SID: &str = "S-1-15-3-1024-1-2-3-4-5-6-7-8";
-
-// The mask-shape invariants are `const _` asserts at the declarations
-// above, not tests here, so drift fails the build rather than depending
-// on someone running an unfiltered suite.
-
-// ---------------- integration tests -----------------
-//
-// Real-ACL integration tests, each under its own XDG_STATE_HOME. The
-// crate-wide env guard also covers the session e2e test, which reads
-// this variable mid-operation without scoping it.
 
 pub(super) fn with_scoped_state_dir<R>(f: impl FnOnce() -> R) -> R {
     let scratch = tempfile::tempdir().unwrap();
@@ -70,7 +53,7 @@ pub(super) fn junction(link: &Path, target: &Path) {
 /// The frozen allowance at `path`'s position now, as `pin_all` opens one:
 /// held by the walk with every link refused, `None` where nothing is there.
 pub(super) fn pin(path: &Path, kind: GrantKind) -> Result<Option<FrozenPin>, DaclError> {
-    FrozenPin::open(&crate::test_helper::place(path), kind)
+    FrozenPin::open(crate::test_helper::trace(path).real(), kind)
 }
 
 /// Stamp `kind` for `sid` on `canonical` through its pin, as `confine` does.
@@ -230,9 +213,6 @@ fn a_read_only_stamp_does_not_satisfy_a_read_write_probe() {
     });
 }
 
-/// The self-healing loop: a granted root deleted and recreated keeps its
-/// stamp-store witnesses but fails the DACL and SACL probes, so the next grant
-/// re-stamps both rather than trusting stale records.
 #[test]
 fn a_recreated_root_fails_the_probe_and_is_restamped() {
     with_scoped_state_dir(|| {
@@ -266,9 +246,6 @@ fn a_recreated_root_fails_the_probe_and_is_restamped() {
     });
 }
 
-/// A stale completion witness is cleared *before* `apply` mutates the root: if
-/// `apply` dies after stamping the root and before finishing the subtree, the
-/// next run re-applies instead of trusting the old witness and stamped root.
 #[test]
 fn ensure_stamped_invalidates_stale_witness_before_apply() {
     with_scoped_state_dir(|| {
@@ -376,7 +353,7 @@ fn with_token_access<R>(check: impl FnOnce(&ContainerAccess) -> R) -> R {
 
 /// The position `ensure_unreachable` reports as reachable, if it does.
 fn reachable(excluded: &Path, access: &ContainerAccess) -> Option<PathBuf> {
-    match ensure_unreachable(&crate::test_helper::place(excluded), access, &live()) {
+    match ensure_unreachable(crate::test_helper::trace(excluded).real(), access, &live()) {
         Err(DaclError::Reachable { at, .. }) => Some(at),
         other => {
             other.unwrap();
@@ -502,7 +479,7 @@ fn dacl_runtime_failures_project_without_rendered_sources_or_redirect_targets() 
             operation: DaclOperation::GetAce,
             cause: DaclWin32Cause::Io(Box::new(crate::io::failure(&native()))),
         },
-        DaclError::LedgerIo(LedgerIoFailure::Io(Box::new(crate::io::failure(&native())))),
+        DaclError::LedgerIo(Box::new(crate::io::failure(&native()))),
         DaclError::LedgerParse {
             path: path.clone(),
             cause: JsonInputFailure::Decode(DecodeFailure::new(DecodeCause::MissingField(
@@ -532,8 +509,6 @@ fn dacl_runtime_failures_project_without_rendered_sources_or_redirect_targets() 
         assert_eq!(decoded.advice(), reason.advice());
     }
     let own = DaclError::from(OwnError::Linked(PathBuf::from("ledger")));
-    assert!(
-        matches!(own.failure(), Ok(DaclFailure::LedgerIo(LedgerIoFailure::Io(cause)))
-        if matches!(cause.leaf.as_ref(), crate::fact::IoLeaf::Owned(crate::fact::OwnLeaf::Linked(_))))
-    );
+    assert!(matches!(own.failure(), Ok(DaclFailure::LedgerIo(cause))
+        if matches!(cause.leaf.as_ref(), crate::fact::IoLeaf::Owned(crate::fact::OwnLeaf::Linked(_)))));
 }

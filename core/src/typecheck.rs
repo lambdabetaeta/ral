@@ -1,8 +1,7 @@
 //! Hindley-Milner inference over the CBPV IR: value types on `Val`,
 //! computation types on `Comp`, polymorphism by let-generalisation.
 //!
-//! Single-pass Algorithm J over [`Unifier`]: entry points and end-of-unit
-//! site sealing live here; seeding is `Generator::seeded`.
+//! Single-pass Algorithm J over [`Unifier`], with boundary sites sealed per unit.
 
 pub mod builtins;
 mod env;
@@ -116,7 +115,7 @@ pub fn typecheck(
             .expect("every checked `Exec` site is a placeholder `Generator::pending_site` minted");
         Arc::new(solved.u.snapshot_site(*ty, unit_id))
     };
-    // No placeholder means no site, so the tree is shared as is.
+    // Without pending sites, reuse the checked tree.
     let mut sites = (!solved.pending_sites.is_empty()).then(|| SiteMap::new(seal));
     let mut sealed = |comp: &Arc<Comp>| match &mut sites {
         Some(sites) => Arc::new(sites.comp(comp)),

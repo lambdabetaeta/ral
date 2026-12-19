@@ -1,10 +1,5 @@
-//! Unix signal handlers and dispositions — the platform half of `super`.
-//!
-//! A signal unwinds nothing by itself: a handler raises the ambient cause the
-//! signal asks for, which its host forwards to the engine as `Control`, and a
-//! [`Disposition::Shutdown`] handler ticks the escalation ladder whose third
-//! delivery forces `_exit`.  No disposition restarts a syscall it cuts: every
-//! blocked call ral makes retries `EINTR` itself.
+//! Unix handlers raise ambient causes without `SA_RESTART`; interrupted calls
+//! handle `EINTR`. [`Disposition::Shutdown`] forces `_exit` on the third delivery.
 
 use crate::fact::FailureCode as _;
 use std::io;
@@ -35,10 +30,8 @@ pub enum Disposition {
 
 /// Give `sig` `disposition`.
 ///
-/// The inherited dispositions are snapshotted first, since afterwards ral's
-/// own are indistinguishable from the parent's.  Never name SIGWINCH:
-/// crossterm's `signal-hook-registry` owns it, and an install unhooks it for
-/// good.
+/// Snapshot the inherited dispositions before changing them. Leave SIGWINCH
+/// to crossterm's `signal-hook-registry`.
 ///
 /// # Errors
 /// `sig` is no signal, or one that cannot be caught.
@@ -107,7 +100,7 @@ extern "C" fn abort(sig: libc::c_int) {
 extern "C" fn shutdown(sig: libc::c_int) {
     let asked = asked(sig);
     if ESCALATION.fetch_add(1, Ordering::Relaxed) >= 2 {
-        // `_exit`, not `exit`: atexit hooks run arbitrary code under a handler.
+        // `_exit` avoids running atexit hooks in signal context.
         unsafe { libc::_exit(i32::from(asked.cause().failure_code().get())) };
     }
     asked.raise();
@@ -119,10 +112,8 @@ fn asked(sig: libc::c_int) -> Ambient {
 
 // ── Inherited dispositions and child-signal reset ──────────────────────────
 
-/// The signals whose startup disposition is snapshotted and later restored in
-/// children, listed once so the two consumers cannot drift.  SIGPIPE is
-/// deliberately absent: Rust's runtime sets it to `SIG_IGN` at startup, which
-/// by the time ral looks would read as the parent's intent.
+/// Signals whose inherited dispositions are restored in children. Rust sets
+/// SIGPIPE to `SIG_IGN` before the snapshot, so children reset it separately.
 const MANAGED_SIGNALS: &[libc::c_int] = &[
     libc::SIGINT,
     libc::SIGQUIT,
@@ -138,7 +129,7 @@ static INHERITED_IGNORED: AtomicU64 = AtomicU64::new(0);
 
 static SNAPSHOT: Once = Once::new();
 
-/// The one snapshot, taken before ral's first disposition change.
+/// Snapshot before ral's first disposition change.
 fn snapshot_once() {
     SNAPSHOT.call_once(snapshot_inherited_ignored);
 }
@@ -163,14 +154,9 @@ fn was_inherited_ignored(sig: libc::c_int) -> bool {
     (mask & (1u64 << sig)) != 0
 }
 
-/// Restore the child's dispositions for the signals ral overrides.  Must run
-/// from the post-fork `pre_exec` closure of every external-child spawn.
-///
-/// `execve(2)` already resets handler pointers; what survives it is `SIG_IGN`,
-/// so anything that should stay ignored must be set here explicitly.  That is
-/// the POSIX nohup rule — what the parent deliberately ignored has to outlive
-/// ral.  Everything else gets `SIG_DFL`, SIGPIPE unconditionally so that a
-/// pipeline producer dies when its reader closes (`yes | head`).
+/// Restore dispositions overridden by ral in the post-fork `pre_exec` hook.
+/// Preserve inherited `SIG_IGN` for managed signals; reset the others and
+/// SIGPIPE to `SIG_DFL`.
 pub(crate) fn reset_child_signals() {
     for &sig in MANAGED_SIGNALS {
         let target = if was_inherited_ignored(sig) {

@@ -55,12 +55,11 @@ fn stage(pattern: &Pattern, value: &Value, staged: &mut Vec<(Name, Value)>) -> S
                     .expected("pattern", Expected::Shape(ValueShape::List))
                     .into());
             };
-            // `Ty::List` carries no length, so a too-short list typechecks;
-            // catch it here rather than silently skip element patterns.
+            // List length is checked at run time.
             if elems.len() > items.len() {
                 return Err(length_failure(elems.len(), items.len(), rest.is_some()).into());
             }
-            // Without a `...rest` tail, a longer list would lose its extras in silence.
+            // A pattern with no `...rest` requires an exact length.
             if rest.is_none() && items.len() > elems.len() {
                 return Err(length_failure(elems.len(), items.len(), false).into());
             }

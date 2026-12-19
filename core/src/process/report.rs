@@ -1,12 +1,7 @@
-//! The report socket: what a confined launch's trampoline says of its program.
-//!
-//! A record is a tag byte and its payload, each in one `write`.  The parent
-//! reads the first to learn whether the program started and, on Linux, where
-//! the trampoline supervises, the last for how it ended.  A socket, not a
-//! pipe: no same-uid process can reopen it through `/proc/<pid>/fd` to forge
-//! a record, and it carries descriptors.  On Linux a kept launch's trampoline
-//! first hands over its group, a pidfd on the `GROUP` tag, and starts nothing
-//! until the parent answers `ACK` on the same socket.
+//! A confined launch's startup and exit reports. The socket carries
+//! descriptors and cannot be reopened through `/proc/<pid>/fd`.
+//! A kept Linux launch sends a pidfd with `GROUP` and waits for `ACK` before
+//! starting the payload.
 
 use super::launch::{Unstarted, refused};
 use crate::data::json::{from_datum_slice, to_datum_vec};
@@ -41,7 +36,7 @@ const UNSTARTED: u8 = 2;
 pub(super) const STARTED: u8 = 3;
 const ENDED: u8 = 4;
 pub(super) const GROUP: u8 = 5;
-/// The parent's one word: it holds the group, so the program may start.
+/// Acknowledge receipt of the group and permit payload startup.
 #[cfg(target_os = "linux")]
 const ACK: u8 = 6;
 
@@ -115,8 +110,7 @@ fn report_read(error: &io::Error) -> LauncherFailure {
 /// only a group record carries one.
 type Heard = (Record, Option<OwnedFd>);
 
-/// Why the program did not start, from what was heard instead of the
-/// record awaited: nothing, a refusal, or a record out of turn.
+/// Translate a missing, refused or out-of-order startup record into a failure.
 fn unstarted(
     heard: Result<Option<Heard>, LauncherFailure>,
     vanished: impl FnOnce() -> Error,
@@ -145,7 +139,7 @@ fn handshake(failure: GroupHandshakeFailure) -> LaunchFailure {
     LaunchFailure::Launcher(LauncherFailure::GroupHandshake(failure))
 }
 
-/// The descriptor on `tag`'s record: a group record's one, and no other.
+/// Require one descriptor for a group record and zero for all other tags.
 #[cfg(target_os = "linux")]
 fn carried(
     tag: u8,
@@ -173,8 +167,7 @@ impl Report {
         Self { reader, writer }
     }
 
-    /// Our writer goes once the child holds its own: EOF then means every
-    /// copy in the child's tree is closed.
+    /// Close the parent's writer after fork so EOF reflects the child's copies.
     pub(crate) fn forked(self) -> ReportReader {
         drop(self.writer);
         ReportReader(self.reader)
@@ -220,8 +213,7 @@ impl ReportReader {
         }
     }
 
-    /// Tell the trampoline its group is held, so it may start the program:
-    /// the go-ahead, so a stop that struck before it is honoured here.
+    /// Acknowledge the group unless cancellation is in force.
     #[cfg(target_os = "linux")]
     pub(crate) fn acknowledge(&self, scope: &Scope) -> Result<(), Unstarted> {
         use rustix::net::{SendFlags, send};
@@ -257,9 +249,8 @@ impl ReportReader {
         }
     }
 
-    /// The next record; `None` at EOF.  The tag is received with room for two
-    /// descriptors, each owned as soon as it is parsed, so every refusal
-    /// closes them.
+    /// Read the next record, or `None` at EOF. Receive up to two descriptors
+    /// and own each immediately so validation failure closes it.
     #[cfg(target_os = "linux")]
     fn next(&mut self) -> Result<Option<Heard>, LauncherFailure> {
         use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags};
@@ -333,12 +324,11 @@ pub(crate) fn is_socket(fd: BorrowedFd<'_>) -> io::Result<bool> {
     Ok(FileType::from_raw_mode(fstat(fd)?.st_mode) == FileType::Socket)
 }
 
-/// The trampoline's end of the report socket, before its program runs.  A
-/// write that fails finds the parent gone, and so nobody to tell.
+/// The trampoline's report socket before payload startup.
 pub(crate) struct StartupReporter(UnixStream);
 
 impl StartupReporter {
-    /// `fd`, if it is a socket: no other file is ral's report.
+    /// Use `fd` only if it is a socket.
     pub(crate) fn new(fd: OwnedFd) -> Option<Self> {
         is_socket(fd.as_fd())
             .unwrap_or(false)
@@ -368,8 +358,7 @@ impl StartupReporter {
         ));
     }
 
-    /// Hand the parent a pidfd on this process's group, then wait for its
-    /// acknowledgement: nothing starts before ral holds the group.
+    /// Send a group pidfd and await acknowledgement before payload startup.
     #[cfg(target_os = "linux")]
     pub(crate) fn hand_over_group(&mut self) -> Result<(), LaunchFailure> {
         use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
@@ -508,8 +497,7 @@ mod tests {
         crate::test_helper::refusal(heard.err().expect("refused, not admitted"))
     }
 
-    /// Only a group record carries a descriptor, and exactly one, whole: the
-    /// group is admitted only so, and every other record refuses it.
+    /// Accept exactly one untruncated descriptor on group records only.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_group_is_admitted_only_as_one_descriptor_on_its_own_record() {

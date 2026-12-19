@@ -1,22 +1,10 @@
-//! The fan-out: one observation, broadcast to whoever is listening.
-//!
-//! [`Shell::observe_stamped`] reports to both consumers and judges neither's
-//! interest: the host decides what the rail draws, and `audit { }` decides
-//! what the trail keeps.  It judges only whether anything happened at all:
-//! a redirect onto the discard device is not a write.  Every site that
-//! settles a fact routes through it; one holding no [`Mooring`] reaches the
-//! trail alone.
-//!
-//! With nobody listening the recorders are no-ops, so a site can call them
-//! unconditionally.
+//! Deliver observations to the host's sink and the active audit trail.
 
 use crate::fact::{Check, Observation, Observed};
 use crate::shell::runtime::{Mooring, Shell};
 
 impl Shell {
-    /// `what`, stamped now at the current dispatch site and principal.  `pub`
-    /// for a host entry that builds its own fact (a grep walk, a read outside
-    /// any redirect): it needs the stamp core's own entries carry.
+    /// Stamp `what` with the current time, dispatch site and principal.
     pub fn observation(&self, what: Observed) -> Observation {
         Observation::instant(self.call_site(), self.dynamic_env.principal(), what)
     }
@@ -28,15 +16,9 @@ impl Shell {
         self.local.audit.active() || mooring.has_surface()
     }
 
-    /// Report one observation to the surface sink and the open trail
-    /// (`Audit::push` is already a no-op with no trail open; the surface is
-    /// asked first because projecting costs more than the question).
-    ///
-    /// A redirect onto the [discard device](crate::path::LexicalPath::is_discard)
-    /// left the world as it found it, so there is nothing to report: no card,
-    /// no rail barrier, and no trail line claiming a file was written.  The
-    /// predicate `Shell::locate` asks, of the same resolver, is
-    /// asked here, at the one place every seam passes through.
+    /// Report to the surface sink, if supplied, and the open audit trail.
+    /// Writes to the [discard device](crate::path::LexicalPath::is_discard)
+    /// are omitted from both.
     pub(crate) fn observe_stamped(&mut self, mooring: Option<&Mooring>, obs: Observation) {
         if let Observed::Write(w) = &obs.what
             && self.resolve(&w.path).is_discard()
@@ -57,9 +39,8 @@ impl Shell {
         }
     }
 
-    /// Record a check worth reporting: a refusal, or a deputy admitted but
-    /// flagged.  An admitted check is never recorded.  A site holding no
-    /// `Mooring` passes `None`, and the check reaches the trail alone.
+    /// Report a refusal or flagged deputy admission. With `mooring: None`,
+    /// report to the audit trail only.
     pub(crate) fn record_check(&mut self, mooring: Option<&Mooring>, check: Check) {
         if self.local.audit.active() || mooring.is_some_and(Mooring::has_surface) {
             let obs = self.observation(Observed::Check(check));

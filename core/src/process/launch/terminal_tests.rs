@@ -92,15 +92,14 @@ fn bwrap_restores_modes(pty: &PrivatePty, cancel: bool) {
             .local_modes
             .intersects(LocalModes::ECHO | LocalModes::ICANON)
     );
-    // No foreground handoff occurred, despite the requested Tenant placement.
+    // A wrapped tenant leaves the foreground group unchanged.
     assert_eq!(rustix::termios::tcgetpgrp(pty.slave()).unwrap(), foreground);
     spawned.terminal.hear(Signal::new(libc::SIGINT));
     spawned.terminal.hear(Signal::new(libc::SIGQUIT));
     assert_eq!(spawned.terminal.reported_cause(), None);
     assert_eq!(home.cause(), None);
     if cancel {
-        // The payload is explicitly blocked after changing modes; cancellation
-        // must end it through the production collector, not a test-only kill.
+        // Cancel the payload while it waits at the mode-change checkpoint.
         scope.cancel(CancelCause::Cancelled);
     } else {
         checkpoint.release_line().unwrap();

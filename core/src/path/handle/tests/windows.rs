@@ -186,8 +186,7 @@ fn short_name(path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_wide(&buf)))
 }
 
-/// M4b: a *file* reached by its short alias locates at its long name, so
-/// an exclusion resolved on the long name matches it.
+/// A file reached by its short alias matches an exclusion on its long name.
 #[test]
 fn a_file_reached_by_its_short_alias_locates_at_its_long_name() {
     let tmp = tempfile::tempdir().unwrap();
@@ -427,8 +426,7 @@ fn a_dropped_or_failed_staged_write_leaves_no_sibling() {
     drop(walked(&f).stage(Visibility::Public).unwrap());
     assert_eq!(names_in(tmp.path()), ["f"]);
 
-    // The staged write holds `f`, so its name is moved aside rather than
-    // deleted, which would stay pending until that handle closes.
+    // Move `f` aside; its open handle would leave a deletion pending.
     let mut staged = walked(&f).stage(Visibility::Public).unwrap();
     staged.file().write_all(b"new").unwrap();
     let old = tmp.path().join("old");

@@ -10,20 +10,16 @@ use crate::test_helper::{FakeFactory, Guest};
 use genai::chat::ChatMessage;
 use ral_core::process::SessionScope;
 use ral_core::protocol::probe::Grants;
+use ral_core::test_helper::absolute;
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 
 mod clear;
 mod resume;
 mod resume_refusals;
 mod startup;
-
-/// The `absolute` place of the existing `path`.
-fn place(path: &Path) -> ral_core::authority::grant::freeze::WrittenPath {
-    ral_core::authority::grant::freeze::WrittenPath::from(
-        &ral_core::path::GrantSpelling::from_path(path).unwrap(),
-    )
-}
 
 fn launch_config(run_dir: &OwnDir, fuel: u32) -> LaunchConfig {
     LaunchConfig {
@@ -251,7 +247,7 @@ fn a_root_runs_under_its_launch_grants() {
     let grants = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
         shell: Some(std::collections::BTreeSet::new()),
         fs: Some(FsTable {
-            read: vec![place(cwd.as_path())],
+            read: vec![absolute(cwd.as_path())],
             ..FsTable::default()
         }),
         ..Grant::default()
@@ -306,9 +302,9 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
     fs::write(&a, "a").unwrap();
     fs::write(&b, "child-readable-b").unwrap();
     let cwd = ral_core::host::cwd().unwrap();
-    let here = place(cwd.as_path());
-    let a_path = place(&a);
-    let b_path = place(&b);
+    let here = absolute(cwd.as_path());
+    let a_path = absolute(&a);
+    let b_path = absolute(&b);
     let runtime = crate::shell_eval::builtins::host_surface()
         .runtime(ral_core::io::terminal::TerminalState::default())
         .unwrap();

@@ -1,5 +1,4 @@
-//! Unix process-group placement: the `pre_exec` discipline every external
-//! child is spawned under.
+//! Unix process-group placement and detached spawning.
 
 use rustix::process::Pid;
 
@@ -7,10 +6,8 @@ use super::Step;
 use crate::process::reset_child_signals;
 
 impl Step {
-    /// Apply this step from inside a post-fork `pre_exec` closure: no
-    /// allocation and no stdlib lock (`last_os_error` only reads `errno`).  The
-    /// failure must not be swallowed — a child left in the wrong group is
-    /// invisible to every teardown that addresses the group as a whole.
+    /// Apply the step after fork without allocation or locks. Propagate
+    /// failure: group teardown cannot reach a child in the wrong group.
     ///
     /// # Errors
     /// Returns `Err` if `setpgid` / `setsid` fails; `Inherit` makes no syscall.
@@ -52,17 +49,12 @@ fn spawn_with_pgid(
     spawn_with_evidence(cmd, step, &mut evidence)
 }
 
-/// Spawn `cmd` under the one canonical pre-exec discipline.
+/// Spawn `cmd` with the requested group placement. The parent mirrors
+/// `setpgid` to cover the race with the child; `setsid` runs in the child.
 ///
-/// Apply `step` then [`reset_child_signals`] in the child, and mirror the
-/// `setpgid` in the parent so the placement holds whichever side wins the
-/// race.  `NewSession` has no mirror — only a process can `setsid` itself —
-/// and rests on its `pre_exec`.
-///
-/// The incoming command's descriptor handoff, then the launch's one installed
-/// setup (stderr merge, payload capture, limits, confinement), precede this
-/// hook. Here placement and signal reset precede any detached fork; only then
-/// is the child cleared for exec.
+/// Descriptor handoff and launch setup run before placement and
+/// [`reset_child_signals`]. Any detached fork follows signal reset; the exec
+/// marker comes last.
 ///
 /// # Errors
 /// [`SpawnError::Exec`] if the `execve` fails; [`SpawnError::Prepare`] if
@@ -174,25 +166,12 @@ fn spawn_detached(cmd: &mut std::process::Command) -> Result<Survivor, SpawnErro
     spawn_detached_with_evidence(cmd, &mut evidence)
 }
 
-/// Spawn `cmd` so that the surviving process is this process's
-/// *grandchild*, and return it.
+/// Double-fork `cmd` and reap the intermediate. The grandchild starts its own
+/// session, so the intermediate's pid cannot name the survivor's group.
 ///
-/// The hook of [`spawn_with_pgid_after`] forks again; the intermediate writes
-/// the grandchild's pid down a pipe and `_exit`s inside the hook, short of the
-/// mark, which only the grandchild makes.  It is reaped below — already
-/// dead, so that wait cannot block and no zombie exists — leaving the
-/// grandchild it orphans to be reparented onto init.
-///
-/// Nothing here holds a pgid naming the survivor, so no teardown path can
-/// reach it with `kill(-pgid, …)`, and its
-/// own `setsid` leaves pid == pgid == sid so the dead intermediate's recyclable
-/// pid cannot name the group either.
-///
-/// The survivor keeps no descriptor back to us, the handshake fd being re-armed
-/// close-on-exec, so its standard streams are the caller's to point somewhere
-/// that outlives this process.  `Ok` still proves the *grandchild* exec'd:
-/// `std`'s close-on-exec errno pipe is read until every copy shuts, and the
-/// grandchild's shuts only on a successful `execve`.
+/// Point the standard streams at endpoints that outlive this process. The
+/// handshake fd is close-on-exec. The grandchild inherits std's exec-error
+/// pipe and alone writes the exec marker; success confirms its `execve`.
 ///
 /// # Errors
 /// Nothing was born: [`SpawnError::Exec`] if the grandchild's `execve`
@@ -242,8 +221,7 @@ pub(in crate::process) fn spawn_detached_with_evidence(
         if unsafe { libc::setsid() } == -1 {
             return session.run(Err(std::io::Error::last_os_error()));
         }
-        // `std` dup2'd the stdio fds before this hook ran and dup2 clears
-        // FD_CLOEXEC on its target, so re-arm rather than trust `os_pipe`.
+        // Stdio setup uses dup2, which clears FD_CLOEXEC on the target.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         if flags < 0 {
             return handshake_check.run(Err(std::io::Error::last_os_error()));
@@ -466,8 +444,7 @@ mod tests {
         unsafe { libc::kill(raw, libc::SIGKILL) };
     }
 
-    /// Redirected stdio reaches the file.  There is nothing to wait on —
-    /// that is the point of the verb — so the assertion polls.
+    /// Poll for the detached child's output at the redirected file.
     #[test]
     fn detached_stdout_lands_in_its_file() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -486,11 +463,7 @@ mod tests {
         panic!("the survivor's stdout never reached {}", out.display());
     }
 
-    /// A program that does not exist comes back `NotFound`, not as a pid —
-    /// the proof that `std`'s close-on-exec errno pipe survives the second
-    /// fork, so `Ok` really does mean the grandchild exec'd.  It is the
-    /// program's failure: the grandchild made the mark, as the intermediate
-    /// never does.
+    /// The grandchild's exec error reaches the caller across the second fork.
     #[test]
     fn detached_missing_program_reports_not_found() {
         let err = spawn_detached(&mut detachable("ral-no-such-program-exists"))

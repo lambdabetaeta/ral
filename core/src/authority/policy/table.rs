@@ -137,9 +137,7 @@ impl<A: Allows, D: Denies<A>> Table<A, D> {
         (self.allows.iter()).filter(move |a| self.evidence(a.own()).permits())
     }
 
-    /// `None` exactly when `s` has positive evidence alone.  The exclusion
-    /// cited is the one matching `s` the least way, in stable key order:
-    /// deterministic, never by depth.
+    /// Cite the least matching exclusion by match kind, then stable key order.
     pub(crate) fn withheld(&self, s: A::Subject<'_>) -> Option<Withheld<D>> {
         let witness = (self.denies.iter())
             .filter_map(|d| Some((d.matches(s)?, d)))
@@ -190,7 +188,7 @@ impl<A: Allows, D: Denies<A>> Join for Table<A, D> {
 mod tests {
     use super::{Allows, Denies, Table};
     use crate::authority::policy::exec::tests::{Rng, paths, random};
-    use crate::authority::policy::fs::{FsAllow, FsDeny, FsRules};
+    use crate::authority::policy::fs::{FsAllow, FsRules};
     use crate::authority::policy::{Evidence, Extent, GrantPath, Join, Meet};
     use crate::path::{Excluded, GrantSpelling, RealPath, Subject, Trace};
     use crate::test_helper::{Tree, real, trace};
@@ -345,10 +343,10 @@ mod tests {
             if rng.below(3) == 0 {
                 match rng.below(3) {
                     0 => allows.push(FsAllow::Prefix(allow.clone())),
-                    1 => denies.push(FsDeny(deny.clone())),
+                    1 => denies.push(deny.clone()),
                     _ => {
                         allows.push(FsAllow::Prefix(allow.clone()));
-                        denies.push(FsDeny(deny.clone()));
+                        denies.push(deny.clone());
                     }
                 }
             }

@@ -1,21 +1,7 @@
-//! What a deny is on Windows: a proof, per launch, that the token reaches
-//! nothing it names.
-//!
-//! Windows cannot take access away from an `AppContainer`. Its access check
-//! runs a second, `AppContainer` pass that matches an allow ACE against the
-//! token's package and capability SIDs, but a deny ACE against the token's
-//! ordinary groups alone (Forshaw, *Windows Security Internals*, ch. 7, whose
-//! reference implementation of the check tests a deny ACE's SID without the
-//! capability set). A deny ACE naming a capability is therefore inert, and
-//! whatever a capability's allow ACE admits stays admitted beneath it.
-//!
-//! So a deny is enforced by absence. `session` carves it out of the
-//! allowances around it and refuses one it cannot carve, so no grant of the
-//! projection reaches it; what remains is reach the projection never granted: a descendant whose own DACL admits every sandbox (`ALL
-//! APPLICATION PACKAGES`), or a hard link to a file a grant's ACE was
-//! propagated into. [`ensure_unreachable`] finds both on the live tree, by
-//! asking the access check itself what the launch's token would be granted on
-//! each object beneath the deny.
+//! `AppContainer` allow ACEs match capability SIDs; deny ACEs do not
+//! (Forshaw, *Windows Security Internals*, ch. 7). After carving allowances,
+//! check the live exclusion tree per launch: package grants and hard links
+//! can still give the token access.
 
 use std::ffi::c_void;
 use std::fs::File;
@@ -47,16 +33,9 @@ use crate::fact::{AccessCheckOperation, DaclOperation};
 use crate::path::{Kind, LeafMode, Located, RealPath};
 use crate::process::cancel::Scope;
 
-/// The access check a launch's token would meet, run in-process: an `AuthZ`
-/// client context built from this process's token — the one `CreateProcessW`
-/// derives the child's `LowBox` token from — and set to the child's package
-/// SID and exactly its capability SIDs.
-///
-/// It differs from the child's token in one respect, and on the safe side: it
-/// keeps this process's integrity level where the child runs at `Low`. The
-/// mandatory check only ever removes access, so this context is granted
-/// everything the child is, and possibly more; a deny it finds unreachable
-/// the child cannot reach.
+/// `AuthZ` context built from the parent's token with the child's package
+/// and capability SIDs. Retaining the parent's integrity level conservatively
+/// bounds access: the Low child can only lose rights in the mandatory check.
 pub(crate) struct ContainerAccess {
     manager: AUTHZ_RESOURCE_MANAGER_HANDLE,
     client: AUTHZ_CLIENT_CONTEXT_HANDLE,
@@ -206,19 +185,10 @@ impl Drop for ContainerAccess {
     }
 }
 
-/// Refuse unless `access` is granted nothing — not a single right — on
-/// `denied` or on any object beneath it, as the tree stands now. A deny not on
-/// disk has nothing to reach and passes. A reparse point is checked as itself
-/// and not followed: what it leads to is another object, reached under its own
-/// name and judged there.
-///
-/// The exclusion is held, a file or a directory, and every object beneath it
-/// is held in its parent and classified by what the hold acquired, never by
-/// what the listing said: a directory found where a file was listed is
-/// descended.  Each is read for its descriptor through a handle of its own,
-/// derived from the held one: ral must be able to reopen each for
-/// `READ_CONTROL` and list each directory; where it cannot, nothing is proven
-/// and the launch is refused.
+/// Refuse any access right on an existing excluded object or descendant.
+/// Check reparse points without following them. Classify entries from held
+/// handles, not listing metadata. Refuse the launch if a directory cannot be
+/// listed or an object cannot be reopened by handle for `READ_CONTROL`.
 pub(crate) fn ensure_unreachable(
     denied: &RealPath,
     access: &ContainerAccess,

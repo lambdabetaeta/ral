@@ -33,15 +33,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Default cap on the machine's stack: frames, not host stack frames, so it
-/// can sit far above what a host stack allows.
+/// Default cap on evaluator frames.
 pub const DEFAULT_STACK_LIMIT: usize = 100_000;
 
 /// A thread child copies the dynamic environment; same-thread bodies share it.
 /// `H` is the handler representation, live or inherited.
 #[derive(Debug, Clone)]
 pub(crate) struct DynamicEnv<H = HandlerStack> {
-    // ── attenuable by within / grant ─────────────────────────────────────
     /// Process env-var overrides set by `within [env: …]`. `PWD` is `cwd`
     /// below.
     pub(crate) env_overrides: EnvVars,
@@ -58,31 +56,25 @@ pub(crate) struct DynamicEnv<H = HandlerStack> {
     pub(crate) args: Vec<String>,
 }
 
-/// What outlives every run: one per session, shared or copied into each
-/// thread child by `Shell::child`.
+/// State that outlives a run.
 pub struct SessionState {
-    /// A run's loose workers (`spawn`, `watch`) hang here, not under its
-    /// swappable foreground scope, so a foreground cancel never reaches them.
+    /// Loose workers descend from the session scope and survive run-local
+    /// foreground cancellation.
     pub(crate) root: SessionScope,
     /// The scope a run entered through [`Shell::run`](crate::Shell::run) nests
     /// its foreground frame under.
     pub(crate) anchor: Scope,
-    /// Durable source registry, read by hosts *after* a run returns to render
-    /// its runtime errors.  Append-only for the whole session, so a nested
-    /// run's spans can never alias an outer run's [`FileId`].
+    /// Append-only source registry. Spans retain their source across nested
+    /// runs and remain resolvable after the run returns.
     pub(crate) sources: SourceDb,
     pub(crate) exit_hints: Arc<crate::shell::runtime::ExitHints>,
-    /// The spelling of the directory the front end that booted the session
-    /// made for it, which the `scratch` place of a grant anchors to, as `home`
-    /// anchors to `HOME`: set once at boot, inherited by every child and
-    /// carried over the wire with the session's terms.  `None` where the host
-    /// made none, and then a `scratch` place is refused.
+    /// The host-provided base for grant `scratch` paths, inherited by children
+    /// and carried in the session image. `None` refuses `scratch` paths.
     pub(crate) scratch: Option<String>,
     /// What the session's `comparable` variables were fixed to, per unit.
     pub(crate) fixings: Arc<crate::ty::Fixings>,
-    /// The binary's half, shared by every session of an engine. Builtin
-    /// bodies are Rust fn pointers or captured host closures, hence
-    /// process-local: the receiver of a wire shell installs its own.
+    /// Process-local runtime shared by the engine's sessions. A receiver
+    /// installs its own runtime when decoding a session image.
     pub(crate) runtime: Arc<Runtime>,
     /// Minted only when ral owns the foreground at startup and lent only when
     /// the run's [`TerminalAccess`](crate::process::TerminalAccess) permits.
@@ -92,42 +84,30 @@ pub struct SessionState {
     pub(crate) console_stdin: bool,
     /// The ceiling occupies this prefix of `dynamic_env.grants`.
     pub(crate) ceiling_len: usize,
-    /// The machine's stack cap: no push takes `stack.len()` past
-    /// `stack_limit`.  Counts machine frames, not host stack frames;
-    /// `--recursion-limit`/rc's `recursion-limit:` key set it.
+    /// Cap on evaluator frames, set by `--recursion-limit` or `recursion-limit:`.
     pub(crate) stack_limit: usize,
     /// Soft resource ceilings for children; ral keeps its own limits.
     pub(crate) child_limits: crate::process::ChildLimits,
     /// Only the console session can dispatch hooks. Run rollback preserves them.
     pub(crate) hooks: Option<HashMap<HookName, hooks::Hook>>,
-    /// Every worker (`spawn`, `watch`) spawned from this session.
-    /// `Shell::spawn_thread` shares the registry into the worker's own shell,
-    /// so a nested `spawn` registers alongside its parent; a sub-agent fork
-    /// starts fresh, one registry per agent.
+    /// Worker registry: `Owned` drains on drop, `Shared` does not. Workers and
+    /// pipeline stages share the registry, so nested workers register here.
+    /// Asides and unmarshalled child sessions own fresh registries.
     pub(crate) workers: WorkerRegistryHandle,
-    /// Inert until a host arms it, then ages every non-baseline top-level name
-    /// so long-unused scratch can be pruned.  Unlike [`Self::workers`] it needs
-    /// no lock: its one writer is the thread owning `&mut Shell` for every run,
-    /// install, and prune.  Workers and asides start inert; a fork is armed on
-    /// its parent's terms.
+    /// Per-shell lease ledger, inactive until armed. Workers and asides start
+    /// inactive; an unmarshalled child inherits the parent's lease terms.
     pub(crate) bindings: BindingLedger,
 }
 
 /// This thread's own: rebuilt at every thread birth, shared by every
 /// same-thread body.
 pub struct LocalState {
-    /// The in-flight audit trail and its byte-capture policy.  `grant`,
-    /// `within`, `guard`, `try`, and `audit` are collection boundaries, not
-    /// observations; the dispatcher posts one observation per real command
-    /// through `shell::runtime::audit::fan_out`.
+    /// The active audit trail and its byte-capture policy.
     pub(crate) audit: Audit,
     /// Pipeline stages inherit the worker parent of the enclosing shell.
     pub(crate) worker_parent: WorkerParent,
-    /// Machines nested on this host stack, as when a callback re-enters
-    /// `fold-lines` or a host builtin.
-    /// `machine::run` increments before its `catch_unwind` and decrements right
-    /// after, so a panic unwinding out still leaves it lowered before the
-    /// payload resumes.
+    /// Depth of evaluator re-entry on this thread. Restore on normal return
+    /// and before resuming a panic.
     pub(crate) machine_depth: usize,
     /// Running as an interactive REPL, not merely attached to a tty.
     pub(crate) interactive: bool,
@@ -147,10 +127,8 @@ pub struct Shell {
     pub(crate) env: Env,
     pub(crate) dynamic_env: DynamicEnv,
     pub(crate) io: Io,
-    /// The scope the computation in focus polls: a thread base sets it to its
-    /// mooring's node; `Frame::Cleanup` swaps it for a shield for a cleanup's
-    /// extent and restores it, as `Frame::Capture` does `io.stdout`.  A view:
-    /// writes aim at `Mooring::home`.
+    /// Scope polled by the current computation. It starts at `Mooring::home`
+    /// and is replaced by a shield during cleanup.
     pub(crate) scope: Scope,
     pub(crate) session: SessionState,
     pub(crate) local: LocalState,
@@ -164,12 +142,10 @@ impl Shell {
         &self.session.runtime.sig
     }
 
-    /// `poll`: the step boundary's operation.  Raises the stop in force on
-    /// the current scope, named for its owner.  `pub`: a host's own
-    /// builtins poll it between their steps.
+    /// Poll the current scope, including between steps of host builtins.
     ///
     /// # Errors
-    /// The stop in force, as the escape it is.
+    /// The stop in force, as an escape naming its owner.
     pub fn poll(&self) -> Settled<()> {
         self.scope.poll().map_err(Break::from)
     }
@@ -217,12 +193,7 @@ impl Shell {
         }
     }
 
-    /// The dispatch register [`Audit`] carries, resolved against the session's
-    /// sources.  Returned by value so the caller may hold `&mut audit`
-    /// alongside it.
-    /// `pub`, not `pub(crate)`: a host entry that builds its own
-    /// [`crate::shell::runtime::Observation`] (a grep walk, a read outside any
-    /// redirect) needs the same call site core's own entries stamp.
+    /// Return the current dispatch site, resolved against the session's sources.
     pub fn call_site(&self) -> CallSite {
         self.local.audit.call_site().site(&self.session.sources)
     }
@@ -292,9 +263,8 @@ impl Shell {
         )
     }
 
-    /// The one place a reader leaving becomes the stop it is.  A broken pipe
-    /// is the host's reader gone, unnamed, the top's; on stderr alone it is
-    /// dropped, as every Unix program drops it.
+    /// A broken pipe on a stderr sink is ignored. Other broken pipes become
+    /// unnamed `ReaderGone` stops for the host.
     pub(crate) fn write_sink(
         sink: &mut crate::io::Sink,
         scope: &Scope,

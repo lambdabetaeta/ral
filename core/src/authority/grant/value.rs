@@ -242,9 +242,7 @@ fn decode_dir(v: &FOValue) -> Result<Target, DecodeFailure> {
     }
 }
 
-/// A table's lists, an empty one left out, as the decoder reads an omitted
-/// list; a table listing nothing is written by its first, `[allow: []]` or
-/// `[read: []]`, as `grant` writes the empty table.
+/// An empty table retains its first key so it prints as a record.
 fn table<T: Datum, const N: usize>(lists: [(&str, Vec<T>); N]) -> FOValue {
     let first = lists[0].0;
     let mut listed: Vec<_> = (lists.into_iter())
@@ -303,7 +301,7 @@ mod tests {
     use crate::authority::grant::toolchains::Toolchain;
     use crate::authority::policy::{EditorVerb, Flag, FsOp, Gpu, Net, ShellVerb};
     use crate::environ::EnvVars;
-    use crate::test_helper::Tree;
+    use crate::test_helper::{Tree, absolute};
     use strum::VariantArray;
 
     #[test]
@@ -312,7 +310,7 @@ mod tests {
         let tree = Tree::lay(tmp.path(), ["/work/", "/bin/tool"]);
         let cwd = crate::path::CwdPath::new(tree.path("/work")).unwrap();
         let resolver = GrantResolver::at(EnvVars::new(), cwd);
-        let tool = PathBase::Absolute.path(tree.at("/bin/tool"));
+        let tool = absolute(tree.path("/bin/tool"));
         let written = Grant {
             exec: Some(ExecTable {
                 allow: vec![Target::File(tool), Target::Name("ral-no-such-tool".into())],
@@ -379,20 +377,20 @@ mod tests {
 
         /// The root is first so exclusions can skip it.
         fn dirs(&self) -> Vec<WrittenPath> {
-            let absolute = |p: &str| PathBase::Absolute.path(self.tree.at(p));
+            let at = |p: &str| absolute(self.tree.path(p));
             let mut dirs = vec![
-                PathBase::Absolute.path("/"),
-                absolute("/opt"),
-                absolute("/opt/sub"),
-                absolute("/WORK"),
-                absolute("/absent/dir"),
+                absolute("/"),
+                at("/opt"),
+                at("/opt/sub"),
+                at("/WORK"),
+                at("/absent/dir"),
                 PathBase::Cwd.path("."),
                 PathBase::Cwd.path("src"),
                 PathBase::Home.path("."),
                 PathBase::Scratch.path("."),
             ];
             if cfg!(unix) {
-                dirs.push(absolute("/link"));
+                dirs.push(at("/link"));
             }
             dirs
         }
@@ -400,8 +398,8 @@ mod tests {
         fn files(&self) -> Vec<WrittenPath> {
             let tool = format!("/bin/tool{}", std::env::consts::EXE_SUFFIX);
             vec![
-                PathBase::Absolute.path(self.tree.at(&tool)),
-                PathBase::Absolute.path(self.tree.at("/work/absent")),
+                absolute(self.tree.path(&tool)),
+                absolute(self.tree.path("/work/absent")),
                 PathBase::Cwd.path("notes"),
             ]
         }
@@ -557,7 +555,7 @@ mod tests {
                 .extend(grant.resolve_extension("carve", &host.resolver).unwrap())
         };
         let tool = format!("/bin/tool{}", std::env::consts::EXE_SUFFIX);
-        let tool = PathBase::Absolute.path(crate::path::shown(host.tree.path(&tool)));
+        let tool = absolute(crate::path::shown(host.tree.path(&tool)));
         let exec = Grant {
             exec: Some(ExecTable {
                 deny: vec![Target::File(tool)],

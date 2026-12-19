@@ -1,4 +1,4 @@
-//! Direct placement: a child lands in the group its placement names.
+//! Child placement and terminal handoff.
 
 use super::{Launch, Spawned, Unstarted};
 
@@ -6,7 +6,7 @@ use crate::process::group::Step;
 use crate::process::{Group, LeaderGroup, Placement, Scope, TerminalGuard};
 
 impl Launch {
-    /// Spawn under the requested placement, hearing any report before lending.
+    /// Spawn under the requested placement. Wait for startup before terminal handoff.
     #[allow(
         clippy::result_large_err,
         reason = "the request retains captured terminal state until the failed child is reaped"

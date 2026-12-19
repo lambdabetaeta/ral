@@ -27,10 +27,7 @@ use crate::shell::runtime::{Mooring, Value, View};
 use crate::test_helper::fresh_shell;
 use crate::ty::{CompShape, GradeShape, Ix, Scheme, ValIx, ValShape};
 
-/// Builtins whose reducer reaches a resource a bare in-test call cannot
-/// satisfy, so the registry sweep cannot run them.  Each is exercised by
-/// dedicated tests elsewhere; the reason is recorded so the list stays
-/// honest rather than a silent escape hatch.
+/// Builtins that require a resource or control effect outside the sweep.
 const RESOURCE_BACKED: &[(&str, &str)] = &[
     ("glob", "touches the filesystem"),
     ("list-dir", "touches the filesystem"),
@@ -144,10 +141,7 @@ fn every_scheme_reducer_inhabits_its_return_type() {
                  declared return type {:?} (args: {args:?})",
                 scheme[ret_ty].shape
             ),
-            // A reducer is free to reject a particular inhabitant (e.g. a
-            // regex builtin handed a non-pattern); a typed error is not a
-            // type-inhabitation failure.  An `Escape` would be — the sweep
-            // covers no exiting builtins.
+            // A type inhabitant may violate a builtin's domain restriction.
             Err(Break::Error(_)) => {}
             Err(other) => panic!("builtin `{name}` escaped under the sweep: {other:?}"),
         }
@@ -220,12 +214,12 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
         (super::math::builtin_trunc, "trunc"),
     ] {
         assert!(matches!(
-            invalid(builtin(&[Value::int(1)]), name).located.cause,
+            invalid(builtin(&[Value::int(1)]), name).detail.cause,
             InvalidCause::Decode(DecodeCause::Shape { .. })
         ));
         let value = crate::data::Finite::new(f64::MAX).unwrap();
         assert_eq!(
-            invalid(builtin(&[Value::float(value)]), name).located.cause,
+            invalid(builtin(&[Value::float(value)]), name).detail.cause,
             InvalidCause::IntegerRange(value)
         );
     }
@@ -241,7 +235,7 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
     ] {
         let failure = invalid(super::math::builtin_round(&args), "round");
         assert!(matches!(
-            failure.located.cause,
+            failure.detail.cause,
             InvalidCause::Decode(DecodeCause::Shape { .. }) | InvalidCause::Range { .. }
         ));
     }
@@ -254,7 +248,7 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
             super::collections::builtin_nth(&[Value::int(-1), Value::list(vec![])]),
             "nth"
         )
-        .located
+        .detail
         .cause,
         InvalidCause::Range { .. }
     ));
@@ -266,7 +260,7 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
             ),
             "range"
         )
-        .located
+        .detail
         .cause,
         InvalidCause::AddressableRange { .. }
     ));
@@ -287,9 +281,9 @@ fn byte_list_validation_keeps_the_element_path() {
         let Reason::Invalid(failure) = error.reason else {
             panic!("invalid input")
         };
-        assert_eq!(failure.located.path, vec![Projection::Index(1usize.into())]);
+        assert_eq!(failure.detail.path, vec![Projection::Index(1usize.into())]);
         assert_eq!(
-            matches!(failure.located.cause, InvalidCause::Range { .. }),
+            matches!(failure.detail.cause, InvalidCause::Range { .. }),
             range
         );
     }

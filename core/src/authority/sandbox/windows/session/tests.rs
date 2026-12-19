@@ -1,5 +1,5 @@
 use super::{FsAllow, profile_name, refuse_deny_meeting_grant};
-use crate::authority::policy::{FsDeny, GrantPath};
+use crate::authority::policy::GrantPath;
 use crate::authority::sandbox::carve::carve;
 use crate::authority::sandbox::{FsLists, ProgramLaunch};
 use crate::environ::EnvVars;
@@ -8,7 +8,7 @@ use crate::host::test_support::env_guard;
 use crate::host::test_support::with_var;
 use crate::path::{CwdPath, Dir, Excluded, GrantSpelling, RealPath, Trace};
 use crate::process::Unstarted;
-use crate::test_helper::{place, real as walked};
+use crate::test_helper::{real as walked, trace};
 use std::path::{Path, PathBuf};
 
 mod execution;
@@ -36,19 +36,15 @@ fn rules(read: &[&str], write: &[&str], deny: &[&str]) -> FsLists {
         deny: deny
             .iter()
             .map(|d| {
-                FsDeny(
-                    GrantPath::<Excluded>::walk(GrantSpelling::from_surface(d))
-                        .expect("an exclusion walks"),
-                )
+                GrantPath::<Excluded>::walk(GrantSpelling::from_surface(d))
+                    .expect("an exclusion walks")
             })
             .collect(),
         ..FsLists::default()
     }
 }
 
-/// The process-global session, torn down when the test ends — unwinding
-/// included, so a failed test leaves no profiles, projections or ledger
-/// entries for the next one to inherit.
+/// Tear down the process-global session on unwind as well as return.
 struct SessionGuard;
 
 impl Drop for SessionGuard {
@@ -86,7 +82,10 @@ fn a_drive_root_is_not_the_universal_prefix() {
 /// nothing occupies, so a name keeps its case.
 fn positions(paths: &[&str]) -> Vec<RealPath> {
     let nowhere = crate::test_helper::Tree::nowhere();
-    paths.iter().map(|p| place(nowhere.path(p))).collect()
+    paths
+        .iter()
+        .map(|p| trace(nowhere.path(p)).real().clone())
+        .collect()
 }
 
 /// What carving leaves — an allowance on or inside an exclusion, the program
@@ -711,10 +710,8 @@ fn a_deny_the_token_reaches_anyway_is_refused() {
     });
 }
 
-/// The subprocess half of the image-grant test: open exactly one file, with
-/// no shell expansion, parent-directory enumeration or external utility.
-/// Distinct exit codes prove this body ran, rather than an empty test filter
-/// or libtest failure: 40 reads the expected bytes, 41 is Win32 access denied.
+/// The subprocess opens the file directly: 40 means expected bytes and 41
+/// means Win32 access denied.
 #[test]
 fn image_read_child() {
     let Some(path) = std::env::var_os("RAL_TEST_IMAGE_READ") else {

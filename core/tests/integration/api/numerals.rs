@@ -1,21 +1,6 @@
-//! The word doctrine, as a session observes it.
-//!
-//! A bare word shaped like a numeral *denotes its number* — in an argv, in a
-//! binding, in an interpolation, at a redirect's target: everywhere a word may
-//! stand, and with no position exempt.  A user who means the bytes quotes them.
-//!
-//! Its complement is canonicity: every number has exactly one printed spelling,
-//! the shortest decimal that reads back as the same number.  So the two
-//! judgments compose into a fixed point — a canonical numeral crosses the shell
-//! byte for byte, while `007`, `+5` and `1.50` are normalized on the way out.
-//! That normalization is the point of the doctrine, not an accident of it: it is
-//! what makes one spelling per number a fact a reader can rely on.
-//!
-//! The observable half — the normalisation table, quoting, every position, the
-//! redirect target, printing — is the golden `tests/run/lang/numerals.ral`.  What
-//! stays here is what a golden cannot reach: the two fixed-point properties,
-//! read off `Finite`'s `Display` itself, and the interactive renderer, a library
-//! function with no command name to reach it by.
+//! Numeric words denote numbers wherever words are accepted. Canonical
+//! spellings preserve round-trips through both classification and rendering;
+//! `tests/run/lang/numerals.ral` covers shell positions and quoting.
 
 use ral_core::Value;
 use ral_core::data::Finite;
@@ -87,12 +72,9 @@ fn finite(f: f64) -> Finite {
     Finite::new(f).expect("a probe is finite")
 }
 
-// ── One printed spelling per number ──────────────────────────────────────────
+// ── Numeral round-trips ───────────────────────────────────────────────────
 
-/// The fixed point the doctrine rests on: print a number, hand the spelling
-/// back as a bare word, and the shell writes the very same bytes.  Canonical
-/// spellings are already at rest — there is nowhere further for them to
-/// normalize to.
+/// A canonical numeral passes through a bare-word argument unchanged.
 #[test]
 fn a_canonical_spelling_is_a_fixed_point() {
     let ints = [0_i64, 7, -7, 42, 1_000_000, i64::MAX, i64::MIN];
@@ -109,11 +91,8 @@ fn a_canonical_spelling_is_a_fixed_point() {
     }
 }
 
-/// The same fixed point read at the value rather than the bytes, which is the
-/// stronger claim: the printer's whole image lies inside the numeral grammar,
-/// so printing a `Float` and classifying the spelling returns that `Float` and
-/// not a `String`.  Compared bit for bit, since `-0.0 == 0.0` would let a lost
-/// sign pass.
+/// A printed `Float` classifies as a `Float` with identical bits, including
+/// the sign of zero.
 #[test]
 fn printing_a_float_then_classifying_returns_the_same_float() {
     for f in FLOAT_PROBES {
@@ -129,12 +108,10 @@ fn printing_a_float_then_classifying_returns_the_same_float() {
     }
 }
 
-// ── The corollary: `unit` is a word, `()` is the literal ─────────────────────
+// ── Literal rendering ────────────────────────────────────────────────────
 
-/// The interactive renderer, the classifier and the text form agree — the
-/// halves of the doctrine no command name reaches: an integral `Float` keeps
-/// its point, the widest magnitude keeps its mantissa point, non-finite is a
-/// named last resort, and `unit` is a plain word beside the `()` literal.
+/// The interactive renderer keeps the float's decimal point, even in an
+/// exponent mantissa. `unit` remains text; `()` denotes Unit.
 #[test]
 fn the_renderer_and_the_classifier_agree_with_the_text_form() {
     assert_eq!(pretty_print(&Value::float(finite(3.0)), 0, &PARAMS), "3.0");

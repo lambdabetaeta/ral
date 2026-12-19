@@ -1,13 +1,5 @@
-//! The lexer: what a path's spelling says, read with no filesystem access,
-//! under either platform's rules from any host.  `head` parses a head once,
-//! and every judgment of it projects from that parse; `eligibility` says
-//! which platforms a grant's raw payload is live on; `anchoring` reads a
-//! relative spelling against a cwd; `fold` folds `.` and `..`, and a suffix
-//! onto a verbatim base as Win32 reads it; `join` joins a subpath; `name`
-//! reads a path's names; `command` reads a command name.
-//!
-//! Containment and name identity live in [`super::identity`]; device names in
-//! [`super::device`].
+//! Path operations on spellings without filesystem access. Explicit-rule
+//! operations can apply either platform's rules on any host.
 
 mod anchoring;
 mod command;

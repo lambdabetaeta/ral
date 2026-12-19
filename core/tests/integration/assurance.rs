@@ -1,4 +1,4 @@
-//! Whether the OS enforces a grant: each test needs a confined launch to mean anything.
+//! Integration tests for OS enforcement on confined launches.
 
 mod fs;
 mod ipc;

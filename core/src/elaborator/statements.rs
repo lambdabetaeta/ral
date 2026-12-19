@@ -12,16 +12,12 @@ impl<E> Elaborator<'_, E> {
         wrap_binds(self.current_span, binds, comp)
     }
 
-    /// A `let pattern = value`'s right-hand side, under its own span so a
-    /// bind failure in `let [a, b] = 42` underlines `42`, not the statement.
-    /// The pattern's names are not yet in scope: the caller binds them once
-    /// it decides where `let x = x` should read the outer `x` from.
+    /// Elaborate a `let` RHS at its own span, before the pattern enters scope.
+    /// In `let x = x`, the RHS sees the outer `x`.
     fn elab_let_rhs(&mut self, value: &Spanned<Box<Ast>>) -> Comp {
         let mut binds = Vec::new();
         let comp = self.with_span(value.span, |this| this.elab_expr(&value.item, &mut binds));
-        // The temporaries wrap the right-hand side, not the `Bind`: only the
-        // RHS reads them, and a frame around the `Bind` would take the
-        // user's own binding down with them.
+        // Hoisted temporaries end with the RHS; the user's binding outlives them.
         wrap_binds(self.current_span, binds, comp)
     }
 

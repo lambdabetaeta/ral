@@ -1,7 +1,4 @@
-//! The shell's authority boundary: its live grant stack handed to
-//! [`crate::authority::guard`], refusals recorded in one place, and scope
-//! guards that push and pop grant layers. A layer holding no opinion on an
-//! effect abstains, so a check passes unless some layer withholds.
+//! Shell authority checks against the active grant stack.
 
 use crate::authority::guard::{Denial, check_device_name, check_flag, fs_denial};
 use crate::authority::policy::{
@@ -131,15 +128,8 @@ impl Shell {
         Ok(self.locate_for::<O, Dir>(IoOperation::Walk, path)?)
     }
 
-    /// [`locate`](Self::locate) for a probe, which must tell *absent* from
-    /// *refused*: `Ok(None)` where nothing is at the name, so `exists` and
-    /// its siblings answer `false` rather than raising, while a grant refusal
-    /// is still an `Err`.
-    ///
-    /// The refusal is judged on what the walk found, the absent leaf
-    /// included, and on the name where the walk found nothing — otherwise a
-    /// denied path that does not exist would leak the difference by reading
-    /// as merely absent.
+    /// Return `Ok(None)` for absence only after judging the access. A denial must
+    /// not disclose whether the path exists.
     ///
     /// # Errors
     /// The grant's refusal, on the object or on the name; or the refusal of a
@@ -169,10 +159,7 @@ impl Shell {
         Ok(held.stat().is_some().then_some(held))
     }
 
-    /// [`locate`](Self::locate) as a predicate: `None` where the walk fails,
-    /// the name is a reserved device, or the grant refuses, so a scan skips
-    /// what it may not read instead of aborting.  One off-limits entry must
-    /// not blank a whole listing.
+    /// Skip entries whose walk fails, names are reserved, or access is denied.
     pub fn locate_if_admitted<O: Op>(&mut self, path: &LexicalPath) -> Option<Located<O>> {
         check_device_name(path).ok()?;
         let located = walk(path, LeafMode::Follow).ok()?;
@@ -197,9 +184,7 @@ impl Shell {
         SandboxProjection::of(&self.dynamic_env.grants, self.baseline(), None)
     }
 
-    /// Run `f` with `layer` pushed on the caller's stack, then pop it, on
-    /// unwind too: `f`'s authority is the caller's ∩ `layer`.  A `grant` block
-    /// pushes the machine's `Frame::Grant` instead.
+    /// Run `f` with the caller's authority intersected with `layer`, removing it on unwind too.
     pub fn with_layer<R>(&mut self, layer: Grant<Resolved>, f: impl FnOnce(&mut Self) -> R) -> R {
         let at = self.dynamic_env.grants.len();
         self.dynamic_env.grants.push(layer);
@@ -212,10 +197,7 @@ impl Shell {
         }
     }
 
-    /// Push a layer with no paired pop: it survives to process exit.  Where
-    /// `ral --capabilities <file.ral>`'s session-wide ceiling lands, above the
-    /// [`Grant::<Resolved>::root`] layer [`Shell::fresh`] installs.  Lexical
-    /// attenuation (`grant {}`) is the machine's `Frame::Grant`.
+    /// Push a layer for the remainder of the session.
     pub fn push_session_capabilities(&mut self, layer: Grant<Resolved>) {
         self.dynamic_env.grants.push(layer);
         self.audit_deputy_prefixes();
@@ -260,14 +242,9 @@ impl Shell {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::value::{FsTable, Grant};
     use crate::path::Reading;
-    use crate::test_helper::layer;
-
-    fn place(p: &std::path::Path) -> WrittenPath {
-        crate::test_helper::absolute(crate::path::utf8(p).unwrap())
-    }
+    use crate::test_helper::{absolute, layer};
 
     /// A discard spelling that walks elsewhere is judged where it walks.
     #[test]
@@ -287,8 +264,8 @@ mod tests {
         assert!(rp.is_discard(), "{}", spelling.display());
         let layer = layer(Grant {
             fs: Some(FsTable {
-                read: vec![place(&root)],
-                deny: vec![place(&root.join("secret"))],
+                read: vec![absolute(&root)],
+                deny: vec![absolute(root.join("secret"))],
                 ..FsTable::default()
             }),
             ..Grant::default()
@@ -315,8 +292,8 @@ mod tests {
 
         let policy = Grant {
             fs: Some(FsTable {
-                read: vec![place(std::path::Path::new("/"))],
-                deny: vec![place(&secret)],
+                read: vec![absolute("/")],
+                deny: vec![absolute(&secret)],
                 ..FsTable::default()
             }),
             ..Grant::default()

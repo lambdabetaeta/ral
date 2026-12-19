@@ -9,8 +9,7 @@ use crate::io::Source;
 use crate::process::Scope;
 use crate::shell::runtime::{Settled, Shell, Value, View};
 
-/// Bytes written by number, one `Int` per byte — [`Value::as_bytes`] is the
-/// other spelling, for a `Bytes` value already in hand.
+/// Decode a list of byte values, one `Int` per byte.
 pub(crate) fn as_byte_list(val: &Value, ctx: &str) -> Settled<Vec<u8>> {
     let items = val.as_list(ctx)?;
     items
@@ -39,11 +38,7 @@ pub(crate) fn as_byte_list(val: &Value, ctx: &str) -> Settled<Vec<u8>> {
         .collect()
 }
 
-/// The one stdin policy every reading builtin shares: the installed reader
-/// (a pipe, a `<` redirect, or a non-tty fd 0), EOF for `Empty`, and a
-/// refusal for a terminal, since these builtins want bytes and not a prompt.
-/// The [`super::codecs`] decoders and [`stdin_lines`] both drain through
-/// here.
+/// Resolve stdin to its installed reader, EOF for `Empty`, or an error for a terminal.
 pub(crate) fn stdin_reader(name: &str, shell: &Shell) -> Settled<Box<dyn std::io::BufRead>> {
     if matches!(shell.io.stdin, Source::Terminal) {
         return Err(Error::new(Reason::State(Box::new(StateFailure::NoByteInput(
@@ -104,9 +99,8 @@ fn read_lines_inner<R: std::io::BufRead>(
     })
 }
 
-/// The one line reader: `reader` a line at a time, each stripped by
-/// [`crate::io::without_terminator`] and left undecoded, since decoding is each
-/// caller's policy.  The final line need not be terminated.
+/// Read raw lines, removing terminators with [`crate::io::without_terminator`].
+/// The final line need not be terminated.
 pub(crate) fn read_lines<R: std::io::BufRead>(
     name: &'static str,
     reader: R,
@@ -115,7 +109,7 @@ pub(crate) fn read_lines<R: std::io::BufRead>(
 }
 
 /// [`read_lines`] over the shell's stdin, through [`stdin_reader`], polling the
-/// shell's scope so cancellation stops iteration instead of masking as EOF.
+/// shell's scope. Cancellation yields an error.
 ///
 /// # Errors
 /// Returns `Err` if stdin cannot be resolved; each item, if its read fails or
@@ -132,8 +126,7 @@ pub(crate) fn stdin_lines(
 }
 
 /// [`read_lines`]' lines as a list of Strings, each decoded lossily so a line
-/// survives invalid bytes.  Decoded per line, the text is never held whole;
-/// no invalid sequence spans a `\n`, so the result is the same.
+/// survives invalid bytes. UTF-8 sequences cannot span a line feed.
 ///
 /// # Errors
 /// The first failed read.
@@ -182,8 +175,7 @@ mod stdin_tests {
         assert!(matches!(shell.io.stdin, Source::Empty));
     }
 
-    /// `Terminal` means a terminal: a reading builtin refuses it rather than
-    /// wait on a prompt, whatever the startup probe said.
+    /// A reading builtin rejects `Terminal` regardless of the startup probe.
     #[test]
     fn a_terminal_source_is_refused() {
         let mut shell = crate::test_helper::core_shell();

@@ -1,13 +1,5 @@
-//! The in-process guards.
-//!
-//! Every runtime yes/no asked as an action is attempted, exec and its argv,
-//! an fs read or write, a boolean flag, folds the whole dynamic
-//! [`GrantStack`], so a verdict is authority intersected across every layer,
-//! never one frame.  The judgments are the model's ([`GrantStack::admit`],
-//! [`GrantStack::read`]); this module captures their refusals and, for the exec and fs
-//! guards, which reach a real OS resource, builds the [`Denial`] the shell
-//! records.  The sandbox projects the same authority off the same folds,
-//! so the two cannot drift.
+//! In-process guards intersect authority across the active [`GrantStack`].
+//! Exec and filesystem refusals produce a [`Denial`] for the shell to record.
 
 use crate::authority::policy::{
     Admitted, Baseline, ExecDenial, Flag, FsOp, GrantStack, LocateError, Program, Refused, Withheld,
@@ -59,7 +51,6 @@ fn excluded(subject: impl Display, scope: impl Display, matched_by: MatchedBy) -
     }
 }
 
-/// What `refused` says of `subject`: the one wording of each fs refusal.
 fn says(refused: &Refused, subject: impl Display) -> String {
     match refused {
         Refused::Guarded(pinned) => format!(
@@ -92,7 +83,6 @@ impl Display for LocateError {
     }
 }
 
-/// Judge a program: the one exec check.
 pub(crate) fn check_exec(
     grants: &GrantStack,
     baseline: &Baseline,
@@ -148,14 +138,13 @@ fn exec_denial(
     }
 }
 
-/// Refuse a name the host would read as a DOS device (Windows only).  No grant
-/// can admit it: it names no object to judge.
+/// Refuse Windows DOS device names regardless of the grant.
 pub(crate) fn check_device_name(path: &LexicalPath) -> Result<(), Denial> {
     path.reserved_device_refusal()
         .map_or(Ok(()), |device| Err(Denial::device(path.shown(), device)))
 }
 
-/// Name a refusal by the request, never by a withheld link's target.
+/// Use the requested name to avoid disclosing a withheld link's target.
 pub(crate) fn fs_denial(
     grants: &GrantStack,
     refused: Refused,

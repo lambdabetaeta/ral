@@ -8,8 +8,6 @@ use crate::record;
 use std::path::PathBuf;
 
 impl DynamicEnv {
-    /// Read-only borrow; mutation goes through [`Self::set_env_var`] and
-    /// [`Self::overlay_env`].
     pub fn env_overrides(&self) -> &EnvVars {
         &self.env_overrides
     }
@@ -29,8 +27,6 @@ impl DynamicEnv {
         self.env_overrides.overlay(over);
     }
 
-    /// Effective `HOME`: [`EnvVars::home`] over
-    /// these overrides.
     pub(crate) fn home(&self) -> Option<String> {
         self.env_overrides.home()
     }
@@ -71,7 +67,7 @@ impl DynamicEnv {
     }
 }
 
-// Marshalling encodes handler frames separately.
+// Handler frames are marshalled separately; this field is Unit.
 record!(DynamicEnv<()> {
     env_overrides: "env-overrides",
     cwd: "cwd",

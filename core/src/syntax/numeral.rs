@@ -1,6 +1,5 @@
-//! The numeral grammar, in one place: the lexer scans by it,
-//! [`WordLiteral::classify`](super::ast::WordLiteral::classify) decides by it,
-//! and the parser's `signed_numeral` rejoins a sign by it.
+//! Numeral grammar for lexing, signed operands, and
+//! [`WordLiteral::classify`](super::ast::WordLiteral::classify).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Shape {

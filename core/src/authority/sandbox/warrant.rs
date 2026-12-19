@@ -1,14 +1,10 @@
-//! The warrant a launch hands to the confined re-exec of ral that runs its
-//! program, and its only owner: the confinement to enter and the image to
-//! run, on a descriptor no other process can write.  The descriptors every
-//! confined launch hands down are [`handoff`]'s; the re-exec's side is
-//! [`trampoline`].
+//! The confined re-exec reads its confinement and program from an immutable
+//! warrant parcel.
 //!
 //! The re-exec's argv starts with `ral --warrant <w> <r>`: the warrant's
 //! slot, then the report socket's ([`crate::process::report`]). A Linux
-//! envelope appends the three payload stream slots, installed only in the
-//! trampoline before its inherited-fd sweep. The warrant is
-//! NUL-terminated fields, with no length anywhere:
+//! envelope appends three payload stream slots; the trampoline installs them
+//! before sweeping inherited descriptors. Fields are NUL-terminated:
 //!
 //! ```text
 //! ral-warrant/6  <confinement>  [<ownership>]  file  <real>  <argv0>  <argc>  <arg>…
@@ -44,10 +40,6 @@ use std::os::unix::ffi::OsStrExt;
 const MAGIC: &[u8] = b"ral-warrant/6";
 /// Under macOS's default socket-buffer ceiling, far above either OS's `ARG_MAX`.
 const CAP: usize = 8 << 20;
-
-// `Confinement`, one type per platform: what the confined re-exec enters
-// before it runs anything, spelled as one field of the warrant.  Entering
-// sweeps every descriptor above stderr but the report's at `keep`.
 
 /// macOS: the Seatbelt profile the launch compiled.
 #[cfg(target_os = "macos")]
@@ -130,8 +122,7 @@ pub(super) struct Warrant<'a> {
     args: Vec<Cow<'a, OsStr>>,
 }
 
-/// The program, once its confinement is entered: the only thing a received
-/// warrant yields, so nothing else can run it.
+/// A received warrant exposes the program only after entering confinement.
 pub(super) struct Confined {
     #[cfg(target_os = "linux")]
     ownership: Ownership,
@@ -210,9 +201,8 @@ impl<'a> Warrant<'a> {
 }
 
 impl Warrant<'static> {
-    /// The warrant the launch left at `slots.warrant`, its confinement
-    /// entered and every inherited descriptor but the report swept: the
-    /// program, and nothing before it.
+    /// Decode and enter confinement before returning the program. Sweep
+    /// inherited descriptors above stderr, keeping the report.
     pub(super) fn confine(slots: Slots) -> Result<Confined, LaunchFailure> {
         let Self {
             confinement,

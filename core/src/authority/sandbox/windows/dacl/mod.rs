@@ -1,77 +1,23 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 //
-// A port of `filesystem_dacl.rs` from Microsoft's mxc at 0e7c3dd — the
-// `DaclManager` apply/restore engine — respelled for ral's error types and
-// `windows-sys` bindings, then rekeyed onto path-derived capability SIDs, so
-// crash recovery only reclaims profiles. Ported units keep upstream's names
-// so each diffs against the one it was taken from.
+// Ported from `filesystem_dacl.rs` in Microsoft's mxc at 0e7c3dd.
 
 //! Persistent capability-ACE stamping for the `AppContainer` sandbox backend.
 //!
-//! Authority here is path-keyed, not session-keyed. Every `(path, kind)` a
-//! projection grants names a capability SID derived from the canonical path
-//! ([`fs_capability_name`]); [`ensure_frozen_grant`] stamps that SID's ACE onto
-//! the prefix, and a child reaches the path only if `session` put the
-//! capability in its `LowBox` token. The stamp is the expensive part — one
-//! security write (`SetSecurityInfo` through a held handle), whose inheritable ACE Windows propagates into every existing
-//! descendant before returning, seconds on a build tree — so it is paid once
-//! per `(path, kind)` *ever*, across sessions and projections, and never
-//! reverted. Leaving it is safe: a capability SID is
-//! matched only in the `AppContainer` pass of the access check, whose result
-//! intersects the normal pass, so an ACE no live token names is inert and can
-//! never widen any process's reach beyond the owning user's own.
+//! A stamp names a capability by canonical path and [`GrantKind`]. A stamp
+//! may be reused only when its completion entry and descriptor probe agree.
+//! The completion entry is cleared before stamping and recorded after it.
 //!
-//! No ACE alone admits *creating* an entry: Windows runs the
-//! mandatory-integrity check before the `AppContainer` pass, and an unlabeled
-//! directory refuses every `Low`-IL `LowBox` child's create regardless of the
-//! DACL. A read-write grant on a directory therefore always stamps a
-//! `SYSTEM_MANDATORY_LABEL_ACE` at `Low` — its own permanent mutation, run
-//! through [`ensure_stamped`] under its own stamp-key namespace — even where
-//! its capability ACE is not needed. The label is
-//! container-inherit only, never object-inherit: Windows caps a process at the
-//! label on its image file, so a `Low` label reaching files would run every
-//! host-built executable under the tree at `Low`. Files stay unlabeled, and the
-//! capability ACE alone admits writing an existing one.
+//! Read-write directories inherit a `Low` integrity label onto directories
+//! only. Exclusions are carved before stamping and checked for each launch.
+//! Profile registrations are recorded before creation for crash recovery.
 //!
-//! Two witnesses must agree before a stamp is skipped: the stamp store (a
-//! completion set beside the ledgers) says the propagation ran to completion,
-//! and a probe of the root's own DACL (the ACE) or SACL (the label) says the
-//! tree it completed on is still this one. The store entry is removed before
-//! each apply and recorded after it, so a crash mid-propagation leaves none,
-//! even on a recreated root whose probe the apply has already satisfied; a
-//! granted root deleted and recreated fails the probe. Either way the next
-//! grant re-stamps, and in the interim the child fails closed.
-//!
-//! The honest limit of the primitive: an ACE lives on the NTFS *object*, so
-//! authority is prefix-shaped at stamp time and object-sticky after. A file
-//! renamed into a granted tree (same volume) keeps its old descriptor and
-//! stays dark — fail-closed; one renamed *out* carries the inherited grant
-//! with it — fail-open, for exactly the tokens that already held the tree.
-//! Both drifts exist under session-scoped stamping too, since Windows never
-//! re-inherits on rename; persistence extends the second in time rather than
-//! creating it. The trade is recorded, with the mitigations weighed, in
-//! `docs/ral-wiki/decisions/260730_path-derived-capability-sids.md`.
-//!
-//! A deny stamps nothing. The `AppContainer` pass of the access check matches
-//! an allow ACE against the token's package and capability SIDs but a deny ACE
-//! against its ordinary groups alone, so a deny ACE naming a capability is
-//! inert and no ACE can take back what a capability's ACE admits. A deny is
-//! enforced by absence instead: `session` carves it out of the allowances
-//! around it (`authority::sandbox::carve`), granting their other entries and each carved
-//! directory only its own listing ([`GrantKind::List`]), refuses one on or
-//! around an allowance, and [`ensure_unreachable`] proves, per launch, that the
-//! token reaches nothing beneath it. See `decisions/260730_path-derived-capability-sids.md`,
-//! amendment of 2026-10-20.
-//!
-//! What still needs undoing is the profile. `DaclManager` ledgers
-//! `AppContainer` profile registrations before the OS-level create, and
-//! [`recover_orphaned_state`] sweeps a crashed session's ledger at the next
-//! boot, deleting its registered profiles.
+//! See `docs/ral-wiki/internals/windows-appcontainer.md` for the access model.
 
 use crate::fact::{
-    AccessCheckOperation, DaclFailure, DaclOperation, DaclWin32Cause, JsonInputFailure,
-    LedgerIoFailure, OsFailure, OwnJsonCause, RedirectedTargetKind, SidFailure,
+    AccessCheckOperation, DaclFailure, DaclOperation, DaclWin32Cause, IoCause, JsonInputFailure,
+    OsFailure, OwnJsonCause, RedirectedTargetKind, SidFailure,
 };
 use crate::own::OwnError;
 use crate::path::is_volume_guid;
@@ -103,11 +49,7 @@ pub(crate) use frozen::{FrozenPin, pin_all};
 pub(crate) use ledger::{DaclManager, recover_orphaned_state};
 use stamp::{Stamp, ensure_stamped};
 
-/// Rights stamped on a read-write prefix. `FILE_GENERIC_EXECUTE` is there for
-/// `FILE_TRAVERSE`, without which the child cannot `SetCurrentDirectoryW` in;
-/// NTFS cannot grant the one without the other, so inheritance carries
-/// `FILE_EXECUTE` down to every file — accepted, since the `AppContainer`
-/// already sandboxes code execution.
+/// `FILE_TRAVERSE` and `FILE_EXECUTE` share a bit; rw prefixes need traversal.
 const RW_MASK: u32 = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
 
 /// Rights stamped on a read-only prefix; execute is there for the same
@@ -202,7 +144,7 @@ pub(crate) enum DaclError {
         operation: DaclOperation,
         cause: DaclWin32Cause,
     },
-    LedgerIo(LedgerIoFailure),
+    LedgerIo(Box<IoCause>),
     LedgerParse {
         path: PathBuf,
         cause: JsonInputFailure,
@@ -212,9 +154,7 @@ pub(crate) enum DaclError {
         path: PathBuf,
         timeout_ms: u32,
     },
-    /// A cancel landed between two paths' stamps.  Not a failure: stamps
-    /// already applied are persistent by design, and one interrupted before
-    /// its apply left no witness, so the next grant simply re-runs it.
+    /// Cancellation between stamps preserves completed stamps.
     Cancelled(Cancellation),
 }
 
@@ -291,7 +231,7 @@ impl std::error::Error for DaclError {}
 
 impl From<io::Error> for DaclError {
     fn from(e: io::Error) -> Self {
-        Self::LedgerIo(LedgerIoFailure::Io(Box::new(crate::io::failure(&e))))
+        Self::LedgerIo(Box::new(crate::io::failure(&e)))
     }
 }
 
@@ -314,9 +254,7 @@ impl From<OwnError> for DaclError {
                 path: at,
                 cause: JsonInputFailure::Decode(cause),
             },
-            e => Self::LedgerIo(LedgerIoFailure::Io(Box::new(crate::fact::IoCause::from(
-                &e,
-            )))),
+            e => Self::LedgerIo(Box::new(IoCause::from(&e))),
         }
     }
 }

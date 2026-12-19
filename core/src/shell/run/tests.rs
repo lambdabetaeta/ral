@@ -315,11 +315,10 @@ fn a_root_is_registered_before_its_modules_and_never_registered_twice() {
 
 #[test]
 fn compile_time_refusals_keep_their_site_and_trail_on_both_programs() {
-    use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::value::{FsTable, Grant};
     use crate::fact::Observed;
-    use crate::path::GrantSpelling;
     use crate::protocol::Report;
+    use crate::test_helper::absolute;
 
     let dir = tempfile::tempdir().unwrap();
     let path = crate::test_helper::real(dir.path())
@@ -331,7 +330,7 @@ fn compile_time_refusals_keep_their_site_and_trail_on_both_programs() {
         let mut shell = crate::test_helper::core_shell();
         shell.push_session_capabilities(crate::test_helper::layer(Grant {
             fs: Some(FsTable {
-                deny: vec![WrittenPath::from(&GrantSpelling::from_path(&path).unwrap())],
+                deny: vec![absolute(&path)],
                 ..FsTable::default()
             }),
             ..Grant::default()
@@ -664,9 +663,7 @@ fn an_aside_unwinds_on_an_interrupt_raised_while_it_runs() {
     );
 }
 
-/// [`Shell::cancel_handle`] — how a host stops a session it owns — does
-/// reach the aside beside it, the one thing that can, because the handle
-/// names the very root the aside shares.
+/// A session handle and its asides share a cancellation root.
 #[test]
 fn cancelling_a_session_by_handle_reaches_its_aside() {
     let shell = crate::test_helper::core_shell();
@@ -1391,14 +1388,13 @@ fn a_dispatch_trail_projects_and_round_trips_through_the_wire() {
 
 #[test]
 fn a_trailed_run_reports_the_deputy_prefixes_of_its_session_stack() {
-    use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
     use crate::fact::{Observed, Resource};
-    use crate::path::GrantSpelling;
+    use crate::test_helper::absolute;
 
     let tmp = tempfile::tempdir().unwrap();
     let dir = crate::test_helper::real(tmp.path());
-    let prefix = WrittenPath::from(&GrantSpelling::from_path(dir.as_path()).unwrap());
+    let prefix = absolute(dir.as_path());
     let mut shell = crate::test_helper::core_shell();
     shell.push_session_capabilities(crate::test_helper::layer(Grant {
         exec: Some(ExecTable {
@@ -1428,11 +1424,7 @@ fn a_trailed_run_reports_the_deputy_prefixes_of_its_session_stack() {
     );
 }
 
-/// A panicked dispatch is excluded from the trail law by declaration: it
-/// reports `Panic`, and the scope `enter` held — outside the
-/// `catch_unwind` the panic escapes through — still drains and closes,
-/// discarded rather than attached. The next dispatch that asks opens a
-/// fresh scope and sees nothing left over.
+/// The trail scope drains on unwind and does not leak into the next dispatch.
 #[test]
 fn a_panicked_dispatch_reports_panic_and_leaves_the_next_trail_empty() {
     let mut shell = panicking_shell();

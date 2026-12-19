@@ -2,11 +2,11 @@
 
 //! Direct filesystem operations and a survivor released only after its host exits.
 
-use crate::common::place;
 use ral_core::authority::grant::value::{FsTable, Grant};
 use ral_core::protocol::Run;
 use ral_core::shell::boot::{BakedPrelude, HostSurface, boot_shell};
 use ral_core::source::SourceOrigin;
+use ral_core::test_helper::absolute;
 use ral_core::test_helper::confinement::{Output, admitted, denied, run};
 use ral_core::test_helper::{layer, stack};
 use std::fs::{File, OpenOptions};
@@ -102,12 +102,12 @@ pub(crate) fn fixture() {
 }
 
 fn writable(root: &Path, deny: &[&Path]) -> Grant {
-    let root = place(root);
+    let root = absolute(root);
     Grant {
         fs: Some(FsTable {
-            read: vec![root.clone(), place(std::env::current_exe().unwrap())],
+            read: vec![root.clone(), absolute(std::env::current_exe().unwrap())],
             write: vec![root],
-            deny: deny.iter().map(place).collect(),
+            deny: deny.iter().map(absolute).collect(),
         }),
         ..Grant::default()
     }
@@ -136,7 +136,6 @@ fn within(args: &[&str], command: &str) -> String {
 #[test]
 fn an_admitted_loader_runs_an_unadmitted_file() {
     use ral_core::authority::grant::value::{ExecTable, Target};
-    use ral_core::test_helper::absolute;
 
     #[cfg(target_arch = "x86_64")]
     const LOADER: &str = "/lib64/ld-linux-x86-64.so.2";

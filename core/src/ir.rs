@@ -1,11 +1,9 @@
 //! Call-by-push-value intermediate representation: the target of
 //! elaboration ([`crate::elaborator`]), the input to evaluation.
 //!
-//! [`Val`] is inert data and [`Comp`] is effectful, so a value can never
-//! diverge or perform I/O.  The [`Spanned`] wrapper puts a source range on
-//! every [`Comp`] and on each sub-`Val` position the typechecker narrows
-//! onto, so a span rides with the value rather than the parent; `None`
-//! means the node is synthetic — a builtin, the prelude, generated code.
+//! [`Val`] is inert; effects occur in [`Comp`]. [`Spanned`] carries the
+//! source range of computations and of value positions used for diagnostic
+//! blame; `None` marks a synthetic position.
 
 use crate::data::{Finite, Str};
 use crate::path::TildePath;
@@ -102,19 +100,14 @@ impl Occ {
     }
 }
 
-/// What a node's shape mentions, bound or free — no wildcard arm anywhere in
-/// any `impl`, so a new variant is a compile error here rather than a
-/// silently missed name. Over-approximate: every name, bound or free, taken
-/// branch or not.
-///
-/// A nested [`Node`] contributes its own stored [`Occ`] rather than being
-/// walked again, so computing occ for a whole program is linear in its size.
+/// An overapproximation of names, including binders and untaken branches.
+/// Match each shape exhaustively. Nested [`Node`]s contribute their cached
+/// [`Occ`].
 pub(crate) trait Mentions {
     fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>);
 }
 
-/// IR that closes. What it mentions is computed on first use, so a node built
-/// at run time pays for it only if something restricts to it.
+/// An IR shape with lazily computed name occurrences.
 #[derive(Debug, Clone)]
 pub struct Node<S> {
     shape: S,
@@ -144,7 +137,7 @@ impl<S: PartialEq> PartialEq for Node<S> {
     }
 }
 
-/// The wire carries the shape alone, so no occ is ever read off it.
+/// Occurrences start uncached, including after decoding.
 impl<S> From<S> for Node<S> {
     fn from(shape: S) -> Self {
         Self {
@@ -233,9 +226,7 @@ impl CommandName {
         }
     }
 
-    /// The head as the source wrote it — what a diagnostic raised before the
-    /// run can name it.  A `~` stays a `~`: expanding it wants a live `HOME`,
-    /// which is command resolution's business rather than the checker's.
+    /// The written head for diagnostics, with `~` still unexpanded.
     pub(crate) fn written(&self) -> std::borrow::Cow<'_, str> {
         match self {
             Self::Bare(name) => std::borrow::Cow::Borrowed(name),
@@ -245,9 +236,7 @@ impl CommandName {
     }
 }
 
-/// The CBPV value category: inert data, requiring no evaluation.  The typed
-/// literals exist so that `$[…]` lowers into plain `Bind` sequences rather
-/// than round-tripping through string parsing.
+/// The CBPV value category: inert terms, including the typed literals of `$[…]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(bound = "")]
 pub enum Val<D: IrData = RuntimeData> {
@@ -517,11 +506,7 @@ impl<D: IrData> CompKind<D> {
 }
 
 impl<D: IrData> Toplevel<D> {
-    /// True if this is a single external/builtin command call.
-    ///
-    /// A fact about the input's shape, which hosts read to tailor what they say
-    /// about a failure: exactly one phrase, `Run(c)`, with `c` an `Exec`.  A
-    /// tail `Run` is never captured, so nothing wraps it.
+    /// True for exactly one `Run(Exec(..))` phrase, regardless of runtime dispatch.
     pub(crate) fn is_single_command(&self) -> bool {
         let [phrase] = self.phrases.as_slice() else {
             return false;
@@ -602,7 +587,6 @@ impl<D: IrData> Mentions for Comp<D> {
             CompKind::Force(v) | CompKind::Return(v) => {
                 v.mentions(out);
             }
-            // The group is a nested node: its own occ, not a walk.
             CompKind::Rec { group, index: _ } => out.extend(group.occ().names()),
             // A linked module is closed under the prelude, not the importer.
             CompKind::Tilde(_) | CompKind::Use(_) => {}
@@ -708,11 +692,8 @@ pub enum CompKind<D: IrData = RuntimeData> {
         param: Name,
         body: Arc<Comp<D>>,
     },
-    /// `M V₁ … Vₙ`, `n ≥ 1`: the arguments are pushed, then `head` runs —
-    /// taken when the head is a value (`$f x`, `{ |x| body } x`, a bound
-    /// name).  It carries no redirects, those being a shell effect and not a
-    /// property of application; trailing ones become a
-    /// [`CompKind::Redirect`] around it.
+    /// `M V₁ … Vₙ`, `n ≥ 1`: push the arguments, then run `head`.
+    /// Trailing redirects wrap application in [`CompKind::Redirect`].
     App {
         head: Arc<Comp<D>>,
         args: Box<[Spanned<Val<D>>]>,
@@ -760,24 +741,18 @@ pub enum CompKind<D: IrData = RuntimeData> {
         body: Val<D>,
         release: Val<D>,
     },
-    /// Checker-inserted value boundary: run `body` with its byte channel
-    /// captured and hand those bytes over exactly, as `Bytes`. Total, and
-    /// lossless. No surface syntax.
+    /// Checker-inserted capture of `body`'s byte channel as lossless `Bytes`.
     Capture(Arc<Comp<D>>),
     Prim(Prim<D>),
     // Shell layer.
-    /// Shell command invocation, and the effect boundary — nothing outside
-    /// this variant reaches the dispatch chain or an external program.
-    /// Redirects live on the call, not around it: they are installed once the
-    /// head is admitted, and the capture wrap goes around them.
+    /// Shell command invocation. Install its redirects after head admission,
+    /// inside any enclosing capture.
     Exec(Exec<D>),
     /// Two or more concurrent stages: stdout of stage N feeds stdin of stage N+1.
     Pipeline {
         stages: Vec<Arc<Comp<D>>>,
     },
-    /// Redirect frame for a body that cannot fuse its own redirects — a
-    /// CBPV `App`, or a nested effect frame.  `body` is an `Arc<Comp>` and
-    /// not a thunk-shaped `Val`, so the invoke arm needs no runtime fallback.
+    /// Redirect frame around a computation such as `App` or a nested scope.
     Redirect {
         body: Arc<Comp<D>>,
         redirects: Redirects<Val<D>>,
@@ -881,8 +856,7 @@ impl<D: IrData> Prim<D> {
 /// One arm of a [`CompKind::Case`]: a tag and a computation `Aᵢ → C` of its
 /// payload — an unwrapped literal `{ |p| … }`, or a `Force` of a held value.
 ///
-/// The label is stored bare, as [`Val::Variant`] stores it, so matching is a
-/// string comparison and not a row-label round trip.
+/// The bare label compares directly with [`Val::Variant`]'s label.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(bound = "")]
 pub struct CaseArm<D: IrData = RuntimeData> {
@@ -906,9 +880,7 @@ pub struct Exec<D: IrData = RuntimeData> {
     pub(crate) site: Option<D::Site>,
 }
 
-/// Dispatch shape of an [`Exec`] head — a variant rather than a flag on
-/// `Name`, so the IR shape carries the decision instead of burying it in a
-/// boolean.
+/// Dispatch mode of an [`Exec`] head.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum CommandWord {
     /// Resolved at evaluation time: env, then handlers, then PATH.

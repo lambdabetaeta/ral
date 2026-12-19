@@ -7,15 +7,11 @@ use crate::fact::{DecodeCause, Expected, InvalidFailure, Reason, ValueShape};
 use std::borrow::Cow;
 use std::fmt;
 
-/// Frame identity, minted from a monotonic counter on [`HandlerStack`].
-///
-/// Removal finds the frame by handle rather than index, so a handler dropped
-/// between a push and its paired pop cannot shift the wrong frame out.
+/// Frame identity survives insertions and removals elsewhere in the stack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameHandle(pub(crate) u64);
 
-/// Calling convention of a handler — fixed by its surface form at install,
-/// never inferred from the thunk at the call site.
+/// A handler's calling convention, fixed at installation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum HandlerArity {
     /// `within [handler: …]` — the thunk receives `(name, args)`.
@@ -24,8 +20,7 @@ pub(crate) enum HandlerArity {
     Unary,
 }
 
-/// One user handler — the unit of installation in a [`HandlerFrame`].
-/// Builtins are `BuiltinEntry` instead.
+/// A user handler installed in a [`HandlerFrame`].
 #[derive(Clone)]
 pub struct HandlerEntry {
     pub name: Cow<'static, str>,
@@ -43,12 +38,7 @@ impl HandlerEntry {
         }
     }
 
-    /// Vet `thunk` as the persistent handler for `name` (rc, manifest) and build
-    /// its entry. A name that a binding or a native holds installs, and no bare
-    /// head reaches it; `^name` bypasses every handler.
-    ///
-    /// The installing host supplies a block of the handler map's arm type;
-    /// nothing here checks it.
+    /// Vet a persistent handler. Its caller checks the handler's arm type.
     ///
     /// # Errors
     /// `thunk` is not a block.
@@ -273,9 +263,9 @@ mod tests {
             panic!("invalid handler closure")
         };
         assert_eq!(failure.operation, "handler");
-        assert_eq!(failure.located.path, [Projection::Field("length".into())]);
+        assert_eq!(failure.detail.path, [Projection::Field("length".into())]);
         assert_eq!(
-            failure.located.cause,
+            failure.detail.cause,
             InvalidCause::Decode(DecodeCause::Shape {
                 expected: Expected::BlockNotBuiltin("length".into()),
                 found: native.found(),

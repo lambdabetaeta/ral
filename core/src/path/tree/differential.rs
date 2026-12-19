@@ -1,9 +1,5 @@
-//! The walk against `ignore::WalkBuilder`, differentially: the same entry set
-//! under no grant over a generated corpus of nested repositories, ignore
-//! files, hidden entries, byte-order marks, whitelists, hidden and ignored
-//! roots and root links.  The cases in `tests` say what the rules are; this
-//! says nothing was left out.  `.jj` repositories are the one known
-//! difference, and the corpus has none.
+//! Compare unrestricted walks with `ignore::WalkBuilder` on generated trees.
+//! The corpus omits `.jj` repositories, which the walkers treat differently.
 
 use super::tests::{lay, lexical, open, scope, tmp};
 use super::*;

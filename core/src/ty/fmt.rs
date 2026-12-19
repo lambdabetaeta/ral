@@ -1,9 +1,8 @@
 //! Rendering type graphs as text, for error messages and `:type` output.
 //!
-//! One renderer, over [`Nodes`]: a scheme prints with its `∀` prefix, and a
-//! diagnostic prints the types it shows side by side from one snapshot, so a
-//! variable they share is one node and gets one name.  Names are minted in
-//! order of appearance; a cycle prints as a `μ` binder.
+//! Schemes print with a `∀` prefix. Diagnostics share variable names across
+//! all roots of their snapshot. Variables are named in order of appearance;
+//! cycles print with `μ` binders.
 
 use super::scheme::Scheme;
 use super::site::{CompIx, CompShape, Fields, GradeShape, Ix, Nodes, Tail, ValIx, ValShape};

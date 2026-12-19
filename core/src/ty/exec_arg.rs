@@ -1,19 +1,7 @@
-//! The exec boundary's refused set: the shapes `execve(2)` has no argument
-//! for, and the idiom that lowers each.
-//!
-//! Rendering an argv *inside* the shell is total but for `()`: every value has
-//! a text form, so the argv builtin `echo [a: 1]` prints a record. A handler arm
-//! uses the argv builtin's validation for its name, or external argv validation.
-//! An operating-system argument is narrower: it is one word, and the
-//! shapes below have no single word to give.
-//!
-//! Stated once, as a verdict on a [`Head`], and read from both sides of that
-//! boundary.  The checker maps an argument's *type* into this set before the
-//! spawn (the argv rule in `typecheck::generate`) and `shell::exec::command::check_argv` maps
-//! the *value* at the spawn, through `Value::heads`.  Both say the same
-//! [`RefusedArg::headline`] and [`RefusedArg::remedy`].  The one match is
-//! wildcard-free on purpose: a new head has to be given a verdict, so the
-//! static gate and its runtime backstop cannot disagree about one argument.
+//! External argv validation and remediation by [`Head`]. The checker
+//! classifies known type heads; pre-spawn validation classifies actual value
+//! heads. A handler uses the argv policy of its command name, including the
+//! wider policy for argv builtins, which accept renderable non-`Unit` values.
 
 use super::Head;
 use strum::{IntoStaticStr, VariantArray};
@@ -22,11 +10,11 @@ use strum::{IntoStaticStr, VariantArray};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
 pub enum RefusedArg {
-    /// Nothing: there is no word to pass, and no text to print.
+    /// `Unit`.
     Unit,
-    /// Several arguments in the costume of one.
+    /// A list.
     List,
-    /// A map or a record: fields, rather than a word.
+    /// A map or record.
     Map,
     /// A block, a lambda, or a native — a computation that has not run.
     Block,
@@ -37,8 +25,7 @@ pub enum RefusedArg {
 }
 
 impl RefusedArg {
-    /// The refusal a shape earns at the spawn, or `None` when it renders.  The
-    /// one classification: a type's head and a value's both come through it.
+    /// The external argv refusal for a type or value head, if any.
     pub(crate) fn of_head(head: Head) -> Option<Self> {
         match head {
             Head::Unit => Some(Self::Unit),
@@ -52,15 +39,12 @@ impl RefusedArg {
         }
     }
 
-    /// The refusal of an argument, `shown` as its type, passed to `cmd`.
-    /// One sentence wherever the refusal was raised, as with [`Self::remedy`].
+    /// The refusal for an argument `shown` as its type and passed to `cmd`.
     pub(crate) fn headline(cmd: &str, shown: impl std::fmt::Display) -> String {
         format!("cannot pass {shown} as an argument to `{cmd}`")
     }
 
-    /// How to lower this shape into arguments `cmd` can receive.  One sentence
-    /// per shape, wherever the refusal was raised, so a user who meets the
-    /// static error and the pre-spawn one meets one language.
+    /// How to turn this shape into arguments `cmd` can receive.
     pub(crate) fn remedy(self, cmd: &str) -> String {
         match self {
             Self::Unit => {

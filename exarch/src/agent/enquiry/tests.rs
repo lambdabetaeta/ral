@@ -1,5 +1,3 @@
-//! The enquiries's own tests.
-
 use super::*;
 use crate::agent::loan::Loanable;
 use crate::agent::nursery::Nursery;
@@ -155,8 +153,6 @@ fn text(value: &str) -> FOValue {
     value.to_string().encode()
 }
 
-/// A malformed request, spelt by hand because the vocabulary will not
-/// build it: the family names the class, the tag what to do.
 fn family_req(family: &str, label: &str, payload: Option<FOValue>) -> FOValue {
     tag(family, Some(tag(label, payload)))
 }
@@ -192,8 +188,6 @@ pub(super) fn summary_counts(answer: &FOValue) -> (usize, usize) {
     (counts.live, counts.replied)
 }
 
-/// The rows `` `list `` answers, for a test whose transition no longer
-/// carries them.
 pub(super) fn listed(enquiries: &AgentEnquiries) -> Vec<AgentInfo> {
     let rows = enquiries
         .ask(Request::Agents(Agents::List))
@@ -324,16 +318,20 @@ fn run_start<R: Send + 'static>(
     (out, report)
 }
 
-/// Nesting the tag under the family must not open a silent hole one level
-/// down: a tag extends a family the way a class extends the enquiries.
 #[test]
-fn unknown_tag_answers_the_extension_error_too() {
+fn unknown_family_tags_offer_the_written_labels_at_the_class() {
     for (class, tags) in [
-        ("agents", <Agents as crate::enquiry::Family>::TAGS),
-        ("schedules", <Schedules as crate::enquiry::Family>::TAGS),
-        ("pins", <Pins as crate::enquiry::Family>::TAGS),
-        ("context", <Context as crate::enquiry::Family>::TAGS),
-        ("transcript", <Transcript as crate::enquiry::Family>::TAGS),
+        (
+            "agents",
+            [
+                "list", "start", "message", "stop", "dismiss", "reply", "read",
+            ]
+            .as_slice(),
+        ),
+        ("schedules", &["list", "add", "remove"]),
+        ("pins", &["set", "clear", "read", "list"]),
+        ("context", &["survey", "evict"]),
+        ("transcript", &["index", "read", "grep"]),
     ] {
         with_enquiries(|enquiries, _agent| {
             let err = enquiries
@@ -353,8 +351,6 @@ fn unknown_tag_answers_the_extension_error_too() {
     }
 }
 
-/// The audit is the model's only account of what survived an unwind, so it
-/// must name every committed act, in the order the call committed them.
 #[test]
 fn the_fragment_keeps_committed_acts_in_the_order_they_landed() {
     with_granted_enquiries(|enquiries, _agent| {
@@ -380,9 +376,6 @@ fn the_fragment_keeps_committed_acts_in_the_order_they_landed() {
     });
 }
 
-/// The rail parity a seventh act cannot break by construction: a landed
-/// and a refused attempt both draw their row, but only the landed one
-/// reaches the fragment.
 #[test]
 fn rail_draws_every_attempt_the_fragment_holds_only_what_landed() {
     let (tx, rx) = channel();

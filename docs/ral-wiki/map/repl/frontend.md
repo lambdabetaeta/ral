@@ -1,5 +1,5 @@
 ---
-generated_at_commit: e7f8f874
+generated_at_commit: 3c7f7ba7b
 generated_at_date: 2026-12-19
 covers_paths: [ral/src/repl/frontend.rs, ral/src/repl/frontend/, ral/src/engine/external_editor.rs, core/src/external_editor.rs, ral/src/repl/cursor.rs, ral/src/repl/completion.rs, ral/src/repl/complete.rs, ral/src/repl/highlight_style.rs]
 ---

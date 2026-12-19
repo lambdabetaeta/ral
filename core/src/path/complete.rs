@@ -61,10 +61,9 @@ impl<'a> PartialPath<'a> {
         self.dir.is_empty()
     }
 
-    /// The directory whose entries complete the needle: `./` for a bare word,
-    /// else the typed directory with its `~` expanded natively.  Relative, it
-    /// is relative to whatever cwd the lister anchors against.  `None` when its
-    /// `~` names an unknown home: no candidates, rather than a fabricated path.
+    /// `./` for a bare word; otherwise the typed directory with `~` expanded
+    /// natively. The lister anchors relative directories. Returns `None` if
+    /// `~` names an unknown home.
     pub fn listing(&self) -> Option<PathBuf> {
         let dir = if self.is_bare() { "./" } else { self.dir };
         self.expand_by(dir, PathBuf::from, TildePath::expand)

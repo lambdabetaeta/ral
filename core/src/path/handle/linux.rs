@@ -57,9 +57,8 @@ pub(super) fn open_root(_root: &RootName) -> io::Result<OpenDirectory> {
 /// A directory is asked for first: `O_DIRECTORY` sets `LOOKUP_DIRECTORY`,
 /// which triggers an automount, whereas a plain `O_PATH` open of an
 /// untriggered autofs mount point answers the empty directory underneath it.
-/// `ENOTDIR` is a file or a link, opened again without it.  The name stored
-/// is the name asked: `openat` made it an entry of `parent`, and Linux cannot be
-/// asked for more of a casefolded one.  Sharing is a Windows matter.
+/// On `ENOTDIR`, retry without `O_DIRECTORY`. The recorded name is the
+/// requested spelling, including on casefolded directories.
 pub(super) fn step(
     parent: &OpenDirectory,
     name: &EntryName,
@@ -148,9 +147,8 @@ pub(super) fn read_link(link: &File) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(target.into_bytes())))
 }
 
-/// A data handle on the object `leaf` holds, derived from the descriptor
-/// through `/proc/self/fd`, so no name is resolved again.  Nothing is asked of
-/// `dir`, `name` and `stat`: macOS cannot derive and opens by name.
+/// Reopens the held object through `/proc/self/fd`, without resolving the
+/// original pathname again.
 pub(super) fn derive(
     leaf: &File,
     _dir: &File,

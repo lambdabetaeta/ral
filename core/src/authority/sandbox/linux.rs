@@ -1,30 +1,16 @@
-//! Linux sandbox: the bubblewrap (`bwrap`) options that confine one external
-//! child.  bwrap is never the payload: its monitor clones a process that
-//! `setsid`s (`--new-session`) and then, as the pid namespace's init, forks
-//! the payload or, with no namespace, becomes it; that pid is the group of
-//! everything inside — the group ral addresses, through the pidfd a kept
-//! launch's trampoline hands over on its report; the monitor leads an inert
-//! group nobody signals.
-//! The envelope is the child's whole world on every projection: own ipc and uts
-//! namespaces, a cgroup namespace with `/sys/fs/cgroup` re-rooted on it and a
-//! pid namespace with a fresh `/proc` where the host can build them
-//! ([`SandboxFeatures`]), the [`seccomp`] deny-set on x86-64 and aarch64.
-//! bwrap has no endpoint filter — `--unshare-net` drops the network namespace
-//! whole — so `SandboxProjection::net` is one veto, not a list.
+//! Linux confinement uses bubblewrap. With `--new-session`, the group leader
+//! is the PID namespace init or, without that namespace, the trampoline.
+//! Kept launches signal that group by pidfd, excluding the monitor.
 //!
-//! Every object the envelope shows is opened here, never through a symlink,
-//! and mounted by that handle ([`Binds`]): bwrap resolves no source name, so
-//! a name swapped for a symlink after the grant was rendered shows nothing
-//! it did not name.  The GPU's nodes and sysfs are the exception, bound by
-//! name as `/dev`'s own nodes are ([`gpu`]).  Each directory that holds a
-//! deny in place is bound onto its own name ([`Layer::Spine`]), so no
-//! confined child moves the deny's object to a name no deny covers.
+//! IPC and UTS namespaces are private. PID and cgroup isolation depend on
+//! [`SandboxFeatures`]; [`seccomp`] applies on x86-64 and aarch64. The network
+//! veto unshares the network namespace; it does not filter endpoints.
 //!
-//! The payload is always ral's own trampoline (`super::launch`), which enters
-//! the [`landlock`] ruleset it inherits and only then runs the target, as a
-//! child it supervises so as to report its exact end, which bwrap would fold
-//! into an exit status: that order is forced, a Landlock domain handling any
-//! fs right forbidding the `mount(2)` bwrap opens with.
+//! Policy binds use no-follow handles ([`Binds`]); GPU and standard device
+//! mounts use names. Bind exclusion ancestors onto themselves to prevent
+//! renames ([`Layer::Spine`]). After bwrap mounts, the trampoline enters
+//! [`landlock`] before starting the program and reports its exact termination.
+//! Filesystem rights in Landlock would forbid bwrap's setup mounts.
 
 mod gpu;
 mod host;
@@ -78,8 +64,7 @@ pub(super) fn pinned_bwrap() -> Result<&'static Pinned, UnavailableFailure> {
         .ok_or(UnavailableFailure::MissingBootPin(BinaryRole::Bwrap))
 }
 
-/// bwrap's options as they are built: [`Command`]'s two appenders, and
-/// nothing that could open a descriptor.
+/// Append bwrap arguments without opening descriptors.
 #[derive(Default)]
 struct Options(Vec<OsString>);
 
@@ -199,34 +184,15 @@ pub(crate) fn bwrap_command(
     Ok((c, streams, diagnostics, evidence))
 }
 
-/// The bwrap options that confine a payload under `policy`: `binds` by
-/// slot, layer by layer, and their denies masked last, as planned, at every
-/// name a bind shows them; a deny hiding `/proc`, which bwrap execs the trampoline
-/// through, is refused, as is one holding `chdir`, which no mask lets bwrap
-/// enter.  Descriptors appear by slot number alone, one
-/// `--add-seccomp-fd` per slot of `seccomp`; [`bwrap_command`] lends them.
+/// Render the prepared bind slots by layer, then mask every shown name of
+/// each deny, including resolved targets. Reject a deny covering `/proc`
+/// (needed to exec the trampoline) or `chdir`. [`bwrap_command`] lends the
+/// bind and seccomp slots. Path-based exec restrictions apply via [`landlock`].
 ///
-/// Every name is taken from `policy`, rendered, so a rule lands on each
-/// spelling the kernel might present rather than on the one the grant author
-/// happened to write — a deny naming a symlink masks the target the resolved
-/// twin names.  `policy.exec` reaches the options not at all: bwrap filters
-/// mounts and syscalls, not exec by path, so [`landlock`] builds its ruleset
-/// in the host, and the payload enters it *inside* this envelope.
-///
-/// `chdir` is the in-sandbox cwd — bwrap starts the child in its
-/// mount-namespace root — so a per-command launch passes the target's
-/// logical cwd; a launch with none to carry passes `None`.
-///
-/// A launch the session keeps dies with it (`--die-with-parent`).  A
-/// surrendered (detached) one must not: the survivor outlives us.  Its
-/// trampoline hands over no group either, which is the warrant's business,
-/// not bwrap's.  Confinement itself — the mounts, the seccomp filter — is
-/// otherwise identical.
-///
-/// `host`, `gpu` and descriptors are data, so a test can assert options for a
-/// host it is not running on.  The disk is read for two things only: the
-/// real name of `chdir`, against the denies, and, without a virtual `/dev`,
-/// which device nodes exist.  Each deny's shape was read once, into [`Shown`].
+/// `chdir` is the logical cwd; `None` leaves bwrap at the namespace root.
+/// Kept launches use `--die-with-parent`; detached launches keep the same
+/// confinement without it. Rendering checks the real cwd against denies and
+/// checks for existing device nodes when using the fallback `/dev`.
 pub(crate) fn bwrap_argv(
     policy: &RenderedProjection,
     chdir: Option<&CwdPath>,
@@ -258,17 +224,15 @@ pub(crate) fn bwrap_argv(
         FsProjection::Restricted(_) => {
             // Before the prefix binds: a write prefix under `/tmp` lands inside it.
             c.args(["--tmpfs", "/tmp"]);
-            // `--chdir` needs a directory to enter: a cwd outside the grant gets
-            // an empty unwritable one, as macOS leaves it unreadable.  Before the
-            // binds, which may hide it; `/` and `/tmp` are the envelope's own.
+            // Supply an empty unwritable cwd before binds that may cover it.
+            // The namespace already supplies `/` and `/tmp`.
             if let Some(dir) =
                 chdir.filter(|dir| !matches!(dir.as_path().as_os_str().as_bytes(), b"/" | b"/tmp"))
             {
                 c.args(["--perms", "0555", "--tmpfs"]).arg(dir.as_path());
             }
             binds.render(&mut c, Layer::Shown);
-            // After the binds it pins, before every mask: a bind shows the
-            // host's tree, so a pin of `p` laid after `p/secret`'s mask buries it.
+            // Pin after the binds and before the masks so all stay effective.
             binds.render(&mut c, Layer::Spine);
             // After the binds, or a prefix of `/` or `/proc` re-binds the host's over these.
             c.args(["--proc", "/proc"]);
@@ -278,9 +242,8 @@ pub(crate) fn bwrap_argv(
             }
         }
         FsProjection::Unrestricted => {
-            // `--bind` would skip device nodes.  `/proc` goes over the root:
-            // a fresh table under `--unshare-pid`, the host's bound without,
-            // so `/proc/self` is the payload's own either way.
+            // Overlay `/proc`: fresh under `--unshare-pid`, the host's otherwise.
+            // `--bind` would skip device nodes.
             c.args(["--dev-bind", "/", "/"]);
             c.args(["--proc", "/proc"]);
             if policy.gpu.is_some() {
@@ -291,8 +254,7 @@ pub(crate) fn bwrap_argv(
     binds.render(&mut c, Layer::Over);
     // Masks go on after every bind: last mount wins.
     if !binds.denies.is_empty() {
-        // By stored name, where a mask lands, not folded as an exclusion is;
-        // a cwd that resolves nowhere is left to bwrap's `--chdir`.
+        // Check stored mount names. Let bwrap reject an unresolved cwd.
         let cwd = chdir.and_then(|dir| {
             Some((
                 dir,
@@ -322,11 +284,9 @@ pub(crate) fn bwrap_argv(
     Ok(c.0)
 }
 
-/// The envelope's seccomp programs, each stacked by its own
-/// `--add-seccomp-fd` (bwrap refuses that beside `--seccomp`): the kernel
-/// applies every installed filter and keeps the most severe result, so which
-/// program lands on which slot carries no meaning.  None off the two arches
-/// the deny-set is compiled for.
+/// Stack filters with `--add-seccomp-fd`, which excludes `--seccomp`.
+/// The kernel keeps the most severe result regardless of slot order.
+/// Filters are supplied on x86-64 and aarch64.
 pub(crate) fn seccomp_programs() -> Result<Vec<Vec<u8>>, FilterFailure> {
     #[cfg(seccomp)]
     {
@@ -338,7 +298,7 @@ pub(crate) fn seccomp_programs() -> Result<Vec<Vec<u8>>, FilterFailure> {
     }
 }
 
-/// Eight bytes per instruction, without a layout-dependent cast.
+/// Encode eight bytes per BPF instruction.
 #[cfg(seccomp)]
 fn serialise(prog: seccompiler::BpfProgramRef<'_>) -> Vec<u8> {
     let mut out = Vec::with_capacity(prog.len() * 8);
@@ -354,9 +314,8 @@ fn serialise(prog: seccompiler::BpfProgramRef<'_>) -> Vec<u8> {
 /// The envelope's `/dev`: bwrap's `--dev`, or its shape by hand where the
 /// host refuses a fresh devpts.
 ///
-/// By hand there is no devpts: the payload keeps the terminals it inherits
-/// and allocates none, as any view of the host's shared devpts leaks host
-/// terminals.  An absent node is dropped: binding one costs the launch.
+/// The fallback omits devpts to avoid exposing host terminals. It keeps
+/// inherited terminals but cannot allocate new ones. Skip absent nodes.
 fn render_dev(c: &mut Options, host: &SandboxFeatures) {
     if host.virtual_dev {
         c.args(["--dev", "/dev"]);

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 pub struct ExitHints(HashMap<String, HashMap<i32, String>>);
 
 impl ExitHints {
-    /// Parse a hint table; malformed lines are skipped rather than reported.
+    /// Parse a hint table, skipping malformed lines.
     pub fn from_text(text: &str) -> Self {
         let mut table: HashMap<String, HashMap<i32, String>> = HashMap::new();
         for (cmd, status, hint) in text.lines().filter_map(entry) {
@@ -28,8 +28,7 @@ impl ExitHints {
 
     /// Hint for a program's exit status: the program's own entry, else the wildcard.
     ///
-    /// Signals never reach here: the caller consults this only for
-    /// `Failure::Exited`, so no status is ever a 128+N encoding.
+    /// Look up a `Failure::Exited` status, not an encoded signal.
     pub(crate) fn lookup(&self, program: &str, status: i32) -> Option<String> {
         [crate::path::basename(program), "*"]
             .into_iter()

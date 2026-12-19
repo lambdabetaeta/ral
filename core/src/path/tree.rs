@@ -1,26 +1,12 @@
-//! Directory trees: the one enumeration of a tree ([`Walk`]), the glob
-//! patterns it enumerates ([`Glob`]), and a tree's size ([`bytes`]).
+//! Directory walks, glob filters, and tree sizes.
 //!
-//! ral walks, and the `ignore` crate only matches.  The root is resolved by
-//! [`crate::path::walk_dir()`] and each entry through its parent's handle
-//! ([`Dir::open_dir`]); a tree walk only sequences those resolutions.
+//! A walk descends through held directory handles in depth-first name order,
+//! polling cancellation at each entry. The root bypasses filtering, and a
+//! reached but unreadable entry is always yielded.
 //!
-//! A walk lists with [`Dir::read_dir`] and descends with [`Dir::open_dir`],
-//! depth first in name order, and polls the cancel scope at each entry.  The
-//! root comes first and no rule drops it: a hidden or ignored root asked for
-//! by name is searched, and a root that is a link is entered through it.
-//!
-//! A [`Filter`] decides what is yielded and entered by a state it carries
-//! from each directory down to its entries, as an automaton runs, but an
-//! entry it reaches that the walk could not read is always yielded; and each
-//! entry carries the names from the root to it, by which a reader names or
-//! keys it, never by taking its spelling apart again.
-//!
-//! A walk is told which region it may read ([`Walk::readable_by`]) and judges
-//! every directory it enters, every file it reads for its own guidance and
-//! every entry it yields against it, so it cannot forget to ask.  It exposes
-//! no trace: a caller that reads an entry locates it by [`WalkEntry::shown`]
-//! and is judged again on the walk that makes.
+//! [`Walk::readable_by`] judges every directory entered, file read for filter
+//! rules, and entry yielded. A caller opening a yielded entry must walk and
+//! judge it again.
 
 mod glob;
 mod ignore;
@@ -526,9 +512,7 @@ impl<F: Filter> Entries<F> {
         }))
     }
 
-    /// The directory the link `name` of the one on top names, its target
-    /// walked from that directory and through the directories the walk opened
-    /// above it.
+    /// Follows `name` from the held directory and its ancestors.
     fn follow(&self, name: &EntryName) -> io::Result<Dir> {
         self.stack
             .last()

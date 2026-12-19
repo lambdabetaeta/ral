@@ -128,16 +128,10 @@ impl From<NotAnEntryName> for io::Error {
     }
 }
 
-/// One name of a directory entry.
+/// A single directory entry name: nonempty, neither `.` nor `..`, with no
+/// separator or Windows `:` (a stream name).
 ///
-/// A single normal component: non-empty, not `.` or `..`, holding no
-/// separator, and on Windows no `:` (a stream is reached through its file; no
-/// listing shows one and ral has no way to name one).  [`parse`](Self::parse) is
-/// the one constructor and checks that; the walk's parse of a spelling, a
-/// listing, [`fresh`](Self::fresh) and its decoder all go through it, so
-/// [`Dir::open_dir`](super::object::Dir::open_dir) cannot be handed `../x` or
-/// `a/b`.  Crosses the wire as a lossless [`OsString`], never through
-/// `Path`'s UTF-8-only form.
+/// The wire carries a lossless [`OsString`] validated by [`Self::parse`].
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct EntryName(OsString);
 
@@ -187,9 +181,8 @@ impl EntryName {
         &self.0
     }
 
-    /// `prefix`, sixteen random alphanumerics, `suffix`: the text of a name
-    /// ral invents.  The one place that rule is written; it is not yet
-    /// judged to be an entry name.
+    /// `prefix`, sixteen random alphanumerics, and `suffix`, before validation
+    /// as an entry name.
     pub(crate) fn fresh_text(prefix: &str, suffix: &str) -> String {
         let mut text = String::from(prefix);
         text.extend((0..16).map(|_| fastrand::alphanumeric()));

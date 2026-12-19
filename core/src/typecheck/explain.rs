@@ -1,6 +1,4 @@
-//! User-facing prose for type errors.  `infer.rs` and `unify.rs` raise them
-//! as data; every sentence a user reads is a pure function of that data,
-//! written here and nowhere else.
+//! Render structured type errors and their constraint provenance.
 
 use super::error::{
     Collection, Commitment, CycleVia, Reason, SpreadHead, Standing, TypeError, TypeErrorKind,
@@ -24,8 +22,8 @@ use std::fmt::Write as _;
 impl TypeErrorKind {
     /// The headline sentence for this error.
     ///
-    /// Symmetric by design: which side of a constraint lands in `expected` is
-    /// an accident of the call site, so no message may claim one side is right.
+    /// For unoriented constraints, mention both types without treating
+    /// unifier order as blame.
     pub fn render_message(&self) -> String {
         match self {
             Self::UndecidedExport {
@@ -257,7 +255,7 @@ fn shown<I: Copy + Into<Ix>, const N: usize>(types: &Graph<[I; N]>) -> [String; 
     show(types, types.root().map(Into::into))
 }
 
-/// The head of the one type a diagnostic shows.
+/// The head of a single-type snapshot.
 fn head(ty: &Graph<[ValIx; 1]>) -> &ValShape {
     let [root] = ty.root();
     &ty[root].shape
@@ -543,7 +541,7 @@ fn describe_producer(nodes: &Nodes, producer: CompIx) -> String {
     }
 }
 
-/// The hint for an arm that returns a value instead of writing output.
+/// The hint for a value-producing arm in a command slot.
 fn stands_in_hint(standing: &Standing, kind: &TypeErrorKind) -> String {
     let TypeErrorKind::CompTyMismatch { types } = kind else {
         return "an arm produces what the head it stands in for produces".to_string();
@@ -751,7 +749,7 @@ fn declared_hint(table: &Table, kind: &TypeErrorKind) -> String {
     }
 }
 
-/// The hint for a non-final pipeline stage that returns instead of writing.
+/// The hint for a value-producing non-final pipeline stage.
 fn stage_writes_hint(stage: Option<&str>, next: Option<&str>, kind: &TypeErrorKind) -> String {
     let Some(stage) = stage else {
         return "a value in stage position writes nothing to the pipe: a stage feeds the \
@@ -807,9 +805,8 @@ fn weak_witness(source: &WeakSource, at: Option<Span>) -> Option<(Span, String)>
     }
 }
 
-/// What a mismatch on a weak variable adds: the one thing the types do not
-/// show, that another use in the unit already fixed this one, and what makes
-/// the type one per unit.
+/// Explain which use in the unit fixed a weak variable's type and why the
+/// type is shared across uses.
 fn weak_note(source: &WeakSource) -> String {
     const SHARED: &str = "this type is shared by every use in its unit, and another use fixed it: ";
     match source {
@@ -936,10 +933,7 @@ fn unit_note(call: &UnitCall) -> String {
     )
 }
 
-/// The guidance sentence: keyed on the kind where the kind is its own complete
-/// diagnosis, otherwise on the [`Reason`] the failed constraint was raised
-/// under.  That second match is wildcard-free on purpose, so a new `Reason`
-/// must be given prose or listed as hintless.
+/// Guidance by error kind or the [`Reason`] for the failed constraint.
 fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
     if let TypeErrorKind::KindMismatch {
         found,
@@ -1058,8 +1052,6 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         TypeErrorKind::BuiltinArity { name, .. } => {
             Some(format!("`explain {name}` gives its command shape"))
         }
-        // Name the rewrite, not merely the refusal: this is the one place the
-        // rule costs a user a program that ran.
         TypeErrorKind::SpreadIntoApplication { head } => Some(match head {
             SpreadHead::Builtin { name, arity, list_last: true } => format!(
                 "the last of `{name}`'s {} is a list: spread inside it, `[...$xs]`",
@@ -1411,9 +1403,8 @@ fn record_update_hint(base: Option<&str>, kind: &TypeErrorKind) -> String {
     )
 }
 
-/// A spread that mismatches because the value is a record or a map, not a
-/// list — blaming `[...x]`'s list shape rather than the caller's value. Which
-/// side lands in `expected` is an accident of the call site, so both are checked.
+/// Diagnose list syntax `[...x]` around a record or map, in either order
+/// of the mismatch.
 fn list_spread_shape_hint(kind: &TypeErrorKind) -> Option<String> {
     let TypeErrorKind::TyMismatch { types } = kind else {
         return None;
@@ -1481,12 +1472,7 @@ fn meets_as_peers(reason: &Reason) -> bool {
     )
 }
 
-/// Help for a value mismatch derived from the types' own shapes, not from which
-/// reason raised it — a `TyNode::Thunk` parameter, an error record, and a byte/list
-/// confusion each name what the mismatch *is*, whether it
-/// arose at an argument, a spread, or a branch join. Which side lands in
-/// `expected` is an accident of the call site, so every test here considers
-/// both orders.
+/// Shape-specific help for a value mismatch, checking both orders.
 fn shape_hint(kind: &TypeErrorKind) -> Option<String> {
     let (nodes, expected, actual) = value_sides(kind)?;
     let sides = [&nodes[expected].shape, &nodes[actual].shape];

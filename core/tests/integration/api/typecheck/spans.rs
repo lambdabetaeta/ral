@@ -1,14 +1,6 @@
 //! Span pinning for typechecker diagnostics.
 //!
-//! Where the `tests/reject/` corpus checks the *wording* of diagnostics, this
-//! checks the *position* — that the caret lands on the offending
-//! sub-expression, not somewhere generic like the `return` keyword or the
-//! start of the file.
-//!
-//! Each entry in [`span_cases`] is a [`SpanCase`] `{ src, expected, tag }`.
-//! The test asserts that the type error's span, sliced out of `src`,
-//! equals `expected`.  When a mistake produces multiple errors we only
-//! pin the first one — that is the entry the user sees first and acts on.
+//! Pin the first diagnostic's exact source substring in each fixture.
 
 use ral_core::typecheck::{TypeError, Unit};
 use ral_core::{elaborator::elaborate, syntax::parser::parse, typecheck};
@@ -49,17 +41,13 @@ const fn c(src: &'static str, expected: &'static str, tag: &'static str) -> Span
 
 fn span_cases() -> Vec<SpanCase> {
     vec![
-        // Wrong-arg type to a known function: the caret must land on
-        // the *argument*, not on the whole call — `arg_spans` on
-        // `CompKind::App` lets `apply_args` narrow pos per position.
+        // Blame the offending application argument.
         c(
             "let f = { |x| return $[$x + 1] }\n!{f hello}",
             "hello",
             "wrong-arg-type",
         ),
-        // Wrong-arg type to an Exec-dispatched builtin: same shape,
-        // through the `Exec` arm of the dispatcher.  `Exec.arg_spans`
-        // narrows pos to the offending arg too.
+        // Blame the offending argument of an Exec-dispatched builtin.
         c("let n = 42\nupper $n", "$n", "exec-wrong-arg-type"),
         // Branch-mismatch in an `if`: the second branch is what
         // disagrees with the first.  With `Spanned` on the Return
@@ -70,10 +58,7 @@ fn span_cases() -> Vec<SpanCase> {
             "hello",
             "if-branch-mismatch",
         ),
-        // Non-bool condition: with `cond_span` on `Ast::If` and
-        // `CompKind::If`, the caret narrows to just the condition
-        // expression.  Use a non-1 cond literal so the expected
-        // substring is unique in the source.
+        // Blame the non-Bool condition; its literal must be unique in the source.
         c(
             "if 99 { return 1 } else { return 2 }",
             "99",
@@ -108,9 +93,7 @@ fn span_cases() -> Vec<SpanCase> {
             "$s",
             "case-arm-payload-mismatch",
         ),
-        // Case-on-non-variant: with `scrutinee_span` on
-        // `CompKind::Case`, the diagnostic narrows from "the whole
-        // `case` form" to "just the scrutinee value".
+        // Blame the non-variant scrutinee.
         c(
             "let x = 1\nlet r = case $x [`ok: { |i| return $i }]\nreturn $r",
             "$x",

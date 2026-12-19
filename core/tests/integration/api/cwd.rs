@@ -1,8 +1,5 @@
-//! A shell is constructed at a working directory, and the process cwd is one
-//! only while the OS can name it: a removed directory gives none, so a front
-//! end fails to boot rather than read relative paths against nothing.  The
-//! test that changes the process cwd is isolated, as the cwd is shared by
-//! every test in the binary.
+//! A shell requires a working directory. Tests that change the process cwd
+//! run in isolation.
 
 #[test]
 fn a_shell_rooted_at_the_process_cwd_stands_there() {

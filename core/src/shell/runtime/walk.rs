@@ -262,7 +262,7 @@ mod tests {
             panic!("an unnameable entry is an error, not a stop");
         };
         assert!(
-            matches!(error.reason, crate::fact::Reason::Invalid(f) if f.operation == "walk" && matches!(&f.located.cause,
+            matches!(error.reason, crate::fact::Reason::Invalid(f) if f.operation == "walk" && matches!(&f.detail.cause,
             InvalidCause::Path(crate::fact::PathFailure::NotUnicode(shown)) if shown == &crate::text::quote_native(entry.shown.as_path().as_os_str())))
         );
     }

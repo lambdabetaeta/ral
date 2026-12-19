@@ -101,10 +101,8 @@ pub(crate) enum Silent {
     SpawnedImageStat,
 
     // The wire and the engine process.
-    /// The engine's exit when adopting the wire on fd 3 fails.  The process
-    /// has adopted fd 3 and nothing else: no shell is booted, so there is no
-    /// lease, no watched child and no staged write to unwind.  It raises no
-    /// card: nothing a model named is touched.
+    /// Exit on failure adopting the engine wire on fd 3, before shell boot
+    /// acquires any leases, children, or staged writes.
     #[cfg(unix)]
     EngineAdoptExit,
     /// Exit after `engine_session` has cancelled the session scope and joined its worker.
@@ -116,12 +114,8 @@ pub(crate) enum Silent {
     /// object a model names.
     #[cfg(unix)]
     EngineProcessCwd,
-    /// A loopback connection, made and accepted for a front-end and an engine
-    /// that share a process tree: the Windows twin of `CloexecSocketpair`,
-    /// spelled as a bind, connect and accept because Windows has no
-    /// `socketpair(2)`.  No outside name is reached (the port is ephemeral and
-    /// the peer is this process), so it raises no card, for the same reason
-    /// its Unix twin raises none.
+    /// Windows front-end/engine pair on ephemeral loopback, both endpoints
+    /// established inside this process.
     #[cfg(all(windows, test))]
     WirePairWindows,
 
@@ -142,12 +136,9 @@ pub(crate) enum Silent {
     /// read card.
     #[cfg(feature = "diffutils")]
     DiffRead,
-    /// The exit of a process that has served a re-exec role
-    /// ([`crate::invocation::exit_if_served`]): the anchor drains a pipe, and
-    /// the trampoline has refused, or its program has ended or failed to
-    /// start.  Nothing is booted in such a process, so no lease, watched
-    /// child or staged write is left behind, and in a `#[ctor]` nothing at
-    /// all exists yet.  It raises no card: no shell exists to raise one.
+    /// Exit after serving a re-exec role ([`crate::invocation::exit_if_served`]).
+    /// The helper runs before shell boot and owns no shell leases, watched
+    /// children, or staged writes.
     ServedRoleExit,
 
     // The Windows DACL ledger and stamp store.

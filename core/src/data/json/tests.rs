@@ -210,8 +210,7 @@ fn enum_payload_and_tuple_cardinality_is_structured() {
     }
 }
 
-/// `FOValue`'s serde refuses through `custom`, which panics the structural
-/// decoder; a graph naming it panics on good data too, so no test passes it.
+/// The structural decoder rejects `FOValue` even on valid input.
 #[test]
 #[should_panic(expected = "a structural graph names `FOValue`")]
 fn a_structural_graph_naming_fovalue_panics_on_any_input() {

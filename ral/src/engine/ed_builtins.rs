@@ -13,8 +13,8 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
-    DecodeCause, Expected, FailureCode as _, InvalidCause, InvalidFailure, Located, Projection,
-    ProtocolData, ProtocolFailure, Reason, ValueShape,
+    DecodeCause, Expected, FailureCode as _, InvalidCause, Projection, ProtocolData,
+    ProtocolFailure, Reason, ValueShape,
 };
 use ral_core::shell::runtime::{Break, CommandAt, Mooring, Settled};
 use ral_core::ty::Site;
@@ -66,101 +66,57 @@ pub fn builtin_ed_get(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> 
 
 // ─── State write ─────────────────────────────────────────────────────────────
 
-fn invalid(operation: &str, path: Vec<Projection>, cause: impl Into<InvalidCause>) -> Error {
-    Error::new(Reason::Invalid(Box::new(InvalidFailure::located(
-        operation.into(),
-        Located {
-            path,
-            cause: cause.into(),
-        },
-    ))))
-}
-
-fn shape(operation: &str, path: Vec<Projection>, value: &Value, expected: Expected) -> Error {
-    invalid(
-        operation,
-        path,
-        DecodeCause::Shape {
-            expected,
-            found: value.found(),
-        },
-    )
-}
-
 /// `_ed-set`'s request: each field is `` `keep `` or `` `set v ``.
 fn set_op(arg: &Value) -> Settled<EditorOp> {
-    let map = arg.as_map("_ed-set")?;
+    const OP: &str = "_ed-set";
+    let map = arg.as_map(OP)?;
     let choice = |key: &str| {
-        let path = vec![Projection::Field(key.into())];
-        let Some(value) = map.get(key) else {
-            return Err(invalid(
-                "_ed-set",
-                vec![],
-                DecodeCause::MissingField(key.into()),
-            ));
-        };
+        let value = map
+            .get(key)
+            .ok_or_else(|| Error::invalid(OP, DecodeCause::MissingField(key.into())))?;
+        let offered = || vec!["keep".into(), "set".into()];
         match value.view() {
-            View::Variant { label, payload } if &**label == "keep" => match payload.view() {
-                View::Unit => Ok(None),
-                _ => Err(invalid(
-                    "_ed-set",
-                    path,
+            View::Variant { label, payload } => match (&**label, payload.view()) {
+                ("keep", View::Unit) => Ok(None),
+                ("keep", _) => Err(Error::invalid(
+                    OP,
                     DecodeCause::UnexpectedPayload {
                         tag: label.to_string(),
                         found: payload.found(),
                     },
                 )),
-            },
-            View::Variant { label, payload } if &**label == "set" => match payload.view() {
-                View::Unit => Err(invalid(
-                    "_ed-set",
-                    path,
+                ("set", View::Unit) => Err(Error::invalid(
+                    OP,
                     DecodeCause::MissingPayload(label.to_string()),
                 )),
-                _ => Ok(Some(payload)),
+                ("set", _) => Ok(Some(payload)),
+                _ => Err(Error::invalid(
+                    OP,
+                    DecodeCause::UnknownTag {
+                        tag: label.to_string(),
+                        offered: offered(),
+                    },
+                )),
             },
-            View::Variant { label, .. } => Err(invalid(
-                "_ed-set",
-                path,
-                DecodeCause::UnknownTag {
-                    tag: label.to_string(),
-                    offered: vec!["keep".into(), "set".into()],
-                },
-            )),
-            _ => Err(shape(
-                "_ed-set",
-                path,
-                value,
-                Expected::Tags(vec!["keep".into(), "set".into()]),
-            )),
+            _ => Err(value.expected(OP, Expected::Tags(offered()))),
         }
+        .map_err(|error| error.at(Projection::Field(key.into())))
     };
     let text = choice("text")?
-        .map(|v| match v.view() {
-            View::String(s) => Ok(s.to_string()),
-            _ => Err(shape(
-                "_ed-set",
-                vec![
-                    Projection::Field("text".into()),
-                    Projection::Payload("set".into()),
-                ],
-                v,
-                Expected::Shape(ValueShape::String),
-            )),
-        })
-        .transpose()?;
+        .map(|v| v.as_str(OP).map(str::to_owned))
+        .transpose()
+        .map_err(|error| {
+            error
+                .at(Projection::Payload("set".into()))
+                .at(Projection::Field("text".into()))
+        })?;
     let cursor = choice("cursor")?
         .map(|v| match v.view() {
             View::Int(n) => Ok(offset(n)),
-            _ => Err(shape(
-                "_ed-set",
-                vec![
-                    Projection::Field("cursor".into()),
-                    Projection::Payload("set".into()),
-                ],
-                v,
-                Expected::Shape(ValueShape::Int),
-            )),
+            _ => Err(v
+                .expected(OP, Expected::Shape(ValueShape::Int))
+                .at(Projection::Payload("set".into()))
+                .at(Projection::Field("cursor".into()))),
         })
         .transpose()?;
     Ok(EditorOp::Set { text, cursor })
@@ -274,13 +230,10 @@ pub fn builtin_ed_history(args: &[Value], mooring: &Mooring, shell: &mut Shell) 
     let limit = match args[1].view() {
         View::Int(n) => offset(n),
         _ => {
-            return Err(shape(
-                "_ed-history",
-                vec![Projection::Index(1_usize.into())],
-                &args[1],
-                Expected::Shape(ValueShape::Int),
-            )
-            .into());
+            return Err(args[1]
+                .expected("_ed-history", Expected::Shape(ValueShape::Int))
+                .at(Projection::Index(1_usize.into()))
+                .into());
         }
     };
     let history: Vec<String> = answer(shell, mooring, "_ed-history", EditorOp::History)?;
@@ -377,27 +330,16 @@ pub fn builtin_ed_highlight(
 
 /// One `_ed-highlight` span: row-polymorphic; the host checks its style.
 fn highlight_req(index: usize, v: &Value) -> Settled<HighlightReq> {
-    let int_field = |v: &Value, field: &'static str| match v.view() {
+    const OP: &str = "_ed-highlight";
+    let at_span = |error: Error| error.at(Projection::Index(index.into()));
+    let int_field = |v: &Value, field: &str| match v.view() {
         View::Int(n) => Ok(offset(n)),
-        _ => Err(shape(
-            "_ed-highlight",
-            vec![
-                Projection::Index(index.into()),
-                Projection::Field(field.into()),
-            ],
-            v,
-            Expected::Shape(ValueShape::Int),
+        _ => Err(at_span(
+            v.expected(OP, Expected::Shape(ValueShape::Int))
+                .at(Projection::Field(field.into())),
         )),
     };
-    let View::Map(m) = v.view() else {
-        return Err(shape(
-            "_ed-highlight",
-            vec![Projection::Index(index.into())],
-            v,
-            Expected::Shape(ValueShape::Map),
-        )
-        .into());
-    };
+    let m = v.as_map(OP).map_err(at_span)?;
     let mut span = HighlightReq {
         start: 0,
         end: 0,
@@ -447,7 +389,7 @@ pub fn builtin_ed_state(
     };
     let new_val = ral_core::shell::evaluator::apply(&args[1], vec![current], mooring, shell)?;
     let data = FOValue::try_from(&new_val).map_err(|e| {
-        invalid("_ed-state", vec![], InvalidCause::NonData(e))
+        Error::invalid("_ed-state", InvalidCause::NonData(e))
             .with_hint("the plugin's persistent state cell holds only data")
     })?;
     ask(shell, mooring, "_ed-state", EditorOp::StateSet(data))?;
@@ -625,6 +567,7 @@ mod tests {
     use super::*;
     use crate::repl::line_run;
     use crate::testkit::eval;
+    use ral_core::fact::InvalidFailure;
     use ral_core::{RequestedTerminalAccess, protocol::Run};
 
     /// The perimeter test's plugin half: a row whose result only its own call
@@ -714,11 +657,11 @@ mod tests {
         };
         assert_eq!(failure.operation, "_ed-state");
         assert_eq!(
-            failure.located.path,
+            failure.detail.path,
             Vec::<ral_core::fact::Projection>::new()
         );
         assert!(
-            matches!(&failure.located.cause, InvalidCause::Admission(ral_core::fact::AdmissionFailure { pointer, cause: ral_core::fact::AdmissionCause::Decode(DecodeCause::Shape { found: ral_core::fact::Found::Text(preview), .. }) }) if pointer.is_empty() && preview.preview() == "stale" && !preview.truncated())
+            matches!(&failure.detail.cause, InvalidCause::Admission(ral_core::fact::AdmissionFailure { pointer, cause: ral_core::fact::AdmissionCause::Decode(DecodeCause::Shape { found: ral_core::fact::Found::Text(preview), .. }) }) if pointer.is_empty() && preview.preview() == "stale" && !preview.truncated())
         );
         assert!(e.witness().is_some());
         assert_eq!(asked, 1, "the updater must not have run");
@@ -926,14 +869,14 @@ mod tests {
             panic!("expected shape failure")
         };
         assert_eq!(
-            failure.located.path,
+            failure.detail.path,
             vec![
                 Projection::Field("cursor".into()),
                 Projection::Payload("set".into())
             ]
         );
         assert_eq!(
-            failure.located.cause,
+            failure.detail.cause,
             InvalidCause::Decode(DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::Int),
                 found: Value::string("3").found()
@@ -947,14 +890,14 @@ mod tests {
             panic!("expected shape failure")
         };
         assert_eq!(
-            failure.located.path,
+            failure.detail.path,
             vec![
                 Projection::Index(2_usize.into()),
                 Projection::Field("end".into())
             ]
         );
         assert_eq!(
-            failure.located.cause,
+            failure.detail.cause,
             InvalidCause::Decode(DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::Int),
                 found: ral_core::fact::Found::Bool(false)

@@ -1,8 +1,6 @@
 //! Shared process-role dispatch for `ral`, `exarch` and test constructors.
 //!
 //! A warrant must enter confinement before opening or pinning anything.
-//! The reporter and anchor need no pin; a bundled tool pins but reaches
-//! no session ledger. Engines and shells boot the sandbox support for launches.
 
 use crate::site::{Silent, site};
 use crate::{Invocation, Role, authority, classify, io::terminal, uutils};
@@ -82,8 +80,7 @@ pub fn serve_process_before_main(
 }
 
 /// Read argv without `argv[0]` before std captures it on non-glibc Linux.
-/// Unlike glibc, musl passes no argv to `.init_array` constructors.
-/// Failure is fatal: missing the role would leave libtest to reject its flag.
+/// Musl passes no argv to `.init_array` constructors. Failure is fatal.
 #[cfg(ctor_without_argv)]
 fn argv_before_main() -> Vec<OsString> {
     use std::os::unix::ffi::OsStringExt;
@@ -108,8 +105,7 @@ fn argv_before_main() -> Vec<OsString> {
     std::env::args_os().skip(1).collect()
 }
 
-/// `ral --ral-bundled-tool <tool> <args...>`: confines nothing itself; it runs
-/// under whatever confinement its parent applied.
+/// `ral --ral-bundled-tool <tool> <args...>` runs under the parent's confinement.
 fn serve_bundled_tool(args: &[OsString]) -> u8 {
     let Some((tool, args)) = args.split_first() else {
         terminal::cmd_error(

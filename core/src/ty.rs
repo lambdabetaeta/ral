@@ -1,9 +1,5 @@
-//! The type language of the Hindley-Milner checker.  Data only: unification
-//! lives in `typecheck::unify`, rendering in `fmt`.
-//!
-//! The discipline is call-by-push-value — `Ty` classifies data at rest, `CompTy`
-//! effectful processes, and the two meet at `Thunk` (CBPV's `U`) and `Return`
-//! (`F`).
+//! Hindley–Milner types for CBPV: `Ty` classifies values and `CompTy`
+//! computations, linked by `Thunk` (`U`) and `Return` (`F`).
 
 mod exec_arg;
 mod fmt;
@@ -76,7 +72,7 @@ macro_rules! handle {
                 Self(Arc::new(node))
             }
 
-            /// The one layer of structure this handle stands for.
+            /// The node at this handle.
             pub fn node(&self) -> &$node {
                 &self.0
             }
@@ -183,9 +179,7 @@ impl Ty {
         Self::record(Row::extend(Label::Field(field.into()), ty, row.clone()))
     }
 
-    /// An argv: `List String`, and the one place that type is written down.
-    /// Every argv boundary — a handler arm, an argv builtin, an external — takes
-    /// this and nothing else, because every element crosses it rendered.
+    /// The `List String` type of rendered argv.
     pub fn argv() -> Self {
         Self::list(Self::string())
     }
@@ -287,8 +281,7 @@ pub struct GradeVar(pub(crate) u32);
 /// What an `F` produces: a value, or its output.  Atomic — a variable binds
 /// only to `Value` or `Output` — so grades need no occurs check and no kind.
 ///
-/// Invariant, kept by the rules rather than the representation: `Output` is
-/// only ever paired with `Unit`.
+/// Typing invariant: `Output` is paired only with `Unit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Grade {
     Value,

@@ -968,7 +968,7 @@ fn cyclic_and_shared_schemes_and_sites_survive() {
 
 #[test]
 fn recursive_ir_admission_grows_its_json_stack_at_bounded_depth() {
-    // Raw IR drop is still recursive; this is not an arbitrary-depth drop test.
+    // Raw IR still drops recursively.
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {

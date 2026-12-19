@@ -6,12 +6,10 @@
 //! path-compressing `find` (amortised O(α(n)); the non-compressing `root` is
 //! O(log n)).  Compound constructors unite before recursing (Hopcroft–Karp /
 //! Huet), so equi-recursive cycles — including differently anchored streams —
-//! terminate without pair tables: each union removes a class.  Every bind and
-//! constructor merge also walks the structure involved (cycle, depth and kind
-//! checks), so a unification is linear in the graph per step, not near-linear
-//! overall.  Cycles must cross data (`List`, `Map`, `Record`, `Variant`); row
-//! spines stay finite.  Mutations during `unify_*` are trailed and rolled back
-//! atomically on error.
+//! terminate because each union removes a class. Binds and constructor merges
+//! walk the involved structure for cycle, depth, and kind checks. Cycles must
+//! cross data (`List`, `Map`, `Record`, `Variant`); row spines stay finite.
+//! `unify_*` mutations roll back atomically on error.
 
 use super::error::{CycleVia, TypeErrorKind, UnifyError, UnifyResult};
 use crate::source::Span;

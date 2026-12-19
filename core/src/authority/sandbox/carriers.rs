@@ -1,12 +1,6 @@
-//! Carriers: the files `execve` forwards to before a program's own code runs —
-//! a `#!` script's interpreter and, on macOS, the system's root-owned shims.
-//! They are support (see `projection`): live where no exclusion covers them,
-//! admitted and readable beside the grant, or an admitted script could not start.
-//!
-//! The system vouches for its own scripts and shims; a script the user can
-//! author must have its interpreter named in the grant, and so must the
-//! program an `env` interpreter runs.  Kernel-only: the in-process guard
-//! never consults them.
+//! Kernel exec support for non-excluded system interpreters and macOS shims.
+//! The grant must admit interpreters of user-writable scripts and programs
+//! selected by `env`. The in-process guard takes no authority from carriers.
 
 use crate::authority::policy::Ungoverned;
 use crate::path::{Kind, Vetted, walk_with};
@@ -18,9 +12,7 @@ use std::path::{Path, PathBuf};
 /// Interpreter hops followed, as the kernel bounds them.
 const DEPTH: usize = 4;
 
-/// The carriers of `programs`: every hop, up to [`DEPTH`] deep, that only the
-/// system can have written, reached from a program only the system can have
-/// written.
+/// Follow up to [`DEPTH`] hops through system-controlled programs.
 pub(crate) fn carriers<'a>(
     programs: impl IntoIterator<Item = &'a RealPath>,
     excluded: impl Fn(&Trace) -> bool,
@@ -43,17 +35,14 @@ pub(crate) fn carriers<'a>(
     found
 }
 
-/// No kernel linker candidates to admit off Linux: macOS's loader is Rosetta's
-/// directory, which the profile names itself.
+/// Linker candidates are Linux-only; the macOS profile names Rosetta separately.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn linkers(_: impl Fn(&Trace) -> bool) -> Vec<RealPath> {
     Vec::new()
 }
 
-/// The dynamic linkers, as regular files: `execve` of a dynamic binary needs
-/// the binary's `PT_INTERP` file.  Support for a launch under restricted exec,
-/// admitted unless excluded.  Never a directory, which under `/usr/bin` would
-/// admit a command directory.
+/// Candidate `PT_INTERP` files for restricted exec. Admit regular files only;
+/// a directory would admit its contents.
 #[cfg(target_os = "linux")]
 pub(crate) fn linkers(excluded: impl Fn(&Trace) -> bool) -> Vec<RealPath> {
     const PATTERNS: &[&str] = &[
@@ -81,7 +70,7 @@ pub(crate) fn linkers(excluded: impl Fn(&Trace) -> bool) -> Vec<RealPath> {
                 .map(|entry| entry.shown)
                 .collect::<Vec<_>>()
         })
-        // Merged-/usr makes /lib/x and /usr/lib/x one inode: one real path.
+        // Deduplicate merged-/usr aliases by real path.
         .filter_map(|shown| file(shown.as_path()))
         .filter(|linker| !excluded(linker.trace()))
         .map(|linker| linker.real().clone())
@@ -89,8 +78,7 @@ pub(crate) fn linkers(excluded: impl Fn(&Trace) -> bool) -> Vec<RealPath> {
     found.into_iter().collect()
 }
 
-/// Where `execve` of `program` goes next: the system's shims, then its
-/// interpreter.  Never what an `env` interpreter runs: `env` is the carrier.
+/// Follow system shims and interpreters. Stop at `env` itself.
 fn hops(program: Located) -> Vec<PathBuf> {
     let mut hops = Vec::new();
     #[cfg(target_os = "macos")]
@@ -99,12 +87,9 @@ fn hops(program: Located) -> Vec<PathBuf> {
     hops
 }
 
-/// What `path` reaches if only the system can have written it: walked from
-/// `/`, every directory and the file itself neither owned nor writable by
-/// this euid, and every symlink not owned by it.  Root owns everything, so it
-/// trusts nothing: that fails closed.  The final object must be a regular
-/// file: a carrier is bound read-only whole, so a directory would expose its
-/// tree.
+/// From `/`, reject entries owned by the effective UID and nonlinks writable
+/// by it. The leaf must be a regular file; binding a directory would expose
+/// its subtree.
 pub(crate) fn trusted_real(path: &Path) -> Option<Located> {
     let me = rustix::process::geteuid().as_raw();
     let at = LexicalPath::absolute(path)?;
@@ -123,10 +108,8 @@ fn regular(located: Located) -> Option<Located> {
     (located.trace().kind() == Some(Kind::File)).then_some(located)
 }
 
-/// Whether only the system can have made the object `v` offers what it is:
-/// the entry is still the object the walk holds, which is not owned by `me`
-/// and — unless a symlink, whose own mode the kernel ignores — not writable
-/// by it either.  An object the walk could not hold is refused.
+/// Require the held identity and reject owned or writable entries. Skip the
+/// writability check on symlinks, whose mode the kernel ignores.
 fn system_only(v: &Vetted<'_>, me: u32) -> bool {
     use rustix::fs::{Access, AtFlags, accessat, fstat, statat};
     let Some(child) = v.child else {
@@ -152,10 +135,8 @@ fn system_only(v: &Vetted<'_>, me: u32) -> bool {
             .is_err())
 }
 
-/// What the system's own shims forward to: `/bin/sh` to the shell
-/// `/private/var/select/sh` selects, and a stub under `/usr/bin` to the real
-/// tool in the developer directory.  Never `DEVELOPER_DIR`: the confined code
-/// controls its environment.
+/// Resolve `/bin/sh` through `/private/var/select/sh` and tool shims through
+/// the system developer directory. Ignore the child-controlled `DEVELOPER_DIR`.
 #[cfg(target_os = "macos")]
 pub(super) fn shims(program: &RealPath) -> Vec<PathBuf> {
     if program.as_path().as_os_str() == "/bin/sh" {
@@ -179,10 +160,8 @@ pub(super) fn shims(program: &RealPath) -> Vec<PathBuf> {
     ]
 }
 
-/// A script this host's system wrote and the interpreter it names, for the
-/// tests that prove a system script's interpreter is carried; `None` where
-/// the host has no such script among a few known ones, or runs us as root,
-/// which trusts nothing.
+/// Find a system script and interpreter among known candidates. Returns
+/// `None` if no candidate passes the trust check, including when run as root.
 #[cfg(test)]
 pub(super) fn system_script() -> Option<(RealPath, RealPath)> {
     [
@@ -251,9 +230,7 @@ mod tests {
         assert_eq!(hops(located(&script)), [env]);
     }
 
-    /// The launched program's `#!` line is the admitted object's where the host
-    /// can read through the handle, and nothing at all where it cannot: never
-    /// the script now at its name.
+    /// The shebang must come from the admitted object or be unavailable.
     #[test]
     fn a_launched_programs_interpreter_is_read_through_the_judged_handle() {
         use crate::authority::policy::Program;
@@ -269,8 +246,7 @@ mod tests {
 
         let swapped = Ungoverned::read(crate::test_helper::located(&script)).interpreter();
         assert_eq!(swapped, Some(PathBuf::from("/bin/other")));
-        // Linux reads the held object; macOS opens the name, verifies it against
-        // the held identity, and refuses the one that now leads elsewhere.
+        // Linux reads the held object. macOS requires the reopened identity to match.
         let expected = (!cfg!(target_os = "macos")).then(|| PathBuf::from("/bin/sh"));
         assert_eq!(located.interpreter(), expected);
     }

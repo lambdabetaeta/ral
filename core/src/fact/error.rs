@@ -1,7 +1,4 @@
-//! A failure as the runtime knows it ([`ErrorFact`]: a typed [`Reason`] and
-//! its provenance) and as a program reads it ([`ErrorRecord`], its
-//! projection).  Bytes are absent by design: `audit` is the forensic path.
-//! Minted from an `Error` in `shell::runtime::error`.
+//! Runtime failures ([`ErrorFact`]) and their program-visible projections ([`ErrorRecord`]).
 
 mod decode;
 mod denial;
@@ -44,8 +41,7 @@ pub use state::{AmbientSetting, HookName, StateFailure};
 pub(crate) mod internal {
     pub(crate) use super::decode::{
         Base64Failure, DecodeIntegerTarget, JsonNumberFault, JsonNumberTarget, JsonStringFailure,
-        LexicalPathFailure, NodeSort, OsStringPlatform, RowDefect, RowKind, TraceDecodeFailure,
-        VarSort,
+        LexicalPathFailure, NodeSort, OsStringPlatform, RowDefect, RowKind, VarSort,
     };
     pub(crate) use super::denial::{PinnedBinary, ReadOrWrite, SingleOrNested, Withholding};
     pub(crate) use super::evaluation::{
@@ -77,12 +73,11 @@ pub(crate) mod internal {
         CgroupLimitFile, DaclFailure, DaclOperation, DaclWin32Cause, DescriptorSweepFailure,
         DetachedPidCause, DomainFailure, DomainStep, FilterFailure, GrantLimit,
         GroupHandshakeFailure, HandoffField, JailFailure, KernelFeatureFailure, LaunchFailure,
-        LaunchImageSubject, LauncherFailure, LauncherRole, LedgerIoFailure, MembershipStep,
-        NativeStatus, ParcelCause, ParcelFailure, ParcelRole, ParcelStep, PinCause, PinFailure,
-        PrepareCause, PrepareFailure, PrepareInvalid, PrepareStep, PrepareSubject,
-        ProjectionFailure, ProjectionOpenFailure, RedirectedTargetKind, RulesetFailure,
-        SeatbeltFailure, SessionLimit, SidFailure, UnavailableFailure, UnsupportedConfinement,
-        WarrantFailure, WarrantField,
+        LaunchImageSubject, LauncherFailure, LauncherRole, MembershipStep, NativeStatus,
+        ParcelCause, ParcelFailure, ParcelRole, ParcelStep, PinCause, PinFailure, PrepareCause,
+        PrepareFailure, PrepareInvalid, PrepareStep, PrepareSubject, ProjectionFailure,
+        ProjectionOpenFailure, RedirectedTargetKind, RulesetFailure, SeatbeltFailure, SessionLimit,
+        SidFailure, UnavailableFailure, UnsupportedConfinement, WarrantFailure, WarrantField,
     };
     pub(crate) use super::protocol::{
         FrameFailure, FrameKind, FramePart, FrameTooLarge, ProtocolOperation, ProtocolPhase,
@@ -261,8 +256,7 @@ record!(ErrorFact {
     witness: "witness",
 });
 
-/// The record a program reads: [`ErrorFact::record`].  Its `message` and
-/// `status` are the reason's projections, never stored beside it.
+/// The record a program reads. `message` and `status` are derived from the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorRecord {
     pub frame: String,

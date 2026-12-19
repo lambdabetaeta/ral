@@ -1,11 +1,9 @@
-//! Process-group lifecycle for a multi-stage pipeline, on every platform.
+//! An owning pipeline keeps its group joinable with an anchor. A nested
+//! pipeline joins its enclosing stage's group.
 //!
-//! An owning group spawns [`Role::PipelineAnchor`](crate::Role::PipelineAnchor),
-//! outliving every stage so the pgid stays joinable; a group joining
-//! an enclosing stage's pgid has no anchor.  The shell is not a member, so a
-//! signal the tty delivers to the group reaches it only as the anchor's
-//! `Event::Heard`. The terminal guard decides whether it is a terminal
-//! cancellation. On Windows, the group is a Job Object.
+//! On Unix, the anchor reports signals delivered to the group, which excludes
+//! the shell. The terminal guard attributes terminal cancellation. On Windows,
+//! the group is a Job Object.
 
 use super::collect::Event;
 use crate::process::group::Joined;
@@ -19,16 +17,15 @@ use std::sync::mpsc::Sender;
 
 /// Group lifecycle for one pipeline.
 pub(super) enum PipelineGroup {
-    /// Its own, led by its anchor, which every handle on the group keeps
-    /// unreaped: alive, then a zombie once ended.
+    /// The group handle keeps the anchor unreaped to pin the group ID.
     Owns(AnchorProcess),
-    /// An enclosing stage's, which a pipeline launched inside its thread
-    /// joins rather than owning one.
+    /// Membership inherited from the enclosing stage.
     Joins(Membership),
 }
 
 impl PipelineGroup {
-    /// Start the anchor and lend the terminal after the anchor reports readiness.
+    /// Start the anchor before lending the terminal. On Unix, wait for the
+    /// readiness byte before handover.
     pub(super) fn prepare(
         tx: Sender<Event>,
         snapshot: Option<TerminalSnapshot>,
@@ -53,9 +50,7 @@ impl PipelineGroup {
         Self::Joins(membership)
     }
 
-    /// What a stage running under `stage` joins: an owner's leader paired
-    /// with that scope, or a joiner's own membership, so a nested stage
-    /// answers to the outermost owner's stage scope.
+    /// Retain the owning pipeline's stage scope through nested membership.
     pub(super) fn membership(&self, stage: &Scope) -> Membership {
         match self {
             Self::Owns(anchor) => Membership::new(anchor.joined(), stage.clone()),
@@ -70,7 +65,7 @@ impl PipelineGroup {
         }
     }
 
-    /// The group its collector signals and kills whole, an owner's alone.
+    /// The group this collector may signal as a unit.
     pub(super) fn owned(&self) -> Option<GroupHandle> {
         match self {
             Self::Owns(anchor) => Some(anchor.group()),
@@ -86,8 +81,8 @@ impl PipelineGroup {
     }
 }
 
-/// Wait for every member to leave `job`, its leader's descendants included,
-/// a slice at a time, killing the job once under a cause in force on `scope`.
+/// Wait for all Job members, including descendants. Kill the Job once if
+/// `scope` is cancelled.
 #[cfg(windows)]
 pub(super) fn drain_job(job: &GroupHandle, scope: &Scope) {
     let mut kill = Some(|| job.kill());
@@ -102,22 +97,18 @@ pub(super) fn drain_job(job: &GroupHandle, scope: &Scope) {
 }
 
 pub(super) struct AnchorProcess {
-    /// The anchor, then its zombie once ended, reaped as the last handle on
-    /// its group drops.
+    /// Reaped when the anchor and its group handles release the watch.
     #[cfg(unix)]
     child: Arc<crate::process::Watch>,
     #[cfg(windows)]
     child: crate::process::ChildHandle,
-    /// The anchor reads this to EOF; closing it is how `end` ends it.
+    /// Closing this pipe lets the anchor exit.
     release: Option<os_pipe::PipeWriter>,
-    /// Blocks reading the anchor's stdout — one byte per swallowed signal —
-    /// to EOF.
+    /// Reads one signal byte at a time from the anchor's stdout.
     #[cfg(unix)]
     report_thread: Option<std::thread::JoinHandle<()>>,
 }
 
-/// The anchor's own death, on its own, ends the pipeline: nothing else in the
-/// group has heard of it.
 #[cfg(unix)]
 fn anchor_death(_: crate::process::WaitOutcome) -> Event {
     Event::AnchorDied
@@ -128,7 +119,7 @@ fn anchor_error(operation: crate::fact::IoOperation, e: std::io::Error) -> Error
     Error::io(operation, crate::fact::IoSubject::PipelineAnchor, &e)
 }
 
-/// `Child::drop` neither kills nor reaps, so a child not handed on goes here.
+/// Kill and reap the anchor on failure before registration.
 #[cfg(unix)]
 fn discard(child: &mut crate::process::ChildHandle) {
     let _ = child.kill();
@@ -137,8 +128,6 @@ fn discard(child: &mut crate::process::ChildHandle) {
 
 impl AnchorProcess {
     /// The report reader and reaper watch start before a stage can join the group.
-    // Taken by value because the Unix arm below moves it into the watch; the
-    // Windows arm has no reader thread to give it to.
     #[cfg_attr(windows, allow(clippy::needless_pass_by_value))]
     fn spawn(tx: Sender<Event>) -> Settled<Self> {
         #[cfg(windows)]
@@ -222,7 +211,6 @@ impl AnchorProcess {
         })
     }
 
-    /// What a stage joins the anchor's group by.
     #[cfg(unix)]
     fn joined(&self) -> Joined {
         self.child.leader_group().label()
@@ -245,8 +233,8 @@ impl AnchorProcess {
             .expect("a leader's spawn registers its Job")
     }
 
-    /// The reader leaves only on EOF, the anchor's own exit closing the write
-    /// end, so the anchor can never `SIGPIPE` on a report.  Idempotent.
+    /// Close the release pipe before joining the reader, which drains reports
+    /// through EOF while the collector is listening. Safe to call again.
     #[cfg(unix)]
     fn end(&mut self) {
         drop(self.release.take());
@@ -265,14 +253,13 @@ impl AnchorProcess {
 }
 
 impl Drop for AnchorProcess {
-    /// Ended first: reaping waits for an anchor that only `end` ends.
+    /// Release the anchor before dropping the watch that reaps it.
     fn drop(&mut self) {
         self.end();
     }
 }
 
-/// One byte per swallowed signal — one the kernel already delivered to every
-/// other member. The terminal guard interprets the signal; EOF ends the reader.
+/// Report signals the kernel already delivered to the group.
 #[cfg(unix)]
 fn read_anchor_reports(mut report: os_pipe::PipeReader, tx: &Sender<Event>) {
     use std::io::Read;
@@ -290,8 +277,6 @@ mod tests {
     use super::*;
     use crate::process::{CancelCause, SessionScope};
 
-    /// An owning group whose channel nobody reads — enough for every test
-    /// that only wants a real pgid.
     fn prepared() -> PipelineGroup {
         PipelineGroup::prepare(std::sync::mpsc::channel().0, None)
             .expect("anchor spawns")
@@ -332,7 +317,7 @@ mod tests {
                 };
                 terminal::assert_handoff_refusal(&refusal);
                 terminal::assert_modes(&tcgetattr(pty.slave()).expect("restored modes"), &before);
-                // The ended anchor's own death may race its unsubscription.
+                // The anchor's exit report may race watch removal.
                 assert!(
                     rx.try_iter()
                         .all(|event| matches!(event, Event::AnchorDied)),
@@ -342,8 +327,6 @@ mod tests {
         );
     }
 
-    /// An owner pairs its leader with the scope it is given; a joiner hands
-    /// back its own membership whatever scope it is given.
     #[test]
     fn a_nested_stage_answers_to_the_outermost_owners_stage() {
         let owner = prepared();
@@ -368,8 +351,6 @@ mod tests {
         );
     }
 
-    /// An ended anchor's zombie pins its group while any handle on the group
-    /// lives, the group's own drop included; the last to go reaps it.
     #[test]
     fn an_ended_anchor_pins_its_group_until_its_last_handle_drops() {
         let mut group = prepared();
@@ -397,8 +378,7 @@ mod tests {
         }
     }
 
-    /// A signal the group swallows comes back raw as `Heard`, key or not; two
-    /// in a row prove the anchor survived the first.
+    /// A second report proves the anchor survived the first signal.
     #[test]
     fn a_signalled_anchor_reports_the_signal_and_lives_on() {
         let (tx, rx) = std::sync::mpsc::channel();

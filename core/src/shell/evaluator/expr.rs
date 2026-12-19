@@ -131,7 +131,7 @@ fn render(value: &Value) -> Result<String, Error> {
     Err(evaluation(EvalFailure::Interpolate(value.shape())))
 }
 
-/// Negation of a `Bool`, and only a `Bool`: nothing else is truthy here.
+/// Boolean negation; rejects any other operand type.
 fn eval_not(val: &Val, env: &Env, sig: &Signature) -> Result<Value, Error> {
     let value = Value::close(val, env, sig)?;
     match value.view() {
@@ -161,8 +161,6 @@ fn eval_binary(op: BinaryOp, lhs: &Val, rhs: &Val, env: &Env, sig: &Signature) -
     binop(&l, op, &r)
 }
 
-/// The one wording for a non-numeric operand, shared by `-v` and by
-/// `arithmetic`'s two-operand check.
 fn not_numeric(val: &Value) -> Error {
     val.expected(
         "arithmetic",
@@ -185,8 +183,8 @@ fn compare(l: &Value, op: CompareOp, r: &Value) -> Settled<Value> {
     Ok(Value::bool(op.holds(l.compare(r, "comparison")?)))
 }
 
-/// Int·Int stays in `i64` and is overflow-checked; one Float operand promotes
-/// both, and there `%` is refused rather than given IEEE remainder semantics.
+/// `Int` operands use checked `i64` arithmetic. A `Float` operand promotes
+/// both operands; `%` accepts only `Int` operands.
 fn arithmetic(l: &Value, op: ArithOp, r: &Value) -> Result<Value, Error> {
     let div_zero = || arithmetic_error(ArithmeticFailure::ZeroDivisor(DivOrMod::Div));
     match (l.view(), r.view()) {

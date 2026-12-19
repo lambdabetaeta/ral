@@ -1,8 +1,5 @@
-//! The one sliced wait: every blocked read or write is a sequence of (read
-//! the scope; wait at most `POLL_SLICE`) steps.  Unix polls the fd; Windows,
-//! which cannot poll an anonymous pipe, aborts the blocked call from the
-//! thread that waits on it (`interrupt`), and the aborted call re-reads its
-//! scope.
+//! Cancellation points for blocked pipe I/O. Unix polls the descriptor in
+//! slices; on Windows another thread interrupts the call so it checks its scope.
 
 use std::io;
 #[cfg(unix)]
@@ -14,9 +11,8 @@ use {
     std::time::Instant,
 };
 
-/// Wait for `events` on `fd` for at most `POLL_SLICE`: `None` on the slice
-/// ending, else what `poll(2)` reported.  `EINTR` is retried against the
-/// slice's own deadline, not a fresh one.
+/// Wait up to `POLL_SLICE` for `events`; return `None` on timeout.
+/// Retries after `EINTR` share the original deadline.
 #[cfg(unix)]
 pub(crate) fn poll_slice(fd: impl AsFd, events: PollFlags) -> io::Result<Option<PollFlags>> {
     let fd = fd.as_fd();
@@ -43,9 +39,8 @@ pub(crate) fn interrupt<T>(thread: &std::thread::JoinHandle<T>) {
     unsafe { windows_sys::Win32::System::IO::CancelSynchronousIo(thread.as_raw_handle().cast()) };
 }
 
-/// Whether `e` is a call [`interrupt`] aborted.  An aborted pipe read took
-/// nothing, so it is retried; an aborted write may have delivered a prefix it
-/// cannot report, so it never is.
+/// Whether [`interrupt`] aborted the call. An aborted pipe read consumes no
+/// bytes; an aborted write may have delivered an unreported prefix.
 #[cfg(windows)]
 pub(crate) fn aborted(e: &io::Error) -> bool {
     e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED.cast_signed())

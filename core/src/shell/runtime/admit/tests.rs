@@ -544,7 +544,7 @@ fn admission_reasons_keep_structured_causes_and_witnesses_outside_records() {
         );
         assert_eq!(error.hints(), []);
         assert!(
-            matches!(&error.reason, Reason::Invalid(f) if f.located.cause == InvalidCause::Admission(failure))
+            matches!(&error.reason, Reason::Invalid(f) if f.detail.cause == InvalidCause::Admission(failure))
         );
         assert_eq!(
             crate::fact::Reason::decode(&error.reason.clone().encode()).unwrap(),

@@ -7,8 +7,7 @@
 //! confinement.  The parent ral process is never confined; authorising a
 //! binary through `exec:` already shifts trust to that binary.
 //!
-//! Seatbelt has no per-address network rules, so `SandboxProjection::net` is
-//! one veto over IP sockets rather than an endpoint list.
+//! The network veto applies to all IP sockets.
 
 use super::{ExecProjection, FsProjection, RenderedLists, SandboxProjection};
 use crate::authority::policy::{ExecDeny, Gpu, KernelAllow, Net};
@@ -69,7 +68,7 @@ const BASE_PROFILE: &str = include_str!("macos-base.sbpl");
 /// resolver and trust-evaluation Mach services that ride the same veto.
 const NET_PROFILE: &str = include_str!("macos-net.sbpl");
 
-/// The one Unix socket `NET_PROFILE` admits; a denial naming it is `net`'s.
+/// A denial naming this resolver socket is attributed to the network veto.
 pub(super) const RESOLVER_SOCKET: &str = "/private/var/run/mDNSResponder";
 
 /// The rules a frame that leaves the GPU appends: Metal's device, its
@@ -413,9 +412,7 @@ impl fmt::Display for Clause<'_> {
     }
 }
 
-/// Mach services the base profile withholds on purpose, each with its reason as
-/// data: a comment cannot reach the agent holding the `EPERM`, and a deliberate
-/// refusal read as an accident is chased instead of worked around.
+/// Mach services withheld by the base profile, with diagnostic reasons.
 const WITHHELD_SERVICES: [(&str, &str); 3] = [
     (
         "com.apple.SecurityServer",
@@ -484,9 +481,7 @@ fn emit_lookups<'a>(lines: &mut Vec<String>, names: impl IntoIterator<Item = &'a
 
 /// A rendered name as an SBPL string literal.  Taking [`Rendered`] and not
 /// `&str` is what makes it impossible to splice a path into a rule without
-/// first passing it through [`render_real`]: every emitter in this file
-/// funnels here, so the only `&str` items left are the denied basenames, which
-/// are final components rather than paths and go to [`veto_literal`].
+/// first passing it through [`render_real`]. Name vetoes use [`veto_literal`].
 fn path_literal(path: &Rendered) -> String {
     string_literal(path.as_str())
 }
@@ -530,7 +525,7 @@ mod tests {
         RESOLVER_SOCKET, WITHHELD_SERVICES, build_profile, gpu_caches,
     };
     use crate::authority::policy::{
-        ExecAllow, ExecDeny, ExecRules, FsAllow, FsDeny, Gpu, GrantPath, Net, Rule,
+        ExecAllow, ExecDeny, ExecRules, FsAllow, Gpu, GrantPath, Net, Rule,
     };
     use crate::authority::sandbox::{ExecProjection, FsLists, FsProjection, SandboxProjection};
     use crate::path::{Excluded, GrantSpelling, Trace, render_real};
@@ -596,13 +591,11 @@ mod tests {
         )
     }
 
-    fn frozen(paths: &[&str]) -> Vec<FsDeny> {
+    fn frozen(paths: &[&str]) -> Vec<GrantPath<Excluded>> {
         (paths.iter())
             .map(|p| {
-                FsDeny(
-                    GrantPath::<Excluded>::walk(GrantSpelling::from_surface(p))
-                        .expect("an exclusion walks"),
-                )
+                GrantPath::<Excluded>::walk(GrantSpelling::from_surface(p))
+                    .expect("an exclusion walks")
             })
             .collect()
     }
@@ -1290,8 +1283,7 @@ mod tests {
         }
     }
 
-    /// The GPU's rules ride the `gpu` veto alone, and the names the hint quotes
-    /// are the ones the profile opens.
+    /// The GPU hint names the paths opened by the profile.
     #[test]
     fn mac_profile_withholds_the_gpu_when_withheld() {
         let closed = rules(

@@ -9,9 +9,8 @@ use std::fmt::Write;
 use std::fs;
 use std::path::PathBuf;
 
-/// One line of `prelude.ral`, as the scraper reads it.  A top-level `let` and
-/// its `##` block both sit at column 0, so an indented line is `Other` — and
-/// so is a blank one, which discards a pending doc.
+/// Top-level `let` and `##` lines start at column zero. Blank or indented
+/// lines discard pending documentation.
 enum Line<'a> {
     /// A bare `##`, closing the summary paragraph.
     Close,
@@ -109,7 +108,6 @@ fn main() {
     {
         println!("cargo:rustc-cfg=ctor_without_argv");
     }
-    // where the deny-set compiles
     println!("cargo:rustc-check-cfg=cfg(seccomp)");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
         && matches!(
@@ -124,8 +122,7 @@ fn main() {
         fs::read_to_string("src/shell/prelude.ral").expect("failed to read src/shell/prelude.ral");
     let manifest = render(&exports(&src).collect());
 
-    // Build script — no access to crate::path helpers, OUT_DIR is
-    // injected by cargo as already-resolved.
+    // Cargo supplies a resolved OUT_DIR.
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set"));
     fs::write(out_dir.join("prelude_manifest.rs"), manifest)
         .expect("failed to write prelude manifest");

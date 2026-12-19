@@ -1,8 +1,5 @@
-//! Stages 1 and 2 of `crate::path` composed against one `HOME`/cwd pair.
-//!
-//! [`Resolver::resolve_named`] and [`Resolver::anchor`] are the sole
-//! constructors of a [`LexicalPath`], which is what a walk takes — so the
-//! stage order is enforced by the types, not by convention.
+//! Expands path sigils against the environment and anchors paths against a
+//! working directory. A filesystem walk takes the resulting [`LexicalPath`].
 
 use std::path::{Path, PathBuf};
 
@@ -30,8 +27,7 @@ pub struct Resolver<'a> {
 }
 
 impl<'a> Resolver<'a> {
-    /// A resolver against `env` and `cwd`, for a caller with no shell to
-    /// mint one; an empty `env` reads the host.
+    /// A resolver against `env` and `cwd`. An empty `env` reads the host.
     pub fn at(env: &'a EnvVars, cwd: &'a CwdPath) -> Self {
         Resolver { env, cwd }
     }
@@ -59,9 +55,7 @@ impl<'a> Resolver<'a> {
         )
     }
 
-    /// Stage 2 alone, for a path the host already holds, such as a walked
-    /// entry: no sigil may reinterpret it, so a file named `~` is that file,
-    /// and no string round trip may rename it.
+    /// Anchors a native path without decoding it as UTF-8 or expanding sigils.
     pub fn anchor(&self, path: &Path) -> LexicalPath {
         LexicalPath::from_lexed(lex::anchor(self.cwd, path))
     }
@@ -76,19 +70,10 @@ impl<'a> Resolver<'a> {
         self.cwd.as_path().join(target)
     }
 
-    /// [`Self::resolve`] for a path written in the ral script file `script`,
-    /// which reads it beside itself: `raw` resolved as [`Self::resolve`]
-    /// resolves it, with the directory `script` sits in for the cwd.  A
-    /// `script` with no parent has no directory to read beside, so `raw`
-    /// resolves as [`Self::resolve`] resolves it.
-    ///
-    /// Sigils come first: `raw` is ral source, so a `~`/`xdg:` head expands
-    /// as in any written path, and only a still-relative result joins the
-    /// directory; an absolute one, a malformed head included, is kept as
-    /// `resolve` keeps it, never joined onto the directory, which could lend
-    /// it a drive.  The directory is host-held, so it is anchored as
-    /// [`Self::anchor`] takes one — never read for sigils, a script under a
-    /// directory named `~` staying there.
+    /// Resolves `raw` against the script's directory, or against `cwd` if the
+    /// script has no parent. Sigils in `raw` expand before anchoring; sigils in
+    /// the script's own path are literal. Absolute spellings, including
+    /// malformed Windows heads, remain unchanged after expansion.
     ///
     /// # Errors
     /// [`NotACwd`] when the directory of `script`, anchored, is on a
@@ -125,8 +110,7 @@ mod tests {
         })
     }
 
-    // Unix-only: `/h` is not absolute under Windows rules, so the expanded
-    // form would anchor to the cwd's drive instead of standing alone.
+    // Under Windows rules `/h` would anchor to the cwd's drive.
     #[cfg(unix)]
     #[test]
     fn resolve_expands_tilde_and_normalises() {

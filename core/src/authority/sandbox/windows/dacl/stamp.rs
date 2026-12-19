@@ -1,11 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 //
-// A port of `filesystem_dacl.rs` from Microsoft's mxc at 0e7c3dd — the
-// `DaclManager` apply/restore engine — respelled for ral's error types and
-// `windows-sys` bindings, then rekeyed onto path-derived capability SIDs, so
-// crash recovery only reclaims profiles. Ported units keep upstream's names
-// so each diffs against the one it was taken from.
+// Adapted from `filesystem_dacl.rs` in Microsoft's mxc at 0e7c3dd.
 
 use super::acl::Target;
 use super::ledger::ledger_dir;
@@ -17,16 +13,11 @@ use crate::path::Visibility;
 use crate::process::cancel::Scope;
 use std::collections::BTreeSet;
 
-/// The stamp store: the completion witness for [`super::ensure_frozen_grant`],
-/// one [`Stamp`] entry per propagation that ran to the end. No upstream
-/// counterpart — mxc restores its stamps, so completion never needs
-/// witnessing across sessions.
+/// Record completed propagations for [`super::ensure_frozen_grant`].
 type StampStore = Structural<BTreeSet<String>>;
 
-/// A witness namespace: keys are a per-variant tag and the unfolded canonical
-/// spelling, as in [`super::fs_capability_name`], so no two objects or
-/// mutations share a witness. The path mutex folds instead: a lock errs the
-/// other way.
+/// Key completion by operation tag and unfolded canonical path, consistent
+/// with [`super::fs_capability_name`].
 #[derive(Clone, Copy)]
 pub(super) enum Stamp {
     Grant(GrantKind),
@@ -46,9 +37,7 @@ impl Stamp {
     }
 }
 
-/// The stamp store's file name within [`ledger_dir`] — named once so the
-/// orphan sweep can recognize and skip it by identity rather than by a second
-/// spelling that could drift from this one.
+/// The orphan sweep keeps this file in [`ledger_dir`].
 pub(super) const STAMP_STORE_FILE_NAME: &str = "stamps.json";
 
 /// Under `target`'s path mutex: skip iff the store and `is_present` both
@@ -74,9 +63,8 @@ pub(super) fn ensure_stamped(
     record_stamp(&key)
 }
 
-/// Missing, unreadable or corrupt reads as "not recorded": the cost of a false
-/// no is one redundant — idempotent — propagation, whose record then rewrites
-/// the store whole.
+/// A missing, unreadable or corrupt store supplies no witness. Propagation
+/// may repeat and rewrite the store.
 fn stamp_recorded(key: &str) -> bool {
     ledger_dir()
         .ok()
@@ -92,10 +80,8 @@ fn clear_stamp(key: &str) -> Result<(), DaclError> {
     set_stamp(key, false)
 }
 
-/// Read-merge-write under the store's own path mutex, so two sessions
-/// recording different stamps never drop each other's. A corrupt store reads
-/// as empty and is rewritten — entries lost that way cost redundant restamps,
-/// never authority.
+/// Serialize read-merge-write on the store path. A corrupt store is treated
+/// as empty; missing witnesses require restamping.
 fn set_stamp(key: &str, present: bool) -> Result<(), DaclError> {
     let dir = ledger_dir()?;
     let _guard = PathMutexGuard::acquire(&dir.path().join(STAMP_STORE_FILE_NAME))?;

@@ -1,7 +1,5 @@
-//! Serialization representations, never ral types.
-//!
-//! A data position is written from its tokens and read by an arena walk, so
-//! neither serde nor the walk grows a stack with the data's depth.
+//! JSON representations. Data nodes are written from tokens and read through
+//! an arena, with stack usage independent of data depth.
 
 use super::de::number_failure;
 use super::syntax::{JsonId, JsonKind};
@@ -27,8 +25,7 @@ use std::marker::PhantomData;
 pub struct RawFOValue(Box<RawValue>);
 
 impl RawFOValue {
-    /// The newtype name under which the structural decoder hands over a data
-    /// node's text instead of descending into it.
+    /// The newtype name for delivering a data node as JSON text.
     pub(crate) const NODE: &str = "ral::RawFOValue";
 
     /// # Errors
@@ -82,16 +79,12 @@ impl Serialize for FOValue {
 }
 
 impl FOValue {
-    /// The newtype name `FOValue`'s own serde asks for. It refuses bad data
-    /// through `custom`, which panics the structural decoder, so that decoder
-    /// refuses the name on every input: a graph naming `FOValue`, or a
-    /// serde-through-`Datum` leaf, fails its first test, not its first bad
-    /// input.
+    /// The structural decoder rejects this newtype on all input because
+    /// `FOValue` validation uses serde's `custom` error channel.
     pub(crate) const SERDE_NODE: &str = "ral::FOValue";
 }
 
-/// For serde's self-describing formats; a structural graph names
-/// [`RawFOValue`] instead.
+/// For serde's self-describing formats. Structural graphs use [`RawFOValue`].
 impl<'de> Deserialize<'de> for FOValue {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer
@@ -323,7 +316,7 @@ impl<'d, 'a> Walk<'d, 'a> {
         }
     }
 
-    /// The one field a `kind`'s body holds.
+    /// The required field of a single-field node body.
     fn field(
         &self,
         body: JsonRef<'d, 'a>,

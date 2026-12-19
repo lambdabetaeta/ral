@@ -219,9 +219,7 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
         origin: SourceOrigin::named("linked module"),
     })));
 
-    // No single `CompKind` holds an arbitrary list of sub-`Comp`s to
-    // wrap all of the above in one tree, so each is walked on its own
-    // and the harvests are unioned.
+    // Union the names from each computation's walk.
     vec![
         Arc::new(Spanned::synthetic(CompKind::Force(var("r_force")))),
         Arc::new(Spanned::synthetic(CompKind::Return(var("r_return")))),

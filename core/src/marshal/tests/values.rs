@@ -109,7 +109,7 @@ fn binding_path(row: usize, entry: usize) -> Vec<Projection> {
 fn live_handles_cross_withheld_in_every_value_position() {
     use crate::shell::concurrency::{Handle, idle_handle};
 
-    // Neither handle here ever succeeds, so each has every handle type.
+    // Both withheld handles can inhabit any handle type.
     let handle = |b: &mut Binders| Ty::handle(Grade::Var(b.grade()), Ty::var(b.ty(Kind::Any)));
     let mut parent = crate::test_helper::core_shell();
     let live = idle_handle();

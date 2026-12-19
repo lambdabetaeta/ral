@@ -1,12 +1,7 @@
-//! The pipeline anchor, a re-exec of ral in `Role::PipelineAnchor`: it holds the
-//! pipeline pgid open so a fast-exiting first stage cannot strand its
-//! successors.  Its byte protocol is read by `AnchorProcess` in `group.rs`.
+//! The anchor keeps the pipeline's process group joinable between stage launches.
 
-/// Serve the pipeline anchor: block reading stdin to EOF — the parent's
-/// `AnchorProcess::end` closing its release pipe.  It spawns nothing, so
-/// it pins nothing.  SIGPIPE is at its default; every termination signal is
-/// swallowed and reported instead; the three stop signals are ignored
-/// outright, so the anchor never stops and never needs resuming.
+/// Wait for EOF on the release pipe. Report caught signals on stdout, leave
+/// SIGPIPE at its default, and ignore terminal stop signals.
 #[cfg(unix)]
 pub(crate) fn serve() -> u8 {
     use crate::process::signal::{Disposition, catch, install};
@@ -45,9 +40,7 @@ extern "C" fn report_signal(sig: libc::c_int) {
     }
 }
 
-/// Serve the pipeline anchor: block reading stdin to EOF.  Every console
-/// event is swallowed, Ctrl-Break included: the group's grace is for its
-/// stages, never the anchor holding the group open.
+/// Wait for EOF on the release pipe, ignoring console events including Ctrl-Break.
 #[cfg(windows)]
 pub(crate) fn serve() -> u8 {
     extern "system" fn swallow(_: u32) -> windows_sys::core::BOOL {

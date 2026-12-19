@@ -291,9 +291,8 @@ fn read_and_normalize(located: Located<Reading>, path: &Path) -> Result<String, 
     Ok(crate::source::normalize_source_text(source))
 }
 
-/// Check a registered root, preserving its written origin while using its
-/// metadata-only real identity to detect module cycles. A vanished root is
-/// still compilable: the caller already holds its source text.
+/// Preserve the written origin, using resolved identity for cycle detection.
+/// The source text remains usable after its file disappears.
 pub(crate) fn compile_source(
     source: &str,
     origin: &SourceOrigin,
@@ -444,10 +443,9 @@ mod tests {
 
     #[test]
     fn missing_and_denied_modules_keep_structured_reasons_and_advice() {
-        use crate::authority::grant::freeze::WrittenPath;
         use crate::authority::grant::value::{FsTable, Grant};
         use crate::fact::{IoKind, IoLeaf};
-        use crate::path::GrantSpelling;
+        use crate::test_helper::absolute;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("missing.ral");
@@ -461,7 +459,7 @@ mod tests {
             if matches!(io.cause.leaf.as_ref(), IoLeaf::Os(os) if os.kind == IoKind::NotFound)));
         shell.push_session_capabilities(crate::test_helper::layer(Grant {
             fs: Some(FsTable {
-                deny: vec![WrittenPath::from(&GrantSpelling::from_path(&path).unwrap())],
+                deny: vec![absolute(&path)],
                 ..FsTable::default()
             }),
             ..Grant::default()
@@ -580,9 +578,8 @@ mod tests {
 
     #[test]
     fn checking_already_read_root_text_does_not_request_root_read_authority() {
-        use crate::authority::grant::freeze::WrittenPath;
         use crate::authority::grant::value::{FsTable, Grant};
-        use crate::path::GrantSpelling;
+        use crate::test_helper::absolute;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("root.ral");
@@ -591,7 +588,7 @@ mod tests {
         let mut shell = crate::test_helper::core_shell();
         shell.push_session_capabilities(crate::test_helper::layer(Grant {
             fs: Some(FsTable {
-                deny: vec![WrittenPath::from(&GrantSpelling::from_path(&path).unwrap())],
+                deny: vec![absolute(&path)],
                 ..FsTable::default()
             }),
             ..Grant::default()

@@ -1,18 +1,8 @@
 //! OS-level confinement for the children a `grant` block spawns.
 //!
-//! Platform backends (`linux`, `macos`, `windows`), the per-command
-//! launcher (`launch`) and its handoff to a confined re-exec (`warrant`),
-//! binary pinning and re-exec (`reexec`), kernel-denial diagnostics (`diag`),
-//! and the carving of exclusions out of allowances that the Windows backend,
-//! which cannot subtract, grants instead (`carve`).
-//!
-//! Exec is checked everywhere by `authority::guard::check_exec`, the in-process guard.
-//! Both Unix backends also render the allow-list into the kernel, catching the
-//! re-execs that check never sees (`sh -c`, `find -exec`): macOS a Seatbelt
-//! `process-exec` clause, Linux a Landlock `Execute` ruleset the payload
-//! enters inside the bwrap envelope (`linux::landlock`).  Landlock being
-//! allow-list only, a deny *inside* an allow is rendered by subtraction, over
-//! the tree as it stands at launch; Seatbelt carries it into the kernel as is.
+//! Unix enforces exec restrictions in the kernel as well as in the shell.
+//! Landlock renders exclusions by subtracting them from the filesystem tree
+//! at launch; Seatbelt renders them directly.
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 compile_error!("ral's sandbox has backends for Linux, macOS and Windows only");
@@ -75,19 +65,7 @@ pub(crate) use linux::payload::pids as payload_pids;
 /// projects as left on and every summary says so.
 pub(crate) const WITHHOLDS_GPU: bool = cfg!(unix);
 
-// Whether this platform's backend carries the exec allow-list into the
-// kernel, per the rendering named in this module's header: Seatbelt's
-// `process-exec` clause, Landlock's `Execute` ruleset.  Windows has no
-// counterpart, so an exec opinion there is the in-process guard's alone.
-//
-// `SandboxProjection::of` reads this to decide whether an
-// exec-only grant is worth an OS sandbox at all.  Each backend declares its
-// own `RENDERS_EXEC` beside the code that renders it, so a backend gaining
-// exec rendering switches the trigger on there, rather than in a second list
-// here that can be forgotten.  Landlock absent from a running kernel leaves
-// the trigger on: `linux::landlock::build` refuses a restricting exec
-// grant there, and only an unrestricted exec projection launches with nothing
-// to enter.
+// A backend that renders exec restrictions must refuse them when its kernel support is absent.
 #[cfg(target_os = "linux")]
 pub(crate) use linux::landlock::RENDERS_EXEC as EXEC_ENFORCED;
 #[cfg(target_os = "macos")]
@@ -110,12 +88,7 @@ pub(super) fn protected_images() -> Vec<(ObjectId, crate::fact::PinnedBinary)> {
     images.into_iter().flatten().collect()
 }
 
-/// The sandbox side's proof that it is the sandbox side: what
-/// `RealPath::open_nofollow` and `open_dir_nofollow` ask for before they hold
-/// a position as `Installing`.  The field is private to this module and its
-/// children, and the one `static` below is its one construction site: a
-/// renderer lends it, and nothing outside `sandbox` can name it.  No macOS
-/// renderer holds a position.
+/// Only the sandbox may authorize opening an object as `Installing`.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) struct InstallToken(());
 
@@ -130,24 +103,15 @@ pub(crate) fn pin() {
     linux::pin_bwrap();
 }
 
-/// All sandbox startup work for a primary session, before any shell exists:
-/// [`pin`], then reclaim what a crashed prior session left registered (its
-/// `AppContainer` profiles, and any per-session grant ACEs a pre-capability
-/// ledger still records).  A confined re-exec child only [`pin`]s: it could not
-/// reach the ledger from inside its `AppContainer` anyway.
+/// Pin launch binaries and recover stale Windows state before starting the shell.
 pub(crate) fn boot() {
     pin();
     #[cfg(windows)]
     windows::session::boot_recover();
 }
 
-/// Delete this session's `AppContainer` profiles.  Grant ACEs stay: they are
-/// capability-keyed and persistent, inert for any token no ral spawn carries.
-///
-/// Windows only, and idempotent, so the portable shutdown seams that call it
-/// (`ral`'s `Drop for Session`, `exarch`'s `main`) cost nothing elsewhere.  A
-/// session that never reaches the seam leaves its DACL ledger for the next
-/// start's [`boot`] to sweep.
+/// Delete the session's Windows `AppContainer` profiles, leaving capability-keyed ACEs.
+/// [`boot`] reclaims tracked state left by interrupted sessions.
 pub fn teardown_session() {
     #[cfg(windows)]
     windows::session::teardown();
@@ -156,24 +120,17 @@ pub fn teardown_session() {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    /// `RealPath::open_nofollow` and `open_dir_nofollow`, which only the sandbox
-    /// side may call: it holds the token, so these tests lend it.
     #[cfg(any(target_os = "linux", windows))]
     mod nofollow {
         use crate::authority::sandbox::TOKEN;
         use crate::path::{Dir, Installing, Located, ObjectId, RealPath};
-        use crate::test_helper::{place, real};
+        use crate::test_helper::{real, trace};
         #[cfg(target_os = "linux")]
         use std::fs::File;
         use std::io;
 
         #[cfg(target_os = "linux")]
         const ELOOP: &str = "too many levels of symbolic links";
-
-        /// `name` in `parent`, present or not.
-        fn at(parent: &RealPath, name: &str) -> RealPath {
-            place(parent.as_path().join(name))
-        }
 
         fn hold(position: &RealPath) -> io::Result<Option<Located<Installing>>> {
             position.open_nofollow(&TOKEN)
@@ -195,17 +152,24 @@ mod tests {
         #[test]
         fn an_absent_position_is_none() {
             let (_tmp, root) = fixture();
-            for position in [at(&root, "absent"), at(&at(&root, "absent"), "f")] {
-                assert!(hold(&position).unwrap().is_none());
-                assert!(hold_dir(&position).unwrap().is_none());
+            let absent = root.as_path().join("absent");
+            let child = absent.join("f");
+            for path in [absent, child] {
+                let position = trace(path);
+                assert!(hold(position.real()).unwrap().is_none());
+                assert!(hold_dir(position.real()).unwrap().is_none());
             }
         }
 
         #[test]
         fn a_file_asked_as_a_directory_is_none() {
             let (_tmp, root) = fixture();
-            assert!(hold_dir(&at(&root, "f")).unwrap().is_none());
-            assert!(hold_dir(&at(&at(&root, "f"), "g")).unwrap().is_none());
+            assert!(hold_dir(&real(root.as_path().join("f"))).unwrap().is_none());
+            assert!(
+                hold_dir(trace(root.as_path().join("f").join("g")).real())
+                    .unwrap()
+                    .is_none()
+            );
         }
 
         /// The file is held as an `Installing` object of kind `File` that lends
@@ -215,7 +179,9 @@ mod tests {
         fn a_file_is_held_as_an_installing_object_lending_its_leaf_fd() {
             use crate::path::Kind;
             let (_tmp, root) = fixture();
-            let located = hold(&at(&root, "f")).unwrap().expect("a file");
+            let located = hold(&real(root.as_path().join("f")))
+                .unwrap()
+                .expect("a file");
             assert_eq!(located.trace().kind(), Some(Kind::File));
             let fd = located.leaf_fd().expect("a held leaf lends its descriptor");
             let lent = File::from(rustix::io::fcntl_dupfd_cloexec(fd, 0).unwrap());
@@ -230,7 +196,7 @@ mod tests {
         #[test]
         fn a_recreated_directory_is_its_new_object() {
             let (tmp, root) = fixture();
-            let position = at(&root, "d");
+            let position = real(root.as_path().join("d"));
             let first = hold_dir(&position).unwrap().expect("a directory");
             let first_id = first.trace().last_id();
             drop(first);
@@ -264,7 +230,9 @@ mod tests {
         #[test]
         fn an_installing_directory_is_held_without_delete_sharing() {
             let (tmp, root) = fixture();
-            let held = hold_dir(&at(&root, "d")).unwrap().expect("a directory");
+            let held = hold_dir(&real(root.as_path().join("d")))
+                .unwrap()
+                .expect("a directory");
             assert!(std::fs::rename(tmp.path().join("d"), tmp.path().join("e")).is_err());
             drop(held);
             std::fs::rename(tmp.path().join("d"), tmp.path().join("e")).unwrap();
@@ -276,18 +244,14 @@ mod tests {
         #[test]
         fn a_link_in_a_position_refuses_with_eloops_wording() {
             let (tmp, root) = fixture();
-            let positions = [
-                at(&root, "link"),
-                at(&at(&root, "via"), "g"),
-                at(&root, "via"),
-            ];
+            let positions = ["link", "via/g", "via"].map(|name| trace(root.as_path().join(name)));
             std::os::unix::fs::symlink(tmp.path().join("f"), tmp.path().join("link")).unwrap();
             std::os::unix::fs::symlink(tmp.path().join("d"), tmp.path().join("via")).unwrap();
             std::fs::write(tmp.path().join("d").join("g"), b"x").unwrap();
             for position in positions {
-                let held = hold(&position).err().expect("a link refuses");
+                let held = hold(position.real()).err().expect("a link refuses");
                 assert_eq!(held.to_string(), ELOOP);
-                let held = hold_dir(&position).err().expect("a link refuses");
+                let held = hold_dir(position.real()).err().expect("a link refuses");
                 assert_eq!(held.to_string(), ELOOP);
             }
         }

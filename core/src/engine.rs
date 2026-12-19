@@ -19,8 +19,7 @@ use crate::sync::LockExt as _;
 
 pub(crate) mod probe;
 
-/// A host's boot of a fresh session, returning the host's ceiling layer if it
-/// has one.
+/// Boot a fresh session and return the host's optional ceiling layer.
 pub type Boot = fn(&FreshSession, &mut Shell) -> Result<Option<Grant<Resolved>>, Error>;
 
 /// An engine definition compiled into its host binary and selected by tag.
@@ -35,18 +34,17 @@ pub struct EngineDefinition {
     pub resolve_profile: ProfileResolver,
 }
 
-/// One session's engine: its shell, and the scopes that stop its runs.
+/// A session's shell and cancellation scopes.
 pub(crate) struct Engine {
     pub(crate) shell: Shell,
     scopes: Arc<Scopes>,
 }
 
-/// Where a carrier sends one dispatch's events. An event the fuse refuses
-/// comes back `Unencodable`, for its writer to answer.
+/// Send a dispatch's events. An unencodable event returns `Unencodable`.
 pub(crate) type DispatchEventSender =
     Arc<dyn Fn(DispatchId, Event) -> Result<(), WriteError> + Send + Sync>;
 
-/// A dispatch's live surface: every value leaves stamped with its dispatch.
+/// Attach the dispatch ID to every surfaced value.
 struct Surface {
     id: DispatchId,
     send_event: DispatchEventSender,
@@ -171,7 +169,7 @@ impl Engine {
         &self.scopes
     }
 
-    /// Run dispatch `id` under the scope [`Scopes::open`] minted for it.
+    /// Run dispatch `id` under the scope opened by [`Scopes::open`].
     pub(crate) fn run(&mut self, request: RunRequest, scope: &Scope) -> Report {
         self.shell
             .run_under(scope, request)
@@ -179,9 +177,8 @@ impl Engine {
     }
 }
 
-/// What stops an engine's runs, shared with whichever thread carries its
-/// `Control`: dispatches hang off `dispatches` or a host scope; ending `root`
-/// also strikes the current dispatch, wherever it hangs.
+/// Cancellation scopes shared with the control thread. Ending the session
+/// also cancels the active dispatch, even if it is parented by a host scope.
 pub(crate) struct Scopes {
     dispatches: Scope,
     root: SessionScope,
@@ -190,9 +187,8 @@ pub(crate) struct Scopes {
 
 #[derive(Default)]
 struct Slot {
-    /// The dispatch `Strike` names. Replaced, never cleared:
-    /// a settled run's scope is dead, so striking it is a no-op, and a stale
-    /// id names a dispatch the next run does not bear.
+    /// Replaced at the next dispatch. A strike against a settled scope is a
+    /// no-op; the next dispatch has a fresh ID.
     current: Option<(DispatchId, ScopeNode)>,
     /// A strike received before the dispatch it names.
     pending: Option<(DispatchId, CancelCause)>,
@@ -214,7 +210,7 @@ impl Scopes {
         scope
     }
 
-    /// One `Control` verb, meaning the same under either carrier.
+    /// Apply a control regardless of the transport.
     pub(crate) fn apply(&self, control: Control) {
         match control {
             Control::Strike { dispatch, cause } => self.strike(dispatch, cause),
@@ -236,7 +232,6 @@ impl Scopes {
         }
     }
 
-    /// The dispatch `Strike` names now.
     #[cfg(test)]
     pub(crate) fn current(&self) -> Option<DispatchId> {
         self.slot

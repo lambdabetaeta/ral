@@ -7,11 +7,8 @@
 //! and `?`, any number after a binder's `=` — and inside `[…]` the lexer drops
 //! them.
 //!
-//! Each [`Stmt`] carries the span of its own tokens and the elaborator stamps
-//! that span on the IR it emits, so no constructor here threads a span.
-//! The body of `$[…]` is a Pratt sub-parser over the tokens the lexer already
-//! produced for the block — no re-lex, no substring round trip — whose
-//! operands are the ordinary atoms of the value grammar.
+//! Each [`Stmt`] carries its token span for elaboration. `$[…]` uses a Pratt
+//! sub-parser over the lexed tokens, with ordinary value atoms as operands.
 
 use crate::source::{Span, Spanned};
 use crate::syntax::ast::{
@@ -37,10 +34,8 @@ pub struct ParseError {
     /// The offending token, or the opening delimiter for a lexer error.
     pub span: Option<Span>,
     pub(crate) kind: ParseErrorKind,
-    /// The parse failed because the input *stopped short* rather than being
-    /// malformed — an unclosed lexeme, a `let` still awaiting its right-hand
-    /// side, or a consumed `|` / `?` / `if` / `elsif` / `else` whose stage,
-    /// branch, or body never arrived.  Drives REPL line continuation.
+    /// Incomplete input: an unclosed lexeme or EOF where a required form
+    /// should begin. Drives REPL line continuation.
     pub(crate) incomplete: bool,
 }
 
@@ -157,9 +152,6 @@ pub fn parse(source: &str) -> Result<Vec<Stmt>, ParseError> {
 
 /// Returns `true` when `input` is incomplete and the user's next line should
 /// be joined to it before parsing.
-///
-/// Runs the real parser and reads its own verdict rather than guessing from
-/// the raw text.
 pub fn needs_continuation(input: &str) -> bool {
     matches!(
         parse(input),
@@ -276,17 +268,14 @@ struct Parser {
     /// a sub-stream, the file's start at the top level.  A sub-stream carries
     /// no `Eof`, so an empty one has no token to point at.
     at: Span,
-    /// Descent depth, maintained only by [`Parser::nested`].  Values,
-    /// arithmetic, and patterns each pass through one guarded chokepoint per
-    /// level, so this one counter bounds all three.
+    /// Shared descent depth for values, expressions, and patterns, tracked
+    /// by [`Parser::nested`].
     depth: usize,
 }
 
 impl Parser {
-    /// Parse a token stream and require that `body` consumed all of it.  The
-    /// sole constructor, so no entry point — top level or sub-stream — can let
-    /// a production that stops early silently drop the remainder.  `leftover`
-    /// says what an unconsumed token means for this particular stream.
+    /// Require `body` to consume the complete stream. `leftover` diagnoses
+    /// the first unconsumed token.
     fn run_complete<T>(
         tokens: Vec<Lexeme>,
         at: Span,
@@ -317,10 +306,7 @@ impl Parser {
         Ok(value)
     }
 
-    /// Run `body` one level deeper, rejecting past the cap so adversarial
-    /// nesting fails cleanly instead of overflowing the host stack.  A closure,
-    /// not an RAII guard: holding `&mut self.depth` would forbid the `&mut
-    /// self` calls the body must make.
+    /// Run `body` one level deeper, enforcing the nesting cap before recursion.
     fn nested<T>(
         &mut self,
         body: impl FnOnce(&mut Self) -> Result<T, ParseError>,
@@ -509,11 +495,7 @@ impl Parser {
 
     /// chain = pipeline (NL* '?' NL* pipeline)*
     ///
-    /// A singleton chain collapses to its bare arm, so `Ast::Chain` always
-    /// means two or more branches and downstream passes need no length guard.
-    /// A trailing `?` is a continuation exactly as a trailing `|` is, so the
-    /// REPL's continuation prompt is telling the truth rather than baiting the
-    /// user.
+    /// `Ast::Chain` has at least two arms. A trailing `?` requests continuation.
     fn parse_chain(&mut self) -> Result<Ast, ParseError> {
         let mut arms = vec![self.spanned(Self::parse_pipeline)?];
         while self.eat_continuation(&Token::Question) {
@@ -758,12 +740,8 @@ impl Parser {
 
     /// `options = '[' ']' | '[' item (',' item)* ']'`
     ///
-    /// A form's option bracket, which is the form's syntax and not a
-    /// collection literal: `[]` here is the empty option set rather than the
-    /// empty list, and `[:]` — a map — names no options at all.  The values
-    /// may be computed, but the option names are written out, the way `case`
-    /// writes its arms: a bundle assembled elsewhere, a spread and a computed
-    /// key are refused here.
+    /// `[]` is the empty option set. Names must be written labels; values
+    /// may be computed.
     fn parse_options(&mut self, form: Form, example: &str) -> Result<Options, ParseError> {
         let written = || {
             format!(
@@ -848,12 +826,8 @@ impl Parser {
 
     /// case = 'case' atom '[' arm (',' arm)* trailing-comma? ']'
     ///
-    /// The scrutinee is any atom; the arms are not an atom at all: each is a
-    /// literal label paired with a body, so the set of alternatives is a fact
-    /// the parser establishes and nothing downstream can widen.  Everything
-    /// that would hide that set — a computed table in place of the list, a
-    /// spread, a repeated tag — is refused here, where no payload is yet in
-    /// flight.
+    /// The scrutinee is any atom. The written list of distinct tags fixes the
+    /// alternatives for exhaustiveness checking.
     fn parse_case(&mut self) -> Result<Ast, ParseError> {
         self.advance(); // consume `case`
         self.skip_newlines();
@@ -904,13 +878,8 @@ impl Parser {
 
     /// arm = TAG ':' (lambda | atom)
     ///
-    /// The tag is read straight off the token, never through `parse_atom`:
-    /// the tag grammar takes the next adjacent atom as a payload, and would
-    /// swallow the arm's binder as one.  The body is any atom — a function
-    /// named elsewhere is an arm like any other, since what must be syntax is
-    /// the *set* of alternatives, not how each one is spelled.  A brace form
-    /// is read here rather than by `parse_atom`, so an arm that forgot its
-    /// binder or took two is told so where it stands.
+    /// The tag token names the arm without a payload. A literal body must
+    /// bind exactly one parameter; an atom can refer to a function elsewhere.
     fn parse_case_arm(&mut self) -> Result<CaseArm, ParseError> {
         if self.peek() == &Token::Spread {
             return Err(self.error(
@@ -958,9 +927,8 @@ impl Parser {
 
     /// lambda = '{' '|' binder '|' program '}' — an arm's own body.
     ///
-    /// `parse_block` would accept both shapes this rejects: a plain thunk,
-    /// which binds nothing, and a multi-parameter lambda, which it curries.
-    /// Neither is an arm, and each is worth its own sentence.
+    /// Literal arms require exactly one parameter and use arm-specific
+    /// arity diagnostics.
     fn parse_case_arm_lambda(&mut self, label: &str) -> Result<Ast, ParseError> {
         self.advance(); // consume `{`
         if self.peek() != &Token::Pipe {
@@ -1106,10 +1074,8 @@ impl Parser {
         }))
     }
 
-    /// A complete binder — a `let` LHS or one lambda parameter — with its
-    /// span. The one place duplicate names are refused: a pattern binds all
-    /// its names at once, so a repeat within it is ambiguous, whereas a
-    /// repeat across curried parameters is ordinary shadowing.
+    /// A spanned `let` binder or lambda parameter. Names must be distinct
+    /// within each pattern; successive parameters may shadow.
     fn parse_binder(&mut self) -> Result<(Span, Pattern), ParseError> {
         let (span, pattern) = self.capture_span(Self::parse_pattern)?;
         if let Some(name) = pattern.duplicate_name() {
@@ -1121,10 +1087,7 @@ impl Parser {
         Ok((span, pattern))
     }
 
-    /// A binding LHS or lambda parameter, and the pattern grammar's sole entry:
-    /// list and record patterns recurse back here per element, so the one
-    /// `nested()` guard bounds the whole recursion, and every pattern, nested
-    /// or not, is a unit of the words rule.
+    /// Each nested pattern passes through the depth guard and the words rule.
     fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
         let (span, pattern) = self.capture_span(|p| p.nested(Self::parse_pattern_unit))?;
         self.end_unit(span)?;
@@ -1252,10 +1215,8 @@ impl Parser {
 
         self.parse_bracket_items(Bracketed::RecordPattern, |p| {
             let (key_span, key) = p.capture_span(Self::parse_static_key)?;
-            // Parsed keys, not token spellings: `[a: x, 'a': y]` repeats and
-            // `[a: [a: x]]` does not.  A record has one value per field, so a
-            // repeated label is a mistake about the pattern, not about the
-            // value it is matched against — and it needs no types to see.
+            // Compare parsed keys within this pattern: `[a: x, 'a': y]`
+            // repeats a key; `[a: [a: x]]` uses two separate patterns.
             if entries.iter().any(|e: &FieldPattern| e.key == key) {
                 return Err(ParseError::new(
                     Some(key_span),
@@ -1499,9 +1460,7 @@ impl Parser {
         Ok(())
     }
 
-    /// The atom ahead touches `first`.  The run is parsed rather than
-    /// scanned, so `!{ a b }` and `[…]` inside it stay balanced; an error
-    /// inside the run is reported instead.
+    /// Parse the touching run as balanced atoms, propagating any error inside it.
     fn touching(&mut self, first: Span) -> ParseError {
         let mut run = || -> Result<ParseError, ParseError> {
             let (second, _) = self.capture_span(Self::parse_arg_unchecked)?;
@@ -1643,8 +1602,7 @@ impl Parser {
         })
     }
 
-    /// The shell's `x=5` or `X=1 cmd` written as a command head, which would
-    /// run a program of that name: no program has one, and `^` still reaches it.
+    /// Diagnose assignment-like bare heads (`x=5`, `X=1 cmd`); `^` bypasses this check.
     fn shell_assignment(&self) -> Option<ParseError> {
         let Token::Word(Word::Plain(word) | Word::Path(word)) = self.peek() else {
             return None;
@@ -2353,11 +2311,8 @@ impl Literal {
     }
 }
 
-/// A record literal with a spread is an *update* of one base: `[...$r, k: v]`
-/// replaces the fields `r` has.  Two bases would be a merge, and which of two
-/// unknown remainders wins is a question the literal cannot answer; a spread
-/// after a field would read as though the field came first.  Shared with a
-/// form's option bracket, whose entries are a record's too.
+/// A record literal permits at most one spread, before all written fields:
+/// `[...$r, k: v]` updates the base record.
 fn record_literal(entries: Vec<RecordEntry>) -> Result<Ast, ParseError> {
     let mut spreads = entries.iter().enumerate().filter_map(|(i, e)| match e {
         RecordEntry::Spread(a) => Some((i, a)),

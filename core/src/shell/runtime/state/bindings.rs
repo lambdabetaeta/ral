@@ -1,19 +1,7 @@
-//! The binding-lease ledger: a per-[`Shell`](super::Shell) policy that lets
-//! an agent host expire an idle top-level scratch name, leaving core's
-//! lexical semantics untouched everywhere else.
+//! Binding leases for idle top-level names. Session-mode `let` starts leases
+//! for non-baseline names after arming. Direct host writes do not start leases.
 //!
-//! The ledger leases exactly the names a session-mode `let` wrote since
-//! arming. A name a host bound directly belongs to the host and is never
-//! leased, as the names present at arming never are.
-//!
-//! Deliberately unlocked, unlike the
-//! [`WorkerRegistryHandle`](crate::shell::concurrency::WorkerRegistryHandle) beside it on
-//! [`SessionState`](super::SessionState): every touch arrives through
-//! `&mut Shell` on the one thread driving that `Agent`'s attend loop — slash
-//! commands included, since they reach it as posts handled inside that loop
-//! rather than on exarch's render thread. Let a second thread ever reach
-//! `&mut Shell` for a live agent and this unlocked design is the first thing
-//! that must change.
+//! The ledger is local to each shell; mutations require `&mut Shell`.
 
 use crate::record;
 use crate::shell::concurrency::pins_live_work;
@@ -21,16 +9,11 @@ use crate::shell::runtime::Env;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-/// Host-stated per-agent policy.
+/// Binding expiry and warning thresholds.
 ///
-/// A leased name expires after `idle_calls` epochs without use, an epoch
-/// being the shell's committed-run clock (ticked once per source run at
-/// [`Shell::run`](super::Shell::run)'s entry), never wall time.
-///
-/// `large_binding_bytes` is an orthogonal axis — residency, not lifetime:
-/// an install whose
-/// [`Value::shallow_size`](crate::Value::shallow_size) estimate meets
-/// it queues a [`LargeBindingNotice`], however fresh the name.
+/// `idle_calls` counts source-run epochs, advanced at run entry.
+/// Each install at or above `large_binding_bytes` by shallow-size estimate
+/// queues a notice, regardless of lease age.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BindingLease {
     pub idle_calls: u64,
@@ -53,11 +36,7 @@ record!(Pruned {
     kind: "kind",
 });
 
-/// The transcript facts of one session-scope install whose shallow-size
-/// estimate met [`BindingLease::large_binding_bytes`] as it was written.
-///
-/// This is a residency nudge that leaves the binding wholly untouched,
-/// re-queued by every rebind still over the threshold.
+/// Warning for a session-scope install at or above the shallow-size threshold.
 #[derive(Clone, Debug)]
 pub(crate) struct LargeBindingNotice {
     pub(crate) name: String,
@@ -75,18 +54,12 @@ impl std::fmt::Display for LargeBindingNotice {
     }
 }
 
-/// The armed half of a [`BindingLedger`]: present only once a host has
-/// called [`Shell::arm_binding_lease`](super::Shell::arm_binding_lease).
-/// Cloning is O(1): the run checkpoint holds a copy.
 #[derive(Clone)]
 struct Armed {
     lease: BindingLease,
     /// The committed-run clock. Ticks once per source run.
     epoch: u64,
-    /// Every name visible anywhere in the scope chain at arm time — prelude,
-    /// agent library, rc bindings, host seed vars — never a candidate. This
-    /// covers shadows too: a model `let` over a prelude name is itself
-    /// baseline-named, so pruning can never un-shadow an older meaning.
+    /// Names visible at arm time. Rebindings of those names are also exempt.
     baseline: Arc<HashSet<String>>,
     /// Leased candidates: name -> last-used epoch, one entry per non-baseline
     /// name installed at session scope since arming.
@@ -94,15 +67,12 @@ struct Armed {
     large_bindings: Vec<LargeBindingNotice>,
 }
 
-/// Per-`Shell` binding-lease ledger. `Default` is the inert state: a host
-/// that never arms it (REPL, batch, worker shells, pipeline children) pays a
-/// branch per run and observes no expiry ever.
+/// Per-shell binding-lease ledger, inactive by default.
 #[derive(Clone, Default)]
 pub(crate) struct BindingLedger(Option<Armed>);
 
 impl BindingLedger {
-    /// Arm this ledger and seal `baseline` as permanently exempt. Idempotent
-    /// by replacement: a re-arm discards all prior state and reseals.
+    /// Arm with the given exempt names, replacing any prior ledger.
     pub(crate) fn arm(&mut self, lease: BindingLease, baseline: impl IntoIterator<Item = String>) {
         self.0 = Some(Armed {
             lease,
@@ -146,9 +116,7 @@ impl BindingLedger {
         armed.last_used.insert(name.to_string(), armed.epoch);
     }
 
-    /// Bump every already-tracked name in `names` to the current epoch.
-    /// Renewal never *creates* a lease, so a caller may hand over every name
-    /// a run referenced unfiltered.
+    /// Renew existing leases for names in `names`.
     pub(crate) fn renew<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
         let Some(armed) = &mut self.0 else { return };
         let epoch = armed.epoch;
@@ -183,8 +151,7 @@ impl BindingLedger {
         self.0.as_ref().map(|armed| armed.lease)
     }
 
-    /// Queue a notice. No de-duplication: each offending install is its own
-    /// fact, so a rebind still over the threshold queues another.
+    /// Queue one notice for each qualifying install, including rebindings.
     pub(crate) fn queue_large_binding_notice(&mut self, name: String, bytes: u64) {
         if let Some(armed) = &mut self.0 {
             armed
@@ -202,12 +169,9 @@ impl BindingLedger {
 
     /// Prune every leased name idle past the armed lease's bound, from `env`.
     ///
-    /// One pass in sorted order. A name absent from `env` was dropped by a host
-    /// that replaced the environment (as `Staged::publish` does), so its entry
-    /// goes without notice. A value that structurally reaches a live
-    /// (`running` or `stopping`) handle is pinned and re-examined next
-    /// boundary. The rest are unset, scheme and all, since a `Binding` couples
-    /// both.
+    /// Visit expired names in sorted order. Missing bindings lose their leases
+    /// silently. Values reaching `running` or `stopping` handles stay pinned.
+    /// Other expired bindings lose both value and scheme.
     pub(crate) fn prune(&mut self, env: &mut Env) -> Vec<Pruned> {
         let expired = self.expired();
         let Some(armed) = &mut self.0 else {
@@ -235,8 +199,7 @@ impl BindingLedger {
         pruned
     }
 
-    /// Names currently leased. Counting renews nothing, the rule every
-    /// enumeration in this ledger obeys.
+    /// Count active leases without renewing them.
     pub(crate) fn leased_count(&self) -> usize {
         self.0.as_ref().map_or(0, |armed| armed.last_used.len())
     }
@@ -318,13 +281,7 @@ mod tests {
     }
 }
 
-/// Run-level tests for the install chokepoint and the use-observation
-/// harvest: every persistent top-level install routes through
-/// `Shell::note_define` and gets leased while deeper-scope writes
-/// are recorded nowhere. A committed run's session references renew leases;
-/// closed module references do not. Driven through the public `run`, no
-/// exarch involved: the same harness shape as
-/// `core/tests/integration/api/session.rs`.
+/// Run-level lease tests through the public `run` entry.
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod chokepoint_tests {
@@ -412,8 +369,7 @@ mod chokepoint_tests {
         shell.session.bindings.0.as_ref().expect("armed").last_used[name]
     }
 
-    /// Age every lease by `n` unrelated runs, so a later renewal is measured
-    /// against a genuinely stale timestamp rather than the current epoch.
+    /// Age leases by `n` unrelated runs.
     fn idle_spin(shell: &mut Shell, n: u32) {
         for i in 0..n {
             top_level(shell, &format!("let _idle_spin_{i} = 0")).expect("idle spin");
@@ -470,8 +426,7 @@ mod chokepoint_tests {
         assert!(is_leased(&shell, "odd-lr"));
     }
 
-    /// `use`'s enclosing `let` is leased; the used file's own internal
-    /// binding, installed at the pushed module scope, is recorded nowhere.
+    /// Lease the importing `let`; leave the module-local binding untracked.
     #[test]
     fn use_module_internals_are_not_leased() {
         let mut shell = armed_shell(64);
@@ -518,8 +473,7 @@ mod chokepoint_tests {
 
     // ── use observation ───────────────────────────────────────────────────
 
-    /// An ordinary expression referencing a stale name renews it to the
-    /// run's own epoch — the run's-own-program harvest seam.
+    /// An expression renews a referenced binding to the current epoch.
     #[test]
     fn run_reference_renews_lease() {
         let mut shell = armed_shell(64);
@@ -708,10 +662,8 @@ mod chokepoint_tests {
 
     // ── the prune verb ─────────────────────────────────────────────────────
 
-    /// A pruned name leaves scope *and* the next run's type seed together —
-    /// `unset` drops the whole `Binding`, value and scheme in one act — so a
-    /// later reference is an ordinary unbound variable, refused statically,
-    /// not a stale-scheme surprise.
+    /// Pruning removes both the value and its type scheme. A later reference
+    /// fails typechecking as unbound.
     #[test]
     fn prune_removes_name_and_type_seed() {
         let mut shell = armed_shell(2);
@@ -742,10 +694,7 @@ mod chokepoint_tests {
         }
     }
 
-    /// A live (`running` or `stopping`) worker pins its name: the first prune,
-    /// with `sleep` still running, yields no notice and leaves the entry alone.
-    /// Cancelling claims and finishes the handle, and the second prune takes it
-    /// like any scratch.
+    /// A running handle pins its binding until cancellation completes.
     #[test]
     fn running_handle_pins_name_then_settles_then_prunes() {
         let mut shell = armed_shell(2);
@@ -813,8 +762,7 @@ mod chokepoint_tests {
         assert!(shell.scope_lookup("h_stopping").is_none());
     }
 
-    /// A handle that settles on its own is ordinary scratch once idle — no
-    /// special casing beyond the pin check.
+    /// A settled handle does not pin its binding.
     #[test]
     fn settled_handle_is_ordinary_scratch() {
         let mut shell = armed_shell(2);
@@ -856,9 +804,7 @@ mod chokepoint_tests {
         assert!(!is_leased(&shell, "gone_x"), "the entry must be gone");
     }
 
-    /// A name a host verb wrote directly, bypassing the install chokepoint, is
-    /// neither baseline nor leased, and a prune past the bound spares it while
-    /// it takes the scratch written around it.
+    /// A direct host binding receives no lease and survives pruning.
     #[test]
     fn a_host_binding_is_never_leased() {
         let mut shell = armed_shell(2);
@@ -885,9 +831,7 @@ mod chokepoint_tests {
 
     // ── the large-binding warning ───────────────────────────────────────────
 
-    /// A session-scope install meeting the threshold writes exactly one
-    /// warning onto its run's stderr, and a rebind still over it warns
-    /// again — no de-duplication.
+    /// A qualifying install warns once on stderr, including each rebind.
     #[test]
     fn large_binding_threshold_warns_on_run_stderr() {
         let mut shell = armed_shell_with(64, 8);

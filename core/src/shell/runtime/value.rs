@@ -135,7 +135,7 @@ fn take_apart(mut repr: Repr) {
     }
 }
 
-/// A value's head and nothing below it.
+/// A view of a value's outermost constructor.
 #[derive(Debug, Clone, Copy)]
 pub enum View<'a> {
     Unit,
@@ -382,8 +382,8 @@ impl Value {
     }
 }
 
-/// Structural first-order equality: a block or handle equals nothing.
-/// ral's `==` refuses them instead.
+/// Structural equality for data. A block or handle compares unequal here
+/// and raises an error under ral's `==`.
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
         let mut work = vec![(self, other)];

@@ -4,8 +4,6 @@ use super::{
 };
 
 impl<E> Elaborator<'_, E> {
-    /// Every name-dispatched head (`bare`, `^name`, `./path`, `~/path`) funnels
-    /// through here.
     fn exec(&self, head: CommandWord, argv: Argv, redirects: Redirects<Val>) -> Comp {
         comp!(
             self,
@@ -94,11 +92,8 @@ impl<E> Elaborator<'_, E> {
         }
     }
 
-    /// Shared by the two value-application heads, a bound bare name (`f x`) and
-    /// an explicit value head (`$f x`, `{…} x`), each forced.  A zero-arg call
-    /// is the head computation alone: `App` with an empty argument list is not
-    /// a CBPV form.  A value takes its arguments by application, so it has no
-    /// argv for `...` to spread into.
+    /// Apply a forced value head. Zero arguments yield the head computation;
+    /// `App` requires at least one argument and rejects argv spreads.
     fn apply_head(&mut self, head_comp: Comp, argv: Argv, redirects: Redirects<Val>) -> Comp {
         let args: Box<[Spanned<Val>]> = argv
             .into_iter()
@@ -150,9 +145,7 @@ impl<E> Elaborator<'_, E> {
     }
 }
 
-/// Sugar bare `exit` / `quit` into `exit 0` / `quit 0`.  ral's fixed-arity rule
-/// gives `exit` one `Int` slot; supplying the status here spares the
-/// typechecker a zero-arg special case.
+/// Fill the required `Int` status with `0` for bare `exit` and `quit`.
 fn desugar_zero_arg_exit(name: &str, argv: Argv) -> Argv {
     if argv.is_empty() && (name == "exit" || name == "quit") {
         Argv::from(vec![ValListElem::Single(Spanned::synthetic(Val::Int(0)))])

@@ -1,8 +1,4 @@
-//! Workers, from birth to claim: [`spawn_child`] births one, filing its
-//! [`HandleInner`] with its worker group and the session's registry, and the
-//! claims in `join` observe it, stop it and take its result.  The machine
-//! hands `spawn_child` the body it evaluates; nothing here imports the machine
-//! or the builtins.
+//! Worker startup, observation, cancellation and result claims.
 
 mod birth;
 mod compacting;
@@ -31,8 +27,7 @@ use crate::error::Error;
 use crate::fact::InvalidCause;
 use crate::shell::runtime::{Settled, Value};
 
-/// A worker's title or a detached process's description: non-empty and one
-/// line, since it is all a person reading a listing or a `ps` has to go on.
+/// A nonempty, single-line worker title or detached process description.
 pub(crate) fn legible_title(arg: &Value, verb: &str) -> Settled<String> {
     let title = arg.as_str(verb)?.trim();
     if title.is_empty() {

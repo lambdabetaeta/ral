@@ -1,38 +1,20 @@
-//! The sites in `crate::path` that lift a ban for one call each: see
-//! `lint/site.rs`.  Visible to `crate::path` alone.
+//! Typed exemptions for path operations (see `lint/site.rs`).
 
 use crate::site::Site;
 
-/// Sites that raise a card.
+/// Callers own audit cards for model requests. Host-only `crate::own`
+/// operations emit none.
 #[derive(Clone, Copy)]
 pub(in crate::path) enum Surface {
-    /// Creates an absent leaf exclusively beside the directory the walk holds,
-    /// so a file that appeared since the walk is refused, never written.  The
-    /// write that follows surfaces it; [`crate::own`]'s callers raise none: no
-    /// model named the object.
+    /// Exclusive creation beneath the held parent; refuses a newly present leaf.
     Create,
-    /// The atomic `>` commit step: renames the staged sibling over the
-    /// target's name within the one directory handle.  The write surface fires
-    /// when the write settles, committed once this returns `Ok`;
-    /// [`crate::own`]'s callers raise none: no model named the object.
+    /// Atomic `>` commit: renames the staged sibling within the held parent.
     #[cfg(unix)]
     Publish,
-    /// The one open of a held leaf.  Where the OS can, it is derived from the
-    /// leaf's handle so no name is resolved twice; otherwise (macOS, and a
-    /// Windows reparse point that names no path) it is opened by name under
-    /// the held directory and verified against the identity the walk
-    /// recorded, so a name that now leads elsewhere is refused.  Every caller
-    /// surfaces it, each in its own way: a redirect's card is fused on by the
-    /// frame that wrapped the locate, exarch's readers speak their own card,
-    /// and a write's before- and after-images ride the card of the operation
-    /// that asked for them.  [`crate::own`]'s callers raise none: no model
-    /// named the object.
+    /// Opens the held leaf, or verifies its recorded identity after an open
+    /// by name beneath the held parent.
     Reopen,
-    /// The atomic `>` staging create: a fresh exclusive sibling in the
-    /// target's own directory, holding the write until the rename publishes
-    /// it.  A sub-step of the write site; the reported write is the
-    /// operation's surface, and [`crate::own`]'s callers raise none: no model
-    /// named the object.
+    /// Exclusive creation of a sibling beneath the held parent for atomic `>`.
     Stage,
 }
 
@@ -45,23 +27,15 @@ pub(in crate::path) enum Silent {
     /// It raises no card: no grant judges these resource-accounting reads;
     /// model traversals use the grant's read region instead.
     OwnTreeRegion,
-    /// The by-spelling parent in `lex::spelled_parent`: a lexical read of a
-    /// name that opens no object, so it raises no card.  It is exempt so that
-    /// a program's own layout has one helper to ask, and `Path::parent` stays
-    /// banned everywhere else.
+    /// Lexical parent of a spelling.
     SpelledParent,
-    /// The by-spelling last name in `lex::file_name`: a lexical read of a name
-    /// that opens no object, so it raises no card.  `Path::file_name` stays
-    /// banned everywhere else.
+    /// Last name of a spelling.
     SpelledName,
-    /// A path's parent by spelling, with `.` standing in lexically for an
-    /// empty one: a read of names that opens no object, so it raises no card.
+    /// Lexical parent, with `.` for an empty parent.
     ParentOrCwd,
-    /// The one reading of a head that `std::path` finds no prefix in (a
-    /// doubled-separator head under Windows rules): a lexical read of names.
+    /// Detects a doubled Windows separator that `std::path` cannot parse as a prefix.
     UnparsedHead,
-    /// A spelling's names taken relative to a root, the one slash-joined key
-    /// over two spellings: lexical, so it opens no object.
+    /// Slash-joined key for a spelling relative to a root.
     RelativeKey,
     /// The UTF-8 check itself.  The text is the path's native spelling, lifted
     /// back unchanged, so a name no string can hold is refused where it
@@ -105,19 +79,15 @@ pub(in crate::path) enum Silent {
     /// conversion, not an access.
     #[cfg(unix)]
     RuleText,
-    /// The one lossy conversion every shown path goes through.  It is for
-    /// display only, so it names no object and raises no card.
+    /// Lossy conversion for display only.
     Shown,
-    /// Rebases one rendered kernel name onto another, in the one module that
-    /// mints them: a lexical read of names that opens no object.
+    /// Lexically rebases a rendered kernel name onto another.
     #[cfg(target_os = "linux")]
     RenderedRebase,
-    /// A name that is not UTF-8 is its own collision key, so the check for
-    /// UTF-8 is a conversion at the key's edge.  It opens no object.
+    /// A non-UTF-8 name is its own collision key.
     #[cfg(any(target_os = "macos", test))]
     CollisionKey,
-    /// A path's names, without a head or a root: the one place a component scan
-    /// is made for identity.  Lexical.
+    /// Lexical name components used for identity, excluding the head and root.
     NormalNames,
     /// The containment kernel's byte-wise prefix test, over two spellings as
     /// given.  Lexical: it opens no object.
@@ -135,18 +105,14 @@ pub(in crate::path) enum Silent {
     /// A name the wire or the walk holds, lifted to a path for a lexical
     /// split: nothing is resolved.
     LexicalLift,
-    /// The one split of a spelling into its root and names.  Lexical: it opens
-    /// no object.
+    /// Lexical split of a spelling into its root and names.
     SpellingSplit,
-    /// A position's final component, refused where it is not UTF-8: no command
-    /// name is one, so a command has no name to speak of there.
+    /// A walked position's final component, if UTF-8.
     RealName,
-    /// The position above a position: the one place a path's parent is taken,
-    /// read lexically off a position the walk already reached.
+    /// Lexical parent of a walked position.
     #[cfg(any(target_os = "macos", windows))]
     RealParent,
-    /// The ancestors of a position: the one place a path's ancestors are
-    /// walked, read lexically off a position the walk already reached.
+    /// Lexical ancestors of a walked position.
     RealAncestors,
     /// Whether a position has a parent is whether it is a root: a lexical read
     /// of a position the walk already reached.

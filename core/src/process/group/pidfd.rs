@@ -1,8 +1,7 @@
 //! Process-group pidfds: signalling a group by the identity of its original leader.
 //!
-//! Linux frees a pid's number at reap even while a pidfd holds the process, so
-//! a group held this way is signalled through `PIDFD_SIGNAL_PROCESS_GROUP`
-//! (Linux 6.9), never through `kill`.
+//! Linux can reuse the numeric pid after reap even while a pidfd is held.
+//! Signal through `PIDFD_SIGNAL_PROCESS_GROUP` (Linux 6.9).
 
 use std::io;
 use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd};
@@ -39,8 +38,7 @@ impl PayloadGroup {
     }
 }
 
-/// Whether this kernel signals a group through a pidfd: once per process, the
-/// flagged signal 0 on a pidfd on ral itself.
+/// Probe group signaling support with a flagged signal 0 to ral's pidfd.
 ///
 /// # Errors
 /// [`KernelFeatureFailure::GroupPidfd`] with the kernel's refusal: `EINVAL`

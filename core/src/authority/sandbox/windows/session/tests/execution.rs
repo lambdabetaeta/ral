@@ -2,15 +2,13 @@ use super::{
     SessionGuard, Tree, cmd, confined, projection, rules, spawn_after_confinement,
     with_scoped_state,
 };
-use crate::authority::grant::freeze::WrittenPath;
 use crate::authority::grant::value::{FsTable, Grant};
 use crate::authority::policy::Baseline;
 use crate::authority::sandbox::{ExecProjection, FsProjection, SandboxProjection};
 use crate::fact::{DaclFailure, LaunchFailure, Reason, RedirectedTargetKind};
-use crate::path::GrantSpelling;
 use crate::process::{Placement, Unstarted};
 use crate::test_helper::confinement::{Output, admitted, denied};
-use crate::test_helper::{layer, real, stack};
+use crate::test_helper::{absolute, layer, real, stack};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -98,12 +96,7 @@ fn fs_layer(
     read: &[&Path],
     write: &[&Path],
 ) -> crate::authority::policy::Grant<crate::authority::policy::Resolved> {
-    let freeze = |paths: &[&Path]| {
-        paths
-            .iter()
-            .map(|path| WrittenPath::from(&GrantSpelling::from_path(path).unwrap()))
-            .collect()
-    };
+    let freeze = |paths: &[&Path]| paths.iter().map(absolute).collect();
     layer(Grant {
         fs: Some(FsTable {
             read: freeze(read),
@@ -253,9 +246,8 @@ fn a_spawn_keeps_every_sid_owner_alive_through_teardown() {
                 (package, filesystem, network)
             };
             assert!(!filesystem.is_empty());
-            // The actual spawn has minted its token and built its Win32
-            // attribute list. Tear down the session before CreateProcessW
-            // consumes those pointers, not before Launch::spawn confines.
+            // Tear down after building the Win32 attribute list and before
+            // `CreateProcessW` consumes its SID pointers.
             super::super::teardown();
             assert!(package.upgrade().is_some(), "spawn lost its package SID");
             assert!(network.upgrade().is_some(), "spawn lost its network SIDs");

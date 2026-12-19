@@ -13,8 +13,7 @@ use std::num::NonZeroU8;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Why [`compile_and_typecheck`] produced no toplevel, kept structured until
-/// it is rejected.
+/// A parse, type, or module-loading failure from [`compile_and_typecheck`].
 #[derive(Debug, Clone)]
 pub enum CompileError {
     Parse(ParseError),
@@ -151,7 +150,7 @@ pub(crate) fn no_modules(_: Span, _: &str, _: Option<&Path>) -> Result<Arc<Modul
     })
 }
 
-/// One plain message: the parse error, or the type errors a line each.
+/// A parse or module failure, or type errors on separate lines.
 impl std::fmt::Display for CompileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -166,8 +165,8 @@ impl std::fmt::Display for CompileError {
 }
 
 impl CompileError {
-    /// The failure drawable against `source`, with the status a run that
-    /// failed so exits on: 2 for a parse failure, 1 for a type failure.
+    /// Render against `source`: status 2 for parse failures, 1 for type or
+    /// module-loading failures, or the nested rejection's status.
     pub fn reject(self, source: Source) -> Rejection {
         let (reports, status, nested) = match self {
             Self::Parse(e) => (
@@ -201,12 +200,10 @@ impl CompileError {
     }
 }
 
-/// The front end's stack. A term's depth sizes its walks and its syntax does
-/// not bound it; address space, committed only as touched.
+/// The front-end stack also accommodates IR depth from flat source forms.
 const COMPILE_STACK: usize = 64 << 20;
 
-/// Run `f` on a thread with [`COMPILE_STACK`].  Every recursive walk of a
-/// term, parse to typecheck and the printers, runs through here.
+/// Run `f` on a thread with the front-end stack size.
 ///
 /// # Panics
 /// If the thread cannot be spawned; a panic in `f` resumes here.
@@ -224,23 +221,18 @@ pub fn on_compile_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 
 /// Parse, elaborate, and typecheck `source` against the live session.
 ///
-/// `schemes` is one map off the live scope split two ways: the elaborator
-/// takes the names, to tell free-variable references from command heads;
-/// the checker takes the types, to seed inference. Closed units pass Σ's
-/// schemes; session callers pass their live bindings.
+/// `schemes` supplies bound names for command dispatch and types for inference:
+/// Σ's schemes for a closed unit, live bindings for a session unit.
 ///
-/// `file` stamps every span, so pass the id `source` is registered under in
-/// the session's `SourceDb` — otherwise the spans carry the `FileId::DUMMY`
-/// placeholder and diagnostics render with no source context. `script` is the
-/// file that same source was read from, `None` for a virtual source; the
-/// elaborator bakes it, shown, into every `$SCRIPT` in the body:
-/// self-location is lexical, fixed at elaboration, never read at eval time.
+/// Pass the `SourceDb` id for `source`; spans with `FileId::DUMMY` render
+/// without source context. `script` names the file behind that text (`None`
+/// for a virtual source) and fixes the value of `$SCRIPT` at elaboration.
 ///
 /// `unit` selects a script, host options table, or closed module. `loader`
 /// checks written module paths at their `use` sites.
 ///
 /// # Errors
-/// The parse error, or every type error, as a [`CompileError`].
+/// A parse or module-loading error, or the collected type errors.
 ///
 /// # Panics
 /// If the compile thread cannot be spawned or the parser's source-length invariant fails.

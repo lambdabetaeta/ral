@@ -66,7 +66,7 @@ pub(super) fn builtin_slice(args: &[Value]) -> Settled<Value> {
     ))
 }
 
-/// `from-lines` over the string's bytes rather than the channel.
+/// Split a string using the `from-lines` line-ending rules.
 pub(super) fn builtin_lines(args: &[Value]) -> Settled<Value> {
     let s = args[0].as_str("lines")?;
     lossy_line_list(read_lines("lines", s.as_bytes()))
@@ -385,9 +385,9 @@ mod tests {
             Value::int(3),
         ]));
         assert_eq!(failure.operation, "slice");
-        assert_eq!(failure.located.path, vec![Projection::Index(1usize.into())]);
+        assert_eq!(failure.detail.path, vec![Projection::Index(1usize.into())]);
         assert!(matches!(
-            failure.located.cause,
+            failure.detail.cause,
             InvalidCause::Decode(DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::Int),
                 ..
@@ -398,11 +398,8 @@ mod tests {
             Value::int(0),
             Value::int(-1),
         ]));
-        assert_eq!(
-            negative.located.path,
-            vec![Projection::Index(2usize.into())]
-        );
-        assert!(matches!(negative.located.cause, InvalidCause::Range { .. }));
+        assert_eq!(negative.detail.path, vec![Projection::Index(2usize.into())]);
+        assert!(matches!(negative.detail.cause, InvalidCause::Range { .. }));
     }
 
     #[test]
@@ -428,7 +425,7 @@ mod tests {
                 IntOrFloat::Float => builtin_to_float(&[Value::string(text)]),
             };
             assert_eq!(
-                refusal(result).located.cause,
+                refusal(result).detail.cause,
                 InvalidCause::Number {
                     text: text.into(),
                     target,
@@ -438,19 +435,17 @@ mod tests {
         }
         let f = Finite::new(3.7).unwrap();
         assert_eq!(
-            refusal(builtin_to_int(&[Value::float(f)])).located.cause,
+            refusal(builtin_to_int(&[Value::float(f)])).detail.cause,
             InvalidCause::NonIntegral(f)
         );
         let large = Finite::new(f64::MAX).unwrap();
         assert_eq!(
-            refusal(builtin_to_int(&[Value::float(large)]))
-                .located
-                .cause,
+            refusal(builtin_to_int(&[Value::float(large)])).detail.cause,
             InvalidCause::IntegerRange(large)
         );
         for builtin in [builtin_to_int, builtin_to_float] {
             assert!(matches!(
-                refusal(builtin(&[Value::bool(true)])).located.cause,
+                refusal(builtin(&[Value::bool(true)])).detail.cause,
                 InvalidCause::Decode(DecodeCause::Shape { .. })
             ));
         }
@@ -468,7 +463,7 @@ mod tests {
         );
         assert_eq!(
             refusal(builtin_to_float(&[Value::string("  bad\n")]))
-                .located
+                .detail
                 .cause,
             InvalidCause::Number {
                 text: "  bad\n".into(),
@@ -482,19 +477,19 @@ mod tests {
     fn codec_refusals_distinguish_quotes_regex_and_literal_matches() {
         assert_eq!(
             refusal(builtin_posix_split(&[Value::string("'")]))
-                .located
+                .detail
                 .cause,
             InvalidCause::Codec(CodecFailure::PosixSplit)
         );
         assert_eq!(
             refusal(builtin_posix_quote(&[Value::string("\0")]))
-                .located
+                .detail
                 .cause,
             InvalidCause::Codec(CodecFailure::PosixQuoteNul)
         );
         let invalid = builtin_match(&[Value::string("["), Value::string("x")]);
         assert!(
-            matches!(refusal(invalid).located.cause, InvalidCause::Codec(CodecFailure::Regex(crate::fact::RegexFailure { pattern, cause: crate::fact::RegexCause::Syntax(_) })) if pattern == "[")
+            matches!(refusal(invalid).detail.cause, InvalidCause::Codec(CodecFailure::Regex(crate::fact::RegexFailure { pattern, cause: crate::fact::RegexCause::Syntax(_) })) if pattern == "[")
         );
         for (from, input, matches) in [("z", "abc", 0usize), ("aa", "aaa", 2usize)] {
             assert_eq!(
@@ -503,7 +498,7 @@ mod tests {
                     Value::string("x"),
                     Value::string(input)
                 ]))
-                .located
+                .detail
                 .cause,
                 InvalidCause::Codec(CodecFailure::MatchCount {
                     kind: LiteralOrRegex::Literal,
@@ -518,18 +513,18 @@ mod tests {
                 Value::string("x"),
                 Value::string("abc")
             ]))
-            .located
+            .detail
             .cause,
             InvalidCause::Codec(CodecFailure::EmptyReplacementPattern)
         );
         for (input, matches) in [("x", 0usize), ("aa", 2usize)] {
             assert!(
-                matches!(refusal(builtin_replace(&[Value::string("a"), Value::string("x"), Value::string(input)])).located.cause,
+                matches!(refusal(builtin_replace(&[Value::string("a"), Value::string("x"), Value::string(input)])).detail.cause,
                 InvalidCause::Codec(CodecFailure::MatchCount { kind: LiteralOrRegex::Regex, matches: got, .. }) if got == matches.into())
             );
         }
         assert!(
-            matches!(refusal(builtin_find_match(&[Value::string("a"), Value::string("x")])).located.cause,
+            matches!(refusal(builtin_find_match(&[Value::string("a"), Value::string("x")])).detail.cause,
             InvalidCause::Codec(CodecFailure::MatchCount { matches, .. }) if matches == 0usize.into())
         );
     }

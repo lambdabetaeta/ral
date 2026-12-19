@@ -1,12 +1,11 @@
-//! The engine's answers: each [`Probe`] read off the shell, at a run boundary.
-//!
-//! Every answer is data, rendered here and never a live handle.
+//! Probe answers read at a run boundary.
 
 use super::Engine;
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::{FailureCode as _, Probe};
 use crate::process::domain::{self, Session};
+use crate::protocol::RecordedGrants;
 use crate::protocol::probe::{CompletionNames, Grants};
 use crate::shell::runtime::Shell;
 
@@ -54,9 +53,7 @@ pub(crate) fn answer(shell: &Shell, probe: &Probe) -> FOValue {
         Probe::RetainedCgroups => domain::session()
             .map_or_else(Vec::new, Session::retained_cgroups)
             .encode(),
-        Probe::RecordedGrants => {
-            crate::protocol::RecordedGrants::seal(&shell.recorded_grants()).encode()
-        }
+        Probe::RecordedGrants => RecordedGrants::seal(shell.recorded_grants()).encode(),
     }
 }
 

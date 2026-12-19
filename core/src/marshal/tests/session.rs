@@ -20,6 +20,8 @@ use crate::shell::runtime::{
 };
 use crate::source::{SourceFile, SourceOrigin, Spanned};
 use crate::sync::LockExt as _;
+#[cfg(unix)]
+use crate::test_helper::absolute;
 use crate::test_helper::{dynamic_env_datum, with_field};
 use crate::ty::{Binders, CompTy, Grade, Kind, Ty, closed_record};
 use serde_json::json;
@@ -693,7 +695,7 @@ fn a_dynamic_env_round_trips_in_either_format_and_names_a_missing_field() {
 }
 
 #[test]
-fn a_dynamic_env_refuses_duplicate_and_unknown_fields_and_replaces_duplicate_variables() {
+fn a_dynamic_env_refuses_unknown_fields_and_duplicates_in_records_and_variables() {
     let mut record = dynamic_env_record();
     let FOValue::Map { entries } = &mut record else {
         panic!("a record")
@@ -717,15 +719,14 @@ fn a_dynamic_env_refuses_duplicate_and_unknown_fields_and_replaces_duplicate_var
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned().encode()))
             .collect(),
     };
-    let back = DynamicEnv::<()>::decode(&with_field(
+    let duplicate = with_field(
         dynamic_env_record(),
         "env-overrides",
         env(&[("A", "first"), ("A", "last")]),
-    ))
-    .unwrap();
+    );
     assert_eq!(
-        back.env_overrides.get("A").map(String::as_str),
-        Some("last")
+        DynamicEnv::<()>::decode(&duplicate).unwrap_err(),
+        DecodeFailure::new(DecodeCause::DuplicateField("A".into())).field("env-overrides")
     );
     for (name, reserved) in [("PWD", ReservedVar::Pwd), ("OLDPWD", ReservedVar::Oldpwd)] {
         let error = DynamicEnv::<()>::decode(&with_field(
@@ -914,11 +915,10 @@ fn a_nonunicode_cwd_crosses_losslessly() {
 #[cfg(unix)]
 fn denying(deny: &std::path::Path) -> Grant<Resolved> {
     use crate::authority::grant::value::{FsTable, Grant};
-    use crate::test_helper::absolute;
     crate::test_helper::layer(Grant {
         fs: Some(FsTable {
             read: vec![absolute("/")],
-            deny: vec![absolute(crate::path::utf8(deny).unwrap())],
+            deny: vec![absolute(deny)],
             ..FsTable::default()
         }),
         ..Grant::default()
@@ -996,9 +996,7 @@ fn a_child_with_a_retargeted_allowance_link_admits_only_the_old_target() {
         .grants
         .push(crate::test_helper::layer(Grant {
             fs: Some(FsTable {
-                read: vec![crate::test_helper::absolute(
-                    crate::path::utf8(&dir.join("alink")).unwrap(),
-                )],
+                read: vec![absolute(dir.join("alink"))],
                 ..FsTable::default()
             }),
             ..Grant::default()

@@ -418,8 +418,8 @@ fn detached_report_failure(wrapped: bool) {
             io::Error::last_os_error().raw_os_error(),
             Some(libc::ECHILD)
         );
-        // Execution after spawn returned proves survival, unlike kill(pid, 0),
-        // which can also succeed for a zombie. EOF also releases on failure.
+        // Require progress after spawn returns: a zombie still has a pid.
+        // Closing the checkpoint also releases the survivor on failure.
         ready.release_line().unwrap();
         ready
             .expect(b'A')

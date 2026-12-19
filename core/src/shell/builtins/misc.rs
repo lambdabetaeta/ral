@@ -134,11 +134,7 @@ pub fn builtin_surface(args: &[Value], mooring: &Mooring, _shell: &mut Shell) ->
     Ok(Value::UNIT)
 }
 
-/// `surface`'s plain-text sibling: one diagnostic line to the stderr sink,
-/// which `2> f` rebinds and a capture keeps apart from the byte channel.
-///
-/// A builtin rather than fd plumbing — ral has no `1>&2` for a diagnostic to
-/// borrow the byte channel through, and a diagnostic never was a payload.
+/// Write a diagnostic line to the shell's stderr sink.
 pub(super) fn builtin_warn(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let mut line = args[0].as_str("warn")?.to_owned();
     line.push('\n');
@@ -146,8 +142,7 @@ pub(super) fn builtin_warn(args: &[Value], shell: &mut Shell) -> Settled<Value> 
     Ok(Value::UNIT)
 }
 
-// Opens the controlling terminal rather than using the shell's stdio, so the
-// prompt still reaches the user under redirection.
+// Prompts use the controlling terminal even under redirection.
 pub(super) fn builtin_ask(args: &[Value], shell: &Shell) -> Settled<Value> {
     let prompt = args.first().ok_or_else(|| {
         Error::invalid(
@@ -263,7 +258,7 @@ mod tests {
             Break::Error(Error {
                 reason: Reason::Invalid(failure),
                 ..
-            }) => failure.located.cause,
+            }) => failure.detail.cause,
             other => panic!("expected a refusal, got {other:?}"),
         }
     }
@@ -273,7 +268,7 @@ mod tests {
         let mut shell = crate::test_helper::core_shell();
         match builtin_exit(&[Value::string("3")], &mut shell) {
             Err(Break::Error(e)) => assert!(
-                matches!(e.reason, Reason::Invalid(failure) if matches!(failure.located.cause, InvalidCause::Decode(DecodeCause::Shape { .. })))
+                matches!(e.reason, Reason::Invalid(failure) if matches!(failure.detail.cause, InvalidCause::Decode(DecodeCause::Shape { .. })))
             ),
             other => panic!("expected a refusal, got {other:?}"),
         }
@@ -287,7 +282,7 @@ mod tests {
                 panic!("exit {status} must refuse");
             };
             assert!(
-                matches!(error.reason, Reason::Invalid(failure) if failure.located.cause == InvalidCause::Range {
+                matches!(error.reason, Reason::Invalid(failure) if failure.detail.cause == InvalidCause::Range {
                     value: Number::Int(status), minimum: Number::Int(0), maximum: Number::Int(255),
                 })
             );
@@ -312,7 +307,7 @@ mod tests {
             panic!()
         };
         assert!(
-            matches!(error.reason, Reason::Invalid(failure) if matches!(failure.located.cause, InvalidCause::Decode(DecodeCause::Shape { .. })))
+            matches!(error.reason, Reason::Invalid(failure) if matches!(failure.detail.cause, InvalidCause::Decode(DecodeCause::Shape { .. })))
         );
     }
 

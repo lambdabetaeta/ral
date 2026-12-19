@@ -1,20 +1,17 @@
-//! The constructors of an [`Observation`]: stamping a fact with a clock.  The
-//! records themselves are `fact::observation`'s.
+//! Timestamping an observation.
 
 use super::epoch_us;
 use crate::fact::{Observation, Observed};
 use crate::source::CallSite;
 
 impl Observation {
-    /// An instantaneous observation: the observation is stamped now, and its window
-    /// has no width.
+    /// Stamp both endpoints with the current time.
     pub fn instant(site: CallSite, principal: Option<String>, what: Observed) -> Self {
         let now = epoch_us();
         Self::spanning(site, now, now, principal, what)
     }
 
-    /// An observation with a body behind it: the caller stamped `start` before the
-    /// body ran and `end` after it settled.
+    /// The caller stamps `start` before evaluation and `end` after it settles.
     pub(crate) fn spanning(
         site: CallSite,
         start: i64,
@@ -35,7 +32,7 @@ impl Observation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::datum::{Datum, tag, untag};
+    use crate::data::datum::{Datum, field, tag, untag};
     use crate::data::{Bytes, FOValue};
     use crate::fact::{Act, Check, Decision, Grep, Read, Resource, Worker, Write, WriteOutcome};
     use crate::fact::{
@@ -153,7 +150,10 @@ mod tests {
         ) else {
             unreachable!()
         };
-        let FOValue::Map { mut entries } = command.encode() else {
+        let record = command.encode();
+        assert_eq!(field::<i64>(&record, "stdout-total"), Ok(3));
+        assert_eq!(field::<i64>(&record, "stderr-total"), Ok(0));
+        let FOValue::Map { mut entries } = record else {
             unreachable!()
         };
         for key in ["stdout-total", "stderr-total"] {
@@ -180,7 +180,17 @@ mod tests {
         );
     }
 
-    /// The tag and the record behind it, out of an encoding's `what`.
+    #[test]
+    fn audit_worker_uses_a_written_int_id() {
+        let worker = Worker {
+            id: WorkerId(7),
+            title: "watch build".into(),
+        };
+        let record = worker.clone().encode();
+        assert_eq!(field::<i64>(&record, "id"), Ok(7));
+        assert_eq!(Worker::decode(&record), Ok(worker));
+    }
+
     fn fact_of(v: &Value) -> (String, Value) {
         let View::Map(m) = v.view() else {
             panic!("an observation encodes as a record")
@@ -266,9 +276,6 @@ mod tests {
         round_trips(what);
     }
 
-    /// The record leg's full round trip, as `Display::Observation` retraces
-    /// it on resume: `encode`, `serde_json` across the log, `FOValue`'s own
-    /// `Deserialize`, and `decode`.
     #[test]
     fn survives_encode_fovalue_json_and_back() {
         for what in every_kind() {

@@ -1,12 +1,6 @@
-//! Whose namespace a path names: this computer's, or a guest machine's.
-//!
-//! A [`PathBuf`] is a path on *this* computer, spelled and joined under its
-//! rules.  A path inside the Linux guest a hypervisor runs is not one: on a
-//! Windows host a `PathBuf` would join `/tmp` and `pip` as `/tmp\pip`, which
-//! names nothing inside the guest, and would judge `/work` relative.  So a
-//! guest's path is a [`GuestPath`], a string under Posix rules whatever the
-//! host, and what an engine is told of its own machine is an
-//! [`EnginePath`], which says which of the two it was minted in.
+//! Paths in the host or guest filesystem namespace. [`GuestPath`] follows
+//! POSIX rules even on a Windows host; [`EnginePath`] records the namespace
+//! of a path passed to an engine.
 
 use super::PathRules;
 use super::lex::{Rerooting, absolute_under, join_under};
@@ -59,9 +53,7 @@ impl GuestPath {
     /// joined onto this path under Posix rules, whatever the host
     /// ([`join_under`]).
     ///
-    /// `sub` is a constant the program spells, `/`-separated; an empty
-    /// component, from a leading, doubled or trailing `/`, adds nothing, so
-    /// the two joins differ only in the namespace they answer in.
+    /// Empty components from leading, repeated or trailing `/` are ignored.
     #[must_use]
     pub fn join(&self, sub: &'static str) -> Self {
         let joined = join_under(&self.0, sub, PathRules::Posix)

@@ -21,11 +21,9 @@ use crate::sync::LockExt as _;
 
 /// An in-process [`Engine`] whose dispatches run under the session lock.
 pub struct IdentityTransport {
-    /// The session lock. A run that unwinds drops its guard mid-mutation;
-    /// `lock_ignore_poison` means it never wedges the next run.
+    /// Ignore poisoning so a panicking dispatch can still be followed by another run.
     engine: std::sync::Mutex<Engine>,
-    /// The engine's scopes, outside the lock, so a `Control` lands on a
-    /// dispatch still waiting to take it.
+    /// Control can cancel a dispatch waiting for the session lock.
     scopes: Arc<Scopes>,
     event_tx: mpsc::Sender<(DispatchId, Event)>,
     endpoint: ClientEndpoint,
@@ -35,8 +33,7 @@ impl IdentityTransport {
     /// Boot an engine from `attach`, in this process.
     ///
     /// # Errors
-    /// [`Disconnect::Refused`], in the refusing step's own words — the verdict
-    /// `WireTransport::await_attached` gives.
+    /// [`Disconnect::Refused`] with the engine's diagnostic, as on wire attach.
     pub fn boot(
         definitions: &'static [EngineDefinition],
         attach: &Attach,
@@ -97,10 +94,8 @@ struct IdentityEnquiries {
 }
 
 impl crate::shell::runtime::EnquiryHandler for IdentityEnquiries {
-    /// `_scope` goes unpolled:
-    /// [`EnquiryHandler::enquire`](crate::shell::runtime::EnquiryHandler::enquire)
-    /// is contractually blocking and short, so a `Host` answers at once and
-    /// leaves nothing here to park on.
+    /// The handler answers synchronously and does not poll `_scope`. See
+    /// [`EnquiryHandler::enquire`](crate::shell::runtime::EnquiryHandler::enquire).
     fn enquire(
         &self,
         req: FOValue,

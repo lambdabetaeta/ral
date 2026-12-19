@@ -91,7 +91,7 @@ impl de::Error for Error {
             cause: Cause::Type(found),
         }
     }
-    /// `Finite` is the only producer: a non-finite float is its sole refusal.
+    /// The audited representation may report this only for non-finite floats.
     fn invalid_value(unexpected: de::Unexpected<'_>, _expected: &dyn de::Expected) -> Self {
         match unexpected {
             de::Unexpected::Float(float) if !float.is_finite() => {
@@ -344,9 +344,8 @@ impl<'a> Deserializer<'a> for Decoder<'_, 'a> {
     ) -> Result<V::Value> {
         self.deserialize_unit(visitor)
     }
-    /// [`RawFOValue::NODE`] is the one name this decoder hands over whole: a
-    /// data node is walked by [`RawFOValue::validate`], not by serde.
-    /// [`FOValue::SERDE_NODE`] it refuses outright, on good input as on bad.
+    /// Passes [`RawFOValue::NODE`] through as text for [`RawFOValue::validate`]
+    /// and rejects [`FOValue::SERDE_NODE`] on all input.
     fn deserialize_newtype_struct<V: Visitor<'a>>(
         self,
         name: &'static str,

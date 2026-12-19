@@ -28,21 +28,19 @@ pub struct Runtime {
     argv_builtins: Vec<BuiltinEntry>,
     pub(crate) library_docs: HashMap<String, String>,
     pub(crate) terminal: TerminalState,
-    /// fd 0 as the process found it: `Terminal` at a tty, else a reader over
-    /// one close-on-exec duplicate, `Empty` where fd 0 is closed.  Every
-    /// run's inherited stdin is minted from it.
+    /// Startup stdin: `Terminal` at a tty, `Empty` if closed, otherwise a reader
+    /// backed by a close-on-exec duplicate.
     stdin: Arc<Source>,
     /// Host system reads and boot-image protection, outside the grant stack.
     baseline: Baseline,
 }
 
 impl Runtime {
-    /// No builtins, no prelude, no docs, over the baseline of this host.
+    /// Construct a runtime with empty builtin, prelude and documentation tables.
     ///
     /// # Errors
-    /// A system read that is malformed or whose walk fails, named: a host
-    /// that cannot resolve its own baseline cannot run anything. Also fails
-    /// if acquiring stdin fails for any reason other than closed stdin.
+    /// Fails if the host baseline cannot be resolved or stdin cannot be acquired.
+    /// Closed stdin is accepted as empty.
     pub fn bare(terminal: TerminalState) -> Result<Self, Error> {
         let baseline = Baseline::of_host()?;
         let stdin = fd0(terminal, dup_stdin).map_err(|e| {
@@ -68,7 +66,7 @@ impl Runtime {
         }
     }
 
-    /// A run's inherited stdin: the terminal, or a duplicate of fd 0's reader.
+    /// A run's inherited stdin: terminal, empty, or a duplicate of the reader.
     ///
     /// # Errors
     /// Returns `Err` if duplicating the reader fails.
@@ -106,7 +104,7 @@ impl Runtime {
     }
 }
 
-/// fd 0 as a [`Source`], once, so `Terminal` means a terminal.
+/// Classify startup stdin; only a closed descriptor becomes `Empty`.
 fn fd0(
     terminal: TerminalState,
     duplicate: impl FnOnce() -> std::io::Result<std::fs::File>,
@@ -147,8 +145,7 @@ fn dup_stdin() -> std::io::Result<std::fs::File> {
 
     let stdin = std::io::stdin();
     let handle = stdin.as_raw_handle();
-    // A detached process may have no standard handle. Do not borrow an invalid
-    // sentinel as a live handle; classify it just like DuplicateHandle's refusal.
+    // Reject absent standard-handle sentinels before borrowing stdin.
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return Err(std::io::Error::from_raw_os_error(
             ERROR_INVALID_HANDLE.cast_signed(),
@@ -207,7 +204,6 @@ impl Terms {
         }
     }
 
-    /// This session's, as it stands.
     pub(super) fn of(shell: &Shell) -> Self {
         Self {
             stack_limit: shell.session.stack_limit,
@@ -221,8 +217,7 @@ impl Terms {
     }
 }
 
-/// A session's own state: exactly what a child can inherit, and what a fresh
-/// session starts from empty.
+/// Session state carried in a marshalled parent image.
 pub(crate) struct Image {
     pub(crate) env: Env,
     /// Inherited handlers exclude argv builtins, which come from the runtime.
@@ -233,8 +228,6 @@ pub(crate) struct Image {
 }
 
 impl Image {
-    /// Empty scope at `cwd`, root grants, no sources, `Terms::fresh()`, no
-    /// fixings.
     fn empty(cwd: CwdPath) -> Self {
         Self {
             env: Env::new(),
@@ -323,7 +316,7 @@ impl Shell {
         }
     }
 
-    /// This session's image and `grant`, every live handle written as its title.
+    /// Encode the session image and `grant`. A live handle crosses as its title.
     pub fn marshal(&self, grant: &SpawnGrant) -> crate::protocol::Marshalled {
         let image = Image {
             env: self.env.clone(),
@@ -358,10 +351,8 @@ impl Shell {
 
     /// Construct an empty session at `cwd`.
     ///
-    /// `console` lends inherited stdin, the hook table, and any startup
-    /// foreground terminal lease; `false` withholds all three.
-    ///
-    /// The session faces no signals: its host forwards them as `Control`.
+    /// `console` enables inherited stdin, the hook table and eligibility for a
+    /// startup foreground terminal lease. The host forwards signals as `Control`.
     pub fn fresh(runtime: Arc<Runtime>, cwd: CwdPath, console: bool) -> Self {
         Self::construct(runtime, Image::empty(cwd), console)
     }

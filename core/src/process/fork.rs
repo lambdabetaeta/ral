@@ -1,5 +1,4 @@
-//! Process creation outside `std`'s spawn: a bare fork, for a child that runs
-//! ral's own code, and the blocking wait that reaps a child by pid.
+//! Bare fork and blocking reap by pid.
 
 use super::site::Silent;
 use crate::site::site;
@@ -20,7 +19,7 @@ pub(crate) enum Forked {
 /// As `fork(2)`: where other threads exist, the child may make only
 /// async-signal-safe calls until it execs or exits.
 pub(crate) unsafe fn fork() -> io::Result<Forked> {
-    // SAFETY: the caller's.
+    // SAFETY: the caller upholds the child-side restrictions above.
     match unsafe { site!(Silent::Fork, libc::fork()) } {
         -1 => Err(io::Error::last_os_error()),
         0 => Ok(Forked::Child),

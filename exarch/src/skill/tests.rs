@@ -107,7 +107,6 @@ fn shared_roots_follow_project_then_personal_precedence() {
 #[test]
 fn discovery_under_a_restricted_stack_finds_only_what_it_may_read() {
     use ral_core::authority::grant::value::{FsTable, Grant};
-    use ral_core::path::utf8;
     use ral_core::test_helper::absolute;
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
@@ -123,13 +122,12 @@ fn discovery_under_a_restricted_stack_finds_only_what_it_may_read() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("SKILL.md"), "---\ndescription: d\n---\n").unwrap();
     }
-    let place = |path: &Path| absolute(utf8(path).unwrap());
     let grants = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
         fs: Some(FsTable {
-            read: vec![place(&work)],
+            read: vec![absolute(&work)],
             deny: vec![
-                place(&work.join(".exarch/skills/beta")),
-                place(&work.join(".agents/skills/hidden")),
+                absolute(work.join(".exarch/skills/beta")),
+                absolute(work.join(".agents/skills/hidden")),
             ],
             ..FsTable::default()
         }),
@@ -319,7 +317,7 @@ fn non_utf8_skill_file_carries_the_utf8_hint() {
                 Reason::Invalid(failure)
                     if failure.operation == "skill"
                         && matches!(
-                            &failure.located.cause,
+                            &failure.detail.cause,
                             InvalidCause::Codec(CodecFailure::Utf8 {
                                 subject: Utf8Subject::Path(_),
                                 ..

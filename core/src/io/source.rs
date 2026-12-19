@@ -1,4 +1,4 @@
-//! Byte input for a pipeline stage — the mirror of `sink` on the output side.
+//! Byte input for a pipeline stage.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -11,10 +11,9 @@ use std::os::windows::io::OwnedHandle as Owned;
 
 /// Where a stage's byte input comes from.
 ///
-/// A `<` or `<<` redirect is installed here rather than `dup2`'d onto fd 0, and a session's non-tty fd 0 is a `Reader` from the
-/// start: `Terminal` always means a terminal on the inherited fd 0.  `Empty`
-/// denies byte input without denying foreground authority: immediate EOF for
-/// readers, `/dev/null` for a child, never `Terminal`'s fall-through to fd 0.
+/// `Terminal` reads the inherited terminal. `Reader` covers redirects and
+/// inherited non-terminal input. `Empty` supplies EOF independently of
+/// foreground authority and uses the null device for children.
 pub enum Source {
     Terminal,
     Empty,
@@ -53,9 +52,8 @@ impl Source {
         }
     }
 
-    /// A duplicate of the pipe or file behind this source; `None` for the
-    /// fd-less markers.  Consumers never take a source: a stage's stdin
-    /// outlives every command that reads it, as a shared fd 0 would.
+    /// Duplicate the reader without consuming the stage's input source.
+    /// Return `None` for `Terminal` and `Empty`.
     ///
     /// # Errors
     /// Returns `Err` if duplicating the underlying pipe or file fails.
@@ -76,9 +74,8 @@ impl SourceReader {
         Self { file, scope: None }
     }
 
-    /// A reader of `bytes`, written into a pipe by a thread of its own so
-    /// that more than the pipe buffer holds cannot deadlock.  If the reader
-    /// stops early, the thread gets a broken pipe and exits.
+    /// Stream `bytes` from a writer thread so writes can exceed pipe capacity.
+    /// Closing the reader lets the writer exit early.
     ///
     /// # Errors
     /// Returns `Err` if the pipe or the thread cannot be created.
@@ -94,9 +91,7 @@ impl SourceReader {
         Ok(Self::pipe(reader))
     }
 
-    /// This reader as one that ends as EOF once `scope` carries a cause; a
-    /// scope it already carried belonged to an enclosing computation and is
-    /// replaced.
+    /// Replace the reader's scope. Reads return EOF when `scope` is cancelled.
     pub(crate) fn interruptible(self, scope: Scope) -> Self {
         Self {
             scope: Some(scope),
@@ -132,8 +127,8 @@ impl Read for SourceReader {
     }
 }
 
-/// A scope carrying a cause reads as EOF, never as data.  The scope is read
-/// first, so a stream that is always ready still polls once per read.
+/// Check the scope before each read, even on a ready stream.
+/// Cancellation returns EOF.
 fn read_interruptible(fd: &mut File, scope: &Scope, buf: &mut [u8]) -> io::Result<usize> {
     loop {
         if scope.is_cancelled() {
@@ -218,9 +213,7 @@ mod tests {
         let n = reader.read(&mut buf).expect("read");
         assert_eq!(&buf[..n], b"hi");
 
-        // The write end is still open, so a second read would block here
-        // without the cause: it is the scope, not a closed pipe, that
-        // produces the EOF below.
+        // Keep the writer open so only cancellation can produce EOF.
         let canceller = cancel_after(&scope, 20);
         let n = reader.read(&mut buf).expect("read after the cause");
         assert_eq!(n, 0);

@@ -42,12 +42,8 @@ pub fn load_capabilities_from_str(
     Ok(read_profile(&data, &prefix)?.resolve(&prefix, resolver)?)
 }
 
-/// Read `path` and forward to [`load_capabilities_from_str`], identified by
-/// its real path so imports detect cycles through alternate spellings.
-///
-/// `path` is anchored against the shell's cwd, not the process's, and the
-/// bytes are read through the very file the source is keyed by, judged for
-/// reading by the shell's fs check, so the identity and the text are one file.
+/// Load a profile relative to the shell cwd. Read through the handle that supplies
+/// the source identity, so import cycles are detected across alternate spellings.
 ///
 /// # Errors
 /// Its real path is not UTF-8, the grant refuses the file, it cannot be read,
@@ -260,14 +256,15 @@ mod tests {
     #[test]
     fn a_denied_absent_capability_file_is_refused_not_reported_absent() {
         use crate::authority::grant::value::{FsTable, Grant};
+        use crate::test_helper::absolute;
+
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join("secret")).unwrap();
-        let place = |p: &Path| crate::test_helper::absolute(crate::path::utf8(p).unwrap());
         let denying = crate::test_helper::layer(Grant {
             fs: Some(FsTable {
-                read: vec![place(&root)],
-                deny: vec![place(&root.join("secret"))],
+                read: vec![absolute(&root)],
+                deny: vec![absolute(root.join("secret"))],
                 ..FsTable::default()
             }),
             ..Grant::default()

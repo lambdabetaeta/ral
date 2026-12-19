@@ -1,8 +1,5 @@
-//! The GPU as the envelope shows it: device nodes, and the sysfs a driver
-//! discovers them by.  Found at each launch, since bwrap has no globs and a
-//! host makes `nvidia-uvm` on its first CUDA call.  Bound by name, as
-//! `render_dev`'s nodes are: kernel-owned trees no unprivileged process
-//! renames into.
+//! Discover GPU nodes and sysfs links per launch; drivers can add nodes late.
+//! Bind by name in kernel-owned trees that unprivileged processes cannot rename into.
 
 use super::Options;
 use super::shown::DenyMask;

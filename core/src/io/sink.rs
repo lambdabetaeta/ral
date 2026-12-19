@@ -1,8 +1,4 @@
 //! Byte output for a pipeline stage.
-//!
-//! [`Sink`] is the single shape every writer routes through. Child descriptor
-//! connection and output drains belong to [`super::child`]; the buffer helpers
-//! below own the [`ByteBuffer`] idiom for captured bytes.
 
 use super::Streams;
 use super::edge::Edge;
@@ -14,17 +10,11 @@ use crate::sync::LockExt as _;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
-/// Cap on `Sink::Buffer` growth: past it bytes are counted and dropped, so a
-/// high-volume capture has to become an explicit redirect.  Each reader of a
-/// [`Retained`] decides what a cut means: a capture about to become a value
-/// refuses it, `await` warns after replaying the prefix, and a host is handed
-/// the total.
+/// Default capture limit in bytes. Excess bytes are counted and discarded.
 pub(crate) const SINK_BUFFER_CAP: usize = 16 * 1024 * 1024;
 
-/// A bounded prefix and the byte count before retention.
-///
-/// Every writer's `Ok(())` is honest about its write, so truncation is
-/// recorded here and read out of band, once the buffer is complete.
+/// A bounded prefix and total byte count. Truncation is reported to the
+/// consumer, not as a write error.
 #[derive(Debug)]
 pub struct CapturedBytes {
     bytes: Mutex<Retained>,
@@ -45,8 +35,8 @@ impl CapturedBytes {
         }
     }
 
-    /// Drain the prefix; the total stays.  Read after every writer has
-    /// joined for the final verdict.
+    /// Drain the prefix without resetting the total. Take the final capture
+    /// after all writers have joined.
     pub(crate) fn take(&self) -> Retained {
         let mut g = self.bytes.lock_ignore_poison();
         Retained {
@@ -55,10 +45,7 @@ impl CapturedBytes {
         }
     }
 
-    /// Copy the prefix so far without draining it, so `poll` can sample a
-    /// worker still running and the eventual [`Self::take`] still sees the
-    /// whole output.  Successive peeks overlap: each is a snapshot, not a
-    /// delta.
+    /// Copy the retained prefix without draining it. Successive peeks overlap.
     pub(crate) fn peek(&self) -> Vec<u8> {
         self.bytes.lock_ignore_poison().bytes.clone()
     }
@@ -133,14 +120,11 @@ pub type LineFn = Arc<dyn Fn(&[u8]) + Send + Sync>;
 
 /// Where a pipeline stage's byte output goes.
 pub enum Sink {
-    /// The inherited fd 1.  Whether it is a terminal is not this variant's
-    /// claim but `TerminalState::startup_stdout_tty`'s.
+    /// The inherited fd 1.
     Stdout,
     /// The inherited fd 2, and the default `Io::stderr`.
     Stderr,
-    /// Redirect target, opened by `shell::exec::redirect`.  `Arc` so a nested frame
-    /// under a redirect clones the sink rather than `dup`ing the fd — a `dup`
-    /// shares the file offset anyway, so nothing about where bytes land changes.
+    /// Redirect target. Clones share the file offset.
     File(Arc<std::fs::File>),
     /// In-memory capture, as under `let x = cmd` or a spawned handle.
     Buffer(ByteBuffer),
@@ -149,11 +133,8 @@ pub enum Sink {
     /// A watched worker's stream: each whole line, terminator cut, is handed
     /// to `line`. `pending` holds the partial line `flush_pending` later emits.
     Watch { line: LineFn, pending: Vec<u8> },
-    /// A stage thread's interior edge: the write end, the reader's state, and
-    /// the writing stage's name, for its reader-gone stop.  The parent holds
-    /// the read end, so no `EPIPE` can reach a thread; a write to a dead edge
-    /// stops the stage instead.  The scope a write polls is the writer's own,
-    /// handed in at the write.
+    /// An interior pipe. The parent keeps the read end open; writing to a
+    /// dead edge produces a reader-gone stop attributed to `stage`.
     Pipe {
         writer: Arc<os_pipe::PipeWriter>,
         edge: Arc<Edge>,
@@ -161,10 +142,8 @@ pub enum Sink {
     },
 }
 
-/// Why a write did not complete.  A dead edge is the writing stage's own
-/// reader-gone stop; a cause in force is the join the writer's scope read
-/// between slices; `BrokenPipe` is the reader gone from a pipe the writer
-/// does not own.
+/// Write failure. A dead edge stops its stage; `BrokenPipe` reports a closed
+/// reader on a pipe outside the pipeline's control.
 #[derive(Debug)]
 pub(crate) enum WriteFault {
     Stopped(Cancellation),
@@ -194,14 +173,10 @@ fn reader_gone(stage: &ScopeId) -> WriteFault {
     })
 }
 
-/// Write `bytes` a chunk at a time.  Before each chunk the writer's scope is
-/// read, so an always-ready pipe still polls once per chunk.  After each try,
-/// landed or not, a dead edge is the stage's reader-gone stop: judged after
-/// landing, not refused before, so the sentinel hears the write; and a chunk
-/// that cannot land on one (the pipe full, nobody draining) is the stop too.
-/// On Windows an `interrupt` aborts a blocked write, delivering a prefix it
-/// cannot report: a retry would repeat that prefix, so the abort is a stop
-/// under the scope's cause, else an error under a shield.
+/// Poll the writer's scope before each chunk. Check for a dead edge after
+/// each attempt so the sentinel can receive the write. On Windows an aborted
+/// write may have delivered an unknown prefix: report cancellation or error
+/// without retrying.
 fn write_sliced(
     w: &os_pipe::PipeWriter,
     edge: &Edge,
@@ -261,8 +236,7 @@ fn try_chunk(w: &os_pipe::PipeWriter, bytes: &[u8]) -> io::Result<Option<usize>>
 }
 
 impl Sink {
-    /// Emit a `Watch`'s unterminated tail, recursing through `Tee`; a no-op
-    /// elsewhere.  End-of-stream only — nothing else ever emits that tail.
+    /// At EOF, emit each `Watch`'s unterminated line through any `Tee` branches.
     pub(crate) fn flush_pending(&mut self) {
         match self {
             Self::Watch { line, pending } if !pending.is_empty() => {
@@ -335,9 +309,8 @@ impl Sink {
         }
     }
 
-    /// `Watch` deliberately keeps its tail here: flushing a partial line
-    /// would terminate it and frame the rest as a new one.  That belongs to
-    /// [`Sink::flush_pending`], at end of stream.
+    /// Flush streams without completing partial `Watch` lines. Use
+    /// [`Sink::flush_pending`] at EOF.
     pub(crate) fn flush(&mut self) -> io::Result<()> {
         match self {
             Self::Stdout => io::stdout().flush(),
@@ -351,8 +324,7 @@ impl Sink {
         }
     }
 
-    /// `Stderr`, or a `Tee` either of whose branches is: where a broken pipe
-    /// is dropped, as every Unix program drops it.
+    /// Whether any branch writes to inherited stderr.
     pub(crate) fn is_stderr(&self) -> bool {
         match self {
             Self::Stderr => true,
@@ -363,8 +335,7 @@ impl Sink {
 }
 
 impl Clone for Sink {
-    /// Share the same ultimate destination — cheap and infallible, since
-    /// every variant's handle is itself shared (`Arc`) or trivially copied.
+    /// Clone with shared destinations and independent partial lines.
     fn clone(&self) -> Self {
         match self {
             Self::Stdout => Self::Stdout,
@@ -391,19 +362,14 @@ impl Clone for Sink {
     }
 }
 
-/// Wrap `base` in a `Sink::Tee` whose other branch is a fresh buffer, so bytes
-/// are recorded and still seen.  `with_audit_capture` in `shell::exec::capture` is
-/// the caller; it drains the buffer once every writer has closed.
+/// Tee output into a fresh capture buffer and `base`, in that order.
 pub(crate) fn tee_with_buffer(base: Sink, cap: usize) -> (Sink, ByteBuffer) {
     let buf = Arc::new(CapturedBytes::new(cap));
     let sink = Sink::Tee(Box::new(Sink::Buffer(buf.clone())), Box::new(base));
     (sink, buf)
 }
 
-/// A fresh [`ByteBuffer`] and the sink that writes into it: callers wire the
-/// sink onto `shell.io` and keep the arc to drain later.  Every `Sink::Buffer`
-/// is minted here or in [`tee_with_buffer`], so nothing writes into a capture buffer
-/// past [`CapturedBytes::append`].
+/// A fresh [`ByteBuffer`] and its sink.
 pub(crate) fn new_buffer() -> (Sink, ByteBuffer) {
     let buf = ByteBuffer::default();
     (Sink::Buffer(buf.clone()), buf)

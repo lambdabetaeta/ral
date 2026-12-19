@@ -1,9 +1,5 @@
-//! The first-order vocabulary: data all the way down, with no thunks or handles.
-//!
-//! [`FOValue`] is first-order because no arm holds anything but data; [`datum`]
-//! types the protocol's payloads through it. Its containers drop in a loop,
-//! and every other walk over it is [`FOValue::tokens`] or the builder that
-//! inverts it, so no depth of data costs stack.
+//! First-order values for [`datum`] codecs. Container destruction and token
+//! traversal are iterative.
 
 pub(crate) mod byte_encoding;
 mod bytes;
@@ -23,7 +19,7 @@ use crate::text::plural;
 use std::ops::{Deref, DerefMut};
 use strum::{IntoStaticStr, VariantArray};
 
-/// A first-order ral value: data all the way down.
+/// A first-order ral value.
 pub enum FOValue {
     Unit,
     Bool {
@@ -230,18 +226,10 @@ impl Payload {
 }
 
 impl FOValue {
-    /// The value's shape, one level deep, named without quoting it.
-    ///
-    /// For a diagnostic that must say what arrived where something else was
-    /// expected. A value that crossed a seam is foreign and unbounded, and the
-    /// text goes on to be read by a model with a finite context, so quoting it
-    /// would let the sender choose how much of that context to spend. Structure
-    /// is what a shape error is about, so structure is all this renders.
+    /// A diagnostic shape: the head, or a tag and its payload's head, without
+    /// rendering strings or container contents.
     #[must_use]
     pub fn shape(&self) -> String {
-        // The label is the host's own alphabet, not caller-supplied text of
-        // arbitrary size, so naming it costs nothing and is what a wrong tag
-        // needs to hear.
         match self {
             Self::Variant {
                 label,
@@ -356,8 +344,7 @@ impl std::fmt::Display for Opaque {
     }
 }
 
-/// Why a value has no [`FOValue`]: the first opaque leaf met, and whether it
-/// sat inside a list, map, or variant rather than being the value itself.
+/// The first opaque leaf encountered and whether it was nested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotData {
     pub leaf: Opaque,
@@ -368,6 +355,5 @@ crate::record!(NotData {
     nested: "nested"
 });
 
-/// The label a placeholder carries — a `Variant`, never a bare string, so no
-/// genuine string can impersonate one.
+/// The variant label for opaque placeholders.
 pub(crate) const OPAQUE_TAG: &str = "opaque";

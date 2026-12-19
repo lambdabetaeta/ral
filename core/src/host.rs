@@ -2,19 +2,8 @@
 //! home, temp directory, XDG bases, ral's dot-files and, on macOS, the user's
 //! cache directory.
 //!
-//! [`crate::shell::boot`] boots a `Shell` *in* a host process; this only reports on
-//! one.  The free functions read no language state: a `within [env: …]` overlay
-//! never applies, and code holding a shell threads its overlay through
-//! [`EnvVars::home`](crate::environ::EnvVars::home) instead; ral's rules over
-//! these facts are [`crate::environ`]'s.  This module takes
-//! from the crate only the pure rules of [`crate::path`] and the site
-//! vocabulary, so the host's facts are read here and only here: [`var`],
-//! [`var_os`], [`vars_os`] and [`temp_dir`] are the one reader of the host
-//! environment.
-//!
-//! A fact that is absent stays absent: no `.`, no `/`, no placeholder.
-//! Substituting one would spend the caller's only chance to say something
-//! true, and every caller has a different true thing to say.
+//! These reads use the process environment. Shell reads that honor
+//! `within [env: …]` go through [`crate::environ`].
 
 #[cfg(unix)]
 pub mod login_env;
@@ -35,18 +24,13 @@ pub(crate) const USER_VARS: [&str; 2] = ["USER", "USERNAME"];
 
 /// The first of `keys` that `read` binds to a non-empty value.
 ///
-/// An empty binding counts as none: `HOME=` names no directory, and admitting
-/// `Some("")` is what once let `~/x` expand to `/x`.  Overlay-holding code
-/// passes a `read` that consults its overlay first, so each key checks the
-/// overlay, then the host, before the next key is tried.
+/// An empty binding counts as unset. With an overlay-aware `read`, each key
+/// checks the overlay, then the host, before the next key is tried.
 pub(crate) fn first_bound(keys: &[&str], read: impl Fn(&str) -> Option<String>) -> Option<String> {
     keys.iter().find_map(|k| read(k).filter(|v| !v.is_empty()))
 }
 
 /// The host process's variable `key`; `None` where unset or not Unicode.
-///
-/// The one reader of the host environment: a `within [env: …]` overlay never
-/// applies, so code holding a shell reads its `EnvVars` instead.
 pub fn var(key: &str) -> Option<String> {
     site!(Silent::HostVar, std::env::var(key)).ok()
 }
@@ -90,8 +74,7 @@ pub fn cwd() -> Option<CwdPath> {
 
 /// `HOME` (then `USERPROFILE`) from the host process env alone.
 ///
-/// The clippy denylist bans this function so every call site is a written
-/// decision: a typed `site!` whose variant says why the read is host-level.
+/// Host-level reads require a typed `site!`.
 pub fn home() -> Option<String> {
     first_bound(&HOME_VARS, var)
 }
@@ -112,10 +95,9 @@ pub fn user() -> Option<String> {
 /// ral's own config/data/state base: an absolute `XDG_*_HOME`, else the
 /// launching user's home joined with the kind's default.
 ///
-/// Where no `HOME` is bound, the account's home from the user database stands
-/// in for it, so a program's layout resolves under `env -i`, cron and systemd
-/// units; a `~` in a script is [`home`]'s and never reads it.  `None` when
-/// nothing absolute resolves, a relative `HOME` included.
+/// The layout uses the account's home when no home variable is bound to
+/// nonempty Unicode. Script `~` uses the shell environment. Returns `None`
+/// if no absolute base resolves.
 pub fn xdg(kind: XdgKind) -> Option<PathBuf> {
     let home = layout_home_var();
     resolve_xdg_in(var, kind, home.as_deref()).filter(|p| is_absolute(p))

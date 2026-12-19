@@ -1,7 +1,4 @@
-//! The rows an engine answers a probe in: data, rendered engine-side, never
-//! a live handle. The vocabulary itself is [`crate::fact::Probe`].
-//!
-//! An answer outside its probe's shape disconnects the transport.
+//! Record shapes returned by [`crate::fact::Probe`].
 
 use crate::authority::grant::value::ExtendedGrant;
 use crate::authority::policy::{Grant, GrantStack, Resolved};
@@ -28,7 +25,8 @@ impl Grants {
     /// `stack` as this host answers for it.
     pub fn of(stack: &GrantStack) -> Self {
         Self {
-            layers: (stack.layers())
+            layers: stack
+                .layers()
                 .filter(|layer| layer.is_shown())
                 .map(Grant::<Resolved>::written)
                 .collect(),
@@ -73,13 +71,12 @@ mod tests {
     use crate::data::datum::Datum;
     use crate::environ::EnvVars;
     use crate::fact::DecodeFailure;
-    use crate::fact::{DecodeCause, Done, Owner};
+    use crate::fact::{DecodeCause, Done, Owner, WorkerId};
 
-    /// A row missing a field is named, never defaulted.
     #[test]
     fn an_ill_shaped_worker_row_names_its_field() {
         let why = WorkerRow::decode(&FOValue::Map {
-            entries: vec![("id".into(), FOValue::Int { value: 1 })].into(),
+            entries: vec![("id".into(), 1_u64.encode())].into(),
         })
         .expect_err("a row with only an id");
         assert_eq!(
@@ -88,14 +85,12 @@ mod tests {
         );
     }
 
-    /// A stack of real directories, exclusions and all: restrictive on exec,
-    /// fs and net.
     fn stack_over(root: &std::path::Path) -> GrantStack {
         use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
         use crate::authority::policy::Net;
         let spell = |dir: &str| {
             std::fs::create_dir_all(root.join(dir)).unwrap();
-            crate::test_helper::absolute(crate::path::utf8(&root.join(dir)).unwrap())
+            crate::test_helper::absolute(root.join(dir))
         };
         let mut stack = GrantStack::root();
         stack.push(crate::test_helper::layer(Grant {
@@ -114,8 +109,6 @@ mod tests {
         stack
     }
 
-    /// A codec is pure: a stack deserialises with no walk, and what the
-    /// receiver owes it is a call of its own.
     #[test]
     fn a_stack_decodes_without_walking() {
         let tmp = tempfile::tempdir().unwrap();
@@ -127,7 +120,6 @@ mod tests {
         assert_eq!(decoded, Ok(stack));
     }
 
-    /// What `Probe::Grants` answers crosses as grant values alone.
     #[test]
     fn the_grants_answer_round_trips() {
         let tmp = tempfile::tempdir().unwrap();
@@ -136,8 +128,6 @@ mod tests {
         assert_eq!(Grants::decode(&grants.clone().encode()), Ok(grants));
     }
 
-    /// A layer that restricts nothing is answered only where its exec runs
-    /// something.
     #[test]
     fn the_answer_holds_the_layers_a_reader_needs() {
         use crate::authority::grant::freeze::GrantResolver;
@@ -149,7 +139,7 @@ mod tests {
             editor: Some(EditorVerb::VARIANTS.iter().copied().collect()),
             ..Grant::default()
         });
-        let dir = crate::test_helper::absolute(crate::path::utf8(tmp.path()).unwrap());
+        let dir = crate::test_helper::absolute(tmp.path());
         let runs = Grant {
             exec: Some(ExecTable {
                 allow: vec![Target::Dir(dir)],
@@ -165,23 +155,22 @@ mod tests {
         assert_eq!(Grants::of(&stack).layers, [runs.written()]);
     }
 
-    /// A worker row survives its own round trip, whatever its state.
     #[test]
-    fn a_worker_row_round_trips() {
+    fn a_worker_row_round_trips_full_width_counts() {
         for state in [
             WorkerState::Running,
             WorkerState::Stopping,
             WorkerState::Ready(Done::Ok(())),
         ] {
             let row = WorkerRow {
-                id: 1,
+                id: u64::MAX,
                 title: "job".into(),
-                owner: Owner::Session,
+                owner: Owner::Worker(WorkerId(u64::MAX - 1)),
                 state,
                 started: 100,
                 elapsed: Finite::new(0.5).unwrap(),
                 settled: Some(101),
-                retention_left: Some(2),
+                retention_left: Some(u64::MAX),
             };
             assert_eq!(WorkerRow::decode(&row.clone().encode()), Ok(row));
         }

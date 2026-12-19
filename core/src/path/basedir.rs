@@ -1,17 +1,9 @@
-//! The single XDG base-directory resolver.
+//! XDG base directories. Linux defaults apply on every platform, and only
+//! absolute `XDG_*_HOME` overrides are accepted.
 //!
-//! Everything that asks where the user keeps their config/data/… goes
-//! through [`resolve_xdg_in`], which is pure: it reads variables through a closure.
-//! [`crate::host::xdg`] closes it over the process environment (the host's own
-//! bases). Runtime path expansion and grant resolution read through an
-//! [`EnvVars`](crate::environ::EnvVars) overlay.
-//!
-//! XDG everywhere: the Linux defaults (`.config`, `.local/share`, …) apply on
-//! every platform, macOS included.  An `XDG_*_HOME` override counts only when
-//! it is absolute, per the spec's rule that relative values are ignored.
-//!
-//! An application's own directory under a base, `$XDG_<kind>_HOME/<app>/`, is
-//! [`app_dir`], the one spelling of that convention ral and exarch share.
+//! [`crate::host::xdg`] reads the process environment. Runtime path expansion
+//! and grant resolution read through an [`EnvVars`](crate::environ::EnvVars)
+//! overlay.
 
 use super::lex::{is_absolute, join_slash};
 use std::path::PathBuf;
@@ -56,14 +48,8 @@ impl XdgKind {
 /// Resolve an XDG kind: an absolute `XDG_*_HOME` read through `env`, else
 /// `home` joined with the kind's [default suffix](XdgKind::default_suffix).
 ///
-/// `home` is the caller's, never a process-level `HOME` lookup, so a
-/// shell-scoped `HOME=` reaches here exactly as it reaches tilde expansion.
-/// The `XDG_*_HOME` vars themselves come from `env`.
-///
-/// `None` when nothing absolute resolves: no home to default under, and no
-/// absolute override to stand in for one.  An unknown home is thus not the
-/// same question as an absolute `XDG_CONFIG_HOME` — that one is still
-/// answerable, and answered.
+/// `home` is supplied by the caller, so a shell-scoped `HOME=` applies here
+/// too. Returns `None` if both the absolute override and `home` are absent.
 pub(crate) fn resolve_xdg_in(
     env: impl Fn(&str) -> Option<String>,
     kind: XdgKind,
@@ -89,9 +75,7 @@ pub fn app_dir(kind: XdgKind, app: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    /// With no home the default has nothing to hang off, so the kind is
-    /// unresolved rather than rooted at `/`; an absolute override still
-    /// answers, home or no home.
+    /// Without a home, only an absolute override can resolve the base.
     #[test]
     fn resolution_follows_the_override_then_the_home_default() {
         use XdgKind::*;

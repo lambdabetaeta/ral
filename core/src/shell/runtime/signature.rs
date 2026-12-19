@@ -1,6 +1,4 @@
-//! Σ: the natives and the frozen prelude — constants of a running shell,
-//! never part of any environment.  [`lookup`] is the one resolution rule: ρ,
-//! then Σ's prelude, then Σ's natives.
+//! Σ: native bindings and the frozen prelude.
 
 use super::{Binding, Env, Value, View};
 use crate::ty::{Binders, Ty};
@@ -8,17 +6,10 @@ use rustc_hash::FxBuildHasher;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Every key here is a program identifier, never attacker-controlled input,
-/// so both tiers use a fast non-cryptographic hasher.
 pub(crate) type NativeMap = HashMap<String, Binding, FxBuildHasher>;
 pub(crate) type PreludeMap = HashMap<String, Binding, FxBuildHasher>;
 
-/// Σ: language-given constants (seeded once at boot,
-/// [`Signature::install_natives`]) and the baked prelude's bindings (seeded
-/// once per shell, [`BakedPrelude::seat`](crate::shell::boot::BakedPrelude::seat)).  A `Signature` is one per
-/// shell, `Arc`-shared into every fork; the prelude inside it is
-/// process-wide, one map baked once and `Arc`-shared into every shell's
-/// `Signature` in turn, never copied.
+/// Native bindings and a shared baked prelude. Forks share the runtime's signature.
 #[derive(Debug, Clone, Default)]
 pub struct Signature {
     natives: NativeMap,
@@ -41,8 +32,7 @@ impl Signature {
         self.natives.get(name).map(|b| &b.value)
     }
 
-    /// The prelude [`Binding`] for `name`; it carries the checker's harvested
-    /// scheme, so a prelude function's type needs no separate registry.
+    /// The prelude [`Binding`] for `name`, with its inferred scheme.
     pub(crate) fn prelude_binding(&self, name: &str) -> Option<&Binding> {
         self.prelude.get(name)
     }
@@ -69,15 +59,13 @@ impl Signature {
             }));
     }
 
-    /// Seat the baked prelude tier — once per shell, right after the bake, an
-    /// `Arc` clone of the one process-wide map so every shell shares it.
+    /// Install the shared prelude map.
     pub(crate) fn install_prelude(&mut self, prelude: Arc<PreludeMap>) {
         self.prelude = prelude;
     }
 }
 
-/// The one resolution rule: ρ, then Σ's prelude, then Σ's natives.
-/// `Value::close` and `resolve::Resolution::of` are its callers.
+/// Lookup order: lexical bindings, prelude, then natives.
 pub(crate) fn lookup<'a>(name: &str, env: &'a Env, sig: &'a Signature) -> Option<&'a Value> {
     env.get(name).or_else(|| sig.get(name))
 }

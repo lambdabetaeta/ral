@@ -1,15 +1,7 @@
-//! Exec authority as a [`Table`] of evidence about programs, and the judgment
-//! that mints [`Admitted`].
-//!
-//! A layer's exec is its [`ExecRules`], resolved where the layer is decoded:
-//! allowances over host files, bundled tools and directories, and exclusions
-//! of files, directories and names, which judge a [`Program`] as any table
-//! judges a subject.  A stack's authority is the meet of its layers' tables.
-//! [`GrantStack::admit`] is the one judgment; the guard words its refusals
-//! and the sandbox renders the same table as the kernel holds it
-//! ([`KernelRules`]).
+//! Exec judgments and the meet of resolved exec tables, shared by the guard
+//! and the sandbox's [`KernelRules`].
 
-use super::fs::{Baseline, FsAllow, FsDeny};
+use super::fs::{Baseline, FsAllow};
 use super::lattice::{Extent, GrantPath};
 use super::table::{Allows, Denies, Table, Withheld};
 use super::{Grant, GrantStack, Join, Meet, Resolved};
@@ -25,11 +17,7 @@ use crate::variant;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-/// A program the stack admitted. Only [`GrantStack::admit`] makes one, so
-/// nothing launches unjudged: a file is held as vouched for reading, which
-/// running it does.
-/// It launches under the stack that made it: each path admits and launches
-/// within one machine step.
+/// A program admitted for execution and reading under the same stack.
 #[derive(Debug)]
 #[must_use]
 pub(crate) struct Admitted {
@@ -51,7 +39,7 @@ impl Admitted {
 pub(crate) enum ExecDenial {
     Run(Withheld<ExecDeny>),
     /// Allowed to run, but what it reads is not readable (law 7).
-    Read(Withheld<FsDeny>),
+    Read(Withheld<GrantPath<Excluded>>),
 }
 
 impl GrantStack {
@@ -92,7 +80,7 @@ impl GrantStack {
     }
 
     /// A bundled tool runs ral's image, which only an fs exclusion withholds.
-    fn tool_read(&self, baseline: &Baseline) -> Result<(), Withheld<FsDeny>> {
+    fn tool_read(&self, baseline: &Baseline) -> Result<(), Withheld<GrantPath<Excluded>>> {
         baseline
             .image()
             .map_or(Ok(()), |own| self.read_not_excluded(baseline, own))
@@ -111,10 +99,8 @@ fn run_withheld(rules: Option<&ExecRules>, subject: Subject<'_>) -> Result<(), E
 pub(crate) enum Program<A: Authority = Unjudged> {
     /// A bundled tool, run as ral itself.
     Tool(&'static str),
-    /// A host file, the one holder of the object the walk found, judged and
-    /// run: `arg0` is the spelling, which the program sees as `argv[0]`.  A
-    /// `#!` script sees its real path as its script name: the kernel hands the
-    /// interpreter the exec path.
+    /// A held host file. `arg0` preserves the invocation spelling; the kernel
+    /// passes a `#!` interpreter the real path.
     File {
         arg0: PathBuf,
         located: Box<Located<A>>,
@@ -246,15 +232,16 @@ impl Datum for Veto {
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        String::decode(v).map(|name| Self::of(&name))
+        String::decode(v).map(Self::of)
     }
 }
 
 impl Veto {
-    pub(crate) fn of(name: &str) -> Self {
+    pub(crate) fn of(name: impl Into<String>) -> Self {
+        let written = name.into();
         Self {
-            written: name.to_owned(),
-            key: command_name_key(name),
+            key: command_name_key(&written),
+            written,
         }
     }
 
@@ -585,7 +572,7 @@ pub(super) mod tests {
     use crate::authority::policy::Evidence;
     use crate::path::Trace;
     use crate::path::utf8;
-    use crate::test_helper::{Tree, real as walked, trace};
+    use crate::test_helper::{Tree, absolute, real as walked, trace};
     use std::path::Path;
     use std::sync::LazyLock;
 
@@ -1122,10 +1109,6 @@ pub(super) mod tests {
         (tmp, root)
     }
 
-    fn spelled(path: &Path) -> WrittenPath {
-        WrittenPath::from(&GrantSpelling::from_surface(utf8(path).unwrap()))
-    }
-
     fn at(path: &Path) -> RealPath {
         walked(path)
     }
@@ -1155,8 +1138,8 @@ pub(super) mod tests {
         std::fs::write(&target, "").unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let table = granting(
-            [Target::File(spelled(&target))],
-            [Target::File(spelled(&link))],
+            [Target::File(absolute(&target))],
+            [Target::File(absolute(&link))],
         );
         assert_eq!(table.0.evidence(program(&at(&target))), BOTH);
         assert_eq!((table.0.allows().count(), table.0.denies().count()), (1, 1));
@@ -1173,7 +1156,7 @@ pub(super) mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         #[cfg(windows)]
         std::os::windows::fs::symlink_dir(&target, &link).unwrap();
-        let rules = granting([Target::Dir(spelled(&link))], []);
+        let rules = granting([Target::Dir(absolute(&link))], []);
         assert!(
             rules
                 .0
@@ -1192,8 +1175,8 @@ pub(super) mod tests {
         let link = root.join("l");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let rules = granting(
-            [Target::Dir(spelled(&target.join("sub")))],
-            [Target::Dir(spelled(&link))],
+            [Target::Dir(absolute(target.join("sub")))],
+            [Target::Dir(absolute(&link))],
         );
         assert!(
             !rules
@@ -1217,7 +1200,7 @@ pub(super) mod tests {
         let tools = made(&root, "tools");
         std::fs::write(tools.join("prog"), "").unwrap();
         let prog = at(&tools.join("prog"));
-        let key = || Target::Dir(spelled(&blocked));
+        let key = || Target::Dir(absolute(&blocked));
 
         let (denied, granted) = (granting([], [key()]), granting([key()], []));
         std::fs::remove_dir(&blocked).unwrap();
@@ -1248,8 +1231,8 @@ pub(super) mod tests {
     fn a_directory_allowance_stays_live_where_its_directory_was_renamed_under_a_deny() {
         let (_tmp, root) = tmp();
         let (dir, denied) = (made(&root, "dir"), made(&root, "denied"));
-        let allowed = granting([Target::Dir(spelled(&dir))], []);
-        let denying = granting([], [Target::Dir(spelled(&denied))]);
+        let allowed = granting([Target::Dir(absolute(&dir))], []);
+        let denying = granting([], [Target::Dir(absolute(&denied))]);
         std::fs::rename(&dir, denied.join("dir")).unwrap();
         let table = allowed.join(denying);
         assert_eq!(table.0.live().count(), 1, "{table:?}");
@@ -1268,9 +1251,9 @@ pub(super) mod tests {
         let (_tmp, root) = tmp();
         let (bin, denied) = (made(&root, "bin"), made(&root, "denied"));
         std::fs::write(bin.join("tool"), "").unwrap();
-        let allowed = granting([Target::File(spelled(&bin.join("tool")))], []);
+        let allowed = granting([Target::File(absolute(bin.join("tool")))], []);
         std::fs::rename(bin.join("tool"), denied.join("tool")).unwrap();
-        let denying = granting([], [Target::Dir(spelled(&denied))]);
+        let denying = granting([], [Target::Dir(absolute(&denied))]);
         let table = allowed.join(denying);
         assert!(
             table.0.live().any(
@@ -1306,7 +1289,7 @@ pub(super) mod tests {
     /// exclusion of it excludes every path.
     #[test]
     fn a_root_file_key_is_refused() {
-        let key = || Target::File(WrittenPath::from(&GrantSpelling::root()));
+        let key = || Target::File(absolute("/"));
         for (grant, wording) in [
             (
                 ExecTable {
@@ -1336,11 +1319,11 @@ pub(super) mod tests {
         let dir = made(&root, "tools");
         for grant in [
             ExecTable {
-                allow: vec![Target::File(spelled(&dir))],
+                allow: vec![Target::File(absolute(&dir))],
                 ..ExecTable::default()
             },
             ExecTable {
-                deny: vec![Target::File(spelled(&dir))],
+                deny: vec![Target::File(absolute(&dir))],
                 ..ExecTable::default()
             },
         ] {

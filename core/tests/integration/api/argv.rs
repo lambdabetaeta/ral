@@ -13,13 +13,10 @@ use ral_core::shell::runtime::Break;
 use ral_core::source::SourceOrigin;
 use ral_core::test_helper::fresh_shell;
 
-/// One top-level dispatch through the public entry, stdout captured — the report
-/// as a front end receives it, diagnosed or run.
 fn report(src: &str) -> RunReport {
     fresh_shell().run(Run::captured(src, SourceOrigin::named("<argv-convention>")))
 }
 
-/// A run that must reach the evaluator, with what it wrote to stdout.
 fn run_capture(src: &str) -> (Settled<Value>, String) {
     match report(src) {
         RunReport::Ran {
@@ -41,8 +38,7 @@ fn run_capture(src: &str) -> (Settled<Value>, String) {
     }
 }
 
-/// The type diagnostics `src` earns without ever reaching the evaluator, by
-/// code — empty when it does reach it.
+/// Diagnostic codes from type checking, empty if evaluation begins.
 fn static_codes(src: &str) -> Vec<String> {
     match report(src) {
         RunReport::Static {
@@ -70,8 +66,7 @@ fn static_codes(src: &str) -> Vec<String> {
     }
 }
 
-/// A list is refused there too, and the refusal names the notation that lowers
-/// it — so the gate teaches the argv the user meant.
+/// A list argument diagnostic suggests spread syntax.
 #[test]
 fn the_exec_boundary_names_the_spread_that_lowers_a_list() {
     match run_capture("let show = { |v| cat $v }; show [a, b]").0 {
@@ -90,10 +85,7 @@ fn the_exec_boundary_names_the_spread_that_lowers_a_list() {
 
 // ── What the checker leaves to the spawn ──────────────────────────────────────
 
-/// And what the type does not say, the checker does not say either: a
-/// parameter's shape is the run's business, so the same call passes the gate
-/// and meets `vet` instead.  This is why no program that ran before stops
-/// running.
+/// Polymorphic argument shapes are checked at launch.
 #[test]
 fn a_polymorphic_argument_is_left_to_the_spawn() {
     let call = "let show = { |v| cat $v }; show [a: 1]";
@@ -110,8 +102,7 @@ fn a_polymorphic_argument_is_left_to_the_spawn() {
         }
         other => panic!("`vet` must refuse the shape at run time, got {other:?}"),
     }
-    // Nor is a spread's elements' shape: an empty spread reaches `execve(2)`
-    // cleanly, and a static refusal would reject a call that runs.
+    // Launch checks actual spread elements; an empty spread has none.
     assert!(
         static_codes("let none = filter { |xs| return $[false] } [[1], [2]]; cat ...$none")
             .is_empty(),

@@ -1,6 +1,4 @@
-//! The fixes both enforcers suggest, each worded once: a guard refusal, a
-//! kernel-denial hint and a sandbox's launch refusal say why at their site,
-//! then end in one of these.
+//! Grant changes suggested after a refusal.
 
 /// No allowance reopens an exclusion.
 pub(crate) fn remove_the_exclusion() -> &'static str {

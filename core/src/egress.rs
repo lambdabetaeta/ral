@@ -1,12 +1,11 @@
 //! Pure data and judgments for a guest's CONNECT destination policy.
 
-/// One exact, lowercase ASCII DNS name — the only shape this policy admits.
+/// An exact, lowercase ASCII DNS name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Host(String);
 
 impl Host {
-    /// The only constructor, so every Host is lowercase; refuses wildcards
-    /// and IP literals (CONNECT targets are adversarial).
+    /// Lowercase an ASCII DNS name. Reject wildcards and IP literals.
     ///
     /// # Errors
     /// Returns `Err` naming what was wrong with `raw`.
@@ -81,8 +80,7 @@ impl std::fmt::Display for Host {
 #[derive(Debug)]
 pub struct NetPolicy {
     pub hosts: std::collections::HashSet<Host>,
-    /// The provider's own server-side web search, a separate verdict: we
-    /// never see the URLs it visits, so `hosts` cannot constrain it.
+    /// Allow provider-side web search, whose destinations are outside `hosts`.
     pub search: bool,
 }
 

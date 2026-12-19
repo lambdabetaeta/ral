@@ -141,9 +141,8 @@ impl Located<Writing> {
     /// A streaming write — `>>`, or a `>` that cannot stage — opened through
     /// the held leaf and consumed.  `Truncate` does not truncate:
     /// [`Streamed::truncate`] does, after the caller has read its
-    /// before-image.  The read handle is `None` for a FIFO, a device, or a
-    /// file the caller may not read.  Takes `self`: after this the object is
-    /// the handles.
+    /// before-image. The read handle is `None` for a FIFO, a device, or a file
+    /// the caller may not read.
     ///
     /// # Errors
     /// The open's: `AlreadyExists` where the leaf was absent at the walk and
@@ -173,9 +172,8 @@ impl Located<Writing> {
     /// `dir`, read and write, made with `visibility`.  A present leaf is
     /// staged over only where the user may write it: the rename asks the
     /// directory alone.  Only `Public` takes the leaf's mode, copied from its
-    /// stat taken at the walk; the others are owner-only whatever the leaf
-    /// was.  Takes `self`: the staged write owns its target from here, so a
-    /// sibling can land only over the leaf it was staged beside.
+    /// stat taken at the walk. The staged write retains its target for
+    /// publication.
     ///
     /// # Errors
     /// [`data`](Self::data)'s; `InvalidInput` for a special file, held or
@@ -224,9 +222,8 @@ impl Located<Writing> {
         Ok(staged)
     }
 
-    /// A data handle for `access`, consuming the object: derived from the held
-    /// leaf, or the absent leaf made exclusively with `visibility`.  Never
-    /// truncates.  After this the object is the handle.
+    /// Opens the held leaf or creates the absent leaf exclusively with
+    /// `visibility`. This does not truncate.
     ///
     /// # Errors
     /// The open's: `AlreadyExists` where the leaf was absent at the walk and
@@ -237,10 +234,7 @@ impl Located<Writing> {
     }
 
     /// A data handle for `access` on an absent leaf, made exclusively
-    /// (`O_CREAT|O_EXCL|O_NOFOLLOW`) with `visibility`: never over anything
-    /// there.  [`open_data`](Self::open_data) makes an absent leaf too, but
-    /// opens a present one; this is the make alone.  Takes `self`: after this
-    /// the object is the handle.
+    /// with `visibility` (`O_CREAT|O_EXCL|O_NOFOLLOW` on Unix).
     ///
     /// # Errors
     /// `AlreadyExists` where the leaf is present, a link included, or has
@@ -257,9 +251,7 @@ impl Located<Writing> {
         self.create_new(Access::Write, visibility)
     }
 
-    /// An empty file made exclusively at an absent leaf, its handle dropped:
-    /// the name is made and nothing is written.  Takes `self`: after this the
-    /// object is the file made.
+    /// Creates an empty file exclusively and closes its handle.
     ///
     /// # Errors
     /// [`create_new`](Self::create_new)'s.
@@ -267,10 +259,9 @@ impl Located<Writing> {
         self.create_new(Access::Write, visibility).map(drop)
     }
 
-    /// Remove this single entry from its directory: a file, a link as the
-    /// link, or an empty directory.  Takes `self`: after this the object is
-    /// gone.  Where the host removes by handle (Windows), the leaf must have
-    /// been located as a leaf: a directory the walk entered shares no delete.
+    /// Removes a file, link, or empty directory without following the leaf.
+    /// On Windows the entry must have been located as a leaf: directories
+    /// entered by the walk do not share delete access.
     ///
     /// # Errors
     /// `NotFound` for an absent leaf, or one gone before it was removed;
@@ -298,7 +289,7 @@ impl Located<Writing> {
         self,
         mut judge: impl FnMut(Located) -> Result<Self, E>,
     ) -> Result<Result<(), (RealPath, io::Error)>, E> {
-        // Check once before descending so a root is refused rather than emptied.
+        // Reject a root before removing any descendant.
         if let Err(e) = self.present() {
             return Ok(Err((self.real().clone(), e)));
         }
@@ -334,10 +325,9 @@ impl Located<Writing> {
         Ok(entry.remove().map_err(|e| (at, e)))
     }
 
-    /// Rename the leaf to `to` in its own directory, over whatever `to` is.
-    /// Takes `self`: after this the object is at another name.  Where the
-    /// host renames by handle (Windows), the leaf must have been located as a
-    /// leaf: a directory the walk entered shares no delete.
+    /// Renames the leaf to `to` in its own directory, replacing an existing
+    /// target. On Windows the leaf must share delete access, as for
+    /// [`Self::remove`].
     ///
     /// # Errors
     /// `NotFound` for an absent leaf; `InvalidInput` for a root; the

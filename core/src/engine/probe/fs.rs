@@ -63,9 +63,8 @@ pub(super) fn bytes(shell: &Shell, root: &str) -> u64 {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::grant::freeze::WrittenPath;
     use crate::authority::grant::value::{FsTable, Grant};
-    use crate::test_helper::{core_shell, layer};
+    use crate::test_helper::{absolute, core_shell, layer};
 
     fn names(shell: &Shell, dir: &str) -> Vec<String> {
         let mut names: Vec<_> = entries(shell, dir).into_iter().map(|e| e.name).collect();
@@ -86,14 +85,11 @@ mod tests {
         ] {
             std::fs::write(t.join(file), vec![b'x'; len]).unwrap();
         }
-        let spelled = |p: &std::path::Path| -> WrittenPath {
-            crate::test_helper::absolute(crate::path::utf8(p).unwrap())
-        };
         let dir = crate::path::utf8(&t).unwrap();
         let layer = layer(Grant {
             fs: Some(FsTable {
-                read: vec![spelled(&t)],
-                deny: vec![spelled(&t.join("secret")), spelled(&t.join("sub/hidden"))],
+                read: vec![absolute(&t)],
+                deny: vec![absolute(t.join("secret")), absolute(t.join("sub/hidden"))],
                 ..FsTable::default()
             }),
             ..Grant::default()

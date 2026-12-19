@@ -16,7 +16,7 @@ pub(super) struct Saved {
 
 impl Saved {
     pub(super) fn capture() -> Self {
-        // A non-controlling tty still has modes worth saving.
+        // Save modes even when stdin is not the controlling terminal.
         Self {
             foreground: rustix::termios::tcgetpgrp(rustix::stdio::stdin()).ok(),
             termios: rustix::termios::tcgetattr(rustix::stdio::stdin()).ok(),

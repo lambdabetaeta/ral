@@ -218,10 +218,6 @@ impl<E> Elaborator<'_, E> {
             Ast::Pipeline(stages) => {
                 let mut comps = Vec::new();
                 for stage in stages {
-                    // A `{ … }` stage is the thunk the pipeline drives, not
-                    // inline statements — hence `elab_isolated`, which isolates
-                    // the stage's hoists without `elab_guarded`'s inline-block
-                    // reading.
                     let stage_comp =
                         self.with_span(stage.span, |this| this.elab_isolated(&stage.item));
                     comps.push(Arc::new(stage_comp));
@@ -489,9 +485,8 @@ impl<E> Elaborator<'_, E> {
         FieldsNode::from_entries(self.fields(opts.iter().map(|(key, value)| (key, value)), binds))
     }
 
-    /// A plain record or map literal's entries, elaborated in written order. A
-    /// key written twice is refused here, as T0022 at each later value, since
-    /// the node holds one value per key.
+    /// Elaborate entries in written order; duplicate keys are T0022 at the
+    /// later value.
     fn fields<'a>(
         &mut self,
         items: impl IntoIterator<Item = (&'a String, &'a Spanned<Ast>)>,

@@ -1,4 +1,4 @@
-//! Structured decoding and JSON encoding failures; no I/O or enclosing reasons.
+//! Structured decoding and JSON encoding failures.
 
 use super::host::{HostCause, HostFailure};
 use super::shared::{
@@ -12,7 +12,7 @@ use crate::{label, variant};
 use std::fmt;
 use strum::{IntoStaticStr, VariantArray};
 
-/// Boxed so the failure stays pointer-sized beside its path.
+/// A decode cause and its path.
 pub type DecodeFailure = Located<Box<DecodeCause>>;
 
 impl DecodeFailure {
@@ -159,14 +159,6 @@ variant!(LexicalPathFailure {
     NotWorkingDirectory(PathRules): "not-working-directory",
 });
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TraceDecodeFailure {
-    NonDirectorySpine,
-}
-variant!(TraceDecodeFailure {
-    NonDirectorySpine: "non-directory-spine",
-});
-
 /// Which kind of row a marshalled image holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -191,12 +183,11 @@ impl RowKind {
 /// Why a named row cannot be used where it is named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RowDefect {
-    /// Rows are read in order; this one is written after the naming row.
-    /// Holds the count of rows written before the naming row.
+    /// A later row; the count is the number of rows in scope.
     Forward(Count),
-    /// The image holds this many rows, none of them the one named.
+    /// A row outside the image; the count is the image length.
     Absent(Count),
-    /// The named row holds a different kind of node than the reference expects.
+    /// A row of the wrong kind.
     Kind { expected: RowKind, found: RowKind },
 }
 variant!(RowDefect {
@@ -245,6 +236,7 @@ pub enum DecodeCause {
         offered: Vec<String>,
     },
     DuplicateField(String),
+    DuplicateElement,
     UnknownTag {
         tag: String,
         offered: Vec<String>,
@@ -258,6 +250,7 @@ pub enum DecodeCause {
         value: i64,
         target: DecodeIntegerTarget,
     },
+    UsizeRange(Count),
     Length {
         expected: CountRule,
         got: Count,
@@ -294,7 +287,9 @@ pub enum DecodeCause {
         shown: String,
         cause: LexicalPathFailure,
     },
-    Trace(TraceDecodeFailure),
+    /// Escaped native spelling, including quotes.
+    NonUtf8Path(String),
+    NonDirectorySpine,
     ReservedEnvironment {
         name: String,
         reserved: ReservedVar,
@@ -320,7 +315,7 @@ pub enum DecodeCause {
     UnknownBuiltin(String),
     /// A JSON document nests deeper than this many levels.
     TooDeep(Count),
-    /// A field that sorts before the one preceding it.
+    /// A field that sorts before its predecessor.
     UnorderedField(String),
     /// A recursive group's member index beyond the group.
     RecIndex {
@@ -355,10 +350,12 @@ variant!(DecodeCause {
     MissingField(String): "missing-field",
     UnknownField { field: "field", offered: "offered" }: "unknown-field",
     DuplicateField(String): "duplicate-field",
+    DuplicateElement: "duplicate-element",
     UnknownTag { tag: "tag", offered: "offered" }: "unknown-tag",
     MissingPayload(String): "missing-payload",
     UnexpectedPayload { tag: "tag", found: "found" }: "unexpected-payload",
     IntegerRange { value: "value", target: "target" }: "integer-range",
+    UsizeRange(Count): "usize-range",
     Length { expected: "expected", got: "got" }: "length",
     CheckDecision { resource: "resource", decision: "decision" }: "check-decision",
     Regex(RegexFailure): "regex",
@@ -371,7 +368,8 @@ variant!(DecodeCause {
     FiniteBits(Count): "finite-bits",
     OsStringPlatform { expected: "expected", found: "found" }: "os-string-platform",
     Path { shown: "shown", cause: "cause" }: "path",
-    Trace(TraceDecodeFailure): "trace",
+    NonUtf8Path(String): "non-utf8-path",
+    NonDirectorySpine: "non-directory-spine",
     ReservedEnvironment { name: "name", reserved: "reserved" }: "reserved-environment",
     DurationOverflow { seconds: "seconds", nanos: "nanos" }: "duration-overflow",
     CaptureOverrun { kept: "kept", total: "total" }: "capture-overrun",
@@ -410,6 +408,7 @@ impl DecodeCause {
                 format!("unknown field {field:?}{}", offering(field, offered))
             }
             Self::DuplicateField(field) => format!("field {field:?} given twice"),
+            Self::DuplicateElement => "element occurs more than once in the set".into(),
             Self::UnknownTag { tag, offered } => {
                 format!("unknown tag {tag:?}{}", offering(tag, offered))
             }
@@ -418,6 +417,7 @@ impl DecodeCause {
                 format!("tag {tag:?} takes no value; got {}", found.describe())
             }
             Self::IntegerRange { value, target } => format!("{value} is not {}", target.describe()),
+            Self::UsizeRange(value) => format!("{value} exceeds the host's index range"),
             Self::Length { expected, got } => format!("expected a length of {expected}, got {got}"),
             Self::CheckDecision { resource, decision } => format!(
                 "a `{}` check is never `{}`",
@@ -468,7 +468,8 @@ impl DecodeCause {
                 expected.describe()
             ),
             Self::Path { shown, cause } => format!("path {shown}: {}", cause.describe()),
-            Self::Trace(c) => c.describe(),
+            Self::NonUtf8Path(shown) => format!("path {shown} is not UTF-8"),
+            Self::NonDirectorySpine => "path trace spine contains a non-directory".into(),
             Self::ReservedEnvironment { name, reserved } => format!(
                 "environment variable {name:?} is reserved ({})",
                 <&str>::from(*reserved)
@@ -566,8 +567,7 @@ impl DecodeCause {
     }
 }
 
-/// What a refused name could have been: every offered name, and the one nearest
-/// it unless another is as near.
+/// List the offered names and suggest an unambiguous near match.
 fn offering(name: &str, offered: &[String]) -> String {
     if offered.is_empty() {
         return String::new();
@@ -625,15 +625,6 @@ impl LexicalPathFailure {
                 PathRules::Posix => "working-directory path must be absolute",
                 PathRules::Windows => "working-directory path must be absolute on a drive or share",
             },
-        }
-    }
-}
-
-impl TraceDecodeFailure {
-    #[must_use]
-    fn describe(&self) -> String {
-        match self {
-            Self::NonDirectorySpine => "path trace spine contains a non-directory".into(),
         }
     }
 }
@@ -920,8 +911,10 @@ mod tests {
     fn malformed_decode_failure_is_an_ordinary_failure() {
         let malformed = crate::data::datum::tag("shape", None);
         let failure = DecodeCause::decode(&malformed).unwrap_err();
-        assert_eq!(failure.path, vec![Projection::Payload("shape".into())]);
-        assert!(matches!(*failure.cause, DecodeCause::Shape { .. }));
+        assert_eq!(
+            failure,
+            DecodeFailure::new(DecodeCause::MissingPayload("shape".into()))
+        );
     }
 
     #[test]

@@ -1,13 +1,8 @@
 //! Resolved type graphs: the node language of [`Site`] and [`crate::ty::Scheme`].
 //!
-//! Values and computations live in two node arrays under distinct index types,
-//! so no edge can name a node of the wrong sort.  [`Graph::new`] is the only
-//! way to build a [`Graph`]; past it, walkers index unchecked.  A graph's
-//! height is unbounded, so a walker that recurses along it runs
-//! [`on_graph_stack`].
-//!
-//! No `Value` or unifier lives here; runtime admission walks [`Site`] in
-//! `shell::runtime::admit`.
+//! Values and computations have distinct index types. [`Graph::new`] validates
+//! indices before traversal. Graph height is unbounded; recursive walkers
+//! use [`on_graph_stack`].
 
 use super::{CompTyVar, GradeVar, Head, RowVar, TyVar, Var};
 use crate::fact::{DecodeCause, DecodeFailure, NodeSort, VarSort};
@@ -22,8 +17,8 @@ use std::ops::{Deref, Index};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
-/// The nesting ceiling of a structure the unifier binds a variable to.  A
-/// type may stack several such bindings, so no graph is bounded by it.
+/// The nesting ceiling on individual unifier bindings. A graph can exceed it
+/// by composing bindings.
 pub(crate) const MAX_UNIFY_DEPTH: u32 = 512;
 
 /// Runs `walk`, which recurses along a graph's height, on a stack grown as it
@@ -482,7 +477,7 @@ impl Nodes {
         Ok(())
     }
 
-    /// No cycle avoids data: the edges out of non-data nodes form no cycle.
+    /// Check that the subgraph of non-data nodes is acyclic.
     fn check_guarded(&self) -> Result<(), DecodeFailure> {
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Mark {
@@ -617,17 +612,16 @@ impl Serialize for Graph {
 }
 
 impl<'de> Deserialize<'de> for Graph {
-    /// For formats that carry a message; the marshalled image decodes a
-    /// [`RawGraph`] and refuses it through [`Graph::new`] instead.
+    /// Serde reports graph validation as text; the marshalled image validates
+    /// [`RawGraph`] through [`Graph::new`].
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Self::new(RawGraph::deserialize(deserializer)?)
             .map_err(|failure| serde::de::Error::custom(failure.describe()))
     }
 }
 
-/// What a `comparable` variable was fixed to: the one run-time operation that
-/// fails on two admissible values of different types is ordering a number
-/// against text, so that is the one distinction admission must keep.
+/// The kind of value fixed for a `comparable` variable at admission. Ordering
+/// requires both operands to be numbers or both to be text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Side {
     Number,
@@ -737,9 +731,8 @@ impl Site {
         })
     }
 
-    /// A boundary `Exec`'s site until `typecheck` seals its unit.  Sealing
-    /// replaces every pending site (`ir::SiteMap` expects each), so none
-    /// reaches admission; should one, its type, the empty variant, admits nothing.
+    /// A boundary `Exec`'s pending site. Sealing must replace each one through
+    /// `ir::SiteMap`; its empty variant rejects every value at admission.
     pub(crate) fn placeholder() -> Arc<Self> {
         static EMPTY: LazyLock<Graph> = LazyLock::new(|| {
             Graph::new(RawGraph {

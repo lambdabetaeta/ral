@@ -1,4 +1,4 @@
-//! The pair every output-side datum comes in: one per stream, fd 1 and fd 2.
+//! Pairs indexed by stdout and stderr.
 
 /// One `T` for each of a computation's output streams.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

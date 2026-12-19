@@ -11,9 +11,7 @@
 //!
 //! Nested forms — the body of `$[…]`, and every `$…` / `!…` splice inside
 //! `"…"`: are lexed in place and stored as token streams inside
-//! [`Token::Expr`] or [`StringPart::Splice`].  The parser sub-parses those
-//! streams instead of re-lexing the bytes, and their spans already point
-//! into the outer file, so diagnostics underline the right columns.
+//! [`Token::Expr`] or [`StringPart::Splice`]. Their spans index the outer file.
 
 use crate::path::TildePath;
 use crate::path::{PathRules, names_a_path_for};
@@ -72,9 +70,8 @@ fn is_blank(ch: char) -> bool {
 /// before `>`/`<`, `:` and `,` all begin something else when they open a
 /// token and are ordinary mid-word.  Position matters beyond that too:
 /// `scan_bare_fragment` splits a `:` before whitespace, `,`, or a closer (`]`, `}`, `)`), and
-/// punctuates a `,` inside `[…]`.  The whole-string question is answered by
-/// [`crate::syntax::quote::is_bare_word`], which lexes rather than scanning
-/// chars.
+/// punctuates a `,` inside `[…]`. See [`crate::syntax::quote::is_bare_word`] for
+/// whole-string classification.
 fn continues_bare_word(ch: char) -> bool {
     !(ch.is_control()
         || ch.is_whitespace()
@@ -328,9 +325,7 @@ pub enum StringForm {
 }
 
 impl StringForm {
-    /// The exact delimiter that closes this form — what the user must type.
-    /// A bumped string wants its `#` run back after the `'`, so the reflex
-    /// of a bare `'` leaves it open however often it is tried.
+    /// The closing delimiter, including the full `#` fence for a raw string.
     pub(crate) fn closing(&self) -> String {
         match self {
             Self::SingleQuoted(n) => format!("'{}", "#".repeat(*n)),
@@ -400,9 +395,8 @@ impl LexErrorKind {
         )
     }
 
-    /// This kind's own line, with no nested culprit.  The opening position is
-    /// deliberately absent: the renderer draws a secondary label at `opened`,
-    /// so a `(line, col)` here would only repeat the underline.
+    /// The headline without nested failures or the opener's position; the
+    /// renderer labels the opener separately.
     pub(crate) fn headline(&self) -> String {
         match self {
             Self::UnterminatedString { form, .. } => {
@@ -447,7 +441,7 @@ pub struct LexError {
 }
 
 impl LexError {
-    /// Synthesised from `kind`; no stored message that could drift from it.
+    /// The message rendered from the structured `kind`.
     pub fn message(&self) -> String {
         self.kind.message()
     }
@@ -719,9 +713,8 @@ impl<'a> Lexer<'a> {
 
     /// Inside `[…]` or `$[…]`, newlines are whitespace and commas punctuate.
     fn suppress_newline(&self) -> bool {
-        // The *innermost* delimiter decides, not whether a bracket is open
-        // anywhere: `{ [ … ] }` suppresses newlines inside the list, while
-        // `[ { … } ]` keeps them as separators inside the block.
+        // The innermost delimiter decides: a block within a list still uses
+        // newline separators.
         matches!(self.innermost(), Some(DelimKind::Bracket | DelimKind::Expr))
     }
 
@@ -1020,8 +1013,7 @@ impl<'a> Lexer<'a> {
                 break;
             }
 
-            // `suppress_newline` reads as "we are inside `[…]`", where a
-            // comma punctuates instead of joining the word.
+            // In bracket mode a comma ends the word.
             if ch == ',' && self.suppress_newline() {
                 break;
             }
@@ -1046,9 +1038,7 @@ impl<'a> Lexer<'a> {
         self.rest().bytes().take_while(|&b| b == b'#').count()
     }
 
-    /// A `#` run followed by `'` opens `#'…'#`; anything else is a comment.
-    /// Shared by `next_token` and `skip_inline_whitespace` so they cannot
-    /// disagree.
+    /// A `#` run followed by `'` opens a raw string; other `#` runs open comments.
     fn hash_opens_quoted(&self) -> bool {
         self.rest().as_bytes().get(self.count_hash_run()) == Some(&b'\'')
     }
@@ -1466,7 +1456,7 @@ impl<'a> Lexer<'a> {
         opener: Span,
         kind: DelimKind,
     ) -> Result<(Vec<Lexeme>, Option<Span>), LexError> {
-        // Every recursive lexing path enters here.
+        // Recursive lexing goes through this delimiter check before descending.
         if self.delim_stack.len() >= crate::syntax::NESTING_DEPTH_LIMIT {
             return Err(Self::error(
                 opener,
@@ -1565,8 +1555,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn redirect_refusal(spelling: &str) -> String {
-        // A bare `>` writes fd 1, so `>&2` is `1>&2` spelled short.  Both are
-        // the bash idiom for a diagnostic, and a diagnostic is a builtin here.
+        // Recognise both spellings of an attempt to send stdout to stderr.
         if matches!(spelling, ">&2" | "1>&2") {
             return "ral has no `1>&2`: to write a diagnostic, use \
                     `warn \"…\"`, which puts one line on standard error. \
@@ -1775,8 +1764,7 @@ mod tests {
         }
     }
 
-    /// A `#'…'#` opener must survive the run of separators rather than be
-    /// swallowed as a comment.
+    /// Lex a `#'…'#` opener after a run of separators.
     #[test]
     fn hash_quoted_string_after_separator() {
         let expect = |sep| {
@@ -1909,8 +1897,7 @@ mod tests {
         }
     }
 
-    /// At depth 0 there is no opener to mismatch: the closer is a token, and
-    /// the parser calls it unmatched.
+    /// At depth 0, emit the closer for the parser to diagnose as unmatched.
     #[test]
     fn a_closer_at_depth_zero_is_a_token() {
         assert_eq!(tok_types("}"), vec![Token::RBrace, Token::Eof]);
@@ -2240,8 +2227,7 @@ mod tests {
                 .any(|l| matches!(l.token, Token::Redirect(RedirectOp::Read)))
         );
         lex_err("$[1 & 0]");
-        // Glued: `&` ends a word here, so `true&&false` is a conjunction
-        // rather than one long command name.
+        // `&` ends a word here even without whitespace.
         let Token::Expr(glued) = &tok_types("$[true&&false]")[0] else {
             panic!("expected Expr token");
         };
@@ -2508,8 +2494,7 @@ mod tests {
         }
     }
 
-    /// `<<` already does the here-string job, so a third `<` is a targeted
-    /// error rather than a stray `Read` token the parser would choke on.
+    /// `<<<` earns the targeted here-string diagnostic.
     #[test]
     fn triple_lt_is_rejected() {
         for src in ["cat <<< x", "cat 0<<< x"] {
@@ -2655,9 +2640,7 @@ mod tests {
         assert_eq!(toks, vec![Token::SingleQuoted(String::new()), Token::Eof]);
     }
 
-    /// A raw string is verbatim, so a CRLF-authored source keeps the `\r` in
-    /// the value — the contract, not a bug.  What must hold either way is
-    /// that the closing `'#` is found past the embedded `\r\n`.
+    /// A raw string retains embedded CRLF bytes and closes at its fence.
     #[test]
     fn bumped_string_multiline_preserves_embedded_cr() {
         let toks = tok_types("#'line1\r\nline2'#");

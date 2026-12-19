@@ -1,5 +1,5 @@
-//! The Windows launch: `CreateProcessW` driven directly, because handle
-//! admission and Job Object membership must be creation-time facts.
+//! Windows launch with explicit handle inheritance and Job Object assignment
+//! before resuming the child.
 
 use super::{StdioSpec, Unlanded, Unstarted, prepare_io, refused, windows_args};
 use crate::error::Error;
@@ -104,9 +104,8 @@ impl Launch {
         }
     }
 
-    /// Adopt an existing `Command` — program, args, environment, cwd.  `std`
-    /// exposes no stdio getters, so stdio set on it is dropped and must be
-    /// re-set here, exactly as on the non-Windows arm.
+    /// Adopt the program, arguments, environment and cwd. Configure stdio
+    /// on the returned launch.
     #[allow(
         dead_code,
         reason = "shape, not use: every caller of the pair (`authority::sandbox::reexec::launch`, `authority::sandbox::launch`) is `cfg(unix)` or Linux/macOS-only today, and both arms present one signature for the day one is not"
@@ -199,8 +198,7 @@ impl Launch {
         self
     }
 
-    /// Create the child under `step`. Windows has no launcher to hear and
-    /// no domain.
+    /// Create the child under `step`.
     pub(super) fn create(
         mut self,
         step: &crate::process::group::Step,
@@ -219,7 +217,7 @@ fn env_key(key: &OsStr) -> EnvKey {
     }
 }
 
-/// `STARTUPINFOEXW`'s own byte count, as the `u32` its `cb` field wants.
+/// Byte count for `STARTUPINFOEXW.cb`.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "a fixed Win32 layout; size_of is a compile-time constant of ~112, nowhere near u32::MAX"
@@ -492,10 +490,8 @@ fn spawn_inner(launch: &mut Launch, step: &Step, suspended: bool) -> Result<Crea
     })
 }
 
-/// Refuse `.bat`/`.cmd` images outright: `cmd.exe` re-interprets the
-/// command line through its own escaping rules on top of
-/// `CreateProcessW`'s, so batch argument quoting has no safe general
-/// encoding (the CVE-2024-24576 class).  A `cmd /c` wrapper only moves it.
+/// Reject `.bat` and `.cmd`: `cmd.exe` reparses the command line, so
+/// `CreateProcessW` quoting does not preserve batch arguments.
 fn reject_batch(program: &OsStr) -> Result<(), Error> {
     if crate::path::is_batch_image(program) {
         return Err(refused(LaunchFailure::BatchImage(crate::path::shown(
@@ -786,11 +782,6 @@ fn environment_block(
     Ok(block)
 }
 
-// ── Raw CreateProcessW child ───────────────────────────────────────────
-//
-// The owning handle to a child born above, plus the wait/reap methods
-// `ChildHandle` dispatches to.
-
 pub(crate) struct RawChild {
     process: OwnedHandle,
     pid: u32,
@@ -893,10 +884,6 @@ impl RawChild {
     }
 }
 
-// ── Unicode round-trip ──────────────────────────────────────────────
-//
-// The other two UTF-16 conversions: `wide_null` for the program path and
-// cwd, `environment_block` for the env block.
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests;

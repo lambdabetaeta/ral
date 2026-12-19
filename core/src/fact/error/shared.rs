@@ -1,4 +1,4 @@
-//! Pure observations and validation leaves, below decoding and I/O.
+//! Shared data types for failure diagnostics.
 
 use super::decode::{DecodeCause, DecodeFailure};
 use crate::data::datum::{Datum, exact_keys, field, record_map};
@@ -8,8 +8,7 @@ use crate::{label, record, variant};
 use std::fmt;
 use strum::{IntoStaticStr, VariantArray};
 
-/// A `u64` count. On the wire it is `{high, low}` 32-bit halves, since a
-/// bare integer carries only `i64`.
+/// A `u64` count encoded as `{high, low}` 32-bit halves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Count(u64);
 
@@ -97,7 +96,7 @@ pub enum Projection {
 }
 variant!(Projection { Field(String): "field", Index(Count): "index", Payload(String): "payload" });
 
-/// A cause with the data path to where it arose, outermost projection first.
+/// A cause and its data path, outermost projection first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Located<C> {
     pub path: Vec<Projection>,

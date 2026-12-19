@@ -1,18 +1,11 @@
 //! Elaboration: surface AST into the call-by-push-value IR of [`crate::ir`].
 //!
-//! CBPV splits inert `Val` from effectful `Comp`.  Where the IR wants a `Val`
-//! but the source has an effectful sub-expression, the elaborator binds it to
-//! a fresh `%varN` and substitutes a `Val::Variable`; those pending bindings ride
-//! a mutable *binds* accumulator threaded through `elab_expr`, which
-//! `wrap_binds` folds into a `Comp::Bind` chain at a statement boundary.
-//! A context that may not run — an `if` arm, a `?` chain arm, a pipeline stage
-//! — must therefore hand its subtree a fresh accumulator, or the untaken arm's
-//! effects escape the guard.
+//! In value positions, computations are hoisted into `Bind`s with fresh
+//! temporaries. Branches and pipeline stages keep their hoists inside their
+//! own computations.
 //!
-//! The other job is command dispatch.  A bare head that is lexically bound
-//! becomes `Force(Variable)` applied to its arguments; an unbound one becomes
-//! `Exec` against the command namespace.  Every other head shape (`^name`,
-//! `./x`, `~/x`, `$f`, `{ … }`) declares which it is syntactically.
+//! A lexically bound bare head is forced and applied; an unbound bare head
+//! lowers to `Exec`.
 
 use crate::ir::{
     Argv, CaseArm, CommandName, CommandWord, Comp, CompKind, Exec, GroupNode, MapEntryV, Module,
@@ -62,8 +55,7 @@ impl<E> From<ParseError> for Refusal<E> {
 struct Elaborator<'a, E> {
     /// Fresh-name counter for `gensym`.
     counter: usize,
-    /// Prelude exports, in scope beneath every lexical frame.  Shared and never
-    /// mutated, so an elaboration bumps a refcount rather than cloning the set.
+    /// Shared prelude exports, in scope beneath every lexical frame.
     prelude: Arc<HashSet<String>>,
     /// Bound names, innermost last; the base frame holds the caller's bindings,
     /// the one above it the top-level statements' own.
@@ -76,8 +68,7 @@ struct Elaborator<'a, E> {
     /// Native self-location, both the module anchor and `$SCRIPT`'s source.
     script: Option<&'a Path>,
     loader: Loader<'a, E>,
-    /// Elaboration's one failure path, checked by `elaborate` once the walk is
-    /// done — a single slot beats threading `Result` through every traversal.
+    /// The first refusal, returned at the end of elaboration.
     error: Option<Refusal<E>>,
 }
 
@@ -130,10 +121,7 @@ impl<'a, E> Elaborator<'a, E> {
         }
     }
 
-    /// Elaborate a `$name` reference.  `SCRIPT` bakes to a string literal
-    /// rather than a runtime lookup: self-location is lexical (bash's
-    /// `BASH_SOURCE`, not `$0`'s caller-site), and a compile-time literal is
-    /// lexicality by construction.
+    /// Elaborate `$name`. `$SCRIPT` is a literal fixed by the source file.
     fn variable_val(&mut self, name: &str) -> Val {
         if name != "SCRIPT" {
             self.refer(name);
@@ -155,13 +143,11 @@ impl<'a, E> Elaborator<'a, E> {
         synthetic("var", self.counter)
     }
 
-    /// Elaboration's one failure: the first refusal stands.
     fn refuse(&mut self, error: impl Into<Refusal<E>>) {
         self.error.get_or_insert_with(|| error.into());
     }
 
-    /// The one place a name enters scope, hence the one place `SCRIPT` is refused as
-    /// a binder; `span` is the binder's own.
+    /// Introduce names in the innermost scope, rejecting `SCRIPT` at the binder span.
     fn bind(&mut self, span: Option<Span>, names: impl IntoIterator<Item = Name>) {
         for name in names {
             if &*name == "SCRIPT" {
@@ -182,7 +168,7 @@ impl<'a, E> Elaborator<'a, E> {
         self.bind(pat.span, pat.item.names().into_iter().cloned());
     }
 
-    /// A fresh frame, so the body's `let`s shadow rather than leak outward.
+    /// Run `f` with a fresh lexical frame.
     fn with_new_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let saved_span = self.current_span;
         self.lexical_scopes.push(HashSet::new());

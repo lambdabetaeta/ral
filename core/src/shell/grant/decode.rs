@@ -7,7 +7,7 @@ use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::error::Error;
 use crate::fact::{
-    DecodeCause, DecodeFailure, Expected, InvalidCause, InvalidFailure, Located, Projection, Reason,
+    DecodeCause, DecodeFailure, Expected, InvalidCause, InvalidFailure, Projection, Reason,
 };
 use crate::shell::runtime::Value;
 use crate::typecheck::Reason as Clash;
@@ -90,13 +90,10 @@ fn refusal(failure: DecodeFailure, err_prefix: &str) -> Error {
         _ => None,
     };
     let invalid = match unknown {
-        Some(cause) => InvalidFailure::located(
-            "grant".into(),
-            Located {
-                path: failure.path,
-                cause: InvalidCause::Grant(cause),
-            },
-        ),
+        Some(cause) => InvalidFailure {
+            operation: "grant".into(),
+            detail: failure.map(|_| InvalidCause::Grant(cause)),
+        },
         None => InvalidFailure::decoding("grant".into(), failure),
     };
     let error = Error::new(Reason::Invalid(Box::new(invalid))).with_context(context);
@@ -289,13 +286,13 @@ mod tests {
     fn assert_invalid(error: &Error, path: Vec<Projection>, cause: impl Into<InvalidCause>) {
         assert_eq!(
             error.reason,
-            Reason::Invalid(Box::new(crate::fact::InvalidFailure::located(
-                "grant".into(),
-                Located {
+            Reason::Invalid(Box::new(InvalidFailure {
+                operation: "grant".into(),
+                detail: Located {
                     path,
                     cause: cause.into(),
                 },
-            )))
+            }))
         );
     }
 
@@ -360,7 +357,7 @@ mod tests {
             assert!(allow.is_empty(), "{name}: {allow:?}");
             let deny = name_rules::<Excluded>(name, Some(path), false).unwrap();
             assert!(
-                matches!(&deny[..], [Rule::Deny(d)] if **d == ExecDeny::Name(Veto::of(name))),
+                matches!(&deny[..], [Rule::Deny(d)] if **d == ExecDeny::Name(Veto::of(*name))),
                 "{name}: {deny:?}"
             );
         }
@@ -974,10 +971,7 @@ mod tests {
     #[test]
     fn verb_lists_decode_as_sets() {
         let grant = decode(&rec(&[
-            (
-                "editor",
-                list(vec![bare("read"), bare("tui"), bare("read")]),
-            ),
+            ("editor", list(vec![bare("read"), bare("tui")])),
             ("shell", list(vec![])),
         ]))
         .unwrap()
@@ -988,6 +982,19 @@ mod tests {
             Some([EditorVerb::Read, EditorVerb::Tui].into())
         );
         assert_eq!(grant.shell, Some(BTreeSet::new()));
+
+        let error = refusal(&rec(&[(
+            "editor",
+            list(vec![bare("read"), bare("tui"), bare("read")]),
+        )]));
+        assert_invalid(
+            &error,
+            vec![
+                Projection::Field("editor".into()),
+                Projection::Index(2usize.into()),
+            ],
+            DecodeCause::DuplicateElement,
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@ mod request {
     use super::super::*;
     use crate::authority::grant::value::{ExecTable, Grant, Target};
     use crate::authority::policy::{Baseline, GrantStack};
-    use crate::test_helper::absolute;
+    use crate::test_helper::{absolute, real};
     use std::path::Path;
 
     fn admits_command(dynamic_env: &DynamicEnv, command: Command<Request>) -> bool {
@@ -111,10 +111,6 @@ mod request {
         }
     }
 
-    fn canonical(path: &Path) -> crate::path::RealPath {
-        crate::test_helper::trace(path).real().clone()
-    }
-
     /// An explicit path runs the file it names from the shell's cwd, and is
     /// judged by that file's real path.
     #[test]
@@ -131,10 +127,10 @@ mod request {
             &CommandName::Path(format!("./{name}")),
             &shell.dynamic_env,
         ));
-        let (path, real) = file_of(&command);
-        let file = canonical(&tmp.path().join(&name));
-        assert_eq!(real, &file);
-        assert_eq!(canonical(path), file);
+        let (path, judged) = file_of(&command);
+        let file = real(tmp.path().join(&name));
+        assert_eq!(judged, &file);
+        assert_eq!(real(path), file);
     }
 
     /// `link/../tool` runs `real/tool` when `link` points at `real/sub`: the
@@ -144,10 +140,10 @@ mod request {
     #[test]
     fn a_dotdot_after_a_link_is_judged_where_the_kernel_lands() {
         let tmp = tempfile::tempdir().unwrap();
-        let real = tmp.path().join("real");
-        std::fs::create_dir_all(real.join("sub")).unwrap();
-        plant(&real, "tool");
-        std::os::unix::fs::symlink(real.join("sub"), tmp.path().join("link")).unwrap();
+        let target = tmp.path().join("real");
+        std::fs::create_dir_all(target.join("sub")).unwrap();
+        plant(&target, "tool");
+        std::os::unix::fs::symlink(target.join("sub"), tmp.path().join("link")).unwrap();
         let mut shell = crate::test_helper::core_shell();
         shell.seed_cwd(
             crate::path::CwdPath::new(tmp.path().to_path_buf())
@@ -159,7 +155,7 @@ mod request {
             &shell.dynamic_env,
         ));
         let (path, judged) = file_of(&command);
-        assert_eq!(judged, &canonical(&real.join("tool")));
+        assert_eq!(judged, &real(target.join("tool")));
         assert_eq!(path, tmp.path().join("link/../tool"));
     }
 
@@ -470,7 +466,7 @@ mod request {
                 &dynamic_env
             )))
             .1,
-            &canonical(&dir.path().join(name)),
+            &real(dir.path().join(name)),
         );
         assert!(!admits_command(&dynamic_env, command));
     }
@@ -490,7 +486,7 @@ mod request {
     }
 
     fn dir_key(dir: &Path) -> Target {
-        Target::Dir(absolute(crate::path::utf8(dir).unwrap()))
+        Target::Dir(absolute(dir))
     }
 
     /// A policy that denies `bash` by bare name yet allows all of its bin
@@ -544,7 +540,7 @@ mod request {
                 &dynamic_env
             )))
             .1,
-            &canonical(&bin.join("bash")),
+            &real(bin.join("bash")),
         );
         assert!(!admits_command(&dynamic_env, command));
     }
@@ -571,9 +567,7 @@ mod request {
         let tmp = tempfile::tempdir().unwrap();
         let (bin, _planted, link) = planted_symlink(tmp.path());
         let dynamic_env = under(ExecTable {
-            allow: vec![Target::File(absolute(
-                crate::path::utf8(&bin.join("bash")).unwrap(),
-            ))],
+            allow: vec![Target::File(absolute(bin.join("bash")))],
             ..ExecTable::default()
         });
 
@@ -581,11 +575,6 @@ mod request {
         assert!(admits_command(&dynamic_env, command));
     }
 
-    /// Where the scheme stops, pinned rather than left to be rediscovered: a
-    /// *copy* is a different file, holding no trace of the name that was
-    /// denied, and an allow dir admits it.  No resolution can close this, and
-    /// nothing needs to: the copy runs under the projection that admitted the
-    /// write, so it reaches nothing its author could not.
     #[test]
     fn a_copy_under_a_new_name_is_a_different_file_and_is_admitted() {
         let tmp = tempfile::tempdir().unwrap();
@@ -626,8 +615,6 @@ mod request {
         name
     }
 
-    /// A `./bin` on `PATH` follows the shell's cwd, the one "here" every
-    /// other consumer reads.
     #[test]
     fn walk_anchors_relative_path_entries_to_the_cwd() {
         crate::path::forget_located_commands();
@@ -727,7 +714,7 @@ mod vet {
     fn run_from_excluding(dir: &Path, excluded: Vec<Target>) -> Grant<Resolved> {
         crate::test_helper::layer(Grant {
             exec: Some(ExecTable {
-                allow: vec![Target::Dir(absolute(crate::path::utf8(dir).unwrap()))],
+                allow: vec![Target::Dir(absolute(dir))],
                 deny: excluded,
             }),
             fs: Some(FsTable::default()),
@@ -968,7 +955,7 @@ mod vet {
             dir
         });
         let name = plant(&admitted, "zzexcluded");
-        let excluded = Target::File(absolute(crate::path::utf8(&admitted.join(&name)).unwrap()));
+        let excluded = Target::File(absolute(admitted.join(&name)));
         let mut shell = crate::test_helper::core_shell();
         for dirs in [vec![&admitted], vec![&outside, &admitted]] {
             shell
@@ -1123,11 +1110,11 @@ mod vet {
             panic!("typed argv refusal");
         };
         assert_eq!(
-            failure.located.path,
+            failure.detail.path,
             [crate::fact::Projection::Index(1usize.into())]
         );
         assert_eq!(
-            failure.located.cause,
+            failure.detail.cause,
             crate::fact::InvalidCause::Argv {
                 found: crate::fact::Found::List,
                 refused: RefusedArg::List,
@@ -1466,9 +1453,6 @@ mod process {
             }
         }
 
-        /// The brake's hint is decided from the failure itself: an exit status
-        /// of 128, never a death by signal 128 nor any other status.  A claim of
-        /// no pid reads no log, so the brake's is the only hint here.
         #[cfg(target_os = "macos")]
         #[test]
         fn a_confined_fork_brake_hint_reads_only_an_exit_status_of_128() {
@@ -1693,8 +1677,7 @@ mod process {
             unwithheld(&Error::from(ErrorKind::NotFound), image, interpreter)
         }
 
-        /// The interpreter named is the one read when the image was built, never
-        /// what the file says by the time it failed.
+        /// Interpreter diagnostics use the image captured before launch.
         #[test]
         fn a_file_still_there_lacks_the_interpreter_its_image_names() {
             let dir = tempfile::tempdir().unwrap();
@@ -1716,7 +1699,11 @@ mod process {
         #[test]
         fn a_vanished_file_or_a_tool_is_not_found() {
             let dir = tempfile::tempdir().unwrap();
-            let gone = file(crate::test_helper::place(dir.path().join("gone")));
+            let gone = file(
+                crate::test_helper::trace(dir.path().join("gone"))
+                    .real()
+                    .clone(),
+            );
             for image in [&gone, &Image::Tool("ls")] {
                 assert_eq!(
                     enoent(image, Some("/bin/sh")),
@@ -1806,15 +1793,14 @@ mod process {
     #[cfg(target_os = "macos")]
     mod confined_start {
         use super::{Command, Started};
-        use crate::authority::grant::freeze::WrittenPath;
         use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
         use crate::fact::{Failure, Reason, Unrunnable};
         use crate::io::child::Connection;
         use crate::io::{Sink, Source};
         use crate::ir::CommandName;
-        use crate::path::GrantSpelling;
         use crate::process::{Ownership, Placement};
         use crate::shell::runtime::{Break, Error, Mooring, Settled};
+        use crate::test_helper::absolute;
         use std::os::unix::fs::PermissionsExt;
         use std::path::Path;
 
@@ -1838,9 +1824,7 @@ mod process {
             let layer = crate::test_helper::layer(Grant {
                 exec,
                 fs: Some(FsTable {
-                    read: vec![WrittenPath::from(
-                        &GrantSpelling::from_path(script.parent().unwrap()).unwrap(),
-                    )],
+                    read: vec![absolute(script.parent().unwrap())],
                     ..FsTable::default()
                 }),
                 ..Grant::default()
@@ -1940,9 +1924,7 @@ mod process {
         fn a_refused_interpreters_hint_names_the_one_read_before_the_spawn() {
             let (_dir, script) = script("#!/bin/sh\n");
             let exec = ExecTable {
-                allow: vec![Target::File(WrittenPath::from(
-                    &GrantSpelling::from_path(&script).unwrap(),
-                ))],
+                allow: vec![Target::File(absolute(&script))],
                 ..ExecTable::default()
             };
             let (shown, error) = started(&script, Some(exec), || {

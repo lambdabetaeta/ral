@@ -6,8 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
 
-/// Binding pattern. There is no alternative to fall through to, so a shape
-/// mismatch at bind time is an error rather than a failure to match.
+/// A binding pattern. A shape mismatch at bind time is an error.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Pattern {
     /// `_` — discard the value.
@@ -54,9 +53,7 @@ impl Pattern {
         out
     }
 
-    /// The first name this pattern binds twice, if any. A pattern binds all
-    /// its names at once, so a repeat is an ambiguity, not a shadow — the
-    /// parser rejects it at both binder sites (`let` and lambda parameter).
+    /// The first repeated name, if any. Bindings within a pattern are simultaneous.
     pub(crate) fn duplicate_name(&self) -> Option<&Name> {
         let mut seen = HashSet::new();
         self.names().into_iter().find(|n| !seen.insert(*n))

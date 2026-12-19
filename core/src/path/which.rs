@@ -170,8 +170,7 @@ fn query(name: &str, path_value: &str, cwd: Option<&CwdPath>) -> (LocateKey, Vec
     (key, candidates)
 }
 
-/// The first program named `name` in `dirs`, in order and unmemoised, for a
-/// caller holding directories rather than a `PATH` string.
+/// The first program named `name` in `dirs`, without memoisation.
 #[cfg(target_os = "linux")]
 pub(crate) fn locate_in(name: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     dirs.into_iter()
@@ -219,12 +218,7 @@ thread_local! {
     });
 }
 
-/// What the memo has to say about a name.
-///
-/// Three named states rather than a nested `Option`, because "nothing
-/// remembered" and "a miss worth remembering" send the caller opposite ways —
-/// one walks, one answers — and reading both off the same `None` is exactly
-/// how that distinction goes missing.
+/// A cache lookup distinguishes an unknown name from a cached miss.
 enum Recalled {
     /// No live memory: the caller walks and then [`remember`]s.
     Cold,
@@ -243,8 +237,6 @@ fn recall(key: &LocateKey, now: Instant) -> Recalled {
         let Some(entry) = cache.entries.get(key) else {
             return Recalled::Cold;
         };
-        // An aged-out negative reads as no memory at all, so the walk below
-        // replaces it rather than anything having to sweep it.
         if entry.hit.is_none() && now.duration_since(entry.probed) >= NEGATIVE_TTL {
             return Recalled::Cold;
         }
@@ -269,14 +261,8 @@ pub fn forget_located_commands() {
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
-/// The one directory list behind [`locate`] and [`search`]; relative
-/// entries (`./bin`) anchor to `cwd`, and with no cwd are dropped, as a
-/// grant's `path` selector and the bwrap search read `PATH`.
-///
-/// Folded, since a resolved directory travels on to the OS sandbox profile
-/// via [`SandboxProjection::of`](crate::authority::sandbox::SandboxProjection::of),
-/// which matches literally: the `/work/./bin/git` an unfolded `./bin` yields
-/// is covered by no `/work/bin/` the profile names.
+/// `PATH` directories anchored to `cwd`; relative entries are dropped when
+/// it is absent. Dot components are folded for literal profile matching.
 pub fn path_dirs(path_value: impl AsRef<OsStr>, cwd: Option<&CwdPath>) -> Vec<PathBuf> {
     path_entries(path_value.as_ref())
         .filter_map(|dir| anchor_on(cwd, &dir))
@@ -284,17 +270,8 @@ pub fn path_dirs(path_value: impl AsRef<OsStr>, cwd: Option<&CwdPath>) -> Vec<Pa
         .collect()
 }
 
-/// The entries of a `PATH`-style list, in order and as written, split on the
-/// host's separator (`:`, or `;` on Windows): the one place such a list is
-/// split.
-///
-/// An **empty element is dropped, on every platform**.  POSIX reads one as the
-/// cwd — the forty-year-old implicit-`.`-on-`PATH` foot-gun — and on Windows a
-/// trailing `;` is ubiquitous noise, so honouring it would put every file of
-/// every directory the user `cd`s into on the search list; off Unix, where
-/// any file is a program ([`Located::holds_program`]), that is every file
-/// outright.  A user who wants the cwd searched writes `.`, which
-/// [`path_dirs`] honours deliberately.
+/// Nonempty `PATH` entries in order, split using the host's rules. Searching
+/// the current directory requires an explicit `.`.
 pub fn path_entries(path_value: &OsStr) -> impl Iterator<Item = PathBuf> + '_ {
     std::env::split_paths(path_value).filter(|dir| !dir.as_os_str().is_empty())
 }
@@ -385,8 +362,6 @@ mod memo_tests {
         guard
     }
 
-    /// Whatever the one executable predicate demands: the `+x` bit on Unix,
-    /// and nothing off it, where any file is a program.
     fn make_executable(p: &Path) {
         std::fs::write(p, b"#!/bin/sh\nexit 0\n").unwrap();
         #[cfg(unix)]

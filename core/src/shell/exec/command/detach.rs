@@ -8,9 +8,8 @@ use crate::ir::CommandName;
 use crate::process::{Ownership, Scope, StdioSpec, group::Survivor};
 use crate::shell::runtime::{CommandOrigin, Mooring, Settled, Shell, Value};
 
-/// `detach <desc> <program> <args>`: resolve `program` as `^program` would,
-/// and return the receipt `[pid: Int, desc: String]`. The session never waits for,
-/// signals or reaps it.
+/// Resolve `detach <desc> <program> <args>` as an external command and return
+/// `[pid: Int, desc: String]`. The session does not wait for, signal, or reap it.
 pub(in crate::shell) fn detach(
     desc: &str,
     program: &str,

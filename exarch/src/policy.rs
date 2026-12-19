@@ -380,7 +380,7 @@ mod tests {
             panic!("invalid grant")
         };
         assert!(matches!(
-            failure.located.cause,
+            failure.detail.cause,
             ral_core::fact::InvalidCause::Grant(ral_core::fact::GrantFailure::RootExclusion(_))
         ));
         assert_eq!(why.hints(), []);

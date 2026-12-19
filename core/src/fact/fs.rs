@@ -1,5 +1,6 @@
 //! Filesystem query records and their pure construction from observed metadata.
 
+use crate::data::datum::UnsignedInt;
 use crate::path::EntryName;
 use crate::path::shown;
 use crate::path::{Kind, Stat};
@@ -12,12 +13,11 @@ fn secs_since_epoch(t: Option<SystemTime>) -> i64 {
     t.map_or(0, super::unix_secs)
 }
 
-/// What `list-dir` reports of one entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An entry returned by `list-dir`.
 pub(crate) struct DirEntry {
     name: String,
     kind: Kind,
-    size: u64,
+    size: UnsignedInt<u64>,
     mtime: i64,
 }
 
@@ -36,7 +36,7 @@ impl DirEntry {
         Self {
             name: shown(name.as_os_str()),
             kind,
-            size: len,
+            size: UnsignedInt(len),
             mtime: secs_since_epoch(mtime),
         }
     }
@@ -46,13 +46,11 @@ impl DirEntry {
     }
 }
 
-/// What `file-info` reports of one path: a [`DirEntry`]'s fields, access and
-/// birth times, the readonly bit, and the symlink `target` when it is one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Metadata returned by `file-info`.
 pub(crate) struct FileInfo {
     name: String,
     kind: Kind,
-    size: u64,
+    size: UnsignedInt<u64>,
     mtime: i64,
     atime: i64,
     btime: i64,
@@ -76,12 +74,38 @@ impl FileInfo {
         Self {
             name: shown(name),
             kind: stat.kind,
-            size: stat.len,
+            size: UnsignedInt(stat.len),
             mtime: secs_since_epoch(stat.mtime),
             atime: secs_since_epoch(stat.atime),
             btime: secs_since_epoch(stat.btime),
             readonly: stat.readonly,
             target,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::datum::Datum as _;
+
+    #[test]
+    fn file_size_clamps_only_at_the_written_int_boundary() {
+        let stat = Stat {
+            kind: Kind::File,
+            len: u64::MAX,
+            readonly: false,
+            mtime: None,
+            atime: None,
+            btime: None,
+            #[cfg(unix)]
+            mode: 0,
+            #[cfg(windows)]
+            reparse_tag: None,
+            #[cfg(windows)]
+            hidden: false,
+        };
+        let record = FileInfo::of(OsStr::new("file"), &stat, None).encode();
+        assert_eq!(record.field("size"), Some(&i64::MAX.encode()));
     }
 }

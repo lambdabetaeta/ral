@@ -1,8 +1,7 @@
 //! Connect shell streams to child descriptors and own their output drains.
 //!
-//! A connection owns both ends of every drain pipe: installation gives the
-//! writer to the launch and retains the reader with its destination. Starting
-//! drains therefore needs no access to the child or its standard streams.
+//! Installation transfers each writer to the launch and retains its reader
+//! and destination for the drain.
 
 use super::{Sink, Source};
 use crate::process::{Launch, POLL_SLICE, Scope, StdioSpec};
@@ -17,7 +16,7 @@ use {
     std::sync::{Arc, mpsc},
 };
 
-/// Prepared child endpoints and the drains belonging to exactly those endpoints.
+/// Prepared child endpoints and their output drains.
 pub(crate) struct Connection {
     stdin: StdioSpec,
     stdout: StdioSpec,
@@ -73,8 +72,7 @@ impl Connection {
         })
     }
 
-    /// Transfer child-only endpoints to the launch. All preparation that can
-    /// fail is complete; the caller keeps the launch and drains together.
+    /// Transfer child endpoints to the launch and return the drains.
     pub(crate) fn install(self, launch: &mut Launch) -> PendingDrains {
         launch.stdin(self.stdin).stdout(self.stdout);
         match self.stderr {
@@ -87,8 +85,7 @@ impl Connection {
     }
 }
 
-/// Lend the shell's own standard stream, so a child writing to the other
-/// one reaches it directly, as inheritance would.
+/// Duplicate a shell stream for a different child descriptor.
 #[cfg(unix)]
 fn lend(stream: &impl std::os::fd::AsFd) -> io::Result<StdioSpec> {
     stream
@@ -144,10 +141,8 @@ impl PendingDrains {
         }
     }
 
-    /// Start every drain under the launching computation's scope, before
-    /// its child exists. If a drain cannot start, dropping the launch
-    /// closes every writer: the drains already started end at EOF, having
-    /// carried nothing, and no child is left to tear down.
+    /// Start drains before spawning the child. On failure, drop the launch
+    /// to close the writers and let any started drains reach EOF.
     pub(crate) fn start(self, scope: &Scope) -> io::Result<Drains> {
         self.0
             .into_iter()
@@ -262,8 +257,7 @@ fn deliver_cut(
     held
 }
 
-/// Whether every writer has closed the pipe. A failed check says no: the
-/// stream is then reported held, never silently dropped.
+/// Whether every writer has closed the pipe. On check failure, report it open.
 #[cfg(target_os = "linux")]
 fn hung_up(reader: &os_pipe::PipeReader) -> bool {
     let now = Timespec::default();

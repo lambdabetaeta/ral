@@ -530,8 +530,7 @@ fn an_exclusion_holds_its_leaf_by_the_walks_own_o_evtonly_descriptor() {
     assert_eq!(handle.metadata().unwrap().nlink(), 0, "the vnode is kept");
 }
 
-/// An unmount revokes an `O_EVTONLY` hold rather than failing: the exclusion
-/// stands unheld, by its position, where the volume was and is not.
+/// Unmount revokes the `O_EVTONLY` hold. The exclusion retains its position.
 #[test]
 fn an_unmounted_volume_leaves_an_exclusion_unheld_by_position() {
     use crate::path::{Depth, MatchedBy, Subject};

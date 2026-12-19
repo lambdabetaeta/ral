@@ -1,12 +1,6 @@
-//! Guest command lifetime domains: one cgroup per launch, which only its
-//! command may kill, inside its engine's session.
-//!
-//! A session is `ral-exec/session-<n>`, made by init and held by its one
-//! engine for its life. Each kept launch is admitted to a fresh leaf of it,
-//! `exec-<k>`. When the command's own process ends, an empty leaf is
-//! released; a populated one is adopted into the session's ledger, which init
-//! kills with the session. Off Linux neither exists, so both types are
-//! uninhabited and an `Option<Domain>` is `None` by type.
+//! Guest command cgroups. Init creates `ral-exec/session-<n>` for the engine.
+//! Each kept command joins a fresh `exec-<k>` leaf. On exit, release an empty
+//! leaf or retain a populated leaf for session teardown.
 
 use crate::fact::{DomainFailure, StandardStream};
 
@@ -58,7 +52,7 @@ pub(crate) enum CgroupNotice {
 #[cfg(target_os = "linux")]
 static SESSION: std::sync::OnceLock<Session> = std::sync::OnceLock::new();
 
-/// Open this guest engine's session, named by its one argument.
+/// Open the guest engine's session from its startup argument.
 ///
 /// # Errors
 /// A malformed argument, an engine not running as root, or the session's

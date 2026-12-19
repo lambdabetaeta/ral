@@ -63,10 +63,7 @@ impl TildePath {
         }
     }
 
-    /// The expansion as ral shows it: [`Self::expand`] shown
-    /// ([`super::shown`]), so a suffix written `~\sub` under Windows reads
-    /// `/`-separated like the home before it.  The one spelling `~`, `home`
-    /// and a `~/…` command head share.
+    /// The expanded path displayed with `/` separators.
     pub(crate) fn shown(&self, home: &str) -> String {
         super::shown(self.expand(home))
     }
@@ -122,16 +119,8 @@ fn posix_home_tail<'a>(path: &'a str, home: &str) -> Option<Vec<&'a str>> {
         .then(|| tail.collect())
 }
 
-/// The Windows half of [`abbreviate_home_for`]'s strip: containment under
-/// [`super::identity::starts_with_identity`]'s identity rather than a
-/// byte-exact one, so `USERPROFILE`/`cwd` disagreeing on casing
-/// (`C:\Users\al` vs `c:\users\al`) or on separators still fold to `~`
-/// instead of leaving the prompt showing the whole path.
-///
-/// The identity check only decides *whether* home is a prefix; the displayed
-/// tail is sliced from `path`'s own components, in `path`'s own casing, so
-/// the user's typed spelling survives — only the fold to `~`, never a fold to
-/// `home`'s case, happens here.
+/// Match the home prefix under Windows display identity. The tail keeps
+/// the case of the original path.
 fn windows_home_tail<'a>(path: &'a str, home: &str) -> Option<Vec<&'a str>> {
     if !super::identity::starts_with_identity(path, home, PathRules::Windows) {
         return None;
@@ -185,9 +174,6 @@ mod tests {
             );
         }
     }
-
-    // `parse_for` rather than `parse` below: the rules are pinned, so the
-    // Windows separator rule is exercised on every host.
 
     #[test]
     fn backslash_separates_on_windows_and_round_trips() {

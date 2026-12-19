@@ -99,7 +99,7 @@ impl ExclusionEvidence {
         })
     }
 
-    /// Windows holds nothing, so nothing is taken again.
+    /// On Windows, only the recorded trace is retained.
     #[cfg(windows)]
     #[expect(clippy::unused_self, reason = "Windows holds nothing")]
     pub(crate) fn rehold(&mut self) {}

@@ -409,8 +409,7 @@ fn comparison_spellings_are_redirects_outside_expressions() {
     assert!(redirects_of("echo a >= b").stdout.is_some());
 }
 
-/// The bash reflexes `&&` and `||` each earn an error naming ral's own
-/// spelling, rather than a stray-token complaint.
+/// Rejected `&&` and `||` name their ral spellings.
 #[test]
 fn logical_connectives_outside_expressions_are_refused_by_name() {
     parse("echo a && echo b").unwrap_err();
@@ -523,8 +522,7 @@ fn parse_chain_continues_across_newline_before_question() {
     assert_eq!(ast, vec![Ast::Chain(vec![sp(plain("a")), sp(plain("b"))])]);
 }
 
-/// A trailing `?` continues the chain, as a trailing `|` does — which is
-/// what the REPL's continuation prompt already promises.
+/// A trailing `?`, like a trailing `|`, requests continuation.
 #[test]
 fn parse_chain_continues_across_newline_after_question() {
     for src in ["a ?\nb", "a ?\n\n  b", "a\n?\nb"] {
@@ -1169,7 +1167,7 @@ fn invalid_map_keys_and_pattern_computed_keys_are_rejected() {
     );
 }
 
-/// Unterminated, the same lookahead must error rather than hang.
+/// Collection lookahead must terminate on an unclosed operand.
 #[test]
 fn parse_unterminated_leading_spread_errors_without_hang() {
     assert!(parse("[...[a: 1").is_err());
@@ -1284,8 +1282,7 @@ fn parse_if_still_allows_a_newline_separated_next_statement() {
     assert_eq!(ast[1], app(bare_head("echo"), vec![plain("after")]));
 }
 
-/// `` case $r [`ok: { |v| echo $v }] `` — the one-armed fixture the
-/// statement-boundary tests below share.
+/// The fixture `` case $r [`ok: { |v| echo $v }] ``.
 const ONE_ARMED_CASE: &str = "case $r [`ok: { |v| echo $v }]";
 
 fn one_armed_case() -> Ast {
@@ -1921,9 +1918,7 @@ fn guard_grant_audit_and_gather_read_their_operands() {
     assert!(matches!(*body, Ast::Block(_)));
 }
 
-/// The form's bracket is the form's own: `[]` there is the empty option
-/// set rather than the empty list, which is what makes `grant [] { … }`
-/// mean what it reads as.
+/// `grant [] { … }` spells an empty option set.
 #[test]
 fn an_empty_option_bracket_is_no_options() {
     for src in ["within [] { body }", "grant [] { body }"] {

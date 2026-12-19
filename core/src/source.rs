@@ -1,21 +1,16 @@
 //! Source positions and the loaded text they index.
 //!
-//! A [`Span`] is a half-open byte range tagged with a [`FileId`]; "no narrower
-//! position known" is `Option<Span>` = `None` throughout the AST, IR, and
-//! typechecker.  A span into text no `SourceDb` holds carries [`FileId::DUMMY`].
+//! Unregistered source text uses [`FileId::DUMMY`].
 
 use crate::data::FOValue;
 use crate::data::datum::Datum;
-use crate::fact::DecodeFailure;
+use crate::fact::{DecodeCause, DecodeFailure};
 use crate::path::NotUtf8;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// A half-open byte range `[start, end)` within a single source file.
-///
-/// Carries only offsets and a [`FileId`]; line/column recovery waits until a
-/// diagnostic renders and can be handed the source text itself.
+/// A half-open byte range `[start, end)` in a source file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Span {
     pub start: u32,
@@ -72,14 +67,6 @@ impl Default for FileId {
 }
 
 /// A value paired with its optional source span.
-///
-/// Every narrowing site (`If.cond`, `Case.scrutinee`, per-argument positions,
-/// interpolation segments, …) wraps in `Spanned` rather than growing a
-/// parallel `*_span` field on its parent, so the one `WithSpan` helper narrows
-/// them all alike.
-///
-/// `PartialEq` is structural — spans participate, which is why parser fixtures
-/// strip them to `None` before comparing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spanned<T> {
     pub span: Option<Span>,
@@ -128,11 +115,7 @@ impl<T> Spanned<Box<T>> {
     }
 }
 
-/// Drop one leading byte-order mark and fold CRLF and lone CR to LF, so a
-/// Windows-authored script parses like any other.
-///
-/// Neither means anything in the shell language, and every load of source —
-/// disk, wire, stdin, argv — passes through here.
+/// Drop one leading BOM and normalize CRLF and CR to LF.
 pub fn normalize_source_text(mut source: String) -> String {
     if source.starts_with('\u{feff}') {
         source.remove(0);
@@ -162,12 +145,7 @@ pub(crate) trait WithSpan {
 
 // ── Loaded source text ───────────────────────────────────────────────
 
-/// Where a source's text came from: its identity in a check-time load chain.
-///
-/// A file is held by the native path it was read from, so the directory a
-/// script-relative path resolves beside and the `$SCRIPT` it bakes are read
-/// off the host's own name, never re-parsed from a rendering of it.  Text no
-/// file holds is named only, for diagnostics.
+/// Source identity used for script-relative paths and diagnostics.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceOrigin {
     /// A file on disk, by its native path.
@@ -179,9 +157,6 @@ pub enum SourceOrigin {
 }
 
 /// The native path of a source file, UTF-8 by construction.
-///
-/// An origin travels as text in a run, linked module, or [`SourceDb`], so a
-/// file whose path is not UTF-8 is refused here, before it is read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SourceFile(PathBuf);
@@ -193,14 +168,16 @@ crate::variant!(SourceOrigin {
 
 impl Datum for SourceFile {
     fn encode(self) -> FOValue {
-        crate::path::utf8(&self.0)
-            .expect("a SourceFile is UTF-8 by construction")
-            .to_owned()
-            .encode()
+        self.0.encode()
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        String::decode(v).map(|text| Self(text.into()))
+        let path = PathBuf::decode(v)?;
+        Self::new(path.as_path()).map_err(|_| {
+            DecodeFailure::new(DecodeCause::NonUtf8Path(crate::text::quote_native(
+                path.as_os_str(),
+            )))
+        })
     }
 }
 
@@ -248,9 +225,7 @@ impl std::fmt::Display for SourceOrigin {
     }
 }
 
-/// Source text with a line-start index built once at load, so `byte → (line,
-/// col)` costs O(log lines) at any file size.  Cloning bumps refcounts rather
-/// than copying the text.
+/// Source text indexed by line start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
     origin: SourceOrigin,
@@ -311,12 +286,9 @@ impl Source {
         &self.text
     }
 
-    /// A byte offset as a 1-indexed (line, col) pair: binary search for the
-    /// line, then one `chars()` walk of that line for the column.
+    /// The 1-indexed line and scalar column of a byte offset.
     pub(crate) fn line_col(&self, byte_offset: u32) -> (u32, u32) {
         let safe = self.text.floor_char_boundary(byte_offset as usize);
-        // partition_point yields the first line starting past the offset; the
-        // line containing it is the one before.
         let line_idx = self
             .line_starts
             .partition_point(|&start| start <= byte_offset)
@@ -347,15 +319,7 @@ impl std::fmt::Display for CallSite {
     }
 }
 
-/// Every source text the session has loaded, keyed by [`FileId`].
-///
-/// The renderer resolves a span's id here, so a `use`d module's error
-/// draws its caret into the module's own bytes rather than the top-level
-/// script's.
-///
-/// Append-only for the session's whole life: a module a run loads shares the
-/// registry with that run, so reclaiming a slot would re-mint a [`FileId`]
-/// the run's live spans still carry.
+/// Append-only source registry; live spans retain their [`FileId`]s.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SourceDb {
     sources: Arc<Vec<Source>>,
@@ -441,6 +405,7 @@ impl<'de> Deserialize<'de> for SourceDb {
 #[cfg(test)]
 mod tests {
     use super::normalize_source_text as normalize;
+    use super::*;
 
     #[test]
     fn one_leading_bom_is_stripped_before_line_endings_fold() {
@@ -450,16 +415,35 @@ mod tests {
         assert_eq!(normalize("echo \u{feff}hi".into()), "echo \u{feff}hi");
     }
 
-    /// A path no string can hold is refused as a source file where it
-    /// enters, naming it, and never reaches a serializer.
-    #[cfg(unix)]
+    #[test]
+    fn source_file_datum_uses_native_path_and_serde_uses_text() {
+        let path = PathBuf::from("dir/../λ.ral");
+        let file = SourceFile::new(path.clone()).unwrap();
+        let data = path.encode();
+        assert_eq!(file.clone().encode(), data);
+        assert_eq!(SourceFile::decode(&data), Ok(file.clone()));
+        let json = serde_json::to_string(&file).unwrap();
+        assert_eq!(json, r#""dir/../λ.ral""#);
+        assert_eq!(serde_json::from_str::<SourceFile>(&json).unwrap(), file);
+    }
+
     #[test]
     fn a_source_file_path_must_be_utf8() {
-        use super::SourceFile;
-        use std::ffi::OsStr;
-        use std::os::unix::ffi::OsStrExt as _;
+        use crate::fact::Projection;
+        #[cfg(unix)]
+        use {std::ffi::OsString, std::os::unix::ffi::OsStringExt as _};
+        #[cfg(windows)]
+        use {std::ffi::OsString, std::os::windows::ffi::OsStringExt as _};
 
-        let bad = std::path::PathBuf::from(OsStr::from_bytes(b"/tmp/s\xffx.ral"));
-        SourceFile::new(bad).expect_err("not UTF-8");
+        #[cfg(unix)]
+        let bad = PathBuf::from(OsString::from_vec(b"s\xffx.ral".to_vec()));
+        #[cfg(windows)]
+        let bad = PathBuf::from(OsString::from_wide(&[0xd800]));
+        let shown = crate::text::quote_native(bad.as_os_str());
+        SourceFile::new(bad.clone()).expect_err("not UTF-8");
+        let failure =
+            SourceOrigin::decode(&crate::data::datum::tag("file", Some(bad.encode()))).unwrap_err();
+        assert_eq!(failure.path, [Projection::Payload("file".into())]);
+        assert_eq!(*failure.cause, DecodeCause::NonUtf8Path(shown));
     }
 }

@@ -5,8 +5,7 @@ use rustix::termios::{LocalModes, tcgetattr, tcgetpgrp, tcsetpgrp};
 #[cfg(target_os = "linux")]
 use rustix::termios::{OptionalActions, tcsetattr};
 
-/// Own a fresh leader until its last kill; reap only after killing the group.
-/// This also tears down mode-changing children on an assertion failure.
+/// On drop, kill the group before reaping its leader.
 struct ModeChild(Option<ChildHandle>);
 
 impl ModeChild {

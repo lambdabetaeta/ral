@@ -2827,7 +2827,7 @@ fn a_live_append_failure_remains_recording_unavailable_before_the_fold_moves() {
 #[test]
 fn recorded_grants_persist_across_create_and_reopen() {
     let sessions = sessions_root("grants-persist");
-    let grants = RecordedGrants::seal(&ral_core::authority::policy::GrantStack::root());
+    let grants = RecordedGrants::seal(ral_core::authority::policy::GrantStack::root());
     let selected = Selected::for_test("model");
     AgentLog::create(
         &sessions,

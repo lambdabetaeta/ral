@@ -1,6 +1,4 @@
-//! Terminal capabilities, probed once at shell start and never re-queried.
-//!
-//! The frontend's [`TerminalState`] supplies capability and colour policy.
+//! Startup terminal capabilities and frontend colour policy.
 
 use crate::data::FOValue;
 use crate::host;
@@ -27,9 +25,7 @@ pub fn stderr_color() -> bool {
         .stderr_ansi_ok()
 }
 
-/// Whether stdout (REPL value output, help) may carry colour.  Stdout can be
-/// piped into a pager while stderr stays a tty.  False until seated: only a
-/// front end has a UI.
+/// Whether stdout may carry colour. False until the frontend installs its snapshot.
 pub fn ui_color() -> bool {
     SEATED.get().is_some_and(TerminalState::ui_ansi_ok)
 }
@@ -73,26 +69,21 @@ impl InteractiveMode {
 
 /// Terminal capabilities as they stood at process entry.
 ///
-/// The `startup_*_tty` bits answer "was ral launched at a terminal?", never "is
-/// fd N a tty right now".  Consult an output bit only when the matching
-/// `Sink` is `Stdout`/`Stderr`: a `>file` redirect parks elsewhere.  Stdin
-/// needs no such guard; a non-tty fd 0 is a `Source::Reader` from startup.
+/// The `startup_*_tty` bits describe inherited descriptors. Consult an output
+/// bit only for its matching `Stdout` or `Stderr` sink. Non-terminal stdin is a
+/// `Source::Reader` from startup.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools, reason = "independent facts")]
 pub struct TerminalState {
     pub(crate) startup_stdin_tty: bool,
     pub(crate) startup_stdout_tty: bool,
     pub(crate) startup_stderr_tty: bool,
-    /// ral's process group owned the controlling terminal's foreground, and so
-    /// the mint condition for the session's
-    /// [`TerminalLease`](crate::process::TerminalLease): an interactive REPL or
-    /// a script launched at a terminal gets one, a piped `ral -c` or a
-    /// backgrounded `ral … &` does not.  False when stdin is not a tty.
+    /// Whether ral started in the foreground with terminal input, the condition
+    /// for a [`TerminalLease`](crate::process::TerminalLease).
     pub startup_foreground: bool,
     /// stdout is a tty and TERM says ANSI works, or the mode is `Full`.
     pub(crate) supports_ansi: bool,
-    /// TERM says stderr's terminal accepts ANSI.  Snapshotted here so
-    /// `stderr_ansi_ok` never has to live-query.
+    /// Whether TERM indicated ANSI support on stderr at startup.
     pub(crate) stderr_ansi_capable: bool,
     pub(crate) no_color: bool,
     pub(crate) is_tmux: bool,
@@ -128,9 +119,7 @@ impl TerminalState {
         let _ = SEATED.set(self);
     }
 
-    /// Probe in the mode `RAL_INTERACTIVE_MODE` names.  The env var is read
-    /// here, beside the type defining the modes, rather than respelled in each
-    /// frontend.
+    /// Probe in the mode selected by `RAL_INTERACTIVE_MODE`.
     pub fn probe_from_env() -> (InteractiveMode, Self, Option<String>) {
         let raw = host::var("RAL_INTERACTIVE_MODE");
         let (mode, warn) = InteractiveMode::parse(raw.as_deref());
@@ -176,17 +165,12 @@ impl TerminalState {
         self.modern_osc
     }
 
-    /// Bracketed paste follows `supports_ansi` rather than costing a
-    /// round-trip query: it is universal in modern ANSI terminals.
+    /// Treat ANSI support as support for bracketed paste.
     pub(crate) fn bracketed_paste(&self) -> bool {
         self.supports_ansi
     }
 
     // ── Policy predicates ─────────────────────────────────────────────────
-    //
-    // Each `ui_*_ok` is "raw capability bit ∧ mode/user policy".  Code that
-    // must override the policy — forcing OSC 8 while debugging, say — reads
-    // the raw field instead.
 
     /// UI may emit styling.
     pub fn ui_ansi_ok(&self) -> bool {
@@ -231,9 +215,7 @@ impl TerminalState {
         self.ui_controls_ok() && self.bracketed_paste()
     }
 
-    /// Diagnostics may emit ANSI.  Separate from `ui_ansi_ok` because stderr
-    /// can be a tty while stdout is piped to a pager, and errors should still
-    /// be colored there.
+    /// Whether stderr supports ANSI under the current diagnostic policy.
     pub(crate) fn stderr_ansi_ok(&self) -> bool {
         !self.mode.is_minimal()
             && !self.no_color
@@ -395,8 +377,7 @@ fn ansi_supported(mode: InteractiveMode, stdout_tty: bool) -> bool {
 
 // ── Environment snapshot for the capability probes ────────────────────────
 
-/// The env the capability probes consult, captured once so each probe is a
-/// pure function of data that a test can build as a literal.
+/// Environment values read by the capability probes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct TerminalEnv {
     term: Option<String>,
@@ -464,10 +445,8 @@ use windows_sys::Win32::System::Console::{
     SetConsoleMode,
 };
 
-/// Snapshot stdin's console mode for [`restore_console_mode`] — the Windows
-/// counterpart of `tcgetattr`, and used the same way by the REPL's panic hook
-/// to undo raw mode before writing a crash log. `None` when stdin is not a
-/// console.
+/// Snapshot stdin's mode for [`restore_console_mode`]. Return `None` when
+/// stdin is not a console.
 #[cfg(windows)]
 #[allow(
     clippy::too_long_first_doc_paragraph,
@@ -500,9 +479,8 @@ fn is_console(std_handle: u32) -> bool {
 /// Enable ANSI virtual-terminal processing on the stdout and stderr console
 /// handles.
 ///
-/// `main` must call this before anything writes an escape: the bundled uutils
-/// emit escapes through libc and rely on the host having switched the console
-/// into VTP mode first.  A no-op on a handle redirected to a pipe or file.
+/// Call before emitting escapes, including from bundled uutils. Redirected
+/// handles are unchanged.
 #[cfg(windows)]
 pub fn enable_virtual_terminal_processing() {
     const ENABLE_VTP: u32 = 0x0004;

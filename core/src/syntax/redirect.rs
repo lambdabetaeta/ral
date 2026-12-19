@@ -30,10 +30,8 @@ pub enum StdinSource<T> {
 
 /// An I/O redirect onto one of ral's three streams.
 ///
-/// Its operand `T` is the parsed word, then the elaborated value, then the
-/// evaluated string.  Held by
-/// [`Ast::Redirected`](crate::syntax::ast::Ast::Redirected) rather than an
-/// argument, so it can never pass for a value.
+/// The operand `T` is a parsed word, elaborated value, or evaluated string.
+/// Surface redirects attach to [`Ast::Redirected`](crate::syntax::ast::Ast::Redirected).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Redirect<T> {
     Stdin(StdinSource<T>),
@@ -51,9 +49,7 @@ pub enum StderrTarget<T> {
     Stdout,
 }
 
-/// A redirect list, checked: each stream is bound at most once, so there is
-/// one final destination per stream and nothing is opened only to be
-/// overridden.
+/// A checked redirect list: each stream is bound at most once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Redirects<T> {
     pub stdin: Option<StdinSource<T>>,

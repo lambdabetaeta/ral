@@ -1,13 +1,7 @@
 //! Builtins: the commands implemented in Rust that run inside the shell process.
 //!
-//! `builtin_registry!` binds each builtin's names, type rule, doc and
-//! runtime body in one entry — so those facets cannot drift apart — and expands
-//! them into the [`CORE_BUILTINS`] static, one of the [`CORE_SETS`] every host
-//! surface lists first.  Arity is structural, read off the type rule by
-//! [`crate::typecheck::Decl::fixed_arity`].
-//!
-//! [`CORE_ARGV_BUILTINS`] lists the argv builtins. Their convention fixes
-//! `[String] → Command`, with no type rule to supply.
+//! Value builtin arity comes from the declared type rule. Argv builtins
+//! ([`CORE_ARGV_BUILTINS`]) have type `[String] → Command`.
 
 use crate::builtin::{BuiltinBody, BuiltinEntry};
 use crate::shell::runtime::{Break, Mooring, Settled, Shell, Value};
@@ -50,16 +44,8 @@ macro_rules! with_diagnostic_if_any {
     };
 }
 
-/// One entry per builtin, expanded into [`CORE_BUILTINS`].  Arity is never
-/// declared — [`Decl::fixed_arity`](crate::typecheck::Decl::fixed_arity)
-/// reads it off the type rule.
-///
-/// `call` must be a non-capturing closure — it is coerced to a fn pointer.
-/// `names` splits its first literal out from the rest so an optional
-/// `diagnostic:` — one row's own never varies with how many names
-/// alias it — can sit beside it without zipping against a repetition of
-/// mismatched length; such a row is always written with one name, which
-/// is every row this macro carries one for today.
+/// `call` must coerce to a function pointer. The first name carries the optional
+/// `diagnostic:`; alias names expand in a separate repetition.
 macro_rules! builtin_registry {
     (
         $(
@@ -91,8 +77,7 @@ macro_rules! builtin_registry {
             )+
         }
 
-        // A named array, not a promoted temporary: rustc refuses promotion
-        // once an element carries `arity_cache`'s interior mutability.
+        // `arity_cache` prevents temporary promotion.
         static CORE_BUILTINS_ARR: [BuiltinEntry; count_builtins!($($name0 $(, $namerest)*),+)] = [
             $(
                 $(#[$meta])*
@@ -362,10 +347,6 @@ builtin_registry! {
     Workers { names: ["workers"], ty: scheme::workers_op,
         doc: "workers  — every non-consumed worker this session registered, as one record each: `id`, `title`, `owner` (`session, `worker id, or `gather for one a `gather` owns), `state` (`running, `stopping, or `ready with how it ended), `started` (unix seconds), `elapsed` (seconds, so far or in total), `settled` (`some unix seconds, or `none). Pure observation.",
         call: |_args, _mooring, shell| Ok(concurrency::builtin_workers(shell)), },
-    // The bundled uutils tools (cat, yes, head, wc, …) are deliberately absent:
-    // `shell::exec::command` runs each as a `ral --ral-bundled-tool <tool>` child, so
-    // they cross the same wait / signal / exit-code boundary as a system binary.
-    // See `crate::uutils::bundled_name`.
 
     Help { names: ["help"], ty: scheme::help,
         doc: "help  — print an overview of language syntax, builtins, prelude, and library; see also `explain`.",
@@ -373,8 +354,6 @@ builtin_registry! {
     Explain { names: ["explain"], ty: scheme::explain,
         doc: "explain <name>  — print the full guide for one language form or command, followed by its type when applicable, its source, and what it shadows. Unlike `which`, which only searches PATH and so cannot see anything ral provides, this describes the entry that actually applies.",
         call: |args, _mooring, shell| help::builtin_explain(args, shell), },
-    // The `_ed-*` family rides the REPL's boot surface instead; see
-    // `ral::repl::plugin::ed_builtins::ED_BUILTINS`.
     AnsiOk { names: ["_ansi-ok"], ty: scheme::pure_bool,
         doc: "_ansi-ok  — true if stdout supports ANSI colour (respects NO_COLOR / non-tty).",
         call: |_args, _mooring, _shell| Ok(Value::bool(crate::io::terminal::ui_color())), },
@@ -387,11 +366,8 @@ static CORE_ARGV_ROWS: [BuiltinEntry; 1] = [BuiltinEntry::argv(
 )];
 pub(crate) static CORE_ARGV_BUILTINS: &[BuiltinEntry] = &CORE_ARGV_ROWS;
 
-/// Core's boundaries: the builtins through which a value of a shape the program
-/// did not decide enters typed code.  Each is handed the
-/// [`Site`](crate::ty::Site) the checker solved at its call and admits what
-/// it lets in against it; they sit apart from [`CORE_BUILTINS`] because their
-/// bodies take that site.
+/// Boundary builtins admit incoming values against the [`Site`](crate::ty::Site)
+/// solved by the checker at each call.
 static BOUNDARY_BUILTINS_ARR: [BuiltinEntry; 5] = [
     BuiltinEntry::boundary(
         Cow::Borrowed("from-json"),
@@ -430,20 +406,14 @@ static BOUNDARY_BUILTINS_ARR: [BuiltinEntry; 5] = [
 ];
 pub static BOUNDARY_BUILTINS: &[BuiltinEntry] = &BOUNDARY_BUILTINS_ARR;
 
-/// Core's manifest, every half: the one list the runtime installs and the
-/// checker's Σ is read from.  A [`HostSurface`](crate::HostSurface) lists these
-/// first, then its own.
+/// Builtin sets for runtime installation and checking. A
+/// [`HostSurface`](crate::HostSurface) lists these before host-specific sets.
 pub(crate) static CORE_SETS: [&[BuiltinEntry]; 3] =
     [CORE_BUILTINS, BOUNDARY_BUILTINS, CORE_ARGV_BUILTINS];
 
-/// `watch` — a spawn whose output lines surface live to the host as
-/// `` `watch [label, line] ``, kept out of [`CORE_BUILTINS`] for a host's boot
-/// surface to carry.
-///
-/// The lines ride the session's deferred sink, which outlives the run, so only
-/// a host that installs a deferred sink installs this. Without this entry or
-/// another binding, a bare `watch` head falls back to an external command;
-/// passing it a thunk is then rejected as a non-text external argument.
+/// `watch` — spawn a worker and stream `` `watch [label, line] `` events to
+/// the session's deferred sink. Without a sink, output lines are dropped.
+/// An unbound `watch` dispatches as an external command and rejects thunks.
 static WATCH_BUILTIN_ARR: [BuiltinEntry; 1] = [BuiltinEntry::new(
     Cow::Borrowed("watch"),
     scheme::watch,
@@ -452,14 +422,8 @@ static WATCH_BUILTIN_ARR: [BuiltinEntry; 1] = [BuiltinEntry::new(
 )];
 pub static WATCH_BUILTIN: &[BuiltinEntry] = &WATCH_BUILTIN_ARR;
 
-/// `surface` — forward a tagged variant event to the host's structured-event
-/// sink; the identity when no host is installed. Kept out of [`CORE_BUILTINS`]
-/// so the rail is named by its host, not by core.
-///
-/// The ral hosts install this static under `surface`; exarch declares its own
-/// entry over the same body (`scheme::surface_op`, `builtin_surface`,
-/// both `pub` for exactly this) as `exarch-surface`, with exarch's own doc —
-/// the rail, cards, the pin marks. No host's name enters core's vocabulary.
+/// `surface` — forward a tagged variant event if a sink is installed.
+/// Always returns `Unit`.
 static SURFACE_BUILTIN_ARR: [BuiltinEntry; 1] = [BuiltinEntry::new(
     Cow::Borrowed("surface"),
     scheme::surface_op,
@@ -468,17 +432,9 @@ static SURFACE_BUILTIN_ARR: [BuiltinEntry; 1] = [BuiltinEntry::new(
 )];
 pub static SURFACE_BUILTIN: &[BuiltinEntry] = &SURFACE_BUILTIN_ARR;
 
-/// `detach` — a birth this session renounces: the process reparents to init.
-///
-/// Carried only by a host that installs it, so absence is an unknown-name
-/// diagnostic and never a veto.  Whether
-/// a call that does resolve may *spend* the verb is the separate capability
-/// question, asked of the live grant stack
-/// ([`crate::authority::policy::GrantStack::permits`]) and answered as a refusal.
-///
-/// A first-class value returning a receipt rather than a handle:
-/// no eliminator here can reach what it births. The birth is a double-fork,
-/// which Windows has no analogue of.
+/// `detach` — a host-installed Unix builtin. The live grant must permit
+/// detachment. Returns a receipt, not a handle; the double-forked process
+/// survives session teardown and is reparented to init.
 #[cfg(unix)]
 static DETACH_BUILTIN_ARR: [BuiltinEntry; 1] = [BuiltinEntry::new(
     Cow::Borrowed("detach"),

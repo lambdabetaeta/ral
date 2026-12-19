@@ -1,12 +1,7 @@
 //! Claiming a worker's result: how a handle is awaited, raced and joined.
 //!
-//! A claimed worker behaves as if its block had run where it is awaited: the
-//! bytes it wrote are written to the claimer's own streams, then it ends as
-//! the block ended, with its value, its failure, its exit or its stop.  A
-//! handle's result is claimed once: by an `await`, by a `race` (its winner and
-//! every loser), by a `cancel`, or by the handle's owner; a second `await` is
-//! a failure, a second `cancel` nothing.  Observations that return data,
-//! [`first_settled`] among them, write nothing and claim nothing.
+//! A result can be claimed at most once. A repeated `await` fails; a repeated
+//! `cancel` is a no-op. [`first_settled`] neither claims nor replays output.
 
 use super::group::stop_and_drain;
 use super::handle::{CompletedHandle, HandleInner, Sample};
@@ -16,9 +11,7 @@ use crate::io::{Retained, Streams};
 use crate::shell::runtime::{Owner, Settled, Shell, Value};
 use std::time::Duration;
 
-/// Replay what the worker wrote, in the awaiter's own sinks: stdout, then
-/// stderr, then a note for each stream its buffer cut.  A broken pipe is the
-/// stop it always is.
+/// Replay stdout, stderr, then truncation notices to the awaiter's sinks.
 fn replay(handle: &HandleInner, written: &Streams<Retained>, shell: &mut Shell) -> Settled<()> {
     shell.write_stdout(&written.stdout.bytes)?;
     shell.write_stderr(&written.stderr.bytes)?;
@@ -54,11 +47,8 @@ fn exact(handle: &HandleInner, settle: CompletedHandle, shell: &mut Shell) -> Se
     settle.end.into_settled()
 }
 
-/// One cancel-aware foreground wait, shared by `await`, `race`, a gather's
-/// join and `first-settled`: poll the shell first so a pending foreground
-/// cancel never claims a ready result, then sweep the handles in list order
-/// with `sample` until one is ready: the index of the first ready, or `None`
-/// once no handle remains running.
+/// Poll for foreground cancellation before each scan. Return the first ready
+/// sample in list order, or `None` when no candidate is running.
 pub(crate) fn first_ready<R>(
     handles: &[HandleInner],
     sample: impl Fn(&HandleInner) -> Sample<R>,
@@ -118,14 +108,12 @@ pub(crate) fn await_handle(handle: &HandleInner, verb: &str, shell: &mut Shell) 
     join(handle, shell)?.ok_or_else(|| already_claimed(verb).into())
 }
 
-/// Claim the first ready of `handles` and stop the rest, draining them within
-/// `grace`, then replay and conclude the winner as an `await` does: when it
-/// returns, nothing it was given still runs on (within the grace).  A handle
-/// claimed by another is skipped for the result; with every one claimed, it
-/// fails.
+/// Claim the first ready handle, stop the remaining unclaimed workers and wait
+/// up to `grace` for teardown. Replay and conclude the winner as `await` does.
+/// If all handles have been claimed, fail.
 pub(crate) fn race(handles: &[HandleInner], grace: Duration, shell: &mut Shell) -> Settled<Value> {
     let first = claim_first(handles, shell);
-    // Whatever ends the wait, nothing given to `race` runs on past it.
+    // Stop and drain even if the wait was cancelled.
     stop_and_drain(handles, grace);
     let (index, settle) = first?.ok_or_else(|| already_claimed("race"))?;
     exact(&handles[index], settle, shell)

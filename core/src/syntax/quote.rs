@@ -3,12 +3,8 @@
 //!
 //! Ral's single-quoted strings have no escapes, so a body containing `'`
 //! is written hash-bumped: `n` `#`s then `'`, closing only on `'` then
-//! `n` `#`s, with neither fence admitted inside the body. These are ral's
-//! rules, not POSIX's: `ral-quote` and the value printer quote through this
-//! module, while `posix-quote` keeps POSIX semantics so it round-trips with
-//! `posix-split`.  A body holding a character the lexer refuses even in
-//! quotes (a bidi control) has no raw spelling, so it is double-quoted with
-//! that character as a `\u{…}` escape.
+//! `n` `#`s, with neither fence admitted inside the body. Characters refused
+//! even in raw quotes (bidi controls) use `\u{…}` escapes in double quotes.
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -18,16 +14,9 @@ use crate::syntax::lexer::{Lexeme, Token, fence_level, is_bidi_control, is_ident
 
 /// True when `s` lexes as one bare word *and* reads back as the string `s`.
 ///
-/// Bareness is positional — `#` opens a comment only at token start, `:`
-/// splits only before whitespace or `]` — so it is settled by lexing
-/// rather than by a per-character scan like the lexer's `continues_bare_word`,
-/// which would call `#foo`, `...` and `foo:` bare.  `,` is the case
-/// lexing cannot settle: it stays inside a word at top level and
-/// punctuates inside `[…]`, so it always forces quoting.
-///
-/// The dual of [`WordLiteral::classify`]: a numeral-shaped string re-reads as
-/// its number, so it may go bare only where classification declines it.  The
-/// grammar is consulted in this direction alone, never the printer from it.
+/// Token boundaries are checked by lexing. A comma forces quoting because
+/// it is punctuation inside `[…]` even when it lexes within a word at the
+/// top level. [`WordLiteral::classify`] rules out words that denote values.
 pub fn is_bare_word(s: &str) -> bool {
     if s.is_empty() || s.contains(',') || WordLiteral::classify(s).is_some() {
         return false;
@@ -269,10 +258,7 @@ mod tests {
 
     // ── lexer round-trips ────────────────────────────────────────────
 
-    /// The whole corpus is load-bearing: `lex_round_trip` accepts only a
-    /// single quoted or `Plain`/`Path` token, so any input whose
-    /// emission is left bare (`$HOME`, `a!b`, `~foo`, …) lexes as some
-    /// other token kind and fails here.  Trim it and that cover is lost.
+    /// Each emission must lex as one string, plain word, or path token.
     #[test]
     fn lex_round_trips_for_assorted_inputs() {
         for input in [
@@ -343,10 +329,7 @@ mod tests {
         assert_eq!(quoted("a#'b", 0), "##'a#'b'##");
     }
 
-    /// The round trip the emission exists for, read at the grammar rather
-    /// than the lexer: whatever `quote_word` leaves bare must be a word the
-    /// numeral grammar declines, or the emitted source would name a value
-    /// instead of this text.
+    /// A word left bare must also survive literal classification as text.
     #[test]
     fn a_bare_emission_is_never_a_literal() {
         for input in [

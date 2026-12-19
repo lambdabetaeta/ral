@@ -1,11 +1,7 @@
 //! The audit collector: a flat trail of [`Observation`]s.
 //!
-//! `within`, `grant`, `guard`, `try`, and `audit` are collection boundaries,
-//! not observations themselves — none of them owns or wraps one; the real
-//! commands, writes, reads, and capability checks their bodies produce land
-//! flat in whichever trail is open.  A sandboxed subprocess or a stage
-//! thread only *transports* its trail back to the parent; nothing
-//! decides where an observation "belongs" beyond that flat merge.
+//! Body observations go directly into the active trail. Trails from sandboxed
+//! subprocesses and pipeline stage threads merge into the parent trail.
 
 mod fan_out;
 mod observation;
@@ -15,17 +11,15 @@ use crate::fact::{ErrorFact, Observation};
 pub use crate::protocol::CapturePolicy;
 use crate::source::CallSite;
 
-/// A claim on the trail returned by [`Audit::open`] and consumed by
-/// [`Audit::close`]. Not `Clone`, not `Copy`: exactly one close ends the
-/// scope it opened, and restores the capture policy it displaced.
+/// Token returned by [`Audit::open`] and consumed by [`Audit::close`] to
+/// restore the enclosing scope's capture policy.
 pub struct TrailScope {
     opened: bool,
     mark: usize,
     saved: CapturePolicy,
 }
 
-/// Audit collector — one per `Shell`, collecting exactly while `trail` is
-/// `Some`.
+/// A shell's audit collector, active when `trail` is `Some`.
 #[derive(Debug)]
 pub struct Audit {
     trail: Option<Vec<Observation>>,
@@ -92,10 +86,7 @@ impl Audit {
         matches!(self.capture, CapturePolicy::Bytes)
     }
 
-    /// The policy to inherit across a stage boundary, `Some` iff a scope is
-    /// collecting — a stage thread learns in one answer whether to open a
-    /// trail and which policy to install.  An instruction to the child, not
-    /// snapshot state.
+    /// The capture policy for a stage, `Some` iff a scope is collecting.
     pub(crate) fn active_policy(&self) -> Option<CapturePolicy> {
         self.active().then_some(self.capture)
     }
@@ -110,8 +101,7 @@ impl Audit {
         }
     }
 
-    /// Append an observation; no-op when inactive, so the emitter need
-    /// not ask.
+    /// Append an observation if a trail is open.
     pub fn push(&mut self, obs: Observation) {
         if let Some(trail) = self.trail.as_mut() {
             trail.push(obs);
@@ -186,10 +176,7 @@ pub fn epoch_us() -> i64 {
 /// The ok/err half of the body's ending, over the flat trail of observations
 /// its dynamic extent produced.  `Err` carries the record `try` hands its handler.
 ///
-/// This is not an observation itself — `audit` runs no command and owns no
-/// site of its own, only the outcome of what it forced into being recorded.
-/// Mirrored in the typechecker by `audit_record` in
-/// `core/src/typecheck/builtins.rs`.
+/// The typechecker declares this shape in `typecheck::builtins::audit_record`.
 pub fn report_value(outcome: Result<Value, ErrorFact>, trail: Vec<Observation>) -> Value {
     report_envelope(outcome_value(outcome), trail)
 }
@@ -228,8 +215,7 @@ mod tests {
         }
     }
 
-    /// An opener's close drains the trail to `None` — the next scope starts
-    /// from a clean slate rather than inheriting a stale `Some`.
+    /// Closing the outermost scope clears the trail.
     #[test]
     fn opener_close_drains_and_closes() {
         let mut audit = Audit::default();

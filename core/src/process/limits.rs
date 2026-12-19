@@ -1,7 +1,5 @@
-//! What a child spawned under an active grant may consume: no core dump, and a
-//! budget of live processes, a property of its launch that each platform's
-//! spawn applies before the child runs.  A budget that cannot be set is a
-//! refusal, never a warning: the child must not run without one.
+//! Apply session and grant resource limits before the child runs. A failed
+//! mandatory limit refuses the launch.
 
 #[cfg(target_os = "macos")]
 mod fork_brake;
@@ -51,14 +49,12 @@ impl ChildLimit {
     ];
 }
 
-/// How many live processes a grant-confined child may add: the fork-bomb cap.
-/// A Job Object limit on Windows; on macOS, headroom over the user's count at launch.
+/// Process budget for a grant-confined child: a Job limit on Windows and
+/// headroom above the user's process count on macOS.
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) const ACTIVE_PROCESS_CAP: u32 = 512;
 
-/// Advice for a grant-confined command that exited with `code`: on macOS,
-/// status 128 may be a fork the process limit refused. Other platforms
-/// impose no such limit at launch, and have nothing to say.
+/// On macOS, explain that status 128 may indicate a refused fork.
 #[cfg_attr(
     not(target_os = "macos"),
     allow(unused_variables, reason = "only macOS sets this limit at launch")
@@ -157,10 +153,9 @@ impl Launch {
         self.setup.session_limits = limits;
     }
 
-    /// Prepare mandatory limits: no core dumps and, on macOS, a fork brake.
-    /// Darwin compares the user's process count with the *forking* process's
-    /// own `RLIMIT_NPROC`, so this caps its descendants, not the parent's.
-    /// Measure the budget here; only setrlimit runs in the child.
+    /// Prepare mandatory limits: no core dumps and, on macOS, a process cap.
+    /// Darwin checks the forking process's `RLIMIT_NPROC` against the user's
+    /// process count. Measure that count before fork; set the limit in the child.
     ///
     /// # Errors
     /// macOS: the budget cannot be measured.

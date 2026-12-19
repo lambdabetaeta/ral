@@ -1,12 +1,8 @@
 //! A declared table is a closed keyset.
 //!
-//! A total table, every key present, is a closed record type (`Table::ty`): a
-//! value of it may be computed, and a written one is checked key by key. A
-//! partial table, every key optional and its absence meaningful to its form,
-//! has no type, and is written.
-//!
-//! The runtime decoders keep their own match over the values; the sync tests walk
-//! each table.
+//! A total table is a closed record type; its values may be computed, and
+//! literals are checked field by field. A partial table is a set of optional
+//! clauses whose keys must be written.
 
 mod grant;
 mod manifest;
@@ -22,7 +18,7 @@ use super::unify::{CompHead, CompId, TyId, Unifier};
 use crate::fact::{DecodeCause, GrantFailure, Vocabulary};
 use crate::ty::{Binders, CompTy, Grade, Head, Kind, Label, Row, TAG_PREFIX, Ty, closed_record};
 
-/// Which declared table.  An enum rather than a name, so a lookup cannot miss.
+/// Identifier of a declared table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
     Within,
@@ -37,7 +33,7 @@ pub enum Holds {
     At(TypeRule),
     /// The handler map.
     Handlers,
-    /// `within`'s catch-all handler, the one value inferred in context.
+    /// `within`'s catch-all handler, inferred in context.
     CatchAll,
     /// A nested table: a total one's type, or a partial one written as a
     /// record. A written record is checked key by key as its parent is.
@@ -48,9 +44,8 @@ pub enum Holds {
 
 /// The tags one closed variant row offers, as the words a clash with it uses.
 ///
-/// The row itself is minted from `row`, so what a clash names and what the
-/// checker admits are one list; the decoder words its refusals from the same
-/// vocabulary.
+/// `row` determines the admitted tags and the vocabulary shared by static
+/// and decoder diagnostics.
 pub struct Vocab {
     pub id: Vocabulary,
     /// The row's tags with their payloads, in the order a refusal lists them.
@@ -262,7 +257,7 @@ static WITHIN: Table = Table {
     total: false,
 };
 
-/// The rc file's twelve keys. `RcPlan::decode` applies their values.
+/// The rc file's table. `RcPlan::decode` applies its values.
 static RC: Table = Table {
     form: "rc",
     keys: &[
@@ -502,8 +497,7 @@ fn table_clash(
         .iter()
         .filter_map(|key| Some((key, u.record_field_at(declared, found, key.label)?)))
         .collect();
-    // One probe, worded inside it: a clash between two fields is the later
-    // one's, and its nested wording sees the earlier equations.
+    // Diagnose in the same probe so later fields see earlier constraints.
     u.probe(|u| {
         fields.into_iter().find_map(|(key, (d, f))| {
             let err = u.unify_ty(d, f).err()?;

@@ -1,44 +1,10 @@
-//! Paths: a name is never authority, one walk resolves it, and the judgment
-//! consumes the transcript.
+//! Lexical path resolution and handle-based filesystem traversal.
 //!
-//! Lexical, reading no disk:
-//! - `rules`: which platform's rules a question is asked under.
-//! - `lex`: the lexer, a head parsed once and what projects from it: a
-//!   relative spelling anchored on a cwd, the `.`/`..` fold, joins, a path's
-//!   names, a grant payload's eligibility, a command name.
-//! - `sigil` and `tilde`: a `~` or `xdg:` head, expanded at run time;
-//!   `basedir`, the XDG bases an `xdg:` head reads.
-//! - `device`: the discard sink, and the DOS names no file may take.
-//! - `forms`: the normal forms the grant pipeline trusts ([`CwdPath`],
-//!   [`LexicalPath`], [`GrantSpelling`]); `namespace`, whose machine a path
-//!   names ([`GuestPath`], [`EnginePath`]).
-//! - `resolver`: the lexical stages composed, the sole maker of a
-//!   [`LexicalPath`] ([`Resolver`]).
-//! - `show`: a path as ral shows it ([`shown`]); `complete`, the path half of
-//!   completing a word.
-//!
-//! Physical:
-//! - `handle`: the one resolver, a spelling walked from the root through
-//!   directory handles to its object ([`walk()`]), with the [`Trace`] of
-//!   every object opened, which the grant judges and the handle then acts on.
-//! - `which`: `PATH` search, each candidate walked; `git`, git-directory
-//!   discovery; `shebang`, an executable's `#!` line; `procfs`, a pinned
-//!   descriptor's `/proc` name.
-//! - `identity`: the containment and matching kernel over positions and
-//!   traces, and a command name's key; `canon`, the names one object answers
-//!   to; `render`, the names a kernel sandbox rule may mention.
-//! - `tree`: a directory tree enumerated, each entry judged as it goes.
-//! - `site`: the typed sites in this module that lift a ban.
-//!
-//! One path per item: an item used outside `path/` is `crate::path::Item`,
-//! re-exported here at the reach its users need from a private module.  The
-//! public modules are namespaces, whose items read only through their name
-//! and are re-exported nowhere: `tree` (`tree::Walk`), `git`
-//! (`git::Pointer`) and `complete` (`complete::TildeReading`).
-//!
-//! `handle` imports `Verdict` (`authority/policy/fs.rs`) and `InstallToken`
-//! (`sandbox.rs`): two inverted edges, each a token whose field only its own
-//! module can make, so neither constructor may be widened to straighten them.
+//! [`Resolver`] expands sigils and anchors paths without filesystem access.
+//! [`walk()`] resolves an anchored path through directory handles and records a
+//! [`Trace`]. Grants judge that trace; operations use the handles from the walk.
+//! `Verdict` and `InstallToken` must be minted by the policy and sandbox
+//! modules that own them.
 
 mod basedir;
 mod canon;

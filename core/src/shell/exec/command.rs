@@ -1,14 +1,4 @@
-//! Running an external command.
-//!
-//! 1. [`Command::from_name`] records what to look up.
-//! 2. [`Command::lookup`] finds the program and checks the grants.
-//! 3. [`Command::admit`] reports a refusal. Other lookup errors wait for step 4.
-//! 4. [`Command::prepare`] builds the launch ([`Prepared`]).
-//! 5. [`Prepared::start`] spawns the child ([`Started`]).
-//! 6. The caller collects the child, and [`ending`] reads its exit.
-//!
-//! [`Command::run`] takes an admitted command alone through steps 4–6. A
-//! pipeline stage and `detach` take those steps their own way.
+//! External command lookup, admission, and launch.
 
 use super::redirect::with_redirects;
 use crate::authority::guard::{Denial, check_exec, check_exec_name};
@@ -37,13 +27,12 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-// The `detach` builtin, and the detached spawn only it may perform.
 #[cfg(unix)]
 mod detach;
 #[cfg(unix)]
 pub(in crate::shell) use detach::detach;
 
-/// A command name, and how far it has got.
+/// An external command with its state at each launch phase.
 #[derive(Debug)]
 pub(crate) struct Command<S> {
     /// The name used in messages.
@@ -60,16 +49,16 @@ impl<S> Command<S> {
 
 // ── Lookup ──────────────────────────────────────────────────────────────
 
-/// What to look up. Taken at dispatch; nothing touches the disk yet.
+/// Lookup input captured at dispatch without filesystem access.
 #[derive(Debug)]
 pub(crate) enum Request {
     /// A tool built into ral.
     Tool(&'static str),
     /// A path, made absolute against the cwd.
     Path(PathBuf),
-    /// A `~` path, but there is no home directory.
+    /// A `~` path with no home directory.
     NoHome,
-    /// A bare name, searched for in PATH. PATH and cwd are copied now.
+    /// A bare name with PATH and cwd captured at dispatch.
     Search { path: Option<String>, cwd: CwdPath },
 }
 
@@ -101,15 +90,15 @@ pub(crate) enum PathExhaustion {
     NoAllowedDirectory,
 }
 
-/// No program runs under the name. Reported once the run has begun.
+/// A program lookup failure reported after the run begins.
 pub(crate) enum Missing {
     /// Nothing is there. On Windows, may suggest an extension, e.g. `.exe`.
     NotFound {
         suggested_extension: Option<&'static str>,
     },
-    /// A `~` path, but there is no home directory.
+    /// A `~` path with no home directory.
     NoHome,
-    /// Something is there, but it cannot run.
+    /// The path exists but is not runnable.
     NotRunnable(NotRunnable),
 }
 
@@ -131,8 +120,7 @@ impl From<Missing> for LookupFailure {
 }
 
 impl Missing {
-    /// What is there is no program at all: a directory, or a file that is
-    /// not executable.
+    /// A directory or non-executable file.
     pub(crate) fn names_no_program(&self) -> bool {
         matches!(
             self,
@@ -239,8 +227,8 @@ enum Origin {
 }
 
 impl Origin {
-    /// Where the program `shown` was found, at `arg0`: the path as typed, or
-    /// the one a search built from a bare name.
+    /// Report the written spelling for explicit paths and the found path
+    /// for PATH lookups.
     fn found(self, shown: &str, arg0: &Path) -> String {
         match self {
             Self::Path => shown.to_owned(),
@@ -291,10 +279,8 @@ fn lookup_path(file: PathBuf, shown: &str, grants: &GrantStack, baseline: &Basel
     lookup
 }
 
-/// Try one walked file as the program: first the grants, then whether it
-/// can run.
-/// The grants go first even if the walk failed, so a refused path never
-/// reveals whether anything is there.
+/// Check grants before using the walk result, so refusal does not reveal
+/// whether the path exists.
 fn try_file(
     file: Candidate,
     origin: Origin,
@@ -342,7 +328,7 @@ fn try_file(
         denial,
         exhaustion: None,
     })?;
-    // A handle can only be inspected once the grants have accepted it.
+    // Inspect executability after grant admission.
     if let policy::Program::File { arg0, located } = admitted.program()
         && !located.is_executable()
     {
@@ -355,9 +341,8 @@ fn try_file(
     Ok(admitted)
 }
 
-/// Pick the error for a failed PATH search: the first one that is not
-/// "absent". If every file was absent or simply not allowed, the refusal
-/// gets a hint that no allowed PATH directory has the program.
+/// Pick the first failure other than absence. If every candidate was absent
+/// or lacked an allowance, add a no-allowed-directory hint to the refusal.
 fn search_error(failures: Vec<LookupFailure>) -> LookupFailure {
     let nowhere = failures.iter().all(|failure| {
         failure.is_absent()
@@ -379,9 +364,8 @@ fn search_error(failures: Vec<LookupFailure>) -> LookupFailure {
 impl Command<Lookup> {
     /// Report a refusal at once.
     ///
-    /// A missing program is kept, and `prepare` reports it. By then the
-    /// command's audit record has started and its redirects are open. It
-    /// also beats bad arguments.
+    /// `prepare` reports missing programs after audit starts and any
+    /// redirects are installed, but before argument validation.
     pub(crate) fn admit(
         self,
         mooring: &Mooring,
@@ -416,8 +400,8 @@ impl Command<Lookup> {
 }
 
 /// `Ok` iff the bare command `name` would launch here: bundled or found on
-/// `PATH`, and admitted by the grants in force. The error is the one running
-/// it would raise.
+/// `PATH`, and admitted by the grants in force. Returns the error the run
+/// would raise.
 pub(crate) fn would_run(name: &str, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
     let command = Command::from_name(&CommandName::Bare(name.into()), &shell.dynamic_env)
         .lookup(&shell.dynamic_env.grants, shell.baseline())
@@ -428,15 +412,13 @@ pub(crate) fn would_run(name: &str, mooring: &Mooring, shell: &mut Shell) -> Set
 // ── Preparation ─────────────────────────────────────────────────────────
 
 impl Command<Result<Admitted, Error>> {
-    /// Change the kept lookup error, if there is one.
     pub(crate) fn map_lookup_error(mut self, map: impl FnOnce(Error) -> Error) -> Self {
         self.state = self.state.map_err(map);
         self
     }
 
-    /// Report the kept lookup error, then any bad argument. Otherwise set up
-    /// the sandbox, environment and limits. `ownership` says whether the
-    /// session keeps the child. Cancellation is checked later, at start.
+    /// Report lookup errors before bad arguments. `ownership` controls
+    /// whether the session keeps the child. Cancellation is checked at start.
     pub(crate) fn prepare(
         self,
         args: &[Value],
@@ -489,8 +471,7 @@ impl Command<Result<Admitted, Error>> {
     }
 }
 
-/// Turn the arguments into strings. Refuse values an external cannot take;
-/// the type checker does the same, but cannot always know the type.
+/// Validate and convert argv, including shapes not known to the type checker.
 fn check_argv<'a>(cmd: &str, args: &'a [Value]) -> Result<Vec<Cow<'a, str>>, Error> {
     args.iter()
         .enumerate()
@@ -511,7 +492,6 @@ fn check_argv<'a>(cmd: &str, args: &'a [Value]) -> Result<Vec<Cow<'a, str>>, Err
                 View::String(text) => Cow::Borrowed(text.as_ref()),
                 _ => Cow::Owned(arg.to_string()),
             };
-            // argv[0] is arg0, so the first argument is argument 1.
             nul_free(
                 OsStr::new(text.as_ref()),
                 PrepareStep::Argv,
@@ -637,15 +617,13 @@ impl From<Break> for StartFailure {
 
 impl StartFailure {
     pub(super) fn settle(self, scope: &Scope) -> Break {
-        // Launch already reaped its child. Never retain a numeric ID for a
-        // later kill; only the enclosing owner can still pin its own group.
+        // The launch reaped its child; only the enclosing owner can pin the group.
         self.drains.join_under(scope, || {});
         *self.reason
     }
 }
 
-/// The program a launch starts, named as lookup named it. It outlives the
-/// launch, which spawning consumes, to explain a failed start.
+/// Program details retained for diagnostics after the launch is consumed.
 struct Program {
     shown: String,
     origin: Origin,
@@ -655,8 +633,7 @@ struct Program {
 }
 
 impl Program {
-    /// Pass refusals and stops through. Explain the program's own `execve`
-    /// error under `confinement`.
+    /// Pass refusals and stops through; explain `execve` errors with confinement context.
     fn unstarted(&self, why: Unstarted, confinement: &Confinement) -> Break {
         match why {
             Unstarted::Refused(refusal) => refusal.into(),
@@ -717,8 +694,8 @@ impl Program {
 
 // ── Ending ──────────────────────────────────────────────────────────────
 
-/// Turn a child's exit into a result. Killed by our own cancellation means
-/// cancelled; any other failure gets sandbox-denial hints.
+/// Attribute a matching death to cancellation; attach sandbox-denial hints
+/// to other failures.
 pub(crate) fn ending(
     name: &str,
     outcome: WaitOutcome,
@@ -758,8 +735,8 @@ fn exit_error(
 // ── Running alone ───────────────────────────────────────────────────────
 
 impl Command<Result<Admitted, Error>> {
-    /// Run as the `Exec` rule's external: in a frame of its own at `span`,
-    /// recorded, under `redirects`, on the shell's streams, and waited for.
+    /// Run and collect an external under `redirects`, recording it in the
+    /// command frame at `span`.
     pub(crate) fn run(
         self,
         args: &[Value],
@@ -780,8 +757,8 @@ impl Command<Result<Admitted, Error>> {
 }
 
 impl Shell {
-    /// `^program args…`, for a host holding no syntax: no handlers, no
-    /// redirects, no span.
+    /// Run `^program args…` from the host without handlers, redirects, or a
+    /// source span.
     ///
     /// # Errors
     /// Admission, argument, launch, child failure or cancellation.

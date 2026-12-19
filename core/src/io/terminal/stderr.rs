@@ -1,7 +1,4 @@
 //! The shell's own stderr lines and the print macros behind them.
-//!
-//! This sits below the renderer: nothing here reaches `diagnostic`, so any
-//! layer may print.
 
 use super::stderr_color;
 use crate::io::ansi::{BOLD_RED, BOLD_YELLOW, RESET};
@@ -24,9 +21,7 @@ pub fn shell_warning(msg: &str) {
     }
 }
 
-// `println!` and `eprintln!` panic when the write fails, and once the terminal
-// hangs up every write does, with EIO.  The shell's own output goes through
-// these instead, which drop the failed write: there is no one left to tell.
+// A terminal hangup can make writes fail with EIO. These macros discard it.
 
 /// `println!`, dropping a failed write.
 #[macro_export]
@@ -54,9 +49,6 @@ macro_rules! errln {
         let _ = ::std::writeln!(::std::io::stderr(), $($arg)*);
     }};
 }
-
-// Call sites of `dbg_trace!` are permanent instrumentation, not stray print
-// statements; leave them in.
 
 /// Emit a `[[DEBUG] tag]` line to stderr; nothing at all in release builds.
 #[cfg(debug_assertions)]

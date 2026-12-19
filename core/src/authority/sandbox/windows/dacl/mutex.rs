@@ -1,11 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 //
-// A port of `filesystem_dacl.rs` from Microsoft's mxc at 0e7c3dd — the
-// `DaclManager` apply/restore engine — respelled for ral's error types and
-// `windows-sys` bindings, then rekeyed onto path-derived capability SIDs, so
-// crash recovery only reclaims profiles. Ported units keep upstream's names
-// so each diffs against the one it was taken from.
+// Ported from `filesystem_dacl.rs` in Microsoft's mxc at 0e7c3dd.
 
 use super::DaclError;
 use crate::fact::{DaclOperation, DaclWin32Cause};
@@ -26,19 +22,10 @@ fn fnv1a64(s: &[u8]) -> u64 {
     h
 }
 
-/// The mutex serialising work on `path`, keyed by
-/// [`windows_collision_key`](crate::path::windows_collision_key):
-/// folded, beyond ASCII and at least as far as NTFS folds a name, where the
-/// [stamp witness](super::stamp::Stamp) and the
-/// [capability name](super::fs_capability_name) of the same object are not.
-///
-/// Each errs in its own safe direction.  A lock that merges two objects
-/// costs only a wait, and one that splits an object lets two writers race;
-/// a witness that merges two objects fails open, one standing for the
-/// other's stamp.  And not every locked path is canonical: the stamp store
-/// is locked by the path its sessions spell from the environment, which two
-/// sessions may spell in different case or separators, and its
-/// read-merge-write must serialise all the same.
+/// [`windows_collision_key`](crate::path::windows_collision_key) must merge
+/// aliases, including case and separator variants of the stamp store path,
+/// to serialize writers. Stamp witnesses and capability names use unfolded
+/// keys so a stamp cannot stand for a distinct object.
 fn mutex_name_for(path: &Path) -> String {
     let key = crate::path::windows_collision_key(path.as_os_str());
     let h = fnv1a64(&key);
@@ -51,9 +38,7 @@ pub(super) struct PathMutexGuard(
     std::marker::PhantomData<std::sync::MutexGuard<'static, ()>>,
 );
 
-/// Two ral sessions stamping the same path should serialize in seconds at
-/// worst; the cap exists so a wedged peer surfaces an error instead of
-/// hanging us.
+/// Bound the wait for a wedged session.
 const PATH_MUTEX_WAIT_MS: u32 = 30_000;
 
 impl PathMutexGuard {

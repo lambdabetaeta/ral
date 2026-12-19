@@ -1,9 +1,9 @@
 //! Worker listing records: a worker's owner, lifecycle state, and table row.
 
-use crate::data::datum::Datum as _;
+use crate::data::datum::{Datum as _, UnsignedInt, record_map, tag};
 use crate::data::{FOValue, Finite};
 use crate::fact::{Done, WorkerId};
-use crate::ty::{Ty, Typed, closed_record};
+use crate::ty::{Ty, Typed, closed_record, closed_variant};
 use crate::{memoized_ty, record, variant};
 
 /// Who settles a worker: the session, the worker it was born inside, or the
@@ -15,14 +15,13 @@ pub enum Owner {
     Gather,
 }
 
-variant!(typed Owner {
+variant!(Owner {
     Session: "session",
     Worker(WorkerId): "worker",
     Gather: "gather",
 });
 
-/// Where a listed worker is in its lifecycle: a consumed worker has left the
-/// registry, so no row names one.
+/// Lifecycle states retained in the worker registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkerState {
     Running,
@@ -56,8 +55,7 @@ pub struct WorkerRow {
     pub elapsed: Finite,
     /// Unix seconds.
     pub settled: Option<i64>,
-    /// Ral calls until a settled row's retention expires; `None` while it
-    /// runs, or with no retention armed.  A host figure: the probe's only.
+    /// Probe-only: RAL calls until expiry, if settled with retention armed.
     pub retention_left: Option<u64>,
 }
 
@@ -72,29 +70,43 @@ record!(WorkerRow {
     retention_left: "retention-left",
 });
 
-/// The ral record [`WorkerRow::ral_record`] builds, not the probe's encoding.
-impl Typed for WorkerRow {
-    fn ty() -> Ty {
+impl WorkerRow {
+    /// The type of [`Self::ral_record`], not the probe's encoding.
+    pub(crate) fn ral_ty() -> Ty {
         memoized_ty!(closed_record(&[
-            ("id", u64::ty()),
+            ("id", UnsignedInt::<u64>::ty()),
             ("title", String::ty()),
-            ("owner", Owner::ty()),
+            (
+                "owner",
+                closed_variant(&[
+                    ("session", Ty::unit()),
+                    ("worker", UnsignedInt::<u64>::ty()),
+                    ("gather", Ty::unit()),
+                ]),
+            ),
             ("state", WorkerState::ty()),
             ("started", i64::ty()),
             ("elapsed", Finite::ty()),
             ("settled", Option::<i64>::ty()),
         ]))
     }
-}
 
-impl WorkerRow {
-    /// The row as ral reads it: every field but the host's `retention_left`.
-    pub fn ral_record(&self) -> FOValue {
-        let FOValue::Map { mut entries } = self.clone().encode() else {
-            unreachable!("a record encodes as a map");
+    /// The written `workers` row, with `Int` IDs and no retention field.
+    pub fn ral_record(self) -> FOValue {
+        let owner = match self.owner {
+            Owner::Session => tag("session", None),
+            Owner::Worker(id) => tag("worker", Some(UnsignedInt(id.0).encode())),
+            Owner::Gather => tag("gather", None),
         };
-        entries.retain(|(k, _)| k != "retention-left");
-        FOValue::Map { entries }
+        record_map(vec![
+            ("id".into(), UnsignedInt(self.id).encode()),
+            ("title".into(), self.title.encode()),
+            ("owner".into(), owner),
+            ("state".into(), self.state.encode()),
+            ("started".into(), self.started.encode()),
+            ("elapsed".into(), self.elapsed.encode()),
+            ("settled".into(), self.settled.encode()),
+        ])
     }
 }
 
@@ -103,21 +115,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ral_record_drops_retention_left() {
+    fn ral_record_uses_int_ids_and_omits_retention() {
         let row = WorkerRow {
-            id: 1,
+            id: u64::MAX,
             title: "job".into(),
-            owner: Owner::Session,
+            owner: Owner::Worker(WorkerId(2)),
             state: WorkerState::Ready(Done::Ok(())),
             started: 100,
             elapsed: Finite::new(0.5).expect("finite elapsed"),
             settled: Some(101),
             retention_left: Some(2),
         };
-        let FOValue::Map { entries } = row.ral_record() else {
-            panic!("worker row encodes as a map");
-        };
-        assert_eq!(entries.len(), 7);
-        assert!(entries.iter().all(|(k, _)| k != "retention-left"));
+        let record = row.ral_record();
+        assert_eq!(record.field("id"), Some(&i64::MAX.encode()));
+        assert_eq!(
+            record.field("owner"),
+            Some(&tag("worker", Some(2_i64.encode())))
+        );
+        assert!(record.field("retention-left").is_none());
     }
 }

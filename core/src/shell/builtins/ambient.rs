@@ -1,4 +1,4 @@
-//! The ambient reads — the dynamic `DynamicEnv` and the machine — as nullary natives.
+//! Nullary builtins that read the shell's dynamic environment or evaluator state.
 
 use crate::fact::{AmbientSetting, Reason, StateFailure};
 use crate::shell::runtime::{Error, Mooring, Settled, Shell, Value};

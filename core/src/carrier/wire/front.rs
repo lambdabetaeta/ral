@@ -26,26 +26,17 @@ use crate::protocol::{
 use crate::shell::runtime::DeferredSink;
 use crate::sync::{CondvarExt as _, LockExt};
 
-/// The out-of-process transport: the engine runs across a duplex stream, frames
-/// crossing on a `WireChannel` as length-prefixed JSON.
-///
-/// [`WireTransport::adopt`] drives an *existing* stream, in production the
-/// virtual socket into a guest VM, whose failure mode is silence rather than
-/// EOF, and so runs a ticker.
-///
-/// The reader forwards events and counts any frame as a heartbeat response.
+/// Length-prefixed JSON transport over a duplex stream, including VM sockets
+/// that can fall silent without EOF. The reader treats any frame as a
+/// heartbeat response.
 pub struct WireTransport {
     endpoint: ClientEndpoint,
-    /// Owned here alone; see [`Line`].
     line: Arc<Line>,
-    /// Never joined: the thread exits when the channel closes. `Mutex` only
-    /// for `Sync`.
+    /// The reader exits when the channel closes; dropping the handle detaches it.
     _reader: Mutex<Option<std::thread::JoinHandle<()>>>,
-    /// `Ping`s sent with no frame back since — what the ticker counts silence
-    /// in. Any frame read resets it; see [`Liveness::probes`].
+    /// `Ping`s sent since the last received frame. See [`Liveness::probes`].
     unanswered: Arc<AtomicU32>,
-    /// The heartbeat still owed, parked by [`WireTransport::adopt`] and taken
-    /// by the first [`WireTransport::attach`].
+    /// Heartbeat settings consumed by the first [`WireTransport::attach`].
     pending_heartbeat: Mutex<Option<Liveness>>,
     session: Arc<(Mutex<SessionState>, Condvar)>,
     /// How long [`WireTransport::await_attached`] waits for the verdict before
@@ -93,7 +84,6 @@ fn spawn_wire_reader(
             match reader_ch.read_frame() {
                 Ok(Some(frame)) => {
                     unanswered.store(0, Ordering::Relaxed);
-                    // A `Pong`'s whole job is the reset above.
                     match frame {
                         Frame::Event { id, event } => {
                             if event_tx.send((id, event)).is_err() {
@@ -179,8 +169,7 @@ fn spawn_heartbeat(line: Weak<Line>, unanswered: Arc<AtomicU32>, liveness: Liven
             if line.disconnected.cause().is_some() {
                 break;
             }
-            // Only probes this thread actually sent can condemn the peer, so a
-            // host that was asleep — sending none — wakes accusing nobody.
+            // Count sent probes so suspending the host does not advance the deadline.
             if unanswered.load(Ordering::Relaxed) >= patience {
                 line.disconnect(Disconnect::Silent(liveness.deadline));
                 break;
@@ -201,20 +190,15 @@ fn spawn_heartbeat(line: Weak<Line>, unanswered: Arc<AtomicU32>, liveness: Liven
 impl WireTransport {
     /// Drive the protocol over an existing duplex `stream`.
     ///
-    /// `stream` is the virtual-socket connection to the engine in the guest —
-    /// an `AF_VSOCK` descriptor under Virtualization.framework, an `AF_UNIX`
-    /// socket under `OpenVMM` — adopted through [`WireStream`],
-    /// whose docs say why std's stream types can carry either. Such a stream
-    /// can fall silent without ever tearing, so the first
-    /// [`WireTransport::attach`] spawns a heartbeat ticker under `liveness`.
+    /// [`WireStream`] accepts guest VM connections, including Virtualization.framework
+    /// `AF_VSOCK` and `OpenVMM` `AF_UNIX`. The first [`WireTransport::attach`]
+    /// starts the heartbeat using `liveness`.
     ///
     /// # Errors
     /// Returns `Err` if the stream cannot be duplicated into separate read
     /// and write handles.
     pub fn adopt(stream: impl Into<WireStream>, liveness: Liveness) -> io::Result<Self> {
         let reader_ch = WireChannel::from_stream(stream);
-        // A duplicate fd, so the reader can park in `read_frame` while the
-        // ticker and the front-end write on the same socket.
         let writer = reader_ch.try_clone()?;
         let deadline = writer.set_write_deadline(liveness.deadline);
         // Shutdown must not wait for a blocked writer.
@@ -231,8 +215,7 @@ impl WireTransport {
         });
         let control = ControlSender::new(ControlRoute::Wire(Arc::downgrade(&line)));
         let endpoint = ClientEndpoint::new(control, EventReceiver::new(event_rx), disconnected);
-        // Darwin refuses options on a socket whose peer is already gone:
-        // the death Linux learns at the first read, learnt here.
+        // Darwin can report a disconnected peer when setting the socket option.
         if let Err(e) = deadline {
             line.disconnect(Disconnect::Closed(ConnectionClosed::Io {
                 operation: ConnectionOperation::SetWriteDeadline,
@@ -259,11 +242,9 @@ impl WireTransport {
         })
     }
 
-    /// Write `attach`, the only legal first frame, and only then start the
-    /// heartbeat: no `Ping` may precede the handshake. The verdict is
-    /// [`Self::await_attached`]'s.
+    /// Write the required first frame, `Attach`, before starting the heartbeat.
+    /// Call [`Self::await_attached`] for the verdict.
     pub fn attach(&self, attach: Attach) {
-        // No session yet to refuse into: the refusal is the attach's verdict.
         if let Err(WriteError::Unencodable(e)) = self.write(Frame::Attach(attach)) {
             self.disconnect(Disconnect::Refused(WireError::of(&Error::new(
                 Reason::Protocol(Box::new(ProtocolFailure::Unencodable {
@@ -275,9 +256,6 @@ impl WireTransport {
         }
         let pending = self.pending_heartbeat.lock_ignore_poison().take();
         if let Some(liveness) = pending {
-            // Silence is counted from here, not from `adopt`: a front-end that
-            // adopted long before attaching must not find its booting engine
-            // already declared `Silent` on the heartbeat's first tick.
             self.unanswered.store(0, Ordering::Relaxed);
             spawn_heartbeat(
                 Arc::downgrade(&self.line),
@@ -287,12 +265,8 @@ impl WireTransport {
         }
     }
 
-    /// Block until the engine answers the `Attach` this transport wrote, so a
-    /// refusal is learnt at construction, not at the first dispatch.
-    ///
-    /// Patience is spent in waits this thread observed, never in elapsed
-    /// clock: a suspended host resumes mid-wait having watched one tick, not
-    /// the thousands its clock ran through. Same law as [`Liveness::probes`].
+    /// Wait for the engine to answer `Attach`. Count completed timeout ticks
+    /// so time spent suspended does not exhaust the wait budget.
     ///
     /// # Errors
     /// A refused `Attach`, a closed connection, or
@@ -452,8 +426,7 @@ impl Transport for WireTransport {
         self.line.disconnect(cause)
     }
 
-    /// An answer the fuse refuses is replaced by its refusal, so the parked
-    /// engine is not left waiting.
+    /// Send a protocol error in place of an unencodable answer to unblock the enquiry.
     fn answer(&self, eid: EnquiryId, answer: Result<FOValue, Error>) {
         let answer = answer.map_err(|e| WireError::of(&e));
         if let Err(WriteError::Unencodable(e)) = self.write(Frame::Answer { id: eid, answer }) {

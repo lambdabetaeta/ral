@@ -1,16 +1,13 @@
-//! The macOS fork brake: the `RLIMIT_NPROC` a confined child is launched with.
-//!
-//! The limit is an absolute count of the user's processes, so the budget is
-//! measured at launch: the user's own session growing past it makes the
-//! confined command's forks fail first, never the desktop's.
+//! macOS `RLIMIT_NPROC` counts all processes for the user's real UID.
+//! Set the child's limit to the launch-time count plus its budget, capped
+//! at the inherited hard limit and the kernel's per-user maximum.
 
 use crate::fact::{BudgetCountFailure, BudgetProbeOperation, OsFailure};
 use std::io;
 
 use super::ACTIVE_PROCESS_CAP;
 
-/// `PROC_RUID_ONLY` from `<libproc.h>`, which the `libc` crate does not export:
-/// the kernel counts processes per real UID.
+/// `PROC_RUID_ONLY` from `<libproc.h>` selects processes by real UID.
 const PROC_RUID_ONLY: u32 = 5;
 
 /// The child's `RLIMIT_NPROC`: the user's live processes now, plus the budget.
@@ -48,9 +45,8 @@ fn per_user_ceiling() -> Result<libc::rlim_t, BudgetCountFailure> {
     libc::rlim_t::try_from(ceiling).map_err(|_| BudgetCountFailure::InvalidCeiling(ceiling))
 }
 
-/// The user's live processes, read from the filled list: a null buffer answers
-/// with a system-wide estimate that runs well above the user's own count.
-/// `capacity` is the most the kernel lets one user hold.
+/// Count the user's live processes from the filled list. A null buffer gives
+/// a system-wide estimate. `capacity` is the per-user kernel maximum.
 fn live_processes(capacity: libc::rlim_t) -> Result<libc::rlim_t, BudgetCountFailure> {
     let capacity_usize = usize::try_from(capacity)
         .map_err(|_| BudgetCountFailure::CapacityUnaddressable(capacity.into()))?;

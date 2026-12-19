@@ -1,7 +1,5 @@
-//! The descriptors a confined launch hands its re-exec, each at the number it
-//! already holds: the [`FdSlot`]s, the [`FdPlan`] that lifts and lends them,
-//! the [`parcel`] that carries bytes no other process can write, and the
-//! re-exec's sweep of everything else it inherited.
+//! Descriptor transfer for a confined re-exec. Lent descriptors keep their
+//! slot numbers; the warrant parcel is immutable at receipt.
 
 use crate::Role;
 #[cfg(target_os = "linux")]
@@ -23,9 +21,8 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
-/// The number a handed-down descriptor holds, the same in parent and child:
-/// from [`Self::FIRST`] up, away from stdio. Only a
-/// [`FdPlan`] makes one, or a child parsing what its parent wrote.
+/// A transferred descriptor number, shared by parent and child and at least
+/// [`Self::FIRST`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::authority::sandbox) struct FdSlot(c_int);
 
@@ -167,11 +164,8 @@ const SEALS: rustix::fs::SealFlags = rustix::fs::SealFlags::SHRINK
     .union(rustix::fs::SealFlags::WRITE)
     .union(rustix::fs::SealFlags::SEAL);
 
-/// `bytes` behind a descriptor no other process can write.  Linux: a sealed
-/// memfd, since a same-uid process may reopen any descriptor of ours through
-/// `/proc` — sealed, the copy it gets is as read-only as ours.  Reopenable
-/// until sealed, so the bytes are read back and checked once nothing can
-/// change them; the memfd is left at offset 0, where bwrap reads.
+/// Seal the Linux memfd against writes through reopened descriptors, then
+/// verify its contents. Leave it at offset zero for bwrap.
 #[cfg(target_os = "linux")]
 pub(in crate::authority::sandbox) fn parcel(
     name: &str,
@@ -273,11 +267,9 @@ pub(super) fn unwritable(fd: &OwnedFd) -> Result<(), WarrantFailure> {
     }
 }
 
-/// What a confined launch hands its child: copies lifted to free numbers
-/// from [`FdSlot::FIRST`] up, each crossing at the number it holds here.
-/// Lending displaces nothing. Stream capture fills reserved slots only, so
-/// no descriptor the child still needs — `std`'s exec-error pipe, a later
-/// hook's — can be displaced.
+/// Lift lent descriptors into free slots at or above [`FdSlot::FIRST`].
+/// Stream capture replaces only slots reserved before spawn, preserving
+/// descriptors opened by `std` or other hooks.
 #[derive(Default)]
 pub(in crate::authority::sandbox) struct FdPlan {
     lent: Vec<(OwnedFd, ParcelRole)>,
@@ -345,9 +337,8 @@ impl FdPlan {
             null.as_fd(),
             ParcelRole::PayloadStream(StandardStream::Stderr),
         )?;
-        // Unlike a pipe, this remains writable after a detached launch's
-        // parent is gone. It carries only wrapper startup diagnostics;
-        // the bounded read in file_said does not bound the file's storage.
+        // Wrapper diagnostics must stay writable after the parent exits.
+        // `file_said` bounds reads, not file growth.
         let diagnostics = std::fs::File::from(
             rustix::fs::memfd_create("ral-envelope-stderr", rustix::fs::MemfdFlags::CLOEXEC)
                 .map_err(|e| {
@@ -375,7 +366,7 @@ impl FdPlan {
         ))
     }
 
-    /// Hand `cmd`'s child every slot, through one `pre_exec`.
+    /// Install the slot transfer on `cmd`'s `pre_exec` hook.
     pub(in crate::authority::sandbox) fn install(
         self,
         cmd: &mut Command,
@@ -607,8 +598,7 @@ mod tests {
         }
     }
 
-    /// One descriptor cannot be both the warrant and the report: each is
-    /// taken as an owner of its slot, so both would close it.
+    /// Reject a shared warrant/report slot before either takes ownership.
     #[test]
     fn a_warrant_and_a_report_cannot_share_a_slot() {
         let args = |a: &[&str]| a.iter().map(OsString::from).collect::<Vec<_>>();

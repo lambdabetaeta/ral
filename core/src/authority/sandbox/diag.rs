@@ -271,9 +271,7 @@ fn collect_output(cmd: &mut std::process::Command) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// The hint for a sandboxed command that failed with `exit_code`, or `None`
-/// when there is nothing to say: the denials in the window since `since`
-/// whose pid is in `pids`, the start's claim.
+/// Attribute denials since `since` to the launch's `pids`.
 #[cfg(unix)]
 pub(crate) fn denial_hint(
     pids: &HashSet<u32>,
@@ -365,8 +363,7 @@ fn plausible_access_denied_exit(code: i32) -> bool {
     code == ERROR_ACCESS_DENIED || code == STATUS_ACCESS_DENIED
 }
 
-/// With no denial log and no per-PID attribution, the exit code alone decides,
-/// and the hint is fixed text: there is no path here to name.
+/// Windows denial hints use the exit code; it carries no path.
 #[cfg(windows)]
 pub(crate) fn denial_hint(
     _pids: &HashSet<u32>,
@@ -450,9 +447,7 @@ fn remedies(denials: &[Record]) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    // A service the profile can explain leads, because it is the one class the
-    // reader cannot act on: left below a grantable path, it reads as an aside
-    // while the path it cannot help gets granted in vain.
+    // Report fixed service denials before denials a grant can address.
     let explained = services
         .iter()
         .any(|service| platform::service_reason(service).is_some());
@@ -634,9 +629,7 @@ fn unix_socket_remedy(sockets: &[&Inert]) -> String {
     out
 }
 
-/// The record names nothing to act on, so the hint says so rather than
-/// guessing at an fs grant — unless a typed deny-set (Linux) has its own words
-/// for the syscall.
+/// A typed syscall denial can explain a refusal without a path.
 #[cfg(unix)]
 fn opaque_remedy(op: Option<&platform::Operation>) -> String {
     if let Some(described) = op.and_then(platform::describe_denial) {
@@ -795,7 +788,7 @@ mod tests {
         deny: &[&std::path::Path],
         exec: super::super::ExecProjection,
     ) -> super::super::SandboxProjection {
-        use crate::authority::policy::{FsAllow, FsDeny, GrantPath};
+        use crate::authority::policy::{FsAllow, GrantPath};
         use crate::authority::sandbox::{FsLists, FsProjection, SandboxProjection};
         use crate::path::{Excluded, GrantSpelling, Trace};
         let spelling =
@@ -805,7 +798,7 @@ mod tests {
         SandboxProjection {
             fs: FsProjection::Restricted(FsLists {
                 read: read.map(|p| FsAllow::Prefix(p.unwrap())).collect(),
-                deny: deny.map(|p| FsDeny(p.unwrap())).collect(),
+                deny: deny.map(Result::unwrap).collect(),
                 ..FsLists::default()
             }),
             exec,

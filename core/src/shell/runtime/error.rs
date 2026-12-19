@@ -145,7 +145,7 @@ impl Break {
 }
 
 impl<V> Ending<V, Error, Stop> {
-    /// The one rendering: values, exits and reader-gone stops are silent.
+    /// Values, exits and reader-gone stops render silently.
     pub fn render(
         &self,
         db: &SourceDb,
@@ -175,8 +175,7 @@ impl<V> Ending<V, Error, Stop> {
     }
 }
 
-/// Resolve a boundary witness against `at` and `db`: same live file becomes
-/// its line number, never comparing script names (every REPL line is `<stdin>`).
+/// Render the witness as a line number if it shares the live `FileId` at `at`.
 fn resolve_witness(
     at: Option<&Place>,
     witness: Option<&Place>,

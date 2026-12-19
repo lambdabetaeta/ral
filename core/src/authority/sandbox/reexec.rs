@@ -1,20 +1,7 @@
-//! Binary pinning for the per-command OS sandbox.
-//!
-//! `authority::sandbox::pin` pins every executable the sandbox will later exec on
-//! the session's behalf — ral itself everywhere, and on Linux the bwrap
-//! envelope — so a launch runs the file we booted with and not whatever a
-//! mid-session `cargo install`, a PATH override, or a confined child's write
-//! left at the name.  Linux pins by fd and execs `/proc/self/fd/<N>`, the
-//! confined trampoline included: bwrap is lent ral's pin and execs it by its
-//! slot, its fresh `/proc` resolving that as any other.  macOS cannot —
-//! `execve` is refused on a devfs entry, which carries no X bit — so it execs
-//! the trampoline by name and walks that name again for its identity before
-//! each such spawn, catching the inode flip an atomic-rename swap leaves
-//! behind; Windows, confining at the parent's spawn, has no self re-exec to
-//! guard.
-//!
-//! `Pinned::command` hands every exec it builds the on-disk path as
-//! `argv[0]`; bwrap execs the trampoline as `/proc/self/fd/<slot>`.
+//! Boot pins select sandbox executables independently of the session's PATH.
+//! Linux execs bwrap and the trampoline via `/proc/self/fd`. macOS execs the
+//! trampoline by path after a pre-spawn identity check: devfs entries lack
+//! execute permission. Windows applies confinement in the parent's spawn.
 
 use crate::Role;
 use crate::fact::PinCause;
@@ -28,21 +15,16 @@ use crate::site::{Silent, site};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-// ── Pinned ───────────────────────────────────────────────────────────────
-
-/// An executable pinned at boot, before any shell exists: the one shape a
-/// `Command` the sandbox execs is ever built from, so nothing a session does
-/// to its environment can choose the file.
+/// An executable selected before shell boot.
 pub(super) struct Pinned {
     arg0: PathBuf,
-    /// What `arg0` reached when it was pinned: the one hold on the binary.
+    /// The object reached by `arg0` at pin time.
     trace: Trace,
     /// The identity of that leaf, independent of its current name.
     #[cfg(unix)]
     id: ObjectId,
-    /// Never dropped, so `/proc/self/fd/<N>` keeps naming the boot inode.
-    /// Close-on-exec, so no child inherits it: `execve` opens the target
-    /// before closing the fd, which suffices for an ELF, never a `#!` script.
+    /// Keep the boot inode open with `CLOEXEC`. `execve` opens it before
+    /// closing the fd; a shebang interpreter cannot reopen it afterwards.
     #[cfg(target_os = "linux")]
     fd: std::os::fd::OwnedFd,
 }
@@ -52,7 +34,6 @@ impl Pinned {
     /// `None` on any failure, which every caller reads as "unpinned".
     pub(super) fn open(arg0: PathBuf) -> Option<Self> {
         let trace = reach(&arg0).ok()?.trace().clone();
-        // An absent name pins nothing.
         #[cfg(unix)]
         let id = trace.leaf_id()?;
         #[cfg(not(unix))]
@@ -84,9 +65,8 @@ impl Pinned {
         &self.arg0
     }
 
-    /// Exec the pinned file under its on-disk name, run through
-    /// `/proc/self/fd/<N>` on Linux.  The program is an absolute path, so the
-    /// child's `PATH` — the shell's override included — is never consulted.
+    /// Build a command with the on-disk `argv[0]` and an absolute executable
+    /// path (`/proc/self/fd/<N>` on Linux), independent of `PATH`.
     #[cfg(unix)]
     pub(super) fn command(&self) -> std::process::Command {
         use std::os::unix::process::CommandExt;
@@ -106,14 +86,11 @@ impl Pinned {
         crate::path::proc_fd_path(self.fd.as_raw_fd())
     }
 
-    /// Where the pinned inode lives *now*, after any rename since boot, so a
-    /// mount meant for the file we exec lands on that file and not on
-    /// whatever has since taken its name; `None` once it has no name.
+    /// The pinned inode's current name for a bind mount, or `None` if unlinked.
     #[cfg(target_os = "linux")]
     pub(super) fn names(&self) -> std::io::Result<Option<PathBuf>> {
         let name = site!(Silent::PinLocate, std::fs::read_link(self.proc_path()))?;
-        // Counted after the read, so an unlink in between reads as none,
-        // never as ` (deleted)`.
+        // Check the link count after readlink to handle a concurrent unlink.
         Ok((rustix::fs::fstat(self.fd())?.st_nlink > 0).then_some(name))
     }
 
@@ -130,9 +107,7 @@ impl Pinned {
         self.id
     }
 
-    /// Refuse to spawn a foreign build: macOS execs the trampoline by name,
-    /// so `authority::sandbox::launch` calls this before each, to catch an executable
-    /// swapped on disk since it was pinned.  Linux execs the pin itself.
+    /// Check the current identity before a macOS path-based exec.
     #[cfg(target_os = "macos")]
     pub(super) fn verify(&self) -> Result<(), PinFailure> {
         let failure = |cause| PinFailure {
@@ -158,8 +133,7 @@ fn reach(arg0: &Path) -> Result<Located, PinCause> {
 
 pub(super) static OWN: OnceLock<Pinned> = OnceLock::new();
 
-/// What ral's own binary reached when it was pinned at boot, the one hold on
-/// it; `None` while unpinned.
+/// The object reached by ral's own boot pin, if present.
 pub(crate) fn own_binary() -> Option<&'static Trace> {
     OWN.get().map(Pinned::trace)
 }
@@ -170,8 +144,7 @@ pub fn pinned_arg0() -> Option<&'static Path> {
     OWN.get().map(Pinned::arg0)
 }
 
-/// ral's own pin, which a sandboxed launch cannot go without: unpinned, ral
-/// cannot vouch that the copy it re-execs is itself.
+/// Require ral's boot pin for a sandboxed re-exec.
 #[cfg(unix)]
 pub(super) fn own() -> Result<&'static Pinned, PinFailure> {
     OWN.get().ok_or(PinFailure {
@@ -198,8 +171,8 @@ pub(crate) fn launch(role: Role) -> std::io::Result<crate::process::Launch> {
     Ok(crate::process::Launch::from_command(cmd))
 }
 
-/// [`launch`] on Windows, which has no sandbox-pinned self-path: it takes the
-/// live `current_exe` and would follow an on-disk swap between launch and exec.
+/// Windows helper re-exec uses the live `current_exe` path; its referent can
+/// change before exec.
 #[cfg(windows)]
 pub(crate) fn launch(role: Role) -> std::io::Result<crate::process::Launch> {
     let mut cmd = crate::process::Launch::new(std::env::current_exe()?);

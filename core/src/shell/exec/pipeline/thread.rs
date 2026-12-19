@@ -1,6 +1,4 @@
-//! A ral-written pipeline stage evaluated on its own OS thread, sharing the
-//! pipeline's process group with whatever externals it spawns.
-//! [`ThreadStage`] is the collector's handle onto the running thread.
+//! Shell code runs on a stage thread; its children join the pipeline's process group.
 
 use super::collect::{SettleOnDrop, Slot, StageObservation};
 use super::launch::PipelineLaunch;
@@ -20,8 +18,7 @@ pub(super) struct ThreadStage {
 }
 
 impl ThreadStage {
-    /// The collector's write on the stage's node; on Windows, one interrupt
-    /// of the I/O in flight.
+    /// Cancel the stage scope and interrupt pending synchronous I/O on Windows.
     pub(super) fn cancel(&self, cause: CancelCause) {
         self.home.cancel(cause);
         #[cfg(windows)]
@@ -37,8 +34,8 @@ impl ThreadStage {
         self.home.is_cancelled()
     }
 
-    /// `CancelSynchronousIo` cancels only the I/O pending when it lands, so a
-    /// request issued after it, or retried under a shield, needs the next.
+    /// `CancelSynchronousIo` affects pending I/O; new or retried requests
+    /// require another interrupt.
     #[cfg(windows)]
     pub(super) fn interrupt(&self) {
         if let Some(join) = &self.join {
@@ -53,8 +50,6 @@ impl ThreadStage {
         }
     }
 
-    /// A `ThreadStage` around no real thread, for `collect.rs`'s own
-    /// transition-table tests, and the scope it was built over.
     #[cfg(test)]
     pub(super) fn fake() -> (Self, Scope) {
         let node = SessionScope::default().child();
@@ -70,8 +65,7 @@ impl ThreadStage {
 }
 
 impl Drop for ThreadStage {
-    /// A stage never observed is cancelled and joined, not abandoned: a slice
-    /// at a time, sharing the strike `CollectState::drop` already made.
+    /// Join unobserved stages under the cancellation already sent by the collector.
     fn drop(&mut self) {
         if self.join.is_none() {
             return;
@@ -88,8 +82,7 @@ impl Drop for ThreadStage {
     }
 }
 
-/// Spawn one ral-written stage on its own thread, which writes an edge as a
-/// `Sink::Pipe` naming itself.
+/// Tag the pipe sink with the stage's scope ID for reader-gone attribution.
 pub(super) fn launch_thread_stage(
     stage: &Arc<Comp>,
     stdin: ByteIn,
@@ -132,7 +125,7 @@ pub(super) fn launch_thread_stage(
     let join = pipeline
         .shell
         .spawn_stage(mooring, io, membership, move |mooring, child| {
-            // Armed by the thread it guards: a spawn that fails posts nothing.
+            // Arm after spawn so a failed launch cannot report an unregistered stage.
             let settle = SettleOnDrop::new(slot);
             child.local.audit.install_active_policy(policy);
             let end = child
@@ -176,8 +169,6 @@ mod tests {
         comp.clone()
     }
 
-    /// An owning group whose channel nobody reads: these tests watch a single
-    /// stage's own reports, never the anchor's.
     fn prepared_group() -> PipelineGroup {
         PipelineGroup::prepare(std::sync::mpsc::channel().0, None)
             .expect("anchor spawns")
@@ -285,8 +276,7 @@ mod tests {
         let mut shell = crate::test_helper::core_shell();
         let env = shell.env.clone();
         let group = prepared_group();
-        // A self-recursive, argument-incrementing call with no base case:
-        // nothing but a cancel ends it.
+        // The call has no base case; cancellation ends it.
         let stage = compile_one("!{ let go = { |n| go $[$n + 1] }; go 0 }");
         let (reader, writer) = crate::process::cloexec_pipe().expect("route pipe");
         let mooring = Mooring::adrift();
@@ -331,8 +321,7 @@ mod tests {
         );
     }
 
-    /// A stage's base reads its node once more after its body: a cut that
-    /// lands after the body's last poll is the stage's ending, naming it.
+    /// A cut after the body's last poll still names the stage in its ending.
     #[test]
     fn a_stage_reads_its_node_once_more_after_its_body() {
         let mut shell = crate::test_helper::core_shell();
@@ -380,8 +369,8 @@ mod tests {
         );
     }
 
-    /// Exercise `PipeNode`'s Stage branch twice, not just `Source::offered`:
-    /// the stage mooring denies access, but cannot replace its owner's stdin.
+    /// Nested stage moorings preserve the owner's stdin even when they deny
+    /// terminal access.
     #[test]
     fn a_nested_pipeline_retains_its_owners_input_decision() {
         crate::test_helper::subprocess::isolated(

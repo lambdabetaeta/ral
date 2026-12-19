@@ -50,7 +50,6 @@ fn bundled_uutils_capture_completes_with_buffer_sink() {
     }
 }
 
-/// Capture the bytes emitted by bundled `wc -l` in a pipeline.
 #[cfg(unix)]
 #[cfg_attr(
     ctor_without_argv,

@@ -15,7 +15,7 @@ use crate::shell::runtime::{
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Which birth [`spawn_child`] is serving: the title and the byte wiring.
+/// Worker title and output mode.
 pub(crate) enum Birth {
     /// `spawn [TITLE] BODY`.
     Spawn { title: Option<String> },
@@ -25,9 +25,8 @@ pub(crate) enum Birth {
 
 /// Spawn a child concurrent block on a new OS thread and return its handle.
 ///
-/// Under a frame with a `worker_cap` the seat is reserved before any thread or
-/// entry exists and released only into the `register` below, so a sibling birth
-/// racing on another thread never sees a seat mid-fill as free.
+/// Capped births reserve capacity before registration or thread startup.
+/// Registration replaces the reservation with a worker entry.
 pub(crate) fn spawn_child<F>(
     mooring: &Mooring,
     shell: &mut Shell,
@@ -93,9 +92,8 @@ where
 
     let id = WorkerId::mint();
     let (handle, permit) = HandleInner::new(id, title.as_str(), node, buffers);
-    // A worker's row and enrolment exist before its thread does: a closed
-    // gather refuses the birth, and no `done` outruns its row. A birth is
-    // observed only once its thread has started.
+    // Enrol and register before starting the thread so `done` has a row.
+    // Report session worker births after successful starts.
     if let Some(group) = &group {
         group.enrol(handle.clone()).map_err(|EnrolClosed| {
             Error::new(Reason::State(Box::new(StateFailure::GatherClosed)))
@@ -154,10 +152,8 @@ where
     Ok(handle)
 }
 
-/// The worker's switch, applied to its base's ending: a cancel or a
-/// timeout raised anywhere inside the session becomes the handle's error,
-/// carrying the stop's cause and caret.  A stop the host owns (a root cause,
-/// an interrupt) passes as the stop it is.
+/// Convert a cancel or timeout owned below the session root into a handle
+/// error, preserving its provenance. Root-owned and unnamed stops propagate.
 pub(crate) fn convert_own_stop(end: End, root: &SessionScope) -> End {
     match end {
         End::Stopped(stop) if stop.owner.as_ref().is_some_and(|owner| *owner != root.id()) => {
@@ -174,11 +170,9 @@ pub(crate) fn convert_own_stop(end: End, root: &SessionScope) -> End {
     }
 }
 
-/// The exit rule a worker's base and a `gather` share: a body
-/// that returned joins each unclaimed child in birth order, then waits for
-/// every accepted child to reach a terminal state; a body that halted, or a
-/// child that failed under the join, stops and drains them all.  The `Err` is
-/// the body's, the child's, or the stop that cut the join.
+/// Close enrolment. On success, join unclaimed children in birth order and
+/// wait up to `grace` for the rest. On a body or join error, stop the group,
+/// wait up to `grace` for teardown, then propagate the error.
 pub(crate) fn exit_worker_group(
     owner: &WorkerGroupGuard,
     body: Settled<Value>,

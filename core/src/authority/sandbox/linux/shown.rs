@@ -1,7 +1,4 @@
-//! What the envelope shows, planned before anything is opened: the
-//! [`Shown`] view, its [`Bind`]s opened and lent as [`Binds`], and the
-//! [`Deny`] masks over them.  [`super::bwrap_argv`] renders the plan; the
-//! [`landlock`](super::landlock) ruleset is built against it.
+//! Bind and mask plan shared by bwrap and [Landlock](super::landlock).
 
 use super::super::reexec::Pinned;
 use super::super::warrant::{FdPlan, FdSlot};
@@ -23,11 +20,9 @@ use std::io;
 use std::os::fd::BorrowedFd;
 use std::path::Path;
 
-/// Where a bind goes in bwrap's order.  `Shown`: the projection's view,
-/// before the envelope's own `/proc` and `/dev`.  `Spine`: each pinned
-/// directory, writable onto its own name, which as a mountpoint no rename or
-/// removal moves; it shows every name beneath it at itself.  `Over`: over
-/// everything, the cgroup tree and the pinned binaries.
+/// Apply projection binds before `/proc` and `/dev`. `Spine` binds pin
+/// writable directories onto themselves against rename and removal. `Over`
+/// overlays the cgroup tree and pinned binaries.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) enum Layer {
     Shown,
@@ -121,10 +116,8 @@ pub(crate) struct Binds {
 }
 
 impl Binds {
-    /// Plan, open and lend: the one place a launch opens what it mounts, the
-    /// two pinned binaries aside, which are open already.  Each object is
-    /// opened once, and each bind lends its own copy, bwrap closing a
-    /// descriptor after the one mount it serves.
+    /// Reuse opened objects; lend each bind a separate descriptor because
+    /// bwrap closes it after mounting.
     pub(super) fn open(
         wrapper: &Wrapper<'_>,
         shown: Shown,
@@ -154,7 +147,6 @@ impl Binds {
         }
         let mut lent = Vec::new();
         for bind in planned {
-            // Absent: a name that shows nothing binds nothing.
             if let Some(Some(held)) = opened.get(&bind.position) {
                 let source = leaf_fd(held).map_err(|e| {
                     LaunchFailure::Projection(ProjectionFailure::CopyHandle {
@@ -212,8 +204,7 @@ impl Binds {
     }
 }
 
-/// What the envelope shows, planned before anything is opened, so that the
-/// Landlock ruleset is built against it.
+/// Mount plan before source handles are opened.
 pub(crate) struct Shown {
     pub(super) binds: Vec<Bind>,
     /// The baseline's objects, which a host may keep from this user.
@@ -221,19 +212,15 @@ pub(crate) struct Shown {
     /// The deduped objects the view is rooted at: every shown object under a
     /// restricted fs, `/` under an unrestricted one.
     pub(super) roots: Vec<RealPath>,
-    /// Sorted by name; the one answer bwrap and Landlock both read.
+    /// Masks sorted by name.
     pub(super) denies: Vec<Deny>,
 }
 
 impl Shown {
-    /// What a restricted projection shows: every read scope of the fs
-    /// projection, places among them, and every write prefix, each frozen
-    /// object at its real name and at the name it was granted by, less what
-    /// another bind already shows; read-only before writable, each sorted by
-    /// name, so a parent precedes its children and a writable prefix inside
-    /// a read-only one wins.  Then each pinned directory onto itself, which
-    /// shows nothing new and so roots nothing.  Each deny is read once, for
-    /// its mask.
+    /// Show read scopes and write prefixes at real and granted names, skipping
+    /// covered binds. Bind read-only before writable and parents before children.
+    /// Self-binds pin existing directories without adding roots. Read deny shapes
+    /// for the mask plan.
     pub(crate) fn of(policy: &RenderedProjection) -> Result<Self, ProjectionFailure> {
         let FsProjection::Restricted(lists) = &policy.fs else {
             return Ok(Self {
@@ -257,9 +244,8 @@ impl Shown {
             .into_iter()
             .cloned()
             .collect();
-        // Sorted, so a parent is pinned before its children, whose pins it
-        // would bury.  No shown bind lies beneath one to bury: each pinned
-        // directory lies within a writable bind, which covers every bind in it.
+        // Pin parents before children. An enclosing writable bind already
+        // covers the contents of each pin.
         let spine = (lists.pinned_dirs.iter())
             .filter_map(|name| Bind::pin(name).transpose())
             .collect::<Result<Vec<_>, _>>()?;
@@ -292,7 +278,7 @@ pub(super) struct Deny {
 }
 
 impl Deny {
-    /// `name`, from one read of what stands there now.
+    /// Capture the mask kind and position from the same walk.
     fn read(name: &Rendered) -> Self {
         let stood = standing(name);
         Self {
@@ -316,8 +302,7 @@ fn binds(objects: &[Object], op: FsOp) -> impl Iterator<Item = Bind> {
     })
 }
 
-/// `name` as the one object it reaches, its position and its real name;
-/// `None` where it names nothing.
+/// Return a resolved object's position and real name, if present.
 pub(super) fn object(
     name: &(impl AsRef<Path> + ?Sized),
 ) -> Result<Option<(RealPath, Rendered)>, ProjectionFailure> {
@@ -398,11 +383,8 @@ pub(super) fn open_failure(real: &RealPath, source: &io::Error) -> ProjectionOpe
     }
 }
 
-/// The files a launch execs, the envelope and the trampoline, each by its own
-/// descriptor at its current name, to go read-only over whatever the
-/// projection bound: no confined child rewrites a pinned inode in place, nor
-/// moves it, a mountpoint being unrenamable.  An unlinked pin has no name to
-/// lock, and runs by descriptor all the same.
+/// Overlay the executable pins read-only at their current names to prevent
+/// writes and renames. Unlinked pins still exec by descriptor.
 fn pinned<'a>(pins: [&'a Pinned; 2]) -> Result<Vec<(Bind, BorrowedFd<'a>)>, LaunchFailure> {
     let mut locked: Vec<(Bind, BorrowedFd<'a>)> = Vec::new();
     for (role, pin) in [BinaryRole::Bwrap, BinaryRole::Ral].into_iter().zip(pins) {
@@ -431,14 +413,9 @@ fn pinned<'a>(pins: [&'a Pinned; 2]) -> Result<Vec<(Bind, BorrowedFd<'a>)>, Laun
 /// The envelope's cgroup tree, a read-only bind over every other mount.
 pub(super) const CGROUP: &str = "/sys/fs/cgroup";
 
-/// What [`CGROUP`] shows: the tree the payload's own `/proc/self/cgroup`
-/// names.  Under a cgroup namespace that file reads `0::/`, and a runtime
-/// joining it onto the host's tree reads the root's limits — none — so the
-/// bind re-roots the tree on ral's own cgroup, the namespace's root: what a
-/// fresh cgroup2 mount inside it would show, built from the op bwrap has.
-/// Without the namespace the host's tree is the true one.  Over the
-/// projection's binds, so a grant reading `/sys` wholesale still gets the
-/// tree its `/proc` describes.
+/// Match `/sys/fs/cgroup` to `/proc/self/cgroup`: bind the namespace root
+/// for a private cgroup namespace and the host tree otherwise. Overlay any
+/// projection binds of `/sys`.
 fn cgroup_tree(host: &SandboxFeatures) -> Option<String> {
     if host.private_cgroup {
         own_cgroup().map(|own| format!("{CGROUP}{own}"))
@@ -447,9 +424,8 @@ fn cgroup_tree(host: &SandboxFeatures) -> Option<String> {
     }
 }
 
-/// ral's cgroup, `/`-rooted and without its trailing slash, from the one
-/// `0::` line cgroup2 writes to `/proc/self/cgroup`; `None` on a v1 or
-/// hybrid host, whose lines are many and name no single tree.
+/// Read the absolute cgroup path without a trailing slash from a single
+/// cgroup2 `0::` line. Return `None` on v1 and hybrid hosts.
 pub(super) fn own_cgroup() -> Option<String> {
     let table = site!(
         Silent::OwnCgroup,
@@ -464,34 +440,22 @@ pub(super) fn own_cgroup() -> Option<String> {
         .then(|| own.trim_end_matches('/').to_string())
 }
 
-/// The mount that masks one denied path, bwrap having no negative path rule.
-/// The target's shape forces which one, and getting it wrong costs the launch
-/// rather than the deny — `--tmpfs` over a regular file dies in `mkdir` before
-/// the body execs — so [`Deny::read`] reads it off the denied path, and the
-/// mask goes on at each name that shows it.
-///
-/// Every mask goes over a name that already exists: a mount bwrap must first
-/// `mkdir` is not available to us, for the reason [`Self::LeftAbsent`] gives.
+/// Mask existing denied objects at each visible name. Match the object's
+/// kind; bwrap rejects a directory mask over a file.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DenyMask {
-    /// An empty directory with no permission bits, which refuse the owner as
-    /// much as anyone.  The bits are the whole of it: the tmpfs is the
-    /// sandboxed uid's own, so a child that deliberately `chmod`s them back
-    /// has scratch memory at that name — never the denied directory, and
-    /// never the host.  An immutable mode needs a read-only mount, and bwrap
-    /// gives that only for a bind, from a source this process would hold.
+    /// A mode-zero tmpfs. Its owner can `chmod` it into writable scratch;
+    /// the denied host directory stays hidden. A fixed mode would require a
+    /// read-only source bind.
     EmptyDir,
     /// A device node bound without `MS_DEV`: unopenable, `EACCES` either way.
     UnopenableNode,
-    /// Nothing — no mount lands on a symlink; the resolved twin holds it.
+    /// Skip the symlink itself; mask its resolved target.
     OnItsTarget,
-    /// Nothing — every mask bwrap could lay on a name that does not exist it
-    /// must `mkdir` a mountpoint for first: `EROFS` and a dead envelope under
-    /// a read-only bind, and under a writable one a mkdir on the host, the
-    /// deny creating the very name it forbids (`deny: ['cwd:/.env']` leaving
-    /// an `.env` directory in the user's tree).  So the name is left alone: a
-    /// read-only bind refuses the only access an absent name has, and under a
-    /// writable one the in-process guard stays its single enforcer.
+    /// Leave the name absent. Creating a mountpoint would fail on a read-only
+    /// bind or modify the host through a writable bind. The kernel mask does
+    /// not prevent creation under the writable bind; the in-process guard
+    /// still checks the exclusion.
     LeftAbsent,
 }
 

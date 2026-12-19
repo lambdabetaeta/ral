@@ -1,7 +1,4 @@
-//! The persistent-handler lifecycle and the lexical scope guards.
-//!
-//! ral evaluation never unwinds for control flow, so each guard here is an
-//! inline save-modify-restore around the body rather than an RAII type.
+//! Persistent handler and lexical binding operations.
 
 use super::Shell;
 use crate::shell::runtime::{Binding, Env, Error, FrameHandle, HandlerEntry, Value};
@@ -10,11 +7,8 @@ use std::sync::Arc;
 
 impl Shell {
     /// Install `thunk` as the persistent handler for `name`, replacing any existing one.
-    /// Sibling of
-    /// [`WithinScope::enter`](crate::shell::evaluator::scope::WithinScope::enter):
-    /// same handler stack, but a persistent frame is never popped at scope exit,
-    /// only by [`Self::remove_handler`]. The caller supplies a block of the
-    /// handler map's arm type.
+    /// The frame survives scope exit until removed or replaced. The caller
+    /// supplies a block of the handler map's arm type.
     ///
     /// # Errors
     /// As [`HandlerEntry::vet`].
@@ -46,12 +40,8 @@ impl Shell {
         );
     }
 
-    /// Record a `Phrase::Define`'s binding on the lease ledger: starts a
-    /// fresh non-baseline name's lease and renews an existing one — writing
-    /// a name is itself interest in it — and, when the lease is armed and
-    /// [`Value::shallow_size`] meets `large_binding_bytes`, queues a
-    /// residency notice.  Called from `run_phrases`'s `Define` arm alone,
-    /// under `Mode::Session`.
+    /// Record a session definition: start or renew a non-baseline lease and,
+    /// when armed, queue a notice if the value meets the shallow-size threshold.
     pub(crate) fn note_define(&mut self, name: &str, binding: &Binding) {
         self.session.bindings.note_install(name);
         if let Some(lease) = self.session.bindings.lease() {
@@ -64,8 +54,7 @@ impl Shell {
         }
     }
 
-    /// Look `name` up in the lexical scope chain, natives included.  The read
-    /// dual of [`Self::set_var`].
+    /// Look up `name` in lexical scope, then the prelude and natives.
     pub fn scope_lookup(&self, name: &str) -> Option<&Value> {
         crate::shell::runtime::lookup(name, &self.env, self.sig())
     }
@@ -76,10 +65,7 @@ impl Shell {
         self.env.all_bindings(self.sig())
     }
 
-    /// The largest single lexical binding's shallow byte estimate — the
-    /// `` `largest-binding-bytes `` probe's reading, taken by reference: a
-    /// probe that cloned the scope to size it would be its own cautionary
-    /// tale.
+    /// The largest shallow byte estimate among visible bindings, by reference.
     pub(crate) fn largest_binding_shallow_size(&self) -> usize {
         self.env.largest_shallow_size(self.sig())
     }

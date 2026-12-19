@@ -1,7 +1,8 @@
 //! A failure's reason, provenance, and unwind information.
 
 use crate::fact::{
-    FailureCode, InvalidCause, InvalidFailure, IoFailure, IoOperation, IoSubject, Reason,
+    FailureCode, InvalidCause, InvalidFailure, IoFailure, IoOperation, IoSubject, Projection,
+    Reason,
 };
 use crate::source::{CallSite, SourceDb, Span};
 use std::borrow::Cow;
@@ -10,8 +11,6 @@ use std::io;
 use std::num::NonZeroU8;
 use std::sync::Arc;
 
-/// Rides in every `Settled`, so its optional parts are boxed: clippy's
-/// `result_large_err` refuses an `Err` of 128 bytes.
 #[derive(Debug, Clone)]
 pub struct Error {
     pub reason: Reason,
@@ -222,6 +221,16 @@ impl Error {
             operation.into(),
             cause,
         ))))
+    }
+
+    /// Prepend a projection to an invalid input's path.
+    #[must_use]
+    pub fn at(mut self, projection: Projection) -> Self {
+        if let Reason::Invalid(mut failure) = self.reason {
+            *failure = failure.at(projection);
+            self.reason = Reason::Invalid(failure);
+        }
+        self
     }
 
     /// Project I/O at its source boundary, preserving custom path/owned causes.

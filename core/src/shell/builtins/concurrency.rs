@@ -1,8 +1,4 @@
-//! The concurrency builtins: the births `watch` and `detach`, the listing
-//! `workers`, and the eliminators and observations `await`, `poll`, `is-done`,
-//! `first-settled`, `race`, `cancel`.  Each decodes its arguments, calls
-//! [`crate::shell::concurrency`], which owns a worker's lifecycle and claim,
-//! and shapes the value.  `spawn` is the machine's.
+//! Builtins for starting, observing and claiming concurrent work.
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
@@ -23,15 +19,9 @@ use crate::{fact::InvalidCause, shell::concurrency::legible_title};
 /// `watch <label> <thunk>` -- spawn a concurrent block whose output lines
 /// surface live to the host, each labelled.
 ///
-/// A watched worker surfaces on past the run that spawned it, so only a host
-/// that installs a deferred sink installs [`crate::shell::builtins::WATCH_BUILTIN`].
-/// Without that entry or another binding, a bare `watch` head falls back to an
-/// external command, whose arguments cannot include a thunk.
-///
-/// The child writes through `Sink::Watch`, so each whole line is its own
-/// `` `watch `` surface on the session's deferred sink, stderr's under
-/// `label:err`.  The byte buffers stay empty, so `await`'s replay drain is a
-/// no-op.
+/// Lines go to the session's deferred sink, outliving the spawning run. Stderr
+/// uses `label:err`. Without a sink, lines are dropped. `await` has no buffered
+/// bytes to replay.
 pub(super) fn builtin_watch(
     args: &[Value],
     mooring: &Mooring,
@@ -50,15 +40,8 @@ pub(super) fn builtin_watch(
 
 // ── detach ───────────────────────────────────────────────────────────────
 
-/// `detach <desc> <program> <args>` -- birth a process this session stops owning,
-/// returning a receipt rather than a handle.
-///
-/// The one concurrency verb whose axis is *ownership*: the others reify a
-/// handle over work that dies with this process, while a detached
-/// program is double-forked away and reparented to init, so no eliminator
-/// applies and no teardown here can reach it.  This builtin is the surface
-/// discipline only; resolution, vetting, and the receipt live at the exec
-/// boundary (`shell::exec::detach`).
+/// `detach <desc> <program> <args>` -- return a receipt for a process
+/// double-forked outside session teardown and reparented to init.
 #[cfg(unix)]
 pub(super) fn builtin_detach(
     args: &[Value],
@@ -87,8 +70,7 @@ pub(super) fn builtin_cancel(args: &[Value]) -> Settled<Value> {
     Ok(Value::UNIT)
 }
 
-/// `workers` -- every registered worker, live or retained, as a row of data:
-/// never a handle, so the list crosses to a host whole.
+/// `workers` -- first-order rows for live and retained workers.
 pub(super) fn builtin_workers(shell: &Shell) -> Value {
     Value::list(
         shell
@@ -161,10 +143,10 @@ pub(super) fn builtin_poll(args: &[Value], shell: &Shell) -> Settled<Value> {
 }
 
 /// `race <handles>` -- wait for the first of several blocks to become ready,
-/// claim and stop the rest and drain them within the grace, then replay and
-/// conclude the winner as `await` does: when `race` returns, nothing it was
-/// given still runs on (within the grace).  A handle claimed by another is
-/// skipped for the result; with every one claimed, `race` fails.
+/// claim and stop the remaining unclaimed workers, and wait up to the grace
+/// for teardown. Replay and conclude the winner as `await` does. Already
+/// claimed handles are skipped when selecting a winner; if there is no
+/// unclaimed result, `race` fails.
 pub(super) fn builtin_race(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     let handles = handles_of(&args[0], "race")?;
     race(&handles, mooring.cleanup_grace, shell)

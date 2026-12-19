@@ -1,16 +1,11 @@
 //! Cooperative structured-concurrency cancellation.
 //!
-//! A scope's cancellation is the join of its own flag with every ancestor's —
-//! walked, not flattened, so a subscope carries its own flag while still
-//! observing its parents.  Computations read it with [`Scope::poll`] at every
-//! step boundary, and every blocked wait re-reads it each [`POLL_SLICE`].
+//! A scope observes the join of its flag and its ancestors' flags, subject
+//! to cleanup shields. Blocked waits recheck cancellation each [`POLL_SLICE`].
 //!
-//! A signal handler holds no scope, so it raises one of two ambient causes
-//! instead, and no scope folds either: a host hears them through
-//! [`forward_ambient`] and delivers each to its engine as `Control`.  A
-//! shutdown request is absolute — once raised it holds for every listener
-//! forever; an interrupt is aimed at whatever ran when the key was struck, so a
-//! listener registered after it never hears it.
+//! Hosts receive ambient requests through [`forward_ambient`] and deliver
+//! them as `Control`. Shutdown persists for future listeners; interrupts
+//! reach listeners registered when the interrupt occurs.
 
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -84,8 +79,7 @@ pub(crate) const TEARDOWN_GRACE: Duration = Duration::from_millis(500);
 pub(crate) const DEFAULT_CLEANUP_GRACE: Duration = Duration::from_secs(5);
 
 impl CancelCause {
-    /// The word every poll point and every host's parked wait reports this
-    /// cause with, so the phrasing cannot drift between them.
+    /// The diagnostic text for this cancellation cause.
     pub fn message(self) -> &'static str {
         match self {
             Self::ReaderGone => "its reader ended",
@@ -131,9 +125,7 @@ pub fn request_root_cancel(cause: RootCause) {
     super::reaper::kick();
 }
 
-/// Hand the shutdown request back, which no host ever does.  The ral-core test
-/// binary is one process hosting many sessions, so a test that raises it clears
-/// it again rather than terminating every listener that follows.
+/// Clear the shutdown request between tests sharing this process.
 #[cfg(test)]
 pub(crate) fn clear_root_request() {
     REQUESTED_ROOT.store(0, Ordering::Release);
@@ -179,13 +171,11 @@ struct Listener {
 
 static LISTENERS: Mutex<Vec<(u64, Listener)>> = Mutex::new(Vec::new());
 
-/// Hand every ambient cause raised from now on to `forward`, on a thread of
-/// its own. Dropping the guard unregisters it, drains queued callbacks, and
-/// waits for their captures to be released.
+/// Forward ambient causes on a dedicated thread.
 ///
-/// A root request already standing is handed on at once, being absolute; an
-/// interrupt raised before now is not, having been aimed at a run that was in
-/// flight then.
+/// Deliver the current shutdown request and subsequent interrupts. Dropping
+/// the guard unregisters the listener and joins the thread after it drains
+/// queued callbacks.
 ///
 /// The callback must not destroy its own guard or wait on resources held by
 /// the guard's dropping owner.
@@ -293,9 +283,8 @@ impl std::error::Error for Cancellation {}
 /// Every sliced wait's period: a blocked wait re-reads its scope this often.
 pub(crate) const POLL_SLICE: Duration = Duration::from_millis(10);
 
-/// A teardown's wait: until `ended` holds or `deadline` passes, `ended` re-read
-/// every [`POLL_SLICE`].  It reads no scope, since the waiter's own may be
-/// what was cancelled.
+/// Wait for `ended` or `deadline`, checking each [`POLL_SLICE`].
+/// Teardown waits independently of the caller's cancellation.
 pub(crate) fn wait_ended(deadline: Instant, ended: impl Fn() -> bool) {
     while !ended() {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -370,11 +359,8 @@ impl Drop for TestClock {
     }
 }
 
-/// A shielded node admits from above only `Aborted`, and everything once
-/// `since + grace` has passed.  `now()` is read only at a shielded
-/// node with something above it.  Root-first over the chain, iteratively:
-/// the chain is as deep as the nested cleanups, which only the recursion
-/// limit bounds.
+/// Fold the chain from the root. A shield masks ancestor causes below
+/// `Aborted` until `since + grace`.
 fn resolve(scope: &Arc<Vertex>) -> Option<InForce<'_>> {
     let chain: Vec<&Arc<Vertex>> =
         std::iter::successors(Some(scope), |n| n.parent.as_ref()).collect();
@@ -423,11 +409,8 @@ fn mint(parent: Option<&Arc<Vertex>>, shield: Option<Duration>) -> Arc<Vertex> {
     })
 }
 
-/// A view of a scope node: its chain's join, and nothing to write it with.
-///
-/// Cheap to clone (one `Arc` bump), cheap to check (a chain of atomic loads).
-/// Cancellation is one-way and monotone in the [`CancelCause`] order: a
-/// cancelled scope stays cancelled and its recorded cause only rises.
+/// A read-only view of cancellation along a scope chain. Each node's recorded
+/// cause can only increase in the [`CancelCause`] order.
 #[derive(Debug, Clone)]
 pub struct Scope(Arc<Vertex>);
 
@@ -480,7 +463,7 @@ impl Scope {
     }
 }
 
-/// A scope node with its write: what its one writer holds.
+/// A scope node with write access.
 #[derive(Debug, Clone)]
 pub struct ScopeNode(Scope);
 
@@ -492,8 +475,7 @@ impl std::ops::Deref for ScopeNode {
 }
 
 impl ScopeNode {
-    /// The one write: the instant first, then the flag, so a reader that
-    /// sees the flag sees the instant.
+    /// Publish the cancellation instant before the flag.
     pub fn cancel(&self, cause: CancelCause) {
         let v = &self.0.0;
         v.cancelled_at.get_or_init(now);
@@ -532,8 +514,7 @@ impl Default for SessionScope {
     }
 }
 
-/// A serialization-only test lock.  Poisoning is shrugged off rather than
-/// cascading one test's failure into every later taker's.
+/// Serialize access across tests, recovering the lock after a panic.
 #[cfg(test)]
 pub(crate) struct Serial(std::sync::Mutex<()>);
 
@@ -628,8 +609,6 @@ mod tests {
         );
     }
 
-    /// Sharing, not shadowing — a Ctrl-C during a nested run unwinds the whole
-    /// nest, as a POSIX shell's would.
     #[test]
     fn a_nested_frame_observes_its_parents_interrupt() {
         let root = SessionScope::new();
@@ -648,8 +627,6 @@ mod tests {
         );
     }
 
-    /// Detached is detached by the shape of the chain: a worker hangs beside
-    /// the anchor a run's frame nests under, so only the root reaches both.
     #[test]
     fn a_worker_is_spared_the_interrupt_and_hears_the_shutdown() {
         let root = SessionScope::new();

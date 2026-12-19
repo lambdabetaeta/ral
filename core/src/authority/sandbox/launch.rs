@@ -55,8 +55,7 @@ pub(super) fn refused(cause: LaunchFailure) -> Error {
     Error::new(Reason::Launch(Box::new(cause)))
 }
 
-/// The selected confinement mechanism. A guest jail replaces, rather than
-/// supplements, the host OS sandbox.
+/// A launch uses either the guest jail or the host OS sandbox.
 pub(crate) enum Confinement {
     Unconfined,
     Projected(Box<SandboxProjection>),
@@ -311,9 +310,7 @@ pub(crate) fn interpreter_of(admitted: &Admitted) -> Option<PathBuf> {
 /// probe, run once per process.  Windows' stamps and the wait for a
 /// trampoline's first word are the spawn's, under the scope it runs in.
 ///
-/// `cwd` is the logical cwd Linux folds in as `--chdir`, and `ownership`
-/// likewise reaches Linux alone, the one backend that builds an
-/// envelope process to tie to us.
+/// Linux passes `cwd` and `ownership` to the envelope.
 ///
 /// macOS and Linux both launch the `ral --warrant` trampoline — Linux's under
 /// bwrap — while Windows spawns the program itself, confined by the token the
@@ -382,9 +379,8 @@ pub(super) fn issue(warrant: &Warrant<'_>, fds: &mut FdPlan) -> Result<(Slots, R
     Ok((slots, Report::new(reader, kept)))
 }
 
-/// Linux: the payload is always the trampoline, launched under this host's
-/// pinned bwrap. A kept launch's payload group is signalled through a pidfd
-/// alone, so a kernel that cannot is refused; there is no numeric fallback.
+/// Launch the trampoline under pinned bwrap. Kept launches require pidfd
+/// signalling for the payload group.
 #[cfg(target_os = "linux")]
 fn linux_sandboxed_command(
     projection: &SandboxProjection,
@@ -538,7 +534,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     use crate::authority::sandbox::ExecProjection;
     use crate::{
-        authority::policy::{FsAllow, FsDeny, GrantPath},
+        authority::policy::{FsAllow, GrantPath},
         authority::sandbox::{FsLists, FsProjection},
         path::{Excluded, GrantSpelling, Trace},
     };
@@ -549,11 +545,8 @@ mod tests {
         )
     }
 
-    fn excluding(path: &str) -> FsDeny {
-        FsDeny(
-            GrantPath::<Excluded>::walk(GrantSpelling::from_surface(path))
-                .expect("an exclusion walks"),
-        )
+    fn excluding(path: &str) -> GrantPath<Excluded> {
+        GrantPath::<Excluded>::walk(GrantSpelling::from_surface(path)).expect("an exclusion walks")
     }
 
     fn restrictive() -> SandboxProjection {
@@ -594,9 +587,7 @@ mod tests {
         }
     }
 
-    /// Writable only under `write_dir`, with `net`/`exec` left wide so the one
-    /// thing the profile denies is a write outside it.  It reads the baseline, as
-    /// every restricted region does.
+    /// Restrict writes to `write_dir`; keep net and exec unrestricted.
     #[cfg(target_os = "macos")]
     fn write_confined_to(write_dir: &str) -> SandboxProjection {
         SandboxProjection {
@@ -643,9 +634,7 @@ mod tests {
         confined(launch).is_ok_and(|out| out.status.success())
     }
 
-    /// The in-prefix write is what makes the denial meaningful: it shows
-    /// Seatbelt enforcing the projection rather than the child failing to
-    /// start at all.
+    /// The successful in-prefix write confirms the child started.
     #[cfg(target_os = "macos")]
     #[test]
     fn external_denied_write_outside_fs_grant() {
@@ -977,10 +966,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_refused_exec_hint_keeps_the_interpreter_read_before_spawn() {
-        use crate::authority::grant::freeze::WrittenPath;
         use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
-        use crate::test_helper::{layer, stack};
-        let place = |p: &Path| WrittenPath::from(&GrantSpelling::from_path(p).unwrap());
+        use crate::test_helper::{absolute, layer, stack};
         let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("run");
         std::fs::write(&script, "#!/bin/sh\n").unwrap();
@@ -988,11 +975,11 @@ mod tests {
             .unwrap();
         let grants = stack([layer(Grant {
             exec: Some(ExecTable {
-                allow: vec![Target::File(place(&script))],
+                allow: vec![Target::File(absolute(&script))],
                 ..ExecTable::default()
             }),
             fs: Some(FsTable {
-                read: vec![place(tmp.path())],
+                read: vec![absolute(tmp.path())],
                 ..FsTable::default()
             }),
             ..Grant::default()
@@ -1047,7 +1034,7 @@ mod tests {
         let caps = Grant {
             exec,
             fs: Some(FsTable {
-                read: vec![absolute(crate::path::utf8(&work).unwrap())],
+                read: vec![absolute(&work)],
                 ..FsTable::default()
             }),
             ..Grant::default()
@@ -1078,9 +1065,7 @@ mod tests {
             eprintln!("skipping: no system script under /usr/bin");
             return;
         };
-        let dir = crate::test_helper::absolute(
-            crate::path::utf8(script.parent().expect("a directory")).expect("a Unicode path"),
-        );
+        let dir = crate::test_helper::absolute(script.parent().expect("a directory"));
         let supplied = ExecTable {
             allow: vec![Target::Dir(dir)],
             ..ExecTable::default()
@@ -1094,14 +1079,12 @@ mod tests {
         }
     }
 
-    /// `/usr/bin/git`'s stub forwards to one of two candidates (§7.4); the
-    /// one `xcrun` does not name may be excluded without refusing the stub.
+    /// Excluding the Git shim's unused candidate leaves the shim runnable.
     #[cfg(target_os = "macos")]
     #[test]
     fn an_excluded_shim_candidate_the_stub_does_not_use_refuses_nothing() {
-        use crate::authority::grant::freeze::WrittenPath;
         use crate::authority::grant::value::{ExecTable, Grant, Target};
-        use crate::test_helper::{layer, stack};
+        use crate::test_helper::{absolute, layer, stack};
         let stub = Path::new("/usr/bin/git");
         let used = std::process::Command::new("xcrun")
             .args(["--find", "git"])
@@ -1118,11 +1101,9 @@ mod tests {
             eprintln!("skipping: the stub has one candidate here");
             return;
         };
-        let place =
-            |p: &Path| WrittenPath::from(&GrantSpelling::from_path(p).expect("a Unicode path"));
         let exec = ExecTable {
-            allow: vec![Target::Dir(place(Path::new("/usr/bin")))],
-            deny: vec![Target::File(place(&unused))],
+            allow: vec![Target::Dir(absolute("/usr/bin"))],
+            deny: vec![Target::File(absolute(&unused))],
         };
         let caps = Grant {
             exec: Some(exec),
@@ -1150,7 +1131,7 @@ mod tests {
 
     /// `cat file` confined to reading `read` and the baseline, minus `deny`.
     #[cfg(target_os = "macos")]
-    fn reads(read: Vec<FsAllow>, deny: Vec<FsDeny>, file: &Path) -> bool {
+    fn reads(read: Vec<FsAllow>, deny: Vec<GrantPath<Excluded>>, file: &Path) -> bool {
         let projection = SandboxProjection {
             fs: FsProjection::Restricted(FsLists {
                 read: read.into_iter().chain(baseline()).collect(),

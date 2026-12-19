@@ -1,36 +1,9 @@
-//! The seccomp deny-set the payload runs under inside the bwrap envelope, on
-//! x86-64 and aarch64: a value that renders to BPF for bwrap and *names* a
-//! denied syscall number for `diag` — the same data enforces and explains, so
-//! the two cannot drift.
+//! The x86-64 and aarch64 seccomp deny rules supply both BPF and diagnostics.
+//! They apply independently of the grant. `seccompiler` takes one match action
+//! per filter; the kernel combines stacked filters by the most severe result.
 //!
-//! It is a deny-set, not an allow-list (`decisions/260906_seccomp-is-a-typed-deny-set` in the wiki):
-//! an envelope runs whatever `exec` admits, and an allow-list would turn every
-//! unanticipated syscall into an unattributable SIGSYS. Every [`Rule`] carries
-//! one of two verdicts — [`Verdict::Kill`] for kernel surface no unprivileged
-//! program has a legitimate use for, [`Verdict::Errno`] for a call a
-//! legitimate tool may attempt and should be told no in its own words — and a
-//! `seccompiler` filter has one `match_action`, so the rules compile to one
-//! BPF program per distinct verdict, stacked by bwrap (one
-//! `--add-seccomp-fd` per program): the kernel evaluates every
-//! installed filter independently and takes the most severe result, so
-//! program order carries no meaning.
-//!
-//! The filter is projection-independent — an envelope invariant keyed on
-//! nothing in the grant: it is compiled once per process and serialised for
-//! bwrap per launch.
-//!
-//! **The x32 guard.** `seccompiler`'s arch-validation prologue
-//! (`backend/bpf.rs::build_arch_validation_sequence`) only compares
-//! `seccomp_data.arch` against the running ABI's `AUDIT_ARCH`; it never reads
-//! bit 30 of `nr`. x32 shares `AUDIT_ARCH_X86_64`, so an x32 syscall passes
-//! that prologue, matches no key in our syscall-numbered maps, and reaches
-//! the kill program's own mismatch action — `Allow`. So the guard stays
-//! ours: one more stacked program, `x86_64` only, a complete filter in its own
-//! right (the kernel evaluates each stacked program independently, so a
-//! guard riding on another program's arch check would not see foreign-ABI
-//! syscalls at all). ia32 and `AArch32` entries carry a foreign `AUDIT_ARCH`,
-//! which seccompiler's arch prologue kills with `SECCOMP_RET_KILL_PROCESS`,
-//! so x32 alone needs the guard.
+//! x32 shares x86-64's audit architecture and needs its own syscall-number
+//! check. `seccompiler`'s architecture check rejects `ia32` and `AArch32`.
 
 #[cfg(seccomp)]
 use crate::fact::FilterFailure;
@@ -38,7 +11,7 @@ use crate::fact::FilterFailure;
 use crate::process::seccomp::Programs;
 use std::fmt;
 
-/// A syscall number paired with its name: the only place the two meet.
+/// A syscall number paired with its diagnostic name.
 #[derive(Clone, Copy, Debug)]
 struct Syscall {
     nr: i64,
@@ -51,8 +24,7 @@ impl Syscall {
     }
 }
 
-/// `libc::SYS_<name>` as a [`Syscall`] named `<name>`: one identifier gives
-/// both, so the number and the name cannot disagree.
+/// Derive the syscall's number and diagnostic name from its libc identifier.
 macro_rules! syscall {
     ($constant:ident) => {
         Syscall::new(libc::$constant, without_sys(stringify!($constant)))
@@ -67,10 +39,7 @@ const fn without_sys(constant: &'static str) -> &'static str {
     constant.split_at("SYS_".len()).1
 }
 
-/// `libc` omits this one number from its musl/aarch64 bindings alone, so it is
-/// spelled here rather than the rule going missing on a shipping target: 294
-/// is the asm-generic number, which libc itself carries for glibc/aarch64 and
-/// for musl/loongarch64.
+/// The asm-generic syscall number, needed on musl/aarch64.
 #[cfg(all(target_arch = "aarch64", target_env = "musl"))]
 const SYS_KEXEC_FILE_LOAD: i64 = 294;
 #[cfg(not(all(target_arch = "aarch64", target_env = "musl")))]
@@ -108,7 +77,6 @@ pub(crate) enum Verdict {
     Errno(i32),
 }
 
-/// `EPERM`/`ENOSYS` by name — the only two this deny-set uses.
 fn errno_name(code: i32) -> &'static str {
     match code {
         libc::EPERM => "EPERM",
@@ -125,8 +93,7 @@ struct Rule {
     why: &'static str,
 }
 
-/// The envelope's deny-set. A `const`, not a `OnceLock`: nothing in it is
-/// probed, so it can be rendered and consulted without touching the kernel.
+/// Static deny rules, independent of kernel probes.
 const DENY_RULES: &[Rule] = &[
     Rule {
         calls: &[
@@ -157,7 +124,6 @@ const DENY_RULES: &[Rule] = &[
     Rule {
         calls: &[
             syscall!(SYS_kexec_load),
-            // The local `SYS_KEXEC_FILE_LOAD`, not a libc `SYS_<name>`.
             Syscall::new(SYS_KEXEC_FILE_LOAD, "kexec_file_load"),
             syscall!(SYS_reboot),
             syscall!(SYS_swapon),
@@ -529,9 +495,7 @@ fn compile(rules: &[Rule]) -> Result<Programs, FilterFailure> {
     programs.collect::<Result<_, _>>().map(Programs::new)
 }
 
-/// The x32 guard's seven instructions (module doc). The arch check is
-/// repeated here on purpose: the kernel evaluates each stacked program
-/// independently, so this program must stand alone.
+/// Check the architecture here too: the kernel evaluates filters independently.
 #[cfg(target_arch = "x86_64")]
 fn x32_guard_program() -> [seccompiler::sock_filter; 7] {
     use seccompiler::sock_filter;

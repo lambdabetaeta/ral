@@ -799,9 +799,9 @@ mod tests {
             panic!("a typed grant refusal");
         };
         assert_eq!(failure.operation, "grant");
-        assert_eq!(failure.located.path, [] as [crate::fact::Projection; 0]);
+        assert_eq!(failure.detail.path, [] as [crate::fact::Projection; 0]);
         assert_eq!(
-            failure.located.cause,
+            failure.detail.cause,
             InvalidCause::Grant(GrantFailure::WorldSelector {
                 selector: Selector::Toolchain(toolchain),
                 requested: shown(default),
@@ -1161,9 +1161,9 @@ mod tests {
                 panic!("a typed grant refusal");
             };
             assert_eq!(failure.operation, "grant");
-            assert_eq!(failure.located.path, [] as [crate::fact::Projection; 0]);
+            assert_eq!(failure.detail.path, [] as [crate::fact::Projection; 0]);
             assert_eq!(
-                failure.located.cause,
+                failure.detail.cause,
                 InvalidCause::Grant(GrantFailure::WorldSelector {
                     selector: Selector::Toolchain(Toolchain::Rustup),
                     requested,
@@ -1178,7 +1178,6 @@ mod tests {
         }
     }
 
-    /// The check is on the directory, not the variable.
     #[cfg(unix)]
     #[test]
     fn a_variable_naming_the_home_is_fine_where_its_subpath_goes_below() {

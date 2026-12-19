@@ -43,8 +43,7 @@ pub(crate) fn isolated(test: &str, mode: Mode, check: impl FnOnce(&PrivatePty)) 
     });
 }
 
-/// A master kept open through restoration, and a non-controlling open of its
-/// slave. Construction is private: only the isolated helper can install one.
+/// A master kept open through restoration and its slave opened with `O_NOCTTY`.
 pub(crate) struct PrivatePty {
     // Only process exit closes the master: early close would SIGHUP the helper.
     _master: std::mem::ManuallyDrop<File>,
@@ -138,7 +137,7 @@ impl PrivatePty {
     }
 }
 
-// Termios has no PartialEq: compare public state, never padding or Debug output.
+// Compare the exposed termios fields.
 #[track_caller]
 pub(crate) fn assert_modes(actual: &Termios, expected: &Termios) {
     assert_eq!(actual.input_modes, expected.input_modes);
@@ -244,8 +243,7 @@ impl Checkpoint {
         Ok(())
     }
 
-    /// Await the end: every holder of the other endpoint is gone. A marker
-    /// said instead is an error.
+    /// Await EOF after all peers close. Any marker is an error.
     #[cfg(target_os = "linux")]
     pub(crate) fn ended(&mut self) -> io::Result<()> {
         let mut marker = [0];

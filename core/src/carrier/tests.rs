@@ -9,7 +9,6 @@ mod event_receiver_tests {
         (EventReceiver::new(rx), tx)
     }
 
-    /// The stash precedence `recv` gives, proven on the non-blocking path.
     #[test]
     fn try_recv_drains_the_stash_before_the_channel() {
         let (receiver, tx) = receiver();
@@ -153,10 +152,10 @@ mod disconnect_datum {
     use crate::data::json;
     use crate::fact::{
         DecodeCause, DecodeFailure, FrameFailure, FrameKind, FramePart, FrameTooLarge,
-        JsonInputFailure, ProbeFailure, Projection, ProtocolOperation, ProtocolPeer, ProtocolPhase,
+        ProbeFailure, Projection, ProtocolOperation, ProtocolPeer, ProtocolPhase,
     };
     use crate::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
-    use crate::test_helper::reason_families;
+    use crate::test_helper::{json_refusal, reason_families, round_trip};
 
     fn disconnects() -> Vec<Disconnect> {
         let mut values: Vec<_> = reason_families()
@@ -236,13 +235,7 @@ mod disconnect_datum {
     #[test]
     fn every_disconnect_round_trips_as_a_value_and_as_transport_json() {
         for value in disconnects() {
-            assert_eq!(
-                Disconnect::decode(&value.clone().encode()).as_ref(),
-                Ok(&value)
-            );
-            let bytes = json::to_datum_vec(value.clone());
-            let back: Disconnect = json::from_datum_slice(&bytes).unwrap();
-            assert_eq!(back, value);
+            let back = round_trip(&value);
             assert_eq!(back.code(), value.code());
             assert_eq!(back.to_string(), value.to_string());
             assert_eq!(back.connection_failure(), value.connection_failure());
@@ -288,12 +281,7 @@ mod disconnect_datum {
             ),
         ] {
             let bytes = json::to_datum_vec(value);
-            let JsonInputFailure::Decode(error) =
-                json::from_datum_slice::<Disconnect>(&bytes).unwrap_err()
-            else {
-                panic!("valid syntax")
-            };
-            assert_eq!(error.path, path);
+            assert_eq!(json_refusal::<Disconnect>(&bytes).path, path);
         }
     }
 
@@ -335,11 +323,7 @@ mod disconnect_datum {
     fn a_deep_malformed_reason_is_refused_on_a_small_stack() {
         on_a_small_stack(|| {
             let bytes = json::to_datum_vec(refusal(deep_list(DEPTH)));
-            let JsonInputFailure::Decode(error) =
-                json::from_datum_slice::<Disconnect>(&bytes).unwrap_err()
-            else {
-                panic!("valid syntax")
-            };
+            let error = json_refusal::<Disconnect>(&bytes);
             assert_eq!(
                 error.path,
                 [

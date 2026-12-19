@@ -1,21 +1,11 @@
 //! A value as bracketed, quote-fenced ral surface syntax.
 //!
-//! One printer reads first-order data and the shell's runtime values alike,
-//! through a [`Printable`] view. One policy serves every reader (the REPL,
-//! exarch's tool-result `VALUE` section, a grant shown to its agent); they
-//! differ only in numbers — how wide the reader's window is, which quote form
-//! its parser accepts, how many bytes it can absorb.
+//! At the depth limit, children render shallowly; beneath them containers
+//! render as counts. Long nested strings retain both ends, and a spent byte
+//! budget reports how many children were omitted.
 //!
-//! The policy is that **truncation preserves identity**: at the depth limit a
-//! record keeps its keys and a list keeps its heads, a long string keeps its
-//! head and tail around a marker, and a spent budget names how many children it
-//! dropped. A bare count is the rendering of last resort, for the floor beneath
-//! the depth limit, where there is no room left to say anything else.
-//!
-//! **Rows.** A list of two or more records sharing one key sequence prints one
-//! record per line, each `label: value` cell padded to its column's widest, so
-//! the records read as a table and still paste back as the same list.  A cell
-//! that would break across lines leaves the list to the ordinary layout.
+//! Two or more records with identical key order and single-line cells can
+//! render as aligned rows that still parse as the same list.
 
 use super::FOValue;
 use crate::syntax::quote::{quote_label, quoted};
@@ -31,8 +21,7 @@ pub struct PrintParams {
     /// leading indent does not count toward it.
     pub max_width: usize,
     /// Elide the middle of a string held *inside* a structure past this many
-    /// **characters** — a measure of how much text a reader takes in, not of a
-    /// wire; `0` keeps them whole.
+    /// characters; `0` keeps them whole.
     pub max_string: usize,
     /// `List`/`Map` nesting depth past which a container renders its children
     /// in shallow form: keys and heads, and counts below them.
@@ -40,15 +29,11 @@ pub struct PrintParams {
     /// Floor on the `#` fence count around a quoted string; `0` allows the
     /// minimal, possibly unfenced form.
     pub min_quote_hashes: usize,
-    /// Quote-fence a nested `Bytes` like a `String`, rather than emitting its
-    /// lossy text raw.
+    /// Whether to quote-fence lossy byte text.
     pub quote_bytes: bool,
-    /// **Byte** budget for rendered children: once it is spent, each container
-    /// closes with `…N more` instead of rendering the rest. Bytes because the
-    /// caps downstream are byte caps and `String::len` already counts them,
-    /// where `max_string` counts characters. It bounds rendered *content*, not
-    /// the finished string: [`bracketed`] chooses its layout once its children
-    /// exist, so indentation is padded on behind the budget's back.
+    /// Byte budget for rendered children, excluding their enclosing layout.
+    /// Each nonempty container still renders its first child; the rest may
+    /// be replaced by `…N more`.
     pub max_bytes: usize,
 }
 
@@ -135,9 +120,8 @@ pub fn pretty_print<V: Printable + ?Sized>(val: &V, indent: usize, params: &Prin
     full(val, indent, params, &Cell::new(params.max_bytes))
 }
 
-/// The full rendering: containers expand their children, and a string that *is*
-/// the value is content rather than a field. Everything else renders as its
-/// [`shallow`] form, which the two levels agree on.
+/// Expands containers and keeps strings whole at zero indent. Other leaves
+/// use [`shallow`].
 fn full<V: Printable + ?Sized>(
     val: &V,
     indent: usize,
@@ -145,8 +129,6 @@ fn full<V: Printable + ?Sized>(
     budget: &Cell<usize>,
 ) -> String {
     match val.shape() {
-        // A string that is the whole value prints whole; any string inside a
-        // structure is a field, and elides — see the `shallow` arms.
         Shape::String(s) if indent == 0 => quoted(s, params.min_quote_hashes),
         Shape::Bytes(b) if indent == 0 && params.quote_bytes => {
             quoted(&String::from_utf8_lossy(b), params.min_quote_hashes)
@@ -311,12 +293,9 @@ fn variant<V: ?Sized, C: Deref<Target = V>>(
     text
 }
 
-/// Render `count` children, stopping once `budget` is spent — but never before
-/// the first, since a marker alone tells the reader nothing — and return them
-/// with the `…N more` marker for the rest, if any.  Charging a finished part's
-/// `size` against the budget as it stood *before* rendering unwinds whatever
-/// its own children charged, so every byte is paid for once, by the outermost
-/// container that owns it.
+/// Always render the first child, then stop at budget exhaustion with an
+/// omission count. Charge each part against the pre-render budget to avoid
+/// double-counting its descendants.
 fn budgeted<T, P>(
     count: usize,
     items: impl Iterator<Item = T>,
@@ -337,13 +316,9 @@ fn budgeted<T, P>(
     (parts, None)
 }
 
-/// Elide the middle of `s` to a `budget`-char head and tail around an
-/// `[…elided N characters…]` marker. Each stops at its nearest newline too, so a
-/// long multi-line string keeps its first and last physical line. A cut that
-/// does not shorten is not a cut: `s` returns whole when the marker would cost
-/// more than the text it hides — the marker being 25 characters wide, nothing
-/// within 26 characters of `budget` is touched at all — and when `budget` is
-/// `0`.
+/// Split the character budget between the head and tail, stopping each at its
+/// first newline. Keep `s` whole if `budget` is zero or the replacement with
+/// its marker would not shorten it.
 fn elide(s: &str, budget: usize) -> String {
     if budget == 0 {
         return s.to_string();

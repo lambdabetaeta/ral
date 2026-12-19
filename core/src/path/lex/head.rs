@@ -1,6 +1,4 @@
-//! A path's head, parsed once under either platform's rules, and every
-//! judgment of it: absoluteness, a working directory, a bare root, and the
-//! Windows components past it.
+//! Path heads under POSIX and Windows rules.
 
 use std::ffi::OsStr;
 use std::path::{Component, Path};
@@ -59,9 +57,7 @@ pub(crate) fn is_volume_guid(path: impl AsRef<OsStr>) -> bool {
     parse_bytes(path.as_ref().as_encoded_bytes(), PathRules::Windows).is_volume_guid()
 }
 
-/// Whether `path` is absolute on this host: [`absolute_under`] the host's
-/// rules, the one absoluteness the path module answers with, a path the
-/// host holds or a string alike.
+/// Whether `path` is absolute under the host's rules (see [`absolute_under`]).
 pub fn is_absolute(path: impl AsRef<OsStr>) -> bool {
     parse_bytes(path.as_ref().as_encoded_bytes(), PathRules::HOST).is_absolute()
 }
@@ -86,24 +82,9 @@ pub(crate) fn is_working_directory(path: impl AsRef<OsStr>) -> bool {
     parse_bytes(path.as_ref().as_encoded_bytes(), PathRules::HOST).is_working_directory()
 }
 
-/// True iff `path` is the filesystem root and names no drive under `rules`:
-/// one separator alone, so `/` under either rules, and `\` under Windows',
-/// where it is the same root spelled with the other separator.  Under POSIX
-/// rules `\` is a relative file name, and reading it as the root would widen
-/// a relative spelling to every path.
-///
-/// Windows has no one root.  `\` there is *drive-relative*, so resolving or
-/// canonicalising it anchors it to whichever drive the process happens to be
-/// running from — while a grant prefix naming the root means "everywhere",
-/// the ceiling a policy attenuates down from.  The two readings part company
-/// on exactly this path and nowhere else, so the callers that must not anchor
-/// it ask here rather than matching a root apiece.
-///
-/// Byte logic, as [`parse_bytes`] is,
-/// and exact rather than "all separators": `\\` opens a UNC name and `X:\`
-/// carries a prefix component, and neither is universal.  A drive root must
-/// keep anchoring as it always did, or a grant over one volume would widen
-/// to all of them.
+/// Whether `path` is exactly `/`, or exactly `\` under Windows rules.
+/// Windows resolves either spelling on the current drive; a grant treats
+/// either as universal. UNC heads and drive roots remain volume-specific.
 pub(crate) fn is_bare_root(path: impl AsRef<OsStr>, rules: PathRules) -> bool {
     parse_bytes(path.as_ref().as_encoded_bytes(), rules).is_bare_root()
 }
@@ -112,9 +93,8 @@ pub(crate) fn is_bare_root(path: impl AsRef<OsStr>, rules: PathRules) -> bool {
 /// prefix in it: under Windows rules, a doubled-separator head in which std
 /// finds neither a share nor a namespace (`\\x`, `//`, `\\\srv\sh`, `/\x`).
 /// `std::path` reads such a path as rooted on the current drive, so a step
-/// that descends or climbs it by its components would move it there, onto
-/// a path the kernel never reads it as; such steps refuse it.  Never true
-/// off Windows, where every absolute path opens with the one root.
+/// that descends or climbs it by its components must refuse it. Always
+/// false off Windows.
 pub(crate) fn is_unparsed_head(path: &Path) -> bool {
     PathRules::HOST == PathRules::Windows
         && is_absolute(path)
@@ -523,10 +503,8 @@ fn share_end(path: &[u8], server: usize) -> usize {
     next_separator(next_separator(server) + 1)
 }
 
-/// A path's components under Windows path identity, past its
-/// [head](windows_head), in the encoding it came in: the bytes of a `str`, or
-/// of an [`OsStr`] as the host encodes it: the one split every Windows
-/// identity of a path takes ([`crate::path::identity`]).
+/// Components used for Windows path identity, past the [head](windows_head),
+/// in the original `str` or [`OsStr`] encoding.
 ///
 /// Lossless on either encoding: a separator is ASCII, and an ASCII byte in
 /// either stands for that character alone; a head is ASCII, so slicing at its
@@ -538,12 +516,8 @@ pub(crate) fn windows_components(p: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter(|c| !c.is_empty())
 }
 
-/// A path string past its Windows head: a verbatim prefix stripped, and a
-/// verbatim UNC head's `UNC` with it, so `\\?\UNC\server\share` splits as
-/// `\\server\share` does.  The step [`windows_components`] takes before it
-/// splits, shared with the prompt's home-strip (`crate::path::tilde`), which needs
-/// the head fold without the case fold.  One copy, because a head the two
-/// folded differently would silently unfold a `~`.
+/// A Windows path string with its verbatim prefix stripped, including the
+/// `UNC` marker of a verbatim UNC path. The remaining text keeps its case.
 pub(crate) fn windows_head(p: &str) -> &str {
     let rest = parse_bytes(p.as_bytes(), PathRules::Windows).without_verbatim_prefix();
     &p[p.len() - rest.len()..]

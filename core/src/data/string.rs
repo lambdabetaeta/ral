@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 /// An immutable string, shared on clone.
 ///
-/// `Arc<String>`, not `Arc<str>`: an owned `String` moves in without a copy,
-/// and, while the count is one, back out.
+/// Takes an owned `String` without copying and returns it without copying when
+/// unshared.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Str(Arc<String>);

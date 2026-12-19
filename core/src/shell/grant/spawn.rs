@@ -13,7 +13,7 @@ pub type ProfileResolver = fn(&str, &GrantResolver) -> Result<Grant<Resolved>, E
 /// A spawn's grant, as it crosses to a child that has not yet resolved it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpawnGrant {
-    /// The parent's authority verbatim: ⊤, a layer that says nothing.
+    /// The neutral layer, preserving inherited authority.
     Inherit,
     /// A named profile supplied by the host.
     Profile(String),

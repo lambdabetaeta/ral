@@ -1,12 +1,6 @@
-//! Windows process groups — counterpart to the `unix` sibling.
-//!
-//! With no pgid and no `kill(-pgid, …)`, a group here is a Job Object and its
-//! member list, held by a [`JobGroup`] that every [`GroupHandle`] shares.
-//! Stages spawn `CREATE_NEW_PROCESS_GROUP`, addressable one at a time by
-//! `GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)` (such a group suppresses
-//! Ctrl-C but always takes Ctrl-Break), and go into the job, so one
-//! `TerminateJobObject` reaches descendants too.  A console group cannot be
-//! joined after spawn: hence a fan-out over the members, not one call.
+//! Windows process groups use a Job Object for termination. Each stage starts
+//! its own console group: membership cannot be changed after spawn. Ctrl-C
+//! is disabled for new groups; send Ctrl-Break to each registered group.
 
 use std::io;
 use std::os::windows::io::{
@@ -36,8 +30,7 @@ use crate::fact::{PrepareCause, PrepareFailure, PrepareStep, PrepareSubject};
 use crate::process::outcome::KILL_EXIT_CODE;
 use crate::sync::LockExt as _;
 
-/// One group's Job Object, owned. Dropping it closes the job's last handle,
-/// and `KILL_ON_JOB_CLOSE` kills every member still alive.
+/// Owned Job handle. `KILL_ON_JOB_CLOSE` terminates members on last close.
 pub(crate) struct JobGroup {
     job: OwnedHandle,
     /// Posts `ACTIVE_PROCESS_ZERO` once the whole job, not merely the
@@ -72,8 +65,7 @@ impl JobGroup {
         }
     }
 
-    /// Every member dies at once with ral's kill exit code, there being no
-    /// signal number to pass through. Idempotent.
+    /// Terminate the Job with ral's kill exit code. Idempotent.
     pub(crate) fn kill(&self) {
         unsafe {
             TerminateJobObject(self.job.as_raw_handle(), KILL_EXIT_CODE.cast_unsigned());
@@ -208,13 +200,9 @@ pub(in crate::process) fn register_prepared_group(
     }
 }
 
-/// Cap the active-process count of `job`, before the child it holds runs: the
-/// child's group's job, or one made for it alone.  Windows puts a child in no
-/// second job unless nested, which ral never arranges.
-///
-/// Read-modify-write, because one `LimitFlags` word carries every limit the
-/// job has: assigning it would strip `KILL_ON_JOB_CLOSE`.  Under a lock of
-/// its own, as joiners cap their group's job concurrently.
+/// Cap the Job's active-process count before resuming the child. Keep the
+/// read-modify-write locked across concurrent joiners to preserve all existing
+/// `LimitFlags`, including `KILL_ON_JOB_CLOSE`.
 pub(crate) fn set_active_process_limit(job: HANDLE, limit: u32) -> io::Result<()> {
     static LIMIT_WORD: Mutex<()> = Mutex::new(());
     let _word = LIMIT_WORD.lock_ignore_poison();
@@ -321,10 +309,7 @@ fn duplicate(process: HANDLE) -> Option<OwnedHandle> {
 mod tests {
     use super::*;
 
-    /// A grant's process cap lands on a job already armed by
-    /// [`install_kill_on_close`], and a dropped [`JobGroup`] kills surviving
-    /// members by closing the last handle to it — so the cap must leave that
-    /// arm alone.
+    /// Setting the process limit preserves `KILL_ON_JOB_CLOSE`.
     #[test]
     fn process_cap_preserves_kill_on_close() {
         let job = create_job().unwrap();

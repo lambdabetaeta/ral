@@ -17,8 +17,6 @@ use std::sync::Arc;
 
 pub use crate::shell::exec::capture::with_capture;
 
-// ── Phrases ──────────────────────────────────────────────────────────────
-
 /// What one [`run_phrases`] run left behind.
 pub(crate) struct Ran {
     /// The threaded `E` as it stood when the last phrase finished or the
@@ -36,14 +34,8 @@ pub(crate) enum Mode {
     Local,
 }
 
-/// Admit `top` against `env`, then run its phrases over that local `E`, each
-/// as its own closed machine, and report `E` as it stood when the
-/// last phrase finished or the first one halted.  The one place
-/// `Phrase::Define` has meaning.
-///
-/// A phrase halting stops the loop; `Ran::env` is `env` as extended by the
-/// phrases that ran before the halt, never rolled back — the whole of "a
-/// `let` before a failing command still binds" (`docs/SPEC.md` §5.6).
+/// Admit `top` against `env`, then run its phrases in order, threading the
+/// environment. A halt leaves earlier bindings in `Ran::env`.
 pub(crate) fn run_phrases(
     top: &Toplevel,
     env: Env,
@@ -139,11 +131,7 @@ impl Ran {
 
 /// Push `args` and force a thunk or builtin, with a run frame installed.
 ///
-/// Builtins that take function arguments call this, as does the hook
-/// arm of [`crate::Shell::run`], which establishes that frame first.
-///
-/// `args` must supply every parameter: a function value is a thunk or a
-/// builtin, and neither takes arguments from a continuation here.
+/// `args` must supply every parameter of the thunk or builtin.
 ///
 /// # Errors
 /// If `val` is not a function value, `args` fall short of its parameters, or
@@ -164,9 +152,8 @@ pub fn apply(
     }
 }
 
-/// Before a unit runs, admit each stored datum it uses against the
-/// type the unit solved: a later line's misuse of decoded data is caught
-/// where it is written, not where the value finally fails.
+/// Admit referenced stored data against the types solved for this unit before
+/// evaluation. Report a mismatch at the use that imposed the type.
 fn readmit(top: &Toplevel, env: &Env, shell: &Shell) -> Settled<()> {
     for (name, site) in &top.admits {
         if let Some(value) = env.get(name) {
@@ -207,7 +194,6 @@ pub(crate) fn run_source(source: &str, shell: &mut Shell) -> Settled<Value> {
 mod tests {
     use super::*;
 
-    /// Real source text through the real front end, never hand-built IR.
     fn toplevel(source: &str) -> Toplevel {
         crate::compile::compile_and_typecheck(
             source,
@@ -324,11 +310,7 @@ mod tests {
 
     #[test]
     fn block_discards_let() {
-        // A bare `{ … }` statement elaborates to `Run(Return(Thunk(body)))`;
-        // unwrap it to reach the block's own body — real source text, never
-        // hand-built IR.  Its `let` is a machine-local `Bind`, never a
-        // `Phrase::Define`, so it can never reach `shell.env` regardless of
-        // how the block is entered.
+        // Unwrap `Run(Return(Thunk(body)))` to evaluate the block's local `Bind`.
         let top = toplevel("{ let leak_block = 1 }");
         let [phrase] = top.phrases.as_slice() else {
             panic!("expected one phrase, got {:?}", top.phrases);

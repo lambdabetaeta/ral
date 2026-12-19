@@ -31,14 +31,9 @@ use crate::data::Bytes;
 use crate::data::datum::Datum;
 use crate::io::Streams;
 use crate::record;
-use crate::ty::{Ty, Typed};
 use std::time::SystemTime;
 
-/// Stable identifier for a registered worker, minted from a process-global
-/// counter rather than a per-registry one, so ids never collide across
-/// shells.
-///
-/// A fleet listing folds several agents' registries together.
+/// Process-wide identifier for a registered worker.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct WorkerId(pub u64);
 
@@ -52,21 +47,13 @@ impl Datum for WorkerId {
     }
 }
 
-impl Typed for WorkerId {
-    fn ty() -> Ty {
-        Ty::int()
-    }
-}
-
-/// Seconds since the epoch, or 0 for a pre-epoch instant: how a record
-/// carries a wall-clock time.
+/// Seconds since the epoch, or zero before it.
 pub(crate) fn unix_secs(t: SystemTime) -> i64 {
     t.duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// What a worker wrote while it ran: the streams both of `poll`'s records
-/// carry.
+/// A worker's captured streams.
 pub type Io = Streams<Bytes>;
 
 record!(typed Io {

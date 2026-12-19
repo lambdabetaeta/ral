@@ -446,8 +446,7 @@ fn command_use_before_recursive_thunk_let_is_exec() {
     );
 }
 
-/// The self-reference inside `f`'s body forces the forward-declared
-/// variable rather than shelling out to a command named `f`.
+/// A self-reference forces the forward-declared recursive binding.
 #[test]
 fn intra_group_recursion_resolves_to_binding() {
     let ast = parse("let f = { |n| f $n }\nf 5").expect("parse");
@@ -509,7 +508,7 @@ fn a_hoisted_argument_keeps_its_own_span() {
     );
 }
 
-/// `$SCRIPT` resolves to a string literal, not a runtime lookup.
+/// `$SCRIPT` lowers to a literal.
 #[test]
 fn script_bakes_to_a_string_literal() {
     let ast = parse("return $SCRIPT").expect("parse");

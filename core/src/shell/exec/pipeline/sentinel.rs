@@ -1,13 +1,10 @@
-//! The collector's own reader on a dead edge.  An external cannot be asked
-//! whether it wrote, only heard: the bytes already pending were owed to a
-//! reader that left, and the first byte after them earns the kill.
+//! Detect writes after a pipeline reader exits, excluding bytes already buffered.
 
 use super::collect::{Event, Slot};
 use std::io::Read;
 use std::sync::Weak;
 
-/// Bytes already in the edge's buffer when the reader ended.  A failed
-/// snapshot counts as zero: nothing was proved pending.
+/// Bytes buffered at the snapshot, or zero if the snapshot fails.
 #[cfg(unix)]
 fn pending_bytes(reader: &os_pipe::PipeReader) -> u64 {
     use std::os::fd::AsRawFd;
@@ -27,9 +24,8 @@ fn pending_bytes(reader: &os_pipe::PipeReader) -> u64 {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::Pipes::PeekNamedPipe;
     let mut avail: u32 = 0;
-    // SAFETY: `reader` owns an open handle for the call's duration; the null
-    // arguments are the documented "do not copy, do not report" form, and
-    // `avail` is the only out-parameter written.
+    // SAFETY: `reader` keeps the handle open. Null optional arguments disable
+    // the other outputs; `avail` is a writable `u32`.
     let ok = unsafe {
         PeekNamedPipe(
             reader.as_raw_handle().cast(),
@@ -43,8 +39,7 @@ fn pending_bytes(reader: &os_pipe::PipeReader) -> u64 {
     if ok == 0 { 0 } else { u64::from(avail) }
 }
 
-/// The read end through its hold: once the hold is dropped, the next read is
-/// end-of-file, and the fd closes with it.
+/// Upgrade the weak hold for each read; return EOF once it expires.
 struct WhileHeld(Weak<os_pipe::PipeReader>);
 
 impl Read for WhileHeld {
@@ -53,10 +48,8 @@ impl Read for WhileHeld {
     }
 }
 
-/// Discard the bytes owed to the departed reader, hear the next write, then
-/// drain the rest, so no writer blocks on the edge — not even one the kill
-/// does not reach, a shielded cleanup's command.  Only the
-/// [`HeldEdge`](super::route::HeldEdge) keeps the read end open.
+/// Discard the snapshot's buffered bytes and report the next write. Keep
+/// draining for surviving writers, including shielded cleanup.
 pub(super) fn listen(hold: Weak<os_pipe::PipeReader>, slot: Slot) {
     std::thread::spawn(move || {
         let owed = hold.upgrade().map_or(0, |r| pending_bytes(&r));
@@ -64,10 +57,9 @@ pub(super) fn listen(hold: Weak<os_pipe::PipeReader>, slot: Slot) {
         if std::io::copy(&mut edge.by_ref().take(owed), &mut std::io::sink()).is_err() {
             return;
         }
-        // `UnexpectedEof`: no writer or no hold is left, so nothing to cut.
         if edge.read_exact(&mut [0u8; 1]).is_ok() {
             slot.send(Event::Wrote(slot.ix));
-            // Past the cue it reports nothing, so it keeps no sender.
+            // Let the event channel close even if draining continues.
             drop(slot);
             let _ = std::io::copy(&mut edge, &mut std::io::sink());
         }
@@ -82,17 +74,13 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    /// Past its cue the sentinel drains while the hold lives, so a writer a
-    /// pipe's worth ahead lands; once the hold drops, the edge closes at the
-    /// drain's next read.
     #[test]
     fn the_sentinel_drains_past_its_cue_until_the_hold_is_dropped() {
         let (r, w) = crate::process::cloexec_pipe().expect("a pipe");
         let hold = Arc::new(r);
         let (tx, rx) = std::sync::mpsc::channel();
         super::listen(Arc::downgrade(&hold), Slot { ix: 0, tx });
-        // A stream, not one byte: whatever the snapshot counts as owed, a
-        // byte follows it.
+        // Exceed the pipe capacity so a write follows the snapshot.
         let (done, landed) = std::sync::mpsc::channel();
         let writer = std::thread::spawn(move || {
             let _ = done.send((&w).write_all(&vec![0u8; 1 << 20]).is_ok());

@@ -5,8 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cmp::Ordering;
 use std::fmt;
 
-/// An `f64` that is finite.  IEEE `==` is an equivalence on such values, so
-/// equality is total (and keeps `0.0 == -0.0`); there is no `Hash`.
+/// A finite `f64`. IEEE `==` is an equivalence here, with `0.0 == -0.0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Finite(f64);
 
@@ -18,7 +17,7 @@ impl PartialOrd for Finite {
     }
 }
 
-/// From `partial_cmp`, never `total_cmp`, which would order `-0.0` below `0.0`.
+/// The ordering identifies signed zeros, as equality does.
 impl Ord for Finite {
     fn cmp(&self, other: &Self) -> Ordering {
         self.0.partial_cmp(&other.0).unwrap_or(Ordering::Equal)
@@ -89,9 +88,8 @@ impl std::ops::Neg for Finite {
     }
 }
 
-/// The one printed spelling of a `Float`: ryu's shortest round trip, with the
-/// point restored to a bare exponent mantissa (`1e300` becomes `1.0e300`) so
-/// the printer's image stays inside the numeral grammar.
+/// Ryu's shortest round trip with a decimal point required by the numeral
+/// grammar (`1e300` becomes `1.0e300`).
 impl fmt::Display for Finite {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut buf = ryu::Buffer::new();

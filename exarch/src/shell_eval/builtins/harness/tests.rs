@@ -82,7 +82,6 @@ fn misspelled_start_field_errors_statically_naming_the_field() {
     no_children(&session);
 }
 
-// These round trips exercise the agent protocol, not host-dependent base loading.
 fn start_child(session: &mut Agent, name: &str, prompt: &str, command: &str) -> ChildStatus {
     set_provider(
         session,
@@ -882,7 +881,7 @@ mod typed_boundaries {
         .payload("start");
         let non_map_restrict = DecodeFailure::new(DecodeCause::Shape {
             expected: Expected::Record(vec!["exec".into()]),
-            found: Found::Unit,
+            found: Found::Int(7),
         })
         .payload("restrict")
         .field("grant")

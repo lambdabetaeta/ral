@@ -757,7 +757,7 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
             selected: selected.clone(),
             log_dir: "session".into(),
             at_unix_ms: u64::MAX,
-            grants: RecordedGrants::seal(&ral_core::authority::policy::GrantStack::root()),
+            grants: RecordedGrants::seal(ral_core::authority::policy::GrantStack::root()),
         }),
         Control::SessionResumed {
             selected: selected.clone(),

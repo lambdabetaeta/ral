@@ -11,13 +11,13 @@ use std::io;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// The connected stream socket a [`WireChannel`] frames over: std's owner
-/// type, not a statement about the address family.
+/// An owned connected socket for [`WireChannel`]. Adopted VM sockets may use
+/// another address family.
 #[cfg(unix)]
 pub type WireStream = std::os::unix::net::UnixStream;
 
-/// The connected stream socket a [`WireChannel`] frames over: std's owner
-/// type, not a statement about the address family.
+/// An owned connected socket for [`WireChannel`]. Adopted VM sockets may use
+/// another address family.
 #[cfg(windows)]
 pub type WireStream = std::net::TcpStream;
 
@@ -40,9 +40,7 @@ impl WireChannel {
     /// Two ends of one connection, for a front-end and an engine that share a
     /// process tree.
     ///
-    /// Windows has no `socketpair(2)`, so the pair is a loopback connection
-    /// made and accepted here — genuinely TCP, hence the one place Nagle is
-    /// worth turning off: a frame protocol wants each frame on the wire now.
+    /// On Windows this opens a TCP loopback pair with Nagle's algorithm disabled.
     ///
     /// # Errors
     /// Returns the socket error if the loopback pair cannot be established.
@@ -111,11 +109,9 @@ impl WireChannel {
         })
     }
 
-    /// Wait until a frame is readable, or `timeout` passes; `None` waits
-    /// indefinitely.  A hangup counts as readable, so `true` promises
-    /// `read_frame` returns promptly — frame, `None`, or error.  This is how
-    /// `engine_session` notices a silent front-end; the deadline governs frame
-    /// *arrival*, a peer dying mid-frame erring the read rather than stalling.
+    /// Wait for incoming bytes or a hangup; return `false` on timeout.
+    /// `None` waits indefinitely. The timeout bounds the wait for arrival,
+    /// not the subsequent frame read.
     ///
     /// # Errors
     /// Returns the `poll(2)` error, with `EINTR` retried against the
@@ -139,9 +135,8 @@ impl WireChannel {
         }
     }
 
-    /// Shut the socket down both ways, waking any thread parked in
-    /// `read_frame` or `poll_readable` — clones included, since they
-    /// share the one underlying connection.
+    /// Shut down both directions and wake blocked reads and polls, including
+    /// on cloned handles.
     pub(crate) fn shutdown(&self) {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
@@ -214,42 +209,30 @@ pub(crate) fn write_or_disconnect(
 /// How often a front-end pings by default.
 const PING_INTERVAL: Duration = Duration::from_secs(5);
 
-/// The armed silence the engine reads as the front-end's death: six default
-/// ping intervals, so no scheduling jitter can fake one.
+/// The engine's silence deadline after the first ping.
 #[cfg(unix)]
 pub(crate) const HOST_SILENCE_DEADLINE: Duration = PING_INTERVAL.saturating_mul(6);
 
-/// How briskly a front-end manufactures traffic to keep an idle engine
-/// visibly alive, and how much silence it tolerates before declaring the
-/// peer dead.
+/// Heartbeat interval and silence deadline.
 ///
-/// The same `deadline` also arms [`WireChannel::set_write_deadline`],
-/// so it doubles as the bound on how long a single stalled write may block
-/// before that, too, is read as the peer's death.
-///
-/// Since liveness is *any* received frame (the law on [`Frame::Ping`]), the
-/// interval must be comfortably shorter than the deadline: several exchanges
-/// fall inside one window, so a single dropped one never condemns a live peer.
+/// Any received frame resets the count of unanswered pings. Allow several
+/// intervals per deadline. It also bounds stalled writes via
+/// [`WireChannel::set_write_deadline`].
 #[derive(Debug, Clone, Copy)]
 pub struct Liveness {
     pub interval: Duration,
     pub deadline: Duration,
 }
 
-/// How many whole `tick`s `span` is worth, never none.
+/// Whole ticks in `span`, clamped to `1..=u32::MAX`. A zero tick yields one.
 pub(crate) fn ticks(span: Duration, tick: Duration) -> u32 {
     let count = span.as_nanos().checked_div(tick.as_nanos()).unwrap_or(1);
     u32::try_from(count).unwrap_or(u32::MAX).max(1)
 }
 
 impl Liveness {
-    /// How many unanswered `Ping`s amount to the deadline.
-    ///
-    /// The deadline is *configured* as a span but *judged* as this count: a
-    /// clock measures the host's absence as readily as the peer's silence, so
-    /// a suspended laptop would wake to find its engine long dead of a silence
-    /// nobody was running to observe.  A probe is evidence because this
-    /// process authored it; a duration is evidence of nothing.
+    /// Number of unanswered `Ping`s that trigger the deadline. Counting sent
+    /// probes excludes time spent suspended.
     pub(crate) fn probes(self) -> u32 {
         ticks(self.deadline, self.interval)
     }
@@ -325,9 +308,7 @@ mod tests {
         assert!(got.is_none());
     }
 
-    /// Silence is not readable and a frame in flight is — the difference the
-    /// engine's silence deadline rests on, pinned here rather than left to the
-    /// transport's integration tests.
+    /// A silent, open connection times out; incoming data makes it readable.
     #[cfg(unix)]
     #[test]
     fn poll_readable_tells_silence_from_traffic() {

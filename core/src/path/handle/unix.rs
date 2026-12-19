@@ -1,6 +1,4 @@
-//! What Linux and macOS read alike: operations on a held directory handle by
-//! entry name, none of which resolves a path.  A host module re-exports these
-//! beside the primitives it writes itself (see the seam in `object.rs`).
+//! Unix operations relative to a held directory handle.
 
 use super::{Access, EntryName, Kind, ObjectId, ObjectStat, Stat, Visibility, host};
 use crate::path::site::{Silent, Surface};
@@ -13,8 +11,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::vec::IntoIter;
 
-/// What a Unix host records of a directory it opens: nothing, for it checks
-/// no child against the directory's own path.
 #[derive(Clone)]
 pub(super) struct DirInfo;
 
@@ -281,8 +277,7 @@ pub(super) fn effective_write_access(dir: &File) -> io::Result<bool> {
     }
 }
 
-/// A read handle on the directory `dir` holds, the one a listing, a sync and
-/// macOS's stored-name lookup need.
+/// Reopens the held directory with read access.
 pub(super) fn reopen(dir: &File) -> io::Result<File> {
     opened(site!(
         Silent::WalkReopenDir,

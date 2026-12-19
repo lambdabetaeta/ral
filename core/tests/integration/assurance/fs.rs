@@ -5,11 +5,11 @@ use ral_core::test_helper::confinement::{denied, run};
 use ral_core::test_helper::stack;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use crate::common::place;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 use ral_core::authority::grant::value::{FsTable, Grant};
 #[cfg(all(feature = "coreutils", any(target_os = "linux", target_os = "macos")))]
 use ral_core::fact::ExitCode as _;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use ral_core::test_helper::absolute;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use ral_core::test_helper::confinement::Confining;
 #[cfg(all(feature = "coreutils", any(target_os = "linux", target_os = "macos")))]
@@ -59,8 +59,8 @@ fn paired(proof: &Confining, body: impl Fn(&std::path::Path) -> String, read: bo
     let launch = |path: &std::path::Path| {
         let caps = Grant {
             fs: Some(FsTable {
-                read: vec![place(readable)],
-                write: vec![place(&work)],
+                read: vec![absolute(readable)],
+                write: vec![absolute(&work)],
                 ..FsTable::default()
             }),
             ..Grant::default()
@@ -90,7 +90,7 @@ fn a_system_reads_file_reads_alike_in_process_and_in_a_child() {
     let tree = tempfile::tempdir().unwrap();
     let caps = Grant {
         fs: Some(FsTable {
-            read: vec![place(tree.path())],
+            read: vec![absolute(tree.path())],
             ..FsTable::default()
         }),
         ..Grant::default()
@@ -173,10 +173,10 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
     std::fs::write(work.join("ok"), "ALLOWED-BYTES").unwrap();
     let grants = stack([layer(Grant {
         fs: Some(FsTable {
-            read: vec![place(&work)],
+            read: vec![absolute(&work)],
             deny: [&secret, &directory, &absent.join(".env")]
                 .into_iter()
-                .map(place)
+                .map(absolute)
                 .collect(),
             ..FsTable::default()
         }),
@@ -245,8 +245,8 @@ fn writes(proof: &Confining, wrap: impl Fn(&str) -> String, grant_body: bool) {
     let outside = tree.path().join("outside");
     let caps = Grant {
         fs: Some(FsTable {
-            read: vec![place(tree.path())],
-            write: vec![place(&work)],
+            read: vec![absolute(tree.path())],
+            write: vec![absolute(&work)],
             ..FsTable::default()
         }),
         ..Grant::default()

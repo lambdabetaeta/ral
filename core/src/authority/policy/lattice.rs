@@ -1,29 +1,7 @@
-//! The capability lattice: one layer of typed authority, and the folds over it.
-//!
-//! A [`Grant<Resolved>`] bundles the per-effect policies, each already resolved:
-//! its spellings were walked where it was decoded, so what it holds are
-//! positions and the objects its exclusions name, and nothing judges a
-//! spelling again.  Composition downward is the [`GrantStack`]: a `grant { ... }`
-//! or a loaded profile pushes one more layer, and every judgment folds the
-//! layers afresh, `exec::rules`, `fs::region`, [`GrantStack::permits`], rather
-//! than flattening them into one layer first.  [`Grant::<Resolved>::extend`] is the
-//! one place a layer still composes eagerly: `--extend` joins an [`Extension`]
-//! onto a base ceiling at load time, before any attenuation runs.
-//!
-//! A grant is authored as a record, its *grant value*, and resolved by one
-//! front-end, `shell::grant::decode`, on the host that enforces it; a layer
-//! keeps the resolution, never the record, and shows itself as the record
-//! that resolves to it ([`Grant::<Resolved>::written`]).
-//!
-//! Every policy denotes a function from requests to Belnap's four values,
-//! [`Evidence`].  Restriction is truth meet ([`Meet`]), extension information
-//! join ([`Join`]); an omitted axis is `t` in a policy and `⊥` in an extension,
-//! and the two roles are two types.  Only the enforcing boundary closes
-//! evidence to a decision ([`Evidence::permits`]).
-//!
-//! This is data, with no reader of its own: the in-process guard
-//! (`crate::authority::guard`) and the OS sandbox (`crate::authority::sandbox`) are its two
-//! consumers.
+//! Each layer retains the resolved positions and exclusion evidence from its host.
+//! Restriction is truth meet ([`Meet`]); extension is information join ([`Join`]).
+//! Omission denotes `t` in a layer and `⊥` in an extension. The guard and sandbox
+//! fold the layers before turning [`Evidence`] into a decision.
 
 use super::exec::{ExecRules, rules};
 use super::fs::FsLayer;
@@ -31,7 +9,7 @@ use crate::authority::grant::value::{ExtendedGrant, Grant, Resolved};
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::DecodeFailure;
-use crate::path::{GrantSpelling, RealPath, Subject, Trace};
+use crate::path::{Excluded, GrantSpelling, RealPath, Subject, Trace};
 use crate::{label, record, variant};
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -170,7 +148,7 @@ pub enum Gpu {
 }
 label!(Gpu);
 
-/// A verb a layer may withhold, gating a builtin rather than an access.
+/// A builtin verb subject to the stack's restrictions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flag {
     Editor(EditorVerb),
@@ -254,6 +232,12 @@ record!(<R: Datum> GrantPath<R> {
     written: "written",
     real: "real",
 });
+
+impl std::fmt::Display for GrantPath<Excluded> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.written.shown())
+    }
+}
 
 impl GrantPath<Extent> {
     /// What holds everywhere, as the root spelling says it.
@@ -411,12 +395,12 @@ impl GrantStack {
         self.layers.iter().all(|l| *l == Grant::<Resolved>::root())
     }
 
-    /// Whether no layer restricts exec: the one question of exec denoting `t`.
+    /// Whether exec denotes `t` in every layer.
     pub fn exec_is_top(&self) -> bool {
         self.exec().all(Axis::is_top)
     }
 
-    /// Whether no layer restricts fs: the one question of fs denoting `t`.
+    /// Whether fs denotes `t` in every layer.
     pub fn fs_is_top(&self) -> bool {
         self.fs().all(Axis::is_top)
     }
@@ -451,9 +435,9 @@ impl GrantStack {
     }
 
     /// Each chain's span of `layers`, oldest first.
-    fn spans(&self) -> impl Iterator<Item = Range<usize>> {
-        let starts = std::iter::once(0).chain(self.cuts.iter().copied());
-        let ends = self.cuts.iter().copied().chain([self.layers.len()]);
+    fn spans(cuts: &[usize], len: usize) -> impl Iterator<Item = Range<usize>> {
+        let starts = std::iter::once(0).chain(cuts.iter().copied());
+        let ends = cuts.iter().copied().chain([len]);
         starts
             .zip(ends)
             .map(|(start, end)| start..end)
@@ -462,14 +446,14 @@ impl GrantStack {
 
     /// Each independent lexical chain of layers, oldest first.
     pub(crate) fn chains(&self) -> impl Iterator<Item = &[Grant<Resolved>]> {
-        self.spans().map(move |span| &self.layers[span])
+        Self::spans(&self.cuts, self.layers.len()).map(move |span| &self.layers[span])
     }
 
     /// The layers from `offset` on, chain by chain, less the ambient
     /// [`Grant::<Resolved>::root`].
     #[must_use]
     pub(crate) fn slice_from(&self, offset: usize) -> Self {
-        self.spans()
+        Self::spans(&self.cuts, self.layers.len())
             .filter(|span| span.end > offset)
             .filter_map(|span| {
                 let (below, above) =
@@ -490,10 +474,7 @@ impl GrantStack {
             .fold(Self::default(), Meet::meet)
     }
 
-    /// Take hold again of every exclusion's object on this host: the one walk
-    /// a received stack costs, and the only thing a receiver does to it.  A
-    /// parent's decode and a recipe's boot call it.  Never fails: an object not
-    /// found at its position stays unheld.
+    /// Reacquire exclusions' handles on this host; absent objects stay unheld.
     pub fn rehold(&mut self) {
         self.layers.iter_mut().for_each(Grant::<Resolved>::rehold);
     }
@@ -528,9 +509,7 @@ impl GrantStack {
         self.layers.iter().find_map(|l| l.gpu)
     }
 
-    /// A meet over the layers: one `false` vote anywhere withholds `flag`
-    /// whatever sits above it, and silence permits.  A verb's gate, not an OS
-    /// rule, so it reaches no sandbox projection.
+    /// Any layer can withhold `flag`; omitted axes abstain.
     pub fn permits(&self, flag: Flag) -> bool {
         self.layers.iter().all(|l| flag.vote(l) != Some(false))
     }
@@ -539,7 +518,10 @@ impl GrantStack {
 /// The independent chains, oldest first.
 impl Datum for GrantStack {
     fn encode(self) -> FOValue {
-        let chains: Vec<Vec<Grant<Resolved>>> = self.chains().map(<[_]>::to_vec).collect();
+        let mut layers = self.layers.into_iter();
+        let chains: Vec<Vec<_>> = Self::spans(&self.cuts, layers.len())
+            .map(|span| layers.by_ref().take(span.len()).collect())
+            .collect();
         chains.encode()
     }
 

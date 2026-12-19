@@ -1,5 +1,4 @@
-//! Data nested [`DEPTH`] deep, each builder a fold, and a stack on which a
-//! walk that recursed through it would overflow.
+//! Deep data fixtures for stack-bounded traversals.
 
 use crate::data::{Entries, FOValue, Finite, Items};
 
@@ -9,7 +8,7 @@ pub const DEPTH: usize = 200_000;
 /// `f` on a thread of Rust's default spawned stack, 2 MiB.
 ///
 /// # Panics
-/// If `f` panics, a stack overflow aborting the process instead.
+/// Propagates `f`'s panic. A stack overflow aborts the process.
 pub fn on_a_small_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
         std::thread::Builder::new()

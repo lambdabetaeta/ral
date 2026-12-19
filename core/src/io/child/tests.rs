@@ -78,7 +78,6 @@ fn merged_child_streams_reach_the_same_reader_on_each_platform() {
         .install(&mut launch);
     let scope = SessionScope::default().child();
     let mut child = launch.spawn(Placement::Inherit, &scope).unwrap().child;
-    // Explicit endpoints, not backend-created output pipes.
     assert!(child.take_stdout().is_none());
     assert!(child.take_stderr().is_none());
     let drains = pending.start(&scope).unwrap();

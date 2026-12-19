@@ -22,19 +22,15 @@ const FIRMLINKS: &[(&str, &str)] = &[];
 /// host, or a kernel sandbox MAC hook, might present the object at `p`.  Just
 /// `p` elsewhere, or where `p` starts at no firmlink root.
 ///
-/// The motivation is empirical.  A Seatbelt rule `(subpath "/private/var/select")`
-/// does not match an `lstat` of `/var/select/developer_dir` on every macOS
-/// version, but `(subpath "/var/select")` does; other syscalls behave the
-/// inverse way.  Granting both removes the guess without enlarging the trust
-/// surface — the two names already reach the same inode.
+/// Seatbelt may see either spelling, depending on the syscall and macOS
+/// version. Both spellings name the same inode.
 pub(crate) fn twins(p: &Path) -> impl Iterator<Item = Cow<'_, Path>> + Clone {
     std::iter::once(Cow::Borrowed(p)).chain(firmlink_toggle(p).map(Cow::Owned))
 }
 
 /// The other spelling of `p` if it starts at a [`FIRMLINKS`] root, in either
-/// direction; `None` otherwise.  A pure byte splice — no filesystem, no UTF-8
-/// round-trip — so it holds on paths that do not exist, inside a sandbox where
-/// `realpath(3)` would fail, and on a tail that is not valid UTF-8.
+/// direction; `None` otherwise. The prefix is replaced lexically and the tail
+/// is preserved byte for byte, even for nonexistent paths.
 fn firmlink_toggle(p: &Path) -> Option<PathBuf> {
     let bytes = p.as_os_str().as_encoded_bytes();
     for (firm, canon) in FIRMLINKS {

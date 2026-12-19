@@ -95,8 +95,7 @@ impl<T: Serialize> JsonEncode for Structural<T> {
     }
 }
 
-/// For audited raw serializers whose only fallible leaves were validated
-/// before serialization. This is not a blanket `JsonEncode` implementation.
+/// For audited raw serializers with every fallible leaf already validated.
 ///
 /// # Panics
 /// Only if the audited structural representation violates its total-serialization contract.

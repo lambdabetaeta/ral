@@ -7,8 +7,7 @@ mod api;
 mod assurance;
 mod common;
 
-/// A re-exec of this binary, as a role or as an assurance fixture, never
-/// reaches libtest.
+/// Dispatch roles and assurance fixtures before libtest parses argv.
 #[ctor::ctor(unsafe)]
 fn before_main() {
     // Fixtures key on their own variables; only the order around `serve` matters.

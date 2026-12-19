@@ -3,10 +3,8 @@
 
 #![allow(dead_code)] // not every test file uses every helper
 
-use ral_core::authority::grant::freeze::WrittenPath;
 use ral_core::io::terminal::TerminalState;
 use ral_core::ir::Comp;
-use ral_core::path::GrantSpelling;
 use ral_core::protocol::Run;
 use ral_core::shell::boot::{BakedPrelude, HostSurface, boot_runtime};
 use ral_core::shell::run::{RunReport, RunRequest};
@@ -17,8 +15,6 @@ use std::sync::{Arc, Mutex};
 
 const HOST: &str = "a test host resolves its baseline";
 
-/// The prelude baked once at runtime (test binaries have no build-time
-/// blob), memoised for the accessors below and for `boot_shell`.
 pub fn prelude() -> &'static BakedPrelude {
     BakedPrelude::runtime()
 }
@@ -32,14 +28,6 @@ pub fn prelude_shell() -> Shell {
         ral_core::test_helper::process_cwd(),
         true,
     )
-}
-
-/// An absolute written grant path from a native path.
-///
-/// # Panics
-/// If `path` is not valid Unicode.
-pub fn place(path: impl AsRef<std::path::Path>) -> WrittenPath {
-    WrittenPath::from(&GrantSpelling::from_path(path.as_ref()).expect("a test path is Unicode"))
 }
 
 /// One top-level run of `source` through the public `run` entry, settled.

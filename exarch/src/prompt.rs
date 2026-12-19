@@ -512,7 +512,6 @@ mod tests {
         use ral_core::authority::grant::freeze::WrittenPath;
         use ral_core::authority::grant::value::{FsTable, Grant};
         use ral_core::authority::policy::GrantStack;
-        use ral_core::path::utf8;
         use ral_core::test_helper::absolute;
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
@@ -522,11 +521,10 @@ mod tests {
         std::os::unix::fs::symlink(root.join("notes.md"), work.join("AGENTS.md")).unwrap();
         let (baseline, env) = (Baseline::default(), EnvVars::new());
         let cwd = CwdPath::new(work.clone()).unwrap();
-        let place = |path: &Path| absolute(utf8(path).unwrap());
         let reading = |deny: Vec<WrittenPath>| {
             ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
                 fs: Some(FsTable {
-                    read: vec![place(&root)],
+                    read: vec![absolute(&root)],
                     deny,
                     ..FsTable::default()
                 }),
@@ -539,7 +537,7 @@ mod tests {
         };
         assert_eq!(agents(&reading(Vec::new())), Ok("linked text".to_owned()));
         assert_eq!(
-            agents(&reading(vec![place(&root.join("notes.md"))])),
+            agents(&reading(vec![absolute(root.join("notes.md"))])),
             Ok(String::new()),
             "a refused file is skipped, not an error"
         );

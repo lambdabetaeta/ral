@@ -1,9 +1,6 @@
-//! Pins for [`GrantStack::admits_fs`] and the refusals' words: containment is judged on resolved
-//! forms on both sides, so a symlink-spelled grant covers its target, in
-//! both directions.
+//! Filesystem grants compare resolved positions on both sides.
 
 use super::FsOp;
-use crate::authority::grant::freeze::WrittenPath;
 use crate::authority::grant::value::{FsTable, Grant};
 use crate::authority::policy::{Baseline, GrantStack};
 use crate::test_helper::{Tree, absolute, layer, located, trace};
@@ -13,10 +10,6 @@ fn stack(fs: FsTable) -> GrantStack {
         fs: Some(fs),
         ..Grant::default()
     })])
-}
-
-fn spelled(path: &std::path::Path) -> WrittenPath {
-    absolute(crate::path::utf8(path).unwrap())
 }
 
 fn admits_read(grants: &GrantStack, path: &std::path::Path) -> bool {
@@ -33,7 +26,7 @@ fn a_symlink_spelled_read_prefix_admits_its_target() {
     std::os::unix::fs::symlink(&real, &link).unwrap();
 
     let grants = stack(FsTable {
-        read: vec![spelled(&link)],
+        read: vec![absolute(&link)],
         ..FsTable::default()
     });
     assert!(
@@ -46,10 +39,7 @@ fn a_symlink_spelled_read_prefix_admits_its_target() {
     );
 }
 
-/// The threat is a stack with no `fs` opinion at all — the one shape
-/// the fold answers `Ok` before consulting anything — so the
-/// guard is tested on exactly that stack, through the typed entry, and by
-/// inode: a hard link is the same file under another name.
+/// The pinned file is identified by inode, even without an active filesystem grant.
 #[test]
 fn a_write_onto_a_pinned_binary_is_guarded_before_any_grant_is_consulted() {
     use crate::authority::policy::Refused;
@@ -107,8 +97,8 @@ fn a_symlink_spelled_deny_covers_its_target() {
     std::os::unix::fs::symlink(&secret, &link).unwrap();
 
     let grants = stack(FsTable {
-        read: vec![spelled(&real)],
-        deny: vec![spelled(&link)],
+        read: vec![absolute(&real)],
+        deny: vec![absolute(&link)],
         ..FsTable::default()
     });
     assert!(
@@ -132,8 +122,8 @@ fn a_deny_holding_the_stored_name_refuses_plainly() {
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let under = |denies: &[&str]| {
         stack(FsTable {
-            read: vec![spelled(&root)],
-            deny: (denies.iter()).map(|d| spelled(&root.join(d))).collect(),
+            read: vec![absolute(&root)],
+            deny: denies.iter().map(|d| absolute(root.join(d))).collect(),
             ..FsTable::default()
         })
     };
@@ -148,8 +138,6 @@ fn a_deny_holding_the_stored_name_refuses_plainly() {
     assert_eq!(matched_by(&under(&["d", "d/Secrets"])), MatchedBy::Name);
 }
 
-/// A hard link to a denied file is refused as the object under another name:
-/// the one way the refusal is cited by identity.
 #[test]
 fn a_deny_holding_a_hard_link_cites_the_object_under_another_name() {
     use crate::authority::policy::Refused;
@@ -160,8 +148,8 @@ fn a_deny_holding_a_hard_link_cites_the_object_under_another_name() {
     std::fs::write(root.join("secret"), "s").unwrap();
     std::fs::hard_link(root.join("secret"), root.join("alias")).unwrap();
     let grants = stack(FsTable {
-        read: vec![spelled(&root)],
-        deny: vec![spelled(&root.join("secret"))],
+        read: vec![absolute(&root)],
+        deny: vec![absolute(root.join("secret"))],
         ..FsTable::default()
     });
     let refused = grants
@@ -391,7 +379,7 @@ mod words {
         let excluding = Grant {
             fs: Some(FsTable {
                 read: vec![absolute("/")],
-                deny: vec![spelled(own.parent().unwrap())],
+                deny: vec![absolute(own.parent().unwrap())],
                 ..FsTable::default()
             }),
             ..Grant::default()
@@ -432,8 +420,8 @@ fn a_case_variant_spelling_meets_the_deny() {
         return;
     }
     let grants = stack(FsTable {
-        read: vec![spelled(&root)],
-        deny: vec![spelled(&secret)],
+        read: vec![absolute(&root)],
+        deny: vec![absolute(&secret)],
         ..FsTable::default()
     });
     let access = trace(root.join("SECRET/key"));
@@ -492,9 +480,9 @@ mod fs_facts {
         let secret = root.join("secret");
         std::fs::write(&secret, "s").unwrap();
         let grants = stack(FsTable {
-            read: vec![spelled(&root)],
-            write: vec![spelled(&root)],
-            deny: vec![spelled(&secret)],
+            read: vec![absolute(&root)],
+            write: vec![absolute(&root)],
+            deny: vec![absolute(&secret)],
         });
         let denial = denial_at(&grants, &Baseline::default(), FsOp::Read, &secret);
         let fields = &denial.audit_check().unwrap().fields;

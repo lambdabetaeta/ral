@@ -1,5 +1,4 @@
-//! Launch phase: wire one stage's byte endpoints and start it — a ral-written
-//! thread, or a direct external spawned into the pipeline's process group.
+//! Connect a stage's streams and start its thread or child process.
 
 use super::super::command::{Command, Request, StartFailure};
 use super::super::record::CommandRecord;
@@ -17,9 +16,8 @@ use crate::shell::runtime::{CommandOrigin, Env, Error, Mooring, Settled, Shell, 
 use crate::source::Span;
 use std::sync::Arc;
 
-/// A thread stage's stdin: its boundary's, where the terminal passes as
-/// itself (its externals inherit it, `stdin_reader` refuses it), and a reader
-/// as one its scope interrupts.
+/// Preserve terminal input for child inheritance. Bind pipe and file reads
+/// to the stage's cancellation scope.
 pub(super) fn stage_stdin(
     route: ByteIn,
     shell: &Shell,
@@ -46,16 +44,15 @@ pub(super) fn stage_stdin(
 pub(super) struct PipelineLaunch<'a> {
     pub(super) mooring: &'a Mooring,
     pub(super) shell: &'a mut Shell,
-    /// The pipeline node's own lexical environment — a thread stage's captured
-    /// closure env, distinct from `shell.env` inside a nested machine.
+    /// The lexical environment captured by thread stages.
     pub(super) env: &'a Env,
     pub(super) eval: super::StageEval,
     pub(super) group: &'a PipelineGroup,
-    /// Terminal input selected once, before any stage exists.
+    /// Terminal input policy fixed before launching stages.
     pub(super) input: TerminalInput,
 }
 
-/// The stage takes its pipe writer; its handle keeps the read end.
+/// Transfer the writer to the stage and the duplicate read end to the collector.
 pub(super) fn spawn_stage(
     stage: &Arc<crate::ir::Comp>,
     launch: StageLaunch,
@@ -112,7 +109,6 @@ fn launch_external_stage(
                 }
                 ByteIn::Parent => shell.io.stdin.offered(input),
             };
-            // Admission is over: borrow parent destinations only now.
             let (io, held) = match stdout {
                 ByteOut::Parent => (
                     Connection::new(stdin, &shell.io.stdout, &shell.io.stderr),
@@ -163,7 +159,7 @@ mod tests {
             let readable = matches!(input, TerminalInput::Readable);
             assert_eq!(matches!(given, Source::Terminal), readable);
             shell.io.stdin = given;
-            // A Windows membership holds a live Job; the label stands in here.
+            // Unix can represent membership with a synthetic group ID.
             #[cfg(unix)]
             {
                 let group = crate::process::Pgid::from_raw(1).expect("positive group");

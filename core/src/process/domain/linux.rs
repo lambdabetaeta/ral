@@ -1,10 +1,6 @@
-//! The domain's Linux edge: cgroupfs, reached only through held descriptors
-//! once the session is open.
-//!
-//! Payloads run as `GUEST_ID` with `NO_NEW_PRIVS` under a root-owned
-//! cgroupfs, so nothing migrates into or out of a leaf: one seen at
-//! `populated 0` stays empty. An `ENOENT` under a held directory means the
-//! cgroup was removed, so it holds nothing.
+//! Cgroup access relative to held directories. Payloads running as `GUEST_ID`
+//! with `NO_NEW_PRIVS` cannot migrate through root-owned cgroupfs. A leaf
+//! observed at `populated 0` stays empty; `ENOENT` means it is gone.
 
 use super::{CgroupNotice, RetainedCgroupRow};
 use crate::fact::{Count, DomainFailure, DomainStep, OsFailure, StandardStream};
@@ -98,7 +94,7 @@ impl Session {
         }
     }
 
-    /// `exec-<k>`, numbered in memory: no name derives from a pid.
+    /// Number `exec-<k>` from the session counter.
     fn leaf(&'static self, command: String) -> Result<Domain, DomainFailure> {
         let leaf = self.next.fetch_add(1, Ordering::Relaxed);
         let named = leaf_name(leaf);
@@ -255,9 +251,8 @@ impl Domain {
         }
     }
 
-    /// Kill, and kill again on every populated observation, until
-    /// `populated 0` or the grace ends.  `POLLPRI` only wakes the wait; the
-    /// read is the check.
+    /// Retry kill while populated until `grace` ends. `POLLPRI` wakes the wait;
+    /// reread `cgroup.events` to determine emptiness.
     fn settle(&self, grace: Duration) -> Result<(), DomainFailure> {
         let deadline = Instant::now() + grace;
         self.kill()?;

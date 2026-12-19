@@ -1,12 +1,7 @@
-//! The Windows host: a step opens its child relative to the directory held
-//! and reads everything about it from the handle it gets back.  A directory
-//! step holds the directory itself in place: it asks the traverse right and
-//! shares no delete, which an attribute-only open would not enforce
-//! (MS-FSA 2.1.5.1.2.2); a leaf step blocks no one.  So a held directory's
-//! path is the one the walk recorded when it opened it, and the stored name
-//! of a child, which is read from the child, is checked against that path.
-//! Every create is relative to a held handle (`NtCreateFile` with
-//! `RootDirectory`), and no path is ever derived from a handle.
+//! Windows opens and creates entries relative to held directories. A directory
+//! open requests traversal without delete sharing to keep the directory in
+//! place; an attribute-only leaf open does not. The child's normalized name
+//! is checked against the held directory's recorded path.
 
 use super::{
     Access, Child, EntryName, Kind, ObjectId, ObjectStat, OpenDirectory, RootName, Sharing, Stat,
@@ -270,14 +265,11 @@ pub(super) fn open_root(root: &RootName) -> io::Result<OpenDirectory> {
     })
 }
 
-/// The entry `name` of `dir`, never following a final link.  A directory step
-/// asks the traverse right, the one data-class right every passable directory
-/// grants, and shares no delete: that is what makes the sharing check hold the
-/// directory in place (MS-FSA 2.1.5.1.2.2 ignores an attribute-only open).  A
-/// leaf asks attributes alone and shares delete, so it blocks nobody.  Where
-/// the traverse right is refused, attributes alone say what the entry is: a
-/// directory is unenterable, and anything else is handed on for the engine to
-/// classify.
+/// Opens `name` without following a final link. Requesting traverse access
+/// without delete sharing holds an entered directory in place; the sharing
+/// check ignores attribute-only leaf opens (MS-FSA 2.1.5.1.2.2). If traverse
+/// access is denied, an attribute open distinguishes unenterable directories
+/// from other entries.
 ///
 /// # Errors
 /// `PermissionDenied` for a directory the user may not traverse; the open's.
@@ -730,13 +722,9 @@ fn descriptor_for(visibility: Visibility, kind: Kind) -> io::Result<Option<owner
     }
 }
 
-/// The entry `name` of `dir` made by `call`, an `NtCreateFile` with
-/// `RootDirectory` the held handle, so the entry lands under it whatever its
-/// path is, a share or a volume with no drive letter included.  `call` is
-/// handed what the function takes: the handle to fill, the attributes naming
-/// the entry (with `descriptor`, where there is one, as its security), and the
-/// status block; it answers the status.  Each caller makes the call itself, so
-/// each is its own site.
+/// Prepares an `NtCreateFile` call with `dir` as `RootDirectory`. The entry
+/// is created under that handle, including on shares and unlettered volumes.
+/// An optional `descriptor` applies at creation.
 ///
 /// # Errors
 /// `AlreadyExists` where the name is taken; the create's.
@@ -1216,17 +1204,13 @@ pub(super) mod owner_only {
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-    /// The only revision Win32 defines (`winnt.h`), restated rather than
-    /// pulling in another `windows-sys` feature for one ABI constant.
+    /// `SECURITY_DESCRIPTOR_REVISION` from `winnt.h`.
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
 
     /// The current process's owner SID, in the layout `GetTokenInformation`
     /// hands back: a `TOKEN_USER` followed inline by its SID bytes.
     ///
-    /// The buffer counts `u64`s though the API counts bytes, because the
-    /// caller reads a pointer-leading `TOKEN_USER` back out of it. `Vec<u8>`
-    /// is byte-aligned *as a type*; counting in `u64` makes that read sound
-    /// by construction rather than by allocator luck.
+    /// The `u64` buffer provides the alignment required to read `TOKEN_USER`.
     pub(in crate::path::handle) fn current_process_owner() -> io::Result<Vec<u64>> {
         use windows_sys::Win32::Security::GetTokenInformation;
 
@@ -1286,7 +1270,6 @@ pub(super) mod owner_only {
             TrusteeType: TRUSTEE_IS_UNKNOWN,
             // The trustee-by-SID form reinterprets this field as the PSID;
             // both are raw `*mut _` here, so the cast preserves bits.
-            // `trustee_for` in ral-core's `authority::sandbox::windows::dacl` does the same.
             ptstrName: owner_sid.cast::<u16>(),
         };
         let ea = EXPLICIT_ACCESS_W {
@@ -1310,7 +1293,7 @@ pub(super) mod owner_only {
         Ok(acl)
     }
 
-    /// Deliberately accept only our exact protected, inheritable directory ACL.
+    /// Requires the exact protected, inheritable directory ACL.
     pub(super) fn validate_directory(file: &File) -> io::Result<()> {
         let expected = OwnerOnly::new(Kind::Dir)?;
         with_security(file, |owner, acl, descriptor| {

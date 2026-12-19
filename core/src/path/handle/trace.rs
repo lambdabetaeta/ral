@@ -13,9 +13,7 @@ use super::names::{
 };
 use crate::data::datum::{Datum, exact_keys, field, record_map};
 use crate::data::{Bytes, FOValue};
-use crate::fact::{
-    Count, CountRule, DecodeCause, DecodeFailure, LexicalPathFailure, TraceDecodeFailure,
-};
+use crate::fact::{Count, CountRule, DecodeCause, DecodeFailure, LexicalPathFailure};
 use crate::label;
 use crate::path::identity::windows_stored_components;
 use crate::path::site::Silent;
@@ -37,7 +35,7 @@ pub struct ObjectId {
     pub(super) id: u128,
 }
 
-/// Its fields, fixed-width and big-endian: `Int` is 63 bits wide.
+/// Fixed-width, big-endian fields.
 impl Datum for ObjectId {
     fn encode(self) -> FOValue {
         #[cfg(unix)]
@@ -88,10 +86,7 @@ impl ObjectId {
     }
 }
 
-/// What the object is.  One of these and no other, so an enum rather than a
-/// row of bools that can contradict one another.
-///
-/// Its tag is the `type` ral's `list-dir` and `file-info` give it.
+/// The `type` returned by `list-dir` and `file-info`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
 pub enum Kind {
@@ -105,11 +100,7 @@ label!(typed Kind);
 
 /// What a `stat` of the object found, when it exists.
 ///
-/// `kind` is `Symlink` only for a [`LeafMode::NoFollow`](crate::path::LeafMode::NoFollow)
-/// walk; a following walk has already spliced the link, so what it stats is
-/// the target.  A timestamp the filesystem does not record is `None`, not an
-/// epoch: the two are different answers, and only the caller knows how to
-/// say so.
+/// `kind` is `Symlink` only for a no-follow walk. Unrecorded timestamps are `None`.
 #[derive(Clone, Debug)]
 pub struct Stat {
     pub kind: Kind,
@@ -164,16 +155,9 @@ impl Step {
     }
 }
 
-/// A position: an absolute path with no link, `.` or `..` in it.
-///
-/// Each name is spelled as the filesystem stores it.  Made by the walk
-/// ([`Trace::real`]), and read off the wire — as an [`OsString`], or,
-/// on Unix, a confined launch's warrant — through one private constructor
-/// ([`Self::parse`]) that applies the lexical check (absolute, parsed root,
-/// no `.` or `..`).  No `TryFrom` and no `From`: nothing mints a position from a
-/// string.  On the wire it is a lossless [`OsString`], so a position that
-/// is not Unicode crosses whole.  `Eq` and `Ord` compare
-/// stored components on Windows and components elsewhere.
+/// An absolute position with canonical components. A walk follows links and
+/// records names as stored by the filesystem. Wire decoding checks the
+/// spelling lexically.
 #[derive(Clone, Debug)]
 pub struct RealPath(PathBuf);
 
@@ -237,10 +221,7 @@ impl RealPath {
         &self.0
     }
 
-    /// The final component, which a command name can speak of: `None` for a
-    /// root, and for a name that is not Unicode, which no command name is.
-    /// Never a lossy decoding, which would make such a file the one named
-    /// with U+FFFD in its place.
+    /// The final component, if present and UTF-8.
     pub(crate) fn name(&self) -> Option<&str> {
         site!(Silent::RealName, crate::path::file_name(&self.0)? => to_str())
     }
@@ -373,9 +354,7 @@ impl Datum for Trace {
             above.iter().all(|step| step.kind == Kind::Dir)
                 && (tail.is_empty() || last.kind == Kind::Dir)
         }) {
-            return Err(DecodeFailure::new(DecodeCause::Trace(
-                TraceDecodeFailure::NonDirectorySpine,
-            )));
+            return Err(DecodeFailure::new(DecodeCause::NonDirectorySpine));
         }
         Ok(Self::new(root, root_id, steps, tail, passed))
     }

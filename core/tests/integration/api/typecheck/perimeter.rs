@@ -1,16 +1,6 @@
-//! The soundness perimeter, from the stored-scheme side.
-//!
-//! A value of a type the program did not decide enters typed code only through
-//! a boundary, whose result variables are weak: one type per unit, recorded in
-//! the scheme as a residual and never quantified.  The builtin tables are swept
-//! by `core`'s own unit test and by the `exarch` and `ral` crates, through the
-//! same predicate; this file sweeps what a unit *stores*: the `Define` schemes
-//! of programs that put every boundary under a `let`, a lambda, a recursive
-//! function and a reference.
-//!
-//! The enumeration of tables is not the whole perimeter: `env` (typed
-//! `Map String`) and a bound head that is not a block (`HeadBoundToValue`) were
-//! casts in term rules, and `tests/reject` pins both.
+//! Stored binding schemes keep undecided boundary result variables weak:
+//! one type per unit, represented by an unquantified residual. Check this
+//! under `let`, lambda, recursion, and reference.
 
 use ral_core::compile::compile_and_typecheck;
 use ral_core::ir::Phrase;

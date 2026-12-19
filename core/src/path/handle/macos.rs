@@ -1,8 +1,6 @@
-//! The macOS host: a directory is entered by search authority alone, a leaf
-//! is held by an event-only descriptor that names it without a read
-//! permission, a special file is stated and never held, and the name a step
-//! records is the one its directory stores, which XNU's by-name lookup does
-//! not by itself prove.
+//! macOS traversal uses search permission for directories and event-only
+//! descriptors for leaves. Special files are stated without opening them.
+//! XNU's by-name lookup alone does not establish an entry's stored name.
 
 use super::unix::{self, oflags};
 use super::{
@@ -60,7 +58,7 @@ thread_local! {
     pub(super) static DERIVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// A walk's refusal of an entry that is no longer the one it opened.
+/// The entry changed identity after the walk opened it.
 fn moved(name: &EntryName) -> io::Error {
     io::Error::other(crate::fact::PathIoLeaf::EntryMoved(quote_native(
         name.as_os_str(),
@@ -449,11 +447,9 @@ pub(super) fn read_link(link: &File) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(buf)))
 }
 
-/// The entry `name` of `dir`, opened by name with `flags` and never
-/// followed, and refused unless its identity is `id`, the identity the walk
-/// recorded of the object at the name: macOS cannot derive a data handle from
-/// a descriptor, and the check runs before any byte moves through the one it
-/// opens.
+/// Opens `name` under `dir` without following it. macOS cannot derive a data
+/// handle from the held descriptor, so the new handle must match the recorded
+/// `id` before any I/O.
 fn reopen(dir: &File, name: &EntryName, id: ObjectId, flags: OFlags) -> io::Result<File> {
     let file = File::from(site!(
         Surface::Reopen,

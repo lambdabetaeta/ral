@@ -19,9 +19,7 @@ pub use redirect::{Redirect, Redirects, StderrTarget, StdinSource, WriteMode};
 
 use std::sync::Arc;
 
-/// An identifier the syntax and IR bind or mention: a variable, a pattern name,
-/// a bare command head, a variant label. Shared, not copied — a bind, a capture
-/// and a label clone a pointer.
+/// A shared identifier: a variable, binder, bare command head, or variant label.
 pub type Name = Arc<str>;
 
 /// The control operators: the stage heads `parse_control_op` reads.
@@ -39,10 +37,7 @@ pub fn is_control_operator(word: &str) -> bool {
 
 /// True when `word` is a ral keyword: control flow, or a control operator.
 ///
-/// Sole source of the vocabulary — the parser's `is_reserved` and exarch's
-/// syntax highlighter both consult it, so the two cannot drift.  Value
-/// literals (`true`, `false`) are not keywords; they classify through
-/// [`ast::WordLiteral`].
+/// Value literals such as `true` and `false` classify through [`ast::WordLiteral`].
 pub fn is_keyword(word: &str) -> bool {
     is_control_operator(word) || FLOW_KEYWORDS.contains(&word)
 }
@@ -52,7 +47,7 @@ pub fn is_keyword(word: &str) -> bool {
 /// host-stack overflow on input like `{{{{…}}}}` into a clean rejection.
 pub(crate) const NESTING_DEPTH_LIMIT: usize = 64;
 
-/// One wording for both enforcement sites, naming the same limit.
+/// The nesting-limit diagnostic for the lexer and parser.
 pub(crate) fn nesting_too_deep_message() -> String {
     format!(
         "nesting is too deep (more than {NESTING_DEPTH_LIMIT} levels of \
@@ -60,8 +55,7 @@ pub(crate) fn nesting_too_deep_message() -> String {
     )
 }
 
-/// One wording for both sites that meet the bash-heredoc reflex: the lexer,
-/// when the payload is glued to `<<`, and the parser, when it is a bare word.
+/// The diagnostic for heredoc-style payloads glued to `<<` or written bare.
 pub(crate) const NO_HEREDOCS: &str = "ral has no heredocs: `<<` feeds a string to stdin. \
      Use a raw string: `cmd << #\' ... \'#`, which may use newlines";
 
@@ -71,8 +65,7 @@ pub(crate) const USE_WRITTEN_PATH: &str = "`use` takes a written path: the modul
      when this script is checked, before it runs. Write the path out: relative to this file, \
      or headed by `~` or `xdg:`.";
 
-/// One wording for both binding positions that refuse a keyword: a plain
-/// binder and a `...rest` name.
+/// The reserved-name diagnostic for plain and `...rest` binders.
 pub(crate) fn reserved_keyword_message(name: &str) -> String {
     format!("'{name}' is a reserved keyword and cannot be used as a binding name")
 }

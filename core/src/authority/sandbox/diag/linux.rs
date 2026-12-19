@@ -212,7 +212,7 @@ mod tests {
         assert!(describe_denial(&op).is_none());
     }
 
-    /// Raw codes, not libc's names, so the table is independent of the match.
+    /// Use raw audit codes to keep the fixture independent of the match.
     #[test]
     fn action_decodes_the_kernel_code() {
         for (code, decoded) in [

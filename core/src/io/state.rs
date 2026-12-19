@@ -8,8 +8,7 @@ pub(crate) struct Io {
     pub stdin: Source,
     /// Where the running computation writes.
     pub stdout: Sink,
-    /// Where its diagnostics go; `spawn` gives a worker a buffer sink here,
-    /// replayed by `await`, so they never interleave with the parent's.
+    /// Diagnostic output. Worker diagnostics are buffered and replayed by `await`.
     pub stderr: Sink,
 }
 
@@ -33,8 +32,7 @@ pub(crate) struct IoPatch {
 }
 
 impl Io {
-    /// Install each stream `patch` holds, and return the streams it
-    /// displaced: the patch that undoes this one.
+    /// Install `patch` and return the displaced streams as an undo patch.
     #[must_use = "the displaced streams are the only way back"]
     pub(crate) fn swap(&mut self, patch: IoPatch) -> IoPatch {
         IoPatch {

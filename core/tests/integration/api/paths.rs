@@ -184,9 +184,7 @@ fn glob_climbs_only_before_a_wildcard() {
     assert_eq!(shown(&dir.join("deep/dir"), "glob '../*.rs'"), "[../b.rs]");
 }
 
-/// A glob fails at a directory its pattern reaches beneath but cannot enter,
-/// naming it, rather than answer without what is inside; a pattern that does
-/// not reach beneath it still answers.
+/// A glob reports an unreadable directory only if the pattern must enter it.
 #[cfg(unix)]
 #[test]
 fn glob_fails_at_a_directory_it_reaches_but_cannot_enter() {

@@ -1,5 +1,4 @@
-//! The shell's runtime values through [`data::print`](crate::data::print),
-//! the one value printer.
+//! Runtime value rendering with [`data::print`](crate::data::print).
 
 use crate::data::print::{Printable, Shape};
 use crate::shell::runtime::{Value, View};

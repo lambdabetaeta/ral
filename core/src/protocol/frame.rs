@@ -10,7 +10,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
-/// Checked before the body is allocated, so no peer names a huge buffer.
+/// Maximum frame body size. Check the length before allocating the buffer.
 const MAX_FRAME_LEN: u32 = 256 * 1024 * 1024;
 
 fn fuse(len: usize) -> Result<u32, FrameTooLarge> {
@@ -131,9 +131,7 @@ fn decode_body<T: Datum>(body: &[u8]) -> Result<T, FrameReadError> {
     })
 }
 
-/// The body kept in the program's state directory under a fresh name, and
-/// where it is.  Owner-only, not the umask default: a frame body is
-/// unredacted payload.
+/// Save the unredacted body to a fresh, owner-only file in the state directory.
 fn dump_frame(body: &[u8]) -> io::Result<PathBuf> {
     let state = OwnDir::xdg("ral", XdgKind::State)?;
     let (name, mut file) = state.create_fresh("frame-", ".json", Visibility::Secret)?;
@@ -210,8 +208,7 @@ mod tests {
         assert!(matches!(err.cause, FrameFailure::TooLarge(_)));
     }
 
-    /// Both ends judge a body by the one fuse, so an oversized frame fails
-    /// at the writer rather than killing the peer that reads it.
+    /// The sender and receiver enforce the same size limit.
     #[test]
     fn the_fuse_is_the_same_at_both_ends() {
         assert_eq!(fuse(MAX_FRAME_LEN as usize).unwrap(), MAX_FRAME_LEN);

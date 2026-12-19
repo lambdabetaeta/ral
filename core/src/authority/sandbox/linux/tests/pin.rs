@@ -12,11 +12,8 @@ fn spine(tag: &str) -> (std::path::PathBuf, SandboxProjection) {
     (g, policy)
 }
 
-/// The hole: a confined `mv G/p G/p2` carried the secret to a name no
-/// later grant denied.  Every directory on the spine is a mountpoint, which
-/// rename and removal refuse with `EBUSY`; its entries stay writable, the
-/// secret stays masked, so the pins went on before the mask, and a sibling
-/// off the spine still moves.
+/// Pins block renaming or removing exclusion ancestors with `EBUSY`.
+/// Entries stay writable, the exclusion stays masked, and siblings still move.
 #[test]
 fn a_denys_spine_cannot_be_moved_and_its_entries_stay_writable() {
     let (g, policy) = spine("pin-spawn");

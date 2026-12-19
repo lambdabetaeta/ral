@@ -1,8 +1,5 @@
-//! First-order data as JSON text, written from its tokens in one loop.
-//!
-//! The formatter is `serde_json`'s own, called in the order its serializer
-//! calls it, and strings go through `serde_json`'s escaping, so the text is
-//! the bytes serde would write for the same shape.
+//! Iterative JSON output from first-order tokens, using `serde_json`'s
+//! formatter and string escaping.
 
 use crate::data::byte_encoding::encode_base64;
 use crate::data::{FOValue, Token};
@@ -23,12 +20,9 @@ pub enum JsonDialect {
     /// `to-json`'s: a variant `{"tag": l, "payload": p}`, the payload omitted
     /// when absent, and bytes the array of integers `ints-to-bytes` reads.
     Codec,
-    /// `--audit`'s, legible before faithful: variants as in `Codec`, and
-    /// bytes a string, invalid UTF-8 replaced.
+    /// `--audit`'s: variants as in `Codec`, bytes as lossy UTF-8 strings.
     Legible,
-    /// As a JSON reader outside ral expects, serde's external tagging: a
-    /// variant `{l: p}`, or `"l"` when the payload is absent, and bytes in
-    /// base64.
+    /// Serde's external tagging: `{l: p}` or `"l"` for a bare tag; bytes in base64.
     Conventional,
 }
 

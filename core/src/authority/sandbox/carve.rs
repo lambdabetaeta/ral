@@ -1,35 +1,11 @@
-//! Carving exclusions out of allowances, for a backend that cannot subtract.
+//! Split Windows allowances at strictly nested exclusions: an inherited
+//! capability ACE cannot be revoked for a subtree. Carved directories get
+//! non-inheritable listing and traversal; only existing, permitted entries
+//! get subtree grants. Omit links and nondirectories containing an exclusion.
+//! The backend rejects allowances at or inside an exclusion.
 //!
-//! A Windows sandbox reaches a path through the capability ACE stamped on a
-//! granted folder and inherited by everything beneath it, and no ACE can take
-//! that access back for one subtree. So an allowance holding an exclusion is
-//! not granted as a whole: it is replaced by grants on its existing entries,
-//! less the excluded ones, recursing down every entry that leads to an
-//! exclusion. Granting `cfg` less `cfg/gh` grants every entry of `cfg` but
-//! `gh`; granting `a` less `a/b/c` grants every entry of `a` but `b`, and every
-//! entry of `b` but `c`.
-//!
-//! Each directory carved this way is [`Carving::entries`]: the backend may let
-//! the sandbox list and traverse it, and nothing more, by an ACE nothing
-//! inherits. What carving withholds is therefore exactly what was not there to
-//! be granted:
-//!
-//! - an excluded entry, at whatever name the deny reading of names takes for
-//!   it, never granted, and nothing beneath it;
-//! - an entry made in a carved directory after the carving, the excluded name
-//!   among them, which inherits only the directory's own ACEs, and no grant
-//!   here is one of those;
-//! - a link among the entries, never granted and never followed: what it
-//!   leads to is another object, granted or not under its own name;
-//! - an entry that is not a directory yet has an exclusion beneath it, from
-//!   which nothing can be carved.
-//!
-//! An exclusion equal to an allowance, or around one, is not carving's to
-//! answer: that allowance is passed on whole, for the backend to refuse.
-//!
-//! The paths are the frozen real paths the backend stamps; a directory is
-//! held through the sandbox side's own entry and listed from the handle, and
-//! each opened entry is judged by position and identity.
+//! Carve frozen real paths through held directories and check each opened
+//! entry by position and identity.
 
 use crate::authority::sandbox::TOKEN;
 use crate::fact::{CarveStep, ProjectionFailure};
@@ -38,8 +14,7 @@ use crate::path::{
 };
 use std::io;
 
-/// A directory on the way to an exclusion that could not be held or listed:
-/// what cannot be listed cannot be carved, and is not granted whole instead.
+/// Refuse the launch if an exclusion-bearing directory cannot be held or listed.
 fn unlisted(at: &RealPath, step: CarveStep, e: &io::Error) -> ProjectionFailure {
     ProjectionFailure::Carve {
         path: shown(at.as_path()),
@@ -92,7 +67,7 @@ pub(crate) fn carve(
             carving.whole.push(allowance.clone());
             continue;
         }
-        // Absent: nothing to grant. Not a directory: nothing to carve.
+        // Skip absent and nondirectory entries containing an exclusion.
         let held = allowance
             .open_dir_nofollow(&TOKEN)
             .map_err(|e| unlisted(allowance, CarveStep::OpenDirectory, &e))?;

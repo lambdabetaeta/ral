@@ -1,35 +1,12 @@
-//! Session-scoped `AppContainer` confinement: one profile per distinct fs
-//! projection the session confines, minted lazily and held until teardown.
+//! Session-scoped `AppContainer` confinement. Sorted, deduplicated filesystem
+//! projections key separate named-object namespaces. Each launch gets its own
+//! capability SIDs, keyed by canonical path and grant kind.
 //!
-//! A projection's own profile buys it a deny-by-default token and a private
-//! named-object namespace; its *filesystem* reach rides elsewhere. Every
-//! `(path, kind)` a launch grants names a capability SID (`dacl` derives the
-//! name from the canonical path), whose ACE is stamped on the prefix once ever
-//! and left there, and a spawn reaches the path only because [`confine`]
-//! minted that capability into its token. A token names its own launch's
-//! grants and nothing another launch was granted, so a narrowed `grant` — or a
-//! subagent forked with narrowed permissions — spawns under a token whose
-//! capability set simply omits the wider paths. A profile is keyed by its
-//! projection's own fs lists, which the grant fold leaves sorted and
-//! deduplicated, so equal keys mean equal projections, not equal spelling;
-//! profile names are unique by construction rather than content-hashed, since
-//! a collision would merge two projections' namespaces.
-//!
-//! A deny mints nothing and stamps nothing: Windows cannot take back what a
-//! capability's ACE admits (see `dacl`'s `deny` module), so an exclusion holds
-//! only where no grant reaches. [`confine`] carves each exclusion out of the
-//! allowances holding it ([`crate::authority::sandbox::carve`]), refuses one that sits on
-//! or around an allowance, and proves at every launch that the token it builds
-//! reaches nothing beneath any of them.
-//!
-//! Nothing here reverts anything. Grant frames do not, because a
-//! worker may outlive its frame under the token it was born with; and
-//! [`teardown`] does not either, because a stamped ACE no live token names is
-//! inert — the `AppContainer` pass of the access check intersects the user's own,
-//! so an unnamed capability grants nobody anything. That is the point of the
-//! scheme: the expensive part, propagating an inheritable ACE through a whole
-//! tree, is paid once per `(path, kind)` across every session that ever asks.
-//! Teardown is left with only the profiles to give back.
+//! [`confine`] carves nested exclusions, rejects exclusions at or above a
+//! remaining allowance, and checks the resulting token against the live tree.
+//! Capability ACEs persist after [`teardown`]; they apply only to tokens that
+//! hold the capability and still require access in the user/group pass.
+//! A running child retains the authority of the token it started with.
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
@@ -56,11 +33,8 @@ use super::appcontainer::{
 };
 use super::dacl::{self, DaclError, DaclManager, FrozenPin, GrantKind};
 
-/// One fs projection's identity, as
-/// [`FsLists`](crate::authority::sandbox::FsLists) carries it, which names the profile its launches run under: launches the
-/// fs grants tell apart never share a named-object namespace. It decides no
-/// capability, since a token names its own launch's grants alone, network
-/// ones included.
+/// Filesystem projection key for the profile's named-object namespace.
+/// Filesystem and network capabilities are selected per launch.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ProjectionKey {
     read: Vec<PathBuf>,
@@ -68,16 +42,12 @@ struct ProjectionKey {
     deny: Vec<PathBuf>,
 }
 
-/// One shell session's confinement state: one DACL guard for the whole
-/// session, one profile per fs projection, and the capability of every grant
-/// the session has ensured.
+/// Session DACL guard, projection profiles, and ensured capabilities.
 struct SessionSandbox {
     dacl: DaclManager,
     network_caps: Option<Arc<CapabilitySids>>,
-    /// By capability name, entered only once its grant holds, so a hit skips
-    /// the stamp's witnesses. The name keys the frozen real path: an object
-    /// since replaced under it lost the ACE that went with the old one, so a
-    /// hit on it fails closed, the child simply cannot reach the new object.
+    /// Cache verified stamps by capability name. A hit does not stamp a
+    /// replacement object at the same path.
     fs_cap_sids: HashMap<String, Arc<OwnedCapabilitySid>>,
     projections: HashMap<ProjectionKey, AppContainerProfile>,
     next_profile_index: u32,
@@ -100,11 +70,8 @@ impl SessionSandbox {
         })
     }
 
-    /// `key`'s profile SID, its profile minted if the projection is new. The
-    /// index is burned before the create so a failed retry never re-records a
-    /// name, and the ledger entry precedes the create so a crash between them
-    /// leaves recovery deleting a profile that may not exist, never a
-    /// registered profile the ledger does not know.
+    /// Reuse the profile for `key`. On creation, consume the index and record
+    /// the name first so retries use fresh names and recovery can find the profile.
     fn profile_sid(&mut self, key: ProjectionKey) -> Result<Arc<OwnedContainerSid>, Unstarted> {
         let vacant = match self.projections.entry(key) {
             Entry::Occupied(known) => return Ok(known.get().sid()),
@@ -120,9 +87,7 @@ impl SessionSandbox {
     }
 }
 
-/// The network capability SIDs, derived once per session. An offline
-/// projection never calls this — the empty array *is* the enforcement, since
-/// an `AppContainer` with no network capability cannot open a socket.
+/// Cache the SIDs for online launches. Offline launches omit both capabilities.
 fn ensure_network_caps(
     slot: &mut Option<Arc<CapabilitySids>>,
 ) -> Result<Arc<CapabilitySids>, Error> {
@@ -139,49 +104,25 @@ fn ensure_network_caps(
     Ok(Arc::clone(slot.as_ref().expect("network caps built above")))
 }
 
-/// Unique by construction: the pid keys the session, a monotonic counter the
-/// projection. A recycled pid can still meet a crashed session's leftovers,
-/// which `create_or_reuse` adopts — after [`boot_recover`] has swept the ACEs.
+/// Name the profile by PID and monotonic index. With PID reuse, creation
+/// may adopt a registration left by a prior process.
 fn profile_name(index: u32) -> String {
     format!("ral.sandbox.s{}.p{index}", std::process::id())
 }
 
-/// Confine a launch under its projection's `AppContainer`: resolve the
-/// projection to this session's profile for it, make sure each of the
-/// launch's grants carries the persistent ACE for its `(path, kind)`
-/// capability, and return the `SECURITY_CAPABILITIES` — profile SID plus
-/// exactly those capabilities — that the spawn threads into
-/// `CreateProcessW`.  Run by every `Launch::spawn`, never by the launch's
-/// build: a stop on `cancel` before a stamp is the spawn's `Stopped`.
+/// Prepare the profile SID and capability set at spawn time. Cancellation
+/// before stamping stops the spawn. Verified persistent stamps can be reused.
 ///
-/// The stamps are idempotent and shared: a prefix some earlier session already
-/// stamped costs a witness check, not another tree walk, and nothing here ever
-/// takes one back. What makes this token narrower than another is only which
-/// capabilities it names.
+/// `program_image` adds read and execute for the guard's resolved image to
+/// this launch. Pinning rejects redirection. With `None` the image relies on
+/// the read projection and ambient package access. Unrestricted filesystem
+/// projections add no filesystem capabilities beyond the image grant.
 ///
-/// `program_image`, a [`RealPath`] (the guard's resolved image, never
-/// re-resolved here: a link on it is refused by the pin), is granted
-/// read+execute, to this launch alone, so the `LowBox` token can load the
-/// child's binary, mirroring the Linux backend's RO bind of the program path;
-/// `None` (a bare name the caller could not resolve) leaves that to the read
-/// projection and the `ALL APPLICATION PACKAGES` system paths. An
-/// `Unrestricted` projection asks for no capability but its image's, and shares
-/// the one empty-key profile — the `AppContainer` is deny-by-default regardless.
-///
-/// A `deny` path is never stamped: Windows cannot take back access a
-/// capability's ACE admits. So an allowance holding an exclusion is carved
-/// first, on the tree as it stands at this launch: granted as its existing
-/// entries less the excluded ones, down to each exclusion, every directory on
-/// the way granted only its own listing ([`GrantKind::List`]). An exclusion on
-/// or around an allowance, the program image included, cannot be carved and is
-/// refused ([`refuse_deny_meeting_grant`]), before anything is minted. What no
-/// grant of this projection then reaches an `AppContainer` token can still meet
-/// through the system-wide `ALL APPLICATION PACKAGES` grants, or a hard link
-/// carrying a granted file's ACE to a name beneath an exclusion. So once the
-/// token's capabilities are settled, [`dacl::ensure_unreachable`] asks the
-/// access check itself whether that token could open anything beneath each
-/// exclusion, and refuses the launch if it could. Every launch, never
-/// memoized: a check passed once says nothing of the tree now.
+/// Carve strictly nested exclusions to non-inheritable listing grants and
+/// permitted existing entries. Reject an exclusion at or above an allowance
+/// or image before minting capabilities. Check the final token against each
+/// live exclusion at every launch, including ambient package access and
+/// access through hard links.
 #[allow(
     clippy::significant_drop_tightening,
     reason = "the session lock is deliberately held for the whole of `confine`: see the comment at the guard"
@@ -191,13 +132,9 @@ pub(crate) fn confine(
     program_image: Option<&RealPath>,
     cancel: &Scope,
 ) -> Result<SecurityCapabilitiesAttr, Unstarted> {
-    // Traced in three parts, each a different kind of cost: minting the
-    // profile, ensuring the grants, and proving the exclusions.
     #[cfg(debug_assertions)]
     let t_confine = std::time::Instant::now();
-    // One critical section on purpose: minting a profile, stamping capability
-    // ACEs and reading back the SIDs must not interleave with another thread
-    // confining the same session.
+    // Serialize profile creation, stamping and SID collection within the session.
     let mut guard = cell().lock_ignore_poison();
     if guard.is_none() {
         *guard = Some(SessionSandbox::create()?);
@@ -216,13 +153,13 @@ pub(crate) fn confine(
     // The followed position alone: carving never grants a link entry, and
     // `ensure_unreachable` would refuse a link's own.
     let denied: Vec<RealPath> = (lists.deny.iter())
-        .map(|deny| deny.grant().real.followed().real().clone())
+        .map(|deny| deny.real.followed().real().clone())
         .collect();
     let readwrite: Vec<RealPath> = write.iter().map(|&p| p.clone()).collect();
     let readonly: Vec<RealPath> = (read.iter().filter(|p| !write.contains(p)))
         .map(|&p| p.clone())
         .collect();
-    let exclusions: Vec<_> = lists.deny.iter().map(|d| &d.grant().real).collect();
+    let exclusions: Vec<_> = lists.deny.iter().map(|d| &d.real).collect();
     let readwrite =
         carve::carve(&readwrite, &exclusions).map_err(|e| refused(LaunchFailure::Projection(e)))?;
     let mut readonly =
@@ -286,10 +223,7 @@ pub(crate) fn confine(
     carved.sort_by(|a, b| a.real().cmp(b.real()));
     carved.dedup_by(|a, b| a.real() == b.real());
 
-    // The redirect check comes first, before the memo: a path granted at an
-    // earlier launch and since replaced by a junction must refuse this one.
-    // The pins it takes are what the stamps then work from, so existence needs
-    // no second look.
+    // Pin before the memo so cached stamps cannot skip the redirect check.
     #[cfg(debug_assertions)]
     let (t_grants, known) = (std::time::Instant::now(), fs_cap_sids.len());
     let pins = |whole: &[RealPath], held: &[Located<Installing>], kind| {
@@ -318,7 +252,7 @@ pub(crate) fn confine(
             GrantKind::List,
         ),
     ];
-    // The image and the carving are this launch's, not the projection's.
+    // Image and carved grants depend on this launch.
     let mut names = BTreeSet::new();
     for (pins, kind) in pinned {
         for pin in pins {
@@ -398,13 +332,9 @@ fn ensure_grant(
     Ok(name)
 }
 
-/// The positions of `region`'s allowances, which the stamps and capability
-/// names key on, never re-resolved.  Refused where one holds "every path,
-/// less exclusions": the universal prefix means every path on every volume,
-/// and an `AppContainer` reaches only what is stamped for it; stamped as a
-/// path it would narrow to one drive and stamp that whole.  An exclusion of
-/// the root is already no exclusion (`deny_all`), and never reaches here.
-/// Run before anything is stamped, so the guard alone judges.
+/// Use frozen allowance positions for stamp keys. Reject a universal prefix
+/// with exclusions before stamping: it spans all volumes and cannot be
+/// expressed as a single Windows path. The policy has already handled `deny_all`.
 fn positions(region: &[FsAllow], excluding: bool) -> Result<Vec<&RealPath>, Error> {
     let positions: Option<Vec<_>> = region.iter().map(FsAllow::real).collect();
     positions.ok_or_else(|| {
@@ -414,16 +344,9 @@ fn positions(region: &[FsAllow], excluding: bool) -> Result<Vec<&RealPath>, Erro
     })
 }
 
-/// Refuse what carving leaves: an exclusion meeting an allowance granted
-/// whole — on it or around it, as only an allowance equal to or inside an
-/// exclusion, or the program image, can be once carved. A Windows sandbox
-/// reaches everything beneath a granted folder, and nothing can take that
-/// access back, so such a pair is a promise the kernel does not keep. Run
-/// before anything is minted or stamped.
-///
-/// Judged on the frozen real paths the stamps key on, under the deny reading
-/// of names, which takes every spelling a filesystem could match as the same:
-/// a near miss is refused, never let through.
+/// Before minting or stamping, reject exclusions intersecting an allowance
+/// still granted whole. Compare frozen real paths with the conservative
+/// exclusion-name comparison.
 fn refuse_deny_meeting_grant(granted: &[&RealPath], denied: &[RealPath]) -> Result<(), Error> {
     for d in denied {
         for g in granted {
@@ -466,18 +389,12 @@ pub(crate) fn boot_recover() {
     }
 }
 
-/// Delete every projection's profile. The capability ACEs stay: they are
-/// persistent by design, and one no live token names grants nobody anything, so
-/// there is nothing here to revert — only the OS-level registrations this
-/// session made. Idempotent, and the explicit path because the process-global's
-/// `Drop` is not guaranteed at exit; a session that never reaches here leaves
-/// its ledger for the next boot's sweep.
+/// Delete the session's profile registrations and leave capability ACEs in
+/// place. Idempotent; boot recovery retries registrations left in the ledger.
 pub(crate) fn teardown() {
     let Some(sandbox) = cell().lock_ignore_poison().take() else {
         return;
     };
-    // Traced separately from `confine`: one profile delete per projection, and
-    // no ACE work at all — an exit that looks like a hang is no longer this.
     #[cfg(debug_assertions)]
     let t_teardown = std::time::Instant::now();
     let SessionSandbox {
@@ -513,11 +430,8 @@ pub(crate) fn teardown() {
     );
 }
 
-/// A cancel mid-stamp is not a sandbox failure, so it stays a stop and
-/// never reads as `sandbox: fs grant failed`; nor does a redirected
-/// allowance, which says what it is; nor does a position that is not Unicode;
-/// and an exclusion the token could still reach is confinement this host
-/// cannot establish.
+/// Preserve cancellations as stops and keep redirect, Unicode, and reachable
+/// exclusion failures distinct from stamp errors.
 impl From<DaclError> for Unstarted {
     fn from(e: DaclError) -> Self {
         match e.failure() {

@@ -1,11 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 //
-// A port of `filesystem_dacl.rs` from Microsoft's mxc at 0e7c3dd — the
-// `DaclManager` apply/restore engine — respelled for ral's error types and
-// `windows-sys` bindings, then rekeyed onto path-derived capability SIDs, so
-// crash recovery only reclaims profiles. Ported units keep upstream's names
-// so each diffs against the one it was taken from.
+// Ported from `filesystem_dacl.rs` in Microsoft's mxc at 0e7c3dd.
 
 use super::super::local::Local;
 use super::DaclError;
@@ -74,23 +70,14 @@ pub(super) const OICI_ACE_FLAGS: u8 = (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_AC
 )]
 const CI_ACE_FLAGS: u8 = CONTAINER_INHERIT_ACE as u8;
 
-/// `Low`, the mandatory label a `LowBox`/`AppContainer` child's token
-/// carries. Windows runs the mandatory-integrity check *before* the
-/// DACL/capability-SID pass: a directory with no explicit label defaults to
-/// `Medium` with an implicit no-write-up policy, so a `Low`-IL child's create
-/// is refused there regardless of any capability ACE the DACL grants. A
-/// read-write grant on a directory must therefore also lower its label to
-/// `Low`, or no capability SID can ever admit a create. Only directories: the
-/// same `Low` on a file would cap the integrity of the process launched from
-/// it, and an existing file's write needs no label.
+/// A `LowBox` create must pass the directory's mandatory integrity check before
+/// its capability ACE matters. Read-write directories need a `Low` label;
+/// existing files do not. Labeling a file would cap the integrity of processes
+/// launched from it.
 const LOW_INTEGRITY_SID: &str = "S-1-16-4096";
 
-/// `SYSTEM_MANDATORY_LABEL_NO_WRITE_UP`, absent from `windows_sys`'s constant
-/// set though [`AddMandatoryAce`] is not. The only policy bit this module
-/// sets: a process below the object's label may still read or execute it, it
-/// may just not write. This is the same bit Windows implies by default on an
-/// unlabeled (`Medium`) object, so stamping it explicitly at `Low` only lowers
-/// the baseline a write must clear — it does not remove the check.
+/// `SYSTEM_MANDATORY_LABEL_NO_WRITE_UP`: lowering the label preserves the
+/// write integrity check. The bit does not restrict reads or execution.
 const MANDATORY_LABEL_NO_WRITE_UP: u32 = 0x1;
 
 /// `SYSTEM_MANDATORY_LABEL_ACE_TYPE`, likewise absent from `windows_sys`
@@ -157,9 +144,8 @@ impl OwnedSid {
     }
 }
 
-/// The object a security operation reaches: the very one a held handle
-/// names, so what was checked is what is stamped; the path is for messages,
-/// and `name` is the text of it a stamp is keyed by.
+/// Stamp the checked object through its held handle. Its path names errors
+/// and supplies the stamp key.
 #[derive(Clone, Copy)]
 pub(super) struct Target<'a> {
     pub(super) handle: &'a OwnedHandle,
@@ -216,8 +202,7 @@ impl Security {
         )
     }
 
-    /// Run `call` with the information class and the one output slot `kind`
-    /// reads, the other null.
+    /// Pass the selected ACL output slot to `call` and null for the unused slot.
     fn query(
         path: &Path,
         kind: AclKind,
@@ -325,9 +310,7 @@ fn trustee_for(sid: &OwnedSid) -> TRUSTEE_W {
     }
 }
 
-/// The verdict on a [`set_security`] that wrote a DACL.  Refusal to
-/// take ownership of the ACL is its own error: the path is someone else's to
-/// stamp, which the user can act on, unlike a bare Win32 code.
+/// Distinguish a DACL ownership refusal from other Win32 errors.
 fn dacl_written(target: Target<'_>, rc: u32) -> Result<(), DaclError> {
     let (path, op) = (target.path, SET_OP);
     match rc {
@@ -366,11 +349,10 @@ fn win32(path: Option<&Path>, operation: DaclOperation, error: &io::Error) -> Da
     }
 }
 
-/// Merge one explicit allow ACE into `path`'s DACL, under the path mutex the
-/// caller holds across scan, ledger, and this; `SetEntriesInAclW` keeps the
-/// result in canonical order. A directory gets `OI|CI`. Allow only: a deny ACE
-/// naming a capability SID is inert in the `AppContainer` pass of the access
-/// check, so there is no deny for this module to stamp (see `super::deny`).
+/// Merge an explicit allow ACE while the caller holds the path mutex across
+/// scan, ledger and write. `SetEntriesInAclW` keeps canonical order. Inheritable
+/// ACEs use both object and container inheritance; capability deny ACEs have
+/// no effect in the `AppContainer` access check.
 pub(super) fn apply_explicit_ace(
     target: Target<'_>,
     sid_str: &str,
@@ -431,13 +413,8 @@ fn set_security(target: Target<'_>, info: u32, dacl: *mut ACL, sacl: *mut ACL) -
     }
 }
 
-/// Stamp a single `SYSTEM_MANDATORY_LABEL_ACE` at [`LOW_INTEGRITY_SID`] into
-/// the directory `path`'s SACL, container-inherit only, replacing whatever
-/// mandatory label it had — this module ever writes at most one, so there is
-/// nothing to merge. Built with [`AddMandatoryAce`] rather than the manual
-/// `EXPLICIT_ACCESS_W`/`SetEntriesInAclW` path [`apply_explicit_ace`] takes,
-/// since that API only merges DACL entries — mandatory labels are a SACL of
-/// their own, and `AddMandatoryAce` is the dedicated primitive for building one.
+/// Replace the directory's mandatory label with a Low no-write-up SACL entry
+/// inherited by subdirectories only.
 pub(super) fn apply_mandatory_label_ace(target: Target<'_>) -> Result<(), DaclError> {
     let path = target.path;
     let sid = OwnedSid::parse(LOW_INTEGRITY_SID)?;
@@ -493,11 +470,8 @@ pub(super) fn apply_mandatory_label_ace(target: Target<'_>) -> Result<(), DaclEr
     Ok(())
 }
 
-/// Whether `path`'s SACL already carries the mandatory label
-/// [`apply_mandatory_label_ace`] stamps: a `SYSTEM_MANDATORY_LABEL_ACE_TYPE`
-/// entry for [`LOW_INTEGRITY_SID`] with the no-write-up bit set, inheriting to
-/// containers and not to objects. An unreadable SACL answers `false` — attempt
-/// the real stamp and let it fail loudly.
+/// Check for the Low no-write-up label with container-only inheritance.
+/// Treat an unreadable SACL as unstamped; the write can then report failure.
 pub(super) fn low_integrity_label_present(target: Target<'_>) -> bool {
     let Ok(sid) = OwnedSid::parse(LOW_INTEGRITY_SID) else {
         return false;
@@ -541,10 +515,8 @@ pub(super) fn explicit_ace_for_sid(
     Ok(found)
 }
 
-/// Package principals that grant the `AppContainer` half of its access check.
-/// A grant restating them buys nothing, and on an unowned system path would
-/// fail `WRITE_DAC` for nothing. Ordinary groups such as `Everyone` grant only
-/// the user/group half; they cannot replace a package or capability ACE.
+/// Package principals that satisfy the `AppContainer` pass of the access check.
+/// Ordinary groups such as `Everyone` apply only to the user/group pass.
 ///
 /// - `S-1-15-2-1` — `ALL APPLICATION PACKAGES`.
 /// - `S-1-15-2-2` — `ALL RESTRICTED APPLICATION PACKAGES`.
@@ -562,14 +534,9 @@ fn well_known_ac_sids() -> &'static [OwnedSid] {
         .as_slice()
 }
 
-/// What [`WELL_KNOWN_AC_SIDS`] alone grant on `path`: inherited ACEs count,
-/// explicit grants to a specific `AppContainer` SID do not, since the caller
-/// is deciding whether such a grant is still needed, and inherit-only ACEs
-/// do not, as they apply to children, not to `path`. The walk follows
-/// Windows' own access check — a matching deny marks bits off, and a later
-/// allow can only add bits not already denied. A NULL DACL admits everyone,
-/// but this query still answers 0, as for an empty DACL, so the caller stamps
-/// the grant rather than relying on that admission.
+/// Count applicable ACEs for [`WELL_KNOWN_AC_SIDS`], including inherited
+/// ACEs but excluding inherit-only ACEs. A prior deny blocks later allows.
+/// A NULL DACL supplies no verified grant and returns zero.
 fn compute_appcontainer_effective_access(target: Target<'_>) -> Result<u32, DaclError> {
     let path = target.path;
     let security = Security::of(target, AclKind::Dacl)?;
@@ -595,9 +562,8 @@ fn compute_appcontainer_effective_access(target: Target<'_>) -> Result<u32, Dacl
     Ok(allowed)
 }
 
-/// Whether `needed_mask` is already covered without any per-session ACE.
-/// A DACL that cannot be read answers `false`: better to attempt the grant
-/// and fail than to assume a coverage nothing verified.
+/// Check verified package coverage for `needed_mask`. Treat an unreadable
+/// DACL as unverified so the caller attempts the stamp.
 ///
 /// after mxc `fallback_detector.rs::appcontainer_already_grants`
 pub(super) fn appcontainer_already_grants(target: Target<'_>, needed_mask: u32) -> bool {

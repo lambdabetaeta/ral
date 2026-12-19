@@ -1,7 +1,4 @@
-//! Lattice-algebra tests for the capability types.
-//!
-//! In-crate rather than under `core/tests/` because these reach crate-private
-//! entries: the layers' tables and the rules they hold.
+//! Capability lattice tests.
 
 use super::exec::{ExecRules, Subject};
 use super::*;
@@ -10,7 +7,7 @@ use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
 use crate::path::{self, Excluded, GrantSpelling, Trace};
 use crate::shell::grant::decode_capability_map;
 use crate::shell::runtime::Value;
-use crate::test_helper::{self, Tree, layer, trace};
+use crate::test_helper::{self, Tree, absolute, layer, trace};
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
@@ -47,41 +44,16 @@ fn at(p: &str) -> PathBuf {
     Tree::nowhere().path(p)
 }
 
-/// `p` as a grant writes it.
-fn spelled(p: &Path) -> GrantSpelling {
-    GrantSpelling::from_surface(path::utf8(p).unwrap())
-}
-
-/// `s` as the `absolute` place a grant table writes.
-fn surface(s: &str) -> WrittenPath {
-    WrittenPath::from(&GrantSpelling::from_surface(s))
-}
-
-/// `p` as a grant table writes it.
-fn place(p: &Path) -> WrittenPath {
-    surface(path::utf8(p).unwrap())
-}
-
-/// The filesystem root as a grant table writes it.
-fn root_place() -> WrittenPath {
-    WrittenPath::from(&GrantSpelling::root())
-}
-
-/// A prefix witness for the fixtures that build tables.
-fn nprefix(s: &str) -> WrittenPath {
-    place(&at(s))
-}
-
 fn name(s: &str) -> Target {
     Target::Name(s.into())
 }
 
 fn path_key(s: &str) -> Target {
-    Target::File(nprefix(s))
+    Target::File(absolute(at(s)))
 }
 
 fn dir_key(s: &str) -> Target {
-    Target::Dir(nprefix(s))
+    Target::Dir(absolute(at(s)))
 }
 
 /// An authored layer of exec alone, resolved.
@@ -161,9 +133,9 @@ fn witness_a() -> Grant {
             ..ExecTable::default()
         }),
         fs: Some(FsTable {
-            read: vec![nprefix("/ral-lattice/tmp")],
-            write: vec![nprefix("/ral-lattice/tmp")],
-            deny: vec![nprefix("/ral-lattice/tmp/secret")],
+            read: vec![absolute(at("/ral-lattice/tmp"))],
+            write: vec![absolute(at("/ral-lattice/tmp"))],
+            deny: vec![absolute(at("/ral-lattice/tmp/secret"))],
         }),
         net: None,
         gpu: None,
@@ -184,9 +156,9 @@ fn witness_b() -> Grant {
             deny: vec![path_key("/ral-lattice/opt/tool")],
         }),
         fs: Some(FsTable {
-            read: vec![nprefix("/ral-lattice/tmp/work")],
-            write: vec![nprefix("/ral-lattice/tmp/work")],
-            deny: vec![nprefix("/ral-lattice/tmp/work/.exarch.toml")],
+            read: vec![absolute(at("/ral-lattice/tmp/work"))],
+            write: vec![absolute(at("/ral-lattice/tmp/work"))],
+            deny: vec![absolute(at("/ral-lattice/tmp/work/.exarch.toml"))],
         }),
         net: Some(Net::Offline),
         gpu: Some(Gpu::Withheld),
@@ -285,7 +257,7 @@ fn prefix_universe(root: &Path) -> Vec<GrantSpelling> {
     link(&root.join("a"), &root.join("a/alias"));
     link(&root.join("elsewhere"), &root.join("a/link"));
     ["a", "a/sub", "a/alias", "a/link"]
-        .map(|dir| spelled(&root.join(dir)))
+        .map(|dir| GrantSpelling::from_path(&root.join(dir)).unwrap())
         .into()
 }
 
@@ -416,8 +388,7 @@ fn neutral_layers_leave_a_restrictive_stack_as_it_was() {
     }
 }
 
-/// Places freezing to one surface are one exec key, in either order; two
-/// spellings through a symlink stay two.
+/// Exec keys compare folded spellings, not symlink targets.
 #[cfg(unix)]
 #[test]
 fn exec_keys_follow_the_frozen_surface() {
@@ -443,7 +414,7 @@ fn exec_keys_follow_the_frozen_surface() {
     for alias in ["a", "b"] {
         link(&root.join("real"), &root.join(alias));
     }
-    let key = |alias: &str| Target::File(place(&root.join(alias).join("x")));
+    let key = |alias: &str| Target::File(absolute(root.join(alias).join("x")));
     let linked = with_exec(ExecTable {
         allow: vec![key("a"), key("b")],
         ..ExecTable::default()
@@ -456,7 +427,7 @@ fn exec_keys_follow_the_frozen_surface() {
 #[cfg(unix)]
 #[test]
 fn a_layer_writes_each_key_as_its_grant_does() {
-    let tools = nprefix("/tools");
+    let tools = WrittenPath::from(&GrantSpelling::from_path(&at("/tools")).unwrap());
     let exec = with_exec(ExecTable {
         allow: vec![path_key("/tools"), dir_key("/tools")],
         deny: vec![name("git")],
@@ -484,13 +455,12 @@ fn a_grant_value_refuses_an_unknown_key() {
     assert!(err.to_string().contains("detach"), "{err}");
 }
 
-/// A spelling absolute only under the other platform's rules is a dead grant
-/// whoever wrote it: dropped where it is decoded, never walked as a path here.
+/// A foreign absolute spelling contributes no permission on this host.
 #[cfg(unix)]
 #[test]
 fn a_foreign_spelling_is_a_dead_grant_on_every_route() {
     let foreign = with_fs(FsTable {
-        read: vec![surface(r"C:\x")],
+        read: vec![absolute(r"C:\x"), absolute("//?/C:/..")],
         ..FsTable::default()
     });
     let fs = foreign.fs().expect("an fs grant");
@@ -555,8 +525,6 @@ fn decode_accepts_known_places() {
         .expect("known grant paths should resolve");
 }
 
-/// A typo in an `xdg-` tag fails at decode, naming the real ones, rather than
-/// silently matching nothing at runtime.
 #[test]
 fn decode_rejects_xdg_typo() {
     let v = map(vec![(
@@ -573,10 +541,7 @@ fn decode_rejects_xdg_typo() {
     );
 }
 
-/// Decode rewrites every place to a concrete absolute path, so matching is
-/// decoupled from any later env mutation.
-// Unix-only: place expansion joins via `PathBuf`, which on Windows yields
-// backslashes against the synthetic `/h` home, so `/h/.local/bin` never lands.
+// The synthetic home `/h` is absolute only on Unix.
 #[cfg(unix)]
 #[test]
 fn decode_rewrites_places_to_concrete_paths() {
@@ -905,7 +870,7 @@ fn join_is_a_semilattice_over_the_prefix_universe() {
 fn joining_an_allowance_and_an_exclusion_is_both() {
     let tmp = tempfile::tempdir().unwrap();
     let tree = Tree::lay(tmp.path(), ["/x/bin"]);
-    let x = spelled(&tree.path("/x"));
+    let x = GrantSpelling::from_path(&tree.path("/x")).unwrap();
     let (allow, deny) = (exec_of(&x), exec_deny_of(&x));
     let inside = trace(tree.path("/x/bin"));
     for joined in [allow.clone().join(deny.clone()), deny.join(allow)] {
@@ -929,7 +894,7 @@ fn extension_reads_omission_by_role() {
             allow: vec![name("git")],
             ..ExecTable::default()
         }),
-        fs: Some(fs_table(&nprefix("/ral-lattice/tmp"))),
+        fs: Some(fs_table(&absolute(at("/ral-lattice/tmp")))),
         ..Grant::default()
     });
     let extended = Grant::<Resolved>::root().extend(positive);
@@ -945,11 +910,11 @@ fn extension_with_an_exclusion_over_an_omitted_axis_is_every_less_it() {
     let tree = Tree::lay(tmp.path(), ["/anywhere/else", "/bad/prog", "/secret/f"]);
     let excluding = extension(Grant {
         exec: Some(ExecTable {
-            deny: vec![Target::Dir(place(&tree.path("/bad")))],
+            deny: vec![Target::Dir(absolute(tree.path("/bad")))],
             ..ExecTable::default()
         }),
         fs: Some(FsTable {
-            deny: vec![place(&tree.path("/secret"))],
+            deny: vec![absolute(tree.path("/secret"))],
             ..FsTable::default()
         }),
         ..Grant::default()
@@ -1017,7 +982,7 @@ fn extension_unions_verbs_and_keeps_the_net_and_gpu_vetoes() {
 #[test]
 fn an_extension_run_allowance_over_an_omitted_exec_reads_what_it_names() {
     let base = with_fs(FsTable {
-        read: vec![nprefix("/work")],
+        read: vec![absolute(at("/work"))],
         ..FsTable::default()
     });
     let extended = base.extend(extension(Grant {
@@ -1091,7 +1056,7 @@ fn rand_exec(u: &Universe, rng: &mut Rng, every_ok: bool) -> Option<(ExecTable, 
     }
     let (mut allow, mut deny) = (Vec::new(), Vec::new());
     // Drawn as allowed, excluded, or both; allowed twice as often.
-    let mut place = |rng: &mut Rng, key: Target| {
+    let mut add = |rng: &mut Rng, key: Target| {
         let (allowed, excluded) =
             rng.pick(&[(true, false), (true, false), (false, true), (true, true)]);
         if allowed {
@@ -1103,17 +1068,17 @@ fn rand_exec(u: &Universe, rng: &mut Rng, every_ok: bool) -> Option<(ExecTable, 
     };
     for d in &u.dirs {
         if some(rng, 3) {
-            place(rng, Target::Dir(surface(d)));
+            add(rng, Target::Dir(absolute(d)));
         }
     }
     for f in &u.files {
         if some(rng, 4) {
-            place(rng, Target::File(surface(f)));
+            add(rng, Target::File(absolute(f)));
         }
     }
     for n in LAW_NAMES {
         if some(rng, 3) {
-            place(rng, Target::Name(n.into()));
+            add(rng, Target::Name(n.into()));
         }
     }
     Some((ExecTable { allow, deny }, every_ok && some(rng, 4)))
@@ -1126,7 +1091,7 @@ fn rand_fs(u: &Universe, rng: &mut Rng) -> Option<FsTable> {
     let pick = |rng: &mut Rng, n| {
         (u.dirs.iter())
             .filter(|_| some(rng, n))
-            .map(|p| surface(p))
+            .map(absolute)
             .collect::<Vec<_>>()
     };
     Some(FsTable {
@@ -1315,7 +1280,8 @@ fn a_root_reached_through_a_symlink_denotes_top() {
     std::os::unix::fs::symlink("/", root.join("root-alias")).unwrap();
     std::fs::create_dir(root.join("work")).unwrap();
     let writes_top = |dir: &str| {
-        let writing = FsLayer::new([], [allowing(&spelled(&root.join(dir)))], []);
+        let spelling = GrantSpelling::from_path(&root.join(dir)).unwrap();
+        let writing = FsLayer::new([], [allowing(&spelling)], []);
         test_helper::stack([Grant::<Resolved> {
             fs: Some(writing),
             ..Grant::<Resolved>::root()
@@ -1335,7 +1301,7 @@ fn an_allowance_keeps_each_link_its_spelling_passed() {
     std::fs::create_dir(root.join("target")).unwrap();
     link(&root.join("target"), &root.join("l2"));
     link(&root.join("l2"), &root.join("l1"));
-    let allowed = allowing(&spelled(&root.join("l1")));
+    let allowed = allowing(&GrantSpelling::from_path(&root.join("l1")).unwrap());
     let stack = GrantStack::of_chain(vec![Grant::<Resolved> {
         fs: Some(super::fs::FsLayer::new([allowed.clone()], [], [])),
         ..Grant::<Resolved>::root()
@@ -1361,7 +1327,7 @@ fn an_allowance_keeps_each_link_its_spelling_passed() {
 #[test]
 fn activation_is_denotational() {
     let writes_root = FsTable {
-        write: vec![root_place()],
+        write: vec![absolute("/")],
         ..FsTable::default()
     };
     let top = layer(Grant {
@@ -1387,7 +1353,7 @@ fn activation_is_denotational() {
         "an `every` table with exclusions restricts"
     );
     let denying = with_fs(FsTable {
-        deny: vec![nprefix("/bad")],
+        deny: vec![absolute(at("/bad"))],
         ..writes_root
     });
     assert!(!denying.fs().is_some_and(Axis::is_top));
@@ -1503,7 +1469,7 @@ fn a_nested_run_allowance_cannot_make_what_the_ceiling_withholds_readable() {
     let prog = tree.path("/opt/prog");
     let mut stack = test_helper::stack([with_fs(FsTable::default())]);
     stack.push(with_exec(ExecTable {
-        allow: vec![Target::File(place(&prog))],
+        allow: vec![Target::File(absolute(&prog))],
         ..ExecTable::default()
     }));
     let baseline = Baseline::default();
@@ -1522,10 +1488,10 @@ fn a_bundled_tool_reads_ral_s_binary() {
     let baseline = Baseline::default().with_images(Some(own), vec![]);
     let stack = |fs: FsTable| test_helper::stack([with_fs(fs)]);
     let tool = |s: &GrantStack| s.admit(&baseline, Program::Tool("ls")).is_ok();
-    let own_file = place(own.real().as_path());
-    let own_dir = place(own.real().as_path().parent().unwrap());
+    let own_file = absolute(own.real().as_path());
+    let own_dir = absolute(own.real().as_path().parent().unwrap());
     let excluding = stack(FsTable {
-        read: vec![root_place()],
+        read: vec![absolute("/")],
         deny: vec![own_dir.clone()],
         ..FsTable::default()
     });
@@ -1570,15 +1536,15 @@ fn a_bundled_tool_is_refused_when_ral_s_binary_is_denied_through_a_hard_link() {
     };
     assert!(
         !tool(FsTable {
-            read: vec![root_place()],
-            deny: vec![place(&link)],
+            read: vec![absolute("/")],
+            deny: vec![absolute(&link)],
             ..FsTable::default()
         }),
         "the binary is denied under the link's name"
     );
     assert!(
         tool(FsTable {
-            read: vec![root_place()],
+            read: vec![absolute("/")],
             ..FsTable::default()
         }),
         "and the link alone, undenied, refuses nothing"
@@ -1600,13 +1566,13 @@ fn a_root_directory_runs_files_not_tools_and_reads_what_it_runs() {
         located: Box::new(test_helper::located(p)),
         arg0: p.to_path_buf(),
     };
-    let under_root = Target::Dir(root_place());
+    let under_root = Target::Dir(absolute("/"));
     let runs_anywhere = with_exec(ExecTable {
         allow: vec![under_root.clone()],
         ..ExecTable::default()
     });
     let runs_in_opt = with_exec(ExecTable {
-        allow: vec![Target::Dir(place(&root.join("opt")))],
+        allow: vec![Target::Dir(absolute(root.join("opt")))],
         ..ExecTable::default()
     });
 
@@ -1655,8 +1621,7 @@ fn the_root_key_resolves_with_no_walk() {
     assert!(decode_capability_map(&fs("deny"), "test", &ctx).is_err());
 }
 
-/// The counter the test above reads sees a walk of the root, which opens the
-/// root and takes no component step.
+/// Opening the root counts as a walk even without component steps.
 #[cfg(unix)]
 #[test]
 fn a_walk_of_the_root_is_counted() {
@@ -1674,7 +1639,8 @@ mod datum {
     use super::*;
     use crate::data::FOValue;
     use crate::data::datum::{Datum, record_map, tag};
-    use crate::fact::{DecodeCause, Projection};
+    use crate::fact::{DecodeCause, DecodeFailure, Projection};
+    use crate::test_helper::{decode_error, round_trip};
     use std::ffi::OsString;
 
     /// A layer wire form, every axis absent but `axis`, which holds `value`.
@@ -1684,14 +1650,13 @@ mod datum {
 
     #[test]
     fn a_grant_stack_of_chains_round_trips() {
-        let secret = spelled(&at("/both/secret"));
+        let secret = GrantSpelling::from_path(&at("/both/secret")).unwrap();
+        let read = allowing(&GrantSpelling::from_path(&at("/read-only")).unwrap());
+        let both = allowing(&GrantSpelling::from_path(&at("/both")).unwrap());
         let populated = GrantStack::of_chain(vec![Grant::<Resolved> {
             fs: Some(FsLayer::new(
-                [
-                    allowing(&spelled(&at("/read-only"))),
-                    allowing(&spelled(&at("/both"))),
-                ],
-                [allowing(&spelled(&at("/both")))],
+                [read, both.clone()],
+                [both],
                 [excluding(&secret)],
             )),
             exec: Some(ExecRules::new(
@@ -1709,13 +1674,13 @@ mod datum {
         };
         let chains = populated.clone().meet(GrantStack::of_chain(vec![offline]));
         for stack in [GrantStack::root(), populated, chains] {
-            assert_eq!(GrantStack::decode(&stack.clone().encode()), Ok(stack));
+            round_trip(&stack);
         }
     }
 
     #[test]
     fn a_prefix_both_read_and_written_decodes_as_written() {
-        let prefix = allowing(&spelled(&at("/work")));
+        let prefix = allowing(&GrantSpelling::from_path(&at("/work")).unwrap());
         let fs = record_map(vec![
             ("read".into(), vec![prefix.clone()].encode()),
             ("write".into(), vec![prefix.clone()].encode()),
@@ -1727,6 +1692,23 @@ mod datum {
         }]);
         let wire = vec![vec![layer_wire("fs", fs)]].encode();
         assert_eq!(GrantStack::decode(&wire), Ok(written));
+    }
+
+    #[test]
+    fn duplicate_fs_denies_are_refused_at_the_repeated_index() {
+        let deny = excluding(&GrantSpelling::from_path(&at("/secret")).unwrap());
+        let fs = record_map(vec![
+            ("read".into(), Vec::<FOValue>::new().encode()),
+            ("write".into(), Vec::<FOValue>::new().encode()),
+            ("denies".into(), vec![deny.clone(), deny].encode()),
+        ]);
+        assert_eq!(
+            decode_error::<Grant<Resolved>>(&layer_wire("fs", fs)),
+            DecodeFailure::new(DecodeCause::DuplicateElement)
+                .index(1usize.into())
+                .field("denies")
+                .field("fs")
+        );
     }
 
     #[test]
@@ -1841,14 +1823,52 @@ mod datum {
         }
     }
 
+    #[test]
+    fn duplicate_fields_are_refused_at_the_layer_and_axis_paths() {
+        let list = Vec::<FOValue>::new().encode();
+        let exec = layer_wire(
+            "exec",
+            record_map(vec![
+                ("allows".into(), list.clone()),
+                ("denies".into(), list.clone()),
+                ("allows".into(), list.clone()),
+            ]),
+        );
+        let fs = layer_wire(
+            "fs",
+            record_map(vec![
+                ("read".into(), list.clone()),
+                ("write".into(), list.clone()),
+                ("denies".into(), list.clone()),
+                ("read".into(), list),
+            ]),
+        );
+        let net = record_map(vec![("net".into(), Net::Offline.encode()); 2]);
+        for (layer, field, axis) in [
+            (net, "net", None),
+            (exec, "allows", Some("exec")),
+            (fs, "read", Some("fs")),
+        ] {
+            let error = DecodeFailure::new(DecodeCause::DuplicateField(field.into()));
+            let error = match axis {
+                Some(axis) => error.field(axis),
+                None => error,
+            };
+            let wire = vec![vec![layer]].encode();
+            assert_eq!(
+                decode_error::<GrantStack>(&wire),
+                error.index(0usize.into()).index(0usize.into())
+            );
+        }
+    }
+
     /// The key is the name's fold, derived where the veto lands.
     #[test]
     fn a_veto_crosses_as_its_name_and_derives_its_key_again() {
         let veto = Veto::of("Git");
         let wire = veto.clone().encode();
         assert_eq!(wire, "Git".to_owned().encode());
-        let back = Veto::decode(&wire).unwrap();
-        assert_eq!(back, veto);
+        let back = round_trip(&veto);
         assert_eq!(back.key(), crate::path::command_name_key("Git"));
     }
 }

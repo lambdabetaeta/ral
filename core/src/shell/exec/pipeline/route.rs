@@ -1,6 +1,6 @@
-//! Interior edges are kernel byte pipes, each end living in exactly one
-//! stage's `(ByteIn, ByteOut)`.  The parent's own duplicate of a non-final read end
-//! ([`HeldEdge`]) keeps EPIPE off every writer: the sentinel hears it instead.
+//! Adjacent stages own opposite ends of a kernel pipe. The collector holds a
+//! duplicate read end to prevent EPIPE after the consumer exits and to let
+//! the sentinel detect further writes.
 
 use crate::io::Edge;
 use crate::shell::runtime::{Error, Settled};
@@ -9,18 +9,16 @@ use std::sync::Arc;
 
 /// Stdin source for one stage.
 pub(super) enum ByteIn {
-    /// The pipeline's input boundary, resolved against the enclosing shell's
-    /// stdin.
+    /// The enclosing shell's stdin.
     Parent,
     Upstream(os_pipe::PipeReader),
 }
 
 /// Stdout destination for one stage.
 pub(super) enum ByteOut {
-    /// The pipeline's output boundary, resolved against the shell's stdout
-    /// sink.
+    /// The enclosing shell's stdout.
     Parent,
-    /// An interior edge's write end, and the parent's hold on it.
+    /// The writer and the collector's duplicate read end.
     Downstream {
         writer: os_pipe::PipeWriter,
         held: HeldEdge,
@@ -31,7 +29,7 @@ pub(super) enum ByteOut {
 pub(super) struct HeldEdge {
     pub(super) edge: Arc<Edge>,
     pub(super) reader: Arc<os_pipe::PipeReader>,
-    /// Set once a sentinel reads it: one per edge.
+    /// Set when the sentinel starts so later sweeps do not start another.
     pub(super) listening: Cell<bool>,
 }
 
@@ -57,8 +55,7 @@ fn open_edge() -> Settled<(ByteOut, ByteIn)> {
     Ok((ByteOut::Downstream { writer: w, held }, ByteIn::Upstream(r)))
 }
 
-/// Each stage's fully-wired `(stdin, stdout)`, consumed by value at spawn.
-/// Every edge is the same pipe, so position alone decides.
+/// The ordered `(stdin, stdout)` pairs, consumed at stage launch.
 pub(super) fn open_stage_routes(n: usize) -> Settled<Vec<(ByteIn, ByteOut)>> {
     let (outs, ins): (Vec<_>, Vec<_>) = (1..n)
         .map(|_| open_edge())

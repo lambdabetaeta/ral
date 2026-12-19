@@ -1,14 +1,6 @@
-//! Handles: a spelling walked through directory handles to its object, and
-//! the transcript a judgment reads.
-//!
-//! A name is never authority. [`walk`] descends through directory handles,
-//! splicing links itself; its [`Trace`] records what it opened. Operations
-//! use those same handles, only after the grant stack or sandbox vouched for
-//! them through [`Authority`].
-//!
-//! `names` validates spellings; `trace` holds the evidence; `exclusion` keeps
-//! deny anchors. `object` owns the private handle representation, with traversal,
-//! operations and host adapters beneath it so no raw handle escapes.
+//! [`walk`] resolves spellings through directory handles and records a
+//! [`Trace`]. Operations use the retained handles under the appropriate
+//! [`Authority`] stamp.
 
 mod error;
 mod exclusion;

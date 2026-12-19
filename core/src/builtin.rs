@@ -1,13 +1,8 @@
 //! Builtin command bindings: command names implemented by host Rust code.
 //!
-//! A shell installs value builtins into the signature and argv builtins into
-//! the handler stack. [`BuiltinTable`] supplies the manifest for checking,
-//! `help` and `explain`.
-//!
-//! [`BuiltinEntry::new`] and [`BuiltinEntry::boundary`] are value rows;
-//! [`BuiltinEntry::argv`] is an argv row. The convention carries a value
-//! row's type rule or fixes an argv row at `[String] → Command`.
-//! `BuiltinBody` has no bodiless variant, so every entry has a live body.
+//! Value builtins enter the signature with their declared types. Argv builtins
+//! enter the handler stack at `[String] → Command`. [`BuiltinTable`] supplies
+//! the manifest for checking, `help` and `explain`.
 
 use crate::fact::{InvariantFailure, Reason};
 use crate::shell::runtime::{Error, Mooring, Settled, Shell, Value, View};
@@ -30,8 +25,7 @@ pub type BoundaryFn = fn(&[Value], &Arc<Site>, &Mooring, &mut Shell) -> Settled<
 
 /// Host implementation of a builtin command binding.
 ///
-/// The [`Mooring`] is borrowed, not owned: the run's fixed frame stays
-/// disjoint from the `&mut Shell` a body mutates.
+/// Each body borrows the run's fixed [`Mooring`] alongside `&mut Shell`.
 #[derive(Clone)]
 pub enum BuiltinBody {
     Static(fn(&[Value], &Mooring, &mut Shell) -> Settled<Value>),
@@ -49,9 +43,7 @@ impl fmt::Debug for BuiltinBody {
     }
 }
 
-/// Proof that a body runs inside [`BuiltinEntry::framed`]'s dynamic extent,
-/// minted nowhere else, so [`BuiltinEntry::call_body`] cannot be reached
-/// unframed.
+/// Proof that [`BuiltinEntry::framed`] is active for [`BuiltinEntry::call_body`].
 pub(crate) struct Frame(());
 
 /// A builtin command binding: its declaration, which the checker reads, and
@@ -151,8 +143,7 @@ impl BuiltinEntry {
             )))
             .into()),
         }?;
-        // The declared scheme, not the body, is authoritative: asserted in
-        // debug, coerced to `Unit` in release.
+        // A declared unit result is asserted in debug and enforced in release.
         if self.decl.settles_at_unit() {
             debug_assert!(
                 matches!(value.view(), View::Unit),
@@ -175,8 +166,7 @@ impl fmt::Debug for BuiltinEntry {
     }
 }
 
-/// One installed group of builtin rows, keeping the identity it was
-/// installed under so a reinstall is recognised by pointer.
+/// An installed set of builtin rows. Reinstalls compare pointer identity.
 #[derive(Debug, Clone)]
 pub(crate) enum Set {
     Static(&'static [BuiltinEntry]),
@@ -204,9 +194,8 @@ impl Set {
     }
 }
 
-/// Per-shell builtin command bindings.  Names are disjoint across installed
-/// sets, so lookup order never shadows; the [`Manifest`] is each set's
-/// declarations, projected once at install.
+/// Builtin bindings with disjoint names across installed sets. Installation
+/// projects their declarations into the [`Manifest`].
 #[derive(Debug, Clone, Default)]
 pub struct BuiltinTable {
     sets: imbl::Vector<Set>,
@@ -260,15 +249,7 @@ mod tests {
         BOUNDARY_BUILTINS, CORE_ARGV_BUILTINS, CORE_BUILTINS, SURFACE_BUILTIN, WATCH_BUILTIN,
     };
 
-    /// The soundness perimeter: a value of a type the program did not decide
-    /// enters typed code only through a boundary.  A row whose scheme
-    /// quantifies a variable only its result mentions is such an entry point, so each
-    /// must be a boundary or diverge.  The enumeration is not the whole
-    /// perimeter: a bound head that is not a block is refused as
-    /// `HeadBoundToValue`, and `tests/reject` pins that rule. `env` is checked
-    /// through the boundary table. The exarch and
-    /// plugin tables are swept by their own crates through the same predicate
-    /// (`test_access::has_result_only_var`).
+    /// A builtin with a result-only quantified variable must be a boundary or diverge.
     #[test]
     fn a_result_only_variable_is_a_boundary_or_divergence() {
         const DIVERGENT: [&str; 4] = ["fail", "raise", "exit", "quit"];

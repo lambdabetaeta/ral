@@ -1,11 +1,6 @@
-//! The carriers of the engine protocol: the two interpretations of the frame
-//! algebra ([`crate::protocol`]) a front-end drives an [`Engine`](crate::engine::Engine)
-//! through, and the laws they share.
-//!
-//! [`IdentityTransport`] calls the engine in one address space: frames move,
-//! never encode. [`WireTransport`] encodes the same frames as length-prefixed
-//! JSON over a socket, answered by the engine process in `wire/serve.rs`. Both
-//! use [`ClientEndpoint`] to receive events and record disconnects.
+//! Transports for the [engine protocol](crate::protocol). [`IdentityTransport`]
+//! calls the engine in process without encoding frames. [`WireTransport`]
+//! exchanges length-prefixed JSON frames with the engine process over a socket.
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, Weak};
@@ -48,19 +43,17 @@ pub use wire::run_engine;
 
 // ── Disconnect ─────────────────────────────────────────────────────────
 
-/// Why no further frame will cross the protocol.
+/// Why a connection ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Disconnect {
-    /// The engine refused `Attach`, in its own words: a protocol version
-    /// mismatch, an unknown definition, or a parent it could not read.
+    /// The engine's `Attach` refusal, such as a version mismatch, unknown
+    /// definition, or unreadable parent.
     Refused(WireError),
     /// The stream closed or a frame failed to cross.
     Closed(ConnectionClosed),
-    /// Nothing arrived for the liveness deadline — a virtual socket whose far
-    /// end died without an EOF.
+    /// The liveness deadline expired without an incoming frame.
     Silent(Duration),
-    /// The engine answered outside the protocol — a refused boundary-time
-    /// probe, say — so nothing it says can be trusted further.
+    /// A protocol violation ended the connection.
     Faulted(ConnectionFault),
 }
 
@@ -75,7 +68,7 @@ impl Disconnect {
     /// The connection's portable evidence.
     ///
     /// # Errors
-    /// An attach refusal's own words, which no connection fact carries.
+    /// Returns the engine's diagnostic for an attach refusal.
     pub fn connection_failure(&self) -> Result<ConnectionFailure, &WireError> {
         match self {
             Self::Refused(why) => Err(why),
@@ -125,11 +118,10 @@ impl std::fmt::Display for Disconnect {
 /// Why a probe has no reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeError {
-    /// The probe was refused, and why: by the engine, its rendezvous held by
-    /// an in-flight run or its reading panicked, or before it was sent, by
-    /// the frame fuse.
+    /// The engine refused or panicked while handling the probe, or the probe
+    /// could not be encoded.
     Rejected { probe: Probe, cause: ProbeFailure },
-    /// No answer will ever come.
+    /// The connection ended.
     Disconnected(Disconnect),
 }
 
@@ -173,9 +165,8 @@ impl Host for () {
 
 // ── The front-end's state ─────────────────────────────────────────────
 
-/// What both carriers hold of the front-end's side of one connection: its
-/// control sender, the events it drains, the cause that ended it, and the
-/// session sink.
+/// A connection's front-end control sender, event receiver, disconnect cause,
+/// and session sink.
 pub struct ClientEndpoint {
     control: ControlSender,
     events: Arc<EventReceiver>,
@@ -206,13 +197,8 @@ impl ClientEndpoint {
 
 // ── Transport trait ───────────────────────────────────────────────────
 
-/// The front-end side of the engine protocol. Construction is attach: a
-/// transport in hand is one its engine accepted.
-///
-/// A carrier supplies its [`ClientEndpoint`] and the two verbs that differ in
-/// carriage; everything the front-end does with them is provided.
-///
-/// A session ends when its transport drops.
+/// Front-end access to an engine session. Attach must succeed before running
+/// dispatches or probes. Dropping the transport ends the session.
 pub trait Transport: Send + Sync {
     /// This carrier's front-end state.
     fn endpoint(&self) -> &ClientEndpoint;
@@ -234,15 +220,12 @@ pub trait Transport: Send + Sync {
         within: Option<&Scope>,
     ) -> Result<(), DispatchLoss>;
 
-    /// Read session state at a run boundary, synchronously. The typed methods
-    /// below are the way to ask.
+    /// Read session state synchronously. Call only at a run boundary.
     ///
     /// # Errors
-    /// [`ProbeError::Rejected`] is a program error on the caller's side:
-    /// `probe` is legal only at a run boundary, so a caller that could see it
-    /// has already broken that rule. A wire caller cannot extend that trust
-    /// to the far side, and treats a `Rejected` there as the protocol fault
-    /// it would then be. [`ProbeError::Disconnected`] reports loss of the connection.
+    /// [`ProbeError::Rejected`] reports a probe failure, including a busy
+    /// engine. An engine refusal at a valid wire boundary is a protocol fault.
+    /// [`ProbeError::Disconnected`] reports loss of the connection.
     fn probe(&self, probe: &Probe) -> Result<FOValue, ProbeError>;
 
     /// Answer one enquiry the engine raised on `Event::Enquiry`. A no-op under
@@ -260,8 +243,7 @@ pub trait Transport: Send + Sync {
         &self.endpoint().events
     }
 
-    /// Why no further frame will cross the protocol, if that has happened: a
-    /// write error, a read EOF, a refused `Attach`, or a silence deadline.
+    /// The first recorded disconnect cause, if any.
     fn disconnect_cause(&self) -> Option<Disconnect> {
         self.endpoint().disconnected.cause()
     }
@@ -293,8 +275,7 @@ pub trait Transport: Send + Sync {
         read::<Option<String>>(self, &Probe::Home).map(|home| home.map(PathBuf::from))
     }
 
-    /// One variable of the engine's environment: its overlay over its own
-    /// process env, which across a wire is not this process's.
+    /// Read a variable from the engine's overlay, then its process environment.
     ///
     /// # Errors
     /// As [`Self::cwd`].
@@ -432,8 +413,7 @@ fn key<T: ?Sized>(transport: &T) -> usize {
     std::ptr::from_ref(transport).cast::<()>().addr()
 }
 
-/// Panic, didactically, if this thread is inside a dispatch on `transport`: a
-/// `Host` handler runs on the dispatching thread, inside that very dispatch.
+/// A host callback runs on the dispatching thread and must not re-enter its transport.
 pub(crate) fn forbid_reentry<T: ?Sized>(transport: &T) {
     let key = key(transport);
     assert!(
@@ -546,9 +526,7 @@ pub fn dispatch_to_report(
 const READER_RECORDS_DISCONNECT: &str =
     "the reader records its disconnect cause before closing the event stream";
 
-/// Dispatches and probes share this mint: both are answered by an [`Event`]
-/// under a [`DispatchId`], so two counters would let a probe's reading be
-/// mistaken for a dispatch's.
+/// Dispatches and probes use the same ID sequence so replies cannot collide.
 fn mint_dispatch_id() -> DispatchId {
     static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     DispatchId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
@@ -601,8 +579,7 @@ pub struct ControlSender {
 enum ControlRoute {
     /// In-process: straight onto the engine's own scopes.
     Identity(Arc<Scopes>),
-    /// Weak: a sender holds no connection, and one whose line is gone has
-    /// nothing left to stop.
+    /// A stale sender is a no-op.
     Wire(Weak<Line>),
 }
 
@@ -655,8 +632,7 @@ impl ControlSender {
         }
     }
 
-    /// Hear this process's signals as this session's `Control` until the
-    /// guard drops: no engine folds them itself.
+    /// Forward this process's signals to the session until the guard drops.
     pub fn forward_signals(&self) -> crate::process::AmbientForward {
         let sender = self.clone();
         crate::process::forward_ambient(move |ambient| sender.hear(ambient))
@@ -678,9 +654,7 @@ impl ControlSender {
     fn send(&self, control: Control) {
         match &self.route {
             ControlRoute::Identity(scopes) => scopes.apply(control),
-            // A control frame that cannot be written is as fatal as a dispatch
-            // that cannot: the peer is gone, and waiting on the reader's
-            // eventual EOF to say so leaves a cancel silently lost meanwhile.
+            // `Line::write` disconnects on write failure, including a lost cancel.
             ControlRoute::Wire(line) => {
                 if let Some(line) = line.upgrade()
                     && let Err(WriteError::Unencodable(e)) = line.write(Frame::Control(control))

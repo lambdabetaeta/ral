@@ -1,9 +1,6 @@
 //! Platform-specific lexical path rules.
 
-/// Which platform's path rules a question is asked under.
-///
-/// A parameter rather than a `cfg!` read, so both tables are pinned by tests
-/// on every host; the gate is [`Self::HOST`], read by the public entry points.
+/// Platform rules for lexical path operations, independent of the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathRules {
     Posix,

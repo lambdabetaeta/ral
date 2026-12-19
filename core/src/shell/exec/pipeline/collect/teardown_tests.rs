@@ -1,5 +1,4 @@
-//! A command's domain at settlement: killed, released or adopted, and
-//! ral's cleanup failure folded into the stage's ending.
+//! Command domain disposition and cleanup failure precedence.
 
 use super::*;
 use crate::fact::{Failure, Reason};
@@ -17,7 +16,6 @@ fn stop() -> Settled<()> {
     Err(Break::stopped(CancelCause::Interrupted, None))
 }
 
-/// `Break` has no equality; its rendering stands in.
 fn shown(settled: &Settled<()>) -> String {
     format!("{settled:?}")
 }
@@ -29,7 +27,6 @@ fn a_clean_cleanup_leaves_every_ending_unchanged() {
     }
 }
 
-/// Only a domain fails a cleanup, and only Linux has one.
 #[cfg(target_os = "linux")]
 mod failed {
     use super::super::super::super::record::CommandRecord;
@@ -39,7 +36,7 @@ mod failed {
     use crate::shell::runtime::Provenance;
     use crate::source::{FileId, Span};
 
-    /// A frame at a site of its own, so its claim is visible.
+    /// Use a distinct source to check failure provenance.
     fn frame() -> StageFrame {
         StageFrame {
             provenance: Provenance::live("stage", Span::new(FileId::DUMMY, 3, 5)),
@@ -47,7 +44,6 @@ mod failed {
         }
     }
 
-    /// The error ral's failed cleanup reads as.
     fn cleanup_error() -> Error {
         crate::process::launch::refused(LaunchFailure::Domain(cleanup_failure()))
     }
@@ -60,7 +56,6 @@ mod failed {
         }
     }
 
-    /// A failed cleanup over a stand-in session, whose notices it may reach.
     fn failed_cleanup() -> (Cleanup, &'static Session) {
         let root = tempfile::tempdir().unwrap();
         let session = Session::stand_in(root.path());
@@ -90,7 +85,6 @@ mod failed {
         assert!(session.take_notices().is_empty());
     }
 
-    /// Law 5 keeps the exit or stop; the cleanup failure reaches the notices.
     #[test]
     fn a_failed_cleanup_under_an_exit_or_a_stop_is_queued() {
         for ending in [exit(), stop()] {
@@ -103,9 +97,8 @@ mod failed {
         }
     }
 
-    /// How `observe` ends a stage killed by `cause`, which this collector
-    /// sent, once `drained` failed to kill its domain: a directory stands at
-    /// the stand-in leaf's `cgroup.kill`. With the notices that reached.
+    /// Make `cgroup.kill` a directory to force cleanup failure after a stage
+    /// dies from a collector-sent cause.
     fn observed_after_sending(cause: CancelCause) -> (End, Vec<CgroupNotice>) {
         let shell = crate::test_helper::core_shell();
         let scope = crate::process::SessionScope::default().child();
@@ -133,8 +126,7 @@ mod failed {
         (end, session.take_notices())
     }
 
-    /// Acceptance 7: the cut succeeded, so the failed kill is the stage's
-    /// own ending, `Domain(Os{Kill})`, claimed by its frame.
+    /// The stage's frame claims the domain kill failure after a successful cut.
     #[test]
     fn a_failed_kill_after_a_cut_this_collector_sent_is_the_stages_failure() {
         match observed_after_sending(CancelCause::ReaderGone) {
@@ -161,8 +153,6 @@ mod failed {
         }
     }
 
-    /// Acceptance 7: a stop outranks the failed kill, which reaches the
-    /// session's notices.
     #[test]
     fn a_failed_kill_under_a_stop_this_collector_sent_is_queued() {
         for cause in [
@@ -194,9 +184,7 @@ mod failed {
     }
 }
 
-/// Over stand-in leaves: a cause in force kills, none releases an empty
-/// domain and adopts a populated one. A regular file at `cgroup.kill` shows
-/// whether the kill came.
+/// Stand-in leaves record kill requests in a regular file at `cgroup.kill`.
 #[cfg(target_os = "linux")]
 mod disposition {
     use super::super::super::stage::{ExternalEnd, LiveExternal, StageKind};
@@ -221,7 +209,7 @@ mod disposition {
         }
     }
 
-    /// A stand-in leaf that seems to hold this process.
+    /// Mark the stand-in leaf as populated.
     fn populate(leaf: &Path) {
         put(&leaf.join("cgroup.events"), "populated 1\n");
         put(
@@ -231,10 +219,6 @@ mod disposition {
         put(&leaf.join("pids.current"), "1");
     }
 
-    /// `drained` over the stand-in leaf `prepare` furnished, with `sent`, a
-    /// scope carrying `scoped`, and the collector's `teardown`: the cause,
-    /// the cleanup, and the session, beside the directory holding the leaf
-    /// `exec-0` and its `cgroup.kill` file.
     fn settled(
         prepare: impl FnOnce(&Path),
         sent: Option<CancelCause>,
@@ -280,8 +264,7 @@ mod disposition {
         assert!(session.take_notices().is_empty());
     }
 
-    /// When the command exits, its remaining processes are adopted, not
-    /// killed, and nothing waits on them.
+    /// Adoption returns without waiting for remaining processes.
     #[test]
     fn with_no_cause_a_populated_domain_is_adopted_not_killed() {
         let (cause, cleanup, session, root) = settled(populate, None, None, None);
@@ -295,8 +278,8 @@ mod disposition {
         assert_eq!(session.retained_cgroups().len(), 1);
     }
 
-    /// A population that cannot be read is adopted, and the observation
-    /// reported: nothing waits on it, and the session's end kills it.
+    /// On an unreadable population, report the failure and hand off cleanup
+    /// to the session.
     #[test]
     fn with_no_cause_an_unreadable_domain_is_adopted() {
         let (cause, cleanup, session, root) = settled(
@@ -315,21 +298,19 @@ mod disposition {
         assert_eq!(session.retained_cgroups().len(), 1);
     }
 
-    /// Each cause in force kills, filed or not, whoever began it; the cause
-    /// returned is the stronger of the one sent and the scope's, a
-    /// reader-gone stop this collector did not send attributing nothing.
-    /// The kill's write into the stand-in then fails its removal.
+    /// Every cancellation source requests a kill. The stand-in kill file
+    /// prevents removal, so cleanup reports that failure.
     #[test]
     fn every_cause_in_force_kills_the_domain() {
         let cases = [
-            // What this collector sent.
+            // Cancellation sent to this stage.
             (
                 Some(CancelCause::Interrupted),
                 None,
                 None,
                 Some(CancelCause::Interrupted),
             ),
-            // The scope's.
+            // Cancellation inherited from the scope.
             (
                 None,
                 Some(CancelCause::Cancelled),
@@ -337,7 +318,7 @@ mod disposition {
                 Some(CancelCause::Cancelled),
             ),
             (None, Some(CancelCause::ReaderGone), None, None),
-            // A teardown a sibling began.
+            // Teardown started by a sibling.
             (None, None, Some(CancelCause::Terminated), None),
         ];
         for (sent, scoped, teardown, expected) in cases {
@@ -354,8 +335,7 @@ mod disposition {
         }
     }
 
-    /// Stage `ix` over a killed child, its domain the stand-in leaf
-    /// `exec-<ix>`: the `cgroup.kill` file to read back.
+    /// Attach a stand-in leaf to a killed child and return its kill file.
     fn staged(
         state: &mut CollectState,
         tx: &Sender<Event>,
@@ -396,8 +376,7 @@ mod disposition {
         kill
     }
 
-    /// Acceptance 5: a reader-gone cut kills its own stage's domain alone;
-    /// a teardown kills every stage's, a filed stage's included.
+    /// Teardown reaches domains whose stage exits were already filed.
     #[test]
     fn a_cut_kills_only_its_own_domain_and_a_teardown_every_one() {
         let root = tempfile::tempdir().unwrap();
@@ -426,9 +405,7 @@ mod disposition {
         assert_eq!(killed(), [true, true, true]);
     }
 
-    /// Acceptance 8: a collector dropped short of observation, as by an
-    /// unwind, requests the kill of every domain, a filed stage's included;
-    /// the leaves wait for the session's end.
+    /// Drop requests kills for filed domains too and leaves removal to the session.
     #[test]
     fn a_dropped_collector_requests_every_domains_kill() {
         let root = tempfile::tempdir().unwrap();
@@ -449,14 +426,8 @@ mod disposition {
     }
 }
 
-/// Root cases, opting in through `RAL_TEST_CGROUP_ROOT`. A direct case
-/// drives a jailed launch through the lone collector. An isolated helper
-/// installs the session as a guest engine does, so every external its shell
-/// runs is admitted to a domain of it, and reads its report on stderr.
-///
-/// Every helper says its pid on a control socket and waits, under a hard
-/// `timeout`, for the test to close it; the test's reads are bounded. The
-/// evidence is a line on the socket, its end, `cgroup.events`, or the report.
+/// Live cgroup tests opt in through `RAL_TEST_CGROUP_ROOT`. Helpers report
+/// readiness over a control socket and wait for closure under a hard timeout.
 #[cfg(seccomp)]
 mod guest {
     use super::*;
@@ -469,8 +440,7 @@ mod guest {
     use std::io::Write;
     use std::os::fd::OwnedFd;
 
-    /// A daemon: it says its parent's pid, `timeout`'s, on fd 3, the control
-    /// socket, then does `then` under that hard timeout.
+    /// Report the `timeout` PID on control fd 3 before running `then`.
     fn daemon(then: &str) -> String {
         format!("timeout 60 sh -c 'echo $PPID >&3; {then}'")
     }
@@ -482,7 +452,6 @@ mod guest {
         crate::process::domain::session().expect("the helper installed its session")
     }
 
-    /// A shell whose runs inherit `stdin` as their fd 0.
     fn reading(stdin: OwnedFd) -> Shell {
         let runtime = crate::HostSurface::default().install(crate::Runtime::bare_on(
             crate::authority::policy::Baseline::of_host().expect("the host's baseline"),
@@ -492,8 +461,6 @@ mod guest {
         Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true)
     }
 
-    /// `src` run captured under `scope`, on the shell's stdin, within
-    /// `wall`: its ending, stdout and stderr.
     fn ran(
         shell: &mut Shell,
         scope: &Scope,
@@ -517,8 +484,7 @@ mod guest {
         (ending, text(captured.stdout), text(captured.stderr))
     }
 
-    /// The installed session, a shell reading the helper's end of the
-    /// control socket, and the test's end.
+    /// Connect the guest shell's stdin to the helper's control socket.
     fn guest(test: &str) -> (Delegated, Shell, std::os::unix::net::UnixStream) {
         let tree = Delegated::open(test).expect("the outer test opted in");
         tree.install();
@@ -565,7 +531,7 @@ mod guest {
         );
     }
 
-    /// A tmux-like daemon: fork, `setsid`, standard streams closed.
+    /// The daemon forks, calls `setsid`, and closes its standard streams.
     #[test]
     fn a_setsid_daemon_is_adopted_with_its_drains_at_eof() {
         if delegated_root().is_none() {
@@ -727,7 +693,7 @@ mod guest {
             assert_eq!(stderr.matches(" left ").count(), 1, "{stderr}");
             assert!(stderr.contains("echo downstream"), "{stderr}");
             drop(shell);
-            // Every holder of the socket was upstream: its domain is dead.
+            // EOF verifies that the upstream domain's socket holders exited.
             ended(&mut ours);
             let rows = session().retained_cgroups();
             assert!(
@@ -738,8 +704,7 @@ mod guest {
         });
     }
 
-    /// Acceptance 6: a wall over a lone double-forker stops it `timed out`,
-    /// reports nothing, and leaves its domain observed empty and removed.
+    /// A timeout removes the domain without a cleanup notice.
     #[test]
     fn a_wall_over_a_double_forker_times_out_without_a_report() {
         if delegated_root().is_none() {
@@ -808,8 +773,7 @@ mod guest {
         shell
     }
 
-    /// `script` under the hard `timeout`, its stdin the helper's end of a
-    /// control socket, admitted by `jail` as a kept command.
+    /// Run the jailed command under a hard timeout with control stdin.
     fn jailed(jail: crate::process::jail::GuestJail, script: &str, stdin: OwnedFd) -> Launch {
         let mut launch = Launch::new("/usr/bin/timeout");
         launch
@@ -829,9 +793,7 @@ mod guest {
         launch
     }
 
-    /// Acceptance 2: a fork loop under a small `pids.max`, cancelled. The
-    /// finish kills it until `populated 0` within the grace, then removes
-    /// its leaf.
+    /// Cancellation drains a fork loop to `populated 0` before removing its leaf.
     #[test]
     fn a_cancelled_fork_loop_is_killed_until_its_domain_is_empty() {
         let Some(tree) = Delegated::open("fork-loop") else {
@@ -867,9 +829,8 @@ mod guest {
         ended(&mut ours);
     }
 
-    /// Acceptance 8: a collector dropped by an unwind kills its domain, a
-    /// member that left its group included; the leaf waits for the
-    /// session's end.
+    /// Unwind kills domain members outside the process group too; the session
+    /// removes the leaf.
     #[test]
     fn a_dropped_collector_kills_its_domain_whose_leaf_goes_at_the_sessions_end() {
         let Some(tree) = Delegated::open("unwind") else {

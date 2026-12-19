@@ -51,8 +51,7 @@ fn recording() -> (Arc<Mutex<Vec<FOValue>>>, SurfaceSink) {
     (log, sink)
 }
 
-/// The kit's own surfaces.  Core reports an observation per dispatch on the
-/// same sink; this file is about what the `surface` builtin forwards.
+/// Keep the test's `surface` events by filtering out core observations.
 fn kit_events(events: &[FOValue]) -> Vec<FOValue> {
     events
         .iter()
@@ -115,10 +114,7 @@ fn surface_forwards_the_event_to_the_sink() {
     );
 }
 
-/// The fact of the single observation tagged `kind` among the captured
-/// events, asserting exactly one fired.  Core reports every dispatch it makes,
-/// so a test of one observation names the kind it is about rather than counting the whole
-/// stream.
+/// Extract the fact from the sole observation tagged `kind` in `events`.
 #[cfg(unix)]
 fn single_observation(events: &[Value], kind: &str) -> Value {
     let mut facts = facts(events, kind);
@@ -141,13 +137,6 @@ fn run_observed(shell: &mut Shell, source: &str) -> (Settled<Value>, Vec<Value>)
 fn s(v: &str) -> Value {
     Value::string(v)
 }
-
-// ── COMMAND ──────────────────────────────────────────────────────────────
-//
-// A builtin dispatch never reaches the rail — only a command that actually
-// left the shell (external, detached) surfaces.  Redirect and command
-// observations in the audit trail are goldened in `tests/run/unix/audit-*.ral`;
-// this one pins delivery through the surface sink itself.
 
 /// A bare external command (`/usr/bin/true`) emits one command observation
 /// with argv [program], origin "external", status 0.
@@ -316,8 +305,7 @@ fn shape(fact: &Value) -> (Option<Value>, Option<Value>, Option<Value>) {
     )
 }
 
-/// The same external, alone and as the head of a pipeline: the head's fact
-/// must be the standalone's fact — the whole argv, not just the program.
+/// Standalone and pipeline-head dispatch report the same fact, including full argv.
 #[cfg(unix)]
 #[test]
 fn a_pipeline_stage_reports_the_same_command_fact_as_a_standalone_run() {
@@ -439,7 +427,7 @@ fn a_refused_stage_reports_the_same_check_as_a_refused_standalone_run() {
 #[cfg(unix)]
 #[test]
 fn a_direct_stage_refused_by_vetting_leaves_one_command_record() {
-    // The list arrives decoded, so only the run, not the checker, refuses it.
+    // A decoded list defers argv validation to the run.
     let (result, events) = run_fresh(
         "let xs = /bin/echo '[1, 2, 3]' | from-json; /bin/echo hi | /usr/bin/printf $xs",
         true,

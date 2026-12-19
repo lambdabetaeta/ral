@@ -1,15 +1,11 @@
-//! What the OS reported when a child ended, and the failure record it
-//! becomes.
+//! Child exit status and cancellation attribution.
 
 use super::cancel::CancelCause;
 use crate::fact::Failure;
 use std::num::NonZeroU8;
 
-/// The exit code ral's every Windows kill uses (ASCII "RALK"), there being
-/// no signal a terminated Windows process could carry.  A child exiting with
-/// this exact code, or with Ctrl-Break's, while a cause was sent would be
-/// attributed too; Unix has no such residue, a signal death being
-/// uncounterfeitable by an exit.
+/// Windows termination status (ASCII "RALK"). A matching ordinary exit code
+/// is also attributed to cancellation when the corresponding cause is active.
 #[cfg(windows)]
 pub(crate) const KILL_EXIT_CODE: i32 = 0x5241_4c4b;
 
@@ -48,10 +44,8 @@ impl std::fmt::Display for Signal {
     }
 }
 
-/// How a process ended, as the OS reported it, or, behind a Linux envelope,
-/// as the supervisor reported its program.  Never a stop: the reaper answers
-/// every stop itself, with `SIGCONT`, and posts nothing for it, so no
-/// terminal reader is ever handed one.
+/// A process exit or signal death reported by the OS or the Linux supervisor.
+/// The reaper resumes stopped children without posting an outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WaitOutcome {
     Exited(i32),
@@ -85,8 +79,7 @@ impl WaitOutcome {
         }
     }
 
-    /// The exit status a console event or ral's kill leaves, and nothing
-    /// else: every other exit is the child's choice.
+    /// Match the status of a console event or ral termination.
     #[cfg(windows)]
     pub(crate) fn death(self) -> Option<Signal> {
         use windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT;
@@ -98,9 +91,8 @@ impl WaitOutcome {
         }
     }
 
-    /// `cause`, the strongest in force when the child ended, where this is a
-    /// death by one of its [`signals_of`](crate::process::signals_of): the
-    /// cancellation it was.  No death mints a cause.
+    /// Attribute the death to `cause` only if its signal matches
+    /// [`signals_of`](crate::process::signals_of).
     pub(crate) fn cancelled_by(self, cause: Option<CancelCause>) -> Option<CancelCause> {
         cause.filter(|&cause| {
             self.death()
@@ -215,8 +207,6 @@ mod tests {
         assert_eq!(code(Failure::Signaled(9)), 137);
     }
 
-    /// A death by any of a cause's signals — its grace signal, its key, the
-    /// SIGKILL that ends every teardown — is the cause's.
     #[cfg(unix)]
     #[test]
     fn a_death_by_a_causes_signal_is_the_causes() {
@@ -247,10 +237,7 @@ mod tests {
         }
     }
 
-    /// A signal none of the cause's is the child's own death, whatever was
-    /// in force when it landed: a segfault in the grace window keeps the
-    /// segfault's words.  An exit of `128 + n` is an exit, never a signal: a
-    /// Linux envelope's supervisor says which its program's end was.
+    /// An unrelated signal and an ordinary `128 + n` exit retain their status.
     #[cfg(unix)]
     #[test]
     fn a_death_off_the_causes_teardown_stays_a_signal() {
@@ -269,9 +256,6 @@ mod tests {
         }
     }
 
-    /// No death mints a cause: with none in force every signal death is the
-    /// child's own, a key's included, and a cause is kept only for its own
-    /// signals.
     #[cfg(unix)]
     #[test]
     fn a_death_is_a_cancellation_only_by_a_cause_in_force() {
@@ -292,10 +276,7 @@ mod tests {
         );
     }
 
-    /// A zombie's exit status cannot be overwritten by a kill that arrives
-    /// too late: an exit is always kept, whoever ended the stage, which is
-    /// exactly what makes a real failure impossible to launder through
-    /// forgiveness.
+    /// A kill after exit preserves the child's exit status.
     #[test]
     fn an_exit_status_is_kept_even_when_ral_ended_the_stage() {
         for &cause in CancelCause::VARIANTS {
@@ -307,9 +288,6 @@ mod tests {
         }
     }
 
-    /// SIGPIPE carries no special case: with no interior edge left to deliver
-    /// it, a pipe of the stage's own making that breaks is its own failure,
-    /// whoever ended the stage.
     #[cfg(unix)]
     #[test]
     fn a_sigpipe_death_is_kept_under_every_ending() {
@@ -321,9 +299,7 @@ mod tests {
         }
     }
 
-    /// A cancellation in force outranks forgiveness: `Option<CancelCause>`
-    /// orders the stronger cause above `ReaderGone`, so the SIGKILL death it
-    /// attributes is kept rather than forgiven.
+    /// A stronger cause outranks `ReaderGone` and keeps the SIGKILL attribution.
     #[cfg(unix)]
     #[test]
     fn a_stronger_ending_outranks_forgiveness() {
@@ -335,8 +311,6 @@ mod tests {
         );
     }
 
-    /// ral's kill exit code ends every Windows teardown, so it is the sent
-    /// cause's whichever cause that was.
     #[cfg(windows)]
     #[test]
     fn the_kill_exit_code_is_attributed_to_the_cause_sent() {
@@ -353,8 +327,6 @@ mod tests {
         );
     }
 
-    /// Windows' Ctrl-C death status is the interrupt's only while the
-    /// interrupt is in force; otherwise it is the child's exit, told as Ctrl-C.
     #[cfg(windows)]
     #[test]
     fn the_ctrl_c_exit_status_is_an_interrupt_only_in_force() {
@@ -374,9 +346,6 @@ mod tests {
         );
     }
 
-    /// Ctrl-Break opens every graceful teardown, so the death it leaves is
-    /// each graceful cause's — a `Deadline` teardown reads as the time limit,
-    /// never as an exit status — and a kill-only cause's child's own.
     #[cfg(windows)]
     #[test]
     fn a_ctrl_break_death_is_every_graceful_causes() {

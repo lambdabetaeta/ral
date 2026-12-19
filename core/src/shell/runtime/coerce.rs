@@ -1,16 +1,15 @@
-//! The decoders of a builtin's arguments, and of `env:`.
+//! Decode runtime values and UTF-8 arguments.
 
 use super::{Break, Error, ListRef, MapRef, Value, View};
+use crate::data::{FOValue, datum::Datum};
 use crate::environ::EnvVars;
 use crate::fact::{
-    CodecFailure, DecodeCause, Expected, Found, InvalidCause, InvalidFailure, Reason, Utf8Failure,
-    Utf8Subject, ValueShape,
+    CodecFailure, DecodeCause, Expected, InvalidCause, InvalidFailure, Projection, Reason,
+    Utf8Failure, Utf8Subject, ValueShape,
 };
 use crate::shell::concurrency::HandleInner;
 
-/// Each decoder fails with a bare `Error`: a shape mismatch is never an exit.
 impl Value {
-    /// A shape refusal with a semantic operation, not a diagnostic headline.
     pub fn expected(&self, operation: &str, expected: Expected) -> Error {
         Error::invalid(
             operation,
@@ -77,45 +76,21 @@ impl Value {
             Err(self.expected(ctx, Expected::Shape(ValueShape::Block)))
         }
     }
-}
 
-impl EnvVars {
-    /// `env:` as the rc and `within` write it.
+    /// Read an `env` field from a `within` or rc record.
     ///
     /// # Errors
-    /// `value` is not a map, one of its values is not a string, or it names a
-    /// reserved variable; each refusal is `ctx`'s, at `env`.
-    pub fn decode(value: &Value, ctx: &str) -> Result<Self, Error> {
-        let shape = |expected, found: Found| DecodeCause::Shape {
-            expected: Expected::Shape(expected),
-            found,
-        };
-        let refuse =
-            |failure: InvalidFailure| Error::new(Reason::Invalid(Box::new(failure.field("env"))));
-        let View::Map(entries) = value.view() else {
-            return Err(refuse(InvalidFailure::new(
-                ctx.into(),
-                shape(ValueShape::Map, value.found()),
-            )));
-        };
-        entries.iter().try_fold(Self::new(), |mut env, (name, v)| {
-            let at_entry = |cause: InvalidCause| {
-                refuse(InvalidFailure::new(ctx.into(), cause).field(String::from(name)))
-            };
-            let View::String(text) = v.view() else {
-                return Err(at_entry(shape(ValueShape::String, v.found()).into()));
-            };
-            env.insert(name.into(), text.as_str().into())
-                .map_err(|reserved| {
-                    at_entry(
-                        DecodeCause::ReservedEnvironment {
-                            name: name.into(),
-                            reserved: reserved.into(),
-                        }
-                        .into(),
-                    )
-                })?;
-            Ok(env)
+    /// The value is not an environment map; the error starts at `env`.
+    pub fn read_env(&self, operation: &str) -> Result<EnvVars, Error> {
+        let data = FOValue::try_from(self).map_err(|cause| {
+            Error::invalid(operation, InvalidCause::NonData(cause))
+                .at(Projection::Field("env".into()))
+        })?;
+        EnvVars::decode(&data).map_err(|failure| {
+            Error::new(Reason::Invalid(Box::new(InvalidFailure::decoding(
+                operation.into(),
+                failure.field("env"),
+            ))))
         })
     }
 }
@@ -146,7 +121,7 @@ pub(crate) fn decode_utf8_strict(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::Count;
+    use crate::fact::{Count, Found};
 
     #[test]
     fn coercions_keep_typed_expectations_and_bounded_previews() {
@@ -157,7 +132,7 @@ mod tests {
         };
         assert_eq!(failure.operation, "map");
         assert_eq!(
-            failure.located.cause,
+            failure.detail.cause,
             InvalidCause::Decode(DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::List),
                 found: value.found(),
@@ -187,7 +162,7 @@ mod tests {
                 panic!("invalid input")
             };
             assert_eq!(
-                failure.located.cause,
+                failure.detail.cause,
                 InvalidCause::Codec(CodecFailure::Utf8 {
                     subject,
                     cause: Utf8Failure {

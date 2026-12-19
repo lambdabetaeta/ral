@@ -1,17 +1,15 @@
-//! `Ending` describes every ending; its observers are projections.
-//! `ExitCase` is what a frame observes: a panic runs no frame.
-
 use super::{ErrorFact, ErrorRecord, Failure, Reason};
 use crate::data::FOValue;
 use crate::data::datum::{self, Datum};
-use crate::fact::{DecodeCause, DecodeFailure, Expected, Found};
+use crate::fact::DecodeFailure;
 use crate::process::CancelCause;
 use crate::ty::{Ty, Typed, closed_variant};
+use crate::variant;
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::num::NonZeroU8;
 
-/// The tags of an ending: its `Datum` labels and checker labels.
+/// `Ending` labels used by the codec and type checker.
 pub mod tag {
     pub const OK: &str = "ok";
     pub const ERR: &str = "err";
@@ -34,7 +32,7 @@ pub enum Ending<V, F, S> {
     Panic(String),
 }
 
-/// How a `guard` body ended, as its release reads it. No `panic`: a panic runs no frame.
+/// The ending visible to a `guard` release. A panic skips the release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExitCase<F> {
     Ok,
@@ -45,37 +43,24 @@ pub enum ExitCase<F> {
 
 impl<F: Datum> Datum for ExitCase<F> {
     fn encode(self) -> FOValue {
-        let (label, payload) = match self {
-            Self::Ok => (tag::OK, ().encode()),
-            Self::Err(f) => (tag::ERR, f.encode()),
-            Self::Exited(n) => (tag::EXITED, n.encode()),
-            Self::Stopped(s) => (tag::STOPPED, s.encode()),
-        };
-        datum::tag(label, Some(payload))
+        match self {
+            Self::Ok => datum::tag(tag::OK, None),
+            Self::Err(f) => datum::tag(tag::ERR, Some(f.encode())),
+            Self::Exited(n) => datum::tag(tag::EXITED, Some(n.encode())),
+            Self::Stopped(s) => datum::tag(tag::STOPPED, Some(s.encode())),
+        }
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         let tags = [tag::OK, tag::ERR, tag::EXITED, tag::STOPPED];
-        let Some((label, payload)) = datum::untag(v) else {
-            return Err(DecodeFailure::new(DecodeCause::Shape {
-                expected: Expected::Tags(tags.map(str::to_owned).to_vec()),
-                found: Found::of(v),
-            }));
-        };
-        let payload = payload.unwrap_or(&FOValue::Unit);
+        let (label, payload) = datum::tagged(v, &tags)?;
         match label {
-            tag::OK => <()>::decode(payload).map(|()| Self::Ok),
-            tag::ERR => F::decode(payload).map(Self::Err),
-            tag::EXITED => u8::decode(payload).map(Self::Exited),
-            tag::STOPPED => CancelCause::decode(payload).map(Self::Stopped),
-            other => {
-                return Err(DecodeFailure::new(DecodeCause::UnknownTag {
-                    tag: other.into(),
-                    offered: tags.map(str::to_owned).to_vec(),
-                }));
-            }
+            tag::OK => datum::payload(label, payload).map(|()| Self::Ok),
+            tag::ERR => datum::payload(label, payload).map(Self::Err),
+            tag::EXITED => datum::payload(label, payload).map(Self::Exited),
+            tag::STOPPED => datum::payload(label, payload).map(Self::Stopped),
+            _ => Err(datum::unknown_tag(label, &tags)),
         }
-        .map_err(|why| why.payload(label))
     }
 }
 
@@ -187,43 +172,13 @@ impl<V, F, S> From<Result<V, F>> for Ending<V, F, S> {
     }
 }
 
-impl<V: Datum, F: Datum, S: Datum> Datum for Ending<V, F, S> {
-    fn encode(self) -> FOValue {
-        let label = self.tag();
-        let payload = match self {
-            Self::Ok(v) => v.encode(),
-            Self::Err(f) => f.encode(),
-            Self::Exited(n) => n.encode(),
-            Self::Stopped(s) => s.encode(),
-            Self::Panic(t) => t.encode(),
-        };
-        datum::tag(label, Some(payload))
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let Some((label, payload)) = datum::untag(v) else {
-            return Err(DecodeFailure::new(DecodeCause::Shape {
-                expected: Expected::Tags(tag::ALL.map(str::to_owned).to_vec()),
-                found: Found::of(v),
-            }));
-        };
-        let payload = payload.unwrap_or(&FOValue::Unit);
-        match label {
-            tag::OK => V::decode(payload).map(Self::Ok),
-            tag::ERR => F::decode(payload).map(Self::Err),
-            tag::EXITED => u8::decode(payload).map(Self::Exited),
-            tag::STOPPED => S::decode(payload).map(Self::Stopped),
-            tag::PANIC => String::decode(payload).map(Self::Panic),
-            other => {
-                return Err(DecodeFailure::new(DecodeCause::UnknownTag {
-                    tag: other.into(),
-                    offered: tag::ALL.map(str::to_owned).to_vec(),
-                }));
-            }
-        }
-        .map_err(|why| why.payload(label))
-    }
-}
+variant!(<V: Datum, F: Datum, S: Datum> Ending<V, F, S> {
+    Ok(V): tag::OK,
+    Err(F): tag::ERR,
+    Exited(u8): tag::EXITED,
+    Stopped(S): tag::STOPPED,
+    Panic(String): tag::PANIC,
+});
 
 impl<V: Typed, F: Typed, S: Typed> Typed for Ending<V, F, S> {
     fn ty() -> Ty {
@@ -321,7 +276,7 @@ impl Done {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::Reason;
+    use crate::fact::{DecodeCause, Expected, Found, ValueShape};
     use crate::ty::TyNode;
     use strum::VariantArray as _;
 
@@ -403,6 +358,43 @@ mod tests {
             payload: Some(FOValue::Unit.into()),
         };
         assert_eq!(Done::decode(&explicit_unit), Ok(Done::Ok(())));
+    }
+
+    #[test]
+    fn exit_case_and_ending_project_the_same_payload_errors() {
+        for (wire, why) in [
+            (
+                datum::tag(tag::EXITED, None),
+                DecodeFailure::new(DecodeCause::MissingPayload(tag::EXITED.into())),
+            ),
+            (
+                datum::tag(tag::EXITED, Some(false.encode())),
+                DecodeFailure::new(DecodeCause::Shape {
+                    expected: Expected::Shape(ValueShape::Int),
+                    found: Found::Bool(false),
+                })
+                .payload(tag::EXITED),
+            ),
+            (
+                datum::tag(tag::OK, Some(false.encode())),
+                DecodeFailure::new(DecodeCause::Shape {
+                    expected: Expected::Shape(ValueShape::Unit),
+                    found: Found::Bool(false),
+                })
+                .payload(tag::OK),
+            ),
+        ] {
+            assert_eq!(ExitCase::<()>::decode(&wire), Err(why.clone()));
+            assert_eq!(Ending::<(), (), CancelCause>::decode(&wire), Err(why));
+        }
+        assert_eq!(
+            ExitCase::<()>::decode(&datum::tag(tag::ERR, None)),
+            Ok(ExitCase::Err(()))
+        );
+        assert_eq!(
+            ExitCase::<()>::decode(&datum::tag(tag::OK, None)),
+            Ok(ExitCase::Ok)
+        );
     }
 
     #[test]

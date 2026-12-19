@@ -1,25 +1,6 @@
-//! What a top-level run leaves in the session across calls — the one thing an
-//! in-script golden cannot observe — with and without an active sandbox
-//! projection, plus the one `within [dir:]` exit the script that ran it cannot
-//! outlive, the environment overrides a `Shell` carries, and the `try` record
-//! and `$STATUS` name seen from the run entry.  Block scoping, `cd` in blocks
-//! and the working-directory cell's handler are goldens: `tests/run/lang/scoping.ral`
-//! and `tests/run/unix/cwd-blocks.ral`.
-//!
-//! The two-call harness mirrors what exarch's `shell_eval::run_shell`
-//! does between consecutive tool calls and what the ral REPL's
-//! `execute_input` does between consecutive prompt runs: hold a single
-//! [`Shell`] across calls and route each body through the public
-//! `run` entry. Exarch's root holds its grants as session layers, so this
-//! harness installs each ceiling once.
-//!
-//! The ADR session-scheme-continuity Verify list is exercised end-to-end
-//! below: each run's static check is seeded from the live session, the schemes
-//! the checker inferred for run *N*'s top-level binds living on the runtime
-//! bindings, so run *N+1*'s check sees them. Installed handler names inform
-//! diagnostics, not command types. Its harness mirrors the REPL loop in
-//! `ral/src/repl/exec.rs`: `check_errors` seeds `compile_and_typecheck` from
-//! the live `session_schemes()`, and `top_level` drives the public `run` entry.
+//! Exercise successive runs on the same [`Shell`], with and without an active
+//! sandbox projection. Tests cover persistent state, scope restoration, and
+//! reuse of inferred schemes across runs.
 
 use crate::common::{must_succeed, prelude_shell, run_on, top_level};
 
@@ -49,10 +30,8 @@ fn shell_under(caps: Grant) -> Shell {
     shell
 }
 
-/// Capability frame that actually triggers `sandbox_projection()` to
-/// return `Some(_)`: any `fs` policy is enough.  Read prefix `/` makes
-/// every read pass the in-process guard; the projection still goes through
-/// the OS-sandbox machinery because `saw_fs` is true.
+/// An `fs` policy activates sandbox projection; granting reads at `/` keeps
+/// the in-process read guard permissive.
 #[cfg(unix)]
 fn projecting_caps() -> Grant {
     Grant {
@@ -65,9 +44,7 @@ fn projecting_caps() -> Grant {
     }
 }
 
-/// The frames under which top-level state semantics must agree: an active
-/// projection changes where children are confined, never what a run leaves in
-/// the session.
+/// Test the same session updates with and without sandbox projection.
 fn parity_caps() -> Vec<Grant> {
     #[cfg(unix)]
     return vec![Grant::default(), projecting_caps()];
@@ -75,21 +52,15 @@ fn parity_caps() -> Vec<Grant> {
     return vec![Grant::default()];
 }
 
-/// `path` as ral shows it (`/`-separated on every host, as `cwd` returns it),
-/// without a trailing separator: `std::env::temp_dir()` may end in one
-/// (`/tmp/`, `…\Temp\`), and `Shell::cwd()` — canonicalised — never does.
-/// Re-collecting the components drops it and keeps the root itself.
+/// Render `path` with ral's `/` separators. Re-collect components to strip
+/// the trailing separator from temp paths while preserving the root.
 fn shown_dir(path: &Path) -> String {
     shown(path.components().collect::<PathBuf>())
 }
 
 // ── (1) Top-level persistence ───────────────────────────────────────────
 
-/// Two sequential top-level calls share state: a `let` from the first
-/// call is visible in the second.  This is the load-bearing property of
-/// the run's install-mobile-on-Ok rule, and the whole reason exarch's
-/// tool-call harness routes through the top-level run entry instead of
-/// the block boundary.
+/// A top-level `let` is visible to the next run.
 #[test]
 fn top_level_let_persists_across_calls() {
     for caps in parity_caps() {
@@ -102,10 +73,7 @@ fn top_level_let_persists_across_calls() {
 
 // ── (2) Top-level partial effects ───────────────────────────────────────
 
-/// A top-level run that fails partway still installs the mobile mutations
-/// made before the failure.  This locks in the run's install-on-Error rule:
-/// bindings made before a fatal command survive into the next run; bindings
-/// *after* the failure do not exist because that line never ran.
+/// Bindings made before a fatal command survive into the next run.
 #[test]
 fn top_level_partial_effects_persist_on_error() {
     for caps in parity_caps() {
@@ -125,12 +93,8 @@ fn top_level_partial_effects_persist_on_error() {
     }
 }
 
-/// A destructuring bind is all-or-nothing even across the run entry.  The
-/// outer pattern's first element matches and would stage `matched_x`; the
-/// second fails.  Since a top-level run installs its mobile on error (the
-/// sibling test above), a stage-as-you-recurse regression would leak
-/// `matched_x` into the session — a half-destructured record visible at the
-/// next prompt.
+/// A failed destructuring bind leaves no partial bindings in the session,
+/// even though a top-level failure preserves earlier complete bindings.
 #[test]
 fn top_level_partial_destructure_binds_nothing() {
     let mut shell = fresh_shell();
@@ -149,9 +113,7 @@ fn top_level_partial_destructure_binds_nothing() {
 
 // ── (3) Top-level cwd ───────────────────────────────────────────────────
 
-/// `cd` in one top-level run is visible to subsequent runs: a later
-/// `cwd` reflects the directory set by the earlier `cd`, the session
-/// being the cell's outermost handler.
+/// A top-level `cd` persists to later runs.
 #[test]
 fn top_level_cd_persists_across_calls() {
     for caps in parity_caps() {
@@ -165,8 +127,7 @@ fn top_level_cd_persists_across_calls() {
 
 // ── (4) `within [dir:]` and `exit` ──────────────────────────────────────
 
-/// An `exit` inside `within [dir:]` ends the run, and the session's cell is
-/// still restored: a script cannot observe its own cwd after it has exited.
+/// Exiting from `within [dir:]` still restores the session cwd.
 #[test]
 fn within_dir_restores_the_cell_on_exit() {
     let root = tempfile::tempdir().unwrap();
@@ -246,7 +207,7 @@ fn session_scope_let_shadows_a_path_command() {
     );
 }
 
-// ── The session-scheme-continuity Verify list ───────────────────────────
+// ── Schemes across runs ─────────────────────────────────────────────────
 
 fn shell() -> Shell {
     prelude_shell()
@@ -326,13 +287,7 @@ fn cross_run_value_type_error_is_static() {
 
 // ─── (4) rebind retypes the name ─────────────────────────────────────────────
 
-/// `let x = 3` then `let x = 'hello'`: the rebind replaces the scheme,
-/// so the next run checks `$x` against `String`.  `$[$x + 1]` is then a
-/// mismatch, while passing `$x` to the String-consuming builtin `upper`
-/// is clean.  The bare `x = …` assignment form the ADR sketches parses
-/// as a command application, not a rebind, so the rebind is spelled
-/// `let`; the language has no `++` concatenation operator, so the clean
-/// String use is `upper`.
+/// Rebinding an `Int` to a `String` replaces the scheme seen by later runs.
 #[test]
 fn rebind_retypes_the_name() {
     let mut sh = shell();
@@ -358,11 +313,7 @@ fn rebind_retypes_the_name() {
 
 // ─── (5) a failed statement installs nothing ─────────────────────────────────
 
-/// `let x = 1` then a run `nonexistent-command-zz; let x = hello` that
-/// fails before the rebind: `$x` keeps the `Int` scheme.  The failed
-/// statement installed neither value nor scheme.  The rebind is spelled
-/// `let` (bare `x = …` is a command application, not a rebind); the eval
-/// run is expected to error, and the binding must survive unchanged.
+/// A run that fails before rebinding leaves the old value and scheme in place.
 #[test]
 fn failed_statement_installs_no_scheme() {
     let mut sh = shell();
@@ -383,10 +334,7 @@ fn failed_statement_installs_no_scheme() {
 
 // ─── (6) pattern binds generalise their own scheme ───────────────────────────
 
-/// `let [a, b] = [1, 2]` then `$a + 1`: cross-run use of a pattern-bound
-/// name neither errors spuriously nor loses its scheme — each destructured
-/// component generalises from the component type the pattern reaches, one
-/// scheme per bound name, just as a plain `let` binding does.
+/// Each destructured name carries the scheme of its component into later runs.
 #[test]
 fn pattern_binds_generalise_their_own_scheme() {
     let mut sh = shell();
@@ -413,9 +361,8 @@ fn pattern_binds_generalise_their_own_scheme() {
 
 // ─── (7) handler visibility ────────────────────────────────────────────────────
 
-/// A host-installed handler's name informs the next run's diagnostics, not
-/// its command type: `three` still takes only text. Removing its frame makes
-/// `$three` unbound rather than a non-first-class handler entry.
+/// A host-installed handler gets the normal text-only command type and a
+/// handler-specific diagnostic. Removing its frame makes `$three` unbound.
 #[test]
 fn handler_visible_to_next_run() {
     let mut sh = shell();
@@ -459,10 +406,8 @@ fn handler_visible_to_next_run() {
 
 // ─── (9) a session scheme instantiates polymorphically ──────────────────────
 
-/// The scheme that crosses the run boundary is generalized against an
-/// empty environment, so a later run may instantiate it at two unrelated
-/// types at once — and each instantiation must keep its own roots, so the
-/// `Int` use stays `Int` and the `String` use never becomes one.
+/// A scheme generalised against the empty environment supports independent
+/// `Int` and `String` instantiations in the same later run.
 #[test]
 fn session_scheme_instantiates_at_two_types() {
     let mut sh = shell();
@@ -501,8 +446,7 @@ fn session_scheme_instantiates_at_two_types() {
     );
 }
 
-/// A recursive binding is installed without a scheme, so a later run must
-/// fall back to a fresh type rather than to a wrong stored one.
+/// A later run uses a fresh type for a recursive binding that lacks a scheme.
 #[test]
 fn recursive_binding_is_usable_next_run() {
     let mut sh = shell();

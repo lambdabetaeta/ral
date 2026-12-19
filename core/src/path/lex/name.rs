@@ -125,19 +125,14 @@ impl From<&NotUtf8> for crate::fact::PathFailure {
 
 /// `path`'s native spelling as text, when it is UTF-8.
 ///
-/// The one conversion for a path that must travel as a string and be lifted back
-/// unchanged, so a name no string can hold is refused where it enters, not
-/// lost to a lossy decode or a serializer's late refusal.
-///
 /// # Errors
 /// [`NotUtf8`], naming `path`.
 pub fn utf8(path: &Path) -> Result<&str, NotUtf8> {
     site!(Silent::Utf8, path => to_str()).ok_or_else(|| NotUtf8(path.to_path_buf()))
 }
 
-/// Final component of `path`, falling back to `path` itself when there is no
-/// file name or it is not UTF-8.  For callers that key on a command basename
-/// (exit hints, login-shell detection).
+/// Final component of `path`, falling back to `path` itself if its file name
+/// is absent or not UTF-8.
 pub fn basename(path: &str) -> &str {
     let name = file_name(site!(Silent::Basename, Path::new(path)));
     let name = name.and_then(|n| site!(Silent::Basename, n => to_str()));

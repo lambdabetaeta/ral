@@ -22,10 +22,7 @@ fn mute_host() -> Arc<dyn Host> {
     Arc::new(())
 }
 
-/// Interval is irrelevant to every test here — none waits on the ticker's own
-/// silence check — but the deadline is the one bound the whole suite proves
-/// against: how long a stalled write may block before the write itself is
-/// read as the peer's death.
+/// These tests use the deadline to bound stalled writes.
 fn brisk_liveness() -> Liveness {
     Liveness {
         interval: Duration::from_millis(30),
@@ -33,17 +30,14 @@ fn brisk_liveness() -> Liveness {
     }
 }
 
-/// A dispatch large enough to overflow any plausible unix-domain socket
-/// buffer many times over, so a peer that never drains it reliably parks the
-/// write rather than merely slowing it down.
+/// Use a dispatch larger than the socket buffer so writes block if the peer
+/// stops reading.
 fn big_run() -> Run {
     Run::captured("x".repeat(16 * 1024 * 1024), SourceOrigin::named("<test>"))
 }
 
-/// Whether `peer` has bytes waiting, without consuming any: the one
-/// observable proof that the other end has begun a write. A write holds the
-/// transport's write lock for its whole frame, so against a peer that never
-/// drains, bytes on the wire mean the writer is parked holding that lock.
+/// Check for bytes without consuming them. An undrained oversized frame keeps
+/// the writer holding the lock after the first bytes arrive.
 fn has_inbound_bytes(peer: &UnixStream) -> bool {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     let now = Timespec {
@@ -54,9 +48,8 @@ fn has_inbound_bytes(peer: &UnixStream) -> bool {
     poll(&mut fds, Some(&now)).expect("poll") > 0
 }
 
-/// A generous bound against dev-fleet jitter, still an order of magnitude
-/// under the production 25s default: every assertion here must resolve well
-/// inside the brisk write deadline above, not merely inside this ceiling.
+/// Allow scheduling slack beyond the configured write deadline while
+/// keeping the tests below the production default.
 const BOUND: Duration = Duration::from_secs(5);
 
 #[test]
@@ -100,8 +93,7 @@ fn cancel_returns_after_a_stalled_write_disconnects() {
     std::thread::spawn(move || {
         let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mute_host(), None);
     });
-    // Park the cancel behind the dispatch, not ahead of it: a cancel that won
-    // the lock first would write its frame into an empty buffer and return.
+    // Wait for the dispatch to hold the write lock before sending the cancel.
     assert!(
         eventually(BOUND, || has_inbound_bytes(&peer).then_some(())).is_some(),
         "setup: the dispatch must be mid-write, holding the write lock"
@@ -121,11 +113,8 @@ fn cancel_returns_after_a_stalled_write_disconnects() {
     );
 }
 
-/// Liveness refresh cannot mask a write stall: the peer never reads a single
-/// byte the front-end sends, but keeps flooding its own outbound frames —
-/// exactly the traffic that would refresh `last_seen` and keep a
-/// silence-only check from ever firing. The write-stall bound is
-/// independent of that read-side traffic, so death is still declared.
+/// Incoming frames keep the heartbeat alive while the peer ignores its read
+/// half. The write deadline must still disconnect the transport.
 #[test]
 fn liveness_refresh_cannot_mask_a_write_stall() {
     let (host_end, peer_end) = UnixStream::pair().expect("socketpair");
@@ -248,8 +237,7 @@ fn an_interrupt_through_the_control_sender_stops_an_in_flight_run() {
     let Report::Ran(Ran { ending, trail, .. }) = report else {
         panic!("the run must reach evaluation, got {report:?}");
     };
-    // The child dies of SIGINT, `Interrupt`'s own grace signal, so the run
-    // reports the interrupt.
+    // SIGINT ends the child within the grace period and the run reports the interrupt.
     assert_eq!(
         ending.code(),
         130,

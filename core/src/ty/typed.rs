@@ -2,7 +2,7 @@
 //! the [`Typed`] types that derive theirs from their own fields.
 
 use super::{Label, Row, RowVar, Ty};
-use crate::data::datum::Datum;
+use crate::data::datum::{Datum, UnsignedInt};
 use crate::data::{Bytes, Finite};
 use crate::record;
 use crate::source::CallSite;
@@ -10,8 +10,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU8;
 use std::sync::Arc;
 
-/// A [`Datum`] whose encoding has a ral type.  Declared once, by the
-/// `record!`, `variant!` or `label!` that derives the encoding.
+/// A [`Datum`] with a RAL type.
 pub trait Typed: Datum {
     fn ty() -> Ty;
 }
@@ -48,7 +47,7 @@ pub fn record_row(fields: &[(&str, Ty)], tail: Row) -> Ty {
     Ty::record(rfold(&sorted, tail, Label::Field))
 }
 
-/// A record type over a closed row: the tail is `Empty`, so no extension.
+/// A record type over a closed row.
 pub fn closed_record(fields: &[(&str, Ty)]) -> Ty {
     record_row(fields, Row::empty())
 }
@@ -72,9 +71,7 @@ pub fn closed_variant(arms: &[(&str, Ty)]) -> Ty {
     variant_row(arms, Row::empty())
 }
 
-/// A variant left open on `tail`, so an unknown tag reaches the runtime check
-/// that enumerates the legal ones rather than dying as a row-unification
-/// mismatch.
+/// A variant with an open row; unknown tags reach the runtime check.
 pub fn open_variant(tags: &[(&str, Ty)], tail: RowVar) -> Ty {
     variant_row(tags, Row::var(tail))
 }
@@ -105,8 +102,8 @@ leaf! {
     i32 => Ty::int(),
     i64 => Ty::int(),
     u32 => Ty::int(),
-    u64 => Ty::int(),
-    usize => Ty::int(),
+    UnsignedInt<u64> => Ty::int(),
+    UnsignedInt<usize> => Ty::int(),
     Finite => Ty::float(),
 }
 
@@ -140,7 +137,6 @@ impl<T: Typed> Typed for BTreeMap<String, T> {
     }
 }
 
-// Here, not in `source`: `Typed` is this module's, and `source` sits below it.
 record!(typed CallSite {
     script: "script",
     line: "line",

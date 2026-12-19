@@ -1,9 +1,6 @@
-//! What this host's `bwrap` can actually build.  A container runtime that
-//! masks `/proc` (crun, runc, Docker) makes the kernel refuse a fresh procfs
-//! in a user namespace, and refuses bwrap a fresh devpts; neither is a promise
-//! a grant makes, so each is an invariant held where the host allows and
-//! stated, not refused, where not.  Probed once, so the argv render stays
-//! pure in it.
+//! Probe the pinned bwrap's available isolation features. A container that
+//! masks `/proc` can prevent fresh procfs and devpts mounts. Report unavailable
+//! isolation; its absence does not reject a grant.
 
 use super::landlock::Landlock;
 use crate::Role;
@@ -39,9 +36,8 @@ pub(crate) struct SandboxFeatures {
 /// What the pinned bwrap builds on this host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Builds {
-    /// Envelopes mounting lent descriptors (`--ro-bind-fd`, bubblewrap
-    /// 0.8.0), the only way the envelope mounts anything, and refusing a
-    /// mount whose destination a symlink redirects (bubblewrap 0.10.0).
+    /// Accepts descriptor binds (`--ro-bind-fd`, bwrap 0.8.0) and rejects
+    /// symlinked destinations (bwrap 0.10.0).
     ByFd,
     /// No envelope at all, for the reason bwrap gave.
     Nothing(BwrapProbeFailure),
@@ -62,11 +58,8 @@ impl SandboxFeatures {
 }
 
 impl Builds {
-    /// A bare envelope first, so a bwrap that builds none is never blamed
-    /// on its version; then `/` mounted from a lent descriptor, as every
-    /// launch's binds are, at a directory and at a symlink to it.  The two
-    /// mounts differ in their destination alone, so only a bwrap that checks
-    /// the mount against the descriptor refuses the second, whatever its words.
+    /// Check a bare sandbox first, then require a descriptor bind to succeed
+    /// at a directory and fail at a symlink to that directory.
     fn probe(bwrap: &Pinned, trampoline: &Pinned) -> Self {
         if let Err(why) = bwrap_builds(bwrap, trampoline, &[], FdPlan::default()) {
             return Self::Nothing(why);
@@ -76,9 +69,7 @@ impl Builds {
             Ok(None) => return Self::Nothing(BwrapProbeFailure::RootAbsent),
             Err(e) => return Self::Nothing(BwrapProbeFailure::RootOpen(e)),
         };
-        // Outer: whether ral lent `/`, which fails with `lift`'s `ulimit -n`
-        // hint; inner: whether bwrap mounted it at `dest`, in a fresh `/tmp`
-        // holding `real` and `link`, a symlink to it.
+        // Distinguish failure to lend `/` from failure to mount it at `dest`.
         let mount_root_at =
             |dest: &str| -> Result<Result<(), BwrapProbeFailure>, BwrapProbeFailure> {
                 let mut fds = FdPlan::default();

@@ -7,7 +7,7 @@ use crate::data::FOValue;
 use crate::data::datum::{Datum, record_map, tag};
 use crate::fact::{
     Count, CountRule, DecodeCause, EntryNameFailure, LexicalPathFailure, OsStringPlatform,
-    Projection, TraceDecodeFailure,
+    Projection,
 };
 use std::ffi::{OsStr, OsString};
 
@@ -219,7 +219,7 @@ fn a_tail_past_a_file_is_refused() {
     );
     assert!(matches!(
         *Trace::decode(&past_a_file).unwrap_err().cause,
-        DecodeCause::Trace(TraceDecodeFailure::NonDirectorySpine)
+        DecodeCause::NonDirectorySpine
     ));
 }
 

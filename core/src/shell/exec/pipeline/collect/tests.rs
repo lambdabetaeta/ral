@@ -13,7 +13,6 @@ use crate::source::{FileId, Span};
 use std::num::NonZeroU8;
 use std::time::Duration;
 
-/// A member's policy for `group`, under a stage scope of its own.
 #[cfg(unix)]
 fn joining(group: &PipelineGroup) -> crate::process::Placement {
     crate::process::Placement::Join(
@@ -21,7 +20,7 @@ fn joining(group: &PipelineGroup) -> crate::process::Placement {
     )
 }
 
-/// Capture only from an isolated helper; the result stays opaque to the test.
+/// Terminal capture requires an isolated helper.
 #[cfg(unix)]
 fn assumed_terminal(home: &crate::process::ScopeNode) -> TerminalGuard {
     let lease = crate::process::TerminalLease::mint_at_startup(true).expect("lease");
@@ -31,7 +30,6 @@ fn assumed_terminal(home: &crate::process::ScopeNode) -> TerminalGuard {
     crate::process::TerminalSnapshot::capture(permit).assumed()
 }
 
-/// A pipeline stage's frame at the current site, keeping `record`.
 fn stage_frame(shell: &Shell, record: CommandRecord) -> StageFrame {
     StageFrame {
         provenance: shell.local.audit.call_site().clone(),
@@ -39,7 +37,6 @@ fn stage_frame(shell: &Shell, record: CommandRecord) -> StageFrame {
     }
 }
 
-/// A window over `scope` opening now, owning no group.
 fn window(scope: &Scope) -> Window<'_> {
     Window {
         started: Instant::now(),
@@ -53,7 +50,6 @@ fn nz(n: u8) -> NonZeroU8 {
     NonZeroU8::new(n).unwrap()
 }
 
-/// A stage that failed with `error`.
 fn failure(error: Error) -> StageObservation {
     StageObservation {
         end: End::Err(error),
@@ -84,7 +80,6 @@ fn stopped_at(cause: CancelCause, at: u32) -> Break {
     }))
 }
 
-/// A stage's reader-gone stop, naming its own node.
 fn cut(stage: &ScopeId) -> Break {
     Break::stopped(CancelCause::ReaderGone, Some(stage.clone()))
 }
@@ -105,8 +100,8 @@ fn is_error(br: &Break, code: u8) -> bool {
     matches!(br, Break::Error(e) if e.failure_code().get() == code)
 }
 
-/// The laws of the join: `Error 1 < Exit 2 < Stopped c (3 + c)`, a stage's
-/// reader-gone stop under everything, and within a rank the earlier stage wins.
+/// `Error < Exit < Stopped`, with stops ordered by cause and ties by launch
+/// order. A stage's own reader-gone stop is consumed.
 #[test]
 fn breaks_join_by_rank_earlier_stage_breaking_ties() {
     match stronger(error_break(7), error_break(9)) {
@@ -164,8 +159,6 @@ fn breaks_join_by_rank_earlier_stage_breaking_ties() {
     );
 }
 
-/// An owning group and a collector wired onto the same channel, as
-/// `PipeNode::run` builds them.
 fn owning_pipeline(
     shell: &Shell,
     mooring: &Mooring,
@@ -184,7 +177,6 @@ fn owning_pipeline(
     (group, collect, tx)
 }
 
-/// `drive` over two real children folds what they settled.
 #[test]
 fn drive_folds_two_settling_stages_to_done() {
     let mut shell = crate::test_helper::core_shell();
@@ -205,19 +197,12 @@ fn drive_folds_two_settling_stages_to_done() {
     drop(group);
 }
 
-/// An external that exits with `code`: the host's shell, asked for
-/// nothing but an exit status.
-///
-/// `/bin/sh` on Unix rather than `true`/`false`, which are not in `/bin`
-/// on macOS; `cmd.exe` on Windows, where neither `/bin` nor those two
-/// exist at all.  What the test needs is a real child that settles with
-/// the code it was given, and both spell that.
+/// Platform shell for producing a child with a specified exit status.
 #[cfg(unix)]
 const EXIT_SHELL: (&str, &str) = ("/bin/sh", "-c");
 #[cfg(windows)]
 const EXIT_SHELL: (&str, &str) = ("cmd.exe", "/c");
 
-/// See [`EXIT_SHELL`].
 fn spawn_exiting(code: u8) -> crate::process::ChildHandle {
     let (shell, flag) = EXIT_SHELL;
     let child = std::process::Command::new(shell)
@@ -227,9 +212,8 @@ fn spawn_exiting(code: u8) -> crate::process::ChildHandle {
     crate::process::ChildHandle::from_std(child)
 }
 
-/// A stage in the group's pgid over a background `sleep`, whose pid comes
-/// back on the stage's stdout.  `wait_on_child` says whether the stage
-/// outlives the grandchild or orphans it into the group.
+/// Read the grandchild's PID from the stage's stdout. If `wait_on_child`
+/// is false, the stage exits while the grandchild remains in the group.
 #[cfg(unix)]
 fn spawn_stage_with_grandchild(
     group: &PipelineGroup,
@@ -281,8 +265,7 @@ fn assert_dead_within_2s(pid: i32) {
     }
 }
 
-/// A grandchild no per-pid kill reaches dies of the group kill a forced
-/// end fires.
+/// The grandchild distinguishes a group kill from a stage PID kill.
 #[cfg(unix)]
 #[test]
 fn a_collector_dropped_short_of_observation_kills_the_group() {
@@ -298,8 +281,7 @@ fn a_collector_dropped_short_of_observation_kills_the_group() {
     drop(group);
 }
 
-/// The ordinary end kills nothing: a member that outlives its stage — a
-/// descendant the stage forked — outlives the pipeline too.
+/// Ordinary settlement leaves an outliving group member running.
 #[cfg(unix)]
 #[test]
 fn a_collector_that_observed_every_stage_kills_nothing() {
@@ -320,8 +302,7 @@ fn a_collector_that_observed_every_stage_kills_nothing() {
     drop(group);
 }
 
-/// A joining collector has no pgid to kill, so `cancel_all` must reach its
-/// external's pid itself rather than hang in the final drain.
+/// A joining collector kills by PID without killing the enclosing group.
 #[cfg(unix)]
 #[test]
 fn a_joining_collector_cancel_all_kills_its_externals_and_returns() {
@@ -382,10 +363,7 @@ fn a_joining_collector_cancel_all_kills_its_externals_and_returns() {
     drop(owner);
 }
 
-// ── step: the transition table ─────────────────────────────────────────
-//
-// Every case is a sequence of `Event`s fed to `step` and an assertion on
-// the `Effect` it returns: no sleeps, no retry loops.
+// ── Collector transitions ──────────────────────────────────────────────
 
 fn state_with(n: usize) -> CollectState {
     let (mut state, tx) = CollectState::for_step_test();
@@ -401,7 +379,6 @@ fn state_with(n: usize) -> CollectState {
     state
 }
 
-/// `n` fake thread stages, their scopes, and the sender their slots address.
 fn threads_with(n: usize) -> (CollectState, Vec<Scope>, Sender<Event>) {
     let (mut state, tx) = CollectState::for_step_test();
     let scopes = (0..n)
@@ -456,16 +433,13 @@ fn sent_to(state: &CollectState, ix: usize) -> Option<CancelCause> {
     state.stages[ix].as_ref().expect("a live stage").sent
 }
 
-/// A settled reader arms the edge its still-running writer holds — and an
-/// already-finished writer has none left to arm, exactly the honesty
-/// `!{ echo a; exit 3 } | head -1` needs.
 #[test]
 fn settling_a_stage_arms_its_still_running_writers_edge_but_spares_a_finished_one() {
     let abandoned = |s: &CollectState| s.abandoned().collect::<Vec<_>>();
     let mut state = state_with(4);
-    // Only the final stage, which writes to no edge, has no reader.
+    // The final stage has no downstream reader or pipe.
     assert_eq!(abandoned(&state), [3]);
-    // Stage 0 settles first — nothing upstream of it to arm.
+    // Stage 0 has no upstream writer.
     assert_eq!(
         step(&mut state, Event::Ended(0, WaitOutcome::Exited(0))),
         None
@@ -474,23 +448,20 @@ fn settling_a_stage_arms_its_still_running_writers_edge_but_spares_a_finished_on
         state.live(),
         "one of four stages settling must not end the pipeline"
     );
-    // Stage 1 settles: its writer (0) already settled, so it keeps its
-    // outcome and nothing is armed against it.
+    // Stage 1's writer has already settled.
     let _ = step(&mut state, Event::Ended(1, WaitOutcome::Exited(0)));
     assert_eq!(
         abandoned(&state),
         [3],
         "a writer that already settled must keep its outcome, not be armed against"
     );
-    // Stage 3 settles while its writer (2) is still running: that edge is
-    // armed — and stage 2 has not settled, so the pipeline is not done.
+    // Stage 3's writer is still live, so arm its edge.
     let _ = step(&mut state, Event::Ended(3, WaitOutcome::Exited(0)));
     assert_eq!(abandoned(&state), [2]);
     assert!(
         state.live(),
         "an unobserved writer means the pipeline is not done"
     );
-    // Stage 2 now settles too: every stage is observed.
     let _ = step(&mut state, Event::Ended(2, WaitOutcome::Exited(0)));
     assert!(
         !state.live(),
@@ -498,7 +469,6 @@ fn settling_a_stage_arms_its_still_running_writers_edge_but_spares_a_finished_on
     );
 }
 
-/// `Wrote` cuts a live writer and records the cause.
 #[test]
 fn a_write_to_a_dead_edge_kills_its_writer() {
     let mut state = state_with(2);
@@ -510,7 +480,6 @@ fn a_write_to_a_dead_edge_kills_its_writer() {
     assert_eq!(sent_to(&state, 0), Some(CancelCause::ReaderGone));
 }
 
-/// A writer that already ended keeps its outcome.
 #[test]
 fn a_write_heard_after_its_writer_was_filed_is_ignored() {
     let mut state = state_with(2);
@@ -522,9 +491,7 @@ fn a_write_heard_after_its_writer_was_filed_is_ignored() {
     );
 }
 
-/// A key the anchor heard is struck on the node and read by the scope at
-/// the next slice, never turned into a teardown by the hearing itself; a
-/// signal no terminal sends is inert.
+/// A terminal report updates the scope; the next receive reads cancellation.
 #[cfg(unix)]
 #[test]
 fn a_heard_key_strikes_the_node_and_tears_nothing_down() {
@@ -543,8 +510,6 @@ fn a_heard_key_strikes_the_node_and_tears_nothing_down() {
     );
 }
 
-/// An external stage's settlement ends one `Command` record when somebody
-/// listened at its launch, and none when nobody did.
 #[test]
 fn a_settled_stage_records_one_command_only_if_it_was_listened_to() {
     let shell = crate::test_helper::core_shell();
@@ -579,8 +544,7 @@ fn a_settled_stage_records_one_command_only_if_it_was_listened_to() {
     assert!(command.error.is_some(), "{command:?}");
 }
 
-/// A stage dead of SIGINT nobody sent is the key's stop only if the current
-/// scope carries the key, and its own signal otherwise.
+/// SIGINT is a terminal stop only when the scope carries that cancellation.
 #[cfg(unix)]
 #[test]
 fn a_stage_dead_of_the_key_is_cancelled_only_if_it_was_pressed() {
@@ -619,8 +583,7 @@ fn a_stage_dead_of_the_key_is_cancelled_only_if_it_was_pressed() {
     }
 }
 
-/// A stage this collector tore down is consumed, and the pipeline ends
-/// stopped with the cause the teardown carried, not the signal that carried it.
+/// Teardown reports its cancellation cause after consuming the stage's death.
 #[cfg(unix)]
 #[test]
 fn a_torn_down_externals_death_names_the_cause_it_was_sent() {
@@ -644,9 +607,7 @@ fn a_torn_down_externals_death_names_the_cause_it_was_sent() {
     }
 }
 
-/// A `try` inside a stage body its reader cut cannot see the reader-gone
-/// stop: it passes `try`, the handler never runs, and the collector
-/// consumes it.
+/// Reader-gone bypasses the stage's error handler and is consumed by the collector.
 #[cfg(unix)]
 #[test]
 fn a_try_in_a_stage_cannot_see_its_reader_gone_stop() {
@@ -673,9 +634,7 @@ fn a_try_in_a_stage_cannot_see_its_reader_gone_stop() {
     }
 }
 
-/// `Ended(ix, Signaled(KILL))` folds as the collector's own forgiven kill
-/// exactly when the stage was sent one, and as an ordinary failure when
-/// nothing here ever did.
+/// SIGKILL is consumed if it matches the cause sent to the stage.
 #[cfg(unix)]
 #[test]
 fn a_stage_kill_is_forgiven_by_sent_and_kept_without_it() {
@@ -701,7 +660,7 @@ fn a_stage_kill_is_forgiven_by_sent_and_kept_without_it() {
         "the very same death, unsent, must be kept as a real failure"
     );
 
-    // An ancestor's reader-gone stop forgives nothing this collector did not send.
+    // An ancestor's reader-gone stop cannot account for this stage's death.
     let mut ancestors = state_with(1);
     let above = SessionScope::default().child();
     ancestors.scope = Scope::clone(&above);
@@ -718,7 +677,7 @@ fn a_stage_kill_is_forgiven_by_sent_and_kept_without_it() {
         other => panic!("expected `signaled 9`, got {other:?}"),
     }
 
-    // A death by what was sent is the external's stop naming its stage.
+    // The collector sent this cut and consumes the matching death.
     let mut sent = state_with(1);
     sent.stages[0]
         .as_mut()
@@ -732,9 +691,7 @@ fn a_stage_kill_is_forgiven_by_sent_and_kept_without_it() {
     );
 }
 
-/// The reader's `Returned` reaches the collector before the writer's own
-/// honest exit does, so its edge is armed — but the writer never wrote
-/// again, and its break is its own `exit 3`, which `fold` must keep.
+/// An armed edge does not change a writer's exit if it performs no further write.
 #[test]
 fn a_thread_writers_honest_exit_survives_its_readers_earlier_end() {
     let mut shell = crate::test_helper::core_shell();
@@ -765,8 +722,6 @@ fn a_thread_writers_honest_exit_survives_its_readers_earlier_end() {
     }
 }
 
-/// A reader-gone stop naming the stage is the collector's own: consumed,
-/// whatever it was raised by.
 #[test]
 fn a_reader_gone_writer_is_forgiven_by_its_name() {
     let (mut state, scopes, _tx) = threads_with(1);
@@ -776,8 +731,6 @@ fn a_reader_gone_writer_is_forgiven_by_its_name() {
     assert!(folded.is_ok(), "{folded:?}");
 }
 
-/// The same stop naming another node is some collector's above, so it is
-/// forwarded.
 #[test]
 fn a_foreign_reader_gone_is_forwarded() {
     let (mut state, _scopes, _tx) = threads_with(1);
@@ -793,7 +746,7 @@ fn a_foreign_reader_gone_is_forwarded() {
     }
 }
 
-/// A key the root heard names the root, not the stage, so it is kept.
+/// A stop naming the root is propagated by the stage collector.
 #[test]
 fn an_armed_stage_that_ends_interrupted_is_kept() {
     let (mut state, _scopes, _tx) = threads_with(1);
@@ -808,8 +761,7 @@ fn an_armed_stage_that_ends_interrupted_is_kept() {
     }
 }
 
-/// An `exit` out of a stage is a top-level effect in flight: the siblings
-/// are torn down, and the stops that raises name their own stages.
+/// An escaping `exit` tears down siblings whose stops name their own stages.
 #[test]
 fn an_exit_in_a_stage_tears_the_siblings_down() {
     let (mut state, scopes, tx) = threads_with(2);
@@ -831,8 +783,6 @@ fn an_exit_in_a_stage_tears_the_siblings_down() {
     ));
 }
 
-/// The closed-stdout stop out of a stage tears the siblings down too, and
-/// is the verdict.
 #[test]
 fn a_closed_stdout_in_a_stage_tears_the_siblings_down() {
     let (mut state, scopes, tx) = threads_with(2);
@@ -858,8 +808,7 @@ fn a_closed_stdout_in_a_stage_tears_the_siblings_down() {
     }
 }
 
-/// A stage's own reader-gone stop arms its writer's edge and tears nothing
-/// down.
+/// A consumed stop still abandons the upstream edge.
 #[test]
 fn a_reader_gone_stop_naming_its_own_stage_tears_nothing_down() {
     let (mut state, scopes, _tx) = threads_with(2);
@@ -870,8 +819,7 @@ fn a_reader_gone_stop_naming_its_own_stage_tears_nothing_down() {
     assert_eq!(state.abandoned().collect::<Vec<_>>(), [0]);
 }
 
-/// A stop naming the stage is the collector's whatever its cause, and the
-/// teardown's own observation is the verdict.
+/// Consuming a stage-owned stop leaves the teardown cause as the verdict.
 #[test]
 fn a_stop_naming_the_stage_is_consumed_whatever_its_cause() {
     let (mut state, scopes, tx) = threads_with(2);
@@ -897,7 +845,6 @@ fn a_stop_naming_the_stage_is_consumed_whatever_its_cause() {
     }
 }
 
-/// A panic tears the group down at `Aborted` and is re-raised at the fold.
 #[test]
 fn a_stage_panic_tears_the_group_down_and_is_reraised_at_fold() {
     let (mut state, scopes, tx) = threads_with(2);
@@ -919,8 +866,7 @@ fn a_stage_panic_tears_the_group_down_and_is_reraised_at_fold() {
     );
 }
 
-/// A fake thread stage whose outbound edge only its hold reads: the edge, and
-/// its write end.
+/// Return the write end of an edge whose read end is held by the collector.
 fn push_edged_thread(
     state: &mut CollectState,
     tx: &Sender<Event>,
@@ -948,7 +894,6 @@ fn push_edged_thread(
     (edge, w)
 }
 
-/// The sweep's `cut`: outside a teardown an abandoned edge is marked dead.
 #[test]
 fn a_sweep_marks_an_abandoned_edge_dead() {
     let (mut state, tx) = CollectState::for_step_test();
@@ -957,9 +902,8 @@ fn a_sweep_marks_an_abandoned_edge_dead() {
     assert!(edge.is_dead());
 }
 
-/// A teardown cuts nothing at an edge but reads every one a reader has left —
-/// here one never launched, as after a launch that failed part-way — so a
-/// writer more than a pipe's worth ahead is not blocked.
+/// Test a partially launched edge: a write larger than the pipe buffer must
+/// complete during teardown without cutting the writer.
 #[test]
 fn a_teardown_reads_an_abandoned_edge_and_cuts_nothing() {
     let (mut state, tx) = CollectState::for_step_test();
@@ -982,8 +926,8 @@ fn a_teardown_reads_an_abandoned_edge_and_cuts_nothing() {
     assert!(!edge.is_dead(), "a teardown marked the edge dead");
 }
 
-/// A real external that ignores INT and TERM beside a fake thread stage, and
-/// the instant it died, measured from the call to `cancel_all(cause)`.
+/// Measure time from cancellation to the external's death. The child traps
+/// INT and TERM; a synthetic thread stage keeps cleanup grace active.
 #[cfg(unix)]
 fn death_during_teardown(cause: CancelCause) -> Duration {
     let (mut state, tx) = CollectState::for_step_test();
@@ -998,7 +942,7 @@ fn death_during_teardown(cause: CancelCause) -> Duration {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("spawn the trapper");
-    // The grace signal must not land before the trap does.
+    // Wait for the child to install its traps before cancelling.
     let mut ready = [0u8];
     std::io::Read::read_exact(&mut child.stdout.take().expect("piped"), &mut ready)
         .expect("the trapper is ready");
@@ -1029,8 +973,7 @@ fn death_during_teardown(cause: CancelCause) -> Duration {
     prober.join().expect("prober")
 }
 
-/// The dual measures the kill: the signal grace, then the thread wait to its
-/// grace, then the kill.
+/// Signal grace precedes thread cleanup grace and the final kill.
 #[cfg(unix)]
 #[test]
 fn a_cancel_all_kills_only_after_the_thread_grace() {
@@ -1039,7 +982,6 @@ fn a_cancel_all_kills_only_after_the_thread_grace() {
     assert!(died_at < Duration::from_millis(1200), "{died_at:?}");
 }
 
-/// No signal phase, no thread wait: a defect waits for nothing.
 #[cfg(unix)]
 #[test]
 fn an_abort_grants_no_grace() {
@@ -1047,7 +989,6 @@ fn an_abort_grants_no_grace() {
     assert!(died_at < crate::process::TEARDOWN_GRACE, "{died_at:?}");
 }
 
-/// A panic filed mid-teardown escalates to `Aborted`, cutting the waits.
 #[test]
 fn a_panic_mid_teardown_escalates_to_abort() {
     let (mut state, scopes, tx) = threads_with(2);
@@ -1071,12 +1012,9 @@ fn a_panic_mid_teardown_escalates_to_abort() {
     assert_eq!(scopes[0].cause(), Some(CancelCause::Interrupted));
 }
 
-/// A stronger cause read on the scope mid-teardown is written over the
-/// survivors.  The helper paces itself on what the stages hold, not on the
-/// clock: the cause arrives once the teardown has written its own, and the
-/// stages end once the collector has had the chance to write the stronger
-/// one.  Each wait is bounded, so a collector that never writes it fails
-/// below rather than hanging.
+/// Synchronize on the stages' recorded causes: raise after the first cause
+/// is written, then report stage endings after the escalation. Bound waits
+/// so a missing update fails the test.
 #[test]
 fn a_stronger_cause_mid_teardown_is_written_on_the_stages() {
     let (mut state, scopes, tx) = threads_with(2);
@@ -1103,7 +1041,6 @@ fn a_stronger_cause_mid_teardown_is_written_on_the_stages() {
     }
 }
 
-/// A clean EOF everywhere does not launder a teardown.
 #[test]
 fn a_teardown_is_the_verdict_when_every_stage_survived_it() {
     let (mut state, _scopes, tx) = threads_with(2);
@@ -1126,7 +1063,6 @@ fn a_teardown_is_the_verdict_when_every_stage_survived_it() {
     }
 }
 
-/// A stage's own halt outranks the teardown's cause.
 #[test]
 fn a_stage_halt_outranks_the_teardown_at_the_fold() {
     let (mut state, _scopes, tx) = threads_with(2);
@@ -1151,7 +1087,6 @@ fn a_stage_halt_outranks_the_teardown_at_the_fold() {
     assert!(matches!(fold_of(state), Err(Break::Error(e)) if e.failure_code() == nz(7)));
 }
 
-/// One strike for every cleanup, before the joins.
 #[test]
 fn a_dropped_collector_writes_terminated_on_its_stages() {
     let (state, scopes, _tx) = threads_with(2);
@@ -1191,8 +1126,8 @@ fn a_spent_deadline_returns_nothing_even_with_an_event_queued() {
     assert!(state.recv(Some(Instant::now())).is_none());
 }
 
-/// Inside a teardown the collector's own kill took the anchor with the group,
-/// so an `Interrupted` teardown must not end `Terminated`.
+/// The collector can kill its anchor during teardown; that event must not
+/// turn `Interrupted` into `Terminated`.
 #[cfg(unix)]
 #[test]
 fn an_anchors_death_inside_a_teardown_does_not_escalate() {
@@ -1215,26 +1150,21 @@ fn an_anchors_death_inside_a_teardown_does_not_escalate() {
     }
 }
 
-// ── SettleOnDrop: the dead-man's switch ─────────────────────────────────
+// ── Stage reporting ────────────────────────────────────────────────────
 
-/// A guard that already sent must not send again on drop: exactly one
-/// event reaches the channel.
 #[test]
 fn a_guard_that_sent_does_not_settle_twice() {
     let (tx, rx) = std::sync::mpsc::channel();
     let guard = SettleOnDrop::new(Slot { ix: 0, tx });
     guard.send(StageObservation::ok());
     assert!(matches!(rx.recv(), Ok(Event::Returned(0, _))));
-    // The send consumed the guard's sender, so the channel is now closed
-    // rather than merely empty: no second event can ever arrive.
+    // Channel disconnection confirms the guard released its sender.
     assert!(matches!(
         rx.try_recv(),
         Err(std::sync::mpsc::TryRecvError::Disconnected)
     ));
 }
 
-/// A guard dropped with no send made — a stage thread that returned without
-/// filing its own `Returned` — reports the one unreported panic.
 #[test]
 fn a_guard_dropped_without_a_send_reports_an_unreported_panic() {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1245,7 +1175,6 @@ fn a_guard_dropped_without_a_send_reports_an_unreported_panic() {
     }
 }
 
-/// The one wording of a thread that never reported: a panic.
 fn assert_unreported(end: &End) {
     match end {
         End::Panic(text) => assert!(text.contains("without reporting"), "{text}"),
@@ -1253,8 +1182,7 @@ fn assert_unreported(end: &End) {
     }
 }
 
-/// `drive` over a producer that unwinds still returns rather than blocking
-/// in `recv` forever, and the fold re-raises the panic, as a panicked stage's.
+/// A producer unwind must unblock the collector and be re-raised at the fold.
 #[test]
 fn drive_settles_a_stage_whose_producer_unwound() {
     let mut shell = crate::test_helper::core_shell();
@@ -1283,12 +1211,8 @@ fn drive_settles_a_stage_whose_producer_unwound() {
     drop(group);
 }
 
-// ── A lone external: `Prepared::run`'s one child ───────────────────
-//
-// The collector waits on it as on the one stage of the group it landed in:
-// one it leads (`spawn_leader`), a stage's it joined, or ral's own (`Inherit`).
+// ── Standalone external commands ───────────────────────────────────────
 
-/// A shell whose current scope is `scope`.
 #[cfg(unix)]
 fn lone_shell(scope: &Scope) -> Shell {
     let mut shell = crate::test_helper::core_shell();
@@ -1296,7 +1220,6 @@ fn lone_shell(scope: &Scope) -> Shell {
     shell
 }
 
-/// Spawn a group leader.
 fn owned(spawned: Spawned<()>) -> Spawned<Group> {
     let Spawned {
         child,
@@ -1321,8 +1244,7 @@ fn spawned(launch: crate::process::Launch) -> Spawned<Group> {
     )
 }
 
-/// An explicit capture pipe, connected and drained under `scope` before
-/// spawning, as a launch is.
+/// Start the capture drain under `scope` before spawning the child.
 #[cfg(unix)]
 fn captured(
     mut launch: crate::process::Launch,
@@ -1449,7 +1371,6 @@ fn heard(hits: &std::path::Path) -> usize {
         .count()
 }
 
-/// The pid a process wrote to `ready`, once it has.
 #[cfg(unix)]
 fn ready_pid(ready: &std::path::Path) -> i32 {
     crate::test_helper::eventually(Duration::from_secs(5), || {
@@ -1459,9 +1380,7 @@ fn ready_pid(ready: &std::path::Path) -> i32 {
     .expect("the process never wrote its pid")
 }
 
-/// Run `sh` under a scope struck with `cause` — before the dispatch when
-/// `early`, else once the child has proved itself running — and return the
-/// cause the run stopped with.
+/// Cancel before dispatch if `early`, otherwise after the child signals readiness.
 #[cfg(unix)]
 fn struck(cause: CancelCause, early: bool) -> CancelCause {
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -1501,9 +1420,6 @@ fn struck(cause: CancelCause, early: bool) -> CancelCause {
     }
 }
 
-/// A run's stop is a function of its cause, never of where the cancel
-/// landed: before the dispatch, a poll point reports it; during it, the
-/// child's teardown does — and the two must agree.
 #[cfg(unix)]
 #[test]
 fn a_cancellation_reports_alike_before_and_during_a_command() {
@@ -1520,16 +1436,14 @@ fn a_cancellation_reports_alike_before_and_during_a_command() {
     }
 }
 
-/// A descendant the leader left holding the pump's pipe does not hold the
-/// run past its wall: the join reads the scope and kills the group.
+/// The drain join responds to the deadline by killing the group that holds its pipe.
 #[cfg(unix)]
 #[test]
 fn a_descendant_holding_the_pipe_does_not_hold_the_run() {
     assert_walled_within_2s("/bin/sh -c 'sleep 30 & exit 0'");
 }
 
-/// Its pipeline sibling: the external settlement's `join_under` reads the
-/// scope, and the kill closes the survivor's pipe.
+/// Pipeline settlement must also honour the deadline during drain joins.
 #[cfg(unix)]
 #[test]
 fn a_pipelines_pump_survivor_does_not_hold_the_run() {
@@ -1566,9 +1480,7 @@ fn assert_walled_within_2s(src: &str) {
     );
 }
 
-/// An interrupt's SIGINT grace must not become a wait on the child's own
-/// 30 s sleep, and the follow-up group SIGKILL must reap a grandchild the
-/// SIGINT never reached.
+/// After SIGINT grace, the group kill must reach a grandchild that survived SIGINT.
 #[cfg(unix)]
 #[test]
 fn interrupt_tears_down_external_subprocess_tree() {
@@ -1587,9 +1499,8 @@ fn interrupt_tears_down_external_subprocess_tree() {
         "spawn_leader yields a group the child owns"
     );
 
-    // Take stdout before handing the child over: with no stdout sink planned
-    // the collector would drop it.  `echo $!` flushes at startup, so the
-    // reader thread returns long before teardown.
+    // Take stdout before registration discards the unconnected pipe. The
+    // child prints the grandchild's PID at startup.
     let stdout = child.take_stdout().expect("piped stdout");
     let reader = std::thread::spawn(move || {
         use std::io::BufRead;
@@ -1616,15 +1527,13 @@ fn interrupt_tears_down_external_subprocess_tree() {
     let elapsed = t0.elapsed();
     canceller.join().expect("canceller thread");
 
-    // Property 1: grace is 500 ms then group SIGKILL, so real time is well
-    // under a second; 10 s is a ceiling far below the 30 s sleep.
+    // The ceiling is below the child's sleep; it must end by teardown.
     assert!(
         elapsed.as_secs() < 10,
         "interrupt teardown must not block on the child's own sleep: returned after {elapsed:?}"
     );
 
-    // Property 2: `kill(pid, 0)` returns ESRCH once the grandchild is gone;
-    // poll to absorb the window between the SIGKILL and the kernel reaping.
+    // Poll for ESRCH to allow for reaping after SIGKILL.
     let line = reader.join().expect("reader thread");
     let gc_pid: i32 = line
         .trim()
@@ -1646,8 +1555,6 @@ fn interrupt_tears_down_external_subprocess_tree() {
     );
 }
 
-/// A stop is answered with `SIGCONT` at once by the reaper — the one
-/// rule, with no owner above it and nothing tracking the stop.
 #[cfg(unix)]
 #[test]
 fn wait_revives_an_ownerless_sigstopped_child() {
@@ -1669,9 +1576,8 @@ fn wait_revives_an_ownerless_sigstopped_child() {
     );
 }
 
-/// A pipeline member's waiter opens only with a cause struck beneath its
-/// stage: what the stage holds is the owner's to deliver, so striking the
-/// stage leaves the member to the final kill.
+/// The member waiter sends grace signals for causes below its stage scope.
+/// A cause on the stage scope belongs to the group owner.
 #[cfg(unix)]
 #[test]
 fn a_members_waiter_signals_only_what_its_owner_does_not_deliver() {
@@ -1687,7 +1593,7 @@ fn a_members_waiter_signals_only_what_its_owner_does_not_deliver() {
                 ready.display()
             ),
         ]);
-        // Its own group stands in for the pipeline's it joined.
+        // Use the child's group to model a pipeline membership.
         let Spawned {
             child,
             terminal,
@@ -1723,8 +1629,8 @@ fn a_members_waiter_signals_only_what_its_owner_does_not_deliver() {
     }
 }
 
-/// A child in ral's own group heard the tty's Ctrl-C with ral, so its
-/// teardown sends no second interrupt by pid; any other cause it is sent.
+/// A shell-group child receives terminal Ctrl-C with ral; teardown skips
+/// the duplicate interrupt but still sends other owed signals.
 #[cfg(unix)]
 #[test]
 fn a_child_sharing_rals_group_is_sent_no_second_interrupt() {
@@ -1767,9 +1673,7 @@ fn a_child_sharing_rals_group_is_sent_no_second_interrupt() {
     }
 }
 
-/// A lone external's own group is resumed after its grace signal, so a
-/// member stopped by a hand other than the reaper's still hears it before
-/// the kill.
+/// A stopped group member must resume to handle the grace signal before the kill.
 #[cfg(unix)]
 #[test]
 fn a_stopped_member_of_a_lone_group_hears_its_grace_signal() {
@@ -1812,9 +1716,7 @@ fn a_stopped_member_of_a_lone_group_hears_its_grace_signal() {
     assert_eq!(heard(&hits), 1, "the stopped member never ran its trap");
 }
 
-/// A lone collector dropped short of observation kills its child and
-/// detaches its pumps: a descendant the pid-addressed kill missed holds the
-/// pipe, and the drop must not wait on it.
+/// On drop, a PID kill can leave a descendant holding the pipe; pumps detach.
 #[cfg(unix)]
 #[test]
 fn a_dropped_lone_collector_never_joins_its_pumps() {
@@ -1847,8 +1749,7 @@ fn a_dropped_lone_collector_never_joins_its_pumps() {
     );
 }
 
-/// With no anchor, a lone leader's zombie holds its group's id through every
-/// kill its settlement may make; settled, it is reaped.
+/// Keep a standalone leader unreaped while settlement can still signal its group.
 #[cfg(unix)]
 #[test]
 fn a_lone_leader_is_reaped_only_once_settled() {
@@ -1873,9 +1774,8 @@ fn a_lone_leader_is_reaped_only_once_settled() {
     assert!(!alive(), "a settled leader must be reaped");
 }
 
-/// An external is hinted from its own PIDs, never from a sample of ral's
-/// tree: an `exit 128` that a sandbox confined carries the fork brake's
-/// hint, an unconfined one none, alone or as a pipeline's stage.
+/// Attribute the fork-brake hint for exit 128 to the confined child's PIDs,
+/// both standalone and in a pipeline.
 #[cfg(target_os = "macos")]
 #[test]
 fn an_external_is_hinted_from_its_own_pids() {
@@ -2039,8 +1939,7 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
     );
 }
 
-/// No console event reaches a pid, so a teardown owed to one opens with the
-/// kill rather than waiting out a grace nothing can end.
+/// PID targets cannot receive console grace signals and are killed directly.
 #[cfg(windows)]
 #[test]
 fn a_pid_no_event_reaches_is_killed_without_a_grace() {
@@ -2065,7 +1964,6 @@ fn a_pid_no_event_reaches_is_killed_without_a_grace() {
     );
 }
 
-/// A lone external leading its own Job settles once the Job has drained.
 #[cfg(windows)]
 #[test]
 fn a_lone_externals_windows_job_is_drained() {

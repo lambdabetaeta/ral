@@ -1,10 +1,8 @@
 //! Live enforcement requires a successful confined launch and a control.
 
-use crate::authority::grant::freeze::WrittenPath;
 use crate::authority::grant::value::{FsTable, Grant};
 use crate::authority::policy::GrantStack;
 use crate::fact::ExitCode as _;
-use crate::path::GrantSpelling;
 use crate::protocol::Run;
 use crate::shell::run::RunReport;
 use crate::shell::runtime::End;
@@ -117,8 +115,6 @@ fn already_confined(ending: &End) -> bool {
             if matches!(cause.as_ref(), LaunchFailure::Seatbelt(SeatbeltFailure::AlreadyConfined(_)))))
 }
 
-/// Called only by `require_confinement!`.
-///
 /// # Errors
 /// The confined echo did not return its marker.
 ///
@@ -130,11 +126,9 @@ pub fn confinement() -> Result<Confining, Unconfined> {
         .get_or_init(|| {
             const MARKER: &str = "ral-confinement-probe";
             let dir = tempfile::tempdir().expect("create a confinement probe directory");
-            let tmp =
-                GrantSpelling::from_path(dir.path()).expect("an absolute temporary directory");
             let grant = Grant {
                 fs: Some(FsTable {
-                    read: vec![WrittenPath::from(&tmp)],
+                    read: vec![super::absolute(dir.path())],
                     ..FsTable::default()
                 }),
                 ..Grant::default()
@@ -216,9 +210,7 @@ pub fn skip(why: impl std::fmt::Display) {
     skip_beyond_baseline(why);
 }
 
-/// Skip the calling test for a prerequisite beyond what the product needs, such
-/// as a newer kernel ABI than it requires: never a failure, since the product
-/// works without it.
+/// Skip a test whose prerequisite exceeds the supported host baseline.
 #[track_caller]
 pub fn skip_beyond_baseline(why: impl std::fmt::Display) {
     let file = std::panic::Location::caller().file();

@@ -1,11 +1,8 @@
 //! Abstract syntax tree: the parser's output, the elaborator's input, untyped
 //! and shaped exactly like the surface syntax.
 //!
-//! Spans never sit on [`Ast`] itself. They ride the [`Stmt`] wrapper at every
-//! statement position and the inner [`Spanned`] nodes a form carries where a
-//! narrower caret is worth having. The elaborator stamps a statement's span as
-//! its current position before lowering, so a form with no span of its own
-//! inherits the enclosing statement's.
+//! Spans belong to [`Stmt`] wrappers and inner [`Spanned`] positions.
+//! During elaboration an unspanned form inherits the enclosing span.
 
 use crate::data::Finite;
 use crate::path::TildePath;
@@ -45,11 +42,8 @@ pub enum IndexKey {
 
 /// One syntactic form.
 ///
-/// The tree is flat — no statement/expression split here; command position,
-/// value position, and thunk are read off the surrounding structure by the
-/// elaborator and the evaluator. `$[…]` leaves no node of its own: it is the
-/// lexical mode in which the operator forms are written, and their operands
-/// are ordinary atoms.
+/// Surrounding syntax determines statement and value positions. `$[…]` is
+/// a lexical mode for operators whose operands are ordinary atoms.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Ast {
     Word(Word),
@@ -63,17 +57,13 @@ pub enum Ast {
     },
     /// `return [<value>]` — the explicit lift from value to command.
     Return(Option<Spanned<Box<Self>>>),
-    /// A head applied to arguments. One surface
-    /// form, two lowerings: the elaborator emits
-    /// `CompKind::Exec` for a name it dispatches, and
-    /// `CompKind::App` when the head resolves to a bound value.
+    /// A head applied to arguments: `Exec` for command dispatch, `App` for a value.
     Call {
         head: Spanned<Head>,
         args: Vec<Spanned<Self>>,
     },
-    /// A stage with its redirects, the stage being any of the five forms. One
-    /// node for all of them, so the elaborator wraps once: an external command
-    /// fuses them into its `Exec`; everything else takes a `Redirect` frame.
+    /// A stage with redirects. `Exec` stores them on the invocation; other
+    /// computations get a `Redirect` frame.
     Redirected {
         stage: Spanned<Box<Self>>,
         redirects: Box<Redirects<Self>>,
@@ -110,10 +100,8 @@ pub enum Ast {
         label: String,
         payload: Option<Spanned<Box<Self>>>,
     },
-    /// The sum eliminator: a scrutinee and one arm per tag of its variant row.
-    /// The arms are syntax, not a record the scrutinee is looked up in, so the
-    /// alternatives are a finite list the parser hands on whole — which is what
-    /// lets the checker prove the set exhaustive and reach inside each arm.
+    /// Sum elimination: the written tags determine the alternatives for
+    /// exhaustiveness checking.
     Case {
         scrutinee: Spanned<Box<Self>>,
         arms: Vec<CaseArm>,
@@ -135,13 +123,10 @@ pub enum Ast {
     },
     /// `!atom`; the span covers the `!` along with the operand.
     Force(Spanned<Box<Self>>),
-    /// `f ...x`, distinct from [`ListElem::Spread`] so the elaborator can splice
-    /// `x`'s elements into the argument list while `f [...x]` stays one list
-    /// argument. The parser mints it in argument position and nowhere else.
+    /// `f ...x` splices the elements into argv; `f [...x]` passes one list argument.
     Spread(Spanned<Box<Self>>),
-    /// `if cond then [elsif cond then]* [else else_]`. The leading `if` and the
-    /// `elsif`s collapse into one `branches` vector, being the same thing. With
-    /// no `else` the form is Unit; with one, every branch must agree on a type.
+    /// `if cond then [elsif cond then]* [else else_]`. Without `else`, the
+    /// result is Unit; with it, all branches must agree on a type.
     If {
         branches: Vec<IfBranch>,
         else_: Option<Spanned<Box<Self>>>,
@@ -172,15 +157,11 @@ pub struct IfBranch {
 /// One statement of a sequence: a program, a block body, a lambda body, a
 /// pipeline stage.
 ///
-/// The span runs first token to last, not just the keyword, and that matters:
-/// an error raised at the outermost `Comp` has nothing narrower to point at,
-/// since `Val` is unspanned, so the caret falls back to this and
-/// must underline the whole statement. Synthetic statements carry no span at
-/// all, and the elaborator then keeps the position it already had.
+/// The span covers the entire statement, from first token to last. A synthetic
+/// statement leaves the elaborator's current span unchanged.
 pub(crate) type Stmt = Spanned<Ast>;
 
-/// Parsed command head — a closed category, so nothing downstream has to
-/// recover a head's meaning from a generic [`Ast`].
+/// A parsed command head, classified for dispatch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Head {
     /// Bare name, subject to value/handler/builtin/PATH lookup.
@@ -264,14 +245,9 @@ pub type Options = Vec<(String, Spanned<Ast>)>;
 
 // ── Utilities ────────────────────────────────────────────────────────────
 
-/// The value-literal shape of a bare word: the one answer to "literal or
-/// command name?", read by the parser to skip the [`Ast::Call`] wrapper and
-/// by elaboration through [`crate::elaborator::word_val`].
-///
-/// Purely lexical: the grammar of [`numeral::shape`] decides, never a round
-/// trip through printing.  A float wants a `.`, so `1e5`, which merely happens
-/// to f64-parse, stays a string; `007` and `1.50` are numerals all the same, and normalise
-/// to `7` and `1.5` wherever they are printed.
+/// Literal classification shared by parsing and elaboration. The numeral
+/// grammar requires a decimal point for floats: `1e5` stays text, but `007`
+/// and `1.50` denote numbers and print as `7` and `1.5`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum WordLiteral {
     Bool(bool),

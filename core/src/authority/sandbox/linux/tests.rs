@@ -5,15 +5,15 @@ use super::{
     bwrap_command, pin_bwrap,
 };
 use crate::Role;
-use crate::authority::grant::freeze::WrittenPath;
 use crate::authority::grant::value::{FsTable, Grant};
 use crate::authority::policy::{Admitted, Baseline, FsAllow, FsOp, Gpu, Net, Program};
-use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, FsDeny, GrantPath, Rule};
+use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, GrantPath, Rule};
 use crate::authority::sandbox::launch::{Image, admitted, wrapped};
 use crate::authority::sandbox::warrant::{FdPlan, FdSlot, Slots};
 use crate::authority::sandbox::{ExecProjection, FsLists, FsProjection, SandboxProjection};
 use crate::path::{CwdPath, Excluded, GrantSpelling, RealPath, Trace};
 use crate::process::{Ownership, Unstarted};
+use crate::test_helper::absolute;
 use crate::test_helper::confinement::skip;
 
 mod exec;
@@ -71,9 +71,7 @@ fn unrestricted() -> SandboxProjection {
     exec_policy(ExecProjection::default())
 }
 
-/// This test binary stands in for bwrap and the trampoline where only the
-/// options are read: the render tests need no bwrap on the host, and no
-/// payload shares its name.
+/// Use the test binary as both pins when checking rendered options.
 fn stand_in() -> Pinned {
     Pinned::open(std::env::current_exe().expect("own path")).expect("own binary pins")
 }
@@ -107,18 +105,13 @@ fn linked_tool(tag: &str) -> (std::path::PathBuf, String) {
     (dir, tool.to_string_lossy().into_owned())
 }
 
-/// The `absolute` place of a host path.
-fn place(path: &std::path::Path) -> WrittenPath {
-    crate::test_helper::absolute(crate::path::utf8(path).unwrap())
-}
-
 /// Through the fold, as a launch projects a grant: the baseline included.
 fn restricted(
     read: &[&std::path::Path],
     write: &[&std::path::Path],
     deny: &[&std::path::Path],
 ) -> SandboxProjection {
-    let places = |paths: &[&std::path::Path]| paths.iter().map(|p| place(p)).collect();
+    let places = |paths: &[&std::path::Path]| paths.iter().map(absolute).collect();
     let caps = Grant {
         fs: Some(FsTable {
             read: places(read),

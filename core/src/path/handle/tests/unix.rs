@@ -1,5 +1,3 @@
-//! The walk on a real filesystem with real links.
-
 use super::super::super::error::{
     LOOP_MESSAGE, dangling, directory_refused, is_loop, loop_error, loop_trace,
 };
@@ -12,10 +10,10 @@ use super::super::resolve::{
 use super::super::{Access, Dir, Leaf, Located, Streaming, Visibility, Writing, host};
 use super::{writable, writing};
 use crate::data::FOValue;
-use crate::data::datum::Datum;
+use crate::data::datum::{Datum, field};
 use crate::environ::EnvVars;
 use crate::path::{CwdPath, LexicalPath, Resolver};
-use std::collections::BTreeMap;
+use crate::test_helper::{decode_error, with_field};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -57,7 +55,6 @@ pub(super) fn root_user() -> bool {
     rustix::process::geteuid().is_root()
 }
 
-/// `value` in its one wire schema, to tamper with.
 fn wire<T: Datum + Clone>(value: &T) -> FOValue {
     value.clone().encode()
 }
@@ -65,13 +62,6 @@ fn wire<T: Datum + Clone>(value: &T) -> FOValue {
 /// `raw` as the wire spells an OS string.
 fn os_wire(raw: &str) -> FOValue {
     OsString::from(raw).encode()
-}
-
-/// The record `wire` is, with `key` replaced.
-fn with(wire: &FOValue, key: &str, value: FOValue) -> FOValue {
-    let mut fields = BTreeMap::<String, FOValue>::decode(wire).expect("a record");
-    fields.insert(key.into(), value);
-    fields.encode()
 }
 
 fn decodes<T: Datum>(wire: &FOValue) -> bool {
@@ -82,10 +72,7 @@ pub(super) fn name(raw: &str) -> EntryName {
     EntryName::parse(OsStr::new(raw)).expect("a name")
 }
 
-/// The two leaf modes are the whole difference: `Follow` walks through a
-/// terminal link to its target, `NoFollow` stops at the link itself, which is
-/// the only way `exists` can say a dangling link is there and `is-link` can
-/// say it is a link.
+/// `NoFollow` inspects the terminal link even when its target is absent.
 #[test]
 fn no_follow_stops_at_the_link_that_follow_walks_through() {
     let tmp = tempfile::tempdir().unwrap();
@@ -210,7 +197,6 @@ fn the_splice_budget_is_max_hops() {
     assert_eq!(err.to_string(), LOOP_MESSAGE);
 }
 
-/// Where a link is a redirection, the walk refuses it rather than splicing.
 #[test]
 fn a_walk_that_refuses_links_refuses_the_first_it_meets() {
     let tmp = tempfile::tempdir().unwrap();
@@ -321,9 +307,7 @@ fn a_dotdot_through_a_missing_directory_is_not_found() {
     assert_eq!(err.kind(), io::ErrorKind::NotFound);
 }
 
-/// A directory spelling is the directory itself, held as a node whose
-/// container is the one beneath it: the root is its own container.
-/// `walk_dir` of each is the same directory.
+/// The filesystem root is its own container.
 #[test]
 fn a_directory_spelling_is_the_directory_entered() {
     let tmp = tempfile::tempdir().unwrap();
@@ -624,10 +608,11 @@ fn a_lenient_trace_knows_its_kind_and_a_root_its_identity() {
     assert_eq!(root_trace.kind(), Some(Kind::Dir));
 }
 
-/// A trace read off the wire is one the walk could have made: `real` is
-/// recomputed, a step past a file is refused, and so is a tail past one.
+/// The decoder derives `real` from the steps and tail.
 #[test]
 fn a_trace_decodes_checked_and_recomputed() {
+    use crate::fact::{DecodeCause, DecodeFailure, EntryNameFailure, LexicalPathFailure};
+
     let tmp = tempfile::tempdir().unwrap();
     let dir = root(&tmp);
     std::fs::create_dir(dir.join("d")).unwrap();
@@ -637,12 +622,18 @@ fn a_trace_decodes_checked_and_recomputed() {
     let wire = wire(trace);
     assert_eq!(Trace::decode(&wire).unwrap(), *trace);
 
-    let lying = with(
-        &wire,
-        "real",
+    let mut forged = wire.clone();
+    let FOValue::Map { entries } = &mut forged else {
+        panic!("expected a trace record")
+    };
+    entries.push((
+        "real".into(),
         self::wire(located(&dir.join("d")).unwrap().real()),
-    );
-    assert!(!decodes::<Trace>(&lying), "a `real` the steps do not make");
+    ));
+    assert!(matches!(
+        *decode_error::<Trace>(&forged).cause,
+        DecodeCause::UnknownField { field, .. } if field == "real"
+    ));
 
     let [.., dstep, fstep] = trace.steps() else {
         panic!("a walk of d/f has steps");
@@ -665,27 +656,43 @@ fn a_trace_decodes_checked_and_recomputed() {
         &[dstep.clone(), fstep.clone()],
         &[]
     )));
-    assert!(
-        !decodes::<Trace>(&made(&[fstep.clone(), dstep.clone()], &[])),
-        "a step beneath a file"
-    );
-    assert!(
-        !decodes::<Trace>(&made(&[dstep.clone(), fstep.clone()], &[name("more")])),
-        "a tail beneath a file"
-    );
+    for invalid in [
+        made(&[fstep.clone(), dstep.clone()], &[]),
+        made(&[dstep.clone(), fstep.clone()], &[name("more")]),
+    ] {
+        assert_eq!(
+            decode_error::<Trace>(&invalid),
+            DecodeFailure::new(DecodeCause::NonDirectorySpine)
+        );
+    }
     assert!(decodes::<Trace>(&made(
         std::slice::from_ref(dstep),
         &[name("more")]
     )));
 
-    let fields = BTreeMap::<String, FOValue>::decode(&wire).unwrap();
-    let steps = Vec::<FOValue>::decode(&fields["steps"]).unwrap();
-    let unnamed = with(
-        &wire,
+    let steps: Vec<FOValue> = field(&wire, "steps").unwrap();
+    let first = steps.into_iter().next().unwrap();
+    let unnamed = with_field(
+        wire,
         "steps",
-        vec![with(&steps[0], "name", os_wire("a/b"))].encode(),
+        vec![with_field(first, "name", os_wire("a/b"))].encode(),
     );
-    assert!(!decodes::<Trace>(&unnamed), "a step named by a path");
+    let invalid = decode_error::<Trace>(&unnamed);
+    assert!(matches!(
+        *invalid.cause,
+        DecodeCause::Path {
+            cause: LexicalPathFailure::EntryName(EntryNameFailure::Separator),
+            ..
+        }
+    ));
+    assert_eq!(
+        invalid.path,
+        [
+            crate::fact::Projection::Field("steps".into()),
+            crate::fact::Projection::Index(0_usize.into()),
+            crate::fact::Projection::Field("name".into()),
+        ]
+    );
 }
 
 #[test]
@@ -736,7 +743,6 @@ fn a_real_path_decodes_checked_and_whole() {
     assert_ne!(back, position("/opt/\u{FFFD}tool".as_bytes()).unwrap());
 }
 
-/// An identity read from a handle is the one a by-name `stat` reads.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_identity_agrees_across_handle_and_name() {
@@ -1443,8 +1449,7 @@ fn a_directory_leaf_is_not_read_or_written() {
     assert_eq!(link.read().unwrap_err().kind(), io::ErrorKind::InvalidInput);
 }
 
-/// The directory a walk holds is the one `absent` and `create_dir` act in,
-/// whatever it is called by then.
+/// Entry creation uses the held directory even after it moves.
 #[test]
 fn an_absent_entry_is_made_in_the_directory_held() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1669,7 +1674,7 @@ fn a_substituted_scoped_directory_needs_its_own_cleanup_judgment() {
         fs: Some(FsTable {
             read: vec![absolute("/")],
             write: vec![absolute("/")],
-            deny: vec![absolute(victim.to_str().unwrap())],
+            deny: vec![absolute(&victim)],
         }),
         ..Grant::default()
     });
@@ -2169,8 +2174,6 @@ fn remove_takes_the_entry_and_refuses_what_is_not_one() {
     assert!(!called);
 }
 
-/// A removal is by the directory handle held: a directory that moved is
-/// still the one removed from.
 #[test]
 fn remove_acts_in_the_directory_held() {
     let tmp = tempfile::tempdir().unwrap();

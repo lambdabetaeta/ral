@@ -21,11 +21,11 @@ use strum::{IntoStaticStr, VariantArray};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidFailure {
     pub operation: String,
-    pub located: Located<InvalidCause>,
+    pub detail: Located<InvalidCause>,
 }
 record!(InvalidFailure {
     operation: "operation",
-    located: "located"
+    detail: "located"
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -463,7 +463,7 @@ variant!(CsvReadFailure {
 impl InvalidFailure {
     pub(crate) fn describe(&self) -> String {
         if let ([Projection::Index(index)], InvalidCause::Argv { found, .. }) =
-            (self.located.path.as_slice(), &self.located.cause)
+            (self.detail.path.as_slice(), &self.detail.cause)
         {
             return format!(
                 "cannot pass {} as argument at index {index} to `{}`",
@@ -472,7 +472,7 @@ impl InvalidFailure {
             );
         }
         let mut context = format!("{}: ", self.operation);
-        let _ = write_path(&self.located.path, &mut context);
+        let _ = write_path(&self.detail.path, &mut context);
         context.push_str(&self.intrinsic_description());
         context
     }
@@ -1136,8 +1136,7 @@ fn nonnegative_index_range(minimum: Number, maximum: Number) -> bool {
     matches!((minimum, maximum), (Number::Int(0), Number::Int(i64::MAX)))
 }
 
-/// Whether `name`, one name of a glob, leaves a `{…}` or `[…]` group open:
-/// a group the pattern wrote across a separator.
+/// A group that remains open at a path separator.
 fn opens_a_group(name: &str) -> bool {
     let count = |c| name.matches(c).count();
     count('{') > count('}') || count('[') > count(']')
@@ -1188,35 +1187,33 @@ impl AdmissionAdvice {
 
 impl InvalidFailure {
     pub fn new(operation: String, cause: impl Into<InvalidCause>) -> Self {
-        Self::located(
+        Self {
             operation,
-            Located {
+            detail: Located {
                 path: Vec::new(),
                 cause: cause.into(),
             },
-        )
+        }
     }
 
-    pub fn located(operation: String, located: Located<InvalidCause>) -> Self {
-        Self { operation, located }
-    }
-
-    /// An operation's refusal of data that failed to decode, at the path it failed.
     pub fn decoding(operation: String, failure: DecodeFailure) -> Self {
-        Self::located(operation, failure.map(|cause| InvalidCause::Decode(*cause)))
+        Self {
+            operation,
+            detail: failure.map(|cause| InvalidCause::Decode(*cause)),
+        }
     }
 
     pub fn field(self, key: impl Into<String>) -> Self {
-        self.relocate(|located| located.field(key))
+        self.at(Projection::Field(key.into()))
     }
 
     pub fn index(self, index: Count) -> Self {
-        self.relocate(|located| located.index(index))
+        self.at(Projection::Index(index))
     }
 
-    fn relocate(self, f: impl FnOnce(Located<InvalidCause>) -> Located<InvalidCause>) -> Self {
+    pub(crate) fn at(self, projection: Projection) -> Self {
         Self {
-            located: f(self.located),
+            detail: self.detail.at(projection),
             ..self
         }
     }
@@ -1231,8 +1228,8 @@ impl InvalidFailure {
                 | "from-json"
                 | "from-jsonl"
                 | "from-csv"
-        ) && self.located.path.is_empty()
-            && matches!(&self.located.cause, InvalidCause::Arity { expected: CountRule::Exactly(n), got } if n.to_u64() == 0 && got.to_u64() > 0)
+        ) && self.detail.path.is_empty()
+            && matches!(&self.detail.cause, InvalidCause::Arity { expected: CountRule::Exactly(n), got } if n.to_u64() == 0 && got.to_u64() > 0)
     }
 
     fn intrinsic_description(&self) -> String {
@@ -1241,8 +1238,8 @@ impl InvalidFailure {
         }
         match (
             self.operation.as_str(),
-            self.located.path.as_slice(),
-            &self.located.cause,
+            self.detail.path.as_slice(),
+            &self.detail.cause,
         ) {
             (
                 "map" | "lookup",
@@ -1326,7 +1323,7 @@ impl InvalidFailure {
             ("run", [], InvalidCause::NonData(_)) => {
                 format!(
                     "a run can return only data: {}",
-                    self.located.cause.describe()
+                    self.detail.cause.describe()
                 )
             }
             (
@@ -1355,16 +1352,16 @@ impl InvalidFailure {
                 ("re-find-match", LiteralOrRegex::Regex, 0) => {
                     format!("no match for pattern {pattern:?}")
                 }
-                _ => self.located.cause.describe(),
+                _ => self.detail.cause.describe(),
             },
-            _ => self.located.cause.describe(),
+            _ => self.detail.cause.describe(),
         }
     }
 
     fn shape_advice(&self, expected: &Expected) -> Option<String> {
         let advice = match (
             self.operation.as_str(),
-            self.located.path.as_slice(),
+            self.detail.path.as_slice(),
             expected,
         ) {
             ("map" | "lookup", _, Expected::Shape(ValueShape::String)) => "use str to convert",
@@ -1445,7 +1442,7 @@ impl InvalidFailure {
     }
 
     pub(crate) fn advice(&self) -> Vec<String> {
-        if let InvalidCause::Argv { refused, .. } = &self.located.cause {
+        if let InvalidCause::Argv { refused, .. } = &self.detail.cause {
             return vec![refused.remedy(&self.operation)];
         }
         if self.byte_decoder_arity() {
@@ -1459,7 +1456,7 @@ impl InvalidFailure {
                 self.operation
             )];
         }
-        let advice = match (&*self.operation, self.located.path.as_slice(), &self.located.cause) {
+        let advice = match (&*self.operation, self.detail.path.as_slice(), &self.detail.cause) {
             (
                 "glob",
                 [],
@@ -1573,7 +1570,7 @@ impl InvalidFailure {
             }
             _ => None,
         };
-        advice.map_or_else(|| self.located.cause.advice(), |advice| vec![advice])
+        advice.map_or_else(|| self.detail.cause.advice(), |advice| vec![advice])
     }
 }
 
@@ -1733,7 +1730,7 @@ mod tests {
         assert_eq!(decoded, failure);
         assert_eq!(decoded.describe(), failure.describe());
         assert_eq!(decoded.advice(), failure.advice());
-        let plain = InvalidFailure::new(failure.operation, failure.located.cause);
+        let plain = InvalidFailure::new(failure.operation, failure.detail.cause);
         assert_eq!(
             plain.describe(),
             "arbitrary-program: cannot pass a list as an argument"
@@ -1820,16 +1817,16 @@ mod presentation_tests {
     }
 
     fn shape(operation: &str, expected: Expected, path: Vec<Projection>) -> InvalidFailure {
-        InvalidFailure::located(
-            operation.into(),
-            Located {
+        InvalidFailure {
+            operation: operation.into(),
+            detail: Located {
                 path,
                 cause: InvalidCause::Decode(DecodeCause::Shape {
                     expected,
                     found: Found::Unit,
                 }),
             },
-        )
+        }
     }
 
     #[test]
@@ -1935,7 +1932,7 @@ mod presentation_tests {
             unrelated.operation = "other".into();
             assert_eq!(unrelated.advice(), [] as [String; 0]);
             let mut wrong_path = failure;
-            wrong_path.located.path = vec![Projection::Field("x".into())];
+            wrong_path.detail.path = vec![Projection::Field("x".into())];
             assert_eq!(wrong_path.advice(), [] as [String; 0]);
         }
         let custom = InvalidFailure::new(
