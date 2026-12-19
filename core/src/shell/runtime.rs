@@ -52,19 +52,19 @@ pub use walk::AdmittedWalk;
 // `sig` rides along with the coercions: both sit below the builtins and the
 // capability layer, which reach them without importing each other.
 mod coerce;
-pub(crate) use coerce::{decode_utf8_strict, invalid};
+pub(crate) use coerce::decode_utf8_strict;
 
 pub mod audit;
 pub(crate) use audit::DisplacedSite;
-pub use audit::{Audit, AuditFragment, TrailScope, epoch_us, report_envelope, report_value};
+pub use audit::{Audit, TrailScope, epoch_us, report_envelope, report_value};
 
 // Here because the session speaks them: the records `fact` declares.
 pub use crate::fact::{
     BufferChange, Candidate, Check, Chpwd, CommandAt, CommandOrigin, Decision, Done, ErrorFact,
-    Guard, HookEvent, HookPayload, KeyPress, Observation, Observed, PostExec, PreExec, Reason,
-    Resource, WorkerId, WriteOutcome,
+    Guard, HookEvent, HookName, HookPayload, KeyPress, Observation, Observed, PostExec, PreExec,
+    Reason, Resource, WorkerId, WriteOutcome,
 };
-pub use crate::protocol::{CapturePolicy, HookName, Namespace, TitlePolicy};
+pub use crate::protocol::{CapturePolicy, TitlePolicy};
 
 // Here because every observation carries one.
 pub use crate::source::CallSite;
@@ -78,7 +78,6 @@ pub use mooring::{
 mod state;
 pub(crate) use state::Context;
 pub use state::hooks::{DefaultPolicy, Hook, HookSig, RegisterError};
-pub(crate) use state::json::RawContext;
 pub use state::{DEFAULT_STACK_LIMIT, LocalState, Runtime, SessionState, Shell};
 pub(crate) use state::{Image, Terms};
 

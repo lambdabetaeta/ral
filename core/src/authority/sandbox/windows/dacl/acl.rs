@@ -103,15 +103,6 @@ pub(super) enum AceType {
     Deny,
 }
 
-/// The explicit rights and inheritance witnessed by the stamp probe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct PriorAce {
-    pub(super) ace_type: AceType,
-    pub(super) access_mask: u32,
-    /// Raw `AceFlags` with `INHERITED_ACE` masked off.
-    pub(super) inherit_flags: u8,
-}
-
 /// Owned PSID from `ConvertStringSidToSidW`, freed with `LocalFree`.
 pub(super) struct OwnedSid(Local<c_void>);
 
@@ -525,32 +516,29 @@ pub(super) fn low_integrity_label_present(target: Target<'_>) -> bool {
     })
 }
 
-/// Every explicit (non-inherited) ACE on `target` for `sid_str`. The
-/// descriptor owns every ACE until the scan finishes.
-pub(super) fn scan_explicit_aces_for_sid(
+/// Whether some explicit (non-inherited) ACE on `target` for `sid_str`
+/// satisfies `accepts`, given its type, the mask it grants the SID and its raw
+/// `AceFlags`. The whole DACL is read even after a match, so an unreadable ACE
+/// is an error whatever precedes it. The descriptor owns every ACE until the
+/// scan finishes.
+pub(super) fn explicit_ace_for_sid(
     target: Target<'_>,
     sid_str: &str,
-) -> Result<Vec<PriorAce>, DaclError> {
+    accepts: impl Fn(AceType, u32, u8) -> bool,
+) -> Result<bool, DaclError> {
     let canonical = target.path;
     let sid = OwnedSid::parse(sid_str)?;
     let security = Security::of(target, AclKind::Dacl)?;
-    security
-        .aces()
-        .filter_map(|ace| {
-            let ace = match ace {
-                Ok(ace) => ace,
-                Err(e) => return Some(Err(win32_io(canonical, DaclOperation::GetAce, &e))),
-            };
-            if ace.0.AceFlags & INHERITED_ACE_FLAG != 0 {
-                return None;
-            }
-            Some(Ok(PriorAce {
-                ace_type: ace.kind()?,
-                access_mask: ace.mask_for(&sid)?,
-                inherit_flags: ace.0.AceFlags,
-            }))
-        })
-        .collect()
+    let mut found = false;
+    for ace in security.aces() {
+        let ace = ace.map_err(|e| win32_io(canonical, DaclOperation::GetAce, &e))?;
+        if ace.0.AceFlags & INHERITED_ACE_FLAG == 0
+            && let (Some(kind), Some(mask)) = (ace.kind(), ace.mask_for(&sid))
+        {
+            found |= accepts(kind, mask, ace.0.AceFlags);
+        }
+    }
+    Ok(found)
 }
 
 /// Package principals that grant the `AppContainer` half of its access check.

@@ -2,8 +2,9 @@
 
 mod request {
     use super::super::*;
-    use crate::authority::policy::{Baseline, Capabilities, ExecGrant, ExecKey, GrantStack};
-    use crate::path::FrozenPath;
+    use crate::authority::grant::value::{ExecTable, Grant, Target};
+    use crate::authority::policy::{Baseline, GrantStack};
+    use crate::test_helper::absolute;
     use std::path::Path;
 
     fn admits_command(ctx: &Context, command: Command<Request>) -> bool {
@@ -33,11 +34,11 @@ mod request {
     }
 
     /// A context whose sole grant layer is `exec`.
-    fn under(exec: ExecGrant) -> Context {
+    fn under(exec: ExecTable) -> Context {
         let mut grants = GrantStack::root();
-        grants.push(crate::test_helper::layer(Capabilities {
+        grants.push(crate::test_helper::layer(Grant {
             exec: Some(exec),
-            ..Capabilities::default()
+            ..Grant::default()
         }));
         Context::under_grants(grants)
     }
@@ -195,7 +196,7 @@ mod request {
     #[test]
     fn an_empty_exec_allow_list_refuses_a_nonexistent_path() {
         let tmp = tempfile::tempdir().unwrap();
-        let ctx = under(ExecGrant::default());
+        let ctx = under(ExecTable::default());
         for file in [tmp.path().join("missing"), tmp.path().join("absent/tool")] {
             let command = Command::from_name(&path_name(&file), &ctx);
             let Err(LookupFailure::Refused { at, denial, .. }) =
@@ -210,7 +211,7 @@ mod request {
 
     #[test]
     fn read_withheld_commands_are_refused_like_present_programs() {
-        use crate::authority::policy::FsPolicy;
+        use crate::authority::grant::value::FsTable;
         let tmp = tempfile::tempdir().unwrap();
         let source = tmp.path().join(plant(tmp.path(), "zzhidden"));
         #[cfg(unix)]
@@ -220,9 +221,9 @@ mod request {
             looping
         };
         let ctx = Context::under_grants(crate::test_helper::stack([crate::test_helper::layer(
-            Capabilities {
-                fs: Some(FsPolicy::default()),
-                ..Capabilities::default()
+            Grant {
+                fs: Some(FsTable::default()),
+                ..Grant::default()
             },
         )]));
         let denied = |file: &Path| {
@@ -274,7 +275,10 @@ mod request {
                 .unwrap()
                 .into_string()
                 .unwrap();
-            let mut ctx = under(ExecGrant::of([dir_key(d2.path())], []));
+            let mut ctx = under(ExecTable {
+                allow: vec![dir_key(d2.path())],
+                ..ExecTable::default()
+            });
             ctx.set_env_var("PATH", path.clone()).unwrap();
             let command = Command::from_name(&CommandName::Bare(name.as_str().into()), &ctx);
             if prime_memo {
@@ -302,7 +306,10 @@ mod request {
         std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
         let absent = admitted.join("absent");
         let lookup = |dirs: [&Path; 3]| {
-            let mut ctx = under(ExecGrant::of([dir_key(&admitted)], []));
+            let mut ctx = under(ExecTable {
+                allow: vec![dir_key(&admitted)],
+                ..ExecTable::default()
+            });
             let path = std::env::join_paths(dirs).unwrap().into_string().unwrap();
             ctx.set_env_var("PATH", path).unwrap();
             Command::from_name(&CommandName::Bare("zzplain".into()), &ctx)
@@ -336,7 +343,10 @@ mod request {
             .unwrap()
             .into_string()
             .unwrap();
-        let mut ctx = under(ExecGrant::of([dir_key(dirs[2].path())], []));
+        let mut ctx = under(ExecTable {
+            allow: vec![dir_key(dirs[2].path())],
+            ..ExecTable::default()
+        });
         ctx.set_env_var("PATH", path.clone()).unwrap();
         assert_eq!(
             path::locate(&name, Some(&path), Some(ctx.cwd())),
@@ -438,7 +448,10 @@ mod request {
         crate::path::forget_located_commands();
         let dir = tempfile::tempdir().unwrap();
         let name = plant(dir.path(), "git");
-        let mut ctx = under(ExecGrant::of([ExecKey::Name("git".into())], []));
+        let mut ctx = under(ExecTable {
+            allow: vec![Target::Name("git".into())],
+            ..ExecTable::default()
+        });
         ctx.set_env_var("PATH", dir.path().to_string_lossy().into_owned())
             .unwrap();
 
@@ -468,8 +481,8 @@ mod request {
         (bin, planted, link)
     }
 
-    fn dir_key(dir: &Path) -> ExecKey {
-        ExecKey::Dir(FrozenPath::from_surface(crate::path::utf8(dir).unwrap()))
+    fn dir_key(dir: &Path) -> Target {
+        Target::Dir(absolute(crate::path::utf8(dir).unwrap()))
     }
 
     /// A policy that denies `bash` by bare name yet allows all of its bin
@@ -479,10 +492,10 @@ mod request {
     fn a_bare_deny_beats_the_allow_dir_an_explicit_path_sits_in() {
         let tmp = tempfile::tempdir().unwrap();
         let name = plant(tmp.path(), "bash");
-        let ctx = under(ExecGrant::of(
-            [dir_key(tmp.path())],
-            [ExecKey::Name("bash".into())],
-        ));
+        let ctx = under(ExecTable {
+            allow: vec![dir_key(tmp.path())],
+            deny: vec![Target::Name("bash".into())],
+        });
 
         let command = Command::from_name(&path_name(&tmp.path().join(name)), &ctx);
         assert!(!admits_command(&ctx, command));
@@ -494,7 +507,10 @@ mod request {
     fn a_bare_allow_does_not_admit_a_planted_path() {
         let tmp = tempfile::tempdir().unwrap();
         let name = plant(tmp.path(), "rg");
-        let ctx = under(ExecGrant::of([ExecKey::Name("rg".into())], []));
+        let ctx = under(ExecTable {
+            allow: vec![Target::Name("rg".into())],
+            ..ExecTable::default()
+        });
 
         let command = Command::from_name(&path_name(&tmp.path().join(name)), &ctx);
         assert!(!admits_command(&ctx, command));
@@ -508,10 +524,10 @@ mod request {
     fn a_symlink_under_an_allow_dir_meets_the_bare_deny_of_its_target() {
         let tmp = tempfile::tempdir().unwrap();
         let (bin, planted, link) = planted_symlink(tmp.path());
-        let ctx = under(ExecGrant::of(
-            [dir_key(&planted)],
-            [ExecKey::Name("bash".into())],
-        ));
+        let ctx = under(ExecTable {
+            allow: vec![dir_key(&planted)],
+            deny: vec![Target::Name("bash".into())],
+        });
 
         let command = Command::from_name(&path_name(&link), &ctx);
         assert_eq!(
@@ -527,7 +543,10 @@ mod request {
     fn a_symlink_out_of_a_deny_dir_is_denied_by_the_file_it_names() {
         let tmp = tempfile::tempdir().unwrap();
         let (bin, planted, link) = planted_symlink(tmp.path());
-        let ctx = under(ExecGrant::of([dir_key(&planted)], [dir_key(&bin)]));
+        let ctx = under(ExecTable {
+            allow: vec![dir_key(&planted)],
+            deny: vec![dir_key(&bin)],
+        });
 
         let command = Command::from_name(&path_name(&link), &ctx);
         assert!(!admits_command(&ctx, command));
@@ -539,12 +558,12 @@ mod request {
     fn a_symlink_is_admitted_by_the_path_key_on_its_target() {
         let tmp = tempfile::tempdir().unwrap();
         let (bin, _planted, link) = planted_symlink(tmp.path());
-        let ctx = under(ExecGrant::of(
-            [ExecKey::Path(FrozenPath::from_surface(
+        let ctx = under(ExecTable {
+            allow: vec![Target::File(absolute(
                 crate::path::utf8(&bin.join("bash")).unwrap(),
             ))],
-            [],
-        ));
+            ..ExecTable::default()
+        });
 
         let command = Command::from_name(&path_name(&link), &ctx);
         assert!(admits_command(&ctx, command));
@@ -566,10 +585,10 @@ mod request {
         let copy = planted.join("b");
         std::fs::copy(bin.join(&name), &copy).unwrap();
 
-        let ctx = under(ExecGrant::of(
-            [dir_key(&planted)],
-            [ExecKey::Name("bash".into())],
-        ));
+        let ctx = under(ExecTable {
+            allow: vec![dir_key(&planted)],
+            deny: vec![Target::Name("bash".into())],
+        });
 
         let command = Command::from_name(&path_name(&copy), &ctx);
         assert!(admits_command(&ctx, command));
@@ -636,13 +655,12 @@ mod request {
 
 mod vet {
     use super::super::*;
-    use crate::authority::policy::{
-        Admitted, Capabilities, ExecGrant, ExecKey, FsPolicy, GrantLayer,
-    };
+    use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+    use crate::authority::policy::{Admitted, Resolved};
     use crate::fact::{Check, FailureCode as _, Observed, Resource};
     use crate::ir::CommandName;
-    use crate::path::FrozenPath;
     use crate::shell::runtime::{CapturePolicy, Mooring, Shell};
+    use crate::test_helper::absolute;
     use std::path::Path;
 
     /// A command admitted with no surface, then prepared with no argv.
@@ -683,27 +701,25 @@ mod vet {
     }
 
     #[cfg(unix)]
-    fn no_exec() -> GrantLayer {
-        crate::test_helper::layer(Capabilities {
-            exec: Some(ExecGrant::default()),
-            ..Capabilities::default()
+    fn no_exec() -> Grant<Resolved> {
+        crate::test_helper::layer(Grant {
+            exec: Some(ExecTable::default()),
+            ..Grant::default()
         })
     }
 
-    fn run_from(dir: &Path) -> GrantLayer {
-        run_from_excluding(dir, [])
+    fn run_from(dir: &Path) -> Grant<Resolved> {
+        run_from_excluding(dir, vec![])
     }
 
-    fn run_from_excluding(dir: &Path, excluded: impl IntoIterator<Item = ExecKey>) -> GrantLayer {
-        crate::test_helper::layer(Capabilities {
-            exec: Some(ExecGrant::of(
-                [ExecKey::Dir(FrozenPath::from_surface(
-                    crate::path::utf8(dir).unwrap(),
-                ))],
-                excluded,
-            )),
-            fs: Some(FsPolicy::default()),
-            ..Capabilities::default()
+    fn run_from_excluding(dir: &Path, excluded: Vec<Target>) -> Grant<Resolved> {
+        crate::test_helper::layer(Grant {
+            exec: Some(ExecTable {
+                allow: vec![Target::Dir(absolute(crate::path::utf8(dir).unwrap()))],
+                deny: excluded,
+            }),
+            fs: Some(FsTable::default()),
+            ..Grant::default()
         })
     }
 
@@ -936,9 +952,7 @@ mod vet {
             dir
         });
         let name = plant(&admitted, "zzexcluded");
-        let excluded = ExecKey::Path(FrozenPath::from_surface(
-            crate::path::utf8(&admitted.join(&name)).unwrap(),
-        ));
+        let excluded = Target::File(absolute(crate::path::utf8(&admitted.join(&name)).unwrap()));
         let mut shell = crate::test_helper::core_shell();
         for dirs in [vec![&admitted], vec![&outside, &admitted]] {
             shell
@@ -948,12 +962,18 @@ mod vet {
                     std::env::join_paths(&dirs).unwrap().into_string().unwrap(),
                 )
                 .unwrap();
-            let e = shell.with_layer(run_from_excluding(&admitted, [excluded.clone()]), |shell| {
-                refused(
-                    Command::from_name(&CommandName::Bare(name.as_str().into()), &shell.context),
-                    shell,
-                )
-            });
+            let e = shell.with_layer(
+                run_from_excluding(&admitted, vec![excluded.clone()]),
+                |shell| {
+                    refused(
+                        Command::from_name(
+                            &CommandName::Bare(name.as_str().into()),
+                            &shell.context,
+                        ),
+                        shell,
+                    )
+                },
+            );
             assert!(e.describe().contains("denied by active grant"), "{e:?}");
             assert!(e.hints().is_empty(), "intrinsic advice is not cached");
             assert_eq!(e.reason.advice().len(), 1);
@@ -1085,9 +1105,12 @@ mod vet {
         let Reason::Invalid(failure) = &error.reason else {
             panic!("typed argv refusal");
         };
-        assert_eq!(failure.path, [crate::fact::DataStep::Index(1usize.into())]);
         assert_eq!(
-            failure.cause,
+            failure.located.path,
+            [crate::fact::DataStep::Index(1usize.into())]
+        );
+        assert_eq!(
+            failure.located.cause,
             crate::fact::InvalidCause::Argv {
                 found: crate::fact::Found::List,
                 refused: RefusedArg::List,
@@ -1768,7 +1791,8 @@ mod process {
     #[cfg(target_os = "macos")]
     mod confined_start {
         use super::{Command, Started};
-        use crate::authority::policy::{Capabilities, ExecGrant, ExecKey, FsPolicy};
+        use crate::authority::grant::freeze::Place;
+        use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
         use crate::fact::{Failure, Reason, Unrunnable};
         use crate::io::child::Connection;
         use crate::io::{Sink, Source};
@@ -1792,17 +1816,19 @@ mod process {
         /// `exec`, with `between` run after the launch is built.
         fn launched(
             script: &Path,
-            exec: Option<ExecGrant>,
+            exec: Option<ExecTable>,
             between: impl FnOnce(),
         ) -> (String, Settled<Started>) {
             let mut shell = crate::test_helper::core_shell();
-            let layer = crate::test_helper::layer(Capabilities {
+            let layer = crate::test_helper::layer(Grant {
                 exec,
-                fs: Some(FsPolicy {
-                    read_prefixes: vec![FrozenPath::freeze(script.parent().unwrap()).unwrap()],
-                    ..FsPolicy::default()
+                fs: Some(FsTable {
+                    read: vec![Place::from(
+                        &FrozenPath::freeze(script.parent().unwrap()).unwrap(),
+                    )],
+                    ..FsTable::default()
                 }),
-                ..Capabilities::default()
+                ..Grant::default()
             });
             shell.with_layer(layer, |shell| {
                 let command = Command::from_name(
@@ -1834,7 +1860,7 @@ mod process {
         /// [`launched`], which must not start: the error.
         fn started(
             script: &Path,
-            exec: Option<ExecGrant>,
+            exec: Option<ExecTable>,
             between: impl FnOnce(),
         ) -> (String, Error) {
             let (shown, settled) = launched(script, exec, between);
@@ -1898,7 +1924,12 @@ mod process {
         #[test]
         fn a_refused_interpreters_hint_names_the_one_read_before_the_spawn() {
             let (_dir, script) = script("#!/bin/sh\n");
-            let exec = ExecGrant::of([ExecKey::Path(FrozenPath::freeze(&script).unwrap())], []);
+            let exec = ExecTable {
+                allow: vec![Target::File(Place::from(
+                    &FrozenPath::freeze(&script).unwrap(),
+                ))],
+                ..ExecTable::default()
+            };
             let (shown, error) = started(&script, Some(exec), || {
                 std::fs::write(&script, "#!/usr/bin/false\n").unwrap();
             });

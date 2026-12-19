@@ -4,7 +4,7 @@
 
 use crate::failure::{EscapedLoad, ExarchFailure, PolicyFailure};
 use ral_core::authority::grant::freeze::FreezeCtx;
-use ral_core::authority::policy::{Fragment, GrantLayer};
+use ral_core::authority::policy::{Fragment, Grant, Resolved};
 use ral_core::error::Error;
 use ral_core::fact::Reason;
 use ral_core::shell::load::LoadError;
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use ral_core::environ::EnvVars;
 use ral_core::path;
 
-/// Read a capabilities profile from `path` as a resolved [`GrantLayer`].
+/// Read a capabilities profile from `path` as a resolved [`Grant<Resolved>`].
 ///
 /// Sigils freeze against `ctx` here, so a bad `xdg:` fails at the profile that
 /// names it even where a later `meet` would have discarded the grant, and an
@@ -26,14 +26,14 @@ pub(super) fn load_capabilities_ral(
     path: &Path,
     flag: &str,
     ctx: &FreezeCtx,
-) -> Result<GrantLayer, LoadError> {
+) -> Result<Grant<Resolved>, LoadError> {
     load(flag, || {
         ral_core::shell::load::profile::load_capabilities_from_path(mooring, shell, path, ctx)
     })
 }
 
 /// [`load_capabilities_ral`] for an extension file, which only
-/// [`GrantLayer::extend`] may consume.
+/// [`Grant::<Resolved>::extend`] may consume.
 pub(super) fn load_fragment_ral(
     mooring: &Mooring,
     shell: &mut Shell,

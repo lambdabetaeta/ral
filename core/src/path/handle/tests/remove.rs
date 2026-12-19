@@ -7,10 +7,10 @@ use std::path::Path;
 
 use super::super::{Located, Writing};
 use super::writing;
-use crate::authority::policy::{Baseline, Capabilities, FsPolicy, GrantStack, Refused};
+use crate::authority::grant::value::{FsTable, Grant};
+use crate::authority::policy::{Baseline, GrantStack, Refused};
 use crate::fact::PinnedBinary;
-use crate::path::FrozenPath;
-use crate::test_helper::located;
+use crate::test_helper::{absolute, located};
 
 fn held(path: &Path) -> Located<Writing> {
     writing(located(path))
@@ -26,15 +26,15 @@ fn remove_all_refuses_denied_and_pinned_descendants() {
     std::fs::create_dir_all(tree.join("sub")).unwrap();
     std::fs::write(&secret, b"kept").unwrap();
 
-    let layer = crate::test_helper::layer(Capabilities {
-        fs: Some(FsPolicy {
-            read_prefixes: vec![FrozenPath::root()],
-            write_prefixes: vec![FrozenPath::root()],
-            deny_paths: vec![FrozenPath::from_surface(
+    let layer = crate::test_helper::layer(Grant {
+        fs: Some(FsTable {
+            read: vec![absolute("/")],
+            write: vec![absolute("/")],
+            deny: vec![absolute(
                 located(&secret).real().as_path().to_str().unwrap(),
             )],
         }),
-        ..Capabilities::default()
+        ..Grant::default()
     });
     let mut shell = crate::test_helper::core_shell();
     shell.with_layer(layer, |shell| {

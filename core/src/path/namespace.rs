@@ -11,8 +11,11 @@
 use super::PathRules;
 use super::lex::{Rerooting, absolute_under, join_under};
 use super::site::Silent;
+use crate::data::FOValue;
+use crate::data::datum::Datum;
+use crate::fact::DecodeFailure;
 use crate::site::site;
-use serde::{Deserialize, Serialize};
+use crate::variant;
 use std::borrow::Cow;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -23,8 +26,7 @@ use std::path::{Path, PathBuf};
 /// A convention (`/tmp`) is a `const` built [`from_static`](Self::from_static);
 /// a path a machine reports is taken [`new`](Self::new); either grows by
 /// [`join`](Self::join).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GuestPath(Cow<'static, str>);
 
 impl GuestPath {
@@ -68,6 +70,16 @@ impl GuestPath {
     }
 }
 
+impl Datum for GuestPath {
+    fn encode(self) -> FOValue {
+        self.0.into_owned().encode()
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        String::decode(v).map(Self::new)
+    }
+}
+
 /// As the guest spells it: a guest path is already `/`-separated, which is
 /// how ral shows every path.
 impl fmt::Display for GuestPath {
@@ -91,6 +103,8 @@ pub enum EnginePath {
     /// A path inside the guest the engine runs in.
     Guest(GuestPath),
 }
+
+variant!(EnginePath { Host(PathBuf): "host", Guest(GuestPath): "guest" });
 
 impl EnginePath {
     /// The path as the engine's operating system names it.
@@ -124,56 +138,5 @@ mod tests {
         assert!(GuestPath::from_static("/work").is_absolute());
         assert!(!GuestPath::from_static(r"C:\work").is_absolute());
         assert!(!GuestPath::from_static("work").is_absolute());
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) enum RawEnginePath {
-    Host(String),
-    Guest(GuestPath),
-}
-
-impl RawEnginePath {
-    pub(crate) fn validate(self) -> EnginePath {
-        match self {
-            Self::Host(path) => EnginePath::Host(path.into()),
-            Self::Guest(path) => EnginePath::Guest(path),
-        }
-    }
-
-    pub(crate) fn from_path(value: &EnginePath) -> Result<Self, crate::fact::JsonEncodeFailure> {
-        match value {
-            EnginePath::Host(path) => super::utf8(path)
-                .map(|path| Self::Host(path.into()))
-                .map_err(|_| {
-                    crate::fact::JsonEncodeFailure::new(
-                        crate::fact::JsonEncodeCause::NonUnicodePath(crate::text::quote_native(
-                            path.as_os_str(),
-                        )),
-                    )
-                    .payload("Host")
-                }),
-            EnginePath::Guest(path) => Ok(Self::Guest(path.clone())),
-        }
-    }
-}
-
-impl crate::data::json::JsonDecode for EnginePath {
-    fn decode_json(
-        value: crate::data::json::JsonRef<'_, '_>,
-    ) -> Result<Self, crate::fact::DecodeFailure> {
-        let raw: RawEnginePath = crate::data::json::decode_structural(value)?;
-        Ok(raw.validate())
-    }
-}
-impl crate::data::json::JsonEncode for EnginePath {
-    fn encode_json(
-        &self,
-        format: crate::data::json::JsonFormat,
-    ) -> Result<Vec<u8>, crate::fact::JsonEncodeFailure> {
-        Ok(crate::data::json::serialize_structural(
-            &RawEnginePath::from_path(self)?,
-            format,
-        ))
     }
 }

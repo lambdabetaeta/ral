@@ -12,17 +12,19 @@ use crate::record::{Location, Memory, Span, SpanRow, TranscriptPart};
 use crate::schedule::{Asked, CronSchedule, ScheduleInfo, fmt_duration, parse_duration};
 use ral_core::SpawnGrant;
 use ral_core::data::FOValue;
-use ral_core::data::datum::{Datum, exact_keys, field, tag, untag};
+use ral_core::data::datum::{
+    self, Datum, bare, carried, exact_keys, field, tag, tagged, unknown_tag, untag,
+};
 use ral_core::fact::{
-    DecodeCause, DecodeFailure, Expected, Found, RegexCause, RegexFailure, ShapeFailure,
-    UnexpectedPayload, UnknownTag, ValueShape,
+    DecodeCause, DecodeFailure, Expected, Found, RegexCause, RegexFailure, ValueShape,
 };
 use ral_core::protocol::Marshalled;
 use ral_core::ty::{Ty, Typed, closed_record};
-use ral_core::{memoized_ty, record, variant};
+use ral_core::{label, memoized_ty, record, variant};
 use regex::Regex;
 use std::path::PathBuf;
 use std::time::Duration;
+use strum::{IntoStaticStr, VariantArray};
 
 /// One enquiry, as it crosses from a harness builtin to the desk.
 pub(crate) enum Request {
@@ -57,45 +59,7 @@ fn read_tag<F: Family, T>(
     decode: impl FnOnce(&str, Option<&FOValue>) -> Option<Result<T, DecodeFailure>>,
 ) -> Result<T, DecodeFailure> {
     let (label, payload) = tagged(word, F::TAGS)?;
-    decode(label, payload).ok_or_else(|| unknown(label, F::TAGS))?
-}
-
-fn tagged<'a>(
-    v: &'a FOValue,
-    tags: &[&str],
-) -> Result<(&'a str, Option<&'a FOValue>), DecodeFailure> {
-    untag(v).ok_or_else(|| {
-        DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
-            expected: Expected::Tags(tags.iter().map(|tag| (*tag).into()).collect()),
-            found: Found::of(v),
-        }))
-    })
-}
-
-fn unknown(tag: &str, tags: &[&str]) -> DecodeFailure {
-    DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
-        tag: tag.into(),
-        offered: tags.iter().map(|tag| (*tag).into()).collect(),
-    }))
-}
-
-fn bare(tag: &str, payload: Option<&FOValue>) -> Result<(), DecodeFailure> {
-    payload.map_or(Ok(()), |p| {
-        Err(DecodeFailure::new(DecodeCause::UnexpectedPayload(
-            UnexpectedPayload {
-                tag: tag.into(),
-                found: Found::of(p),
-            },
-        )))
-    })
-}
-
-fn carried<'a>(tag: &str, payload: Option<&'a FOValue>) -> Result<&'a FOValue, DecodeFailure> {
-    payload.ok_or_else(|| DecodeFailure::new(DecodeCause::MissingPayload(tag.into())))
-}
-
-fn datum<T: Datum>(tag: &str, payload: Option<&FOValue>) -> Result<T, DecodeFailure> {
-    T::decode(carried(tag, payload)?).map_err(|why| why.payload(tag))
+    decode(label, payload).ok_or_else(|| unknown_tag(label, F::TAGS))?
 }
 
 fn class<F: Family>(family: F) -> FOValue {
@@ -128,10 +92,10 @@ impl Datum for Request {
             Pins::CLASS => family(word).map(Self::Pins),
             Context::CLASS => family(word).map(Self::Context),
             Transcript::CLASS => family(word).map(Self::Transcript),
-            _ => Err(unknown(label, CLASSES)),
+            _ => Err(unknown_tag(label, CLASSES)),
         };
         if !CLASSES.contains(&label) {
-            return Err(unknown(label, CLASSES));
+            return Err(unknown_tag(label, CLASSES));
         }
         decode(carried(label, word)?).map_err(|why| why.payload(label))
     }
@@ -147,7 +111,7 @@ impl Request {
             Self::Pins(Pins::Set(_) | Pins::Clear(_)) => unit,
             Self::Agents(_) => is::<Summary>,
             Self::Schedules(_) => is::<Vec<ScheduleInfo>>,
-            Self::Pins(Pins::Read(_)) => pinned,
+            Self::Pins(Pins::Read(_)) => is::<Option<Card>>,
             Self::Pins(Pins::List) => is::<Vec<String>>,
             Self::Context(_) => is::<Survey>,
             Self::Transcript(Transcript::Index) => is::<Vec<Indexed>>,
@@ -163,17 +127,6 @@ fn is<T: Datum>(v: &FOValue) -> Result<(), DecodeFailure> {
 
 fn unit(v: &FOValue) -> Result<(), DecodeFailure> {
     <()>::decode(v)
-}
-
-/// `` `some `` a slot's card, or `` `none `` for an empty one.
-fn pinned(v: &FOValue) -> Result<(), DecodeFailure> {
-    const TAGS: &[&str] = &["none", "some"];
-    let (label, payload) = tagged(v, TAGS)?;
-    match label {
-        "none" => bare(label, payload),
-        "some" => datum::<Card>(label, payload).map(drop),
-        _ => Err(unknown(label, TAGS)),
-    }
 }
 
 // ── `exarch-agents` ──────────────────────────────────────────────────────
@@ -213,12 +166,12 @@ impl Family for Agents {
     fn decode(label: &str, payload: Option<&FOValue>) -> Option<Result<Self, DecodeFailure>> {
         Some(match label {
             "list" => bare(label, payload).map(|()| Self::List),
-            "start" => datum(label, payload).map(Self::Start),
-            "message" => datum(label, payload).map(Self::Message),
-            "stop" => datum(label, payload).map(Self::Stop),
-            "dismiss" => datum(label, payload).map(Self::Dismiss),
+            "start" => datum::payload(label, payload).map(Self::Start),
+            "message" => datum::payload(label, payload).map(Self::Message),
+            "stop" => datum::payload(label, payload).map(Self::Stop),
+            "dismiss" => datum::payload(label, payload).map(Self::Dismiss),
             "reply" => Ok(Self::Reply(payload.cloned().unwrap_or(FOValue::Unit))),
-            "read" => datum(label, payload).map(Self::Read),
+            "read" => datum::payload(label, payload).map(Self::Read),
             _ => return None,
         })
     }
@@ -236,7 +189,7 @@ impl Word {
     /// The same typed refusal the desk would return.
     pub(crate) fn decode(word: &FOValue) -> Result<Self, DecodeFailure> {
         read_tag::<Agents, _>(word, |label, payload| match label {
-            "start" => Some(datum(label, payload).map(Self::Spawn)),
+            "start" => Some(datum::payload(label, payload).map(Self::Spawn)),
             label => <Agents as Family>::decode(label, payload).map(|ask| ask.map(Self::Ask)),
         })
     }
@@ -271,10 +224,10 @@ impl Datum for Launch {
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         let FOValue::Map { entries } = v else {
-            return Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+            return Err(DecodeFailure::new(DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::Map),
                 found: Found::of(v),
-            })));
+            }));
         };
         let rest = entries.iter().filter(|(k, _)| k != "grant").cloned();
         Ok(Self {
@@ -340,27 +293,14 @@ impl Datum for Name {
     }
 }
 
-impl Datum for Memory {
-    fn encode(self) -> FOValue {
-        match self {
-            Self::Amnemon => tag("amnemon", None),
-            Self::Mnemon => tag("mnemon", None),
-        }
-    }
+variant!(Memory {
+    Amnemon: "amnemon",
+    Mnemon: "mnemon",
+});
 
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let (label, payload) = tagged(v, &["amnemon", "mnemon"])?;
-        match label {
-            "amnemon" => bare(label, payload).map(|()| Self::Amnemon),
-            "mnemon" => bare(label, payload).map(|()| Self::Mnemon),
-            _ => Err(unknown(label, &["amnemon", "mnemon"])),
-        }
-    }
-}
-
-/// The one layer a child's stack gains. `` `restrict ``'s record is carried
-/// as data: the capability vocabulary is the engine's, and every form only
-/// ever narrows.
+/// The one layer a child's stack gains. `` `restrict ``'s grant is read here
+/// and frozen in the child, against its own anchor; every form only ever
+/// narrows.
 pub(crate) struct Grant(pub(crate) SpawnGrant);
 
 impl Datum for Grant {
@@ -368,7 +308,7 @@ impl Datum for Grant {
         match self.0 {
             SpawnGrant::Inherit => tag("inherit", None),
             SpawnGrant::Base(base) => tag(&base, None),
-            SpawnGrant::Restrict(record) => tag("restrict", Some(record)),
+            SpawnGrant::Restrict(grant) => tag("restrict", Some(grant.encode())),
         }
     }
 
@@ -380,21 +320,11 @@ impl Datum for Grant {
         let (label, payload) = tagged(v, &tags)?;
         match label {
             "inherit" => bare(label, payload).map(|()| Self(SpawnGrant::Inherit)),
-            "restrict" => {
-                let record = carried(label, payload)?;
-                if !matches!(record, FOValue::Map { .. }) {
-                    return Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
-                        expected: Expected::Shape(ValueShape::Map),
-                        found: Found::of(record),
-                    }))
-                    .payload(label));
-                }
-                Ok(Self(SpawnGrant::Restrict(record.clone())))
-            }
+            "restrict" => datum::payload(label, payload).map(|g| Self(SpawnGrant::Restrict(g))),
             base if crate::policy::spawn_bases().any(|b| b == base) => {
                 bare(label, payload).map(|()| Self(SpawnGrant::Base(base.into())))
             }
-            _ => Err(unknown(label, &tags)),
+            _ => Err(unknown_tag(label, &tags)),
         }
     }
 }
@@ -420,7 +350,7 @@ impl Datum for Selection {
         match label {
             "inherit" => bare(label, payload).map(|()| Self::Inherit),
             "role" => {
-                let name: String = datum(label, payload)?;
+                let name: String = datum::payload(label, payload)?;
                 if name.is_empty() {
                     return Err(DecodeFailure::new(DecodeCause::host(
                         &DecodeRefusal::EmptyProviderRole,
@@ -429,7 +359,7 @@ impl Datum for Selection {
                 }
                 Ok(Self::Role(name))
             }
-            _ => Err(unknown(label, TAGS)),
+            _ => Err(unknown_tag(label, TAGS)),
         }
     }
 }
@@ -450,25 +380,10 @@ pub(crate) struct Deposit {
     pub(crate) reply: FOValue,
 }
 
-impl Datum for Deposit {
-    fn encode(self) -> FOValue {
-        FOValue::Map {
-            entries: vec![
-                ("name".into(), self.name.encode()),
-                ("reply".into(), self.reply),
-            ]
-            .into(),
-        }
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["name", "reply"])?;
-        Ok(Self {
-            name: field(v, "name")?,
-            reply: field(v, "reply")?,
-        })
-    }
-}
+record!(Deposit {
+    name: "name",
+    reply: "reply",
+});
 
 /// What every tag but `` `list `` and `` `read `` answers: the world after the
 /// transition, at O(1) to read rather than O(fleet) to carry.
@@ -537,29 +452,16 @@ pub enum Spawner {
     Agent(String),
 }
 
-impl Datum for Spawner {
-    fn encode(self) -> FOValue {
-        match self {
-            Self::Human => tag("human", None),
-            Self::Agent(name) => tag("agent", Some(name.encode())),
-        }
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        const TAGS: &[&str] = &["human", "agent"];
-        let (label, payload) = tagged(v, TAGS)?;
-        match label {
-            "human" => bare(label, payload).map(|()| Self::Human),
-            "agent" => datum(label, payload).map(Self::Agent),
-            _ => Err(unknown(label, TAGS)),
-        }
-    }
-}
+variant!(Spawner {
+    Human: "human",
+    Agent(String): "agent",
+});
 
 /// What a listed agent is doing, as a roster row states it.  Derived at
 /// `listing` time from an agent's rest and deposit and from its own children;
 /// nothing stores it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
 pub enum RosterState {
     /// Working: not parked for a message.
     Busy,
@@ -571,35 +473,7 @@ pub enum RosterState {
     Waiting,
 }
 
-impl Datum for RosterState {
-    fn encode(self) -> FOValue {
-        let label = match self {
-            Self::Busy => "busy",
-            Self::WaitingOnAgents => "waiting-on-agents",
-            Self::Replied => "replied",
-            Self::Waiting => "waiting",
-        };
-        tag(label, None)
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        ral_core::data::datum::labelled(
-            v,
-            &[
-                Self::Busy,
-                Self::WaitingOnAgents,
-                Self::Replied,
-                Self::Waiting,
-            ],
-            |state| match state {
-                Self::Busy => "busy",
-                Self::WaitingOnAgents => "waiting-on-agents",
-                Self::Replied => "replied",
-                Self::Waiting => "waiting",
-            },
-        )
-    }
-}
+label!(RosterState);
 
 // ── `exarch-schedules` ───────────────────────────────────────────────────
 
@@ -628,8 +502,8 @@ impl Family for Schedules {
     fn decode(label: &str, payload: Option<&FOValue>) -> Option<Result<Self, DecodeFailure>> {
         Some(match label {
             "list" => bare(label, payload).map(|()| Self::List),
-            "add" => datum(label, payload).map(Self::Add),
-            "remove" => datum(label, payload).map(Self::Remove),
+            "add" => datum::payload(label, payload).map(Self::Add),
+            "remove" => datum::payload(label, payload).map(Self::Remove),
             _ => return None,
         })
     }
@@ -662,7 +536,7 @@ impl Datum for Asked {
         let (label, payload) = tagged(v, TAGS)?;
         match label {
             "cron" => {
-                let expr: String = datum(label, payload)?;
+                let expr: String = datum::payload(label, payload)?;
                 let schedule = CronSchedule::parse(&expr).map_err(|cause| {
                     DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Cron(cause)))
                         .payload(label)
@@ -670,13 +544,13 @@ impl Datum for Asked {
                 Ok(Self::Cron { schedule, expr })
             }
             "after" => {
-                let delay: String = datum(label, payload)?;
+                let delay: String = datum::payload(label, payload)?;
                 parse_duration(&delay).map(Self::After).map_err(|cause| {
                     DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Duration(cause)))
                         .payload(label)
                 })
             }
-            _ => Err(unknown(label, TAGS)),
+            _ => Err(unknown_tag(label, TAGS)),
         }
     }
 }
@@ -716,9 +590,9 @@ impl Family for Pins {
 
     fn decode(label: &str, payload: Option<&FOValue>) -> Option<Result<Self, DecodeFailure>> {
         Some(match label {
-            "set" => datum(label, payload).map(Self::Set),
-            "clear" => datum(label, payload).map(Self::Clear),
-            "read" => datum(label, payload).map(Self::Read),
+            "set" => datum::payload(label, payload).map(Self::Set),
+            "clear" => datum::payload(label, payload).map(Self::Clear),
+            "read" => datum::payload(label, payload).map(Self::Read),
             "list" => bare(label, payload).map(|()| Self::List),
             _ => return None,
         })
@@ -780,7 +654,7 @@ impl Family for Context {
     fn decode(label: &str, payload: Option<&FOValue>) -> Option<Result<Self, DecodeFailure>> {
         Some(match label {
             "survey" => bare(label, payload).map(|()| Self::Survey),
-            "evict" => datum(label, payload).map(Self::Evict),
+            "evict" => datum::payload(label, payload).map(Self::Evict),
             _ => return None,
         })
     }
@@ -947,8 +821,8 @@ impl Family for Transcript {
     fn decode(label: &str, payload: Option<&FOValue>) -> Option<Result<Self, DecodeFailure>> {
         Some(match label {
             "index" => bare(label, payload).map(|()| Self::Index),
-            "read" => datum(label, payload).map(Self::Read),
-            "grep" => datum(label, payload).map(Self::Grep),
+            "read" => datum::payload(label, payload).map(Self::Read),
+            "grep" => datum::payload(label, payload).map(Self::Grep),
             _ => return None,
         })
     }
@@ -1093,8 +967,8 @@ impl Datum for Location {
         match label {
             "resident" => bare(label, payload).map(|()| Self::Resident),
             "withdrawn" => bare(label, payload).map(|()| Self::Withdrawn),
-            "evicted" => datum(label, payload).map(Self::Evicted),
-            _ => Err(unknown(label, TAGS)),
+            "evicted" => datum::payload(label, payload).map(Self::Evicted),
+            _ => Err(unknown_tag(label, TAGS)),
         }
     }
 }
@@ -1199,10 +1073,10 @@ impl Datum for Bare {
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         let (label, payload) = untag(v).ok_or_else(|| {
-            DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+            DecodeFailure::new(DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::Variant),
                 found: Found::of(v),
-            }))
+            })
         })?;
         bare(label, payload).map(|()| Self(label.into()))
     }
@@ -1247,7 +1121,7 @@ impl Datum for TranscriptPart {
         const TAGS: &[&str] = &["text", "program", "result", "reasoning", "binary", "custom"];
         let (label, payload) = tagged(v, TAGS)?;
         if !TAGS.contains(&label) {
-            return Err(unknown(label, TAGS));
+            return Err(unknown_tag(label, TAGS));
         }
         let r = carried(label, payload)?;
         (|| match label {
@@ -1283,7 +1157,7 @@ impl Datum for TranscriptPart {
                     model: field(r, "model")?,
                 })
             }
-            _ => Err(unknown(label, TAGS)),
+            _ => Err(unknown_tag(label, TAGS)),
         })()
         .map_err(|why: DecodeFailure| why.payload(label))
     }
@@ -1335,8 +1209,7 @@ mod tests {
                 ral_core::test_helper::process_cwd(),
             )
             .expect("a test host resolves its baseline")
-            .marshal(&SpawnGrant::Inherit)
-            .expect("a test parent marshals");
+            .marshal(&SpawnGrant::Inherit);
         let start = |spec, parent| Request::Agents(Agents::Start(Start { spec, parent }));
         round_trips([
             Request::Agents(Agents::List),
@@ -1608,16 +1481,18 @@ mod tests {
         }
     }
 
-    /// The record is carried, not decoded: the capability vocabulary is the
-    /// engine's.
     #[test]
-    fn a_grant_carries_a_restrict_record_verbatim() {
+    fn a_grant_reads_a_restrict_record() {
         let grant = Grant::decode(&tag("restrict", Some(restriction())))
             .unwrap_or_else(|e| panic!("must admit `restrict: {e}"));
         let SpawnGrant::Restrict(record) = grant.0 else {
-            panic!("`restrict must carry its record through as first-order data");
+            panic!("`restrict must read as a restriction");
         };
-        assert_eq!(record, restriction(), "the record must cross unchanged");
+        assert_eq!(
+            record.encode(),
+            restriction(),
+            "the record must cross unchanged"
+        );
     }
 
     #[test]
@@ -1632,10 +1507,14 @@ mod tests {
         };
         assert_eq!(
             why,
-            DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
-                expected: Expected::Shape(ValueShape::Map),
+            DecodeFailure::new(DecodeCause::Shape {
+                expected: Expected::Record(
+                    ["exec", "fs", "net", "gpu", "editor", "shell"]
+                        .map(Into::into)
+                        .into()
+                ),
                 found: Found::of(&"everything".to_string().encode()),
-            }))
+            })
             .payload("restrict")
         );
     }
@@ -1820,10 +1699,10 @@ mod tests {
         };
         assert_eq!(
             why,
-            DecodeFailure::new(DecodeCause::UnexpectedPayload(UnexpectedPayload {
+            DecodeFailure::new(DecodeCause::UnexpectedPayload {
                 tag: "list".into(),
                 found: Found::Int(1),
-            }))
+            })
         );
     }
 

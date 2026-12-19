@@ -1,19 +1,15 @@
-//! Decode grants and freeze them against the shell's own anchor.
+//! Read grants and freeze them against the shell's own anchor.
 
 mod decode;
 mod spawn;
 
 pub(crate) use decode::decode_capability_map;
-#[cfg(test)]
-pub(crate) use decode::parse;
-pub use decode::{decode_fragment, decode_grant};
-pub(crate) use spawn::RawSpawnGrant;
+pub use decode::{read_grant, read_profile};
 pub use spawn::{GrantNarrower, SpawnGrant};
 
 use crate::authority::grant::freeze::FreezeCtx;
-use crate::authority::grant::value::Axes;
-use crate::authority::policy::GrantLayer;
-use crate::data::FOValue;
+use crate::authority::grant::value::Grant;
+use crate::authority::policy::Resolved;
 use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::shell::runtime::Shell;
@@ -28,29 +24,29 @@ impl Shell {
         FreezeCtx::at(env, self.context.cwd().clone()).with_scratch(self.scratch())
     }
 
-    /// `axes`, written on this shell's host, resolved against its own anchor.
+    /// `grant`, written on this shell's host, resolved against its own anchor.
     ///
     /// # Errors
-    /// As [`Axes::freeze`].
-    pub fn freeze_grant(&self, axes: &Axes, err_prefix: &str) -> Result<GrantLayer, Error> {
-        axes.freeze(err_prefix, &self.freeze_ctx())
+    /// As [`Grant::freeze`].
+    pub fn freeze_grant(&self, grant: &Grant, err_prefix: &str) -> Result<Grant<Resolved>, Error> {
+        grant.freeze(err_prefix, &self.freeze_ctx())
     }
 
-    /// `record`, a grant value that crossed as data, decoded against an
-    /// effective environment overlay without installing it. `env` replaces
-    /// the shell's overlay snapshot; host fallback is unchanged. The cwd and
-    /// scratch remain this shell's, as in [`Self::freeze_grant`]. A root
-    /// recipe can thus resolve its ceiling before seeding its bindings.
+    /// `grant`, a grant that crossed as data, resolved against an effective
+    /// environment overlay without installing it. `env` replaces the shell's
+    /// overlay snapshot; host fallback is unchanged. The cwd and scratch
+    /// remain this shell's, as in [`Self::freeze_grant`]. A root recipe can
+    /// thus resolve its ceiling before seeding its bindings.
     ///
     /// # Errors
-    /// As [`decode_grant`].
-    pub fn decode_grant_with_env(
+    /// As [`Grant::freeze`].
+    pub fn freeze_grant_with_env(
         &self,
-        record: &FOValue,
+        grant: &Grant,
         err_prefix: &str,
         env: EnvVars,
-    ) -> Result<GrantLayer, Error> {
-        decode_grant(record, err_prefix, &self.freeze_ctx_with_env(env))
+    ) -> Result<Grant<Resolved>, Error> {
+        grant.freeze(err_prefix, &self.freeze_ctx_with_env(env))
     }
 }
 

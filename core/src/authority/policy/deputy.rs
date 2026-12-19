@@ -51,12 +51,12 @@ pub fn deputy_prefixes(stack: &GrantStack, baseline: &Baseline) -> Vec<FrozenPat
 /// that holds everywhere are everywhere, a directory is its position, and
 /// an excluded directory carries its holds.
 fn runnable(exec: &ExecRules) -> FsRules {
-    let allows = exec.allows().filter_map(|allow| match allow {
+    let allows = exec.0.allows().filter_map(|allow| match allow {
         ExecAllow::Any => Some(GrantPath::everywhere()),
         ExecAllow::Dir(dir) => Some(dir.clone()),
         ExecAllow::File { .. } | ExecAllow::Tool(_) => None,
     });
-    let denies = exec.denies().filter_map(|deny| match deny {
+    let denies = exec.0.denies().filter_map(|deny| match deny {
         ExecDeny::Dir(dir) => Some(FsDeny(dir.clone())),
         ExecDeny::File(_) | ExecDeny::Name(_) => None,
     });
@@ -67,9 +67,9 @@ fn runnable(exec: &ExecRules) -> FsRules {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::deputy_prefixes;
-    use crate::authority::policy::{
-        Baseline, Capabilities, ExecGrant, ExecKey, FsPolicy, GrantLayer, GrantStack,
-    };
+    use crate::authority::grant::freeze::Place;
+    use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+    use crate::authority::policy::{Baseline, GrantStack, Resolved};
     use crate::path::{FrozenPath, shown, utf8};
     use crate::test_helper::{Tree, layer, stack};
 
@@ -88,12 +88,12 @@ mod tests {
         }
 
         /// The spelling of `/`-rooted `p`; `/` itself is the universal prefix.
-        fn lit(&self, p: &str) -> FrozenPath {
-            if p == "/" {
+        fn lit(&self, p: &str) -> Place {
+            Place::from(&if p == "/" {
                 FrozenPath::root()
             } else {
                 FrozenPath::from_surface(&self.tree.at(p))
-            }
+            })
         }
 
         /// The surfaces a finding of `paths` reports, as shown.
@@ -101,38 +101,37 @@ mod tests {
             paths.iter().map(|p| shown(self.tree.at(p))).collect()
         }
 
-        fn exec_dirs(&self, allow: &[&str], deny: &[&str]) -> ExecGrant {
-            let keys = |dirs: &[&str]| {
-                dirs.iter()
-                    .map(|d| ExecKey::Dir(self.lit(d)))
-                    .collect::<Vec<_>>()
-            };
-            ExecGrant::of(keys(allow), keys(deny))
+        fn exec_dirs(&self, allow: &[&str], deny: &[&str]) -> ExecTable {
+            let keys = |dirs: &[&str]| dirs.iter().map(|d| Target::Dir(self.lit(d))).collect();
+            ExecTable {
+                allow: keys(allow),
+                deny: keys(deny),
+            }
         }
 
-        fn fs(&self, write: &[&str], deny: &[&str]) -> FsPolicy {
-            FsPolicy {
-                write_prefixes: write.iter().map(|p| self.lit(p)).collect(),
-                deny_paths: deny.iter().map(|p| self.lit(p)).collect(),
-                ..FsPolicy::default()
+        fn fs(&self, write: &[&str], deny: &[&str]) -> FsTable {
+            FsTable {
+                write: write.iter().map(|p| self.lit(p)).collect(),
+                deny: deny.iter().map(|p| self.lit(p)).collect(),
+                ..FsTable::default()
             }
         }
     }
 
-    fn of(exec: ExecGrant, fs: FsPolicy) -> GrantLayer {
-        layer(Capabilities {
+    fn of(exec: ExecTable, fs: FsTable) -> Grant<Resolved> {
+        layer(Grant {
             exec: Some(exec),
             fs: Some(fs),
-            ..Capabilities::default()
+            ..Grant::default()
         })
     }
 
-    fn found(exec: ExecGrant, fs: FsPolicy) -> Vec<String> {
+    fn found(exec: ExecTable, fs: FsTable) -> Vec<String> {
         report(&stack([of(exec, fs)]))
     }
 
     /// As [`found`], the exec beside every program, less `deny`.
-    fn found_under_every(disk: &Disk, deny: &[&str], fs: FsPolicy) -> Vec<String> {
+    fn found_under_every(disk: &Disk, deny: &[&str], fs: FsTable) -> Vec<String> {
         report(&stack([of(disk.exec_dirs(&[], deny), fs).with_every()]))
     }
 
@@ -153,26 +152,30 @@ mod tests {
         std::os::unix::fs::symlink(root.join("bin/sub"), root.join("data")).unwrap();
         #[cfg(windows)]
         std::os::windows::fs::symlink_dir(root.join("bin/sub"), root.join("data")).unwrap();
-        let spelled = |name: &str| FrozenPath::from_surface(utf8(&root.join(name)).unwrap());
+        let spelled =
+            |name: &str| Place::from(&FrozenPath::from_surface(utf8(&root.join(name)).unwrap()));
         let data = spelled("data");
-        let stack = stack([layer(Capabilities {
-            exec: Some(ExecGrant::of([ExecKey::Dir(spelled("bin"))], [])),
-            fs: Some(FsPolicy {
-                write_prefixes: vec![data.clone()],
-                ..FsPolicy::default()
+        let stack = stack([layer(Grant {
+            exec: Some(ExecTable {
+                allow: vec![Target::Dir(spelled("bin"))],
+                ..ExecTable::default()
             }),
-            ..Capabilities::default()
+            fs: Some(FsTable {
+                write: vec![data.clone()],
+                ..FsTable::default()
+            }),
+            ..Grant::default()
         })]);
-        assert_eq!(report(&stack), [data.shown()]);
+        assert_eq!(report(&stack), [data.payload]);
     }
 
     #[test]
     fn fs_none_is_invisible_even_with_an_exec_dir() {
         let disk = Disk::new();
-        let stack = stack([layer(Capabilities {
+        let stack = stack([layer(Grant {
             exec: Some(disk.exec_dirs(&["/x/bin"], &[])),
             fs: None,
-            ..Capabilities::default()
+            ..Grant::default()
         })]);
         assert!(
             report(&stack).is_empty(),
@@ -183,13 +186,13 @@ mod tests {
     #[test]
     fn two_innocent_layers_fold_into_a_finding() {
         let disk = Disk::new();
-        let layer_a = layer(Capabilities {
+        let layer_a = layer(Grant {
             exec: Some(disk.exec_dirs(&["/x/bin"], &[])),
-            ..Capabilities::default()
+            ..Grant::default()
         });
-        let layer_b = layer(Capabilities {
+        let layer_b = layer(Grant {
             fs: Some(disk.fs(&["/x/bin"], &[])),
-            ..Capabilities::default()
+            ..Grant::default()
         });
         assert!(
             report(&stack([layer_a.clone()])).is_empty()
@@ -250,11 +253,11 @@ mod tests {
     fn an_every_layer_does_not_erase_the_findings_of_another() {
         let disk = Disk::new();
         let stack = stack([
-            GrantLayer::root().with_every(),
-            layer(Capabilities {
+            Grant::<Resolved>::root().with_every(),
+            layer(Grant {
                 exec: Some(disk.exec_dirs(&["/work"], &[])),
                 fs: Some(disk.fs(&["/work/a"], &[])),
-                ..Capabilities::default()
+                ..Grant::default()
             }),
         ]);
         assert_eq!(report(&stack), disk.named(&["/work/a"]));
@@ -282,15 +285,16 @@ mod tests {
         let root = disk.tree.root();
         std::fs::create_dir_all(root.join("work/bin")).unwrap();
         std::fs::write(root.join("work/bin/tool"), "").unwrap();
-        let dir = || ExecKey::Dir(disk.lit("/work/bin"));
-        let file = || ExecKey::Path(disk.lit("/work/bin/tool"));
-        let name = || ExecKey::Name("tool".into());
+        let dir = || Target::Dir(disk.lit("/work/bin"));
+        let file = || Target::File(disk.lit("/work/bin/tool"));
+        let name = || Target::Name("tool".into());
+        let table = |allow, deny| ExecTable { allow, deny };
         let (none, finding) = (Vec::new(), disk.named(&["/work/bin"]));
         for (exec, want) in [
-            (ExecGrant::of([file()], []), &none),
-            (ExecGrant::of([name()], []), &none),
-            (ExecGrant::of([dir()], []), &finding),
-            (ExecGrant::of([dir()], [file(), name()]), &finding),
+            (table(vec![file()], vec![]), &none),
+            (table(vec![name()], vec![]), &none),
+            (table(vec![dir()], vec![]), &finding),
+            (table(vec![dir()], vec![file(), name()]), &finding),
         ] {
             assert_eq!(&found(exec, disk.fs(&["/work"], &[])), want);
         }

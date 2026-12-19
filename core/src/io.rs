@@ -136,7 +136,10 @@ mod failure_tests {
 
     #[test]
     fn custom_path_causes_are_extracted_before_the_permission_kind() {
-        let error = crate::path::directory_refusal_for_test();
+        let error = io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            PathIoLeaf::DirectoryNotWritable,
+        );
         assert_eq!(
             failure(&error),
             IoCause::new(IoLeaf::Path(PathIoLeaf::DirectoryNotWritable))

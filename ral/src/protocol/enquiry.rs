@@ -9,18 +9,10 @@
 
 use ral_core::authority::policy::{EditorVerb, Flag};
 use ral_core::data::FOValue;
-use ral_core::data::datum::{Datum, tag, untag};
-use ral_core::fact::{
-    DecodeCause, DecodeFailure, Expected, Found, ShapeFailure, UnexpectedPayload, UnknownTag,
-};
-use ral_core::record;
+use ral_core::{record, variant};
 
 use super::manifest::Manifest;
 use super::rc::Keymap;
-
-const EDITOR: &str = "repl-editor";
-const PLUGIN: &str = "repl-plugin";
-const CLIPBOARD: &str = "repl-clipboard";
 
 /// One request to the host's editor context.
 #[derive(Debug, Clone, PartialEq)]
@@ -132,140 +124,31 @@ impl From<ClipboardReq> for Enquiry {
     }
 }
 
-impl Datum for EditorOp {
-    fn encode(self) -> FOValue {
-        match self {
-            Self::Get => tag("get", None),
-            Self::Set { text, cursor } => tag(
-                "set",
-                Some(FOValue::Map {
-                    entries: vec![
-                        ("text".into(), text.encode()),
-                        ("cursor".into(), cursor.encode()),
-                    ]
-                    .into(),
-                }),
-            ),
-            Self::SetLbuffer(s) => tag("set-lbuffer", Some(s.encode())),
-            Self::Insert(s) => tag("insert", Some(s.encode())),
-            Self::Push => tag("push", None),
-            Self::Accept => tag("accept", None),
-            Self::Ghost(s) => tag("ghost", Some(s.encode())),
-            Self::Highlight(spans) => tag("highlight", Some(spans.encode())),
-            Self::History => tag("history", None),
-            Self::StateGet => tag("state-get", None),
-            Self::StateSet(value) => tag("state-set", Some(value)),
-            Self::Parse => tag("parse", None),
-        }
-    }
+variant!(EditorOp {
+    Get: "get",
+    Set { text: "text", cursor: "cursor" }: "set",
+    SetLbuffer(String): "set-lbuffer",
+    Insert(String): "insert",
+    Push: "push",
+    Accept: "accept",
+    Ghost(String): "ghost",
+    Highlight(Vec<HighlightReq>): "highlight",
+    History: "history",
+    StateGet: "state-get",
+    StateSet(FOValue): "state-set",
+    Parse: "parse",
+});
 
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        use ral_core::data::datum::{exact_keys, field};
-        const TAGS: &[&str] = &[
-            "get",
-            "set",
-            "set-lbuffer",
-            "insert",
-            "push",
-            "accept",
-            "ghost",
-            "highlight",
-            "history",
-            "state-get",
-            "state-set",
-            "parse",
-        ];
-        let (label, payload) = tagged(v, TAGS)?;
-        match label {
-            "get" => bare(label, payload).map(|()| Self::Get),
-            "set" => {
-                let p = carried(label, payload)?;
-                (|| {
-                    exact_keys(p, &["text", "cursor"])?;
-                    Ok(Self::Set {
-                        text: field(p, "text")?,
-                        cursor: field(p, "cursor")?,
-                    })
-                })()
-                .map_err(|why: DecodeFailure| why.payload(label))
-            }
-            "set-lbuffer" => datum(label, payload).map(Self::SetLbuffer),
-            "insert" => datum(label, payload).map(Self::Insert),
-            "push" => bare(label, payload).map(|()| Self::Push),
-            "accept" => bare(label, payload).map(|()| Self::Accept),
-            "ghost" => datum(label, payload).map(Self::Ghost),
-            "highlight" => datum(label, payload).map(Self::Highlight),
-            "history" => bare(label, payload).map(|()| Self::History),
-            "state-get" => bare(label, payload).map(|()| Self::StateGet),
-            "state-set" => Ok(Self::StateSet(payload.cloned().unwrap_or(FOValue::Unit))),
-            "parse" => bare(label, payload).map(|()| Self::Parse),
-            _ => Err(unknown(label, TAGS)),
-        }
-    }
-}
-
-impl Datum for Enquiry {
-    fn encode(self) -> FOValue {
-        match self {
-            Self::Editor(op) => tag(EDITOR, Some(op.encode())),
-            Self::Plugin(manifest) => tag(PLUGIN, Some(manifest.encode())),
-            Self::Clipboard(req) => tag(CLIPBOARD, Some(req.encode())),
-        }
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        const TAGS: &[&str] = &[EDITOR, PLUGIN, CLIPBOARD];
-        let (label, payload) = tagged(v, TAGS)?;
-        match label {
-            EDITOR => datum(label, payload).map(Self::Editor),
-            PLUGIN => datum(label, payload).map(Self::Plugin),
-            CLIPBOARD => datum(label, payload).map(Self::Clipboard),
-            _ => Err(unknown(label, TAGS)),
-        }
-    }
-}
-
-fn tagged<'a>(
-    v: &'a FOValue,
-    tags: &[&str],
-) -> Result<(&'a str, Option<&'a FOValue>), DecodeFailure> {
-    untag(v).ok_or_else(|| {
-        DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
-            expected: Expected::Tags(tags.iter().map(|tag| (*tag).into()).collect()),
-            found: Found::of(v),
-        }))
-    })
-}
-
-fn unknown(tag: &str, tags: &[&str]) -> DecodeFailure {
-    DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
-        tag: tag.into(),
-        offered: tags.iter().map(|tag| (*tag).into()).collect(),
-    }))
-}
-
-fn bare(tag: &str, payload: Option<&FOValue>) -> Result<(), DecodeFailure> {
-    payload.map_or(Ok(()), |p| {
-        Err(DecodeFailure::new(DecodeCause::UnexpectedPayload(
-            UnexpectedPayload {
-                tag: tag.into(),
-                found: Found::of(p),
-            },
-        )))
-    })
-}
-
-fn carried<'a>(tag: &str, payload: Option<&'a FOValue>) -> Result<&'a FOValue, DecodeFailure> {
-    payload.ok_or_else(|| DecodeFailure::new(DecodeCause::MissingPayload(tag.into())))
-}
-
-fn datum<T: Datum>(tag: &str, payload: Option<&FOValue>) -> Result<T, DecodeFailure> {
-    T::decode(carried(tag, payload)?).map_err(|why| why.payload(tag))
-}
+variant!(Enquiry {
+    Editor(EditorOp): "repl-editor",
+    Plugin(Manifest): "repl-plugin",
+    Clipboard(ClipboardReq): "repl-clipboard",
+});
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ral_core::data::datum::{Datum, tag};
 
     /// Every request survives its own round trip.
     #[test]
@@ -310,7 +193,7 @@ mod tests {
         };
         assert_eq!(
             Enquiry::Plugin(manifest.clone()).encode(),
-            tag(PLUGIN, Some(manifest.encode()))
+            tag("repl-plugin", Some(manifest.encode()))
         );
     }
 

@@ -27,14 +27,14 @@ mod ignore;
 
 pub(crate) use glob::Glob;
 
-use self::ignore::{Files, Layer, Rules};
+use self::ignore::{Layer, Rules};
 use crate::authority::policy::{ReadRegion, Ungoverned};
 use crate::path::lex::spelled_names;
 use crate::path::sigil::literal_relative;
 use crate::path::site::Silent;
 use crate::path::{
     Dir, EntryName, Kind, LeafMode, LexicalPath, Listing, Located, NotUtf8, ObjectId, Reading,
-    Stat, Unjudged, git, to_text, utf8, walk, walk_dir,
+    Seen, Stat, Unjudged, git, to_text, utf8, walk, walk_dir,
 };
 use crate::process::{Cancellation, DurableRoot, Scope};
 use crate::site::site;
@@ -360,10 +360,7 @@ struct Frame<S> {
 }
 
 /// An entry the region admitted, as its listing stated it.
-struct Item {
-    name: EntryName,
-    seen: io::Result<(Stat, ObjectId)>,
-}
+type Item = (EntryName, io::Result<Seen>);
 
 /// Which of the files the walk reads a directory lists.
 #[derive(Default)]
@@ -490,16 +487,15 @@ impl<F: Filter> Entries<F> {
     /// not yield it, or an ignore rule skips it.  One the walk could not read
     /// is yielded whatever the filter would yield, so that no reader is
     /// unaware of what it could not read.
-    fn step(&mut self, item: Item) -> Result<Option<WalkEntry>, Cancellation> {
-        let Item { name, seen } = item;
+    fn step(&mut self, (name, seen): Item) -> Result<Option<WalkEntry>, Cancellation> {
         let top = self.stack.last().expect("an entry belongs to a directory");
-        let stat = seen.as_ref().ok().map(|(stat, _)| stat);
+        let stat = seen.as_ref().ok().map(|seen| &seen.stat);
         let Some(state) = self.walk.filter.step(&top.state, &name, stat) else {
             return Ok(None);
         };
         let (shown, hidden) = (top.shown.join(&name), hidden(&name, stat));
         let names = [&top.names[..], std::slice::from_ref(&name)].concat();
-        let (stat, id) = match seen {
+        let seen = match seen {
             Ok(seen) => seen,
             Err(e) => {
                 let kept = !self.skips(&name, false, hidden);
@@ -511,17 +507,17 @@ impl<F: Filter> Entries<F> {
             }
         };
         let linked =
-            (self.walk.follow_links && stat.kind == Kind::Symlink).then(|| self.follow(&name));
-        let is_dir = stat.kind == Kind::Dir || matches!(linked, Some(Ok(_)));
+            (self.walk.follow_links && seen.stat.kind == Kind::Symlink).then(|| self.follow(&name));
+        let is_dir = seen.stat.kind == Kind::Dir || matches!(linked, Some(Ok(_)));
         if self.skips(&name, is_dir, hidden) {
             return Ok(None);
         }
         let yields = self.walk.filter.yields(&state, is_dir);
         let found = match (is_dir, linked) {
-            (false, Some(Err(e))) if !names_no_directory(&e) => refused(stat, e),
-            (false, _) => Found::Seen(stat),
-            (true, _) if !self.enters(&state, names.len()) => pruned(stat),
-            (true, linked) => self.descend(&name, (stat, id), linked, (&shown, &names), state)?,
+            (false, Some(Err(e))) if !names_no_directory(&e) => refused(seen.stat, e),
+            (false, _) => Found::Seen(seen.stat),
+            (true, _) if !self.enters(&state, names.len()) => pruned(seen.stat),
+            (true, linked) => self.descend(&name, seen, linked, (&shown, &names), state)?,
         };
         Ok((yields || found.unread().is_some()).then_some(WalkEntry {
             shown,
@@ -546,7 +542,7 @@ impl<F: Filter> Entries<F> {
     fn descend(
         &mut self,
         name: &EntryName,
-        (mut stat, id): (Stat, ObjectId),
+        Seen { mut stat, id }: Seen,
         linked: Option<io::Result<Dir>>,
         (shown, names): (&LexicalPath, &[EntryName]),
         state: F::State,
@@ -652,14 +648,7 @@ impl<F: Filter> Entries<F> {
                 _ => {}
             }
             if self.region.admits(&entry) {
-                let seen = match entry.seen() {
-                    Ok(seen) => Ok((seen.stat.clone(), seen.id)),
-                    Err(e) => Err(io::Error::new(e.kind(), crate::io::failure(e))),
-                };
-                items.push(Item {
-                    name: entry.name().clone(),
-                    seen,
-                });
+                items.push(entry.into_parts());
             }
         }
         Ok((items, marks))
@@ -709,12 +698,13 @@ impl<F: Filter> Entries<F> {
             let file = git::info_exclude(at.as_path(), *is_dir, |p| self.read_text(p))?;
             self.read_named(&file).ok().map(ignore::text)
         });
-        let files = Files {
-            ignore: ignore.as_deref(),
-            gitignore: gitignore.as_deref(),
-            exclude: exclude.as_deref(),
-        };
-        Layer::new(depth, dot_git.is_some(), &files)
+        Layer::new(
+            depth,
+            dot_git.is_some(),
+            ignore.as_deref(),
+            gitignore.as_deref(),
+            exclude.as_deref(),
+        )
     }
 
     /// The rules of every directory above the root, and the names that lead

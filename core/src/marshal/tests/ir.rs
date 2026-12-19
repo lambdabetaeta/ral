@@ -76,9 +76,7 @@ fn definition() -> Spanned<Phrase> {
 }
 
 fn envelope(body: &Comp) -> Json {
-    let parent = crate::test_helper::core_shell()
-        .marshal(&SpawnGrant::Inherit)
-        .unwrap();
+    let parent = crate::test_helper::core_shell().marshal(&SpawnGrant::Inherit);
     let mut document: Json = serde_json::from_slice(&parent.0).unwrap();
     document["rows"] = json!([{"Env": [["ir", {
         "value": {"tags": [], "foot": {"Thunk": {"comp": body, "env": null}}},
@@ -846,7 +844,7 @@ fn round_trip(body: Arc<Comp>) -> Arc<Comp> {
     .unwrap();
     let mut shell = crate::test_helper::core_shell();
     shell.set_var("ir".into(), Value::thunk(body, &env), closed());
-    let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
+    let parent = shell.marshal(&SpawnGrant::Inherit);
     let (image, grant) = marshal::read(&shell.session.runtime, &parent).unwrap();
     assert!(matches!(grant, SpawnGrant::Inherit));
     let binding = image.env.binding("ir").unwrap();
@@ -983,7 +981,7 @@ fn recursive_ir_admission_grows_its_json_stack_at_bounded_depth() {
                 Value::thunk(body, &Env::EMPTY),
                 Binders::close(|_| Ty::thunk(CompTy::pure(Ty::unit()))),
             );
-            let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
+            let parent = shell.marshal(&SpawnGrant::Inherit);
             // Leave room for bounded raw-IR drop, independently of admission's guard.
             let (image, _) = stacker::grow(2 * 1024 * 1024, || {
                 marshal::read(&shell.session.runtime, &parent).unwrap()

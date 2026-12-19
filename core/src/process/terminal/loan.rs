@@ -50,32 +50,10 @@ impl PreparedTerminalLoan {
     }
 
     fn into_lent(self) -> TerminalHold {
-        TerminalHold(Hold::Lent(TerminalLoan {
+        TerminalHold(Hold::Lent {
             attribution: KeyAttribution::new(self.home),
-            _saved: self.saved,
-        }))
-    }
-}
-
-/// An established loan: restoration on drop and attribution of reported keys.
-struct TerminalLoan {
-    attribution: KeyAttribution,
-    _saved: sys::Saved,
-}
-
-impl TerminalLoan {
-    fn hear(&mut self, signal: Signal) {
-        self.attribution.hear(signal);
-    }
-
-    fn pressed(&self) -> Option<CancelCause> {
-        self.attribution.pressed()
-    }
-
-    fn reclaim(mut self, last: Option<Signal>) {
-        if let Some(signal) = last {
-            self.hear(signal);
-        }
+            saved: self.saved,
+        })
     }
 }
 
@@ -90,14 +68,19 @@ enum Hold {
     /// Modes restored on drop, nothing handed over, no key heard back.
     #[cfg(target_os = "linux")]
     Guarded(sys::Saved),
-    Lent(TerminalLoan),
+    /// Reported keys are attributed; modes are restored on drop, after the
+    /// last key is heard.
+    Lent {
+        attribution: KeyAttribution,
+        saved: sys::Saved,
+    },
 }
 
 impl TerminalHold {
     #[cfg(unix)]
     pub(crate) fn hear(&mut self, signal: Signal) {
         match &mut self.0 {
-            Hold::Lent(loan) => loan.hear(signal),
+            Hold::Lent { attribution, .. } => attribution.hear(signal),
             Hold::Unheld => {}
             #[cfg(target_os = "linux")]
             Hold::Guarded(_) => {}
@@ -106,7 +89,7 @@ impl TerminalHold {
 
     pub(crate) fn pressed(&self) -> Option<CancelCause> {
         match &self.0 {
-            Hold::Lent(loan) => loan.pressed(),
+            Hold::Lent { attribution, .. } => attribution.pressed(),
             Hold::Unheld => None,
             #[cfg(target_os = "linux")]
             Hold::Guarded(_) => None,
@@ -115,7 +98,15 @@ impl TerminalHold {
 
     pub(crate) fn reclaim(self, last: Option<Signal>) {
         match self.0 {
-            Hold::Lent(loan) => loan.reclaim(last),
+            Hold::Lent {
+                mut attribution,
+                saved,
+            } => {
+                if let Some(signal) = last {
+                    attribution.hear(signal);
+                }
+                drop(saved);
+            }
             Hold::Unheld => {}
             #[cfg(target_os = "linux")]
             Hold::Guarded(saved) => drop(saved),

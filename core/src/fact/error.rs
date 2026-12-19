@@ -34,11 +34,10 @@ pub use protocol::{
     ProtocolData, ProtocolFailure, ProtocolPeer,
 };
 pub use shared::{
-    Count, CountRule, DataStep, DurationFact, Expected, Found, JsonSyntaxFailure, Number,
-    NumberFault, OpaqueKind, RegexCause, RegexFailure, ShapeFailure, UnexpectedPayload,
-    UnknownField, UnknownTag, Utf8Failure, ValueShape,
+    Count, CountRule, DataStep, Expected, Found, JsonSyntaxFailure, Located, Number, NumberFault,
+    RegexCause, RegexFailure, Utf8Failure, ValueShape,
 };
-pub use state::{AmbientSetting, StateFailure};
+pub use state::{AmbientSetting, HookName, StateFailure};
 
 /// Failure types named inside `ral-core` only; kept apart from `error`'s
 /// `pub` exports so `fact.rs` can re-export both globs without overlap.
@@ -86,13 +85,13 @@ pub(crate) mod internal {
         WarrantFailure, WarrantField,
     };
     pub(crate) use super::protocol::{
-        FrameEncodeFailure, FrameFailure, FrameKind, FramePart, ProtocolOperation, ProtocolPhase,
+        FrameFailure, FrameKind, FramePart, FrameTooLarge, ProtocolOperation, ProtocolPhase,
     };
     pub(crate) use super::shared::{
-        DataHead, DataKind, EntryNameFailure, IntOrFloat, JsonCategory, NumberOrText, ReservedVar,
+        DataHead, EntryNameFailure, IntOrFloat, JsonCategory, NumberOrText, ReservedVar,
         TextPreview,
     };
-    pub(crate) use super::state::{DepthKind, HookRef, HookRegistrationFailure, HookSignature};
+    pub(crate) use super::state::{DepthKind, HookRegistrationFailure, HookSignature};
 }
 
 use super::FailureCode as _;
@@ -509,11 +508,10 @@ mod tests {
                 subject: IoSubject::Path("\"f\"".into()),
                 cause: IoCause::new(IoLeaf::Torn),
             })),
-            Reason::Invalid(Box::new(InvalidFailure {
-                operation: "test".into(),
-                path: vec![DataStep::Index(Count::from_u64(u64::MAX))],
-                cause: InvalidCause::Empty,
-            })),
+            Reason::Invalid(Box::new(
+                InvalidFailure::new("test".into(), InvalidCause::Empty)
+                    .index(Count::from_u64(u64::MAX)),
+            )),
             Reason::Evaluation(Box::new(EvalFailure::MissingBinding("STATUS".into()))),
             Reason::State(Box::new(StateFailure::CaptureLimit(Count::from_u64(
                 u64::MAX,
@@ -563,7 +561,7 @@ mod tests {
                     col: 2,
                 },
             );
-            let bytes = crate::data::json::to_datum_vec(&record);
+            let bytes = crate::data::json::to_datum_vec(record.clone());
             let decoded = crate::data::json::from_datum_slice::<ErrorFact>(&bytes).unwrap();
             assert_eq!(decoded, record);
             let projected = record.record();
@@ -582,7 +580,7 @@ mod tests {
         let value = crate::data::datum::tag("process", Some("not a record".to_owned().encode()));
         let failure = Reason::decode(&value).unwrap_err();
         assert_eq!(failure.path, [DataStep::Payload("process".into())]);
-        assert!(matches!(*failure.cause, DecodeCause::Shape(_)));
+        assert!(matches!(*failure.cause, DecodeCause::Shape { .. }));
     }
 
     #[test]
@@ -604,7 +602,7 @@ mod tests {
         ] {
             let fact = ErrorFact::new(Reason::raised("boom"), "ask".into(), site.clone())
                 .with_witness(witness);
-            let bytes = crate::data::json::to_datum_vec(&fact);
+            let bytes = crate::data::json::to_datum_vec(fact.clone());
             let decoded = crate::data::json::from_datum_slice::<ErrorFact>(&bytes).unwrap();
             assert_eq!(decoded, fact);
             assert_eq!(fact.describe(), expected);

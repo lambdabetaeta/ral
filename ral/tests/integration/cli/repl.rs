@@ -89,7 +89,8 @@ fn rc_env_reserved_name_refuses_the_rc() {
     let out = repl(&["-i"], &env, "echo alive\n");
     assert!(
         out.stderr.lines().any(|line| line.contains(&rc)
-            && line.contains(r#"field "env": field "PWD": environment variable PWD is reserved"#)),
+            && line
+                .contains(r#"field "env": field "PWD": environment variable "PWD" is reserved"#)),
         "{out:?}"
     );
     assert!(out.stdout.contains("alive"), "{out:?}");

@@ -5,7 +5,7 @@
 
 use crate::authority::guard::{Denial, check_device_name, check_flag, fs_denial};
 use crate::authority::policy::{
-    Baseline, Flag, FsOp, GrantLayer, GrantStack, LocateError, Meet as _, Refused,
+    Baseline, Flag, FsOp, Grant, GrantStack, LocateError, Meet as _, Refused, Resolved,
 };
 use crate::authority::sandbox::SandboxProjection;
 use crate::fact::{IoOperation, IoSubject, Reason};
@@ -190,7 +190,7 @@ impl Shell {
     /// Run `f` with `layer` pushed on the caller's stack, then pop it, on
     /// unwind too: `f`'s authority is the caller's ∩ `layer`.  A `grant` block
     /// pushes the machine's `Frame::Grant` instead.
-    pub fn with_layer<R>(&mut self, layer: GrantLayer, f: impl FnOnce(&mut Self) -> R) -> R {
+    pub fn with_layer<R>(&mut self, layer: Grant<Resolved>, f: impl FnOnce(&mut Self) -> R) -> R {
         let at = self.context.grants.len();
         self.context.grants.push(layer);
         self.audit_deputy_prefixes();
@@ -204,9 +204,9 @@ impl Shell {
 
     /// Push a layer with no paired pop: it survives to process exit.  Where
     /// `ral --capabilities <file.ral>`'s session-wide ceiling lands, above the
-    /// [`GrantLayer::root`] layer [`Shell::fresh`] installs.  Lexical
+    /// [`Grant::<Resolved>::root`] layer [`Shell::fresh`] installs.  Lexical
     /// attenuation (`grant {}`) is the machine's `Frame::Grant`.
-    pub fn push_session_capabilities(&mut self, layer: GrantLayer) {
+    pub fn push_session_capabilities(&mut self, layer: Grant<Resolved>) {
         self.context.grants.push(layer);
         self.audit_deputy_prefixes();
     }
@@ -250,12 +250,13 @@ impl Shell {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::policy::{Capabilities, FsPolicy};
-    use crate::path::{FrozenPath, Reading};
+    use crate::authority::grant::freeze::Place;
+    use crate::authority::grant::value::{FsTable, Grant};
+    use crate::path::Reading;
     use crate::test_helper::layer;
 
-    fn frozen(p: &std::path::Path) -> FrozenPath {
-        FrozenPath::from_surface(crate::path::utf8(p).unwrap())
+    fn place(p: &std::path::Path) -> Place {
+        crate::test_helper::absolute(crate::path::utf8(p).unwrap())
     }
 
     /// A discard spelling that walks elsewhere is judged where it walks.
@@ -274,13 +275,13 @@ mod tests {
         let spelling = root.join("work/l").join(ups).join("dev/null");
         let rp = LexicalPath::absolute(&spelling).unwrap();
         assert!(rp.is_discard(), "{}", spelling.display());
-        let layer = layer(Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![frozen(&root)],
-                deny_paths: vec![frozen(&root.join("secret"))],
-                ..FsPolicy::default()
+        let layer = layer(Grant {
+            fs: Some(FsTable {
+                read: vec![place(&root)],
+                deny: vec![place(&root.join("secret"))],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         });
         let mut shell = crate::test_helper::core_shell();
         let refused = shell.with_layer(layer, |sh| sh.locate::<Reading>(&rp).err());
@@ -302,13 +303,13 @@ mod tests {
         std::fs::create_dir_all(&secret).unwrap();
         std::os::unix::fs::symlink(secret.join("cycle"), secret.join("cycle")).unwrap();
 
-        let policy = Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![frozen(std::path::Path::new("/"))],
-                deny_paths: vec![frozen(&secret)],
-                ..FsPolicy::default()
+        let policy = Grant {
+            fs: Some(FsTable {
+                read: vec![place(std::path::Path::new("/"))],
+                deny: vec![place(&secret)],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         };
 
         for (name, target, hidden_leaf) in [

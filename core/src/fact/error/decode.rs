@@ -2,24 +2,18 @@
 
 use super::host::{HostCause, HostFailure};
 use super::shared::{
-    Count, CountRule, DataStep, EntryNameFailure, JsonSyntaxFailure, RegexFailure, ReservedVar,
-    ShapeFailure, UnexpectedPayload, UnknownField, UnknownTag,
+    Count, CountRule, EntryNameFailure, Expected, Found, JsonSyntaxFailure, Located, RegexFailure,
+    ReservedVar,
 };
 use crate::fact::{Decision, Resource};
 use crate::path::PathRules;
-use crate::{label, record, variant};
+use crate::text::near_names;
+use crate::{label, variant};
 use std::fmt;
 use strum::{IntoStaticStr, VariantArray};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecodeFailure {
-    pub path: Vec<DataStep>,
-    pub cause: Box<DecodeCause>,
-}
-record!(DecodeFailure {
-    path: "path",
-    cause: "cause"
-});
+/// Boxed so the failure stays pointer-sized beside its path.
+pub type DecodeFailure = Located<Box<DecodeCause>>;
 
 impl DecodeFailure {
     #[must_use]
@@ -31,51 +25,10 @@ impl DecodeFailure {
     }
 
     #[must_use]
-    pub fn at(mut self, step: DataStep) -> Self {
-        self.path.insert(0, step);
-        self
-    }
-
-    #[must_use]
-    pub fn field(self, key: impl Into<String>) -> Self {
-        self.at(DataStep::Field(key.into()))
-    }
-
-    #[must_use]
-    pub fn index(self, index: Count) -> Self {
-        self.at(DataStep::Index(index))
-    }
-
-    #[must_use]
-    pub fn payload(self, tag: impl Into<String>) -> Self {
-        self.at(DataStep::Payload(tag.into()))
-    }
-
-    #[must_use]
     pub fn describe(&self) -> String {
         format!("{self}")
     }
 }
-
-pub(super) fn write_path(path: &[DataStep], f: &mut impl fmt::Write) -> fmt::Result {
-    for step in path {
-        match step {
-            DataStep::Field(key) => write!(f, "field {key:?}: ")?,
-            DataStep::Index(index) => write!(f, "element {index}: ")?,
-            DataStep::Payload(tag) => write!(f, "tag {tag:?}: ")?,
-        }
-    }
-    Ok(())
-}
-
-impl fmt::Display for DecodeFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_path(&self.path, f)?;
-        f.write_str(&self.cause.describe())
-    }
-}
-
-impl std::error::Error for DecodeFailure {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -83,6 +36,7 @@ pub enum DecodeIntegerTarget {
     Byte,
     FailureStatus,
     I32,
+    U16,
     U32,
     U64,
     Usize,
@@ -96,6 +50,7 @@ impl DecodeIntegerTarget {
             Self::Byte => "a byte (0..=255)",
             Self::FailureStatus => "a failure status (1..=255)",
             Self::I32 => "an i32 (-2147483648..=2147483647)",
+            Self::U16 => "a u16 (0..=65535)",
             Self::U32 => "a u32 (0..=4294967295)",
             Self::U64 => "a non-negative integer",
             Self::Usize => "a non-negative integer this host can index",
@@ -207,11 +162,9 @@ variant!(LexicalPathFailure {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TraceDecodeFailure {
     NonDirectorySpine,
-    PositionMismatch { assembled: String, claimed: String },
 }
 variant!(TraceDecodeFailure {
     NonDirectorySpine: "non-directory-spine",
-    PositionMismatch { assembled: "assembled", claimed: "claimed" }: "position-mismatch",
 });
 
 /// Which kind of row a marshalled image holds.
@@ -282,13 +235,25 @@ label!(VarSort);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeCause {
-    Shape(ShapeFailure),
+    Shape {
+        expected: Expected,
+        found: Found,
+    },
     MissingField(String),
-    UnknownField(UnknownField),
+    UnknownField {
+        field: String,
+        offered: Vec<String>,
+    },
     DuplicateField(String),
-    UnknownTag(UnknownTag),
+    UnknownTag {
+        tag: String,
+        offered: Vec<String>,
+    },
     MissingPayload(String),
-    UnexpectedPayload(UnexpectedPayload),
+    UnexpectedPayload {
+        tag: String,
+        found: Found,
+    },
     IntegerRange {
         value: i64,
         target: DecodeIntegerTarget,
@@ -386,13 +351,13 @@ pub enum DecodeCause {
     Host(Box<HostFailure>),
 }
 variant!(DecodeCause {
-    Shape(ShapeFailure): "shape",
+    Shape { expected: "expected", found: "found" }: "shape",
     MissingField(String): "missing-field",
-    UnknownField(UnknownField): "unknown-field",
+    UnknownField { field: "field", offered: "offered" }: "unknown-field",
     DuplicateField(String): "duplicate-field",
-    UnknownTag(UnknownTag): "unknown-tag",
+    UnknownTag { tag: "tag", offered: "offered" }: "unknown-tag",
     MissingPayload(String): "missing-payload",
-    UnexpectedPayload(UnexpectedPayload): "unexpected-payload",
+    UnexpectedPayload { tag: "tag", found: "found" }: "unexpected-payload",
     IntegerRange { value: "value", target: "target" }: "integer-range",
     Length { expected: "expected", got: "got" }: "length",
     CheckDecision { resource: "resource", decision: "decision" }: "check-decision",
@@ -431,37 +396,26 @@ impl DecodeCause {
     #[must_use]
     pub(crate) fn describe(&self) -> String {
         match self {
-            Self::Shape(s) => s.describe(),
-            Self::MissingField(field) => format!("missing field {field:?}"),
-            Self::UnknownField(u) => {
-                let near =
-                    crate::text::near_names(&u.field, u.offered.iter().map(String::as_str), 1);
-                match near.first() {
-                    Some(key) => format!("unknown field {:?}: did you mean {key:?}?", u.field),
-                    None => format!(
-                        "unknown field {:?}; expected {}",
-                        u.field,
-                        u.offered
-                            .iter()
-                            .map(|name| format!("{name:?}"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                }
+            Self::Shape {
+                expected: Expected::BlockNotBuiltin(name),
+                ..
+            } => format!(
+                "expected a block, got the builtin `{name}`; wrap it as `{{ |args| {name} ...$args }}`"
+            ),
+            Self::Shape { expected, found } => {
+                format!("expected {}, got {}", expected.describe(), found.describe())
+            }
+            Self::MissingField(field) => format!("missing required field {field:?}"),
+            Self::UnknownField { field, offered } => {
+                format!("unknown field {field:?}{}", offering(field, offered))
             }
             Self::DuplicateField(field) => format!("field {field:?} given twice"),
-            Self::UnknownTag(u) => format!(
-                "unknown tag {:?}; expected {}",
-                u.tag,
-                u.offered
-                    .iter()
-                    .map(|name| format!("{name:?}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            Self::UnknownTag { tag, offered } => {
+                format!("unknown tag {tag:?}{}", offering(tag, offered))
+            }
             Self::MissingPayload(tag) => format!("tag {tag:?} requires a value"),
-            Self::UnexpectedPayload(u) => {
-                format!("tag {:?} takes no value, got {}", u.tag, u.found.describe())
+            Self::UnexpectedPayload { tag, found } => {
+                format!("tag {tag:?} takes no value; got {}", found.describe())
             }
             Self::IntegerRange { value, target } => format!("{value} is not {}", target.describe()),
             Self::Length { expected, got } => format!("expected a length of {expected}, got {got}"),
@@ -612,6 +566,35 @@ impl DecodeCause {
     }
 }
 
+/// What a refused name could have been: every offered name, and the one nearest
+/// it unless another is as near.
+fn offering(name: &str, offered: &[String]) -> String {
+    if offered.is_empty() {
+        return String::new();
+    }
+    let distance = |other: &str| strsim::damerau_levenshtein(name, other);
+    let suggestion = match near_names(name, offered.iter().map(String::as_str), 2).as_slice() {
+        [nearest] => Some(*nearest),
+        [nearest, next] if distance(nearest) < distance(next) => Some(*nearest),
+        _ => None,
+    };
+    format!(
+        "; expected {}{}",
+        offered
+            .iter()
+            .map(|name| format!("{name:?}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        suggestion.map_or_else(String::new, |near| format!(" (did you mean {near:?}?)"))
+    )
+}
+
+impl fmt::Display for DecodeCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.describe())
+    }
+}
+
 impl Base64Failure {
     #[must_use]
     fn describe(&self) -> String {
@@ -651,9 +634,6 @@ impl TraceDecodeFailure {
     fn describe(&self) -> String {
         match self {
             Self::NonDirectorySpine => "path trace spine contains a non-directory".into(),
-            Self::PositionMismatch { assembled, claimed } => {
-                format!("path trace assembles {assembled:?}, but claims {claimed:?}")
-            }
         }
     }
 }
@@ -705,15 +685,7 @@ impl JsonEncodeCause {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JsonEncodeFailure {
-    pub path: Vec<DataStep>,
-    pub cause: JsonEncodeCause,
-}
-record!(JsonEncodeFailure {
-    path: "path",
-    cause: "cause"
-});
+pub type JsonEncodeFailure = Located<JsonEncodeCause>;
 
 impl JsonEncodeFailure {
     #[must_use]
@@ -723,47 +695,20 @@ impl JsonEncodeFailure {
             cause,
         }
     }
-
-    #[must_use]
-    pub fn at(mut self, step: DataStep) -> Self {
-        self.path.insert(0, step);
-        self
-    }
-
-    #[must_use]
-    pub fn field(self, key: impl Into<String>) -> Self {
-        self.at(DataStep::Field(key.into()))
-    }
-
-    #[must_use]
-    pub fn index(self, index: Count) -> Self {
-        self.at(DataStep::Index(index))
-    }
-
-    #[must_use]
-    pub fn payload(self, tag: impl Into<String>) -> Self {
-        self.at(DataStep::Payload(tag.into()))
-    }
-
-    #[must_use]
-    pub(super) fn describe(&self) -> String {
-        format!("{self}")
-    }
 }
 
-impl fmt::Display for JsonEncodeFailure {
+impl fmt::Display for JsonEncodeCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_path(&self.path, f)?;
-        f.write_str(&self.cause.describe())
+        f.write_str(&self.describe())
     }
 }
-impl std::error::Error for JsonEncodeFailure {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::data::FOValue;
     use crate::data::datum::{Datum, tag};
+    use crate::fact::DataStep;
 
     fn check_projection(cause: &DecodeCause, expected: &FOValue, description: &str) {
         assert_eq!(&cause.clone().encode(), expected);
@@ -964,7 +909,7 @@ mod tests {
         };
         assert_eq!(failure.clone().encode(), expected);
         assert_eq!(DecodeFailure::decode(&expected), Ok(failure.clone()));
-        let bytes = crate::data::json::to_datum_vec(&failure);
+        let bytes = crate::data::json::to_datum_vec(failure.clone());
         assert_eq!(
             crate::data::json::from_datum_slice::<DecodeFailure>(&bytes),
             Ok(failure)
@@ -976,7 +921,67 @@ mod tests {
         let malformed = crate::data::datum::tag("shape", None);
         let failure = DecodeCause::decode(&malformed).unwrap_err();
         assert_eq!(failure.path, vec![DataStep::Payload("shape".into())]);
-        assert!(matches!(*failure.cause, DecodeCause::Shape(_)));
+        assert!(matches!(*failure.cause, DecodeCause::Shape { .. }));
+    }
+
+    #[test]
+    fn unknown_names_offer_every_name_and_a_unique_nearest_one() {
+        for (field, offered, suggestion) in [
+            ("alow", vec!["allow", "deny"], Some("allow")),
+            ("alow", vec!["allow", "slow"], None),
+            ("alow", vec!["allow", "allows"], Some("allow")),
+            ("qqqqq", vec!["allow", "deny"], None),
+            ("alow", vec!["allow", "allow"], Some("allow")),
+            ("alow", vec![], None),
+        ] {
+            let offered: Vec<String> = offered.into_iter().map(Into::into).collect();
+            let listing = if offered.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; expected {}{}",
+                    offered
+                        .iter()
+                        .map(|name| format!("{name:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    suggestion
+                        .map_or_else(String::new, |name| format!(" (did you mean {name:?}?)"))
+                )
+            };
+            let cases = [
+                (
+                    DecodeCause::UnknownField {
+                        field: field.into(),
+                        offered: offered.clone(),
+                    },
+                    format!("unknown field {field:?}{listing}"),
+                ),
+                (
+                    DecodeCause::UnknownTag {
+                        tag: field.into(),
+                        offered,
+                    },
+                    format!("unknown tag {field:?}{listing}"),
+                ),
+            ];
+            for (cause, description) in cases {
+                assert_eq!(cause.describe(), description);
+                assert_eq!(DecodeCause::decode(&cause.clone().encode()), Ok(cause));
+            }
+        }
+    }
+
+    #[test]
+    fn block_for_a_builtin_is_described_with_its_wrapper() {
+        let cause = DecodeCause::Shape {
+            expected: Expected::BlockNotBuiltin("length".into()),
+            found: Found::Block,
+        };
+        assert_eq!(
+            cause.describe(),
+            "expected a block, got the builtin `length`; wrap it as `{ |args| length ...$args }`"
+        );
     }
 
     #[test]

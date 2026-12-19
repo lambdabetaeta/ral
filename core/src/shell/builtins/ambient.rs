@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 pub(super) fn cwd(shell: &Shell) -> Settled<Value> {
     let cwd = crate::path::to_text(shell.cwd()).map_err(|e| {
-        crate::shell::runtime::invalid("cwd", crate::fact::InvalidCause::Path((&e).into()))
+        crate::error::Error::invalid("cwd", crate::fact::InvalidCause::Path((&e).into()))
     })?;
     Ok(Value::string(cwd))
 }

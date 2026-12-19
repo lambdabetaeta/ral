@@ -6,7 +6,7 @@ use super::super::record::CommandRecord;
 use super::collect::Slot;
 use super::group::PipelineGroup;
 use super::resolve::StageLaunch;
-use super::route::{ByteIn, ByteOut, HeldEdge, StageRoute};
+use super::route::{ByteIn, ByteOut, HeldEdge};
 use super::stage::{LiveExternal, StageFrame, StageHandle, StageKind};
 use super::thread::launch_thread_stage;
 use crate::fact::AuditIo;
@@ -62,11 +62,10 @@ pub(super) struct LaunchCx<'a> {
 pub(super) fn spawn_stage(
     stage: &Arc<crate::ir::Comp>,
     launch: StageLaunch,
-    route: StageRoute,
+    (stdin, stdout): (ByteIn, ByteOut),
     cx: &mut LaunchCx<'_>,
     slot: Slot,
 ) -> Result<StageHandle, StartFailure> {
-    let StageRoute { stdin, stdout } = route;
     let name = match &stage.item {
         crate::ir::CompKind::Exec(exec) => exec.head.name().written(),
         _ => "pipeline".into(),

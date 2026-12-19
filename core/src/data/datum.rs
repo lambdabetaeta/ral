@@ -5,12 +5,12 @@
 
 use crate::data::{FOValue, Finite, Payload};
 use crate::fact::{
-    Count, CountRule, DecodeCause, DecodeFailure, DecodeIntegerTarget, Expected, Found,
-    ShapeFailure, UnexpectedPayload, UnknownField, UnknownTag, ValueShape,
+    Count, CountRule, DecodeCause, DecodeFailure, DecodeIntegerTarget, Expected, Found, ValueShape,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU8;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[doc(hidden)]
 pub use strum;
@@ -24,10 +24,10 @@ pub trait Datum: Sized {
 }
 
 fn expected(shape: ValueShape, v: &FOValue) -> DecodeFailure {
-    DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+    DecodeFailure::new(DecodeCause::Shape {
         expected: Expected::Shape(shape),
         found: Found::of(v),
-    }))
+    })
 }
 
 fn integer_range(value: i64, target: DecodeIntegerTarget) -> DecodeFailure {
@@ -55,22 +55,83 @@ pub fn untag(v: &FOValue) -> Option<(&str, Option<&FOValue>)> {
     }
 }
 
+/// A variant's label and payload, as [`untag`] reads them.
+///
+/// # Errors
+/// A value that is no variant: a shape error offering `tags`.
+pub fn tagged<'a>(
+    v: &'a FOValue,
+    tags: &[impl AsRef<str>],
+) -> Result<(&'a str, Option<&'a FOValue>), DecodeFailure> {
+    untag(v).ok_or_else(|| {
+        DecodeFailure::new(DecodeCause::Shape {
+            expected: Expected::Tags(tags.iter().map(|tag| tag.as_ref().into()).collect()),
+            found: Found::of(v),
+        })
+    })
+}
+
+/// The refusal of a label that is none of `tags`.
+pub fn unknown_tag(tag: &str, tags: &[impl AsRef<str>]) -> DecodeFailure {
+    DecodeFailure::new(DecodeCause::UnknownTag {
+        tag: tag.into(),
+        offered: tags.iter().map(|tag| tag.as_ref().into()).collect(),
+    })
+}
+
+/// A tag that carries nothing.
+///
+/// # Errors
+/// An unexpected payload.
+pub fn bare(tag: &str, payload: Option<&FOValue>) -> Result<(), DecodeFailure> {
+    payload.map_or(Ok(()), |found| {
+        Err(DecodeFailure::new(DecodeCause::UnexpectedPayload {
+            tag: tag.into(),
+            found: Found::of(found),
+        }))
+    })
+}
+
+/// The payload a tag requires.
+///
+/// # Errors
+/// A missing payload.
+pub fn carried<'a>(tag: &str, payload: Option<&'a FOValue>) -> Result<&'a FOValue, DecodeFailure> {
+    payload.ok_or_else(|| DecodeFailure::new(DecodeCause::MissingPayload(tag.into())))
+}
+
+/// The payload a tag requires, decoded under the tag.
+///
+/// # Errors
+/// A missing payload, or its own decode error under the tag.
+pub fn payload<T: Datum>(tag: &str, payload: Option<&FOValue>) -> Result<T, DecodeFailure> {
+    T::decode(carried(tag, payload)?).map_err(|why| why.payload(tag))
+}
+
 /// One record field, decoded.
 ///
 /// # Errors
 /// The field's absence, or its own decode error under its name.
 pub fn field<T: Datum>(v: &FOValue, key: &str) -> Result<T, DecodeFailure> {
+    optional_field(v, key)?.ok_or_else(|| DecodeFailure::new(DecodeCause::MissingField(key.into())))
+}
+
+/// One record field that may be absent, decoded.
+///
+/// # Errors
+/// A duplicate field, or its own decode error under its name.
+pub fn optional_field<T: Datum>(v: &FOValue, key: &str) -> Result<Option<T>, DecodeFailure> {
     let FOValue::Map { entries } = v else {
         return Err(expected(ValueShape::Map, v));
     };
     let mut values = entries.iter().filter(|(name, _)| name == key);
-    let (_, value) = values
-        .next()
-        .ok_or_else(|| DecodeFailure::new(DecodeCause::MissingField(key.into())))?;
+    let Some((_, value)) = values.next() else {
+        return Ok(None);
+    };
     if values.next().is_some() {
         return Err(DecodeFailure::new(DecodeCause::DuplicateField(key.into())));
     }
-    T::decode(value).map_err(|why| why.field(key))
+    T::decode(value).map(Some).map_err(|why| why.field(key))
 }
 
 /// Refuse a record whose keys are not exactly `keys`, each once.
@@ -79,20 +140,18 @@ pub fn field<T: Datum>(v: &FOValue, key: &str) -> Result<T, DecodeFailure> {
 /// The first duplicate or unknown key, or a value that is not a record.
 pub fn exact_keys(v: &FOValue, keys: &[&str]) -> Result<(), DecodeFailure> {
     let FOValue::Map { entries } = v else {
-        return Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+        return Err(DecodeFailure::new(DecodeCause::Shape {
             expected: Expected::Record(keys.iter().map(|key| (*key).into()).collect()),
             found: Found::of(v),
-        })));
+        }));
     };
     let mut seen = std::collections::HashSet::new();
     for (k, _) in entries {
         if !keys.contains(&k.as_str()) {
-            return Err(DecodeFailure::new(DecodeCause::UnknownField(
-                UnknownField {
-                    field: k.clone(),
-                    offered: keys.iter().map(|key| (*key).into()).collect(),
-                },
-            )));
+            return Err(DecodeFailure::new(DecodeCause::UnknownField {
+                field: k.clone(),
+                offered: keys.iter().map(|key| (*key).into()).collect(),
+            }));
         }
         if !seen.insert(k.as_str()) {
             return Err(DecodeFailure::new(DecodeCause::DuplicateField(k.clone())));
@@ -111,11 +170,73 @@ pub fn record_map(mut entries: Vec<(String, FOValue)>) -> FOValue {
 
 /// A [`Datum`] for a struct that is a record, one `field: "key"` per field.
 ///
+/// An `Option` field written `field?: "key"` is left out when `None` and read
+/// as `None` when absent.  Type parameters, with their bounds, come first:
+/// `record!(<R: Datum> Pair<R> { … })`.
+///
 /// Its decode refuses a missing, duplicate or unknown key, and its encoding is
 /// canonical, keys sorted.  With `typed`, also its [`Typed`](crate::ty::Typed)
 /// record type, field types read off the fields themselves.
 #[macro_export]
 macro_rules! record {
+    (@encode $this:ident [$($entries:expr,)*]) => {{
+        let entries: ::std::vec::Vec<
+            ::std::option::Option<(::std::string::String, $crate::data::FOValue)>,
+        > = ::std::vec![$($entries),*];
+        $crate::data::datum::record_map(entries.into_iter().flatten().collect())
+    }};
+    (
+        @encode $this:ident [$($entries:expr,)*]
+        $field:ident ?: $key:literal $(, $($rest:tt)*)?
+    ) => {
+        $crate::record!(
+            @encode $this
+            [$($entries,)* $this.$field.map(|value| (
+                ::std::string::String::from($key),
+                $crate::data::datum::Datum::encode(value),
+            )),]
+            $($($rest)*)?
+        )
+    };
+    (
+        @encode $this:ident [$($entries:expr,)*]
+        $field:ident : $key:literal $(, $($rest:tt)*)?
+    ) => {
+        $crate::record!(
+            @encode $this
+            [$($entries,)* ::std::option::Option::Some((
+                ::std::string::String::from($key),
+                $crate::data::datum::Datum::encode($this.$field),
+            )),]
+            $($($rest)*)?
+        )
+    };
+    (@decode $v:ident [$($keys:literal,)*] [$($inits:tt)*]) => {{
+        $crate::data::datum::exact_keys($v, &[$($keys),*])?;
+        ::std::result::Result::Ok(Self { $($inits)* })
+    }};
+    (
+        @decode $v:ident [$($keys:literal,)*] [$($inits:tt)*]
+        $field:ident ?: $key:literal $(, $($rest:tt)*)?
+    ) => {
+        $crate::record!(
+            @decode $v
+            [$($keys,)* $key,]
+            [$($inits)* $field: $crate::data::datum::optional_field($v, $key)?,]
+            $($($rest)*)?
+        )
+    };
+    (
+        @decode $v:ident [$($keys:literal,)*] [$($inits:tt)*]
+        $field:ident : $key:literal $(, $($rest:tt)*)?
+    ) => {
+        $crate::record!(
+            @decode $v
+            [$($keys,)* $key,]
+            [$($inits)* $field: $crate::data::datum::field($v, $key)?,]
+            $($($rest)*)?
+        )
+    };
     (typed $ty:ty { $($field:ident: $key:literal),* $(,)? }) => {
         $crate::record!($ty { $($field: $key),* });
         impl $crate::ty::Typed for $ty {
@@ -127,24 +248,24 @@ macro_rules! record {
             }
         }
     };
-    ($ty:ty { $($field:ident: $key:literal),* $(,)? }) => {
-        impl $crate::data::datum::Datum for $ty {
+    (
+        <$($param:ident: $first:ident $(+ $rest:ident)*),*>
+        $ty:ty { $($fields:tt)* }
+    ) => {
+        impl<$($param: $first $(+ $rest)*),*> $crate::data::datum::Datum for $ty {
             fn encode(self) -> $crate::data::FOValue {
-                $crate::data::datum::record_map(::std::vec![$((
-                    ::std::string::String::from($key),
-                    $crate::data::datum::Datum::encode(self.$field),
-                )),*])
+                $crate::record!(@encode self [] $($fields)*)
             }
 
             fn decode(
                 v: &$crate::data::FOValue,
             ) -> ::std::result::Result<Self, $crate::fact::DecodeFailure> {
-                $crate::data::datum::exact_keys(v, &[$($key),*])?;
-                ::std::result::Result::Ok(Self {
-                    $($field: $crate::data::datum::field(v, $key)?),*
-                })
+                $crate::record!(@decode v [] [] $($fields)*)
             }
         }
+    };
+    ($ty:ty { $($fields:tt)* }) => {
+        $crate::record!(<> $ty { $($fields)* });
     };
 }
 
@@ -206,10 +327,10 @@ macro_rules! variant {
             ::std::option::Option::None => ::std::result::Result::Ok($self_ty::$arm),
             ::std::option::Option::Some(x) => ::std::result::Result::Err(
                 $crate::fact::DecodeFailure::new(
-                    $crate::fact::DecodeCause::UnexpectedPayload($crate::fact::UnexpectedPayload {
+                    $crate::fact::DecodeCause::UnexpectedPayload {
                         tag: ::std::string::String::from($label),
                         found: $crate::fact::Found::of(x),
-                    }),
+                    },
                 ),
             ),
         }
@@ -279,20 +400,20 @@ macro_rules! variant {
                     ),)*
                     ::std::option::Option::Some((other, _)) => ::std::result::Result::Err(
                         $crate::fact::DecodeFailure::new(
-                            $crate::fact::DecodeCause::UnknownTag($crate::fact::UnknownTag {
+                            $crate::fact::DecodeCause::UnknownTag {
                                 tag: ::std::string::String::from(other),
                                 offered: ::std::vec![$(::std::string::String::from($label)),*],
-                            }),
+                            },
                         ),
                     ),
                     ::std::option::Option::None => ::std::result::Result::Err(
                         $crate::fact::DecodeFailure::new(
-                            $crate::fact::DecodeCause::Shape($crate::fact::ShapeFailure {
+                            $crate::fact::DecodeCause::Shape {
                                 expected: $crate::fact::Expected::Tags(
                                     ::std::vec![$(::std::string::String::from($label)),*],
                                 ),
                                 found: $crate::fact::Found::of(v),
-                            }),
+                            },
                         ),
                     ),
                 }
@@ -310,32 +431,14 @@ pub fn labelled<T: Copy>(
     all: &[T],
     label: impl Fn(&T) -> &'static str,
 ) -> Result<T, DecodeFailure> {
-    let offered = || all.iter().map(|x| label(x).to_string()).collect();
-    let Some((tag, payload)) = untag(v) else {
-        return Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
-            expected: Expected::Tags(offered()),
-            found: Found::of(v),
-        })));
-    };
+    let tags: Vec<_> = all.iter().map(&label).collect();
+    let (tag, payload) = tagged(v, &tags)?;
     let value = all
         .iter()
         .find(|x| label(x) == tag)
         .copied()
-        .ok_or_else(|| {
-            DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
-                tag: tag.into(),
-                offered: offered(),
-            }))
-        })?;
-    if let Some(payload) = payload {
-        return Err(DecodeFailure::new(DecodeCause::UnexpectedPayload(
-            UnexpectedPayload {
-                tag: tag.into(),
-                found: Found::of(payload),
-            },
-        )));
-    }
-    Ok(value)
+        .ok_or_else(|| unknown_tag(tag, &tags))?;
+    bare(tag, payload).map(|()| value)
 }
 
 impl Datum for () {
@@ -475,23 +578,52 @@ impl<T: Datum> Datum for Option<T> {
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         match untag(v) {
             Some(("none", None)) => Ok(None),
-            Some(("none", Some(payload))) => Err(DecodeFailure::new(
-                DecodeCause::UnexpectedPayload(UnexpectedPayload {
+            Some(("none", Some(payload))) => {
+                Err(DecodeFailure::new(DecodeCause::UnexpectedPayload {
                     tag: "none".into(),
                     found: Found::of(payload),
-                }),
-            )),
+                }))
+            }
             Some(("some", payload)) => T::decode(payload.unwrap_or(&FOValue::Unit))
                 .map(Some)
                 .map_err(|why| why.payload("some")),
-            Some((tag, _)) => Err(DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
+            Some((tag, _)) => Err(DecodeFailure::new(DecodeCause::UnknownTag {
                 tag: tag.into(),
                 offered: vec!["none".into(), "some".into()],
-            }))),
-            None => Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+            })),
+            None => Err(DecodeFailure::new(DecodeCause::Shape {
                 expected: Expected::Tags(vec!["none".into(), "some".into()]),
                 found: Found::of(v),
-            }))),
+            })),
+        }
+    }
+}
+
+impl<T: Datum, E: Datum> Datum for Result<T, E> {
+    fn encode(self) -> FOValue {
+        match self {
+            Ok(x) => tag("ok", Some(x.encode())),
+            Err(e) => tag("err", Some(e.encode())),
+        }
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let offered = || vec!["ok".to_owned(), "err".to_owned()];
+        match untag(v) {
+            Some(("ok", payload)) => T::decode(payload.unwrap_or(&FOValue::Unit))
+                .map(Ok)
+                .map_err(|why| why.payload("ok")),
+            Some(("err", payload)) => E::decode(payload.unwrap_or(&FOValue::Unit))
+                .map(Err)
+                .map_err(|why| why.payload("err")),
+            Some((tag, _)) => Err(DecodeFailure::new(DecodeCause::UnknownTag {
+                tag: tag.into(),
+                offered: offered(),
+            })),
+            None => Err(DecodeFailure::new(DecodeCause::Shape {
+                expected: Expected::Tags(offered()),
+                found: Found::of(v),
+            })),
         }
     }
 }
@@ -529,6 +661,17 @@ impl Datum for Finite {
     }
 }
 
+impl Datum for u16 {
+    fn encode(self) -> FOValue {
+        FOValue::Int { value: self.into() }
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let n = i64::decode(v)?;
+        Self::try_from(n).map_err(|_| integer_range(n, DecodeIntegerTarget::U16))
+    }
+}
+
 impl Datum for u32 {
     fn encode(self) -> FOValue {
         FOValue::Int { value: self.into() }
@@ -537,6 +680,25 @@ impl Datum for u32 {
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         let n = i64::decode(v)?;
         Self::try_from(n).map_err(|_| integer_range(n, DecodeIntegerTarget::U32))
+    }
+}
+
+/// A record `{seconds, nanos}`; `nanos` may exceed a second and carries into it.
+impl Datum for Duration {
+    fn encode(self) -> FOValue {
+        record_map(vec![
+            ("seconds".into(), Count::from(self.as_secs()).encode()),
+            ("nanos".into(), self.subsec_nanos().encode()),
+        ])
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(v, &["seconds", "nanos"])?;
+        let seconds: Count = field(v, "seconds")?;
+        let nanos: u32 = field(v, "nanos")?;
+        Self::from_secs(seconds.to_u64())
+            .checked_add(Self::from_nanos(nanos.into()))
+            .ok_or_else(|| DecodeFailure::new(DecodeCause::DurationOverflow { seconds, nanos }))
     }
 }
 
@@ -570,6 +732,17 @@ impl<T: Datum> Datum for BTreeMap<String, T> {
             .iter()
             .map(|(k, x)| Ok((k.clone(), T::decode(x).map_err(|why| why.field(k))?)))
             .collect()
+    }
+}
+
+/// A set: a list in order, its duplicates collapsed as a map's keys are.
+impl<T: Datum + Ord> Datum for BTreeSet<T> {
+    fn encode(self) -> FOValue {
+        self.into_iter().collect::<Vec<_>>().encode()
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        Vec::<T>::decode(v).map(|items| items.into_iter().collect())
     }
 }
 
@@ -668,10 +841,10 @@ mod tests {
         );
         assert!(matches!(
             *why.cause,
-            DecodeCause::Shape(ShapeFailure {
+            DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::Int),
                 found: Found::Unit,
-            })
+            }
         ));
         assert_eq!(Option::<()>::decode(&tag("some", None)), Ok(Some(())));
         assert!(Option::<i64>::decode(&tag("some", None)).is_err());
@@ -732,10 +905,10 @@ mod tests {
         );
         assert_eq!(
             *failure.cause,
-            DecodeCause::Shape(ShapeFailure {
+            DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::Bool),
                 found: Found::Text(crate::fact::TextPreview::new("bad")),
-            })
+            }
         );
     }
 
@@ -757,10 +930,10 @@ mod tests {
             ),
             (
                 vec![("other".into(), true.encode())],
-                DecodeCause::UnknownField(UnknownField {
+                DecodeCause::UnknownField {
                     field: "other".into(),
                     offered: vec!["value".into()],
-                }),
+                },
             ),
         ];
         for (entries, cause) in cases {
@@ -797,23 +970,21 @@ mod tests {
         label!(typed Label);
         assert!(matches!(
             *Label::decode(&true.encode()).unwrap_err().cause,
-            DecodeCause::Shape(_)
+            DecodeCause::Shape { .. }
         ));
         assert_eq!(
             Label::decode(&tag("other", None)),
-            Err(DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
+            Err(DecodeFailure::new(DecodeCause::UnknownTag {
                 tag: "other".into(),
                 offered: vec!["known".into()],
-            })))
+            }))
         );
         assert_eq!(
             Label::decode(&tag("known", Some(true.encode()))),
-            Err(DecodeFailure::new(DecodeCause::UnexpectedPayload(
-                UnexpectedPayload {
-                    tag: "known".into(),
-                    found: Found::Bool(true),
-                }
-            )))
+            Err(DecodeFailure::new(DecodeCause::UnexpectedPayload {
+                tag: "known".into(),
+                found: Found::Bool(true),
+            }))
         );
         assert_eq!(
             Label::decode(&FOValue::Variant {
@@ -858,7 +1029,7 @@ mod tests {
         );
         assert!(matches!(
             *u32::decode(&true.encode()).unwrap_err().cause,
-            DecodeCause::Shape(_)
+            DecodeCause::Shape { .. }
         ));
     }
 
@@ -966,17 +1137,17 @@ mod tests {
         ];
         assert_eq!(
             Mixed::decode(&tag("other", None)),
-            Err(DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
+            Err(DecodeFailure::new(DecodeCause::UnknownTag {
                 tag: "other".into(),
                 offered: offered.clone(),
-            })))
+            }))
         );
         assert_eq!(
             Mixed::decode(&true.encode()),
-            Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+            Err(DecodeFailure::new(DecodeCause::Shape {
                 expected: Expected::Tags(offered),
                 found: Found::Bool(true),
-            })))
+            }))
         );
     }
 
@@ -1051,18 +1222,18 @@ mod tests {
                     ("a".into(), String::from("ok").encode()),
                     ("extra".into(), true.encode()),
                 ]),
-                DecodeFailure::new(DecodeCause::UnknownField(UnknownField {
+                DecodeFailure::new(DecodeCause::UnknownField {
                     field: "extra".into(),
                     offered: offered.clone(),
-                }))
+                })
                 .payload("arm"),
             ),
             (
                 tag("arm", None),
-                DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+                DecodeFailure::new(DecodeCause::Shape {
                     expected: Expected::Record(offered.clone()),
                     found: Found::Unit,
-                }))
+                })
                 .payload("arm"),
             ),
             (
@@ -1070,18 +1241,18 @@ mod tests {
                     label: "arm".into(),
                     payload: Some(Payload::from(FOValue::Unit)),
                 },
-                DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+                DecodeFailure::new(DecodeCause::Shape {
                     expected: Expected::Record(offered.clone()),
                     found: Found::Unit,
-                }))
+                })
                 .payload("arm"),
             ),
             (
                 tag("arm", Some(42_i64.encode())),
-                DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+                DecodeFailure::new(DecodeCause::Shape {
                     expected: Expected::Record(offered),
                     found: Found::Int(42),
-                }))
+                })
                 .payload("arm"),
             ),
             (
@@ -1089,10 +1260,10 @@ mod tests {
                     ("z".into(), String::from("bad").encode()),
                     ("a".into(), String::from("ok").encode()),
                 ]),
-                DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+                DecodeFailure::new(DecodeCause::Shape {
                     expected: Expected::Shape(ValueShape::Int),
                     found: Found::Text(crate::fact::TextPreview::new("bad")),
-                }))
+                })
                 .field("z")
                 .payload("arm"),
             ),

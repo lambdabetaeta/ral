@@ -23,8 +23,10 @@ use crate::provider::{Provider, Toolset};
 use crate::record::Opening;
 use crate::record::{AgentId, AgentLog, Inherited, Mail, Model, Resumed, Schedules, Selected};
 use crate::shell_eval::builtins;
+use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::Severed;
+use ral_core::data::datum::Datum;
 use ral_core::engine::EngineInstaller;
 use ral_core::error::Error;
 use ral_core::own::OwnDir;
@@ -163,7 +165,7 @@ pub enum LaunchEngine {
         grants: GrantStack,
         terminal: ral_core::io::terminal::TerminalState,
     },
-    Wire(WireLaunch),
+    Wire(Box<WireLaunch>),
 }
 
 /// A wire fleet's pre-dialled first engine, factory for subsequent engines,
@@ -184,21 +186,23 @@ impl LaunchEngine {
         factory: Arc<dyn Factory>,
         cwd: GuestPath,
         scratch: &GuestPath,
-        ceiling: impl Into<ral_core::data::FOValue>,
+        ceiling: Grant,
     ) -> Self {
         let spec = EngineSpec::new(
             builtins::INSTALLER_TAG,
             EnginePath::Guest(GuestPath::from_static(guest_abi::layout::HOME)),
         );
-        let recipe = ral_core::protocol::Recipe::new(EnginePath::Guest(cwd))
-            .with_env(guest_scratch_env(scratch))
-            .with_config(ceiling.into());
-        Self::Wire(WireLaunch {
+        let recipe = ral_core::protocol::Recipe {
+            env: guest_scratch_env(scratch),
+            config: ceiling.encode(),
+            ..ral_core::protocol::Recipe::new(EnginePath::Guest(cwd))
+        };
+        Self::Wire(Box::new(WireLaunch {
             first,
             factory,
             spec,
             recipe,
-        })
+        }))
     }
 }
 
@@ -238,8 +242,10 @@ impl Fleet {
             Ok(dir)
         })?;
         let lost = |s: Severed| io::Error::other(EngineLost::starting(&s, &run_dir));
-        let founding = |recipe: &ral_core::protocol::Recipe| {
-            recipe.clone().with_under(first_under).with_console(true)
+        let founding = |recipe: &ral_core::protocol::Recipe| ral_core::protocol::Recipe {
+            under: first_under,
+            console: true,
+            ..recipe.clone()
         };
         let (location, engine_recipe, booted) = match launch_engine {
             LaunchEngine::Identity {
@@ -250,18 +256,21 @@ impl Fleet {
             } => {
                 let location = Location::identity(installers, terminal, Arc::clone(&scratch))
                     .map_err(|cause| unstarted(Unbooted::Unmade(cause), &run_dir))?;
-                let recipe = ral_core::protocol::Recipe::new(EnginePath::Host(cwd.into_inner()))
-                    .with_env(scratch.env().clone())
-                    .with_grants(grants);
+                let recipe = ral_core::protocol::Recipe {
+                    env: scratch.env().clone(),
+                    grants,
+                    ..ral_core::protocol::Recipe::new(EnginePath::Host(cwd.into_inner()))
+                };
                 let booted = location.make(Origin::Recipe(founding(&recipe)));
                 (location, recipe, booted)
             }
-            LaunchEngine::Wire(WireLaunch {
-                first,
-                factory,
-                spec,
-                recipe,
-            }) => {
+            LaunchEngine::Wire(wire) => {
+                let WireLaunch {
+                    first,
+                    factory,
+                    spec,
+                    recipe,
+                } = *wire;
                 let booted =
                     location::attach(first, Attach::recipe(spec.clone(), founding(&recipe)));
                 (Location::Wire { spec, factory }, recipe, booted)
@@ -471,9 +480,11 @@ impl Agent {
                     None => fleet
                         .launch
                         .location
-                        .make(Origin::Recipe(
-                            recipe.engine.clone().with_under(grants).with_console(true),
-                        ))
+                        .make(Origin::Recipe(ral_core::protocol::Recipe {
+                            under: grants,
+                            console: true,
+                            ..recipe.engine.clone()
+                        }))
                         .map_err(|unbooted| unstarted(unbooted, fleet.launch.run_dir()))?,
                 };
                 Self::reopen(&fleet, name, engine, &recipe.template, id, provider.clone())
@@ -600,7 +611,10 @@ impl Agent {
             .fleet
             .launch
             .location
-            .make(Origin::Recipe(recipe.engine.with_console(false)))
+            .make(Origin::Recipe(ral_core::protocol::Recipe {
+                console: false,
+                ..recipe.engine
+            }))
             .map_err(|unbooted| Error::from(unbooted).to_string())?;
         Self::born(
             &self.fleet,
@@ -723,14 +737,16 @@ impl Agent {
                 grants,
                 terminal: ral_core::io::terminal::TerminalState::default(),
             },
-            Some((first, factory)) => LaunchEngine::Wire(WireLaunch {
+            Some((first, factory)) => LaunchEngine::Wire(Box::new(WireLaunch {
                 first,
                 factory,
                 spec: EngineSpec::new(installers[0].tag, EnginePath::Host(cwd.as_path().into())),
-                recipe: ral_core::protocol::Recipe::new(EnginePath::Host(cwd.into_inner()))
-                    .with_env(scratch.env().clone())
-                    .with_grants(grants),
-            }),
+                recipe: ral_core::protocol::Recipe {
+                    env: scratch.env().clone(),
+                    grants,
+                    ..ral_core::protocol::Recipe::new(EnginePath::Host(cwd.into_inner()))
+                },
+            })),
         };
         let provider = Arc::new(Provider::scripted(
             "test-model",

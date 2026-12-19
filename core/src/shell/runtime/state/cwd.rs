@@ -9,7 +9,7 @@
 use super::Shell;
 use crate::fact::{InvalidCause, IoOperation};
 use crate::path::{CwdPath, Dir, Reading};
-use crate::shell::runtime::{Error, invalid};
+use crate::shell::runtime::Error;
 use std::path::PathBuf;
 
 impl Shell {
@@ -51,7 +51,7 @@ impl Shell {
         let resolved = self.resolve(target).folded();
         let dir = self.locate_for::<Reading, Dir>(IoOperation::Chdir, &resolved)?;
         let cwd = CwdPath::new(dir.real().as_path().to_path_buf())
-            .map_err(|e| invalid("cd", InvalidCause::Path((&e).into())))?;
+            .map_err(|e| Error::invalid("cd", InvalidCause::Path((&e).into())))?;
         self.context.cwd = cwd;
         Ok(())
     }
@@ -74,15 +74,16 @@ impl Shell {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::policy::{Capabilities, FsPolicy};
+    use crate::authority::grant::freeze::Place;
+    use crate::authority::grant::value::{FsTable, Grant};
     use crate::fact::{IoKind, IoLeaf, IoSubject, Observed, Reason, Resource};
-    use crate::path::{FrozenPath, utf8};
+    use crate::path::utf8;
     use crate::shell::runtime::CapturePolicy;
     use crate::test_helper::{layer, real};
     use crate::text::quote_native;
 
-    fn frozen(path: &std::path::Path) -> FrozenPath {
-        FrozenPath::from_surface(utf8(path).unwrap())
+    fn place(path: &std::path::Path) -> Place {
+        crate::test_helper::absolute(utf8(path).unwrap())
     }
 
     #[test]
@@ -122,13 +123,13 @@ mod tests {
         for dir in [&allowed, &denied, &outside] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        let policy = layer(Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![frozen(&allowed), frozen(&denied)],
-                deny_paths: vec![frozen(&denied)],
-                ..FsPolicy::default()
+        let policy = layer(Grant {
+            fs: Some(FsTable {
+                read: vec![place(&allowed), place(&denied)],
+                deny: vec![place(&denied)],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         });
 
         let mut shell = crate::test_helper::core_shell();
@@ -177,13 +178,13 @@ mod tests {
         let link = allowed.join("link");
         std::os::unix::fs::symlink(&hidden, &link).unwrap();
 
-        let policy = layer(Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![frozen(&allowed)],
-                deny_paths: vec![frozen(&secret)],
-                ..FsPolicy::default()
+        let policy = layer(Grant {
+            fs: Some(FsTable {
+                read: vec![place(&allowed)],
+                deny: vec![place(&secret)],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         });
 
         let mut shell = crate::test_helper::core_shell();

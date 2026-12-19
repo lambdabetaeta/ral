@@ -132,7 +132,7 @@ pub(crate) enum ExecProjection {
 /// [`SandboxProjection::of`] after meet-folding the whole stack.
 ///
 /// The platform backends `authority::sandbox::{linux, macos, windows}` render it,
-/// in the launching process. Unlike a [`GrantLayer`](crate::authority::policy::GrantLayer),
+/// in the launching process. Unlike a [`Grant<Resolved>`](crate::authority::policy::Grant<crate::authority::policy::Resolved>),
 /// no further composition can widen it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxProjection<A = FsAllow, X = FsDeny, P = ()> {
@@ -464,29 +464,34 @@ mod rendered_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::{ExecProjection, FsProjection};
-    use crate::authority::policy::{Baseline, Capabilities, ExecGrant, ExecKey, FsPolicy, Gpu};
+    use crate::authority::grant::freeze::Place;
+    use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+    use crate::authority::policy::{Baseline, Gpu};
     use crate::path::{FrozenPath, utf8};
     use crate::test_access::fs_read_paths;
-    use crate::test_helper::{layer, stack};
+    use crate::test_helper::{absolute, layer, stack};
 
-    fn authored(read: Option<&str>, run: Option<&str>) -> Capabilities {
-        let prefix = FrozenPath::from_surface;
-        Capabilities {
-            fs: read.map(|w| FsPolicy {
-                read_prefixes: vec![prefix(w)],
-                write_prefixes: Vec::new(),
-                deny_paths: Vec::new(),
+    fn authored(read: Option<&str>, run: Option<&str>) -> Grant {
+        Grant {
+            fs: read.map(|w| FsTable {
+                read: vec![absolute(w)],
+                ..FsTable::default()
             }),
-            exec: run.map(|dir| ExecGrant::of([ExecKey::Dir(prefix(dir))], [])),
-            ..Capabilities::default()
+            exec: run.map(|dir| ExecTable {
+                allow: vec![Target::Dir(absolute(dir))],
+                ..ExecTable::default()
+            }),
+            ..Grant::default()
         }
     }
 
-    fn project(base: Capabilities) -> super::SandboxProjection {
+    fn project(base: Grant) -> super::SandboxProjection {
         project_layer(layer(base))
     }
 
-    fn project_layer(base: crate::authority::policy::GrantLayer) -> super::SandboxProjection {
+    fn project_layer(
+        base: crate::authority::policy::Grant<crate::authority::policy::Resolved>,
+    ) -> super::SandboxProjection {
         crate::test_helper::core_shell()
             .with_layer(base, |sh| sh.sandbox_projection().expect("restricted"))
     }
@@ -507,14 +512,14 @@ mod tests {
     fn the_read_lists_judge_as_the_read_table() {
         let tmp = tempfile::tempdir().unwrap();
         let tree = crate::test_helper::Tree::lay(tmp.path(), &["/w/a/f", "/w/secret/f", "/x/f"]);
-        let at = |p: &str| FrozenPath::from_surface(&tree.at(p));
-        let grants = stack([layer(Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![at("/w"), at("/w/secret/f")],
-                write_prefixes: Vec::new(),
-                deny_paths: vec![at("/w/secret")],
+        let at = |p: &str| absolute(tree.at(p));
+        let grants = stack([layer(Grant {
+            fs: Some(FsTable {
+                read: vec![at("/w"), at("/w/secret/f")],
+                deny: vec![at("/w/secret")],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         })]);
         let baseline = Baseline::default();
         let projection = super::SandboxProjection::of(&grants, &baseline, None).unwrap();
@@ -545,14 +550,15 @@ mod tests {
                 crate::authority::policy::GrantPath::<crate::path::Trace>::walk(at(p)).unwrap(),
             )
         };
+        let place = |p: &str| Place::from(&at(p));
         let baseline: Baseline = [walked("/sys"), walked("/etc")].into_iter().collect();
-        let grants = stack([layer(Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![at("/w")],
-                write_prefixes: Vec::new(),
-                deny_paths: vec![at("/etc")],
+        let grants = stack([layer(Grant {
+            fs: Some(FsTable {
+                read: vec![place("/w")],
+                deny: vec![place("/etc")],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         })]);
         let projection = super::SandboxProjection::of(&grants, &baseline, None).unwrap();
         let lists = projection.fs.lists().expect("fs restricted");
@@ -576,9 +582,9 @@ mod tests {
     /// A withheld GPU alone engages the sandbox, as `offline` does.
     #[test]
     fn a_withheld_gpu_alone_engages_the_sandbox() {
-        let withheld = project(Capabilities {
+        let withheld = project(Grant {
             gpu: Some(Gpu::Withheld),
-            ..Capabilities::default()
+            ..Grant::default()
         });
         assert_eq!((withheld.gpu, withheld.net), (Some(Gpu::Withheld), None));
         assert_eq!(withheld.fs, FsProjection::Unrestricted);
@@ -595,14 +601,14 @@ mod tests {
             eprintln!("skipping: this host has no system script");
             return;
         };
-        let only_script = ExecGrant::of(
-            [ExecKey::Path(
-                FrozenPath::freeze(script.as_path()).expect("a Unicode path"),
-            )],
-            [],
-        );
+        let only_script = ExecTable {
+            allow: vec![Target::File(Place::from(
+                &FrozenPath::freeze(script.as_path()).expect("a Unicode path"),
+            ))],
+            ..ExecTable::default()
+        };
         for exec in [None, Some(only_script)] {
-            let stack = stack([layer(Capabilities {
+            let stack = stack([layer(Grant {
                 exec,
                 ..authored(Some("/ral-test/w"), None)
             })]);
@@ -635,19 +641,22 @@ mod tests {
         );
         assert!(super::live_support(None, None, Some(&admitted)).contains(&interpreter));
         for by_exec in [true, false] {
-            let written = FrozenPath::freeze(script.as_path()).unwrap();
+            let written = Place::from(&FrozenPath::freeze(script.as_path()).unwrap());
             let caps = if by_exec {
-                Capabilities {
-                    exec: Some(ExecGrant::of([], [ExecKey::Path(written)])),
-                    ..Capabilities::default()
+                Grant {
+                    exec: Some(ExecTable {
+                        deny: vec![Target::File(written)],
+                        ..ExecTable::default()
+                    }),
+                    ..Grant::default()
                 }
             } else {
-                Capabilities {
-                    fs: Some(crate::authority::policy::FsPolicy {
-                        deny_paths: vec![written],
-                        ..Default::default()
+                Grant {
+                    fs: Some(FsTable {
+                        deny: vec![written],
+                        ..FsTable::default()
                     }),
-                    ..Capabilities::default()
+                    ..Grant::default()
                 }
             };
             let grants = stack([layer(caps)]);
@@ -669,7 +678,7 @@ mod windows_tests {
     /// and refuses nothing.
     #[test]
     fn a_withheld_gpu_engages_nothing_on_windows() {
-        let layer = crate::test_helper::layer(crate::authority::policy::Capabilities {
+        let layer = crate::test_helper::layer(crate::authority::grant::value::Grant {
             gpu: Some(crate::authority::policy::Gpu::Withheld),
             ..Default::default()
         });

@@ -20,8 +20,8 @@ pub(crate) use base::spawn_bases;
 pub use base::{Base, base_value, parse_base};
 use load::{absolute_in, load_capabilities_ral, load_fragment_ral};
 use ral_core::authority::grant::freeze::{FreezeCtx, Place, host_absolute};
-use ral_core::authority::grant::value::{Axes, ExecTable, FsTable, Target};
-use ral_core::authority::policy::{GrantLayer, GrantStack, ShellVerb};
+use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+use ral_core::authority::policy::{GrantStack, Resolved, ShellVerb};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::fact::{InvalidCause, InvalidFailure, Reason};
@@ -90,7 +90,7 @@ fn compose(
         .shell(TerminalState::default(), cwd.clone())
         .map_err(|e| e.with_context("the capability loader cannot start"))?;
 
-    let mut ceiling: GrantLayer = resolve_base(parse_base(base_name)?, ctx)?;
+    let mut ceiling: Grant<Resolved> = resolve_base(parse_base(base_name)?, ctx)?;
     if let Some(path) = extension {
         let abs = absolute_in(cwd, path);
         ceiling = ceiling.extend(load_fragment_ral(
@@ -215,7 +215,7 @@ pub fn for_workspace(
             }
         }
         if !fs_read.is_empty() || !fs_write.is_empty() || !exec_allow.is_empty() {
-            let fragment = Axes {
+            let fragment = Grant {
                 fs: Some(FsTable {
                     read: fs_read,
                     write: fs_write,
@@ -225,7 +225,7 @@ pub fn for_workspace(
                     allow: exec_allow,
                     ..ExecTable::default()
                 }),
-                ..Axes::default()
+                ..Grant::default()
             }
             .fragment("workspace", &ctx)?;
             ceiling = ceiling.extend(fragment);
@@ -236,9 +236,9 @@ pub fn for_workspace(
     stack.push(ceiling);
     // Withhold `Detach` so host folder withdrawal accounts for every child process.
     if !matches!(base, Base::Dangerous) {
-        let shell_layer = Axes {
+        let shell_layer = Grant {
             shell: Some([ShellVerb::Chdir].into()),
-            ..Axes::default()
+            ..Grant::default()
         }
         .freeze("workspace", &ctx)?;
         stack.push(shell_layer);
@@ -261,13 +261,13 @@ pub struct Invocation {
 /// the parent's stack, and the narrower every spawn grant naming a base
 /// resolves through.
 ///
-/// Frozen against the child's working directory and scratch, which `ctx`
+/// Resolved against the child's working directory and scratch, which `ctx`
 /// carries. The stack is the meet, so a spawn narrowing a child only ever adds
 /// a layer; naming a base looser than the parent changes nothing once folded.
 ///
 /// # Errors
 /// Unknown `base_name`.
-pub fn base_layer(base_name: &str, ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
+pub fn base_layer(base_name: &str, ctx: &FreezeCtx) -> Result<Grant<Resolved>, Error> {
     let anchor = FreezeCtx::at(EnvVars::new(), ctx.cwd().clone());
     resolve_base(parse_base(base_name)?, &anchor.with_scratch(ctx.scratch()))
 }
@@ -280,7 +280,7 @@ pub fn base_layer(base_name: &str, ctx: &FreezeCtx) -> Result<GrantLayer, Error>
 /// the OS sandbox profiles each judge, expanded to the firmlink variants.
 /// A path [`host_absolute`] refuses fails the layer whole: a deny that named
 /// nothing would fail open.
-fn deny_layer(paths: &[PathBuf], ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
+fn deny_layer(paths: &[PathBuf], ctx: &FreezeCtx) -> Result<Grant<Resolved>, Error> {
     let deny = paths
         .iter()
         .map(|p| host_absolute(p).map(|held| Place::from(&held)))
@@ -290,9 +290,9 @@ fn deny_layer(paths: &[PathBuf], ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
         ..FsTable::default()
     };
     carve_out(
-        &Axes {
+        &Grant {
             fs: Some(fs),
-            ..Axes::default()
+            ..Grant::default()
         },
         ctx,
     )
@@ -301,7 +301,7 @@ fn deny_layer(paths: &[PathBuf], ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
 /// Exclude the boot-pinned binary `own` from exec. Called only when exec is
 /// restricted; refuses if `own` is `None`. An fs exclusion would refuse every
 /// bundled tool.
-fn self_layer(own: Option<&Path>, ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
+fn self_layer(own: Option<&Path>, ctx: &FreezeCtx) -> Result<Grant<Resolved>, Error> {
     let exe = own.ok_or_else(|| {
         Error::new(Reason::host(&ExarchFailure::Policy(
             PolicyFailure::OwnBinaryUnpinned,
@@ -312,9 +312,9 @@ fn self_layer(own: Option<&Path>, ctx: &FreezeCtx) -> Result<GrantLayer, Error> 
         ..ExecTable::default()
     };
     carve_out(
-        &Axes {
+        &Grant {
             exec: Some(exec),
-            ..Axes::default()
+            ..Grant::default()
         },
         ctx,
     )
@@ -322,8 +322,8 @@ fn self_layer(own: Option<&Path>, ctx: &FreezeCtx) -> Result<GrantLayer, Error> 
 
 /// `t ⊕ excluded`: every request less what `excluded` denies, read as an
 /// extension of the top, as `--extend` reads a fragment.
-fn carve_out(excluded: &Axes, ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
-    Ok(GrantLayer::root().extend(excluded.fragment("exarch", ctx)?))
+fn carve_out(excluded: &Grant, ctx: &FreezeCtx) -> Result<Grant<Resolved>, Error> {
+    Ok(Grant::<Resolved>::root().extend(excluded.fragment("exarch", ctx)?))
 }
 
 #[cfg(test)]
@@ -332,11 +332,9 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use ral_core::authority::grant::freeze::Anchor;
-    use ral_core::authority::grant::value::{GrantValue, LayerValue};
+    use ral_core::authority::grant::value::LayerValue;
     use ral_core::authority::policy::Net;
     use ral_core::data::FOValue;
-    #[cfg(unix)]
-    use ral_core::data::datum::untag;
 
     /// The scratch spelling every test here freezes `scratch` places against:
     /// no test makes anything in it.
@@ -407,7 +405,7 @@ mod tests {
             panic!("invalid grant")
         };
         assert!(matches!(
-            failure.cause,
+            failure.located.cause,
             ral_core::fact::InvalidCause::Grant(ral_core::fact::GrantFailure::RootExclusion(_))
         ));
         assert_eq!(why.hints(), []);
@@ -470,25 +468,24 @@ mod tests {
             Some(&own),
         )
         .expect("the supplied binary can be excluded");
-        let layers: Vec<&GrantLayer> = stack.layers().collect();
+        let layers: Vec<&Grant<Resolved>> = stack.layers().collect();
         let (own_layer, rest) = layers.split_last().expect("a self layer");
         for layer in rest {
-            let denies = layer.axes().exec.map(|exec| exec.deny);
+            let denies = layer.thaw().exec.map(|exec| exec.deny);
             assert!(denies.is_none_or(|d| d.is_empty()), "{layer:?}");
         }
-        let data = |axes: Axes| FOValue::from(GrantValue::from(axes));
-        let excluded = Axes {
+        let excluded = Grant {
             exec: Some(ExecTable {
                 deny: vec![Target::File(Place::from(&host_absolute(&own).unwrap()))],
                 ..ExecTable::default()
             }),
-            ..Axes::default()
+            ..Grant::default()
         };
         assert_eq!(
             own_layer.value(),
             LayerValue {
-                grant: data(Axes::default()),
-                fragment: Some(data(excluded)),
+                grant: Grant::default(),
+                fragment: Some(excluded),
             },
             "every program, less the supplied binary"
         );
@@ -511,7 +508,7 @@ mod tests {
         let ctx = ctx_at(&std::env::temp_dir());
         let confined = base_layer("confined", &ctx).unwrap();
         assert_eq!(
-            confined.axes().net,
+            confined.thaw().net,
             Some(Net::Offline),
             "confined layer has net off"
         );
@@ -561,27 +558,14 @@ mod tests {
     #[cfg(unix)]
     fn pinnable(mut layer: LayerValue) -> LayerValue {
         const FIXTURE: &str = "/fixture/";
-        let fixed = |target: &FOValue| match untag(target) {
-            Some(("dir", Some(place))) => match untag(place) {
-                Some(("absolute", Some(path))) => {
-                    path.as_str().is_none_or(|p| p.starts_with(FIXTURE))
-                }
-                _ => true,
-            },
+        let fixed = |target: &Target| match target {
+            Target::Dir(place) if place.anchor == Anchor::Absolute => {
+                place.payload.starts_with(FIXTURE)
+            }
             _ => true,
         };
-        let FOValue::Map { entries } = &mut layer.grant else {
-            return layer;
-        };
-        for (_, exec) in entries.iter_mut().filter(|(key, _)| key == "exec") {
-            let FOValue::Map { entries } = exec else {
-                continue;
-            };
-            for (_, list) in entries.iter_mut().filter(|(key, _)| key == "allow") {
-                if let FOValue::List { items } = list {
-                    items.retain(fixed);
-                }
-            }
+        if let Some(exec) = &mut layer.grant.exec {
+            exec.allow.retain(fixed);
         }
         layer
     }

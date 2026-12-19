@@ -4,9 +4,9 @@ use super::{
     DecodeFailure, Display, Done, Fields, Forensic, HelperFailure, JobId, JsonEncodeFailure,
     JsonRef, Mirror, Post, PostId, RawCard, RawChange, RawChatMessage, RawDatum, RawEviction,
     RawFOValue, RawLinked, RawNonEmpty, RawPath, RawProviderError, RawSelected, RawSettlement,
-    RawSevered, RawSpanRow, RawVia, Reason, Record, Schedule, SealedGrants, Serialize, Spent,
-    Started, ToolResult, Transcript, Tuning, UnknownField, Usage, Verdict, Voice, WireError,
-    duplicate, external, length, missing, on_json_stack, required_payload, unit,
+    RawSpanRow, RawVia, Record, Schedule, SealedGrants, Serialize, Severed, Spent, Started,
+    ToolResult, Transcript, Tuning, Usage, Verdict, Voice, WireError, duplicate, external, length,
+    missing, on_json_stack, required_payload, unit,
 };
 #[derive(Debug, Serialize)]
 pub(crate) struct RawStarted {
@@ -65,43 +65,6 @@ impl Mirror for RawStarted {
                 .map_err(|e| e.field("at_unix_ms"))?,
             grants: <RawDatum<SealedGrants> as Mirror>::from_value(&value.grants)
                 .map_err(|e| e.field("grants"))?,
-        })
-    }
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct RawWireError {
-    reason: RawDatum<Reason>,
-    context: Option<String>,
-    hints: Vec<String>,
-}
-impl Mirror for RawWireError {
-    type Value = WireError;
-    fn read(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
-        let fields = Fields::product(value)?;
-        read_fields!(fields, false, Self, { reason: RawDatum<Reason> => required, context: Option<String> => optional, hints: Vec<String> => required })
-    }
-    fn check(&self) -> Result<(), DecodeFailure> {
-        self.reason.check().map_err(|e| e.field("reason"))?;
-        self.context.check().map_err(|e| e.field("context"))?;
-        self.hints.check().map_err(|e| e.field("hints"))?;
-        Ok(())
-    }
-    fn hydrate(&self) -> Self::Value {
-        WireError {
-            reason: self.reason.hydrate(),
-            context: self.context.hydrate(),
-            hints: self.hints.hydrate(),
-        }
-    }
-    fn from_value(value: &Self::Value) -> Result<Self, JsonEncodeFailure> {
-        Ok(Self {
-            reason: <RawDatum<Reason> as Mirror>::from_value(&value.reason)
-                .map_err(|e| e.field("reason"))?,
-            context: <Option<String> as Mirror>::from_value(&value.context)
-                .map_err(|e| e.field("context"))?,
-            hints: <Vec<String> as Mirror>::from_value(&value.hints)
-                .map_err(|e| e.field("hints"))?,
         })
     }
 }
@@ -821,7 +784,7 @@ impl Mirror for RawTranscript {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RawChildFailure {
     Cause(RawDatum<HelperFailure>),
-    Refused(RawWireError),
+    Refused(RawDatum<WireError>),
     Panicked(String),
 }
 impl Mirror for RawChildFailure {
@@ -833,7 +796,7 @@ impl Mirror for RawChildFailure {
                 "cause" => <RawDatum<HelperFailure>>::read(required_payload(payload, tag)?)
                     .map(Self::Cause)
                     .map_err(|e| e.payload(tag)),
-                "refused" => <RawWireError>::read(required_payload(payload, tag)?)
+                "refused" => <RawDatum<WireError>>::read(required_payload(payload, tag)?)
                     .map(Self::Refused)
                     .map_err(|e| e.payload(tag)),
                 "panicked" => <String>::read(required_payload(payload, tag)?)
@@ -862,7 +825,7 @@ impl Mirror for RawChildFailure {
             ChildFailure::Cause(value) => <RawDatum<HelperFailure> as Mirror>::from_value(value)
                 .map(Self::Cause)
                 .map_err(|e| e.payload("cause")),
-            ChildFailure::Refused(value) => <RawWireError as Mirror>::from_value(value)
+            ChildFailure::Refused(value) => <RawDatum<WireError> as Mirror>::from_value(value)
                 .map(Self::Refused)
                 .map_err(|e| e.payload("refused")),
             ChildFailure::Panicked(value) => <String as Mirror>::from_value(value)
@@ -1314,10 +1277,10 @@ pub(crate) enum RawForensic {
     SessionEnded,
     SessionClosed,
     EngineSevered {
-        cause: RawSevered,
+        cause: RawDatum<Severed>,
     },
     EngineReplacing {
-        cause: RawSevered,
+        cause: RawDatum<Severed>,
     },
     TeardownFailed {
         failure: String,
@@ -1404,12 +1367,12 @@ impl Mirror for RawForensic {
                 "engine_severed" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
-                    (|| read_fields!(fields, true, Self::EngineSevered, { cause: RawSevered => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                    (|| read_fields!(fields, true, Self::EngineSevered, { cause: RawDatum<Severed> => required }))().map_err(|e: DecodeFailure| e.payload(tag))
                 }
                 "engine_replacing" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
-                    (|| read_fields!(fields, true, Self::EngineReplacing, { cause: RawSevered => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                    (|| read_fields!(fields, true, Self::EngineReplacing, { cause: RawDatum<Severed> => required }))().map_err(|e: DecodeFailure| e.payload(tag))
                 }
                 "teardown_failed" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
@@ -1642,14 +1605,14 @@ impl Mirror for RawForensic {
             Forensic::SessionClosed => Ok(Self::SessionClosed),
             Forensic::EngineSevered { cause } => (|| {
                 Ok(Self::EngineSevered {
-                    cause: <RawSevered as Mirror>::from_value(cause)
+                    cause: <RawDatum<Severed> as Mirror>::from_value(cause)
                         .map_err(|e| e.field("cause"))?,
                 })
             })()
             .map_err(|e: JsonEncodeFailure| e.payload("engine_severed")),
             Forensic::EngineReplacing { cause } => (|| {
                 Ok(Self::EngineReplacing {
-                    cause: <RawSevered as Mirror>::from_value(cause)
+                    cause: <RawDatum<Severed> as Mirror>::from_value(cause)
                         .map_err(|e| e.field("cause"))?,
                 })
             })()

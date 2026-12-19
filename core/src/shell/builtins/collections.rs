@@ -2,10 +2,10 @@
 
 use crate::error::Error;
 use crate::fact::{
-    Expected, InvalidCause, InvalidFailure, Reason, ShapeFailure, Utf8Subject, ValueShape,
+    DecodeCause, Expected, InvalidCause, InvalidFailure, Reason, Utf8Subject, ValueShape,
 };
 use crate::shell::evaluator::{apply, expr};
-use crate::shell::runtime::{Break, Mooring, Settled, Shell, Value, View, invalid};
+use crate::shell::runtime::{Break, Mooring, Settled, Shell, Value, View};
 
 /// `range` pays one poll per chunk: a poll would dominate a single push.
 const INTERRUPT_POLL_CHUNK: usize = 1024;
@@ -56,10 +56,10 @@ pub(super) fn builtin_range(args: &[Value], shell: &Shell) -> Settled<Value> {
         _ => Err(Error::new(Reason::Invalid(Box::new(
             InvalidFailure::new(
                 "range".into(),
-                InvalidCause::Shape(ShapeFailure {
+                DecodeCause::Shape {
                     expected: Expected::Shape(ValueShape::Int),
                     found: args[index].found(),
-                }),
+                },
             )
             .index(index.into()),
         )))),
@@ -69,7 +69,7 @@ pub(super) fn builtin_range(args: &[Value], shell: &Shell) -> Settled<Value> {
     let count = if end > start {
         end.checked_sub(start)
             .and_then(|span| usize::try_from(span).ok())
-            .ok_or_else(|| invalid("range", InvalidCause::AddressableRange { start, end }))?
+            .ok_or_else(|| Error::invalid("range", InvalidCause::AddressableRange { start, end }))?
     } else {
         0
     };
@@ -196,7 +196,7 @@ mod tests {
                 panic!("invalid range operand")
             };
             assert!(
-                matches!(error.reason, Reason::Invalid(f) if f.path == [crate::fact::DataStep::Index(index.into())] && matches!(&f.cause, InvalidCause::Shape(_)))
+                matches!(error.reason, Reason::Invalid(f) if f.located.path == [crate::fact::DataStep::Index(index.into())] && matches!(&f.located.cause, InvalidCause::Decode(DecodeCause::Shape { .. })))
             );
         }
     }

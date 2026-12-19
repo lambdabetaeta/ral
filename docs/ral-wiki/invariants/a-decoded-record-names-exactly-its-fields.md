@@ -10,7 +10,7 @@ The rule binds decoding into a fixed shape, not ral programs: a structural built
 
 ## Where
 
-- `exact_keys` and the `record!` macro (`core/src/data/datum.rs`) refuse a record whose keys are not exactly the declared ones, each once. `DecodeCause::UnknownField` carries the offered keys, and its text names the nearest one or lists them (`core/src/fact/error/decode.rs`).
+- `exact_keys` and the `record!` macro (`core/src/data/datum.rs`) refuse a record whose keys are not exactly the declared ones, each once. `DecodeCause::UnknownField` carries the offered keys, and its text lists them and names the nearest one (`core/src/fact/error/decode.rs`).
 - Pinned by `transcript_grep_refuses_a_field_it_does_not_read` (`exarch/src/agent/desk/tests/context.rs`).
 
 ## See also

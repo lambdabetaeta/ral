@@ -137,7 +137,7 @@ pub(super) fn launch_thread_stage(
                 .leaving(&child.session.sources);
             settle.send(StageObservation {
                 end,
-                audit: child.local.audit.take_fragment(),
+                audit: child.local.audit.take_trail(),
             });
         })?;
 

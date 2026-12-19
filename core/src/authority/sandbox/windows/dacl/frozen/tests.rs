@@ -159,10 +159,10 @@ fn a_read_write_grant_stamps_dacl_and_label_through_the_held_handle() {
         .unwrap();
         assert!(labelled(&sub));
         assert!(
-            super::super::scan_explicit_aces_for_sid(pin.target(), CAP_SID)
-                .unwrap()
-                .iter()
-                .any(|a| a.access_mask & super::super::RW_MASK == super::super::RW_MASK)
+            super::super::explicit_ace_for_sid(pin.target(), CAP_SID, |_, mask, _| {
+                mask & super::super::RW_MASK == super::super::RW_MASK
+            })
+            .unwrap()
         );
     });
 }

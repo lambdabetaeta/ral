@@ -2,10 +2,10 @@
 
 //! Landlock judges aliases encountered during subtraction by inode.
 
-use ral_core::authority::policy::{Capabilities, ExecGrant, ExecKey, FsPolicy};
-use ral_core::path::FrozenPath;
+use crate::common::place;
+use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
 use ral_core::test_helper::confinement::{admitted, denied, run};
-use ral_core::test_helper::{layer, stack};
+use ral_core::test_helper::{absolute, layer, stack};
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -52,24 +52,21 @@ fn exercise(root: &Path) {
     }
     let proof = ral_core::require_confinement!();
     ral_core::require_landlock!(1);
-    let frozen = |name: &str| FrozenPath::freeze(&root.join(name)).unwrap();
-    let caps = Capabilities {
-        fs: Some(FsPolicy {
-            read_prefixes: vec![FrozenPath::freeze(root).unwrap()],
-            ..FsPolicy::default()
+    let under = |name: &str| place(root.join(name));
+    let caps = Grant {
+        fs: Some(FsTable {
+            read: vec![place(root)],
+            ..FsTable::default()
         }),
-        exec: Some(ExecGrant::of(
-            [
-                ExecKey::Path(FrozenPath::from_surface("/bin/sh")),
-                ExecKey::Dir(FrozenPath::freeze(root).unwrap()),
+        exec: Some(ExecTable {
+            allow: vec![Target::File(absolute("/bin/sh")), Target::Dir(place(root))],
+            deny: vec![
+                Target::Dir(under("holding/excluded")),
+                Target::File(under("holding/blocked")),
+                Target::File(under("listed/blocked")),
             ],
-            [
-                ExecKey::Dir(frozen("holding/excluded")),
-                ExecKey::Path(frozen("holding/blocked")),
-                ExecKey::Path(frozen("listed/blocked")),
-            ],
-        )),
-        ..Capabilities::default()
+        }),
+        ..Grant::default()
     };
     let grants = stack([layer(caps)]);
     let launch = |name: &str| {

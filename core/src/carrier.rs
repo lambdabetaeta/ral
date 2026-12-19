@@ -7,7 +7,6 @@
 //! JSON over a socket, answered by the engine process in `wire/serve.rs`. Both
 //! hold their front-end side in one [`Ends`], so the severance law, the event
 //! stream and the session sink are stated once.
-use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, Weak};
@@ -18,21 +17,21 @@ use crate::data::datum::Datum;
 use crate::engine::Scopes;
 use crate::error::Error;
 use crate::fact::{
-    ConnectionClosed, ConnectionFailure, ConnectionFault, ConnectionOperation, DurationFact, Probe,
-    ProbeFailure, WorkerRow,
+    ConnectionClosed, ConnectionFailure, ConnectionFault, ConnectionOperation, Probe, ProbeFailure,
+    WorkerRow,
 };
 use crate::process::domain::RemnantRow;
 use crate::process::{Ambient, CancelCause, Fatal, POLL_SLICE, RootCause, Scope, interrupt_epoch};
 use crate::protocol::channel::{WireChannel, WriteError, write_or_sever};
-use crate::protocol::probe::{BindingRow, CompletionNames, Grants, PathEntry};
+use crate::protocol::probe::{CompletionNames, Grants, PathEntry};
 use crate::protocol::{
     Control, DispatchId, EnquiryId, Event, Frame, Report, Run, SealedGrants, WireError,
 };
 use crate::shell::runtime::{DeferredSink, no_desk};
 use crate::sync::LockExt as _;
+use crate::variant;
 
 mod identity;
-pub mod json;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 pub(crate) mod testkit;
@@ -50,20 +49,27 @@ pub use wire::run_engine;
 
 /// Why no further frame will cross the protocol. Terminal: a severed transport
 /// never recovers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Severed {
     /// The engine refused `Attach`, in its own words: a protocol version
     /// mismatch, an unknown installer, a parent it could not read.
     Refused(WireError),
     /// The stream closed or a frame failed to cross.
-    Closed(#[serde(with = "crate::data::datum::as_datum")] ConnectionClosed),
+    Closed(ConnectionClosed),
     /// Nothing arrived for the liveness deadline — a virtual socket whose far
     /// end died without an EOF.
     Silent(Duration),
     /// The engine answered outside the protocol — a refused boundary-time
     /// probe, say — so nothing it says can be trusted further.
-    Faulted(#[serde(with = "crate::data::datum::as_datum")] ConnectionFault),
+    Faulted(ConnectionFault),
 }
+
+variant!(Severed {
+    Refused(WireError): "refused",
+    Closed(ConnectionClosed): "closed",
+    Silent(Duration): "silent",
+    Faulted(ConnectionFault): "faulted",
+});
 
 impl Severed {
     /// The connection's portable evidence.
@@ -74,10 +80,7 @@ impl Severed {
         match self {
             Self::Refused(why) => Err(why),
             Self::Closed(cause) => Ok(ConnectionFailure::Closed(cause.clone())),
-            Self::Silent(duration) => Ok(ConnectionFailure::Silent(DurationFact {
-                seconds: duration.as_secs().into(),
-                nanos: duration.subsec_nanos(),
-            })),
+            Self::Silent(duration) => Ok(ConnectionFailure::Silent(*duration)),
             Self::Faulted(cause) => Ok(ConnectionFailure::Faulted(cause.clone())),
         }
     }
@@ -326,8 +329,8 @@ pub trait Transport: Send + Sync {
         read(self, &Probe::Grants)
     }
 
-    /// The narrowings pushed above this session's launch ceiling, sealed as
-    /// location-native bytes; empty when none were pushed.
+    /// The narrowings pushed above this session's launch ceiling, sealed;
+    /// empty when none were pushed.
     ///
     /// # Errors
     /// As [`Self::cwd`].
@@ -399,14 +402,6 @@ pub trait Transport: Send + Sync {
     /// As [`Self::cwd`].
     fn completion_names(&self) -> Result<CompletionNames, ProbeError> {
         read(self, &Probe::CompletionNames)
-    }
-
-    /// Every binding in scope, rendered.
-    ///
-    /// # Errors
-    /// As [`Self::cwd`].
-    fn bindings(&self) -> Result<Vec<BindingRow>, ProbeError> {
-        read(self, &Probe::Bindings)
     }
 
     /// The guest session's adopted commands still running, by `pids.current`:
@@ -554,8 +549,8 @@ pub fn dispatch_to_report(
                 host.surface(&val);
                 None
             }
-            Ok((_, Event::Enquiry(eid, req))) => {
-                let answer = host.enquire(req);
+            Ok((_, Event::Enquiry { id: eid, request })) => {
+                let answer = host.enquire(request);
                 transport.answer(eid, answer);
                 None
             }
@@ -601,7 +596,7 @@ struct Line {
 impl Line {
     /// The severance law's front-end half: [`write_or_sever`], recording a
     /// `Closed` cause.
-    fn write(&self, frame: &Frame) -> Result<(), WriteError> {
+    fn write(&self, frame: Frame) -> Result<(), WriteError> {
         write_or_sever(&self.channel, frame, |e| {
             self.severance.latch(Severed::Closed(ConnectionClosed::Io {
                 operation: ConnectionOperation::Write,
@@ -662,7 +657,10 @@ impl ControlSender {
     }
 
     fn strike(&self, id: DispatchId, cause: CancelCause) {
-        self.send(Control::Strike(id, cause));
+        self.send(Control::Strike {
+            dispatch: id,
+            cause,
+        });
     }
 
     /// End every run and every worker of the session, for good, with `cause`.
@@ -714,7 +712,7 @@ impl ControlSender {
             // eventual EOF to say so leaves a cancel silently lost meanwhile.
             ControlRoute::Wire(line) => {
                 if let Some(line) = line.upgrade()
-                    && let Err(WriteError::Unencodable(e)) = line.write(&Frame::Control(control))
+                    && let Err(WriteError::Unencodable(e)) = line.write(Frame::Control(control))
                 {
                     unreachable!("a control frame is a few bytes: {}", e.describe());
                 }

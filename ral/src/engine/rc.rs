@@ -773,7 +773,7 @@ mod tests {
         assert!(
             matches!(&error.reason, Reason::Invalid(failure)
                 if failure.operation == "from-json"
-                    && matches!(failure.cause, InvalidCause::Admission(_))),
+                    && matches!(failure.located.cause, InvalidCause::Admission(_))),
             "{error:?}"
         );
         let fact = error.fact(&shell);

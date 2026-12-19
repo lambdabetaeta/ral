@@ -336,10 +336,10 @@ mod tests {
 
     #[test]
     fn restricted_write_grant_refuses_temporary_workspace() {
-        use ral_core::authority::policy::{Capabilities, FsPolicy};
-        let layer = ral_core::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy::default()),
-            ..Capabilities::default()
+        use ral_core::authority::grant::value::{FsTable, Grant};
+        let layer = ral_core::test_helper::layer(Grant {
+            fs: Some(FsTable::default()),
+            ..Grant::default()
         });
         shell().with_layer(layer, |shell| {
             let error = Workspace::create(shell, "draft")
@@ -356,12 +356,12 @@ mod tests {
 
     #[test]
     fn restricted_read_grant_refuses_readback() {
-        use ral_core::authority::policy::{Capabilities, FsPolicy};
+        use ral_core::authority::grant::value::{FsTable, Grant};
         let mut shell = shell();
         let workspace = Workspace::create(&mut shell, "draft").unwrap();
-        let layer = ral_core::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy::default()),
-            ..Capabilities::default()
+        let layer = ral_core::test_helper::layer(Grant {
+            fs: Some(FsTable::default()),
+            ..Grant::default()
         });
         shell.with_layer(layer, |shell| {
             let error = workspace.readback(shell).unwrap_err();
@@ -377,21 +377,19 @@ mod tests {
 
     #[test]
     fn cleanup_requires_a_fresh_write_judgment_for_the_held_tree() {
-        use ral_core::authority::policy::{Capabilities, FsPolicy};
-        use ral_core::path::FrozenPath;
+        use ral_core::authority::grant::value::{FsTable, Grant};
+        use ral_core::test_helper::absolute;
 
         let mut shell = shell();
         let workspace = Workspace::create(&mut shell, "kept").unwrap();
         let path = std::path::PathBuf::from(workspace.path().unwrap());
-        let layer = ral_core::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![FrozenPath::root()],
-                write_prefixes: vec![FrozenPath::root()],
-                deny_paths: vec![FrozenPath::from_surface(
-                    path.parent().unwrap().to_str().unwrap(),
-                )],
+        let layer = ral_core::test_helper::layer(Grant {
+            fs: Some(FsTable {
+                read: vec![absolute("/")],
+                write: vec![absolute("/")],
+                deny: vec![absolute(path.parent().unwrap().to_str().unwrap())],
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         });
         shell.with_layer(layer, |shell| {
             assert!(workspace.finish(shell, Ok(())).is_err());
@@ -402,19 +400,19 @@ mod tests {
 
     #[test]
     fn cleanup_refuses_a_denied_descendant_inside_a_writable_workspace() {
-        use ral_core::authority::policy::{Capabilities, FsPolicy};
-        use ral_core::path::FrozenPath;
+        use ral_core::authority::grant::value::{FsTable, Grant};
+        use ral_core::test_helper::absolute;
 
         let mut shell = shell();
         let workspace = Workspace::create(&mut shell, "kept").unwrap();
         let path = std::path::PathBuf::from(workspace.path().unwrap());
-        let layer = ral_core::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![FrozenPath::root()],
-                write_prefixes: vec![FrozenPath::root()],
-                deny_paths: vec![FrozenPath::from_surface(path.to_str().unwrap())],
+        let layer = ral_core::test_helper::layer(Grant {
+            fs: Some(FsTable {
+                read: vec![absolute("/")],
+                write: vec![absolute("/")],
+                deny: vec![absolute(path.to_str().unwrap())],
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         });
         shell.with_layer(layer, |shell| {
             assert!(workspace.finish(shell, Ok(())).is_err());
@@ -425,14 +423,14 @@ mod tests {
 
     #[test]
     fn a_failed_edit_and_a_failed_cleanup_are_both_reported() {
-        use ral_core::authority::policy::{Capabilities, FsPolicy};
+        use ral_core::authority::grant::value::{FsTable, Grant};
 
         let mut shell = shell();
         let workspace = Workspace::create(&mut shell, "kept").unwrap();
         let path = std::path::PathBuf::from(workspace.path().unwrap());
-        let layer = ral_core::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy::default()),
-            ..Capabilities::default()
+        let layer = ral_core::test_helper::layer(Grant {
+            fs: Some(FsTable::default()),
+            ..Grant::default()
         });
         let workspace = std::sync::Mutex::new(Some(workspace));
         let entry = BuiltinEntry::new(
@@ -547,13 +545,13 @@ mod tests {
 
     #[cfg(unix)]
     fn run_child(script: &str) -> Settled<Value> {
-        run_child_under(script, ral_core::authority::policy::Capabilities::default())
+        run_child_under(script, ral_core::authority::grant::value::Grant::default())
     }
 
     #[cfg(unix)]
     fn run_child_under(
         script: &str,
-        caps: ral_core::authority::policy::Capabilities,
+        grant: ral_core::authority::grant::value::Grant,
     ) -> Settled<Value> {
         static TEST_ENTRIES: [BuiltinEntry; 1] = [BuiltinEntry::new(
             Cow::Borrowed("test-editor"),
@@ -566,7 +564,7 @@ mod tests {
         let mut shell = Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
         let source = format!("test-editor '{script}'");
         let request = ral_core::shell::run::RunRequest::from(crate::repl::line_run(&source));
-        let report = shell.with_layer(ral_core::test_helper::layer(caps), |shell| {
+        let report = shell.with_layer(ral_core::test_helper::layer(grant), |shell| {
             shell.run(request)
         });
         let ral_core::shell::run::RunReport::Ran { ending, .. } = report else {
@@ -588,14 +586,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn restricted_exec_grant_refuses_editor_without_spawning() {
-        use ral_core::authority::policy::{Capabilities, ExecGrant};
+        use ral_core::authority::grant::value::{ExecTable, Grant};
         let marker = tempfile::tempdir().unwrap();
         let path = marker.path().join("ran");
         let result = run_child_under(
             &format!("printf ran > \"{}\"", path.display()),
-            Capabilities {
-                exec: Some(ExecGrant::default()),
-                ..Capabilities::default()
+            Grant {
+                exec: Some(ExecTable::default()),
+                ..Grant::default()
             },
         );
         let error = result.unwrap_err();
@@ -609,8 +607,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn confined_editor_never_falls_back_to_unconfined_execution() {
-        use ral_core::authority::policy::{Capabilities, FsPolicy};
-        use ral_core::path::FrozenPath;
+        use ral_core::authority::grant::value::{FsTable, Grant};
+        use ral_core::test_helper::absolute;
         let marker = tempfile::tempdir().unwrap();
         let path = marker.path().join("ran");
         let script = format!("printf ran > \"{}\"", path.display());
@@ -620,15 +618,13 @@ mod tests {
         // The draft is writable; this marker outside the workspace is not.
         let result = run_child_under(
             &script,
-            Capabilities {
-                fs: Some(FsPolicy {
-                    read_prefixes: vec![FrozenPath::root()],
-                    write_prefixes: vec![FrozenPath::from_surface(
-                        ral_core::host::temp_dir().to_str().unwrap(),
-                    )],
-                    deny_paths: vec![FrozenPath::from_surface(path.to_str().unwrap())],
+            Grant {
+                fs: Some(FsTable {
+                    read: vec![absolute("/")],
+                    write: vec![absolute(ral_core::host::temp_dir().to_str().unwrap())],
+                    deny: vec![absolute(path.to_str().unwrap())],
                 }),
-                ..Capabilities::default()
+                ..Grant::default()
             },
         );
         assert!(result.is_err(), "the forbidden write must fail: {result:?}");

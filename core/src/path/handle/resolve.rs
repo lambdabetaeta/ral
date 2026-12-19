@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use super::super::error::{dangling_error, loop_at, loop_error, unsynced_error};
 use super::super::exclusion::{Excluded, Hold};
-use super::super::names::{EntryName, Name, Origin, RootName, Spelling, rooted, split};
+use super::super::names::{EntryName, Name, Origin, RootName, rooted, split};
 use super::super::trace::{Kind, ObjectId, RealPath, Step, Trace};
 #[cfg(any(target_os = "linux", windows))]
 use super::Installing;
@@ -425,7 +425,7 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
                 crate::fact::PathIoLeaf::EmptyLinkTarget,
             ));
         }
-        let Spelling { root, names } = split(target)?;
+        let (root, names) = split(target)?;
         if let Some(root) = root {
             rooted(target)?;
             let mut restarted = Cursor::root(root)?;
@@ -682,7 +682,7 @@ fn start<V: FnMut(&Vetted<'_>) -> bool>(
     vet: V,
 ) -> io::Result<Walker<V>> {
     rooted(rp)?;
-    let Spelling { root, names } = split(rp)?;
+    let (root, names) = split(rp)?;
     let root = root.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     let mode = if names_a_dir(rp) { Mode::Enter } else { mode };
     let mut walker = Walker::new(Cursor::root(root)?, names, mode, missing, links, vet);

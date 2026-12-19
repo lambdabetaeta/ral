@@ -20,9 +20,8 @@ use crate::site::{Silent, site};
 use guest_abi::init::{
     Answer, HOST_REAP_TIMEOUT, NotReaped, ReadError, Request, Serial, read_answer, write_request,
 };
+use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::Ungoverned;
-use ral_core::data::FOValue;
-use ral_core::fact::DurationFact;
 use ral_core::own::OwnDir;
 use ral_core::path::{GuestPath, RealPath, XdgKind, shown, spelled, walk_dir};
 use ral_core::protocol::channel::WireStream;
@@ -354,13 +353,7 @@ fn dial_failure(error: DialError) -> EngineFactoryFailure {
         DialError::MissingSocketDevice => EngineFactoryFailure::MissingSocketDevice,
         DialError::NonVirtioSocketDevice => EngineFactoryFailure::NonVirtioSocketDevice,
         DialError::CompletionWithoutResult => EngineFactoryFailure::CompletionWithoutResult,
-        DialError::TimedOut { port, within } => EngineFactoryFailure::DialTimedOut {
-            port,
-            within: DurationFact {
-                seconds: within.as_secs().into(),
-                nanos: within.subsec_nanos(),
-            },
-        },
+        DialError::TimedOut { port, within } => EngineFactoryFailure::DialTimedOut { port, within },
         DialError::WaitDisconnected { port } => EngineFactoryFailure::DialWaitDisconnected(port),
         DialError::Unanswered { port } => EngineFactoryFailure::DialUnanswered(port),
         DialError::Platform {
@@ -402,7 +395,7 @@ impl Guest {
     pub fn start<'a>(
         booted: Booted,
         config: LaunchConfig,
-        ceiling: impl Into<FOValue>,
+        ceiling: Grant,
         provider: Arc<Provider>,
         net: netgate::Config,
         folders: impl IntoIterator<Item = (&'a FolderName, &'a Share)>,
@@ -676,14 +669,16 @@ mod tests {
             crate::INSTALLERS[0].tag,
             EnginePath::Host(cwd.as_path().to_path_buf()),
         );
-        let recipe =
-            Recipe::new(EnginePath::Host(cwd.into_inner())).with_env(scratch.env().clone());
-        let engine = LaunchEngine::Wire(WireLaunch {
+        let recipe = Recipe {
+            env: scratch.env().clone(),
+            ..Recipe::new(EnginePath::Host(cwd.into_inner()))
+        };
+        let engine = LaunchEngine::Wire(Box::new(WireLaunch {
             first,
             factory: Arc::clone(factory) as Arc<dyn Factory>,
             spec,
             recipe,
-        });
+        }));
         let provider = Arc::new(Provider::scripted(
             "test-model",
             Script::new().then(Reply::text("done")),
@@ -774,10 +769,8 @@ mod tests {
                 .expect("audit ledger"),
             dialer: Arc::new(netgate::System),
         };
-        let unused = FOValue::String {
-            value: "unused".into(),
-        };
         let config = LaunchConfig::for_test(&run_dir);
+        let unused = Grant::default();
         assert!(Guest::start(booted, config, unused, provider, net, []).is_err());
         assert!(machine.shutdown.load(Ordering::SeqCst));
     }

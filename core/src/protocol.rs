@@ -1,5 +1,5 @@
 //! The engine protocol's algebra: the frames between a front-end and the ral
-//! engine, and nothing that carries them.
+//! engine.
 //!
 //! Attach/Ping/Pong open and keep alive one connection; Detach/Ended certify
 //! teardown, while EOF initiates it. Dispatch carries one whole run, Event flows
@@ -11,27 +11,29 @@ use crate::data::{Bytes, FOValue};
 use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::fact::{
-    DecodeCause, DecodeFailure, ErrorFact, ExitCode as _, FrameKind, HookRef, JsonInputFailure,
-    Probe, ProbeFailure, ProtocolData, ProtocolFailure, Reason,
+    DecodeFailure, ErrorFact, ExitCode as _, FrameKind, HookName, Probe, ProbeFailure,
+    ProtocolData, ProtocolFailure, Reason,
 };
 use crate::io::{Captured, RunIo, RunStdin};
 use crate::path::EnginePath;
 use crate::process::{CancelCause, RequestedTerminalAccess, RootCause};
-use serde::{Deserialize, Serialize};
-use std::fmt;
+use crate::{label, record, variant};
 use std::num::NonZeroU8;
+use strum::{IntoStaticStr, VariantArray};
 
 pub mod channel;
 pub(crate) mod frame;
-pub(crate) mod json;
 pub mod probe;
 pub use frame::{FrameDump, FrameReadError};
+
+#[cfg(test)]
+mod tests;
 
 /// The engine's contract with the host: frames and command confinement.
 /// Checked at every `Attach`; a mismatch refuses even development media.
 ///
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
-pub const PROTOCOL_VERSION: u32 = 59;
+pub const PROTOCOL_VERSION: u32 = 61;
 
 // ── Wire policies & identity ──────────────────────────────────────────
 
@@ -40,80 +42,26 @@ pub const PROTOCOL_VERSION: u32 = 59;
 /// `shell::exec::capture` wraps each command in.
 ///
 /// Ordered by how much it keeps.
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, IntoStaticStr, VariantArray,
+)]
+#[strum(serialize_all = "kebab-case")]
 pub enum CapturePolicy {
     #[default]
     Off,
     Bytes,
 }
+label!(CapturePolicy);
 
 /// Whether a `spawn` must name its work: a host's legibility policy, refused
 /// at the spawn step before any birth.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
 pub enum TitlePolicy {
     Optional,
     Required,
 }
-
-/// Which namespace a hook lives in.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Namespace {
-    Session,
-    /// The unique name a plugin was loaded under.
-    Plugin(String),
-}
-
-/// Fully-qualified name of a registered hook.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct HookName {
-    pub(crate) namespace: Namespace,
-    pub name: String,
-}
-
-impl HookName {
-    pub fn session(name: impl Into<String>) -> Self {
-        Self {
-            namespace: Namespace::Session,
-            name: name.into(),
-        }
-    }
-
-    pub fn plugin(plugin_id: impl Into<String>, name: impl Into<String>) -> Self {
-        Self {
-            namespace: Namespace::Plugin(plugin_id.into()),
-            name: name.into(),
-        }
-    }
-
-    /// How a fault in this hook's run is attributed.
-    pub(crate) fn fault_label(&self) -> String {
-        match &self.namespace {
-            Namespace::Session => self.name.clone(),
-            Namespace::Plugin(id) => format!("plugin '{id}' hook '{}'", self.name),
-        }
-    }
-}
-
-impl fmt::Display for HookName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.namespace {
-            Namespace::Session => write!(f, "{}", self.name),
-            Namespace::Plugin(id) => write!(f, "{}/{}", id, self.name),
-        }
-    }
-}
-
-impl From<&HookName> for HookRef {
-    fn from(name: &HookName) -> Self {
-        match &name.namespace {
-            Namespace::Session => Self::Session(name.name.clone()),
-            Namespace::Plugin(plugin) => Self::Plugin {
-                plugin: plugin.clone(),
-                hook: name.name.clone(),
-            },
-        }
-    }
-}
+label!(TitlePolicy);
 
 /// A shell's image and a spawn's grant as one JSON document. The host relays
 /// it unread.
@@ -130,20 +78,12 @@ impl Datum for Marshalled {
     }
 }
 
-impl Marshalled {
-    pub(crate) fn from_base64(value: &str) -> Result<Self, DecodeFailure> {
-        Bytes::from_base64(value).map(Self)
-    }
-
-    pub(crate) fn to_base64(&self) -> String {
-        self.0.to_base64()
-    }
-}
-
 /// Narrowings recorded above a session's launch ceiling, opaque until opened on
 /// the enforcing engine.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SealedGrants(pub(crate) Bytes);
+///
+/// The stack's own first-order encoding: an empty stack seals to the default.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SealedGrants(pub(crate) FOValue);
 
 impl Datum for SealedGrants {
     fn encode(self) -> FOValue {
@@ -151,36 +91,34 @@ impl Datum for SealedGrants {
     }
 
     fn decode(value: &FOValue) -> Result<Self, DecodeFailure> {
-        Bytes::decode(value).map(Self)
+        FOValue::decode(value).map(Self)
+    }
+}
+
+impl Default for SealedGrants {
+    fn default() -> Self {
+        Self::seal(&GrantStack::default())
     }
 }
 
 impl SealedGrants {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        *self == Self::default()
     }
 
-    /// `stack`, sealed; empty for an empty stack.
     #[must_use]
     pub fn seal(stack: &GrantStack) -> Self {
-        Self(if stack.is_empty() {
-            Bytes::default()
-        } else {
-            grant_json(stack)
-        })
+        Self(stack.clone().encode())
     }
 
     /// The narrowings, opened on the engine that enforces them.
     ///
     /// # Errors
     /// [`ProtocolFailure::Decode`] under [`ProtocolData::RecordedGrants`] when
-    /// the bytes are malformed or name another host's paths.
+    /// the seal is malformed or names another host's paths.
     pub fn open(&self) -> Result<GrantStack, Error> {
-        if self.is_empty() {
-            return Ok(GrantStack::default());
-        }
-        grants_of_json(&self.0).map_err(|cause| {
+        GrantStack::decode(&self.0).map_err(|cause| {
             Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
                 kind: ProtocolData::RecordedGrants,
                 operation: "attach".into(),
@@ -188,40 +126,39 @@ impl SealedGrants {
             })))
         })
     }
-
-    pub(crate) fn from_base64(value: &str) -> Result<Self, DecodeFailure> {
-        Bytes::from_base64(value).map(Self)
-    }
-
-    pub(crate) fn to_base64(&self) -> String {
-        self.0.to_base64()
-    }
-}
-
-/// `stack` as JSON, as a sealed stack and a grant-stack datum carry it.
-fn grant_json(stack: &GrantStack) -> Bytes {
-    Bytes::from(crate::data::json::to_vec(stack).expect("grant paths are lossless OS strings"))
-}
-
-/// [`grant_json`]'s inverse.
-fn grants_of_json(bytes: &[u8]) -> Result<GrantStack, DecodeFailure> {
-    crate::data::json::from_slice(bytes).map_err(|why| match why {
-        JsonInputFailure::Syntax(cause) => DecodeFailure::new(DecodeCause::JsonSyntax(cause)),
-        JsonInputFailure::Decode(cause) => cause,
-    })
 }
 
 // ── Dispatch identity ─────────────────────────────────────────────────
 
 /// Correlation token for one outstanding dispatch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DispatchId(pub u64);
+
+impl Datum for DispatchId {
+    fn encode(self) -> FOValue {
+        self.0.encode()
+    }
+
+    fn decode(value: &FOValue) -> Result<Self, DecodeFailure> {
+        u64::decode(value).map(Self)
+    }
+}
 
 /// Correlation token for one outstanding enquiry, minted by the wire engine's
 /// desk. The identity transport, whose enquiry is a direct call, never needs
 /// one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EnquiryId(pub u64);
+
+impl Datum for EnquiryId {
+    fn encode(self) -> FOValue {
+        self.0.encode()
+    }
+
+    fn decode(value: &FOValue) -> Result<Self, DecodeFailure> {
+        u64::decode(value).map(Self)
+    }
+}
 
 // ── Frame algebra ─────────────────────────────────────────────────────
 
@@ -234,16 +171,16 @@ pub enum Frame {
     /// Front-end → engine: close the session after teardown; answered by `Ended`.
     Detach,
     /// One whole run.  Boxed so no other variant is sized to `Run`.
-    Dispatch(DispatchId, Box<Run>),
+    Dispatch { id: DispatchId, run: Box<Run> },
     /// A pure, boundary-time read of session state — no wall, no sinks, no
     /// clock, absent by type — hence a `Frame` and not a `Run`. It rides the
     /// engine's worker rendezvous alongside dispatches, so a probe sent mid-run
     /// gets the same "engine busy" answer a second dispatch would, and is
     /// answered by an [`Event::Reading`] under the same `DispatchId`.
-    Probe(DispatchId, Probe),
+    Probe { id: DispatchId, probe: Probe },
     /// Engine → front-end, inside a dispatch's claim-to-Report window. May
     /// arrive while that Dispatch is outstanding.
-    Event(DispatchId, Event),
+    Event { id: DispatchId, event: Event },
     /// Engine → front-end lifecycle verdicts and deferred worker batches,
     /// outside any dispatch's window.
     Session(SessionEvent),
@@ -253,7 +190,10 @@ pub enum Frame {
     /// Front-end → engine: the dual of `Event::Enquiry`, correlated by the
     /// enquiry alone — `Parks::fill` keys its slots by `EnquiryId`, and the
     /// dispatch it belongs to is implicit in which enquiry is outstanding.
-    Answer(EnquiryId, Result<FOValue, WireError>),
+    Answer {
+        id: EnquiryId,
+        answer: Result<FOValue, WireError>,
+    },
     /// Front-end → engine heartbeat, never sent before `Attach`. Where the
     /// failure mode is silence — a virtual socket into a guest, whose dead host
     /// produces no EOF — liveness must be manufactured: *any* received frame is
@@ -266,18 +206,31 @@ pub enum Frame {
     Pong(u64),
 }
 
+variant!(Frame {
+    Attach(Attach): "attach",
+    Detach: "detach",
+    Dispatch { id: "id", run: "run" }: "dispatch",
+    Probe { id: "id", probe: "probe" }: "probe",
+    Event { id: "id", event: "event" }: "event",
+    Session(SessionEvent): "session",
+    Control(Control): "control",
+    Answer { id: "id", answer: "answer" }: "answer",
+    Ping(u64): "ping",
+    Pong(u64): "pong",
+});
+
 impl Frame {
     /// Portable identity for a frame out of place.
     pub(crate) fn kind(&self) -> FrameKind {
         match self {
             Self::Attach(_) => FrameKind::Attach,
             Self::Detach => FrameKind::Detach,
-            Self::Dispatch(..) => FrameKind::Dispatch,
-            Self::Probe(..) => FrameKind::Probe,
-            Self::Event(..) => FrameKind::Event,
+            Self::Dispatch { .. } => FrameKind::Dispatch,
+            Self::Probe { .. } => FrameKind::Probe,
+            Self::Event { .. } => FrameKind::Event,
             Self::Session(..) => FrameKind::Session,
             Self::Control(..) => FrameKind::Control,
-            Self::Answer(..) => FrameKind::Answer,
+            Self::Answer { .. } => FrameKind::Answer,
             Self::Ping(_) => FrameKind::Ping,
             Self::Pong(_) => FrameKind::Pong,
         }
@@ -291,6 +244,10 @@ pub struct Attach {
     pub engine: EngineSpec,
     pub origin: Origin,
 }
+record!(Attach {
+    engine: "engine",
+    origin: "origin"
+});
 
 /// What names the engine itself, root or child: the binary half of its origin.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,6 +264,12 @@ pub struct EngineSpec {
     /// The engine's `HOME`, on the machine it runs on.
     pub home: EnginePath,
 }
+record!(EngineSpec {
+    proto_version: "proto-version",
+    installer: "installer",
+    terminal: "terminal",
+    home: "home",
+});
 
 /// How the engine's session comes to be: from a recipe, or as a child from its
 /// marshalled parent. A child's cwd and env are marshalled, so nothing else is
@@ -317,6 +280,7 @@ pub enum Origin {
     /// A child's parent, marshalled.
     Child(Marshalled),
 }
+variant!(Origin { Recipe(Recipe): "recipe", Child(Marshalled): "child" });
 
 /// What a recipe-booted session starts from.
 #[derive(Debug, Clone, PartialEq)]
@@ -339,6 +303,14 @@ pub struct Recipe {
     /// startup foreground terminal lease).
     pub console: bool,
 }
+record!(Recipe {
+    cwd: "cwd",
+    grants: "grants",
+    under: "under",
+    env: "env",
+    config: "config",
+    console: "console",
+});
 
 impl EngineSpec {
     /// A spec at this build's protocol version, on the default terminal.
@@ -365,41 +337,6 @@ impl Recipe {
             console: true,
         }
     }
-
-    /// Install these ceiling layers permanently after the installer recipe.
-    #[must_use]
-    pub fn with_grants(mut self, grants: GrantStack) -> Self {
-        self.grants = grants;
-        self
-    }
-
-    /// Meet these recorded narrowings above the launch ceiling.
-    #[must_use]
-    pub fn with_under(mut self, under: SealedGrants) -> Self {
-        self.under = under;
-        self
-    }
-
-    /// Seed these variables into the session's environment.
-    #[must_use]
-    pub fn with_env(mut self, env: EnvVars) -> Self {
-        self.env = env;
-        self
-    }
-
-    /// Hand the installer these settings.
-    #[must_use]
-    pub fn with_config(mut self, config: FOValue) -> Self {
-        self.config = config;
-        self
-    }
-
-    /// Set whether this session owns the console.
-    #[must_use]
-    pub fn with_console(mut self, console: bool) -> Self {
-        self.console = console;
-        self
-    }
 }
 
 impl Attach {
@@ -417,12 +354,6 @@ impl Attach {
             engine,
             origin: Origin::Recipe(recipe),
         }
-    }
-
-    #[must_use]
-    pub fn with_terminal(mut self, terminal: crate::io::terminal::TerminalState) -> Self {
-        self.engine.terminal = terminal;
-        self
     }
 }
 
@@ -457,6 +388,19 @@ pub struct Run {
     /// dropping their endings. Batch sets this on its script.
     pub last: bool,
 }
+record!(Run {
+    program: "program",
+    origin: "origin",
+    wall: "wall",
+    cleanup_grace: "cleanup-grace",
+    worker_cap: "worker-cap",
+    worker_title: "worker-title",
+    io: "io",
+    terminal: "terminal",
+    stdin: "stdin",
+    trail: "trail",
+    last: "last",
+});
 
 impl Run {
     /// `program`, its streams captured, the terminal denied and stdin empty:
@@ -501,6 +445,11 @@ pub enum Program {
         args: Vec<FOValue>,
     },
 }
+variant!(Program {
+    Source(String): "source",
+    Check(String): "check",
+    Hook { name: "name", args: "args" }: "hook",
+});
 
 impl From<&str> for Program {
     fn from(source: &str) -> Self {
@@ -525,7 +474,7 @@ pub enum Event {
     /// One enquiry the running dispatch raised on its host desk, ordered
     /// before this dispatch's Report and answered by a `Frame::Answer`
     /// carrying the same `EnquiryId`.
-    Enquiry(EnquiryId, FOValue),
+    Enquiry { id: EnquiryId, request: FOValue },
     /// The answer to a [`Frame::Probe`]: the reading, or its typed refusal.
     /// Its own event, not a run that ended: a probe has no ending, status
     /// or trail to forge.
@@ -533,6 +482,12 @@ pub enum Event {
     /// The dispatch's sole terminal frame.
     Report(Report),
 }
+variant!(Event {
+    Surface(FOValue): "surface",
+    Enquiry { id: "id", request: "request" }: "enquiry",
+    Reading(Result<FOValue, ProbeFailure>): "reading",
+    Report(Report): "report",
+});
 
 /// Engine → front-end traffic with no dispatch to ride: the attach verdict,
 /// teardown acknowledgment, and a worker's batch.
@@ -548,17 +503,27 @@ pub enum SessionEvent {
     /// rendered by the host at the next run boundary.
     DeferredSurface(Vec<FOValue>),
 }
+variant!(SessionEvent {
+    Attached: "attached",
+    Refused(WireError): "refused",
+    Ended: "ended",
+    DeferredSurface(Vec<FOValue>): "deferred-surface",
+});
 
 /// A refusal's portable reason and ordered report facts, without host provenance.
 /// Both carriers normalize through this envelope; the enquiring operation
 /// claims its own engine-side provenance.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WireError {
-    #[serde(with = "crate::data::datum::as_datum")]
     pub reason: Reason,
     pub context: Option<String>,
     pub hints: Vec<String>,
 }
+record!(WireError {
+    reason: "reason",
+    context: "context",
+    hints: "hints",
+});
 
 impl WireError {
     #[must_use]
@@ -588,15 +553,22 @@ impl WireError {
 
 /// Front-end → engine out-of-band control frame: one meaning under either
 /// carrier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
     /// Strike only this dispatch with its cause, even one not yet arrived;
     /// a stale id strikes nothing.
-    Strike(DispatchId, CancelCause),
+    Strike {
+        dispatch: DispatchId,
+        cause: CancelCause,
+    },
     /// Cancel the session's durable root with its cause: every run and
     /// every worker, for good.
     End(RootCause),
 }
+variant!(Control {
+    Strike { dispatch: "dispatch", cause: "cause" }: "strike",
+    End(RootCause): "end",
+});
 
 // ── The terminal frame ────────────────────────────────────────────────
 
@@ -624,6 +596,12 @@ pub enum Report {
     /// the host prints it and exits on `status`.
     Faulted { rendered: String, status: NonZeroU8 },
 }
+variant!(Report {
+    Static { rendered: "rendered", status: "status", trail: "trail" }: "static",
+    Checked { trail: "trail" }: "checked",
+    Ran(Ran): "ran",
+    Faulted { rendered: "rendered", status: "status" }: "faulted",
+});
 
 /// A run that ran to a settled result.
 #[derive(Debug, Clone, PartialEq)]
@@ -640,6 +618,13 @@ pub struct Ran {
     /// shared backstop, exactly as it is for `captured`.
     pub trail: Vec<FOValue>,
 }
+record!(Ran {
+    ending: "ending",
+    rendered: "rendered",
+    single_command: "single-command",
+    captured: "captured",
+    trail: "trail",
+});
 
 /// How a run ended, projected onto the wire.
 pub type Ending = crate::fact::Ending<FOValue, ErrorFact, CancelCause>;
@@ -652,88 +637,5 @@ impl Report {
             Self::Checked { .. } => 0,
             Self::Ran(ran) => ran.ending.code(),
         }
-    }
-}
-
-#[cfg(test)]
-mod ending_wire_round_trip_tests {
-    //! The Report round-trips over every `Ending` arm: whatever a wire engine
-    //! encodes, a front-end decodes back byte-for-byte.
-
-    use super::*;
-
-    fn nz(n: u8) -> NonZeroU8 {
-        NonZeroU8::new(n).unwrap()
-    }
-
-    fn ran(ending: Ending) -> Report {
-        Report::Ran(Ran {
-            ending,
-            rendered: String::new(),
-            single_command: false,
-            captured: None,
-            trail: Vec::new(),
-        })
-    }
-
-    fn round_trips(report: &Report) {
-        let encoded = crate::data::json::to_vec(report).expect("Report must encode");
-        let decoded: Report = crate::data::json::from_slice(&encoded).expect("Report must decode");
-        assert_eq!(&decoded, report);
-    }
-
-    #[test]
-    fn stopped_round_trips() {
-        let ending = Ending::Stopped(CancelCause::TimedOut);
-        assert_eq!(
-            serde_json::to_string(&ending).unwrap(),
-            r#"{"stopped":"timed-out"}"#
-        );
-        round_trips(&ran(ending));
-    }
-
-    #[test]
-    fn exited_round_trips() {
-        round_trips(&ran(Ending::Exited(3)));
-    }
-
-    #[test]
-    fn panic_round_trips() {
-        round_trips(&ran(Ending::Panic("boom".into())));
-    }
-
-    #[test]
-    fn static_round_trips() {
-        round_trips(&Report::Static {
-            rendered: "Error: boom\n".into(),
-            status: NonZeroU8::MIN,
-            trail: vec![FOValue::Int { value: 3 }],
-        });
-    }
-
-    #[test]
-    fn checked_round_trips_and_exits_zero() {
-        let report = Report::Checked {
-            trail: vec![FOValue::Int { value: 3 }],
-        };
-        assert_eq!(report.code(), 0);
-        round_trips(&report);
-    }
-
-    #[test]
-    fn check_program_round_trips() {
-        let program = Program::Check("return 1".into());
-        let encoded = crate::data::json::to_vec(&program).expect("Program must encode");
-        let decoded: Program =
-            crate::data::json::from_slice(&encoded).expect("Program must decode");
-        assert_eq!(decoded, program);
-    }
-
-    #[test]
-    fn faulted_round_trips() {
-        round_trips(&Report::Faulted {
-            rendered: "Error: boom\n".into(),
-            status: nz(crate::fact::PANIC_CODE),
-        });
     }
 }

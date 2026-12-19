@@ -99,3 +99,5 @@ mod unix;
 #[cfg(windows)]
 #[path = "tests/windows.rs"]
 mod windows;
+#[path = "tests/wire.rs"]
+mod wire;

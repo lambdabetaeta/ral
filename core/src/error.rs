@@ -1,7 +1,9 @@
 //! The one error type: a record (`reason`, `prov`) plus the report of one
 //! unwinding.  Rendering lives in `shell::runtime::error`.
 
-use crate::fact::{FailureCode, IoFailure, IoOperation, IoSubject, Reason};
+use crate::fact::{
+    FailureCode, InvalidCause, InvalidFailure, IoFailure, IoOperation, IoSubject, Reason,
+};
 use crate::source::{CallSite, SourceDb, Span};
 use std::borrow::Cow;
 use std::fmt;
@@ -215,6 +217,14 @@ impl Error {
         }
     }
 
+    /// `operation` refused its input for `cause`.
+    pub fn invalid(operation: &str, cause: impl Into<InvalidCause>) -> Self {
+        Self::new(Reason::Invalid(Box::new(InvalidFailure::new(
+            operation.into(),
+            cause,
+        ))))
+    }
+
     /// Project I/O at its source boundary, preserving custom path/owned causes.
     pub fn io(operation: IoOperation, subject: IoSubject, error: &io::Error) -> Self {
         Self::new(Reason::Io(Box::new(IoFailure {
@@ -352,7 +362,10 @@ mod tests {
     #[test]
     fn io_says_the_directorys_refusal_in_its_own_words() {
         assert_eq!(
-            said(&crate::path::directory_refusal_for_test()),
+            said(&io::Error::new(
+                ErrorKind::PermissionDenied,
+                crate::fact::PathIoLeaf::DirectoryNotWritable
+            )),
             "could not read \"f\": its directory is not writable"
         );
     }

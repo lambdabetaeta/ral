@@ -46,6 +46,15 @@ pub fn plural<N: std::fmt::Display + PartialEq + From<u8> + Copy>(n: N, noun: &s
     }
 }
 
+/// A duration to the nanosecond: `1.000000250 seconds`.
+pub fn precise_seconds(duration: std::time::Duration) -> String {
+    format!(
+        "{}.{:09} seconds",
+        duration.as_secs(),
+        duration.subsec_nanos()
+    )
+}
+
 /// `noun` with its indefinite article, judged by spelling.
 pub fn indefinite(noun: &str) -> String {
     let a = if noun.starts_with(['a', 'e', 'i', 'o', 'u']) {

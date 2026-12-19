@@ -1,10 +1,12 @@
 //! The regime a run asks of its streams: intent, which `Shell::run` turns
 //! into resources.
 
-use serde::{Deserialize, Serialize};
+use crate::label;
+use strum::{IntoStaticStr, VariantArray};
 
 /// The IO regime of a run — intent, which `Shell::run` turns into resources.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
 pub enum RunIo {
     /// Clone the run's byte sinks from the ambient `shell.io`: the REPL and
     /// batch.
@@ -20,7 +22,8 @@ pub enum RunIo {
 /// authority).
 ///
 /// A piped `ral -c` is `Denied` yet still reads its inherited pipe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
 pub enum RunStdin {
     /// The inherited fd 0 — a terminal, a pipe, or a redirected file.
     Inherit,
@@ -28,3 +31,5 @@ pub enum RunStdin {
     /// fd 0.
     Empty,
 }
+label!(RunIo);
+label!(RunStdin);

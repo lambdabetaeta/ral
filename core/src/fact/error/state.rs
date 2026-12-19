@@ -2,6 +2,7 @@
 
 use super::shared::{Count, ValueShape};
 use crate::{label, variant};
+use std::fmt;
 use strum::{IntoStaticStr, VariantArray};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
@@ -20,12 +21,17 @@ pub enum DepthKind {
 }
 label!(DepthKind);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HookRef {
+/// Fully-qualified name of a registered hook.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum HookName {
     Session(String),
-    Plugin { plugin: String, hook: String },
+    /// `plugin` is the unique name the plugin was loaded under.
+    Plugin {
+        plugin: String,
+        hook: String,
+    },
 }
-variant!(HookRef {
+variant!(HookName {
     Session(String): "session",
     Plugin { plugin: "plugin", hook: "hook" }: "plugin",
 });
@@ -43,16 +49,16 @@ variant!(HookSignature {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookRegistrationFailure {
     NotFunction {
-        name: HookRef,
+        name: HookName,
         actual: ValueShape,
     },
     Arity {
-        name: HookRef,
+        name: HookName,
         expected: Count,
         actual: Count,
         signature: HookSignature,
     },
-    AlreadyRegistered(HookRef),
+    AlreadyRegistered(HookName),
     NoSession,
 }
 variant!(HookRegistrationFailure {
@@ -63,7 +69,7 @@ variant!(HookRegistrationFailure {
         actual: "actual",
         signature: "signature",
     }: "arity",
-    AlreadyRegistered(HookRef): "already-registered",
+    AlreadyRegistered(HookName): "already-registered",
     NoSession: "no-session",
 });
 
@@ -78,7 +84,7 @@ pub enum StateFailure {
     CaptureLimit(Count),
     NoByteInput(String),
     TerminalEof,
-    MissingHook(HookRef),
+    MissingHook(HookName),
     HookRegistration(HookRegistrationFailure),
     HandlerConflict(String),
     NoDesk,
@@ -94,18 +100,46 @@ variant!(StateFailure {
     CaptureLimit(Count): "capture-limit",
     NoByteInput(String): "no-byte-input",
     TerminalEof: "terminal-eof",
-    MissingHook(HookRef): "missing-hook",
+    MissingHook(HookName): "missing-hook",
     HookRegistration(HookRegistrationFailure): "hook-registration",
     HandlerConflict(String): "handler-conflict",
     NoDesk: "no-desk",
     NoChildEngines: "no-child-engines",
 });
 
-impl HookRef {
+impl HookName {
+    pub fn session(name: impl Into<String>) -> Self {
+        Self::Session(name.into())
+    }
+
+    pub fn plugin(plugin: impl Into<String>, hook: impl Into<String>) -> Self {
+        Self::Plugin {
+            plugin: plugin.into(),
+            hook: hook.into(),
+        }
+    }
+
+    /// How a fault in this hook's run is attributed.
+    pub(crate) fn fault_label(&self) -> String {
+        match self {
+            Self::Session(hook) => hook.clone(),
+            Self::Plugin { plugin, hook } => format!("plugin '{plugin}' hook '{hook}'"),
+        }
+    }
+
     fn describe(&self) -> String {
         match self {
             Self::Session(value) => format!("{value:?}"),
             Self::Plugin { plugin, hook } => format!("{hook:?} from plugin {plugin:?}"),
+        }
+    }
+}
+
+impl fmt::Display for HookName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Session(hook) => f.write_str(hook),
+            Self::Plugin { plugin, hook } => write!(f, "{plugin}/{hook}"),
         }
     }
 }
@@ -287,7 +321,7 @@ mod tests {
         ] {
             projection(
                 &StateFailure::HookRegistration(HookRegistrationFailure::Arity {
-                    name: HookRef::Session("after".into()),
+                    name: HookName::Session("after".into()),
                     expected: Count::from_u64(expected),
                     actual: Count::from_u64(2),
                     signature,

@@ -2,8 +2,8 @@
 use super::{
     AgentId, Count, CountRule, DecodeCause, DecodeFailure, EditAuthority, Eviction, Fields,
     ItemKind, JsonEncodeFailure, JsonRef, Linked, Location, Locus, Mirror, Pointer, Range, RawSpan,
-    RawSum, Role, Seq, Serialize, SpanRow, TurnKind, TurnRow, UnknownField, duplicate, external,
-    length, missing, on_json_stack, required_payload, unit,
+    RawSum, Role, Seq, Serialize, SpanRow, TurnKind, TurnRow, duplicate, external, length, missing,
+    on_json_stack, required_payload, unit,
 };
 #[derive(Debug, Serialize)]
 pub(crate) struct RawLocus {

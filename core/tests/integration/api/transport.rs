@@ -20,7 +20,7 @@
 //! `run_under` seats the run's frame. The wall clock is the discriminating
 //! half: the child would sleep far longer than the ceiling asserted here.  A
 //! SIGINT reaches the engine the same way, forwarded by its host as
-//! `Control::Strike(_, Interrupted)`.
+//! `Control::Strike { cause: Interrupted, .. }`.
 
 #![cfg(unix)]
 
@@ -171,7 +171,7 @@ fn liveness_refresh_cannot_mask_a_write_stall() {
             seq += 1;
             if ral_core::test_access::wire_write_frame(
                 &mut peer_ch,
-                &ral_core::protocol::Frame::Pong(seq),
+                ral_core::protocol::Frame::Pong(seq),
             )
             .is_err()
             {

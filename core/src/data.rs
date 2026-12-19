@@ -21,6 +21,7 @@ pub use token::{Token, Tokens};
 
 use crate::text::plural;
 use std::ops::{Deref, DerefMut};
+use strum::{IntoStaticStr, VariantArray};
 
 /// A first-order ral value: data all the way down.
 pub enum FOValue {
@@ -320,11 +321,13 @@ impl FOValue {
 }
 
 /// A leaf that is not data: what a seam scrubs to an `` `opaque `` placeholder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
 pub enum Opaque {
     Block,
     Handle,
 }
+crate::label!(Opaque);
 
 impl Opaque {
     /// `` `opaque [type: …] ``: what a scrubbed leaf crosses as, and what a
@@ -360,6 +363,10 @@ pub struct NotData {
     pub leaf: Opaque,
     pub nested: bool,
 }
+crate::record!(NotData {
+    leaf: "leaf",
+    nested: "nested"
+});
 
 /// The label a placeholder carries — a `Variant`, never a bare string, so no
 /// genuine string can impersonate one.

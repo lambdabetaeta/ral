@@ -1,39 +1,44 @@
 //! Pure observations and validation leaves, below decoding and I/O.
 
+use super::decode::{DecodeCause, DecodeFailure};
+use crate::data::datum::{Datum, exact_keys, field, record_map};
 use crate::data::{FOValue, Finite};
 use crate::path::PathRules;
 use crate::{label, record, variant};
 use std::fmt;
 use strum::{IntoStaticStr, VariantArray};
 
+/// A `u64` count. On the wire it is `{high, low}` 32-bit halves, since a
+/// bare integer carries only `i64`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Count {
-    pub high: u32,
-    pub low: u32,
-}
+pub struct Count(u64);
 
-record!(Count {
-    high: "high",
-    low: "low"
-});
+impl Datum for Count {
+    fn encode(self) -> FOValue {
+        let [a, b, c, d, e, f, g, h] = self.0.to_be_bytes();
+        record_map(vec![
+            ("high".into(), u32::from_be_bytes([a, b, c, d]).encode()),
+            ("low".into(), u32::from_be_bytes([e, f, g, h]).encode()),
+        ])
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(v, &["high", "low"])?;
+        let high: u32 = field(v, "high")?;
+        let low: u32 = field(v, "low")?;
+        Ok(Self((u64::from(high) << 32) | u64::from(low)))
+    }
+}
 
 impl Count {
     #[must_use]
     pub const fn from_u64(value: u64) -> Self {
-        let bytes = value.to_be_bytes();
-        Self {
-            high: u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-            low: u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
-        }
+        Self(value)
     }
 
     #[must_use]
     pub const fn to_u64(self) -> u64 {
-        let high = self.high.to_be_bytes();
-        let low = self.low.to_be_bytes();
-        u64::from_be_bytes([
-            high[0], high[1], high[2], high[3], low[0], low[1], low[2], low[3],
-        ])
+        self.0
     }
 }
 
@@ -59,14 +64,27 @@ impl fmt::Display for Count {
 pub enum CountRule {
     Exactly(Count),
     AtLeast(Count),
+    AtMost(Count),
 }
-variant!(CountRule { Exactly(Count): "exactly", AtLeast(Count): "at-least" });
+variant!(CountRule { Exactly(Count): "exactly", AtLeast(Count): "at-least", AtMost(Count): "at-most" });
+
+impl CountRule {
+    #[must_use]
+    pub const fn admits(self, got: Count) -> bool {
+        match self {
+            Self::Exactly(n) => got.to_u64() == n.to_u64(),
+            Self::AtLeast(n) => got.to_u64() >= n.to_u64(),
+            Self::AtMost(n) => got.to_u64() <= n.to_u64(),
+        }
+    }
+}
 
 impl fmt::Display for CountRule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Exactly(n) => write!(f, "exactly {n}"),
             Self::AtLeast(n) => write!(f, "at least {n}"),
+            Self::AtMost(n) => write!(f, "at most {n}"),
         }
     }
 }
@@ -78,6 +96,67 @@ pub enum DataStep {
     Payload(String),
 }
 variant!(DataStep { Field(String): "field", Index(Count): "index", Payload(String): "payload" });
+
+/// A cause with the data path to where it arose, outermost step first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Located<C> {
+    pub path: Vec<DataStep>,
+    pub cause: C,
+}
+
+impl<C> Located<C> {
+    /// Prepend a step: the failure arose inside it.
+    #[must_use]
+    pub fn at(mut self, step: DataStep) -> Self {
+        self.path.insert(0, step);
+        self
+    }
+
+    #[must_use]
+    pub fn field(self, key: impl Into<String>) -> Self {
+        self.at(DataStep::Field(key.into()))
+    }
+
+    #[must_use]
+    pub fn index(self, index: Count) -> Self {
+        self.at(DataStep::Index(index))
+    }
+
+    #[must_use]
+    pub fn payload(self, tag: impl Into<String>) -> Self {
+        self.at(DataStep::Payload(tag.into()))
+    }
+
+    #[must_use]
+    pub fn map<D>(self, f: impl FnOnce(C) -> D) -> Located<D> {
+        Located {
+            path: self.path,
+            cause: f(self.cause),
+        }
+    }
+}
+
+record!(<C: Datum> Located<C> { path: "path", cause: "cause" });
+
+pub(super) fn write_path(path: &[DataStep], f: &mut impl fmt::Write) -> fmt::Result {
+    for step in path {
+        match step {
+            DataStep::Field(key) => write!(f, "field {key:?}: ")?,
+            DataStep::Index(index) => write!(f, "element {index}: ")?,
+            DataStep::Payload(tag) => write!(f, "tag {tag:?}: ")?,
+        }
+    }
+    Ok(())
+}
+
+impl<C: fmt::Display> fmt::Display for Located<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_path(&self.path, f)?;
+        self.cause.fmt(f)
+    }
+}
+
+impl<C: fmt::Debug + fmt::Display> std::error::Error for Located<C> {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Number {
@@ -150,24 +229,60 @@ impl ValueShape {
     }
 }
 
+/// The first [`PREVIEW_CHARS`] scalars of a text, and whether more followed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextPreview {
-    pub preview: String,
-    pub truncated: bool,
+    preview: String,
+    truncated: bool,
 }
-record!(TextPreview {
-    preview: "preview",
-    truncated: "truncated"
-});
+
+const PREVIEW_CHARS: usize = 24;
 
 impl TextPreview {
     #[must_use]
     pub fn new(text: &str) -> Self {
         let mut chars = text.chars();
-        let preview = chars.by_ref().take(24).collect();
+        let preview = chars.by_ref().take(PREVIEW_CHARS).collect();
         Self {
             preview,
             truncated: chars.next().is_some(),
+        }
+    }
+
+    #[must_use]
+    pub fn preview(&self) -> &str {
+        &self.preview
+    }
+
+    #[must_use]
+    pub const fn truncated(&self) -> bool {
+        self.truncated
+    }
+}
+
+impl Datum for TextPreview {
+    fn encode(self) -> FOValue {
+        record_map(vec![
+            ("preview".into(), self.preview.encode()),
+            ("truncated".into(), self.truncated.encode()),
+        ])
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(v, &["preview", "truncated"])?;
+        let preview: String = field(v, "preview")?;
+        let truncated: bool = field(v, "truncated")?;
+        let got = Count::from(preview.chars().count());
+        let limit = Count::from(PREVIEW_CHARS);
+        let expected = if truncated {
+            CountRule::Exactly(limit)
+        } else {
+            CountRule::AtMost(limit)
+        };
+        if expected.admits(got) {
+            Ok(Self { preview, truncated })
+        } else {
+            Err(DecodeFailure::new(DecodeCause::Length { expected, got }).field("preview"))
         }
     }
 }
@@ -217,8 +332,8 @@ impl Found {
             Self::Float(n) => format!("the float {n}"),
             Self::Text(p) => format!(
                 "the string {:?}{}",
-                p.preview,
-                if p.truncated { "…" } else { "" }
+                p.preview(),
+                if p.truncated() { "…" } else { "" }
             ),
             Self::Bytes => "bytes".into(),
             Self::List => "a list".into(),
@@ -277,48 +392,23 @@ fn alternatives(items: &[&str]) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DataKind {
-    pub heads: Vec<DataHead>,
-    pub deep: bool,
-}
-record!(DataKind {
-    heads: "heads",
-    deep: "deep"
-});
-
-impl DataKind {
-    #[must_use]
-    fn describe(&self) -> String {
-        let heads = alternatives(
-            &self
-                .heads
-                .iter()
-                .map(|head| head.describe())
-                .collect::<Vec<_>>(),
-        );
-        if self.deep {
-            format!("{heads}, with no blocks or handles at any depth")
-        } else {
-            heads
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expected {
     Shape(ValueShape),
     AnyOf(Vec<ValueShape>),
     Record(Vec<String>),
     Tags(Vec<String>),
     StringLiterals(Vec<String>),
-    Kind(DataKind),
+    Kind {
+        heads: Vec<DataHead>,
+        deep: bool,
+    },
     /// A block where a bare builtin was given.
     BlockNotBuiltin(String),
 }
 variant!(Expected {
     Shape(ValueShape): "shape", AnyOf(Vec<ValueShape>): "any-of", Record(Vec<String>): "record",
     Tags(Vec<String>): "tags", StringLiterals(Vec<String>): "string-literals",
-    Kind(DataKind): "kind",
+    Kind { heads: "heads", deep: "deep" }: "kind",
     BlockNotBuiltin(String): "block-not-builtin",
 });
 
@@ -357,77 +447,21 @@ impl Expected {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            Self::Kind(kind) => kind.describe(),
+            Self::Kind { heads, deep } => {
+                let heads =
+                    alternatives(&heads.iter().map(|head| head.describe()).collect::<Vec<_>>());
+                if *deep {
+                    format!("{heads}, with no blocks or handles at any depth")
+                } else {
+                    heads
+                }
+            }
             Self::BlockNotBuiltin(name) => format!(
                 "a block, not the builtin `{name}`; wrap it as `{{ |args| {name} ...$args }}`"
             ),
         }
     }
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShapeFailure {
-    pub expected: Expected,
-    pub found: Found,
-}
-record!(ShapeFailure {
-    expected: "expected",
-    found: "found"
-});
-
-impl ShapeFailure {
-    #[must_use]
-    pub(super) fn describe(&self) -> String {
-        match &self.expected {
-            Expected::BlockNotBuiltin(name) => format!(
-                "expected a block, got the builtin `{name}`; wrap it as `{{ |args| {name} ...$args }}`"
-            ),
-            expected => format!(
-                "expected {}, got {}",
-                expected.describe(),
-                self.found.describe()
-            ),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnknownField {
-    pub field: String,
-    pub offered: Vec<String>,
-}
-record!(UnknownField {
-    field: "field",
-    offered: "offered"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnknownTag {
-    pub tag: String,
-    pub offered: Vec<String>,
-}
-record!(UnknownTag {
-    tag: "tag",
-    offered: "offered"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnexpectedPayload {
-    pub tag: String,
-    pub found: Found,
-}
-record!(UnexpectedPayload {
-    tag: "tag",
-    found: "found"
-});
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum OpaqueKind {
-    Block,
-    Handle,
-}
-label!(OpaqueKind);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -585,16 +619,6 @@ impl JsonSyntaxFailure {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DurationFact {
-    pub seconds: Count,
-    pub nanos: u32,
-}
-record!(DurationFact {
-    seconds: "seconds",
-    nanos: "nanos"
-});
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,11 +632,11 @@ mod tests {
             assert_eq!(Count::decode(&count.encode()).unwrap().to_u64(), n);
         }
         assert_eq!(
-            Count::from_u64(1_u64 << 63),
-            Count {
-                high: 0x8000_0000,
-                low: 0
-            }
+            Count::from_u64(1_u64 << 63).encode(),
+            record_map(vec![
+                ("high".into(), 0x8000_0000_u32.encode()),
+                ("low".into(), 0_u32.encode()),
+            ])
         );
     }
 
@@ -634,10 +658,10 @@ mod tests {
             Expected::Record(vec!["field".into()]),
             Expected::Tags(vec!["tag".into()]),
             Expected::StringLiterals(vec!["minimal".into(), "readline".into()]),
-            Expected::Kind(DataKind {
+            Expected::Kind {
                 heads: vec![DataHead::Map, DataHead::Record, DataHead::Thunk],
                 deep: true,
-            }),
+            },
             Expected::BlockNotBuiltin("length".into()),
         ];
         for expected in expectations {
@@ -645,20 +669,12 @@ mod tests {
         }
         assert_eq!(DataHead::Thunk.describe(), "a block");
         assert_eq!(
-            DataKind {
+            Expected::Kind {
                 heads: vec![DataHead::Map, DataHead::Record, DataHead::Thunk],
                 deep: true,
             }
             .describe(),
             "a map, a record or a block, with no blocks or handles at any depth"
-        );
-        assert_eq!(
-            ShapeFailure {
-                expected: Expected::BlockNotBuiltin("length".into()),
-                found: Found::Block,
-            }
-            .describe(),
-            "expected a block, got the builtin `length`; wrap it as `{ |args| length ...$args }`"
         );
     }
 
@@ -666,8 +682,36 @@ mod tests {
     fn text_preview_counts_unicode_scalars_without_an_ellipsis() {
         for n in [0, 23, 24, 25] {
             let preview = TextPreview::new(&"🦀".repeat(n));
-            assert_eq!(preview.preview, "🦀".repeat(n.min(24)));
-            assert_eq!(preview.truncated, n > 24);
+            assert_eq!(preview.preview(), "🦀".repeat(n.min(24)));
+            assert_eq!(preview.truncated(), n > 24);
+            assert_eq!(TextPreview::decode(&preview.clone().encode()), Ok(preview));
+        }
+    }
+
+    #[test]
+    fn text_preview_decode_refuses_what_new_never_builds() {
+        let encoded = |preview: String, truncated: bool| {
+            record_map(vec![
+                ("preview".into(), preview.encode()),
+                ("truncated".into(), truncated.encode()),
+            ])
+        };
+        for (preview, truncated, expected) in [
+            (
+                "x".repeat(25),
+                false,
+                CountRule::AtMost(Count::from_u64(24)),
+            ),
+            (
+                "x".repeat(23),
+                true,
+                CountRule::Exactly(Count::from_u64(24)),
+            ),
+        ] {
+            let got = Count::from(preview.len());
+            let failure = TextPreview::decode(&encoded(preview, truncated)).unwrap_err();
+            assert_eq!(failure.path, [DataStep::Field("preview".into())]);
+            assert_eq!(*failure.cause, DecodeCause::Length { expected, got });
         }
     }
 }

@@ -322,7 +322,14 @@ impl Handoff {
     #[cfg(target_os = "linux")]
     pub(in crate::authority::sandbox) fn streams(
         &mut self,
-    ) -> Result<(crate::process::launch::EnvelopeStdio, [Slot; 3]), ParcelFailure> {
+    ) -> Result<
+        (
+            crate::process::launch::EnvelopeStreams,
+            std::fs::File,
+            [Slot; 3],
+        ),
+        ParcelFailure,
+    > {
         use std::os::fd::AsFd;
         let null = crate::path::open_discard()
             .map_err(|e| parcel_io(ParcelRole::EnvelopeNullStreams, ParcelStep::Create, &e))?;
@@ -358,12 +365,12 @@ impl Handoff {
         let (writer, _) = lift(diagnostics.as_fd())
             .map_err(|e| parcel_io(ParcelRole::EnvelopeDiagnostics, ParcelStep::Lift, &e))?;
         Ok((
-            crate::process::launch::EnvelopeStdio {
+            crate::process::launch::EnvelopeStreams {
                 payload: [input, output, error],
                 null,
                 error: writer,
-                diagnostics,
             },
+            diagnostics,
             [input_at, output_at, error_at],
         ))
     }
@@ -633,7 +640,7 @@ mod tests {
         use crate::process::report::Report;
         use crate::process::{Placement, Unstarted};
         let mut handoff = Handoff::default();
-        let (stdio, _) = handoff.streams().expect("reserve stream slots");
+        let (streams, diagnostics, _) = handoff.streams().expect("reserve stream slots");
         let mut cmd = Command::new("/bin/sh");
         let mut evidence = crate::process::launch::setup::Evidence::new().unwrap();
         handoff.install(&mut cmd, &mut evidence);
@@ -647,7 +654,8 @@ mod tests {
         let (reader, writer) = crate::process::cloexec_socketpair().expect("report socket");
         let launch = EnvelopedLaunch::new(
             cmd,
-            stdio,
+            streams,
+            diagnostics,
             crate::fact::LauncherRole::Bwrap,
             crate::process::Ownership::Kept,
             Report::new(reader, writer.into()),
@@ -684,7 +692,8 @@ mod tests {
                 use crate::process::launch::EnvelopedLaunch;
                 use crate::process::report::{Report, Witness};
                 let mut handoff = Handoff::default();
-                let (stdio, [_, output, error]) = handoff.streams().expect("reserve stream slots");
+                let (streams, diagnostics, [_, output, error]) =
+                    handoff.streams().expect("reserve stream slots");
                 let mut cmd = Command::new("/bin/sh");
                 cmd.args([
                 "-c",
@@ -707,7 +716,8 @@ mod tests {
                 });
                 let mut launch = EnvelopedLaunch::new(
                     cmd,
-                    stdio,
+                    streams,
+                    diagnostics,
                     crate::fact::LauncherRole::Bwrap,
                     crate::process::Ownership::Kept,
                     Report::new(reader, writer.into()),
@@ -740,7 +750,7 @@ mod tests {
         use crate::process::{Placement, StdioSpec, Unstarted};
         use std::os::fd::AsFd;
         let mut handoff = Handoff::default();
-        let (stdio, _) = handoff.streams().expect("reserve stream slots");
+        let (streams, diagnostics, _) = handoff.streams().expect("reserve stream slots");
         let (reader, writer) = crate::process::cloexec_socketpair().expect("report socket");
         let (kept, _) = handoff
             .keep(writer.as_fd(), ParcelRole::ReportSocket)
@@ -752,7 +762,8 @@ mod tests {
         handoff.install(&mut cmd, &mut evidence);
         let mut launch = EnvelopedLaunch::new(
             cmd,
-            stdio,
+            streams,
+            diagnostics,
             crate::fact::LauncherRole::Bwrap,
             crate::process::Ownership::Kept,
             Report::new(reader, kept),

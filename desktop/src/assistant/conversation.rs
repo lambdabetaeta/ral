@@ -481,7 +481,7 @@ fn start_vm(
     mut config: LaunchConfig,
     provider: Arc<provider::Provider>,
 ) -> Result<(Guest, Vec<Tenure>), String> {
-    let setup = || -> Result<(Vec<Tenure>, ral_core::data::FOValue, netgate::AuditLog), String> {
+    let setup = || -> Result<(Vec<Tenure>, ral_core::authority::grant::value::Grant, netgate::AuditLog), String> {
         let tenures = settle()?;
         config.system = (product.vm_prompt)(&options, &shared_of(&tenures))?;
         let ceiling = (product.vm_ceiling)(&options)?;

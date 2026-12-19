@@ -2,9 +2,8 @@
 //! behind `Workspace`, and the grant section.
 
 use super::*;
-use ral_core::authority::grant::value::{Axes, GrantValue, LayerValue};
+use ral_core::authority::grant::value::{Grant, LayerValue};
 use ral_core::authority::policy::GrantStack;
-use ral_core::data::FOValue;
 use std::fs;
 
 const HEADINGS: [&str; 9] = [
@@ -127,11 +126,6 @@ fn an_agents_file_that_exists_but_cannot_be_read_fails_the_assembly() {
     assert!(error.contains("AGENTS.md"), "{error}");
 }
 
-/// A grant value as it crosses.
-fn data(axes: Axes) -> FOValue {
-    GrantValue::from(axes).into()
-}
-
 /// Without a layer there is nothing to describe or to be denied: no legend,
 /// no grant, where any layer brings both.
 #[test]
@@ -142,7 +136,7 @@ fn a_stack_without_layers_is_ambient_and_describes_none() {
     };
     let ambient = grant_section(&grants(Vec::new()));
     let empty = LayerValue {
-        grant: data(Axes::default()),
+        grant: Grant::default(),
         fragment: None,
     };
     let described = grant_section(&grants(vec![empty]));

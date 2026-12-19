@@ -57,7 +57,7 @@ fn nz(n: u8) -> NonZeroU8 {
 fn failure(error: Error) -> StageObservation {
     StageObservation {
         end: End::Err(error),
-        audit: AuditFragment::empty(),
+        audit: Vec::new(),
     }
 }
 
@@ -418,14 +418,14 @@ fn threads_with(n: usize) -> (CollectState, Vec<Scope>, Sender<Event>) {
 fn halted(br: Break) -> StageObservation {
     StageObservation {
         end: End::settled(Err(br)),
-        audit: AuditFragment::empty(),
+        audit: Vec::new(),
     }
 }
 
 fn panicked(text: &str) -> StageObservation {
     StageObservation {
         end: End::Panic(text.to_string()),
-        audit: AuditFragment::empty(),
+        audit: Vec::new(),
     }
 }
 
@@ -553,10 +553,8 @@ fn a_settled_stage_records_one_command_only_if_it_was_listened_to() {
     let settle = |record| {
         StageEnd::External {
             end: ExternalEnd {
-                drain: Drain {
-                    domain: None,
-                    drains: Drains::default(),
-                },
+                domain: None,
+                drains: Drains::default(),
                 settlement: Settlement {
                     name: "ls".to_string(),
                     frame: Some(Box::new(stage_frame(&shell, record))),
@@ -568,7 +566,6 @@ fn a_settled_stage_records_one_command_only_if_it_was_listened_to() {
         }
         .settle(&shell, window(&DurableRoot::default().child()))
         .audit
-        .into_observations()
     };
     assert_eq!(settle(CommandRecord::silent()).len(), 0);
     let recorded = settle(CommandRecord::begun_at(7, "ls", &["-l"], &shell));
@@ -592,10 +589,8 @@ fn a_stage_dead_of_the_key_is_cancelled_only_if_it_was_pressed() {
     let shell = crate::test_helper::core_shell();
     let end = || StageEnd::External {
         end: ExternalEnd {
-            drain: Drain {
-                domain: None,
-                drains: Drains::default(),
-            },
+            domain: None,
+            drains: Drains::default(),
             settlement: Settlement {
                 name: "sleep".to_string(),
                 frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),
@@ -1923,10 +1918,8 @@ fn an_external_is_hinted_from_its_own_pids() {
 
         let stage = StageEnd::External {
             end: ExternalEnd {
-                drain: Drain {
-                    domain: None,
-                    drains: Drains::default(),
-                },
+                domain: None,
+                drains: Drains::default(),
                 settlement: Settlement {
                     name: "sh".into(),
                     frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),
@@ -2022,10 +2015,8 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
                 watch: slot.watch(child),
                 payload: None,
                 end: ExternalEnd {
-                    drain: Drain {
-                        domain: None,
-                        drains,
-                    },
+                    domain: None,
+                    drains,
                     settlement: Settlement {
                         name: "sh".into(),
                         frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),

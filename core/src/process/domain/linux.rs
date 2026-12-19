@@ -6,7 +6,7 @@
 //! `populated 0` stays empty. An `ENOENT` under a held directory means the
 //! cgroup was removed, so it holds nothing.
 
-use super::{Adoption, News, RemnantRow};
+use super::{News, RemnantRow};
 use crate::fact::{Count, DomainFailure, DomainStep, OsFailure, StandardStream};
 use crate::process::site::Silent;
 use crate::site::site;
@@ -329,15 +329,12 @@ impl Domain {
             .filter_map(|&pid| comm(pid).map(|comm| (pid, comm)))
             .take(3)
             .collect();
-        session
-            .news
-            .lock_ignore_poison()
-            .push(News::Adopted(Adoption {
-                command: self.command.clone(),
-                processes,
-                total: u64::try_from(pids.len()).expect("a pid count fits in u64"),
-                held,
-            }));
+        session.news.lock_ignore_poison().push(News::Adopted {
+            command: self.command.clone(),
+            processes,
+            total: u64::try_from(pids.len()).expect("a pid count fits in u64"),
+            held,
+        });
         session.keep(self, Fate::Adopted);
         Ok(())
     }

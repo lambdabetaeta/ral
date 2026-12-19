@@ -8,6 +8,7 @@ use super::Context;
 use crate::environ::{EnvVars, Reserved};
 use crate::fact::{AmbientSetting, Reason, StateFailure};
 use crate::path::{CwdPath, Resolver};
+use crate::record;
 use std::path::PathBuf;
 
 impl Context {
@@ -73,6 +74,15 @@ impl Context {
         Resolver::at(&self.env_overrides, self.cwd())
     }
 }
+
+// The handlers cross beside the context, so only their unit stub is encoded here.
+record!(Context<()> {
+    env_overrides: "env-overrides",
+    cwd: "cwd",
+    grants: "grants",
+    handlers: "handlers",
+    args: "args"
+});
 
 #[cfg(test)]
 impl Context {

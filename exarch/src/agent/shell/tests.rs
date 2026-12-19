@@ -134,7 +134,7 @@ fn let_bound_context_read_does_not_echo_the_transcript() {
 #[test]
 fn worker_panic_preserves_completed_bindings_and_clean_context() {
     let mut session = dressed_trunk(|runtime| runtime.install_builtins(PANIC_BUILTINS));
-    let baseline_grant_depth = probe_count(&session, ral_core::test_access::grant_depth);
+    let baseline_grant_layers = shown_grant_layers(&session);
     set_provider(
         &mut session,
         scripted(
@@ -154,8 +154,8 @@ fn worker_panic_preserves_completed_bindings_and_clean_context() {
     );
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     assert_eq!(
-        probe_count(&session, ral_core::test_access::grant_depth),
-        baseline_grant_depth,
+        shown_grant_layers(&session),
+        baseline_grant_layers,
         "the panicking call's grant frame must not leak into the next run"
     );
     assert!(
@@ -297,12 +297,12 @@ fn boot_names_survive_past_the_idle_bound() {
     let emit = Emitter::new(tx, session.id());
     let boot_name = session
         .engine()
-        .read(|t| t.bindings())
+        .read(|t| t.completion_names())
         .unwrap()
+        .bindings
         .into_iter()
         .next()
-        .expect("boot seeds at least one binding")
-        .name;
+        .expect("boot seeds at least one binding");
     for _ in 0..(shell_eval::BINDING_IDLE_CALLS + 5) {
         session.ral(
             &DurableRoot::default().child(),

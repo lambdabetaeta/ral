@@ -273,7 +273,7 @@ impl Shell {
                 let Some(hook) = self.hook(name).cloned() else {
                     return RunReport::Static {
                         diagnostics: StaticDiagnostics::Host(Error::new(Reason::State(Box::new(
-                            StateFailure::MissingHook(name.into()),
+                            StateFailure::MissingHook(name.clone()),
                         )))),
                         trail: Vec::new(),
                     };

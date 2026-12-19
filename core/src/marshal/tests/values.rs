@@ -20,14 +20,14 @@ use std::sync::Arc;
 fn no_base(
     _: &str,
     _: &crate::authority::grant::freeze::FreezeCtx,
-) -> Result<crate::authority::policy::GrantLayer, Error> {
+) -> Result<crate::authority::policy::Grant<crate::authority::policy::Resolved>, Error> {
     panic!("an inherited grant does not consult the narrower")
 }
 
 fn child(parent: &Shell) -> Shell {
     Shell::child_of(
         Arc::new(crate::test_helper::core_runtime()),
-        &parent.marshal(&SpawnGrant::Inherit).unwrap(),
+        &parent.marshal(&SpawnGrant::Inherit),
         no_base,
     )
     .unwrap()
@@ -49,9 +49,7 @@ fn error(result: Settled<Value>) -> Error {
 }
 
 fn raw() -> Wire {
-    let parent = crate::test_helper::core_shell()
-        .marshal(&SpawnGrant::Inherit)
-        .unwrap();
+    let parent = crate::test_helper::core_shell().marshal(&SpawnGrant::Inherit);
     let document = JsonDocument::parse(&parent.0).unwrap();
     decode_structural(document.root()).unwrap()
 }

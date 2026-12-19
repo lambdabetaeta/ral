@@ -2,8 +2,9 @@
 
 //! A confined child cannot reach host peers over IP, local sockets or shared memory.
 
-use ral_core::authority::policy::{Capabilities, FsPolicy, Net};
-use ral_core::path::FrozenPath;
+use crate::common::place;
+use ral_core::authority::grant::value::{FsTable, Grant};
+use ral_core::authority::policy::Net;
 use ral_core::test_helper::confinement::{Output, admitted, denied, probe, run};
 use ral_core::test_helper::{layer, stack};
 use std::net::{TcpListener, UdpSocket};
@@ -14,16 +15,13 @@ const OK: &str = "ok\n";
 
 fn confined(root: &Path, offline: bool, args: &[&str], env: &[(&str, &str)]) -> Output {
     let exe = std::env::current_exe().unwrap();
-    let caps = Capabilities {
-        fs: Some(FsPolicy {
-            read_prefixes: vec![
-                FrozenPath::freeze(root).unwrap(),
-                FrozenPath::freeze(exe.parent().unwrap()).unwrap(),
-            ],
-            ..FsPolicy::default()
+    let caps = Grant {
+        fs: Some(FsTable {
+            read: vec![place(root), place(exe.parent().unwrap())],
+            ..FsTable::default()
         }),
         net: offline.then_some(Net::Offline),
-        ..Capabilities::default()
+        ..Grant::default()
     };
     let request = probe::request(args);
     let env = std::iter::once(("RAL_TEST_PROBE", request.as_str()))
@@ -223,12 +221,12 @@ mod macos {
         let out = confined(root.path(), false, &args, &[]);
         denied(&proof, &control, &out, OK);
         assert_eq!(out.status, 1, "{out:?}");
-        let caps = Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![FrozenPath::freeze(root.path()).unwrap()],
-                ..FsPolicy::default()
+        let caps = Grant {
+            fs: Some(FsTable {
+                read: vec![place(root.path())],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         };
         admitted(&proof, &run(stack([layer(caps)]), "/bin/echo ok"), OK);
     }

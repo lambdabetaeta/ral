@@ -10,31 +10,22 @@ use super::{
     Transport, forbid_reentry,
 };
 use crate::data::FOValue;
-use crate::engine::{Engine, EngineInstaller, Rails, Scopes};
+use crate::engine::{Engine, EngineInstaller, Scopes, surface};
 use crate::error::Error;
 use crate::fact::Probe;
 use crate::process::Scope;
 use crate::protocol::channel::WriteError;
 use crate::protocol::{Attach, DispatchId, Event, Origin, Run, WireError};
+use crate::shell::run::RunRequest;
 use crate::shell::runtime::Runtime;
 use crate::sync::LockExt as _;
-
-/// A session lock that cannot poison-panic, named for the one state it
-/// guards: a run that unwinds drops its guard mid-mutation, and recovering
-/// the poison (via [`LockExt`](crate::sync::LockExt)) rather than unwrapping
-/// it means such a run can never wedge the session for whatever runs next.
-struct SessionLock(std::sync::Mutex<Engine>);
-
-impl SessionLock {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Engine> {
-        self.0.lock_ignore_poison()
-    }
-}
 
 /// The in-process carrier: an [`Engine`] behind the session lock, run on the
 /// calling thread, its rails calling the `Host` directly.
 pub struct IdentityTransport {
-    engine: SessionLock,
+    /// The session lock. A run that unwinds drops its guard mid-mutation;
+    /// `lock_ignore_poison` means it never wedges the next run.
+    engine: std::sync::Mutex<Engine>,
     /// The engine's scopes, outside the lock, so a `Control` lands on a
     /// dispatch still waiting to take it.
     scopes: Arc<Scopes>,
@@ -72,7 +63,7 @@ impl IdentityTransport {
         let control = ControlSender::new(ControlRoute::Identity(scopes.clone()));
         Self {
             scopes,
-            engine: SessionLock(std::sync::Mutex::new(engine)),
+            engine: std::sync::Mutex::new(engine),
             event_tx,
             ends: Ends::new(control, EventReceiver::new(event_rx), Arc::default()),
         }
@@ -86,7 +77,7 @@ impl IdentityTransport {
     pub fn end(&self) -> Result<(), NonZeroUsize> {
         forbid_reentry(self);
         self.control().end(crate::process::RootCause::Cancelled);
-        let workers = &self.engine.lock().shell.session.workers;
+        let workers = &self.engine.lock_ignore_poison().shell.session.workers;
         workers.cancel_all();
         NonZeroUsize::new(workers.live_workers()).map_or(Ok(()), Err)
     }
@@ -95,7 +86,7 @@ impl IdentityTransport {
     #[cfg(feature = "test-util")]
     pub(crate) fn inspect<R>(&self, read: impl FnOnce(&crate::shell::runtime::Shell) -> R) -> R {
         forbid_reentry(self);
-        read(&self.engine.lock().shell)
+        read(&self.engine.lock_ignore_poison().shell)
     }
 }
 
@@ -152,17 +143,21 @@ impl Transport for IdentityTransport {
         }
         let scope = self.scopes.open(id, within);
         let events = self.event_tx.clone();
-        let rails = Rails {
-            outlet: Arc::new(move |id, event| {
-                events.send((id, event)).map_err(|_| WriteError::Severed)
-            }),
+        let request = RunRequest {
+            run,
+            surface: Some(surface(
+                id,
+                Arc::new(move |id, event| {
+                    events.send((id, event)).map_err(|_| WriteError::Severed)
+                }),
+            )),
             deferred: self.ends.deferred_sink.lock_ignore_poison().clone(),
-            desk: Arc::new(IdentityDesk {
+            desk: Some(Arc::new(IdentityDesk {
                 host: host.clone(),
                 events: self.ends.events.clone(),
-            }),
+            })),
         };
-        let report = self.engine.lock().run(id, run, rails, &scope);
+        let report = self.engine.lock_ignore_poison().run(request, &scope);
         let _ = self.event_tx.send((id, Event::Report(report)));
         Ok(())
     }
@@ -172,7 +167,7 @@ impl Transport for IdentityTransport {
         if let Some(cause) = self.severed() {
             return Err(ProbeError::Severed(cause));
         }
-        Ok(self.engine.lock().probe(probe))
+        Ok(self.engine.lock_ignore_poison().probe(probe))
     }
 }
 

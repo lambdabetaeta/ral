@@ -6,7 +6,7 @@
 //! directory in its place fails the step. Root cases opt in through
 //! `RAL_TEST_CGROUP_ROOT`, an empty delegated cgroup2 directory.
 
-use super::{Adoption, News, RemnantRow, Session};
+use super::{News, RemnantRow, Session};
 use crate::fact::{DomainFailure, DomainStep, LaunchFailure, StandardStream};
 use guest_abi::layout::EXEC_CONTROLLERS;
 use std::io::{self, Read};
@@ -68,15 +68,6 @@ fn remnant(tasks: u64, unkilled: bool) -> RemnantRow {
     }
 }
 
-fn adoptions(news: &[News]) -> Vec<&Adoption> {
-    news.iter()
-        .filter_map(|item| match item {
-            News::Adopted(adoption) => Some(adoption),
-            News::Failed { .. } => None,
-        })
-        .collect()
-}
-
 /// The command and step of each failure the news holds.
 fn failures(news: &[News]) -> Vec<(&str, Option<DomainStep>)> {
     news.iter()
@@ -88,7 +79,7 @@ fn failures(news: &[News]) -> Vec<(&str, Option<DomainStep>)> {
                     DomainFailure::Outlived { .. } => None,
                 },
             )),
-            News::Adopted(_) => None,
+            News::Adopted { .. } => None,
         })
         .collect()
 }
@@ -389,17 +380,24 @@ fn a_populated_leaf_is_adopted_and_reported_once() {
             .to_owned()
     };
     let news = session.take_news();
-    let adopted = adoptions(&news);
-    let [adoption] = adopted[..] else {
+    let [
+        News::Adopted {
+            command,
+            processes,
+            total,
+            held,
+        },
+    ] = news.as_slice()
+    else {
         panic!("one adoption, reported once");
     };
-    assert_eq!(adoption.command, "stand-in");
-    assert_eq!(adoption.total, 4);
+    assert_eq!(command, "stand-in");
+    assert_eq!(*total, 4);
     assert_eq!(
-        adoption.processes,
+        *processes,
         [(own, comm(own)), (parent, comm(parent)), (own, comm(own))]
     );
-    assert_eq!(adoption.held, [StandardStream::Stdout]);
+    assert_eq!(*held, [StandardStream::Stdout]);
     assert!(session.take_news().is_empty(), "news is taken once");
     assert!(leaf.is_dir(), "an adopted leaf is not killed");
     assert_eq!(session.remnants(), [remnant(4, false)]);

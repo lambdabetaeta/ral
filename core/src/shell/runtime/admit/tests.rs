@@ -60,10 +60,10 @@ fn a_withheld_handle_keeps_its_type_but_is_not_data() {
     assert_eq!(mismatch.failure.pointer, "/0/payload");
     assert_eq!(
         mismatch.failure.cause,
-        AdmissionCause::Uses {
+        AdmissionCause::Decode(DecodeCause::Shape {
             found: Value::withheld("child job").found(),
-            expected: Expected::Kind(Kind::Data.into()),
-        }
+            expected: Expected::from(Kind::Data),
+        })
     );
 
     std::thread::Builder::new()
@@ -88,10 +88,10 @@ fn a_withheld_handle_keeps_its_type_but_is_not_data() {
             );
             assert_eq!(
                 mismatch.failure.cause,
-                AdmissionCause::Uses {
+                AdmissionCause::Decode(DecodeCause::Shape {
                     found: Value::withheld("first job").found(),
-                    expected: Expected::Kind(Kind::Data.into()),
-                }
+                    expected: Expected::from(Kind::Data),
+                })
             );
         })
         .unwrap()
@@ -155,10 +155,10 @@ fn an_open_row_admits_extra_fields_and_a_closed_one_names_them() {
                             assert_eq!(mismatch.witness(), Some(at));
                             assert_eq!(
                                 mismatch.failure.cause,
-                                AdmissionCause::Uses {
+                                AdmissionCause::Decode(DecodeCause::Shape {
                                     found: Value::withheld("hidden job").found(),
-                                    expected: Expected::Kind(Kind::Data.into()),
-                                }
+                                    expected: Expected::from(Kind::Data),
+                                })
                             );
                         } else {
                             result.unwrap();
@@ -194,10 +194,10 @@ fn a_kinded_variable_admits_only_its_heads() {
     assert_eq!(mismatch.failure.pointer, "/0");
     assert_eq!(
         mismatch.failure.cause,
-        AdmissionCause::Uses {
+        AdmissionCause::Decode(DecodeCause::Shape {
             found: Value::string("x").found(),
-            expected: Expected::Kind(Kind::Number.into()),
-        }
+            expected: Expected::from(Kind::Number),
+        })
     );
 }
 
@@ -287,10 +287,10 @@ fn a_recursive_type_admits_a_nested_document_and_refuses_a_scalar_leaf() {
     assert_eq!(mismatch.failure.pointer, "/a/b");
     assert_eq!(
         mismatch.failure.cause,
-        AdmissionCause::Uses {
+        AdmissionCause::Decode(DecodeCause::Shape {
             found: Found::Int(1),
             expected: Expected::Shape(ValueShape::Map),
-        }
+        })
     );
 }
 
@@ -320,17 +320,17 @@ fn a_variant_site_needs_a_tag_of_its_row() {
     assert!(s.admit(&none, &Fixings::default()).is_ok());
     let other = Value::variant("other", None);
     assert!(
-        matches!(s.admit(&other, &Fixings::default()).unwrap_err().failure.cause, AdmissionCause::Uses { expected: Expected::Tags(tags), found: Found::Variant(label) } if tags == ["none", "some"] && label == "other")
+        matches!(s.admit(&other, &Fixings::default()).unwrap_err().failure.cause, AdmissionCause::Decode(DecodeCause::Shape { expected: Expected::Tags(tags), found: Found::Variant(label) }) if tags == ["none", "some"] && label == "other")
     );
     assert_eq!(
         s.admit(&map(&[]), &Fixings::default())
             .unwrap_err()
             .failure
             .cause,
-        AdmissionCause::Uses {
+        AdmissionCause::Decode(DecodeCause::Shape {
             found: Found::Map,
             expected: Expected::Shape(ValueShape::Variant),
-        }
+        })
     );
     assert!(refusal(&s, &map(&[])).contains("uses it as a tag"));
 
@@ -379,7 +379,7 @@ fn a_variant_site_needs_a_tag_of_its_row() {
                     assert_eq!(mismatch.witness(), Some(at));
                     assert_eq!(
                         mismatch.failure.cause,
-                        AdmissionCause::Uses { found, expected }
+                        AdmissionCause::Decode(DecodeCause::Shape { found, expected })
                     );
                 } else {
                     result.unwrap();
@@ -414,10 +414,10 @@ fn a_variant_site_needs_a_tag_of_its_row() {
                 assert_eq!(mismatch.witness(), Some(payload_at));
                 assert_eq!(
                     mismatch.failure.cause,
-                    AdmissionCause::Uses {
+                    AdmissionCause::Decode(DecodeCause::Shape {
                         found,
-                        expected: Expected::Kind(kind.into()),
-                    }
+                        expected: Expected::from(kind),
+                    })
                 );
             }
 
@@ -530,10 +530,10 @@ fn admission_reasons_keep_structured_causes_and_witnesses_outside_records() {
         assert_eq!(failure.pointer, "/0/size");
         assert_eq!(
             failure.cause,
-            AdmissionCause::Uses {
+            AdmissionCause::Decode(DecodeCause::Shape {
                 found: Value::string("wrong").found(),
                 expected: Expected::Shape(ValueShape::Int),
-            }
+            })
         );
         let Break::Error(error) = mismatch.refusal("from-json") else {
             panic!("refusal")
@@ -544,7 +544,7 @@ fn admission_reasons_keep_structured_causes_and_witnesses_outside_records() {
         );
         assert_eq!(error.hints(), []);
         assert!(
-            matches!(&error.reason, Reason::Invalid(f) if f.cause == InvalidCause::Admission(failure))
+            matches!(&error.reason, Reason::Invalid(f) if f.located.cause == InvalidCause::Admission(failure))
         );
         assert_eq!(
             crate::fact::Reason::decode(&error.reason.clone().encode()).unwrap(),
@@ -554,17 +554,20 @@ fn admission_reasons_keep_structured_causes_and_witnesses_outside_records() {
     let missing = ground(&closed_record(&[("a", Ty::int())]))
         .admit(&map(&[]), &Fixings::default())
         .unwrap_err();
-    assert_eq!(missing.failure.cause, AdmissionCause::NoField("a".into()));
+    assert_eq!(
+        missing.failure.cause,
+        AdmissionCause::Decode(DecodeCause::MissingField("a".into()))
+    );
     assert_eq!(missing.failure.pointer, "");
     let extra = ground(&closed_record(&[]))
         .admit(&map(&[("a", Value::int(1))]), &Fixings::default())
         .unwrap_err();
     assert_eq!(
         extra.failure.cause,
-        AdmissionCause::ExtraField {
+        AdmissionCause::Decode(DecodeCause::UnknownField {
             field: "a".into(),
-            fields: vec![],
-        }
+            offered: vec![],
+        })
     );
     assert_eq!(extra.failure.pointer, "");
 }
@@ -597,10 +600,10 @@ fn data_walks_deep_containers_in_constant_stack_and_keeps_pointers() {
             assert_eq!(mismatch.failure.pointer, "/0".repeat(depth));
             assert_eq!(
                 mismatch.failure.cause,
-                AdmissionCause::Uses {
+                AdmissionCause::Decode(DecodeCause::Shape {
                     found: Found::Block,
-                    expected: Expected::Kind(Kind::Data.into()),
-                }
+                    expected: Expected::from(Kind::Data),
+                })
             );
         })
         .unwrap()
@@ -625,10 +628,10 @@ fn data_walks_deep_containers_in_constant_stack_and_keeps_pointers() {
     assert_eq!(mismatch.failure.pointer, "/a/2/payload");
     assert_eq!(
         mismatch.failure.cause,
-        AdmissionCause::Uses {
+        AdmissionCause::Decode(DecodeCause::Shape {
             found: Found::Block,
-            expected: Expected::Kind(Kind::Data.into()),
-        }
+            expected: Expected::from(Kind::Data),
+        })
     );
 
     let escaped = map(&[(

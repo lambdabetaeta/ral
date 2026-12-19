@@ -430,7 +430,7 @@ pub enum Voice {
 #[serde(rename_all = "snake_case")]
 pub enum ChildFailure {
     Cause(#[serde(with = "ral_core::data::datum::as_datum")] HelperFailure),
-    Refused(WireError),
+    Refused(#[serde(with = "ral_core::data::datum::as_datum")] WireError),
     Panicked(String),
 }
 
@@ -577,9 +577,11 @@ pub enum Forensic {
     /// [`Self::SessionEnded`] is written on every drop and says no such thing.
     SessionClosed,
     EngineSevered {
+        #[serde(with = "ral_core::data::datum::as_datum")]
         cause: ral_core::carrier::Severed,
     },
     EngineReplacing {
+        #[serde(with = "ral_core::data::datum::as_datum")]
         cause: ral_core::carrier::Severed,
     },
     /// An engine this agent stopped using ended without certified teardown.

@@ -11,7 +11,7 @@ A `Report::Static` carries `rendered` and `status` (prefix, code, caret and hint
 
 ## Where
 
-- `RunReport::into_report` renders both arms (`core/src/shell/run/report.rs`); the wire shape is `Report::Static { rendered, status, trail }` (`core/src/protocol.rs`, `core/src/protocol/json.rs`).
+- `RunReport::into_report` renders both arms (`core/src/shell/run/report.rs`); the wire shape is `Report::Static { rendered, status, trail }` (`core/src/protocol.rs`).
 - `Rejection` and the `ariadne` drawer (`core/src/diagnostic.rs`); the root is registered before it is compiled (`compile_run`, `core/src/shell/run.rs`).
 
 ## See also

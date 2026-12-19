@@ -285,7 +285,7 @@ mod tests {
     use super::*;
 
     fn deny() -> &'static Programs {
-        crate::authority::sandbox::Filter::envelope_programs().expect("the deny-set compiles")
+        crate::authority::sandbox::envelope_programs().expect("the deny-set compiles")
     }
 
     mod confinement {

@@ -260,6 +260,9 @@ impl EvalFailure {
                 CountRule::AtLeast(n) => {
                     format!("need at least {}, got {got}", plural(n.to_u64(), "value"))
                 }
+                CountRule::AtMost(n) => {
+                    format!("need at most {}, got {got}", plural(n.to_u64(), "value"))
+                }
             },
             Self::CaseArm { tag, handled } => {
                 format!(

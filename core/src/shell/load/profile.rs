@@ -1,8 +1,8 @@
 //! Load a capability profile — a `.ral` script ending in `grant`'s options
 //! written out, nested tables included (SPEC §15.3).
 //!
-//! Evaluation is [`super::evaluate_closed`], decoding is
-//! [`decode_capability_map`]; this file only joins them.
+//! Evaluation is [`super::evaluate_closed`], reading is [`read_profile`]
+//! (`()` states no grant).
 //! Places freeze here, so a composed ceiling is the `meet` of already-resolved
 //! bundles.  Entered by the ral CLI's `--capabilities` flag and by exarch's
 //! base/extend/restrict orchestrator.
@@ -11,17 +11,17 @@ use std::path::Path;
 
 use super::LoadError;
 use crate::authority::grant::freeze::FreezeCtx;
-use crate::authority::policy::{Fragment, GrantLayer};
+use crate::authority::policy::{Fragment, Grant, Resolved};
+use crate::data::FOValue;
 use crate::fact::{InvalidCause, IoOperation, IoSubject};
 use crate::path::Reading;
-use crate::shell::grant::decode_capability_map;
-use crate::shell::runtime::invalid;
+use crate::shell::grant::read_profile;
 use crate::shell::runtime::{Error, Mooring, Shell};
 use crate::source::{SourceFile, SourceOrigin};
 use crate::text::quote_native;
 
 /// Evaluate `source` and decode its terminal value into a resolved
-/// [`GrantLayer`], walking places against `ctx`.
+/// [`Grant<Resolved>`], walking places against `ctx`.
 ///
 /// `origin` names the file in errors and anchors its imports; embedded
 /// profiles have a virtual origin (`<built-in:NAME>`).
@@ -35,12 +35,15 @@ pub fn load_capabilities_from_str(
     source: &str,
     origin: &SourceOrigin,
     ctx: &FreezeCtx,
-) -> Result<GrantLayer, LoadError> {
+) -> Result<Grant<Resolved>, LoadError> {
     let options = crate::typecheck::table::declared(crate::typecheck::Form::Grant);
     let prefix = format!("capability file {origin}");
     let value = super::evaluate_closed(mooring, shell, source, origin, Some(options))
         .map_err(|e| e.with_context(&prefix))?;
-    decode_capability_map(&value, &prefix, ctx).map_err(LoadError::from)
+    let data = FOValue::try_from(&value).map_err(|opaque| {
+        Error::invalid("grant", InvalidCause::NonData(opaque)).with_context(&prefix)
+    })?;
+    Ok(read_profile(&data, &prefix)?.freeze(&prefix, ctx)?)
 }
 
 /// Read `path` and forward to [`load_capabilities_from_str`], identified by
@@ -58,12 +61,12 @@ pub fn load_capabilities_from_path(
     shell: &mut Shell,
     path: &Path,
     ctx: &FreezeCtx,
-) -> Result<GrantLayer, LoadError> {
+) -> Result<Grant<Resolved>, LoadError> {
     let rp = shell.anchor(path);
     let located = (shell.locate::<Reading>(&rp))
         .map_err(|b| LoadError::from(b).with_context("capability file"))?;
     let file = SourceFile::new(located.real().as_path().to_path_buf()).map_err(|e| {
-        invalid("load-capabilities", InvalidCause::Path((&e).into()))
+        Error::invalid("load-capabilities", InvalidCause::Path((&e).into()))
             .with_context("capability file")
     })?;
     let reader = located.read().map_err(|e| {
@@ -182,21 +185,21 @@ mod tests {
         .unwrap();
         let exec = layer.exec().expect("exec dimension present");
         assert!(
-            exec.allows().any(|a| matches!(
+            exec.0.allows().any(|a| matches!(
                 a,
                 ExecAllow::Tool(name) | ExecAllow::File { found_as: Some(name), .. } if name == "ls"
             )),
             "{exec:?}"
         );
-        assert!(exec.denies().next().is_none(), "{exec:?}");
+        assert!(exec.0.denies().next().is_none(), "{exec:?}");
         // `None` is no opinion, so an unmentioned dimension inherits the caller.
-        let axes = layer.axes();
+        let grant = layer.thaw();
         assert!(
-            axes.fs.is_none()
-                && axes.net.is_none()
-                && axes.gpu.is_none()
-                && axes.editor.is_none()
-                && axes.shell.is_none()
+            grant.fs.is_none()
+                && grant.net.is_none()
+                && grant.gpu.is_none()
+                && grant.editor.is_none()
+                && grant.shell.is_none()
         );
     }
 
@@ -215,14 +218,14 @@ mod tests {
             )
             .unwrap()
         };
-        let positive = GrantLayer::root().extend(load("return [exec: [allow: [`name ls]]]"));
+        let positive = Grant::<Resolved>::root().extend(load("return [exec: [allow: [`name ls]]]"));
         assert!(!positive.is_restrictive(), "{positive:?}");
-        let excluding = GrantLayer::root().extend(load("return [exec: [deny: [`name rm]]]"));
+        let excluding = Grant::<Resolved>::root().extend(load("return [exec: [deny: [`name rm]]]"));
         assert!(excluding.is_restrictive(), "{excluding:?}");
         assert!(
             excluding
                 .exec()
-                .is_some_and(|e| e.allows().any(|a| matches!(a, ExecAllow::Any)))
+                .is_some_and(|e| e.0.allows().any(|a| matches!(a, ExecAllow::Any)))
         );
     }
 
@@ -258,26 +261,25 @@ mod tests {
             &ctx(),
         )
         .unwrap();
-        assert_eq!(layer, GrantLayer::root());
+        assert_eq!(layer, Grant::<Resolved>::root());
     }
 
     /// A capability file under a denied name is refused by the shell's fs check,
     /// absent or not; elsewhere its absence is said.
     #[test]
     fn a_denied_absent_capability_file_is_refused_not_reported_absent() {
-        use crate::authority::policy::{Capabilities, FsPolicy};
-        use crate::path::FrozenPath;
+        use crate::authority::grant::value::{FsTable, Grant};
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join("secret")).unwrap();
-        let frozen = |p: &Path| FrozenPath::from_surface(crate::path::utf8(p).unwrap());
-        let denying = crate::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![frozen(&root)],
-                deny_paths: vec![frozen(&root.join("secret"))],
-                ..FsPolicy::default()
+        let place = |p: &Path| crate::test_helper::absolute(crate::path::utf8(p).unwrap());
+        let denying = crate::test_helper::layer(Grant {
+            fs: Some(FsTable {
+                read: vec![place(&root)],
+                deny: vec![place(&root.join("secret"))],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         });
         let load = |shell: &mut Shell, name: &str| {
             let path = root.join(name);

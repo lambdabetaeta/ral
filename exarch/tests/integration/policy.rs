@@ -86,7 +86,7 @@ fn refusal(r: Settled<()>) -> String {
 
 /// Install every layer of `stack` onto a fresh throwaway shell — the stack is
 /// the meet, so a real session's whole composed authority is these layers
-/// folded at every check, never one flattened `Capabilities`.
+/// folded at every check, never one flattened `Grant<Resolved>`.
 fn install(shell: &mut Shell, stack: &GrantStack) {
     for layer in stack.layers() {
         shell.push_session_capabilities(layer.clone());
@@ -97,7 +97,7 @@ fn install(shell: &mut Shell, stack: &GrantStack) {
 fn denies(stack: &GrantStack) -> impl Iterator<Item = Vec<String>> {
     let shown = |place: &Place| ral_core::path::shown(&place.payload);
     (stack.layers())
-        .filter_map(|layer| layer.axes().fs)
+        .filter_map(|layer| layer.thaw().fs)
         .map(move |fs| fs.deny.iter().map(shown).collect())
 }
 
@@ -191,7 +191,7 @@ fn two_restricts_compose_to_the_same_grant_in_either_order() {
     }
 }
 
-/// Being in `deny_paths` is not the claim; being unwritable is.  The frozen
+/// Being in `fs.deny` is not the claim; being unwritable is.  The frozen
 /// entry is lexical, and the guard expands it — so the file is refused by both
 /// its own spelling and its canonical one, while its sibling stays writable.
 ///

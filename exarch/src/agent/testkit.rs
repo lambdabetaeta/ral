@@ -51,7 +51,10 @@ fn dressed_runtime(
 fn dressed_recipe(
     recipe: &ral_core::protocol::Recipe,
     shell: &mut Shell,
-) -> Result<Option<ral_core::authority::policy::GrantLayer>, ral_core::error::Error> {
+) -> Result<
+    Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>,
+    ral_core::error::Error,
+> {
     let ceiling = crate::boot::engine_recipe(recipe, shell)?;
     if let Some(dress) = DRESS.take() {
         dress(shell);
@@ -231,16 +234,17 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
     })
 }
 
-/// A boundary read through one of `test_access`'s count probes — unlike
-/// `scope_has` it ticks no epoch and no ledger.
-pub(crate) fn probe_count(
-    session: &Agent,
-    probe: impl FnOnce(&dyn ral_core::carrier::Transport) -> Result<u64, ral_core::carrier::ProbeError>,
-) -> u64 {
+/// How many grant layers `session`'s engine shows, read through a boundary
+/// probe: unlike `scope_has` it ticks no epoch and no ledger.
+pub(crate) fn shown_grant_layers(session: &Agent) -> usize {
+    use ral_core::carrier::Transport as _;
     session
         .engine()
-        .read(probe)
+        .identity()
+        .grants()
         .expect("an identity engine never severs")
+        .layers
+        .len()
 }
 
 /// Whether `name` resolves, asked through a real eval — which ticks the ral
@@ -463,7 +467,10 @@ pub(crate) fn human_child(
         .launch
         .location
         .make(ral_core::protocol::Origin::Recipe(
-            recipe.engine.with_console(true),
+            ral_core::protocol::Recipe {
+                console: true,
+                ..recipe.engine
+            },
         ))
         .map_err(|unbooted| ral_core::error::Error::from(unbooted).to_string())?;
     Agent::born(

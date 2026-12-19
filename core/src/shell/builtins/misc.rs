@@ -7,13 +7,13 @@ use crate::data::{
 };
 use crate::error::{Error, Prov};
 use crate::fact::{
-    CountRule, Expected, InvalidCause, IoOperation, IoSubject, Number, Reason, StateFailure,
-    ValueShape,
+    CountRule, Expected, InvalidCause, InvalidFailure, IoOperation, IoSubject, Number, Reason,
+    StateFailure, ValueShape,
 };
 use crate::fact::{ErrorFact, ErrorRecord};
 use crate::io::SourceReader;
 use crate::process::Scope;
-use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell, Value, View, invalid};
+use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell, Value, View};
 use crate::site::{Silent, site};
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader};
@@ -34,7 +34,7 @@ pub(super) fn builtin_reset(_args: &[Value], shell: &mut Shell) -> Settled<Value
 
 fn exit_status(n: i64) -> Result<u8, Error> {
     u8::try_from(n).map_err(|_| {
-        invalid(
+        Error::invalid(
             "exit",
             InvalidCause::Range {
                 value: Number::Int(n),
@@ -47,7 +47,7 @@ fn exit_status(n: i64) -> Result<u8, Error> {
 
 fn raise(args: &[Value]) -> Result<Break, Error> {
     let value = args.first().ok_or_else(|| {
-        invalid(
+        Error::invalid(
             "raise",
             InvalidCause::Arity {
                 expected: CountRule::Exactly(1usize.into()),
@@ -67,13 +67,19 @@ fn raise(args: &[Value]) -> Result<Break, Error> {
 /// A record is plain data: whatever its origin, raising it is the program's
 /// own claim.
 fn claimed_fact(value: &Value) -> Result<ErrorFact, Error> {
-    let data = FOValue::try_from(value).map_err(|error| invalid("raise", error.into()))?;
+    let data = FOValue::try_from(value)
+        .map_err(|error| Error::invalid("raise", InvalidCause::NonData(error)))?;
     if matches!(datum::field::<i64>(&data, "status"), Ok(0)) {
-        return Err(invalid("raise", InvalidCause::ZeroStatus));
+        return Err(Error::invalid("raise", InvalidCause::ZeroStatus));
     }
     ErrorRecord::decode(&data)
         .map(ErrorRecord::claim)
-        .map_err(|why| invalid("raise", InvalidCause::Decode(why)))
+        .map_err(|why| {
+            Error::new(Reason::Invalid(Box::new(InvalidFailure::decoding(
+                "raise".into(),
+                why,
+            ))))
+        })
 }
 
 pub(super) fn builtin_fail(args: &[Value]) -> Break {
@@ -84,7 +90,7 @@ pub(super) fn builtin_fail(args: &[Value]) -> Break {
                 .expected("fail", Expected::Shape(ValueShape::String))
                 .into(),
         },
-        None => invalid(
+        None => Error::invalid(
             "fail",
             InvalidCause::Arity {
                 expected: CountRule::Exactly(1usize.into()),
@@ -144,7 +150,7 @@ pub(super) fn builtin_warn(args: &[Value], shell: &mut Shell) -> Settled<Value> 
 // prompt still reaches the user under redirection.
 pub(super) fn builtin_ask(args: &[Value], shell: &Shell) -> Settled<Value> {
     let prompt = args.first().ok_or_else(|| {
-        invalid(
+        Error::invalid(
             "ask",
             InvalidCause::Arity {
                 expected: CountRule::Exactly(1usize.into()),
@@ -193,6 +199,8 @@ fn read_answer(tty: File, scope: &Scope) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::NotData;
+    use crate::fact::DecodeCause;
     use crate::fact::{Claim, Failure, FailureCode as _, NotRunnable, Reason, Unrunnable};
     use crate::source::CallSite;
     use std::num::NonZeroU8;
@@ -255,7 +263,7 @@ mod tests {
             Break::Error(Error {
                 reason: Reason::Invalid(failure),
                 ..
-            }) => failure.cause,
+            }) => failure.located.cause,
             other => panic!("expected a refusal, got {other:?}"),
         }
     }
@@ -265,7 +273,7 @@ mod tests {
         let mut shell = crate::test_helper::core_shell();
         match builtin_exit(&[Value::string("3")], &mut shell) {
             Err(Break::Error(e)) => assert!(
-                matches!(e.reason, Reason::Invalid(failure) if matches!(failure.cause, InvalidCause::Shape(_)))
+                matches!(e.reason, Reason::Invalid(failure) if matches!(failure.located.cause, InvalidCause::Decode(DecodeCause::Shape { .. })))
             ),
             other => panic!("expected a refusal, got {other:?}"),
         }
@@ -279,7 +287,7 @@ mod tests {
                 panic!("exit {status} must refuse");
             };
             assert!(
-                matches!(error.reason, Reason::Invalid(failure) if failure.cause == InvalidCause::Range {
+                matches!(error.reason, Reason::Invalid(failure) if failure.located.cause == InvalidCause::Range {
                     value: Number::Int(status), minimum: Number::Int(0), maximum: Number::Int(255),
                 })
             );
@@ -304,7 +312,7 @@ mod tests {
             panic!()
         };
         assert!(
-            matches!(error.reason, Reason::Invalid(failure) if matches!(failure.cause, InvalidCause::Shape(_)))
+            matches!(error.reason, Reason::Invalid(failure) if matches!(failure.located.cause, InvalidCause::Decode(DecodeCause::Shape { .. })))
         );
     }
 
@@ -420,7 +428,7 @@ mod tests {
         let block = crate::shell::runtime::block_over(&crate::shell::runtime::Env::EMPTY);
         assert!(matches!(
             refusal(&[Value::list(vec![block])]),
-            InvalidCause::NonData { nested: true, .. }
+            InvalidCause::NonData(NotData { nested: true, .. })
         ));
         assert!(matches!(refusal(&[Value::UNIT]), InvalidCause::Decode(_)));
         assert!(matches!(
@@ -441,8 +449,8 @@ mod tests {
     #[test]
     fn raised_admission_record_carries_no_report_only_witness() {
         use crate::fact::{
-            AdmissionCause, AdmissionFailure, Expected, Found, InvalidFailure, ValueShape,
-            WitnessSite,
+            AdmissionCause, AdmissionFailure, DecodeCause, Expected, Found, InvalidFailure,
+            ValueShape, WitnessSite,
         };
         use crate::source::{CallSite, Source, SourceFile, SourceOrigin, Span};
         let mut shell = crate::test_helper::core_shell();
@@ -454,10 +462,10 @@ mod tests {
             "ask".into(),
             InvalidCause::Admission(AdmissionFailure {
                 pointer: String::new(),
-                cause: AdmissionCause::Uses {
+                cause: AdmissionCause::Decode(DecodeCause::Shape {
                     found: Found::Map,
                     expected: Expected::Shape(ValueShape::Variant),
-                },
+                }),
             }),
         )));
         let error = Error::new(reason).with_witness(Some(Span::new(file, 5, 8)));

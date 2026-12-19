@@ -5,78 +5,16 @@
 //! and severs the carrier that heard it ([`crate::carrier`]).
 
 use crate::authority::grant::value::LayerValue;
-use crate::authority::policy::{GrantLayer, GrantStack};
-use crate::data::datum::Datum;
-use crate::data::{Bytes, FOValue};
-use crate::fact::DecodeFailure;
-use crate::{record, variant};
+use crate::authority::policy::{Grant, GrantStack, Resolved};
+use crate::record;
 
 pub use crate::fact::{WorkerRow, WorkerState};
 pub use crate::process::domain::RemnantRow;
 
-/// One binding in scope, rendered.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BindingRow {
-    pub name: String,
-    pub scheme: Option<String>,
-    /// One line, truncated.
-    pub preview: String,
-    pub handle: Option<HandleRow>,
-}
-
-record!(BindingRow {
-    name: "name",
-    scheme: "scheme",
-    preview: "preview",
-    handle: "handle",
-});
-
-/// A bound worker handle.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HandleRow {
-    pub state: HandleStatus,
-    pub title: String,
-}
-
-record!(HandleRow {
-    state: "state",
-    title: "title",
-});
-
-/// A handle's worker sample, or withheld in a marshalled parent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HandleStatus {
-    Running,
-    Stopping,
-    Ready,
-    Consumed,
-    Withheld,
-}
-
-variant!(HandleStatus {
-    Running: "running",
-    Stopping: "stopping",
-    Ready: "ready",
-    Consumed: "consumed",
-    Withheld: "withheld",
-});
-
-/// Opaque to ral: the stack crosses in the codec `Recipe.grants` and a
-/// marshalled parent use.
-impl Datum for GrantStack {
-    fn encode(self) -> FOValue {
-        super::grant_json(&self).encode()
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        super::grants_of_json(&Bytes::decode(v)?)
-    }
-}
-
 /// What `Probe::Grants` answers: each layer a reader needs
-/// ([`GrantLayer::is_shown`]), oldest first, as its value, and whether the
+/// ([`Grant::<Resolved>::is_shown`]), oldest first, as its value, and whether the
 /// answering host holds a `` gpu: `withheld `` (Windows cannot).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grants {
     pub layers: Vec<LayerValue>,
     pub withholds_gpu: bool,
@@ -93,7 +31,7 @@ impl Grants {
         Self {
             layers: (stack.layers())
                 .filter(|layer| layer.is_shown())
-                .map(GrantLayer::value)
+                .map(Grant::<Resolved>::value)
                 .collect(),
             withholds_gpu: crate::authority::sandbox::WITHHOLDS_GPU,
         }
@@ -131,10 +69,12 @@ record!(PathEntry {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::data::FOValue;
     use crate::data::Finite;
+    use crate::data::datum::Datum;
     use crate::environ::EnvVars;
+    use crate::fact::DecodeFailure;
     use crate::fact::{DecodeCause, Done, Owner};
-    use crate::shell::concurrency::Sample;
 
     /// A row missing a field is named, never defaulted.
     #[test]
@@ -152,22 +92,25 @@ mod tests {
     /// A stack of real directories, exclusions and all: restrictive on exec,
     /// fs and net.
     fn stack_over(root: &std::path::Path) -> GrantStack {
-        use crate::authority::policy::{Capabilities, ExecGrant, ExecKey, FsPolicy, Net};
-        use crate::path::FrozenPath;
+        use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+        use crate::authority::policy::Net;
         let spell = |dir: &str| {
             std::fs::create_dir_all(root.join(dir)).unwrap();
-            FrozenPath::from_surface(crate::path::utf8(&root.join(dir)).unwrap())
+            crate::test_helper::absolute(crate::path::utf8(&root.join(dir)).unwrap())
         };
         let mut stack = GrantStack::root();
-        stack.push(crate::test_helper::layer(Capabilities {
-            exec: Some(ExecGrant::of([ExecKey::Dir(spell("bin"))], [])),
-            fs: Some(FsPolicy {
-                read_prefixes: vec![spell("work")],
-                write_prefixes: vec![spell("scratch")],
-                deny_paths: vec![spell("work/secret")],
+        stack.push(crate::test_helper::layer(Grant {
+            exec: Some(ExecTable {
+                allow: vec![Target::Dir(spell("bin"))],
+                ..ExecTable::default()
+            }),
+            fs: Some(FsTable {
+                read: vec![spell("work")],
+                write: vec![spell("scratch")],
+                deny: vec![spell("work/secret")],
             }),
             net: Some(Net::Offline),
-            ..Capabilities::default()
+            ..Grant::default()
         }));
         stack
     }
@@ -199,48 +142,32 @@ mod tests {
     #[test]
     fn the_answer_holds_the_layers_a_reader_needs() {
         use crate::authority::grant::freeze::FreezeCtx;
-        use crate::authority::policy::{Capabilities, EditorVerb, ExecGrant, ExecKey};
-        use crate::path::FrozenPath;
+        use crate::authority::grant::value::{ExecTable, Grant, Target};
+        use crate::authority::policy::EditorVerb;
         use strum::VariantArray;
         let tmp = tempfile::tempdir().unwrap();
-        let every_verb = crate::test_helper::layer(Capabilities {
+        let every_verb = crate::test_helper::layer(Grant {
             editor: Some(EditorVerb::VARIANTS.iter().copied().collect()),
-            ..Capabilities::default()
+            ..Grant::default()
         });
-        let dir = FrozenPath::from_surface(crate::path::utf8(tmp.path()).unwrap());
-        let runs = Capabilities {
-            exec: Some(ExecGrant::of([ExecKey::Dir(dir)], [])),
-            ..Capabilities::default()
+        let dir = crate::test_helper::absolute(crate::path::utf8(tmp.path()).unwrap());
+        let runs = Grant {
+            exec: Some(ExecTable {
+                allow: vec![Target::Dir(dir)],
+                ..ExecTable::default()
+            }),
+            ..Grant::default()
         };
         let ctx = FreezeCtx::at(EnvVars::new(), crate::test_helper::process_cwd());
-        let fragment = crate::shell::grant::decode_fragment(runs.value().as_ref(), "test", &ctx);
-        let runs = GrantLayer::root().extend(fragment.unwrap());
+        let runs = Grant::<Resolved>::root().extend(runs.fragment("test", &ctx).unwrap());
         assert!(!every_verb.is_restrictive() && !runs.is_restrictive());
         let stack = crate::test_helper::stack([every_verb, runs.clone()]);
         assert_eq!(Grants::of(&stack).layers, [runs.value()]);
     }
 
-    /// Every row a new reading answers in survives its own round trip.
+    /// A worker row survives its own round trip, whatever its state.
     #[test]
-    fn rows_round_trip() {
-        for state in [
-            HandleStatus::from(Sample::Running(())),
-            HandleStatus::from(Sample::Stopping),
-            HandleStatus::from(Sample::Ready(())),
-            HandleStatus::from(Sample::Consumed),
-            HandleStatus::Withheld,
-        ] {
-            let row = BindingRow {
-                name: "h".into(),
-                scheme: Some("Int".into()),
-                preview: "1".into(),
-                handle: Some(HandleRow {
-                    state,
-                    title: "block".into(),
-                }),
-            };
-            assert_eq!(BindingRow::decode(&row.clone().encode()), Ok(row));
-        }
+    fn a_worker_row_round_trips() {
         for state in [
             WorkerState::Running,
             WorkerState::Stopping,

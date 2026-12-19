@@ -33,7 +33,7 @@ fn lent_reclaim_hears_only_a_present_last_gesture() {
             for last in [None, Some(interrupt())] {
                 let home = DurableRoot::default().child();
                 let terminal = prepared(&home).assumed();
-                assert!(matches!(terminal.0, Hold::Lent(_)));
+                assert!(matches!(terminal.0, Hold::Lent { .. }));
                 assert_eq!(terminal.pressed(), None);
                 assert_eq!(home.cause(), None);
                 terminal.reclaim(last);

@@ -1,23 +1,19 @@
 //! How a spawn's grant reaches a child that has not yet resolved it.
 //!
-//! A restriction record crosses unfrozen: a `cwd` place in a grant names the
-//! cwd of the shell that grant governs, the child's and never the spawn site's,
-//! so the freeze belongs where the child's cwd is.  Hence a record here and
-//! not a [`GrantLayer`], whose spellings are resolved by construction.
+//! A restriction crosses unfrozen: a `cwd` place in a grant names the cwd of
+//! the shell that grant governs, the child's and never the spawn site's, so
+//! the freeze belongs where the child's cwd is.  Hence a [`Grant`] here
+//! and not a [`Grant<Resolved>`], whose spellings are resolved by construction.
 
-use serde::{Deserialize, Serialize};
-
-use super::decode::decode_grant;
 use crate::authority::grant::freeze::FreezeCtx;
-use crate::authority::policy::GrantLayer;
-use crate::data::FOValue;
-use crate::data::json::RawFOValue;
+use crate::authority::grant::value::Grant;
+use crate::authority::policy::Resolved;
 use crate::error::Error;
-use crate::fact::DecodeFailure;
 use crate::shell::runtime::Shell;
+use crate::variant;
 
 /// A base tag and the anchor to freeze it against (the child's cwd and
-/// scratch), in; one [`GrantLayer`] out.
+/// scratch), in; one [`Grant<Resolved>`] out.
 ///
 /// Pushed onto the spawned shell's stack rather than folded against what it
 /// already carries: the stack itself is the meet, so the child's own ceiling
@@ -27,61 +23,38 @@ use crate::shell::runtime::Shell;
 /// an installer is chosen at `Attach`, before a parent is read, so the policy
 /// can be demanded of every host that dresses an engine
 /// instead of left in a slot one of them might forget to fill.
-pub type GrantNarrower = fn(&str, &FreezeCtx) -> Result<GrantLayer, Error>;
+pub type GrantNarrower = fn(&str, &FreezeCtx) -> Result<Grant<Resolved>, Error>;
 
 /// A spawn's grant, as it crosses to a child that has not yet resolved it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpawnGrant {
     /// The parent's authority verbatim: ⊤, a layer that says nothing.
     Inherit,
     /// A bake-in base, by name; core has no lexicon for it, so the host's
     /// narrower resolves it.
     Base(String),
-    /// A restriction record, unfrozen: frozen against the child's own cwd,
-    /// never the spawn site's.
-    Restrict(FOValue),
+    /// A restriction, unfrozen: frozen against the child's own cwd, never the
+    /// spawn site's.
+    Restrict(Grant),
 }
 
-/// Authored grants remain unresolved until the child is constructed.
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) enum RawSpawnGrant {
-    Inherit,
-    Base(String),
-    Restrict(RawFOValue),
-}
-
-impl RawSpawnGrant {
-    pub(crate) fn validate(&self) -> Result<SpawnGrant, DecodeFailure> {
-        match self {
-            Self::Inherit => Ok(SpawnGrant::Inherit),
-            Self::Base(name) => Ok(SpawnGrant::Base(name.clone())),
-            Self::Restrict(value) => value
-                .validate()
-                .map(SpawnGrant::Restrict)
-                .map_err(|error| error.payload("Restrict")),
-        }
-    }
-
-    pub(crate) fn from_value(value: &SpawnGrant) -> Self {
-        match value {
-            SpawnGrant::Inherit => Self::Inherit,
-            SpawnGrant::Base(name) => Self::Base(name.clone()),
-            SpawnGrant::Restrict(value) => Self::Restrict(RawFOValue::from_value(value)),
-        }
-    }
-}
+variant!(SpawnGrant {
+    Inherit: "inherit",
+    Base(String): "base",
+    Restrict(Grant): "restrict",
+});
 
 impl SpawnGrant {
     /// The one layer a spawn pushes, frozen against `ctx`.
     ///
     /// # Errors
-    /// Whatever `narrow` refuses a base with, or the capability decoder's own
-    /// typed refusal for a restriction record it will not read.
-    pub fn layer(&self, narrow: GrantNarrower, ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
+    /// Whatever `narrow` refuses a base with, or the freeze's refusal of a
+    /// restriction.
+    pub fn layer(&self, narrow: GrantNarrower, ctx: &FreezeCtx) -> Result<Grant<Resolved>, Error> {
         match self {
-            Self::Inherit => Ok(GrantLayer::root()),
+            Self::Inherit => Ok(Grant::<Resolved>::root()),
             Self::Base(name) => narrow(name, ctx),
-            Self::Restrict(record) => decode_grant(record, "grant", ctx),
+            Self::Restrict(grant) => grant.freeze("grant", ctx),
         }
     }
 
@@ -101,39 +74,20 @@ impl SpawnGrant {
     }
 }
 
-impl crate::data::json::JsonDecode for SpawnGrant {
-    fn decode_json(
-        value: crate::data::json::JsonRef<'_, '_>,
-    ) -> Result<Self, crate::fact::DecodeFailure> {
-        crate::data::json::decode_structural::<RawSpawnGrant>(value)?.validate()
-    }
-}
-
-impl crate::data::json::JsonEncode for SpawnGrant {
-    fn encode_json(
-        &self,
-        format: crate::data::json::JsonFormat,
-    ) -> Result<Vec<u8>, crate::fact::JsonEncodeFailure> {
-        Ok(crate::data::json::serialize_structural(
-            &RawSpawnGrant::from_value(self),
-            format,
-        ))
-    }
-}
-
 // Unix-only: a frozen `cwd` reads with `\` separators on Windows.
 #[cfg(all(test, unix))]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::authority::grant::freeze::Anchor;
+    use crate::authority::grant::value::FsTable;
     use crate::authority::policy::FsOp;
     use crate::environ::EnvVars;
     use crate::fact::{Reason, TestCause};
-    use crate::shell::runtime::Value;
 
     /// A narrower no test here may reach: only [`SpawnGrant::Base`] consults
     /// one, and these cases are the other two arms.
-    fn unreachable_narrower(_grant: &str, _ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
+    fn unreachable_narrower(_grant: &str, _ctx: &FreezeCtx) -> Result<Grant<Resolved>, Error> {
         panic!("only a Base grant consults the narrower")
     }
 
@@ -144,22 +98,18 @@ mod tests {
         )
     }
 
-    fn restrict(record: &Value) -> SpawnGrant {
-        SpawnGrant::Restrict(FOValue::try_from(record).expect("a first-order grant record"))
-    }
-
     #[test]
     fn a_restriction_freezes_against_the_cwd_it_is_given() {
-        let record = Value::map(vec![(
-            "fs".to_string(),
-            Value::map(vec![(
-                "read".to_string(),
-                Value::list(vec![Value::variant("cwd", Some(Value::string(".")))]),
-            )]),
-        )]);
-        let layer = restrict(&record)
+        let grant = Grant {
+            fs: Some(FsTable {
+                read: vec![Anchor::Cwd.place(".")],
+                ..FsTable::default()
+            }),
+            ..Grant::default()
+        };
+        let layer = SpawnGrant::Restrict(grant)
             .layer(unreachable_narrower, &cwd("/work/proj"))
-            .expect("a well-formed restriction record");
+            .expect("a well-formed restriction");
         let fs = layer.fs().expect("an fs policy");
         let read: Vec<_> = fs
             .allows(FsOp::Read)
@@ -172,15 +122,15 @@ mod tests {
         );
     }
 
-    fn offline() -> GrantLayer {
-        GrantLayer {
+    fn offline() -> Grant<Resolved> {
+        Grant::<Resolved> {
             net: Some(crate::authority::policy::Net::Offline),
-            ..GrantLayer::root()
+            ..Grant::<Resolved>::root()
         }
     }
 
     /// Only the name `tight` resolves, so the result is the narrower's own.
-    fn tight_only(base: &str, _ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
+    fn tight_only(base: &str, _ctx: &FreezeCtx) -> Result<Grant<Resolved>, Error> {
         if base == "tight" {
             Ok(offline())
         } else {

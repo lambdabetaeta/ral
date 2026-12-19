@@ -8,7 +8,6 @@ use crate::fact::{
     CallOrForce, CountRule, DepthKind, ErrorFact, EvalFailure, ExitCase, Expected, InvalidCause,
     InvariantFailure, Reason, StateFailure, ValueShape, tag,
 };
-use crate::shell::runtime::invalid;
 use either::Either;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -346,7 +345,7 @@ fn run_boundary(
 }
 
 fn wrong_arity(entry: &BuiltinEntry, got: usize) -> Break {
-    invalid(
+    Error::invalid(
         &entry.decl.name,
         InvalidCause::Arity {
             expected: CountRule::Exactly(entry.decl.fixed_arity().into()),
@@ -1212,7 +1211,7 @@ fn spawn(
     shell: &mut Shell,
 ) -> Settled<Value> {
     if title.is_none() && mooring.worker_title == TitlePolicy::Required {
-        return Err(invalid("spawn", InvalidCause::TitleRequired).into());
+        return Err(Error::invalid("spawn", InvalidCause::TitleRequired).into());
     }
     body.expect_block("spawn")?;
     let handle = spawn_child(
@@ -1392,17 +1391,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_grant_refused_path_head_offers_itself_as_text_after_the_grants_hint() {
-        use crate::authority::policy::{Capabilities, ExecGrant};
+        use crate::authority::grant::value::{ExecTable, Grant};
         let tmp = tempfile::tempdir().unwrap();
         let dir = crate::path::shown(tmp.path());
         let mut shell = new_shell();
-        shell
-            .context
-            .grants
-            .push(crate::test_helper::layer(Capabilities {
-                exec: Some(ExecGrant::default()),
-                ..Capabilities::default()
-            }));
+        shell.context.grants.push(crate::test_helper::layer(Grant {
+            exec: Some(ExecTable::default()),
+            ..Grant::default()
+        }));
         let hints = failure_hints(&dir, &mut shell);
         let [grant, text] = hints.as_slice() else {
             panic!("expected the grant's hint then the offer: {hints:?}")
@@ -2356,7 +2352,7 @@ mod tests {
             panic!("arity backstop")
         };
         assert!(
-            matches!(error.reason, Reason::Invalid(f) if f.cause == InvalidCause::Arity { expected: CountRule::Exactly(arity.into()), got: (arity + 1).into() })
+            matches!(error.reason, Reason::Invalid(f) if f.located.cause == InvalidCause::Arity { expected: CountRule::Exactly(arity.into()), got: (arity + 1).into() })
         );
     }
 
@@ -2386,7 +2382,7 @@ mod tests {
             panic!("3 arguments to a binary builtin")
         };
         assert!(
-            matches!(error.reason, Reason::Invalid(f) if f.cause == InvalidCause::Arity { expected: CountRule::Exactly(2usize.into()), got: 3usize.into() })
+            matches!(error.reason, Reason::Invalid(f) if f.located.cause == InvalidCause::Arity { expected: CountRule::Exactly(2usize.into()), got: 3usize.into() })
         );
 
         shell.local.machine_depth = NESTED_MACHINE_LIMIT;

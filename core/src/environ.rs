@@ -22,9 +22,13 @@
 //!   make the admitted program load code the grant never admitted; on macOS
 //!   they would reach the re-exec before it enters Seatbelt.
 
+use crate::data::FOValue;
+use crate::data::datum::Datum;
+use crate::fact::{DecodeCause, DecodeFailure};
 use crate::host::{self, HOME_VARS, USER_VARS, first_bound};
 use crate::path::CwdPath;
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::Path;
@@ -199,9 +203,23 @@ impl EnvVars {
 /// are disjoint. Everything but the host's loader variables is borrowed.
 #[derive(Debug)]
 pub(crate) struct ChildEnv<'a> {
-    pub(crate) cwd: &'a Path,
-    pub(crate) set: Vec<(&'a OsStr, &'a OsStr)>,
-    pub(crate) unset: Vec<Cow<'a, OsStr>>,
+    cwd: &'a Path,
+    set: Vec<(&'a OsStr, &'a OsStr)>,
+    unset: Vec<Cow<'a, OsStr>>,
+}
+
+impl<'a> ChildEnv<'a> {
+    pub(crate) fn cwd(&self) -> &'a Path {
+        self.cwd
+    }
+
+    pub(crate) fn set(&self) -> impl Iterator<Item = (&'a OsStr, &'a OsStr)> {
+        self.set.iter().copied()
+    }
+
+    pub(crate) fn unset(&self) -> impl Iterator<Item = &OsStr> {
+        self.unset.iter().map(AsRef::as_ref)
+    }
 }
 
 pub struct EnvVarsIter<'a>(
@@ -278,18 +296,6 @@ mod tests {
                 EnvVars::from_pairs([("B", "x"), (name, "x")]).err(),
                 Some(reserved)
             );
-            let json = format!(r#"{{"{name}":"x"}}"#);
-            assert!(matches!(
-                crate::data::json::from_slice::<EnvVars>(json.as_bytes()),
-                Err(crate::fact::JsonInputFailure::Decode(crate::fact::DecodeFailure {
-                    cause,
-                    ..
-                })) if matches!(
-                    cause.as_ref(),
-                    crate::fact::DecodeCause::ReservedEnvironment { name: actual, .. }
-                        if actual == name
-                )
-            ));
         }
         assert_eq!(overlay, env_of(&[("A", "kept")]));
         assert_eq!(Reserved::of("pwd").is_some(), cfg!(windows));
@@ -401,66 +407,63 @@ impl From<Reserved> for crate::fact::ReservedVar {
     }
 }
 
-impl EnvVars {
-    pub(crate) fn from_json_map(
-        map: imbl::HashMap<String, String>,
-    ) -> Result<Self, crate::fact::DecodeFailure> {
-        if let Some((name, reserved)) = map
-            .keys()
-            .find_map(|key| Reserved::of(key).map(|reserved| (key.clone(), reserved)))
+/// A map of names to values, a later duplicate replacing an earlier; a
+/// [`Reserved`] name is refused, at its key.
+impl Datum for EnvVars {
+    fn encode(self) -> FOValue {
+        self.0.into_iter().collect::<BTreeMap<_, _>>().encode()
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let map = BTreeMap::<String, String>::decode(v)?;
+        if let Some((name, reserved)) = (map.keys()).find_map(|key| Some((key, Reserved::of(key)?)))
         {
-            return Err(crate::fact::DecodeFailure::new(
-                crate::fact::DecodeCause::ReservedEnvironment {
-                    name,
-                    reserved: reserved.into(),
-                },
-            ));
+            return Err(DecodeFailure::new(DecodeCause::ReservedEnvironment {
+                name: name.clone(),
+                reserved: reserved.into(),
+            })
+            .field(name));
         }
-        Ok(Self(map))
-    }
-}
-
-impl crate::data::json::JsonDecode for EnvVars {
-    fn decode_json(
-        value: crate::data::json::JsonRef<'_, '_>,
-    ) -> Result<Self, crate::fact::DecodeFailure> {
-        Self::from_json_map(crate::data::json::decode_structural(value)?)
-    }
-}
-
-impl crate::data::json::JsonEncode for EnvVars {
-    fn encode_json(
-        &self,
-        format: crate::data::json::JsonFormat,
-    ) -> Result<Vec<u8>, crate::fact::JsonEncodeFailure> {
-        Ok(crate::data::json::serialize_structural(&self.0, format))
+        Ok(Self(map.into_iter().collect()))
     }
 }
 
 #[cfg(test)]
-mod json_tests {
+mod datum_tests {
     use super::*;
-    use crate::data::json::{from_slice, to_vec};
-    use crate::fact::{DecodeCause, JsonInputFailure};
+    use crate::data::datum::Datum;
+
+    fn entries(pairs: &[(&str, &str)]) -> FOValue {
+        FOValue::Map {
+            entries: (pairs.iter())
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned().encode()))
+                .collect(),
+        }
+    }
 
     #[test]
-    fn typed_env_json_validates_after_map_replacement() {
-        let env = from_slice::<EnvVars>(br#"{"A":"first","A":"last","EMPTY":""}"#).unwrap();
+    fn env_decodes_after_map_replacement_and_round_trips() {
+        let env =
+            <EnvVars as Datum>::decode(&entries(&[("A", "first"), ("A", "last"), ("EMPTY", "")]))
+                .unwrap();
         assert_eq!(env.get("A").map(String::as_str), Some("last"));
-        assert_eq!(from_slice::<EnvVars>(&to_vec(&env).unwrap()).unwrap(), env);
+        assert_eq!(
+            <EnvVars as Datum>::decode(&env.clone().encode()).unwrap(),
+            env
+        );
+    }
+
+    #[test]
+    fn a_reserved_name_is_refused_at_its_key() {
         for key in ["PWD", "OLDPWD"] {
-            let bytes = format!(r#"{{"{key}":"x"}}"#);
-            let JsonInputFailure::Decode(error) =
-                from_slice::<EnvVars>(bytes.as_bytes()).unwrap_err()
-            else {
-                panic!("syntax")
-            };
+            let error = <EnvVars as Datum>::decode(&entries(&[(key, "x")])).unwrap_err();
+            assert_eq!(error.path, vec![crate::fact::DataStep::Field(key.into())]);
             assert!(
                 matches!(*error.cause, DecodeCause::ReservedEnvironment { name, .. } if name == key)
             );
         }
         assert_eq!(
-            from_slice::<EnvVars>(br#"{"pwd":"x"}"#).is_err(),
+            <EnvVars as Datum>::decode(&entries(&[("pwd", "x")])).is_err(),
             cfg!(windows)
         );
     }

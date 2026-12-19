@@ -10,7 +10,6 @@ use crate::failure::{
     RefreshFailure, RefreshOutcome,
 };
 use crate::provider::identity::AccountId;
-use ral_core::fact::DurationFact;
 use ral_core::own::OwnDir;
 use ral_core::sync::LockExt;
 use std::collections::BTreeMap;
@@ -287,10 +286,7 @@ impl CredentialHandle {
         let failure = match timeout(EXCHANGE_BUDGET, exchange(current.clone())).await {
             Ok(Ok(fresh)) => return Ok(fresh),
             Ok(Err(error)) => error,
-            Err(_) => RefreshError::Ambiguous(RefreshFailure::TimedOut(DurationFact {
-                seconds: EXCHANGE_BUDGET.as_secs().into(),
-                nanos: EXCHANGE_BUDGET.subsec_nanos(),
-            })),
+            Err(_) => RefreshError::Ambiguous(RefreshFailure::TimedOut(EXCHANGE_BUDGET)),
         };
         let (outcome, cause) = match failure {
             RefreshError::Ambiguous(cause) => (RefreshOutcome::Ambiguous, cause),

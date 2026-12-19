@@ -4,6 +4,9 @@
 //! position known" is `Option<Span>` = `None` throughout the AST, IR, and
 //! typechecker.  A span into text no `SourceDb` holds carries [`FileId::DUMMY`].
 
+use crate::data::FOValue;
+use crate::data::datum::Datum;
+use crate::fact::DecodeFailure;
 use crate::path::NotUtf8;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -177,14 +180,29 @@ pub enum SourceOrigin {
 
 /// The native path of a source file, UTF-8 by construction.
 ///
-/// An origin travels serialized — in a run, linked module, or [`SourceDb`] —
-/// and serde holds a path only as text,
-/// so a file whose path is not UTF-8 is refused here, before it is read,
-/// rather than failing late at serialization.  Deserialization needs no
-/// second check: serde lifts a `PathBuf` only from UTF-8.
+/// An origin travels as text in a run, linked module, or [`SourceDb`], so a
+/// file whose path is not UTF-8 is refused here, before it is read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SourceFile(PathBuf);
+
+crate::variant!(SourceOrigin {
+    File(SourceFile): "file",
+    Virtual(Arc<str>): "virtual",
+});
+
+impl Datum for SourceFile {
+    fn encode(self) -> FOValue {
+        crate::path::utf8(&self.0)
+            .expect("a SourceFile is UTF-8 by construction")
+            .to_owned()
+            .encode()
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        String::decode(v).map(|text| Self(text.into()))
+    }
+}
 
 impl SourceFile {
     /// The source file at `path`.

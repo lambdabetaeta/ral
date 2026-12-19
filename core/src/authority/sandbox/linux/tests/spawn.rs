@@ -1,5 +1,5 @@
 use super::*;
-use crate::environ::ChildEnv;
+use crate::environ::EnvVars;
 
 /// `sh -c script` confined under `unrestricted()` through the path a
 /// real command takes, `EnvelopedLaunch::spawn` and then the collector, and a
@@ -430,16 +430,13 @@ fn the_by_hand_dev_reaches_no_host_terminal() {
         let args = args(&late.name);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let (cwd, request) = (crate::test_helper::process_cwd(), probe::request(&args));
+        let env = EnvVars::from_pairs([("RAL_TEST_PROBE", request.as_str())]).unwrap();
         launch
             .launch_mut()
             .stdin(crate::process::StdioSpec::from_owned(
                 late.slave.try_clone().unwrap(),
             ))
-            .situate(ChildEnv {
-                cwd: cwd.as_path(),
-                set: vec![("RAL_TEST_PROBE".as_ref(), request.as_ref())],
-                unset: Vec::new(),
-            })
+            .situate(&env.for_child(&cwd, false))
             .unwrap();
         launch.output().unwrap().into()
     };

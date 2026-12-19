@@ -444,7 +444,8 @@ mod tests {
 
     #[test]
     fn missing_and_denied_modules_keep_structured_reasons_and_advice() {
-        use crate::authority::policy::{Capabilities, FsPolicy};
+        use crate::authority::grant::freeze::Place;
+        use crate::authority::grant::value::{FsTable, Grant};
         use crate::fact::{IoKind, IoLeaf};
         use crate::path::FrozenPath;
 
@@ -458,12 +459,12 @@ mod tests {
         };
         assert!(matches!(&error.reason, Reason::Io(io)
             if matches!(io.cause.leaf.as_ref(), IoLeaf::Os(os) if os.kind == IoKind::NotFound)));
-        shell.push_session_capabilities(crate::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy {
-                deny_paths: vec![FrozenPath::freeze(&path).unwrap()],
-                ..FsPolicy::default()
+        shell.push_session_capabilities(crate::test_helper::layer(Grant {
+            fs: Some(FsTable {
+                deny: vec![Place::from(&FrozenPath::freeze(&path).unwrap())],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         }));
         let denied = load_module(at, path.to_str().unwrap(), None, &[], &mut shell).unwrap_err();
         let UseRefusal::Read { error, .. } = &denied else {
@@ -579,7 +580,8 @@ mod tests {
 
     #[test]
     fn checking_already_read_root_text_does_not_request_root_read_authority() {
-        use crate::authority::policy::{Capabilities, FsPolicy};
+        use crate::authority::grant::freeze::Place;
+        use crate::authority::grant::value::{FsTable, Grant};
         use crate::path::FrozenPath;
 
         let dir = tempfile::tempdir().unwrap();
@@ -587,12 +589,12 @@ mod tests {
         std::fs::write(&path, [0xff]).unwrap();
         let origin = SourceOrigin::File(SourceFile::new(path.clone()).unwrap());
         let mut shell = crate::test_helper::core_shell();
-        shell.push_session_capabilities(crate::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy {
-                deny_paths: vec![FrozenPath::freeze(&path).unwrap()],
-                ..FsPolicy::default()
+        shell.push_session_capabilities(crate::test_helper::layer(Grant {
+            fs: Some(FsTable {
+                deny: vec![Place::from(&FrozenPath::freeze(&path).unwrap())],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         }));
         check_source("return 1", &origin, &Env::new(), &mut shell, None)
             .expect("root text is already held");

@@ -181,7 +181,7 @@ fn hear_failure(witness: Witness, scope: &ScopeNode, stop: bool) -> Option<Witne
         // Keep the writer open until cancellation is set: EOF is not the cue.
         Some(witness)
     } else {
-        witness.refused(&crate::test_helper::REFUSAL);
+        witness.refused(crate::test_helper::REFUSAL);
         None
     }
 }
@@ -223,7 +223,7 @@ fn tenant_report_failure(pty: &PrivatePty, enveloped: bool) {
             .local_modes
             .intersects(rustix::termios::LocalModes::ECHO | rustix::termios::LocalModes::ICANON)
     );
-    witness.refused(&crate::test_helper::REFUSAL);
+    witness.refused(crate::test_helper::REFUSAL);
     let why = finish
         .recv_timeout(terminal::WAIT)
         .expect("failed birth must settle");

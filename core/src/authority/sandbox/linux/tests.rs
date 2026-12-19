@@ -5,9 +5,9 @@ use super::{
     bwrap_command, pin_envelope,
 };
 use crate::Role;
-use crate::authority::policy::{
-    Admitted, Baseline, Capabilities, FsAllow, FsOp, FsPolicy, Gpu, Net, Program,
-};
+use crate::authority::grant::freeze::Place;
+use crate::authority::grant::value::{FsTable, Grant};
+use crate::authority::policy::{Admitted, Baseline, FsAllow, FsOp, Gpu, Net, Program};
 use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, FsDeny, GrantPath, Rule};
 use crate::authority::sandbox::launch::{Image, admitted, enveloped};
 use crate::authority::sandbox::warrant::{Handoff, Slot, Slots};
@@ -107,26 +107,25 @@ fn linked_tool(tag: &str) -> (std::path::PathBuf, String) {
     (dir, tool.to_string_lossy().into_owned())
 }
 
+/// The `absolute` place of a host path.
+fn place(path: &std::path::Path) -> Place {
+    crate::test_helper::absolute(crate::path::utf8(path).unwrap())
+}
+
 /// Through the fold, as a launch projects a grant: the baseline included.
 fn restricted(
     read: &[&std::path::Path],
     write: &[&std::path::Path],
     deny: &[&std::path::Path],
 ) -> SandboxProjection {
-    let frozen = |paths: &[&std::path::Path]| {
-        paths
-            .iter()
-            .map(|p| FrozenPath::from_surface(crate::path::utf8(p).unwrap()))
-            .collect()
-    };
-    let fs = FsPolicy {
-        read_prefixes: frozen(read),
-        write_prefixes: frozen(write),
-        deny_paths: frozen(deny),
-    };
-    let caps = Capabilities {
-        fs: Some(fs),
-        ..Capabilities::default()
+    let places = |paths: &[&std::path::Path]| paths.iter().map(|p| place(p)).collect();
+    let caps = Grant {
+        fs: Some(FsTable {
+            read: places(read),
+            write: places(write),
+            deny: places(deny),
+        }),
+        ..Grant::default()
     };
     let stack = crate::test_helper::stack([crate::test_helper::layer(caps)]);
     SandboxProjection::of(&stack, &host_system_reads(), None).expect("an fs grant projects")
@@ -148,9 +147,9 @@ fn start_granted<R>(
     use crate::process::Placement;
     use crate::shell::exec::command::Command;
     let mut shell = crate::test_helper::core_shell();
-    let layer = crate::test_helper::layer(Capabilities {
+    let layer = crate::test_helper::layer(Grant {
         gpu: Some(crate::authority::policy::Gpu::Withheld),
-        ..Capabilities::default()
+        ..Grant::default()
     });
     shell.with_layer(layer, |shell| {
         let command = Command::from_name(

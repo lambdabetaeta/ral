@@ -5,7 +5,8 @@
 
 use super::exec::{ExecRules, Subject};
 use super::*;
-use crate::authority::grant::freeze::FreezeCtx;
+use crate::authority::grant::freeze::{FreezeCtx, Place};
+use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
 use crate::path::{self, Excluded, FrozenPath, Trace};
 use crate::shell::grant::decode_capability_map;
 use crate::shell::runtime::Value;
@@ -51,44 +52,59 @@ fn spelled(p: &Path) -> FrozenPath {
     FrozenPath::from_surface(path::utf8(p).unwrap())
 }
 
-/// A prefix witness for the fixtures that build `FsPolicy`/`ExecGrant`.
-fn nprefix(s: &str) -> FrozenPath {
-    spelled(&at(s))
+/// `s` as the `absolute` place a grant table writes.
+fn surface(s: &str) -> Place {
+    Place::from(&FrozenPath::from_surface(s))
 }
 
-fn name(s: &str) -> ExecKey {
-    ExecKey::Name(s.into())
+/// `p` as a grant table writes it.
+fn place(p: &Path) -> Place {
+    surface(path::utf8(p).unwrap())
 }
 
-fn path_key(s: &str) -> ExecKey {
-    ExecKey::Path(nprefix(s))
+/// The filesystem root as a grant table writes it.
+fn root_place() -> Place {
+    Place::from(&FrozenPath::root())
 }
 
-fn dir_key(s: &str) -> ExecKey {
-    ExecKey::Dir(nprefix(s))
+/// A prefix witness for the fixtures that build tables.
+fn nprefix(s: &str) -> Place {
+    place(&at(s))
+}
+
+fn name(s: &str) -> Target {
+    Target::Name(s.into())
+}
+
+fn path_key(s: &str) -> Target {
+    Target::File(nprefix(s))
+}
+
+fn dir_key(s: &str) -> Target {
+    Target::Dir(nprefix(s))
 }
 
 /// An authored layer of exec alone, resolved.
-fn with_exec(exec: ExecGrant) -> GrantLayer {
-    layer(Capabilities {
+fn with_exec(exec: ExecTable) -> Grant<Resolved> {
+    layer(Grant {
         exec: Some(exec),
-        ..Capabilities::default()
+        ..Grant::default()
     })
 }
 
 /// An authored layer of fs alone, resolved.
-fn with_fs(fs: FsPolicy) -> GrantLayer {
-    layer(Capabilities {
+fn with_fs(fs: FsTable) -> Grant<Resolved> {
+    layer(Grant {
         fs: Some(fs),
-        ..Capabilities::default()
+        ..Grant::default()
     })
 }
 
 /// A layer of exec rules already resolved.
-fn exec_layer(rules: ExecRules) -> GrantLayer {
-    GrantLayer {
+fn exec_layer(rules: ExecRules) -> Grant<Resolved> {
+    Grant::<Resolved> {
         exec: Some(rules),
-        ..GrantLayer::root()
+        ..Grant::<Resolved>::root()
     }
 }
 
@@ -108,7 +124,9 @@ fn admits(grants: &GrantStack, real: impl AsRef<Path>) -> bool {
 
 /// What the exec `rules` hold of running `access`.
 fn runs(rules: &ExecRules, access: &Trace) -> Evidence {
-    rules.evidence(Subject::Program(path::Subject::Access(access)))
+    rules
+        .0
+        .evidence(Subject::Program(path::Subject::Access(access)))
 }
 
 #[cfg(unix)]
@@ -131,21 +149,21 @@ fn with_xdg_defaults<R>(f: impl FnOnce() -> R) -> R {
     )
 }
 
-fn witness_a() -> Capabilities {
-    Capabilities {
-        exec: Some(ExecGrant::of(
-            [
+fn witness_a() -> Grant {
+    Grant {
+        exec: Some(ExecTable {
+            allow: vec![
                 name("cargo"),
                 name("git"),
                 path_key("/ral-lattice/opt/tool"),
                 dir_key("/ral-lattice/usr/bin"),
             ],
-            [],
-        )),
-        fs: Some(FsPolicy {
-            read_prefixes: vec![nprefix("/ral-lattice/tmp")],
-            write_prefixes: vec![nprefix("/ral-lattice/tmp")],
-            deny_paths: vec![nprefix("/ral-lattice/tmp/secret")],
+            ..ExecTable::default()
+        }),
+        fs: Some(FsTable {
+            read: vec![nprefix("/ral-lattice/tmp")],
+            write: vec![nprefix("/ral-lattice/tmp")],
+            deny: vec![nprefix("/ral-lattice/tmp/secret")],
         }),
         net: None,
         gpu: None,
@@ -154,21 +172,21 @@ fn witness_a() -> Capabilities {
     }
 }
 
-fn witness_b() -> Capabilities {
-    Capabilities {
-        exec: Some(ExecGrant::of(
-            [
+fn witness_b() -> Grant {
+    Grant {
+        exec: Some(ExecTable {
+            allow: vec![
                 name("cargo"),
                 name("ls"),
                 dir_key("/ral-lattice/usr/bin"),
                 dir_key("/ral-lattice/usr/local/bin"),
             ],
-            [path_key("/ral-lattice/opt/tool")],
-        )),
-        fs: Some(FsPolicy {
-            read_prefixes: vec![nprefix("/ral-lattice/tmp/work")],
-            write_prefixes: vec![nprefix("/ral-lattice/tmp/work")],
-            deny_paths: vec![nprefix("/ral-lattice/tmp/work/.exarch.toml")],
+            deny: vec![path_key("/ral-lattice/opt/tool")],
+        }),
+        fs: Some(FsTable {
+            read: vec![nprefix("/ral-lattice/tmp/work")],
+            write: vec![nprefix("/ral-lattice/tmp/work")],
+            deny: vec![nprefix("/ral-lattice/tmp/work/.exarch.toml")],
         }),
         net: Some(Net::Offline),
         gpu: Some(Gpu::Withheld),
@@ -185,7 +203,7 @@ fn detach_is_permitted_until_some_layer_withholds_it() {
     let verbs = |v: &[ShellVerb]| layer(shell_of(v));
     let mut stack = GrantStack::root();
     assert!(stack.permits(detach), "ambient authority permits");
-    stack.push(with_fs(FsPolicy::default()));
+    stack.push(with_fs(FsTable::default()));
     assert!(
         stack.permits(detach),
         "a frame that attenuates only fs leaves the verb alone"
@@ -204,8 +222,8 @@ fn detach_is_permitted_until_some_layer_withholds_it() {
 #[test]
 fn ipc_roundtrip_preserves_a_frozen_grant_stack() {
     let stack = test_helper::stack([layer(witness_a()), layer(witness_b())]);
-    let json = crate::data::json::to_vec(&stack).unwrap();
-    let back: GrantStack = crate::data::json::from_slice(&json).unwrap();
+    let json = crate::data::json::to_datum_vec(stack.clone());
+    let back: GrantStack = crate::data::json::from_datum_slice(&json).unwrap();
     assert_eq!(stack, back);
 }
 
@@ -219,11 +237,11 @@ fn excluding(p: &FrozenPath) -> GrantPath<Excluded> {
     GrantPath::<Excluded>::walk(p.clone()).expect("a test spelling walks")
 }
 
-fn fs_policy(p: &FrozenPath) -> FsPolicy {
-    FsPolicy {
-        read_prefixes: vec![p.clone()],
-        write_prefixes: vec![p.clone()],
-        deny_paths: Vec::new(),
+fn fs_table(p: &Place) -> FsTable {
+    FsTable {
+        read: vec![p.clone()],
+        write: vec![p.clone()],
+        deny: Vec::new(),
     }
 }
 
@@ -289,8 +307,8 @@ fn exec_universe(prefixes: &[FrozenPath]) -> Vec<ExecRules> {
         .collect()
 }
 
-fn shell_of(verbs: &[ShellVerb]) -> Capabilities {
-    Capabilities {
+fn shell_of(verbs: &[ShellVerb]) -> Grant {
+    Grant {
         shell: Some(verbs.iter().copied().collect()),
         ..Default::default()
     }
@@ -302,12 +320,17 @@ fn every_flag() -> Vec<Flag> {
         .collect()
 }
 
-/// `deny_all`, frozen as any axes are, withholds every axis.
+/// `deny_all`, resolved as any grant is, withholds every axis.
 #[test]
 fn deny_all_withholds_every_verb() {
-    let axes = crate::authority::grant::value::Axes::deny_all();
-    let nothing = axes.freeze("test", &test_ctx("/h")).unwrap();
-    assert!(nothing.exec().is_some_and(|e| e.allows().next().is_none()));
+    let nothing = crate::authority::grant::value::Grant::deny_all()
+        .freeze("test", &test_ctx("/h"))
+        .unwrap();
+    assert!(
+        nothing
+            .exec()
+            .is_some_and(|e| e.0.allows().next().is_none())
+    );
     assert!(nothing.fs().is_some_and(|f| !f.is_top()));
     let stack = test_helper::stack([nothing]);
     for flag in every_flag() {
@@ -327,20 +350,20 @@ fn judgments(stack: &GrantStack, ls: &str) -> (Vec<bool>, bool, Option<Net>) {
 }
 
 /// Layers that supply an axis only to list every verb, or none at all.
-fn neutral_layers() -> [GrantLayer; 4] {
+fn neutral_layers() -> [Grant<Resolved>; 4] {
     let editor: BTreeSet<_> = EditorVerb::VARIANTS.iter().copied().collect();
     let shell: BTreeSet<_> = ShellVerb::VARIANTS.iter().copied().collect();
     [
-        GrantLayer::root(),
-        layer(Capabilities {
+        Grant::<Resolved>::root(),
+        layer(Grant {
             editor: Some(editor.clone()),
             ..Default::default()
         }),
-        layer(Capabilities {
+        layer(Grant {
             shell: Some(shell.clone()),
             ..Default::default()
         }),
-        layer(Capabilities {
+        layer(Grant {
             editor: Some(editor),
             shell: Some(shell),
             ..Default::default()
@@ -373,7 +396,7 @@ fn neutral_layers_leave_a_restrictive_stack_as_it_was() {
     let tmp = tempfile::tempdir().unwrap();
     let ls = Tree::lay(tmp.path(), ["/bin/ls"]).at("/bin/ls");
     let mut base = GrantStack::root();
-    base.push(layer(Capabilities {
+    base.push(layer(Grant {
         net: Some(Net::Offline),
         ..shell_of(&[ShellVerb::Chdir])
     }));
@@ -411,7 +434,7 @@ fn exec_keys_follow_the_frozen_surface() {
         tagged("absolute", &Tree::nowhere().at("/ral-lattice/tools/x")),
     );
     let forward = decode(vec![rel.clone(), abs.clone()]);
-    assert_eq!(forward.allows().count(), 1);
+    assert_eq!(forward.0.allows().count(), 1);
     assert_eq!(forward, decode(vec![abs, rel]));
 
     let (_tmp, root) = scratch();
@@ -420,9 +443,12 @@ fn exec_keys_follow_the_frozen_surface() {
     for alias in ["a", "b"] {
         link(&root.join("real"), &root.join(alias));
     }
-    let key = |alias: &str| ExecKey::Path(spelled(&root.join(alias).join("x")));
-    let linked = with_exec(ExecGrant::of([key("a"), key("b")], []));
-    assert_eq!(linked.exec().expect("exec supplied").allows().count(), 2);
+    let key = |alias: &str| Target::File(place(&root.join(alias).join("x")));
+    let linked = with_exec(ExecTable {
+        allow: vec![key("a"), key("b")],
+        ..ExecTable::default()
+    });
+    assert_eq!(linked.exec().expect("exec supplied").0.allows().count(), 2);
 }
 
 /// A layer writes each key as its grant does, resolved: a directory keeps its
@@ -430,13 +456,12 @@ fn exec_keys_follow_the_frozen_surface() {
 #[cfg(unix)]
 #[test]
 fn a_layer_writes_each_key_as_its_grant_does() {
-    use crate::authority::grant::value::Target;
-    let tools = crate::authority::grant::freeze::Place::from(&nprefix("/tools"));
-    let exec = with_exec(ExecGrant::of(
-        [path_key("/tools"), dir_key("/tools")],
-        [name("git")],
-    ))
-    .axes()
+    let tools = nprefix("/tools");
+    let exec = with_exec(ExecTable {
+        allow: vec![path_key("/tools"), dir_key("/tools")],
+        deny: vec![name("git")],
+    })
+    .thaw()
     .exec
     .expect("an exec grant writes itself");
     assert_eq!(
@@ -463,9 +488,9 @@ fn a_grant_value_refuses_an_unknown_key() {
 #[cfg(unix)]
 #[test]
 fn a_foreign_spelling_is_a_dead_grant_on_every_route() {
-    let foreign = with_fs(FsPolicy {
-        read_prefixes: vec![FrozenPath::from_surface(r"C:\x")],
-        ..FsPolicy::default()
+    let foreign = with_fs(FsTable {
+        read: vec![surface(r"C:\x")],
+        ..FsTable::default()
     });
     let fs = foreign.fs().expect("an fs grant");
     assert_eq!(fs.allows(FsOp::Read).count(), 0, "{foreign:?}");
@@ -476,9 +501,11 @@ fn a_foreign_spelling_is_a_dead_grant_on_every_route() {
 #[test]
 fn a_recipe_carries_its_grant_stack_across_the_wire() {
     let grants = test_helper::stack([layer(witness_a()), layer(witness_b())]);
-    let recipe = crate::protocol::Recipe::new(crate::path::EnginePath::Host(std::env::temp_dir()))
-        .with_grants(grants);
-    let json = String::from_utf8(crate::data::json::to_vec(&recipe).unwrap()).unwrap();
+    let recipe = crate::protocol::Recipe {
+        grants,
+        ..crate::protocol::Recipe::new(crate::path::EnginePath::Host(std::env::temp_dir()))
+    };
+    let json = String::from_utf8(crate::data::json::to_datum_vec(recipe.clone())).unwrap();
     assert!(
         json.contains(r#""offline""#)
             && json.contains(r#""withheld""#)
@@ -486,7 +513,7 @@ fn a_recipe_carries_its_grant_stack_across_the_wire() {
         "{json}"
     );
     assert_eq!(
-        crate::data::json::from_slice::<crate::protocol::Recipe>(json.as_bytes()).unwrap(),
+        crate::data::json::from_datum_slice::<crate::protocol::Recipe>(json.as_bytes()).unwrap(),
         recipe
     );
 }
@@ -575,7 +602,7 @@ fn decode_rewrites_places_to_concrete_paths() {
     ]);
     let layer = with_xdg_defaults(|| decode_capability_map(&v, "test", &test_ctx("/h")))
         .expect("known places freeze");
-    let allowed: Vec<&str> = (layer.exec().unwrap().allows())
+    let allowed: Vec<&str> = (layer.exec().unwrap().0.allows())
         .filter_map(|a| match a {
             ExecAllow::Dir(dir) => Some(dir.written.as_str()),
             _ => None,
@@ -701,7 +728,7 @@ fn decode_accepts_bare_exec_name() {
         map(vec![("allow", Value::list(vec![tagged("name", "sh")]))]),
     )]);
     let layer = decode_capability_map(&v, "test", &test_ctx("/h")).expect("a bare command name");
-    let exec = layer.axes().exec.expect("exec supplied");
+    let exec = layer.thaw().exec.expect("exec supplied");
     assert_eq!(
         exec.allow,
         [crate::authority::grant::value::Target::Name("sh".into())]
@@ -754,7 +781,7 @@ fn decode_accepts_verb_lists_offline_and_withheld() {
     ]);
     let layer = decode_capability_map(&v, "test", &test_ctx("/h"))
         .expect("verbs, `offline` and `withheld`");
-    let shown = layer.axes();
+    let shown = layer.thaw();
     assert_eq!(
         shown.editor,
         Some([EditorVerb::Read, EditorVerb::Tui].into())
@@ -890,7 +917,7 @@ fn joining_an_allowance_and_an_exclusion_is_both() {
     }
 }
 
-fn fragment(caps: Capabilities) -> Fragment {
+fn fragment(caps: Grant) -> Fragment {
     Fragment::of(layer(caps))
 }
 
@@ -899,13 +926,16 @@ fn fragment(caps: Capabilities) -> Fragment {
 #[test]
 fn extension_reads_omission_by_role() {
     let a = layer(witness_a());
-    assert_eq!(a.clone().extend(fragment(Capabilities::default())), a);
-    let positive = fragment(Capabilities {
-        exec: Some(ExecGrant::of([name("git")], [])),
-        fs: Some(fs_policy(&nprefix("/ral-lattice/tmp"))),
-        ..Capabilities::default()
+    assert_eq!(a.clone().extend(fragment(Grant::default())), a);
+    let positive = fragment(Grant {
+        exec: Some(ExecTable {
+            allow: vec![name("git")],
+            ..ExecTable::default()
+        }),
+        fs: Some(fs_table(&nprefix("/ral-lattice/tmp"))),
+        ..Grant::default()
     });
-    let extended = GrantLayer::root().extend(positive);
+    let extended = Grant::<Resolved>::root().extend(positive);
     assert!(!extended.is_restrictive(), "{extended:?}");
     let stack = test_helper::stack([extended]);
     assert!(stack.admits_fs(&Baseline::default(), FsOp::Read, &trace(at("/anywhere"))));
@@ -917,20 +947,20 @@ fn extension_reads_omission_by_role() {
 fn extension_with_an_exclusion_over_an_omitted_axis_is_every_less_it() {
     let tmp = tempfile::tempdir().unwrap();
     let tree = Tree::lay(tmp.path(), ["/anywhere/else", "/bad/prog", "/secret/f"]);
-    let excluding = fragment(Capabilities {
-        exec: Some(ExecGrant::of(
-            [],
-            [ExecKey::Dir(spelled(&tree.path("/bad")))],
-        )),
-        fs: Some(FsPolicy {
-            deny_paths: vec![spelled(&tree.path("/secret"))],
-            ..FsPolicy::default()
+    let excluding = fragment(Grant {
+        exec: Some(ExecTable {
+            deny: vec![Target::Dir(place(&tree.path("/bad")))],
+            ..ExecTable::default()
         }),
-        ..Capabilities::default()
+        fs: Some(FsTable {
+            deny: vec![place(&tree.path("/secret"))],
+            ..FsTable::default()
+        }),
+        ..Grant::default()
     });
-    let extended = GrantLayer::root().extend(excluding);
+    let extended = Grant::<Resolved>::root().extend(excluding);
     assert!(extended.is_restrictive());
-    assert!((extended.exec()).is_some_and(|r| r.allows().any(|a| matches!(a, ExecAllow::Any))));
+    assert!((extended.exec()).is_some_and(|r| r.0.allows().any(|a| matches!(a, ExecAllow::Any))));
     let stack = test_helper::stack([extended]);
     assert!(admits(&stack, tree.path("/anywhere/else")));
     assert!(!admits(&stack, tree.path("/bad/prog")));
@@ -944,7 +974,7 @@ fn extension_with_an_exclusion_over_an_omitted_axis_is_every_less_it() {
 /// Extension joins verb sets by union, and the net and gpu vetoes are a baseline.
 #[test]
 fn extension_unions_verbs_and_keeps_the_net_and_gpu_vetoes() {
-    let permits_all = |layer: GrantLayer| {
+    let permits_all = |layer: Grant<Resolved>| {
         let stack = test_helper::stack([layer]);
         every_flag().into_iter().all(|f| stack.permits(f))
     };
@@ -952,34 +982,34 @@ fn extension_unions_verbs_and_keeps_the_net_and_gpu_vetoes() {
         layer(shell_of(&[ShellVerb::Chdir])).extend(fragment(shell_of(&[ShellVerb::Detach])));
     assert!(permits_all(extended));
     for extension in [&[][..], &[ShellVerb::Detach], ShellVerb::VARIANTS] {
-        let extended = GrantLayer::root().extend(fragment(shell_of(extension)));
-        assert_eq!(extended, GrantLayer::root());
+        let extended = Grant::<Resolved>::root().extend(fragment(shell_of(extension)));
+        assert_eq!(extended, Grant::<Resolved>::root());
         assert!(permits_all(extended));
     }
-    let offline = Capabilities {
+    let offline = Grant {
         net: Some(Net::Offline),
-        ..Capabilities::default()
+        ..Grant::default()
     };
-    let net = |layer: GrantLayer| test_helper::stack([layer]).net();
+    let net = |layer: Grant<Resolved>| test_helper::stack([layer]).net();
     assert_eq!(
-        net(GrantLayer::root().extend(fragment(offline.clone()))),
+        net(Grant::<Resolved>::root().extend(fragment(offline.clone()))),
         Some(Net::Offline)
     );
     assert_eq!(
-        net(layer(offline).extend(fragment(Capabilities::default()))),
+        net(layer(offline).extend(fragment(Grant::default()))),
         Some(Net::Offline)
     );
-    let withheld = Capabilities {
+    let withheld = Grant {
         gpu: Some(Gpu::Withheld),
-        ..Capabilities::default()
+        ..Grant::default()
     };
-    let gpu = |layer: GrantLayer| test_helper::stack([layer]).gpu();
+    let gpu = |layer: Grant<Resolved>| test_helper::stack([layer]).gpu();
     assert_eq!(
-        gpu(GrantLayer::root().extend(fragment(withheld.clone()))),
+        gpu(Grant::<Resolved>::root().extend(fragment(withheld.clone()))),
         Some(Gpu::Withheld)
     );
     assert_eq!(
-        gpu(layer(withheld).extend(fragment(Capabilities::default()))),
+        gpu(layer(withheld).extend(fragment(Grant::default()))),
         Some(Gpu::Withheld)
     );
 }
@@ -990,13 +1020,16 @@ fn extension_unions_verbs_and_keeps_the_net_and_gpu_vetoes() {
 #[cfg(unix)]
 #[test]
 fn an_extension_run_allowance_over_an_omitted_exec_reads_what_it_names() {
-    let base = with_fs(FsPolicy {
-        read_prefixes: vec![nprefix("/work")],
-        ..FsPolicy::default()
+    let base = with_fs(FsTable {
+        read: vec![nprefix("/work")],
+        ..FsTable::default()
     });
-    let extended = base.extend(fragment(Capabilities {
-        exec: Some(ExecGrant::of([path_key("/ral-lattice/opt/prog")], [])),
-        ..Capabilities::default()
+    let extended = base.extend(fragment(Grant {
+        exec: Some(ExecTable {
+            allow: vec![path_key("/ral-lattice/opt/prog")],
+            ..ExecTable::default()
+        }),
+        ..Grant::default()
     }));
     let stack = test_helper::stack([extended]);
     let baseline = Baseline::default();
@@ -1056,13 +1089,13 @@ fn some(rng: &mut Rng, n: usize) -> bool {
 /// A random exec grant over the universe, and whether its table also holds
 /// every program: one time in four where the grant is a policy and not an
 /// authored fragment.
-fn rand_exec(u: &Universe, rng: &mut Rng, every_ok: bool) -> Option<(ExecGrant, bool)> {
+fn rand_exec(u: &Universe, rng: &mut Rng, every_ok: bool) -> Option<(ExecTable, bool)> {
     if some(rng, 3) {
         return None;
     }
     let (mut allow, mut deny) = (Vec::new(), Vec::new());
     // Drawn as allowed, excluded, or both; allowed twice as often.
-    let mut place = |rng: &mut Rng, key: ExecKey| {
+    let mut place = |rng: &mut Rng, key: Target| {
         let (allowed, excluded) =
             rng.pick(&[(true, false), (true, false), (false, true), (true, true)]);
         if allowed {
@@ -1074,52 +1107,52 @@ fn rand_exec(u: &Universe, rng: &mut Rng, every_ok: bool) -> Option<(ExecGrant, 
     };
     for d in &u.dirs {
         if some(rng, 3) {
-            place(rng, ExecKey::Dir(FrozenPath::from_surface(d)));
+            place(rng, Target::Dir(surface(d)));
         }
     }
     for f in &u.files {
         if some(rng, 4) {
-            place(rng, ExecKey::Path(FrozenPath::from_surface(f)));
+            place(rng, Target::File(surface(f)));
         }
     }
     for n in LAW_NAMES {
         if some(rng, 3) {
-            place(rng, ExecKey::Name(n.into()));
+            place(rng, Target::Name(n.into()));
         }
     }
-    Some((ExecGrant::of(allow, deny), every_ok && some(rng, 4)))
+    Some((ExecTable { allow, deny }, every_ok && some(rng, 4)))
 }
 
-fn rand_fs(u: &Universe, rng: &mut Rng) -> Option<FsPolicy> {
+fn rand_fs(u: &Universe, rng: &mut Rng) -> Option<FsTable> {
     if some(rng, 3) {
         return None;
     }
     let pick = |rng: &mut Rng, n| {
         (u.dirs.iter())
             .filter(|_| some(rng, n))
-            .map(|p| FrozenPath::from_surface(p))
+            .map(|p| surface(p))
             .collect::<Vec<_>>()
     };
-    Some(FsPolicy {
-        read_prefixes: pick(rng, 3),
-        write_prefixes: pick(rng, 3),
-        deny_paths: pick(rng, 5),
+    Some(FsTable {
+        read: pick(rng, 3),
+        write: pick(rng, 3),
+        deny: pick(rng, 5),
     })
 }
 
 /// The layer of an authored `exec` and `fs`, its exec beside every program
 /// where `every`.
-fn rand_layer_of(exec: Option<(ExecGrant, bool)>, fs: Option<FsPolicy>) -> GrantLayer {
+fn rand_layer_of(exec: Option<(ExecTable, bool)>, fs: Option<FsTable>) -> Grant<Resolved> {
     let (exec, every) = exec.map_or((None, false), |(grant, every)| (Some(grant), every));
-    let layer = layer(Capabilities {
+    let layer = layer(Grant {
         exec,
         fs,
-        ..Capabilities::default()
+        ..Grant::default()
     });
     if every { layer.with_every() } else { layer }
 }
 
-fn rand_layer(u: &Universe, rng: &mut Rng) -> GrantLayer {
+fn rand_layer(u: &Universe, rng: &mut Rng) -> Grant<Resolved> {
     rand_layer_of(rand_exec(u, rng, true), rand_fs(u, rng))
 }
 
@@ -1185,7 +1218,7 @@ fn law_4_extension_invariant_on_fs() {
             rand_layer_of(None, frag.clone()),
         );
         let extended = base_layer.clone().extend(Fragment::of(frag_layer.clone()));
-        let evidence = |layer: &GrantLayer, op: FsOp, f: &str| {
+        let evidence = |layer: &Grant<Resolved>, op: FsOp, f: &str| {
             let stack = test_helper::stack([layer.clone()]);
             region(&stack, op, &baseline).map(|r| r.evidence(path::Subject::Access(&trace(f))))
         };
@@ -1193,7 +1226,7 @@ fn law_4_extension_invariant_on_fs() {
             for f in &u.files {
                 let fe = evidence(&frag_layer, op, f).unwrap_or(Evidence::NEITHER);
                 let permits =
-                    |layer: &GrantLayer| evidence(layer, op, f).is_none_or(Evidence::permits);
+                    |layer: &Grant<Resolved>| evidence(layer, op, f).is_none_or(Evidence::permits);
                 let (b, e) = (permits(&base_layer), permits(&extended));
                 let msg = format!("{f}\nbase = {base:?}\nfragment = {frag:?}");
                 if fe.negative {
@@ -1219,7 +1252,7 @@ fn law_4_extension_invariant_on_reads_with_run_places() {
         let frag = rand_layer_of(frag_exec.clone(), frag_fs.clone());
         let extended = base.clone().extend(Fragment::of(frag));
         let own = rand_layer_of(frag_exec.clone(), Some(frag_fs.clone().unwrap_or_default()));
-        let read = |layer: &GrantLayer, f: &str| {
+        let read = |layer: &Grant<Resolved>, f: &str| {
             region(&test_helper::stack([layer.clone()]), FsOp::Read, &baseline)
                 .map_or(Evidence::ALLOW, |r| {
                     r.evidence(path::Subject::Access(&trace(f)))
@@ -1247,12 +1280,12 @@ fn law_4_extension_invariant_on_reads_with_run_places() {
 fn law_4_extension_invariant_on_verbs_net_and_gpu() {
     let mut rng = Rng(0x2468_ace0_1357_9bdf);
     for _ in 0..500 {
-        let caps = |rng: &mut Rng| Capabilities {
+        let caps = |rng: &mut Rng| Grant {
             shell: rand_verbs(rng),
             editor: rand_verbs(rng),
             net: some(rng, 2).then_some(Net::Offline),
             gpu: some(rng, 2).then_some(Gpu::Withheld),
-            ..Capabilities::default()
+            ..Grant::default()
         };
         let (base, frag) = (caps(&mut rng), caps(&mut rng));
         let extended = layer(base.clone()).extend(Fragment::of(layer(frag.clone())));
@@ -1287,9 +1320,9 @@ fn a_root_reached_through_a_symlink_denotes_top() {
     std::fs::create_dir(root.join("work")).unwrap();
     let writes_top = |dir: &str| {
         let writing = FsLayer::new([], [allowing(&spelled(&root.join(dir)))], []);
-        test_helper::stack([GrantLayer {
+        test_helper::stack([Grant::<Resolved> {
             fs: Some(writing),
-            ..GrantLayer::root()
+            ..Grant::<Resolved>::root()
         }])
         .fs_is_top()
     };
@@ -1307,13 +1340,13 @@ fn an_allowance_keeps_each_link_its_spelling_passed() {
     link(&root.join("target"), &root.join("l2"));
     link(&root.join("l2"), &root.join("l1"));
     let allowed = allowing(&spelled(&root.join("l1")));
-    let stack = GrantStack::of_chain(vec![GrantLayer {
+    let stack = GrantStack::of_chain(vec![Grant::<Resolved> {
         fs: Some(super::fs::FsLayer::new([allowed.clone()], [], [])),
-        ..GrantLayer::root()
+        ..Grant::<Resolved>::root()
     }]);
-    let wire = crate::data::json::to_vec(&stack).unwrap();
+    let wire = crate::data::json::to_datum_vec(stack.clone());
     assert_eq!(
-        crate::data::json::from_slice::<GrantStack>(&wire).unwrap(),
+        crate::data::json::from_datum_slice::<GrantStack>(&wire).unwrap(),
         stack
     );
     let GrantPath {
@@ -1331,42 +1364,49 @@ fn an_allowance_keeps_each_link_its_spelling_passed() {
 /// Activation reads denotations: an axis that denotes `t` activates nothing.
 #[test]
 fn activation_is_denotational() {
-    let writes_root = FsPolicy {
-        write_prefixes: vec![FrozenPath::root()],
-        ..FsPolicy::default()
+    let writes_root = FsTable {
+        write: vec![root_place()],
+        ..FsTable::default()
     };
-    let top = layer(Capabilities {
-        exec: Some(ExecGrant::of([name("git")], [])),
+    let top = layer(Grant {
+        exec: Some(ExecTable {
+            allow: vec![name("git")],
+            ..ExecTable::default()
+        }),
         fs: Some(writes_root.clone()),
-        ..Capabilities::default()
+        ..Grant::default()
     })
     .with_every();
     assert!(top.exec().is_some_and(Axis::is_top));
     assert!(top.fs().is_some_and(Axis::is_top));
     assert!(!top.is_restrictive());
     assert!(!test_helper::stack([top]).is_restrictive());
-    let excluding = with_exec(ExecGrant::of([], [dir_key("/bad")])).with_every();
+    let excluding = with_exec(ExecTable {
+        deny: vec![dir_key("/bad")],
+        ..ExecTable::default()
+    })
+    .with_every();
     assert!(
         excluding.is_restrictive(),
         "an `every` table with exclusions restricts"
     );
-    let denying = with_fs(FsPolicy {
-        deny_paths: vec![nprefix("/bad")],
+    let denying = with_fs(FsTable {
+        deny: vec![nprefix("/bad")],
         ..writes_root
     });
     assert!(!denying.fs().is_some_and(Axis::is_top));
-    assert!(with_exec(ExecGrant::default()).is_restrictive());
+    assert!(with_exec(ExecTable::default()).is_restrictive());
     assert!(
-        layer(Capabilities {
+        layer(Grant {
             net: Some(Net::Offline),
-            ..Capabilities::default()
+            ..Grant::default()
         })
         .is_restrictive()
     );
     assert!(
-        layer(Capabilities {
+        layer(Grant {
             gpu: Some(Gpu::Withheld),
-            ..Capabilities::default()
+            ..Grant::default()
         })
         .is_restrictive()
     );
@@ -1405,7 +1445,7 @@ fn the_read_and_run_judgments_agree_with_their_regions() {
         let ls = || Program::Tool("ls");
         let tool = stack.admit(&baseline, ls()).is_ok();
         let tool_exec =
-            rules(stack.layers()).is_none_or(|r| r.evidence(Subject::Tool("ls")).permits());
+            rules(stack.layers()).is_none_or(|r| r.0.evidence(Subject::Tool("ls")).permits());
         assert_eq!(tool, tool_exec, "stack = {stack:?}");
     }
 }
@@ -1465,11 +1505,11 @@ fn a_nested_run_allowance_cannot_make_what_the_ceiling_withholds_readable() {
     let tmp = tempfile::tempdir().unwrap();
     let tree = Tree::lay(tmp.path(), ["/opt/prog"]);
     let prog = tree.path("/opt/prog");
-    let mut stack = test_helper::stack([with_fs(FsPolicy::default())]);
-    stack.push(with_exec(ExecGrant::of(
-        [ExecKey::Path(spelled(&prog))],
-        [],
-    )));
+    let mut stack = test_helper::stack([with_fs(FsTable::default())]);
+    stack.push(with_exec(ExecTable {
+        allow: vec![Target::File(place(&prog))],
+        ..ExecTable::default()
+    }));
     let baseline = Baseline::default();
     assert!(stack.read(&baseline, &trace(&prog)).is_err());
     assert!(stack.admit(&baseline, file(&prog)).is_err());
@@ -1484,27 +1524,27 @@ fn a_bundled_tool_reads_ral_s_binary() {
         return;
     };
     let baseline = Baseline::default().with_images(Some(own), vec![]);
-    let stack = |fs: FsPolicy| test_helper::stack([with_fs(fs)]);
+    let stack = |fs: FsTable| test_helper::stack([with_fs(fs)]);
     let tool = |s: &GrantStack| s.admit(&baseline, Program::Tool("ls")).is_ok();
-    let own_file = spelled(own.real().as_path());
-    let own_dir = spelled(own.real().as_path().parent().unwrap());
-    let excluding = stack(FsPolicy {
-        read_prefixes: vec![FrozenPath::root()],
-        deny_paths: vec![own_dir.clone()],
-        ..FsPolicy::default()
+    let own_file = place(own.real().as_path());
+    let own_dir = place(own.real().as_path().parent().unwrap());
+    let excluding = stack(FsTable {
+        read: vec![root_place()],
+        deny: vec![own_dir.clone()],
+        ..FsTable::default()
     });
     assert!(!tool(&excluding));
     assert!(
-        tool(&stack(FsPolicy::default())),
+        tool(&stack(FsTable::default())),
         "an fs that merely does not read ral's binary refuses nothing"
     );
     if crate::uutils::bundled_name("ls".as_ref()).is_none() {
         return;
     }
-    let exec = ExecGrant::of(
-        [name("ls")],
-        [ExecKey::Path(own_file), ExecKey::Dir(own_dir)],
-    );
+    let exec = ExecTable {
+        allow: vec![name("ls")],
+        deny: vec![Target::File(own_file), Target::Dir(own_dir)],
+    };
     assert!(
         tool(&test_helper::stack([with_exec(exec)])),
         "an exec exclusion of ral's binary leaves a bundled tool alone"
@@ -1528,22 +1568,22 @@ fn a_bundled_tool_is_refused_when_ral_s_binary_is_denied_through_a_hard_link() {
         return;
     }
     let baseline = Baseline::default().with_images(Some(own), vec![]);
-    let tool = |fs: FsPolicy| {
+    let tool = |fs: FsTable| {
         let stack = test_helper::stack([with_fs(fs)]);
         stack.admit(&baseline, Program::Tool("ls")).is_ok()
     };
     assert!(
-        !tool(FsPolicy {
-            read_prefixes: vec![FrozenPath::root()],
-            deny_paths: vec![spelled(&link)],
-            ..FsPolicy::default()
+        !tool(FsTable {
+            read: vec![root_place()],
+            deny: vec![place(&link)],
+            ..FsTable::default()
         }),
         "the binary is denied under the link's name"
     );
     assert!(
-        tool(FsPolicy {
-            read_prefixes: vec![FrozenPath::root()],
-            ..FsPolicy::default()
+        tool(FsTable {
+            read: vec![root_place()],
+            ..FsTable::default()
         }),
         "and the link alone, undenied, refuses nothing"
     );
@@ -1564,12 +1604,15 @@ fn a_root_directory_runs_files_not_tools_and_reads_what_it_runs() {
         located: Box::new(test_helper::located(p)),
         arg0: p.to_path_buf(),
     };
-    let under_root = ExecKey::Dir(FrozenPath::root());
-    let runs_anywhere = with_exec(ExecGrant::of([under_root.clone()], []));
-    let runs_in_opt = with_exec(ExecGrant::of(
-        [ExecKey::Dir(spelled(&root.join("opt")))],
-        [],
-    ));
+    let under_root = Target::Dir(root_place());
+    let runs_anywhere = with_exec(ExecTable {
+        allow: vec![under_root.clone()],
+        ..ExecTable::default()
+    });
+    let runs_in_opt = with_exec(ExecTable {
+        allow: vec![Target::Dir(place(&root.join("opt")))],
+        ..ExecTable::default()
+    });
 
     let met = test_helper::stack([runs_anywhere.clone(), runs_in_opt]);
     assert!(met.admit(&baseline, program(&opt_t)).is_ok());
@@ -1579,10 +1622,13 @@ fn a_root_directory_runs_files_not_tools_and_reads_what_it_runs() {
     assert!(alone.admit(&baseline, program(&bin_t)).is_ok());
     assert!(alone.admit(&baseline, Program::Tool("ls")).is_err());
 
-    let reads_only_what_it_runs = test_helper::stack([layer(Capabilities {
-        exec: Some(ExecGrant::of([under_root], [])),
-        fs: Some(FsPolicy::default()),
-        ..Capabilities::default()
+    let reads_only_what_it_runs = test_helper::stack([layer(Grant {
+        exec: Some(ExecTable {
+            allow: vec![under_root],
+            ..ExecTable::default()
+        }),
+        fs: Some(FsTable::default()),
+        ..Grant::default()
     })]);
     assert!(
         reads_only_what_it_runs
@@ -1622,4 +1668,191 @@ fn a_walk_of_the_root_is_counted() {
     let before = crate::test_access::walk_steps();
     drop(crate::path::walk(&root, crate::path::LeafMode::Follow).unwrap());
     assert!(crate::test_access::walk_steps() > before);
+}
+
+// ── The grant stack as data ─────────────────────────────────────────────────
+
+mod datum {
+    use super::super::exec::{ExecAllow, Veto};
+    use super::super::fs::FsLayer;
+    use super::*;
+    use crate::data::FOValue;
+    use crate::data::datum::{Datum, record_map, tag};
+    use crate::fact::{DataStep, DecodeCause};
+    use std::ffi::OsString;
+
+    /// A layer wire form, every axis absent but `axis`, which holds `value`.
+    fn layer_wire(axis: &str, value: FOValue) -> FOValue {
+        record_map(vec![(axis.into(), value)])
+    }
+
+    #[test]
+    fn a_grant_stack_of_chains_round_trips() {
+        let secret = spelled(&at("/both/secret"));
+        let populated = GrantStack::of_chain(vec![Grant::<Resolved> {
+            fs: Some(FsLayer::new(
+                [
+                    allowing(&spelled(&at("/read-only"))),
+                    allowing(&spelled(&at("/both"))),
+                ],
+                [allowing(&spelled(&at("/both")))],
+                [excluding(&secret)],
+            )),
+            exec: Some(ExecRules::new(
+                [ExecAllow::Tool("cat".into())],
+                [super::super::exec::ExecDeny::Name(Veto::of("Git"))],
+            )),
+            editor: Some([EditorVerb::Read].into()),
+            shell: Some([ShellVerb::Chdir].into()),
+            ..Grant::<Resolved>::root()
+        }]);
+        let offline = Grant::<Resolved> {
+            net: Some(Net::Offline),
+            gpu: Some(Gpu::Withheld),
+            ..Grant::<Resolved>::root()
+        };
+        let chains = populated.clone().meet(GrantStack::of_chain(vec![offline]));
+        for stack in [GrantStack::root(), populated, chains] {
+            assert_eq!(GrantStack::decode(&stack.clone().encode()), Ok(stack));
+        }
+    }
+
+    #[test]
+    fn a_prefix_both_read_and_written_decodes_as_written() {
+        let prefix = allowing(&spelled(&at("/work")));
+        let fs = record_map(vec![
+            ("read".into(), vec![prefix.clone()].encode()),
+            ("write".into(), vec![prefix.clone()].encode()),
+            ("denies".into(), Vec::<GrantPath<Excluded>>::new().encode()),
+        ]);
+        let written = GrantStack::of_chain(vec![Grant::<Resolved> {
+            fs: Some(FsLayer::new([], [prefix], [])),
+            ..Grant::<Resolved>::root()
+        }]);
+        let wire = vec![vec![layer_wire("fs", fs)]].encode();
+        assert_eq!(GrantStack::decode(&wire), Ok(written));
+    }
+
+    #[test]
+    fn an_fs_position_that_is_not_one_is_refused_where_it_sits() {
+        let under = tag(
+            "under",
+            Some(record_map(vec![
+                ("position".into(), OsString::from("relative").encode()),
+                (
+                    "passed".into(),
+                    Vec::<crate::path::RealPath>::new().encode(),
+                ),
+            ])),
+        );
+        let prefix = GrantPath {
+            written: FrozenPath::from_surface("relative"),
+            real: under,
+        };
+        let fs = record_map(vec![
+            ("read".into(), Vec::<FOValue>::new().encode()),
+            ("write".into(), vec![prefix].encode()),
+            ("denies".into(), Vec::<FOValue>::new().encode()),
+        ]);
+        let failure = GrantStack::decode(&vec![vec![layer_wire("fs", fs)]].encode()).unwrap_err();
+        assert_eq!(
+            failure.path,
+            [
+                DataStep::Index(0usize.into()),
+                DataStep::Index(0usize.into()),
+                DataStep::Field("fs".into()),
+                DataStep::Field("write".into()),
+                DataStep::Index(0usize.into()),
+                DataStep::Field("real".into()),
+                DataStep::Payload("under".into()),
+                DataStep::Field("position".into()),
+            ]
+        );
+        assert!(matches!(*failure.cause, DecodeCause::Path { .. }));
+    }
+
+    #[test]
+    fn an_exec_file_position_that_is_not_one_is_refused_where_it_sits() {
+        let file = tag(
+            "file",
+            Some(record_map(vec![
+                (
+                    "written".into(),
+                    FrozenPath::from_surface("relative").encode(),
+                ),
+                ("real".into(), OsString::from("relative").encode()),
+                ("found-as".into(), Option::<String>::None.encode()),
+            ])),
+        );
+        let exec = record_map(vec![
+            ("allows".into(), vec![file].encode()),
+            ("denies".into(), Vec::<FOValue>::new().encode()),
+        ]);
+        let failure =
+            GrantStack::decode(&vec![vec![layer_wire("exec", exec)]].encode()).unwrap_err();
+        assert_eq!(
+            failure.path,
+            [
+                DataStep::Index(0usize.into()),
+                DataStep::Index(0usize.into()),
+                DataStep::Field("exec".into()),
+                DataStep::Field("allows".into()),
+                DataStep::Index(0usize.into()),
+                DataStep::Payload("file".into()),
+                DataStep::Field("real".into()),
+            ]
+        );
+        assert!(matches!(*failure.cause, DecodeCause::Path { .. }));
+    }
+
+    #[test]
+    fn an_unknown_field_is_refused_on_a_layer_and_on_each_axis() {
+        let extra = |mut value: FOValue| {
+            let FOValue::Map { entries } = &mut value else {
+                unreachable!("a record")
+            };
+            entries.push(("unknown".into(), FOValue::Unit));
+            value
+        };
+        let none = || Vec::<FOValue>::new().encode();
+        let layers = [
+            layer_wire(
+                "exec",
+                extra(record_map(vec![
+                    ("allows".into(), none()),
+                    ("denies".into(), none()),
+                ])),
+            ),
+            layer_wire(
+                "fs",
+                extra(record_map(vec![
+                    ("read".into(), none()),
+                    ("write".into(), none()),
+                    ("denies".into(), none()),
+                ])),
+            ),
+            extra(Grant::<Resolved>::root().encode()),
+        ];
+        for layer in layers {
+            let failure = GrantStack::decode(&vec![vec![layer]].encode()).unwrap_err();
+            assert!(
+                matches!(
+                    failure.cause.as_ref(),
+                    DecodeCause::UnknownField { field, .. } if field == "unknown"
+                ),
+                "{failure:?}"
+            );
+        }
+    }
+
+    /// The key is the name's fold, derived where the veto lands.
+    #[test]
+    fn a_veto_crosses_as_its_name_and_derives_its_key_again() {
+        let veto = Veto::of("Git");
+        let wire = veto.clone().encode();
+        assert_eq!(wire, "Git".to_owned().encode());
+        let back = Veto::decode(&wire).unwrap();
+        assert_eq!(back, veto);
+        assert_eq!(back.key(), crate::path::command_name_key("Git"));
+    }
 }

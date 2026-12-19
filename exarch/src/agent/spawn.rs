@@ -8,7 +8,7 @@ use crate::record::{
     BlockId, Born, ChildStatus, Display, Forensic, Memory, Transient, Unavailable, Verdict,
 };
 use ral_core::error::Error;
-use ral_core::protocol::Origin;
+use ral_core::protocol::{Origin, Recipe};
 use std::io;
 use std::sync::mpsc::sync_channel;
 use std::thread;
@@ -149,7 +149,10 @@ pub(crate) fn human_child(
         .fleet
         .launch
         .location
-        .make(Origin::Recipe(recipe.engine.with_console(true)))
+        .make(Origin::Recipe(Recipe {
+            console: true,
+            ..recipe.engine
+        }))
         .map_err(|unbooted| Error::from(unbooted).to_string())?;
     let inherited = (memory == Memory::Mnemon).then(|| session.body.log.inherited_context());
     let root = Agent::born(

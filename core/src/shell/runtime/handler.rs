@@ -3,7 +3,7 @@
 
 use super::{Error, Value, View};
 use crate::builtin::BuiltinEntry;
-use crate::fact::{Expected, InvalidCause, InvalidFailure, Reason, ShapeFailure, ValueShape};
+use crate::fact::{DecodeCause, Expected, InvalidFailure, Reason, ValueShape};
 use std::borrow::Cow;
 use std::fmt;
 
@@ -71,12 +71,12 @@ fn arm_closure(value: &Value, subject: &str) -> Result<(), Error> {
     Err(Error::new(Reason::Invalid(Box::new(
         InvalidFailure::new(
             "handler".into(),
-            InvalidCause::Shape(ShapeFailure {
+            DecodeCause::Shape {
                 expected,
                 found: value.found(),
-            }),
+            },
         )
-        .field(subject.into()),
+        .field(subject),
     ))))
 }
 
@@ -274,7 +274,7 @@ impl HandlerStack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::DataStep;
+    use crate::fact::{DataStep, InvalidCause};
 
     #[test]
     fn a_handler_closure_expectation_excludes_natives() {
@@ -288,10 +288,10 @@ mod tests {
             panic!("invalid handler closure")
         };
         assert_eq!(failure.operation, "handler");
-        assert_eq!(failure.path, [DataStep::Field("length".into())]);
+        assert_eq!(failure.located.path, [DataStep::Field("length".into())]);
         assert_eq!(
-            failure.cause,
-            InvalidCause::Shape(ShapeFailure {
+            failure.located.cause,
+            InvalidCause::Decode(DecodeCause::Shape {
                 expected: Expected::BlockNotBuiltin("length".into()),
                 found: native.found(),
             })

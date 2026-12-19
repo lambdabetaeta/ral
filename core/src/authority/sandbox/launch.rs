@@ -190,8 +190,7 @@ impl Confinement {
                 None => Network::Shared,
                 Some(Net::Offline) => Network::Isolated,
             };
-            let deny = super::Filter::envelope_programs()
-                .map_err(|e| refused(LaunchFailure::Filter(e)))?;
+            let deny = super::envelope_programs().map_err(|e| refused(LaunchFailure::Filter(e)))?;
             launch.apply_guest_jail(*jail, ownership, network, deny, command)?;
         }
         Ok(())
@@ -432,9 +431,9 @@ pub(super) fn enveloped(
     )?;
     let warrant = Warrant::new(WarrantConfinement(confinement), ownership, image, args);
     let (slots, report) = issue(&warrant, &mut handoff)?;
-    let (cmd, stdio, evidence) =
+    let bwrap =
         super::linux::bwrap_command(env, shown, handoff, slots, &rendered, chdir, ownership)?;
-    Ok(bwrapped(cmd, stdio, report, ownership).with_setup_evidence(evidence))
+    Ok(bwrapped(bwrap, report, ownership))
 }
 
 /// The refusal of a kept confined launch on a kernel whose pidfds cannot
@@ -446,22 +445,28 @@ pub(super) fn kernel_floor(why: crate::fact::KernelFeatureFailure) -> Error {
     ))
 }
 
-/// bwrap's `cmd` as a launch, with the trampoline's report.
+/// bwrap's command as a launch, with the trampoline's report.
 #[cfg(target_os = "linux")]
 pub(super) fn bwrapped(
-    cmd: Command,
-    stdio: crate::process::launch::EnvelopeStdio,
+    (cmd, streams, diagnostics, evidence): (
+        Command,
+        crate::process::launch::EnvelopeStreams,
+        std::fs::File,
+        crate::process::launch::setup::Evidence,
+    ),
     report: Report,
     ownership: Ownership,
 ) -> EnvelopedLaunch {
     EnvelopedLaunch::new(
         cmd,
-        stdio,
+        streams,
+        diagnostics,
         // A host package rather than part of ral, so it may simply be absent.
         crate::fact::LauncherRole::Bwrap,
         ownership,
         report,
     )
+    .with_setup_evidence(evidence)
 }
 
 /// macOS: re-exec the pinned ral, with the compiled profile in its warrant,
@@ -979,23 +984,25 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_refused_exec_hint_keeps_the_interpreter_read_before_spawn() {
-        use crate::authority::policy::{Capabilities, ExecGrant, ExecKey, FsPolicy};
+        use crate::authority::grant::freeze::Place;
+        use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
         use crate::test_helper::{layer, stack};
+        let place = |p: &Path| Place::from(&FrozenPath::freeze(p).unwrap());
         let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("run");
         std::fs::write(&script, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
-        let grants = stack([layer(Capabilities {
-            exec: Some(ExecGrant::of(
-                [ExecKey::Path(FrozenPath::freeze(&script).unwrap())],
-                [],
-            )),
-            fs: Some(FsPolicy {
-                read_prefixes: vec![FrozenPath::freeze(tmp.path()).unwrap()],
-                ..FsPolicy::default()
+        let grants = stack([layer(Grant {
+            exec: Some(ExecTable {
+                allow: vec![Target::File(place(&script))],
+                ..ExecTable::default()
             }),
-            ..Capabilities::default()
+            fs: Some(FsTable {
+                read: vec![place(tmp.path())],
+                ..FsTable::default()
+            }),
+            ..Grant::default()
         })]);
         let baseline = host_system_reads();
         let admitted = grants
@@ -1039,19 +1046,18 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn start_system_script(
         script: &Path,
-        exec: Option<crate::authority::policy::ExecGrant>,
+        exec: Option<crate::authority::grant::value::ExecTable>,
     ) -> Result<std::process::Output, crate::process::Unstarted> {
-        use crate::authority::policy::{Capabilities, FsPolicy};
-        use crate::test_helper::{layer, stack};
+        use crate::authority::grant::value::{FsTable, Grant};
+        use crate::test_helper::{absolute, layer, stack};
         let work = scratch("support");
-        let caps = Capabilities {
+        let caps = Grant {
             exec,
-            fs: Some(FsPolicy {
-                read_prefixes: vec![FrozenPath::from_surface(crate::path::utf8(&work).unwrap())],
-                write_prefixes: Vec::new(),
-                deny_paths: Vec::new(),
+            fs: Some(FsTable {
+                read: vec![absolute(crate::path::utf8(&work).unwrap())],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         };
         let stack = stack([layer(caps)]);
         let baseline = host_system_reads();
@@ -1074,15 +1080,18 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_trusted_script_starts_through_its_interpreters_support() {
-        use crate::authority::policy::{ExecGrant, ExecKey};
+        use crate::authority::grant::value::{ExecTable, Target};
         let Some(script) = system_script_elsewhere() else {
             eprintln!("skipping: no system script under /usr/bin");
             return;
         };
-        let dir = FrozenPath::from_surface(
+        let dir = crate::test_helper::absolute(
             crate::path::utf8(script.parent().expect("a directory")).expect("a Unicode path"),
         );
-        let supplied = ExecGrant::of([ExecKey::Dir(dir)], []);
+        let supplied = ExecTable {
+            allow: vec![Target::Dir(dir)],
+            ..ExecTable::default()
+        };
         for exec in [Some(supplied), None] {
             let out = start_system_script(&script, exec.clone());
             assert!(
@@ -1097,7 +1106,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn an_excluded_shim_candidate_the_stub_does_not_use_refuses_nothing() {
-        use crate::authority::policy::{Capabilities, ExecGrant, ExecKey};
+        use crate::authority::grant::freeze::Place;
+        use crate::authority::grant::value::{ExecTable, Grant, Target};
         use crate::test_helper::{layer, stack};
         let stub = Path::new("/usr/bin/git");
         let used = std::process::Command::new("xcrun")
@@ -1115,14 +1125,14 @@ mod tests {
             eprintln!("skipping: the stub has one candidate here");
             return;
         };
-        let freeze = |p: &Path| FrozenPath::freeze(p).expect("a Unicode path");
-        let exec = ExecGrant::of(
-            [ExecKey::Dir(freeze(Path::new("/usr/bin")))],
-            [ExecKey::Path(freeze(&unused))],
-        );
-        let caps = Capabilities {
+        let place = |p: &Path| Place::from(&FrozenPath::freeze(p).expect("a Unicode path"));
+        let exec = ExecTable {
+            allow: vec![Target::Dir(place(Path::new("/usr/bin")))],
+            deny: vec![Target::File(place(&unused))],
+        };
+        let caps = Grant {
             exec: Some(exec),
-            ..Capabilities::default()
+            ..Grant::default()
         };
         let stack = stack([layer(caps)]);
         let baseline = host_system_reads();

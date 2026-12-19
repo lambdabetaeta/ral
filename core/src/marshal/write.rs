@@ -2,17 +2,14 @@
 //! their dependencies.
 
 use super::wire::{self, Foot, Frame, Row, RowId, Wire, WireValue};
-use crate::fact::JsonEncodeFailure;
+use crate::data::json::RawDatum;
 use crate::ir::RuntimeData;
-use crate::shell::grant::{RawSpawnGrant, SpawnGrant};
-use crate::shell::runtime::{Env, Image, ListRef, MapRef, RawContext, Value, View};
+use crate::shell::grant::SpawnGrant;
+use crate::shell::runtime::{Env, Image, ListRef, MapRef, Value, View};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 
-pub(super) fn wire(
-    image: Image,
-    grant: &SpawnGrant,
-) -> Result<Wire<RuntimeData>, JsonEncodeFailure> {
+pub(super) fn wire(image: Image, grant: &SpawnGrant) -> Wire<RuntimeData> {
     let Image {
         env,
         context,
@@ -34,30 +31,27 @@ pub(super) fn wire(
             }
         }
     }
-    let raw_context = RawContext::from_value_with(&context, |frames| {
-        Ok(frames
-            .iter()
-            .map(|frame| Frame {
-                entries: frame
-                    .entries
-                    .iter()
-                    .map(|entry| (entry.name.to_string(), writer.value(&entry.thunk)))
-                    .collect(),
-                catch_all: frame.catch_all.as_ref().map(|value| writer.value(value)),
-                kind: frame.kind,
-            })
-            .collect())
-    })
-    .map_err(|error| error.field("context"))?;
-    Ok(Wire {
+    let handlers = (context.handlers.iter())
+        .map(|frame| Frame {
+            entries: frame
+                .entries
+                .iter()
+                .map(|entry| (entry.name.to_string(), writer.value(&entry.thunk)))
+                .collect(),
+            catch_all: frame.catch_all.as_ref().map(|value| writer.value(value)),
+            kind: frame.kind,
+        })
+        .collect();
+    Wire {
         env: writer.env_id(&env),
         rows: writer.rows,
-        context: raw_context,
+        context: RawDatum::from_datum(context.map_handlers(drop)),
+        handlers,
         sources,
         terms,
         fixings,
-        grant: RawSpawnGrant::from_value(grant),
-    })
+        grant: RawDatum::from_datum(grant.clone()),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

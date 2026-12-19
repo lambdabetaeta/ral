@@ -100,7 +100,7 @@ fn a_restricted_projection_handles_refer_from_abi_two_and_scopes_from_six() {
     ] {
         assert_eq!(
             plan(&restricted(), Landlock::At(abi)).expect("a kernel with Landlock"),
-            Some(Plan { handled, scoped }),
+            Some((handled, scoped)),
             "abi {abi}"
         );
     }
@@ -124,10 +124,7 @@ fn an_unrestricted_exec_projection_handles_sockets_from_abi_nine() {
     ] {
         assert_eq!(
             plan(&ExecProjection::Unrestricted, Landlock::At(abi)).expect("plans"),
-            Some(Plan {
-                handled,
-                scoped: Scoped::ENVELOPE
-            }),
+            Some((handled, Scoped::ENVELOPE)),
             "abi {abi}"
         );
     }
@@ -279,19 +276,24 @@ fn expanded_masking(
 ) -> Result<BTreeSet<(PathBuf, bool)>, RulesetFailure> {
     use std::os::unix::fs::MetadataExt;
     let mut seen = BTreeSet::new();
-    expand(&table_of(rules), roots, &|_| walks, masks, &mut |admit| {
-        let path = admit.path.as_path();
-        let opened = rustix::fs::fstat(admit.fd)?;
-        assert_eq!(
-            opened.st_ino,
-            std::fs::symlink_metadata(path)?.ino(),
-            "{}",
-            admit.path
-        );
-        let whole = FileType::from_raw_mode(opened.st_mode) == FileType::Directory;
-        seen.insert((path.to_path_buf(), whole));
-        Ok(())
-    })?;
+    expand(
+        &table_of(rules),
+        roots,
+        &|_| walks,
+        masks,
+        &mut |real, fd| {
+            let path = real.as_path();
+            let opened = rustix::fs::fstat(fd)?;
+            assert_eq!(
+                opened.st_ino,
+                std::fs::symlink_metadata(path)?.ino(),
+                "{real}"
+            );
+            let whole = FileType::from_raw_mode(opened.st_mode) == FileType::Directory;
+            seen.insert((path.to_path_buf(), whole));
+            Ok(())
+        },
+    )?;
     Ok(seen)
 }
 
@@ -468,8 +470,8 @@ fn a_veto_is_carried_only_where_vetoes_walk() {
 /// The files `admit_files` admits for `rules`.
 fn admitted_files(rules: &[Rule]) -> Result<BTreeSet<PathBuf>, RulesetFailure> {
     let mut seen = BTreeSet::new();
-    admit_files(&table_of(rules), &mut |admit| {
-        seen.insert(admit.path.as_path().to_path_buf());
+    admit_files(&table_of(rules), &mut |real, _| {
+        seen.insert(real.as_path().to_path_buf());
         Ok(())
     })?;
     Ok(seen)
@@ -593,10 +595,7 @@ fn an_every_table_with_only_name_vetoes_handles_no_exec() {
     assert!(kernel_table(&bare).is_none());
     assert_eq!(
         plan(&bare, Landlock::At(Abi::SCOPES)).expect("plans"),
-        Some(Plan {
-            handled: Rights::NONE,
-            scoped: Scoped::ENVELOPE
-        })
+        Some((Rights::NONE, Scoped::ENVELOPE))
     );
     assert_eq!(plan(&bare, Landlock::At(Abi(5))).expect("plans"), None);
     assert_eq!(
@@ -711,11 +710,11 @@ fn a_socket_write_grant_admits_only_its_opened_file() {
         .rendered()
         .unwrap();
     let mut seen = Vec::new();
-    admit_sockets(&projection.fs, &whole(), &mut |admit| {
-        let opened = rustix::fs::fstat(admit.fd)?;
+    admit_sockets(&projection.fs, &whole(), &mut |real, fd| {
+        let opened = rustix::fs::fstat(fd)?;
         assert_eq!(FileType::from_raw_mode(opened.st_mode), FileType::Socket);
         assert_eq!(opened.st_ino, std::fs::symlink_metadata(&path)?.ino());
-        seen.push(admit.path.clone());
+        seen.push(real.clone());
         Ok(())
     })
     .unwrap();

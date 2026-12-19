@@ -582,10 +582,8 @@ fn index_and_grep_answer_their_own_shapes() {
 
 mod typed_boundaries {
     use super::super::*;
-    use ral_core::fact::{
-        DataStep, DecodeCause, Found, InvalidCause, OpaqueKind, ShapeFailure, StateFailure,
-        ValueShape,
-    };
+    use ral_core::data::{NotData, Opaque};
+    use ral_core::fact::{DataStep, DecodeCause, Found, InvalidCause, StateFailure, ValueShape};
     use ral_core::process::CancelCause;
     use ral_core::protocol::Run;
     use ral_core::shell::run::RunRequest;
@@ -631,10 +629,10 @@ mod typed_boundaries {
                 error.reason,
                 Reason::Invalid(Box::new(InvalidFailure::new(
                     "exarch-agents".into(),
-                    InvalidCause::NonData {
-                        leaf: OpaqueKind::Block,
+                    InvalidCause::NonData(NotData {
+                        leaf: Opaque::Block,
                         nested,
-                    },
+                    }),
                 )))
             );
             assert_eq!(
@@ -658,10 +656,10 @@ mod typed_boundaries {
     fn malformed_requests_keep_the_original_decode_path() {
         let mut shell = shell();
         let word = Value::variant("remove", Some(Value::int(7)));
-        let cause = DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+        let cause = DecodeFailure::new(DecodeCause::Shape {
             expected: ral_core::fact::Expected::Shape(ValueShape::String),
             found: Found::Int(7),
-        }))
+        })
         .payload("remove");
         let error = error(builtin_family::<Schedules>(
             &[word],
@@ -677,7 +675,6 @@ mod typed_boundaries {
     #[test]
     fn agents_model_failures_keep_their_path_after_inherit_and_restrict_grants() {
         use ral_core::data::datum::tag;
-        use ral_core::fact::UnknownTag;
 
         let shell = shell();
         for grant in [
@@ -692,10 +689,10 @@ mod typed_boundaries {
             for (model, cause) in [
                 (
                     tag("guess", None),
-                    DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
+                    DecodeFailure::new(DecodeCause::UnknownTag {
                         tag: "guess".into(),
                         offered: vec!["inherit".into(), "role".into()],
-                    })),
+                    }),
                 ),
                 (
                     tag("role", Some(String::new().encode())),
@@ -771,10 +768,10 @@ mod typed_boundaries {
         assert_eq!(cause.path, [DataStep::Index(0usize.into())]);
         assert_eq!(
             *cause.cause,
-            DecodeCause::Shape(ShapeFailure {
+            DecodeCause::Shape {
                 expected: ral_core::fact::Expected::Shape(ValueShape::String),
                 found: Found::Int(3)
-            })
+            }
         );
     }
 
@@ -810,15 +807,6 @@ mod typed_boundaries {
         use ral_core::data::datum::tag;
 
         let shell = shell();
-        #[cfg(unix)]
-        let shell = {
-            use std::os::unix::ffi::OsStringExt as _;
-            let mut shell = shell;
-            let cwd = std::ffi::OsString::from_vec(b"/non-unicode-\xff".to_vec());
-            shell.seed_cwd(ral_core::path::CwdPath::new(cwd.into()).unwrap());
-            assert!(shell.marshal(&ral_core::SpawnGrant::Inherit).is_err());
-            shell
-        };
         let word = Value::from(tag(
             "start",
             Some(FOValue::Map {
@@ -886,16 +874,16 @@ mod typed_boundaries {
             }
         }
 
-        let dangerous = DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
+        let dangerous = DecodeFailure::new(DecodeCause::UnknownTag {
             tag: "dangerous".into(),
             offered: vec!["inherit".into(), "restrict".into()],
-        }))
+        })
         .field("grant")
         .payload("start");
-        let non_map_restrict = DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
-            expected: Expected::Shape(ValueShape::Map),
+        let non_map_restrict = DecodeFailure::new(DecodeCause::Shape {
+            expected: Expected::Record(vec!["exec".into()]),
             found: Found::Unit,
-        }))
+        })
         .payload("restrict")
         .field("grant")
         .payload("start");
@@ -918,10 +906,10 @@ mod typed_boundaries {
             (
                 AGENTS,
                 ProtocolData::Request,
-                DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+                DecodeFailure::new(DecodeCause::Shape {
                     expected: Expected::Shape(ValueShape::List),
                     found: Found::Unit,
-                }))
+                })
                 .payload("restrict")
                 .field("grant")
                 .payload("start"),

@@ -42,7 +42,7 @@ pub(crate) fn serve_warrant(args: &[OsString]) -> u8 {
         Ok((slots, witness)) => match Warrant::confine(slots) {
             Ok(confined) => confined.run(witness),
             Err(why) => {
-                witness.refused(&why);
+                witness.refused(why);
                 UNSTARTED
             }
         },
@@ -129,7 +129,7 @@ impl Confined {
         if self.ownership == Ownership::Kept
             && let Err(why) = witness.hand_over_group()
         {
-            witness.refused(&why);
+            witness.refused(why);
             return UNSTARTED;
         }
         let supervisor = rustix::process::getpid();
@@ -147,7 +147,7 @@ impl Confined {
                 UNSTARTED
             }
             Err(Unbegun::Ours(why)) => {
-                witness.refused(&why);
+                witness.refused(why);
                 UNSTARTED
             }
         }

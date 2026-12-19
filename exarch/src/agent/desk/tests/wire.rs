@@ -27,9 +27,7 @@ fn with_wire_desk<R>(
 fn parent_bytes() -> Marshalled {
     let mut shell = crate::boot::test_shell();
     shell.set_env_var("PARENT_MARK", "1").unwrap();
-    shell
-        .marshal(&ral_core::SpawnGrant::Inherit)
-        .expect("a test parent marshals")
+    shell.marshal(&ral_core::SpawnGrant::Inherit)
 }
 
 /// An engine that died at birth leaves the host a connection and no child,

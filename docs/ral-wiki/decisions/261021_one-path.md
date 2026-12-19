@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: b94ee5fd
 verified_at_date: 2026-12-14
-anchors: [Trace, RealPath, Hold, Excluded, Dir, Located, walk, walk_excluded, GrantLayer, Extent, GrantStack::judge, rehold]
+anchors: [Trace, RealPath, Hold, Excluded, Dir, Located, walk, walk_excluded, Grant, Extent, GrantStack::judge, rehold]
 ---
 
 # One path
@@ -102,6 +102,6 @@ Every gap between two lookups of a name lets it change meaning: a canonicaliser 
 
 - **`core/src/path/handle/`**: `resolve.rs` (`walk`, `walk_excluded`), `trace.rs` (`Trace`, `RealPath`), `exclusion.rs` (`Hold`, `Excluded`), `object.rs` (`Dir`, `Located`, the markers).
 - **`core/src/path/identity.rs`**: the two readings.
-- **`core/src/authority/policy/{lattice,fs}.rs`**: `GrantLayer`, `Extent`, `GrantStack::{judge, rehold}`.
+- **`core/src/authority/policy/{lattice,fs}.rs`**: `Grant<Resolved>`, `Extent`, `GrantStack::{judge, rehold}`.
 - **`core/src/path/tree.rs`**: domain enumeration, with `core/src/shell/runtime/walk.rs` the live-shell adapter (`Shell::admitted_walk`).
 - Tests: `core/src/path/handle/tests/`.

@@ -6,17 +6,15 @@
 //! its group, and settled as a command ends ([`CollectState::settle_lone`]).
 
 use super::super::command::{self, Started};
-use super::stage::{Drain, ExternalEnd, LiveExternal, StageFrame, StageHandle, StageKind};
-use crate::fact::{AuditIo, DomainFailure, LaunchFailure};
+use super::stage::{ExternalEnd, LiveExternal, StageFrame, StageHandle, StageKind};
+use crate::fact::{AuditIo, DomainFailure, LaunchFailure, Observation};
 use crate::io::child::Drains;
 use crate::process::domain::{Domain, Session};
 use crate::process::{
     CancelCause, Group, GroupHandle, POLL_SLICE, Scope, ScopeId, Spawned, TEARDOWN_GRACE,
     TerminalHold, WaitOutcome, Watch, grace_signal,
 };
-use crate::shell::runtime::{
-    AuditFragment, Break, End, Mooring, Settled, Shell, Stop, UNREPORTED, Value,
-};
+use crate::shell::runtime::{Break, End, Mooring, Settled, Shell, Stop, UNREPORTED, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -93,19 +91,18 @@ impl Settlement {
             _ => amend(self.ending(outcome, cause, window), cleanup),
         }
         .map_err(|broke| claimed(broke, self.frame.as_deref()));
-        let fragment = self
+        let audit = self
             .frame
             .and_then(|frame| {
                 frame
                     .record
                     .end(settled.as_ref().err(), AuditIo::default(), shell)
             })
-            .map_or_else(AuditFragment::empty, |observation| {
-                AuditFragment::from_observations(vec![observation])
-            });
+            .into_iter()
+            .collect();
         StageObservation {
             end: End::settled(settled.map(|()| Value::UNIT)),
-            audit: fragment,
+            audit,
         }
     }
 }
@@ -132,8 +129,12 @@ impl StageEnd {
             Self::Thread { obs, stage } if obs.names(&stage) => obs.forgiven(),
             Self::Thread { obs, .. } => obs,
             Self::External { end, outcome, sent } => {
-                let ExternalEnd { drain, settlement } = end;
-                let (cause, cleanup) = drained(drain, sent, window);
+                let ExternalEnd {
+                    domain,
+                    drains,
+                    settlement,
+                } = end;
+                let (cause, cleanup) = drained(domain, drains, sent, window);
                 settlement.observe(outcome, cause, cleanup, sent, window, shell)
             }
         }
@@ -142,7 +143,7 @@ impl StageEnd {
     /// A filed external's domain, which a teardown still kills.
     fn domain(&self) -> Option<&Domain> {
         match self {
-            Self::External { end, .. } => end.drain.domain.as_ref(),
+            Self::External { end, .. } => end.domain.as_ref(),
             Self::Thread { .. } => None,
         }
     }
@@ -195,7 +196,8 @@ fn outranked(cleanup: Cleanup) {
 /// stronger of `sent` and the one in force once the pumps are done: a
 /// reader-gone stop this collector did not send attributes nothing.
 fn drained(
-    Drain { domain, drains }: Drain,
+    domain: Option<Domain>,
+    drains: Drains,
     sent: Option<CancelCause>,
     Window {
         scope,
@@ -391,7 +393,7 @@ pub(super) enum Effect {
 /// threads.
 pub(super) struct StageObservation {
     pub(super) end: End,
-    pub(super) audit: AuditFragment,
+    pub(super) audit: Vec<Observation>,
 }
 
 impl StageObservation {
@@ -399,7 +401,7 @@ impl StageObservation {
     pub(super) fn ok() -> Self {
         Self {
             end: End::Ok(Value::UNIT),
-            audit: AuditFragment::empty(),
+            audit: Vec::new(),
         }
     }
 
@@ -407,7 +409,7 @@ impl StageObservation {
     fn unreported() -> Self {
         Self {
             end: End::unreported(),
-            audit: AuditFragment::empty(),
+            audit: Vec::new(),
         }
     }
 
@@ -838,7 +840,7 @@ impl CollectState {
                 Some(end) => end.settle(shell, self.window()),
                 None => StageObservation::unreported(),
             };
-            for observation in audit.into_observations() {
+            for observation in audit {
                 shell.observe_stamped(surface, observation);
             }
             match end {
@@ -885,8 +887,12 @@ impl CollectState {
             std::panic::resume_unwind(Box::new(UNREPORTED.to_owned()));
         };
         std::mem::take(&mut self.terminal).reclaim(outcome.death());
-        let ExternalEnd { drain, settlement } = end;
-        let (cause, cleanup) = drained(drain, sent, self.window());
+        let ExternalEnd {
+            domain,
+            drains,
+            settlement,
+        } = end;
+        let (cause, cleanup) = drained(domain, drains, sent, self.window());
         drop(self.owned.take());
         amend(settlement.ending(outcome, cause, self.window()), cleanup)
     }
@@ -929,7 +935,8 @@ impl Started {
             watch: slot.watch(child),
             payload,
             end: ExternalEnd {
-                drain: Drain { domain, drains },
+                domain,
+                drains,
                 settlement: Settlement {
                     name: shown,
                     frame,

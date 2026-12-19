@@ -102,7 +102,7 @@ enum When {
 
 /// What a rule does to the syscalls it names. `Errno` holds a `libc::E*`
 /// value; render casts it to the `u32` seccomp wants.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) enum Verdict {
     Kill,
     Errno(i32),
@@ -125,265 +125,256 @@ struct Rule {
     why: &'static str,
 }
 
-/// The envelope's deny-set: a value, so it can be rendered and
-/// consulted without touching the kernel.
-pub(crate) struct Filter(&'static [Rule]);
-
-impl Filter {
-    /// The deny-set. A `const`, not a `OnceLock`: nothing in it is probed.
-    pub(crate) const ENVELOPE: Self = Self(&[
-        Rule {
-            calls: &[
-                syscall!(SYS_ptrace),
-                syscall!(SYS_process_vm_readv),
-                syscall!(SYS_process_vm_writev),
-                syscall!(SYS_pidfd_getfd),
-                syscall!(SYS_process_madvise),
-                syscall!(SYS_process_mrelease),
-                syscall!(SYS_kcmp),
-            ],
-            when: When::Always,
-            verdict: Verdict::Kill,
-            why: "reads or rewrites another process; the envelope hides the host's table, \
-                  this closes the same-uid pair inside it",
-        },
-        Rule {
-            calls: &[
-                syscall!(SYS_perf_event_open),
-                syscall!(SYS_bpf),
-                #[cfg(target_arch = "x86_64")]
-                syscall!(SYS_modify_ldt),
-            ],
-            when: When::Always,
-            verdict: Verdict::Kill,
-            why: "loads programs into the kernel; classic privilege-escalation surface",
-        },
-        Rule {
-            calls: &[
-                syscall!(SYS_kexec_load),
-                // The local `SYS_KEXEC_FILE_LOAD`, not a libc `SYS_<name>`.
-                Syscall::new(SYS_KEXEC_FILE_LOAD, "kexec_file_load"),
-                syscall!(SYS_reboot),
-                syscall!(SYS_swapon),
-                syscall!(SYS_swapoff),
-            ],
-            when: When::Always,
-            verdict: Verdict::Kill,
-            why: "machine state",
-        },
-        Rule {
-            calls: &[
-                syscall!(SYS_init_module),
-                syscall!(SYS_finit_module),
-                syscall!(SYS_delete_module),
-            ],
-            when: When::Always,
-            verdict: Verdict::Kill,
-            why: "kernel code",
-        },
-        Rule {
-            calls: &[
-                syscall!(SYS_keyctl),
-                syscall!(SYS_add_key),
-                syscall!(SYS_request_key),
-            ],
-            when: When::Always,
-            verdict: Verdict::Kill,
-            why: "the kernel keyring: cross-process state the envelope does not model",
-        },
-        Rule {
-            calls: &[syscall!(SYS_userfaultfd)],
-            when: When::Always,
-            verdict: Verdict::Kill,
-            why: "the race-widening primitive in most modern exploit chains",
-        },
-        Rule {
-            calls: &[syscall!(SYS_open_by_handle_at)],
-            when: When::Always,
-            verdict: Verdict::Kill,
-            why: "opens by inode handle, bypassing every path the envelope bound",
-        },
-        Rule {
-            calls: &[
-                syscall!(SYS_mount),
-                syscall!(SYS_umount2),
-                syscall!(SYS_pivot_root),
-                syscall!(SYS_move_mount),
-                syscall!(SYS_open_tree),
-                syscall!(SYS_fsopen),
-                syscall!(SYS_fsmount),
-                syscall!(SYS_fsconfig),
-                syscall!(SYS_fspick),
-                syscall!(SYS_mount_setattr),
-            ],
-            when: When::Always,
-            verdict: Verdict::Kill,
-            why: "mount authority inside the envelope hides or reshapes the deny masks",
-        },
-        Rule {
-            calls: &[syscall!(SYS_unshare), syscall!(SYS_clone)],
-            when: When::Any(&[&[Cond::FlagSet {
+/// The envelope's deny-set. A `const`, not a `OnceLock`: nothing in it is
+/// probed, so it can be rendered and consulted without touching the kernel.
+const ENVELOPE: &[Rule] = &[
+    Rule {
+        calls: &[
+            syscall!(SYS_ptrace),
+            syscall!(SYS_process_vm_readv),
+            syscall!(SYS_process_vm_writev),
+            syscall!(SYS_pidfd_getfd),
+            syscall!(SYS_process_madvise),
+            syscall!(SYS_process_mrelease),
+            syscall!(SYS_kcmp),
+        ],
+        when: When::Always,
+        verdict: Verdict::Kill,
+        why: "reads or rewrites another process; the envelope hides the host's table, \
+              this closes the same-uid pair inside it",
+    },
+    Rule {
+        calls: &[
+            syscall!(SYS_perf_event_open),
+            syscall!(SYS_bpf),
+            #[cfg(target_arch = "x86_64")]
+            syscall!(SYS_modify_ldt),
+        ],
+        when: When::Always,
+        verdict: Verdict::Kill,
+        why: "loads programs into the kernel; classic privilege-escalation surface",
+    },
+    Rule {
+        calls: &[
+            syscall!(SYS_kexec_load),
+            // The local `SYS_KEXEC_FILE_LOAD`, not a libc `SYS_<name>`.
+            Syscall::new(SYS_KEXEC_FILE_LOAD, "kexec_file_load"),
+            syscall!(SYS_reboot),
+            syscall!(SYS_swapon),
+            syscall!(SYS_swapoff),
+        ],
+        when: When::Always,
+        verdict: Verdict::Kill,
+        why: "machine state",
+    },
+    Rule {
+        calls: &[
+            syscall!(SYS_init_module),
+            syscall!(SYS_finit_module),
+            syscall!(SYS_delete_module),
+        ],
+        when: When::Always,
+        verdict: Verdict::Kill,
+        why: "kernel code",
+    },
+    Rule {
+        calls: &[
+            syscall!(SYS_keyctl),
+            syscall!(SYS_add_key),
+            syscall!(SYS_request_key),
+        ],
+        when: When::Always,
+        verdict: Verdict::Kill,
+        why: "the kernel keyring: cross-process state the envelope does not model",
+    },
+    Rule {
+        calls: &[syscall!(SYS_userfaultfd)],
+        when: When::Always,
+        verdict: Verdict::Kill,
+        why: "the race-widening primitive in most modern exploit chains",
+    },
+    Rule {
+        calls: &[syscall!(SYS_open_by_handle_at)],
+        when: When::Always,
+        verdict: Verdict::Kill,
+        why: "opens by inode handle, bypassing every path the envelope bound",
+    },
+    Rule {
+        calls: &[
+            syscall!(SYS_mount),
+            syscall!(SYS_umount2),
+            syscall!(SYS_pivot_root),
+            syscall!(SYS_move_mount),
+            syscall!(SYS_open_tree),
+            syscall!(SYS_fsopen),
+            syscall!(SYS_fsmount),
+            syscall!(SYS_fsconfig),
+            syscall!(SYS_fspick),
+            syscall!(SYS_mount_setattr),
+        ],
+        when: When::Always,
+        verdict: Verdict::Kill,
+        why: "mount authority inside the envelope hides or reshapes the deny masks",
+    },
+    Rule {
+        calls: &[syscall!(SYS_unshare), syscall!(SYS_clone)],
+        when: When::Any(&[&[Cond::FlagSet {
+            arg: 0,
+            mask: CLONE_NEWUSER,
+        }]]),
+        verdict: Verdict::Errno(libc::EPERM),
+        why: "a user namespace is root over a fresh mount tree: a container inside the \
+              grant, which the envelope forbids",
+    },
+    Rule {
+        calls: &[syscall!(SYS_setns)],
+        when: When::Always,
+        verdict: Verdict::Errno(libc::EPERM),
+        why: "joining another namespace is leaving this one",
+    },
+    Rule {
+        calls: &[syscall!(SYS_clone3)],
+        when: When::Always,
+        verdict: Verdict::Errno(libc::ENOSYS),
+        why: "its flags live in a struct seccomp cannot read; ENOSYS makes glibc and Rust \
+              std fall back to `clone`, which the row above inspects (Docker's default \
+              profile does the same)",
+    },
+    Rule {
+        calls: &[syscall!(SYS_ioctl)],
+        when: When::Any(&[
+            &[Cond::ArgEq {
+                arg: 1,
+                value: TIOCSTI,
+            }],
+            &[Cond::ArgEq {
+                arg: 1,
+                value: TIOCLINUX,
+            }],
+        ]),
+        verdict: Verdict::Errno(libc::EPERM),
+        why: "terminal input injection (CVE-2017-5226); `--new-session` closes it, this is \
+              the seccomp half the namespace ADR deferred to the terminal trampoline, \
+              independent of it",
+    },
+    Rule {
+        calls: &[syscall!(SYS_socket)],
+        when: When::Any(&[
+            &[Cond::ArgNotIn {
                 arg: 0,
-                mask: CLONE_NEWUSER,
-            }]]),
-            verdict: Verdict::Errno(libc::EPERM),
-            why: "a user namespace is root over a fresh mount tree: a container inside the \
-                  grant, which the envelope forbids",
-        },
-        Rule {
-            calls: &[syscall!(SYS_setns)],
-            when: When::Always,
-            verdict: Verdict::Errno(libc::EPERM),
-            why: "joining another namespace is leaving this one",
-        },
-        Rule {
-            calls: &[syscall!(SYS_clone3)],
-            when: When::Always,
-            verdict: Verdict::Errno(libc::ENOSYS),
-            why: "its flags live in a struct seccomp cannot read; ENOSYS makes glibc and Rust \
-                  std fall back to `clone`, which the row above inspects (Docker's default \
-                  profile does the same)",
-        },
-        Rule {
-            calls: &[syscall!(SYS_ioctl)],
-            when: When::Any(&[
-                &[Cond::ArgEq {
-                    arg: 1,
-                    value: TIOCSTI,
-                }],
-                &[Cond::ArgEq {
-                    arg: 1,
-                    value: TIOCLINUX,
-                }],
-            ]),
-            verdict: Verdict::Errno(libc::EPERM),
-            why: "terminal input injection (CVE-2017-5226); `--new-session` closes it, this is \
-                  the seccomp half the namespace ADR deferred to the terminal trampoline, \
-                  independent of it",
-        },
-        Rule {
-            calls: &[syscall!(SYS_socket)],
-            when: When::Any(&[
-                &[Cond::ArgNotIn {
-                    arg: 0,
-                    values: &[
-                        libc::AF_UNIX.cast_unsigned(),
-                        libc::AF_INET.cast_unsigned(),
-                        libc::AF_INET6.cast_unsigned(),
-                        libc::AF_NETLINK.cast_unsigned(),
-                    ],
-                }],
-                &[
-                    Cond::ArgEq {
-                        arg: 0,
-                        value: libc::AF_NETLINK.cast_unsigned(),
-                    },
-                    Cond::ArgNotIn {
-                        arg: 2,
-                        values: &[libc::NETLINK_ROUTE.cast_unsigned()],
-                    },
+                values: &[
+                    libc::AF_UNIX.cast_unsigned(),
+                    libc::AF_INET.cast_unsigned(),
+                    libc::AF_INET6.cast_unsigned(),
+                    libc::AF_NETLINK.cast_unsigned(),
                 ],
-            ]),
-            verdict: Verdict::Errno(libc::EPERM),
-            why: "a family no grant models: VSOCK reaches a hypervisor's host, netlink beyond \
-                  routing reaches audit, device events and every socket's diagnostics, and \
-                  the rest is hardware or kernel surface",
-        },
-        Rule {
-            calls: &[syscall!(SYS_socketpair)],
-            when: When::Any(&[&[Cond::ArgNotIn {
-                arg: 0,
-                values: &[libc::AF_UNIX.cast_unsigned()],
-            }]]),
-            verdict: Verdict::Errno(libc::EPERM),
-            why: "a pair outside the Unix family is that family's kernel surface",
-        },
-        Rule {
-            calls: &[
-                syscall!(SYS_io_uring_setup),
-                syscall!(SYS_io_uring_enter),
-                syscall!(SYS_io_uring_register),
+            }],
+            &[
+                Cond::ArgEq {
+                    arg: 0,
+                    value: libc::AF_NETLINK.cast_unsigned(),
+                },
+                Cond::ArgNotIn {
+                    arg: 2,
+                    values: &[libc::NETLINK_ROUTE.cast_unsigned()],
+                },
             ],
-            when: When::Always,
-            verdict: Verdict::Errno(libc::EPERM),
-            why: "creates and connects sockets with no syscall this filter sees",
-        },
-    ]);
+        ]),
+        verdict: Verdict::Errno(libc::EPERM),
+        why: "a family no grant models: VSOCK reaches a hypervisor's host, netlink beyond \
+              routing reaches audit, device events and every socket's diagnostics, and \
+              the rest is hardware or kernel surface",
+    },
+    Rule {
+        calls: &[syscall!(SYS_socketpair)],
+        when: When::Any(&[&[Cond::ArgNotIn {
+            arg: 0,
+            values: &[libc::AF_UNIX.cast_unsigned()],
+        }]]),
+        verdict: Verdict::Errno(libc::EPERM),
+        why: "a pair outside the Unix family is that family's kernel surface",
+    },
+    Rule {
+        calls: &[
+            syscall!(SYS_io_uring_setup),
+            syscall!(SYS_io_uring_enter),
+            syscall!(SYS_io_uring_register),
+        ],
+        when: When::Always,
+        verdict: Verdict::Errno(libc::EPERM),
+        why: "creates and connects sockets with no syscall this filter sees",
+    },
+];
 
-    const fn check(&self) {
-        let mut i = 0;
-        while i < self.0.len() {
-            let rule = &self.0[i];
+const fn check(rules: &[Rule]) {
+    let mut i = 0;
+    while i < rules.len() {
+        let rule = &rules[i];
+        let mut j = 0;
+        while j < rule.calls.len() {
+            let mut k = i;
+            while k < rules.len() {
+                let mut l = if k == i { j + 1 } else { 0 };
+                while l < rules[k].calls.len() {
+                    assert!(
+                        rule.calls[j].nr != rules[k].calls[l].nr,
+                        "a syscall is named twice in the deny-set"
+                    );
+                    l += 1;
+                }
+                k += 1;
+            }
+            j += 1;
+        }
+        if let When::Any(alternatives) = &rule.when {
+            assert!(!alternatives.is_empty(), "a rule needs an alternative");
             let mut j = 0;
-            while j < rule.calls.len() {
-                let mut k = i;
-                while k < self.0.len() {
-                    let mut l = if k == i { j + 1 } else { 0 };
-                    while l < self.0[k].calls.len() {
-                        assert!(
-                            rule.calls[j].nr != self.0[k].calls[l].nr,
-                            "a syscall is named twice in the deny-set"
-                        );
-                        l += 1;
+            while j < alternatives.len() {
+                let conjunction = alternatives[j];
+                assert!(!conjunction.is_empty(), "a conjunction needs a condition");
+                let mut k = 0;
+                while k < conjunction.len() {
+                    if let Cond::ArgNotIn { values, .. } = &conjunction[k] {
+                        assert!(!values.is_empty(), "ArgNotIn needs a value");
                     }
                     k += 1;
                 }
                 j += 1;
             }
-            if let When::Any(alternatives) = &rule.when {
-                assert!(!alternatives.is_empty(), "a rule needs an alternative");
-                let mut j = 0;
-                while j < alternatives.len() {
-                    let conjunction = alternatives[j];
-                    assert!(!conjunction.is_empty(), "a conjunction needs a condition");
-                    let mut k = 0;
-                    while k < conjunction.len() {
-                        if let Cond::ArgNotIn { values, .. } = &conjunction[k] {
-                            assert!(!values.is_empty(), "ArgNotIn needs a value");
-                        }
-                        k += 1;
-                    }
-                    j += 1;
-                }
-            }
-            i += 1;
         }
-    }
-
-    /// What this filter says about syscall `nr`, for a `type=1326` record.
-    /// Only a matching syscall and action can belong to this filter.
-    pub(crate) fn explain(
-        &self,
-        nr: i64,
-        action: &seccompiler::SeccompAction,
-    ) -> Option<Denied<'_>> {
-        self.0.iter().find_map(|rule| {
-            if &rule.verdict.action() != action {
-                return None;
-            }
-            rule.calls
-                .iter()
-                .find(|call| call.nr == nr)
-                .map(|call| Denied {
-                    name: call.name,
-                    verdict: rule.verdict,
-                    why: rule.why,
-                })
-        })
+        i += 1;
     }
 }
 
-const _: () = Filter::ENVELOPE.check();
+const _: () = check(ENVELOPE);
+
+/// What the envelope's deny-set says about syscall `nr`, for a `type=1326`
+/// record. Only a matching syscall and action can belong to it.
+pub(crate) fn explain(nr: i64, action: &seccompiler::SeccompAction) -> Option<Denied> {
+    ENVELOPE.iter().find_map(|rule| {
+        if &rule.verdict.action() != action {
+            return None;
+        }
+        rule.calls
+            .iter()
+            .find(|call| call.nr == nr)
+            .map(|call| Denied {
+                name: call.name,
+                verdict: rule.verdict,
+                why: rule.why,
+            })
+    })
+}
 
 /// What the filter says about one denied syscall: its name, the verdict, and
 /// the rule's own reason, repeated verbatim by `diag`.
-pub(crate) struct Denied<'a> {
+pub(crate) struct Denied {
     pub(crate) name: &'static str,
     pub(crate) verdict: Verdict,
-    why: &'a str,
+    why: &'static str,
 }
 
-impl fmt::Display for Denied<'_> {
+impl fmt::Display for Denied {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.verdict {
             Verdict::Kill => write!(f, "`{}` (killed with SIGSYS): {}", self.name, self.why),
@@ -492,63 +483,54 @@ impl Verdict {
     }
 }
 
+/// The compiled envelope deny-set: one program per distinct [`Verdict`], then the
+/// x32 guard on x86-64.
+///
+/// Cached on first success.  A failure is not cached: it is a static bug in
+/// the deny-set, so each call recompiles and fails again.
 #[cfg(seccomp)]
-impl Filter {
-    /// The compiled [`Filter::ENVELOPE`]: one program per distinct [`Verdict`],
-    /// then the x32 guard on x86-64.
-    ///
-    /// Compiled once per process, on success.  A failure is not cached: it is
-    /// a static bug in the deny-set, so each call recompiles and fails again.
-    pub(crate) fn envelope_programs() -> Result<&'static Programs, FilterFailure> {
-        static PROGRAMS: std::sync::OnceLock<Programs> = std::sync::OnceLock::new();
-        if let Some(programs) = PROGRAMS.get() {
-            return Ok(programs);
+pub(crate) fn envelope_programs() -> Result<&'static Programs, FilterFailure> {
+    static PROGRAMS: std::sync::OnceLock<Programs> = std::sync::OnceLock::new();
+    if let Some(programs) = PROGRAMS.get() {
+        return Ok(programs);
+    }
+    let compiled = compile(ENVELOPE)?;
+    Ok(PROGRAMS.get_or_init(|| compiled))
+}
+
+#[cfg(seccomp)]
+fn compile(rules: &[Rule]) -> Result<Programs, FilterFailure> {
+    let arch = seccompiler::TargetArch::try_from(std::env::consts::ARCH).map_err(|e| {
+        FilterFailure::Arch {
+            architecture: std::env::consts::ARCH.into(),
+            detail: e.to_string(),
         }
-        let compiled = Self::ENVELOPE.compile()?;
-        Ok(PROGRAMS.get_or_init(|| compiled))
+    })?;
+
+    let mut grouped = std::collections::BTreeMap::<
+        Verdict,
+        std::collections::BTreeMap<i64, Vec<seccompiler::SeccompRule>>,
+    >::new();
+    for rule in rules {
+        let map = grouped.entry(rule.verdict).or_default();
+        for call in rule.calls {
+            map.insert(call.nr, rule.when.compile()?);
+        }
     }
 
-    fn compile(&self) -> Result<Programs, FilterFailure> {
-        let arch = seccompiler::TargetArch::try_from(std::env::consts::ARCH).map_err(|e| {
-            FilterFailure::Arch {
-                architecture: std::env::consts::ARCH.into(),
-                detail: e.to_string(),
-            }
-        })?;
-
-        // Grouped by verdict, in order of first appearance, each carrying the
-        // per-syscall rule map a `SeccompFilter` wants.
-        let mut grouped: Vec<(
-            Verdict,
-            std::collections::BTreeMap<i64, Vec<seccompiler::SeccompRule>>,
-        )> = Vec::new();
-        for rule in self.0 {
-            if !grouped.iter().any(|(verdict, _)| *verdict == rule.verdict) {
-                grouped.push((rule.verdict, std::collections::BTreeMap::new()));
-            }
-            let (_, map) = grouped
-                .iter_mut()
-                .find(|(verdict, _)| *verdict == rule.verdict)
-                .expect("just inserted above");
-            for call in rule.calls {
-                map.insert(call.nr, rule.when.compile()?);
-            }
-        }
-
-        let programs = grouped.into_iter().map(|(verdict, rules)| {
-            seccompiler::SeccompFilter::new(
-                rules,
-                seccompiler::SeccompAction::Allow,
-                verdict.action(),
-                arch,
-            )
-            .and_then(seccompiler::BpfProgram::try_from)
-            .map_err(|e| compile_failure(&e))
-        });
-        #[cfg(target_arch = "x86_64")]
-        let programs = programs.chain(std::iter::once(Ok(x32_guard_program().to_vec())));
-        programs.collect::<Result<_, _>>().map(Programs::new)
-    }
+    let programs = grouped.into_iter().map(|(verdict, rules)| {
+        seccompiler::SeccompFilter::new(
+            rules,
+            seccompiler::SeccompAction::Allow,
+            verdict.action(),
+            arch,
+        )
+        .and_then(seccompiler::BpfProgram::try_from)
+        .map_err(|e| compile_failure(&e))
+    });
+    #[cfg(target_arch = "x86_64")]
+    let programs = programs.chain(std::iter::once(Ok(x32_guard_program().to_vec())));
+    programs.collect::<Result<_, _>>().map(Programs::new)
 }
 
 /// The x32 guard's seven instructions (module doc). The arch check is

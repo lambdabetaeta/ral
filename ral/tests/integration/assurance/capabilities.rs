@@ -1,7 +1,7 @@
 //! Integration tests for `ral --capabilities a.ral[,b.ral...]`.
 //!
 //! The flag loads each `.ral` capability profile, freezes it, and pushes it
-//! as its own permanent session layer above `Capabilities::root()`, so the
+//! as its own permanent session layer above `GrantStack::root()`, so the
 //! stack is the composition.  Verified end-to-end by spawning the built
 //! binary against tempfile profiles.
 

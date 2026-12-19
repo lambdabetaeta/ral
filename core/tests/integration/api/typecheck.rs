@@ -12,6 +12,7 @@ mod perimeter;
 mod prelude;
 mod spans;
 
+use ral_core::fact::DecodeCause;
 use ral_core::ir::{Comp, CompKind, GroupNode, Phrase, Toplevel, Unchecked, Val};
 use ral_core::test_helper::rc_source;
 use ral_core::ty::Ty;
@@ -644,16 +645,22 @@ fn return_schema_shares_the_tables_unknown_key_facts() {
     let TypeErrorKind::UnknownKey { form, key, offered } = &errs[0].kind else {
         panic!("expected unknown-key facts: {errs:?}");
     };
-    let expected = TEST_TABLE.unknown_key("nn");
+    let DecodeCause::UnknownField {
+        field,
+        offered: expected,
+    } = TEST_TABLE.unknown_key("nn")
+    else {
+        panic!("an unknown key is an unknown field");
+    };
     assert_eq!(*form, TEST_TABLE.form);
-    assert_eq!(key, &expected.field);
+    assert_eq!(key, &field);
     assert_eq!(
         offered
             .iter()
             .copied()
             .map(str::to_owned)
             .collect::<Vec<_>>(),
-        expected.offered
+        expected
     );
 }
 
@@ -1134,16 +1141,22 @@ fn grant_shares_the_nested_tables_unknown_key_facts() {
     let TypeErrorKind::UnknownKey { form, key, offered } = &errs[0].kind else {
         panic!("expected unknown-key facts: {errs:?}");
     };
-    let expected = table.unknown_key("allwo");
+    let DecodeCause::UnknownField {
+        field,
+        offered: expected,
+    } = table.unknown_key("allwo")
+    else {
+        panic!("an unknown key is an unknown field");
+    };
     assert_eq!(*form, table.form);
-    assert_eq!(key, &expected.field);
+    assert_eq!(key, &field);
     assert_eq!(
         offered
             .iter()
             .copied()
             .map(str::to_owned)
             .collect::<Vec<_>>(),
-        expected.offered
+        expected
     );
 }
 

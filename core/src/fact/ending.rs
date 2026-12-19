@@ -4,14 +4,14 @@
 use super::{ErrorFact, ErrorRecord, Failure, Reason};
 use crate::data::FOValue;
 use crate::data::datum::{self, Datum};
-use crate::fact::{DecodeCause, DecodeFailure, Expected, Found, ShapeFailure, UnknownTag};
+use crate::fact::{DecodeCause, DecodeFailure, Expected, Found};
 use crate::process::CancelCause;
 use crate::ty::{Ty, Typed, closed_variant};
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::num::NonZeroU8;
 
-/// The one table of ral tags, serde variant names and checker labels.
+/// The tags of an ending: its `Datum` labels and checker labels.
 pub mod tag {
     pub const OK: &str = "ok";
     pub const ERR: &str = "err";
@@ -24,8 +24,7 @@ pub mod tag {
 /// The status a panicked base reports: Rust's own.
 pub const PANIC_CODE: u8 = 101;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ending<V, F, S> {
     Ok(V),
     Err(F),
@@ -58,10 +57,10 @@ impl<F: Datum> Datum for ExitCase<F> {
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         let tags = [tag::OK, tag::ERR, tag::EXITED, tag::STOPPED];
         let Some((label, payload)) = datum::untag(v) else {
-            return Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+            return Err(DecodeFailure::new(DecodeCause::Shape {
                 expected: Expected::Tags(tags.map(str::to_owned).to_vec()),
                 found: Found::of(v),
-            })));
+            }));
         };
         let payload = payload.unwrap_or(&FOValue::Unit);
         match label {
@@ -70,10 +69,10 @@ impl<F: Datum> Datum for ExitCase<F> {
             tag::EXITED => u8::decode(payload).map(Self::Exited),
             tag::STOPPED => CancelCause::decode(payload).map(Self::Stopped),
             other => {
-                return Err(DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
+                return Err(DecodeFailure::new(DecodeCause::UnknownTag {
                     tag: other.into(),
                     offered: tags.map(str::to_owned).to_vec(),
-                })));
+                }));
             }
         }
         .map_err(|why| why.payload(label))
@@ -203,10 +202,10 @@ impl<V: Datum, F: Datum, S: Datum> Datum for Ending<V, F, S> {
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         let Some((label, payload)) = datum::untag(v) else {
-            return Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+            return Err(DecodeFailure::new(DecodeCause::Shape {
                 expected: Expected::Tags(tag::ALL.map(str::to_owned).to_vec()),
                 found: Found::of(v),
-            })));
+            }));
         };
         let payload = payload.unwrap_or(&FOValue::Unit);
         match label {
@@ -216,10 +215,10 @@ impl<V: Datum, F: Datum, S: Datum> Datum for Ending<V, F, S> {
             tag::STOPPED => S::decode(payload).map(Self::Stopped),
             tag::PANIC => String::decode(payload).map(Self::Panic),
             other => {
-                return Err(DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
+                return Err(DecodeFailure::new(DecodeCause::UnknownTag {
                     tag: other.into(),
                     offered: tag::ALL.map(str::to_owned).to_vec(),
-                })));
+                }));
             }
         }
         .map_err(|why| why.payload(label))
@@ -408,17 +407,8 @@ mod tests {
 
     #[test]
     fn done_round_trips() {
-        #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-        struct Stored {
-            #[serde(with = "datum::as_datum")]
-            ending: Done,
-        }
-
         for ending in dones() {
-            assert_eq!(Done::decode(&ending.clone().encode()), Ok(ending.clone()));
-            let stored = Stored { ending };
-            let json = serde_json::to_string(&stored).unwrap();
-            assert_eq!(serde_json::from_str::<Stored>(&json).unwrap(), stored);
+            assert_eq!(Done::decode(&ending.clone().encode()), Ok(ending));
         }
     }
 }

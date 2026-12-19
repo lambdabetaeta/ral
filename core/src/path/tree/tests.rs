@@ -2,10 +2,11 @@
 //! what a grant takes from it.
 
 use super::*;
-use crate::authority::policy::{Baseline, Capabilities, FsPolicy, GrantStack};
-use crate::path::{FrozenPath, shown, utf8};
+use crate::authority::grant::value::{FsTable, Grant};
+use crate::authority::policy::{Baseline, GrantStack};
+use crate::path::{shown, utf8};
 use crate::process::{CancelCause, DurableRoot};
-use crate::test_helper::{layer, stack};
+use crate::test_helper::{absolute, layer, stack};
 use std::path::PathBuf;
 
 /// A tempdir and its real path, which is what the walk names.
@@ -48,17 +49,16 @@ pub(super) fn open() -> ReadRegion {
 
 /// A grant that reads under `allow` but for `deny`.
 fn reading(allow: &Path, deny: &[&Path]) -> ReadRegion {
-    let frozen = |path: &Path| FrozenPath::from_surface(utf8(path).unwrap());
-    let policy = FsPolicy {
-        read_prefixes: vec![frozen(allow)],
-        deny_paths: deny.iter().map(|path| frozen(path)).collect(),
-        ..FsPolicy::default()
+    let place = |path: &Path| absolute(utf8(path).unwrap());
+    let grant = Grant {
+        fs: Some(FsTable {
+            read: vec![place(allow)],
+            deny: deny.iter().map(|path| place(path)).collect(),
+            ..FsTable::default()
+        }),
+        ..Grant::default()
     };
-    let caps = Capabilities {
-        fs: Some(policy),
-        ..Capabilities::default()
-    };
-    stack([layer(caps)]).read_region(&Baseline::default())
+    stack([layer(grant)]).read_region(&Baseline::default())
 }
 
 pub(super) fn scope() -> Scope {
@@ -653,10 +653,10 @@ fn what_the_walk_could_not_read_is_yielded_whatever_the_filter_yields() {
     // A listed entry whose stat fails, which no mode on Linux arranges.
     let mut entries = (glob.walk(&lexical(&root)).readable_by(open())).entries(scope());
     assert!(matches!(entries.next(), Some(Ok(top)) if top.found.unread().is_none()));
-    let unseen = Item {
-        name: EntryName::parse(OsStr::new("y")).unwrap(),
-        seen: Err(io::ErrorKind::PermissionDenied.into()),
-    };
+    let unseen = (
+        EntryName::parse(OsStr::new("y")).unwrap(),
+        Err(io::ErrorKind::PermissionDenied.into()),
+    );
     let entry = entries.step(unseen).unwrap();
     assert!(matches!(
         entry.map(|entry| entry.found),
@@ -723,7 +723,7 @@ fn an_entry_removed_between_the_listing_and_its_stat_is_unseen() {
     std::fs::remove_file(root.join("gone")).unwrap();
     let (items, _) = entries.admit(listing).unwrap();
     let kinds: Vec<_> = (items.iter())
-        .map(|item| item.seen.as_ref().map_err(io::Error::kind).map(|_| ()))
+        .map(|(_, seen)| seen.as_ref().map_err(io::Error::kind).map(|_| ()))
         .collect();
     assert_eq!(kinds, [Err(io::ErrorKind::NotFound), Ok(())]);
 }
@@ -749,7 +749,7 @@ fn a_listing_states_the_live_length_before_its_writer_closes() {
 
     let (items, _) = entries.admit(listing).unwrap();
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].seen.as_ref().unwrap().0.len, 8);
+    assert_eq!(items[0].1.as_ref().unwrap().stat.len, 8);
     assert_eq!(writer.metadata().unwrap().len(), 8);
 }
 

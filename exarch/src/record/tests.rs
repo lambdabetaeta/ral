@@ -33,11 +33,12 @@ fn child_failures_keep_original_refusals_separate_from_portable_causes_and_panic
     ] {
         let expected = match &failure {
             ChildFailure::Cause(cause) => json!({ "cause": cause.clone().encode() }),
-            ChildFailure::Refused(wire) => json!({ "refused": {
-                "reason": wire.reason.clone().encode(),
-                "context": wire.context,
-                "hints": wire.hints,
-            } }),
+            ChildFailure::Refused(wire) => json!({
+                "refused": serde_json::from_slice::<serde_json::Value>(
+                    &ral_core::data::json::to_datum_vec(wire.clone()),
+                )
+                .unwrap()
+            }),
             ChildFailure::Panicked(evidence) => json!({ "panicked": evidence }),
         };
         let status = ChildStatus::Failed(failure.clone());

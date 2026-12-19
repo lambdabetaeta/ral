@@ -11,8 +11,8 @@
 use crate::data::FOValue;
 use crate::host;
 use crate::ty::{Binders, Scheme, Ty, closed_record};
-use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
+use strum::{IntoStaticStr, VariantArray};
 
 mod stderr;
 
@@ -46,13 +46,15 @@ pub fn ui_color() -> bool {
 /// `Auto` gates on the capability bits; `Minimal` forces every round-trip and
 /// every ANSI emission off; `Full` forces ANSI on even for a piped stdout, for
 /// a wrapper that understands the escapes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
 pub enum InteractiveMode {
     #[default]
     Auto,
     Minimal,
     Full,
 }
+crate::label!(InteractiveMode);
 
 impl InteractiveMode {
     /// Parse the `RAL_INTERACTIVE_MODE` value; an unknown one falls back to
@@ -82,10 +84,8 @@ impl InteractiveMode {
 /// fd N a tty right now".  Consult an output bit only when the matching
 /// `Sink` is `Stdout`/`Stderr`: a `>file` redirect parks elsewhere.  Stdin
 /// needs no such guard; a non-tty fd 0 is a `Source::Reader` from startup.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-// A flat record of independent facts, not a state machine; sub-structs would
-// obscure rather than clarify.
-#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "independent facts")]
 pub struct TerminalState {
     pub(crate) startup_stdin_tty: bool,
     pub(crate) startup_stdout_tty: bool,
@@ -112,6 +112,22 @@ pub struct TerminalState {
     pub(crate) modern_osc: bool,
     pub(crate) mode: InteractiveMode,
 }
+
+crate::record!(TerminalState {
+    startup_stdin_tty: "startup-stdin-tty",
+    startup_stdout_tty: "startup-stdout-tty",
+    startup_stderr_tty: "startup-stderr-tty",
+    startup_foreground: "startup-foreground",
+    supports_ansi: "supports-ansi",
+    stderr_ansi_capable: "stderr-ansi-capable",
+    no_color: "no-color",
+    is_tmux: "is-tmux",
+    is_asciinema: "is-asciinema",
+    is_ci: "is-ci",
+    truecolor: "truecolor",
+    modern_osc: "modern-osc",
+    mode: "mode",
+});
 
 impl TerminalState {
     /// Seat this snapshot as the process's one terminal.  The first call wins.

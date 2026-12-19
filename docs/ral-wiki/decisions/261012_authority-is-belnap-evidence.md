@@ -3,7 +3,7 @@ status: active
 amended_by: [decisions/261021_one-path]
 verified_at_commit: b94ee5fd
 verified_at_date: 2026-12-14
-anchors: [Evidence, Fragment, Table::meet, GrantLayer::extend, ExecRules::join_top, GrantStack::admit, Withheld, region]
+anchors: [Evidence, Fragment, Table::meet, Grant::extend, ExecRules::join_top, GrantStack::admit, Withheld, region]
 ---
 
 # Authority is Belnap evidence
@@ -39,8 +39,8 @@ Bruns and Huth's PBel over Belnap's FOUR
   for fs and for exec.
 - **No precedence.** The refusal cites some exclusion that applies, the one
   matching in the least way, in stable key order, never the deepest.
-- **Roles are types.** A `GrantLayer` omits an axis to mean unrestricted
-  (`t`); a `Fragment` omits an axis to state nothing (`⊥`). `GrantLayer::extend`
+- **Roles are types.** A `Grant<Resolved>` omits an axis to mean unrestricted
+  (`t`); a `Fragment` omits an axis to state nothing (`⊥`). `Grant<Resolved>::extend`
   is the only consumer of a `Fragment` and returns a layer, so a ceiling is a
   base extended once, before it is pushed; a stack has no extension. Where the
   base omits exec, extending by a fragment that says anything yields every
@@ -134,7 +134,7 @@ The laws that follow, each pinned on its own page:
 ## Where
 
 - `core/src/authority/policy/lattice.rs`: `Evidence`, `Meet`, `Join`,
-  `Fragment`, `GrantLayer::extend`, `GrantStack`.
+  `Fragment`, `Grant<Resolved>::extend`, `GrantStack`.
 - `core/src/authority/policy/table.rs`: `Table`, `Table::meet`, `Withheld`.
 - `core/src/authority/policy/exec.rs`: `ExecRules::join_top`,
   `GrantStack::admit`.

@@ -16,7 +16,7 @@ use crate::path::{
     to_text,
 };
 use crate::shell::exec::command::would_run;
-use crate::shell::runtime::{Mooring, Settled, Shell, Value, invalid};
+use crate::shell::runtime::{Mooring, Settled, Shell, Value};
 use crate::text::quote_native;
 use std::ffi::OsStr;
 use std::io;
@@ -56,7 +56,7 @@ fn writable_temp_dir(ctx: &str, shell: &mut Shell) -> Settled<Dir<Writing>> {
     let rp = shell.anchor(&crate::host::temp_dir());
     let dir = shell.locate_dir::<Writing>(&rp)?;
     crate::path::utf8(dir.real().as_path())
-        .map_err(|e| invalid(ctx, InvalidCause::Path((&e).into())))?;
+        .map_err(|e| Error::invalid(ctx, InvalidCause::Path((&e).into())))?;
     Ok(dir)
 }
 
@@ -154,7 +154,7 @@ fn temp_file_in(shell: &mut Shell, parent: &Dir<Writing>) -> Settled<Value> {
 pub(super) fn builtin_glob(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let raw = args[0].as_str("glob")?;
     let glob = Glob::parse(raw).map_err(|cause| {
-        invalid(
+        Error::invalid(
             "glob",
             InvalidCause::Path(PathFailure::Glob {
                 pattern: raw.into(),
@@ -183,7 +183,7 @@ pub(super) fn builtin_glob(args: &[Value], shell: &mut Shell) -> Settled<Value> 
 
 /// `path` as the string a builtin returns.
 fn text(ctx: &str, path: &Path) -> Settled<String> {
-    Ok(to_text(path).map_err(|e| invalid(ctx, InvalidCause::Path((&e).into())))?)
+    Ok(to_text(path).map_err(|e| Error::invalid(ctx, InvalidCause::Path((&e).into())))?)
 }
 
 /// Label an `io::Error` with the operation and the path that provoked it.
@@ -452,17 +452,16 @@ mod tests {
     /// read as empty.
     #[test]
     fn a_denied_head_is_refused_not_empty() {
-        use crate::authority::policy::{Capabilities, FsPolicy};
-        use crate::path::FrozenPath;
+        use crate::authority::grant::value::{FsTable, Grant};
         let (_tmp, root, mut shell) = laid(&["secret"], &["secret/a.txt"]);
-        let place = |p: &std::path::Path| FrozenPath::from_surface(&shown(p));
-        let grant = crate::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![place(&root)],
-                write_prefixes: Vec::new(),
-                deny_paths: vec![place(&root.join("secret"))],
+        let place = |p: &std::path::Path| crate::test_helper::absolute(shown(p));
+        let grant = crate::test_helper::layer(Grant {
+            fs: Some(FsTable {
+                read: vec![place(&root)],
+                deny: vec![place(&root.join("secret"))],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         });
         let denied = shell.with_layer(grant, |shell| {
             builtin_glob(&[Value::string("secret/*")], shell)
@@ -562,7 +561,7 @@ mod typed_failure_tests {
             panic!("invalid glob")
         };
         assert!(
-            matches!(error.reason, crate::fact::Reason::Invalid(f) if matches!(&f.cause, InvalidCause::Path(PathFailure::Glob { pattern, cause: crate::fact::GlobFailure::ParentAfterWildcard }) if pattern == "*/.."))
+            matches!(error.reason, crate::fact::Reason::Invalid(f) if matches!(&f.located.cause, InvalidCause::Path(PathFailure::Glob { pattern, cause: crate::fact::GlobFailure::ParentAfterWildcard }) if pattern == "*/.."))
         );
     }
 }

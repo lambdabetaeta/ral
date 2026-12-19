@@ -26,7 +26,7 @@ fn with_engine<R>(run: impl FnOnce(&WireTransport) -> R) -> (R, Vec<Frame>) {
         let mut frames = Vec::new();
         while let Ok(Some(frame)) = from_front.read_frame() {
             frames.push(frame.clone());
-            if to_back.write_frame(&frame).is_err() {
+            if to_back.write_frame(frame).is_err() {
                 break;
             }
         }
@@ -36,10 +36,16 @@ fn with_engine<R>(run: impl FnOnce(&WireTransport) -> R) -> (R, Vec<Frame>) {
     let downlink = std::thread::spawn(move || {
         while let Ok(Some(frame)) = from_back.read_frame() {
             // Hold reports across polls to expose duplicate strikes.
-            if matches!(&frame, Frame::Event(_, Event::Report(_))) {
+            if matches!(
+                &frame,
+                Frame::Event {
+                    event: Event::Report(_),
+                    ..
+                }
+            ) {
                 std::thread::sleep(POLL_SLICE * 3);
             }
-            if to_front.write_frame(&frame).is_err() {
+            if to_front.write_frame(frame).is_err() {
                 break;
             }
         }
@@ -49,7 +55,8 @@ fn with_engine<R>(run: impl FnOnce(&WireTransport) -> R) -> (R, Vec<Frame>) {
         engine_session(
             WireChannel::from_stream(back),
             &crate::carrier::testkit::BARE,
-            Patience::default(),
+            HOST_SILENCE_DEADLINE,
+            HOST_SILENCE_DEADLINE,
         )
     });
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
@@ -133,7 +140,7 @@ fn cancelling_within_strikes_its_wire_dispatch_once_and_not_the_next() {
     let dispatches: Vec<_> = frames
         .iter()
         .filter_map(|frame| match frame {
-            Frame::Dispatch(id, _) => Some(*id),
+            Frame::Dispatch { id, .. } => Some(*id),
             _ => None,
         })
         .collect();
@@ -147,7 +154,10 @@ fn cancelling_within_strikes_its_wire_dispatch_once_and_not_the_next() {
     assert_eq!(dispatches.len(), 2);
     assert_eq!(
         controls,
-        [Control::Strike(dispatches[0], CancelCause::Cancelled)]
+        [Control::Strike {
+            dispatch: dispatches[0],
+            cause: CancelCause::Cancelled
+        }]
     );
 }
 
@@ -188,7 +198,7 @@ fn dispatch_local_causes_preserve_the_wire_engine_and_their_cause() {
             ));
         });
         assert!(frames.iter().any(|frame| matches!(frame,
-            Frame::Control(Control::Strike(_, actual)) if *actual == cause
+            Frame::Control(Control::Strike { cause: actual, .. }) if *actual == cause
         )));
         assert!(
             !frames
@@ -226,10 +236,10 @@ fn a_wire_dispatch_under_cancelled_within_runs_no_effect() {
     assert!(!dir.path().join("effect").exists());
     let frames: Vec<_> = frames
         .into_iter()
-        .filter(|frame| matches!(frame, Frame::Dispatch(..) | Frame::Control(_)))
+        .filter(|frame| matches!(frame, Frame::Dispatch { .. } | Frame::Control(_)))
         .collect();
     assert!(
-        matches!(frames.as_slice(), [Frame::Control(Control::Strike(struck, CancelCause::Cancelled)), Frame::Dispatch(opened, _)] if struck == opened),
+        matches!(frames.as_slice(), [Frame::Control(Control::Strike { dispatch: struck, cause: CancelCause::Cancelled }), Frame::Dispatch { id: opened, .. }] if struck == opened),
         "the strike must precede its own dispatch: {frames:?}"
     );
 }

@@ -1,8 +1,8 @@
 //! Pure domain leaves beneath the record mirrors.
 use super::{
     Count, CountRule, DecodeCause, DecodeFailure, DecodeRefusal, Fields, JsonEncodeCause,
-    JsonEncodeFailure, JsonRef, Mirror, NonEmpty, PathBuf, Serialize, Span, Sum, UnknownField, Via,
-    duplicate, length, missing,
+    JsonEncodeFailure, JsonRef, Mirror, NonEmpty, PathBuf, Serialize, Span, Sum, Via, duplicate,
+    length, missing,
 };
 
 #[derive(Debug, Serialize)]

@@ -34,13 +34,10 @@ use crate::process::{LeaderGroup, Pgid, cloexec_pipe};
 use crate::site::site;
 use crate::sync::LockExt as _;
 
-struct Entry {
-    /// `None` once the exit has been posted — the `Option` *is* the
-    /// "already exited, awaiting reap" mark, so no separate flag is needed.
-    poster: Option<Box<dyn FnOnce(WaitOutcome) + Send>>,
-}
+type Poster = Box<dyn FnOnce(WaitOutcome) + Send>;
 
-static SUBS: OnceLock<Mutex<HashMap<u32, Entry>>> = OnceLock::new();
+/// A `None` value is an exit posted but not yet reaped.
+static SUBS: OnceLock<Mutex<HashMap<u32, Option<Poster>>>> = OnceLock::new();
 static WAKE_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 
 /// Idempotent: the first call installs the handler, the self-pipe, and the
@@ -51,7 +48,7 @@ pub(crate) fn ensure_installed() {
     subs();
 }
 
-fn subs() -> &'static Mutex<HashMap<u32, Entry>> {
+fn subs() -> &'static Mutex<HashMap<u32, Option<Poster>>> {
     SUBS.get_or_init(|| {
         let (reader, writer) = cloexec_pipe().expect("create reaper self-pipe");
         // Nonblocking write end: a full pipe means a wake is already pending
@@ -141,8 +138,8 @@ fn reaper_loop(reader: &mut os_pipe::PipeReader) -> io::Error {
 
 fn scan_all() {
     let mut table = subs().lock_ignore_poison();
-    for (&pid, entry) in table.iter_mut() {
-        scan_one(pid, entry);
+    for (&pid, slot) in table.iter_mut() {
+        scan_one(pid, slot);
     }
     drop(table);
     // Last: a kick may have coalesced with a pid's own wake.
@@ -152,8 +149,8 @@ fn scan_all() {
 /// A stop or exit already pending when `pid` is registered raised its
 /// `SIGCHLD` before the table knew about it, so no later wake will re-report
 /// it — `watch` calls this once, synchronously, right after inserting.
-fn scan_one(pid: u32, entry: &mut Entry) {
-    if entry.poster.is_none() {
+fn scan_one(pid: u32, slot: &mut Option<Poster>) {
+    if slot.is_none() {
         return;
     }
     let Some(target) = RawPid::from_raw(pid.cast_signed()) else {
@@ -165,7 +162,7 @@ fn scan_one(pid: u32, entry: &mut Entry) {
         crate::process::fork::resume_stopped(target);
     }
     if let Some(outcome) = poll_exit(target)
-        && let Some(poster) = entry.poster.take()
+        && let Some(poster) = slot.take()
     {
         poster(outcome);
     }
@@ -212,17 +209,15 @@ pub(crate) fn watch<E: Send + 'static>(
     f: impl FnOnce(WaitOutcome) -> E + Send + 'static,
 ) -> Watch {
     ensure_installed();
-    let poster: Box<dyn FnOnce(WaitOutcome) + Send> = Box::new(move |outcome| {
+    let poster: Poster = Box::new(move |outcome| {
         let _ = tx.send(f(outcome));
     });
     let mut table = subs().lock_ignore_poison();
-    let entry = table.entry(pid).or_insert(Entry {
-        poster: Some(poster),
-    });
+    let slot = table.entry(pid).or_insert(Some(poster));
     // A stop or exit that raced ahead of this registration raised its
     // `SIGCHLD` before the table knew to look; catch it here rather
     // than waiting for a wake that may never come.
-    scan_one(pid, entry);
+    scan_one(pid, slot);
     drop(table);
     Watch { pid }
 }

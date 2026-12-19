@@ -27,7 +27,7 @@ mod identity_cancel_tests {
         let transport = Arc::new(crate::carrier::testkit::boot(
             &crate::carrier::testkit::BARE,
         ));
-        let guard = transport.engine.lock();
+        let guard = transport.engine.lock_ignore_poison();
 
         let worker = {
             let transport = transport.clone();
@@ -148,7 +148,7 @@ mod identity_cancel_tests {
     }
 
     /// A SIGINT reaches an identity engine only as its host's
-    /// `Control::Strike(_, Interrupted)`: the run unwinds, the session lives on.
+    /// `Control::Strike { cause: Interrupted, .. }`: the run unwinds, the session lives on.
     #[cfg(unix)]
     #[test]
     fn a_forwarded_interrupt_unwinds_the_run_in_flight() {
@@ -210,7 +210,8 @@ mod enquiry_tests {
     /// Identity uses exactly the wire's reason/report normalization.
     #[test]
     fn a_host_refusal_reads_as_over_the_wire() {
-        use crate::carrier::testkit::{assert_normalized, host_error, reason_families};
+        use crate::carrier::testkit::{assert_normalized, host_error};
+        use crate::test_helper::reason_families;
         struct Refuser(Error);
         impl Host for Refuser {
             fn surface(&self, _val: &FOValue) {}
@@ -433,6 +434,7 @@ mod durability_tests {
 // ── Teardown certification ───────────────────────────────────────
 mod teardown_tests {
     use crate::carrier::testkit::{BARE, boot};
+    use crate::sync::LockExt as _;
 
     /// A held live ticket stands for a worker that ignores cancellation past
     /// the drain grace.
@@ -440,7 +442,7 @@ mod teardown_tests {
     fn identity_end_reports_workers_that_outlive_teardown() {
         let transport = boot(&BARE);
         let ticket = {
-            let mut engine = transport.engine.lock();
+            let mut engine = transport.engine.lock_ignore_poison();
             engine
                 .shell
                 .set_worker_drain_grace(std::time::Duration::from_millis(20));
@@ -485,38 +487,32 @@ mod probe_tests {
         )
     }
 
-    /// The depth probe counts every layer, the ambient root's included, so a
-    /// frame left behind shows even where it restricts nothing.
+    /// The stack counts every layer, the ambient root's included, so a frame
+    /// left behind shows even where it restricts nothing.
     #[cfg(feature = "test-util")]
     #[test]
-    fn the_grant_depth_probe_counts_the_root_layer_and_every_frame() {
-        use crate::authority::policy::GrantLayer;
-        use crate::carrier::read;
-        use crate::data::datum::Datum;
-        use crate::test_access::answer_probe;
-        assert_eq!(read::<u64>(&fresh(), &Probe::GrantDepth), Ok(1));
+    fn the_grant_stack_counts_the_root_layer_and_every_frame() {
+        use crate::authority::policy::{Grant, Resolved};
+        assert_eq!(fresh().inspect(|shell| shell.context.grants.len()), 1);
         let mut shell = crate::test_helper::core_shell();
-        shell.with_layer(GrantLayer::root(), |sh| {
+        shell.with_layer(Grant::<Resolved>::root(), |sh| {
             assert_eq!(sh.context.grants.len(), 2);
-            assert_eq!(answer_probe(sh, &Probe::GrantDepth), 2u64.encode());
         });
-        assert_eq!(answer_probe(&shell, &Probe::GrantDepth), 1u64.encode());
+        assert_eq!(shell.context.grants.len(), 1);
     }
 
     /// A layer that withholds the net and reads one folder.
-    fn granted() -> crate::authority::policy::GrantLayer {
-        use crate::authority::policy::{Capabilities, FsPolicy, Net};
-        use crate::path::FrozenPath;
-        use crate::test_helper::Tree;
-        crate::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![FrozenPath::from_surface(
-                    &Tree::nowhere().at("/ral-probe/work"),
-                )],
-                ..FsPolicy::default()
+    fn granted() -> crate::authority::policy::Grant<crate::authority::policy::Resolved> {
+        use crate::authority::grant::value::{FsTable, Grant};
+        use crate::authority::policy::Net;
+        use crate::test_helper::{Tree, absolute};
+        crate::test_helper::layer(Grant {
+            fs: Some(FsTable {
+                read: vec![absolute(Tree::nowhere().at("/ral-probe/work"))],
+                ..FsTable::default()
             }),
             net: Some(Net::Offline),
-            ..Capabilities::default()
+            ..Grant::default()
         })
     }
 
@@ -548,8 +544,10 @@ mod probe_tests {
     fn env_var_reads_the_overlay() {
         let attach = Attach::recipe(
             attach(&BARE).engine,
-            Recipe::new(EnginePath::Host(std::env::temp_dir()))
-                .with_env(EnvVars::from_pairs([("PROBE_TEST_VAR", "42")]).unwrap()),
+            Recipe {
+                env: EnvVars::from_pairs([("PROBE_TEST_VAR", "42")]).unwrap(),
+                ..Recipe::new(EnginePath::Host(std::env::temp_dir()))
+            },
         );
         let transport = boot_at(&BARE, &attach);
         assert_eq!(transport.env_var("PROBE_TEST_VAR_ABSENT"), Ok(None));
@@ -581,31 +579,11 @@ mod probe_tests {
     }
 
     #[test]
-    fn bindings_and_completion_names_read_the_scope() {
+    fn completion_names_read_the_scope() {
         let transport = fresh();
         eval(&transport, "let probe_row = 7");
-        let rows = transport.bindings().expect("a reading");
-        let row = rows
-            .iter()
-            .find(|r| r.name == "probe_row")
-            .expect("the row");
-        assert_eq!((row.preview.as_str(), &row.handle), ("7", &None));
         let names = transport.completion_names().expect("a reading");
         assert!(names.bindings.iter().any(|n| n == "probe_row"));
-    }
-
-    /// A bound handle's row says whether its result is still to be claimed.
-    #[test]
-    fn a_bound_handle_row_shows_it_claimed() {
-        let transport = fresh();
-        eval(
-            &transport,
-            "let probe_h = !{spawn { return 1 }}\nawait $probe_h",
-        );
-        let rows = transport.bindings().expect("a reading");
-        let row = rows.iter().find(|r| r.name == "probe_h").expect("the row");
-        let handle = row.handle.as_ref().expect("a handle row");
-        assert_eq!(handle.state, crate::protocol::probe::HandleStatus::Consumed);
     }
 
     /// A probe's path is a spelling read as it stands: `~` names the entry
@@ -688,13 +666,13 @@ mod probe_tests {
     fn a_child_is_narrowed_under_its_installer() {
         let runtime = bare_runtime();
         let shell = crate::test_helper::core_shell();
-        let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
+        let parent = shell.marshal(&SpawnGrant::Inherit);
         IdentityTransport::make(Arc::clone(&runtime), &BARE[0], &Origin::Child(parent))
             .expect("an inheriting child");
         let based = IdentityTransport::make(
             runtime,
             &BARE[0],
-            &Origin::Child(shell.marshal(&SpawnGrant::Base("confined".into())).unwrap()),
+            &Origin::Child(shell.marshal(&SpawnGrant::Base("confined".into()))),
         )
         .err()
         .expect("a bare engine has no base lexicon");
@@ -732,7 +710,7 @@ mod probe_tests {
         shell.context.set_env_var("CHILD_CONTEXT", "kept").unwrap();
         shell.context.args = vec!["first".into(), String::new()];
         shell.seed_cwd(crate::path::CwdPath::new(std::env::temp_dir()).unwrap());
-        let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
+        let parent = shell.marshal(&SpawnGrant::Inherit);
         let child =
             IdentityTransport::make(bare_runtime(), &BARE[0], &Origin::Child(parent.clone()))
                 .unwrap();
@@ -744,7 +722,7 @@ mod probe_tests {
             },
         )
         .unwrap();
-        let identity = child.engine.lock();
+        let identity = child.engine.lock_ignore_poison();
         let (a, b) = (&identity.shell, &booted.shell);
 
         fn assert_arm(a: &Value, b: &Value) {
@@ -801,9 +779,10 @@ mod probe_tests {
 
 mod typed_refusal_reports {
     use super::*;
-    use crate::carrier::testkit::{assert_enquiry_report, host_error, reason_families};
+    use crate::carrier::testkit::{assert_enquiry_report, host_error};
     use crate::data::datum::Datum as _;
     use crate::fact::Reason;
+    use crate::test_helper::reason_families;
 
     static ASK: [EngineInstaller; 1] = [crate::carrier::testkit::installer(
         "ask",

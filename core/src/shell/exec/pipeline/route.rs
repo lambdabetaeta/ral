@@ -1,5 +1,5 @@
 //! Interior edges are kernel byte pipes, each end living in exactly one
-//! [`StageRoute`].  The parent's own duplicate of a non-final read end
+//! stage's `(ByteIn, ByteOut)`.  The parent's own duplicate of a non-final read end
 //! ([`HeldEdge`]) keeps EPIPE off every writer: the sentinel hears it instead.
 
 use crate::io::Edge;
@@ -36,12 +36,6 @@ pub(super) struct HeldEdge {
     pub(super) listening: Cell<bool>,
 }
 
-/// One stage's fully-wired byte endpoints, consumed by value at spawn.
-pub(super) struct StageRoute {
-    pub(super) stdin: ByteIn,
-    pub(super) stdout: ByteOut,
-}
-
 fn open_edge() -> Settled<(ByteOut, ByteIn)> {
     let (r, w) = crate::process::cloexec_pipe().map_err(|e| {
         Error::io(
@@ -64,8 +58,9 @@ fn open_edge() -> Settled<(ByteOut, ByteIn)> {
     Ok((ByteOut::Downstream { writer: w, held }, ByteIn::Upstream(r)))
 }
 
+/// Each stage's fully-wired `(stdin, stdout)`, consumed by value at spawn.
 /// Every edge is the same pipe, so position alone decides.
-pub(super) fn open_stage_routes(n: usize) -> Settled<Vec<StageRoute>> {
+pub(super) fn open_stage_routes(n: usize) -> Settled<Vec<(ByteIn, ByteOut)>> {
     let (outs, ins): (Vec<_>, Vec<_>) = (1..n)
         .map(|_| open_edge())
         .collect::<Settled<Vec<_>>>()?
@@ -73,8 +68,5 @@ pub(super) fn open_stage_routes(n: usize) -> Settled<Vec<StageRoute>> {
         .unzip();
     let stdins = std::iter::once(ByteIn::Parent).chain(ins);
     let stdouts = outs.into_iter().chain(std::iter::once(ByteOut::Parent));
-    Ok(stdins
-        .zip(stdouts)
-        .map(|(stdin, stdout)| StageRoute { stdin, stdout })
-        .collect())
+    Ok(stdins.zip(stdouts).collect())
 }

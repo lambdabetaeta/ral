@@ -1,6 +1,6 @@
 //! The live shell's boundary over the directory-tree walk.
 
-use super::{Break, Settled, Shell, invalid};
+use super::{Break, Settled, Shell};
 use crate::error::Error;
 use crate::fact::{InvalidCause, IoOperation, IoSubject};
 use crate::path::tree::{Entries, Filter, Walk, WalkEntry};
@@ -87,7 +87,7 @@ impl<F: Filter> AdmittedWalk<F> {
     pub fn name(&self, entry: &WalkEntry) -> Settled<String> {
         Ok(entry
             .name(self.spelled.as_deref())
-            .map_err(|e| invalid(self.who, InvalidCause::Path((&e).into())))?)
+            .map_err(|e| Error::invalid(self.who, InvalidCause::Path((&e).into())))?)
     }
 }
 
@@ -262,7 +262,7 @@ mod tests {
             panic!("an unnameable entry is an error, not a stop");
         };
         assert!(
-            matches!(error.reason, crate::fact::Reason::Invalid(f) if f.operation == "walk" && matches!(&f.cause,
+            matches!(error.reason, crate::fact::Reason::Invalid(f) if f.operation == "walk" && matches!(&f.located.cause,
             InvalidCause::Path(crate::fact::PathFailure::NotUnicode(shown)) if shown == &crate::text::quote_native(entry.shown.as_path().as_os_str())))
         );
     }

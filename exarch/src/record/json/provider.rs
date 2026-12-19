@@ -3,8 +3,7 @@ use super::{
     CancelSite, Count, CountRule, CredentialFailure, CutShort, DecodeCause, DecodeFailure, Fields,
     JsonEncodeFailure, JsonRef, Limit, Mirror, ProviderError, ProviderRefusalCause, RawDatum,
     RawTimestamp, RawVia, RecordingFailure, Refusal, RetryableProviderCause, Selected, Serialize,
-    ServiceFailure, Tuning, UnknownField, duplicate, external, length, missing, on_json_stack,
-    required_payload,
+    ServiceFailure, Tuning, duplicate, external, length, missing, on_json_stack, required_payload,
 };
 #[derive(Debug, Serialize)]
 pub(crate) struct RawSelected {

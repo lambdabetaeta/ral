@@ -14,7 +14,7 @@ fn compare_probe(
     refused: bool,
     probe: impl Fn() -> io::Result<()> + Copy + Send + Sync + 'static,
 ) {
-    let deny = Filter::envelope_programs().expect("the deny-set compiles");
+    let deny = envelope_programs().expect("the deny-set compiles");
     let unfiltered = probe_errno(in_child(probe));
     let filtered = probe_errno(in_child(move || {
         deny.install()?;
@@ -163,7 +163,7 @@ fn terminal_injection_is_refused_by_installed_programs() {
     const MARKER: &str = "terminal-injection-probe-returned";
 
     if std::env::var_os(ROLE).is_some() {
-        Filter::envelope_programs()
+        envelope_programs()
             .expect("the deny-set compiles")
             .install()
             .expect("install the deny-set");
@@ -226,7 +226,7 @@ fn process_reach_is_killed_by_installed_programs() {
     ];
 
     if let Ok(name) = std::env::var(ROLE) {
-        let deny = Filter::envelope_programs().expect("the deny-set compiles");
+        let deny = envelope_programs().expect("the deny-set compiles");
         // SAFETY: only the child installs filters; the parent reaps it.
         let child = unsafe { libc::fork() };
         assert!(
@@ -313,8 +313,7 @@ fn process_signals_remain_outside_the_deny_set() {
         libc::SYS_pidfd_send_signal,
     ] {
         assert!(
-            Filter::ENVELOPE
-                .0
+            ENVELOPE
                 .iter()
                 .flat_map(|rule| rule.calls)
                 .all(|call| call.nr != nr)
@@ -324,52 +323,40 @@ fn process_signals_remain_outside_the_deny_set() {
 
 #[test]
 fn explain_names_a_kill_an_errno_and_nothing_for_an_undenied_call() {
-    let ptrace = Filter::ENVELOPE
-        .explain(libc::SYS_ptrace, &seccompiler::SeccompAction::KillThread)
+    let ptrace = explain(libc::SYS_ptrace, &seccompiler::SeccompAction::KillThread)
         .expect("ptrace is denied");
     assert_eq!(ptrace.name, "ptrace");
     assert_eq!(ptrace.verdict, Verdict::Kill);
 
-    let clone3 = Filter::ENVELOPE
-        .explain(
-            libc::SYS_clone3,
-            &seccompiler::SeccompAction::Errno(libc::ENOSYS.unsigned_abs()),
-        )
-        .expect("clone3 is denied");
+    let clone3 = explain(
+        libc::SYS_clone3,
+        &seccompiler::SeccompAction::Errno(libc::ENOSYS.unsigned_abs()),
+    )
+    .expect("clone3 is denied");
     assert_eq!(clone3.verdict, Verdict::Errno(libc::ENOSYS));
 
-    let ioctl = Filter::ENVELOPE
-        .explain(
-            libc::SYS_ioctl,
-            &seccompiler::SeccompAction::Errno(libc::EPERM.unsigned_abs()),
-        )
-        .expect("terminal injection is denied");
+    let ioctl = explain(
+        libc::SYS_ioctl,
+        &seccompiler::SeccompAction::Errno(libc::EPERM.unsigned_abs()),
+    )
+    .expect("terminal injection is denied");
     assert_eq!(ioctl.name, "ioctl");
     assert_eq!(ioctl.verdict, Verdict::Errno(libc::EPERM));
 
-    assert!(
-        Filter::ENVELOPE
-            .explain(libc::SYS_read, &seccompiler::SeccompAction::KillThread)
-            .is_none()
-    );
+    assert!(explain(libc::SYS_read, &seccompiler::SeccompAction::KillThread).is_none());
     for action in [
         seccompiler::SeccompAction::Errno(libc::EPERM.unsigned_abs()),
         seccompiler::SeccompAction::KillProcess,
         seccompiler::SeccompAction::Trap,
     ] {
-        assert!(
-            Filter::ENVELOPE
-                .explain(libc::SYS_ptrace, &action)
-                .is_none()
-        );
+        assert!(explain(libc::SYS_ptrace, &action).is_none());
     }
     assert!(
-        Filter::ENVELOPE
-            .explain(
-                libc::SYS_clone3,
-                &seccompiler::SeccompAction::Errno(libc::EPERM.unsigned_abs())
-            )
-            .is_none()
+        explain(
+            libc::SYS_clone3,
+            &seccompiler::SeccompAction::Errno(libc::EPERM.unsigned_abs())
+        )
+        .is_none()
     );
 }
 
@@ -377,24 +364,21 @@ fn explain_names_a_kill_an_errno_and_nothing_for_an_undenied_call() {
 #[test]
 fn the_cached_envelope_programs_are_a_fresh_compile_of_the_deny_set() {
     use super::super::serialise;
-    let cached = Filter::envelope_programs().expect("the deny-set compiles");
-    let fresh = Filter::ENVELOPE.compile().expect("the deny-set compiles");
+    let cached = envelope_programs().expect("the deny-set compiles");
+    let fresh = compile(ENVELOPE).expect("the deny-set compiles");
     assert!(cached.iter().map(serialise).eq(fresh.iter().map(serialise)));
 }
 
 #[cfg(seccomp)]
 #[test]
 fn programs_compiles_one_program_per_distinct_verdict() {
-    let programs = Filter::envelope_programs().expect("the deny-set compiles");
-    let verdicts = Filter::ENVELOPE
-        .0
-        .iter()
-        .fold(Vec::new(), |mut seen, rule| {
-            if !seen.contains(&rule.verdict) {
-                seen.push(rule.verdict);
-            }
-            seen
-        });
+    let programs = envelope_programs().expect("the deny-set compiles");
+    let verdicts = ENVELOPE.iter().fold(Vec::new(), |mut seen, rule| {
+        if !seen.contains(&rule.verdict) {
+            seen.push(rule.verdict);
+        }
+        seen
+    });
     let x32_guard = usize::from(cfg!(target_arch = "x86_64"));
     assert_eq!(programs.iter().count(), verdicts.len() + x32_guard);
     for program in programs.iter() {

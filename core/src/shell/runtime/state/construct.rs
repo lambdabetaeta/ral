@@ -3,7 +3,6 @@
 //! itself, made inside [`Shell::construct`].
 
 use super::bindings::{BindingLease, BindingLedger};
-use super::hooks::HookTable;
 use super::{Context, DEFAULT_STACK_LIMIT, LocalState, SessionState, Shell};
 use crate::authority::policy::{Baseline, GrantStack};
 use crate::builtin::{BuiltinEntry, BuiltinTable, Set};
@@ -236,23 +235,6 @@ impl Terms {
     }
 }
 
-/// What only a console-owning session holds, beside its image.
-pub(crate) struct Console {
-    hooks: HookTable,
-    terminal_lease: Option<TerminalLease>,
-}
-
-impl Console {
-    /// An empty hook table, and the lease the terminal's startup foreground
-    /// mints.
-    fn minted(terminal: TerminalState) -> Self {
-        Self {
-            hooks: HookTable::default(),
-            terminal_lease: TerminalLease::mint_at_startup(terminal.startup_foreground),
-        }
-    }
-}
-
 /// A session's own state: exactly what a child can inherit, and what a fresh
 /// session starts from empty.
 pub(crate) struct Image {
@@ -285,9 +267,10 @@ impl Image {
 }
 
 impl Shell {
-    /// The one session literal, written without `..`.  `console` is `Some` for
-    /// a console-owning session and `None` otherwise.
-    fn construct(runtime: Arc<Runtime>, image: Image, console: Option<Console>) -> Self {
+    /// The one session literal, written without `..`.  A `console` session
+    /// owns an empty hook table, the lease the terminal's startup foreground
+    /// mints, and inherited stdin.
+    fn construct(runtime: Arc<Runtime>, image: Image, console: bool) -> Self {
         let Image {
             env,
             context,
@@ -304,13 +287,9 @@ impl Shell {
             retention,
             ceiling_len,
         } = terms;
-        let (hooks, terminal_lease, console_stdin) = match console {
-            Some(Console {
-                hooks,
-                terminal_lease,
-            }) => (Some(hooks), terminal_lease, true),
-            None => (None, None, false),
-        };
+        let hooks = console.then(HashMap::new);
+        let terminal_lease =
+            TerminalLease::mint_at_startup(console && runtime.terminal.startup_foreground);
         let durable = DurableRoot::new();
         let workers = Roster::default();
         if let Some(retention) = retention {
@@ -341,7 +320,7 @@ impl Shell {
                 fixings: Arc::new(fixings),
                 runtime,
                 terminal_lease,
-                console_stdin,
+                console_stdin: console,
                 ceiling_len,
                 stack_limit,
                 child_limits,
@@ -360,10 +339,7 @@ impl Shell {
     }
 
     /// This session's image and `grant`, every live handle written as its title.
-    ///
-    /// # Errors
-    /// The cwd is not Unicode.
-    pub fn marshal(&self, grant: &SpawnGrant) -> Result<crate::protocol::Marshalled, Error> {
+    pub fn marshal(&self, grant: &SpawnGrant) -> crate::protocol::Marshalled {
         let image = Image {
             env: self.env.clone(),
             context: self
@@ -387,7 +363,7 @@ impl Shell {
         narrow: GrantNarrower,
     ) -> Result<Self, Error> {
         let (image, grant) = crate::marshal::read(&runtime, parent)?;
-        let mut child = Self::construct(runtime, image, None);
+        let mut child = Self::construct(runtime, image, false);
         grant.narrow_onto(&mut child, narrow)?;
         Ok(child)
     }
@@ -399,7 +375,6 @@ impl Shell {
     ///
     /// The session faces no signals: its host forwards them as `Control`.
     pub fn fresh(runtime: Arc<Runtime>, cwd: CwdPath, console: bool) -> Self {
-        let console = console.then(|| Console::minted(runtime.terminal));
         Self::construct(runtime, Image::empty(cwd), console)
     }
 }

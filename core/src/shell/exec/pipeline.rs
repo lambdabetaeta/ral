@@ -279,7 +279,7 @@ mod tests {
                         home.cancel(CancelCause::Aborted);
                         // Keep the report open: cancellation, not EOF, ends first().
                     } else {
-                        witness.refused(&crate::fact::LaunchFailure::Warrant(
+                        witness.refused(crate::fact::LaunchFailure::Warrant(
                             crate::fact::WarrantFailure::Magic,
                         ));
                     }

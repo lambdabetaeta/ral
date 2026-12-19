@@ -11,14 +11,8 @@ mod read;
 mod wire;
 mod write;
 
-/// # Errors
-/// The cwd is not Unicode.
-pub(crate) fn write(image: Image, grant: &SpawnGrant) -> Result<Marshalled, Error> {
-    let wire = write::wire(image, grant)
-        .map_err(|cause| Error::new(Reason::Protocol(Box::new(ProtocolFailure::Marshal(cause)))))?;
-    Ok(Marshalled(
-        serialize_structural(&wire, JsonFormat::Compact).into(),
-    ))
+pub(crate) fn write(image: Image, grant: &SpawnGrant) -> Marshalled {
+    Marshalled(serialize_structural(&write::wire(image, grant), JsonFormat::Compact).into())
 }
 
 /// Read against the receiving runtime. The grant stays unfrozen; the grant

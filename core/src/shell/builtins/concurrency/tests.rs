@@ -1,8 +1,8 @@
 use super::*;
 use crate::builtin::{BuiltinBody, BuiltinEntry};
 use crate::data::FOValue;
+use crate::fact::{DecodeCause, InvalidCause, Reason, StateFailure};
 use crate::fact::{ExitCode as _, FailureCode as _};
-use crate::fact::{InvalidCause, Reason, StateFailure};
 use crate::io::{ByteBuffer, CapturedBytes, Streams, new_buffer};
 use crate::process::{CancelCause, DurableRoot, Scope, ScopeNode};
 use crate::shell::concurrency::{
@@ -1176,7 +1176,7 @@ fn an_empty_program_is_refused_before_lookup() {
         panic!("an empty program must not reach lookup: {error:?}");
     };
     assert_eq!(failure.operation, "detach");
-    assert_eq!(failure.cause, InvalidCause::Empty);
+    assert_eq!(failure.located.cause, InvalidCause::Empty);
 }
 
 /// A description is legible or refused, before any birth.
@@ -2472,7 +2472,7 @@ fn an_untitled_spawn_is_refused_where_titles_are_required() {
                 panic!("title refusal")
             };
             assert_eq!(failure.operation, "spawn");
-            assert_eq!(failure.cause, InvalidCause::TitleRequired);
+            assert_eq!(failure.located.cause, InvalidCause::TitleRequired);
             assert_eq!(e.hints(), []);
             assert!(e.reason.advice().join("\n").contains("spawn"));
         }
@@ -2501,7 +2501,7 @@ fn a_title_must_be_legible() {
             panic!("title refusal")
         };
         assert_eq!(failure.operation, "spawn");
-        assert_eq!(failure.cause, cause);
+        assert_eq!(failure.located.cause, cause);
         assert_eq!(e.hints(), []);
         assert!(e.reason.advice().join("\n").contains("one line"));
     }
@@ -3786,8 +3786,8 @@ fn legible_title_shape_uses_the_canonical_found_preview() {
     };
     assert_eq!(failure.operation, "detach");
     assert_eq!(
-        failure.cause,
-        InvalidCause::Shape(crate::fact::ShapeFailure {
+        failure.located.cause,
+        InvalidCause::Decode(DecodeCause::Shape {
             expected: crate::fact::Expected::Shape(crate::fact::ValueShape::String),
             found: value.found(),
         })

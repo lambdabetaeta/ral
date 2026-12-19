@@ -145,14 +145,11 @@ impl Agent {
     /// The launch recipe under this agent's recorded grants: what replaces
     /// its engine.
     fn replacement(&self) -> Origin {
-        Origin::Recipe(
-            self.fleet
-                .launch
-                .recipe()
-                .engine
-                .with_under(self.body.log.grants().clone())
-                .with_console(self.owns_console()),
-        )
+        Origin::Recipe(ral_core::protocol::Recipe {
+            under: self.body.log.grants().clone(),
+            console: self.owns_console(),
+            ..self.fleet.launch.recipe().engine
+        })
     }
 
     fn ended(&self) -> RebindOutcome {
@@ -214,9 +211,12 @@ impl Agent {
             recipe.cwd = EnginePath::Host(cwd.into_inner());
         }
         let template = template.map_or(launched, Arc::from);
-        let fresh = match launch.location.make(Origin::Recipe(
-            recipe.clone().with_console(self.owns_console()),
-        )) {
+        let fresh = match launch
+            .location
+            .make(Origin::Recipe(ral_core::protocol::Recipe {
+                console: self.owns_console(),
+                ..recipe.clone()
+            })) {
             Ok(fresh) => fresh,
             Err(unbooted) => {
                 return RebindOutcome::Failed(format!(

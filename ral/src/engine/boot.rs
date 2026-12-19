@@ -12,7 +12,6 @@ use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
-use ral_core::fact::InvalidFailure;
 use ral_core::fact::{CountRule, InvalidCause, ProtocolData, ProtocolFailure, Reason};
 use ral_core::path::is_absolute;
 use ral_core::shell::load::LoadError;
@@ -64,12 +63,16 @@ pub(crate) fn register(shell: &mut Shell) -> Result<(), Error> {
 fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     shell.unregister_hook(&hook());
     let argument = args.first().ok_or_else(|| {
-        invalid(InvalidCause::Arity {
-            expected: CountRule::Exactly(1_usize.into()),
-            got: args.len().into(),
-        })
+        Error::invalid(
+            NAME,
+            InvalidCause::Arity {
+                expected: CountRule::Exactly(1_usize.into()),
+                got: args.len().into(),
+            },
+        )
     })?;
-    let record = FOValue::try_from(argument).map_err(|cause| invalid(cause.into()))?;
+    let record = FOValue::try_from(argument)
+        .map_err(|cause| Error::invalid(NAME, InvalidCause::NonData(cause)))?;
     let boot = Boot::decode(&record).map_err(|cause| {
         Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
             kind: ProtocolData::Request,
@@ -107,13 +110,6 @@ fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> 
         Err(LoadError::Run(escape @ Break::Escape(_))) => return Err(escape),
     }
     Ok(Value::from(BootAnswer::Settled(settings).encode()))
-}
-
-fn invalid(cause: InvalidCause) -> Error {
-    Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
-        NAME.into(),
-        cause,
-    ))))
 }
 
 #[cfg(test)]
@@ -177,19 +173,25 @@ mod tests {
         }
         assert_eq!(
             refused(&[]).reason,
-            invalid(InvalidCause::Arity {
-                expected: CountRule::Exactly(1_usize.into()),
-                got: 0_usize.into()
-            })
+            Error::invalid(
+                NAME,
+                InvalidCause::Arity {
+                    expected: CountRule::Exactly(1_usize.into()),
+                    got: 0_usize.into()
+                }
+            )
             .reason
         );
         let block = crate::testkit::eval(&mut shell(), "{ return () }");
         assert_eq!(
             refused(&[Value::list(vec![block])]).reason,
-            invalid(InvalidCause::NonData {
-                leaf: ral_core::fact::OpaqueKind::Block,
-                nested: true
-            })
+            Error::invalid(
+                NAME,
+                InvalidCause::NonData(ral_core::data::NotData {
+                    leaf: ral_core::data::Opaque::Block,
+                    nested: true
+                })
+            )
             .reason
         );
         let malformed = FOValue::Int { value: 4 };

@@ -628,7 +628,7 @@ fn log_unsealed_projection_preserves_syntax_envelope_seal_records_precedence() {
     assert!(!fault.damaged());
     assert!(
         matches!(fault.failure(), RecordLineFailure::InvalidEnvelope(cause)
-        if matches!(cause.cause.as_ref(), DecodeCause::UnknownField(field) if field.field == "extra"))
+        if matches!(cause.cause.as_ref(), DecodeCause::UnknownField { field, .. } if field == "extra"))
     );
 
     let fault = line_fault(br#"{"sum":false,"commit":false}"#);

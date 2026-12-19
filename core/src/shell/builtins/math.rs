@@ -6,10 +6,10 @@
 use crate::data::Finite;
 use crate::error::Error;
 use crate::fact::{
-    ArithmeticFailure, EvalFailure, Expected, InvalidCause, InvalidFailure, Number, Reason,
-    ShapeFailure, ValueShape,
+    ArithmeticFailure, DecodeCause, EvalFailure, Expected, InvalidCause, InvalidFailure, Number,
+    Reason, ValueShape,
 };
-use crate::shell::runtime::{Settled, Value, View, invalid};
+use crate::shell::runtime::{Settled, Value, View};
 
 /// The largest `places` for which `10^places` is still finite in `f64`.
 const MAX_PLACES: i64 = 308;
@@ -28,7 +28,7 @@ fn to_int(name: &str, args: &[Value], op: fn(f64) -> f64) -> Settled<Value> {
     Finite::new(op(x.get()))
         .and_then(Finite::to_i64)
         .map(Value::int)
-        .ok_or_else(|| invalid(name, InvalidCause::IntegerRange(x)).into())
+        .ok_or_else(|| Error::invalid(name, InvalidCause::IntegerRange(x)).into())
 }
 
 pub(super) fn builtin_round(args: &[Value]) -> Settled<Value> {
@@ -39,7 +39,7 @@ pub(super) fn builtin_round(args: &[Value]) -> Settled<Value> {
         )))
     };
     let View::Int(places) = args[1].view() else {
-        return Err(invalid_places(InvalidCause::Shape(ShapeFailure {
+        return Err(invalid_places(InvalidCause::Decode(DecodeCause::Shape {
             expected: Expected::Shape(ValueShape::Int),
             found: args[1].found(),
         }))

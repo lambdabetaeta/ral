@@ -1,13 +1,13 @@
 # The freeze boundary
 
-**A grant is resolved once, where it is decoded: allowances to the positions their walks reached, exclusions to the objects their walks held; at enforcement only the access is walked.** Decoding is a parse then a freeze: the parser reads an authored *grant value* as the *axes* it writes, judging shapes and walking nothing, and the freeze resolves axes into a `GrantLayer`, so nothing unresolved reaches the stack.
+**A grant is resolved once, where it is decoded: allowances to the positions their walks reached, exclusions to the objects their walks held; at enforcement only the access is walked.** Decoding is a read then a freeze: `Grant::decode` reads an authored *grant value* as the written `Grant`, judging shapes and walking nothing, and the freeze resolves it into a `Grant<Resolved>`, so nothing unresolved reaches the stack.
 
 ## A grant value is not a layer
 
 - **The grant value** is the authored record: per-axis policies over spellings (`` `cwd src ``, `` `name git ``, `` `dir `system ``). It means nothing until a host resolves it, so it is what an author writes and what crosses between hosts ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
-- **The axes** are the grant value's typed syntax. A host freezes the axes it writes for itself; a value that crosses is parsed into axes where it lands. One freeze resolves both, so every refusal below holds for every author.
-- **The frozen layer** is what is in force: the same axes with every path a `{written, real}` pair. `written` is kept for display; `real` is a position for an allowance and the held objects for an exclusion ([[invariants/grants-judge-objects|grants-judge-objects]]).
-- A layer keeps no authored copy to disagree with; it prints back as the value that decodes to it ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
+- **The written grant** (`Grant`) is the grant value's typed form. A host writes one for itself; a value that crosses is decoded into one where it lands. One freeze resolves both, so every refusal below holds for every author.
+- **The resolved grant** (`Grant<Resolved>`) is what is in force: the same record with every path a `{written, real}` pair. `written` is kept for display; `real` is a position for an allowance and the held objects for an exclusion ([[invariants/grants-judge-objects|grants-judge-objects]]).
+- A resolved grant prints back as the written grant that resolves to it ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
 - Layers compose by stacking, met at each access ([[design/authority-tables|authority-tables]]); only the ceiling joins a base with a fragment, once.
 
 ## One grant type, frozen at decode

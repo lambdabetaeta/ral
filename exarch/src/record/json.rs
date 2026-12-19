@@ -16,14 +16,13 @@ use crate::provider::{CancelSite, CutShort, Limit, Refusal, Usage};
 use genai::chat::{
     Binary, ChatRole, ContentPart, CustomPart, MessageOptions, ToolCall, ToolResponse,
 };
-use ral_core::carrier::json::RawSevered;
 use ral_core::data::json::{
     JsonDecode, JsonEncode, JsonFormat, JsonRef, RawDatum, RawFOValue, decode_structural,
     on_json_stack, serialize_structural,
 };
 use ral_core::fact::{
     Count, CountRule, DecodeCause, DecodeFailure, Done, JsonEncodeCause, JsonEncodeFailure,
-    JsonShape, Reason, UnknownField, UnknownTag, WriteOutcome,
+    JsonShape, WriteOutcome,
 };
 use ral_core::protocol::SealedGrants;
 use serde::Serialize;
@@ -60,10 +59,10 @@ pub(super) fn duplicate(field: &str) -> DecodeFailure {
 }
 
 fn unknown_tag(tag: &str, offered: &[&str]) -> DecodeFailure {
-    DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
+    DecodeFailure::new(DecodeCause::UnknownTag {
         tag: tag.into(),
         offered: offered.iter().map(|s| (*s).into()).collect(),
-    }))
+    })
 }
 
 enum Fields<'d, 'a> {
@@ -120,9 +119,9 @@ macro_rules! read_fields {
                         if $name.is_some() { return Err(duplicate(key)); }
                         $name = Some(<$ty>::read(value).map_err(|e| e.field(key))?);
                     },)*
-                    _ if $strict => return Err(DecodeFailure::new(DecodeCause::UnknownField(UnknownField {
+                    _ if $strict => return Err(DecodeFailure::new(DecodeCause::UnknownField {
                         field: key.into(), offered: names.iter().map(|s| (*s).into()).collect(),
-                    }))),
+                    })),
                     _ => {},
                 }
             },
@@ -323,22 +322,6 @@ impl Mirror for RawFOValue {
         self.validate().expect("data checked before hydration")
     }
     fn from_value(v: &FOValue) -> Result<Self, JsonEncodeFailure> {
-        Ok(Self::from_value(v))
-    }
-}
-
-impl Mirror for RawSevered {
-    type Value = Severed;
-    fn read(v: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
-        decode_structural(v)
-    }
-    fn check(&self) -> Result<(), DecodeFailure> {
-        self.validate().map(drop)
-    }
-    fn hydrate(&self) -> Severed {
-        self.validate().expect("severance checked before hydration")
-    }
-    fn from_value(v: &Severed) -> Result<Self, JsonEncodeFailure> {
         Ok(Self::from_value(v))
     }
 }

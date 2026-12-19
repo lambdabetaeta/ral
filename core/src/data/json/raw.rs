@@ -12,7 +12,7 @@ use crate::data::token::assemble;
 use crate::data::{FOValue, Finite, Token, byte_encoding};
 use crate::fact::{
     Count, CountRule, DataStep, DecodeCause, DecodeFailure, JsonEncodeFailure, JsonNumberTarget,
-    JsonShape, UnknownField, UnknownTag,
+    JsonShape,
 };
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -114,7 +114,7 @@ impl JsonEncode for FOValue {
 }
 
 /// The value a transport node spells.
-fn walk(root: JsonRef<'_, '_>) -> Result<FOValue, DecodeFailure> {
+pub(super) fn walk(root: JsonRef<'_, '_>) -> Result<FOValue, DecodeFailure> {
     assemble(Walk {
         root,
         next: Some(root),
@@ -252,10 +252,10 @@ impl<'d, 'a> Walk<'d, 'a> {
         if !KINDS.contains(&kind) {
             return Err(self.fail(
                 [],
-                DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
+                DecodeFailure::new(DecodeCause::UnknownTag {
                     tag: kind.into(),
                     offered: KINDS.map(String::from).to_vec(),
-                })),
+                }),
             ));
         }
         let Some(body) = body else {
@@ -346,12 +346,10 @@ impl<'d, 'a> Walk<'d, 'a> {
         let mut fields = [None; N];
         for (name, value) in members {
             let Some(slot) = names.iter().position(|known| *known == name) else {
-                return Err(fail(DecodeFailure::new(DecodeCause::UnknownField(
-                    UnknownField {
-                        field: name.into(),
-                        offered: names.map(String::from).to_vec(),
-                    },
-                ))));
+                return Err(fail(DecodeFailure::new(DecodeCause::UnknownField {
+                    field: name.into(),
+                    offered: names.map(String::from).to_vec(),
+                })));
             };
             if fields[slot].replace(value).is_some() {
                 return Err(fail(DecodeFailure::new(DecodeCause::DuplicateField(

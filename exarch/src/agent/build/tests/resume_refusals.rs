@@ -68,12 +68,12 @@ fn a_wire_engine_is_refused_and_the_open_session_is_left_as_it_was() {
     let refused = resume(
         &dir,
         |cfg| cfg,
-        LaunchEngine::Wire(WireLaunch {
+        LaunchEngine::Wire(Box::new(WireLaunch {
             first: factory.engine().unwrap(),
             factory: factory.clone(),
             spec,
             recipe,
-        }),
+        })),
     );
     assert!(refused.is_err());
     assert_eq!(factory.dialled(), 1, "refused before dialling");

@@ -1,7 +1,9 @@
-//! Length-prefixed JSON frames for the engine wire in [`crate::protocol::channel`].
+//! Length-prefixed frames for the engine wire in [`crate::protocol::channel`]:
+//! each body a [`Datum`] in the transport spelling.
 
-use crate::data::json::{self, JsonDecode, JsonEncode};
-use crate::fact::{FrameEncodeFailure, FrameFailure, FramePart};
+use crate::data::datum::Datum;
+use crate::data::json;
+use crate::fact::{FrameFailure, FramePart, FrameTooLarge};
 use crate::own::OwnDir;
 use crate::path::{Visibility, XdgKind, shown};
 use std::fmt;
@@ -11,10 +13,13 @@ use std::path::PathBuf;
 /// Checked before the body is allocated, so no peer names a huge buffer.
 const MAX_FRAME_LEN: u32 = 256 * 1024 * 1024;
 
-fn fuse(len: usize) -> Result<u32, (crate::fact::Count, crate::fact::Count)> {
+fn fuse(len: usize) -> Result<u32, FrameTooLarge> {
     match u32::try_from(len) {
         Ok(len) if len <= MAX_FRAME_LEN => Ok(len),
-        _ => Err((len.into(), u64::from(MAX_FRAME_LEN).into())),
+        _ => Err(FrameTooLarge {
+            actual: len.into(),
+            limit: u64::from(MAX_FRAME_LEN).into(),
+        }),
     }
 }
 
@@ -23,10 +28,9 @@ pub(crate) struct Encoded {
     body: Vec<u8>,
 }
 
-pub(crate) fn encode<T: JsonEncode + ?Sized>(value: &T) -> Result<Encoded, FrameEncodeFailure> {
-    let body = json::to_vec(value).map_err(FrameEncodeFailure::Json)?;
-    let len = fuse(body.len())
-        .map_err(|(actual, limit)| FrameEncodeFailure::TooLarge { actual, limit })?;
+pub(crate) fn encode<T: Datum>(value: T) -> Result<Encoded, FrameTooLarge> {
+    let body = json::to_datum_vec(value);
+    let len = fuse(body.len())?;
     Ok(Encoded { len, body })
 }
 
@@ -69,7 +73,7 @@ impl fmt::Display for FrameReadError {
 }
 impl std::error::Error for FrameReadError {}
 
-pub(crate) fn read_frame<R: Read + ?Sized, T: JsonDecode>(
+pub(crate) fn read_frame<R: Read + ?Sized, T: Datum>(
     reader: &mut R,
 ) -> Result<Option<T>, FrameReadError> {
     read_body(reader)?
@@ -108,9 +112,7 @@ fn read_body<R: Read + ?Sized>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameR
         4 => {}
         got => return Err(partial(FramePart::Length, got, 4)),
     }
-    let len = fuse(u32::from_le_bytes(prefix) as usize).map_err(|(actual, limit)| {
-        FrameReadError::from(FrameFailure::TooLarge { actual, limit })
-    })?;
+    let len = fuse(u32::from_le_bytes(prefix) as usize).map_err(FrameFailure::TooLarge)?;
     let mut body = vec![0; len as usize];
     let got = read_part(reader, &mut body)?;
     if got != body.len() {
@@ -119,8 +121,8 @@ fn read_body<R: Read + ?Sized>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameR
     Ok(Some(body))
 }
 
-fn decode_body<T: JsonDecode>(body: &[u8]) -> Result<T, FrameReadError> {
-    json::from_slice(body).map_err(|cause| FrameReadError {
+fn decode_body<T: Datum>(body: &[u8]) -> Result<T, FrameReadError> {
+    json::from_datum_slice(body).map_err(|cause| FrameReadError {
         cause: FrameFailure::Json(cause),
         dump: Some(match dump_frame(body) {
             Ok(path) => FrameDump::Written(path),
@@ -143,7 +145,8 @@ fn dump_frame(body: &[u8]) -> io::Result<PathBuf> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::data::json::Structural;
+    use crate::data::FOValue;
+    use crate::test_helper::deep::{DEPTH, deep_list, deep_map, on_a_small_stack};
 
     #[cfg(unix)]
     use crate::host::test_support::with_var;
@@ -166,41 +169,45 @@ mod tests {
     #[test]
     fn read_frame_retries_a_signal_interrupted_length_read() {
         let mut framed = Vec::new();
-        put(&mut framed, &encode(&Structural("hello")).unwrap()).unwrap();
+        put(&mut framed, &encode("hello".to_owned()).unwrap()).unwrap();
         let mut reader = InterruptOnce {
             bytes: std::io::Cursor::new(framed),
             interrupted: false,
         };
-        let value: Option<Structural<String>> = read_frame(&mut reader).unwrap();
-        assert_eq!(value.map(|value| value.0), Some("hello".into()));
+        let value: Option<String> = read_frame(&mut reader).unwrap();
+        assert_eq!(value.as_deref(), Some("hello"));
     }
 
     #[test]
     fn read_frame_retries_a_signal_interrupted_body_read() {
-        let frame = encode(&Structural("hello")).unwrap();
+        let frame = encode("hello".to_owned()).unwrap();
         let mut reader = io::Cursor::new(frame.len.to_le_bytes()).chain(InterruptOnce {
             bytes: io::Cursor::new(frame.body),
             interrupted: false,
         });
-        let value: Option<Structural<String>> = read_frame(&mut reader).unwrap();
-        assert_eq!(value.map(|value| value.0), Some("hello".into()));
+        let value: Option<String> = read_frame(&mut reader).unwrap();
+        assert_eq!(value.as_deref(), Some("hello"));
     }
 
     #[cfg(unix)]
     #[test]
-    fn frame_encoding_preserves_typed_path_refusals_without_writing() {
+    fn a_non_unicode_host_path_crosses_a_frame_losslessly() {
+        use crate::path::EnginePath;
         use std::os::unix::ffi::OsStringExt;
-        let path = crate::path::EnginePath::Host(
-            std::ffi::OsString::from_vec(b"/bad\xff".to_vec()).into(),
-        );
-        assert!(matches!(encode(&path), Err(FrameEncodeFailure::Json(_))));
+        let cwd = EnginePath::Host(std::ffi::OsString::from_vec(b"/bad\xff".to_vec()).into());
+        let attach = crate::protocol::Attach::new("test", cwd, EnginePath::Host("/".into()));
+        let mut framed = Vec::new();
+        put(&mut framed, &encode(attach.clone()).unwrap()).unwrap();
+        let back: Option<crate::protocol::Attach> =
+            read_frame(&mut io::Cursor::new(framed)).unwrap();
+        assert_eq!(back, Some(attach));
     }
 
     #[test]
     fn an_oversized_length_is_refused_before_the_body_is_allocated() {
         let mut reader = std::io::Cursor::new(vec![0xFF; 4]);
-        let err = read_frame::<_, Structural<String>>(&mut reader).unwrap_err();
-        assert!(matches!(err.cause, FrameFailure::TooLarge { .. }));
+        let err = read_frame::<_, String>(&mut reader).unwrap_err();
+        assert!(matches!(err.cause, FrameFailure::TooLarge(_)));
     }
 
     /// Both ends judge a body by the one fuse, so an oversized frame fails
@@ -208,7 +215,7 @@ mod tests {
     #[test]
     fn the_fuse_is_the_same_at_both_ends() {
         assert_eq!(fuse(MAX_FRAME_LEN as usize).unwrap(), MAX_FRAME_LEN);
-        let (actual, limit) = fuse(MAX_FRAME_LEN as usize + 1).unwrap_err();
+        let FrameTooLarge { actual, limit } = fuse(MAX_FRAME_LEN as usize + 1).unwrap_err();
         assert_eq!(actual.to_u64(), u64::from(MAX_FRAME_LEN) + 1);
         assert_eq!(limit.to_u64(), u64::from(MAX_FRAME_LEN));
     }
@@ -216,11 +223,11 @@ mod tests {
     #[test]
     fn a_truncated_length_is_not_a_clean_hangup() {
         let mut empty = std::io::Cursor::new(Vec::new());
-        let value: Option<Structural<String>> = read_frame(&mut empty).unwrap();
+        let value: Option<String> = read_frame(&mut empty).unwrap();
         assert_eq!(value, None, "EOF at a frame boundary is an orderly close");
 
         let mut partial = std::io::Cursor::new(vec![0x02, 0x00]);
-        let err = read_frame::<_, Structural<String>>(&mut partial).unwrap_err();
+        let err = read_frame::<_, String>(&mut partial).unwrap_err();
         assert_eq!(
             err.cause,
             FrameFailure::Partial {
@@ -235,7 +242,7 @@ mod tests {
     fn partial_body_retains_the_number_of_received_bytes() {
         let mut bytes = 8_u32.to_le_bytes().to_vec();
         bytes.extend_from_slice(b"abc");
-        let error = read_frame::<_, Structural<String>>(&mut io::Cursor::new(bytes)).unwrap_err();
+        let error = read_frame::<_, String>(&mut io::Cursor::new(bytes)).unwrap_err();
         assert_eq!(
             error.cause,
             FrameFailure::Partial {
@@ -249,40 +256,32 @@ mod tests {
 
     #[test]
     fn a_deep_nest_round_trips_on_a_default_stack() {
-        const DEPTH: usize = 5000;
-        let nest = format!("{}{}", "[".repeat(DEPTH), "]".repeat(DEPTH));
-        let mut framed = fuse(nest.len()).unwrap().to_le_bytes().to_vec();
-        framed.extend_from_slice(nest.as_bytes());
-
-        let deep: Structural<serde_json::Value> =
-            read_frame(&mut std::io::Cursor::new(framed.clone()))
-                .unwrap()
-                .expect("a whole frame decodes");
-        let mut again = Vec::new();
-        put(&mut again, &encode(&deep).unwrap()).unwrap();
-        assert_eq!(again, framed);
+        let deep = deep_list(DEPTH);
+        let mut framed = Vec::new();
+        put(&mut framed, &encode(deep.clone()).unwrap()).unwrap();
+        let back: Option<FOValue> = read_frame(&mut io::Cursor::new(framed)).unwrap();
+        assert!(back == Some(deep), "a deep nest must cross intact");
     }
 
     #[test]
     fn a_deep_result_crosses_in_a_report_frame() {
         use crate::protocol::{DispatchId, Ending, Event, Frame, Ran, Report};
-        use crate::test_helper::deep::{DEPTH, deep_list, deep_map, on_a_small_stack};
 
         on_a_small_stack(|| {
             for value in [deep_list(DEPTH), deep_map(DEPTH)] {
-                let frame = Frame::Event(
-                    DispatchId(1),
-                    Event::Report(Report::Ran(Ran {
+                let frame = Frame::Event {
+                    id: DispatchId(1),
+                    event: Event::Report(Report::Ran(Ran {
                         ending: Ending::Ok(value),
                         rendered: String::new(),
                         single_command: false,
                         captured: None,
                         trail: Vec::new(),
                     })),
-                );
+                };
                 let mut framed = Vec::new();
-                put(&mut framed, &encode(&frame).unwrap()).unwrap();
-                let decoded: Option<Frame> = read_frame(&mut std::io::Cursor::new(framed)).unwrap();
+                put(&mut framed, &encode(frame.clone()).unwrap()).unwrap();
+                let decoded: Option<Frame> = read_frame(&mut io::Cursor::new(framed)).unwrap();
                 assert!(decoded == Some(frame), "a deep result must cross intact");
             }
         });
@@ -297,9 +296,9 @@ mod tests {
         let base = crate::path::utf8(state.path()).unwrap();
         let err = with_var("XDG_STATE_HOME", Some(base), || {
             let mut framed = Vec::new();
-            put(&mut framed, &encode(&Structural("not a number")).unwrap()).unwrap();
+            put(&mut framed, &encode("not a number".to_owned()).unwrap()).unwrap();
             let mut reader = std::io::Cursor::new(framed);
-            read_frame::<_, Structural<u32>>(&mut reader).unwrap_err()
+            read_frame::<_, u32>(&mut reader).unwrap_err()
         });
 
         assert!(matches!(err.cause, FrameFailure::Json(_)));

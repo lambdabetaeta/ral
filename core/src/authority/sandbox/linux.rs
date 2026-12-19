@@ -140,8 +140,8 @@ impl Envelope<'static> {
 /// `shown` is the plan the Landlock ruleset was built against, binds and
 /// masks alike.
 ///
-/// The second element reserves stream slots for the launch's early capture
-/// hook.  Refused under a bwrap that builds no envelope or cannot mount by
+/// The streams and diagnostics file are for the launch's early capture hook.
+/// Refused under a bwrap that builds no envelope or cannot mount by
 /// descriptor.
 pub(crate) fn bwrap_command(
     env: &Envelope<'_>,
@@ -154,7 +154,8 @@ pub(crate) fn bwrap_command(
 ) -> Result<
     (
         Command,
-        crate::process::launch::EnvelopeStdio,
+        crate::process::launch::EnvelopeStreams,
+        std::fs::File,
         crate::process::launch::setup::Evidence,
     ),
     Error,
@@ -167,10 +168,10 @@ pub(crate) fn bwrap_command(
             },
         )));
     }
-    let (stdio, streams) = handoff
+    let (streams, diagnostics, stream_slots) = handoff
         .streams()
         .map_err(|e| refused(LaunchFailure::Parcel(e)))?;
-    slots.streams = Some(streams);
+    slots.streams = Some(stream_slots);
     let binds = Binds::open(env, shown, &mut handoff).map_err(refused)?;
     let mut lend_parcel = |name: &str, bytes: &[u8], role: ParcelRole| {
         let parcel = parcel(name, bytes, &role)?;
@@ -216,7 +217,7 @@ pub(crate) fn bwrap_command(
         )
     })?;
     handoff.install(&mut c, &mut evidence);
-    Ok((c, stdio, evidence))
+    Ok((c, streams, diagnostics, evidence))
 }
 
 /// The bwrap options that confine a payload under `policy`: `binds` by
@@ -350,8 +351,7 @@ pub(crate) fn bwrap_argv(
 pub(crate) fn seccomp_programs() -> Result<Vec<Vec<u8>>, FilterFailure> {
     #[cfg(seccomp)]
     {
-        seccomp::Filter::envelope_programs()
-            .map(|programs| programs.iter().map(serialise).collect())
+        seccomp::envelope_programs().map(|programs| programs.iter().map(serialise).collect())
     }
     #[cfg(not(seccomp))]
     {

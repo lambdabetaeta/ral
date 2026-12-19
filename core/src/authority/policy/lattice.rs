@@ -1,19 +1,19 @@
 //! The capability lattice: one layer of typed authority, and the folds over it.
 //!
-//! A [`GrantLayer`] bundles the per-effect policies, each already resolved:
+//! A [`Grant<Resolved>`] bundles the per-effect policies, each already resolved:
 //! its spellings were walked where it was decoded, so what it holds are
 //! positions and the objects its exclusions name, and nothing judges a
 //! spelling again.  Composition downward is the [`GrantStack`]: a `grant { ... }`
 //! or a loaded profile pushes one more layer, and every judgment folds the
 //! layers afresh, `exec::rules`, `fs::region`, [`GrantStack::permits`], rather
-//! than flattening them into one layer first.  [`GrantLayer::extend`] is the
+//! than flattening them into one layer first.  [`Grant::<Resolved>::extend`] is the
 //! one place a layer still composes eagerly: `--extend` joins a [`Fragment`]
 //! onto a base ceiling at load time, before any attenuation runs.
 //!
 //! A grant is authored as a record, its *grant value*, and resolved by one
 //! front-end, `shell::grant::decode`, on the host that enforces it; a layer
 //! keeps the resolution, never the record, and shows itself as the record
-//! that resolves to it ([`GrantLayer::value`]).
+//! that resolves to it ([`Grant::<Resolved>::value`]).
 //!
 //! Every policy denotes a function from requests to Belnap's four values,
 //! [`Evidence`].  Restriction is truth meet ([`Meet`]), extension information
@@ -27,9 +27,12 @@
 
 use super::exec::{ExecRules, rules};
 use super::fs::FsLayer;
-use crate::authority::grant::value::{Axes, GrantValue, LayerValue};
+use crate::authority::grant::value::{Grant, LayerValue, Resolved};
+use crate::data::FOValue;
+use crate::data::datum::Datum;
+use crate::fact::DecodeFailure;
 use crate::path::{FrozenPath, RealPath, Subject, Trace};
-use serde::{Deserialize, Serialize};
+use crate::{label, record, variant};
 use std::collections::BTreeSet;
 use std::ops::Range;
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -109,14 +112,14 @@ pub(crate) trait Axis: Join + Sized {
 }
 
 /// An extension fragment: an omitted axis states nothing (`⊥`), where an
-/// omitted axis of a [`GrantLayer`] restricts nothing (`t`).  Only
-/// [`GrantLayer::extend`] consumes one.
+/// omitted axis of a [`Grant<Resolved>`] restricts nothing (`t`).  Only
+/// [`Grant::<Resolved>::extend`] consumes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Fragment(GrantLayer);
+pub struct Fragment(Grant<Resolved>);
 
 impl Fragment {
     /// `layer` read as an extension: an axis it omits now states nothing.
-    pub(crate) fn of(layer: GrantLayer) -> Self {
+    pub(crate) fn of(layer: Grant<Resolved>) -> Self {
         Self(layer)
     }
 }
@@ -132,20 +135,8 @@ fn extend<T: Axis>(base: Option<T>, fragment: Option<T>) -> Option<T> {
 
 /// The `_ed-*` builtins a layer lets through.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Serialize,
-    Deserialize,
-    VariantArray,
-    EnumString,
-    IntoStaticStr,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, VariantArray, EnumString, IntoStaticStr,
 )]
-#[serde(rename_all = "kebab-case")]
 #[strum(serialize_all = "kebab-case")]
 pub enum EditorVerb {
     Read,
@@ -156,20 +147,8 @@ pub enum EditorVerb {
 /// The shell verbs a layer lets through: `cd`, and birthing a process this
 /// session stops owning.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Serialize,
-    Deserialize,
-    VariantArray,
-    EnumString,
-    IntoStaticStr,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, VariantArray, EnumString, IntoStaticStr,
 )]
-#[serde(rename_all = "kebab-case")]
 #[strum(serialize_all = "kebab-case")]
 pub enum ShellVerb {
     Chdir,
@@ -177,42 +156,20 @@ pub enum ShellVerb {
 }
 
 /// Networking a layer withholds; the veto is sticky.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    VariantArray,
-    EnumString,
-    IntoStaticStr,
-)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray, EnumString, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum Net {
     Offline,
 }
+label!(Net);
 
 /// The GPU a layer withholds; the veto is sticky.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    VariantArray,
-    EnumString,
-    IntoStaticStr,
-)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray, EnumString, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum Gpu {
     Withheld,
 }
+label!(Gpu);
 
 /// A verb a layer may withhold, gating a builtin rather than an access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,7 +180,7 @@ pub enum Flag {
 
 impl Flag {
     /// Whether a layer lists the verb; `None` abstains.
-    fn vote(self, layer: &GrantLayer) -> Option<bool> {
+    fn vote(self, layer: &Grant<Resolved>) -> Option<bool> {
         match self {
             Self::Editor(v) => layer.editor.as_ref().map(|s| s.contains(&v)),
             Self::Shell(v) => layer.shell.as_ref().map(|s| s.contains(&v)),
@@ -251,6 +208,10 @@ pub enum Extent {
         passed: Vec<RealPath>,
     },
 }
+variant!(Extent {
+    Everywhere: "everywhere",
+    Under { position: "position", passed: "passed" }: "under",
+});
 
 impl Extent {
     /// Whether this extent contains `subject`: everywhere contains every
@@ -290,6 +251,10 @@ pub struct GrantPath<R> {
     pub written: FrozenPath,
     pub real: R,
 }
+record!(<R: Datum> GrantPath<R> {
+    written: "written",
+    real: "real",
+});
 
 impl GrantPath<Extent> {
     /// What holds everywhere, as the root spelling says it.
@@ -321,23 +286,7 @@ impl GrantPath<Trace> {
     }
 }
 
-/// A layer in force: its rules, resolved, and the axes that name no path.
-///
-/// One representation: there is no authored copy beside it, and whatever shows
-/// a layer reads `written` off its rules ([`value`](Self::value)).  `None` on
-/// an axis is no opinion.  Crosses a wire as its traces, unheld, for
-/// [`GrantLayer::rehold`] to take hold of again on the receiving host.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GrantLayer {
-    pub(crate) exec: Option<ExecRules>,
-    pub(crate) fs: Option<FsLayer>,
-    pub(crate) net: Option<Net>,
-    pub(crate) gpu: Option<Gpu>,
-    pub(crate) editor: Option<BTreeSet<EditorVerb>>,
-    pub(crate) shell: Option<BTreeSet<ShellVerb>>,
-}
-
-impl GrantLayer {
+impl Grant<Resolved> {
     /// Ambient authority, the lattice top: all axes `None`, no attenuation.
     pub fn root() -> Self {
         Self::default()
@@ -385,7 +334,7 @@ impl GrantLayer {
     /// exec runs something, which stays readable under a nested fs
     /// restriction even where the layer denotes `t`.
     pub fn is_shown(&self) -> bool {
-        let runs = (self.exec.as_ref()).is_some_and(|exec| exec.allows().next().is_some());
+        let runs = (self.exec.as_ref()).is_some_and(|exec| exec.0.allows().next().is_some());
         self.is_restrictive() || runs
     }
 
@@ -411,21 +360,15 @@ impl GrantLayer {
         }
     }
 
-    /// The axes of the grant this layer is the decode of, each rule as
-    /// written and resolved: an anchored place as the absolute spelling it
-    /// froze to.  Exec is left out where it runs every program, which no
-    /// grant spells.
-    pub fn axes(&self) -> Axes {
-        Axes {
-            exec: (self.exec.as_ref())
-                .filter(|exec| !exec.runs_every())
-                .map(ExecRules::written),
-            fs: self.fs.as_ref().map(FsLayer::written),
-            net: self.net,
-            gpu: self.gpu,
-            editor: self.editor.clone(),
-            shell: self.shell.clone(),
+    /// The grant this layer is the freeze of, each rule as written and
+    /// resolved: an anchored place as the absolute spelling it froze to.
+    /// Exec is left out where it runs every program, which no grant spells.
+    pub fn thaw(&self) -> Grant {
+        let mut grant = self.map(ExecRules::written, FsLayer::written);
+        if self.exec.as_ref().is_some_and(ExecRules::runs_every) {
+            grant.exec = None;
         }
+        grant
     }
 
     /// This layer as data, decode's inverse on the host that decoded it.
@@ -434,13 +377,12 @@ impl GrantLayer {
     /// is kept.
     pub fn value(&self) -> LayerValue {
         let every = (self.exec.as_ref()).filter(|exec| exec.runs_every());
-        let fragment = every.map(|exec| Axes {
-            exec: Some(exec.written()),
-            ..Axes::default()
-        });
         LayerValue {
-            grant: GrantValue::from(self.axes()).into(),
-            fragment: fragment.map(|axes| GrantValue::from(axes).into()),
+            grant: self.thaw(),
+            fragment: every.map(|exec| Grant {
+                exec: Some(exec.written()),
+                ..Grant::default()
+            }),
         }
     }
 }
@@ -453,7 +395,7 @@ impl GrantLayer {
 /// `exec` scan and the resulting regions are met.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GrantStack {
-    layers: Vec<GrantLayer>,
+    layers: Vec<Grant<Resolved>>,
     /// Strictly increasing internal chain boundaries (`0 < cut < layers.len()`).
     cuts: Vec<usize>,
 }
@@ -462,10 +404,10 @@ impl GrantStack {
     /// Where every shell starts; `grant { ... }` blocks and the session-wide
     /// `--capabilities` ceiling push attenuating layers on top.
     pub fn root() -> Self {
-        Self::of_chain(vec![GrantLayer::root()])
+        Self::of_chain(vec![Grant::<Resolved>::root()])
     }
 
-    pub(crate) fn of_chain(layers: Vec<GrantLayer>) -> Self {
+    pub(crate) fn of_chain(layers: Vec<Grant<Resolved>>) -> Self {
         Self {
             layers,
             cuts: Vec::new(),
@@ -475,13 +417,13 @@ impl GrantStack {
     /// True iff some layer restricts (denotes other than `t`): what
     /// `Shell::has_active_capabilities` reports.
     pub fn is_restrictive(&self) -> bool {
-        self.layers.iter().any(GrantLayer::is_restrictive)
+        self.layers.iter().any(Grant::<Resolved>::is_restrictive)
     }
 
     /// Whether every layer is the ambient root: a stack that holds no position
     /// and no identity, so means the same on every host.
     pub fn is_root(&self) -> bool {
-        self.layers.iter().all(|l| *l == GrantLayer::root())
+        self.layers.iter().all(|l| *l == Grant::<Resolved>::root())
     }
 
     /// Whether no layer restricts exec: the one question of exec denoting `t`.
@@ -495,7 +437,7 @@ impl GrantStack {
     }
 
     /// Push `layer` onto the last chain.
-    pub fn push(&mut self, layer: GrantLayer) {
+    pub fn push(&mut self, layer: Grant<Resolved>) {
         self.layers.push(layer);
     }
 
@@ -519,7 +461,7 @@ impl GrantStack {
         self.layers.is_empty()
     }
 
-    pub fn layers(&self) -> impl Iterator<Item = &GrantLayer> {
+    pub fn layers(&self) -> impl Iterator<Item = &Grant<Resolved>> {
         self.layers.iter()
     }
 
@@ -534,12 +476,12 @@ impl GrantStack {
     }
 
     /// Each independent lexical chain of layers, oldest first.
-    pub(crate) fn chains(&self) -> impl Iterator<Item = &[GrantLayer]> {
+    pub(crate) fn chains(&self) -> impl Iterator<Item = &[Grant<Resolved>]> {
         self.spans().map(move |span| &self.layers[span])
     }
 
     /// The layers from `offset` on, chain by chain, less the ambient
-    /// [`GrantLayer::root`].
+    /// [`Grant::<Resolved>::root`].
     #[must_use]
     pub(crate) fn slice_from(&self, offset: usize) -> Self {
         self.spans()
@@ -547,16 +489,16 @@ impl GrantStack {
             .filter_map(|span| {
                 let (below, above) =
                     self.layers[span.clone()].split_at(offset.saturating_sub(span.start));
-                let above: Vec<GrantLayer> = above
+                let above: Vec<Grant<Resolved>> = above
                     .iter()
-                    .filter(|l| **l != GrantLayer::root())
+                    .filter(|l| **l != Grant::<Resolved>::root())
                     .cloned()
                     .collect();
                 // `fs::region` paired `above` with the exec met `below`; seeding
                 // it makes a replacement read exactly what its original did.
-                let seed = rules(below).map(|exec| GrantLayer {
+                let seed = rules(below).map(|exec| Grant::<Resolved> {
                     exec: Some(exec),
-                    ..GrantLayer::root()
+                    ..Grant::<Resolved>::root()
                 });
                 (!above.is_empty()).then(|| Self::of_chain(seed.into_iter().chain(above).collect()))
             })
@@ -568,7 +510,7 @@ impl GrantStack {
     /// parent's decode and a recipe's boot call it.  Never fails: an object not
     /// found at its position stays unheld.
     pub fn rehold(&mut self) {
-        self.layers.iter_mut().for_each(GrantLayer::rehold);
+        self.layers.iter_mut().for_each(Grant::<Resolved>::rehold);
     }
 
     /// The identity of every object the fs exclusions hold, `None` where one
@@ -576,7 +518,7 @@ impl GrantStack {
     #[cfg(all(test, unix))]
     pub(crate) fn held_ids(&self) -> Vec<Option<crate::path::ObjectId>> {
         self.fs()
-            .flat_map(|fs| fs.wire().denies)
+            .flat_map(FsLayer::denies)
             .flat_map(|deny| deny.real.held_ids())
             .collect()
     }
@@ -609,6 +551,22 @@ impl GrantStack {
     }
 }
 
+/// The independent chains, oldest first.
+impl Datum for GrantStack {
+    fn encode(self) -> FOValue {
+        let chains: Vec<Vec<Grant<Resolved>>> = self.chains().map(<[_]>::to_vec).collect();
+        chains.encode()
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let chains: Vec<Vec<Grant<Resolved>>> = Datum::decode(v)?;
+        Ok(chains
+            .into_iter()
+            .map(Self::of_chain)
+            .fold(Self::default(), Meet::meet))
+    }
+}
+
 impl Meet for GrantStack {
     fn meet(mut self, other: Self) -> Self {
         if other.layers.is_empty() {
@@ -626,8 +584,8 @@ impl Meet for GrantStack {
 }
 
 impl IntoIterator for GrantStack {
-    type Item = GrantLayer;
-    type IntoIter = std::vec::IntoIter<GrantLayer>;
+    type Item = Grant<Resolved>;
+    type IntoIter = std::vec::IntoIter<Grant<Resolved>>;
     fn into_iter(self) -> Self::IntoIter {
         self.layers.into_iter()
     }

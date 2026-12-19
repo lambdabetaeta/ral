@@ -72,12 +72,10 @@ pub(crate) use canon::twins;
 pub use forms::{CwdPath, FrozenPath, LexicalPath, NotACwd};
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use handle::Installing;
-#[cfg(test)]
-pub(crate) use handle::directory_refusal_for_test;
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use handle::steps_taken;
 pub(crate) use handle::{
-    Access, StagedWrite, Streamed, Streaming, dangling, failure_trace, io_failure, is_loop,
+    Access, Seen, StagedWrite, Streamed, Streaming, dangling, failure_trace, io_failure, is_loop,
     open_discard, sync_dir, sync_dir_chain, unsynced, walk_dir_made, walk_dir_made_synced,
 };
 pub use handle::{
@@ -104,7 +102,6 @@ pub(crate) use lex::{
 };
 #[cfg(windows)]
 pub(crate) use lex::{is_batch_image, is_volume_guid};
-pub(crate) use namespace::RawEnginePath;
 pub use namespace::{EnginePath, GuestPath};
 #[cfg(target_os = "linux")]
 pub(crate) use procfs::proc_fd_path;
@@ -127,5 +124,3 @@ pub(crate) use which::locate_in;
 pub(crate) use which::with_exec_extensions;
 pub(crate) use which::{Candidate, search};
 pub use which::{forget_located_commands, locate, path_dirs, path_entries};
-
-pub(crate) use handle::json::{RawExcluded, RawOsString};

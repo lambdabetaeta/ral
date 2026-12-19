@@ -321,13 +321,6 @@ impl Landlocked {
     }
 }
 
-/// The rights a ruleset handles and the scopes it sets.
-#[derive(Debug, PartialEq, Eq)]
-struct Plan {
-    handled: Rights,
-    scoped: Scoped,
-}
-
 /// The table the kernel must enforce: a restricted exec projection, less
 /// one whose every exclusion is a name veto beneath `Any`, which nothing
 /// walks there ([`vetoes_walk`]) and so subtracts nothing.
@@ -342,14 +335,14 @@ fn kernel_table(exec: &ExecProjection) -> Option<&KernelRules> {
     (!bare).then_some(table)
 }
 
-/// What a kernel at `landlock` can hold of `exec`; `None` where there is
-/// nothing to enter.
+/// The rights a ruleset handles and the scopes it sets, for what a kernel at
+/// `landlock` can hold of `exec`; `None` where there is nothing to enter.
 ///
 /// # Errors
 /// A failed probe, whatever the projection, which tells nothing; and an
 /// exec-restricting grant on a kernel without Landlock, which would otherwise
 /// run with no kernel exec layer.
-fn plan(exec: &ExecProjection, landlock: Landlock) -> Result<Option<Plan>, Error> {
+fn plan(exec: &ExecProjection, landlock: Landlock) -> Result<Option<(Rights, Scoped)>, Error> {
     let restricted = kernel_table(exec).is_some();
     let abi = match landlock {
         Landlock::At(abi) => abi,
@@ -376,7 +369,7 @@ fn plan(exec: &ExecProjection, landlock: Landlock) -> Result<Option<Plan>, Error
     } else {
         Scoped::NONE
     };
-    Ok((handled != Rights::NONE || scoped != Scoped::NONE).then_some(Plan { handled, scoped }))
+    Ok((handled != Rights::NONE || scoped != Scoped::NONE).then_some((handled, scoped)))
 }
 
 /// The ruleset for `exec` on a kernel at `landlock`, lent to `handoff`, and
@@ -396,7 +389,7 @@ pub(crate) fn build(
     landlock: Landlock,
     handoff: &mut Handoff,
 ) -> Result<Option<Landlocked>, Error> {
-    let Some(Plan { handled, scoped }) = plan(exec, landlock)? else {
+    let Some((handled, scoped)) = plan(exec, landlock)? else {
         return Ok(None);
     };
     let ruleset = Ruleset::create(handled, scoped)
@@ -405,8 +398,8 @@ pub(crate) fn build(
         admit_exec(&ruleset, table, fs, shown).map_err(refused)?;
     }
     if handled.contains(Rights::RESOLVE_UNIX) {
-        admit_sockets(fs, &shown.roots, &mut |admit| {
-            ruleset.admit(admit.fd, Rights::RESOLVE_UNIX)
+        admit_sockets(fs, &shown.roots, &mut |_, fd| {
+            ruleset.admit(fd, Rights::RESOLVE_UNIX)
         })
         .map_err(refused)?;
     }
@@ -430,11 +423,24 @@ fn admit_failure(name: &(impl fmt::Display + ?Sized), source: &io::Error) -> Rul
     }
 }
 
+/// Receives each admitted object's position and descriptor.
+type Sink<'a> = dyn FnMut(&RealPath, BorrowedFd<'_>) -> io::Result<()> + 'a;
+
+/// `held`, at `at`, into `sink`.
+fn admit_leaf(
+    held: &Located<Installing>,
+    at: &RealPath,
+    sink: &mut Sink<'_>,
+) -> Result<(), RulesetFailure> {
+    let fd = leaf_fd(held).map_err(|e| admit_failure(at, &e))?;
+    sink(at, fd).map_err(|e| admit_failure(at, &e))
+}
+
 /// Stated writes alone admit outside sockets; denies are masked by bwrap.
 fn admit_sockets(
     fs: &RenderedFs,
     roots: &[RealPath],
-    sink: &mut dyn FnMut(Admit<'_>) -> io::Result<()>,
+    sink: &mut Sink<'_>,
 ) -> Result<(), RulesetFailure> {
     let Some(lists) = fs.lists() else {
         return Ok(());
@@ -448,16 +454,14 @@ fn admit_sockets(
         if held.trace().kind() == Some(Kind::Dir) {
             dirs.push(path.clone());
         } else {
-            let fd = leaf_fd(&held).map_err(|e| admit_failure(path, &e))?;
-            sink(Admit { path, fd }).map_err(|e| admit_failure(path, &e))?;
+            admit_leaf(&held, path, sink)?;
         }
     }
     for path in lowered(dirs, roots) {
         let Some(held) = open_nofollow(&path).map_err(RulesetFailure::Open)? else {
             continue;
         };
-        let fd = leaf_fd(&held).map_err(|e| admit_failure(&path, &e))?;
-        sink(Admit { path: &path, fd }).map_err(|e| admit_failure(&path, &e))?;
+        admit_leaf(&held, &path, sink)?;
     }
     Ok(())
 }
@@ -470,7 +474,7 @@ fn admit_exec(
     fs: &RenderedFs,
     shown: &Shown,
 ) -> Result<(), RulesetFailure> {
-    let sink = &mut |admit: Admit<'_>| ruleset.admit(admit.fd, Rights::EXECUTE);
+    let sink = &mut |_: &RealPath, fd: BorrowedFd<'_>| ruleset.admit(fd, Rights::EXECUTE);
     admit_files(table, sink)?;
     let walks = vetoes_walk(table, fs);
     expand(table, &shown.roots, &walks, &shown.scratch(), sink)?;
@@ -478,10 +482,7 @@ fn admit_exec(
 }
 
 /// Each file `table` allows, as itself, into `sink`.
-fn admit_files(
-    table: &KernelRules,
-    sink: &mut dyn FnMut(Admit<'_>) -> io::Result<()>,
-) -> Result<(), RulesetFailure> {
+fn admit_files(table: &KernelRules, sink: &mut Sink<'_>) -> Result<(), RulesetFailure> {
     for file in table.allowed_files() {
         let Some(held) = open_nofollow(file).map_err(RulesetFailure::Open)? else {
             continue;
@@ -495,8 +496,7 @@ fn admit_files(
         {
             continue;
         }
-        let fd = leaf_fd(&held).map_err(|e| admit_failure(file, &e))?;
-        sink(Admit { path: file, fd }).map_err(|source| admit_failure(file, &source))?;
+        admit_leaf(&held, file, sink)?;
     }
     Ok(())
 }
@@ -539,14 +539,6 @@ fn lowered(dirs: impl IntoIterator<Item = RealPath>, roots: &[RealPath]) -> BTre
         .collect()
 }
 
-/// One object [`expand`] admits: a directory with its hierarchy, a file as
-/// itself.
-#[derive(Clone, Copy)]
-struct Admit<'a> {
-    path: &'a RealPath,
-    fd: BorrowedFd<'a>,
-}
-
 /// What `table` admits of this host's tree, into `sink`: each root of
 /// [`lowered`] the table permits, whole where nothing is excluded beneath it,
 /// else entry by entry, each judged by the table, each subdirectory in turn.
@@ -559,7 +551,7 @@ fn expand(
     roots: &[RealPath],
     walks: &dyn Fn(&RealPath) -> bool,
     masks: &[RealPath],
-    sink: &mut dyn FnMut(Admit<'_>) -> io::Result<()>,
+    sink: &mut Sink<'_>,
 ) -> Result<(), RulesetFailure> {
     let mut holding = BTreeSet::new();
     for deny in table.denies() {
@@ -619,7 +611,7 @@ struct Walk<'w> {
     table: &'w KernelRules,
     walks: &'w dyn Fn(&RealPath) -> bool,
     masks: &'w [RealPath],
-    sink: &'w mut dyn FnMut(Admit<'_>) -> io::Result<()>,
+    sink: &'w mut Sink<'w>,
     holding: BTreeSet<ObjectId>,
     /// The identity of each directory being listed, so a bind mount looping
     /// back onto one ends the descent there.
@@ -638,10 +630,7 @@ impl Walk<'_> {
         if !self.holding.contains(&id)
             && !listed(self.table, self.masks, d.real(), (self.walks)(d.real()))
         {
-            return self.admit(Admit {
-                path: d.real(),
-                fd: d.as_fd(),
-            });
+            return self.admit(d.real(), d.as_fd());
         }
         if self.spine.contains(&id) {
             return Ok(());
@@ -660,8 +649,7 @@ impl Walk<'_> {
         {
             return Ok(());
         }
-        let fd = leaf_fd(f).map_err(|e| admit_failure(f.real(), &e))?;
-        self.admit(Admit { path: f.real(), fd })
+        admit_leaf(f, f.real(), self.sink)
     }
 
     /// `d`'s entries, each judged by the table.  Symlinks are nothing: a rule
@@ -691,8 +679,9 @@ impl Walk<'_> {
         Ok(())
     }
 
-    fn admit(&mut self, admit: Admit<'_>) -> Result<(), RulesetFailure> {
-        (self.sink)(admit).map_err(|source| admit_failure(admit.path, &source))
+    /// A directory with its hierarchy, or a file as itself.
+    fn admit(&mut self, path: &RealPath, fd: BorrowedFd<'_>) -> Result<(), RulesetFailure> {
+        (self.sink)(path, fd).map_err(|source| admit_failure(path, &source))
     }
 }
 

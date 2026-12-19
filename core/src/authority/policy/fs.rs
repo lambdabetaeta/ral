@@ -23,14 +23,16 @@
 use super::exec::ExecRules;
 use super::lattice::{Extent, GrantPath};
 use super::table::{Allows, Denies, Table, Withheld, rehold_each};
-use super::{GrantLayer, GrantStack, Join, Meet};
+use super::{Grant, GrantStack, Join, Meet, Resolved};
 use crate::authority::grant::freeze::Place;
 use crate::authority::grant::value::FsTable;
+use crate::data::FOValue;
+use crate::data::datum::{Datum, exact_keys, field, record_map};
+use crate::fact::DecodeFailure;
 use crate::path::{
     Depth, DirEntry, Excluded, FrozenPath, Handle, LexicalPath, MatchedBy, ObjectId, Op, Reading,
     RealPath, Subject, Trace, Writing, failure_trace,
 };
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::marker::PhantomData;
@@ -119,13 +121,10 @@ impl FsLayer {
             .filter_map(move |(prefix, &granted)| (granted == op).then_some(prefix))
     }
 
-    /// The layer as it crosses the wire, borrowed.
-    pub(super) fn wire(&self) -> FsWire<&GrantPath<Extent>, &GrantPath<Excluded>> {
-        FsWire {
-            read: self.only(FsOp::Read).collect(),
-            write: self.only(FsOp::Write).collect(),
-            denies: self.denies.iter().map(FsDeny::grant).collect(),
-        }
+    /// What the layer excludes, as spelled and resolved.
+    #[cfg(all(test, unix))]
+    pub(super) fn denies(&self) -> impl Iterator<Item = &GrantPath<Excluded>> {
+        self.denies.iter().map(FsDeny::grant)
     }
 
     fn table(&self, op: FsOp) -> FsRules {
@@ -153,14 +152,30 @@ impl FsLayer {
     }
 }
 
-/// An fs layer on the wire: the prefixes it only reads, those it writes, and
-/// its exclusions, each in the form `P` or `D` its encoder holds them.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct FsWire<P, D> {
-    pub(super) read: Vec<P>,
-    pub(super) write: Vec<P>,
-    pub(super) denies: Vec<D>,
+/// The prefixes it only reads, those it writes, and its exclusions.  A prefix
+/// in both `read` and `write` decodes as written, as [`FsLayer::new`] has it.
+impl Datum for FsLayer {
+    fn encode(self) -> FOValue {
+        let only = |op| self.only(op).cloned().collect::<Vec<_>>();
+        record_map(vec![
+            ("read".into(), only(FsOp::Read).encode()),
+            ("write".into(), only(FsOp::Write).encode()),
+            (
+                "denies".into(),
+                (self.denies.into_iter().map(|d| d.0))
+                    .collect::<Vec<_>>()
+                    .encode(),
+            ),
+        ])
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(v, &["read", "write", "denies"])?;
+        let read: Vec<GrantPath<Extent>> = field(v, "read")?;
+        let write: Vec<GrantPath<Extent>> = field(v, "write")?;
+        let denies: Vec<GrantPath<Excluded>> = field(v, "denies")?;
+        Ok(Self::new(read, write, denies))
+    }
 }
 
 impl Join for FsLayer {
@@ -299,7 +314,7 @@ impl Baseline {
     }
 }
 
-fn chain_region(chain: &[GrantLayer], op: FsOp) -> Option<FsRules> {
+fn chain_region(chain: &[Grant<Resolved>], op: FsOp) -> Option<FsRules> {
     let last = chain.iter().rposition(|l| l.fs().is_some())?;
     chain[..=last]
         .iter()
@@ -535,8 +550,8 @@ impl GrantStack {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::policy::{Capabilities, ExecDenial, ExecGrant, ExecKey, Program};
-    use crate::authority::policy::{Evidence, FsPolicy};
+    use crate::authority::grant::value::{ExecTable, Grant, Target};
+    use crate::authority::policy::{Evidence, ExecDenial, Program};
     use crate::path::utf8;
     use crate::path::{Dir, FrozenPath, Located};
     use crate::test_helper::{Tree, core_runtime, layer, located, real, stack, trace};
@@ -549,6 +564,11 @@ mod tests {
             "/" => FrozenPath::root(),
             _ => FrozenPath::from_surface(&Tree::nowhere().at(s)),
         }
+    }
+
+    /// [`lit`] as a grant writes it.
+    fn lit_place(s: &str) -> Place {
+        Place::from(&lit(s))
     }
 
     /// A Windows spelling taken exactly as written: the `cfg(windows)` tests
@@ -610,6 +630,11 @@ mod tests {
 
     fn spelled(path: &Path) -> FrozenPath {
         FrozenPath::from_surface(utf8(path).unwrap())
+    }
+
+    /// [`spelled`] as a grant writes it.
+    fn spelled_place(path: &Path) -> Place {
+        Place::from(&spelled(path))
     }
 
     #[test]
@@ -799,34 +824,29 @@ mod tests {
         move |k| (pairs.iter()).find_map(|&(var, v)| (var == k).then(|| v.to_owned()))
     }
 
-    fn fs_layer(fs: FsPolicy) -> GrantLayer {
-        layer(Capabilities {
+    fn fs_layer(fs: FsTable) -> Grant<Resolved> {
+        layer(Grant {
             fs: Some(fs),
-            ..Capabilities::default()
+            ..Grant::default()
         })
     }
 
-    fn running(places: &[&str]) -> GrantLayer {
-        layer(Capabilities {
-            exec: Some(ExecGrant::of(
-                places.iter().map(|p| ExecKey::Path(lit(p))),
-                [],
-            )),
-            ..Capabilities::default()
+    fn running(places: &[&str]) -> Grant<Resolved> {
+        layer(Grant {
+            exec: Some(ExecTable {
+                allow: places.iter().map(|p| Target::File(lit_place(p))).collect(),
+                ..ExecTable::default()
+            }),
+            ..Grant::default()
         })
     }
 
     /// The region for `op` of one layer allowing `allow` for both ops.
-    fn region_of(
-        op: FsOp,
-        allow: &[FrozenPath],
-        deny: &[FrozenPath],
-        baseline: &Baseline,
-    ) -> FsRules {
-        let stack = stack([fs_layer(FsPolicy {
-            read_prefixes: allow.to_vec(),
-            write_prefixes: allow.to_vec(),
-            deny_paths: deny.to_vec(),
+    fn region_of(op: FsOp, allow: &[Place], deny: &[Place], baseline: &Baseline) -> FsRules {
+        let stack = stack([fs_layer(FsTable {
+            read: allow.to_vec(),
+            write: allow.to_vec(),
+            deny: deny.to_vec(),
         })]);
         region(&stack, op, baseline).expect("fs opined")
     }
@@ -834,7 +854,7 @@ mod tests {
     #[test]
     fn the_read_region_admits_the_system_reads_a_layer_never_named() {
         let runtime = core_runtime();
-        let read = region_of(FsOp::Read, &[lit("/work")], &[], runtime.baseline());
+        let read = region_of(FsOp::Read, &[lit_place("/work")], &[], runtime.baseline());
         for f in runtime.baseline().allows() {
             assert!(read.evidence(f.own()).permits(), "{f:?}");
         }
@@ -853,8 +873,8 @@ mod tests {
         };
         let read = region_of(
             FsOp::Read,
-            &[lit("/work")],
-            std::slice::from_ref(&prefix.written),
+            &[lit_place("/work")],
+            &[Place::from(&prefix.written)],
             runtime.baseline(),
         );
         assert_eq!(read.evidence(f.own()), Evidence::BOTH);
@@ -867,7 +887,7 @@ mod tests {
     #[test]
     fn the_write_region_admits_no_system_reads_path() {
         let runtime = core_runtime();
-        let write = region_of(FsOp::Write, &[lit("/work")], &[], runtime.baseline());
+        let write = region_of(FsOp::Write, &[lit_place("/work")], &[], runtime.baseline());
         for f in runtime.baseline().allows() {
             assert!(!write.evidence(f.own()).permits(), "{f:?}");
         }
@@ -879,18 +899,18 @@ mod tests {
         let (_tmp, root) = tmp();
         let work = made(&root, "work");
         let (baseline, file) = (Baseline::default(), trace(work.join("f")));
-        let reads = stack([fs_layer(FsPolicy {
-            read_prefixes: vec![spelled(&work)],
-            ..FsPolicy::default()
+        let reads = stack([fs_layer(FsTable {
+            read: vec![spelled_place(&work)],
+            ..FsTable::default()
         })]);
         assert!(reads.read(&baseline, &file).is_ok());
         assert!(matches!(
             reads.write(&baseline, &file),
             Err(Withheld::MissingAllowance)
         ));
-        let writes = stack([fs_layer(FsPolicy {
-            write_prefixes: vec![spelled(&work)],
-            ..FsPolicy::default()
+        let writes = stack([fs_layer(FsTable {
+            write: vec![spelled_place(&work)],
+            ..FsTable::default()
         })]);
         assert!(writes.read(&baseline, &file).is_ok());
         assert!(writes.write(&baseline, &file).is_ok());
@@ -921,9 +941,9 @@ mod tests {
             made(&root, "other"),
         );
         let baseline = baseline_of(&[&system]);
-        let reads = stack([fs_layer(FsPolicy {
-            read_prefixes: vec![spelled(&work)],
-            ..FsPolicy::default()
+        let reads = stack([fs_layer(FsTable {
+            read: vec![spelled_place(&work)],
+            ..FsTable::default()
         })]);
         for (path, named, system_read) in [
             (work.join("f"), true, false),
@@ -948,7 +968,7 @@ mod tests {
             located: Box::new(located(system.join("prog"))),
             arg0: system.join("prog"),
         };
-        let reads_nothing = stack([fs_layer(FsPolicy::default())]);
+        let reads_nothing = stack([fs_layer(FsTable::default())]);
         assert!(reads_nothing.admit(&baseline, program()).is_ok());
         assert!(matches!(
             reads_nothing.admit(&Baseline::default(), program()),
@@ -981,9 +1001,9 @@ mod tests {
         let other = made(&root, "other");
         let surface = root.join("surface");
         link_dir(&real, &surface);
-        let stack = stack([fs_layer(FsPolicy {
-            read_prefixes: vec![spelled(&surface)],
-            ..FsPolicy::default()
+        let stack = stack([fs_layer(FsTable {
+            read: vec![spelled_place(&surface)],
+            ..FsTable::default()
         })]);
         #[cfg(unix)]
         std::fs::remove_file(&surface).unwrap();
@@ -1001,16 +1021,16 @@ mod tests {
     #[test]
     fn pairing_looks_down_the_stack() {
         let baseline = Baseline::default();
-        let reads_work = fs_layer(FsPolicy {
-            read_prefixes: vec![lit("/work")],
-            ..FsPolicy::default()
+        let reads_work = fs_layer(FsTable {
+            read: vec![lit_place("/work")],
+            ..FsTable::default()
         });
         let nested = stack([running(&["/x/prog"]), reads_work]);
         assert!(nested.read(&baseline, &at("/x/prog")).is_ok());
 
         // Order: a layer that reads nothing and omits exec, beneath a layer
         // that runs `s` and omits fs, refuses `s`; the other way round permits.
-        let reads_nothing = fs_layer(FsPolicy::default());
+        let reads_nothing = fs_layer(FsTable::default());
         let beneath = stack([reads_nothing.clone(), running(&["/x/prog"])]);
         assert!(beneath.read(&baseline, &at("/x/prog")).is_err());
         let above = stack([running(&["/x/prog"]), reads_nothing]);
@@ -1022,10 +1042,10 @@ mod tests {
     fn an_exclusion_of_a_run_place_refuses_running_it() {
         let stack = stack([
             running(&["/x/prog"]),
-            fs_layer(FsPolicy {
-                read_prefixes: vec![lit("/")],
-                deny_paths: vec![lit("/x/prog")],
-                ..FsPolicy::default()
+            fs_layer(FsTable {
+                read: vec![lit_place("/")],
+                deny: vec![lit_place("/x/prog")],
+                ..FsTable::default()
             }),
         ]);
         let why = stack.read(&Baseline::default(), &at("/x/prog"));
@@ -1093,16 +1113,16 @@ mod tests {
 
     /// A stack that reads under `root` but for the `denied` names of it.
     fn reading_all_but(root: &Path, denied: &[&str]) -> GrantStack {
-        stack([layer(Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![spelled(root)],
-                deny_paths: denied
+        stack([layer(Grant {
+            fs: Some(FsTable {
+                read: vec![spelled_place(root)],
+                deny: denied
                     .iter()
-                    .map(|name| spelled(&root.join(name)))
+                    .map(|name| spelled_place(&root.join(name)))
                     .collect(),
-                ..FsPolicy::default()
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         })])
     }
 
@@ -1253,16 +1273,19 @@ mod tests {
         guard
     }
 
-    fn grant(exec: Option<ExecGrant>, fs: Option<FsPolicy>) -> GrantLayer {
-        layer(Capabilities {
+    fn grant(exec: Option<ExecTable>, fs: Option<FsTable>) -> Grant<Resolved> {
+        layer(Grant {
             exec,
             fs,
-            ..Capabilities::default()
+            ..Grant::default()
         })
     }
 
-    fn runs(path: &Path) -> ExecGrant {
-        ExecGrant::of([ExecKey::Path(spelled(path))], [])
+    fn runs(path: &Path) -> ExecTable {
+        ExecTable {
+            allow: vec![Target::File(spelled_place(path))],
+            ..ExecTable::default()
+        }
     }
 
     #[test]
@@ -1271,7 +1294,7 @@ mod tests {
         let secret = root.join("secret");
         std::fs::write(&secret, b"x").unwrap();
         let exec = grant(Some(runs(&secret)), None);
-        let fs = grant(None, Some(FsPolicy::default()));
+        let fs = grant(None, Some(FsTable::default()));
         // Within one chain, an outer exec allowance feeds an inner fs layer.
         let single_chain = stack([exec.clone(), fs.clone()]);
         assert!(single_chain.admits_fs(&Baseline::default(), FsOp::Read, &trace(&secret)));
@@ -1293,17 +1316,17 @@ mod tests {
             std::fs::write(path, b"x").unwrap();
         }
         let reading = |dir: &Path| {
-            Some(FsPolicy {
-                read_prefixes: vec![spelled(dir)],
-                ..FsPolicy::default()
+            Some(FsTable {
+                read: vec![spelled_place(dir)],
+                ..FsTable::default()
             })
         };
 
         // An exec seed in the narrowing grants no read across the cut.
-        let empty_exec = grant(Some(ExecGrant::default()), None);
+        let empty_exec = grant(Some(ExecTable::default()), None);
         let birth = stack([
             empty_exec.clone(),
-            grant(Some(runs(&secret)), Some(FsPolicy::default())),
+            grant(Some(runs(&secret)), Some(FsTable::default())),
         ]);
         assert!(!reads(&birth, &secret));
         assert!(!reads(
@@ -1319,7 +1342,7 @@ mod tests {
         assert_eq!(seen(&birth), [true, true]);
         let recorded = birth.slice_from(2);
         assert_eq!(seen(&stack([same]).meet(recorded.clone())), [true, true]);
-        let withdrawn = grant(Some(ExecGrant::default()), reading(&work));
+        let withdrawn = grant(Some(ExecTable::default()), reading(&work));
         assert_eq!(seen(&stack([withdrawn]).meet(recorded)), [false, true]);
     }
 }

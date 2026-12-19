@@ -15,7 +15,7 @@ ExitCase<F>     = Ok | Err(F) | Exited(u8) | Stopped(CancelCause)
 - `ExitCase` is what a `guard` release reads: no success value and no panic. It shares `Ending`'s tag table and four payload types; a unit test pins its closed type to `Done`'s without `panic`. The machine builds it from the borrowed body outcome and keeps that outcome to restore after the release ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
 - `Stop { cause, owner, at }` keeps the scope that may consume a stop and the location it unwound through. Errors and stops stay distinct types because observers consume them differently.
 - `Settled<T> = Result<T, Break>` is the machine's currency in flight, not another ending.
-- One tag table names `ok`, `err`, `exited`, `stopped` and `panic` for data, checker labels and serde.
+- One tag table names `ok`, `err`, `exited`, `stopped` and `panic` for data and checker labels.
 - A caught run panic is the `Panic` ending with the entry checkpoint restored and capture and trail discarded. `Report::Faulted` means only that the report was lost: what ran is unknown.
 - A failure appears as `ErrorFact` on the wire, whose `message` (including any resolved `WitnessSite`) and `status` are derived from its reason, and as `ErrorRecord` in `Done` and to a program ([[decisions/261105_the-error-record|the-error-record]]). A run whose value is not data (a handle or block) ends `Err` with status 1.
 - `Report::Ran` holds the rendering and run context outside the cases; hosts pass it whole. `Ok` carries no status, since a returning run exits 0.

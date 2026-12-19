@@ -221,10 +221,11 @@ impl Seeded {
         assert!(
             agent
                 .engine()
-                .read(|transport| transport.bindings())
+                .read(|transport| transport.completion_names())
                 .unwrap()
+                .bindings
                 .iter()
-                .any(|binding| binding.name == "keep" && binding.preview == "1")
+                .any(|name| name == "keep")
         );
         assert!(!self.entries[0].handle.home.is_cancelled());
         assert_eq!(crate::agent::testkit::schedules(agent).len(), 1);

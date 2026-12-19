@@ -704,11 +704,9 @@ variant!(DaclWin32Cause {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LedgerIoFailure {
     Io(Box<IoCause>),
-    RetryExhausted(Count),
 }
 variant!(LedgerIoFailure {
     Io(Box<IoCause>): "io",
-    RetryExhausted(Count): "retry-exhausted",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1749,7 +1747,6 @@ impl LedgerIoFailure {
     fn describe(&self) -> String {
         match self {
             Self::Io(value) => value.describe(),
-            Self::RetryExhausted(attempts) => format!("retry exhausted after {attempts} attempts"),
         }
     }
 }

@@ -453,7 +453,7 @@ impl Command<Result<Admitted, Error>> {
         let mut launch = confinement.launch(&image, &args, ownership, shell.context.cwd())?;
         // Use the shell's cwd: ral's `cd` never calls `chdir`.
         launch.launch_mut().situate(
-            shell
+            &shell
                 .context
                 .env_overrides()
                 .for_child(shell.context.cwd(), shell.has_active_capabilities()),

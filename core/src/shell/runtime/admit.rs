@@ -5,8 +5,11 @@
 //! walk over it.  A boundary that admits never converts: the value is what its
 //! source says, and admission only says whether the program may have it.
 
-use crate::fact::{AdmissionCause, AdmissionFailure, Expected, Found, InvalidCause, ValueShape};
-use crate::shell::runtime::{Break, MapRef, Settled, Shell, Value, View, invalid};
+use crate::error::Error;
+use crate::fact::{
+    AdmissionCause, AdmissionFailure, DecodeCause, Expected, Found, InvalidCause, ValueShape,
+};
+use crate::shell::runtime::{Break, MapRef, Settled, Shell, Value, View};
 use crate::source::Span;
 use crate::sync::LockExt as _;
 use crate::ty::{
@@ -88,7 +91,7 @@ impl Mismatch {
 
     /// The portable refusal and its report-only use witness.
     pub fn refusal(&self, operation: &str) -> Break {
-        invalid(operation, InvalidCause::Admission(self.failure.clone()))
+        Error::invalid(operation, InvalidCause::Admission(self.failure.clone()))
             .with_witness(self.witness)
             .into()
     }
@@ -187,7 +190,10 @@ impl Walk<'_> {
     }
 
     fn uses_found(&self, found: Found, expected: Expected, witness: Option<Span>) -> Mismatch {
-        self.mismatch(witness, AdmissionCause::Uses { found, expected })
+        self.mismatch(
+            witness,
+            AdmissionCause::Decode(DecodeCause::Shape { expected, found }),
+        )
     }
 
     fn run(
@@ -230,7 +236,7 @@ impl Walk<'_> {
                         if !kind.admits(Head::Variant) {
                             return Err(self.uses_found(
                                 Found::Variant(label.to_string()),
-                                Expected::Kind((*kind).into()),
+                                (*kind).into(),
                                 at,
                             ));
                         }
@@ -296,7 +302,10 @@ impl Walk<'_> {
                 continue;
             }
             let Some(item) = entries.get(name) else {
-                return Err(self.mismatch(at, AdmissionCause::NoField(name.clone())));
+                return Err(self.mismatch(
+                    at,
+                    AdmissionCause::Decode(DecodeCause::MissingField(name.clone())),
+                ));
             };
             self.below(Step::Key(name.clone()), |w| w.run(*id, item, at))?;
         }
@@ -308,10 +317,10 @@ impl Walk<'_> {
                 Tail::Closed => {
                     return Err(self.mismatch(
                         at,
-                        AdmissionCause::ExtraField {
+                        AdmissionCause::Decode(DecodeCause::UnknownField {
                             field: key.to_string(),
-                            fields: fields.unique_names(),
-                        },
+                            offered: fields.unique_names(),
+                        }),
                     ));
                 }
                 Tail::Open { deep: true, .. } => {
@@ -332,7 +341,7 @@ impl Walk<'_> {
         at: Option<Span>,
     ) -> Result<(), Mismatch> {
         if !value.heads().iter().any(|&head| kind.admits(head)) {
-            return Err(self.uses(value, Expected::Kind(kind.into()), at));
+            return Err(self.uses(value, kind.into(), at));
         }
         if kind.is_deep() {
             self.data(value, at)?;
@@ -391,7 +400,7 @@ impl Walk<'_> {
                 .extend(std::iter::repeat_n(Step::Payload, labels.len()));
             match terminal.view() {
                 View::Thunk { .. } | View::Builtin(_) | View::Handle(_) => {
-                    let err = self.uses(terminal, Expected::Kind(Kind::Data.into()), at);
+                    let err = self.uses(terminal, Expected::from(Kind::Data), at);
                     self.path.truncate(saved);
                     return Err(err);
                 }
@@ -449,7 +458,7 @@ fn expected(shape: &ValShape) -> Expected {
         ValShape::Variant(_) => Expected::Shape(ValueShape::Variant),
         ValShape::Thunk(_) => Expected::Shape(ValueShape::Block),
         ValShape::Handle(..) => Expected::Shape(ValueShape::Handle),
-        ValShape::Free { kind, .. } => Expected::Kind((*kind).into()),
+        ValShape::Free { kind, .. } => (*kind).into(),
     }
 }
 

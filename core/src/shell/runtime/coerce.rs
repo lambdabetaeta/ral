@@ -3,7 +3,7 @@
 use super::{Break, Error, ListRef, MapRef, Value, View};
 use crate::environ::EnvVars;
 use crate::fact::{
-    CodecFailure, Expected, Found, InvalidCause, InvalidFailure, Reason, ShapeFailure, Utf8Failure,
+    CodecFailure, DecodeCause, Expected, Found, InvalidCause, InvalidFailure, Reason, Utf8Failure,
     Utf8Subject, ValueShape,
 };
 use crate::shell::concurrency::HandleInner;
@@ -12,12 +12,12 @@ use crate::shell::concurrency::HandleInner;
 impl Value {
     /// A shape refusal with a semantic operation, not a diagnostic headline.
     pub fn expected(&self, operation: &str, expected: Expected) -> Error {
-        invalid(
+        Error::invalid(
             operation,
-            InvalidCause::Shape(ShapeFailure {
+            DecodeCause::Shape {
                 expected,
                 found: self.found(),
-            }),
+            },
         )
     }
 
@@ -86,15 +86,12 @@ impl EnvVars {
     /// `value` is not a map, one of its values is not a string, or it names a
     /// reserved variable; each refusal is `ctx`'s, at `env`.
     pub fn decode(value: &Value, ctx: &str) -> Result<Self, Error> {
-        let shape = |expected, found: Found| {
-            InvalidCause::Shape(ShapeFailure {
-                expected: Expected::Shape(expected),
-                found,
-            })
+        let shape = |expected, found: Found| DecodeCause::Shape {
+            expected: Expected::Shape(expected),
+            found,
         };
-        let refuse = |failure: InvalidFailure| {
-            Error::new(Reason::Invalid(Box::new(failure.field("env".into()))))
-        };
+        let refuse =
+            |failure: InvalidFailure| Error::new(Reason::Invalid(Box::new(failure.field("env"))));
         let View::Map(entries) = value.view() else {
             return Err(refuse(InvalidFailure::new(
                 ctx.into(),
@@ -102,24 +99,25 @@ impl EnvVars {
             )));
         };
         entries.iter().try_fold(Self::new(), |mut env, (name, v)| {
-            let at_entry =
-                |cause| refuse(InvalidFailure::new(ctx.into(), cause).field(name.into()));
+            let at_entry = |cause: InvalidCause| {
+                refuse(InvalidFailure::new(ctx.into(), cause).field(String::from(name)))
+            };
             let View::String(text) = v.view() else {
-                return Err(at_entry(shape(ValueShape::String, v.found())));
+                return Err(at_entry(shape(ValueShape::String, v.found()).into()));
             };
             env.insert(name.into(), text.as_str().into())
-                .map_err(|reserved| at_entry(InvalidCause::ReservedEnvironment(reserved.into())))?;
+                .map_err(|reserved| {
+                    at_entry(
+                        DecodeCause::ReservedEnvironment {
+                            name: name.into(),
+                            reserved: reserved.into(),
+                        }
+                        .into(),
+                    )
+                })?;
             Ok(env)
         })
     }
-}
-
-/// An invalid input at its owning operation.
-pub(crate) fn invalid(operation: &str, cause: InvalidCause) -> Error {
-    Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
-        operation.into(),
-        cause,
-    ))))
 }
 
 /// # Errors
@@ -131,7 +129,7 @@ pub(crate) fn decode_utf8_strict(
 ) -> Result<String, Break> {
     String::from_utf8(bytes).map_err(|error| {
         let cause = error.utf8_error();
-        invalid(
+        Error::invalid(
             operation,
             InvalidCause::Codec(CodecFailure::Utf8 {
                 subject,
@@ -159,18 +157,15 @@ mod tests {
         };
         assert_eq!(failure.operation, "map");
         assert_eq!(
-            failure.cause,
-            InvalidCause::Shape(ShapeFailure {
+            failure.located.cause,
+            InvalidCause::Decode(DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::List),
                 found: value.found(),
             })
         );
         assert_eq!(
             value.found(),
-            Found::Text(crate::fact::TextPreview {
-                preview: "é".repeat(24),
-                truncated: true,
-            })
+            Found::Text(crate::fact::TextPreview::new(&"é".repeat(25)))
         );
     }
 
@@ -192,7 +187,7 @@ mod tests {
                 panic!("invalid input")
             };
             assert_eq!(
-                failure.cause,
+                failure.located.cause,
                 InvalidCause::Codec(CodecFailure::Utf8 {
                     subject,
                     cause: Utf8Failure {

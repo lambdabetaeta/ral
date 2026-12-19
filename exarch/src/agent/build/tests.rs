@@ -18,6 +18,13 @@ mod founding;
 mod resume;
 mod resume_refusals;
 
+/// The `absolute` place of the existing `path`.
+fn place(path: &Path) -> ral_core::authority::grant::freeze::Place {
+    ral_core::authority::grant::freeze::Place::from(
+        &ral_core::path::FrozenPath::freeze(path).unwrap(),
+    )
+}
+
 fn launch_config(run_dir: &OwnDir, fuel: u32) -> LaunchConfig {
     LaunchConfig {
         system: "system".into(),
@@ -239,16 +246,15 @@ fn fork_child_inherited_scratch_is_baseline() {
 
 #[test]
 fn a_root_runs_under_its_launch_grants() {
-    use ral_core::authority::policy::{Capabilities, FsPolicy};
-    use ral_core::path::FrozenPath;
+    use ral_core::authority::grant::value::{FsTable, Grant};
     let cwd = ral_core::host::cwd().unwrap();
-    let grants = ral_core::test_helper::stack([ral_core::test_helper::layer(Capabilities {
+    let grants = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
         shell: Some(std::collections::BTreeSet::new()),
-        fs: Some(FsPolicy {
-            read_prefixes: vec![FrozenPath::freeze(cwd.as_path()).unwrap()],
-            ..FsPolicy::default()
+        fs: Some(FsTable {
+            read: vec![place(cwd.as_path())],
+            ..FsTable::default()
         }),
-        ..Capabilities::default()
+        ..Grant::default()
     })]);
     let mut session = Agent::for_test_with(TestLaunch {
         grants,
@@ -292,28 +298,27 @@ fn a_root_runs_under_its_launch_grants() {
 
 #[test]
 fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
-    use ral_core::authority::policy::{Capabilities, ExecGrant, ExecKey, FsPolicy};
-    use ral_core::path::{FrozenPath, shown};
+    use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+    use ral_core::path::shown;
     let tmp = tempfile::tempdir().unwrap();
     let a = tmp.path().join("a");
     let b = tmp.path().join("b");
     fs::write(&a, "a").unwrap();
     fs::write(&b, "child-readable-b").unwrap();
     let cwd = ral_core::host::cwd().unwrap();
-    let here = FrozenPath::freeze(cwd.as_path()).unwrap();
-    let a_path = FrozenPath::freeze(&a).unwrap();
-    let b_path = FrozenPath::freeze(&b).unwrap();
+    let here = place(cwd.as_path());
+    let a_path = place(&a);
+    let b_path = place(&b);
     let runtime = crate::shell_eval::builtins::host_surface()
         .runtime(ral_core::io::terminal::TerminalState::default())
         .unwrap();
-    let explicit_reads =
-        ral_core::test_helper::stack([ral_core::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![here.clone()],
-                ..FsPolicy::default()
-            }),
-            ..Capabilities::default()
-        })]);
+    let explicit_reads = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
+        fs: Some(FsTable {
+            read: vec![here.clone()],
+            ..FsTable::default()
+        }),
+        ..Grant::default()
+    })]);
     for path in [&a, &b] {
         assert!(
             !explicit_reads.admits_fs(
@@ -325,16 +330,16 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
             shown(path)
         );
     }
-    let mut grants = ral_core::test_helper::stack([ral_core::test_helper::layer(Capabilities {
-        exec: Some(ExecGrant::of(
-            [ExecKey::Path(a_path.clone()), ExecKey::Path(b_path.clone())],
-            [],
-        )),
-        fs: Some(FsPolicy {
-            read_prefixes: vec![here.clone()],
-            ..FsPolicy::default()
+    let mut grants = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
+        exec: Some(ExecTable {
+            allow: vec![Target::File(a_path.clone()), Target::File(b_path.clone())],
+            ..ExecTable::default()
         }),
-        ..Capabilities::default()
+        fs: Some(FsTable {
+            read: vec![here.clone()],
+            ..FsTable::default()
+        }),
+        ..Grant::default()
     })]);
     let parent = Agent::for_test_with(TestLaunch {
         grants: grants.clone(),
@@ -351,13 +356,16 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         shown(&b)
     );
     let mut child = marshalled_child(&parent, "child", &c);
-    grants.push(ral_core::test_helper::layer(Capabilities {
-        exec: Some(ExecGrant::of([ExecKey::Path(a_path)], [])),
-        fs: Some(FsPolicy {
-            read_prefixes: vec![here, b_path],
-            ..FsPolicy::default()
+    grants.push(ral_core::test_helper::layer(Grant {
+        exec: Some(ExecTable {
+            allow: vec![Target::File(a_path)],
+            ..ExecTable::default()
         }),
-        ..Capabilities::default()
+        fs: Some(FsTable {
+            read: vec![here, b_path],
+            ..FsTable::default()
+        }),
+        ..Grant::default()
     }));
     assert_eq!(
         child.engine().read(|t| t.grants()).unwrap(),
@@ -376,9 +384,9 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         result.text
     );
     let grandchild = marshalled_child(&child, "grandchild", "`restrict [shell: []]");
-    grants.push(ral_core::test_helper::layer(Capabilities {
+    grants.push(ral_core::test_helper::layer(Grant {
         shell: Some(std::collections::BTreeSet::new()),
-        ..Capabilities::default()
+        ..Grant::default()
     }));
     assert_eq!(
         grandchild.engine().read(|t| t.grants()).unwrap(),
@@ -430,7 +438,10 @@ fn failed_inherited_opening_never_assembles_or_binds_a_child() {
     let engine = fleet
         .launch
         .location
-        .make(Origin::Recipe(recipe.engine.with_console(false)))
+        .make(Origin::Recipe(ral_core::protocol::Recipe {
+            console: false,
+            ..recipe.engine
+        }))
         .unwrap();
     let error = Agent::born(
         fleet,

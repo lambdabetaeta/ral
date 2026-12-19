@@ -96,7 +96,7 @@ mod tests;
 
 use acl::{
     AceType, OICI_ACE_FLAGS, Target, appcontainer_already_grants, apply_explicit_ace,
-    apply_mandatory_label_ace, low_integrity_label_present, scan_explicit_aces_for_sid,
+    apply_mandatory_label_ace, explicit_ace_for_sid, low_integrity_label_present,
 };
 pub(crate) use deny::{ContainerAccess, ensure_unreachable};
 pub(crate) use frozen::{FrozenPin, pin_all};
@@ -413,12 +413,10 @@ fn capability_ace_present(
     kind: GrantKind,
     inheritable: bool,
 ) -> bool {
-    scan_explicit_aces_for_sid(target, sid_str).is_ok_and(|aces| {
-        aces.iter().any(|a| {
-            a.ace_type == AceType::Allow
-                && (a.access_mask & kind.mask()) == kind.mask()
-                && (a.inherit_flags & OICI_ACE_FLAGS)
-                    == if inheritable { OICI_ACE_FLAGS } else { 0 }
-        })
+    explicit_ace_for_sid(target, sid_str, |ace_type, mask, flags| {
+        ace_type == AceType::Allow
+            && (mask & kind.mask()) == kind.mask()
+            && (flags & OICI_ACE_FLAGS) == if inheritable { OICI_ACE_FLAGS } else { 0 }
     })
+    .unwrap_or(false)
 }

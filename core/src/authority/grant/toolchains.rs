@@ -799,9 +799,9 @@ mod tests {
             panic!("a typed grant refusal");
         };
         assert_eq!(failure.operation, "grant");
-        assert_eq!(failure.path, [] as [crate::fact::DataStep; 0]);
+        assert_eq!(failure.located.path, [] as [crate::fact::DataStep; 0]);
         assert_eq!(
-            failure.cause,
+            failure.located.cause,
             InvalidCause::Grant(GrantFailure::WorldSelector {
                 selector: Selector::Toolchain(toolchain),
                 requested: shown(default),
@@ -1161,9 +1161,9 @@ mod tests {
                 panic!("a typed grant refusal");
             };
             assert_eq!(failure.operation, "grant");
-            assert_eq!(failure.path, [] as [crate::fact::DataStep; 0]);
+            assert_eq!(failure.located.path, [] as [crate::fact::DataStep; 0]);
             assert_eq!(
-                failure.cause,
+                failure.located.cause,
                 InvalidCause::Grant(GrantFailure::WorldSelector {
                     selector: Selector::Toolchain(Toolchain::Rustup),
                     requested,

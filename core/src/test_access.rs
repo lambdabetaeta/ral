@@ -24,7 +24,7 @@ use crate::authority::sandbox::FsProjection;
 #[cfg(unix)]
 use crate::authority::sandbox::{ExecProjection, SandboxProjection};
 use crate::builtin::BuiltinEntry;
-use crate::carrier::{IdentityTransport, ProbeError, Transport};
+use crate::carrier::IdentityTransport;
 use crate::data::FOValue;
 use crate::fact::Probe;
 use crate::ir::{CaseArm, Comp, CompKind, Exec, Val};
@@ -217,7 +217,7 @@ pub fn wire_from_stream(stream: impl Into<WireStream>) -> WireChannel {
 /// The write's own failure.
 pub fn wire_write_frame(
     channel: &mut WireChannel,
-    frame: &Frame,
+    frame: Frame,
 ) -> Result<(), crate::protocol::channel::FrameWriteError> {
     channel.write_frame(frame)
 }
@@ -242,23 +242,6 @@ pub fn walk_steps() -> usize {
 /// The engine's answer to one probe, read straight off `shell`.
 pub fn answer_probe(shell: &Shell, probe: &Probe) -> FOValue {
     crate::engine::probe::answer(shell, probe)
-}
-
-/// How many workers the engine behind `transport` still holds.
-///
-/// # Errors
-/// As [`Transport::cwd`].
-pub fn worker_count(transport: &dyn Transport) -> Result<u64, ProbeError> {
-    crate::carrier::read(transport, &Probe::WorkerCount)
-}
-
-/// How many capability layers the engine behind `transport` carries, root
-/// layers included.
-///
-/// # Errors
-/// As [`Transport::cwd`].
-pub fn grant_depth(transport: &dyn Transport) -> Result<u64, ProbeError> {
-    crate::carrier::read(transport, &Probe::GrantDepth)
 }
 
 /// `Shell::workers` on the engine behind `transport`, each entry's handle

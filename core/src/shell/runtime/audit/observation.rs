@@ -39,8 +39,7 @@ mod tests {
     use crate::data::{Bytes, FOValue};
     use crate::fact::{Act, Check, Decision, Grep, Read, Resource, Worker, Write, WriteOutcome};
     use crate::fact::{
-        AuditIo, Command, CommandOrigin, DecodeCause, DecodeFailure, Expected, Found, ShapeFailure,
-        ValueShape,
+        AuditIo, Command, CommandOrigin, DecodeCause, DecodeFailure, Expected, Found, ValueShape,
     };
     use crate::io::Retained;
     use crate::shell::runtime::{Value, View, WorkerId};
@@ -173,10 +172,10 @@ mod tests {
             .1 = FOValue::Unit;
         assert_eq!(
             Command::decode(&FOValue::Map { entries }).unwrap_err(),
-            DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+            DecodeFailure::new(DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::Int),
                 found: Found::Unit,
-            }))
+            })
             .field("stdout-total")
         );
     }

@@ -3,7 +3,7 @@
 use super::{DecodeFailure, JsonEncodeFailure, NonEmpty, Range, Record, Sum, Unsealed};
 use crate::record::json::{duplicate, missing, shape};
 use ral_core::data::json::{JsonDocument, JsonFormat, JsonRef, decode_structural};
-use ral_core::fact::{DecodeCause, JsonShape, UnknownField};
+use ral_core::fact::{DecodeCause, JsonShape};
 
 #[derive(Debug)]
 pub(super) struct SealedLine<'a> {
@@ -61,12 +61,10 @@ fn envelope<'d, 'a>(value: JsonRef<'d, 'a>) -> Result<(String, JsonRef<'d, 'a>),
                 commit = Some(value);
             }
             _ => {
-                return Err(DecodeFailure::new(DecodeCause::UnknownField(
-                    UnknownField {
-                        field: key.into(),
-                        offered: vec!["sum".into(), "commit".into()],
-                    },
-                )));
+                return Err(DecodeFailure::new(DecodeCause::UnknownField {
+                    field: key.into(),
+                    offered: vec!["sum".into(), "commit".into()],
+                }));
             }
         }
     }

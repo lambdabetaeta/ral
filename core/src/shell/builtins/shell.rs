@@ -1,8 +1,9 @@
 //! The shell-state builtin: `cd`.
 
 use crate::authority::policy::{Flag, ShellVerb};
+use crate::error::Error;
 use crate::fact::{Expected, InvalidCause, ValueShape};
-use crate::shell::runtime::{Settled, Shell, Value, View, invalid};
+use crate::shell::runtime::{Settled, Shell, Value, View};
 
 /// `cd <path>` — move the shell's logical cwd, never the OS process cwd.
 pub(super) fn builtin_chdir(args: &[Value], shell: &mut Shell) -> Settled<Value> {
@@ -11,7 +12,7 @@ pub(super) fn builtin_chdir(args: &[Value], shell: &mut Shell) -> Settled<Value>
     // success that moved nowhere.
     let path = match args[0].view() {
         View::String(s) if s.is_empty() => {
-            return Err(invalid("cd", InvalidCause::EmptyPath).into());
+            return Err(Error::invalid("cd", InvalidCause::EmptyPath).into());
         }
         View::String(s) => s.as_str(),
         _ => {

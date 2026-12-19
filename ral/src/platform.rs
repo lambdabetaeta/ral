@@ -43,10 +43,15 @@ pub(crate) fn local_attach(
     let cwd = ral_core::host::cwd()
         .ok_or("the working directory is unavailable, so no relative path could be read")?;
     Ok(Attach::recipe(
-        EngineSpec::new(installer, EnginePath::Host(home.into())),
-        Recipe::new(EnginePath::Host(cwd.into_inner())).with_config(config),
-    )
-    .with_terminal(terminal))
+        EngineSpec {
+            terminal,
+            ..EngineSpec::new(installer, EnginePath::Host(home.into()))
+        },
+        Recipe {
+            config,
+            ..Recipe::new(EnginePath::Host(cwd.into_inner()))
+        },
+    ))
 }
 
 static DEFAULT_EXIT_HINTS: &str = include_str!("../../data/exit-hints.txt");

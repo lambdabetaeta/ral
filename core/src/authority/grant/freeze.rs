@@ -46,10 +46,12 @@
 use super::Polar;
 use super::toolchains::{self, Toolchain};
 use crate::authority::policy::{GrantPath, Ungoverned};
+use crate::data::FOValue;
+use crate::data::datum::{Datum, bare, payload, tag, tagged, unknown_tag};
 use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::fact::{
-    DataStep, GitPointerFailure, GrantFailure, HomeClassification, InvalidCause, InvalidFailure,
+    DataStep, DecodeFailure, GitPointerFailure, GrantFailure, HomeClassification, InvalidCause,
     MissingGrantAnchor, PathFailure, Reason, RuntimeSigilFailure, WorldRelation,
 };
 use crate::path::git::{BadPointer, Pointer, discover_git_dir};
@@ -67,21 +69,13 @@ use std::str::FromStr;
 use strum::VariantArray;
 
 pub(crate) fn grant_error(cause: GrantFailure) -> Error {
-    invalid_error(InvalidCause::Grant(cause))
-}
-
-pub(crate) fn invalid_error(cause: InvalidCause) -> Error {
-    Error::new(Reason::Invalid(Box::new(InvalidFailure {
-        operation: "grant".into(),
-        path: vec![],
-        cause,
-    })))
+    Error::invalid("grant", InvalidCause::Grant(cause))
 }
 
 /// `error` one step deeper into the grant value: `step` leads to where it stood.
 fn at(mut error: Error, step: DataStep) -> Error {
     if let Reason::Invalid(failure) = &mut error.reason {
-        failure.path.insert(0, step);
+        failure.located.path.insert(0, step);
     }
     error
 }
@@ -160,6 +154,39 @@ impl Anchor {
     }
 }
 
+impl Anchor {
+    /// Every anchor's tag, in the order a grant lists them.
+    pub(crate) fn tags() -> Vec<String> {
+        Self::all().map(|a| a.tag().into_owned()).collect()
+    }
+}
+
+impl Datum for Anchor {
+    fn encode(self) -> FOValue {
+        tag(&self.tag(), None)
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let tags = Self::tags();
+        let (label, carried) = tagged(v, &tags)?;
+        let anchor = Self::of_tag(label).ok_or_else(|| unknown_tag(label, &tags))?;
+        bare(label, carried).map(|()| anchor)
+    }
+}
+
+impl Datum for Place {
+    fn encode(self) -> FOValue {
+        tag(&self.anchor.tag(), Some(self.payload.encode()))
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let tags = Anchor::tags();
+        let (label, carried) = tagged(v, &tags)?;
+        let anchor = Anchor::of_tag(label).ok_or_else(|| unknown_tag(label, &tags))?;
+        payload(label, carried).map(|path: String| anchor.place(path))
+    }
+}
+
 /// The `absolute` place a frozen spelling decodes back from, shown as ral
 /// shows a path.
 impl From<&FrozenPath> for Place {
@@ -199,6 +226,19 @@ impl FromStr for Selector {
             "path" => Ok(Self::Path),
             _ => s.parse().map(Self::Toolchain),
         }
+    }
+}
+
+impl Datum for Selector {
+    fn encode(self) -> FOValue {
+        tag(self.name(), None)
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let names: Vec<_> = Self::names().collect();
+        let (label, carried) = tagged(v, &names)?;
+        let selector = label.parse().map_err(|_| unknown_tag(label, &names))?;
+        bare(label, carried).map(|()| selector)
     }
 }
 
@@ -569,7 +609,7 @@ fn live_under(raw: &str, rules: PathRules) -> Result<bool, AbsolutePathRefusal> 
 /// the host's rules, or one [`FrozenPath::freeze`] refuses.
 pub fn host_absolute(path: &Path) -> Result<FrozenPath, Error> {
     let text = crate::path::utf8(path)
-        .map_err(|e| invalid_error(InvalidCause::Path(PathFailure::from(&e))))?;
+        .map_err(|e| Error::invalid("grant", InvalidCause::Path(PathFailure::from(&e))))?;
     match live_under(text, PathRules::HOST) {
         Ok(true) => freeze(path),
         Ok(false) => Err(not_absolute(text, AbsolutePathRefusal::ForeignOrRelative)),
@@ -630,7 +670,7 @@ fn join_sub(base: impl AsRef<Path>, sub: &str) -> Result<FrozenPath, Error> {
 /// spelling that is not Unicode is refused here.
 fn freeze(path: impl AsRef<Path>) -> Result<FrozenPath, Error> {
     FrozenPath::freeze(path.as_ref())
-        .map_err(|error| invalid_error(InvalidCause::Path(PathFailure::from(&error))))
+        .map_err(|error| Error::invalid("grant", InvalidCause::Path(PathFailure::from(&error))))
 }
 
 /// What `dir` is, if the world: a root (a drive's under Windows rules), the

@@ -105,7 +105,7 @@ pub(super) fn describe_denial(op: &Operation) -> Option<String> {
         return (op.action == SeccompAction::KillProcess)
             .then(|| "the filter refuses every syscall from a foreign ABI outright".to_string());
     }
-    let denied = super::super::linux::seccomp::Filter::ENVELOPE.explain(op.nr, &op.action)?;
+    let denied = super::super::linux::seccomp::explain(op.nr, &op.action)?;
     let mut hint = format!(
         "the sandboxed command was stopped by the envelope's seccomp deny-set for calling \
          {denied}. This is an invariant of running under any grant, not something the grant's \

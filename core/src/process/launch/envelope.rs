@@ -10,17 +10,10 @@ use std::process::Command;
 
 /// Reserved payload slots and independent envelope stdio, allocated before
 /// spawning, never over an exec-error pipe.
-pub(crate) struct EnvelopeStdio {
+pub(crate) struct EnvelopeStreams {
     pub(crate) payload: [std::os::fd::OwnedFd; 3],
     pub(crate) null: std::os::fd::OwnedFd,
     pub(crate) error: std::os::fd::OwnedFd,
-    pub(crate) diagnostics: std::fs::File,
-}
-
-pub(super) struct EnvelopeStreams {
-    payload: [std::os::fd::OwnedFd; 3],
-    null: std::os::fd::OwnedFd,
-    error: std::os::fd::OwnedFd,
 }
 
 impl EnvelopeStreams {
@@ -67,23 +60,14 @@ impl EnvelopedLaunch {
     /// `role` identifies the launcher, never the payload.
     pub(crate) fn new(
         cmd: Command,
-        stdio: EnvelopeStdio,
+        streams: EnvelopeStreams,
+        diagnostics: std::fs::File,
         role: crate::fact::LauncherRole,
         ownership: Ownership,
         report: Report,
     ) -> Self {
-        let EnvelopeStdio {
-            payload,
-            null,
-            error,
-            diagnostics,
-        } = stdio;
         let mut enveloped = Self::unslotted(cmd, role, ownership, report, diagnostics);
-        enveloped.launch.setup.streams = Some(EnvelopeStreams {
-            payload,
-            null,
-            error,
-        });
+        enveloped.launch.setup.streams = Some(streams);
         enveloped
     }
 
@@ -431,7 +415,7 @@ mod stand_in {
         }
         let mut witness = Witness::new(report).expect("the report is a socket");
         match act {
-            StandIn::RefusesFirst => return witness.refused(&REFUSAL),
+            StandIn::RefusesFirst => return witness.refused(REFUSAL),
             StandIn::Cued | StandIn::Misspeaks(_) => {
                 say(StandIn::READY);
                 heed();
@@ -439,13 +423,14 @@ mod stand_in {
             _ => {}
         }
         if let Err(why) = witness.hand_over_group() {
-            std::fs::write(dir.join(SAID), to_datum_vec(&why)).expect("the failure is written");
-            return witness.refused(&why);
+            std::fs::write(dir.join(SAID), to_datum_vec(why.clone()))
+                .expect("the failure is written");
+            return witness.refused(why);
         }
         match act {
             StandIn::Refuses => {
                 say(StandIn::HELD);
-                witness.refused(&REFUSAL);
+                witness.refused(REFUSAL);
                 heed();
             }
             StandIn::Holds => {

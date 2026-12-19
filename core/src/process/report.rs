@@ -46,12 +46,12 @@ pub(super) const GROUP: u8 = 5;
 const ACK: u8 = 6;
 
 impl Record {
-    fn bytes(&self) -> Vec<u8> {
+    fn into_bytes(self) -> Vec<u8> {
         match self {
             Self::Refused(why) => {
                 let mut bytes = to_datum_vec(why);
                 if bytes.len() > usize::from(u16::MAX) {
-                    bytes = to_datum_vec(&LaunchFailure::Launcher(
+                    bytes = to_datum_vec(LaunchFailure::Launcher(
                         LauncherFailure::ReportEncodingTooLarge {
                             actual: bytes.len().into(),
                             limit: usize::from(u16::MAX).into(),
@@ -352,17 +352,17 @@ impl Witness {
             .then(|| Self(fd.into()))
     }
 
-    fn say(&mut self, record: &Record) {
-        let _ = self.0.write_all(&record.bytes());
+    fn say(&mut self, record: Record) {
+        let _ = self.0.write_all(&record.into_bytes());
     }
 
-    pub(crate) fn refused(mut self, why: &LaunchFailure) {
-        self.say(&Record::Refused(why.clone()));
+    pub(crate) fn refused(mut self, why: LaunchFailure) {
+        self.say(Record::Refused(why));
     }
 
     /// An `e` the OS did not raise is ral's own failure to build the exec.
     pub(crate) fn unstarted(mut self, e: &io::Error, subject: crate::fact::LaunchImageSubject) {
-        self.say(&e.raw_os_error().map_or_else(
+        self.say(e.raw_os_error().map_or_else(
             || {
                 Record::Refused(LaunchFailure::Launcher(
                     LauncherFailure::NonNativeExecError {
@@ -391,7 +391,7 @@ impl Witness {
         );
         rustix::net::sendmsg(
             &self.0,
-            &[io::IoSlice::new(&Record::Group.bytes())],
+            &[io::IoSlice::new(&Record::Group.into_bytes())],
             &mut control,
             SendFlags::NOSIGNAL,
         )
@@ -411,7 +411,7 @@ impl Witness {
     /// The program runs: all that is left to tell is how it ends.
     #[cfg(target_os = "linux")]
     pub(crate) fn started(mut self) -> Running {
-        self.say(&Record::Started);
+        self.say(Record::Started);
         Running(self)
     }
 }
@@ -423,7 +423,7 @@ pub(crate) struct Running(Witness);
 #[cfg(target_os = "linux")]
 impl Running {
     pub(crate) fn ended(mut self, status: ExitStatus) {
-        self.0.say(&Record::Ended(status));
+        self.0.say(Record::Ended(status));
     }
 }
 
@@ -431,28 +431,31 @@ impl Running {
 mod tests {
     use super::*;
 
-    fn round_trip(record: &Record) -> Option<Record> {
-        Record::read(&mut record.bytes().as_slice()).expect("a written record reads")
+    fn round_trip(record: Record) -> Option<Record> {
+        Record::read(&mut record.into_bytes().as_slice()).expect("a written record reads")
     }
 
     #[test]
     fn every_record_reads_back_as_written() {
-        for record in [
-            Record::Refused(LaunchFailure::Warrant(crate::fact::WarrantFailure::Magic)),
-            Record::Unstarted(libc::ENOENT),
-            Record::Group,
-            Record::Started,
-            Record::Ended(ExitStatus::from_raw(139 << 8)),
-            Record::Ended(ExitStatus::from_raw(libc::SIGSEGV)),
-        ] {
-            assert_eq!(round_trip(&record).as_ref(), Some(&record));
+        let records = || {
+            [
+                Record::Refused(LaunchFailure::Warrant(crate::fact::WarrantFailure::Magic)),
+                Record::Unstarted(libc::ENOENT),
+                Record::Group,
+                Record::Started,
+                Record::Ended(ExitStatus::from_raw(139 << 8)),
+                Record::Ended(ExitStatus::from_raw(libc::SIGSEGV)),
+            ]
+        };
+        for (record, expected) in records().into_iter().zip(records()) {
+            assert_eq!(round_trip(record), Some(expected));
         }
         assert_eq!(Record::read(&mut [].as_slice()).unwrap(), None);
     }
 
     #[test]
     fn a_cut_or_unknown_record_is_an_error_not_an_end() {
-        let ended = Record::Ended(ExitStatus::from_raw(0)).bytes();
+        let ended = Record::Ended(ExitStatus::from_raw(0)).into_bytes();
         for bytes in [&ended[..3], &[9][..], &[REFUSED, 4, 0][..]] {
             assert!(Record::read(&mut &bytes[..]).is_err(), "{bytes:?}");
         }
@@ -483,7 +486,7 @@ mod tests {
     /// `record`'s bytes, sent with `fds` riding the tag, and the writer,
     /// held open so that nothing reads as EOF.
     #[cfg(target_os = "linux")]
-    fn said(record: &Record, fds: &[BorrowedFd<'_>]) -> (Testimony, UnixStream) {
+    fn said(record: Record, fds: &[BorrowedFd<'_>]) -> (Testimony, UnixStream) {
         use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
         let (reader, writer) = crate::process::cloexec_socketpair().expect("socketpair");
         let mut space = vec![MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(fds.len()))];
@@ -493,7 +496,7 @@ mod tests {
         }
         rustix::net::sendmsg(
             &writer,
-            &[io::IoSlice::new(&record.bytes())],
+            &[io::IoSlice::new(&record.into_bytes())],
             &mut control,
             SendFlags::empty(),
         )
@@ -533,15 +536,16 @@ mod tests {
             (Record::Started, &one[..], DescriptorOnRecord(STARTED)),
             (Record::Started, &[][..], StartedBeforeGroup),
         ] {
-            let (mut testimony, _writer) = said(&record, fds);
+            let shown = format!("{record:?}");
+            let (mut testimony, _writer) = said(record, fds);
             assert_eq!(
                 refusal(testimony.group(&scope, unheard)),
                 handshake(why),
-                "{record:?} with {} descriptors",
+                "{shown} with {} descriptors",
                 fds.len()
             );
         }
-        let (mut testimony, _writer) = said(&Record::Group, &one);
+        let (mut testimony, _writer) = said(Record::Group, &one);
         let not_a_group = refusal(testimony.group(&scope, unheard));
         assert!(
             matches!(
@@ -552,12 +556,12 @@ mod tests {
             ),
             "{not_a_group:?}"
         );
-        let (mut testimony, _writer) = said(&Record::Started, &one);
+        let (mut testimony, _writer) = said(Record::Started, &one);
         assert_eq!(
             refusal(testimony.first(&scope, unheard)),
             handshake(DescriptorOnRecord(STARTED))
         );
-        let (mut testimony, _writer) = said(&Record::Group, &[]);
+        let (mut testimony, _writer) = said(Record::Group, &[]);
         assert_eq!(
             refusal(testimony.first(&scope, unheard)),
             handshake(Unawaited)
@@ -572,7 +576,7 @@ mod tests {
         use crate::process::{CancelCause, DurableRoot};
         let scope = DurableRoot::default().child();
         let why = LaunchFailure::Warrant(crate::fact::WarrantFailure::Magic);
-        let (mut testimony, _writer) = said(&Record::Refused(why.clone()), &[]);
+        let (mut testimony, _writer) = said(Record::Refused(why.clone()), &[]);
         assert_eq!(refusal(testimony.group(&scope, unheard)), why);
 
         let gone = LaunchFailure::BatchImage("the envelope".into());
@@ -634,40 +638,40 @@ mod tests {
     #[test]
     fn an_end_is_amended_by_what_was_told_and_never_waited_for() {
         use crate::process::{Signal, WaitOutcome};
-        let told = |records: &[Record]| {
+        let told = |records: Vec<Record>| {
             let (reader, mut writer) = crate::process::cloexec_socketpair().expect("socketpair");
             for record in records {
                 writer
-                    .write_all(&record.bytes())
+                    .write_all(&record.into_bytes())
                     .expect("a record is written");
             }
             (Testimony(reader), writer)
         };
         let bwrap = WaitOutcome::Exited(128 + libc::SIGKILL);
-        let (ended, writer) = told(&[Record::Ended(ExitStatus::from_raw(3 << 8))]);
+        let (ended, writer) = told(vec![Record::Ended(ExitStatus::from_raw(3 << 8))]);
         drop(writer);
         assert_eq!(ended.amend(bwrap), WaitOutcome::Exited(3));
-        let (silent, writer) = told(&[]);
+        let (silent, writer) = told(vec![]);
         drop(writer);
         assert_eq!(
             silent.amend(bwrap),
             WaitOutcome::Signaled(Signal::new(libc::SIGKILL))
         );
-        let (open, _writer) = told(&[]);
+        let (open, _writer) = told(vec![]);
         assert_eq!(
             open.amend(bwrap),
             WaitOutcome::Signaled(Signal::new(libc::SIGKILL))
         );
-        let (open, _writer) = told(&[Record::Ended(ExitStatus::from_raw(3 << 8))]);
+        let (open, _writer) = told(vec![Record::Ended(ExitStatus::from_raw(3 << 8))]);
         assert_eq!(open.amend(bwrap), WaitOutcome::Exited(3));
     }
 
     #[test]
     fn an_overlong_refusal_is_replaced_whole() {
         let failure = LaunchFailure::BatchImage("é".repeat(usize::from(u16::MAX)));
-        let actual = to_datum_vec(&failure).len();
+        let actual = to_datum_vec(failure.clone()).len();
         assert_eq!(
-            round_trip(&Record::Refused(failure)),
+            round_trip(Record::Refused(failure)),
             Some(Record::Refused(LaunchFailure::Launcher(
                 LauncherFailure::ReportEncodingTooLarge {
                     actual: actual.into(),
@@ -680,14 +684,14 @@ mod tests {
     #[test]
     fn a_near_limit_whole_refusal_crosses_a_socket_with_concurrent_reading() {
         let mut failure = LaunchFailure::BatchImage(String::new());
-        let overhead = to_datum_vec(&failure).len();
+        let overhead = to_datum_vec(failure.clone()).len();
         let length = usize::from(u16::MAX) - overhead;
         failure = LaunchFailure::BatchImage("x".repeat(length));
-        assert_eq!(to_datum_vec(&failure).len(), usize::from(u16::MAX));
+        assert_eq!(to_datum_vec(failure.clone()).len(), usize::from(u16::MAX));
         let (mut reader, writer) = crate::process::cloexec_socketpair().unwrap();
         let expected = failure.clone();
         let sender = std::thread::spawn(move || {
-            Witness::new(writer.into()).unwrap().refused(&failure);
+            Witness::new(writer.into()).unwrap().refused(failure);
         });
         assert_eq!(
             Record::read(&mut reader).unwrap(),

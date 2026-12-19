@@ -135,6 +135,11 @@ impl DirEntry<'_> {
         self.seen.as_ref()
     }
 
+    /// The name and [`seen`](Self::seen), owned.
+    pub(crate) fn into_parts(self) -> (EntryName, io::Result<Seen>) {
+        (self.name, self.seen)
+    }
+
     /// What the listing saw of this entry, for judging the name shown, never
     /// an object used; an object used is walked.  `None` where the entry was
     /// not seen, since it has no identity to record.

@@ -16,7 +16,7 @@ use crate::shell::concurrency::{
 use crate::shell::evaluator::machine;
 use crate::shell::runtime::{Mooring, Settled, Shell, Value, View, outcome_value};
 #[cfg(unix)]
-use crate::{fact::InvalidCause, shell::concurrency::legible_title, shell::runtime::invalid};
+use crate::{fact::InvalidCause, shell::concurrency::legible_title};
 
 // ── watch ────────────────────────────────────────────────────────────────
 
@@ -68,7 +68,7 @@ pub(super) fn builtin_detach(
     let desc = legible_title(&args[0], "detach")?;
     let program = args[1].as_str("detach")?;
     if program.is_empty() {
-        return Err(invalid("detach", InvalidCause::Empty).into());
+        return Err(Error::invalid("detach", InvalidCause::Empty).into());
     }
     let argv = args[2]
         .as_list("detach")?

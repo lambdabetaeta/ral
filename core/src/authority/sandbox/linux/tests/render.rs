@@ -1218,7 +1218,7 @@ fn the_fresh_proc_and_dev_go_over_every_projection_bind() {
 fn the_launcher_is_the_pinned_envelope_and_never_a_name() {
     let pin = stand_in();
     let (handoff, slots) = null_warrant();
-    let (cmd, _stdio, _evidence) = bwrap_command(
+    let (cmd, _streams, _diagnostics, _evidence) = bwrap_command(
         &on(&pin, WHOLE),
         plan(&unrestricted()),
         handoff,

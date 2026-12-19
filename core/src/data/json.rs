@@ -14,6 +14,7 @@ pub use write::write;
 use super::datum::Datum;
 use crate::fact::{DecodeFailure, JsonEncodeFailure, JsonInputFailure};
 use serde::Serialize;
+use serde_json::ser::CompactFormatter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsonFormat {
@@ -53,15 +54,21 @@ pub fn to_vec_pretty<T: JsonEncode + ?Sized>(value: &T) -> Result<Vec<u8>, JsonE
 }
 
 /// # Errors
-/// Returns syntax, raw leaf or canonical `Datum` validation failures.
+/// Returns syntax, malformed-node or canonical `Datum` validation failures.
 pub fn from_datum_slice<T: Datum>(bytes: &[u8]) -> Result<T, JsonInputFailure> {
     let document = JsonDocument::parse(bytes).map_err(JsonInputFailure::Syntax)?;
-    let raw: RawDatum<T> = decode_structural(document.root()).map_err(JsonInputFailure::Decode)?;
-    raw.validate().map_err(JsonInputFailure::Decode)
+    let value = raw::walk(document.root()).map_err(JsonInputFailure::Decode)?;
+    T::decode(&value).map_err(JsonInputFailure::Decode)
 }
 
-pub fn to_datum_vec<T: Datum + Clone>(value: &T) -> Vec<u8> {
-    serialize_structural(&RawDatum::from_datum(value.clone()), JsonFormat::Compact)
+/// `value` as its first-order encoding in the transport spelling.
+pub fn to_datum_vec<T: Datum>(value: T) -> Vec<u8> {
+    write(
+        &value.encode(),
+        CompactFormatter,
+        write::Spelling::Transport,
+    )
+    .into_bytes()
 }
 
 /// A plain serde representation, decoded and encoded as it stands: naming it

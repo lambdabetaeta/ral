@@ -1,6 +1,6 @@
 use super::*;
 
-// The filter is projection-independent (`seccomp::Filter::ENVELOPE` is
+// The filter is projection-independent (`seccomp::ENVELOPE` is
 // keyed on nothing in the grant), so the open exec projection is the
 // right one to prove it on — these tests are not about exec at all.
 

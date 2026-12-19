@@ -18,9 +18,7 @@ use crate::path::{
     Kind, Located, Reading, StagedWrite, Streamed, Streaming, Trace, Visibility, Writing,
     open_discard,
 };
-use crate::shell::runtime::{
-    Bytes, Error, Mooring, Observed, Settled, Shell, Value, WriteOutcome, invalid,
-};
+use crate::shell::runtime::{Bytes, Error, Mooring, Observed, Settled, Shell, Value, WriteOutcome};
 use crate::source::Span;
 use crate::syntax::{Redirects, StderrTarget, StdinSource, WriteMode};
 use crate::text::quote_native;
@@ -258,7 +256,7 @@ fn check_outputs(
     observing_failure(err, *err_mode, mooring, shell, |shell| {
         match (stdout, locate_output(err, shell)?) {
             (Some(stdout), Some(stderr)) if stdout.same_file(&stderr) => {
-                Err(invalid("redirect", InvalidCause::SharedOutput(err.clone())).into())
+                Err(Error::invalid("redirect", InvalidCause::SharedOutput(err.clone())).into())
             }
             _ => Ok(()),
         }

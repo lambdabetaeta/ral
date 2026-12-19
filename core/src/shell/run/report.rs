@@ -5,25 +5,19 @@
 //! engine's shell is in hand; the host receives the full string (prefix,
 //! status, hint, caret) and only has to print it.
 
+use crate::data::FOValue;
 use crate::data::datum::Datum;
-use crate::data::{FOValue, NotData};
-use crate::fact::Ending;
-use crate::fact::Reason;
+use crate::fact::{Ending, InvalidCause, Reason};
 use crate::protocol::{Ran, Report};
 use crate::shell::run::{RunReport, spanless};
-use crate::shell::runtime::invalid;
 use crate::shell::runtime::{End, Error, Shell};
 use std::convert::identity;
-
-fn not_data(error: NotData) -> Error {
-    invalid("run", error.into())
-}
 
 /// A report lost after evaluation may already have started.
 #[cfg(unix)]
 pub(crate) enum ReportFault {
     WorkerPanicked,
-    Unencodable(crate::fact::FrameEncodeFailure),
+    Unencodable(crate::fact::FrameTooLarge),
 }
 
 impl RunReport {
@@ -53,7 +47,7 @@ impl RunReport {
                 let ending = match ending {
                     End::Ok(value) => FOValue::try_from(&value)
                         .map_err(|error| {
-                            let mut error = not_data(error);
+                            let mut error = Error::invalid("run", InvalidCause::NonData(error));
                             error.prov = Some(base);
                             error
                         })
@@ -284,7 +278,7 @@ mod static_diagnostic_seam_tests {
     #[test]
     fn a_host_fault_renders_without_a_caret() {
         let reason = Reason::State(Box::new(crate::fact::StateFailure::MissingHook(
-            crate::fact::HookRef::Session("x".into()),
+            crate::fact::HookName::Session("x".into()),
         )));
         let expected = reason.describe().into_owned();
         let (rendered, status) = StaticDiagnostics::Host(Error::new(reason))

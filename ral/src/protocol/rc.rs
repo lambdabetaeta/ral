@@ -3,7 +3,7 @@
 
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
-use ral_core::fact::{DecodeCause, DecodeFailure, Expected, Found, ShapeFailure};
+use ral_core::fact::{DecodeCause, DecodeFailure, Expected, Found};
 use ral_core::io::ansi::YELLOW;
 use ral_core::record;
 use ral_core::ty::{Ty, Typed};
@@ -65,10 +65,10 @@ impl Datum for Surface {
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         let name = String::decode(v)?;
         <Self as clap::ValueEnum>::from_str(&name, true).map_err(|_| {
-            DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+            DecodeFailure::new(DecodeCause::Shape {
                 expected: Expected::StringLiterals(vec!["minimal".into(), "readline".into()]),
                 found: Found::of(v),
-            }))
+            })
         })
     }
 }
@@ -103,10 +103,10 @@ impl Datum for Keymap {
         match v.as_str() {
             Some("emacs") => Ok(Self::Emacs),
             Some("vi") => Ok(Self::Vi),
-            _ => Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+            _ => Err(DecodeFailure::new(DecodeCause::Shape {
                 expected: Expected::StringLiterals(vec!["emacs".into(), "vi".into()]),
                 found: Found::of(v),
-            }))),
+            })),
         }
     }
 }

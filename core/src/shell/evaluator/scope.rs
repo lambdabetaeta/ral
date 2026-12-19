@@ -90,7 +90,7 @@ fn parse_dir(v: &Value, shell: &mut Shell) -> Settled<CwdPath> {
     let path = v.to_string();
     if path.is_empty() {
         return Err(Error::new(Reason::Invalid(Box::new(
-            InvalidFailure::new("within".into(), InvalidCause::EmptyPath).field("dir".into()),
+            InvalidFailure::new("within".into(), InvalidCause::EmptyPath).field("dir"),
         )))
         .into());
     }
@@ -99,8 +99,7 @@ fn parse_dir(v: &Value, shell: &mut Shell) -> Settled<CwdPath> {
     Ok(
         CwdPath::new(dir.real().as_path().to_path_buf()).map_err(|e| {
             Error::new(Reason::Invalid(Box::new(
-                InvalidFailure::new("within".into(), InvalidCause::Path((&e).into()))
-                    .field("dir".into()),
+                InvalidFailure::new("within".into(), InvalidCause::Path((&e).into())).field("dir"),
             )))
         })?,
     )
@@ -136,6 +135,7 @@ impl WithinUndo {
 mod tests {
     use super::*;
     use crate::builtin::{BuiltinBody, BuiltinEntry};
+    use crate::fact::DecodeCause;
     use crate::path::shown;
     use crate::protocol::Run;
     use crate::shell::run::RunReport;
@@ -389,7 +389,7 @@ mod tests {
     }
     #[test]
     fn within_input_failures_keep_field_paths_and_reserved_names() {
-        use crate::fact::{DataStep, Expected, ReservedVar, ShapeFailure, ValueShape};
+        use crate::fact::{DataStep, Expected, ReservedVar, ValueShape};
         let failure = |value: Value| {
             let Err(Error {
                 reason: Reason::Invalid(f),
@@ -401,7 +401,7 @@ mod tests {
             *f
         };
         assert_eq!(
-            failure(Value::int(1)).path,
+            failure(Value::int(1)).located.path,
             vec![DataStep::Field("env".into())]
         );
         let entry = Value::int(3);
@@ -409,20 +409,23 @@ mod tests {
         let refused = failure(Value::map(vec![("X".into(), entry)]));
         assert_eq!(refused.operation, "within");
         assert_eq!(
-            refused.path,
+            refused.located.path,
             vec![DataStep::Field("env".into()), DataStep::Field("X".into())]
         );
         assert_eq!(
-            refused.cause,
-            InvalidCause::Shape(ShapeFailure {
+            refused.located.cause,
+            InvalidCause::Decode(DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::String),
                 found,
             })
         );
         let reserved = failure(Value::map(vec![("PWD".into(), Value::string("/tmp"))]));
         assert_eq!(
-            reserved.cause,
-            InvalidCause::ReservedEnvironment(ReservedVar::Pwd)
+            reserved.located.cause,
+            InvalidCause::Decode(DecodeCause::ReservedEnvironment {
+                name: "PWD".into(),
+                reserved: ReservedVar::Pwd,
+            })
         );
         let mut shell = crate::test_helper::core_shell();
         let Err(crate::shell::runtime::Break::Error(error)) =
@@ -431,7 +434,7 @@ mod tests {
             panic!("empty directory")
         };
         assert!(
-            matches!(error.reason, Reason::Invalid(f) if f.path == [DataStep::Field("dir".into())] && f.cause == InvalidCause::EmptyPath)
+            matches!(error.reason, Reason::Invalid(f) if f.located.path == [DataStep::Field("dir".into())] && f.located.cause == InvalidCause::EmptyPath)
         );
     }
 }

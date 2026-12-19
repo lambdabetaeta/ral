@@ -2,17 +2,21 @@ use super::{FsAllow, profile_name, refuse_deny_meeting_grant};
 use crate::authority::policy::{FsDeny, GrantPath};
 use crate::authority::sandbox::carve::carve;
 use crate::authority::sandbox::{FsLists, ProgramLaunch};
-use crate::environ::ChildEnv;
+use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::host::test_support::env_guard;
 use crate::host::test_support::with_var;
-use crate::path::{Dir, Excluded, FrozenPath, RealPath, Trace};
+use crate::path::{CwdPath, Dir, Excluded, FrozenPath, RealPath, Trace};
 use crate::process::Unstarted;
 use crate::test_helper::{place, real as walked};
 use std::path::{Path, PathBuf};
 
 mod execution;
 mod network;
+
+fn cwd_of(path: &Path) -> CwdPath {
+    CwdPath::new(path.to_path_buf()).expect("an absolute test directory")
+}
 
 fn prefixes(paths: &[&str]) -> Vec<FsAllow> {
     paths
@@ -297,13 +301,8 @@ fn confined_child_writes_inside_the_grant_and_not_outside() {
     let run_echo_to = |rel: &str| -> WaitOutcome {
         let mut launch = Launch::new(cmd);
         launch.args(["/d", "/s", "/c", &format!("echo ok>{rel}")]);
-        launch
-            .situate(ChildEnv {
-                cwd: &granted,
-                set: Vec::new(),
-                unset: Vec::new(),
-            })
-            .unwrap();
+        let (env, cwd) = (EnvVars::new(), cwd_of(&granted));
+        launch.situate(&env.for_child(&cwd, false)).unwrap();
         launch.stdin(StdioSpec::Null);
         launch.stdout(StdioSpec::Null);
         launch.stderr(StdioSpec::Null);
@@ -456,13 +455,8 @@ fn confined(
     use crate::process::{Launch, StdioSpec};
     let mut launch = Launch::new(cmd());
     launch.args(["/d", "/s", "/c", line]);
-    launch
-        .situate(ChildEnv {
-            cwd,
-            set: Vec::new(),
-            unset: Vec::new(),
-        })
-        .unwrap();
+    let (env, cwd) = (EnvVars::new(), cwd_of(cwd));
+    launch.situate(&env.for_child(&cwd, false)).unwrap();
     launch.stdin(StdioSpec::Null);
     launch.stdout(StdioSpec::Piped);
     launch.stderr(StdioSpec::Piped);
@@ -773,13 +767,10 @@ fn an_image_is_granted_to_its_own_launch_alone() {
                 "--nocapture",
             ]);
             let key = tree.at(r"B\key.txt");
-            launch
-                .situate(ChildEnv {
-                    cwd: Path::new(&a),
-                    set: vec![("RAL_TEST_IMAGE_READ".as_ref(), key.as_ref())],
-                    unset: Vec::new(),
-                })
-                .unwrap();
+            let env =
+                EnvVars::from_pairs([("RAL_TEST_IMAGE_READ", key.to_str().unwrap())]).unwrap();
+            let cwd = cwd_of(Path::new(&a));
+            launch.situate(&env.for_child(&cwd, false)).unwrap();
             launch.stdin(StdioSpec::Null);
             launch.stdout(StdioSpec::Null);
             launch.stderr(StdioSpec::Piped);

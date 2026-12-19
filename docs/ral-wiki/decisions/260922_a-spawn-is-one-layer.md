@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: 41a1ca7e
 verified_at_date: 2026-12-13
-anchors: [SpawnGrant, SpawnGrant::layer, SpawnGrant::narrow_onto, GrantNarrower, Shell::child_of, base_layer, decode_grant]
+anchors: [SpawnGrant, SpawnGrant::layer, SpawnGrant::narrow_onto, GrantNarrower, Shell::child_of, base_layer, read_grant]
 ---
 
 # A spawn is one layer, so `grant` is one field
@@ -24,9 +24,9 @@ grant: `inherit | `confined | `read-only | `edit-only | `reasonable | `restrict 
 
 - **One field, six spellings.** A bake-in name is one way to say what the layer is, a literal record another. The CLI keeps its two flags: they are two acts, and the mirror worth having is in the vocabulary of values, not of flags.
 - **`` `inherit `` is the layer that says nothing**, in the spelling the sibling fields `provider` and `model` use for no opinion ([[map/exarch/builtins|builtins]]).
-- **`R` is decoded, not typed.** The `grant` row of `exarch-agents` is open, and `R` is admitted at run time as first-order data and decoded by `decode_grant` against the same declared table that `grant [...] { body }` and every bake-in pass through ([[map/core/authority|authority]]). A misspelt key earns the sentence the same mistake earns in a `grant` block or a `--restrict` file.
-- **The record crosses unfrozen.** `SpawnGrant { Inherit, Base(String), Restrict(FOValue) }` travels beside the image ([[design/engine-protocol|engine-protocol]]). A record's `cwd:`, `~` and `tempdir:` places must resolve against the child's working directory, which for a wire spawn only the guest stands in, so the freeze happens child-side ([[design/capability-freeze|capability-freeze]]). This keeps "a `Capabilities` has every path resolved" a construction invariant.
-- **The child resolves its layer last.** `Shell::child_of` reads the parent back (re-holding inherited exclusions), constructs the child, then `SpawnGrant::narrow_onto` resolves the one layer against the child's cwd and pushes it. `` `inherit `` is the root layer, a base name goes to the host's `GrantNarrower` (core has no base lexicon), and `` `restrict `` decodes the record.
+- **`R` is decoded, not typed.** The `grant` row of `exarch-agents` is open, and `R` is admitted at run time as first-order data and decoded by `Grant::decode` against the same declared keys that `grant [...] { body }` and every bake-in pass through ([[map/core/authority|authority]]). A misspelt key earns the sentence the same mistake earns in a `grant` block or a `--restrict` file.
+- **The record crosses unfrozen.** `SpawnGrant { Inherit, Base(String), Restrict(Grant) }` travels beside the image ([[design/engine-protocol|engine-protocol]]). A record's `cwd:`, `~` and `tempdir:` places must resolve against the child's working directory, which for a wire spawn only the guest stands in, so the freeze happens child-side ([[design/capability-freeze|capability-freeze]]). This keeps "a `Capabilities` has every path resolved" a construction invariant.
+- **The child resolves its layer last.** `Shell::child_of` reads the parent back (re-holding inherited exclusions), constructs the child, then `SpawnGrant::narrow_onto` resolves the one layer against the child's cwd and pushes it. `` `inherit `` is the root layer, a base name goes to the host's `GrantNarrower` (core has no base lexicon), and `` `restrict `` freezes its written grant.
 - **Non-escalation is structural.** An `R` claiming authority the parent lacks is ANDed away, with no comparison against the parent ([[invariants/a-pushed-layer-only-narrows|a-pushed-layer-only-narrows]]). The ceiling stays mandatory at the spawn site ([[map/exarch/agent|agent]]).
 - **No self-denial for `` `restrict ``.** `--restrict` denies the restriction files' own paths so an agent cannot rewrite them; a spawn's `R` is a value the child never holds, so there is nothing to protect. The credential deny lives beneath every child ([[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]]).
 
@@ -42,6 +42,6 @@ grant: `inherit | `confined | `read-only | `edit-only | `reasonable | `restrict 
 
 - `SpawnGrant::{layer, narrow_onto}` and `GrantNarrower`: `core/src/shell/grant/spawn.rs`.
 - `Shell::child_of`: `core/src/shell/runtime/state/construct.rs`.
-- `decode_grant`: `core/src/shell/grant/decode.rs`.
+- `read_grant`: `core/src/shell/grant/decode.rs`.
 - `base_layer`, exarch's narrower: `exarch/src/policy.rs`.
 - See also [[design/agents|agents]], [[design/grant|grant]], [[internals/capability-enforcement|capability-enforcement]].

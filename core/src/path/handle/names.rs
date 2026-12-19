@@ -4,11 +4,80 @@ use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::fact::{EntryNameFailure, LexicalPathFailure, PathIoLeaf};
+use crate::data::{Bytes, FOValue, datum::Datum};
+use crate::fact::{
+    DecodeCause, DecodeFailure, EntryNameFailure, LexicalPathFailure, OsStringPlatform, PathIoLeaf,
+};
 use crate::path::lex::{is_absolute, is_unparsed_head};
 use crate::path::site::Silent;
 use crate::path::{PathRules, shown};
 use crate::site::site;
+use crate::variant;
+
+/// An OS string as its platform spells it: lossless, and refused on the
+/// other platform.
+enum Spelling {
+    Unix(Bytes),
+    Windows(Vec<u16>),
+}
+variant!(Spelling { Unix(Bytes): "unix", Windows(Vec<u16>): "windows" });
+
+impl Datum for OsString {
+    fn encode(self) -> FOValue {
+        #[cfg(unix)]
+        let spelling = {
+            use std::os::unix::ffi::OsStringExt;
+            Spelling::Unix(self.into_vec().into())
+        };
+        #[cfg(windows)]
+        let spelling = {
+            use std::os::windows::ffi::OsStrExt;
+            Spelling::Windows(self.encode_wide().collect())
+        };
+        spelling.encode()
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let platform =
+            |expected, found| DecodeFailure::new(DecodeCause::OsStringPlatform { expected, found });
+        match Spelling::decode(v)? {
+            #[cfg(unix)]
+            Spelling::Unix(bytes) => {
+                use std::os::unix::ffi::OsStringExt;
+                Ok(Self::from_vec(bytes.into_vec()))
+            }
+            #[cfg(windows)]
+            Spelling::Windows(wide) => {
+                use std::os::windows::ffi::OsStringExt;
+                Ok(Self::from_wide(&wide))
+            }
+            #[cfg(unix)]
+            Spelling::Windows(_) => {
+                Err(platform(OsStringPlatform::Unix, OsStringPlatform::Windows))
+            }
+            #[cfg(windows)]
+            Spelling::Unix(_) => Err(platform(OsStringPlatform::Windows, OsStringPlatform::Unix)),
+        }
+    }
+}
+
+impl Datum for PathBuf {
+    fn encode(self) -> FOValue {
+        self.into_os_string().encode()
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        OsString::decode(v).map(Self::from)
+    }
+}
+
+/// `raw` refused as a path, with the rule it breaks.
+pub(super) fn path_failure(raw: &OsStr, cause: LexicalPathFailure) -> DecodeFailure {
+    DecodeFailure::new(DecodeCause::Path {
+        shown: crate::text::quote_native(raw),
+        cause,
+    })
+}
 
 /// A name refused as an entry name by [`EntryName::parse`].  Shows as the
 /// sentence naming the rule.
@@ -67,10 +136,22 @@ impl From<NotAnEntryName> for io::Error {
 /// the one constructor and checks that; the walk's parse of a spelling, a
 /// listing, [`fresh`](Self::fresh) and its decoder all go through it, so
 /// [`Dir::open_dir`](super::object::Dir::open_dir) cannot be handed `../x` or
-/// `a/b`.  Crosses the wire as a lossless `RawOsString`, never through
+/// `a/b`.  Crosses the wire as a lossless [`OsString`], never through
 /// `Path`'s UTF-8-only form.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct EntryName(OsString);
+
+impl Datum for EntryName {
+    fn encode(self) -> FOValue {
+        self.0.encode()
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let raw = OsString::decode(v)?;
+        Self::parse(&raw)
+            .map_err(|error| path_failure(&raw, LexicalPathFailure::EntryName((&error).into())))
+    }
+}
 
 impl EntryName {
     /// `name` as an entry name.
@@ -127,20 +208,28 @@ impl EntryName {
 }
 
 /// A parsed root spelling, what [`rooted`] accepts: `/`; `C:\`,
-/// `\\server\share\` and their verbatim forms.  Crosses the wire as a
-/// `RawOsString`, checked on the way in.
+/// `\\server\share\` and their verbatim forms.  Crosses the wire as an
+/// [`OsString`], checked on the way in.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct RootName(pub(super) PathBuf);
+
+impl Datum for RootName {
+    fn encode(self) -> FOValue {
+        self.0.encode()
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let raw = OsString::decode(v)?;
+        Self::parse(&raw).map_err(|cause| path_failure(&raw, cause))
+    }
+}
 
 impl RootName {
     pub(super) fn parse(raw: &OsStr) -> Result<Self, LexicalPathFailure> {
         let path = lexical(raw);
         rooted_lexical(path)?;
         match split_lexical(path).map_err(|error| LexicalPathFailure::EntryName((&error).into()))? {
-            Spelling {
-                root: Some(root),
-                names,
-            } if names.is_empty() => Ok(root),
+            (Some(root), names) if names.is_empty() => Ok(root),
             _ => Err(LexicalPathFailure::MoreThanRoot),
         }
     }
@@ -177,18 +266,14 @@ impl Name {
     }
 }
 
-/// A spelling split into its root, where it has one, and its names.
-pub(super) struct Spelling {
-    pub(super) root: Option<RootName>,
-    pub(super) names: VecDeque<Name>,
-}
-
 /// `path` as its root and the names past it, `.` dropped.
-pub(super) fn split(path: &Path) -> io::Result<Spelling> {
+pub(super) fn split(path: &Path) -> io::Result<(Option<RootName>, VecDeque<Name>)> {
     split_lexical(path).map_err(Into::into)
 }
 
-pub(super) fn split_lexical(path: &Path) -> Result<Spelling, NotAnEntryName> {
+pub(super) fn split_lexical(
+    path: &Path,
+) -> Result<(Option<RootName>, VecDeque<Name>), NotAnEntryName> {
     let mut root = PathBuf::new();
     let mut names = VecDeque::new();
     for component in site!(Silent::SpellingSplit, path => components()) {
@@ -201,10 +286,10 @@ pub(super) fn split_lexical(path: &Path) -> Result<Spelling, NotAnEntryName> {
             }
         }
     }
-    Ok(Spelling {
-        root: (!root.as_os_str().is_empty()).then_some(RootName(root)),
+    Ok((
+        (!root.as_os_str().is_empty()).then_some(RootName(root)),
         names,
-    })
+    ))
 }
 
 /// Whether a walk can start `path` from a root: every name it descends, the

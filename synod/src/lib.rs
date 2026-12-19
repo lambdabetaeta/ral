@@ -20,7 +20,7 @@ pub const PRODUCT: Product = Product {
     runtimes: Runtimes::Fixed(RuntimeMode::Vm),
     profiles: &[],
     logins: &[Login::Chatgpt],
-    vm_ceiling: |_| Ok(grant::vm_ceiling().into()),
+    vm_ceiling: |_| Ok(grant::vm_ceiling()),
     net_policy: |opts| match opts.runtime {
         RuntimeMode::Vm => exarch::net_policy::load(),
         RuntimeMode::Host => Ok(NetPolicy::offline()),

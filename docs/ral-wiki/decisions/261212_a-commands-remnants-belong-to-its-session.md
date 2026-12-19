@@ -61,7 +61,7 @@ anchors: [Session::admit, Domain, Admission, Domain::adopt, Domain::abandon, New
 
 ## Where
 
-- `core/src/process/domain.rs`, `core/src/process/domain/linux.rs`: `Session`, `Domain`, `Admission`, `Adoption`, `News`, the remnant ledger, `enclosing`.
+- `core/src/process/domain.rs`, `core/src/process/domain/linux.rs`: `Session`, `Domain`, `Admission`, `News`, the remnant ledger, `enclosing`.
 - `core/src/process/jail.rs`, `core/src/process/jail/linux.rs`: `GuestJail` and the detached leaf.
 - `Drains::hand_off`: `core/src/io/child.rs`. Settlement (`drained`, `disposed`, `amend`, `kill_live`): `core/src/shell/exec/pipeline/collect.rs`.
 - The report: `core/src/shell/run/news.rs`. The probe: `Probe::Remnants`, `RemnantRow`, `exarch/src/agent/resources.rs`.

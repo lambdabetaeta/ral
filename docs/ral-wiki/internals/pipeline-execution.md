@@ -25,7 +25,7 @@ The machine's `Pipeline` arm, which always has at least two stages, hands the no
 
 ## Wire
 
-`open_stage_routes` opens one OS pipe per interior edge and zips each stage's stdin against the previous stage's stdout, so a stage's endpoints depend on its position and on nothing else. A route is the same value for a thread and a process; they differ only in how it is installed, as a `Sink::Pipe` and a `SourceReader` for a thread, as the child's stdio for a `Direct` stage.
+`open_stage_routes` opens one OS pipe per interior edge and zips each stage's stdin against the previous stage's stdout, so a stage's endpoints depend on its position and on nothing else. A stage's `(ByteIn, ByteOut)` is the same value for a thread and a process; they differ only in how it is installed, as a `Sink::Pipe` and a `SourceReader` for a thread, as the child's stdio for a `Direct` stage.
 
 - A non-final stage's returned value is discarded. No stage is told whether it is last: every stage reports its own observation, and the value the pipeline keeps is read out by position in the fold.
 - A final stage has no edge. Its output goes to the shell's stdout, which under a capture is the capture buffer ([[design/capture|capture]]).

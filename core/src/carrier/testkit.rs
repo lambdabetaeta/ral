@@ -1,20 +1,19 @@
 //! Engines for core's own tests, booted as every engine is.
 
 use super::IdentityTransport;
-use crate::authority::policy::GrantLayer;
 use crate::engine::EngineInstaller;
 use crate::error::Error;
 use crate::io::terminal::TerminalState;
 use crate::path::EnginePath;
-use crate::protocol::{Attach, EngineSpec, Recipe, Report, Run};
-use crate::shell::runtime::{Runtime, Shell};
+use crate::protocol::{Attach, EngineSpec, Report, Run};
+use crate::shell::runtime::Runtime;
 use crate::source::SourceOrigin;
 
 /// An installer with no grant lexicon: it refuses every Base grant.
 pub(crate) const fn installer(
     tag: &'static str,
     runtime: fn(&EngineSpec) -> Result<Runtime, Error>,
-    recipe: fn(&Recipe, &mut Shell) -> Result<Option<GrantLayer>, Error>,
+    recipe: crate::engine::Boot,
 ) -> EngineInstaller {
     EngineInstaller {
         tag,
@@ -67,55 +66,6 @@ pub(crate) fn eval(transport: &IdentityTransport, src: &str) -> Report {
         None,
     )
     .expect("an identity transport answers synchronously")
-}
-
-pub(crate) fn reason_families() -> Vec<crate::fact::Reason> {
-    use crate::fact::*;
-    vec![
-        Reason::process("missing", Failure::NotFound),
-        Reason::process(
-            "denied",
-            Failure::not_runnable("denied", Unrunnable::PermissionDenied),
-        ),
-        Reason::TimedOut,
-        Reason::Cancelled,
-        Reason::raised("authored failure"),
-        Reason::Denied(Box::new(Denial::exec_run(
-            "git".into(),
-            Withholding::MissingAllowance(SingleOrNested::Nested),
-        ))),
-        Reason::Io(Box::new(IoFailure {
-            operation: IoOperation::Read,
-            subject: IoSubject::Path(crate::text::quote_native(std::ffi::OsStr::new("input"))),
-            cause: IoCause::new(IoLeaf::Torn),
-        })),
-        Reason::Invalid(Box::new(InvalidFailure {
-            operation: "test".into(),
-            path: vec![DataStep::Index(u64::MAX.into())],
-            cause: InvalidCause::Empty,
-        })),
-        Reason::Evaluation(Box::new(EvalFailure::MissingBinding("binding".into()))),
-        Reason::Evaluation(Box::new(EvalFailure::WithheldHandle(
-            "parent worker".into(),
-        ))),
-        Reason::State(Box::new(StateFailure::CaptureLimit(u64::MAX.into()))),
-        Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
-        Reason::Protocol(Box::new(ProtocolFailure::UnknownInstaller("recipe".into()))),
-        Reason::host(&TestCause::Plain("plain host failure".into())),
-        Reason::Invariant(Box::new(InvariantFailure::UnappliedFunction)),
-        Reason::host(&TestCause::Advised {
-            message: "host failure with unicode ß".into(),
-            advice: vec!["first host advice".into(), "second host advice".into()],
-        }),
-        Reason::Invalid(Box::new(InvalidFailure {
-            operation: "load-plugin".into(),
-            path: vec![DataStep::Field("zoxide".into())],
-            cause: InvalidCause::Shape(ShapeFailure {
-                expected: Expected::Shape(ValueShape::Map),
-                found: Found::Int(7),
-            }),
-        })),
-    ]
 }
 
 /// Report-only host state which neither carrier may import into the engine.

@@ -9,7 +9,7 @@ use crate::failure::{
 use ral_core::data::datum::tag;
 use ral_core::data::json::{self, JsonDocument};
 use ral_core::fact::{
-    ConnectionClosed, ConnectionFault, DataStep, ErrorFact, JsonInputFailure, ProtocolPeer,
+    ConnectionClosed, ConnectionFault, DataStep, ErrorFact, JsonInputFailure, ProtocolPeer, Reason,
     StateFailure,
 };
 use ral_core::test_helper::deep::{DEPTH, on_a_small_stack};
@@ -81,7 +81,7 @@ fn record_json_child_failures_keep_canonical_helper_and_original_refusal() {
     assert!(matches!(back, ChildFailure::Refused(found) if found == wire()));
     assert!(matches!(
         *failure::<ChildStatus>(r#"{"failed":"old sentence"}"#).cause,
-        DecodeCause::UnknownTag(_)
+        DecodeCause::UnknownTag { .. }
     ));
 }
 
@@ -313,7 +313,7 @@ fn record_json_settlement_internal_tags_keep_order_duplicates_units_and_sequence
     );
     assert!(matches!(
         *failure::<Settlement>(r#"{"outcome":"failed","reason":{"panicked":"x"},"extra":1}"#).cause,
-        DecodeCause::UnknownField(_)
+        DecodeCause::UnknownField { .. }
     ));
     assert!(matches!(
         *failure::<Settlement>(r#"["stopped",1]"#).cause,
@@ -493,7 +493,7 @@ fn record_json_raw_recursive_provider_drop_survives_a_later_field_refusal() {
     let text = format!(r#"{{"Forensic":{{"retried":{{"error":{deep},"extra":0}}}}}}"#);
     assert!(matches!(
         *failure::<Record>(&text).cause,
-        DecodeCause::UnknownField(_)
+        DecodeCause::UnknownField { .. }
     ));
     let text = format!(
         r#"{{"at_unix_ms":0,"records":[{{"Forensic":{{"retried":{{"error":{deep}}}}}}},{{"Control":{{"taken":{{"posts":[]}}}}}}]}}"#
@@ -576,7 +576,7 @@ fn record_json_severances_use_repeated_validation_and_later_checks() {
         round_trip(&Forensic::EngineSevered {
             cause: cause.clone(),
         });
-        let raw = RawSevered::from_value(&cause);
+        let raw = RawDatum::from_datum(cause.clone());
         assert_eq!(raw.validate().unwrap(), cause);
         assert_eq!(raw.validate().unwrap(), cause);
     }
@@ -679,7 +679,7 @@ fn record_json_ordinary_products_keep_sequence_optional_unknown_and_duplicate_ru
             r#"{"model":"m","label":"l","service":"s","account":"a","tuning":{},"extra":0}"#
         )
         .cause,
-        DecodeCause::UnknownField(_)
+        DecodeCause::UnknownField { .. }
     ));
     assert!(
         matches!(*failure::<Transcript>(r#"{"system":{"text":"first","text":"second"}}"#).cause, DecodeCause::DuplicateField(f) if f == "text")
@@ -967,13 +967,15 @@ fn record_json_deep_malformed_severance_fails_alike_each_time() {
             r#"{"list":{"items":["#.repeat(DEPTH),
             "]}}".repeat(DEPTH)
         );
-        let text = format!(r#"{{"Refused":{{"reason":{deep},"context":null,"hints":[]}}}}"#);
+        let text = format!(
+            r#"{{"variant":{{"label":"refused","payload":{{"map":{{"entries":[["context",{{"variant":{{"label":"none","payload":null}}}}],["hints",{{"list":{{"items":[]}}}}],["reason",{deep}]]}}}}}}}}"#
+        );
         let doc = JsonDocument::parse(text.as_bytes()).unwrap();
-        let raw: RawSevered = decode_structural(doc.root()).unwrap();
+        let raw: RawDatum<Severed> = decode_structural(doc.root()).unwrap();
         let first = raw.validate().unwrap_err();
         assert_eq!(first, raw.validate().unwrap_err());
         assert!(
-            matches!(first.path.as_slice(), [DataStep::Payload(tag), DataStep::Field(field)] if tag == "Refused" && field == "reason")
+            matches!(first.path.as_slice(), [DataStep::Payload(tag), DataStep::Field(field)] if tag == "refused" && field == "reason")
         );
     });
 }
@@ -994,7 +996,7 @@ fn record_json_internal_numeric_buffering_keeps_streaming_tag_precedence() {
     }
     assert!(matches!(
         *failure::<Mark>(r#"{"mark":"unknown","ignored":1e400}"#).cause,
-        DecodeCause::UnknownTag(_)
+        DecodeCause::UnknownTag { .. }
     ));
     assert!(
         matches!(*failure::<Mark>(r#"{"mark":"text","mark":1e400,"ignored":1e400}"#).cause, DecodeCause::DuplicateField(f) if f == "mark")

@@ -500,7 +500,7 @@ impl IoLeaf {
                 cause.describe()
             ),
             Self::Torn => "state was left torn by a failed mutation".into(),
-            Self::JsonEncoding(cause) => cause.describe(),
+            Self::JsonEncoding(cause) => cause.to_string(),
         }
     }
 }
@@ -540,7 +540,7 @@ impl OwnJsonCause {
         match self {
             Self::Syntax(value) => format!("syntax: {}", value.describe()),
             Self::Decode(value) => format!("decode: {}", value.describe()),
-            Self::Encode(value) => format!("encode: {}", value.describe()),
+            Self::Encode(value) => format!("encode: {value}"),
         }
     }
 }
@@ -669,7 +669,7 @@ mod tests {
         };
         assert_eq!(cause.clone().encode(), expected);
         assert_eq!(IoCause::decode(&expected), Ok(cause.clone()));
-        let bytes = crate::data::json::to_datum_vec(&cause);
+        let bytes = crate::data::json::to_datum_vec(cause.clone());
         assert_eq!(
             crate::data::json::from_datum_slice::<IoCause>(&bytes),
             Ok(cause.clone())

@@ -30,7 +30,7 @@ mod linux;
 #[cfg(all(target_os = "linux", any(test, feature = "test-util")))]
 pub(crate) use linux::landlock::{BASELINE_ABI, probe_abi};
 #[cfg(seccomp)]
-pub(crate) use linux::seccomp::Filter;
+pub(crate) use linux::seccomp::envelope_programs;
 #[cfg(all(test, seccomp))]
 pub(crate) use linux::seccomp::in_child;
 #[cfg(target_os = "macos")]

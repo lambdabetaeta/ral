@@ -1,318 +1,161 @@
-//! Read a capability `Value` (the argument of `grant [...]`, a
-//! `--capabilities` profile, or a grant value one host authored for another)
-//! as the [`Axes`] it writes, then freeze them ([`Axes::freeze`]): the one
-//! parser composed with the one freeze.
+//! A written grant read from data, in the words a grant author is refused in,
+//! and frozen against an anchor ([`Grant::freeze`]).
 //!
-//! The parser judges shapes, keys and tags, and walks nothing, so every
-//! malformed shape is refused before any spelling is resolved.  A dimension
-//! the record does not name stays `None` and inherits the surrounding frame,
-//! so an attenuation touches only what it lists.
-//!
-//! The runtime cannot tell a record from a map, so both are read, at every
-//! depth.  Every list denotes a set: a repeat adds nothing and is no error.
+//! The record's refusals are [`Datum::decode`]'s, at the path where they
+//! stood; the vocabulary of the declared `grant` table words them here: its
+//! own sentence for a tag it does not know, and its advice for a value that is
+//! no tag or a tag with the wrong payload.
 
-use crate::authority::grant::freeze::{
-    Anchor, FreezeCtx, Place, Selector, at_field, at_index, at_payload, grant_error, invalid_error,
-};
-use crate::authority::grant::value::{Axes, ExecTable, FsTable, Target};
-use crate::authority::policy::{Fragment, GrantLayer};
+use crate::authority::grant::freeze::FreezeCtx;
+use crate::authority::grant::value::Grant;
+use crate::authority::policy::Resolved;
 use crate::data::FOValue;
+use crate::data::datum::Datum;
 use crate::error::Error;
-use crate::fact::{Expected, InvalidCause, ShapeFailure, UnexpectedPayload, ValueShape};
-use crate::shell::runtime::{ListRef, MapRef, Value, View};
-use crate::typecheck::table::{
-    DIR_TARGET, EDITOR, EXEC_TARGET, Form as TableForm, GPU, Holds, NET, PLACE, SHELL, Table,
-    Vocab, declared,
+use crate::fact::{
+    DataStep, DecodeCause, DecodeFailure, Expected, InvalidCause, InvalidFailure, Located, Reason,
 };
-use std::collections::BTreeSet;
-use std::str::FromStr;
+use crate::shell::runtime::Value;
+use crate::typecheck::Reason as Clash;
+use crate::typecheck::table::{Form as TableForm, Holds, Vocab, declared};
 
-fn shape(value: &Value, expected: Expected) -> Error {
-    invalid_error(InvalidCause::Shape(ShapeFailure {
-        expected,
-        found: value.found(),
-    }))
-}
-
-/// The declared table of a nested grant key, whose words refuse an unknown
-/// key at that depth.
-fn nested(key: &str) -> &'static Table {
-    match declared(TableForm::Grant).holds(key) {
-        Some(Holds::Table(table)) => table,
-        _ => panic!("`grant` declares `{key}` as a nested table"),
-    }
-}
-
-fn unknown_key(table: &Table, key: &str) -> Error {
-    invalid_error(InvalidCause::UnknownField(table.unknown_key(key)))
-}
-
-// ── Tagged values ─────────────────────────────────────────────────────────
-
-/// A tagged value: its label and payload.
-struct Tag<'a> {
-    label: &'a str,
-    /// `()` for a bare tag.
-    payload: &'a Value,
-}
-
-impl<'a> Tag<'a> {
-    fn of(value: &'a Value) -> Option<Self> {
-        match value.view() {
-            View::Variant { label, payload } => Some(Self { label, payload }),
-            _ => None,
-        }
-    }
-
-    fn is_bare(&self) -> bool {
-        self.payload.is_unit()
-    }
-
-    /// The string payload; `vocab` supplies contextual surface advice.
-    fn text(&self, vocab: &Vocab) -> Result<&'a str, Error> {
-        match self.payload.view() {
-            View::String(s) => Ok(s.as_str()),
-            View::Unit => Err(
-                invalid_error(InvalidCause::MissingPayload(self.label.into()))
-                    .with_hint(vocab.payload),
-            ),
-            _ => Err(at_payload(
-                shape(self.payload, Expected::Shape(ValueShape::String)),
-                self.label,
-            )
-            .with_hint(vocab.payload)),
-        }
-    }
-
-    fn nullary(&self, vocab: &Vocab) -> Result<(), Error> {
-        if self.is_bare() {
-            return Ok(());
-        }
-        Err(
-            invalid_error(InvalidCause::UnexpectedPayload(UnexpectedPayload {
-                tag: self.label.into(),
-                found: self.payload.found(),
-            }))
-            .with_hint(vocab.payload),
-        )
-    }
-}
-
-fn unknown_tag(vocab: &Vocab, tag: &str) -> Error {
-    grant_error(vocab.refuse(tag))
-}
-
-fn untagged(vocab: &Vocab, value: &Value) -> Error {
-    shape(value, Expected::Tags(vocab.names())).with_hint(vocab.untagged)
-}
-
-fn list_of(value: &Value) -> Result<ListRef<'_>, Error> {
-    match value.view() {
-        View::List(items) => Ok(items),
-        _ => Err(shape(value, Expected::Shape(ValueShape::List))),
-    }
-}
-
-fn table_of<'a>(value: &'a Value, empty: &str) -> Result<MapRef<'a>, Error> {
-    match value.view() {
-        View::Map(map) => Ok(map),
-        _ => Err(shape(value, Expected::Shape(ValueShape::Map))
-            .with_hint(format!("for a table that admits nothing write `{empty}`"))),
-    }
-}
-
-/// Each item of `value`, a list, read by `read`; a refusal stands at its
-/// index.
-fn each<'a, T, C: FromIterator<T>>(
-    value: &'a Value,
-    read: impl Fn(&'a Value) -> Result<T, Error>,
-) -> Result<C, Error> {
-    (list_of(value)?.iter().enumerate())
-        .map(|(index, item)| read(item).map_err(|e| at_index(e, index)))
-        .collect()
-}
-
-/// A nullary tag of `V`: its label names a `V` and carries no payload.
-fn nullary_tag<V: FromStr>(value: &Value, vocab: &Vocab) -> Result<V, Error> {
-    let tag = Tag::of(value).ok_or_else(|| untagged(vocab, value))?;
-    let parsed = tag
-        .label
-        .parse()
-        .map_err(|_| unknown_tag(vocab, tag.label))?;
-    tag.nullary(vocab)?;
-    Ok(parsed)
-}
-
-// ── Places and targets ────────────────────────────────────────────────────
-
-/// A place tag and its subpath; `None` for a tag that is not a place.
-fn place_of(tag: &Tag) -> Result<Option<Place>, Error> {
-    let Some(anchor) = Anchor::of_tag(tag.label) else {
-        return Ok(None);
-    };
-    Ok(Some(anchor.place(tag.text(&PLACE)?)))
-}
-
-fn selector_of(tag: &Tag) -> Result<Option<Selector>, Error> {
-    let Ok(selector) = tag.label.parse() else {
-        return Ok(None);
-    };
-    tag.nullary(&DIR_TARGET)?;
-    Ok(Some(selector))
-}
-
-/// One entry of an fs list.
-fn place(value: &Value) -> Result<Place, Error> {
-    let tag = Tag::of(value).ok_or_else(|| untagged(&PLACE, value))?;
-    place_of(&tag)?.ok_or_else(|| unknown_tag(&PLACE, tag.label))
-}
-
-/// One entry of an `allow` or `deny` list.
-fn target(value: &Value) -> Result<Target, Error> {
-    let tag = Tag::of(value).ok_or_else(|| untagged(&EXEC_TARGET, value))?;
-    match tag.label {
-        "name" => Ok(Target::Name(tag.text(&EXEC_TARGET)?.into())),
-        "dir" if tag.is_bare() => Err(invalid_error(InvalidCause::MissingPayload("dir".into()))
-            .with_hint(DIR_TARGET.untagged)),
-        "dir" => dir_target(tag.payload).map_err(|e| at_payload(e, "dir")),
-        _ => place_of(&tag)?
-            .map(Target::File)
-            .ok_or_else(|| unknown_tag(&EXEC_TARGET, tag.label)),
-    }
-}
-
-/// `dir`'s payload: a selector or a place.
-fn dir_target(value: &Value) -> Result<Target, Error> {
-    let tag = Tag::of(value).ok_or_else(|| untagged(&DIR_TARGET, value))?;
-    match selector_of(&tag)? {
-        Some(selector) => Ok(Target::Select(selector)),
-        None => place_of(&tag)?
-            .map(Target::Dir)
-            .ok_or_else(|| unknown_tag(&DIR_TARGET, tag.label)),
-    }
-}
-
-// ── Axes ──────────────────────────────────────────────────────────────────
-
-/// `exec: [allow: [...], deny: [...]]`.  A target is admitted or denied
-/// whatever its arguments.
-fn exec_table(value: &Value) -> Result<ExecTable, Error> {
-    let mut table = ExecTable::default();
-    for (key, targets) in table_of(value, "exec: [allow: []]")?.iter() {
-        let list = match key {
-            "allow" => &mut table.allow,
-            "deny" => &mut table.deny,
-            other => return Err(unknown_key(nested("exec"), other)),
-        };
-        *list = each(targets, target).map_err(|e| at_field(e, key))?;
-    }
-    Ok(table)
-}
-
-/// `fs: [read: [...], write: [...], deny: [...]]`, lists of places, where
-/// `deny` carves holes inside the `read`/`write` prefix regions.
-fn fs_table(value: &Value) -> Result<FsTable, Error> {
-    let mut table = FsTable::default();
-    for (key, places) in table_of(value, "fs: [read: []]")?.iter() {
-        let list = match key {
-            "read" => &mut table.read,
-            "write" => &mut table.write,
-            "deny" => &mut table.deny,
-            other => return Err(unknown_key(nested("fs"), other)),
-        };
-        *list = each(places, place).map_err(|e| at_field(e, key))?;
-    }
-    Ok(table)
-}
-
-/// `editor`/`shell`: a list of verbs, each a nullary tag of `V`.
-fn verbs<V: FromStr + Ord>(value: &Value, vocab: &Vocab) -> Result<BTreeSet<V>, Error> {
-    each(value, |item| nullary_tag(item, vocab))
-}
-
-/// A capability value read as the axes it writes: shapes, keys and tags are
-/// judged here; nothing is walked.
-///
-/// Unknown keys are refused at every depth rather than silently dropped; the
-/// keyset is `grant`'s own declared table, so this parser and the checker
-/// cannot drift apart.
-///
-/// # Errors
-/// An [`Error`] naming the key whose shape or value it will not read.
-pub(crate) fn parse(value: &Value, err_prefix: &str) -> Result<Axes, Error> {
-    let entries = match value.view() {
-        View::Map(entries) => Some(entries),
-        View::Unit => None,
-        _ => {
-            return Err(shape(
-                value,
-                Expected::AnyOf(vec![ValueShape::Map, ValueShape::Unit]),
-            )
-            .with_context(err_prefix));
-        }
-    };
-    let mut axes = Axes::default();
-    for (key, v) in entries.into_iter().flat_map(MapRef::iter) {
-        let within = |error| at_field(error, key).with_context(format!("{err_prefix} {key}"));
-        match key {
-            "exec" => axes.exec = Some(exec_table(v).map_err(within)?),
-            "fs" => axes.fs = Some(fs_table(v).map_err(within)?),
-            "net" => axes.net = Some(nullary_tag(v, &NET).map_err(within)?),
-            "gpu" => axes.gpu = Some(nullary_tag(v, &GPU).map_err(within)?),
-            "editor" => axes.editor = Some(verbs(v, &EDITOR).map_err(within)?),
-            "shell" => axes.shell = Some(verbs(v, &SHELL).map_err(within)?),
-            other => {
-                return Err(unknown_key(declared(TableForm::Grant), other).with_context(err_prefix));
+/// The vocabulary of the value at `path`, as the declared `grant` table has
+/// it: a list's items are members of its key's vocabulary, and a payload of
+/// one of the member's own.
+fn vocab_at(path: &[DataStep]) -> Option<&'static Vocab> {
+    let mut table = declared(TableForm::Grant);
+    let mut vocab = None;
+    for step in path {
+        match step {
+            DataStep::Field(label) => {
+                let key = table.keys.iter().find(|key| key.label == label)?;
+                match (&key.holds, &key.reason) {
+                    (Holds::Table(inner), _) => (table, vocab) = (*inner, None),
+                    (_, Some(Clash::Vocabulary(own))) => vocab = Some(*own),
+                    _ => vocab = None,
+                }
             }
+            DataStep::Index(_) => {}
+            DataStep::Payload(tag) => vocab = vocab.map(|own| within(own, tag).unwrap_or(own)),
         }
     }
-    Ok(axes)
+    vocab
 }
 
-/// A capability record resolved against `ctx`: the one parser composed with
-/// the one freeze, so "a [`GrantLayer`] has every spelling already resolved"
-/// holds by construction whoever comes through.
+/// The vocabulary a member's payload is in, for the members that have one.
+fn within(vocab: &'static Vocab, tag: &str) -> Option<&'static Vocab> {
+    vocab
+        .within
+        .iter()
+        .find_map(|&(label, inner)| (label == tag).then_some(inner))
+}
+
+/// What a grant author is told beyond the cause: the vocabulary's advice for
+/// a value that is no tag of it, or a tag whose payload is missing or wrong,
+/// and what an `exec` or `fs` that is no table is written as.
+fn hint(failure: &DecodeFailure, vocab: Option<&'static Vocab>) -> Option<String> {
+    let in_payload = matches!(failure.path.last(), Some(DataStep::Payload(_)));
+    match (&*failure.cause, vocab) {
+        (DecodeCause::Shape { expected, .. }, Some(vocab)) => match expected {
+            Expected::Tags(_) => Some(vocab.untagged.into()),
+            Expected::Shape(_) if in_payload => Some(vocab.payload.into()),
+            _ => None,
+        },
+        (DecodeCause::MissingPayload(tag), Some(vocab)) => {
+            let advice = within(vocab, tag).map_or(vocab.payload, |inner| inner.untagged);
+            Some(advice.into())
+        }
+        (DecodeCause::UnexpectedPayload { .. }, Some(vocab)) => Some(vocab.payload.into()),
+        (
+            DecodeCause::Shape {
+                expected: Expected::Record(keys),
+                ..
+            },
+            _,
+        ) => match (&failure.path[..], keys.first()) {
+            ([DataStep::Field(axis)], Some(first)) => Some(format!(
+                "for a table that admits nothing write `{axis}: [{first}: []]`"
+            )),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `failure`, a written grant's refusal, as the error its author reads.  Its
+/// context is the axis it stood in.
+fn refusal(failure: DecodeFailure, err_prefix: &str) -> Error {
+    let vocab = vocab_at(&failure.path);
+    let hint = hint(&failure, vocab);
+    let context = match failure.path.first() {
+        Some(DataStep::Field(axis)) => format!("{err_prefix} {axis}"),
+        _ => err_prefix.to_owned(),
+    };
+    let unknown = match (&*failure.cause, vocab) {
+        (DecodeCause::UnknownTag { tag, .. }, Some(vocab)) => Some(vocab.refuse(tag)),
+        _ => None,
+    };
+    let invalid = match unknown {
+        Some(cause) => InvalidFailure::located(
+            "grant".into(),
+            Located {
+                path: failure.path,
+                cause: InvalidCause::Grant(cause),
+            },
+        ),
+        None => InvalidFailure::decoding("grant".into(), failure),
+    };
+    let error = Error::new(Reason::Invalid(Box::new(invalid))).with_context(context);
+    match hint {
+        Some(hint) => error.with_hint(hint),
+        None => error,
+    }
+}
+
+/// A written grant read from first-order data.
 ///
 /// # Errors
-/// As [`parse`], then as [`Axes::freeze`].
+/// An [`Error`] naming where the data is not a grant, and what is.
+pub fn read_grant(value: &FOValue, err_prefix: &str) -> Result<Grant, Error> {
+    Grant::decode(value).map_err(|failure| refusal(failure, err_prefix))
+}
+
+/// A capability file's value as the grant it states: `()`, what an empty file
+/// or `return ()` yields, states none.
+///
+/// # Errors
+/// As [`read_grant`].
+pub fn read_profile(value: &FOValue, err_prefix: &str) -> Result<Grant, Error> {
+    match value {
+        FOValue::Unit => Ok(Grant::default()),
+        value => read_grant(value, err_prefix),
+    }
+}
+
+/// A capability `Value` (the argument of `grant [...]` or a `--capabilities`
+/// profile) read as a written grant and frozen against `ctx`, so "a
+/// [`Grant<Resolved>`] has every spelling already resolved" holds whoever comes
+/// through.
+///
+/// # Errors
+/// As [`read_grant`], then as [`Grant::freeze`]; a value that is not
+/// data names the block or handle in it.
 pub(crate) fn decode_capability_map(
     value: &Value,
     err_prefix: &str,
     ctx: &FreezeCtx,
-) -> Result<GrantLayer, Error> {
-    parse(value, err_prefix)?.freeze(err_prefix, ctx)
-}
-
-/// `record`, a grant value that crossed as data, resolved against `ctx`:
-/// what the host that enforces it makes of it.
-///
-/// # Errors
-/// As [`parse`], then as [`Axes::freeze`].
-pub fn decode_grant(
-    record: &FOValue,
-    err_prefix: &str,
-    ctx: &FreezeCtx,
-) -> Result<GrantLayer, Error> {
-    parse(&Value::from(record.clone()), err_prefix)?.freeze(err_prefix, ctx)
-}
-
-/// As [`decode_grant`], read as an extension: an axis it omits states
-/// nothing.
-///
-/// # Errors
-/// As [`parse`], then as [`Axes::freeze`].
-pub fn decode_fragment(
-    record: &FOValue,
-    err_prefix: &str,
-    ctx: &FreezeCtx,
-) -> Result<Fragment, Error> {
-    parse(&Value::from(record.clone()), err_prefix)?.fragment(err_prefix, ctx)
+) -> Result<Grant<Resolved>, Error> {
+    let data = FOValue::try_from(value).map_err(|opaque| {
+        Error::invalid("grant", InvalidCause::NonData(opaque)).with_context(err_prefix)
+    })?;
+    read_grant(&data, err_prefix)?.freeze(err_prefix, ctx)
 }
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::authority::grant::freeze::Anchor;
     use crate::authority::grant::name_rules;
     #[cfg(unix)]
     use crate::authority::policy::{Baseline, ExecDenial, Program, Withheld};
@@ -320,10 +163,24 @@ mod tests {
         EditorVerb, ExecAllow, ExecDeny, ExecRules, FsLayer, FsOp, GrantPath, Net, Rule, Veto,
     };
     use crate::environ::EnvVars;
-    use crate::fact::{DataStep, Found, GrantFailure, Reason, TextPreview};
+    use crate::fact::{
+        DataStep, Found, GrantFailure, InvalidCause, Located, Reason, TextPreview, ValueShape,
+    };
     use crate::path::{Excluded, Trace, utf8};
+    use crate::shell::runtime::View;
     #[cfg(unix)]
     use crate::test_helper::{located, stack, trace};
+    use crate::typecheck::table::{DIR_TARGET, NET, PLACE, SHELL, Table};
+    use std::collections::BTreeSet;
+
+    /// The declared table of a nested grant key, whose words refuse an unknown
+    /// key at that depth.
+    fn nested(key: &str) -> &'static Table {
+        match declared(TableForm::Grant).holds(key) {
+            Some(Holds::Table(table)) => table,
+            _ => panic!("`grant` declares `{key}` as a nested table"),
+        }
+    }
 
     fn bare(label: &str) -> Value {
         Value::variant(label, None)
@@ -363,7 +220,7 @@ mod tests {
         )
     }
 
-    fn decode(value: &Value) -> Result<GrantLayer, Error> {
+    fn decode(value: &Value) -> Result<Grant<Resolved>, Error> {
         decode_capability_map(value, "test", &ctx())
     }
 
@@ -377,11 +234,11 @@ mod tests {
     fn a_fragment_over_the_top_is_every_program_less_its_exclusions() {
         let veto = exec(vec![], vec![tagged("name", "ral-no-such-tool")]);
         let record = FOValue::try_from(&rec(&[("exec", veto)])).unwrap();
-        let any = |rules: &ExecRules| rules.allows().any(|a| *a == ExecAllow::Any);
-        let policy = decode_grant(&record, "test", &ctx()).unwrap();
+        let any = |rules: &ExecRules| rules.0.allows().any(|a| *a == ExecAllow::Any);
+        let grant = read_grant(&record, "test").unwrap();
+        let policy = grant.freeze("test", &ctx()).unwrap();
         assert!(!any(policy.exec().unwrap()), "{policy:?}");
-        let fragment = decode_fragment(&record, "test", &ctx()).unwrap();
-        let carved = GrantLayer::root().extend(fragment);
+        let carved = Grant::<Resolved>::root().extend(grant.fragment("test", &ctx()).unwrap());
         let rules = carved.exec().expect("an exec axis");
         assert!(any(rules) && vetoed(rules, "ral-no-such-tool"), "{rules:?}");
         assert!(carved.fs().is_none());
@@ -390,6 +247,7 @@ mod tests {
     /// The tool and found-file allowances, by the bare name they answer to.
     fn allowed_names(rules: &ExecRules) -> BTreeSet<&str> {
         rules
+            .0
             .allows()
             .filter_map(|a| match a {
                 ExecAllow::Tool(name)
@@ -403,13 +261,17 @@ mod tests {
     }
 
     fn vetoed(rules: &ExecRules, name: &str) -> bool {
-        rules.denies().any(|d| *d == ExecDeny::Name(Veto::of(name)))
+        rules
+            .0
+            .denies()
+            .any(|d| *d == ExecDeny::Name(Veto::of(name)))
     }
 
     /// The allowed files and directories as written, a directory under `dir`.
     #[cfg(unix)]
     fn written(rules: &ExecRules) -> Vec<String> {
         rules
+            .0
             .allows()
             .filter_map(|a| match a {
                 ExecAllow::Dir(dir) => Some(format!("dir {}", dir.written.as_str())),
@@ -421,7 +283,7 @@ mod tests {
 
     /// The read allowances of an fs layer as written.
     #[cfg(unix)]
-    fn read_prefixes(layer: &GrantLayer) -> Vec<&str> {
+    fn read_prefixes(layer: &Grant<Resolved>) -> Vec<&str> {
         layer
             .fs()
             .expect("an fs layer")
@@ -434,14 +296,16 @@ mod tests {
         decode(value).unwrap_err()
     }
 
-    fn assert_invalid(error: &Error, path: Vec<DataStep>, cause: InvalidCause) {
+    fn assert_invalid(error: &Error, path: Vec<DataStep>, cause: impl Into<InvalidCause>) {
         assert_eq!(
             error.reason,
-            Reason::Invalid(Box::new(crate::fact::InvalidFailure {
-                operation: "grant".into(),
-                path,
-                cause,
-            }))
+            Reason::Invalid(Box::new(crate::fact::InvalidFailure::located(
+                "grant".into(),
+                Located {
+                    path,
+                    cause: cause.into(),
+                },
+            )))
         );
     }
 
@@ -451,7 +315,7 @@ mod tests {
         assert_invalid(
             error,
             path,
-            InvalidCause::Shape(ShapeFailure { expected, found }),
+            InvalidCause::Decode(DecodeCause::Shape { expected, found }),
         );
     }
 
@@ -655,7 +519,7 @@ mod tests {
             written(&g),
             ["dir /opt/tools", "/bin/sh", "/work/tools/build"]
         );
-        assert_eq!(g.denies().count(), 0);
+        assert_eq!(g.0.denies().count(), 0);
     }
 
     /// A target in both lists is an allowance and a veto, which refuses.
@@ -710,8 +574,8 @@ mod tests {
                 DataStep::Index(0usize.into()),
                 DataStep::Payload("dir".into()),
             ];
-            if let Some(tag) = Tag::of(&payload) {
-                assert_invalid(&e, path, InvalidCause::Grant(DIR_TARGET.refuse(tag.label)));
+            if let View::Variant { label, .. } = payload.view() {
+                assert_invalid(&e, path, InvalidCause::Grant(DIR_TARGET.refuse(label)));
                 assert!(e.describe().contains("place or a selector"), "{e}");
             } else {
                 assert_shape(&e, path, tags(&DIR_TARGET), payload.found());
@@ -727,9 +591,9 @@ mod tests {
                 DataStep::Field("allow".into()),
                 DataStep::Index(0usize.into()),
             ],
-            InvalidCause::MissingPayload("dir".into()),
+            DecodeCause::MissingPayload("dir".into()),
         );
-        assert!(e.describe().contains("tag \"dir\" needs a value"), "{e}");
+        assert!(e.describe().contains("tag \"dir\" requires a value"), "{e}");
         assert_eq!(e.hints(), [Box::<str>::from(DIR_TARGET.untagged)]);
         assert!(e.hints()[0].contains("place or a selector"));
     }
@@ -743,7 +607,7 @@ mod tests {
             assert_shape(
                 &e,
                 vec![DataStep::Field("exec".into())],
-                Expected::Shape(ValueShape::Map),
+                Expected::Record(vec!["allow".into(), "deny".into()]),
                 value.found(),
             );
             assert_eq!(
@@ -784,7 +648,7 @@ mod tests {
             ),
         ] {
             let e = refusal(&value);
-            assert_invalid(&e, path, InvalidCause::UnknownField(table.unknown_key(key)));
+            assert_invalid(&e, path, table.unknown_key(key));
             assert!(e.hints().is_empty(), "{key}: {:?}", e.hints());
         }
     }
@@ -799,7 +663,7 @@ mod tests {
         assert_invalid(
             &e,
             vec![DataStep::Field("fs".into())],
-            InvalidCause::UnknownField(nested("fs").unknown_key("raed")),
+            nested("fs").unknown_key("raed"),
         );
         assert!(e.describe().contains("unknown field \"raed\""), "{e}");
     }
@@ -840,7 +704,9 @@ mod tests {
             bare("homebrew"),
         ] {
             let e = fs_refusal(vec![item.clone()]);
-            let tag = Tag::of(&item).unwrap();
+            let View::Variant { label, .. } = item.view() else {
+                panic!("an item that is no place is a tag")
+            };
             assert_invalid(
                 &e,
                 vec![
@@ -848,7 +714,7 @@ mod tests {
                     DataStep::Field("read".into()),
                     DataStep::Index(0usize.into()),
                 ],
-                InvalidCause::Grant(PLACE.refuse(tag.label)),
+                InvalidCause::Grant(PLACE.refuse(label)),
             );
             assert!(e.to_string().contains("is not a place"), "{e}");
             assert!(e.reason.advice()[0].contains("fs lists take places"));
@@ -884,9 +750,9 @@ mod tests {
                 DataStep::Field("read".into()),
                 DataStep::Index(0usize.into()),
             ],
-            InvalidCause::MissingPayload("cwd".into()),
+            DecodeCause::MissingPayload("cwd".into()),
         );
-        assert!(e.describe().contains("tag \"cwd\" needs a value"), "{e}");
+        assert!(e.describe().contains("tag \"cwd\" requires a value"), "{e}");
         assert_eq!(e.hints(), [Box::<str>::from(PLACE.payload)]);
     }
 
@@ -1029,7 +895,7 @@ mod tests {
         assert!(fs.allows(FsOp::Read).any(|a| *a == everywhere), "{fs:?}");
         let rules = rules_of(exec(vec![dir(root.clone())], vec![])).unwrap();
         let everywhere = ExecAllow::Dir(GrantPath::everywhere());
-        assert!(rules.allows().any(|a| *a == everywhere), "{rules:?}");
+        assert!(rules.0.allows().any(|a| *a == everywhere), "{rules:?}");
         let why = exec_refusal(exec(vec![root], vec![]));
         assert!(why.to_string().contains("a directory"), "{why}");
     }
@@ -1091,7 +957,7 @@ mod tests {
     #[test]
     fn net_offline_decodes_and_nothing_else_does() {
         let layer = decode(&rec(&[("net", bare("offline"))])).unwrap();
-        assert_eq!(layer.axes().net, Some(Net::Offline));
+        assert_eq!(layer.thaw().net, Some(Net::Offline));
         for value in [Value::bool(true), Value::bool(false)] {
             let e = refusal(&rec(&[("net", value.clone())]));
             assert_shape(
@@ -1118,7 +984,7 @@ mod tests {
 
     #[test]
     fn verb_lists_decode_as_sets() {
-        let axes = decode(&rec(&[
+        let grant = decode(&rec(&[
             (
                 "editor",
                 list(vec![bare("read"), bare("tui"), bare("read")]),
@@ -1126,12 +992,12 @@ mod tests {
             ("shell", list(vec![])),
         ]))
         .unwrap()
-        .axes();
+        .thaw();
         assert_eq!(
-            axes.editor,
+            grant.editor,
             Some([EditorVerb::Read, EditorVerb::Tui].into())
         );
-        assert_eq!(axes.shell, Some(BTreeSet::new()));
+        assert_eq!(grant.shell, Some(BTreeSet::new()));
     }
 
     #[test]
@@ -1208,17 +1074,58 @@ mod tests {
         }
     }
 
+    /// The record a grant is written as has the keys `grant` declares, at
+    /// each depth.
+    #[test]
+    fn the_written_record_is_keyed_as_grant_declares() {
+        use crate::authority::grant::value::{ExecTable, FsTable, Target};
+        let place = Anchor::Cwd.place(".");
+        let grant: Grant = Grant {
+            exec: Some(ExecTable {
+                allow: vec![Target::Name("git".into())],
+                deny: vec![Target::Name("sh".into())],
+            }),
+            fs: Some(FsTable {
+                read: vec![place.clone()],
+                write: vec![place.clone()],
+                deny: vec![place],
+            }),
+            ..Grant::deny_all()
+        };
+        fn keys(value: &FOValue) -> Vec<&str> {
+            let FOValue::Map { entries } = value else {
+                panic!("a record: {value:?}")
+            };
+            let mut keys: Vec<_> = entries.iter().map(|(key, _)| key.as_str()).collect();
+            keys.sort_unstable();
+            keys
+        }
+        let sorted = |table: &Table| {
+            let mut labels = table.offered();
+            labels.sort_unstable();
+            labels
+        };
+        let written = grant.encode();
+        let table = declared(TableForm::Grant);
+        assert_eq!(keys(&written), sorted(table));
+        for key in table.keys {
+            if let Holds::Table(inner) = &key.holds {
+                let FOValue::Map { entries } = &written else {
+                    unreachable!()
+                };
+                let (_, nested) = entries.iter().find(|(k, _)| k == key.label).unwrap();
+                assert_eq!(keys(nested), sorted(inner), "{}", key.label);
+            }
+        }
+    }
+
     /// A key the table does not declare is refused in that table's words, at
     /// each depth.
     #[test]
     fn an_unknown_key_is_refused_in_its_tables_words_at_each_depth() {
         let table = declared(TableForm::Grant);
         let e = refusal(&rec(&[("bogus", Value::UNIT)]));
-        assert_invalid(
-            &e,
-            vec![],
-            InvalidCause::UnknownField(table.unknown_key("bogus")),
-        );
+        assert_invalid(&e, vec![], table.unknown_key("bogus"));
         assert_eq!(e.context(), Some("test"));
         for key in table.keys {
             if let Holds::Table(sub) = &key.holds {
@@ -1226,7 +1133,7 @@ mod tests {
                 assert_invalid(
                     &e,
                     vec![DataStep::Field(key.label.into())],
-                    InvalidCause::UnknownField(sub.unknown_key("bogus")),
+                    sub.unknown_key("bogus"),
                 );
                 assert_eq!(e.context(), Some(format!("test {}", key.label).as_str()));
             }
@@ -1261,7 +1168,7 @@ mod tests {
         for (value, cause, payload_path) in [
             (
                 Value::variant("cwd", Some(Value::bool(true))),
-                InvalidCause::Shape(ShapeFailure {
+                InvalidCause::Decode(DecodeCause::Shape {
                     expected: Expected::Shape(ValueShape::String),
                     found: Found::Bool(true),
                 }),
@@ -1269,7 +1176,7 @@ mod tests {
             ),
             (
                 bare("cwd"),
-                InvalidCause::MissingPayload("cwd".into()),
+                InvalidCause::Decode(DecodeCause::MissingPayload("cwd".into())),
                 vec![],
             ),
             (
@@ -1290,7 +1197,7 @@ mod tests {
         for (inner, cause, payload_path) in [
             (
                 Value::variant("cwd", Some(Value::bool(true))),
-                InvalidCause::Shape(ShapeFailure {
+                InvalidCause::Decode(DecodeCause::Shape {
                     expected: Expected::Shape(ValueShape::String),
                     found: Found::Bool(true),
                 }),
@@ -1298,7 +1205,7 @@ mod tests {
             ),
             (
                 bare("cwd"),
-                InvalidCause::MissingPayload("cwd".into()),
+                InvalidCause::Decode(DecodeCause::MissingPayload("cwd".into())),
                 vec![],
             ),
             (
@@ -1308,7 +1215,7 @@ mod tests {
             ),
             (
                 Value::variant("system", Some(Value::bool(true))),
-                InvalidCause::UnexpectedPayload(UnexpectedPayload {
+                InvalidCause::Decode(DecodeCause::UnexpectedPayload {
                     tag: "system".into(),
                     found: Found::Bool(true),
                 }),

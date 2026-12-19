@@ -33,16 +33,6 @@ crate::record!(RemnantRow {
     unkilled: "unkilled",
 });
 
-/// What a command's remnants were at adoption, for the ready boundary.
-pub(crate) struct Adoption {
-    pub(crate) command: String,
-    /// At most three, with `comm`, for display only.
-    pub(crate) processes: Vec<(u32, String)>,
-    pub(crate) total: u64,
-    /// The captured streams a remnant still held at the cut.
-    pub(crate) held: Vec<StandardStream>,
-}
-
 /// What a session's next ready boundary reports.
 #[cfg_attr(
     not(any(test, target_os = "linux")),
@@ -52,7 +42,15 @@ pub(crate) struct Adoption {
     )
 )]
 pub(crate) enum News {
-    Adopted(Adoption),
+    /// What a command's remnants were at adoption.
+    Adopted {
+        command: String,
+        /// At most three, with `comm`, for display only.
+        processes: Vec<(u32, String)>,
+        total: u64,
+        /// The captured streams a remnant still held at the cut.
+        held: Vec<StandardStream>,
+    },
     /// ral's cleanup failure, which the command's exit or stop outranked.
     Failed {
         command: String,

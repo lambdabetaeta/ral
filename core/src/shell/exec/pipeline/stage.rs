@@ -35,19 +35,14 @@ pub(super) struct LiveExternal {
     pub(super) end: ExternalEnd,
 }
 
-/// A filed external's remains: what `drained` consumes, then what its
+/// A filed external's remains: its domain, disposed of first, then its
+/// drains, joined or, at adoption, handed off, and finally what its
 /// settlement reads.
 pub(super) struct ExternalEnd {
-    pub(super) drain: Drain,
-    pub(super) settlement: Settlement,
-}
-
-/// What a filed external still holds: its domain, disposed of first, then
-/// its drains, joined or, at adoption, handed off.
-pub(super) struct Drain {
     /// The guest command domain, `None` outside a real Linux guest.
     pub(super) domain: Option<Domain>,
     pub(super) drains: Drains,
+    pub(super) settlement: Settlement,
 }
 
 /// A stage's launch frame, outlived: the site that claims the stage's
@@ -91,7 +86,7 @@ impl StageHandle {
             if let Some(group) = &e.payload {
                 group.kill();
             }
-            if let Some(domain) = &e.end.drain.domain {
+            if let Some(domain) = &e.end.domain {
                 let _ = domain.kill();
             }
         }
@@ -124,7 +119,7 @@ impl StageHandle {
 
     pub(super) fn domain(&self) -> Option<&Domain> {
         match &self.kind {
-            StageKind::External(e) => e.end.drain.domain.as_ref(),
+            StageKind::External(e) => e.end.domain.as_ref(),
             StageKind::Thread(_) => None,
         }
     }
@@ -185,10 +180,8 @@ impl StageHandle {
                 watch,
                 payload,
                 end: ExternalEnd {
-                    drain: Drain {
-                        domain: None,
-                        drains: Drains::default(),
-                    },
+                    domain: None,
+                    drains: Drains::default(),
                     settlement: Settlement {
                         name: name.to_string(),
                         frame: None,

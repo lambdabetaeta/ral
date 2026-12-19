@@ -3,8 +3,8 @@
 use exarch::app::{App, Scratch};
 use exarch::policy::Base;
 use exarch::provider::identity::Login;
+use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
-use ral_core::data::FOValue;
 use ral_core::egress::NetPolicy;
 use ral_core::path::CwdPath;
 use serde::{Deserialize, Serialize};
@@ -108,7 +108,7 @@ pub struct Product {
     /// The bases offered, the first by default; empty when the product sets its own grants.
     pub profiles: &'static [Base],
     pub logins: &'static [Login],
-    pub vm_ceiling: fn(&StartOptions) -> Result<FOValue, String>,
+    pub vm_ceiling: fn(&StartOptions) -> Result<Grant, String>,
     pub net_policy: fn(&StartOptions) -> Result<NetPolicy, String>,
     pub vm_prompt: fn(&StartOptions, &Shared) -> Result<String, String>,
     #[expect(

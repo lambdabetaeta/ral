@@ -52,29 +52,28 @@ fn check_stream(source: &str, tokens: &[Lexeme], parent: Range<usize>) {
 
 fn check_contract(source: &str) {
     let editor = lex_open(source);
-    if let Some(editor) = &editor {
-        check_stream(source, &editor.tokens, 0..source.len());
-        let eof = editor.tokens.last().expect("EOF");
+    if let Some((editor_tokens, unclosed)) = &editor {
+        check_stream(source, editor_tokens, 0..source.len());
+        let eof = editor_tokens.last().expect("EOF");
         assert_eq!(eof.token, Token::Eof);
         assert_eq!(eof.span.range(), source.len()..source.len());
         assert_eq!(
-            editor
-                .tokens
+            editor_tokens
                 .iter()
                 .filter(|l| l.token == Token::Eof)
                 .count(),
             1
         );
-        if let Some(span) = editor.unclosed_string {
+        if let Some(span) = *unclosed {
             checked_span(source, span, &(0..source.len()));
             assert_eq!(span.end as usize, source.len());
         }
     }
     match lex(source) {
         Ok(tokens) => {
-            let editor = editor.expect("complete input must lex in the editor");
-            assert_eq!(editor.tokens, tokens, "{source:?}");
-            assert_eq!(editor.unclosed_string, None, "{source:?}");
+            let (editor_tokens, unclosed) = editor.expect("complete input must lex in the editor");
+            assert_eq!(editor_tokens, tokens, "{source:?}");
+            assert_eq!(unclosed, None, "{source:?}");
         }
         Err(error) => match error.kind {
             LexErrorKind::UnterminatedString { .. }
@@ -94,9 +93,9 @@ fn an_open_group_followed_by_a_comment_reaches_eof() {
         ("{ # comment", Token::LBrace),
         ("[ # comment", Token::LBracket),
     ] {
-        let editor = lex_open(source).unwrap();
+        let (tokens, _) = lex_open(source).unwrap();
         assert_eq!(
-            editor.tokens.iter().map(|l| &l.token).collect::<Vec<_>>(),
+            tokens.iter().map(|l| &l.token).collect::<Vec<_>>(),
             [&opener, &Token::Eof]
         );
         check_contract(source);
@@ -110,15 +109,15 @@ fn an_open_group_followed_by_a_comment_reaches_eof() {
 #[test]
 fn editor_delimiters_are_never_synthesized() {
     let source = format!("{} # tail", "{[".repeat(4096));
-    let editor = lex_open(&source).unwrap();
-    assert_eq!(editor.tokens.len(), 8193);
+    let (tokens, unclosed) = lex_open(&source).unwrap();
+    assert_eq!(tokens.len(), 8193);
     assert!(
-        editor.tokens[..8192]
+        tokens[..8192]
             .iter()
             .all(|l| matches!(l.token, Token::LBrace | Token::LBracket))
     );
-    assert_eq!(editor.unclosed_string, None);
-    check_stream(&source, &editor.tokens, 0..source.len());
+    assert_eq!(unclosed, None);
+    check_stream(&source, &tokens, 0..source.len());
 }
 
 #[test]
@@ -143,9 +142,9 @@ fn unfinished_strings_keep_their_written_extent() {
         };
         assert_eq!(actual, form);
         assert_eq!(opened.range(), 0..opener_len);
-        let editor = lex_open(source).unwrap();
-        assert_eq!(editor.unclosed_string.unwrap().range(), 0..source.len());
-        assert_eq!(editor.tokens[0].span.range(), 0..source.len());
+        let (tokens, unclosed) = lex_open(source).unwrap();
+        assert_eq!(unclosed.unwrap().range(), 0..source.len());
+        assert_eq!(tokens[0].span.range(), 0..source.len());
         check_contract(source);
     }
 }
@@ -158,12 +157,8 @@ fn unfinished_metadata_names_the_outermost_string() {
         ("$[\"猫", 2),
         ("\"closed\" $[\"猫", 11),
     ] {
-        let editor = lex_open(source).unwrap();
-        assert_eq!(
-            editor.unclosed_string.unwrap().range(),
-            start..source.len(),
-            "{source:?}"
-        );
+        let (_, unclosed) = lex_open(source).unwrap();
+        assert_eq!(unclosed.unwrap().range(), start..source.len(), "{source:?}");
         check_contract(source);
     }
 }

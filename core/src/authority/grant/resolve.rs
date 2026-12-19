@@ -4,9 +4,9 @@ use super::freeze::{
     FreezeCtx, Place, Placed, at_field, at_index, at_payload, grant_error, root_program,
 };
 use super::paths::Polar;
-use super::value::{Axes, ExecTable, FsTable, Target};
+use super::value::{ExecTable, FsTable, Grant, Target};
 use crate::authority::policy::{
-    ExecAllow, ExecDeny, ExecRules, Extent, Fragment, FsLayer, GrantLayer, GrantPath, Rule, Veto,
+    ExecAllow, ExecDeny, ExecRules, Extent, Fragment, FsLayer, GrantPath, Resolved, Rule, Veto,
 };
 use crate::error::Error;
 use crate::fact::GrantFailure;
@@ -14,9 +14,9 @@ use crate::path::{
     self, Excluded, FrozenPath, Kind, PathRules, SigilHead, Trace, has_drive, names_a_path_for,
 };
 
-impl Axes {
-    /// The layer these axes denote, every spelling walked against `ctx`:
-    /// the one freeze, whoever wrote them.  An axis left out inherits.
+impl Grant {
+    /// The layer this grant denotes, every spelling walked against `ctx`:
+    /// the one freeze, whoever wrote it.  An axis left out inherits.
     ///
     /// Two spellings are dropped as dead rather than refused: a path rooted
     /// under a foreign platform's convention, which can never match an access
@@ -26,22 +26,14 @@ impl Axes {
     /// # Errors
     /// A spelling that will not resolve, or whose walk fails, at the path
     /// of the value that wrote it and in the context of its axis.
-    pub fn freeze(&self, err_prefix: &str, ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
+    pub fn freeze(&self, err_prefix: &str, ctx: &FreezeCtx) -> Result<Grant<Resolved>, Error> {
         let within = |axis: &'static str| {
             move |error| at_field(error, axis).with_context(format!("{err_prefix} {axis}"))
         };
-        Ok(GrantLayer {
-            exec: (self.exec.as_ref().map(|exec| exec.rules(ctx)))
-                .transpose()
-                .map_err(within("exec"))?,
-            fs: (self.fs.as_ref().map(|fs| fs.layer(ctx)))
-                .transpose()
-                .map_err(within("fs"))?,
-            net: self.net,
-            gpu: self.gpu,
-            editor: self.editor.clone(),
-            shell: self.shell.clone(),
-        })
+        self.try_map(
+            |exec| exec.rules(ctx).map_err(within("exec")),
+            |fs| fs.layer(ctx).map_err(within("fs")),
+        )
     }
 
     /// As [`freeze`](Self::freeze), read as an extension: an axis left out
@@ -248,9 +240,10 @@ pub(crate) fn name_rules<W: Keyed>(
     let found = path::locate(name, path, None)
         .map(|hit| {
             FrozenPath::freeze(&hit).map_err(|why| {
-                super::freeze::invalid_error(crate::fact::InvalidCause::Path(
-                    crate::fact::PathFailure::from(&why),
-                ))
+                Error::invalid(
+                    "grant",
+                    crate::fact::InvalidCause::Path(crate::fact::PathFailure::from(&why)),
+                )
                 .with_context(format!(
                     "{} is found at '{}' on the PATH",
                     crate::text::code(&format!("`name {name}")),

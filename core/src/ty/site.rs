@@ -1,4 +1,4 @@
-//! Frozen type graphs: the node language of [`Site`] and [`crate::ty::Scheme`].
+//! Resolved type graphs: the node language of [`Site`] and [`crate::ty::Scheme`].
 //!
 //! Values and computations live in two node arrays under distinct index types,
 //! so no edge can name a node of the wrong sort.  [`Graph::new`] is the only

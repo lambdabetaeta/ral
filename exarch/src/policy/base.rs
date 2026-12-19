@@ -12,10 +12,11 @@
 
 use crate::failure::{ExarchFailure, PolicyFailure};
 use ral_core::authority::grant::freeze::FreezeCtx;
-use ral_core::authority::policy::GrantLayer;
+use ral_core::authority::grant::value::Grant;
+use ral_core::authority::policy::Resolved;
 use ral_core::data::FOValue;
 use ral_core::error::Error;
-use ral_core::fact::{InvalidFailure, Reason};
+use ral_core::fact::{InvalidCause, InvalidFailure, Reason};
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::CwdPath;
 use ral_core::source::SourceOrigin;
@@ -113,7 +114,7 @@ pub fn parse_base(name: &str) -> Result<Base, Error> {
     })
 }
 
-/// Evaluate `base.source()` to its unresolved [`FOValue`] ceiling.
+/// Evaluate `base.source()` to its unresolved ceiling.
 ///
 /// A base is closed: it names `cwd` only as a place the freeze resolves, so
 /// it evaluates in a shell standing at the filesystem root, whatever the
@@ -124,7 +125,7 @@ pub fn parse_base(name: &str) -> Result<Base, Error> {
 ///
 /// # Panics
 /// Never: a filesystem root is a working directory and every built-in base compiles.
-pub fn base_value(base: Base) -> Result<FOValue, Error> {
+pub fn base_value(base: Base) -> Result<Grant, Error> {
     let what = format!("built-in base '{base}'");
     let root = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
     let root = CwdPath::new(root).expect("a filesystem root is a working directory");
@@ -150,18 +151,18 @@ pub fn base_value(base: Base) -> Result<FOValue, Error> {
             other.plain()
         ),
     })?;
-    FOValue::try_from(&val).map_err(|e| {
+    let data = FOValue::try_from(&val).map_err(|e| {
         Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
             what,
-            e.into(),
+            InvalidCause::NonData(e),
         ))))
-    })
+    })?;
+    ral_core::shell::grant::read_profile(&data, &format!("capability file <built-in:{base}>"))
 }
 
-/// Resolve `base` to a [`GrantLayer`], every spelling walked against `ctx`.
-pub(super) fn resolve_base(base: Base, ctx: &FreezeCtx) -> Result<GrantLayer, Error> {
-    let val = base_value(base)?;
-    ral_core::shell::grant::decode_grant(&val, &format!("capability file <built-in:{base}>"), ctx)
+/// Resolve `base` to a [`Grant<Resolved>`], every spelling walked against `ctx`.
+pub(super) fn resolve_base(base: Base, ctx: &FreezeCtx) -> Result<Grant<Resolved>, Error> {
+    base_value(base)?.freeze(&format!("capability file <built-in:{base}>"), ctx)
 }
 
 #[cfg(test)]
@@ -171,12 +172,12 @@ mod tests {
     #[cfg(unix)]
     use ral_core::authority::grant::freeze::Anchor;
     use ral_core::authority::grant::freeze::{FreezeCtx, Place};
-    #[cfg(unix)]
-    use ral_core::authority::grant::value::FsTable;
     use ral_core::authority::grant::value::{ExecTable, Target};
-    use ral_core::authority::policy::GrantLayer;
     #[cfg(unix)]
-    use ral_core::authority::policy::{Capabilities, Fragment, Net};
+    use ral_core::authority::grant::value::{FsTable, Grant};
+    use ral_core::authority::policy::Resolved;
+    #[cfg(unix)]
+    use ral_core::authority::policy::{Fragment, Net};
     use ral_core::environ::EnvVars;
     #[cfg(unix)]
     use ral_core::path::XdgKind;
@@ -202,8 +203,8 @@ mod tests {
 
     /// The fs `layer` writes.
     #[cfg(unix)]
-    fn fs_of(layer: &GrantLayer) -> FsTable {
-        layer.axes().fs.expect("the layer declares fs")
+    fn fs_of(layer: &Grant<Resolved>) -> FsTable {
+        layer.thaw().fs.expect("the layer declares fs")
     }
 
     /// What `fs` reads: its reads and, since writing reads, its writes.
@@ -213,8 +214,8 @@ mod tests {
     }
 
     /// The exec `layer` writes.
-    fn exec_of(layer: &GrantLayer) -> ExecTable {
-        layer.axes().exec.expect("the layer declares exec")
+    fn exec_of(layer: &Grant<Resolved>) -> ExecTable {
+        layer.thaw().exec.expect("the layer declares exec")
     }
 
     /// The scratch spelling every test anchor carries: no test makes anything
@@ -234,7 +235,7 @@ mod tests {
 
     /// Parse *and* freeze a bake-in: the loader resolves places, so a failure
     /// here is malformed source, a refused payload, or an xdg escape.
-    fn load(name: &str, text: &str, ctx: &FreezeCtx) -> GrantLayer {
+    fn load(name: &str, text: &str, ctx: &FreezeCtx) -> Grant<Resolved> {
         let mut shell = ral_core::test_helper::core_shell();
         ral_core::shell::load::profile::load_capabilities_from_str(
             &ral_core::shell::runtime::Mooring::adrift(),
@@ -294,7 +295,7 @@ mod tests {
 
     /// Whether `layer` admits running the file whose real path is `real`.
     #[cfg(unix)]
-    fn admits(layer: GrantLayer, real: &str) -> bool {
+    fn admits(layer: Grant<Resolved>, real: &str) -> bool {
         let mut shell = ral_core::test_helper::core_shell();
         shell.with_layer(layer, |sh| ral_core::test_access::admits_file(sh, real))
     }
@@ -359,7 +360,7 @@ mod tests {
         let ctx = ctx_at("/h", "/work/proj");
         let layer = load("confined", CONFINED_RAL, &ctx);
         assert_eq!(
-            layer.axes().net,
+            layer.thaw().net,
             Some(Net::Offline),
             "confined must have net off"
         );
@@ -403,7 +404,10 @@ mod tests {
     #[test]
     fn dangerous_is_root() {
         let ctx = ctx_at(&host_home(), std::env::temp_dir());
-        assert_eq!(load("dangerous", DANGEROUS_RAL, &ctx), GrantLayer::root());
+        assert_eq!(
+            load("dangerous", DANGEROUS_RAL, &ctx),
+            Grant::<Resolved>::root()
+        );
     }
 
     /// `xdg-bin` freezes to `${XDG_BIN_HOME:-~/.local/bin}` and must land in
@@ -532,7 +536,7 @@ mod tests {
             ("reasonable", REASONABLE_RAL, false),
             ("dangerous", DANGEROUS_RAL, false),
         ] {
-            let gpu = load(name, text, &ctx).axes().gpu;
+            let gpu = load(name, text, &ctx).thaw().gpu;
             assert_eq!(gpu.is_some(), withheld, "{name}");
         }
     }
@@ -716,9 +720,9 @@ mod tests {
         use ral_core::authority::policy::{Flag, ShellVerb};
         use ral_core::test_helper::{layer, stack};
         let ctx = ctx_at(&host_home(), "/work");
-        let base = layer(Capabilities {
+        let base = layer(Grant {
             shell: Some([ShellVerb::Chdir].into()),
-            ..Capabilities::default()
+            ..Grant::default()
         });
         let detach = Flag::Shell(ShellVerb::Detach);
         assert!(!stack([base.clone()]).permits(detach));
@@ -733,12 +737,12 @@ mod tests {
     #[test]
     fn a_run_allowance_beside_every_is_readable_under_an_fs_only_base() {
         let ctx = ctx_at(&host_home(), "/work");
-        let base = ral_core::test_helper::layer(Capabilities {
-            fs: Some(ral_core::authority::policy::FsPolicy {
-                read_prefixes: vec![frozen(&Anchor::Absolute.place("/work"), &ctx)],
-                ..Default::default()
+        let base = ral_core::test_helper::layer(Grant {
+            fs: Some(FsTable {
+                read: vec![Anchor::Absolute.place("/work")],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         });
         let dir = tempfile::tempdir().expect("scratch dir");
         let tool = dir.path().join("tool");
@@ -828,14 +832,11 @@ mod tests {
         .unwrap();
         let ctx = FreezeCtx::at(env, cwd).with_scratch(Some("/tmp"));
         for &base in Base::VARIANTS {
-            let val =
+            let grant =
                 base_value(base).unwrap_or_else(|e| panic!("base_value({base}) failed: {e:?}"));
-            let _layer = ral_core::shell::grant::decode_grant(
-                &val,
-                &format!("capability file <built-in:{base}>"),
-                &ctx,
-            )
-            .unwrap_or_else(|e| panic!("decode_grant for {base} failed: {e:?}"));
+            let _layer = grant
+                .freeze(&format!("capability file <built-in:{base}>"), &ctx)
+                .unwrap_or_else(|e| panic!("freezing {base} failed: {e:?}"));
         }
     }
 
@@ -856,14 +857,11 @@ mod tests {
         let cwd = std::env::temp_dir();
         let ctx = ctx_at(&home, cwd);
         for &base in Base::VARIANTS {
-            let val =
+            let grant =
                 base_value(base).unwrap_or_else(|e| panic!("base_value({base}) failed: {e:?}"));
-            let _layer = ral_core::shell::grant::decode_grant(
-                &val,
-                &format!("capability file <built-in:{base}>"),
-                &ctx,
-            )
-            .unwrap_or_else(|e| panic!("decode_grant for {base} failed: {e:?}"));
+            let _layer = grant
+                .freeze(&format!("capability file <built-in:{base}>"), &ctx)
+                .unwrap_or_else(|e| panic!("freezing {base} failed: {e:?}"));
         }
     }
 }

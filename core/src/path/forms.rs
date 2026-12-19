@@ -15,9 +15,11 @@ use super::PathRules;
 use super::handle::EntryName;
 use super::lex::{is_absolute, is_working_directory, utf8};
 use super::site::Silent;
+use crate::data::FOValue;
+use crate::data::datum::Datum;
+use crate::fact::DecodeFailure;
 use crate::path::shown;
 use crate::site::site;
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// A working directory as ral holds one: a path a relative one is read
@@ -104,42 +106,25 @@ impl From<&NotACwd> for crate::fact::DecodeCause {
     }
 }
 
-impl crate::data::json::JsonDecode for CwdPath {
-    fn decode_json(
-        value: crate::data::json::JsonRef<'_, '_>,
-    ) -> Result<Self, crate::fact::DecodeFailure> {
-        let path: String = crate::data::json::decode_structural(value)?;
-        Self::new(path.into()).map_err(|error| crate::fact::DecodeFailure::new((&error).into()))
+/// The native path, losslessly; a relative one is refused as [`CwdPath::new`] does.
+impl Datum for CwdPath {
+    fn encode(self) -> FOValue {
+        self.0.encode()
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        Self::new(PathBuf::decode(v)?).map_err(|error| DecodeFailure::new((&error).into()))
     }
 }
 
-impl crate::data::json::JsonEncode for CwdPath {
-    fn encode_json(
-        &self,
-        format: crate::data::json::JsonFormat,
-    ) -> Result<Vec<u8>, crate::fact::JsonEncodeFailure> {
-        let text = utf8(&self.0).map_err(|_| {
-            crate::fact::JsonEncodeFailure::new(crate::fact::JsonEncodeCause::NonUnicodePath(
-                crate::text::quote_native(self.0.as_os_str()),
-            ))
-        })?;
-        Ok(crate::data::json::serialize_structural(text, format))
+/// The spelling as it stands, not folded again.
+impl Datum for FrozenPath {
+    fn encode(self) -> FOValue {
+        self.surface.encode()
     }
-}
 
-impl crate::data::json::JsonDecode for FrozenPath {
-    fn decode_json(
-        value: crate::data::json::JsonRef<'_, '_>,
-    ) -> Result<Self, crate::fact::DecodeFailure> {
-        crate::data::json::decode_structural(value)
-    }
-}
-impl crate::data::json::JsonEncode for FrozenPath {
-    fn encode_json(
-        &self,
-        format: crate::data::json::JsonFormat,
-    ) -> Result<Vec<u8>, crate::fact::JsonEncodeFailure> {
-        Ok(crate::data::json::serialize_structural(self, format))
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        String::decode(v).map(|surface| Self { surface })
     }
 }
 
@@ -295,8 +280,7 @@ impl LexicalPath {
 /// `\` wherever its head allows (`C:/a/b` is frozen as `C:\a\b`).  The
 /// derived `Ord` is by spelling, so a `BTreeSet` dedups by the string the
 /// author wrote, and the wire form is that string.
-#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 pub struct FrozenPath {
     surface: String,
 }
@@ -409,14 +393,11 @@ mod tests {
     use crate::path::{Depth, Excluded, Subject, Walked as _, utf8};
 
     #[test]
-    fn typed_cwd_json_uses_lexical_validation_and_frozen_json_keeps_its_spelling() {
-        use crate::data::json::{from_slice, to_vec};
-        use crate::fact::{DecodeCause, JsonInputFailure, LexicalPathFailure};
-        let JsonInputFailure::Decode(error) =
-            from_slice::<super::CwdPath>(br#""relative""#).unwrap_err()
-        else {
-            panic!("syntax")
-        };
+    fn a_decoded_cwd_is_checked_and_a_frozen_path_keeps_its_spelling() {
+        use crate::data::datum::Datum;
+        use crate::fact::{DecodeCause, LexicalPathFailure};
+        let error =
+            super::CwdPath::decode(&std::ffi::OsString::from("relative").encode()).unwrap_err();
         assert!(matches!(
             *error.cause,
             DecodeCause::Path {
@@ -424,9 +405,10 @@ mod tests {
                 ..
             }
         ));
-        let frozen = from_slice::<super::FrozenPath>(br#""relative/../literal""#).unwrap();
+        let spelled = "relative/../literal".to_owned().encode();
+        let frozen = super::FrozenPath::decode(&spelled).unwrap();
         assert_eq!(frozen.as_str(), "relative/../literal");
-        assert_eq!(to_vec(&frozen).unwrap(), br#""relative/../literal""#);
+        assert_eq!(frozen.encode(), spelled);
     }
 
     /// An exclusion's walk keeps a name that is not Unicode byte-exact, so it

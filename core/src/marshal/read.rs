@@ -3,9 +3,7 @@
 use super::wire::{self, Foot, RawData, Row, RowId, Wire, WireValue};
 use crate::data::Bytes;
 use crate::data::json::JsonRef;
-use crate::fact::{
-    DecodeCause, DecodeFailure, Expected, RowDefect, RowKind, ShapeFailure, ValueShape,
-};
+use crate::fact::{DecodeCause, DecodeFailure, Expected, RowDefect, RowKind, ValueShape};
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{
     Binding, Env, HandlerEntry, HandlerFrame, Image, Runtime, Signature, Value, View,
@@ -65,20 +63,21 @@ pub(super) fn image(
         .environment(wire.env)
         .map_err(|error| error.field("env"))?;
     wire.env.map_or(Ok(()), |root| schemed(&wire.rows, root))?;
-    let mut context = wire
+    let context = wire
         .context
-        .validate_with(|frames| {
-            frames
-                .iter()
-                .enumerate()
-                .map(|(index, frame)| {
-                    reader
-                        .frame(frame)
-                        .map_err(|error| error.index(index.into()))
-                })
-                .collect()
-        })
+        .validate()
         .map_err(|error| error.field("context"))?;
+    let handlers = wire
+        .handlers
+        .iter()
+        .enumerate()
+        .map(|(index, frame)| {
+            reader
+                .frame(frame)
+                .map_err(|error| error.index(index.into()).field("handlers"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut context = context.map_handlers(|()| handlers);
     if wire.terms.ceiling_len > context.grants.len() {
         return Err(DecodeFailure::new(DecodeCause::CeilingOverrun {
             ceiling_len: wire.terms.ceiling_len.into(),
@@ -335,10 +334,10 @@ impl Reader<'_> {
         // `within` installs any thunk its checker admitted, builtins included.
         match value.shape() {
             ValueShape::Block => Ok(value),
-            _ => Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+            _ => Err(DecodeFailure::new(DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::Block),
                 found: value.found(),
-            }))),
+            })),
         }
     }
 

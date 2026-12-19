@@ -545,7 +545,7 @@ mod tests {
 
     #[test]
     fn explain_names_a_refused_candidate_whether_or_not_it_exists() {
-        use crate::authority::policy::{Capabilities, FsPolicy};
+        use crate::authority::grant::value::{FsTable, Grant};
 
         let tmp = tempfile::tempdir().unwrap();
         let root = crate::test_helper::real(tmp.path());
@@ -555,9 +555,9 @@ mod tests {
         let at = shown(&candidate);
         let mut shell = crate::test_helper::core_shell();
         shell.context.set_env_var("PATH", shown(&dir)).unwrap();
-        let layer = crate::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy::default()),
-            ..Capabilities::default()
+        let layer = crate::test_helper::layer(Grant {
+            fs: Some(FsTable::default()),
+            ..Grant::default()
         });
 
         shell.with_layer(layer, |shell| {

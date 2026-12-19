@@ -744,31 +744,29 @@ fn ral_runs_only_where_the_table_admits_it() {
 /// directories; `fs` as given.  The program is admitted under it.
 fn folded(
     exec: Option<(&[&std::path::Path], &[&std::path::Path])>,
-    fs: Option<FsPolicy>,
+    fs: Option<FsTable>,
     program: &std::path::Path,
 ) -> (SandboxProjection, Admitted) {
-    use crate::authority::policy::{ExecGrant, ExecKey};
+    use crate::authority::grant::value::{ExecTable, Target};
     let key = |p: &std::path::Path| {
-        let frozen = FrozenPath::from_surface(crate::path::utf8(p).unwrap());
         if p.is_dir() {
-            ExecKey::Dir(frozen)
+            Target::Dir(place(p))
         } else {
-            ExecKey::Path(frozen)
+            Target::File(place(p))
         }
     };
-    let exec = exec.map(|(allow, deny)| {
-        ExecGrant::of(
-            ["/bin", "/usr/bin"]
-                .iter()
-                .map(|d| key(d.as_ref()))
-                .chain(allow.iter().map(|p| key(p))),
-            deny.iter().map(|p| key(p)),
-        )
+    let exec = exec.map(|(allow, deny)| ExecTable {
+        allow: ["/bin", "/usr/bin"]
+            .iter()
+            .map(|d| key(d.as_ref()))
+            .chain(allow.iter().map(|p| key(p)))
+            .collect(),
+        deny: deny.iter().map(|p| key(p)).collect(),
     });
-    let stack = crate::test_helper::stack([crate::test_helper::layer(Capabilities {
+    let stack = crate::test_helper::stack([crate::test_helper::layer(Grant {
         exec,
         fs,
-        ..Capabilities::default()
+        ..Grant::default()
     })]);
     let baseline = host_system_reads();
     let program = Program::file(program.to_path_buf()).expect("the program exists");
@@ -823,21 +821,17 @@ fn an_fs_excluded_linker_candidate_is_not_admitted() {
         return;
     };
     let sh = std::path::Path::new("/bin/sh");
-    let fs = |deny: Vec<FrozenPath>| FsPolicy {
-        read_prefixes: vec![FrozenPath::from_surface(
-            crate::path::utf8(std::path::Path::new("/")).unwrap(),
-        )],
-        write_prefixes: Vec::new(),
-        deny_paths: deny,
+    let fs = |deny: Vec<Place>| FsTable {
+        read: vec![place(std::path::Path::new("/"))],
+        deny,
+        ..FsTable::default()
     };
     let (open, _) = folded(Some((&[], &[])), Some(fs(Vec::new())), sh);
     assert!(
         exec_files(&open).contains(&linker),
         "support admits the linker unless excluded: {linker}"
     );
-    let denied = fs(vec![FrozenPath::from_surface(
-        crate::path::utf8(linker.as_path()).unwrap(),
-    )]);
+    let denied = fs(vec![place(linker.as_path())]);
     let (shut, _) = folded(Some((&[], &[])), Some(denied), sh);
     assert!(
         !exec_files(&shut).contains(&linker),
@@ -853,12 +847,9 @@ fn an_exec_excluded_carrier_is_not_read() {
         eprintln!("skipping: this host has no system script");
         return;
     };
-    let reads = || FsPolicy {
-        read_prefixes: vec![FrozenPath::from_surface(
-            crate::path::utf8(&std::env::temp_dir()).unwrap(),
-        )],
-        write_prefixes: Vec::new(),
-        deny_paths: Vec::new(),
+    let reads = || FsTable {
+        read: vec![place(&std::env::temp_dir())],
+        ..FsTable::default()
     };
     let carried = |deny: &[&std::path::Path]| {
         let (policy, _) = folded(Some((&[], deny)), Some(reads()), script.as_path());
@@ -899,12 +890,10 @@ fn a_script_whose_interpreter_is_excluded_fails_in_the_kernel_naming_it() {
     let dir = workdir("exec-interp-excluded");
     let dir = std::fs::canonicalize(&dir).expect("the work dir is real");
     let (script, interp) = scripted(&dir);
-    let fs = FsPolicy {
-        read_prefixes: vec![FrozenPath::from_surface(crate::path::utf8(&dir).unwrap())],
-        write_prefixes: Vec::new(),
-        deny_paths: vec![FrozenPath::from_surface(
-            crate::path::utf8(&interp).unwrap(),
-        )],
+    let fs = FsTable {
+        read: vec![place(&dir)],
+        deny: vec![place(&interp)],
+        ..FsTable::default()
     };
     for (axis, exec, fs) in [
         (
@@ -953,11 +942,9 @@ fn a_script_whose_interpreter_is_unread_is_absent_and_the_hint_names_the_read() 
     .expect("write the script");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
         .expect("make the script runnable");
-    let reads = |dirs: &[&std::path::Path]| FsPolicy {
-        read_prefixes: (dirs.iter())
-            .map(|d| FrozenPath::from_surface(crate::path::utf8(d).unwrap()))
-            .collect(),
-        ..FsPolicy::default()
+    let reads = |dirs: &[&std::path::Path]| FsTable {
+        read: dirs.iter().map(|d| place(d)).collect(),
+        ..FsTable::default()
     };
     let (unread, admitted) = folded(None, Some(reads(&[&shown])), &script);
     let Some(env) = envelope_launches(&unread) else {
@@ -1001,10 +988,9 @@ fn a_trusted_script_starts_through_live_supports_reads() {
         return;
     };
     let dir = workdir("trusted-script");
-    let reads = || FsPolicy {
-        read_prefixes: vec![FrozenPath::from_surface(crate::path::utf8(&dir).unwrap())],
-        write_prefixes: Vec::new(),
-        deny_paths: Vec::new(),
+    let reads = || FsTable {
+        read: vec![place(&dir)],
+        ..FsTable::default()
     };
     for (label, exec) in [
         ("exec supplied", Some((&[script.as_path()][..], &[][..]))),
@@ -1287,9 +1273,9 @@ fn a_refused_exec_hint_keeps_the_interpreter_read_before_spawn() {
     let tmp = tempfile::tempdir().unwrap();
     let (script, interpreter) = scripted(tmp.path());
     let other = copy_true(tmp.path(), "other");
-    let fs = FsPolicy {
-        read_prefixes: vec![FrozenPath::freeze(tmp.path()).unwrap()],
-        ..FsPolicy::default()
+    let fs = FsTable {
+        read: vec![Place::from(&FrozenPath::freeze(tmp.path()).unwrap())],
+        ..FsTable::default()
     };
     let (policy, admitted) = folded(Some((&[script.as_path()], &[])), Some(fs), &script);
     let Some(env) = envelope_launches(&policy) else {

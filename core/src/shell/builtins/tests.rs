@@ -199,7 +199,7 @@ fn every_scheme_pairs_a_grade_with_one_value_type() {
 
 #[test]
 fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
-    use crate::fact::{ArithmeticFailure, EvalFailure, InvalidCause, Reason};
+    use crate::fact::{ArithmeticFailure, DecodeCause, EvalFailure, InvalidCause, Reason};
     let invalid = |result: crate::shell::runtime::Settled<Value>, operation: &str| {
         let Err(Break::Error(error)) = result else {
             panic!("expected refusal for {operation}")
@@ -220,12 +220,12 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
         (super::math::builtin_trunc, "trunc"),
     ] {
         assert!(matches!(
-            invalid(builtin(&[Value::int(1)]), name).cause,
-            InvalidCause::Shape(_)
+            invalid(builtin(&[Value::int(1)]), name).located.cause,
+            InvalidCause::Decode(DecodeCause::Shape { .. })
         ));
         let value = crate::data::Finite::new(f64::MAX).unwrap();
         assert_eq!(
-            invalid(builtin(&[Value::float(value)]), name).cause,
+            invalid(builtin(&[Value::float(value)]), name).located.cause,
             InvalidCause::IntegerRange(value)
         );
     }
@@ -241,8 +241,8 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
     ] {
         let failure = invalid(super::math::builtin_round(&args), "round");
         assert!(matches!(
-            failure.cause,
-            InvalidCause::Shape(_) | InvalidCause::Range { .. }
+            failure.located.cause,
+            InvalidCause::Decode(DecodeCause::Shape { .. }) | InvalidCause::Range { .. }
         ));
     }
     assert!(
@@ -254,6 +254,7 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
             super::collections::builtin_nth(&[Value::int(-1), Value::list(vec![])]),
             "nth"
         )
+        .located
         .cause,
         InvalidCause::Range { .. }
     ));
@@ -265,6 +266,7 @@ fn ordinary_builtin_backstops_are_typed_and_keep_operations() {
             ),
             "range"
         )
+        .located
         .cause,
         InvalidCause::AddressableRange { .. }
     ));
@@ -285,7 +287,10 @@ fn byte_list_validation_keeps_the_element_path() {
         let Reason::Invalid(failure) = error.reason else {
             panic!("invalid input")
         };
-        assert_eq!(failure.path, vec![DataStep::Index(1usize.into())]);
-        assert_eq!(matches!(failure.cause, InvalidCause::Range { .. }), range);
+        assert_eq!(failure.located.path, vec![DataStep::Index(1usize.into())]);
+        assert_eq!(
+            matches!(failure.located.cause, InvalidCause::Range { .. }),
+            range
+        );
     }
 }

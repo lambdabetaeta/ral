@@ -1,9 +1,10 @@
 //! Portable protocol failure facts.
 
-use super::decode::{DecodeFailure, JsonEncodeCause, JsonEncodeFailure, JsonInputFailure};
+use super::decode::{DecodeFailure, JsonInputFailure};
 use super::io::IoCause;
-use super::shared::{Count, DataStep, DurationFact};
-use crate::{label, variant};
+use super::shared::Count;
+use crate::{label, record, variant};
+use std::time::Duration;
 use strum::{IntoStaticStr, VariantArray};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
@@ -14,22 +15,20 @@ pub enum FramePart {
 }
 label!(FramePart);
 
+/// A frame body exceeding the length fuse.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FrameEncodeFailure {
-    TooLarge { actual: Count, limit: Count },
-    Json(JsonEncodeFailure),
+pub struct FrameTooLarge {
+    pub actual: Count,
+    pub limit: Count,
 }
-variant!(FrameEncodeFailure {
-    TooLarge { actual: "actual", limit: "limit" }: "too-large",
-    Json(JsonEncodeFailure): "json",
+record!(FrameTooLarge {
+    actual: "actual",
+    limit: "limit"
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameFailure {
-    TooLarge {
-        actual: Count,
-        limit: Count,
-    },
+    TooLarge(FrameTooLarge),
     Partial {
         part: FramePart,
         got: Count,
@@ -39,7 +38,7 @@ pub enum FrameFailure {
     Io(IoCause),
 }
 variant!(FrameFailure {
-    TooLarge { actual: "actual", limit: "limit" }: "too-large",
+    TooLarge(FrameTooLarge): "too-large",
     Partial { part: "part", got: "got", expected: "expected" }: "partial",
     Json(JsonInputFailure): "json",
     Io(IoCause): "io",
@@ -81,10 +80,8 @@ pub enum ProtocolFailure {
     },
     Unencodable {
         operation: ProtocolOperation,
-        cause: FrameEncodeFailure,
+        cause: FrameTooLarge,
     },
-    /// A shell's image cannot be written as the document its child reads.
-    Marshal(JsonEncodeFailure),
     ConnectionLostDuringEnquiry,
     Busy,
 }
@@ -93,7 +90,6 @@ variant!(ProtocolFailure {
     UnknownInstaller(String): "unknown-installer",
     Decode { kind: "kind", operation: "operation", cause: "cause" }: "decode",
     Unencodable { operation: "operation", cause: "cause" }: "unencodable",
-    Marshal(JsonEncodeFailure): "marshal",
     ConnectionLostDuringEnquiry: "connection-lost-during-enquiry",
     Busy: "busy",
 });
@@ -144,10 +140,8 @@ label!(ConnectionOperation);
 /// probe fault names.
 ///
 /// A path is the engine's own spelling, read against its cwd with no sigil
-/// expansion: the host has no type for a guest's path. Each variant states
-/// what it takes, so the engine has no payload to refuse, and its structural
-/// serde is its wire form: a `Raw` mirror would be itself.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// expansion.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Probe {
     BindingCount,
     LeasedBindingCount,
@@ -162,7 +156,6 @@ pub enum Probe {
     Workers,
     SessionEnded,
     CompletionNames,
-    Bindings,
     /// The entries of a directory.
     PathEntries(String),
     /// The session's grant stack as data: each layer's value, never a
@@ -171,10 +164,6 @@ pub enum Probe {
     /// The guest session's adopted commands still running: none outside a
     /// guest engine.
     Remnants,
-    WorkerCount,
-    /// How many layers the shell's stack holds, the ambient root included:
-    /// what a test reads to see a frame leak.
-    GrantDepth,
     /// The narrowings pushed above this session's launch ceiling, sealed.
     GrantStack,
 }
@@ -190,12 +179,9 @@ variant!(Probe {
     Workers: "workers",
     SessionEnded: "session-ended",
     CompletionNames: "completion-names",
-    Bindings: "bindings",
     PathEntries(String): "path-entries",
     Grants: "grants",
     Remnants: "remnants",
-    WorkerCount: "worker-count",
-    GrantDepth: "grant-depth",
     GrantStack: "grant-stack",
 });
 
@@ -203,12 +189,12 @@ variant!(Probe {
 pub enum ProbeFailure {
     Busy,
     WorkerPanicked,
-    Unencodable(FrameEncodeFailure),
+    Unencodable(FrameTooLarge),
 }
 variant!(ProbeFailure {
     Busy: "busy",
     WorkerPanicked: "worker-panicked",
-    Unencodable(FrameEncodeFailure): "unencodable",
+    Unencodable(FrameTooLarge): "unencodable",
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,7 +234,7 @@ pub enum ConnectionFault {
     },
     Unencodable {
         operation: ProtocolOperation,
-        cause: FrameEncodeFailure,
+        cause: FrameTooLarge,
     },
 }
 variant!(ConnectionFault {
@@ -266,12 +252,12 @@ variant!(ConnectionFault {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionFailure {
     Closed(ConnectionClosed),
-    Silent(DurationFact),
+    Silent(Duration),
     Faulted(ConnectionFault),
 }
 variant!(ConnectionFailure {
     Closed(ConnectionClosed): "closed",
-    Silent(DurationFact): "silent",
+    Silent(Duration): "silent",
     Faulted(ConnectionFault): "faulted",
 });
 
@@ -281,25 +267,20 @@ impl FramePart {
     }
 }
 
-impl FrameEncodeFailure {
+impl FrameTooLarge {
     pub(crate) fn describe(&self) -> String {
-        match self {
-            Self::TooLarge { actual, limit } => format!(
-                "encoded frame has {}, exceeding limit {limit}",
-                crate::text::plural(actual.to_u64(), "byte"),
-            ),
-            Self::Json(value) => value.describe(),
-        }
+        format!(
+            "frame has {}, exceeding limit {}",
+            crate::text::plural(self.actual.to_u64(), "byte"),
+            self.limit,
+        )
     }
 }
 
 impl FrameFailure {
     pub(crate) fn describe(&self) -> String {
         match self {
-            Self::TooLarge { actual, limit } => format!(
-                "frame has {}, exceeding limit {limit}",
-                crate::text::plural(actual.to_u64(), "byte"),
-            ),
+            Self::TooLarge(value) => value.describe(),
             Self::Partial {
                 part,
                 got,
@@ -364,23 +345,6 @@ impl ProtocolFailure {
                     cause.describe()
                 )
             }
-            Self::Marshal(value) => match &value.cause {
-                JsonEncodeCause::NonUnicodePath(shown) => {
-                    let mut at = String::new();
-                    let _ = super::decode::write_path(&value.path, &mut at);
-                    let remedy = match value.path.as_slice() {
-                        [DataStep::Field(outer), DataStep::Field(inner)]
-                            if outer == "context" && inner == "cwd" =>
-                        {
-                            "; `cd` to a directory whose path is Unicode, then spawn again"
-                        }
-                        _ => "",
-                    };
-                    format!(
-                        "cannot start a child: {at}a child receives its parent shell as text, so every path in it must be valid Unicode, and {shown} is not{remedy}"
-                    )
-                }
-            },
             Self::ConnectionLostDuringEnquiry => "connection lost during enquiry".to_owned(),
             Self::Busy => "busy: dispatch".to_owned(),
         }
@@ -413,12 +377,9 @@ impl Probe {
             Self::Workers => "workers".to_owned(),
             Self::SessionEnded => "session ended".to_owned(),
             Self::CompletionNames => "completion names".to_owned(),
-            Self::Bindings => "bindings".to_owned(),
             Self::PathEntries(value) => format!("path entries: {value:?}"),
             Self::Grants => "grants".to_owned(),
             Self::Remnants => "remnants".to_owned(),
-            Self::WorkerCount => "worker count".to_owned(),
-            Self::GrantDepth => "grant depth".to_owned(),
             Self::GrantStack => "grant stack".to_owned(),
         }
     }
@@ -505,8 +466,8 @@ impl ConnectionFailure {
         match self {
             Self::Closed(value) => format!("connection closed: {}", value.describe()),
             Self::Silent(value) => format!(
-                "no response from the engine for {}.{:09} seconds",
-                value.seconds, value.nanos
+                "no response from the engine for {}",
+                crate::text::precise_seconds(*value)
             ),
             Self::Faulted(value) => value.describe(),
         }
@@ -516,6 +477,7 @@ impl ConnectionFailure {
 #[cfg(test)]
 mod payload_presentation_tests {
     use super::super::decode::DecodeCause;
+    use super::super::shared::DataStep;
     use super::*;
     use crate::data::datum::Datum;
     use crate::error::Error;
@@ -576,30 +538,6 @@ mod payload_presentation_tests {
         check(
             &value,
             "child: cannot read the image of the parent shell that ral itself wrote for this child: field \"rows\": element 0: the receiving runtime has no builtin `x`; a builtin crosses by name. A refusal here means the two engines differ in version, or ral has a bug; it is not caused by your program",
-            &[],
-        );
-    }
-
-    #[test]
-    fn marshal_refusal_names_the_path_and_the_remedy() {
-        let cwd = ProtocolFailure::Marshal(
-            JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath("\"/invalid-\\xff\"".into()))
-                .field("cwd")
-                .field("context"),
-        );
-        check(
-            &cwd,
-            "cannot start a child: field \"context\": field \"cwd\": a child receives its parent shell as text, so every path in it must be valid Unicode, and \"/invalid-\\xff\" is not; `cd` to a directory whose path is Unicode, then spawn again",
-            &[],
-        );
-        let grant = ProtocolFailure::Marshal(
-            JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath("\"/invalid-\\xff\"".into()))
-                .index(Count::from_u64(0))
-                .field("grants"),
-        );
-        check(
-            &grant,
-            "cannot start a child: field \"grants\": element 0: a child receives its parent shell as text, so every path in it must be valid Unicode, and \"/invalid-\\xff\" is not",
             &[],
         );
     }

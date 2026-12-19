@@ -1,6 +1,6 @@
 //! The session's terminal authority and the access that reaches it.
 
-use serde::{Deserialize, Serialize};
+use strum::{IntoStaticStr, VariantArray};
 
 use crate::process::ScopeNode;
 
@@ -19,11 +19,13 @@ impl TerminalLease {
 }
 
 /// Whether a host requests access to the session's terminal lease.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
 pub enum RequestedTerminalAccess {
     Denied,
     Leased,
 }
+crate::label!(RequestedTerminalAccess);
 
 /// Run-local access; only a within-run loan can raise `ExplicitLoan`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

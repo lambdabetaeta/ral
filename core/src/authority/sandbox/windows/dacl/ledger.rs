@@ -8,12 +8,12 @@
 // so each diffs against the one it was taken from.
 
 use super::{DaclError, stamp::STAMP_STORE_FILE_NAME};
-use crate::data::json::{self, JsonDecode, JsonEncode, JsonFormat, JsonRef};
-use crate::fact::{DaclOperation, DecodeFailure, JsonEncodeFailure, LedgerIoFailure};
+use crate::data::datum::Datum;
+use crate::data::json;
+use crate::fact::DaclOperation;
 use crate::own::{OwnDir, OwnError};
-use crate::path::RawOsString;
 use crate::path::{Visibility, XdgKind, extension, shown};
-use serde::{Deserialize, Serialize};
+use crate::record;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::windows::ffi::OsStringExt as _;
@@ -30,7 +30,6 @@ use windows_sys::Win32::System::Threading::{
 /// `read_state_file`.
 #[derive(Debug, Clone)]
 struct Ledger {
-    run_id: String,
     pid: u32,
     image_name: OsString,
     /// The owner's creation time as a Windows FILETIME. Recovery matches it
@@ -41,47 +40,12 @@ struct Ledger {
     profiles: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct RawLedger {
-    run_id: String,
-    pid: u32,
-    image_name: RawOsString,
-    started_at_filetime: u64,
-    profiles: Vec<String>,
-}
-
-impl JsonDecode for Ledger {
-    fn decode_json(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
-        let RawLedger {
-            run_id,
-            pid,
-            image_name,
-            started_at_filetime,
-            profiles,
-        } = json::decode_structural(value)?;
-        Ok(Self {
-            run_id,
-            pid,
-            image_name: image_name.validate().map_err(|e| e.field("image_name"))?,
-            started_at_filetime,
-            profiles,
-        })
-    }
-}
-impl JsonEncode for Ledger {
-    fn encode_json(&self, format: JsonFormat) -> Result<Vec<u8>, JsonEncodeFailure> {
-        Ok(json::serialize_structural(
-            &RawLedger {
-                run_id: self.run_id.clone(),
-                pid: self.pid,
-                image_name: RawOsString::from(self.image_name.as_os_str()),
-                started_at_filetime: self.started_at_filetime,
-                profiles: self.profiles.clone(),
-            },
-            format,
-        ))
-    }
-}
+record!(Ledger {
+    pid: "pid",
+    image_name: "image-name",
+    started_at_filetime: "started-at-filetime",
+    profiles: "profiles",
+});
 
 /// Aggregated outcome of [`recover_orphaned_state`].
 #[derive(Debug, Default)]
@@ -96,7 +60,6 @@ pub(crate) struct RecoveryReport {
 /// Filesystem stamps are persistent and need no recovery.
 #[derive(Debug)]
 pub(crate) struct DaclManager {
-    run_id: String,
     dir: OwnDir,
     ledger_name: String,
     profiles: Vec<String>,
@@ -112,7 +75,6 @@ impl DaclManager {
         let ledger_name = format!("{run_id}.json");
         let process_start_filetime = process_creation_filetime()?;
         Ok(Self {
-            run_id,
             dir,
             ledger_name,
             profiles: Vec::new(),
@@ -151,13 +113,12 @@ impl DaclManager {
 
     fn persist_ledger(&self) -> Result<(), DaclError> {
         let ledger = Ledger {
-            run_id: self.run_id.clone(),
             pid: std::process::id(),
             image_name: current_image_basename(),
             started_at_filetime: self.process_start_filetime,
             profiles: self.profiles.clone(),
         };
-        write_ledger(&self.dir, &self.ledger_name, &ledger)
+        write_ledger(&self.dir, &self.ledger_name, ledger)
     }
 }
 
@@ -173,8 +134,8 @@ pub(crate) fn recover_orphaned_state() -> Result<RecoveryReport, DaclError> {
             continue;
         }
         let path = dir.path().join(&name);
-        // The stamp store lives beside the ledgers but is not one: it has no
-        // `run_id`, so parsing it as a `Ledger` always fails. Recognizing it
+        // The stamp store lives beside the ledgers but is not one: it is a set
+        // of names, so parsing it as a `Ledger` always fails. Recognizing it
         // by file name keeps the sweep from quarantining a session's
         // completion witnesses on every boot.
         if name == STAMP_STORE_FILE_NAME {
@@ -225,8 +186,8 @@ pub(super) fn ledger_dir() -> Result<OwnDir, DaclError> {
 /// Replace `name` in `dir` with `ledger`, whole: a reader — the next boot's
 /// sweep, another session's stamp check — sees either the previous complete
 /// file or this one, never a half-written one.
-fn write_ledger(dir: &OwnDir, name: &str, ledger: &Ledger) -> Result<(), DaclError> {
-    Ok(dir.store(name, ledger, Visibility::Public)?)
+fn write_ledger(dir: &OwnDir, name: &str, ledger: Ledger) -> Result<(), DaclError> {
+    Ok(dir.store(name, &ledger.encode(), Visibility::Public)?)
 }
 
 fn remove_ledger_best_effort(dir: &OwnDir, name: &str) {
@@ -240,37 +201,26 @@ fn read_ledger(dir: &OwnDir, name: &str) -> Result<Ledger, DaclError> {
     const ERROR_SHARING_VIOLATION: i32 = 32;
     const ERROR_LOCK_VIOLATION: i32 = 33;
     const ATTEMPTS: u32 = 3;
-    let mut last_err: Option<OwnError> = None;
-    for i in 0..ATTEMPTS {
+    let parse = |read: Result<Vec<u8>, OwnError>| -> Result<Ledger, DaclError> {
+        json::from_datum_slice(&read?).map_err(|cause| DaclError::LedgerParse {
+            path: dir.path().join(name),
+            cause,
+        })
+    };
+    for attempt in 0..ATTEMPTS - 1 {
         match dir.read(name) {
-            Ok(bytes) => {
-                return json::from_slice(&bytes).map_err(|cause| DaclError::LedgerParse {
-                    path: dir.path().join(name),
-                    cause,
-                });
+            Err(OwnError::Io { error, .. })
+                if matches!(
+                    error.raw_os_error(),
+                    Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+                ) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20u64 << attempt));
             }
-            Err(e) => {
-                let transient = matches!(
-                    &e,
-                    OwnError::Io { error, .. } if matches!(
-                        error.raw_os_error(),
-                        Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
-                    )
-                );
-                if !transient {
-                    return Err(e.into());
-                }
-                last_err = Some(e);
-                if i + 1 < ATTEMPTS {
-                    std::thread::sleep(std::time::Duration::from_millis(20u64 << i));
-                }
-            }
+            read => return parse(read),
         }
     }
-    Err(last_err.map_or_else(
-        || DaclError::LedgerIo(LedgerIoFailure::RetryExhausted(u64::from(ATTEMPTS).into())),
-        DaclError::from,
-    ))
+    parse(dir.read(name))
 }
 
 fn generate_run_id() -> String {

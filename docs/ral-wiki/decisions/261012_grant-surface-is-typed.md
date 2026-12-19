@@ -3,7 +3,7 @@ status: active
 amended_by: [decisions/261102_the-checked-ir-is-the-calculus]
 verified_at_commit: e64fb988
 verified_at_date: 2026-12-15
-anchors: [Axes, Axes::freeze, Place, Anchor, Selector, FreezeCtx::walked, decode_grant, decode_capability_map, Net, Gpu, EditorVerb, ShellVerb]
+anchors: [Grant, Grant::freeze, Place, Anchor, Selector, FreezeCtx::walked, read_grant, decode_capability_map, Net, Gpu, EditorVerb, ShellVerb]
 ---
 
 # The grant surface is typed data
@@ -34,7 +34,7 @@ grant [
 ] { … }
 ```
 
-Omitted axes inherit; written axes restrict. The six axes are the fields of `Axes`.
+Omitted axes inherit; written axes restrict. The six axes are the fields of `Grant`.
 
 - **Every place is tagged, and every anchor tag takes a subpath.** Lists are homogeneous and a tag has one payload type, so ``[`cwd, '/tmp']`` and ``[`cwd, `cwd build]`` cannot typecheck. That, not taste, forces `.` for the anchor itself and a tag on every path. A tag's payload is greedy, so `dir`'s payload is a tagged value written as is: `` `dir `cwd tools ``.
 - **A `Place` is an anchor and a payload.** The anchors are `absolute`, `cwd`, `home`, `tempdir`, `scratch`, `gitdir` and one `xdg-*` per XDG base directory, so a misspelled kind is a type error.
@@ -43,11 +43,11 @@ Omitted axes inherit; written axes restrict. The six axes are the fields of `Axe
 - **Allow or deny, regardless of arguments.** `exec: [allow: []]` admits no executable; omitting `exec` inherits.
 - **`fs` is three lists of places**: `read`, `write`, `deny`. `name`, `dir` and selectors are refused there.
 - **Lists are sets, repeats are idempotent.** A target in both `allow` and `deny` is denied; a place may be both read and written. A rule refusing repeats would have to tell a written list from a computed one, which the decoder cannot.
-- **Nested tables are records, as a profile is.** A map, `[:]` included, is refused statically; `()` stays the empty *profile* and `[allow: []]` the empty table.
+- **Nested tables are records, as a profile is.** A map, `[:]` included, is refused statically; `[allow: []]` is the empty table.
 - **`net` has one value, `` `offline ``, and `gpu` one, `` `withheld ``.** A grant only narrows, so `net: true` is not a spelling. A bare tag carries `()`, so `` `offline () `` is `` `offline ``.
 - **`editor` and `shell` are verb lists** (`read | write | tui`, `chdir | detach`). A verb is permitted only where every layer that supplies the axis lists it; extension joins by union, so a base cannot withhold a verb against an extension ([[design/authority-tables|authority-tables]]).
 - **No spelling widens.** Values restrict or are neutral.
-- **The checker holds each written value to the vocabulary** and names the tags on offer; the parser still judges the shape of every grant received as data, and the freeze every spelling, so one parser and one freeze serve the inline form, a profile, a wire grant and the `Axes` a host writes itself ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
+- **The checker holds each written value to the vocabulary** and names the tags on offer; `Grant::decode` still judges the shape of every grant received as data, and the freeze every spelling, so one codec and one freeze serve the inline form, a profile, a wire grant and the `Grant` a host writes itself ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
 - **A key no table declares is an unknown key**, offered the nearest declared key, whatever it once meant.
 - **Payload rules** are in SPEC §12.2: an `absolute` payload is classified on the raw string, a subpath is lexical, and `~` and `xdg:NAME` are refused under every tag ([[design/capability-freeze|capability-freeze]]). Each error names the right spelling.
 
@@ -70,9 +70,9 @@ Omitted axes inherit; written axes restrict. The six axes are the fields of `Axe
 ## Where
 
 - `core/src/authority/grant/freeze.rs`: `Place`, `Anchor`, `Selector`, `FreezeCtx::walked`.
-- `core/src/authority/grant/value.rs`: `Axes`, the typed grant value.
-- `core/src/authority/grant/resolve.rs`: `Axes::freeze`, the one freeze.
-- `core/src/shell/grant/decode.rs`: `parse`, `decode_grant`, `decode_capability_map`; `Shell::decode_grant_with_env` in `core/src/shell/grant.rs`.
+- `core/src/authority/grant/value.rs`: `Grant`, the typed grant value, with its `Datum`.
+- `core/src/authority/grant/resolve.rs`: `Grant::freeze`, the one freeze.
+- `core/src/shell/grant/decode.rs`: `read_grant`, `decode_capability_map`; `Shell::freeze_grant_with_env` in `core/src/shell/grant.rs`.
 - `core/src/authority/policy/lattice.rs`: `Net`, `Gpu`, `EditorVerb`, `ShellVerb`.
 - `core/src/typecheck/table/grant.rs`: the checker's `GRANT` table, its vocabularies minted from the Rust types the decoder reads.
 - SPEC §12.1 to §12.8; [[design/grant|grant]], [[design/capability-freeze|capability-freeze]].

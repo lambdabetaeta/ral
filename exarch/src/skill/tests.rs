@@ -106,8 +106,9 @@ fn shared_roots_follow_project_then_personal_precedence() {
 /// it refuses, and a root it does not read, are not found.
 #[test]
 fn discovery_under_a_restricted_stack_finds_only_what_it_may_read() {
-    use ral_core::authority::policy::{Capabilities, FsPolicy};
-    use ral_core::path::{FrozenPath, utf8};
+    use ral_core::authority::grant::value::{FsTable, Grant};
+    use ral_core::path::utf8;
+    use ral_core::test_helper::absolute;
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let (work, config) = (root.join("work"), root.join("config"));
@@ -122,17 +123,17 @@ fn discovery_under_a_restricted_stack_finds_only_what_it_may_read() {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("SKILL.md"), "---\ndescription: d\n---\n").unwrap();
     }
-    let frozen = |path: &Path| FrozenPath::from_surface(utf8(path).unwrap());
-    let grants = ral_core::test_helper::stack([ral_core::test_helper::layer(Capabilities {
-        fs: Some(FsPolicy {
-            read_prefixes: vec![frozen(&work)],
-            deny_paths: vec![
-                frozen(&work.join(".exarch/skills/beta")),
-                frozen(&work.join(".agents/skills/hidden")),
+    let place = |path: &Path| absolute(utf8(path).unwrap());
+    let grants = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
+        fs: Some(FsTable {
+            read: vec![place(&work)],
+            deny: vec![
+                place(&work.join(".exarch/skills/beta")),
+                place(&work.join(".agents/skills/hidden")),
             ],
-            ..FsPolicy::default()
+            ..FsTable::default()
         }),
-        ..Capabilities::default()
+        ..Grant::default()
     })]);
     let (baseline, env) = (Baseline::default(), EnvVars::new());
     let at = CwdPath::new(work.clone()).unwrap();
@@ -318,7 +319,7 @@ fn non_utf8_skill_file_carries_the_utf8_hint() {
                 Reason::Invalid(failure)
                     if failure.operation == "skill"
                         && matches!(
-                            &failure.cause,
+                            &failure.located.cause,
                             InvalidCause::Codec(CodecFailure::Utf8 {
                                 subject: Utf8Subject::Path(_),
                                 ..

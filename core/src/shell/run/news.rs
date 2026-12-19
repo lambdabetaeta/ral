@@ -2,8 +2,8 @@
 //! stderr: what a command left running, and ral's cleanup failures that the
 //! command's own ending outranked.
 
-use crate::fact::DomainFailure;
-use crate::process::domain::{Adoption, News};
+use crate::fact::{DomainFailure, StandardStream};
+use crate::process::domain::News;
 use std::fmt::Write as _;
 
 /// `news` as stderr lines, each ending in `\n`; one hint follows the
@@ -12,7 +12,12 @@ pub(super) fn lines(news: &[News]) -> String {
     let mut out = String::new();
     for item in news {
         let line = match item {
-            News::Adopted(adoption) => adopted(adoption),
+            News::Adopted {
+                command,
+                processes,
+                total,
+                held,
+            } => adopted(command, processes, *total, held),
             News::Failed { command, failure } => failed(command, failure),
         };
         let _ = writeln!(out, "ral: {line}");
@@ -20,7 +25,7 @@ pub(super) fn lines(news: &[News]) -> String {
     let adopted: u64 = news
         .iter()
         .filter_map(|item| match item {
-            News::Adopted(adoption) => Some(adoption.total),
+            News::Adopted { total, .. } => Some(*total),
             News::Failed { .. } => None,
         })
         .sum();
@@ -40,14 +45,12 @@ pub(super) fn lines(news: &[News]) -> String {
 }
 
 fn adopted(
-    Adoption {
-        command,
-        processes,
-        total,
-        held,
-    }: &Adoption,
+    command: &str,
+    processes: &[(u32, String)],
+    total: u64,
+    held: &[StandardStream],
 ) -> String {
-    let (noun, them, they_are, their) = if *total == 1 {
+    let (noun, them, they_are, their) = if total == 1 {
         ("process", "it", "it is", "its")
     } else {
         ("processes", "them", "they are", "their")
@@ -104,28 +107,33 @@ fn series(items: &[&str]) -> String {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::fact::StandardStream;
 
-    fn adoption(command: &str, processes: &[(u32, &str)], total: u64) -> Adoption {
-        Adoption {
+    fn adoption(
+        command: &str,
+        processes: &[(u32, &str)],
+        total: u64,
+        held: Vec<StandardStream>,
+    ) -> News {
+        News::Adopted {
             command: command.into(),
             processes: processes
                 .iter()
                 .map(|&(pid, comm)| (pid, comm.into()))
                 .collect(),
             total,
-            held: Vec::new(),
+            held,
         }
     }
 
     #[test]
     fn one_adopted_process_is_it() {
         assert_eq!(
-            lines(&[News::Adopted(adoption(
+            lines(&[adoption(
                 "tmux new -d -s build",
                 &[(4711, "tmux")],
-                1
-            ))]),
+                1,
+                Vec::new()
+            )]),
             "ral: `tmux new -d -s build` left 1 process running: tmux (4711). The session \
              adopted it; it is killed when the session ends.\n\
              ral: hint: stop it with its own command, or start a program meant to outlive the \
@@ -135,12 +143,20 @@ mod tests {
 
     #[test]
     fn held_streams_and_unnamed_processes_are_reported() {
-        let mut serve = adoption("bash serve.sh", &[(5120, "python3"), (5122, "sh")], 2);
-        serve.held = vec![StandardStream::Stdout];
-        let mut forks = adoption("make serve", &[(1, "make"), (2, "sh"), (3, "cc1")], 7);
-        forks.held = vec![StandardStream::Stdout, StandardStream::Stderr];
+        let serve = adoption(
+            "bash serve.sh",
+            &[(5120, "python3"), (5122, "sh")],
+            2,
+            vec![StandardStream::Stdout],
+        );
+        let forks = adoption(
+            "make serve",
+            &[(1, "make"), (2, "sh"), (3, "cc1")],
+            7,
+            vec![StandardStream::Stdout, StandardStream::Stderr],
+        );
         assert_eq!(
-            lines(&[News::Adopted(serve), News::Adopted(forks)]),
+            lines(&[serve, forks]),
             "ral: `bash serve.sh` left 2 processes running: python3 (5120), sh (5122), \
              which still held its stdout; their later output is discarded. The session adopted \
              them; they are killed when the session ends.\n\

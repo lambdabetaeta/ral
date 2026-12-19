@@ -468,17 +468,12 @@ pub fn lex(source: &str) -> Result<Vec<Lexeme>, LexError> {
     lex_with(source, FileId::DUMMY)
 }
 
-/// Editor tokens refer only to written bytes; no closing tokens are invented.
-#[derive(Debug, PartialEq)]
-pub struct OpenLexemes {
-    pub tokens: Vec<Lexeme>,
-    /// The outermost unclosed string, whose span has no closing quote to strip.
-    pub unclosed_string: Option<Span>,
-}
-
 /// Lex an editor buffer, admitting open strings and groups at EOF.
-/// Definite lexical faults and unfinished `$(…)` return `None`.
-pub fn lex_open(text: &str) -> Option<OpenLexemes> {
+///
+/// The tokens refer only to written bytes; no closing tokens are invented.
+/// The span is the outermost unclosed string, which has no closing quote to
+/// strip.  Definite lexical faults and unfinished `$(…)` return `None`.
+pub fn lex_open(text: &str) -> Option<(Vec<Lexeme>, Option<Span>)> {
     tokenize(text, FileId::DUMMY, PathRules::HOST, EofPolicy::AllowOpen).ok()
 }
 
@@ -494,7 +489,7 @@ pub(crate) fn lex_with(source: &str, file: FileId) -> Result<Vec<Lexeme>, LexErr
 /// [`lex_with`] under given path rules, which decide what makes a bare word
 /// a path: a `\` separates only under Windows.
 fn lex_for(source: &str, file: FileId, rules: PathRules) -> Result<Vec<Lexeme>, LexError> {
-    tokenize(source, file, rules, EofPolicy::RequireClosed).map(|lexed| lexed.tokens)
+    tokenize(source, file, rules, EofPolicy::RequireClosed).map(|(tokens, _)| tokens)
 }
 
 fn tokenize(
@@ -502,7 +497,7 @@ fn tokenize(
     file: FileId,
     rules: PathRules,
     eof: EofPolicy,
-) -> Result<OpenLexemes, LexError> {
+) -> Result<(Vec<Lexeme>, Option<Span>), LexError> {
     u32::try_from(source.len()).map_err(|_| {
         Lexer::error(
             Span::point(file, 0),
@@ -535,10 +530,7 @@ fn tokenize(
             break;
         }
     }
-    Ok(OpenLexemes {
-        tokens,
-        unclosed_string: lexer.unclosed_string,
-    })
+    Ok((tokens, lexer.unclosed_string))
 }
 
 /// A nonempty literal run and its first source byte.

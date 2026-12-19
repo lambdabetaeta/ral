@@ -56,13 +56,14 @@ fn attach(transport: &WireTransport) -> tempfile::TempDir {
             exarch::INSTALLERS[0].tag,
             EnginePath::Host(dir.path().to_path_buf()),
         ),
-        Recipe::new(EnginePath::Host(dir.path().to_path_buf())).with_env(
-            EnvVars::from_pairs([(
+        Recipe {
+            env: EnvVars::from_pairs([(
                 exarch::app::SCRATCH_VAR.to_owned(),
                 dir.path().to_string_lossy().into_owned(),
             )])
             .unwrap(),
-        ),
+            ..Recipe::new(EnginePath::Host(dir.path().to_path_buf()))
+        },
     );
     transport.attach(attach);
     transport

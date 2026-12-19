@@ -1,5 +1,4 @@
-use serde::{Deserialize, Serialize};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 #[cfg(unix)]
 use std::io;
@@ -9,17 +8,24 @@ use strum::{IntoStaticStr, VariantArray};
 
 #[cfg(unix)]
 use super::names::lexical_error;
-use super::names::{EntryName, Name, RootName, Spelling, lexical, rooted_lexical, split_lexical};
-use crate::fact::LexicalPathFailure;
+use super::names::{
+    EntryName, Name, RootName, lexical, path_failure, rooted_lexical, split_lexical,
+};
+use crate::data::datum::{Datum, exact_keys, field, record_map};
+use crate::data::{Bytes, FOValue};
+use crate::fact::{
+    Count, CountRule, DecodeCause, DecodeFailure, LexicalPathFailure, TraceDecodeFailure,
+};
 use crate::label;
 use crate::path::identity::windows_stored_components;
 use crate::path::site::Silent;
 use crate::path::{PathRules, shown};
+use crate::record;
 use crate::site::site;
 
 /// What every name of an object shares and no other object has while the
 /// object exists.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct ObjectId {
     #[cfg(unix)]
     pub(super) dev: u64,
@@ -29,6 +35,47 @@ pub struct ObjectId {
     pub(super) volume: u64,
     #[cfg(windows)]
     pub(super) id: u128,
+}
+
+/// Its fields, fixed-width and big-endian: `Int` is 63 bits wide.
+impl Datum for ObjectId {
+    fn encode(self) -> FOValue {
+        #[cfg(unix)]
+        let bytes = [self.dev.to_be_bytes(), self.ino.to_be_bytes()].concat();
+        #[cfg(windows)]
+        let bytes = [
+            self.volume.to_be_bytes().as_slice(),
+            self.id.to_be_bytes().as_slice(),
+        ]
+        .concat();
+        Bytes::from(bytes).encode()
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let bytes = Bytes::decode(v)?;
+        #[cfg(unix)]
+        let (width, parse) = (16_usize, || {
+            let (dev, ino) = bytes.split_first_chunk::<8>()?;
+            Some(Self {
+                dev: u64::from_be_bytes(*dev),
+                ino: u64::from_be_bytes(ino.try_into().ok()?),
+            })
+        });
+        #[cfg(windows)]
+        let (width, parse) = (24_usize, || {
+            let (volume, id) = bytes.split_first_chunk::<8>()?;
+            Some(Self {
+                volume: u64::from_be_bytes(*volume),
+                id: u128::from_be_bytes(id.try_into().ok()?),
+            })
+        });
+        parse().ok_or_else(|| {
+            DecodeFailure::new(DecodeCause::Length {
+                expected: CountRule::Exactly(Count::from(width)),
+                got: Count::from(bytes.len()),
+            })
+        })
+    }
 }
 
 impl ObjectId {
@@ -45,20 +92,7 @@ impl ObjectId {
 /// row of bools that can contradict one another.
 ///
 /// Its tag is the `type` ral's `list-dir` and `file-info` give it.
-#[derive(
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Debug,
-    IntoStaticStr,
-    VariantArray,
-    Serialize,
-    Deserialize,
-)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
 pub enum Kind {
     File,
@@ -95,6 +129,7 @@ pub struct Stat {
 
 /// What a host reads of an object from a handle on it, or from its name in a
 /// directory: the stat and the identity, one lookup.
+#[derive(Clone)]
 pub(crate) struct Seen {
     pub stat: Stat,
     pub id: ObjectId,
@@ -108,6 +143,12 @@ pub struct Step {
     pub(super) id: ObjectId,
     pub(super) kind: Kind,
 }
+
+record!(Step {
+    name: "name",
+    id: "id",
+    kind: "kind"
+});
 
 impl Step {
     pub(in crate::path) fn name(&self) -> &EntryName {
@@ -126,11 +167,11 @@ impl Step {
 /// A position: an absolute path with no link, `.` or `..` in it.
 ///
 /// Each name is spelled as the filesystem stores it.  Made by the walk
-/// ([`Trace::real`]), and read off the wire — through `RawOsString`, or,
+/// ([`Trace::real`]), and read off the wire — as an [`OsString`], or,
 /// on Unix, a confined launch's warrant — through one private constructor
 /// ([`Self::parse`]) that applies the lexical check (absolute, parsed root,
 /// no `.` or `..`).  No `TryFrom` and no `From`: nothing mints a position from a
-/// string.  On the wire it is a `RawOsString`, lossless, so a position that
+/// string.  On the wire it is a lossless [`OsString`], so a position that
 /// is not Unicode crosses whole.  `Eq` and `Ord` compare
 /// stored components on Windows and components elsewhere.
 #[derive(Clone, Debug)]
@@ -149,7 +190,7 @@ impl RealPath {
     pub(super) fn parse(raw: &OsStr) -> Result<Self, LexicalPathFailure> {
         let path = lexical(raw);
         rooted_lexical(path)?;
-        let Spelling { root, names } =
+        let (root, names) =
             split_lexical(path).map_err(|error| LexicalPathFailure::EntryName((&error).into()))?;
         let root = root.ok_or(LexicalPathFailure::MalformedRoot)?;
         let names = names
@@ -241,6 +282,17 @@ impl RealPath {
     }
 }
 
+impl Datum for RealPath {
+    fn encode(self) -> FOValue {
+        self.0.encode()
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let raw = OsString::decode(v)?;
+        Self::parse(&raw).map_err(|cause| path_failure(&raw, cause))
+    }
+}
+
 impl Ord for RealPath {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         match PathRules::HOST {
@@ -282,12 +334,11 @@ impl fmt::Display for RealPath {
 /// takes the first resumes the walk from the last step with the names after
 /// it, as though the names folded away had never been spelled; so the tail
 /// is empty exactly where the walk reached an object.  `real` is `root`
-/// plus the steps' names plus `tail`, computed by the one constructor: a memo
-/// of the steps, never a separate observation.  `passed` is, in order, the
+/// plus the steps' names plus `tail`.  `passed` is, in order, the
 /// position of each link whose target the walk read and of each directory a
 /// `..` climbed out of: what else a lookup of the spelling looks up.
-/// A trace read off the wire is one the walk could have made
-/// ([`RawTrace::validate`](super::json::RawTrace::validate)).
+/// A trace read off the wire is one the walk could have made: its
+/// [`decode`](Datum::decode) checks the shape of the whole.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Trace {
     pub(super) root: RootName,
@@ -296,6 +347,38 @@ pub struct Trace {
     pub(super) tail: Vec<EntryName>,
     pub(super) real: RealPath,
     pub(super) passed: Vec<RealPath>,
+}
+
+impl Datum for Trace {
+    fn encode(self) -> FOValue {
+        record_map(vec![
+            ("root".into(), self.root.encode()),
+            ("root_id".into(), self.root_id.encode()),
+            ("steps".into(), self.steps.encode()),
+            ("tail".into(), self.tail.encode()),
+            ("passed".into(), self.passed.encode()),
+        ])
+    }
+
+    /// Every step but the last has kind `Dir`, and a non-empty tail follows a
+    /// `Dir` step or the root.
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(v, &["root", "root_id", "steps", "tail", "passed"])?;
+        let root = field(v, "root")?;
+        let root_id = field(v, "root_id")?;
+        let steps: Vec<Step> = field(v, "steps")?;
+        let tail: Vec<EntryName> = field(v, "tail")?;
+        let passed = field(v, "passed")?;
+        if !steps.split_last().is_none_or(|(last, above)| {
+            above.iter().all(|step| step.kind == Kind::Dir)
+                && (tail.is_empty() || last.kind == Kind::Dir)
+        }) {
+            return Err(DecodeFailure::new(DecodeCause::Trace(
+                TraceDecodeFailure::NonDirectorySpine,
+            )));
+        }
+        Ok(Self::new(root, root_id, steps, tail, passed))
+    }
 }
 
 impl Trace {

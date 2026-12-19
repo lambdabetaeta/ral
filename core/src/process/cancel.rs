@@ -27,21 +27,9 @@ use crate::sync::LockExt as _;
 /// meaning uncancelled.  The variant names are the tags a `` `stopped ``
 /// card and the wire's `Ending::Stopped` name a cause by.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    strum::FromRepr,
-    IntoStaticStr,
-    VariantArray,
-    serde::Serialize,
-    serde::Deserialize,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, strum::FromRepr, IntoStaticStr, VariantArray,
 )]
 #[strum(serialize_all = "kebab-case")]
-#[serde(rename_all = "kebab-case")]
 #[repr(u8)]
 pub enum CancelCause {
     /// A pipeline stage's reader stage has already been observed; the
@@ -67,18 +55,8 @@ crate::label!(typed CancelCause);
 
 /// Why a session's durable root ends; nothing else ends one.  Each shares
 /// its [`CancelCause`]'s encoding, so the two escalate alike.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    strum::FromRepr,
-    VariantArray,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::FromRepr, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
 #[repr(u8)]
 pub enum RootCause {
     /// Its host's own teardown: `IdentityTransport::end`, a wire engine's
@@ -89,6 +67,8 @@ pub enum RootCause {
     /// Ctrl-`\` (SIGQUIT), as its host forwards it.
     Aborted = CancelCause::Aborted as u8,
 }
+
+crate::label!(RootCause);
 
 impl From<RootCause> for CancelCause {
     fn from(cause: RootCause) -> Self {

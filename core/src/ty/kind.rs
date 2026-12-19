@@ -116,9 +116,9 @@ impl Kind {
     }
 }
 
-impl From<Kind> for crate::fact::DataKind {
+impl From<Kind> for crate::fact::Expected {
     fn from(kind: Kind) -> Self {
-        Self {
+        Self::Kind {
             heads: Head::ALL
                 .into_iter()
                 .filter(|head| kind.admits(*head))

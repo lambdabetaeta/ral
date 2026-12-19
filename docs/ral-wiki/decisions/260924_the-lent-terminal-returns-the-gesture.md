@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: 41a1ca7e
 verified_at_date: 2026-12-13
-anchors: [TerminalLoan, KeyAttribution, TerminalHold, WaitOutcome::cancelled_by, Placement::command]
+anchors: [PreparedTerminalLoan, KeyAttribution, TerminalHold, WaitOutcome::cancelled_by, Placement::command]
 ---
 
 # The lent terminal returns the gesture
@@ -35,7 +35,7 @@ anchors: [TerminalLoan, KeyAttribution, TerminalHold, WaitOutcome::cancelled_by,
 
 ## Where
 
-- `core/src/process/terminal/loan.rs`: `TerminalLoan`, `TerminalHold::hear`, `reclaim`; `terminal/keys.rs`: `KeyAttribution`; `process/signal/unix.rs`: `gesture`.
+- `core/src/process/terminal/loan.rs`: `Hold::Lent`, `TerminalHold::hear`, `reclaim`; `terminal/keys.rs`: `KeyAttribution`; `process/signal/unix.rs`: `gesture`.
 - `core/src/process/outcome.rs`: `WaitOutcome::cancelled_by`.
 - `core/src/process/terminal/job_control.rs`: `Placement::command`; `core/src/shell/exec/pipeline/collect.rs`: `CollectState::hear`, `hear_out`.
 - Pinned by `a_reported_key_strikes_its_home_and_keeps_the_strongest` and, on Windows, `a_console_death_reports_no_new_key` in `terminal/keys.rs`.

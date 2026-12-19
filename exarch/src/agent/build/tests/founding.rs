@@ -106,9 +106,10 @@ fn a_chat_prompt_resolves_the_grant_but_teaches_no_family() {
 #[cfg(unix)]
 #[test]
 fn a_guest_root_carries_its_ceiling_unresolved() {
-    use ral_core::authority::grant::value::{Axes, GrantValue};
+    use ral_core::authority::grant::value::Grant;
+    use ral_core::data::datum::Datum;
     let factory = FakeFactory::new(Guest::Closes);
-    let ceiling = GrantValue::from(Axes::deny_all());
+    let ceiling = Grant::deny_all();
     let engine = LaunchEngine::guest(
         factory.engine().unwrap(),
         factory,
@@ -116,11 +117,11 @@ fn a_guest_root_carries_its_ceiling_unresolved() {
         &GuestPath::from_static("/tmp"),
         ceiling.clone(),
     );
-    let LaunchEngine::Wire(WireLaunch { recipe, .. }) = engine else {
+    let LaunchEngine::Wire(wire) = engine else {
         panic!("a guest engine is a wire engine");
     };
-    assert!(recipe.grants.is_empty(), "{:?}", recipe.grants);
-    assert_eq!(recipe.config, ral_core::data::FOValue::from(ceiling));
+    assert!(wire.recipe.grants.is_empty(), "{:?}", wire.recipe.grants);
+    assert_eq!(wire.recipe.config, ceiling.encode());
 }
 
 /// Founding keeps its real severance: an EOF before attach is `Closed`, an

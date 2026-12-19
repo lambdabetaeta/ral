@@ -1,7 +1,7 @@
 //! Complete serialization mirrors; domain checks precede semantic hydration.
 use super::{
     Change, Count, CountRule, DecodeCause, DecodeFailure, Diff, Fields, Hunk, JsonEncodeFailure,
-    JsonRef, Mirror, RawRow, Serialize, UnknownField, WriteOutcome, duplicate, length, missing,
+    JsonRef, Mirror, RawRow, Serialize, WriteOutcome, duplicate, length, missing,
 };
 #[derive(Debug, Serialize)]
 pub(crate) struct RawChange {

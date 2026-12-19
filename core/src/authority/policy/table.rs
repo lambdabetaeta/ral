@@ -5,11 +5,13 @@
 //! allowance contains it as stored, and negative evidence where some exclusion
 //! matches it under any spelling of its name.  Nothing is ranked: an exclusion
 //! beats every allowance, and only [`Evidence::permits`] closes a gap.  The fs
-//! [`FsRules`](super::fs::FsRules) and the [`ExecRules`](super::exec::ExecRules)
-//! are its two instances.
+//! [`FsRules`](super::fs::FsRules) and the table inside
+//! [`ExecRules`](super::exec::ExecRules) are its two instances.
 
 use super::{Evidence, Join, Meet};
+use crate::data::datum::Datum;
 use crate::path::MatchedBy;
+use crate::record;
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 
@@ -61,6 +63,11 @@ pub(crate) struct Table<A: Ord, D: Ord> {
     allows: BTreeSet<A>,
     denies: BTreeSet<D>,
 }
+
+record!(<A: Datum + Ord, D: Datum + Ord> Table<A, D> {
+    allows: "allows",
+    denies: "denies",
+});
 
 impl<A: Ord, D: Ord> Default for Table<A, D> {
     fn default() -> Self {
@@ -266,7 +273,12 @@ mod tests {
         let paths = paths();
         let subjects: Vec<_> = crate::authority::policy::exec::tests::subjects(&paths).collect();
         let top = Table::new([crate::authority::policy::exec::ExecAllow::Any], []);
-        laws(Rng(0x9e37_79b9_7f4a_7c15), &top, random, &subjects);
+        laws(
+            Rng(0x9e37_79b9_7f4a_7c15),
+            &top,
+            |rng| random(rng).0,
+            &subjects,
+        );
     }
 
     /// A tempdir tree with a symlink to a directory, a hard link and a renamed

@@ -1,5 +1,5 @@
 //! Duplex framed channel: one connection is one session, carrying
-//! length-prefixed JSON frames ([`crate::protocol::frame`]) in either direction, and
+//! length-prefixed frames ([`crate::protocol::frame`]) in either direction, and
 //! the one liveness law both ends of it keep.
 //!
 //! [`WireStream`] is `UnixStream` on Unix and `TcpStream` on Windows, yet
@@ -10,7 +10,7 @@
 
 use super::Frame;
 use super::frame::{self, FrameReadError};
-use crate::fact::FrameEncodeFailure;
+use crate::fact::FrameTooLarge;
 use crate::sync::LockExt as _;
 use std::io;
 use std::sync::Mutex;
@@ -91,7 +91,7 @@ impl WireChannel {
     /// # Errors
     /// Returns the encode or write error.
     #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn write_frame(&mut self, frame: &Frame) -> Result<(), FrameWriteError> {
+    pub(crate) fn write_frame(&mut self, frame: Frame) -> Result<(), FrameWriteError> {
         let encoded = frame::encode(frame).map_err(FrameWriteError::Unencodable)?;
         self.put(&encoded).map_err(FrameWriteError::Io)
     }
@@ -173,7 +173,7 @@ impl WireChannel {
 #[derive(Debug)]
 pub(crate) enum WriteError {
     /// The frame cannot be encoded: the writer's fault, the wire untouched.
-    Unencodable(FrameEncodeFailure),
+    Unencodable(FrameTooLarge),
     /// The write failed; the failure was recorded and the channel shut down.
     Severed,
 }
@@ -182,7 +182,7 @@ pub(crate) enum WriteError {
 #[cfg(any(test, feature = "test-util"))]
 #[derive(Debug)]
 pub enum FrameWriteError {
-    Unencodable(FrameEncodeFailure),
+    Unencodable(FrameTooLarge),
     Io(io::Error),
 }
 
@@ -226,7 +226,7 @@ impl std::error::Error for FrameWriteError {}
 /// the heartbeat's `Ping` arm breaking its loop — can, without severing again.
 pub(crate) fn write_or_sever(
     ch: &Mutex<WireChannel>,
-    frame: &Frame,
+    frame: Frame,
     record: impl FnOnce(&io::Error),
 ) -> Result<(), WriteError> {
     let encoded = frame::encode(frame).map_err(WriteError::Unencodable)?;
@@ -300,41 +300,13 @@ impl Default for Liveness {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
-    #[test]
-    fn unencodable_paths_neither_take_the_writer_lock_nor_sever_the_channel() {
-        use crate::path::EnginePath;
-        use std::os::unix::ffi::OsStringExt;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let (a, mut b) = WireChannel::pair().unwrap();
-        let writer = Mutex::new(a);
-        let locked = writer.lock().unwrap();
-        let recorded = AtomicBool::new(false);
-        let frame = Frame::Attach(crate::protocol::Attach::new(
-            "test",
-            EnginePath::Host(std::ffi::OsString::from_vec(vec![b'/', 255]).into()),
-            EnginePath::Host("/".into()),
-        ));
-        let error = write_or_sever(&writer, &frame, |_| {
-            recorded.store(true, Ordering::SeqCst);
-        });
-        assert!(matches!(
-            error,
-            Err(WriteError::Unencodable(FrameEncodeFailure::Json(_)))
-        ));
-        assert!(!recorded.load(Ordering::SeqCst));
-        drop(locked);
-        write_or_sever(&writer, &Frame::Ping(7), |_| panic!("healthy stream")).unwrap();
-        assert_eq!(b.read_frame().unwrap(), Some(Frame::Ping(7)));
-    }
-
     #[test]
     fn failed_io_records_once_and_shuts_down_before_returning() {
         let (a, _peer) = WireChannel::pair().unwrap();
         a.stream.shutdown(std::net::Shutdown::Write).unwrap();
         let writer = Mutex::new(a);
         let recorded = std::sync::atomic::AtomicUsize::new(0);
-        let error = write_or_sever(&writer, &Frame::Ping(7), |_| {
+        let error = write_or_sever(&writer, Frame::Ping(7), |_| {
             recorded.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         });
         assert!(matches!(error, Err(WriteError::Severed)));
@@ -343,7 +315,7 @@ mod tests {
             writer
                 .lock()
                 .unwrap()
-                .put(&frame::encode(&Frame::Ping(8)).unwrap())
+                .put(&frame::encode(Frame::Ping(8)).unwrap())
                 .is_err()
         );
     }
@@ -353,7 +325,7 @@ mod tests {
         use crate::fact::{FrameFailure, FramePart, JsonInputFailure};
         use std::io::Write as _;
         let (mut a, mut b) = WireChannel::pair().unwrap();
-        let body = br#"{"Attach":{}}"#;
+        let body = br#""unit""#;
         let length = u32::try_from(body.len()).expect("fixture frame length fits u32");
         a.stream.write_all(&length.to_le_bytes()).unwrap();
         a.stream.write_all(body).unwrap();
@@ -396,7 +368,7 @@ mod tests {
                 .unwrap(),
             "an idle channel is not readable"
         );
-        a.write_frame(&Frame::Ping(1)).unwrap();
+        a.write_frame(Frame::Ping(1)).unwrap();
         assert!(
             b.poll_readable(Some(std::time::Duration::from_secs(5)))
                 .unwrap(),

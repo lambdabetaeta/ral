@@ -1,9 +1,7 @@
 //! The pair every output-side datum comes in: one per stream, fd 1 and fd 2.
 
-use serde::{Deserialize, Serialize};
-
 /// One `T` for each of a computation's output streams.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Streams<T> {
     pub stdout: T,
     pub stderr: T,

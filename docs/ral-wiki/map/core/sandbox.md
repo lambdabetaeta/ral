@@ -29,7 +29,7 @@ covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 - `linux.rs` — `ENVELOPE`, `pin_envelope`, `envelope`, `bwrap_command`, `bwrap_argv`: the bwrap options for one command.
 - `linux/shown.rs` — `Shown`, `Bind`, `Binds`, `Layer`, `Deny`: what the envelope shows, planned before anything is opened (returning `fact::ProjectionOpenFailure` directly). `DenyMask` is one of `EmptyDir`, `UnopenableNode`, `OnItsTarget`, `LeftAbsent`.
 - `linux/landlock.rs` — `plan`, `build`, `Landlocked`, `BASELINE_ABI`, `RENDERS_EXEC`: the exec and socket ruleset the payload enters inside the envelope, returning `fact::RulesetFailure` directly ([[decisions/260906_landlock-exec-layer|landlock-exec-layer]]).
-- `linux/seccomp.rs` — `Filter`, `explain`: the typed syscall deny-set, returning `fact::FilterFailure` directly ([[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]]).
+- `linux/seccomp.rs` — `ENVELOPE`, `envelope_programs`, `explain`: the typed syscall deny-set, returning `fact::FilterFailure` directly ([[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]]).
 - `linux/host.rs` — `HostEnvelope`: what the host's bwrap can build, probed once per process in `Envelope::of_process` from the boot pins; `linux/gpu.rs` — `GpuNodes`; `linux/payload.rs` — the envelope's host pids.
 
 ## macOS — [[internals/seatbelt-profile|seatbelt-profile]]

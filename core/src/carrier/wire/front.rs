@@ -113,8 +113,8 @@ fn spawn_wire_reader(
                     unanswered.store(0, Ordering::Relaxed);
                     // A `Pong`'s whole job is the reset above.
                     match frame {
-                        Frame::Event(id, ev) => {
-                            if event_tx.send((id, ev)).is_err() {
+                        Frame::Event { id, event } => {
+                            if event_tx.send((id, event)).is_err() {
                                 break;
                             }
                         }
@@ -211,7 +211,7 @@ fn spawn_heartbeat(line: Weak<Line>, unanswered: Arc<AtomicU32>, liveness: Liven
                 break;
             }
             seq += 1;
-            match line.write(&Frame::Ping(seq)) {
+            match line.write(Frame::Ping(seq)) {
                 Err(WriteError::Severed) => break,
                 Err(WriteError::Unencodable(e)) => {
                     unreachable!("a ping is a few bytes: {}", e.describe())
@@ -291,7 +291,7 @@ impl WireTransport {
     /// [`Self::await_attached`]'s.
     pub fn attach(&self, attach: Attach) {
         // No session yet to refuse into: the refusal is the attach's verdict.
-        if let Err(WriteError::Unencodable(e)) = self.write(&Frame::Attach(attach)) {
+        if let Err(WriteError::Unencodable(e)) = self.write(Frame::Attach(attach)) {
             self.sever(Severed::Refused(WireError::of(&Error::new(
                 Reason::Protocol(Box::new(ProtocolFailure::Unencodable {
                     operation: ProtocolOperation::Attach,
@@ -340,7 +340,7 @@ impl WireTransport {
         if let Some(cause) = self.severed() {
             return Err(cause);
         }
-        if let Err(WriteError::Unencodable(e)) = self.write(&Frame::Detach) {
+        if let Err(WriteError::Unencodable(e)) = self.write(Frame::Detach) {
             return Err(self.sever(Severed::Faulted(ConnectionFault::Unencodable {
                 operation: ProtocolOperation::Detach,
                 cause: e,
@@ -384,7 +384,7 @@ impl WireTransport {
     /// must learn of the severance rather than block forever. A frame the fuse
     /// refuses never reached the wire: each caller answers that refusal where
     /// it stands.
-    fn write(&self, frame: &Frame) -> Result<(), WriteError> {
+    fn write(&self, frame: Frame) -> Result<(), WriteError> {
         self.line.write(frame)
     }
 }
@@ -418,7 +418,10 @@ impl Transport for WireTransport {
         // crossing a wire is a frame on `events()`, answered by whoever drains
         // it — `dispatch_to_report`. A failed write severs and closes the
         // event stream.
-        match self.write(&Frame::Dispatch(id, Box::new(run))) {
+        match self.write(Frame::Dispatch {
+            id,
+            run: Box::new(run),
+        }) {
             Ok(()) => Ok(()),
             Err(WriteError::Unencodable(e)) => {
                 let report =
@@ -450,7 +453,10 @@ impl Transport for WireTransport {
             probe: probe.clone(),
             cause,
         };
-        if let Err(WriteError::Unencodable(e)) = self.write(&Frame::Probe(id, probe.clone())) {
+        if let Err(WriteError::Unencodable(e)) = self.write(Frame::Probe {
+            id,
+            probe: probe.clone(),
+        }) {
             return Err(rejected(ProbeFailure::Unencodable(e)));
         }
         // Foreign events read past on the way to this probe's own reading are
@@ -487,12 +493,15 @@ impl Transport for WireTransport {
     /// engine is not left waiting.
     fn answer(&self, eid: EnquiryId, answer: Result<FOValue, Error>) {
         let answer = answer.map_err(|e| WireError::of(&e));
-        if let Err(WriteError::Unencodable(e)) = self.write(&Frame::Answer(eid, answer)) {
+        if let Err(WriteError::Unencodable(e)) = self.write(Frame::Answer { id: eid, answer }) {
             let refusal = Error::new(Reason::Protocol(Box::new(ProtocolFailure::Unencodable {
                 operation: ProtocolOperation::Answer,
                 cause: e,
             })));
-            let _ = self.write(&Frame::Answer(eid, Err(WireError::of(&refusal))));
+            let _ = self.write(Frame::Answer {
+                id: eid,
+                answer: Err(WireError::of(&refusal)),
+            });
         }
     }
 }

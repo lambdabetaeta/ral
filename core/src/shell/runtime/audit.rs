@@ -4,7 +4,7 @@
 //! not observations themselves — none of them owns or wraps one; the real
 //! commands, writes, reads, and capability checks their bodies produce land
 //! flat in whichever trail is open.  A sandboxed subprocess or a stage
-//! thread only *transports* its fragment back to the parent; nothing
+//! thread only *transports* its trail back to the parent; nothing
 //! decides where an observation "belongs" beyond that flat merge.
 
 mod fan_out;
@@ -14,26 +14,6 @@ use super::{Prov, Value, outcome_value};
 use crate::fact::{ErrorFact, Observation};
 pub use crate::protocol::CapturePolicy;
 use crate::source::CallSite;
-
-/// Observations detached from a trail — a sandboxed child or a stage thread
-/// hands some up across its boundary, and the receiving side merges them
-/// into the surrounding trail.
-#[derive(Default, Debug, Clone)]
-pub struct AuditFragment {
-    observations: Vec<Observation>,
-}
-
-impl AuditFragment {
-    pub fn empty() -> Self {
-        Self::default()
-    }
-    pub(crate) fn from_observations(observations: Vec<Observation>) -> Self {
-        Self { observations }
-    }
-    pub fn into_observations(self) -> Vec<Observation> {
-        self.observations
-    }
-}
 
 /// A claim on the trail returned by [`Audit::open`] and consumed by
 /// [`Audit::close`]. Not `Clone`, not `Copy`: exactly one close ends the
@@ -181,12 +161,9 @@ impl Audit {
     }
 
     /// Drain the trail, leaving it open but empty — how a sandbox or pipeline
-    /// child ships its audit home.  Empty fragment when inactive.
-    pub(crate) fn take_fragment(&mut self) -> AuditFragment {
-        match self.trail.as_mut() {
-            Some(trail) => AuditFragment::from_observations(std::mem::take(trail)),
-            None => AuditFragment::empty(),
-        }
+    /// child ships its audit home.  Empty when inactive.
+    pub(crate) fn take_trail(&mut self) -> Vec<Observation> {
+        self.trail.as_mut().map_or_else(Vec::new, std::mem::take)
     }
 }
 

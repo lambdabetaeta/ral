@@ -1,6 +1,8 @@
 //! Live enforcement requires a successful confined launch and a control.
 
-use crate::authority::policy::{Capabilities, FsPolicy, GrantStack};
+use crate::authority::grant::freeze::Place;
+use crate::authority::grant::value::{FsTable, Grant};
+use crate::authority::policy::GrantStack;
 use crate::fact::ExitCode as _;
 use crate::path::FrozenPath;
 use crate::protocol::Run;
@@ -129,13 +131,12 @@ pub fn confinement() -> Result<Confining, Unconfined> {
             const MARKER: &str = "ral-confinement-probe";
             let dir = tempfile::tempdir().expect("create a confinement probe directory");
             let tmp = FrozenPath::freeze(dir.path()).expect("an absolute temporary directory");
-            let caps = Capabilities {
-                fs: Some(FsPolicy {
-                    read_prefixes: vec![tmp],
-                    write_prefixes: Vec::new(),
-                    deny_paths: Vec::new(),
+            let grant = Grant {
+                fs: Some(FsTable {
+                    read: vec![Place::from(&tmp)],
+                    ..FsTable::default()
                 }),
-                ..Capabilities::default()
+                ..Grant::default()
             };
             #[cfg(not(windows))]
             let command = format!("/bin/echo {MARKER}");
@@ -145,7 +146,7 @@ pub fn confinement() -> Result<Confining, Unconfined> {
                 "within [dir: '{}'] {{ {command} }}",
                 crate::path::shown(dir.path())
             );
-            let report = run_report(super::stack([super::layer(caps)]), &source);
+            let report = run_report(super::stack([super::layer(grant)]), &source);
             let nested =
                 matches!(&report, RunReport::Ran { ending, .. } if already_confined(ending));
             let out = Output::from_report(report);

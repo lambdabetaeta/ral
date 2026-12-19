@@ -117,13 +117,10 @@ mod failed {
         };
         let root = tempfile::tempdir().unwrap();
         let session = Session::stand_in(root.path());
-        let drain = Drain {
-            domain: Some(session.stand_in_leaf()),
-            drains: Drains::default(),
-        };
+        let (domain, drains) = (Some(session.stand_in_leaf()), Drains::default());
         std::fs::create_dir(root.path().join("exec-0/cgroup.kill")).unwrap();
         let sent = Some(cause);
-        let (cause, cleanup) = drained(drain, sent, window);
+        let (cause, cleanup) = drained(domain, drains, sent, window);
         let settlement = Settlement {
             name: "tool".into(),
             frame: Some(Box::new(frame())),
@@ -251,10 +248,7 @@ mod disposition {
     ) {
         let root = tempfile::tempdir().unwrap();
         let session = Session::stand_in(root.path());
-        let drain = Drain {
-            domain: Some(session.stand_in_leaf()),
-            drains: Drains::default(),
-        };
+        let (domain, drains) = (Some(session.stand_in_leaf()), Drains::default());
         let leaf = root.path().join("exec-0");
         put(&leaf.join("cgroup.kill"), "");
         prepare(&leaf);
@@ -268,7 +262,7 @@ mod disposition {
             owned: None,
             teardown,
         };
-        let (cause, cleanup) = drained(drain, sent, window);
+        let (cause, cleanup) = drained(domain, drains, sent, window);
         (cause, cleanup, session, root)
     }
 
@@ -296,7 +290,7 @@ mod disposition {
         assert_eq!(read(&root.path().join("exec-0/cgroup.kill")), "");
         assert!(matches!(
             session.take_news().as_slice(),
-            [News::Adopted(adoption)] if adoption.command == "stand-in" && adoption.total == 1
+            [News::Adopted { command, total: 1, .. }] if command == "stand-in"
         ));
         assert_eq!(session.remnants().len(), 1);
     }
@@ -387,10 +381,8 @@ mod disposition {
                 watch,
                 payload: None,
                 end: ExternalEnd {
-                    drain: Drain {
-                        domain: Some(domain),
-                        drains: Drains::default(),
-                    },
+                    domain: Some(domain),
+                    drains: Drains::default(),
                     settlement: Settlement {
                         name: format!("stage {ix}"),
                         frame: None,
@@ -845,8 +837,7 @@ mod guest {
                 jail,
                 Ownership::Kept,
                 Network::Shared,
-                crate::authority::sandbox::Filter::envelope_programs()
-                    .expect("the deny-set compiles"),
+                crate::authority::sandbox::envelope_programs().expect("the deny-set compiles"),
                 "test".into(),
             )
             .unwrap_or_else(|why| panic!("jail: {why:?}"));

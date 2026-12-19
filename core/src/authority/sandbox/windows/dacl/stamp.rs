@@ -11,34 +11,17 @@ use super::acl::Target;
 use super::ledger::ledger_dir;
 use super::mutex::PathMutexGuard;
 use super::{DaclError, GrantKind, cancelled};
-use crate::data::json::{self, JsonDecode, JsonEncode, JsonFormat, JsonRef};
-use crate::fact::{DecodeFailure, JsonEncodeFailure};
+use crate::data::json::Structural;
 use crate::own::OwnError;
 use crate::path::Visibility;
 use crate::process::cancel::Scope;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// The stamp store: the completion witness for [`super::ensure_frozen_grant`],
 /// one [`Stamp`] entry per propagation that ran to the end. No upstream
 /// counterpart — mxc restores its stamps, so completion never needs
 /// witnessing across sessions.
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct StampStore {
-    #[serde(default)]
-    stamps: BTreeSet<String>,
-}
-
-impl JsonDecode for StampStore {
-    fn decode_json(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
-        json::decode_structural(value)
-    }
-}
-impl JsonEncode for StampStore {
-    fn encode_json(&self, format: JsonFormat) -> Result<Vec<u8>, JsonEncodeFailure> {
-        Ok(json::serialize_structural(self, format))
-    }
-}
+type StampStore = Structural<BTreeSet<String>>;
 
 /// A witness namespace: keys are a per-variant tag and the unfolded canonical
 /// spelling, as in [`super::fs_capability_name`], so no two objects or
@@ -98,7 +81,7 @@ fn stamp_recorded(key: &str) -> bool {
     ledger_dir()
         .ok()
         .and_then(|dir| dir.load::<StampStore>(STAMP_STORE_FILE_NAME).ok().flatten())
-        .is_some_and(|s| s.stamps.contains(key))
+        .is_some_and(|Structural(stamps)| stamps.contains(key))
 }
 
 fn record_stamp(key: &str) -> Result<(), DaclError> {
@@ -117,14 +100,14 @@ fn set_stamp(key: &str, present: bool) -> Result<(), DaclError> {
     let dir = ledger_dir()?;
     let _guard = PathMutexGuard::acquire(&dir.path().join(STAMP_STORE_FILE_NAME))?;
     let mut store: StampStore = match dir.load(STAMP_STORE_FILE_NAME) {
-        Ok(found) => found.unwrap_or_default(),
-        Err(OwnError::Json { .. }) => StampStore::default(),
+        Ok(found) => found.unwrap_or(Structural(BTreeSet::new())),
+        Err(OwnError::Json { .. }) => Structural(BTreeSet::new()),
         Err(e) => return Err(e.into()),
     };
     let changed = if present {
-        store.stamps.insert(key.to_string())
+        store.0.insert(key.to_string())
     } else {
-        store.stamps.remove(key)
+        store.0.remove(key)
     };
     if !changed {
         return Ok(());

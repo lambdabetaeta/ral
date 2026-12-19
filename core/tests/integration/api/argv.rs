@@ -161,7 +161,7 @@ fn a_grant_refusal_outranks_the_shape_of_an_argument() {
 #[test]
 fn every_refused_argv_shape_derives_its_unchanged_remedy_after_transport() {
     use ral_core::data::datum::Datum;
-    use ral_core::fact::{DataStep, Found, InvalidCause, InvalidFailure, Reason};
+    use ral_core::fact::{Found, InvalidCause, InvalidFailure, Reason};
     use ral_core::ty::RefusedArg;
     for (found, refused, remedy) in [
         (
@@ -199,11 +199,10 @@ fn every_refused_argv_shape_derives_its_unchanged_remedy_after_transport() {
             "cannot pass {} as argument at index 0 to `tool`",
             found.describe()
         );
-        let reason = Reason::Invalid(Box::new(InvalidFailure {
-            operation: "tool".into(),
-            path: vec![DataStep::Index(0usize.into())],
-            cause: InvalidCause::Argv { found, refused },
-        }));
+        let reason = Reason::Invalid(Box::new(
+            InvalidFailure::new("tool".into(), InvalidCause::Argv { found, refused })
+                .index(0usize.into()),
+        ));
         let decoded = Reason::decode(&reason.clone().encode()).unwrap();
         assert_eq!(decoded, reason);
         assert_eq!(decoded.describe(), description);

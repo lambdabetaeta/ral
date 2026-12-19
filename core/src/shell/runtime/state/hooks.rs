@@ -9,13 +9,14 @@
 //! the lexical scope and the handler stack: a hook is never resolved by
 //! `$name` and never consulted at command position.
 
-use crate::fact::{HookRegistrationFailure, HookSignature, Reason, StateFailure, ValueShape};
+use crate::fact::{
+    HookName, HookRegistrationFailure, HookSignature, Reason, StateFailure, ValueShape,
+};
 use crate::io::RunIo;
 use crate::process::RequestedTerminalAccess;
-use crate::protocol::HookName;
 use crate::shell::runtime::{Shell, Value, View};
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::hash_map::Entry;
 use std::fmt;
 
 // ── Hook signature ──────────────────────────────────────────────────────
@@ -175,7 +176,7 @@ impl From<&RegisterError> for Reason {
     fn from(error: &RegisterError) -> Self {
         let failure = match error {
             RegisterError::NotFunction { name, actual } => HookRegistrationFailure::NotFunction {
-                name: name.into(),
+                name: name.clone(),
                 actual: *actual,
             },
             RegisterError::ArityMismatch {
@@ -184,13 +185,13 @@ impl From<&RegisterError> for Reason {
                 actual,
                 signature,
             } => HookRegistrationFailure::Arity {
-                name: name.into(),
+                name: name.clone(),
                 expected: (*expected).into(),
                 actual: (*actual).into(),
                 signature: signature.clone(),
             },
             RegisterError::AlreadyRegistered { name } => {
-                HookRegistrationFailure::AlreadyRegistered(name.into())
+                HookRegistrationFailure::AlreadyRegistered(name.clone())
             }
             RegisterError::NoSession => HookRegistrationFailure::NoSession,
         };
@@ -205,12 +206,6 @@ impl fmt::Display for RegisterError {
 }
 
 // ── The session's hook table ────────────────────────────────────────────
-
-/// What the booted session owns: its hooks.
-#[derive(Debug, Default)]
-pub(crate) struct HookTable {
-    hooks: HashMap<HookName, Hook>,
-}
 
 impl Shell {
     /// Register a function [`Value`] — a block or native — as a
@@ -235,7 +230,7 @@ impl Shell {
             .hooks
             .as_mut()
             .ok_or(RegisterError::NoSession)?;
-        let Entry::Vacant(slot) = table.hooks.entry(name.clone()) else {
+        let Entry::Vacant(slot) = table.entry(name.clone()) else {
             return Err(RegisterError::AlreadyRegistered { name });
         };
         slot.insert(hook);
@@ -256,7 +251,7 @@ impl Shell {
             .hooks
             .as_mut()
             .ok_or(RegisterError::NoSession)?;
-        table.hooks.extend(hooks);
+        table.extend(hooks);
         Ok(())
     }
 
@@ -268,7 +263,7 @@ impl Shell {
     /// The hook registered under `name`, for a host applying it directly
     /// inside an existing command frame rather than through hook dispatch.
     pub fn hook(&self, name: &HookName) -> Option<&Hook> {
-        self.session.hooks.as_ref()?.hooks.get(name)
+        self.session.hooks.as_ref()?.get(name)
     }
 
     /// Remove one hook by name, reporting whether it was there — the inverse of
@@ -276,7 +271,7 @@ impl Shell {
     /// boot hook.
     pub fn unregister_hook(&mut self, name: &HookName) -> bool {
         let table = self.session.hooks.as_mut();
-        table.is_some_and(|t| t.hooks.remove(name).is_some())
+        table.is_some_and(|t| t.remove(name).is_some())
     }
 }
 

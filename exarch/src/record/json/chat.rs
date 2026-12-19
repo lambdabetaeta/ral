@@ -2,8 +2,8 @@
 use super::{
     Binary, ChatMessage, ChatRole, ContentPart, Count, CountRule, CustomPart, DecodeCause,
     DecodeFailure, Fields, JsonEncodeFailure, JsonRef, JsonShape, MessageOptions, Mirror,
-    Serialize, ToolCall, ToolResponse, UnknownField, decode_structural, duplicate, external,
-    length, missing, on_json_stack, required_payload,
+    Serialize, ToolCall, ToolResponse, decode_structural, duplicate, external, length, missing,
+    on_json_stack, required_payload,
 };
 #[derive(Debug, Serialize)]
 pub(crate) struct RawChatMessage {

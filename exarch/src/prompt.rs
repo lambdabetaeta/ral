@@ -364,7 +364,7 @@ the sandbox is the trust boundary.\n\n"
         GRANT_LEGEND.trim_end(),
         layers.join("\n")
     );
-    let withheld = grants.layers.iter().any(|l| l.grant.field("gpu").is_some());
+    let withheld = grants.layers.iter().any(|l| l.grant.gpu.is_some());
     if withheld && !grants.withholds_gpu {
         s.push_str(
             "This platform cannot withhold the GPU: `` gpu: `withheld `` leaves it in reach.\n",
@@ -423,9 +423,7 @@ fn skills_section(skills: &[skill::Skill]) -> String {
 mod tests {
     use super::*;
     use ral_core::authority::grant::freeze::Anchor;
-    use ral_core::authority::grant::value::{
-        Axes, ExecTable, FsTable, GrantValue, LayerValue, Target,
-    };
+    use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, LayerValue, Target};
     use ral_core::authority::policy::{EditorVerb, Gpu, Net};
     use ral_core::data::datum::Datum as _;
 
@@ -434,7 +432,7 @@ mod tests {
     /// them.
     fn crossed(withholds_gpu: bool) -> Grants {
         let work = |sub: &str| Anchor::Absolute.place(format!("/work{sub}"));
-        let guest = Axes {
+        let guest = Grant {
             fs: Some(FsTable {
                 read: vec![work("")],
                 write: vec![work("")],
@@ -453,7 +451,7 @@ mod tests {
             shell: None,
         };
         let layer = LayerValue {
-            grant: GrantValue::from(guest).into(),
+            grant: guest,
             fragment: None,
         };
         let grants = Grants {
@@ -511,8 +509,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_agents_link_to_a_denied_file_is_skipped_and_one_under_an_allowance_is_read() {
-        use ral_core::authority::policy::{Capabilities, FsPolicy, GrantStack};
-        use ral_core::path::{FrozenPath, utf8};
+        use ral_core::authority::grant::freeze::Place;
+        use ral_core::authority::grant::value::{FsTable, Grant};
+        use ral_core::authority::policy::GrantStack;
+        use ral_core::path::utf8;
+        use ral_core::test_helper::absolute;
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let work = root.join("work");
@@ -521,15 +522,15 @@ mod tests {
         std::os::unix::fs::symlink(root.join("notes.md"), work.join("AGENTS.md")).unwrap();
         let (baseline, env) = (Baseline::default(), EnvVars::new());
         let cwd = CwdPath::new(work.clone()).unwrap();
-        let frozen = |path: &Path| FrozenPath::from_surface(utf8(path).unwrap());
-        let reading = |deny: Vec<FrozenPath>| {
-            ral_core::test_helper::stack([ral_core::test_helper::layer(Capabilities {
-                fs: Some(FsPolicy {
-                    read_prefixes: vec![frozen(&root)],
-                    deny_paths: deny,
-                    ..FsPolicy::default()
+        let place = |path: &Path| absolute(utf8(path).unwrap());
+        let reading = |deny: Vec<Place>| {
+            ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
+                fs: Some(FsTable {
+                    read: vec![place(&root)],
+                    deny,
+                    ..FsTable::default()
                 }),
-                ..Capabilities::default()
+                ..Grant::default()
             })])
         };
         let agents = |stack: &GrantStack| {
@@ -538,7 +539,7 @@ mod tests {
         };
         assert_eq!(agents(&reading(Vec::new())), Ok("linked text".to_owned()));
         assert_eq!(
-            agents(&reading(vec![frozen(&root.join("notes.md"))])),
+            agents(&reading(vec![place(&root.join("notes.md"))])),
             Ok(String::new()),
             "a refused file is skipped, not an error"
         );

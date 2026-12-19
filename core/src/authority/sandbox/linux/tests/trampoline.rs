@@ -105,7 +105,7 @@ fn run_trampoline(
         trampoline: own,
         ..env.clone()
     };
-    let (cmd, stdio, evidence) = bwrap_command(
+    let bwrap = bwrap_command(
         &env,
         plan(policy),
         handoff,
@@ -115,7 +115,7 @@ fn run_trampoline(
         Ownership::Kept,
     )
     .expect("the launch builds");
-    let mut launch = bwrapped(cmd, stdio, report, Ownership::Kept).with_setup_evidence(evidence);
+    let mut launch = bwrapped(bwrap, report, Ownership::Kept);
     launch.launch_mut().stdin(crate::process::StdioSpec::Null);
     launch.output()
 }

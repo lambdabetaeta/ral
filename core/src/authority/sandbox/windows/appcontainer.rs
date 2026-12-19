@@ -346,11 +346,6 @@ const NETWORK_CAPABILITIES: [&str; 2] = ["internetClient", "privateNetworkClient
 /// Owned network capabilities, shared by the session and its staged launches.
 pub(crate) struct CapabilitySids(Vec<OwnedCapabilitySid>);
 
-// SAFETY: process-global OS allocations, immutable and freed only on drop.
-unsafe impl Send for CapabilitySids {}
-// SAFETY: process-global OS allocations, immutable and freed only on drop.
-unsafe impl Sync for CapabilitySids {}
-
 impl CapabilitySids {
     // after mxc appcontainer_runner.rs::AppContainerScriptRunner::spawn_suspended
     /// The network capabilities.

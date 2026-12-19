@@ -3,13 +3,12 @@
 use super::decode::{DecodeCause, DecodeFailure, JsonShape};
 use super::io::IoCause;
 use super::shared::{
-    Count, CountRule, DataStep, Expected, Found, IntOrFloat, JsonSyntaxFailure, Number,
-    NumberFault, NumberOrText, OpaqueKind, RegexFailure, ReservedVar, ShapeFailure,
-    UnexpectedPayload, UnknownField, UnknownTag, Utf8Failure, ValueShape,
+    Count, CountRule, DataStep, Expected, Found, IntOrFloat, JsonSyntaxFailure, Located, Number,
+    NumberFault, NumberOrText, RegexFailure, Utf8Failure, ValueShape, write_path,
 };
 use crate::authority::grant::freeze::{Anchor, Place, Selector};
 use crate::authority::grant::value::Target;
-use crate::data::Finite;
+use crate::data::{Finite, NotData, Opaque};
 use crate::path::{
     AbsolutePathRefusal, PathRules, RelativeSubpathRefusal, XdgKind, relative_suffix,
 };
@@ -22,27 +21,19 @@ use strum::{IntoStaticStr, VariantArray};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidFailure {
     pub operation: String,
-    pub path: Vec<DataStep>,
-    pub cause: InvalidCause,
+    pub located: Located<InvalidCause>,
 }
 record!(InvalidFailure {
     operation: "operation",
-    path: "path",
-    cause: "cause"
+    located: "located"
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InvalidCause {
-    Shape(ShapeFailure),
     Arity {
         expected: CountRule,
         got: Count,
     },
-    MissingField(String),
-    UnknownField(UnknownField),
-    UnknownTag(UnknownTag),
-    MissingPayload(String),
-    UnexpectedPayload(UnexpectedPayload),
     Range {
         value: Number,
         minimum: Number,
@@ -56,10 +47,7 @@ pub enum InvalidCause {
         start: Count,
         end: Count,
     },
-    NonData {
-        leaf: OpaqueKind,
-        nested: bool,
-    },
+    NonData(NotData),
     TitleRequired,
     Empty,
     Multiline(Count),
@@ -71,7 +59,6 @@ pub enum InvalidCause {
     NonIntegral(Finite),
     IntegerRange(Finite),
     EmptyPath,
-    ReservedEnvironment(ReservedVar),
     ZeroStatus,
     /// Standard error's target, the file standard output already writes.
     SharedOutput(String),
@@ -81,24 +68,18 @@ pub enum InvalidCause {
         refused: RefusedArg,
     },
     Admission(AdmissionFailure),
-    Decode(DecodeFailure),
+    Decode(DecodeCause),
     Path(PathFailure),
     Grant(GrantFailure),
     Codec(CodecFailure),
 }
 label!(RefusedArg);
 variant!(InvalidCause {
-    Shape(ShapeFailure): "shape",
     Arity { expected: "expected", got: "got" }: "arity",
-    MissingField(String): "missing-field",
-    UnknownField(UnknownField): "unknown-field",
-    UnknownTag(UnknownTag): "unknown-tag",
-    MissingPayload(String): "missing-payload",
-    UnexpectedPayload(UnexpectedPayload): "unexpected-payload",
     Range { value: "value", minimum: "minimum", maximum: "maximum" }: "range",
     AddressableRange { start: "start", end: "end" }: "addressable-range",
     HalfOpenRange { start: "start", end: "end" }: "half-open-range",
-    NonData { leaf: "leaf", nested: "nested" }: "non-data",
+    NonData(NotData): "non-data",
     TitleRequired: "title-required",
     Empty: "empty",
     Multiline(Count): "multiline",
@@ -106,17 +87,22 @@ variant!(InvalidCause {
     NonIntegral(Finite): "non-integral",
     IntegerRange(Finite): "integer-range",
     EmptyPath: "empty-path",
-    ReservedEnvironment(ReservedVar): "reserved-environment",
     ZeroStatus: "zero-status",
     SharedOutput(String): "shared-output",
     EchoUnit: "echo-unit",
     Argv { found: "found", refused: "refused" }: "argv",
     Admission(AdmissionFailure): "admission",
-    Decode(DecodeFailure): "decode",
+    Decode(DecodeCause): "decode",
     Path(PathFailure): "path",
     Grant(GrantFailure): "grant",
     Codec(CodecFailure): "codec",
 });
+
+impl From<DecodeCause> for InvalidCause {
+    fn from(cause: DecodeCause) -> Self {
+        Self::Decode(cause)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmissionFailure {
@@ -130,15 +116,8 @@ record!(AdmissionFailure {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdmissionCause {
-    Uses {
-        found: Found,
-        expected: Expected,
-    },
-    NoField(String),
-    ExtraField {
-        field: String,
-        fields: Vec<String>,
-    },
+    /// A shape, missing-field or unknown-field refusal of the script's use.
+    Decode(DecodeCause),
     Shares {
         other: String,
         other_side: NumberOrText,
@@ -146,9 +125,7 @@ pub enum AdmissionCause {
     },
 }
 variant!(AdmissionCause {
-    Uses { found: "found", expected: "expected" }: "uses",
-    NoField(String): "no-field",
-    ExtraField { field: "field", fields: "fields" }: "extra-field",
+    Decode(DecodeCause): "decode",
     Shares { other: "other", other_side: "other-side", side: "side" }: "shares",
 });
 
@@ -392,8 +369,7 @@ pub enum CodecFailure {
         subject: Utf8Subject,
         cause: Utf8Failure,
     },
-    JsonSyntax(JsonSyntaxFailure),
-    JsonNumber(CodecJsonNumberFailure),
+    Json(JsonValueFailure),
     JsonPointer {
         at: String,
         token: String,
@@ -417,10 +393,7 @@ pub enum CodecFailure {
     },
     CsvRead(CsvReadFailure),
     CsvFinalize(IoCause),
-    NotJson {
-        leaf: OpaqueKind,
-        nested: bool,
-    },
+    NotJson(NotData),
     PosixSplit,
     PosixQuoteNul,
     PosixQuoteUnclassified(String),
@@ -434,8 +407,7 @@ pub enum CodecFailure {
 }
 variant!(CodecFailure {
     Utf8 { subject: "subject", cause: "cause" }: "utf8",
-    JsonSyntax(JsonSyntaxFailure): "json-syntax",
-    JsonNumber(CodecJsonNumberFailure): "json-number",
+    Json(JsonValueFailure): "json",
     JsonPointer { at: "at", token: "token", cause: "cause" }: "json-pointer",
     JsonLine { line: "line", cause: "cause" }: "json-line",
     CsvDuplicateHeader(String): "csv-duplicate-header",
@@ -444,7 +416,7 @@ variant!(CodecFailure {
     CsvCell { row: "row", key: "key", found: "found" }: "csv-cell",
     CsvRead(CsvReadFailure): "csv-read",
     CsvFinalize(IoCause): "csv-finalize",
-    NotJson { leaf: "leaf", nested: "nested" }: "not-json",
+    NotJson(NotData): "not-json",
     PosixSplit: "posix-split",
     PosixQuoteNul: "posix-quote-nul",
     PosixQuoteUnclassified(String): "posix-quote-unclassified",
@@ -490,7 +462,7 @@ variant!(CsvReadFailure {
 impl InvalidFailure {
     pub(crate) fn describe(&self) -> String {
         if let ([DataStep::Index(index)], InvalidCause::Argv { found, .. }) =
-            (self.path.as_slice(), &self.cause)
+            (self.located.path.as_slice(), &self.located.cause)
         {
             return format!(
                 "cannot pass {} as argument at index {index} to `{}`",
@@ -499,7 +471,7 @@ impl InvalidFailure {
             );
         }
         let mut context = format!("{}: ", self.operation);
-        let _ = super::decode::write_path(&self.path, &mut context);
+        let _ = write_path(&self.located.path, &mut context);
         context.push_str(&self.intrinsic_description());
         context
     }
@@ -508,49 +480,17 @@ impl InvalidFailure {
 impl InvalidCause {
     fn describe(&self) -> String {
         match self {
-            Self::Shape(shape) => shape.describe(),
             Self::Arity { expected, got } => {
                 let (rule, count) = match *expected {
                     CountRule::Exactly(count) => ("exactly", count),
                     CountRule::AtLeast(count) => ("at least", count),
+                    CountRule::AtMost(count) => ("at most", count),
                 };
                 format!(
                     "expected {rule} {}, got {got}",
                     plural(count.to_u64(), "argument")
                 )
             }
-            Self::MissingField(name) => format!("missing required field {name:?}"),
-            Self::UnknownField(field) => {
-                let near = near_names(&field.field, field.offered.iter().map(String::as_str), 2);
-                let suggestion = match near.as_slice() {
-                    [nearest] => Some(*nearest),
-                    [nearest, next]
-                        if strsim::damerau_levenshtein(&field.field, nearest)
-                            < strsim::damerau_levenshtein(&field.field, next) =>
-                    {
-                        Some(*nearest)
-                    }
-                    _ => None,
-                };
-                format!(
-                    "unknown field {:?}; offered: {}{}",
-                    field.field,
-                    field.offered.join(", "),
-                    suggestion
-                        .map_or_else(String::new, |name| format!(" (did you mean '{name}'?)"))
-                )
-            }
-            Self::UnknownTag(tag) => format!(
-                "unknown tag {:?}; offered: {}",
-                tag.tag,
-                tag.offered.join(", ")
-            ),
-            Self::MissingPayload(tag) => format!("tag {tag:?} needs a value"),
-            Self::UnexpectedPayload(payload) => format!(
-                "tag {:?} takes no value; got {}",
-                payload.tag,
-                payload.found.describe()
-            ),
             Self::Range {
                 value,
                 minimum,
@@ -575,19 +515,7 @@ impl InvalidCause {
             Self::HalfOpenRange { start, end } => format!(
                 "end must be greater than start (the range [start, end) is half-open), got start={start}, end={end}"
             ),
-            Self::NonData { leaf, nested } => {
-                if *nested {
-                    format!(
-                        "expected plain data, but the value contains {}",
-                        indefinite(<&str>::from(*leaf))
-                    )
-                } else {
-                    format!(
-                        "expected plain data, found {}",
-                        indefinite(<&str>::from(*leaf))
-                    )
-                }
-            }
+            Self::NonData(value) => value.describe(),
             Self::TitleRequired => "a title is required".into(),
             Self::Empty => "must not be empty".into(),
             Self::Multiline(lines) => format!("expected one line, got {lines} lines"),
@@ -612,13 +540,6 @@ impl InvalidCause {
             Self::NonIntegral(number) => format!("{number} is not integral"),
             Self::IntegerRange(number) => format!("{number} is outside the integer range"),
             Self::EmptyPath => "a path must not be empty".into(),
-            Self::ReservedEnvironment(var) => format!(
-                "environment variable {} is reserved",
-                match var {
-                    ReservedVar::Pwd => "PWD",
-                    ReservedVar::Oldpwd => "OLDPWD",
-                }
-            ),
             Self::ZeroStatus => "a failure's status is 1 to 255; 0 is success".to_owned(),
             Self::SharedOutput(path) => {
                 format!("standard output is already redirected to the file {path:?}")
@@ -642,21 +563,21 @@ impl AdmissionFailure {
             format!("the value at `{}`", self.pointer)
         };
         match &self.cause {
-            AdmissionCause::Uses { found, expected } => format!(
+            AdmissionCause::Decode(DecodeCause::Shape { expected, found }) => format!(
                 "{place} is {}, but this script uses it as {}",
                 found.describe(),
                 expected.describe()
             ),
-            AdmissionCause::NoField(name) => {
+            AdmissionCause::Decode(DecodeCause::MissingField(name)) => {
                 format!("{place} has no field {name:?}, which this script reads")
             }
-            AdmissionCause::ExtraField { field, fields } => {
-                let fields = if fields.is_empty() {
+            AdmissionCause::Decode(DecodeCause::UnknownField { field, offered }) => {
+                let fields = if offered.is_empty() {
                     "no fields".into()
                 } else {
                     format!(
                         "exactly the fields {}",
-                        fields
+                        offered
                             .iter()
                             .map(|field| format!("{field:?}"))
                             .collect::<Vec<_>>()
@@ -667,6 +588,7 @@ impl AdmissionFailure {
                     "{place} has a field {field:?}, but this script uses it as a record with {fields}"
                 )
             }
+            AdmissionCause::Decode(cause) => format!("{place}: {}", cause.describe()),
             AdmissionCause::Shares {
                 other,
                 other_side,
@@ -1054,6 +976,16 @@ impl JsonValueFailure {
     }
 }
 
+impl NotData {
+    fn describe(self) -> String {
+        if self.nested {
+            format!("expected plain data, but the value contains {}", self.leaf)
+        } else {
+            format!("expected plain data, found {}", self.leaf)
+        }
+    }
+}
+
 impl LiteralOrRegex {
     fn describe(self) -> &'static str {
         <&str>::from(self)
@@ -1073,8 +1005,7 @@ impl CodecFailure {
                     format!("'{path}' is not valid UTF-8: {}", cause.describe())
                 }
             },
-            Self::JsonSyntax(value) => value.describe(),
-            Self::JsonNumber(value) => value.describe(),
+            Self::Json(value) => value.describe(),
             Self::JsonPointer { at, token, cause } => {
                 let here = if at.is_empty() {
                     "the document".into()
@@ -1129,16 +1060,7 @@ impl CodecFailure {
             ),
             Self::CsvRead(value) => value.describe(),
             Self::CsvFinalize(value) => format!("CSV finalization failed: {}", value.describe()),
-            Self::NotJson { leaf, nested } => {
-                if *nested {
-                    format!(
-                        "cannot encode a value containing {} as JSON",
-                        indefinite(<&str>::from(*leaf))
-                    )
-                } else {
-                    format!("cannot encode {} as JSON", indefinite(<&str>::from(*leaf)))
-                }
-            }
+            Self::NotJson(value) => value.describe(),
             Self::PosixSplit => "unclosed quote or trailing escape".to_owned(),
             Self::PosixQuoteNul => {
                 "cannot quote a string containing NUL for a POSIX shell".to_owned()
@@ -1230,7 +1152,7 @@ fn number_description(number: Number) -> String {
 impl AdmissionFailure {
     pub(crate) fn advice(&self) -> Option<AdmissionAdvice> {
         match &self.cause {
-            AdmissionCause::Uses { found, expected } => {
+            AdmissionCause::Decode(DecodeCause::Shape { expected, found }) => {
                 let numeric = match expected {
                     Expected::Shape(ValueShape::Int) => matches!(found, Found::Float(_)),
                     Expected::Shape(ValueShape::Float) => matches!(found, Found::Int(_)),
@@ -1245,9 +1167,7 @@ impl AdmissionFailure {
                 ) && !matches!(found, Found::Variant(_)))
                 .then_some(AdmissionAdvice::DecoderHasNoVariants)
             }
-            AdmissionCause::NoField(_)
-            | AdmissionCause::ExtraField { .. }
-            | AdmissionCause::Shares { .. } => None,
+            AdmissionCause::Decode(_) | AdmissionCause::Shares { .. } => None,
         }
     }
 }
@@ -1266,29 +1186,38 @@ impl AdmissionAdvice {
 }
 
 impl InvalidFailure {
-    pub fn new(operation: String, cause: InvalidCause) -> Self {
-        Self {
+    pub fn new(operation: String, cause: impl Into<InvalidCause>) -> Self {
+        Self::located(
             operation,
-            path: Vec::new(),
-            cause,
-        }
+            Located {
+                path: Vec::new(),
+                cause: cause.into(),
+            },
+        )
     }
 
-    pub fn at(mut self, step: DataStep) -> Self {
-        self.path.insert(0, step);
-        self
+    pub fn located(operation: String, located: Located<InvalidCause>) -> Self {
+        Self { operation, located }
     }
 
-    pub fn field(self, field: String) -> Self {
-        self.at(DataStep::Field(field))
+    /// An operation's refusal of data that failed to decode, at the path it failed.
+    pub fn decoding(operation: String, failure: DecodeFailure) -> Self {
+        Self::located(operation, failure.map(|cause| InvalidCause::Decode(*cause)))
+    }
+
+    pub fn field(self, key: impl Into<String>) -> Self {
+        self.relocate(|located| located.field(key))
     }
 
     pub fn index(self, index: Count) -> Self {
-        self.at(DataStep::Index(index))
+        self.relocate(|located| located.index(index))
     }
 
-    pub fn payload(self, tag: String) -> Self {
-        self.at(DataStep::Payload(tag))
+    fn relocate(self, f: impl FnOnce(Located<InvalidCause>) -> Located<InvalidCause>) -> Self {
+        Self {
+            located: f(self.located),
+            ..self
+        }
     }
 
     fn byte_decoder_arity(&self) -> bool {
@@ -1301,19 +1230,23 @@ impl InvalidFailure {
                 | "from-json"
                 | "from-jsonl"
                 | "from-csv"
-        ) && self.path.is_empty()
-            && matches!(&self.cause, InvalidCause::Arity { expected: CountRule::Exactly(n), got } if n.to_u64() == 0 && got.to_u64() > 0)
+        ) && self.located.path.is_empty()
+            && matches!(&self.located.cause, InvalidCause::Arity { expected: CountRule::Exactly(n), got } if n.to_u64() == 0 && got.to_u64() > 0)
     }
 
     fn intrinsic_description(&self) -> String {
         if self.byte_decoder_arity() {
             return "takes no arguments; it reads the byte channel".into();
         }
-        match (self.operation.as_str(), self.path.as_slice(), &self.cause) {
+        match (
+            self.operation.as_str(),
+            self.located.path.as_slice(),
+            &self.located.cause,
+        ) {
             (
                 "map" | "lookup",
                 _,
-                InvalidCause::Shape(ShapeFailure {
+                InvalidCause::Decode(DecodeCause::Shape {
                     expected: Expected::Shape(ValueShape::String),
                     found,
                 }),
@@ -1321,7 +1254,7 @@ impl InvalidFailure {
             (
                 "spread",
                 _,
-                InvalidCause::Shape(ShapeFailure {
+                InvalidCause::Decode(DecodeCause::Shape {
                     expected: Expected::Shape(shape @ (ValueShape::List | ValueShape::Map)),
                     found,
                 }),
@@ -1337,7 +1270,7 @@ impl InvalidFailure {
             (
                 "arithmetic",
                 _,
-                InvalidCause::Shape(ShapeFailure {
+                InvalidCause::Decode(DecodeCause::Shape {
                     expected: Expected::AnyOf(shapes),
                     found,
                 }),
@@ -1348,7 +1281,7 @@ impl InvalidFailure {
             (
                 "nth",
                 [DataStep::Index(index)],
-                InvalidCause::Shape(ShapeFailure {
+                InvalidCause::Decode(DecodeCause::Shape {
                     expected: Expected::Shape(ValueShape::Int),
                     found,
                 }),
@@ -1373,7 +1306,7 @@ impl InvalidFailure {
             (
                 "round",
                 [DataStep::Index(index)],
-                InvalidCause::Shape(ShapeFailure {
+                InvalidCause::Decode(DecodeCause::Shape {
                     expected: Expected::Shape(ValueShape::Int),
                     found,
                 }),
@@ -1389,8 +1322,11 @@ impl InvalidFailure {
             ) if index.to_u64() == 1 => {
                 format!("places must be between 0 and {maximum}, got {value}")
             }
-            ("run", [], InvalidCause::NonData { .. }) => {
-                format!("a run can return only data: {}", self.cause.describe())
+            ("run", [], InvalidCause::NonData(_)) => {
+                format!(
+                    "a run can return only data: {}",
+                    self.located.cause.describe()
+                )
             }
             (
                 _,
@@ -1418,17 +1354,17 @@ impl InvalidFailure {
                 ("re-find-match", LiteralOrRegex::Regex, 0) => {
                     format!("no match for pattern {pattern:?}")
                 }
-                _ => self.cause.describe(),
+                _ => self.located.cause.describe(),
             },
-            _ => self.cause.describe(),
+            _ => self.located.cause.describe(),
         }
     }
 
-    fn shape_advice(&self, shape: &ShapeFailure) -> Option<String> {
+    fn shape_advice(&self, expected: &Expected) -> Option<String> {
         let advice = match (
             self.operation.as_str(),
-            self.path.as_slice(),
-            &shape.expected,
+            self.located.path.as_slice(),
+            expected,
         ) {
             ("map" | "lookup", _, Expected::Shape(ValueShape::String)) => "use str to convert",
             ("spread", _, Expected::Shape(ValueShape::List)) => "spread (...) expands a list",
@@ -1508,7 +1444,7 @@ impl InvalidFailure {
     }
 
     pub(crate) fn advice(&self) -> Vec<String> {
-        if let InvalidCause::Argv { refused, .. } = &self.cause {
+        if let InvalidCause::Argv { refused, .. } = &self.located.cause {
             return vec![refused.remedy(&self.operation)];
         }
         if self.byte_decoder_arity() {
@@ -1522,7 +1458,7 @@ impl InvalidFailure {
                 self.operation
             )];
         }
-        let advice = match (&*self.operation, self.path.as_slice(), &self.cause) {
+        let advice = match (&*self.operation, self.located.path.as_slice(), &self.located.cause) {
             (
                 "glob",
                 [],
@@ -1546,16 +1482,18 @@ impl InvalidFailure {
             ("spawn" | "detach", [], InvalidCause::Empty | InvalidCause::Multiline(_)) => {
                 Some("say what the work is in a few words, on one line: \"build the docs\"".into())
             }
-            ("run", [], InvalidCause::NonData { leaf, nested }) => Some(
+            ("run", [], InvalidCause::NonData(NotData { leaf, nested })) => Some(
                 match (*leaf, *nested) {
-                    (OpaqueKind::Handle, false) => "did you mean to keep it? bind it (`let h = spawn \"title\" { … }`) and `await $h` when you need its value",
-                    (OpaqueKind::Block, false) => "did you mean to run it? force it with `!{ … }`, or pass it its arguments",
-                    (OpaqueKind::Handle, true) => "bind the handle with `let h = …`, and return only data",
-                    (OpaqueKind::Block, true) => "return only data: force a block with `!{ … }`, or bind it with `let`",
+                    (Opaque::Handle, false) => "did you mean to keep it? bind it (`let h = spawn \"title\" { … }`) and `await $h` when you need its value",
+                    (Opaque::Block, false) => "did you mean to run it? force it with `!{ … }`, or pass it its arguments",
+                    (Opaque::Handle, true) => "bind the handle with `let h = …`, and return only data",
+                    (Opaque::Block, true) => "return only data: force a block with `!{ … }`, or bind it with `let`",
                 }
                 .into(),
             ),
-            (_, _, InvalidCause::Shape(shape)) => self.shape_advice(shape),
+            (_, _, InvalidCause::Decode(DecodeCause::Shape { expected, .. })) => {
+                self.shape_advice(expected)
+            }
             (
                 "nth",
                 [DataStep::Index(index)],
@@ -1634,7 +1572,7 @@ impl InvalidFailure {
             }
             _ => None,
         };
-        advice.map_or_else(|| self.cause.advice(), |advice| vec![advice])
+        advice.map_or_else(|| self.located.cause.advice(), |advice| vec![advice])
     }
 }
 
@@ -1652,10 +1590,7 @@ impl InvalidCause {
                     .into(),
             ],
             Self::EchoUnit => vec![RefusedArg::Unit.remedy("echo")],
-            Self::Decode(decode) => match decode.cause.as_ref() {
-                DecodeCause::Host(host) => host.advice().to_vec(),
-                _ => Vec::new(),
-            },
+            Self::Decode(DecodeCause::Host(host)) => host.advice().to_vec(),
             Self::Grant(cause) => cause.advice(),
             Self::Codec(cause) => cause.advice(),
             _ => Vec::new(),
@@ -1726,143 +1661,6 @@ impl CodecFailure {
     }
 }
 
-// Authored places and targets retain the grant value's flattened tags.
-impl crate::data::datum::Datum for Anchor {
-    fn encode(self) -> crate::data::FOValue {
-        crate::data::datum::tag(&self.tag(), None)
-    }
-
-    fn decode(value: &crate::data::FOValue) -> Result<Self, DecodeFailure> {
-        let offered = Self::all()
-            .map(|anchor| anchor.tag().into_owned())
-            .collect::<Vec<_>>();
-        let Some((tag, payload)) = crate::data::datum::untag(value) else {
-            return Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
-                expected: Expected::Tags(offered),
-                found: Found::of(value),
-            })));
-        };
-        let anchor = Self::of_tag(tag).ok_or_else(|| {
-            DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
-                tag: tag.into(),
-                offered,
-            }))
-        })?;
-        if let Some(payload) = payload {
-            return Err(DecodeFailure::new(DecodeCause::UnexpectedPayload(
-                UnexpectedPayload {
-                    tag: tag.into(),
-                    found: Found::of(payload),
-                },
-            )));
-        }
-        Ok(anchor)
-    }
-}
-
-impl crate::data::datum::Datum for Place {
-    fn encode(self) -> crate::data::FOValue {
-        crate::data::datum::tag(&self.anchor.tag(), Some(self.payload.encode()))
-    }
-
-    fn decode(value: &crate::data::FOValue) -> Result<Self, DecodeFailure> {
-        let offered = Anchor::all()
-            .map(|anchor| anchor.tag().into_owned())
-            .collect::<Vec<_>>();
-        let Some((tag, payload)) = crate::data::datum::untag(value) else {
-            return Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
-                expected: Expected::Tags(offered),
-                found: Found::of(value),
-            })));
-        };
-        let anchor = Anchor::of_tag(tag).ok_or_else(|| {
-            DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
-                tag: tag.into(),
-                offered,
-            }))
-        })?;
-        let payload = String::decode(payload.unwrap_or(&crate::data::FOValue::Unit))
-            .map_err(|cause| cause.payload(tag))?;
-        Ok(Self { anchor, payload })
-    }
-}
-
-impl crate::data::datum::Datum for Target {
-    fn encode(self) -> crate::data::FOValue {
-        match self {
-            Self::Name(name) => crate::data::datum::tag("name", Some(name.encode())),
-            Self::File(place) => place.encode(),
-            Self::Dir(place) => crate::data::datum::tag("dir", Some(place.encode())),
-            Self::Select(selector) => crate::data::datum::tag("dir", Some(selector.encode())),
-        }
-    }
-
-    fn decode(value: &crate::data::FOValue) -> Result<Self, DecodeFailure> {
-        let offered = std::iter::once("name".to_owned())
-            .chain(Anchor::all().map(|anchor| anchor.tag().into_owned()))
-            .chain(std::iter::once("dir".to_owned()))
-            .collect::<Vec<_>>();
-        let Some((tag, payload)) = crate::data::datum::untag(value) else {
-            return Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
-                expected: Expected::Tags(offered),
-                found: Found::of(value),
-            })));
-        };
-        match tag {
-            "name" => String::decode(payload.unwrap_or(&crate::data::FOValue::Unit))
-                .map(Self::Name)
-                .map_err(|cause| cause.payload(tag)),
-            "dir" => {
-                let payload = payload.unwrap_or(&crate::data::FOValue::Unit);
-                let selects = crate::data::datum::untag(payload)
-                    .is_some_and(|(inner, _)| inner.parse::<Selector>().is_ok());
-                if selects {
-                    Selector::decode(payload).map(Self::Select)
-                } else {
-                    Place::decode(payload).map(Self::Dir)
-                }
-                .map_err(|cause| cause.payload(tag))
-            }
-            tag if Anchor::of_tag(tag).is_some() => Place::decode(value).map(Self::File),
-            _ => Err(DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
-                tag: tag.into(),
-                offered,
-            }))),
-        }
-    }
-}
-
-impl crate::data::datum::Datum for Selector {
-    fn encode(self) -> crate::data::FOValue {
-        crate::data::datum::tag(self.name(), None)
-    }
-
-    fn decode(value: &crate::data::FOValue) -> Result<Self, DecodeFailure> {
-        let offered = Self::names().map(str::to_owned).collect::<Vec<_>>();
-        let Some((tag, payload)) = crate::data::datum::untag(value) else {
-            return Err(DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
-                expected: Expected::Tags(offered),
-                found: Found::of(value),
-            })));
-        };
-        let selector = tag.parse().map_err(|_| {
-            DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
-                tag: tag.into(),
-                offered,
-            }))
-        })?;
-        if let Some(payload) = payload {
-            return Err(DecodeFailure::new(DecodeCause::UnexpectedPayload(
-                UnexpectedPayload {
-                    tag: tag.into(),
-                    found: Found::of(payload),
-                },
-            )));
-        }
-        Ok(selector)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1913,33 +1711,6 @@ mod tests {
     }
 
     #[test]
-    fn invalid_unknown_field_suggests_only_a_unique_nearest_offered_name() {
-        for (field, offered, suggestion) in [
-            ("alow", vec!["allow", "deny"], Some("allow")),
-            ("alow", vec!["allow", "slow"], None),
-            ("alow", vec!["allow", "allows"], Some("allow")),
-            ("qqqqq", vec!["allow", "deny"], None),
-            ("alow", vec!["allow", "allow"], Some("allow")),
-            ("alow", vec![], None),
-        ] {
-            let failure = InvalidCause::UnknownField(UnknownField {
-                field: field.into(),
-                offered: offered.iter().map(|name| (*name).into()).collect(),
-            });
-            let expected = format!(
-                "unknown field {field:?}; offered: {}{}",
-                offered.join(", "),
-                suggestion.map_or_else(String::new, |name| format!(" (did you mean '{name}'?)"))
-            );
-            assert_eq!(failure.describe(), expected);
-            assert_eq!(failure.advice(), [] as [String; 0]);
-            let decoded = InvalidCause::decode(&failure.clone().encode()).unwrap();
-            assert_eq!(decoded, failure);
-            assert_eq!(decoded.describe(), expected);
-        }
-    }
-
-    #[test]
     fn argv_and_echo_unit_causes_round_trip_with_their_wording_and_advice() {
         let failure = InvalidFailure::new(
             "arbitrary-program".into(),
@@ -1961,10 +1732,7 @@ mod tests {
         assert_eq!(decoded, failure);
         assert_eq!(decoded.describe(), failure.describe());
         assert_eq!(decoded.advice(), failure.advice());
-        let plain = InvalidFailure {
-            path: vec![],
-            ..failure
-        };
+        let plain = InvalidFailure::new(failure.operation, failure.located.cause);
         assert_eq!(
             plain.describe(),
             "arbitrary-program: cannot pass a list as an argument"
@@ -2051,14 +1819,16 @@ mod presentation_tests {
     }
 
     fn shape(operation: &str, expected: Expected, path: Vec<DataStep>) -> InvalidFailure {
-        InvalidFailure {
-            operation: operation.into(),
-            path,
-            cause: InvalidCause::Shape(ShapeFailure {
-                expected,
-                found: Found::Unit,
-            }),
-        }
+        InvalidFailure::located(
+            operation.into(),
+            Located {
+                path,
+                cause: InvalidCause::Decode(DecodeCause::Shape {
+                    expected,
+                    found: Found::Unit,
+                }),
+            },
+        )
     }
 
     #[test]
@@ -2164,7 +1934,7 @@ mod presentation_tests {
             unrelated.operation = "other".into();
             assert_eq!(unrelated.advice(), [] as [String; 0]);
             let mut wrong_path = failure;
-            wrong_path.path = vec![DataStep::Field("x".into())];
+            wrong_path.located.path = vec![DataStep::Field("x".into())];
             assert_eq!(wrong_path.advice(), [] as [String; 0]);
         }
         let custom = InvalidFailure::new(
@@ -2214,15 +1984,13 @@ mod presentation_tests {
     fn decode_host_cause_propagates_advice_through_invalid_failure() {
         use super::super::host::TestCause;
 
-        let advised = InvalidFailure::new(
+        let advised = InvalidFailure::decoding(
             "ask".into(),
-            InvalidCause::Decode(
-                DecodeFailure::new(DecodeCause::host(&TestCause::Advised {
-                    message: "bad spelling".into(),
-                    advice: vec!["first hint".into(), "second hint".into()],
-                }))
-                .field("target"),
-            ),
+            DecodeFailure::new(DecodeCause::host(&TestCause::Advised {
+                message: "bad spelling".into(),
+                advice: vec!["first hint".into(), "second hint".into()],
+            }))
+            .field("target"),
         );
         projection(
             &advised,
@@ -2230,11 +1998,9 @@ mod presentation_tests {
             &["first hint", "second hint"],
         );
 
-        let plain = InvalidFailure::new(
+        let plain = InvalidFailure::decoding(
             "ask".into(),
-            InvalidCause::Decode(DecodeFailure::new(DecodeCause::host(&TestCause::Plain(
-                "bare refusal".into(),
-            )))),
+            DecodeFailure::new(DecodeCause::host(&TestCause::Plain("bare refusal".into()))),
         );
         projection(&plain, "ask: bare refusal", &[]);
     }

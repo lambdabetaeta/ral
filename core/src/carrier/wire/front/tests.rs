@@ -39,18 +39,17 @@ fn detach_requires_teardown_acknowledgment_not_eof() {
         let peer = std::thread::spawn(move || {
             let mut ch = WireChannel::from_stream(back);
             assert!(matches!(ch.read_frame().unwrap(), Some(Frame::Attach(_))));
-            ch.write_frame(&Frame::Session(SessionEvent::Attached))
+            ch.write_frame(Frame::Session(SessionEvent::Attached))
                 .unwrap();
             loop {
                 match ch.read_frame().unwrap().unwrap() {
-                    Frame::Ping(n) => ch.write_frame(&Frame::Pong(n)).unwrap(),
+                    Frame::Ping(n) => ch.write_frame(Frame::Pong(n)).unwrap(),
                     Frame::Detach => break,
                     other => panic!("expected Detach, got {other:?}"),
                 }
             }
             if acknowledge {
-                ch.write_frame(&Frame::Session(SessionEvent::Ended))
-                    .unwrap();
+                ch.write_frame(Frame::Session(SessionEvent::Ended)).unwrap();
             }
         });
         attach(&transport);
@@ -113,7 +112,7 @@ fn a_ponging_peer_keeps_the_session_alive_past_the_deadline() {
         loop {
             match ch.read_frame() {
                 Ok(Some(Frame::Ping(n))) => {
-                    if ch.write_frame(&Frame::Pong(n)).is_err() {
+                    if ch.write_frame(Frame::Pong(n)).is_err() {
                         break;
                     }
                 }
@@ -279,7 +278,7 @@ fn session_frame_with_no_dispatch_reaches_the_installed_sink() {
     });
     transport.set_deferred_sink(sink.clone() as Arc<dyn DeferredSink>);
 
-    peer.write_frame(&Frame::Session(SessionEvent::DeferredSurface(vec![
+    peer.write_frame(Frame::Session(SessionEvent::DeferredSurface(vec![
         FOValue::Int { value: 7 },
     ])))
     .unwrap();
@@ -315,19 +314,19 @@ fn session_frame_with_no_dispatch_reaches_the_installed_sink() {
         .unwrap()
         .expect("the dispatch must cross the wire")
     {
-        Frame::Dispatch(did, _) => assert_eq!(did, id),
+        Frame::Dispatch { id: did, .. } => assert_eq!(did, id),
         other => panic!("expected a Dispatch frame, got {other:?}"),
     }
-    peer.write_frame(&Frame::Event(
+    peer.write_frame(Frame::Event {
         id,
-        Event::Report(Report::Ran(Ran {
+        event: Event::Report(Report::Ran(Ran {
             ending: Ending::Ok(FOValue::Int { value: 2 }),
             rendered: String::new(),
             single_command: false,
             captured: None,
             trail: Vec::new(),
         })),
-    ))
+    })
     .unwrap();
 
     match transport.events().recv() {
@@ -358,7 +357,7 @@ fn a_refusal_from_the_engine_is_the_attach_verdict() {
     let peer = std::thread::spawn(move || {
         let mut ch = WireChannel::from_stream(back);
         assert!(matches!(ch.read_frame().unwrap(), Some(Frame::Attach(_))));
-        ch.write_frame(&Frame::Session(SessionEvent::Refused(refused())))
+        ch.write_frame(Frame::Session(SessionEvent::Refused(refused())))
             .unwrap();
     });
     attach(&transport);
@@ -368,7 +367,8 @@ fn a_refusal_from_the_engine_is_the_attach_verdict() {
 
 #[test]
 fn every_attach_refusal_family_keeps_report_facts_and_discards_host_provenance() {
-    use crate::carrier::testkit::{assert_normalized, host_error, reason_families};
+    use crate::carrier::testkit::{assert_normalized, host_error};
+    use crate::test_helper::reason_families;
     for reason in reason_families() {
         let original = host_error(reason);
         let wire = WireError::of(&original);
@@ -377,7 +377,7 @@ fn every_attach_refusal_family_keeps_report_facts_and_discards_host_provenance()
         let peer = std::thread::spawn(move || {
             let mut ch = WireChannel::from_stream(back);
             assert!(matches!(ch.read_frame().unwrap(), Some(Frame::Attach(_))));
-            ch.write_frame(&Frame::Session(SessionEvent::Refused(wire)))
+            ch.write_frame(Frame::Session(SessionEvent::Refused(wire)))
                 .unwrap();
         });
         attach(&transport);
@@ -391,9 +391,10 @@ fn every_attach_refusal_family_keeps_report_facts_and_discards_host_provenance()
 
 #[test]
 fn enquiry_answers_and_reports_preserve_all_families_but_not_host_provenance() {
-    use crate::carrier::testkit::{assert_normalized, host_error, reason_families};
+    use crate::carrier::testkit::{assert_normalized, host_error};
     use crate::fact::{ErrorFact, FailureCode as _};
     use crate::source::CallSite;
+    use crate::test_helper::reason_families;
     struct Refuser(Error);
     impl Host for Refuser {
         fn surface(&self, _: &FOValue) {}
@@ -420,28 +421,35 @@ fn enquiry_answers_and_reports_preserve_all_families_but_not_host_provenance() {
         // not become that site's authority.
         let peer = std::thread::spawn(move || {
             let mut ch = WireChannel::from_stream(back);
-            let Some(Frame::Dispatch(id, _)) = ch.read_frame().unwrap() else {
+            let Some(Frame::Dispatch { id, .. }) = ch.read_frame().unwrap() else {
                 panic!("dispatch")
             };
-            ch.write_frame(&Frame::Event(
+            ch.write_frame(Frame::Event {
                 id,
-                Event::Enquiry(EnquiryId(17), FOValue::Unit),
-            ))
+                event: Event::Enquiry {
+                    id: EnquiryId(17),
+                    request: FOValue::Unit,
+                },
+            })
             .unwrap();
-            let Some(Frame::Answer(EnquiryId(17), Err(wire))) = ch.read_frame().unwrap() else {
+            let Some(Frame::Answer {
+                id: EnquiryId(17),
+                answer: Err(wire),
+            }) = ch.read_frame().unwrap()
+            else {
                 panic!("answer")
             };
             assert_normalized(&expected, &wire.to_error());
-            ch.write_frame(&Frame::Event(
+            ch.write_frame(Frame::Event {
                 id,
-                Event::Report(Report::Ran(Ran {
+                event: Event::Report(Report::Ran(Ran {
                     ending: Ending::Err(report_record),
                     rendered: "engine report".into(),
                     single_command: false,
                     captured: None,
                     trail: vec![],
                 })),
-            ))
+            })
             .unwrap();
             // Keep the stream open until the transport's own drop, so a late
             // EOF cannot overtake the report under review.
@@ -478,10 +486,10 @@ fn unexpected_frame_keeps_receiver_phase_and_actual_kind() {
         let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
         let mut peer = WireChannel::from_stream(back);
         if attached {
-            peer.write_frame(&Frame::Session(SessionEvent::Attached))
+            peer.write_frame(Frame::Session(SessionEvent::Attached))
                 .unwrap();
         }
-        peer.write_frame(&Frame::Ping(1)).unwrap();
+        peer.write_frame(Frame::Ping(1)).unwrap();
         assert!(transport.events().recv().is_none());
         assert_eq!(
             transport.severed(),
@@ -525,11 +533,14 @@ fn a_refused_probe_names_itself() {
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
     let peer = std::thread::spawn(move || {
         let mut ch = WireChannel::from_stream(back);
-        let Some(Frame::Probe(id, sent)) = ch.read_frame().unwrap() else {
+        let Some(Frame::Probe { id, probe: sent }) = ch.read_frame().unwrap() else {
             panic!("expected a probe")
         };
-        ch.write_frame(&Frame::Event(id, Event::Reading(Err(ProbeFailure::Busy))))
-            .unwrap();
+        ch.write_frame(Frame::Event {
+            id,
+            event: Event::Reading(Err(ProbeFailure::Busy)),
+        })
+        .unwrap();
         sent
     });
     let probe = Probe::PathBytes("/scratch".into());
@@ -548,33 +559,6 @@ fn a_refused_probe_names_itself() {
 }
 
 #[test]
-fn an_unencodable_attach_keeps_the_frame_encoding_cause() {
-    use std::os::unix::ffi::OsStringExt as _;
-    let invalid_path: PathBuf = std::ffi::OsString::from_vec(vec![b'/', 255]).into();
-    let (front, _back) = UnixStream::pair().unwrap();
-    let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
-    let attach = Attach::new(
-        "test",
-        EnginePath::Host(invalid_path),
-        EnginePath::Host("/".into()),
-    );
-    let expected = crate::protocol::frame::encode(&Frame::Attach(attach.clone()))
-        .err()
-        .unwrap();
-    transport.attach(attach);
-    let Err(Severed::Refused(wire)) = transport.await_attached() else {
-        panic!("encoding refusal")
-    };
-    assert_eq!(
-        wire.reason,
-        Reason::Protocol(Box::new(ProtocolFailure::Unencodable {
-            operation: ProtocolOperation::Attach,
-            cause: expected
-        }))
-    );
-}
-
-#[test]
 fn reader_panic_latches_reader_thread_ended_before_the_event_stream_closes() {
     struct PanickingSink;
     impl DeferredSink for PanickingSink {
@@ -586,7 +570,7 @@ fn reader_panic_latches_reader_thread_ended_before_the_event_stream_closes() {
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
     transport.set_deferred_sink(Arc::new(PanickingSink));
     let mut peer = WireChannel::from_stream(back);
-    peer.write_frame(&Frame::Session(SessionEvent::DeferredSurface(vec![])))
+    peer.write_frame(Frame::Session(SessionEvent::DeferredSurface(vec![])))
         .unwrap();
     assert!(transport.events().recv().is_none());
     assert_eq!(
@@ -631,7 +615,7 @@ fn dispatch_to_report_tells_not_sent_from_in_flight() {
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
     let peer = std::thread::spawn(move || {
         let frame = WireChannel::from_stream(back).read_frame().unwrap();
-        assert!(matches!(frame, Some(Frame::Dispatch(_, _))));
+        assert!(matches!(frame, Some(Frame::Dispatch { .. })));
     });
     let eof = Severed::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
     assert_eq!(dispatch(&transport), Err(DispatchLoss::InFlight(eof)));

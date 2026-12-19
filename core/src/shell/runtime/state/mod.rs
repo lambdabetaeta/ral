@@ -22,7 +22,6 @@ pub(crate) mod cwd;
 pub(crate) mod hooks;
 mod host;
 mod inherit;
-pub(crate) mod json;
 pub(crate) mod notice;
 mod scope;
 
@@ -38,12 +37,13 @@ use super::signature::Signature;
 use crate::authority::policy::GrantStack;
 use crate::environ::EnvVars;
 use crate::error::{Error, FrameName, Prov};
-use crate::fact::{IoOperation, IoSubject, StandardStream};
+use crate::fact::{HookName, IoOperation, IoSubject, StandardStream};
 use crate::io::{Io, WriteFault};
 use crate::path::CwdPath;
 use crate::process::{CancelCause, DurableRoot, Scope};
 use crate::shell::concurrency::{Cradle, Roster};
 use crate::source::{CallSite, FileId, Source, SourceDb, SourceOrigin, Span};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -136,7 +136,7 @@ pub struct SessionState {
     /// that registers one and then panics does not roll it back.
     /// `None` for every child (aside, worker, stage, fork): only the booted
     /// session owns hooks and the plugin ledger that undoes them.
-    pub(crate) hooks: Option<hooks::HookTable>,
+    pub(crate) hooks: Option<HashMap<HookName, hooks::Hook>>,
     /// Every worker (`spawn`, `watch`) spawned from this session.
     /// `Shell::spawn_thread` shares the registry into the worker's own shell,
     /// so a nested `spawn` registers alongside its parent; a sub-agent fork

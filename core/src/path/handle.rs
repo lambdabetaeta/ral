@@ -12,13 +12,10 @@
 
 mod error;
 mod exclusion;
-pub(crate) mod json;
 mod names;
 mod object;
 mod trace;
 
-#[cfg(test)]
-pub(crate) use error::directory_refusal_for_test;
 pub(crate) use error::{dangling, failure_trace, io_failure, is_loop, unsynced};
 pub use exclusion::{Excluded, Hold, Walked};
 pub use names::{EntryName, NotAnEntryName, RootName};
@@ -36,4 +33,5 @@ pub use object::{
 };
 #[cfg(unix)]
 pub(crate) use object::{Vetted, walk_with};
+pub(crate) use trace::Seen;
 pub use trace::{Kind, ObjectId, RealPath, Stat, Step, Trace};

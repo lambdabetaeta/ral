@@ -278,10 +278,10 @@ fn transcript_grep_refuses_a_field_it_does_not_read() {
         assert_eq!(
             err.reason,
             request_failure(
-                DecodeFailure::new(DecodeCause::UnknownField(UnknownField {
+                DecodeFailure::new(DecodeCause::UnknownField {
                     field: "turn".into(),
                     offered: vec!["pattern".into(), "turns".into()]
-                }))
+                })
                 .payload("grep")
                 .payload("transcript")
             )
@@ -413,10 +413,10 @@ fn context_evict_refuses_a_field_it_does_not_read() {
         assert_eq!(
             err.reason,
             request_failure(
-                DecodeFailure::new(DecodeCause::UnknownField(UnknownField {
+                DecodeFailure::new(DecodeCause::UnknownField {
                     field: "through".into(),
                     offered: vec!["from".into(), "to".into(), "note".into()]
-                }))
+                })
                 .payload("evict")
                 .payload("context")
             )

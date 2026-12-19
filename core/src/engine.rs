@@ -9,7 +9,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::authority::policy::{GrantLayer, GrantStack};
+use crate::authority::policy::{Grant, GrantStack, Resolved};
 use crate::data::FOValue;
 use crate::error::Error;
 use crate::fact::{InvalidCause, InvalidFailure, PathFailure, ProtocolFailure, Reason};
@@ -17,13 +17,18 @@ use crate::path::CwdPath;
 use crate::process::{CancelCause, DurableRoot, RootCause, Scope, ScopeNode};
 use crate::protocol::channel::WriteError;
 use crate::protocol::{
-    Attach, Control, DispatchId, EngineSpec, Event, Origin, PROTOCOL_VERSION, Recipe, Report, Run,
+    Attach, Control, DispatchId, EngineSpec, Event, Origin, PROTOCOL_VERSION, Recipe, Report,
 };
 use crate::shell::grant::GrantNarrower;
-use crate::shell::runtime::{DeferredSink, Desk, Runtime, Shell};
+use crate::shell::run::RunRequest;
+use crate::shell::runtime::{Runtime, Shell, SurfaceSink};
 use crate::sync::LockExt as _;
 
 pub(crate) mod probe;
+
+/// A host's boot of a fresh session, returning the host's ceiling layer if it
+/// has one.
+pub type Boot = fn(&Recipe, &mut Shell) -> Result<Option<Grant<Resolved>>, Error>;
 
 /// One compiled-in boot recipe the engine can be told, at `Attach`, to become.
 ///
@@ -41,7 +46,7 @@ pub struct EngineInstaller {
     /// The recipe over a fresh session: libraries, hints, seeds, ledgers, and
     /// any host-authored ceiling layer decoded from `recipe.config`. An `Err`
     /// refuses the attach, in the recipe's own words.
-    pub recipe: fn(&Recipe, &mut Shell) -> Result<Option<GrantLayer>, Error>,
+    pub recipe: Boot,
     /// How a child's grant becomes a ceiling. A field and
     /// not a registered hook: core has no base-tag lexicon to resolve a grant
     /// against, so a host that boots an engine must state the policy its
@@ -59,17 +64,15 @@ pub(crate) struct Engine {
 /// comes back `Unencodable`, for its writer to answer.
 pub(crate) type Outlet = Arc<dyn Fn(DispatchId, Event) -> Result<(), WriteError> + Send + Sync>;
 
-/// One dispatch's host-facing rails, as its carrier lays them.
-pub(crate) struct Rails {
-    pub(crate) outlet: Outlet,
-    pub(crate) deferred: Option<Arc<dyn DeferredSink>>,
-    pub(crate) desk: Desk,
-}
-
 /// A dispatch's live surface: every value leaves stamped with its dispatch.
 struct Surface {
     id: DispatchId,
     outlet: Outlet,
+}
+
+/// `id`'s surface sink, writing through `outlet`.
+pub(crate) fn surface(id: DispatchId, outlet: Outlet) -> SurfaceSink {
+    Arc::new(Surface { id, outlet })
 }
 
 impl crate::shell::runtime::EventSink for Surface {
@@ -151,11 +154,10 @@ impl Engine {
         recipe: &Recipe,
     ) -> Result<Self, Error> {
         let cwd = CwdPath::new(recipe.cwd.native().to_path_buf()).map_err(|e| {
-            Error::new(Reason::Invalid(Box::new(InvalidFailure {
-                operation: "attach".into(),
-                path: Vec::new(),
-                cause: InvalidCause::Path(PathFailure::from(&e)),
-            })))
+            Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
+                "attach".into(),
+                InvalidCause::Path(PathFailure::from(&e)),
+            ))))
         })?;
         let mut shell = Shell::fresh(runtime, cwd, recipe.console);
         crate::shell::boot::seed_host_env(&mut shell);
@@ -198,17 +200,10 @@ impl Engine {
     }
 
     /// Run dispatch `id` under the scope [`Scopes::open`] minted for it.
-    pub(crate) fn run(&mut self, id: DispatchId, run: Run, rails: Rails, scope: &Scope) -> Report {
-        let req = crate::shell::run::RunRequest {
-            run,
-            surface: Some(Arc::new(Surface {
-                id,
-                outlet: rails.outlet,
-            })),
-            deferred: rails.deferred,
-            desk: Some(rails.desk),
-        };
-        self.shell.run_under(scope, req).into_report(&self.shell)
+    pub(crate) fn run(&mut self, request: RunRequest, scope: &Scope) -> Report {
+        self.shell
+            .run_under(scope, request)
+            .into_report(&self.shell)
     }
 }
 
@@ -252,7 +247,7 @@ impl Scopes {
     /// One `Control` verb, meaning the same under either carrier.
     pub(crate) fn apply(&self, control: Control) {
         match control {
-            Control::Strike(id, cause) => self.aim(id, cause),
+            Control::Strike { dispatch, cause } => self.aim(dispatch, cause),
             Control::End(cause) => self.end(cause),
         }
     }
@@ -297,36 +292,41 @@ impl Scopes {
 mod tests {
     use super::*;
     use crate::carrier::testkit::BARE;
+    use crate::protocol::Run;
 
     #[cfg(unix)]
     #[test]
     fn a_roots_grants_arrive_unheld_and_are_held_again() {
-        use crate::authority::policy::{Capabilities, FsPolicy, GrantStack};
-        use crate::path::{EnginePath, FrozenPath};
+        use crate::authority::grant::value::{FsTable, Grant};
+        use crate::authority::policy::GrantStack;
+        use crate::path::EnginePath;
 
         let tmp = tempfile::tempdir().unwrap();
         let secret = crate::test_helper::real(tmp.path())
             .as_path()
             .join("secret");
         std::fs::write(&secret, "s").unwrap();
-        let grants = crate::test_helper::stack([crate::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy {
-                deny_paths: vec![FrozenPath::from_surface(
+        let grants = crate::test_helper::stack([crate::test_helper::layer(Grant {
+            fs: Some(FsTable {
+                deny: vec![crate::test_helper::absolute(
                     crate::path::utf8(&secret).unwrap(),
                 )],
-                ..FsPolicy::default()
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         })]);
         let received: GrantStack =
-            crate::data::json::from_slice(&crate::data::json::to_vec(&grants).unwrap()).unwrap();
+            crate::data::json::from_datum_slice(&crate::data::json::to_datum_vec(grants)).unwrap();
         assert_eq!(received.held_ids(), [None]);
         let depth = 1 + received.len();
         let engine = Engine::boot(
             &BARE,
             &Attach::recipe(
                 EngineSpec::new("bare", EnginePath::Host(tmp.path().to_path_buf())),
-                Recipe::new(EnginePath::Host(tmp.path().to_path_buf())).with_grants(received),
+                Recipe {
+                    grants: received,
+                    ..Recipe::new(EnginePath::Host(tmp.path().to_path_buf()))
+                },
             ),
         )
         .unwrap_or_else(|e| panic!("a recipe holding its grants boots: {e}"));
@@ -355,7 +355,10 @@ mod tests {
                 terminal,
                 Source::Reader(stdin),
             ));
-            let recipe = Recipe::new(EnginePath::Host(std::env::temp_dir())).with_console(console);
+            let recipe = Recipe {
+                console,
+                ..Recipe::new(EnginePath::Host(std::env::temp_dir()))
+            };
             Engine::make(Arc::new(runtime), &BARE[0], &Origin::Recipe(recipe))
                 .unwrap()
                 .shell
@@ -384,15 +387,16 @@ mod tests {
 
     #[test]
     fn only_narrowings_above_the_launch_ceiling_are_recorded() {
-        use crate::authority::policy::{Capabilities, Gpu, Net};
+        use crate::authority::grant::value::Grant;
+        use crate::authority::policy::{Gpu, Net};
         use crate::test_helper::layer;
-        let ceiling = layer(Capabilities {
+        let ceiling = layer(Grant {
             net: Some(Net::Offline),
-            ..Capabilities::default()
+            ..Grant::default()
         });
-        let narrowing = layer(Capabilities {
+        let narrowing = layer(Grant {
             gpu: Some(Gpu::Withheld),
-            ..Capabilities::default()
+            ..Grant::default()
         });
         let mut request = crate::carrier::testkit::attach(&BARE);
         let Origin::Recipe(recipe) = &mut request.origin else {
@@ -402,7 +406,7 @@ mod tests {
         let mut parent = Engine::boot(&BARE, &request).unwrap().shell;
         assert!(parent.recorded_grants().is_empty());
         let marshalled = parent.with_layer(narrowing.clone(), |sh| {
-            sh.marshal(&crate::SpawnGrant::Inherit).unwrap()
+            sh.marshal(&crate::SpawnGrant::Inherit)
         });
         request.origin = Origin::Child(marshalled);
         let child = Engine::boot(&BARE, &request).unwrap().shell;
@@ -410,20 +414,15 @@ mod tests {
     }
 
     #[test]
-    fn foreign_sealed_grants_refuse_the_attach() {
+    fn a_malformed_seal_refuses_the_attach() {
         use crate::fact::ProtocolData::RecordedGrants;
-        let foreign: &[u8] = if cfg!(windows) {
-            br#"[[{"exec":{"allows":[{"File":{"written":"/bin/sh","real":{"Unix":[47,98,105,110,47,115,104]},"found_as":null}}],"denies":[]}}]]"#
-        } else {
-            br#"[[{"exec":{"allows":[{"File":{"written":"C:/sh.exe","real":{"Windows":[67,58,92,115,104,46,101,120,101]},"found_as":null}}],"denies":[]}}]]"#
-        };
         let mut request = crate::carrier::testkit::attach(&BARE);
         let Origin::Recipe(recipe) = &mut request.origin else {
             unreachable!()
         };
-        recipe.under = crate::protocol::SealedGrants(crate::data::Bytes::from(foreign));
+        recipe.under = crate::protocol::SealedGrants(crate::data::FOValue::Unit);
         let Err(err) = Engine::boot(&BARE, &request) else {
-            panic!("foreign-host SealedGrants must refuse the attach");
+            panic!("a malformed seal must refuse the attach");
         };
         let Reason::Protocol(failure) = &err.reason else {
             panic!("a protocol refusal: {err}");
@@ -465,9 +464,7 @@ mod tests {
             },
             |_, _| panic!("a child runs no root recipe"),
         )];
-        let parent = crate::test_helper::core_shell()
-            .marshal(&crate::SpawnGrant::Inherit)
-            .expect("a parent marshals");
+        let parent = crate::test_helper::core_shell().marshal(&crate::SpawnGrant::Inherit);
         let mut attach = crate::carrier::testkit::attach(&PANICKY);
         attach.origin = Origin::Child(parent);
         let engine =
@@ -516,11 +513,10 @@ mod typed_boot_tests {
         let error = Engine::boot(&BARE, &request).err().expect("relative cwd");
         assert_eq!(
             error.reason,
-            Reason::Invalid(Box::new(InvalidFailure {
-                operation: "attach".into(),
-                path: vec![],
-                cause: InvalidCause::Path(expected),
-            }))
+            Reason::Invalid(Box::new(InvalidFailure::new(
+                "attach".into(),
+                InvalidCause::Path(expected),
+            )))
         );
     }
 }

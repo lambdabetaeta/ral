@@ -297,23 +297,17 @@ fn parse_lookup_reads_by_the_returned_set() {
         packed(common, "x", &rest)
     };
 
-    let full = host::parse_lookup(&reply(SET | TIMES)).unwrap();
-    assert_eq!(full.name, "x");
-    assert_eq!((full.seen.id.dev, full.seen.id.ino), (7, 42));
-    assert_eq!(
-        (full.seen.stat.kind, full.seen.stat.mode),
-        (Kind::File, 0o644)
-    );
-    let stat = full.seen.stat;
+    let (full, name) = host::parse_lookup(&reply(SET | TIMES)).unwrap();
+    assert_eq!(name, "x");
+    assert_eq!((full.id.dev, full.id.ino), (7, 42));
+    assert_eq!((full.stat.kind, full.stat.mode), (Kind::File, 0o644));
+    let stat = full.stat;
     assert!(stat.btime.is_some() && stat.mtime.is_some() && stat.atime.is_some());
 
-    let bare = host::parse_lookup(&reply(SET)).unwrap();
-    assert_eq!((bare.seen.id.dev, bare.seen.id.ino), (7, 42));
-    assert_eq!(
-        (bare.seen.stat.kind, bare.seen.stat.mode),
-        (Kind::File, 0o644)
-    );
-    let stat = bare.seen.stat;
+    let (bare, _) = host::parse_lookup(&reply(SET)).unwrap();
+    assert_eq!((bare.id.dev, bare.id.ino), (7, 42));
+    assert_eq!((bare.stat.kind, bare.stat.mode), (Kind::File, 0o644));
+    let stat = bare.stat;
     assert!(stat.btime.is_none() && stat.mtime.is_none() && stat.atime.is_none());
 
     let err = host::parse_lookup(&reply(SET & !libc::ATTR_CMN_FILEID))

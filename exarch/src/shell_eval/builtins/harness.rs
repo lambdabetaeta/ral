@@ -23,8 +23,8 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
-    DataStep, DecodeCause, DecodeFailure, Expected, InvalidFailure, ProtocolData, ProtocolFailure,
-    Reason, ShapeFailure, UnknownTag, ValueShape,
+    DataStep, DecodeCause, DecodeFailure, Expected, InvalidCause, InvalidFailure, ProtocolData,
+    ProtocolFailure, Reason,
 };
 use ral_core::shell::runtime::{Mooring, Settled, no_desk};
 use ral_core::ty::Site;
@@ -41,7 +41,7 @@ fn first_order(verb: &str, arg: &Value) -> Settled<FOValue> {
     Ok(FOValue::try_from(arg).map_err(|cause| {
         Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
             verb.into(),
-            cause.into(),
+            InvalidCause::NonData(cause),
         ))))
         .with_hint(
             "the argument crosses to the host as plain data; pass no closures, handles, or environments",
@@ -64,7 +64,7 @@ fn decode_hint(operation: &str, kind: ProtocolData, cause: &DecodeFailure) -> Op
         return None;
     }
     match (rest, cause.cause.as_ref()) {
-        ([], DecodeCause::UnknownTag(UnknownTag { tag, .. }))
+        ([], DecodeCause::UnknownTag { tag, .. })
             if matches!(tag.as_str(), "dangerous" | "minimal") =>
         {
             Some(INHERIT_HINT)
@@ -72,10 +72,10 @@ fn decode_hint(operation: &str, kind: ProtocolData, cause: &DecodeFailure) -> Op
         ([], DecodeCause::MissingPayload(tag)) if tag == "restrict" => Some(RESTRICT_HINT),
         (
             [DataStep::Payload(restrict)],
-            DecodeCause::Shape(ShapeFailure {
-                expected: Expected::Shape(ValueShape::Map),
+            DecodeCause::Shape {
+                expected: Expected::Record(_),
                 ..
-            }),
+            },
         ) if restrict == "restrict" => Some(RESTRICT_HINT),
         _ => None,
     }
@@ -143,7 +143,7 @@ fn agents(args: &[Value], mooring: &Mooring, shell: &Shell) -> Settled<Value> {
             if !mooring.has_desk() {
                 return Err(no_desk().into());
             }
-            let parent = shell.marshal(&grant.0)?;
+            let parent = shell.marshal(&grant.0);
             ask(
                 AGENTS,
                 Request::Agents(Agents::Start(Start { spec, parent })),

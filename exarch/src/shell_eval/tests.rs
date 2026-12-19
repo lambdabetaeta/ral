@@ -13,7 +13,7 @@ use crate::bus::{Drained, Emitter, Input, Next, Rest, channel};
 use crate::card::Change;
 use crate::card::Row;
 use crate::record::AgentId;
-use ral_core::authority::policy::Capabilities;
+use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
 use ral_core::carrier::IdentityTransport;
 use ral_core::data::datum::Datum as _;
 use ral_core::fact::Read;
@@ -24,6 +24,7 @@ use ral_core::shell::runtime::{
     CallSite, Done, DoneEvent, Notice, Observation, Observed, Pruned, ReapCause, ReapNotice,
     WorkerId,
 };
+use ral_core::test_helper::absolute;
 #[cfg(target_os = "linux")]
 use ral_core::test_helper::confinement::{Confining, denied};
 #[cfg(unix)]
@@ -97,7 +98,7 @@ fn run_shell_direct(
     }
 }
 
-/// One tool run under `Capabilities::default()` — exarch's least-restricted
+/// One tool run under `Grant::default()` — exarch's least-restricted
 /// default, so every source here runs without exercising the OS sandbox,
 /// which `core/tests/integration/api/session.rs` covers separately.
 fn run_once(engine: &IdentityTransport, cmd: &str) -> ToolResult {
@@ -108,14 +109,23 @@ fn run_once(engine: &IdentityTransport, cmd: &str) -> ToolResult {
 /// projection, and every external command it spawns is confined
 /// per-command under the OS sandbox.
 #[cfg(unix)]
-fn projecting_caps() -> Capabilities {
-    Capabilities {
-        fs: Some(ral_core::authority::policy::FsPolicy {
-            read_prefixes: vec![ral_core::path::FrozenPath::root()],
-            write_prefixes: vec![ral_core::path::FrozenPath::root()],
-            deny_paths: Vec::new(),
+fn projecting_caps() -> Grant {
+    Grant {
+        fs: Some(FsTable {
+            read: vec![absolute("/")],
+            write: vec![absolute("/")],
+            ..FsTable::default()
         }),
-        ..Capabilities::default()
+        ..Grant::default()
+    }
+}
+
+/// Everything readable but `denied`.
+fn reading_all_but(denied: impl Into<String>) -> FsTable {
+    FsTable {
+        read: vec![absolute("/")],
+        deny: vec![absolute(denied)],
+        ..FsTable::default()
     }
 }
 
@@ -181,10 +191,11 @@ fn tool_call_partial_effects_persist_on_error() {
     // undefined name from ral elaborates to a type error and surfaces as
     // `Static`, the wrong shape for "simply absent".
     let bound = |name: &str| {
-        ral_core::carrier::Transport::bindings(&engine)
+        ral_core::carrier::Transport::completion_names(&engine)
             .expect("an identity transport answers")
+            .bindings
             .iter()
-            .any(|row| row.name == name)
+            .any(|bound| bound == name)
     };
     assert!(
         bound("pre_x"),
@@ -1310,13 +1321,9 @@ fn explore_dir_refuses_a_denied_root() {
         .expect("canonical scratch dir");
     std::fs::write(tmp.join("secret.txt"), "").expect("write fixture");
     let root = shown(&tmp);
-    let stack = ral_core::test_helper::stack([ral_core::test_helper::layer(Capabilities {
-        fs: Some(ral_core::authority::policy::FsPolicy {
-            read_prefixes: vec![ral_core::path::FrozenPath::root()],
-            write_prefixes: Vec::new(),
-            deny_paths: vec![ral_core::path::FrozenPath::from_surface(&root)],
-        }),
-        ..Capabilities::default()
+    let stack = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
+        fs: Some(reading_all_but(&root)),
+        ..Grant::default()
     })]);
     let engine = crate::boot::test_transport_under(stack);
     let r = run_shell_direct(
@@ -1583,14 +1590,9 @@ fn an_absent_walk_root_is_not_found_unless_its_name_is_denied() {
         "an absent root is not-found, got: {err}"
     );
 
-    let denying = ral_core::authority::policy::FsPolicy {
-        read_prefixes: vec![ral_core::path::FrozenPath::root()],
-        write_prefixes: Vec::new(),
-        deny_paths: vec![ral_core::path::FrozenPath::from_surface(&missing)],
-    };
-    let stack = ral_core::test_helper::stack([ral_core::test_helper::layer(Capabilities {
-        fs: Some(denying),
-        ..Capabilities::default()
+    let stack = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
+        fs: Some(reading_all_but(&missing)),
+        ..Grant::default()
     })]);
     let engine = crate::boot::test_transport_under(stack);
     let r = run_shell_direct(&engine, &find, 30, &crate::record::Emitter::none());
@@ -1922,13 +1924,9 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
     let root = dir.path().canonicalize().expect("canonical fixture root");
     let path = shown(root.join("lib.ral"));
     std::fs::write(root.join("lib.ral"), "let answer = 42\n").expect("module fixture");
-    let stack = ral_core::test_helper::stack([ral_core::test_helper::layer(Capabilities {
-        fs: Some(ral_core::authority::policy::FsPolicy {
-            read_prefixes: vec![ral_core::path::FrozenPath::root()],
-            write_prefixes: Vec::new(),
-            deny_paths: vec![ral_core::path::FrozenPath::from_surface(&shown(&root))],
-        }),
-        ..Capabilities::default()
+    let stack = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
+        fs: Some(reading_all_but(shown(&root))),
+        ..Grant::default()
     })]);
     let engine = crate::boot::test_transport_under(stack);
     let (tx, rx) = channel();
@@ -1968,10 +1966,11 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
     assert_eq!(observations(&crate::bus::drain_records(&rx)), [event.what]);
     assert!(report::rejection(&rendered).contains("no command ran"));
     assert!(
-        !ral_core::carrier::Transport::bindings(&engine)
+        !ral_core::carrier::Transport::completion_names(&engine)
             .expect("an identity engine answers")
+            .bindings
             .iter()
-            .any(|binding| binding.name == "never_bound")
+            .any(|bound| bound == "never_bound")
     );
 }
 
@@ -2022,7 +2021,6 @@ fn user_json_renders_a_deep_reply_on_a_small_stack() {
 mod self_layer {
     use super::*;
     use ral_core::authority::policy::GrantStack;
-    use ral_core::data::FOValue;
     use ral_core::environ::EnvVars;
 
     struct Fixture {
@@ -2144,34 +2142,19 @@ mod self_layer {
             ral_core::path::CwdPath::new(f.cwd.clone()).expect("the fixture cwd is absolute"),
         )
         .with_scratch(Some(scratch.to_string_lossy()));
-        let place = |label: &str, path: &str| FOValue::Variant {
-            label: label.into(),
-            payload: Some(FOValue::String { value: path.into() }.into()),
-        };
-        let dir = |path: &str| FOValue::Variant {
-            label: "dir".into(),
-            payload: Some(place("absolute", path).into()),
-        };
+        let dir = |path: &str| Target::Dir(ral_core::test_helper::absolute(path));
         let exe_dir = std::path::Path::new(&f.exe).parent().expect("a directory");
         // `/bin` for the control's shell: only the self layer refuses exarch.
-        let record = FOValue::Map {
-            entries: vec![(
-                "exec".into(),
-                FOValue::Map {
-                    entries: vec![(
-                        "allow".into(),
-                        FOValue::List {
-                            items: vec![dir(&exe_dir.to_string_lossy()), dir("/bin")].into(),
-                        },
-                    )]
-                    .into(),
-                },
-            )]
-            .into(),
+        let restriction = Grant {
+            exec: Some(ExecTable {
+                allow: vec![dir(&exe_dir.to_string_lossy()), dir("/bin")],
+                ..ExecTable::default()
+            }),
+            ..Grant::default()
         };
         for grant in [
             ral_core::SpawnGrant::Base("reasonable".into()),
-            ral_core::SpawnGrant::Restrict(record),
+            ral_core::SpawnGrant::Restrict(restriction),
         ] {
             let layer = grant
                 .layer(crate::policy::base_layer, &ctx)

@@ -315,7 +315,8 @@ fn a_root_is_registered_before_its_modules_and_never_registered_twice() {
 
 #[test]
 fn compile_time_refusals_keep_their_site_and_trail_on_both_programs() {
-    use crate::authority::policy::{Capabilities, FsPolicy};
+    use crate::authority::grant::freeze::Place;
+    use crate::authority::grant::value::{FsTable, Grant};
     use crate::fact::Observed;
     use crate::path::FrozenPath;
     use crate::protocol::Report;
@@ -328,12 +329,12 @@ fn compile_time_refusals_keep_their_site_and_trail_on_both_programs() {
     let src = format!("\nuse '{}'", path.display());
     for program in [Program::Source(src.clone()), Program::Check(src)] {
         let mut shell = crate::test_helper::core_shell();
-        shell.push_session_capabilities(crate::test_helper::layer(Capabilities {
-            fs: Some(FsPolicy {
-                deny_paths: vec![FrozenPath::freeze(&path).unwrap()],
-                ..FsPolicy::default()
+        shell.push_session_capabilities(crate::test_helper::layer(Grant {
+            fs: Some(FsTable {
+                deny: vec![Place::from(&FrozenPath::freeze(&path).unwrap())],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         }));
         let report = shell.run(Run {
             trail: Some(crate::shell::runtime::CapturePolicy::Off),
@@ -362,8 +363,8 @@ fn compile_time_refusals_keep_their_site_and_trail_on_both_programs() {
             .into_report(&shell),
             report.into_report(&shell),
         ] {
-            let bytes = crate::data::json::to_vec(&projected).unwrap();
-            let decoded: Report = crate::data::json::from_slice(&bytes).unwrap();
+            let bytes = crate::data::json::to_datum_vec(projected.clone());
+            let decoded: Report = crate::data::json::from_datum_slice(&bytes).unwrap();
             assert_eq!(decoded, projected);
             match decoded {
                 Report::Static { trail, .. } | Report::Checked { trail } => {
@@ -989,7 +990,7 @@ fn rendered_fault(shell: &mut Shell, src: &str) -> String {
 /// A shell whose `_narrow` pushes an offline session ceiling and whose
 /// `_narrowed` reports whether any ceiling holds.
 fn narrowing_shell() -> Shell {
-    use crate::authority::policy::Capabilities;
+    use crate::authority::grant::value::Grant;
     use crate::builtin::{BuiltinBody, BuiltinEntry};
     let entries: Arc<[BuiltinEntry]> = vec![
         BuiltinEntry::new(
@@ -997,9 +998,9 @@ fn narrowing_shell() -> Shell {
             crate::typecheck::builtins::scheme::pure_bool,
             "",
             BuiltinBody::Captured(Arc::new(|_, _, s: &mut Shell| {
-                s.push_session_capabilities(crate::test_helper::layer(Capabilities {
+                s.push_session_capabilities(crate::test_helper::layer(Grant {
                     net: Some(crate::authority::policy::Net::Offline),
-                    ..Capabilities::default()
+                    ..Grant::default()
                 }));
                 Ok(Value::bool(true))
             })),
@@ -1388,21 +1389,25 @@ fn a_dispatch_trail_projects_and_round_trips_through_the_wire() {
 
 #[test]
 fn a_trailed_run_reports_the_deputy_prefixes_of_its_session_stack() {
-    use crate::authority::policy::{Capabilities, ExecGrant, ExecKey, FsPolicy};
+    use crate::authority::grant::freeze::Place;
+    use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
     use crate::fact::{Observed, Resource};
     use crate::path::FrozenPath;
 
     let tmp = tempfile::tempdir().unwrap();
     let dir = crate::test_helper::real(tmp.path());
-    let prefix = FrozenPath::freeze(dir.as_path()).unwrap();
+    let prefix = Place::from(&FrozenPath::freeze(dir.as_path()).unwrap());
     let mut shell = crate::test_helper::core_shell();
-    shell.push_session_capabilities(crate::test_helper::layer(Capabilities {
-        exec: Some(ExecGrant::of([ExecKey::Dir(prefix.clone())], [])),
-        fs: Some(FsPolicy {
-            write_prefixes: vec![prefix],
-            ..FsPolicy::default()
+    shell.push_session_capabilities(crate::test_helper::layer(Grant {
+        exec: Some(ExecTable {
+            allow: vec![Target::Dir(prefix.clone())],
+            ..ExecTable::default()
         }),
-        ..Capabilities::default()
+        fs: Some(FsTable {
+            write: vec![prefix],
+            ..FsTable::default()
+        }),
+        ..Grant::default()
     }));
     let RunReport::Ran { trail, .. } = shell.run(Run {
         trail: Some(crate::shell::runtime::CapturePolicy::Off),
@@ -2259,25 +2264,16 @@ fn a_stage_panic_stops_its_siblings_and_is_reraised() {
 
 #[test]
 fn missing_hook_dispatch_retains_its_namespace_as_a_state_fact() {
-    use crate::fact::{HookRef, Reason, StateFailure};
+    use crate::fact::{Reason, StateFailure};
     use crate::shell::runtime::HookName;
-    for (name, expected) in [
-        (
-            HookName::session("absent"),
-            HookRef::Session("absent".into()),
-        ),
-        (
-            HookName::plugin("editor", "change"),
-            HookRef::Plugin {
-                plugin: "editor".into(),
-                hook: "change".into(),
-            },
-        ),
+    for name in [
+        HookName::session("absent"),
+        HookName::plugin("editor", "change"),
     ] {
         let mut shell = crate::test_helper::core_shell();
         let report = shell.run(Run {
             program: crate::protocol::Program::Hook {
-                name,
+                name: name.clone(),
                 args: Vec::new(),
             },
             ..Run::captured("", test_origin())
@@ -2291,7 +2287,7 @@ fn missing_hook_dispatch_retains_its_namespace_as_a_state_fact() {
         };
         assert_eq!(
             error.reason,
-            Reason::State(Box::new(StateFailure::MissingHook(expected)))
+            Reason::State(Box::new(StateFailure::MissingHook(name)))
         );
     }
 }

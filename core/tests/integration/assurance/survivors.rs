@@ -2,8 +2,8 @@
 
 //! Direct filesystem operations and a survivor released only after its host exits.
 
-use ral_core::authority::policy::{Capabilities, FsPolicy};
-use ral_core::path::FrozenPath;
+use crate::common::place;
+use ral_core::authority::grant::value::{FsTable, Grant};
 use ral_core::protocol::Run;
 use ral_core::shell::boot::{BakedPrelude, HostSurface, boot_shell};
 use ral_core::source::SourceOrigin;
@@ -101,21 +101,15 @@ pub(crate) fn fixture() {
     }
 }
 
-fn writable(root: &Path, deny: &[&Path]) -> Capabilities {
-    let root = FrozenPath::freeze(root).unwrap();
-    Capabilities {
-        fs: Some(FsPolicy {
-            read_prefixes: vec![
-                root.clone(),
-                FrozenPath::freeze(&std::env::current_exe().unwrap()).unwrap(),
-            ],
-            write_prefixes: vec![root],
-            deny_paths: deny
-                .iter()
-                .map(|p| FrozenPath::freeze(p).unwrap())
-                .collect(),
+fn writable(root: &Path, deny: &[&Path]) -> Grant {
+    let root = place(root);
+    Grant {
+        fs: Some(FsTable {
+            read: vec![root.clone(), place(std::env::current_exe().unwrap())],
+            write: vec![root],
+            deny: deny.iter().map(place).collect(),
         }),
-        ..Capabilities::default()
+        ..Grant::default()
     }
 }
 
@@ -141,7 +135,8 @@ fn within(args: &[&str], command: &str) -> String {
 #[cfg(seccomp)]
 #[test]
 fn an_admitted_loader_runs_an_unadmitted_file() {
-    use ral_core::authority::policy::{ExecGrant, ExecKey};
+    use ral_core::authority::grant::value::{ExecTable, Target};
+    use ral_core::test_helper::absolute;
 
     #[cfg(target_arch = "x86_64")]
     const LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
@@ -155,14 +150,14 @@ fn an_admitted_loader_runs_an_unadmitted_file() {
     // Use the already-required shell: a copied echo may dispatch by executable name.
     // Dynamic: ld.so re-execs a static program by path, which the grant rightly denies.
     std::fs::copy("/bin/sh", &target).unwrap();
-    let caps = Capabilities {
-        exec: Some(ExecGrant::of(
-            [
-                ExecKey::Path(FrozenPath::from_surface(LOADER)),
-                ExecKey::Path(FrozenPath::from_surface("/bin/sh")),
+    let caps = Grant {
+        exec: Some(ExecTable {
+            allow: vec![
+                Target::File(absolute(LOADER)),
+                Target::File(absolute("/bin/sh")),
             ],
-            [],
-        )),
+            ..ExecTable::default()
+        }),
         ..writable(tree.path(), &[])
     };
     let grants = stack([layer(caps)]);

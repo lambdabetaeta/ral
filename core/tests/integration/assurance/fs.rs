@@ -5,11 +5,11 @@ use ral_core::test_helper::confinement::{denied, run};
 use ral_core::test_helper::stack;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use ral_core::authority::policy::{Capabilities, FsPolicy};
+use crate::common::place;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use ral_core::authority::grant::value::{FsTable, Grant};
 #[cfg(all(feature = "coreutils", any(target_os = "linux", target_os = "macos")))]
 use ral_core::fact::ExitCode as _;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use ral_core::path::FrozenPath;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use ral_core::test_helper::confinement::Confining;
 #[cfg(all(feature = "coreutils", any(target_os = "linux", target_os = "macos")))]
@@ -57,13 +57,13 @@ fn paired(proof: &Confining, body: impl Fn(&std::path::Path) -> String, read: bo
     // A write probe reads the tree: an unseen target is the Linux envelope's own memory.
     let readable = if read { work.as_path() } else { tree.path() };
     let launch = |path: &std::path::Path| {
-        let caps = Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![FrozenPath::freeze(readable).unwrap()],
-                write_prefixes: vec![FrozenPath::freeze(&work).unwrap()],
-                deny_paths: Vec::new(),
+        let caps = Grant {
+            fs: Some(FsTable {
+                read: vec![place(readable)],
+                write: vec![place(&work)],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         };
         run(stack([layer(caps)]), &body(path))
     };
@@ -88,12 +88,12 @@ fn external_read_outside_grant_denied() {
 fn a_system_reads_file_reads_alike_in_process_and_in_a_child() {
     let proof = ral_core::require_confinement!();
     let tree = tempfile::tempdir().unwrap();
-    let caps = Capabilities {
-        fs: Some(FsPolicy {
-            read_prefixes: vec![FrozenPath::freeze(tree.path()).unwrap()],
-            ..FsPolicy::default()
+    let caps = Grant {
+        fs: Some(FsTable {
+            read: vec![place(tree.path())],
+            ..FsTable::default()
         }),
-        ..Capabilities::default()
+        ..Grant::default()
     };
     let grants = stack([layer(caps)]);
     let marker = std::fs::read_to_string("/etc/hosts").unwrap();
@@ -171,16 +171,16 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
     std::fs::write(&secret, "SECRET-BYTES").unwrap();
     std::fs::write(directory.join("key"), "DIRECTORY-SECRET").unwrap();
     std::fs::write(work.join("ok"), "ALLOWED-BYTES").unwrap();
-    let grants = stack([layer(Capabilities {
-        fs: Some(FsPolicy {
-            read_prefixes: vec![FrozenPath::freeze(&work).unwrap()],
-            deny_paths: [&secret, &directory, &absent.join(".env")]
+    let grants = stack([layer(Grant {
+        fs: Some(FsTable {
+            read: vec![place(&work)],
+            deny: [&secret, &directory, &absent.join(".env")]
                 .into_iter()
-                .map(|p| FrozenPath::freeze(p).unwrap())
+                .map(place)
                 .collect(),
-            ..FsPolicy::default()
+            ..FsTable::default()
         }),
-        ..Capabilities::default()
+        ..Grant::default()
     })]);
     std::fs::copy(&secret, work.join("copy")).unwrap();
     std::fs::rename(&secret, work.join("x")).unwrap();
@@ -190,7 +190,10 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
         &ENGINES,
         &Attach::recipe(
             EngineSpec::new("bare", EnginePath::Host(work.clone())),
-            Recipe::new(EnginePath::Host(work)).with_grants(grants),
+            Recipe {
+                grants,
+                ..Recipe::new(EnginePath::Host(work))
+            },
         ),
     )
     .unwrap();
@@ -240,13 +243,13 @@ fn writes(proof: &Confining, wrap: impl Fn(&str) -> String, grant_body: bool) {
     std::fs::create_dir(&work).unwrap();
     let inside = work.join("inside");
     let outside = tree.path().join("outside");
-    let caps = Capabilities {
-        fs: Some(FsPolicy {
-            read_prefixes: vec![FrozenPath::freeze(tree.path()).unwrap()],
-            write_prefixes: vec![FrozenPath::freeze(&work).unwrap()],
-            deny_paths: Vec::new(),
+    let caps = Grant {
+        fs: Some(FsTable {
+            read: vec![place(tree.path())],
+            write: vec![place(&work)],
+            ..FsTable::default()
         }),
-        ..Capabilities::default()
+        ..Grant::default()
     };
     let launch = |path: &std::path::Path| {
         let source = wrap(&format!(

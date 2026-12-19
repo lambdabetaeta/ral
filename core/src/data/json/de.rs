@@ -5,7 +5,7 @@ use super::{JsonRef, RawFOValue, on_json_stack};
 use crate::data::FOValue;
 use crate::fact::{
     Count, CountRule, DataStep, DecodeCause, DecodeFailure, JsonNumberFault, JsonNumberTarget,
-    JsonShape, JsonStringFailure, UnknownField, UnknownTag,
+    JsonShape, JsonStringFailure,
 };
 use serde::de::{self, DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -113,16 +113,16 @@ impl de::Error for Error {
         Self::ready(DecodeCause::DuplicateField(field.into()))
     }
     fn unknown_field(field: &str, expected: &'static [&'static str]) -> Self {
-        Self::ready(DecodeCause::UnknownField(UnknownField {
+        Self::ready(DecodeCause::UnknownField {
             field: field.into(),
             offered: expected.iter().map(|s| (*s).into()).collect(),
-        }))
+        })
     }
     fn unknown_variant(variant: &str, expected: &'static [&'static str]) -> Self {
-        Self::ready(DecodeCause::UnknownTag(UnknownTag {
+        Self::ready(DecodeCause::UnknownTag {
             tag: variant.into(),
             offered: expected.iter().map(|s| (*s).into()).collect(),
-        }))
+        })
     }
 }
 
@@ -455,7 +455,7 @@ impl<'a> MapAccess<'a> for &mut Object<'_, 'a> {
         })
         .map(Some)
         .map_err(|e| {
-            if matches!(&e.cause, Cause::Ready(cause) if matches!(cause.as_ref(), DecodeCause::UnknownField(_))) {
+            if matches!(&e.cause, Cause::Ready(cause) if matches!(cause.as_ref(), DecodeCause::UnknownField { .. })) {
                 e
             } else {
                 e.at(DataStep::Field(member.name.to_string()))

@@ -1,11 +1,11 @@
 //! Modules are closed units linked while their importer is checked.
 
-use crate::common::top_level;
+use crate::common::{place, top_level};
 
-use ral_core::authority::policy::{Capabilities, FsPolicy};
+use ral_core::authority::grant::value::{FsTable, Grant};
 use ral_core::diagnostic::Rejection;
 use ral_core::fact::{Decision, Observed, Reason, Resource};
-use ral_core::path::{CwdPath, FrozenPath, shown};
+use ral_core::path::{CwdPath, shown};
 use ral_core::protocol::{Program, Run};
 use ral_core::shell::run::{RunReport, StaticDiagnostics};
 use ral_core::shell::runtime::{Break, CapturePolicy, Shell};
@@ -408,12 +408,12 @@ fn the_session_grant_judges_module_reads_before_lexical_grants_run() {
     std::fs::write(&module, "let answer = 42\n").unwrap();
     let source = format!("grant [fs: [read: []]] {{ {} }}", use_module(&module));
     let mut shell = fresh_shell();
-    let allowed = layer(Capabilities {
-        fs: Some(FsPolicy {
-            read_prefixes: vec![FrozenPath::freeze(&root).unwrap()],
-            ..FsPolicy::default()
+    let allowed = layer(Grant {
+        fs: Some(FsTable {
+            read: vec![place(&root)],
+            ..FsTable::default()
         }),
-        ..Capabilities::default()
+        ..Grant::default()
     });
     let value = shell.with_layer(allowed, |shell| top_level(shell, &source));
     assert_eq!(
@@ -421,9 +421,9 @@ fn the_session_grant_judges_module_reads_before_lexical_grants_run() {
         42
     );
 
-    let denied = layer(Capabilities {
-        fs: Some(FsPolicy::default()),
-        ..Capabilities::default()
+    let denied = layer(Grant {
+        fs: Some(FsTable::default()),
+        ..Grant::default()
     });
     let source = format!(
         "grant [fs: [read: [`absolute {}]]] {{ {} }}",
@@ -443,9 +443,9 @@ fn a_session_read_refusal_does_not_reveal_whether_the_module_exists() {
     let (_tmp, root) = scratch();
     let module = root.join("withheld.ral");
     let load = use_module(&module);
-    let denied = layer(Capabilities {
-        fs: Some(FsPolicy::default()),
-        ..Capabilities::default()
+    let denied = layer(Grant {
+        fs: Some(FsTable::default()),
+        ..Grant::default()
     });
     let mut shell = fresh_shell();
     let absent = shell.with_layer(denied.clone(), |shell| refused(shell, load.clone()));
@@ -465,13 +465,13 @@ fn check_time_read_refusals_survive_in_the_trail_at_the_responsible_use() {
     let outer = root.join("outer.ral");
     std::fs::write(&inner, "let answer = 42\n").unwrap();
     std::fs::write(&outer, "# nested load\n\nlet m = use 'inner.ral'\n").unwrap();
-    let denied = layer(Capabilities {
-        fs: Some(FsPolicy {
-            read_prefixes: vec![FrozenPath::freeze(&root).unwrap()],
-            deny_paths: vec![FrozenPath::freeze(&inner).unwrap()],
-            ..FsPolicy::default()
+    let denied = layer(Grant {
+        fs: Some(FsTable {
+            read: vec![place(&root)],
+            deny: vec![place(&inner)],
+            ..FsTable::default()
         }),
-        ..Capabilities::default()
+        ..Grant::default()
     });
     let mut shell = fresh_shell();
     for (module, script, line, col) in [

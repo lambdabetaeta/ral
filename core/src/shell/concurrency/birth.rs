@@ -42,11 +42,7 @@ where
         .session
         .workers
         .reserve(mooring.worker_cap)
-        .map_err(|err| {
-            Error::new(Reason::State(Box::new(StateFailure::WorkerCap(
-                err.0.into(),
-            ))))
-        })?;
+        .map_err(|failure| Error::new(Reason::State(Box::new(failure))))?;
 
     let Cradle { under, brood } = &shell.local.cradle;
     let node = under.child();

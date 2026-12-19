@@ -3,7 +3,7 @@
 
 use super::datum::Datum;
 use super::{FOValue, byte_encoding};
-use crate::fact::{DecodeCause, DecodeFailure, Expected, Found, ShapeFailure, ValueShape};
+use crate::fact::{DecodeCause, DecodeFailure, Expected, Found, ValueShape};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::ops::Deref;
@@ -107,10 +107,10 @@ impl Datum for Bytes {
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         v.as_bytes().map(Self::from).ok_or_else(|| {
-            DecodeFailure::new(DecodeCause::Shape(ShapeFailure {
+            DecodeFailure::new(DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::Bytes),
                 found: Found::of(v),
-            }))
+            })
         })
     }
 }

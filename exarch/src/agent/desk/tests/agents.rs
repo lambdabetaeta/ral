@@ -326,9 +326,7 @@ fn a_refused_role_never_registers_a_child() {
         with_fleet_desk(3, launch, |desk, _, _agent| {
             let err = desk
                 .ask(start(
-                    crate::boot::test_shell()
-                        .marshal(&ral_core::SpawnGrant::Inherit)
-                        .expect("a test parent marshals"),
+                    crate::boot::test_shell().marshal(&ral_core::SpawnGrant::Inherit),
                     Spec {
                         model: Selection::Role("other".into()),
                         ..spec("go", "helper")
@@ -480,21 +478,26 @@ fn fuel_bounds_depth_not_fanout() {
     });
 }
 
-/// The engine refuses a malformed grant carried in the marshalled parent.
+/// The spawn site refuses a malformed grant before the host is asked.
 #[test]
 fn child_construction_refuses_a_malformed_grant() {
     with_spawnable_desk(3, |desk, _fleet, _agent| {
-        let answer = parent_by(
+        let (enquired, report) = run_start(
             &desk,
             r"exarch-agents `start [prompt: #'go'#, name: 'helper', type: `amnemon, grant: `restrict [net: 'yes'], model: `inherit]",
-            |desk, parent| desk.ask(start_req(parent, "go", "helper")),
+            |_, _| (),
         );
-        let err = answer.expect_err("a `net axis that is not a Bool must refuse");
-        assert!(
-            err.describe().contains("net"),
-            "must name the axis it could not read, got: {}",
-            err.describe()
-        );
+        assert!(enquired.is_none(), "the host must not be asked");
+        let ral_core::protocol::Report::Ran(ran) = report else {
+            panic!("a refused request still runs to an ending: {report:?}")
+        };
+        for expected in ["field \"net\"", "\"offline\""] {
+            assert!(
+                ran.rendered.contains(expected),
+                "must name the axis and the valid tags, got: {}",
+                ran.rendered
+            );
+        }
         assert_eq!(summary(&desk.call.handle, &desk.call.fleet).live, 0);
     });
 }

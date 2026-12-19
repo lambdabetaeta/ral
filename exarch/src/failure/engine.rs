@@ -2,8 +2,9 @@
 
 use std::fmt;
 use std::num::NonZeroUsize;
+use std::time::Duration;
 
-use ral_core::fact::{ConnectionFailure, DurationFact, IoCause};
+use ral_core::fact::{ConnectionFailure, IoCause};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EngineFailure {
@@ -53,7 +54,7 @@ pub enum EngineFactoryFailure {
     CompletionWithoutResult,
     DialTimedOut {
         port: u32,
-        within: DurationFact,
+        within: Duration,
     },
     DialWaitDisconnected(u32),
     DialUnanswered(u32),
@@ -165,8 +166,8 @@ impl EngineFactoryFailure {
                 "the guest connection completed with neither a connection nor an error".into()
             }
             Self::DialTimedOut { port, within } => format!(
-                "no guest connection result arrived for port {port} within {}.{:09} seconds",
-                within.seconds, within.nanos
+                "no guest connection result arrived for port {port} within {}",
+                ral_core::text::precise_seconds(*within)
             ),
             Self::DialWaitDisconnected(port) => format!(
                 "the guest connection result channel disconnected while waiting for port {port}"

@@ -13,8 +13,8 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
-    DataStep, Expected, FailureCode as _, InvalidCause, InvalidFailure, ProtocolData,
-    ProtocolFailure, Reason, ShapeFailure, UnexpectedPayload, UnknownTag, ValueShape,
+    DataStep, DecodeCause, Expected, FailureCode as _, InvalidCause, InvalidFailure, Located,
+    ProtocolData, ProtocolFailure, Reason, ValueShape,
 };
 use ral_core::shell::runtime::{Break, CommandAt, Mooring, Settled};
 use ral_core::ty::Site;
@@ -66,22 +66,24 @@ pub fn builtin_ed_get(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> 
 
 // ─── State write ─────────────────────────────────────────────────────────────
 
-fn invalid(operation: &str, path: Vec<DataStep>, cause: InvalidCause) -> Error {
-    Error::new(Reason::Invalid(Box::new(InvalidFailure {
-        operation: operation.into(),
-        path,
-        cause,
-    })))
+fn invalid(operation: &str, path: Vec<DataStep>, cause: impl Into<InvalidCause>) -> Error {
+    Error::new(Reason::Invalid(Box::new(InvalidFailure::located(
+        operation.into(),
+        Located {
+            path,
+            cause: cause.into(),
+        },
+    ))))
 }
 
 fn shape(operation: &str, path: Vec<DataStep>, value: &Value, expected: Expected) -> Error {
     invalid(
         operation,
         path,
-        InvalidCause::Shape(ShapeFailure {
+        DecodeCause::Shape {
             expected,
             found: value.found(),
-        }),
+        },
     )
 }
 
@@ -94,7 +96,7 @@ fn set_op(arg: &Value) -> Settled<EditorOp> {
             return Err(invalid(
                 "_ed-set",
                 vec![],
-                InvalidCause::MissingField(key.into()),
+                DecodeCause::MissingField(key.into()),
             ));
         };
         match value.view() {
@@ -103,27 +105,27 @@ fn set_op(arg: &Value) -> Settled<EditorOp> {
                 _ => Err(invalid(
                     "_ed-set",
                     path,
-                    InvalidCause::UnexpectedPayload(UnexpectedPayload {
+                    DecodeCause::UnexpectedPayload {
                         tag: label.to_string(),
                         found: payload.found(),
-                    }),
+                    },
                 )),
             },
             View::Variant { label, payload } if &**label == "set" => match payload.view() {
                 View::Unit => Err(invalid(
                     "_ed-set",
                     path,
-                    InvalidCause::MissingPayload(label.to_string()),
+                    DecodeCause::MissingPayload(label.to_string()),
                 )),
                 _ => Ok(Some(payload)),
             },
             View::Variant { label, .. } => Err(invalid(
                 "_ed-set",
                 path,
-                InvalidCause::UnknownTag(UnknownTag {
+                DecodeCause::UnknownTag {
                     tag: label.to_string(),
                     offered: vec!["keep".into(), "set".into()],
-                }),
+                },
             )),
             _ => Err(shape(
                 "_ed-set",
@@ -442,7 +444,7 @@ pub fn builtin_ed_state(
     };
     let new_val = ral_core::shell::evaluator::apply(&args[1], vec![current], mooring, shell)?;
     let data = FOValue::try_from(&new_val).map_err(|e| {
-        invalid("_ed-state", vec![], e.into())
+        invalid("_ed-state", vec![], InvalidCause::NonData(e))
             .with_hint("the plugin's persistent state cell holds only data")
     })?;
     ask(shell, mooring, "_ed-state", EditorOp::StateSet(data))?;
@@ -708,9 +710,9 @@ mod tests {
             panic!("expected admission failure")
         };
         assert_eq!(failure.operation, "_ed-state");
-        assert_eq!(failure.path, Vec::<ral_core::fact::DataStep>::new());
+        assert_eq!(failure.located.path, Vec::<ral_core::fact::DataStep>::new());
         assert!(
-            matches!(&failure.cause, InvalidCause::Admission(ral_core::fact::AdmissionFailure { pointer, cause: ral_core::fact::AdmissionCause::Uses { found: ral_core::fact::Found::Text(preview), .. } }) if pointer.is_empty() && preview.preview == "stale" && !preview.truncated)
+            matches!(&failure.located.cause, InvalidCause::Admission(ral_core::fact::AdmissionFailure { pointer, cause: ral_core::fact::AdmissionCause::Decode(DecodeCause::Shape { found: ral_core::fact::Found::Text(preview), .. }) }) if pointer.is_empty() && preview.preview() == "stale" && !preview.truncated())
         );
         assert!(e.witness().is_some());
         assert_eq!(asked, 1, "the updater must not have run");
@@ -793,10 +795,10 @@ mod tests {
             error.reason,
             Reason::Invalid(Box::new(InvalidFailure::new(
                 "_ed-state".into(),
-                InvalidCause::NonData {
-                    leaf: ral_core::fact::OpaqueKind::Block,
+                InvalidCause::NonData(ral_core::data::NotData {
+                    leaf: ral_core::data::Opaque::Block,
                     nested: false,
-                },
+                }),
             )))
         );
         assert_eq!(
@@ -918,15 +920,15 @@ mod tests {
             panic!("expected shape failure")
         };
         assert_eq!(
-            failure.path,
+            failure.located.path,
             vec![
                 DataStep::Field("cursor".into()),
                 DataStep::Payload("set".into())
             ]
         );
         assert_eq!(
-            failure.cause,
-            InvalidCause::Shape(ShapeFailure {
+            failure.located.cause,
+            InvalidCause::Decode(DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::Int),
                 found: Value::string("3").found()
             })
@@ -939,15 +941,15 @@ mod tests {
             panic!("expected shape failure")
         };
         assert_eq!(
-            failure.path,
+            failure.located.path,
             vec![
                 DataStep::Index(2_usize.into()),
                 DataStep::Field("end".into())
             ]
         );
         assert_eq!(
-            failure.cause,
-            InvalidCause::Shape(ShapeFailure {
+            failure.located.cause,
+            InvalidCause::Decode(DecodeCause::Shape {
                 expected: Expected::Shape(ValueShape::Int),
                 found: ral_core::fact::Found::Bool(false)
             })

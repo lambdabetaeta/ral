@@ -2,7 +2,9 @@ use super::{
     SessionGuard, Tree, cmd, confined, projection, rules, spawn_after_confinement,
     with_scoped_state,
 };
-use crate::authority::policy::{Baseline, Capabilities, FsPolicy};
+use crate::authority::grant::freeze::Place;
+use crate::authority::grant::value::{FsTable, Grant};
+use crate::authority::policy::Baseline;
 use crate::authority::sandbox::{ExecProjection, FsProjection, SandboxProjection};
 use crate::fact::{DaclFailure, LaunchFailure, Reason, RedirectedTargetKind};
 use crate::path::FrozenPath;
@@ -92,20 +94,23 @@ fn read_write_and_excluded_arms_execute_under_a_carved_directory() {
     });
 }
 
-fn fs_layer(read: &[&Path], write: &[&Path]) -> crate::authority::policy::GrantLayer {
+fn fs_layer(
+    read: &[&Path],
+    write: &[&Path],
+) -> crate::authority::policy::Grant<crate::authority::policy::Resolved> {
     let freeze = |paths: &[&Path]| {
         paths
             .iter()
-            .map(|path| FrozenPath::freeze(path).unwrap())
+            .map(|path| Place::from(&FrozenPath::freeze(path).unwrap()))
             .collect()
     };
-    layer(Capabilities {
-        fs: Some(FsPolicy {
-            read_prefixes: freeze(read),
-            write_prefixes: freeze(write),
-            deny_paths: Vec::new(),
+    layer(Grant {
+        fs: Some(FsTable {
+            read: freeze(read),
+            write: freeze(write),
+            ..FsTable::default()
         }),
-        ..Capabilities::default()
+        ..Grant::default()
     })
 }
 

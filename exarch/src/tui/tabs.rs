@@ -67,7 +67,7 @@ impl Status {
 /// A tab's life: in the bar and live, frozen in the bar, then out of it.
 enum Life {
     Live(Scrollback),
-    /// Frozen since the instant: still drawn, but no further event belongs in it.
+    /// Resolved since the instant: still drawn, but no further event belongs in it.
     Lingering(Scrollback, Instant),
     /// Out of the bar: only its record remains, under [`Tab::log_dir`].
     Gone,
@@ -122,7 +122,7 @@ impl Tab {
         !matches!(self.life, Life::Gone)
     }
 
-    /// Frozen: still drawing its final frame, but no further event belongs in
+    /// Resolved: still drawing its final frame, but no further event belongs in
     /// it.
     fn lingering(&self) -> bool {
         matches!(self.life, Life::Lingering(..))

@@ -27,18 +27,21 @@ pub(crate) use handle::idle_handle;
 #[cfg(test)]
 pub(crate) use join::first_ready;
 
+use crate::error::Error;
 use crate::fact::InvalidCause;
-use crate::shell::runtime::{Settled, Value, invalid};
+use crate::shell::runtime::{Settled, Value};
 
 /// A worker's title or a detached process's description: non-empty and one
 /// line, since it is all a person reading a listing or a `ps` has to go on.
 pub(crate) fn legible_title(arg: &Value, verb: &str) -> Settled<String> {
     let title = arg.as_str(verb)?.trim();
     if title.is_empty() {
-        return Err(invalid(verb, InvalidCause::Empty).into());
+        return Err(Error::invalid(verb, InvalidCause::Empty).into());
     }
     if title.contains('\n') {
-        return Err(invalid(verb, InvalidCause::Multiline(title.lines().count().into())).into());
+        return Err(
+            Error::invalid(verb, InvalidCause::Multiline(title.lines().count().into())).into(),
+        );
     }
     Ok(title.to_string())
 }

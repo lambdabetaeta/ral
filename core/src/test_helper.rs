@@ -6,6 +6,8 @@ pub mod subprocess;
 #[cfg(all(test, unix))]
 pub(crate) mod terminal;
 
+use crate::authority::grant::freeze::{Anchor, Place};
+use crate::authority::grant::value::Grant;
 use crate::environ::EnvVars;
 use std::time::{Duration, Instant};
 
@@ -40,12 +42,24 @@ pub fn site() -> crate::source::CallSite {
     }
 }
 
-/// `context` in its one schema, its handlers aside: what two contexts are
-/// compared by, a map's order aside.
+/// `context` as data, its handlers aside: what two contexts are compared by.
 #[cfg(test)]
-pub(crate) fn context_json<H>(context: &crate::shell::runtime::Context<H>) -> serde_json::Value {
-    let raw = crate::shell::runtime::RawContext::from_value_with(context, |_| Ok(())).unwrap();
-    serde_json::to_value(raw).unwrap()
+pub(crate) fn context_json<H>(context: &crate::shell::runtime::Context<H>) -> crate::data::FOValue {
+    crate::data::datum::Datum::encode(context.with_handlers(()))
+}
+
+/// `record` with its field `key` replaced.
+#[cfg(test)]
+pub(crate) fn with_field(
+    mut record: crate::data::FOValue,
+    key: &str,
+    value: crate::data::FOValue,
+) -> crate::data::FOValue {
+    let crate::data::FOValue::Map { entries } = &mut record else {
+        panic!("a record")
+    };
+    entries.iter_mut().find(|(name, _)| name == key).unwrap().1 = value;
+    record
 }
 
 /// Core's Σ alone, no host dressing: what a checker with no live shell types
@@ -88,34 +102,45 @@ pub fn rc_source(overrides: &[(&str, &str)]) -> String {
     format!("return [\n{fields}\n]")
 }
 
-/// A layer resolved from `caps`, a bare name found on the host's `PATH`: the
+/// A layer resolved from `grant`, a bare name found on the host's `PATH`: the
 /// helper a test authors a layer through.  A path the grant names need not
 /// exist, for the walk ends its steps where the disk does.
 ///
 /// # Panics
 /// If a spelling cannot be resolved.
-pub fn layer(caps: crate::authority::policy::Capabilities) -> crate::authority::policy::GrantLayer {
-    decoded(caps).expect("a test grant resolves")
+pub fn layer(grant: Grant) -> crate::authority::policy::Grant<crate::authority::policy::Resolved> {
+    decoded(grant).expect("a test grant resolves")
 }
 
-/// `caps` resolved by the one grant front-end, as its grant value, anchored at
-/// [`process_cwd`] and finding a bare name on the host's `PATH`.
+/// `grant` frozen anchored at [`process_cwd`], finding a bare name on the
+/// host's `PATH`.
 ///
 /// # Errors
-/// What the decoder refuses of the grant value.
+/// What the freeze refuses of the grant.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "tests write the grant in place"
+)]
 pub fn decoded(
-    caps: crate::authority::policy::Capabilities,
-) -> Result<crate::authority::policy::GrantLayer, crate::error::Error> {
-    crate::shell::grant::decode_grant(
-        caps.value().as_ref(),
+    grant: Grant,
+) -> Result<crate::authority::policy::Grant<crate::authority::policy::Resolved>, crate::error::Error>
+{
+    grant.freeze(
         "test grant",
         &crate::authority::grant::freeze::FreezeCtx::at(EnvVars::new(), process_cwd()),
     )
 }
 
+/// The `absolute` place spelling `path`.
+pub fn absolute(path: impl Into<String>) -> Place {
+    Anchor::Absolute.place(path)
+}
+
 /// The stack of `layers` over the ambient root.
 pub fn stack(
-    layers: impl IntoIterator<Item = crate::authority::policy::GrantLayer>,
+    layers: impl IntoIterator<
+        Item = crate::authority::policy::Grant<crate::authority::policy::Resolved>,
+    >,
 ) -> crate::authority::policy::GrantStack {
     let mut stack = crate::authority::policy::GrantStack::root();
     layers.into_iter().for_each(|layer| stack.push(layer));
@@ -255,6 +280,22 @@ pub fn fresh_shell() -> crate::Shell {
     .expect("a test host resolves its baseline")
 }
 
+/// The record `value` is, with `key` replaced.
+///
+/// # Panics
+/// If `value` is not a record.
+pub fn replacing(
+    value: &crate::data::FOValue,
+    key: &str,
+    new: crate::data::FOValue,
+) -> crate::data::FOValue {
+    use crate::data::datum::Datum as _;
+    let mut fields = std::collections::BTreeMap::<String, crate::data::FOValue>::decode(value)
+        .expect("a record");
+    fields.insert(key.into(), new);
+    fields.encode()
+}
+
 /// Core's own surface as a runtime: what [`core_shell`] is a root over.
 ///
 /// # Panics
@@ -283,4 +324,55 @@ pub(crate) fn refusal(why: crate::process::Unstarted) -> crate::fact::LaunchFail
         },
         other => panic!("{other:?}, not a refusal"),
     }
+}
+
+/// One `Reason` of every family, with extreme counts and non-ASCII text.
+#[cfg(test)]
+pub(crate) fn reason_families() -> Vec<crate::fact::Reason> {
+    use crate::fact::*;
+    vec![
+        Reason::process("missing", Failure::NotFound),
+        Reason::process(
+            "denied",
+            Failure::not_runnable("denied", Unrunnable::PermissionDenied),
+        ),
+        Reason::TimedOut,
+        Reason::Cancelled,
+        Reason::raised("authored failure"),
+        Reason::Denied(Box::new(Denial::exec_run(
+            "git".into(),
+            Withholding::MissingAllowance(SingleOrNested::Nested),
+        ))),
+        Reason::Io(Box::new(IoFailure {
+            operation: IoOperation::Read,
+            subject: IoSubject::Path(crate::text::quote_native(std::ffi::OsStr::new("input"))),
+            cause: IoCause::new(IoLeaf::Torn),
+        })),
+        Reason::Invalid(Box::new(
+            InvalidFailure::new("test".into(), InvalidCause::Empty).index(u64::MAX.into()),
+        )),
+        Reason::Evaluation(Box::new(EvalFailure::MissingBinding("binding".into()))),
+        Reason::Evaluation(Box::new(EvalFailure::WithheldHandle(
+            "parent worker".into(),
+        ))),
+        Reason::State(Box::new(StateFailure::CaptureLimit(u64::MAX.into()))),
+        Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
+        Reason::Protocol(Box::new(ProtocolFailure::UnknownInstaller("recipe".into()))),
+        Reason::host(&TestCause::Plain("plain host failure".into())),
+        Reason::Invariant(Box::new(InvariantFailure::UnappliedFunction)),
+        Reason::host(&TestCause::Advised {
+            message: "host failure with unicode ß".into(),
+            advice: vec!["first host advice".into(), "second host advice".into()],
+        }),
+        Reason::Invalid(Box::new(
+            InvalidFailure::new(
+                "load-plugin".into(),
+                DecodeCause::Shape {
+                    expected: Expected::Shape(ValueShape::Map),
+                    found: Found::Int(7),
+                },
+            )
+            .field("zoxide"),
+        )),
+    ]
 }

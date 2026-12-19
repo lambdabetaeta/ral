@@ -26,7 +26,7 @@ use ral_core::path::complete::{PartialPath, TildeReading, spell_entry};
 use ral_core::protocol::probe::PathEntry;
 use ral_core::shell::runtime::{Candidate, CommandAt};
 use ral_core::source::Span as ByteSpan;
-use ral_core::syntax::lexer::{Lexeme, OpenLexemes, Token, lex_open};
+use ral_core::syntax::lexer::{Lexeme, Token, lex_open};
 use ral_core::syntax::quote_word;
 use ral_core::text::{byte_to_char, char_to_byte, rank};
 use std::borrow::Cow;
@@ -236,7 +236,7 @@ fn entries(engine: &dyn Transport, dir: &Path) -> Vec<PathEntry> {
 /// precedes it is nothing or a separator.  A path candidate replaces the whole
 /// atom, so it is one atom again — words that touch do not parse.
 pub(super) fn complete(line: &str, pos: usize, sources: &Sources<'_>) -> (usize, Vec<Candidate>) {
-    let Some(OpenLexemes { tokens, .. }) = lex_open(&line[..pos]) else {
+    let Some((tokens, _)) = lex_open(&line[..pos]) else {
         return (pos, vec![]);
     };
     let seen = &tokens[..tokens.len() - 1]; // Exclude EOF.
@@ -436,10 +436,7 @@ fn word_text(text: &str, tok: &Token, span: ByteSpan, unclosed: Option<ByteSpan>
 /// always the word being typed (bash's `COMP_CWORD`, zsh's `CURRENT`).
 pub(super) fn parse_at(text: &str, cursor: usize) -> Option<CommandAt> {
     let at = char_to_byte(text, cursor);
-    let OpenLexemes {
-        tokens,
-        unclosed_string,
-    } = lex_open(text)?;
+    let (tokens, unclosed_string) = lex_open(text)?;
     let start = tokens
         .iter()
         .rposition(|l| separates(&l.token) && l.span.end as usize <= at)
@@ -551,8 +548,10 @@ mod tests {
                 crate::testkit::TEST_TAG,
                 EnginePath::Host(cwd.into()),
             ),
-            ral_core::protocol::Recipe::new(EnginePath::Host(cwd.into()))
-                .with_env(EnvVars::from_pairs([("PATH", path)]).unwrap()),
+            ral_core::protocol::Recipe {
+                env: EnvVars::from_pairs([("PATH", path)]).unwrap(),
+                ..ral_core::protocol::Recipe::new(EnginePath::Host(cwd.into()))
+            },
         );
         let runtime = ral_core::HostSurface::default()
             .runtime(ral_core::io::terminal::TerminalState::default())

@@ -1,9 +1,9 @@
 use super::*;
-use crate::authority::policy::{Capabilities, FsPolicy};
+use crate::authority::grant::value::{FsTable, Grant};
 use crate::fact::Reason;
-use crate::path::{FrozenPath, utf8};
+use crate::path::utf8;
 use crate::shell::runtime::{Break, CapturePolicy};
-use crate::test_helper::{core_shell, layer, real};
+use crate::test_helper::{absolute, core_shell, layer, real};
 use std::path::{Path, PathBuf};
 
 const DISCARD: &str = if cfg!(windows) {
@@ -58,7 +58,10 @@ fn assert_shared(result: Settled<Value>, writes: &[Write], err: &str) {
     let Reason::Invalid(failure) = &error.reason else {
         panic!("{err}: {:?}", error.reason);
     };
-    assert_eq!(failure.cause, InvalidCause::SharedOutput(err.to_owned()));
+    assert_eq!(
+        failure.located.cause,
+        InvalidCause::SharedOutput(err.to_owned())
+    );
     assert!(
         matches!(writes, [write] if write.path == err && write.outcome == WriteOutcome::Failed),
         "{writes:?}"
@@ -143,14 +146,14 @@ fn a_refused_stderr_leaves_stdouts_file_untouched() {
     let (open, denied) = (root.join("open"), root.join("denied"));
     std::fs::write(&open, "keep\n").unwrap();
     std::fs::write(&denied, "secret\n").unwrap();
-    let frozen = |path: &Path| FrozenPath::from_surface(text(path));
-    let grant = layer(Capabilities {
-        fs: Some(FsPolicy {
-            read_prefixes: vec![frozen(&root)],
-            write_prefixes: vec![frozen(&root)],
-            deny_paths: vec![frozen(&denied)],
+    let place = |path: &Path| absolute(text(path));
+    let grant = layer(Grant {
+        fs: Some(FsTable {
+            read: vec![place(&root)],
+            write: vec![place(&root)],
+            deny: vec![place(&denied)],
         }),
-        ..Capabilities::default()
+        ..Grant::default()
     });
     let redirects = outputs(
         (WriteMode::Stream, text(&open)),

@@ -1,8 +1,9 @@
 //! OAuth credential and refresh failure facts.
 
 use super::provider::{ReqwestFailure, ServiceCause, ServiceFailure};
-use ral_core::fact::{Count, DurationFact, IoCause, JsonInputFailure};
+use ral_core::fact::{Count, IoCause, JsonInputFailure};
 use ral_core::{label, record, variant};
+use std::time::Duration;
 use strum::{IntoStaticStr, VariantArray};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +77,7 @@ label!(RefreshOutcome);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefreshFailure {
-    TimedOut(DurationFact),
+    TimedOut(Duration),
     Service(ServiceFailure),
     Response {
         status: u32,
@@ -91,7 +92,7 @@ pub enum RefreshFailure {
     },
 }
 variant!(RefreshFailure {
-    TimedOut(DurationFact): "timed-out",
+    TimedOut(Duration): "timed-out",
     Service(ServiceFailure): "service",
     Response { status: "status", cause: "cause" }: "response",
     MissingToken(RefreshTokenField): "missing-token",
@@ -246,7 +247,7 @@ impl RefreshFailure {
     pub(crate) fn describe(&self) -> String {
         match self {
             Self::TimedOut(value) => {
-                format!("timed out: {}.{:09} seconds", value.seconds, value.nanos)
+                format!("timed out: {}", ral_core::text::precise_seconds(*value))
             }
             Self::Service(value) => value.describe(),
             Self::Response { status, cause } => format!(

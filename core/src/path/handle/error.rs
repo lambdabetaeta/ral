@@ -130,38 +130,23 @@ pub(crate) fn unsynced(e: io::Error) -> Result<(RealPath, io::Error), io::Error>
 }
 
 /// A staged write's refusal where the sibling's create was refused: the
-/// directory's refusal, not the leaf's.  Shows as the words that say so.
-#[derive(Debug)]
-struct DirectoryRefused;
-
-impl fmt::Display for DirectoryRefused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("its directory is not writable")
-    }
-}
-
-impl std::error::Error for DirectoryRefused {}
-
+/// directory's refusal, not the leaf's.
 pub(super) fn directory_error() -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, DirectoryRefused)
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        crate::fact::PathIoLeaf::DirectoryNotWritable,
+    )
 }
 
-/// Whether `e` is a staged write's [`DirectoryRefused`]: read off its
+/// Whether `e` is a staged write's [`directory_error`]: read off its
 /// `PermissionDenied`, as [`is_loop`] reads `ELOOP`.  `false` for any other
 /// error, including the leaf's own refusal.
 #[cfg(all(test, unix))]
 pub(crate) fn directory_refused(e: &io::Error) -> bool {
+    use crate::fact::PathIoLeaf;
     e.get_ref()
-        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<DirectoryRefused>)
-}
-
-/// The error [`Located::stage`](super::object::Located::stage) returns where the
-/// sibling's create is refused, built as it builds it, for the tests that
-/// render it where no directory can be made unwritable (root writes every
-/// directory).
-#[cfg(test)]
-pub(crate) fn directory_refusal_for_test() -> io::Error {
-    directory_error()
+        .and_then(|inner| inner.downcast_ref::<PathIoLeaf>())
+        .is_some_and(|leaf| matches!(leaf, PathIoLeaf::DirectoryNotWritable))
 }
 
 /// The custom path payloads, including every wrapper's original source.
@@ -185,8 +170,6 @@ pub(crate) fn io_failure(error: &io::Error) -> Option<crate::fact::IoCause> {
         return Some(crate::io::failure(&unsynced.error).at(IoContext::Path(
             PathIoContext::Unsynced(crate::text::quote_native(unsynced.at.as_path().as_os_str())),
         )));
-    } else if inner.is::<DirectoryRefused>() {
-        PathIoLeaf::DirectoryNotWritable
     } else {
         let name = inner.downcast_ref::<super::names::NotAnEntryName>()?;
         PathIoLeaf::EntryName {

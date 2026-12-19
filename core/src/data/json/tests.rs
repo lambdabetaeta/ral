@@ -93,10 +93,10 @@ fn struct_destination_owns_duplicate_unknown_default_and_sequence_policy() {
     assert_eq!(unknown.path, [] as [DataStep; 0]);
     assert_eq!(
         *unknown.cause,
-        DecodeCause::UnknownField(UnknownField {
+        DecodeCause::UnknownField {
             field: "other".into(),
             offered: vec!["flag".into()],
-        })
+        }
     );
     assert_eq!(
         structural::<Strict>(br#"{"flag":true}"#).unwrap(),
@@ -188,7 +188,7 @@ fn enum_payload_and_tuple_cardinality_is_structured() {
     );
     assert_eq!(
         *structural::<Choice>(br#""Unknown""#).unwrap_err().cause,
-        DecodeCause::UnknownTag(UnknownTag {
+        DecodeCause::UnknownTag {
             tag: "Unknown".into(),
             offered: vec![
                 "Empty".into(),
@@ -196,7 +196,7 @@ fn enum_payload_and_tuple_cardinality_is_structured() {
                 "Pair".into(),
                 "Product".into()
             ],
-        })
+        }
     );
     for input in [b"[1]".as_slice(), b"[1,2,3]"] {
         let error = structural::<(u8, u8)>(input).unwrap_err();
@@ -434,14 +434,14 @@ fn datum_boundary_keeps_logical_paths_and_unit_normalization() {
         panic!("semantic failure")
     };
     assert_eq!(error.path, [DataStep::Field("enabled".into())]);
-    assert!(matches!(*error.cause, DecodeCause::Shape(_)));
+    assert!(matches!(*error.cause, DecodeCause::Shape { .. }));
     let count = Count::from_u64(u64::MAX);
     assert_eq!(
-        from_datum_slice::<Count>(&to_datum_vec(&count)).unwrap(),
+        from_datum_slice::<Count>(&to_datum_vec(count)).unwrap(),
         count
     );
     assert_eq!(
-        from_datum_slice::<Option<()>>(&to_datum_vec(&Some(()))).unwrap(),
+        from_datum_slice::<Option<()>>(&to_datum_vec(Some(()))).unwrap(),
         Some(())
     );
 }
@@ -538,7 +538,7 @@ fn deep_values_cross_the_wire() {
             let crossed = [
                 from_slice::<FOValue>(&to_vec(&value).unwrap()).unwrap(),
                 RawFOValue::from_value(&value).validate().unwrap(),
-                from_datum_slice::<FOValue>(&to_datum_vec(&value)).unwrap(),
+                from_datum_slice::<FOValue>(&to_datum_vec(value.clone())).unwrap(),
             ];
             for back in crossed {
                 assert!(back == value, "a deep value crosses intact");
@@ -556,14 +556,14 @@ fn a_malformed_wire_value_is_refused_where_it_is() {
         (
             r#"{"bogus":{"value":1}}"#.to_string(),
             vec![],
-            DecodeCause::UnknownTag(UnknownTag {
+            DecodeCause::UnknownTag {
                 tag: "bogus".into(),
                 offered: [
                     "unit", "bool", "int", "float", "string", "bytes", "list", "map", "variant",
                 ]
                 .map(String::from)
                 .to_vec(),
-            }),
+            },
         ),
         (
             r#"{"int":{}}"#.to_string(),
@@ -573,10 +573,10 @@ fn a_malformed_wire_value_is_refused_where_it_is() {
         (
             r#"{"int":{"value":1,"extra":2}}"#.to_string(),
             vec![payload("int")],
-            DecodeCause::UnknownField(UnknownField {
+            DecodeCause::UnknownField {
                 field: "extra".into(),
                 offered: vec!["value".into()],
-            }),
+            },
         ),
         (
             r#"{"int":{"value":1},"bool":{"value":true}}"#.to_string(),

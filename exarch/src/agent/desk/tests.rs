@@ -26,7 +26,7 @@ use crate::record::{Display, Record, Transient};
 use crate::schedule::{Asked, parse_duration};
 use ral_core::data::datum::tag;
 use ral_core::fact::ExitCode as _;
-use ral_core::fact::{DecodeCause, DecodeFailure, UnknownField, UnknownTag};
+use ral_core::fact::{DecodeCause, DecodeFailure};
 use ral_core::protocol::Marshalled;
 use regex::Regex;
 use std::collections::BTreeMap;
@@ -295,6 +295,17 @@ fn parent_by<R: Send + 'static>(
     source: &str,
     f: impl FnOnce(&ExarchDesk, Marshalled) -> R + Send + 'static,
 ) -> R {
+    let (out, report) = run_start(desk, source, f);
+    out.unwrap_or_else(|| panic!("the run never enquired: {report:?}"))
+}
+
+/// Runs `source` as a `start` enquiry: what `f` made of it, if the run reached
+/// the host, and the run's report.
+fn run_start<R: Send + 'static>(
+    desk: &Arc<ExarchDesk>,
+    source: &str,
+    f: impl FnOnce(&ExarchDesk, Marshalled) -> R + Send + 'static,
+) -> (Option<R>, ral_core::protocol::Report) {
     let parent = crate::boot::test_transport();
     let host = Arc::new(Capture {
         desk: desk.clone(),
@@ -308,11 +319,8 @@ fn parent_by<R: Send + 'static>(
         None,
     )
     .expect("an identity engine never severs");
-    host.out
-        .lock()
-        .unwrap()
-        .take()
-        .unwrap_or_else(|| panic!("the run never enquired: {report:?}"))
+    let out = host.out.lock().unwrap().take();
+    (out, report)
 }
 
 /// Nesting the tag under the family must not open a silent hole one level
@@ -333,10 +341,10 @@ fn unknown_tag_answers_the_extension_error_too() {
             assert_eq!(
                 err.reason,
                 request_failure(
-                    DecodeFailure::new(DecodeCause::UnknownTag(UnknownTag {
+                    DecodeFailure::new(DecodeCause::UnknownTag {
                         tag: "no-such-tag".into(),
                         offered: tags.iter().map(|s| (*s).into()).collect()
-                    }))
+                    })
                     .payload(class)
                 )
             );

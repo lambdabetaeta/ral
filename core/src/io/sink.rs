@@ -6,6 +6,9 @@
 
 use super::Streams;
 use super::edge::Edge;
+use crate::data::datum::{Datum, exact_keys, field, record_map};
+use crate::data::{Bytes, FOValue};
+use crate::fact::{Count, DecodeCause, DecodeFailure};
 use crate::process::{CancelCause, Cancellation, Scope, ScopeId};
 use crate::sync::LockExt as _;
 use std::io::{self, Write};
@@ -77,6 +80,31 @@ pub struct Retained {
     pub total: u64,
 }
 
+impl Datum for Retained {
+    fn encode(self) -> FOValue {
+        record_map(vec![
+            ("bytes".into(), FOValue::Bytes { value: self.bytes }),
+            ("total".into(), Count::from(self.total).encode()),
+        ])
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        exact_keys(v, &["bytes", "total"])?;
+        let bytes: Bytes = field(v, "bytes")?;
+        let total: Count = field(v, "total")?;
+        if bytes.len() as u64 > total.to_u64() {
+            return Err(DecodeFailure::new(DecodeCause::CaptureOverrun {
+                kept: bytes.len().into(),
+                total,
+            }));
+        }
+        Ok(Self {
+            bytes: bytes.into_vec(),
+            total: total.to_u64(),
+        })
+    }
+}
+
 impl Retained {
     /// The bytes written past the prefix.
     pub fn dropped(&self) -> u64 {
@@ -91,6 +119,10 @@ impl Retained {
 /// The byte streams captured under [`RunIo::Capture`](super::RunIo::Capture), carried onto
 /// the protocol [`Report`](crate::protocol::Report) with their totals.
 pub type Captured = Streams<Retained>;
+crate::record!(Captured {
+    stdout: "stdout",
+    stderr: "stderr",
+});
 
 /// Shared between writers and their eventual reader: writers run on pump and
 /// worker threads, the reader on the eval thread after they join.

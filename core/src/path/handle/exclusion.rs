@@ -10,9 +10,13 @@ use super::object::resolve::{Links, Mode, OnMissing, finish};
 #[cfg(unix)]
 use super::trace::ObjectId;
 use super::trace::Trace;
+use crate::data::FOValue;
+use crate::data::datum::Datum;
+use crate::fact::DecodeFailure;
 use crate::path::LexicalPath;
 #[cfg(unix)]
 use crate::path::RealPath;
+use crate::record;
 
 /// An exclusion's trace and its Unix handle, kept for the hold's lifetime.
 /// Crosses a wire as its trace and arrives unheld.
@@ -103,6 +107,16 @@ impl Hold {
     pub(crate) fn rehold(&mut self) {}
 }
 
+impl Datum for Hold {
+    fn encode(self) -> FOValue {
+        self.trace.encode()
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        Trace::decode(v).map(Self::unheld)
+    }
+}
+
 impl PartialEq for Hold {
     fn eq(&self, other: &Self) -> bool {
         self.trace == other.trace
@@ -130,6 +144,11 @@ pub struct Excluded {
     pub(super) named: Hold,
     pub(super) target: Option<Hold>,
 }
+
+record!(Excluded {
+    named: "named",
+    target: "target"
+});
 
 impl Excluded {
     pub(super) fn new(named: Hold, target: Option<Hold>) -> Self {

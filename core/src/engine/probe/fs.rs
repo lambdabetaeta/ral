@@ -64,8 +64,8 @@ pub(super) fn bytes(shell: &Shell, root: &str) -> u64 {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::policy::{Capabilities, FsPolicy};
-    use crate::path::FrozenPath;
+    use crate::authority::grant::freeze::Place;
+    use crate::authority::grant::value::{FsTable, Grant};
     use crate::test_helper::{core_shell, layer};
 
     fn names(shell: &Shell, dir: &str) -> Vec<String> {
@@ -87,15 +87,17 @@ mod tests {
         ] {
             std::fs::write(t.join(file), vec![b'x'; len]).unwrap();
         }
-        let spelled = |p: &std::path::Path| FrozenPath::from_surface(crate::path::utf8(p).unwrap());
+        let spelled = |p: &std::path::Path| -> Place {
+            crate::test_helper::absolute(crate::path::utf8(p).unwrap())
+        };
         let dir = crate::path::utf8(&t).unwrap();
-        let layer = layer(Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![spelled(&t)],
-                deny_paths: vec![spelled(&t.join("secret")), spelled(&t.join("sub/hidden"))],
-                ..FsPolicy::default()
+        let layer = layer(Grant {
+            fs: Some(FsTable {
+                read: vec![spelled(&t)],
+                deny: vec![spelled(&t.join("secret")), spelled(&t.join("sub/hidden"))],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         });
         let mut shell = core_shell();
         shell.with_layer(layer, |sh| {

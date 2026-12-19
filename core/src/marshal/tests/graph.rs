@@ -141,7 +141,7 @@ fn wire(parent: &Marshalled) -> Wire {
 fn round_trip(value: &Value) -> Value {
     let mut shell = test_helper::core_shell();
     hold(&mut shell, value.clone());
-    let parent = shell.marshal(&SpawnGrant::Inherit).expect("marshal graph");
+    let parent = shell.marshal(&SpawnGrant::Inherit);
     let (image, _) = read(&shell.session.runtime, &parent).expect("read graph");
     held(&image.env).clone()
 }
@@ -208,7 +208,7 @@ fn environments_are_interned_by_allocation_not_contents() {
         );
     }
 
-    let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
+    let parent = shell.marshal(&SpawnGrant::Inherit);
     let encoded = wire(&parent);
     assert_eq!(encoded.rows.len(), 3, "two captures and the session");
     let (image, _) = read(&shell.session.runtime, &parent).unwrap();
@@ -238,7 +238,7 @@ fn built_collections_share_a_row_by_allocation_not_contents() {
     ] {
         shell.set_var(name.into(), value, scheme.clone());
     }
-    let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
+    let parent = shell.marshal(&SpawnGrant::Inherit);
     let encoded = wire(&parent);
     assert_eq!(encoded.rows.len(), 5, "two lists, two maps and the session");
 
@@ -269,7 +269,7 @@ fn empty_containers_intern_to_one_row_per_kind() {
     shell.set_var("l2".into(), Value::list(Vec::new()), lists);
     shell.set_var("m1".into(), Value::EMPTY_MAP, maps.clone());
     shell.set_var("m2".into(), Value::map(Vec::new()), maps);
-    let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
+    let parent = shell.marshal(&SpawnGrant::Inherit);
     let encoded = wire(&parent);
     assert_eq!(
         encoded.rows.len(),
@@ -290,7 +290,7 @@ fn a_built_list_crosses_as_a_list_row() {
         &mut shell,
         Value::list(vec![Value::withheld("h"), Value::int(7)]),
     );
-    let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
+    let parent = shell.marshal(&SpawnGrant::Inherit);
     let encoded = wire(&parent);
     let [Row::List(items), Row::Env(holder), Row::Env(_)] = encoded.rows.as_slice() else {
         panic!("the list's row, its holder's and the session's");
@@ -341,7 +341,7 @@ fn forty_definitions_write_forty_rows_not_exponentially_many() {
             mono(Ty::thunk(CompTy::pure(Ty::unit()))),
         );
     }
-    let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
+    let parent = shell.marshal(&SpawnGrant::Inherit);
     assert_eq!(wire(&parent).rows.len(), 40);
     let (image, _) = read(&shell.session.runtime, &parent).unwrap();
     assert_eq!(image.env.len(), 40);
@@ -363,7 +363,7 @@ fn one_built_list_captured_by_three_closures_is_written_once() {
             Binders::close(|b| Ty::thunk(CompTy::pure(Ty::list(handle(b))))),
         );
     }
-    let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
+    let parent = shell.marshal(&SpawnGrant::Inherit);
     assert_eq!(
         wire(&parent).rows.len(),
         3,
@@ -392,7 +392,7 @@ fn an_empty_capture_names_no_row() {
         block,
         mono(Ty::thunk(CompTy::pure(Ty::unit()))),
     );
-    let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
+    let parent = shell.marshal(&SpawnGrant::Inherit);
     let encoded = wire(&parent);
     let [Row::Env(entries)] = encoded.rows.as_slice() else {
         panic!("only the session has a row");
@@ -411,7 +411,7 @@ fn the_session_row_carries_no_prelude_binding() {
     )
     .expect("boot with the prelude");
     shell.set_var("only_mine".into(), Value::int(1), mono(Ty::int()));
-    let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
+    let parent = shell.marshal(&SpawnGrant::Inherit);
     let encoded = wire(&parent);
     let [Row::Env(entries)] = encoded.rows.as_slice() else {
         panic!("only the session has a row");
@@ -437,7 +437,7 @@ fn marshalling_a_projected_closure_ships_no_sibling_fields() {
         .into_settled()
         .unwrap();
     assert_eq!(ran, Value::UNIT);
-    let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
+    let parent = shell.marshal(&SpawnGrant::Inherit);
     let encoded = wire(&parent);
     assert_eq!(encoded.rows.len(), 2, "f's capture and the session");
     let rows_json = serde_json::to_string(&encoded.rows).unwrap();
@@ -513,7 +513,7 @@ fn ten_thousand_tags_round_trip_flat_on_small_stacks() {
             }
             let mut shell = test_helper::core_shell();
             hold(&mut shell, value.clone());
-            let parent = shell.marshal(&SpawnGrant::Inherit).unwrap();
+            let parent = shell.marshal(&SpawnGrant::Inherit);
             let encoded = wire(&parent);
             let Row::Env(root) = &encoded.rows[encoded.env.unwrap() as usize] else {
                 panic!("the session root is an env row");

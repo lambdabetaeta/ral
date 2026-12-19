@@ -11,12 +11,12 @@ use super::super::resolve::{
 };
 use super::super::{Access, Dir, Leaf, Located, Streaming, Visibility, Writing, host};
 use super::{writable, writing};
-use crate::data::json::{JsonDecode, JsonEncode};
+use crate::data::FOValue;
+use crate::data::datum::Datum;
 use crate::environ::EnvVars;
-use crate::fact::JsonInputFailure;
-use crate::path::RawOsString;
 use crate::path::{CwdPath, LexicalPath, Resolver};
-use std::ffi::OsStr;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -57,23 +57,25 @@ pub(super) fn root_user() -> bool {
     rustix::process::geteuid().is_root()
 }
 
-/// `value` in its one wire schema, as JSON to tamper with.
-fn json<T: JsonEncode>(value: &T) -> serde_json::Value {
-    serde_json::from_slice(&crate::data::json::to_vec(value).expect("it encodes"))
-        .expect("one JSON value")
+/// `value` in its one wire schema, to tamper with.
+fn wire<T: Datum + Clone>(value: &T) -> FOValue {
+    value.clone().encode()
 }
 
 /// `raw` as the wire spells an OS string.
-fn os_json(raw: &str) -> serde_json::Value {
-    serde_json::to_value(RawOsString::from(OsStr::new(raw))).expect("it serialises")
+fn os_wire(raw: &str) -> FOValue {
+    OsString::from(raw).encode()
 }
 
-fn decode<T: JsonDecode>(value: &serde_json::Value) -> Result<T, JsonInputFailure> {
-    crate::data::json::from_slice(&serde_json::to_vec(value).expect("it serialises"))
+/// The record `wire` is, with `key` replaced.
+fn with(wire: &FOValue, key: &str, value: FOValue) -> FOValue {
+    let mut fields = BTreeMap::<String, FOValue>::decode(wire).expect("a record");
+    fields.insert(key.into(), value);
+    fields.encode()
 }
 
-fn decodes<T: JsonDecode>(value: &serde_json::Value) -> bool {
-    decode::<T>(value).is_ok()
+fn decodes<T: Datum>(wire: &FOValue) -> bool {
+    T::decode(wire).is_ok()
 }
 
 pub(super) fn name(raw: &str) -> EntryName {
@@ -452,10 +454,7 @@ fn a_trace_keeps_what_the_walk_passed() {
         passed(chain.trace()),
         [dir.join("link"), dir.join("middle"), dir.join("sub")]
     );
-    assert_eq!(
-        decode::<Trace>(&json(chain.trace())).unwrap(),
-        *chain.trace()
-    );
+    assert_eq!(Trace::decode(&wire(chain.trace())).unwrap(), *chain.trace());
 
     assert_eq!(located(Path::new("/..")).unwrap().trace().passed(), []);
 
@@ -635,21 +634,23 @@ fn a_trace_decodes_checked_and_recomputed() {
     std::fs::write(dir.join("d/f"), b"").unwrap();
     let walked = located(&dir.join("d/f")).unwrap();
     let trace = walked.trace();
-    let wire = json(trace);
-    assert_eq!(decode::<Trace>(&wire).unwrap(), *trace);
+    let wire = wire(trace);
+    assert_eq!(Trace::decode(&wire).unwrap(), *trace);
 
-    let mut lying = wire.clone();
-    lying["real"] = json(located(&dir.join("d")).unwrap().real());
+    let lying = with(
+        &wire,
+        "real",
+        self::wire(located(&dir.join("d")).unwrap().real()),
+    );
     assert!(!decodes::<Trace>(&lying), "a `real` the steps do not make");
 
     let [.., dstep, fstep] = trace.steps() else {
         panic!("a walk of d/f has steps");
     };
-    let root: RootName = decode(&wire["root"]).unwrap();
     let root_id = trace.root_id();
     let made = |steps: &[Step], tail: &[EntryName]| {
-        json(&Trace::new(
-            root.clone(),
+        self::wire(&Trace::new(
+            trace.root.clone(),
             root_id,
             trace.steps()[..trace.steps().len() - 2]
                 .iter()
@@ -677,8 +678,13 @@ fn a_trace_decodes_checked_and_recomputed() {
         &[name("more")]
     )));
 
-    let mut unnamed = wire;
-    unnamed["steps"][0]["name"] = os_json("a/b");
+    let fields = BTreeMap::<String, FOValue>::decode(&wire).unwrap();
+    let steps = Vec::<FOValue>::decode(&fields["steps"]).unwrap();
+    let unnamed = with(
+        &wire,
+        "steps",
+        vec![with(&steps[0], "name", os_wire("a/b"))].encode(),
+    );
     assert!(!decodes::<Trace>(&unnamed), "a step named by a path");
 }
 
@@ -689,12 +695,12 @@ fn an_entry_name_is_one_normal_component() {
             EntryName::parse(OsStr::new(refused)).is_err(),
             "{refused:?} is no entry name"
         );
-        assert!(!decodes::<EntryName>(&os_json(refused)));
+        assert!(!decodes::<EntryName>(&os_wire(refused)));
     }
     for named in ["a", ".hidden", "..a", "a b", "a\\b", "a:b"] {
         let parsed = EntryName::parse(OsStr::new(named)).unwrap();
         assert_eq!(parsed.as_os_str(), named);
-        assert_eq!(decode::<EntryName>(&json(&parsed)).unwrap(), parsed);
+        assert_eq!(EntryName::decode(&wire(&parsed)).unwrap(), parsed);
     }
     let refusal = EntryName::parse(OsStr::new("a/b")).unwrap_err().to_string();
     assert!(refusal.contains("separator"), "{refusal}");
@@ -702,22 +708,19 @@ fn an_entry_name_is_one_normal_component() {
 
 #[test]
 fn a_root_name_is_a_root_and_nothing_more() {
-    let root_of = |raw: &str| decode::<RootName>(&os_json(raw));
+    let root_of = |raw: &str| RootName::decode(&os_wire(raw));
     assert!(root_of("/").is_ok());
     for refused in ["", "x", "/a", "a/b", "."] {
         assert!(root_of(refused).is_err(), "{refused:?} is no root");
     }
-    assert_eq!(json(&root_of("/").unwrap()), os_json("/"));
+    assert_eq!(wire(&root_of("/").unwrap()), os_wire("/"));
 }
 
 /// A position is absolute, spelled as the walk spells one, and without `.`
 /// or `..`; a non-Unicode one crosses the wire whole.
 #[test]
 fn a_real_path_decodes_checked_and_whole() {
-    let position = |raw: &[u8]| {
-        let raw = RawOsString::from(OsStr::from_bytes(raw));
-        decode::<RealPath>(&serde_json::to_value(raw).expect("it serialises"))
-    };
+    let position = |raw: &[u8]| RealPath::decode(&OsStr::from_bytes(raw).to_os_string().encode());
     assert!(position(b"/").is_ok());
     assert!(position(b"/a/b").is_ok());
     for refused in ["", "a", "a/b", "/a/../b", "/a/./b", "//a", "/a/", "/.."] {
@@ -727,7 +730,7 @@ fn a_real_path_decodes_checked_and_whole() {
         );
     }
     let raw = position(b"/opt/\xFFtool").unwrap();
-    let back = decode::<RealPath>(&json(&raw)).unwrap();
+    let back = RealPath::decode(&wire(&raw)).unwrap();
     assert_eq!(back, raw);
     assert_eq!(back.as_path().as_os_str().as_bytes(), b"/opt/\xFFtool");
     assert_ne!(back, position("/opt/\u{FFFD}tool".as_bytes()).unwrap());
@@ -1651,8 +1654,8 @@ fn scoped_cleanup_empties_the_held_tree_not_a_rewalked_name() {
 
 #[test]
 fn a_substituted_scoped_directory_needs_its_own_cleanup_judgment() {
-    use crate::authority::policy::{Capabilities, FsPolicy};
-    use crate::path::FrozenPath;
+    use crate::authority::grant::value::{FsTable, Grant};
+    use crate::test_helper::absolute;
 
     let tmp = scoped_tempdir();
     let dir = root(&tmp);
@@ -1662,13 +1665,13 @@ fn a_substituted_scoped_directory_needs_its_own_cleanup_judgment() {
     std::fs::create_dir(&victim).unwrap();
     std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(victim.join("kept"), b"excluded tree").unwrap();
-    let layer = crate::test_helper::layer(Capabilities {
-        fs: Some(FsPolicy {
-            read_prefixes: vec![FrozenPath::root()],
-            write_prefixes: vec![FrozenPath::root()],
-            deny_paths: vec![FrozenPath::from_surface(victim.to_str().unwrap())],
+    let layer = crate::test_helper::layer(Grant {
+        fs: Some(FsTable {
+            read: vec![absolute("/")],
+            write: vec![absolute("/")],
+            deny: vec![absolute(victim.to_str().unwrap())],
         }),
-        ..Capabilities::default()
+        ..Grant::default()
     });
     let mut shell = crate::test_helper::core_shell();
     shell.with_layer(layer, |shell| {

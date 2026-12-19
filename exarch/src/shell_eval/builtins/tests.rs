@@ -554,7 +554,7 @@ fn edit_hash_attaches_missing_hash_and_line_hints() {
         assert_eq!(
             error.reason,
             Reason::Invalid(Box::new(
-                InvalidFailure::new("edit-hash".into(), InvalidCause::MissingField(field.into()))
+                InvalidFailure::new("edit-hash".into(), DecodeCause::MissingField(field.into()))
                     .index(0usize.into())
             ))
         );

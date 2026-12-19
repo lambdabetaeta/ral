@@ -453,8 +453,8 @@ mod tests {
     fn witness_line_is_resolved_only_for_source_aware_reports_before_context() {
         use crate::data::datum::Datum as _;
         use crate::fact::{
-            AdmissionCause, AdmissionFailure, Expected, Found, InvalidCause, InvalidFailure,
-            ValueShape,
+            AdmissionCause, AdmissionFailure, DecodeCause, Expected, Found, InvalidCause,
+            InvalidFailure, ValueShape,
         };
         let mut shell = crate::test_helper::core_shell();
         let file = shell.session.sources.register(Source::from_text(
@@ -465,10 +465,10 @@ mod tests {
             "ask".into(),
             InvalidCause::Admission(AdmissionFailure {
                 pointer: String::new(),
-                cause: AdmissionCause::Uses {
+                cause: AdmissionCause::Decode(DecodeCause::Shape {
                     found: Found::Map,
                     expected: Expected::Shape(ValueShape::Variant),
-                },
+                }),
             }),
         )));
         let intrinsic = reason.describe().into_owned();

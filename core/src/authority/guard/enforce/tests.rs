@@ -3,15 +3,20 @@
 //! both directions.
 
 use super::FsOp;
-use crate::authority::policy::{Baseline, Capabilities, FsPolicy, GrantStack};
-use crate::path::FrozenPath;
-use crate::test_helper::{Tree, layer, located, trace};
+use crate::authority::grant::freeze::Place;
+use crate::authority::grant::value::{FsTable, Grant};
+use crate::authority::policy::{Baseline, GrantStack};
+use crate::test_helper::{Tree, absolute, layer, located, trace};
 
-fn stack(fs: FsPolicy) -> GrantStack {
-    crate::test_helper::stack([layer(Capabilities {
+fn stack(fs: FsTable) -> GrantStack {
+    crate::test_helper::stack([layer(Grant {
         fs: Some(fs),
-        ..Capabilities::default()
+        ..Grant::default()
     })])
+}
+
+fn spelled(path: &std::path::Path) -> Place {
+    absolute(crate::path::utf8(path).unwrap())
 }
 
 fn admits_read(grants: &GrantStack, path: &std::path::Path) -> bool {
@@ -27,9 +32,9 @@ fn a_symlink_spelled_read_prefix_admits_its_target() {
     let link = tmp.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
 
-    let grants = stack(FsPolicy {
-        read_prefixes: vec![FrozenPath::from_surface(crate::path::utf8(&link).unwrap())],
-        ..FsPolicy::default()
+    let grants = stack(FsTable {
+        read: vec![spelled(&link)],
+        ..FsTable::default()
     });
     assert!(
         admits_read(&grants, &real.join("SKILL.md")),
@@ -101,10 +106,10 @@ fn a_symlink_spelled_deny_covers_its_target() {
     let link = tmp.path().join("link-secret");
     std::os::unix::fs::symlink(&secret, &link).unwrap();
 
-    let grants = stack(FsPolicy {
-        read_prefixes: vec![FrozenPath::from_surface(crate::path::utf8(&real).unwrap())],
-        deny_paths: vec![FrozenPath::from_surface(crate::path::utf8(&link).unwrap())],
-        ..FsPolicy::default()
+    let grants = stack(FsTable {
+        read: vec![spelled(&real)],
+        deny: vec![spelled(&link)],
+        ..FsTable::default()
     });
     assert!(
         !admits_read(&grants, &secret.join("SKILL.md")),
@@ -126,12 +131,10 @@ fn a_deny_holding_the_stored_name_refuses_plainly() {
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let under = |denies: &[&str]| {
-        stack(FsPolicy {
-            read_prefixes: vec![FrozenPath::from_surface(crate::path::utf8(&root).unwrap())],
-            deny_paths: (denies.iter())
-                .map(|d| FrozenPath::from_surface(crate::path::utf8(&root.join(d)).unwrap()))
-                .collect(),
-            ..FsPolicy::default()
+        stack(FsTable {
+            read: vec![spelled(&root)],
+            deny: (denies.iter()).map(|d| spelled(&root.join(d))).collect(),
+            ..FsTable::default()
         })
     };
     let matched_by = |grants: &GrantStack| {
@@ -156,12 +159,10 @@ fn a_deny_holding_a_hard_link_cites_the_object_under_another_name() {
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     std::fs::write(root.join("secret"), "s").unwrap();
     std::fs::hard_link(root.join("secret"), root.join("alias")).unwrap();
-    let grants = stack(FsPolicy {
-        read_prefixes: vec![FrozenPath::from_surface(crate::path::utf8(&root).unwrap())],
-        deny_paths: vec![FrozenPath::from_surface(
-            crate::path::utf8(&root.join("secret")).unwrap(),
-        )],
-        ..FsPolicy::default()
+    let grants = stack(FsTable {
+        read: vec![spelled(&root)],
+        deny: vec![spelled(&root.join("secret"))],
+        ..FsTable::default()
     });
     let refused = grants
         .refusal_fs(&Baseline::default(), FsOp::Read, &trace(root.join("alias")))
@@ -180,22 +181,26 @@ fn a_deny_holding_a_hard_link_cites_the_object_under_another_name() {
 
 mod words {
     use super::*;
+    use crate::authority::grant::value::{ExecTable, Target};
     use crate::authority::guard::enforce::check_exec;
-    use crate::authority::policy::{ExecGrant, ExecKey, Program};
+    use crate::authority::policy::Program;
     use crate::error::Error;
     use crate::fact::Resource;
 
-    fn grants(layers: impl IntoIterator<Item = Capabilities>) -> GrantStack {
+    fn grants(layers: impl IntoIterator<Item = Grant>) -> GrantStack {
         crate::test_helper::stack(layers.into_iter().map(layer))
     }
 
     fn exec(
-        allow: impl IntoIterator<Item = ExecKey>,
-        deny: impl IntoIterator<Item = ExecKey>,
-    ) -> Capabilities {
-        Capabilities {
-            exec: Some(ExecGrant::of(allow, deny)),
-            ..Capabilities::default()
+        allow: impl IntoIterator<Item = Target>,
+        deny: impl IntoIterator<Item = Target>,
+    ) -> Grant {
+        Grant {
+            exec: Some(ExecTable {
+                allow: allow.into_iter().collect(),
+                deny: deny.into_iter().collect(),
+            }),
+            ..Grant::default()
         }
     }
 
@@ -206,8 +211,8 @@ mod words {
         }
     }
 
-    fn dir(path: &str) -> ExecKey {
-        ExecKey::Dir(FrozenPath::from_surface(path))
+    fn dir(path: &str) -> Target {
+        Target::Dir(absolute(path))
     }
 
     fn refusal(grants: &GrantStack, real: &str) -> Error {
@@ -246,24 +251,24 @@ mod words {
         let tmp = tempfile::tempdir().unwrap();
         let tree = Tree::lay(tmp.path(), &["/x/sh"]);
         let (x, sh) = (tree.at("/x"), tree.at("/x/sh"));
-        let reads = FsPolicy {
-            read_prefixes: vec![FrozenPath::from_surface(&x)],
-            ..FsPolicy::default()
+        let reads = FsTable {
+            read: vec![absolute(&x)],
+            ..FsTable::default()
         };
-        let by_exec = Capabilities {
-            exec: Some(ExecGrant::of(
-                [dir(&x)],
-                [ExecKey::Path(FrozenPath::from_surface(&sh))],
-            )),
+        let by_exec = Grant {
+            exec: Some(ExecTable {
+                allow: vec![dir(&x)],
+                deny: vec![Target::File(absolute(&sh))],
+            }),
             fs: Some(reads.clone()),
-            ..Capabilities::default()
+            ..Grant::default()
         };
-        let by_fs = Capabilities {
-            fs: Some(FsPolicy {
-                deny_paths: vec![FrozenPath::from_surface(&sh)],
+        let by_fs = Grant {
+            fs: Some(FsTable {
+                deny: vec![absolute(&sh)],
                 ..reads
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         };
         for caps in [by_exec, by_fs] {
             let grants = grants([caps]);
@@ -362,9 +367,9 @@ mod words {
         let tree = Tree::lay(tmp.path(), &["/x/t"]);
         let (x, t) = (tree.at("/x"), tree.at("/x/t"));
         let runs = exec([dir(&x)], []);
-        let reads = Capabilities {
-            fs: Some(FsPolicy::default()),
-            ..Capabilities::default()
+        let reads = Grant {
+            fs: Some(FsTable::default()),
+            ..Grant::default()
         };
         let e = refusal(&grants([reads, runs.clone()]), &t);
         assert!(
@@ -383,15 +388,13 @@ mod words {
         crate::authority::sandbox::pin();
         let baseline = Baseline::of_host().unwrap();
         let own = std::env::current_exe().unwrap();
-        let excluding = Capabilities {
-            fs: Some(FsPolicy {
-                read_prefixes: vec![FrozenPath::from_surface("/")],
-                deny_paths: vec![FrozenPath::from_surface(
-                    crate::path::utf8(own.parent().unwrap()).unwrap(),
-                )],
-                ..FsPolicy::default()
+        let excluding = Grant {
+            fs: Some(FsTable {
+                read: vec![absolute("/")],
+                deny: vec![spelled(own.parent().unwrap())],
+                ..FsTable::default()
             }),
-            ..Capabilities::default()
+            ..Grant::default()
         };
         let grants = grants([excluding]);
         let Err(denial) = check_exec(&grants, &baseline, "ls", Program::Tool("ls")) else {
@@ -428,12 +431,10 @@ fn a_case_variant_spelling_meets_the_deny() {
         );
         return;
     }
-    let grants = stack(FsPolicy {
-        read_prefixes: vec![FrozenPath::from_surface(crate::path::utf8(&root).unwrap())],
-        deny_paths: vec![FrozenPath::from_surface(
-            crate::path::utf8(&secret).unwrap(),
-        )],
-        ..FsPolicy::default()
+    let grants = stack(FsTable {
+        read: vec![spelled(&root)],
+        deny: vec![spelled(&secret)],
+        ..FsTable::default()
     });
     let access = trace(root.join("SECRET/key"));
     assert_eq!(access.real().as_path(), secret.join("key"));
@@ -463,7 +464,7 @@ mod fs_facts {
 
     #[test]
     fn a_missing_allowance_records_op_and_path_only() {
-        let grants = stack(FsPolicy::default());
+        let grants = stack(FsTable::default());
         for op in [FsOp::Read, FsOp::Write] {
             let at = std::path::Path::new("/nowhere/x");
             let denial = denial_at(&grants, &Baseline::default(), op, at);
@@ -490,11 +491,10 @@ mod fs_facts {
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let secret = root.join("secret");
         std::fs::write(&secret, "s").unwrap();
-        let spell = |p: &std::path::Path| FrozenPath::from_surface(crate::path::utf8(p).unwrap());
-        let grants = stack(FsPolicy {
-            read_prefixes: vec![spell(&root)],
-            write_prefixes: vec![spell(&root)],
-            deny_paths: vec![spell(&secret)],
+        let grants = stack(FsTable {
+            read: vec![spelled(&root)],
+            write: vec![spelled(&root)],
+            deny: vec![spelled(&secret)],
         });
         let denial = denial_at(&grants, &Baseline::default(), FsOp::Read, &secret);
         let fields = &denial.audit_check().unwrap().fields;
@@ -534,10 +534,10 @@ fn a_flag_is_permitted_by_silence_or_by_its_listing() {
     use crate::authority::policy::{EditorVerb, Flag, ShellVerb};
     use std::collections::BTreeSet;
     let silent = GrantStack::root();
-    let chdir_only = crate::test_helper::stack([layer(Capabilities {
+    let chdir_only = crate::test_helper::stack([layer(Grant {
         editor: Some(BTreeSet::new()),
         shell: Some(BTreeSet::from([ShellVerb::Chdir])),
-        ..Capabilities::default()
+        ..Grant::default()
     })]);
     for (grants, flag, permitted) in [
         (&silent, Flag::Shell(ShellVerb::Detach), true),
@@ -558,18 +558,18 @@ fn a_flag_is_permitted_by_silence_or_by_its_listing() {
 fn guard_refusals_are_portable_and_flags_have_no_audit_observation() {
     use crate::authority::guard::{check_flag, fs_denial};
     use crate::authority::policy::{
-        EditorVerb, Flag, FsLayer, GrantLayer, Refused, ShellVerb, Withheld,
+        EditorVerb, Flag, FsLayer, Refused, Resolved, ShellVerb, Withheld,
     };
     use crate::data::datum::Datum;
     use crate::fact::{Denial, SingleOrNested, Withholding};
     use crate::path::LexicalPath;
     use std::collections::BTreeSet;
 
-    let restricted = GrantLayer {
+    let restricted = Grant::<Resolved> {
         fs: Some(FsLayer::default()),
         editor: Some(BTreeSet::default()),
         shell: Some(BTreeSet::default()),
-        ..GrantLayer::default()
+        ..Grant::<Resolved>::default()
     };
     let mut stack = GrantStack::root();
     stack.push(restricted.clone());

@@ -10,12 +10,12 @@
 
 use crate::error::Error;
 use crate::fact::{
-    CodecFailure, CountRule, CsvPosition, CsvReadFailure, Expected, InvalidCause, InvalidFailure,
-    IoOperation, IoSubject, JsonPointerCause, JsonValueFailure, Reason, ShapeFailure,
+    CodecFailure, CountRule, CsvPosition, CsvReadFailure, DecodeCause, Expected, InvalidCause,
+    InvalidFailure, IoOperation, IoSubject, JsonPointerCause, JsonValueFailure, Reason,
     StandardStream, Utf8Failure, Utf8Subject, ValueShape,
 };
 use crate::shell::runtime::{
-    Mooring, Settled, Shell, Value, View, decode_utf8_strict, invalid, pointer_token,
+    Mooring, Settled, Shell, Value, View, decode_utf8_strict, pointer_token,
 };
 
 use crate::data::FOValue;
@@ -56,7 +56,7 @@ fn no_arguments(args: &[Value], name: &str) -> Settled<()> {
     if args.is_empty() {
         return Ok(());
     }
-    Err(invalid(
+    Err(Error::invalid(
         name,
         InvalidCause::Arity {
             expected: CountRule::Exactly(0usize.into()),
@@ -122,9 +122,9 @@ pub(crate) fn builtin_from_json(
 ) -> Settled<Value> {
     let text = input_text(args, "from-json", shell)?;
     let document = JsonDocument::parse(text.as_bytes())
-        .map_err(|e| codec("from-json", CodecFailure::JsonSyntax(e)))?;
-    let value =
-        user::read(document.root()).map_err(|e| codec("from-json", CodecFailure::JsonNumber(e)))?;
+        .map_err(|e| codec("from-json", CodecFailure::Json(JsonValueFailure::Syntax(e))))?;
+    let value = user::read(document.root())
+        .map_err(|e| codec("from-json", CodecFailure::Json(JsonValueFailure::Number(e))))?;
     site.admitted("from-json", Value::from(value), shell)
 }
 
@@ -189,10 +189,10 @@ pub(crate) fn builtin_from_json_at(
             _ => Err(Error::new(Reason::Invalid(Box::new(
                 InvalidFailure::new(
                     NAME.into(),
-                    InvalidCause::Shape(ShapeFailure {
+                    DecodeCause::Shape {
                         expected: Expected::Shape(ValueShape::String),
                         found: token.found(),
-                    }),
+                    },
                 )
                 .index(index.into())
                 .index(0usize.into()),
@@ -201,7 +201,7 @@ pub(crate) fn builtin_from_json_at(
         .collect::<Result<_, _>>()?;
     let text = read_stdin_text(NAME, shell)?;
     let document = JsonDocument::parse(text.as_bytes())
-        .map_err(|e| codec(NAME, CodecFailure::JsonSyntax(e)))?;
+        .map_err(|e| codec(NAME, CodecFailure::Json(JsonValueFailure::Syntax(e))))?;
     let mut leaf = document.root();
     let mut at = String::new();
     for token in &tokens {
@@ -209,7 +209,8 @@ pub(crate) fn builtin_from_json_at(
         at.push('/');
         at.push_str(&pointer_token(token));
     }
-    let value = user::read(leaf).map_err(|e| codec(NAME, CodecFailure::JsonNumber(e)))?;
+    let value = user::read(leaf)
+        .map_err(|e| codec(NAME, CodecFailure::Json(JsonValueFailure::Number(e))))?;
     site.admitted(NAME, Value::from(value), shell)
 }
 
@@ -250,7 +251,7 @@ pub(crate) fn builtin_from_jsonl(
 }
 
 fn codec(operation: &str, cause: CodecFailure) -> Error {
-    invalid(operation, InvalidCause::Codec(cause))
+    Error::invalid(operation, InvalidCause::Codec(cause))
 }
 
 /// CSV cells stay text; the site checks each row's required shape.
@@ -444,10 +445,7 @@ pub(super) fn builtin_to_lines(args: &[Value], shell: &mut Shell) -> Settled<Val
 fn value_to_json(v: &Value) -> Result<String, CodecFailure> {
     FOValue::try_from(v)
         .map(|fo| json::write(&fo, CompactFormatter, Spelling::Codec))
-        .map_err(|e| CodecFailure::NotJson {
-            leaf: e.leaf.into(),
-            nested: e.nested,
-        })
+        .map_err(CodecFailure::NotJson)
 }
 
 pub(super) fn builtin_to_json(args: &[Value], shell: &mut Shell) -> Settled<Value> {
@@ -520,21 +518,26 @@ mod tests {
                 &Mooring::adrift(),
                 &mut input(bytes),
             ))
+            .located
             .cause
         };
         assert!(matches!(
             from_json(b"{"),
-            InvalidCause::Codec(CodecFailure::JsonSyntax(JsonSyntaxFailure {
-                class: JsonCategory::Eof,
-                ..
-            }))
+            InvalidCause::Codec(CodecFailure::Json(JsonValueFailure::Syntax(
+                JsonSyntaxFailure {
+                    class: JsonCategory::Eof,
+                    ..
+                }
+            )))
         ));
         assert_eq!(
             from_json(b"[1e400]"),
-            InvalidCause::Codec(CodecFailure::JsonNumber(CodecJsonNumberFailure {
-                text: "1e400".into(),
-                cause: JsonValueNumberCause::NonFinite
-            }))
+            InvalidCause::Codec(CodecFailure::Json(JsonValueFailure::Number(
+                CodecJsonNumberFailure {
+                    text: "1e400".into(),
+                    cause: JsonValueNumberCause::NonFinite
+                }
+            )))
         );
         let document = JsonDocument::parse(br#"{"a": [1], "b": true, "a": [1, 2]}"#).unwrap();
         let doc = document.root();
@@ -576,15 +579,15 @@ mod tests {
             &mut shell,
         ));
         assert_eq!(
-            failure.path,
+            failure.located.path,
             vec![
                 DataStep::Index(0usize.into()),
                 DataStep::Index(0usize.into())
             ]
         );
         assert!(matches!(
-            failure.cause,
-            InvalidCause::Shape(ShapeFailure {
+            failure.located.cause,
+            InvalidCause::Decode(DecodeCause::Shape {
                 found: Found::Int(2),
                 ..
             })
@@ -609,7 +612,7 @@ mod tests {
             let Reason::Invalid(refusal) = error.reason else {
                 panic!("invalid input")
             };
-            assert!(matches!(refusal.cause, InvalidCause::Admission(_)));
+            assert!(matches!(refusal.located.cause, InvalidCause::Admission(_)));
         });
     }
 
@@ -628,7 +631,8 @@ mod tests {
             ));
             assert!(failure.describe().starts_with("from-jsonl: input line 3: "));
             assert_eq!(failure.advice(), [] as [String; 0]);
-            let InvalidCause::Codec(CodecFailure::JsonLine { line, cause }) = failure.cause else {
+            let InvalidCause::Codec(CodecFailure::JsonLine { line, cause }) = failure.located.cause
+            else {
                 panic!("input line")
             };
             assert_eq!(line, 3usize.into());
@@ -642,10 +646,10 @@ mod tests {
             let cause = value_to_json(&value).unwrap_err();
             assert_eq!(
                 cause,
-                CodecFailure::NotJson {
-                    leaf: crate::fact::OpaqueKind::Block,
+                CodecFailure::NotJson(crate::data::NotData {
+                    leaf: crate::data::Opaque::Block,
                     nested
-                }
+                })
             );
         }
         let mut shell = input(b"");
@@ -653,10 +657,13 @@ mod tests {
             &[Value::list(vec![Value::int(1), block])],
             &mut shell,
         ));
-        assert_eq!(failure.path, vec![DataStep::Index(1usize.into())]);
+        assert_eq!(failure.located.path, vec![DataStep::Index(1usize.into())]);
         assert!(matches!(
-            failure.cause,
-            InvalidCause::Codec(CodecFailure::NotJson { nested: false, .. })
+            failure.located.cause,
+            InvalidCause::Codec(CodecFailure::NotJson(crate::data::NotData {
+                nested: false,
+                ..
+            }))
         ));
     }
 
@@ -688,7 +695,7 @@ mod tests {
     fn csv_local_validation_retains_headers_keys_and_cell_heads() {
         let mut shell = input(b"a,a\n1,2\n");
         assert!(
-            matches!(failure(builtin_from_csv(&[], &site(&crate::ty::Ty::unit()), &Mooring::adrift(), &mut shell)).cause,
+            matches!(failure(builtin_from_csv(&[], &site(&crate::ty::Ty::unit()), &Mooring::adrift(), &mut shell)).located.cause,
             InvalidCause::Codec(CodecFailure::CsvDuplicateHeader(header)) if header == "a")
         );
         assert_eq!(
@@ -696,6 +703,7 @@ mod tests {
                 &[Value::list(vec![Value::map(vec![])])],
                 &mut shell
             ))
+            .located
             .cause,
             InvalidCause::Codec(CodecFailure::CsvNoColumns)
         );
@@ -704,7 +712,7 @@ mod tests {
             Value::map(vec![]),
         ]);
         assert_eq!(
-            failure(builtin_to_csv(&[rows], &mut shell)).cause,
+            failure(builtin_to_csv(&[rows], &mut shell)).located.cause,
             InvalidCause::Codec(CodecFailure::CsvKeys {
                 has_row: 0usize.into(),
                 lacks_row: 1usize.into(),
@@ -712,7 +720,9 @@ mod tests {
             })
         );
         assert_eq!(
-            failure(csv_cell(&Value::UNIT, 4, "a").map(Value::string)).cause,
+            failure(csv_cell(&Value::UNIT, 4, "a").map(Value::string))
+                .located
+                .cause,
             InvalidCause::Codec(CodecFailure::CsvCell {
                 row: 4usize.into(),
                 key: "a".into(),
@@ -725,7 +735,7 @@ mod tests {
     fn decoder_arity_and_echo_refusals_keep_counts_and_indices() {
         let failure = failure(no_arguments(&[Value::UNIT], "from-string").map(|()| Value::UNIT));
         assert_eq!(
-            failure.cause,
+            failure.located.cause,
             InvalidCause::Arity {
                 expected: CountRule::Exactly(0usize.into()),
                 got: 1usize.into()
@@ -743,12 +753,12 @@ mod tests {
             &Mooring::adrift(),
             &mut shell,
         ));
-        assert_eq!(failure.path, vec![DataStep::Index(1usize.into())]);
+        assert_eq!(failure.located.path, vec![DataStep::Index(1usize.into())]);
         assert_eq!(
             failure.advice(),
             [crate::ty::RefusedArg::Unit.remedy("echo")]
         );
-        assert_eq!(failure.cause, InvalidCause::EchoUnit);
+        assert_eq!(failure.located.cause, InvalidCause::EchoUnit);
         assert_eq!(failure.describe(), "echo: element 1: cannot print Unit");
     }
 
@@ -761,7 +771,7 @@ mod tests {
         let failure = failure(builtin_bytes_to_string(&[Value::bytes(vec![0xff])]));
         assert_eq!(failure.operation, "bytes-to-string");
         assert_eq!(
-            failure.cause,
+            failure.located.cause,
             InvalidCause::Codec(CodecFailure::Utf8 {
                 subject: Utf8Subject::Input,
                 cause: Utf8Failure {

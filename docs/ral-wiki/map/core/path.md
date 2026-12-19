@@ -20,7 +20,7 @@ covers_paths: [core/src/path/, core/src/path.rs]
 
 ## Physical, through held objects
 
-- `handle.rs`, `handle/` — the one resolver. `object.rs` holds the sealed marker types `Unjudged`, `Reading`, `Writing`, `Installing` (`Authority`, `Vouched`, `Op`) and `Dir`, `Located` (`same_file`); `object/{directory,read,write}.rs` are the handle-relative operations; `resolve.rs` is `walk`, `walk_dir`, `walk_lenient`, `walk_excluded`; `trace.rs` is `Trace`, `RealPath`, `ObjectId`, `Step`; `exclusion.rs` is `Excluded`, `Hold`, `Walked`; `names.rs` is `EntryName`, `RootName`; `error.rs` is `failure_trace`; `json.rs` is the lossless wire forms.
+- `handle.rs`, `handle/` — the one resolver. `object.rs` holds the sealed marker types `Unjudged`, `Reading`, `Writing`, `Installing` (`Authority`, `Vouched`, `Op`) and `Dir`, `Located` (`same_file`); `object/{directory,read,write}.rs` are the handle-relative operations; `resolve.rs` is `walk`, `walk_dir`, `walk_lenient`, `walk_excluded`; `trace.rs` is `Trace`, `RealPath`, `ObjectId`, `Step`; `exclusion.rs` is `Excluded`, `Hold`, `Walked`; `names.rs` is `EntryName`, `RootName` and the lossless `Datum` forms of `OsString` and `PathBuf`; `error.rs` is `failure_trace`.
 - `handle/{linux,macos,windows,unix}.rs` — the per-host step primitive.
 - `identity.rs` — `RealPath::contains` (an allowance by position, names as stored), `contains_folded`, `same_folded`, `Excluded::matches` (an exclusion under `collision_key`, or `windows_collision_key` on Windows), `command_name_key`, `MatchedBy` ([[internals/name-identity|name-identity]]).
 - `canon.rs` — `twins`, the names one object answers to (firmlinks); `render.rs` — `render_real`, `render_objects`, `render_excluded`, `pinned_dirs`: the names a kernel sandbox rule may mention.

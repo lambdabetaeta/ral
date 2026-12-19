@@ -25,7 +25,7 @@ use super::handle::{HandleInner, Sample};
 use crate::data::FOValue;
 use crate::data::datum::{Datum, tag, untag};
 pub use crate::fact::Owner;
-use crate::fact::{Done, WorkerId, WorkerRow};
+use crate::fact::{Done, StateFailure, WorkerId, WorkerRow};
 use crate::process::{DEFAULT_CLEANUP_GRACE, TEARDOWN_GRACE, wait_ended};
 use crate::sync::LockExt as _;
 use crate::{label, record};
@@ -271,21 +271,6 @@ impl Drop for Roster {
     }
 }
 
-/// Refusal from [`WorkerRegistry::reserve`], carrying the cap it was refused
-/// against so the caller's remedy message need not re-derive the number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CapReached(pub(crate) usize);
-
-impl std::fmt::Display for CapReached {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} workers are still executing or stopping; wait for one to end (`workers` lists them), or cancel work you no longer need",
-            self.0
-        )
-    }
-}
-
 /// A seat held between [`WorkerRegistry::reserve`] granting admission and
 /// [`WorkerRegistry::register`] filing the entry, across the thread spawn and
 /// handle construction in between. Consuming one is `register`'s only way to
@@ -310,7 +295,7 @@ impl WorkerRegistry {
     /// live (`running` or `stopping`) entries (each handle briefly locked under
     /// the registry lock, the order [`HandleInner`] documents) plus seats
     /// reserved.
-    pub(crate) fn reserve(&self, cap: Option<usize>) -> Result<Reservation, CapReached> {
+    pub(crate) fn reserve(&self, cap: Option<usize>) -> Result<Reservation, StateFailure> {
         let mut inner = self.0.lock_ignore_poison();
         if let Some(cap) = cap {
             let mut live = 0;
@@ -318,7 +303,7 @@ impl WorkerRegistry {
                 .entries
                 .prune_observing(|sample| live += usize::from(sample.is_live()));
             if live + inner.reserved >= cap {
-                return Err(CapReached(cap));
+                return Err(StateFailure::WorkerCap(cap.into()));
             }
         }
         inner.reserved += 1;
@@ -689,7 +674,10 @@ mod tests {
         assert_eq!(registry.compaction_visits(), 0);
 
         // Cap 2 must be refused because `running` (1) + `stopping` (1) == 2 live workers.
-        assert_eq!(registry.reserve(Some(2)).err(), Some(CapReached(2)));
+        assert_eq!(
+            registry.reserve(Some(2)).err(),
+            Some(StateFailure::WorkerCap(2usize.into()))
+        );
         assert_eq!(
             registry.compaction_visits(),
             5,

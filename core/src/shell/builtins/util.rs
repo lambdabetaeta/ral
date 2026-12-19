@@ -2,8 +2,8 @@
 
 use crate::error::Error;
 use crate::fact::{
-    Expected, InvalidCause, InvalidFailure, IoOperation, IoSubject, Number, Reason, RegexCause,
-    RegexFailure, ShapeFailure, StandardStream, StateFailure, ValueShape,
+    DecodeCause, Expected, InvalidCause, InvalidFailure, IoOperation, IoSubject, Number, Reason,
+    RegexCause, RegexFailure, StandardStream, StateFailure, ValueShape,
 };
 use crate::io::Source;
 use crate::process::Scope;
@@ -26,7 +26,7 @@ pub(crate) fn as_byte_list(val: &Value, ctx: &str) -> Settled<Vec<u8>> {
                         maximum: Number::Int(255),
                     },
                 },
-                _ => InvalidCause::Shape(ShapeFailure {
+                _ => InvalidCause::Decode(DecodeCause::Shape {
                     expected: Expected::Shape(ValueShape::Int),
                     found: item.found(),
                 }),

@@ -129,13 +129,12 @@ fn recovery_deletes_dead_sessions_profiles() {
         let dir = ledger_dir().unwrap();
         let synthetic = dir.path().join("pid-2147483646-profiles.json");
         let l = Ledger {
-            run_id: "pid-2147483646-profiles".into(),
             pid: 0x7FFF_FFFE,
             image_name: "ral.exe".into(),
             started_at_filetime: 0,
             profiles: vec![created, ghost],
         };
-        write_ledger(&dir, "pid-2147483646-profiles.json", &l).unwrap();
+        write_ledger(&dir, "pid-2147483646-profiles.json", l).unwrap();
 
         let report = recover_orphaned_state().unwrap();
         assert!(
@@ -150,27 +149,17 @@ fn recovery_deletes_dead_sessions_profiles() {
 }
 
 #[test]
-fn ledger_json_preserves_os_string_bytes_and_struct_policies() {
+fn ledger_json_preserves_os_string_bytes() {
     let ledger = Ledger {
-        run_id: "fixture".into(),
         pid: 7,
         image_name: OsString::from_wide(&[0xd800, 0x61]),
-        started_at_filetime: u64::MAX,
+        started_at_filetime: 133_000_000_000_000_000,
         profiles: vec!["profile".into()],
     };
-    let bytes = json::to_vec_pretty(&ledger).unwrap();
-    let decoded: Ledger = json::from_slice(&bytes).unwrap();
+    let bytes = json::to_datum_vec(ledger.clone());
+    let decoded: Ledger = json::from_datum_slice(&bytes).unwrap();
     assert_eq!(decoded.image_name, ledger.image_name);
-    assert_eq!(decoded.started_at_filetime, u64::MAX);
-    let positional = br#"["fixture",7,{"Windows":[55296,97]},18446744073709551615,[]]"#;
-    assert_eq!(
-        json::from_slice::<Ledger>(positional).unwrap().image_name,
-        ledger.image_name
-    );
-    let duplicate = br#"{"run_id":"a","run_id":"b","pid":1,"image_name":{"Windows":[]},"started_at_filetime":0,"profiles":[]}"#;
-    assert!(
-        matches!(json::from_slice::<Ledger>(duplicate), Err(crate::fact::JsonInputFailure::Decode(failure)) if *failure.cause == crate::fact::DecodeCause::DuplicateField("run_id".into()))
-    );
+    assert_eq!(decoded.started_at_filetime, ledger.started_at_filetime);
 }
 
 #[test]

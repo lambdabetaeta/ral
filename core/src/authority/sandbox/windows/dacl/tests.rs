@@ -522,7 +522,7 @@ fn dacl_runtime_failures_project_without_rendered_sources_or_redirect_targets() 
         let encoded = reason.clone().encode();
         assert!(!format!("{encoded:?}").contains("WITHHELD-TARGET"));
         assert!(
-            !String::from_utf8(crate::data::json::to_datum_vec(&reason))
+            !String::from_utf8(crate::data::json::to_datum_vec(reason.clone()))
                 .unwrap()
                 .contains("WITHHELD-TARGET")
         );

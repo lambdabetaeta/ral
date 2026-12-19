@@ -45,14 +45,6 @@ fn compile(text: Option<&str>) -> Gitignore {
     builder.build().unwrap_or_else(|_| Gitignore::empty())
 }
 
-/// The files of one directory: its text, where it has any.
-#[derive(Default)]
-pub(super) struct Files<'a> {
-    pub ignore: Option<&'a str>,
-    pub gitignore: Option<&'a str>,
-    pub exclude: Option<&'a str>,
-}
-
 /// The rules one directory contributes: a matcher per file, and whether the
 /// directory is a repository.
 pub(super) struct Layer {
@@ -65,13 +57,20 @@ pub(super) struct Layer {
 }
 
 impl Layer {
-    pub(super) fn new(depth: usize, repository: bool, files: &Files<'_>) -> Self {
+    /// The text of each of the directory's files, where it has any.
+    pub(super) fn new(
+        depth: usize,
+        repository: bool,
+        ignore: Option<&str>,
+        gitignore: Option<&str>,
+        exclude: Option<&str>,
+    ) -> Self {
         Self {
             depth,
             repository,
-            ignore: compile(files.ignore),
-            gitignore: compile(files.gitignore),
-            exclude: compile(files.exclude),
+            ignore: compile(ignore),
+            gitignore: compile(gitignore),
+            exclude: compile(exclude),
         }
     }
 

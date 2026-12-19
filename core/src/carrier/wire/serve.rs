@@ -13,7 +13,7 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use crate::data::FOValue;
-use crate::engine::{Engine, EngineInstaller, Outlet, Rails};
+use crate::engine::{Engine, EngineInstaller, Outlet, surface};
 use crate::error::Error;
 use crate::fact::Probe;
 use crate::fact::{
@@ -26,7 +26,7 @@ use crate::protocol::{
     Attach, DispatchId, EnquiryId, Event, Frame, Origin, Recipe, Report, Run, SessionEvent,
     WireError,
 };
-use crate::shell::run::ReportFault;
+use crate::shell::run::{ReportFault, RunRequest};
 use crate::shell::runtime::{Break, DeferredSink, EnquiryDesk, Settled};
 use crate::site::{Silent, site};
 use crate::sync::LockExt;
@@ -47,16 +47,24 @@ use std::sync::{Arc, Mutex, mpsc};
 fn engine_write(
     writer: &Mutex<WireChannel>,
     wire_fault: &AtomicBool,
-    frame: &Frame,
+    frame: Frame,
 ) -> Result<(), WriteError> {
     let record = |_: &std::io::Error| wire_fault.store(true, Ordering::SeqCst);
-    match (write_or_sever(writer, frame, record), frame) {
-        (
-            Err(WriteError::Unencodable(e)),
-            Frame::Event(id, ev @ (Event::Report(_) | Event::Reading(_))),
-        ) => {
-            let small = fault(matches!(ev, Event::Reading(_)), ReportFault::Unencodable(e));
-            write_or_sever(writer, &Frame::Event(*id, small), record)
+    let replaceable = match &frame {
+        Frame::Event {
+            id,
+            event: Event::Report(_),
+        } => Some((*id, false)),
+        Frame::Event {
+            id,
+            event: Event::Reading(_),
+        } => Some((*id, true)),
+        _ => None,
+    };
+    match (write_or_sever(writer, frame, record), replaceable) {
+        (Err(WriteError::Unencodable(e)), Some((id, reading))) => {
+            let event = fault(reading, ReportFault::Unencodable(e));
+            write_or_sever(writer, Frame::Event { id, event }, record)
         }
         (outcome, _) => outcome,
     }
@@ -64,11 +72,12 @@ fn engine_write(
 
 /// [`engine_write`] for a frame with no writer to refuse into: one the fuse
 /// refuses is diagnosed and dropped, and the wire stays alive.
-fn engine_send(writer: &Mutex<WireChannel>, wire_fault: &AtomicBool, frame: &Frame) {
+fn engine_send(writer: &Mutex<WireChannel>, wire_fault: &AtomicBool, frame: Frame) {
+    let kind = frame.kind();
     if let Err(WriteError::Unencodable(e)) = engine_write(writer, wire_fault, frame) {
         crate::errln!(
             "engine: dropped a {} frame: {}",
-            frame.kind().describe(),
+            kind.describe(),
             e.describe()
         );
     }
@@ -86,7 +95,7 @@ impl DeferredSink for ChannelDeferredSink {
         engine_send(
             &self.writer,
             &self.fault,
-            &Frame::Session(SessionEvent::DeferredSurface(batch)),
+            Frame::Session(SessionEvent::DeferredSurface(batch)),
         );
     }
 }
@@ -94,27 +103,6 @@ impl DeferredSink for ChannelDeferredSink {
 /// Wake cadence while armed: brisk enough to notice a death, slow enough that
 /// an idle engine does not spin.
 const TICK: Duration = Duration::from_secs(1);
-
-/// How long the engine tolerates a silent front-end and a stalled write before
-/// declaring it dead. The two deadlines are conceptually distinct — one
-/// bounds an absent read, the other a stuck write — so a test that must see a
-/// write stall resolved without waiting out the production silence deadline
-/// gets its own brisk `Patience`, rather than the constant being hollowed out
-/// into a knob. Production always runs [`Patience::default`].
-#[derive(Debug, Clone, Copy)]
-struct Patience {
-    silence: Duration,
-    write_stall: Duration,
-}
-
-impl Default for Patience {
-    fn default() -> Self {
-        Self {
-            silence: HOST_SILENCE_DEADLINE,
-            write_stall: HOST_SILENCE_DEADLINE,
-        }
-    }
-}
 
 /// Bounds the settle against a run that ignores cancellation, so a dead peer
 /// can never wedge the exit. The bound is paid for in cleanup: the exit runs no
@@ -162,7 +150,13 @@ impl EnquiryDesk for WireDesk {
         let (tx, rx) = mpsc::sync_channel(1);
         self.parks.parked.lock_ignore_poison().insert(eid, tx);
 
-        if let Err(e) = (self.outlet)(self.id, Event::Enquiry(eid, req)) {
+        if let Err(e) = (self.outlet)(
+            self.id,
+            Event::Enquiry {
+                id: eid,
+                request: req,
+            },
+        ) {
             self.parks.parked.lock_ignore_poison().remove(&eid);
             return Err(Error::new(Reason::Protocol(Box::new(match e {
                 WriteError::Severed => ProtocolFailure::ConnectionLostDuringEnquiry,
@@ -283,7 +277,12 @@ pub fn run_engine(installers: &'static [EngineInstaller]) -> ! {
     let reader_ch = WireChannel::from_stream(stream);
     site!(
         Silent::EngineSessionExit,
-        std::process::exit(engine_session(reader_ch, installers, Patience::default()))
+        std::process::exit(engine_session(
+            reader_ch,
+            installers,
+            HOST_SILENCE_DEADLINE,
+            HOST_SILENCE_DEADLINE
+        ))
     );
 }
 
@@ -319,9 +318,9 @@ fn restore_process_dirs(attach: &Attach) {
 ///
 /// Returns the process exit code — `0` for the front-end's EOF, `1` for a
 /// protocol fault, a read error, a dead worker, silence past the deadline, or
-/// a write that stalled past `patience.write_stall`: a front-end that stops
+/// a write that stalled past `write_stall`: a front-end that stops
 /// reading is, within that bound, treated exactly as one that has gone
-/// silent. A refused attach — a version mismatch, an unknown installer tag, a
+/// silent. `silence` bounds an absent read, `write_stall` a stuck write. A refused attach — a version mismatch, an unknown installer tag, a
 /// recipe or marshalled parent that would not boot — is answered `Refused` and exits `1`.
 ///
 /// # Panics
@@ -329,11 +328,12 @@ fn restore_process_dirs(attach: &Attach) {
 fn engine_session(
     reader_ch: WireChannel,
     installers: &'static [EngineInstaller],
-    patience: Patience,
+    silence: Duration,
+    write_stall: Duration,
 ) -> i32 {
     let writer_ch = reader_ch.try_clone().expect("try_clone engine channel");
     writer_ch
-        .set_write_deadline(patience.write_stall)
+        .set_write_deadline(write_stall)
         .expect("set write deadline on engine channel");
     let writer = Arc::new(Mutex::new(writer_ch));
     let wire_fault = Arc::new(AtomicBool::new(false));
@@ -354,7 +354,7 @@ fn engine_session(
                     engine_send(
                         &writer,
                         &wire_fault,
-                        &Frame::Session(SessionEvent::Refused(WireError::of(&refused))),
+                        Frame::Session(SessionEvent::Refused(WireError::of(&refused))),
                     );
                     return 1;
                 }
@@ -389,11 +389,7 @@ fn engine_session(
 
     // The engine now takes dispatches, and the front-end's `await_attached`
     // unblocks.
-    engine_send(
-        &writer,
-        &wire_fault,
-        &Frame::Session(SessionEvent::Attached),
-    );
+    engine_send(&writer, &wire_fault, Frame::Session(SessionEvent::Attached));
 
     // Taken before the engine moves into the worker: `Control` and the
     // teardown reach its runs from this thread.
@@ -407,7 +403,7 @@ fn engine_session(
     let parks = Arc::new(Parks::default());
     let outlet: Outlet = {
         let (writer, fault) = (writer.clone(), wire_fault.clone());
-        Arc::new(move |id, event| engine_write(&writer, &fault, &Frame::Event(id, event)))
+        Arc::new(move |id, event| engine_write(&writer, &fault, Frame::Event { id, event }))
     };
 
     // ── Worker thread: owns the engine ─────────────────────────────
@@ -428,16 +424,17 @@ fn engine_session(
                 let probing = matches!(item, WorkItem::Probe(_));
                 let event = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match item {
                     WorkItem::Run(run, scope) => {
-                        let rails = Rails {
-                            outlet: outlet.clone(),
+                        let request = RunRequest {
+                            run: *run,
+                            surface: Some(surface(id, outlet.clone())),
                             deferred: Some(deferred.clone()),
-                            desk: Arc::new(WireDesk {
+                            desk: Some(Arc::new(WireDesk {
                                 id,
                                 outlet: outlet.clone(),
                                 parks: parks.clone(),
-                            }),
+                            })),
                         };
-                        Event::Report(engine.run(id, *run, rails, &scope))
+                        Event::Report(engine.run(request, &scope))
                     }
                     WorkItem::Probe(probe) => Event::Reading(Ok(engine.probe(&probe))),
                 }))
@@ -485,10 +482,10 @@ fn engine_session(
                 Ok(true) => reader_ch.read_frame(),
                 Ok(false) => {
                     silent_ticks += 1;
-                    if TICK.saturating_mul(silent_ticks) >= patience.silence {
+                    if TICK.saturating_mul(silent_ticks) >= silence {
                         crate::errln!(
                             "engine: front-end silent for {}s; failing the in-flight run and exiting",
-                            patience.silence.as_secs()
+                            silence.as_secs()
                         );
                         break SessionEnd::Corrupt;
                     }
@@ -515,7 +512,7 @@ fn engine_session(
         // on its way out — so nothing will report what was just admitted:
         // corruption, not a requested end.
         match frame {
-            Frame::Dispatch(id, run) => {
+            Frame::Dispatch { id, run } => {
                 if let Some(claim) = admit(id, false)
                     && run_tx
                         .send((claim, WorkItem::Run(run, scopes.open(id, None))))
@@ -524,22 +521,22 @@ fn engine_session(
                     break SessionEnd::Corrupt;
                 }
             }
-            Frame::Probe(id, probe) => {
+            Frame::Probe { id, probe } => {
                 if let Some(claim) = admit(id, true)
                     && run_tx.send((claim, WorkItem::Probe(probe))).is_err()
                 {
                     break SessionEnd::Corrupt;
                 }
             }
-            Frame::Answer(eid, answer) => parks.fill(eid, answer),
+            Frame::Answer { id, answer } => parks.fill(id, answer),
             Frame::Control(control) => scopes.apply(control),
             Frame::Detach => break SessionEnd::Detached,
             Frame::Ping(seq) => {
                 armed = true;
-                engine_send(&writer, &wire_fault, &Frame::Pong(seq));
+                engine_send(&writer, &wire_fault, Frame::Pong(seq));
             }
             out_of_protocol @ (Frame::Attach(_)
-            | Frame::Event(..)
+            | Frame::Event { .. }
             | Frame::Session(..)
             | Frame::Pong(_)) => {
                 let fault = ConnectionFault::UnexpectedFrame {
@@ -565,7 +562,7 @@ fn engine_session(
     }
     match end {
         SessionEnd::Detached if !wire_fault.load(Ordering::SeqCst) => {
-            engine_send(&writer, &wire_fault, &Frame::Session(SessionEvent::Ended));
+            engine_send(&writer, &wire_fault, Frame::Session(SessionEvent::Ended));
             i32::from(wire_fault.load(Ordering::SeqCst))
         }
         SessionEnd::Closed if !wire_fault.load(Ordering::SeqCst) => 0,
@@ -597,7 +594,7 @@ mod wire_desk_tests {
         WireDesk {
             id: DispatchId(id),
             outlet: Arc::new(move |id, event| {
-                engine_write(&writer, &fault, &Frame::Event(id, event))
+                engine_write(&writer, &fault, Frame::Event { id, event })
             }),
             parks: Arc::default(),
         }
@@ -613,7 +610,15 @@ mod wire_desk_tests {
         let filler = desk.clone();
         let front_end = std::thread::spawn(move || {
             let frame = peer.read_frame().expect("read").expect("open");
-            let Frame::Event(did, Event::Enquiry(eid, req)) = frame else {
+            let Frame::Event {
+                id: did,
+                event:
+                    Event::Enquiry {
+                        id: eid,
+                        request: req,
+                    },
+            } = frame
+            else {
                 panic!("expected Event::Enquiry, got {frame:?}");
             };
             assert_eq!(did, DispatchId(7), "stamped with the in-flight dispatch");
@@ -710,7 +715,7 @@ mod wire_desk_tests {
             outlet: {
                 let parks = parks.clone();
                 Arc::new(move |_, event| {
-                    let Event::Enquiry(eid, _) = event else {
+                    let Event::Enquiry { id: eid, .. } = event else {
                         panic!("a desk only emits enquiries");
                     };
                     parks.fill(eid, Ok(FOValue::Int { value: 42 }));
@@ -776,9 +781,10 @@ mod engine_session_tests {
 
     #[test]
     fn every_wire_enquiry_report_claims_engine_provenance_without_reclassifying_the_reason() {
-        use crate::carrier::testkit::{assert_enquiry_report, host_error, reason_families};
+        use crate::carrier::testkit::{assert_enquiry_report, host_error};
         use crate::carrier::{Host as EnquiryHost, WireTransport, dispatch_to_report};
         use crate::protocol::channel::Liveness;
+        use crate::test_helper::reason_families;
         struct Refuser(Error);
         impl EnquiryHost for Refuser {
             fn surface(&self, _: &FOValue) {}
@@ -795,7 +801,12 @@ mod engine_session_tests {
         let _env = env_guard();
         let (front, back) = crate::process::cloexec_socketpair().unwrap();
         let worker = std::thread::spawn(move || {
-            engine_session(WireChannel::from_stream(back), &ASK, Patience::default())
+            engine_session(
+                WireChannel::from_stream(back),
+                &ASK,
+                HOST_SILENCE_DEADLINE,
+                HOST_SILENCE_DEADLINE,
+            )
         });
         let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
         transport.attach(attach("ask"));
@@ -826,21 +837,22 @@ mod engine_session_tests {
     }
 
     fn start() -> Host {
-        start_with(Patience::default())
+        start_with(HOST_SILENCE_DEADLINE, HOST_SILENCE_DEADLINE)
     }
 
-    fn start_with(patience: Patience) -> Host {
-        let mut host = unattached(patience);
-        host.send(&Frame::Attach(attach("test")));
+    fn start_with(silence: Duration, write_stall: Duration) -> Host {
+        let mut host = unattached(silence, write_stall);
+        host.send(Frame::Attach(attach("test")));
         host
     }
 
     /// An engine session awaiting its first frame.
-    fn unattached(patience: Patience) -> Host {
+    fn unattached(silence: Duration, write_stall: Duration) -> Host {
         let (host_end, engine_end) = crate::process::cloexec_socketpair().expect("socketpair");
         let end = host_end.try_clone().expect("dup the host's end");
         let engine_ch = WireChannel::from_stream(engine_end);
-        let engine = std::thread::spawn(move || engine_session(engine_ch, INSTALLERS, patience));
+        let engine =
+            std::thread::spawn(move || engine_session(engine_ch, INSTALLERS, silence, write_stall));
         Host {
             ch: WireChannel::from_stream(host_end),
             end,
@@ -860,18 +872,18 @@ mod engine_session_tests {
     }
 
     impl Host {
-        fn send(&mut self, frame: &Frame) {
+        fn send(&mut self, frame: Frame) {
             self.ch.write_frame(frame).expect("write to engine");
         }
 
         fn dispatch(&mut self, id: u64, src: &str) {
-            self.send(&Frame::Dispatch(
-                DispatchId(id),
-                Box::new(crate::protocol::Run::captured(
+            self.send(Frame::Dispatch {
+                id: DispatchId(id),
+                run: Box::new(crate::protocol::Run::captured(
                     src,
                     crate::source::SourceOrigin::named("<test>"),
                 )),
-            ));
+            });
         }
 
         /// Every frame that does not match is buffered, not discarded.
@@ -901,9 +913,13 @@ mod engine_session_tests {
 
         fn report(&mut self, id: u64) -> Report {
             let frame = self.await_frame(
-                |f| matches!(f, Frame::Event(d, Event::Report(_)) if *d == DispatchId(id)),
+                |f| matches!(f, Frame::Event { id: d, event: Event::Report(_) } if *d == DispatchId(id)),
             );
-            let Frame::Event(_, Event::Report(report)) = frame else {
+            let Frame::Event {
+                event: Event::Report(report),
+                ..
+            } = frame
+            else {
                 unreachable!("await_frame matched a Report");
             };
             report
@@ -911,9 +927,13 @@ mod engine_session_tests {
 
         fn reading(&mut self, id: u64) -> Result<FOValue, ProbeFailure> {
             let frame = self.await_frame(
-                |f| matches!(f, Frame::Event(d, Event::Reading(_)) if *d == DispatchId(id)),
+                |f| matches!(f, Frame::Event { id: d, event: Event::Reading(_) } if *d == DispatchId(id)),
             );
-            let Frame::Event(_, Event::Reading(answer)) = frame else {
+            let Frame::Event {
+                event: Event::Reading(answer),
+                ..
+            } = frame
+            else {
                 unreachable!("await_frame matched a Reading");
             };
             answer
@@ -925,10 +945,10 @@ mod engine_session_tests {
         }
 
         fn cancel(&mut self, id: u64) {
-            self.send(&Frame::Control(Control::Strike(
-                DispatchId(id),
-                CancelCause::Cancelled,
-            )));
+            self.send(Frame::Control(Control::Strike {
+                dispatch: DispatchId(id),
+                cause: CancelCause::Cancelled,
+            }));
         }
 
         fn hang_up_and_join(self) -> i32 {
@@ -959,7 +979,7 @@ mod engine_session_tests {
         let _env = env_guard();
         let mut host = start();
         host.run(1, "let h = spawn { /bin/sleep 30 }");
-        host.send(&Frame::Detach);
+        host.send(Frame::Detach);
         host.await_frame(|f| matches!(f, Frame::Session(SessionEvent::Ended)));
         assert_eq!(host.engine.join().unwrap(), 0);
     }
@@ -968,8 +988,8 @@ mod engine_session_tests {
     fn a_first_frame_other_than_attach_ends_the_session_with_one() {
         let _g = REQUEST_SERIAL.lock();
         let _env = env_guard();
-        let mut host = unattached(Patience::default());
-        host.send(&Frame::Ping(1));
+        let mut host = unattached(HOST_SILENCE_DEADLINE, HOST_SILENCE_DEADLINE);
+        host.send(Frame::Ping(1));
         assert_eq!(host.engine.join().expect("engine thread"), 1);
     }
 
@@ -977,7 +997,10 @@ mod engine_session_tests {
     fn eof_before_attach_ends_the_session_cleanly() {
         let _g = REQUEST_SERIAL.lock();
         let _env = env_guard();
-        assert_eq!(unattached(Patience::default()).hang_up_and_join(), 0);
+        assert_eq!(
+            unattached(HOST_SILENCE_DEADLINE, HOST_SILENCE_DEADLINE).hang_up_and_join(),
+            0
+        );
     }
 
     /// A version mismatch and an unknown installer are both boot failures.
@@ -988,8 +1011,8 @@ mod engine_session_tests {
         let mut skewed = attach("test");
         skewed.engine.proto_version += 1;
         for attach in [skewed, attach("no-such-installer")] {
-            let mut host = unattached(Patience::default());
-            host.send(&Frame::Attach(attach));
+            let mut host = unattached(HOST_SILENCE_DEADLINE, HOST_SILENCE_DEADLINE);
+            host.send(Frame::Attach(attach));
             host.await_frame(|f| matches!(f, Frame::Session(SessionEvent::Refused(_))));
             assert_eq!(host.engine.join().expect("engine thread"), 1);
         }
@@ -1003,7 +1026,10 @@ mod engine_session_tests {
         let mut host = start();
         host.dispatch(1, "/bin/sleep 15");
         assert!(is_engine_busy(&host.run(2, "$[1 + 1]")));
-        host.send(&Frame::Probe(DispatchId(3), Probe::Cwd));
+        host.send(Frame::Probe {
+            id: DispatchId(3),
+            probe: Probe::Cwd,
+        });
         assert_eq!(host.reading(3), Err(ProbeFailure::Busy));
         assert_eq!(host.hang_up_and_join(), 0, "teardown cancels the sleep");
     }
@@ -1029,10 +1055,10 @@ mod engine_session_tests {
         let _env = env_guard();
         let mut host = start();
         host.dispatch(1, "/bin/sleep 30");
-        host.send(&Frame::Control(Control::Strike(
-            DispatchId(1),
-            CancelCause::Interrupted,
-        )));
+        host.send(Frame::Control(Control::Strike {
+            dispatch: DispatchId(1),
+            cause: CancelCause::Interrupted,
+        }));
         let report = host.report(1);
         assert!(
             matches!(&report, Report::Ran(Ran { ending, .. }) if ending.code() == 130),
@@ -1081,19 +1107,15 @@ mod engine_session_tests {
     /// A front-end that keeps pinging, dispatches a run whose surface value
     /// overflows the socket buffer, and then simply stops reading must be
     /// treated exactly like one gone silent: the engine's own write stalls
-    /// past `patience.write_stall`, and that — not a graceful EOF — is what
+    /// past its `write_stall`, and that — not a graceful EOF — is what
     /// ends the session. `engine_session` must return on its own, and with
     /// `1`, never wedged in its reader loop forever.
     #[test]
     fn a_front_end_that_stops_reading_is_treated_as_dead() {
         let _g = REQUEST_SERIAL.lock();
         let _env = env_guard();
-        let brisk = Patience {
-            silence: Duration::from_millis(500),
-            write_stall: Duration::from_millis(300),
-        };
-        let mut host = start_with(brisk);
-        host.send(&Frame::Ping(1));
+        let mut host = start_with(Duration::from_millis(500), Duration::from_millis(300));
+        host.send(Frame::Ping(1));
 
         let payload = "x".repeat(4 * 1024 * 1024);
         host.dispatch(1, &format!("let big = \"{payload}\"\nsurface `data $big\n"));
@@ -1105,7 +1127,7 @@ mod engine_session_tests {
         while !host.engine.is_finished() {
             assert!(
                 Instant::now() < deadline,
-                "engine_session must return once its surface write stalls past patience.write_stall"
+                "engine_session must return once its surface write stalls past its write_stall"
             );
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -1121,10 +1143,10 @@ mod engine_session_tests {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod typed_fault_tests {
     use super::*;
-    use crate::fact::FrameEncodeFailure;
+    use crate::fact::FrameTooLarge;
 
-    fn encoding() -> FrameEncodeFailure {
-        FrameEncodeFailure::TooLarge {
+    fn encoding() -> FrameTooLarge {
+        FrameTooLarge {
             actual: u64::MAX.into(),
             limit: 256u64.into(),
         }
@@ -1164,7 +1186,8 @@ mod typed_fault_tests {
 
     #[test]
     fn every_wire_desk_refusal_family_preserves_reason_and_normalizes_host_report_state() {
-        use crate::carrier::testkit::{assert_normalized, host_error, reason_families};
+        use crate::carrier::testkit::{assert_normalized, host_error};
+        use crate::test_helper::reason_families;
         for reason in reason_families() {
             let original = host_error(reason);
             let wire = WireError::of(&original);
@@ -1176,7 +1199,7 @@ mod typed_fault_tests {
                 id: DispatchId(1),
                 parks,
                 outlet: Arc::new(move |_, event| {
-                    let Event::Enquiry(eid, _) = event else {
+                    let Event::Enquiry { id: eid, .. } = event else {
                         panic!("enquiry")
                     };
                     fill.fill(eid, Err(wire.clone()));

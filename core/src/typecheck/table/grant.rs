@@ -18,9 +18,9 @@ use strum::VariantArray;
 ///
 /// `net`, `gpu`, `editor` and `shell` hold closed variants. `exec` and `fs`
 /// are written tables whose lists hold closed rows of exec targets and places.
-/// The parser judges every grant that arrives as data, and `Axes::freeze` what
-/// types cannot see: a place's subpath, an executable's name, a `~` that would
-/// never expand.
+/// `Grant::decode` judges every grant that arrives as data, and
+/// `Grant::freeze` what types cannot see: a place's subpath, an
+/// executable's name, a `~` that would never expand.
 pub(super) static GRANT: Table = Table {
     form: "grant",
     keys: &[

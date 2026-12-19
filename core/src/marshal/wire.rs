@@ -1,10 +1,11 @@
 //! The marshalled form: flat-DAG rows in topological order, each naming only
 //! earlier rows; a wire value carries a flat tag spine and a non-recursive foot.
 
+use crate::data::json::RawDatum;
 use crate::data::{Finite, Str};
 use crate::ir::{Comp, IrData, Val};
-use crate::shell::grant::RawSpawnGrant;
-use crate::shell::runtime::{FrameKind, RawContext, Terms};
+use crate::shell::grant::SpawnGrant;
+use crate::shell::runtime::{Context, FrameKind, Terms};
 use crate::source::{SourceDb, Spanned};
 use crate::syntax::Name;
 use crate::ty::{Fixings, RawGraph, RawSite};
@@ -29,11 +30,12 @@ pub(super) type RowId = u32;
 pub(super) struct Wire<D: IrData = RawData> {
     pub rows: Vec<Row<D>>,
     pub env: Option<RowId>,
-    pub context: RawContext<Vec<Frame<D>>>,
+    pub context: RawDatum<Context<()>>,
+    pub handlers: Vec<Frame<D>>,
     pub sources: SourceDb,
     pub terms: Terms,
     pub fixings: Fixings,
-    pub grant: RawSpawnGrant,
+    pub grant: RawDatum<SpawnGrant>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

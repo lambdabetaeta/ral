@@ -11,8 +11,9 @@ use grep::searcher::{BinaryDetection, SearcherBuilder, sinks::Lossy};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::error::Error;
 use ral_core::fact::{
-    CodecFailure, Count, Expected, Grep, InvalidCause, InvalidFailure, IoOperation, IoSubject,
-    Number, Read, Reason, RegexCause, RegexFailure, Utf8Failure, Utf8Subject, ValueShape,
+    CodecFailure, Count, DecodeCause, Expected, Grep, InvalidCause, InvalidFailure, IoOperation,
+    IoSubject, Number, Read, Reason, RegexCause, RegexFailure, Utf8Failure, Utf8Subject,
+    ValueShape,
 };
 use ral_core::path::tree::{Filter, Walk, WalkEntry};
 use ral_core::path::{LexicalPath, Reading};
@@ -228,18 +229,18 @@ fn view_bound(arg: &Value, which: &str, tool: &str) -> Settled<usize> {
                     maximum: Number::Int(i64::MAX),
                 },
             )
-            .field(which.into()),
+            .field(which),
         )
         .into()),
         None => Err(invalid(
             InvalidFailure::new(
                 tool.into(),
-                InvalidCause::Shape(ral_core::fact::ShapeFailure {
+                InvalidCause::Decode(DecodeCause::Shape {
                     expected: Expected::Shape(ValueShape::Int),
                     found: arg.found(),
                 }),
             )
-            .field(which.into()),
+            .field(which),
         )
         .into()),
     }
@@ -659,27 +660,30 @@ fn builtin_edit_hash(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Se
         let at_edit =
             |cause| invalid(InvalidFailure::new("edit-hash".into(), cause).index(index.into()));
         let View::Map(m) = e.view() else {
-            return Err(at_edit(InvalidCause::Shape(ral_core::fact::ShapeFailure {
+            return Err(at_edit(InvalidCause::Decode(DecodeCause::Shape {
                 expected: Expected::Record(vec!["hash".into(), "line".into()]),
                 found: e.found(),
             }))
             .into());
         };
         let text = |field: &str, hint: &'static str| {
-            let value = m
-                .get(field)
-                .ok_or_else(|| at_edit(InvalidCause::MissingField(field.into())).with_hint(hint))?;
+            let value = m.get(field).ok_or_else(|| {
+                at_edit(InvalidCause::Decode(DecodeCause::MissingField(
+                    field.into(),
+                )))
+                .with_hint(hint)
+            })?;
             match value.view() {
                 View::String(text) => Ok(text.as_str().to_owned()),
                 _ => Err(invalid(
                     InvalidFailure::new(
                         "edit-hash".into(),
-                        InvalidCause::Shape(ral_core::fact::ShapeFailure {
+                        InvalidCause::Decode(DecodeCause::Shape {
                             expected: Expected::Shape(ValueShape::String),
                             found: value.found(),
                         }),
                     )
-                    .field(field.into())
+                    .field(field)
                     .index(index.into()),
                 )),
             }
@@ -909,7 +913,7 @@ fn builtin_explore_dir(args: &[Value], _mooring: &Mooring, shell: &mut Shell) ->
                         maximum: Number::Int(i64::MAX),
                     },
                 )
-                .field("depth".into()),
+                .field("depth"),
             )
             .into());
         }
@@ -917,12 +921,12 @@ fn builtin_explore_dir(args: &[Value], _mooring: &Mooring, shell: &mut Shell) ->
             return Err(invalid(
                 InvalidFailure::new(
                     "explore-dir".into(),
-                    InvalidCause::Shape(ral_core::fact::ShapeFailure {
+                    InvalidCause::Decode(DecodeCause::Shape {
                         expected: Expected::Shape(ValueShape::Int),
                         found: args[0].found(),
                     }),
                 )
-                .field("depth".into()),
+                .field("depth"),
             )
             .into());
         }

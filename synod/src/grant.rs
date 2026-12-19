@@ -3,7 +3,7 @@
 use desktop::Shared;
 use exarch::app::Scratch;
 use ral_core::authority::grant::freeze::{Anchor, FreezeCtx, Place, host_absolute};
-use ral_core::authority::grant::value::{Axes, ExecTable, FsTable, GrantValue, Target};
+use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
 use ral_core::authority::policy::{Gpu, GrantStack, Net, ShellVerb};
 use ral_core::environ::EnvVars;
 use ral_core::path::CwdPath;
@@ -89,18 +89,13 @@ const TOOLBOX: &[&str] = &[
 /// Guest ceiling over `/work`, scratch, the office toolbox, no editor, and withheld GPU.
 /// `shell` is omitted: the guest VM bounds every survivor a detach could create.
 #[must_use]
-pub fn vm_ceiling() -> GrantValue {
-    ceiling_axes().into()
-}
-
-/// The axes [`vm_ceiling`] encodes.
-fn ceiling_axes() -> Axes {
+pub fn vm_ceiling() -> Grant {
     let places = || {
         [guest_abi::layout::WORK, guest_abi::layout::SCRATCH]
             .map(|p| Anchor::Absolute.place(p.to_owned()))
             .to_vec()
     };
-    Axes {
+    Grant {
         exec: Some(ExecTable {
             allow: (TOOLBOX.iter())
                 .map(|name| Target::Name((*name).to_owned()))
@@ -114,7 +109,7 @@ fn ceiling_axes() -> Axes {
         }),
         gpu: Some(Gpu::Withheld),
         editor: Some(BTreeSet::new()),
-        ..Axes::default()
+        ..Grant::default()
     }
 }
 
@@ -139,7 +134,7 @@ pub fn host_stack(shared: &Shared, scratch: &Scratch) -> Result<(GrantStack, Cwd
         }
     }
 
-    let axes = Axes {
+    let grant = Grant {
         exec: Some(ExecTable {
             allow: TOOLBOX
                 .iter()
@@ -160,7 +155,7 @@ pub fn host_stack(shared: &Shared, scratch: &Scratch) -> Result<(GrantStack, Cwd
         shell: Some([ShellVerb::Chdir].into()),
     };
 
-    let layer = axes.freeze("synod", &ctx).map_err(|e| e.to_string())?;
+    let layer = grant.freeze("synod", &ctx).map_err(|e| e.to_string())?;
     let mut stack = GrantStack::default();
     stack.push(layer);
     let secured = exarch::policy::secure_host_stack(stack, &[], &ctx).map_err(|e| e.to_string())?;
@@ -173,6 +168,7 @@ mod tests {
     use super::*;
     use ral_core::authority::policy::{Flag, FsOp};
     use ral_core::data::FOValue;
+    use ral_core::data::datum::Datum;
     use std::path::Path;
 
     fn tagged<'a>(list: Option<&'a FOValue>, label: &str) -> Vec<&'a str> {
@@ -189,7 +185,7 @@ mod tests {
 
     #[test]
     fn the_guest_prefixes_are_spelled_the_guests_way_on_every_host() {
-        let ceiling = FOValue::from(vm_ceiling());
+        let ceiling = vm_ceiling().encode();
         let fs = (ceiling.field("fs")).expect("the office grant restricts the filesystem");
         let guest = [guest_abi::layout::WORK, guest_abi::layout::SCRATCH];
         for which in ["read", "write"] {
@@ -206,7 +202,7 @@ mod tests {
     fn the_policy_admits_the_guest_namespace_and_denies_the_host_one() {
         let mut shell = ral_core::test_helper::core_shell();
         let layer =
-            (shell.freeze_grant(&ceiling_axes(), "the ceiling")).expect("the ceiling resolves");
+            (shell.freeze_grant(&vm_ceiling(), "the ceiling")).expect("the ceiling resolves");
         shell.with_layer(layer, |sh| {
             let admits = |op, path: &Path| sh.admits_fs(op, &ral_core::test_helper::trace(path));
             for root in [guest_abi::layout::WORK, guest_abi::layout::SCRATCH] {
@@ -224,7 +220,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_office_toolbox_is_admitted_and_the_developer_one_is_not() {
-        let ceiling = FOValue::from(vm_ceiling());
+        let ceiling = vm_ceiling().encode();
         let exec = (ceiling.field("exec")).expect("the office grant restricts exec");
         let allowed = tagged(exec.field("allow"), "name");
         assert!(exec.field("deny").is_none(), "{exec:?}");
@@ -240,7 +236,7 @@ mod tests {
             ral_core::test_helper::Tree::lay(tmp.path(), cuts.map(|cut| format!("/usr/bin/{cut}")));
         let mut shell = ral_core::test_helper::core_shell();
         let layer =
-            (shell.freeze_grant(&ceiling_axes(), "the ceiling")).expect("the ceiling resolves");
+            (shell.freeze_grant(&vm_ceiling(), "the ceiling")).expect("the ceiling resolves");
         shell.with_layer(layer, |sh| {
             for cut in cuts {
                 let path = bin.at(&format!("/usr/bin/{cut}"));
@@ -270,8 +266,8 @@ mod tests {
             .unwrap();
         let env = EnvVars::from_pairs([("PATH", path)]).unwrap();
         let ctx = FreezeCtx::at(env, cwd).with_scratch(Some(guest_abi::layout::SCRATCH));
-        let ceiling = FOValue::from(vm_ceiling());
-        let layer = ral_core::shell::grant::decode_grant(&ceiling, "the ceiling", &ctx)
+        let layer = vm_ceiling()
+            .freeze("the ceiling", &ctx)
             .expect("the ceiling resolves");
         let mut stack = GrantStack::root();
         stack.push(layer);

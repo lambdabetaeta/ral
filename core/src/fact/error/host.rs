@@ -115,13 +115,13 @@ mod tests {
 
             let decoded = HostFailure::decode(&failure.clone().encode()).unwrap();
             assert_eq!(decoded, failure);
-            let bytes = json::to_datum_vec(&failure);
+            let bytes = json::to_datum_vec(failure.clone());
             assert_eq!(json::from_datum_slice::<HostFailure>(&bytes), Ok(failure));
 
             let reason = Reason::host(&cause);
             assert_eq!(reason.describe(), prefixed);
             assert_eq!(reason.advice(), advice);
-            let reason_bytes = json::to_datum_vec(&reason);
+            let reason_bytes = json::to_datum_vec(reason.clone());
             assert_eq!(
                 json::from_datum_slice::<Reason>(&reason_bytes),
                 Ok(reason.clone())
@@ -143,7 +143,7 @@ mod tests {
         assert_eq!(decoded, decode_cause);
         assert_eq!(decoded.describe(), "invalid domain spelling");
 
-        let bytes = json::to_datum_vec(&decode_cause);
+        let bytes = json::to_datum_vec(decode_cause.clone());
         assert_eq!(
             json::from_datum_slice::<DecodeCause>(&bytes),
             Ok(decode_cause.clone())
@@ -154,7 +154,7 @@ mod tests {
             failure.describe(),
             "field \"entry\": invalid domain spelling"
         );
-        let failure_bytes = json::to_datum_vec(&failure);
+        let failure_bytes = json::to_datum_vec(failure.clone());
         assert_eq!(
             json::from_datum_slice::<DecodeFailure>(&failure_bytes),
             Ok(failure)

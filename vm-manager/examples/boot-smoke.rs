@@ -222,8 +222,10 @@ fn attach(control: impl Into<WireStream>, workspace: GuestPath) -> Result<WireTr
     // The guest refuses an attach that does not name its scratch variable.
     let attach = Attach::recipe(
         EngineSpec::new(INSTALLER_TAG, EnginePath::Guest(scratch.clone())),
-        Recipe::new(EnginePath::Guest(workspace))
-            .with_env(EnvVars::from_pairs([(SCRATCH_VAR, scratch.to_string())]).unwrap()),
+        Recipe {
+            env: EnvVars::from_pairs([(SCRATCH_VAR, scratch.to_string())]).unwrap(),
+            ..Recipe::new(EnginePath::Guest(workspace))
+        },
     );
     transport.attach(attach);
     transport

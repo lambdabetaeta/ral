@@ -13,6 +13,7 @@ use ral_core::fact::Reason;
 use ral_core::io::terminal::TerminalState;
 use ral_core::protocol::{EngineSpec, Recipe};
 use ral_core::shell::boot::boot_runtime;
+use ral_core::shell::grant::read_grant;
 use ral_core::{Runtime, Shell};
 
 /// The process-level signal ceremony, once at each entry point that hosts an
@@ -63,7 +64,8 @@ pub fn engine_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 pub fn engine_recipe(
     recipe: &Recipe,
     shell: &mut Shell,
-) -> Result<Option<ral_core::authority::policy::GrantLayer>, Error> {
+) -> Result<Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>, Error>
+{
     let Some(scratch) = recipe.env.get(SCRATCH_VAR) else {
         return Err(Error::new(Reason::host(&ExarchFailure::Engine(
             EngineFailure::RootMissingScratch,
@@ -78,9 +80,10 @@ pub fn engine_recipe(
         // ahead of the library or changing when the session ledgers arm.
         let mut env = shell.env_overrides().clone();
         env.overlay(&recipe.env);
+        let what = "the root's ceiling";
         Some(
-            shell
-                .decode_grant_with_env(&recipe.config, "the root's ceiling", env)
+            read_grant(&recipe.config, what)
+                .and_then(|grant| shell.freeze_grant_with_env(&grant, what, env))
                 .map_err(|e| e.with_context("exarch engine"))?,
         )
     };
@@ -127,15 +130,16 @@ mod testkit {
                 builtins::INSTALLER_TAG,
                 ral_core::path::EnginePath::Host(temp.clone()),
             ),
-            Recipe::new(ral_core::path::EnginePath::Host(temp.clone())).with_env(
-                EnvVars::from_pairs([(
+            Recipe {
+                env: EnvVars::from_pairs([(
                     SCRATCH_VAR.to_owned(),
                     ral_core::path::utf8(&temp)
                         .expect("a temp dir is Unicode")
                         .to_owned(),
                 )])
                 .unwrap(),
-            ),
+                ..Recipe::new(ral_core::path::EnginePath::Host(temp.clone()))
+            },
         )
     }
 
@@ -170,7 +174,7 @@ mod testkit {
         let (spec, recipe) = test_attach();
         ral_core::carrier::IdentityTransport::boot(
             &crate::INSTALLERS,
-            &ral_core::protocol::Attach::recipe(spec, recipe.with_grants(grants)),
+            &ral_core::protocol::Attach::recipe(spec, Recipe { grants, ..recipe }),
         )
         .expect("the recipe boots a test engine")
     }
@@ -183,8 +187,9 @@ mod tests {
     use crate::app::SCRATCH_VAR;
     use ral_core::Shell;
     use ral_core::authority::grant::freeze::Anchor;
-    use ral_core::authority::grant::value::{Axes, ExecTable, FsTable, GrantValue, Target};
+    use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
     use ral_core::authority::policy::FsOp;
+    use ral_core::data::datum::Datum;
     use ral_core::environ::EnvVars;
     use ral_core::path::EnginePath;
     use ral_core::protocol::{EngineSpec, Recipe};
@@ -208,8 +213,10 @@ mod tests {
             ral_core::test_helper::process_cwd(),
             true,
         );
-        let recipe = Recipe::new(EnginePath::Host(scratch.clone()))
-            .with_env(EnvVars::from_pairs([(SCRATCH_VAR, named)]).unwrap());
+        let recipe = Recipe {
+            env: EnvVars::from_pairs([(SCRATCH_VAR, named)]).unwrap(),
+            ..Recipe::new(EnginePath::Host(scratch.clone()))
+        };
         engine_recipe(&recipe, &mut shell).expect("the recipe names a scratch");
         assert_eq!(shell.scratch(), Some(named));
 
@@ -228,7 +235,7 @@ mod tests {
 
     /// A shell at `cwd`, as an engine roots one, and a recipe there naming the
     /// scratch and carrying `ceiling`.
-    fn rooted(cwd: &std::path::Path, ceiling: GrantValue) -> (Shell, Recipe) {
+    fn rooted(cwd: &std::path::Path, ceiling: Grant) -> (Shell, Recipe) {
         let at = EnginePath::Host(cwd.to_path_buf());
         let spec = EngineSpec::new(crate::shell_eval::builtins::INSTALLER_TAG, at.clone());
         let shell = Shell::fresh(
@@ -239,9 +246,11 @@ mod tests {
             true,
         );
         let scratch = ral_core::path::utf8(cwd).expect("a test path is Unicode");
-        let recipe = Recipe::new(at)
-            .with_env(EnvVars::from_pairs([(SCRATCH_VAR, scratch)]).unwrap())
-            .with_config(ceiling.into());
+        let recipe = Recipe {
+            env: EnvVars::from_pairs([(SCRATCH_VAR, scratch)]).unwrap(),
+            config: ceiling.encode(),
+            ..Recipe::new(at)
+        };
         (shell, recipe)
     }
 
@@ -255,14 +264,14 @@ mod tests {
             .to_path_buf();
         let cwd = tmp.join("work");
         std::fs::create_dir(&cwd).expect("the root's cwd");
-        let here = Axes {
+        let here = Grant {
             fs: Some(FsTable {
                 read: vec![Anchor::Cwd.place(".")],
                 ..FsTable::default()
             }),
-            ..Axes::default()
+            ..Grant::default()
         };
-        let (mut shell, recipe) = rooted(&cwd, here.into());
+        let (mut shell, recipe) = rooted(&cwd, here);
         if let Some(layer) = engine_recipe(&recipe, &mut shell).expect("the ceiling resolves") {
             shell.push_session_capabilities(layer);
         }
@@ -292,7 +301,10 @@ mod tests {
         fn recipe_with_initial_env(
             recipe: &Recipe,
             shell: &mut Shell,
-        ) -> Result<Option<ral_core::authority::policy::GrantLayer>, Error> {
+        ) -> Result<
+            Option<ral_core::authority::policy::Grant<ral_core::authority::policy::Resolved>>,
+            Error,
+        > {
             let ral_core::path::EnginePath::Host(cwd) = &recipe.cwd else {
                 panic!("the fixture attaches on the host");
             };
@@ -345,7 +357,7 @@ mod tests {
             )
             .expect("an executable fixture");
         }
-        let ceiling: GrantValue = Axes {
+        let ceiling: Grant = Grant {
             exec: Some(ExecTable {
                 allow: vec![Target::Name("root-ceiling-tool".into())],
                 ..ExecTable::default()
@@ -355,20 +367,19 @@ mod tests {
                 write: vec![Anchor::Scratch.place(".")],
                 ..FsTable::default()
             }),
-            ..Axes::default()
-        }
-        .into();
+            ..Grant::default()
+        };
         let at = EnginePath::Host(tree.root().to_path_buf());
-        let recipe = Recipe::new(at.clone())
-            .with_env(
-                EnvVars::from_pairs([
-                    (SCRATCH_VAR, tree.at("/scratch")),
-                    ("HOME", tree.at("/root-home")),
-                    ("PATH", tree.at("/root-bin")),
-                ])
-                .unwrap(),
-            )
-            .with_config(ceiling.into());
+        let recipe = Recipe {
+            env: EnvVars::from_pairs([
+                (SCRATCH_VAR, tree.at("/scratch")),
+                ("HOME", tree.at("/root-home")),
+                ("PATH", tree.at("/root-bin")),
+            ])
+            .unwrap(),
+            config: ceiling.encode(),
+            ..Recipe::new(at.clone())
+        };
         let transport = IdentityTransport::boot(
             &INSTALLERS,
             &Attach::recipe(
@@ -380,7 +391,7 @@ mod tests {
 
         assert_eq!(transport.env_var("HOME"), Ok(Some(tree.at("/root-home"))));
         assert_eq!(transport.env_var("PATH"), Ok(Some(tree.at("/root-bin"))));
-        let expected: GrantValue = Axes {
+        let expected = Grant {
             exec: Some(ExecTable {
                 allow: vec![Target::Name("root-ceiling-tool".into())],
                 ..ExecTable::default()
@@ -390,16 +401,15 @@ mod tests {
                 write: vec![Anchor::Absolute.place(tree.at("/scratch"))],
                 ..FsTable::default()
             }),
-            ..Axes::default()
-        }
-        .into();
+            ..Grant::default()
+        };
         assert_eq!(
             transport
                 .grants()
                 .expect("the ceiling probe answers")
                 .layers,
             [LayerValue {
-                grant: expected.into(),
+                grant: expected,
                 fragment: None,
             }],
             "neither the initial home nor its same-named program is granted"
@@ -412,14 +422,14 @@ mod tests {
     fn a_ceiling_naming_a_directory_as_a_program_is_refused() {
         let tmp = tempfile::tempdir().expect("a temp dir");
         let dir = ral_core::path::utf8(tmp.path()).expect("a test path is Unicode");
-        let program = Axes {
+        let program = Grant {
             exec: Some(ExecTable {
                 allow: vec![Target::File(Anchor::Absolute.place(dir))],
                 ..ExecTable::default()
             }),
-            ..Axes::default()
+            ..Grant::default()
         };
-        let (mut shell, recipe) = rooted(tmp.path(), program.into());
+        let (mut shell, recipe) = rooted(tmp.path(), program);
         let Err(why) = engine_recipe(&recipe, &mut shell) else {
             panic!("a directory is no program");
         };

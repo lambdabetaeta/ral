@@ -87,7 +87,7 @@ pub(super) fn open_root(_root: &RootName) -> io::Result<Held> {
 /// handle's identity must be the lookup's, else the entry moved.
 pub(super) fn step(parent: &Held, name: &EntryName, sharing: Sharing) -> io::Result<Child> {
     let dir = &*parent.file;
-    let looked = lookup(dir, name.as_os_str())?;
+    let (found, vnode_name) = lookup(dir, name.as_os_str())?;
     #[cfg(test)]
     super::tests::after_lookup();
     let open = |flags: OFlags| {
@@ -102,7 +102,7 @@ pub(super) fn step(parent: &Held, name: &EntryName, sharing: Sharing) -> io::Res
         )
         .map(File::from)
     };
-    let handle = match looked.seen.stat.kind {
+    let handle = match found.stat.kind {
         Kind::Other => None,
         Kind::Dir if sharing == Sharing::Directory => {
             Some(open(O_SEARCH | OFlags::DIRECTORY | OFlags::NOFOLLOW)?)
@@ -116,14 +116,14 @@ pub(super) fn step(parent: &Held, name: &EntryName, sharing: Sharing) -> io::Res
     let seen = match &handle {
         Some(file) => {
             let seen = seen(file)?;
-            if seen.id != looked.seen.id {
+            if seen.id != found.id {
                 return Err(moved(name));
             }
             seen
         }
-        None => looked.seen,
+        None => found,
     };
-    let stored = settle(dir, name, handle.as_ref().map(|_| seen.id), &looked.name)?;
+    let stored = settle(dir, name, handle.as_ref().map(|_| seen.id), &vnode_name)?;
     let step = Step {
         name: stored,
         id: seen.id,
@@ -185,7 +185,7 @@ fn stored_entry(dir: &File, id: ObjectId, name: &EntryName) -> io::Result<EntryN
             continue;
         }
         match lookup(dir, entry.as_os_str()) {
-            Ok(looked) if looked.seen.id == id => reaching.push(entry),
+            Ok((seen, _)) if seen.id == id => reaching.push(entry),
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(cannot(e)),
@@ -291,13 +291,6 @@ fn stamp(sec: i64, nsec: i64) -> Option<SystemTime> {
     unix::time(sec, u32::try_from(nsec).ok()?)
 }
 
-/// What one lookup of an entry by name answered: what it is, and the name the
-/// vnode gave.
-pub(super) struct Looked {
-    pub(super) seen: Seen,
-    pub(super) name: OsString,
-}
-
 const fn wanted(common: u32, file: u32) -> libc::attrlist {
     libc::attrlist {
         bitmapcount: libc::ATTR_BIT_MAP_COUNT,
@@ -310,8 +303,9 @@ const fn wanted(common: u32, file: u32) -> libc::attrlist {
     }
 }
 
-/// The entry `name` of `dir`, stated by one lookup that follows nothing.
-fn lookup(dir: &File, name: &OsStr) -> io::Result<Looked> {
+/// What the entry `name` of `dir` is, and the name the vnode gave, by one
+/// lookup that follows nothing.
+fn lookup(dir: &File, name: &OsStr) -> io::Result<(Seen, OsString)> {
     let mut list = wanted(
         libc::ATTR_CMN_RETURNED_ATTRS
             | libc::ATTR_CMN_NAME
@@ -349,7 +343,7 @@ fn lookup(dir: &File, name: &OsStr) -> io::Result<Looked> {
 /// A lookup's answer, read by the set of attributes it returned: an attribute
 /// a volume lacks is absent from the set and the buffer.  The name, identity,
 /// kind and mode are required, the timestamps are not.
-pub(super) fn parse_lookup(buf: &[u8]) -> io::Result<Looked> {
+pub(super) fn parse_lookup(buf: &[u8]) -> io::Result<(Seen, OsString)> {
     const REQUIRED: u32 = libc::ATTR_CMN_NAME
         | libc::ATTR_CMN_DEVID
         | libc::ATTR_CMN_OBJTYPE
@@ -391,24 +385,22 @@ pub(super) fn parse_lookup(buf: &[u8]) -> io::Result<Looked> {
     } else {
         0
     };
-    Ok(Looked {
-        seen: Seen {
-            id: ObjectId {
-                dev: u64::from(dev),
-                ino,
-            },
-            stat: Stat {
-                kind,
-                len,
-                readonly: mode & 0o222 == 0,
-                mtime,
-                atime,
-                btime,
-                mode,
-            },
+    let seen = Seen {
+        id: ObjectId {
+            dev: u64::from(dev),
+            ino,
         },
-        name,
-    })
+        stat: Stat {
+            kind,
+            len,
+            readonly: mode & 0o222 == 0,
+            mtime,
+            atime,
+            btime,
+            mode,
+        },
+    };
+    Ok((seen, name))
 }
 
 /// What `f` is, by `fstat` of the descriptor itself.
@@ -437,7 +429,7 @@ pub(super) fn seen(f: &File) -> io::Result<Seen> {
 
 /// What the entry `name` of `dir` is, not followed.
 pub(super) fn seen_at(dir: &File, name: &OsStr) -> io::Result<Seen> {
-    lookup(dir, name).map(|looked| looked.seen)
+    lookup(dir, name).map(|(seen, _)| seen)
 }
 
 /// A link's target, read through the descriptor that opened it.

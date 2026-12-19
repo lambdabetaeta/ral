@@ -1069,7 +1069,8 @@ pub fn create_named(path: &Path) -> Result<File, OwnError> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod typed_failure_tests {
     use super::*;
-    use crate::data::json::Structural;
+    use crate::data::FOValue;
+    use crate::data::datum::Datum;
     use crate::fact::{DecodeCause, DecodeFailure, PathIoLeaf};
 
     #[test]
@@ -1140,24 +1141,20 @@ mod typed_failure_tests {
     fn own_json_keeps_its_syntax_and_decode_causes() {
         let dir = OwnDir::for_test("typed-json").unwrap();
         let value = EnvVars::from_pairs([("A", "value")]).unwrap();
-        dir.store("env", &value, Visibility::Secret).unwrap();
-        assert_eq!(dir.load::<EnvVars>("env").unwrap(), Some(value));
-        assert_eq!(dir.load::<EnvVars>("absent").unwrap(), None);
-        dir.store(
-            "bad-env",
-            &Structural(BTreeMap::from([("PWD", "x")])),
-            Visibility::Secret,
-        )
-        .unwrap();
+        dir.store("env", &value.clone().encode(), Visibility::Secret)
+            .unwrap();
+        let stored = dir.load::<FOValue>("env").unwrap().unwrap();
+        assert_eq!(<EnvVars as Datum>::decode(&stored).unwrap(), value);
+        assert_eq!(dir.load::<FOValue>("absent").unwrap(), None);
+        let reserved = FOValue::Map {
+            entries: vec![("PWD".into(), "x".to_owned().encode())].into(),
+        };
+        dir.store("bad-env", &reserved, Visibility::Secret).unwrap();
+        let stored = dir.load::<FOValue>("bad-env").unwrap().unwrap();
         assert!(matches!(
-            dir.load::<EnvVars>("bad-env"),
-            Err(OwnError::Json {
-                cause: OwnJsonCause::Decode(DecodeFailure {
-                    cause,
-                    ..
-                }),
-                ..
-            }) if matches!(cause.as_ref(), DecodeCause::ReservedEnvironment { .. })
+            <EnvVars as Datum>::decode(&stored),
+            Err(DecodeFailure { cause, .. })
+                if matches!(cause.as_ref(), DecodeCause::ReservedEnvironment { .. })
         ));
         let (name, mut file) = dir
             .create_fresh("syntax-", ".json", Visibility::Secret)
@@ -1165,7 +1162,7 @@ mod typed_failure_tests {
         file.write_all(b"{").unwrap();
         drop(file);
         assert!(matches!(
-            dir.load::<EnvVars>(&name),
+            dir.load::<FOValue>(&name),
             Err(OwnError::Json {
                 cause: OwnJsonCause::Syntax(_),
                 ..
@@ -1175,26 +1172,14 @@ mod typed_failure_tests {
 
     #[cfg(unix)]
     #[test]
-    fn json_encoding_refusal_does_not_replace_an_owned_file() {
+    fn a_working_directory_that_is_not_unicode_round_trips_through_an_owned_file() {
         use std::os::unix::ffi::OsStringExt;
         let dir = OwnDir::for_test("typed-json-publish").unwrap();
-        dir.store("path", &Structural("original"), Visibility::Secret)
-            .unwrap();
         let raw = std::ffi::OsString::from_vec(b"/bad\xff".to_vec());
-        let path = crate::path::EnginePath::Host(raw.into());
-        assert!(matches!(
-            dir.store("path", &path, Visibility::Secret),
-            Err(OwnError::Json {
-                cause: OwnJsonCause::Encode(_),
-                ..
-            })
-        ));
-        assert_eq!(
-            dir.load::<Structural<String>>("path")
-                .unwrap()
-                .map(|Structural(text)| text)
-                .as_deref(),
-            Some("original")
-        );
+        let path = crate::path::CwdPath::new(raw.into()).unwrap();
+        dir.store("path", &path.clone().encode(), Visibility::Secret)
+            .unwrap();
+        let stored = dir.load::<FOValue>("path").unwrap().unwrap();
+        assert_eq!(crate::path::CwdPath::decode(&stored).unwrap(), path);
     }
 }

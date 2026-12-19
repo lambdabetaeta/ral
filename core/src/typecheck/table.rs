@@ -13,12 +13,13 @@ mod manifest;
 
 use std::fmt;
 
-pub(crate) use grant::{DIR_TARGET, EDITOR, EXEC_TARGET, GPU, NET, PLACE, SHELL};
+#[cfg(test)]
+pub(crate) use grant::{DIR_TARGET, EXEC_TARGET, NET, PLACE, SHELL};
 
 use super::builtins::{TypeRule, handlers_ty};
 use super::error::{Clash, Collection, Reason, Standing, UnifyError};
 use super::unify::{CompHead, CompId, TyId, Unifier};
-use crate::fact::{GrantFailure, UnknownField, Vocabulary};
+use crate::fact::{DecodeCause, GrantFailure, Vocabulary};
 use crate::ty::{Binders, CompTy, Grade, Head, Kind, Label, Row, TAG_PREFIX, Ty, closed_record};
 
 /// Which declared table.  An enum rather than a name, so a lookup cannot miss.
@@ -209,8 +210,8 @@ impl Table {
     }
 
     /// A key this table does not name, with its declared alternatives.
-    pub fn unknown_key(&self, key: &str) -> UnknownField {
-        UnknownField {
+    pub fn unknown_key(&self, key: &str) -> DecodeCause {
+        DecodeCause::UnknownField {
             field: key.to_owned(),
             offered: self.offered().into_iter().map(str::to_owned).collect(),
         }

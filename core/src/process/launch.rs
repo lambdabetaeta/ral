@@ -179,12 +179,10 @@ impl ChildSetup {
 
 #[cfg(target_os = "linux")]
 mod envelope;
-#[cfg(target_os = "linux")]
-use envelope::EnvelopeStreams;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use envelope::StandIn;
 #[cfg(target_os = "linux")]
-pub(crate) use envelope::{EnvelopeStdio, EnvelopedLaunch};
+pub(crate) use envelope::{EnvelopeStreams, EnvelopedLaunch};
 
 mod landing;
 
@@ -277,10 +275,9 @@ impl Launch {
     /// Apply `env`: its cwd, then its sets, then its unsets. The one way to
     /// give a launch a directory or environment, so none bypasses
     /// [`EnvVars::for_child`](crate::environ::EnvVars::for_child).
-    pub(crate) fn situate(&mut self, env: ChildEnv<'_>) -> Result<&mut Self, Error> {
-        let ChildEnv { cwd, set, unset } = env;
-        self.current_dir(cwd);
-        for (key, value) in set {
+    pub(crate) fn situate(&mut self, env: &ChildEnv<'_>) -> Result<&mut Self, Error> {
+        self.current_dir(env.cwd());
+        for (key, value) in env.set() {
             let name = || crate::text::quote_native(key);
             nul_free(
                 key,
@@ -294,7 +291,7 @@ impl Launch {
             )?;
             self.env(key, value);
         }
-        for key in unset {
+        for key in env.unset() {
             self.env_remove(key);
         }
         Ok(self)
@@ -801,7 +798,7 @@ mod identity_tests;
 #[cfg(all(test, unix))]
 mod tests {
     use super::{Launch, Unstarted};
-    use crate::environ::ChildEnv;
+    use crate::environ::EnvVars;
     use crate::fact::FailureCode as _;
     use crate::fact::{
         LaunchFailure, PrepareCause, PrepareFailure, PrepareStep, PrepareSubject, Reason,
@@ -815,12 +812,9 @@ mod tests {
     /// `situate` refuses the pair with a NUL fact about `subject`.
     fn situate_refuses(key: &str, value: &str, subject: &PrepareSubject) {
         let cwd = crate::test_helper::process_cwd();
+        let env = EnvVars::from_pairs([(key, value)]).unwrap();
         let error = Launch::new("/bin/true")
-            .situate(ChildEnv {
-                cwd: cwd.as_path(),
-                set: vec![(key.as_ref(), value.as_ref())],
-                unset: Vec::new(),
-            })
+            .situate(&env.for_child(&cwd, false))
             .map(drop)
             .unwrap_err();
         let Reason::Launch(failure) = &error.reason else {

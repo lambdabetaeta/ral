@@ -23,9 +23,9 @@
 
 use crate::common::{must_succeed, prelude_shell, run_on, top_level};
 
-use ral_core::authority::policy::Capabilities;
 #[cfg(unix)]
-use ral_core::authority::policy::FsPolicy;
+use ral_core::authority::grant::value::FsTable;
+use ral_core::authority::grant::value::Grant;
 use ral_core::compile::{CompileError, compile_and_typecheck};
 use ral_core::path::shown;
 use ral_core::protocol::Run;
@@ -34,6 +34,8 @@ use ral_core::shell::runtime::{Mooring, Settled};
 use ral_core::source::{FileId, SourceOrigin};
 use ral_core::syntax::quote_word;
 use ral_core::test_access::binding_scheme as scheme_of;
+#[cfg(unix)]
+use ral_core::test_helper::absolute;
 use ral_core::test_helper::{fresh_shell, layer};
 use ral_core::typecheck::{TypeErrorKind, Unit};
 use ral_core::{Break, Shell, TypeError, Value};
@@ -41,7 +43,7 @@ use std::path::{Path, PathBuf};
 
 // ── Harness ─────────────────────────────────────────────────────────────
 
-fn shell_under(caps: Capabilities) -> Shell {
+fn shell_under(caps: Grant) -> Shell {
     let mut shell = fresh_shell();
     shell.push_session_capabilities(layer(caps));
     shell
@@ -52,25 +54,25 @@ fn shell_under(caps: Capabilities) -> Shell {
 /// every read pass the in-process guard; the projection still goes through
 /// the OS-sandbox machinery because `saw_fs` is true.
 #[cfg(unix)]
-fn projecting_caps() -> Capabilities {
-    Capabilities {
-        fs: Some(FsPolicy {
-            read_prefixes: vec![ral_core::path::FrozenPath::root()],
-            write_prefixes: vec![ral_core::path::FrozenPath::root()],
-            deny_paths: Vec::new(),
+fn projecting_caps() -> Grant {
+    Grant {
+        fs: Some(FsTable {
+            read: vec![absolute("/")],
+            write: vec![absolute("/")],
+            ..FsTable::default()
         }),
-        ..Capabilities::default()
+        ..Grant::default()
     }
 }
 
 /// The frames under which top-level state semantics must agree: an active
 /// projection changes where children are confined, never what a run leaves in
 /// the session.
-fn parity_caps() -> Vec<Capabilities> {
+fn parity_caps() -> Vec<Grant> {
     #[cfg(unix)]
-    return vec![Capabilities::default(), projecting_caps()];
+    return vec![Grant::default(), projecting_caps()];
     #[cfg(not(unix))]
-    return vec![Capabilities::default()];
+    return vec![Grant::default()];
 }
 
 /// `path` as ral shows it (`/`-separated on every host, as `cwd` returns it),

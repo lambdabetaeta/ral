@@ -1,7 +1,7 @@
 ---
 verified_at_commit: b94ee5fd
 verified_at_date: 2026-12-14
-anchors: [check_exec, check_exec_name, check_flag, Admitted, GrantStack, GrantLayer, Baseline, region, rules, SandboxProjection, KernelRules, Confinement::of]
+anchors: [check_exec, check_exec_name, check_flag, Admitted, GrantStack, Grant, Baseline, region, rules, SandboxProjection, KernelRules, Confinement::of]
 ---
 
 # Capability enforcement: one model, two enforcers
@@ -21,9 +21,9 @@ The mechanisms are [[internals/path-judgment|path-judgment]], [[internals/exec-j
 
 ## The fold keeps the layers apart
 
-**A judgment combines what each layer says about *this* access. It never flattens the layers into one frame.** A `GrantLayer` is a layer and the `GrantStack` is their meet. Every judgment is evidence, a pair of Booleans (positive, negative); `↓` closes it to permit or refuse once, at the boundary that enforces ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]). A layer reads its own prefixes and the run places of the exec meet over itself and the layers beneath it, so pushing a layer appends a conjunct and changes none beneath it.
+**A judgment combines what each layer says about *this* access. It never flattens the layers into one frame.** A `Grant<Resolved>` is a layer and the `GrantStack` is their meet. Every judgment is evidence, a pair of Booleans (positive, negative); `↓` closes it to permit or refuse once, at the boundary that enforces ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]). A layer reads its own prefixes and the run places of the exec meet over itself and the layers beneath it, so pushing a layer appends a conjunct and changes none beneath it.
 
-There is no meet of two layers into a layer, because authored exec keys are not closed under intersection: a bare key means whatever file the decoding env's `PATH` finds. So a layer is resolved where it is frozen (`Axes::freeze`, the one freeze, behind the one parser), and the fold meets what it holds ([[design/capability-freeze|capability-freeze]]).
+There is no meet of two layers into a layer, because authored exec keys are not closed under intersection: a bare key means whatever file the decoding env's `PATH` finds. So a layer is resolved where it is frozen (`Grant::freeze`, the one freeze, behind the one parser), and the fold meets what it holds ([[design/capability-freeze|capability-freeze]]).
 
 - `rules` meets every layer's exec table for each question.
 - `region` folds every layer's tables for one operation into a `Table<FsAllow, FsDeny>` and meets those. A read takes each layer's read and write allowances (writing reads) and its run places, then joins the system reads `Baseline` supplies.
@@ -32,7 +32,7 @@ Both are a `Table`, whose meet is the pointwise law `⟦a ∧ b⟧ = ⟦a⟧ ∧
 
 - A dimension a layer omits restricts nothing; a dimension it states only narrows ([[invariants/a-pushed-layer-only-narrows|a-pushed-layer-only-narrows]]).
 - An exclusion beats every allowance ([[invariants/an-exclusion-beats-every-allowance|an-exclusion-beats-every-allowance]]).
-- Extension happens once, before the first push: `GrantLayer::extend` takes a `Fragment`, which can never be pushed ([[invariants/an-extension-never-removes-authority|an-extension-never-removes-authority]]).
+- Extension happens once, before the first push: `Grant<Resolved>::extend` takes a `Fragment`, which can never be pushed ([[invariants/an-extension-never-removes-authority|an-extension-never-removes-authority]]).
 
 **Activation is denotational** ([[design/authority-tables|authority-tables]]). Resource limits, process budgets, loader-variable scrubbing, the projection and exarch's credential layer all read `GrantStack::is_restrictive`; when no layer restricts, `SandboxProjection::of` answers nothing and a host child spawns directly.
 
