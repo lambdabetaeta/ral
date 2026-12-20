@@ -251,8 +251,8 @@ pub fn builtin_ed_history(args: &[Value], mooring: &Mooring, shell: &mut Shell) 
     Ok(Value::list(results))
 }
 
-/// `_ed-parse` → `[words: [Str], current: Int, offset: Int]` — the simple
-/// command at the cursor.  `words` is empty exactly when the buffer does not lex.
+/// `_ed-parse` → `[words: [Str], current: Int, offset: Int, prefix: Str, end: Int]`
+/// — the simple command at the cursor. `words` is empty when the buffer does not lex.
 pub fn builtin_ed_parse(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     answer::<CommandAt>(shell, mooring, "_ed-parse", EditorOp::Parse).map(|at| at.encode().into())
 }
@@ -523,7 +523,7 @@ static ED_BUILTINS_ARR: [BuiltinEntry; 14] = [
     BuiltinEntry::new(
         Cow::Borrowed("_ed-parse"),
         scheme_parse,
-        "_ed-parse  — the simple command at the cursor as [words, current, offset]: words[current] is the word being typed, offset its start.",
+        "_ed-parse  — the simple command at the cursor as [words, current, offset, prefix, end]: words[current] spans characters offset..end, and prefix is its lexer-derived text up to the cursor.",
         BuiltinBody::Static(builtin_ed_parse),
     ),
     BuiltinEntry::new(

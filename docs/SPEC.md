@@ -5376,7 +5376,7 @@ type are static refusals. The recognized hooks are:
 | Hook | Payload | Result | Time |
 |---|---|---|---|
 | `buffer-change` | `[old: String]` | `()` | After the text or cursor changes. |
-| `complete` | `[words: [String], current: Int, offset: Int]` | `[Candidate]`: a non-empty list claims the word; `[]` passes. | When completions are requested, before the editor's own. |
+| `complete` | `[words: [String], current: Int, offset: Int, prefix: String, end: Int]` (§15.7) | `[Candidate]`: a non-empty list claims the word; `[]` passes. | When completions are requested, before the editor's own. |
 | `pre-exec` | `[src: String]` | `String`, the line to run. | Before one complete prompt input is evaluated. |
 | `post-exec` | `[src: String, status: Int]` | `()` | After evaluation settles. |
 | `chpwd` | `[old: String, new: String]` | `()` | After an input line that leaves the session working directory changed. |
@@ -5399,15 +5399,16 @@ it was, so no hook can stop every line. A line is refused by rewriting it to a
 failing one, such as `"fail 'refused'"`; its exit code reaches `post-exec`
 through the ordinary evaluation. `post-exec`'s `src` is the line that ran.
 
-`complete` runs when completions are requested for a buffer that lexes, with
-the record `_ed-parse` returns. A `Candidate` is the closed record
-`[replacement: String, display: String]`: `replacement` is substituted into
-the buffer, and `display` is shown in the menu. The first plugin in list order
-whose hook returns a non-empty list claims the word: its candidates replace
-the text from character `offset` to the cursor, unfiltered, and no later hook
-runs. An empty list, or a failed hook, passes to the next plugin and finally
-to the editor's own completion. The hook runs aside: its writes to the
-buffer, ghost text, and highlights are discarded.
+`complete` receives the same record as `_ed-parse` (§15.7). If the full buffer
+fails to lex under the editor's rules, no `complete` hook runs. A `Candidate`
+is the closed record `[replacement: String, display: String]`: `replacement`
+is source text to insert, and `display` is shown in the menu. The first plugin
+in list order whose hook returns a non-empty list claims the word: its
+candidates are offered unfiltered, and no later hook runs. A chosen candidate
+replaces the text from `offset` up to the cursor, not up to `end`. An empty
+list, or a failed hook, passes to the next plugin and finally to the editor's
+own completion. The hook runs aside: its writes to the buffer, ghost text,
+and highlights are discarded.
 
 `buffer-change` and `complete` run on the editing path, so ral protects the
 session from a persistently bad handler, braked separately for each plugin and
@@ -5484,13 +5485,35 @@ Cursor and span offsets count Unicode characters, not UTF-8 bytes.
 | `_ed-push` | Save the current buffer on a stack and clear it for another command. |
 | `_ed-accept` | Execute the resulting buffer immediately when the handler returns. |
 | `_ed-history prefix limit` | Return matching history, most recent first; zero means no limit. |
-| `_ed-parse` | Return `[words, current, offset]` for the simple command at the cursor, admitting open strings and blocks: `words[current]` is the word the cursor touches, or a spliced-in `''` when it sits in whitespace, and `offset` is that word's start. `words` is empty when the buffer does not lex. |
+| `_ed-parse` | Return `[words, current, offset, prefix, end]` for the simple command at the cursor, as described below. |
 | `_ed-ghost text` | Set suggestion text; an empty string clears it. |
 | `_ed-highlight spans` | Replace highlight spans of shape `[start, end, style]`; an empty list clears them. |
 | `_ed-state default updater` | Read, transform, store, and return one persistent cell belonging to the plugin. |
 | `_ed-tui block` | Suspend the editor, run the block, and return `[output: String, status: Int]`. |
 | `_ed-clipboard text` | Copy `text` to the system clipboard, natively when local, else by OSC 52; return whether all of it landed. |
 | `_ed-hyperlink uri text` | Return an OSC 8 hyperlink where supported, otherwise return plain `text`. |
+
+`_ed-parse` uses the lexer, admitting open strings and groups without adding
+closing characters or tokens. The simple command is bounded by `|`, `?`, `;`,
+newline and brace tokens. `words` contains its word texts. `current` is the
+zero-based index of the first word whose source span satisfies
+`offset <= cursor <= end`. The span starts at `offset` and ends just before
+`end`, including any written quote delimiters. If no word touches the cursor,
+`words` includes an inserted empty word at `current`, with `offset` and `end`
+both equal to the cursor and an empty `prefix`.
+
+On a selected word, `prefix` is the text of the last word token lexed from
+the text left of the cursor if that token starts at `offset`; otherwise it
+is empty. At buffer end it is the selected word's full text. Word texts and
+prefixes omit the quote delimiters: single and hash quotes give literal
+contents; double quotes keep the written spelling of escapes and splices,
+without unescaping or evaluation. At the start of a quoted word its prefix
+is empty; at the end of a closed quoted word it is the full body.
+
+A lexical fault in just the text left of the cursor gives an empty `prefix`
+but does not invalidate the record. A lexical fault in the full buffer (such
+as an invalid escape or unfinished `$(…)`) gives empty `words` and `prefix`
+and zero `current`, `offset`, and `end`.
 
 `_ed-push` and `_ed-accept` may be combined to preserve the current input while
 running a generated command. Ghost text and highlights are display state; they

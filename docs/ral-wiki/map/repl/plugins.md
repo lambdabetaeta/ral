@@ -1,6 +1,6 @@
 ---
-generated_at_commit: b1339c083
-generated_at_date: 2026-12-19
+generated_at_commit: 2bd0ecb599d65ab698de7a3a65f633f48ea01b03
+generated_at_date: 2026-12-20
 covers_paths: [plugins/, ral/src/repl/plugin.rs, ral/src/repl/plugin/, ral/src/repl/keybinding.rs, ral/src/protocol/keys.rs, ral/src/protocol/manifest.rs, ral/src/engine/install.rs, ral/src/engine/ed_builtins.rs]
 ---
 
@@ -20,7 +20,7 @@ covers_paths: [plugins/, ral/src/repl/plugin.rs, ral/src/repl/plugin/, ral/src/r
 
 ## Hook events
 
-The six events (`HookEvent`, declared once by `hook_events!` in core's `fact/hook.rs`) are fired from three places: `exec.rs::fire` and `pre_exec` for `pre-exec`, `post-exec` and `chpwd`; `prompt.rs::render` for `prompt`; the rustyline `Hinter` and `Completer` for `buffer-change` and `complete`. Each event's payload and result type is the type the rc is checked against. Every hook run is a `Program::Hook` dispatch through `ReplHost::run_hook`; a fault comes back labelled `plugin 'p' hook 'h'`.
+The six events (`HookEvent`, declared once by `hook_events!` in core's `fact/hook.rs`) are fired from three places: `exec.rs::fire` and `pre_exec` for `pre-exec`, `post-exec` and `chpwd`; `prompt.rs::render` for `prompt`; the rustyline `Hinter` and `Completer` for `buffer-change` and `complete`. The rc is checked against each event's payload and result types ([SPEC §15.6](../../SPEC.md#156-hook-and-keybinding-events)); `complete` shares `CommandAt` with `_ed-parse`. Every hook run is a `Program::Hook` dispatch through `ReplHost::run_hook`; a fault comes back labelled `plugin 'p' hook 'h'`.
 
 ## Tests
 

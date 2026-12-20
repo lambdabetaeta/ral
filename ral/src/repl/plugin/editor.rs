@@ -208,6 +208,7 @@ impl PluginContext {
 mod tests {
     use super::*;
     use crate::protocol::enquiry::HighlightReq;
+    use ral_core::fact::CommandAt;
 
     fn with_text(text: &str) -> PluginContext {
         let mut pc = PluginContext::default();
@@ -254,6 +255,22 @@ mod tests {
             parse_at("git ch", 6).unwrap_or_default().encode(),
             "the host answers what the completer would read"
         );
+    }
+
+    #[test]
+    fn parse_answers_the_default_record_on_a_lexical_fault() {
+        let text = r#"ls "bad\q**"#;
+        let mut pc = PluginContext {
+            editor_state: EditorState::new(text.into(), text.chars().count(), Keymap::Emacs),
+            ..PluginContext::default()
+        };
+        let answer = pc.apply(EditorOp::Parse).expect("parse is always answered");
+        let at = CommandAt::decode(&answer).expect("parse answers a CommandAt");
+        assert_eq!(at.words, [] as [String; 0]);
+        assert_eq!(at.current, 0);
+        assert_eq!(at.offset, 0);
+        assert_eq!(at.prefix, "");
+        assert_eq!(at.end, 0);
     }
 
     fn highlight(style: &str) -> EditorOp {

@@ -407,16 +407,8 @@ fn is_word_token(tok: &Token<'_>) -> bool {
     )
 }
 
-/// The text of a word-bearing token.  Single-quoted bodies come straight
-/// from the token (already unescaped, hash-bumping and all); every other
-/// kind is read back out of `text` via the token's own byte span, stripping
-/// the surrounding quotes for double-quoted strings.
-///
-/// Escapes are asymmetric between the two quote styles: a single-quoted body
-/// is the token's unescaped value, but a double-quoted body is returned raw
-/// from the source span — its `\n`, `\"`, `$…` escapes verbatim, not
-/// interpreted.  Plugins tokenizing the buffer see double-quoted text exactly
-/// as typed; unescaping it is theirs to do if they need the runtime value.
+/// Single- and hash-quoted bodies are literal. Double-quoted bodies retain
+/// the source spelling of escapes and splices, without any written quotes.
 fn word_text(text: &str, tok: &Token<'_>, span: ByteSpan, unclosed: Option<ByteSpan>) -> String {
     if let Token::SingleQuoted(s) = tok {
         return s.to_string();
@@ -430,10 +422,16 @@ fn word_text(text: &str, tok: &Token<'_>, span: ByteSpan, unclosed: Option<ByteS
     }
 }
 
-/// The words of the simple command around char offset `cursor`, the index of
-/// the word the cursor touches, and that word's char offset.  A cursor in a gap
-/// gets a fresh `""` spliced in at its own offset, so `words[current]` is
-/// always the word being typed (bash's `COMP_CWORD`, zsh's `CURRENT`).
+/// The words of the simple command around character offset `cursor`. The first
+/// word with `offset <= cursor <= end` supplies `current` and the written span
+/// `offset..end` in characters, including quote fences. A gap inserts an empty
+/// word and span at the cursor.
+///
+/// `prefix` is the text of the last word lexed to the left of the cursor if
+/// it starts at the selected word's start, otherwise empty. At EOF it is the
+/// selected word's full text. A fault in only the left slice yields an empty
+/// prefix; a full-buffer fault returns `None`. Open strings and groups are
+/// admitted without adding closing bytes.
 pub(super) fn parse_at(text: &str, cursor: usize) -> Option<CommandAt> {
     let at = char_to_byte(text, cursor);
     let (tokens, unclosed_string) = lex_open(text)?;
@@ -456,10 +454,25 @@ pub(super) fn parse_at(text: &str, cursor: usize) -> Option<CommandAt> {
         })
         .unzip();
     if let Some(i) = spans.iter().position(|&(s, e)| s <= at && at <= e) {
+        let (start, end) = spans[i];
+        let prefix = if at == text.len() {
+            words[i].clone()
+        } else {
+            let left = &text[..at];
+            lex_open(left)
+                .and_then(|(tokens, unclosed)| {
+                    let word = tokens.iter().rfind(|l| is_word_token(&l.token))?;
+                    (word.span.start as usize == start)
+                        .then(|| word_text(left, &word.token, word.span, unclosed))
+                })
+                .unwrap_or_default()
+        };
         return Some(CommandAt {
             words,
             current: i,
-            offset: byte_to_char(text, spans[i].0),
+            offset: byte_to_char(text, start),
+            prefix,
+            end: byte_to_char(text, end),
         });
     }
     let i = spans.iter().take_while(|&&(_, e)| e < at).count();
@@ -468,6 +481,8 @@ pub(super) fn parse_at(text: &str, cursor: usize) -> Option<CommandAt> {
         words,
         current: i,
         offset: cursor,
+        prefix: String::new(),
+        end: cursor,
     })
 }
 
@@ -908,72 +923,145 @@ mod tests {
         assert_eq!(names, vec!["delta"]);
     }
 
-    /// `parse_at` over `marked`, whose `▮` is the cursor, as
-    /// `(words, current, offset)`.
-    fn parse(marked: &str) -> Option<(Vec<String>, usize, usize)> {
+    fn parse(marked: &str) -> Option<CommandAt> {
         let at = marked.find('▮').expect("a cursor mark");
         parse_at(&marked.replace('▮', ""), marked[..at].chars().count())
-            .map(|c| (c.words, c.current, c.offset))
     }
 
-    fn w(words: &[&str]) -> Vec<String> {
-        words.iter().map(|&s| s.to_owned()).collect()
+    fn assert_parse(
+        marked: &str,
+        words: &[&str],
+        current: usize,
+        offset: usize,
+        prefix: &str,
+        end: usize,
+    ) {
+        let at = parse(marked).unwrap_or_else(|| panic!("cannot lex {marked:?}"));
+        assert_eq!(at.words, words, "{marked:?}");
+        assert_eq!(
+            (at.current, at.offset, at.prefix.as_str(), at.end),
+            (current, offset, prefix, end),
+            "{marked:?}"
+        );
     }
 
     #[test]
     fn parse_at_reads_the_simple_command_at_the_cursor() {
-        assert_eq!(parse("ssh me@h**▮"), Some((w(&["ssh", "me@h**"]), 1, 4)));
-        assert_eq!(
-            parse("ls -l | ssh h▮ ; cd x"),
-            Some((w(&["ssh", "h"]), 1, 12))
-        );
-        assert_eq!(parse("ls▮| wc"), Some((w(&["ls"]), 0, 0)));
-        assert_eq!(parse("cat a▮ b"), Some((w(&["cat", "a", "b"]), 1, 4)));
-        assert_eq!(parse("echo é▮"), Some((w(&["echo", "é"]), 1, 5)));
+        assert_parse("ssh me@h**▮", &["ssh", "me@h**"], 1, 4, "me@h**", 10);
+        assert_parse("ls -l | ssh h▮ ; cd x", &["ssh", "h"], 1, 12, "h", 13);
+        assert_parse("ls▮| wc", &["ls"], 0, 0, "ls", 2);
+        assert_parse("cat a▮bc d", &["cat", "abc", "d"], 1, 4, "a", 7);
+        assert_parse("cat ab▮'c'", &["cat", "ab", "c"], 1, 4, "ab", 6);
+        assert_parse("echo é▮", &["echo", "é"], 1, 5, "é", 6);
+        assert_parse("echo é漢🦀 z▮oo", &["echo", "é漢🦀", "zoo"], 2, 9, "z", 12);
     }
 
-    /// A cursor between words is on a fresh empty word, at its own offset.
     #[test]
     fn parse_at_splices_an_empty_word_into_a_gap() {
-        assert_eq!(parse("▮"), Some((w(&[""]), 0, 0)));
-        assert_eq!(parse("ls | ssh ▮"), Some((w(&["ssh", ""]), 1, 9)));
-        assert_eq!(parse("cp a ▮ b"), Some((w(&["cp", "a", "", "b"]), 2, 5)));
+        assert_parse("▮", &[""], 0, 0, "", 0);
+        assert_parse("ls | ssh ▮", &["ssh", ""], 1, 9, "", 9);
+        assert_parse("cp a ▮ b", &["cp", "a", "", "b"], 2, 5, "", 5);
+        assert_parse("ls #**▮", &["ls", ""], 1, 6, "", 6);
     }
 
-    /// An open block or an open string is the editor's ordinary state, not a
-    /// lex failure.
     #[test]
-    fn parse_at_reads_inside_an_open_block_and_an_open_string() {
-        assert_eq!(parse("try { cd ~/pr▮"), Some((w(&["cd", "~/pr"]), 1, 9)));
-        assert_eq!(
-            parse("within [dir: a] {\n  ssh ▮"),
-            Some((w(&["ssh", ""]), 1, 24))
-        );
-        assert_eq!(parse("echo $[1 +▮"), Some((w(&["echo", "$[1 +"]), 1, 5)));
-        assert_eq!(parse("echo 'open▮"), Some((w(&["echo", "open"]), 1, 5)));
-    }
-
-    /// Only a written closing quote is stripped.
-    #[test]
-    fn parse_at_keeps_every_char_of_an_open_double_quote() {
-        for body in ["abc", "é", "漢字", "🦀", "", "a\\\"", "a\\", "é\\n"] {
-            assert_eq!(
-                parse(&format!("echo \"{body}▮")),
-                Some((w(&["echo", body]), 1, 5)),
-                "open body {body:?}"
+    fn parse_at_has_an_empty_prefix_at_the_opening_delimiter() {
+        for fence in ["'", "##'", "\""] {
+            assert_parse(
+                &format!("echo ▮{fence}tail"),
+                &["echo", "tail"],
+                1,
+                5,
+                "",
+                9 + fence.len(),
             );
         }
-        assert_eq!(parse("echo \"ab\"▮"), Some((w(&["echo", "ab"]), 1, 5)));
+        assert_parse("echo ##▮'猫'##", &["echo", "猫"], 1, 5, "", 12);
+    }
+
+    #[test]
+    fn parse_at_reads_inside_open_groups() {
+        assert_parse("try { cd ~/pr▮", &["cd", "~/pr"], 1, 9, "~/pr", 13);
+        assert_parse("within [dir: a] {\n  ssh ▮", &["ssh", ""], 1, 24, "", 24);
+        assert_parse("echo $[1 +▮", &["echo", "$[1 +"], 1, 5, "$[1 +", 10);
+    }
+
+    #[test]
+    fn parse_at_keeps_every_char_of_open_quoted_words() {
+        for fence in ["'", "##'", "\""] {
+            for body in ["abc", "é", "漢字", "🦀", ""] {
+                assert_parse(
+                    &format!("echo {fence}{body}▮"),
+                    &["echo", body],
+                    1,
+                    5,
+                    body,
+                    5 + fence.len() + body.chars().count(),
+                );
+            }
+            assert_parse(
+                &format!("echo {fence}é漢▮🦀"),
+                &["echo", "é漢🦀"],
+                1,
+                5,
+                "é漢",
+                8 + fence.len(),
+            );
+        }
+    }
+
+    #[test]
+    fn parse_at_keeps_double_quote_escapes_and_splices_raw() {
+        for body in [r#"a\""#, "a\\", r"é\n"] {
+            assert_parse(
+                &format!("echo \"{body}▮"),
+                &["echo", body],
+                1,
+                5,
+                body,
+                6 + body.chars().count(),
+            );
+        }
+        assert_parse(
+            r#"echo "é\n$name▮/more""#,
+            &["echo", r"é\n$name/more"],
+            1,
+            5,
+            r"é\n$name",
+            20,
+        );
+    }
+
+    #[test]
+    fn parse_at_counts_the_written_closing_fence_in_end() {
+        assert_parse("echo \"ab▮\" | wc", &["echo", "ab"], 1, 5, "ab", 9);
+        assert_parse("echo \"ab\"▮ | wc", &["echo", "ab"], 1, 5, "ab", 9);
+        assert_parse("echo ##'猫'##▮", &["echo", "猫"], 1, 5, "猫", 12);
     }
 
     #[test]
     fn parse_at_reaches_eof_after_a_comment_in_an_open_group() {
-        assert_eq!(parse("{ # tail▮"), Some((w(&[""]), 0, 8)));
-        assert_eq!(
-            parse("echo \"!{cmd # tail▮"),
-            Some((w(&["echo", "!{cmd # tail"]), 1, 5)),
+        assert_parse("{ # tail▮", &[""], 0, 8, "", 8);
+        assert_parse(
+            "echo \"!{cmd # tail▮",
+            &["echo", "!{cmd # tail"],
+            1,
+            5,
+            "!{cmd # tail",
+            18,
         );
-        assert_eq!(parse("echo ##'猫'#▮"), Some((w(&["echo", "猫'#"]), 1, 5)));
+        assert_parse("echo ##'猫'#▮", &["echo", "猫'#"], 1, 5, "猫'#", 11);
+    }
+
+    #[test]
+    fn parse_at_refuses_full_buffer_lexical_faults() {
+        assert!(parse(r#"ls "bad\q**▮"#).is_none());
+        assert!(parse("ls ▮$(name").is_none());
+    }
+
+    #[test]
+    fn parse_at_keeps_the_word_when_only_the_left_slice_fails() {
+        assert_parse(r#"ls "a\x▮41""#, &["ls", r"a\x41"], 1, 3, "", 10);
     }
 
     #[test]

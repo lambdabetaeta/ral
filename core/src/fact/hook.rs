@@ -58,12 +58,16 @@ pub struct BufferChange {
 
 record!(typed BufferChange { old: "old" });
 
-/// `words[current]` starts at character `offset`. Empty `words` means no command.
+/// `words[current]` spans source characters `offset..end`, including any written
+/// quote fences. `prefix` is its lexer-derived text up to the cursor. Empty
+/// `words` means the buffer did not lex.
 #[derive(Clone, Debug, Default)]
 pub struct CommandAt {
     pub words: Vec<String>,
     pub current: usize,
     pub offset: usize,
+    pub prefix: String,
+    pub end: usize,
 }
 
 impl Datum for CommandAt {
@@ -72,15 +76,19 @@ impl Datum for CommandAt {
             ("words".into(), self.words.encode()),
             ("current".into(), UnsignedInt(self.current).encode()),
             ("offset".into(), UnsignedInt(self.offset).encode()),
+            ("prefix".into(), self.prefix.encode()),
+            ("end".into(), UnsignedInt(self.end).encode()),
         ])
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["words", "current", "offset"])?;
+        exact_keys(v, &["words", "current", "offset", "prefix", "end"])?;
         Ok(Self {
             words: field(v, "words")?,
             current: field::<UnsignedInt<usize>>(v, "current")?.0,
             offset: field::<UnsignedInt<usize>>(v, "offset")?.0,
+            prefix: field(v, "prefix")?,
+            end: field::<UnsignedInt<usize>>(v, "end")?.0,
         })
     }
 }
@@ -91,6 +99,8 @@ impl Typed for CommandAt {
             ("words", Vec::<String>::ty()),
             ("current", UnsignedInt::<usize>::ty()),
             ("offset", UnsignedInt::<usize>::ty()),
+            ("prefix", String::ty()),
+            ("end", UnsignedInt::<usize>::ty()),
         ]))
     }
 }
@@ -170,12 +180,27 @@ mod tests {
             words: vec!["ls".into(), "dir".into()],
             current: 1,
             offset: 3,
+            prefix: "di".into(),
+            end: 6,
         };
         let record = at.clone().encode();
+        assert_eq!(record.field("words"), Some(&at.words.clone().encode()));
         assert_eq!(record.field("current"), Some(&1_i64.encode()));
         assert_eq!(record.field("offset"), Some(&3_i64.encode()));
-        assert!(matches!(CommandAt::decode(&record), Ok(decoded) if
-            decoded.words == at.words && decoded.current == at.current && decoded.offset == at.offset
-        ));
+        assert_eq!(record.field("prefix"), Some(&"di".to_owned().encode()));
+        assert_eq!(record.field("end"), Some(&6_i64.encode()));
+        let decoded = CommandAt::decode(&record).unwrap();
+        assert_eq!(decoded.words, at.words);
+        assert_eq!(decoded.current, at.current);
+        assert_eq!(decoded.offset, at.offset);
+        assert_eq!(decoded.prefix, at.prefix);
+        assert_eq!(decoded.end, at.end);
+
+        let old_record = record_map(vec![
+            ("words".into(), at.words.encode()),
+            ("current".into(), 1_i64.encode()),
+            ("offset".into(), 3_i64.encode()),
+        ]);
+        assert!(CommandAt::decode(&old_record).is_err());
     }
 }

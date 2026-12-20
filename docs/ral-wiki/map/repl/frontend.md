@@ -1,5 +1,5 @@
 ---
-generated_at_commit: f225ea134d480e4cc922b7b9d520f957599d6229
+generated_at_commit: 2bd0ecb599d65ab698de7a3a65f633f48ea01b03
 generated_at_date: 2026-12-20
 covers_paths: [ral/src/repl/frontend.rs, ral/src/repl/frontend/, ral/src/engine/external_editor.rs, core/src/external_editor.rs, ral/src/repl/cursor.rs, ral/src/repl/completion.rs, ral/src/repl/complete.rs, ral/src/repl/highlight_style.rs]
 ---
@@ -16,7 +16,7 @@ covers_paths: [ral/src/repl/frontend.rs, ral/src/repl/frontend/, ral/src/engine/
 - `session/boot.rs::create_frontend` — `MinimalFrontend` under `RAL_INTERACTIVE_MODE=minimal` or when rustyline fails to start; otherwise the `Surface` of `RcSettings` decides ([[map/repl/loop|loop]]).
 - `engine/external_editor.rs` — `_external-editor`, a native that is the value of the `external-editor` session hook and no name in any surface; it is registered with a leased terminal policy, attaches its own non-UTF-8 workspace hints via `Error::with_hint`, and runs through `ReplHost::run_hook`. `Workspace` is the private draft directory, judged under the session's grant.
 - `core/src/external_editor.rs` — the editor contract ral and exarch share: `EditorCommand::select`, `admit_draft` and `read_draft` (bounded by `MAX_DRAFT_BYTES`), `after_cleanup`, returning `EditorCommandFailure` and `DraftFailure` directly.
-- `completion.rs` — `complete(line, pos, &Sources) -> (replace_from, Vec<Candidate>)`; `parse_at` reads the command around the cursor for the host's `parse` op (`_ed-parse`) and plugin `complete` hooks; `Sources` caches the engine's name readings. Name prefix first, then fuzzy (`ral_core::text::rank`).
+- `completion.rs` — `complete(line, pos, &Sources) -> (replace_from, Vec<Candidate>)`; `parse_at` derives the shared `CommandAt` from the lexer for `_ed-parse` and plugin `complete` hooks ([SPEC §15.7](../../SPEC.md#157-the-editor-plugin-interface)); `Sources` caches the engine's name readings. Name prefix first, then fuzzy (`ral_core::text::rank`).
 - `complete.rs` — `RalHelper`, the rustyline adapter: plugin `complete` hooks first, else `completion::complete`; ghost text and highlights come from what plugin `buffer-change` hooks last produced, and `apply_highlights` paints each span's resolved escape.
 - `highlight_style.rs` — `STYLES`, the legal highlight styles, with `style_names` and `style_ansi`, which the host resolves a plugin's styles through.
 - `cursor.rs` — `partial_line_marker` before each prompt, `erase_drawn` after a re-edit.

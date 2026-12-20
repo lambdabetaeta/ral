@@ -237,7 +237,7 @@ the old buffer, not the new one); the editor is read through `_ed-*`.
 | Event | Role | Result |
 |---|---|---|
 | `buffer-change` | observe an edit; set ghost text, highlights | `()` |
-| `complete` | claim the word under the cursor at Tab | `[[replacement: Str, display: Str]]`; `[]` passes |
+| `complete` | claim a completion request for the word at the cursor | `[[replacement: Str, display: Str]]`; `[]` passes |
 | `pre-exec` | rewrite the line about to run | `Str`, the line to run |
 | `post-exec` | observe the line that ran and its status | `()` |
 | `chpwd` | observe a change of the session's directory | `()` |
@@ -271,14 +271,13 @@ hooks: [
 ]
 ```
 
-`buffer-change` and `complete` fire on every keystroke and every Tab, so
-they are held to a different standard. They run aside, so nothing they
-do flows back into the session. A `buffer-change` hook's ghost text and
-highlights are its output and are kept; a `complete` hook's writes to the
-buffer, ghost text, and highlights are discarded. They are also braked per
-plugin and event. A run that overruns its budget (100ms, 500ms), or
-three failures in a row, disables that hook for the rest of the session
-with one notice. A slow handler thus costs the user at most one stutter.
+`buffer-change` and `complete` run on the editing path. They run aside,
+so nothing they do flows back into the session. A `buffer-change` hook's
+ghost text and highlights are its output and are kept; a `complete` hook's
+writes to the buffer, ghost text, and highlights are discarded. They are
+braked per plugin and event. A run that overruns its budget (100ms,
+500ms), or three failures in a row, disables that hook for the rest of
+the session with one notice.
 
 `prompt` is the one event whose payload is a string rather than a record:
 the prompt so far, which for the first handler is the session prompt's.
@@ -294,19 +293,23 @@ hooks: [
 ]
 ```
 
-`complete` receives what `_ed-parse` returns, so a plugin completes the
-word the way the editor sees it. It returns candidates, each the text that
-replaces the word and the text a menu shows. It claims a word only where
-it has something to say, and returns `[]` elsewhere:
+`complete` receives the same `[words, current, offset, prefix, end]` record
+as `_ed-parse` (section 7). A candidate's `replacement` goes into the source;
+its `display` goes into the menu. The editor replaces only `offset..cursor`,
+so a whole-word replacement would leave the old suffix attached if the
+cursor were still inside the word. This Git branch completer filters by
+`prefix` and returns `[]` unless the cursor is at `end`. It renders each
+replacement with `ral-quote` and displays the branch name unchanged:
 
 ```
-hooks: [`complete { |[words: ws, current: i]|
+hooks: [`complete { |[words: ws, current: i, prefix: p, end: e]|
+    let st = _ed-get
     let head = intercalate ' ' !{take 2 $ws}
-    if $[$i == 2 && !{elem $head ['git checkout', 'git switch']}] {
-        let w = last !{take 3 $ws}
+    if $[$e == $st[cursor] && $i == 2 && !{elem $head ['git checkout', 'git switch']}] {
         let branches = try { return !{lines !{git branch '--format=%(refname:short)'}} } { |_| return [] }
-        let hits = filter { |b| $[!{slice $b 0 !{length !{chars $w}}} == $w] } $branches
-        return !{map { |b| [replacement: $b, display: $b] } $hits}
+        let n = length !{chars $p}
+        let hits = filter { |b| $[!{slice $b 0 $n} == $p] } $branches
+        return !{map { |b| [replacement: !{ral-quote $b}, display: $b] } $hits}
     } else { return [] }
 }]
 ```
@@ -397,12 +400,18 @@ to know that the table does not say:
   `builtin`, `prelude`, `argument`, `option`, `path-exists`,
   `path-missing`, `string`, `number`, `comment`, `error`, `match`,
   `bracket-1`, `bracket-2`, `bracket-3`); an unknown one is an error.
-- **`_ed-parse`** is the lexer's simple command at the cursor: its tokens
-  split at `|`, `?`, `;`, newlines, and braces, with an open `{` or `[`
-  read as closed, because a buffer is routinely mid-block. A cursor in
-  whitespace stands on a fresh `''` at its own offset, so
-  `words[current]` is always the word being typed. `words` is empty
-  exactly when the buffer does not lex.
+- **`_ed-parse`** reads the lexer's simple command at the cursor. Open
+  strings and groups are allowed; no closing delimiters are added.
+  `words[current]` is the selected word and `offset..end` is its written
+  span, including quote delimiters. Use `prefix` for the part typed up to
+  the cursor, not a slice of the source: single and hash quotes give literal
+  contents, and double quotes retain the spelling of escapes and splices.
+  A gap gives an empty word and prefix with `offset = end = cursor`. If
+  only the left slice fails to lex, `prefix` is empty. If the whole buffer
+  fails to lex, `words` is empty and no `complete` hook runs.
+- **`_ed-set-lbuffer`** preserves the right side, just as a `complete`
+  candidate does. A keybinding that replaces a whole word must account for
+  any part of that word to the right of the cursor.
 - **`_ed-history`** returns entries most recent first, deduplicated;
   limit `0` means all.
 - **`_ed-state`** is the plugin's one persistent cell, held by the host
@@ -478,8 +487,12 @@ load it.
   the exit statuses) is one module, `plugins/lib/fzf.ral`, bound with
   `use` at each plugin's top level, where the path resolves beside the
   plugin file.
-- `fzf-completion.ral`: `**`-trigger completion on a `` `when ``-guarded
-  `tab`, so a plain Tab still reaches ral's completer.
+- `fzf-completion.ral`: a `` `when ``-guarded `tab` for a configurable
+  trigger (normally `**`). The picker opens only at the word's end, and
+  only if its lexer-derived `prefix` ends in the literal trigger. The query
+  uses that prefix without the trigger. A Tab not claimed by the guard
+  follows ordinary key routing; if the guard claims it but the handler
+  declines to open the picker, the key does not fall through.
 
 `fzf-cd` shows the whole shape: a private import, a function of its
 options, one keybinding, the shared picker with a continuation that runs

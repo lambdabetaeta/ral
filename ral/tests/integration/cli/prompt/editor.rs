@@ -1,18 +1,10 @@
 //! The external editor handoff on a pty: Ctrl-G edits the line without
 //! submitting it, and the terminal modes survive every way the editor can exit.
 
+use super::{WAIT, send};
 use crate::common::pty::PtySession;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
-use std::time::Duration;
-
-const WAIT: Duration = Duration::from_secs(15);
-
-fn send(session: &mut PtySession, text: &str) {
-    for byte in text.bytes() {
-        session.send_byte(byte).unwrap();
-    }
-}
 
 fn prompt(session: &mut PtySession, count: usize) {
     assert!(

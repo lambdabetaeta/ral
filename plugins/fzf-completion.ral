@@ -1,5 +1,5 @@
-# fzf-completion — the trigger (default `**`) then tab completes the word with
-# fzf, as fzf's completion.zsh does: directories after
+# fzf-completion — the trigger (default `**`) then tab opens fzf only at the
+# end of a word. Like fzf's completion.zsh, it completes directories after
 # $FZF_COMPLETION_DIR_COMMANDS (default `cd rmdir`), hosts after ssh and
 # telnet, PIDs after kill, paths elsewhere.  Reads $FZF_COMPLETION_OPTS,
 # $FZF_COMPLETION_PATH_OPTS and $FZF_COMPLETION_DIR_OPTS.
@@ -21,17 +21,21 @@ let _complete = { |ours src args render tail lbuf|
     _pick $ours !{_var FZF_COMPLETION_OPTS ''} $src $args { |ps| _ed-set-lbuffer "$lbuf!{intercalate ' ' !{map $render $ps}}$tail" }
 }
 
-## `dir` split at its longest existing directory, as [root, query].
-let _split = { |dir q|
-    if !{re-match '^[^/]*$' $dir} { ['', "$dir$q"] }
+## Split at the longest existing directory; `lead` protects the probe, not the query.
+let _split = { |lead dir q|
+    let path = "$lead$dir"
+    if $[$dir == '' || !{re-match '^[^/]*$' $path}] { ['', "$dir$q"] }
     elsif !{re-match '^/+$' $dir} { [$dir, $q] }
-    elsif !{is-dir $dir} { [$dir, $q] }
-    else { _split !{re-replace-all '[^/]+/*$' '' $dir} "!{re-find-match '[^/]+/*$' $dir}$q" }
+    elsif !{is-dir $path} { [$path, $q] }
+    else { _split $lead !{re-replace-all '[^/]+/*$' '' $dir} "!{re-find-match '[^/]+/*$' $dir}$q" }
 }
 
 ## Walk below the word's longest existing directory; the rest is the query.
-let _walk = { |flags walker opts render tail [prefix: p, lbuf: l]|
-    let [root, q] = _split !{if !{re-match '^~(/|$)' $p} { "!{home}!{slice $p 1 $[!{length !{chars $p}} - 1]}" } else { $p }} ''
+let _walk = { |flags walker opts render tail [prefix: p, lbuf: l, literal: literal]|
+    let [root, q] = if !{re-match '^~(/|$)' $p} {
+        if $literal { _split './' $p '' }
+        else { _split '' "!{home}!{slice $p 1 $[!{length !{chars $p}} - 1]}" '' }
+    } else { _split '' $p '' }
     _complete '--reverse --scheme=path' `walk '' [...$flags, -q, $q, --walker, $walker, "--walker-root=!{if $[$root == ''] { '.' } else { re-replace-all '(.)/+$' '$1' $root }}", ...!{posix-split !{_var $opts ''}}] $render $tail $l
 }
 let _files = _walk [-m] file,dir,follow,hidden FZF_COMPLETION_PATH_OPTS $ral-quote ' '
@@ -65,23 +69,27 @@ let _by_cmd = [:,
 
 let plugin = { |options|
     let trigger = get $options trigger !{get !{env} FZF_COMPLETION_TRIGGER '**'}
+    let suffix = intercalate '' [!{re-replace-all '[.^$*+?()\[\]{}|\\]' '\$0' $trigger}, '$']
     [
         name: fzf-completion,
         handlers: [:],
         hooks: [],
         keybindings: [[
             key: tab,
-            guard: `when !{intercalate '' ['\S\s+\S*', !{re-replace-all '[.^$*+?()\[\]{}|\\]' '\$0' $trigger}, '$']},
+            guard: `when !{intercalate '' ['\S\s+\S*', $suffix]},
             handler: { |_|
-                let [words: ws, current: i, offset: o] = _ed-parse
+                let [words: ws, current: i, offset: o, prefix: p, end: e] = _ed-parse
                 let st = _ed-get
-                let lb = slice $st[text] 0 $st[cursor]
-                let n = $[!{length !{chars $lb}} - $o - !{length !{chars $trigger}}]
-                if $[not !{is-empty $ws} && $n >= 0] {
+                if $[not !{is-empty $ws} && $e == $st[cursor] && !{re-match $suffix $p}] {
                     let [cmd, ..._] = $ws
                     let t = union !{fold { |m d| [...$m, $d: $_dirs] } [:] !{words !{get !{env} FZF_COMPLETION_DIR_COMMANDS 'cd rmdir'}}} $_by_cmd
                     let complete = if !{has $t $cmd} { $t[$cmd] } else { $_files }
-                    complete [prefix: !{slice $lb $o $n}, prev: !{last ['', ...!{take $i $ws}]}, lbuf: !{slice $lb 0 $o}]
+                    complete [
+                        prefix: !{re-replace $suffix '' $p},
+                        prev: !{last ['', ...!{take $i $ws}]},
+                        lbuf: !{slice $st[text] 0 $o},
+                        literal: !{re-match "^['#]" !{slice $st[text] $o 1}},
+                    ]
                 }
             },
         ]],

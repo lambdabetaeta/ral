@@ -453,7 +453,7 @@ mod tests {
         let (t, host, sink) = dressed(&[(
             "p",
             HookEvent::Complete,
-            "{ |at| record $at[current] $at[offset] ...$at[words]; return [\
+            "{ |at| record $at[current] $at[offset] $at[prefix] $at[end] ...$at[words]; return [\
              [replacement: 'main', display: 'main (current)'], \
              [replacement: 'feature', display: 'feature']] }",
         )]);
@@ -479,11 +479,26 @@ mod tests {
             vec![
                 Value::int(2),
                 Value::int(13),
+                Value::string("ma"),
+                Value::int(15),
                 Value::string("git"),
                 Value::string("checkout"),
                 Value::string("ma"),
             ]
         );
+    }
+
+    #[test]
+    fn a_full_buffer_lexical_fault_skips_the_complete_hook() {
+        let (t, host, sink) = dressed(&[(
+            "p",
+            HookEvent::Complete,
+            "{ |_at| record invoked; return [[replacement: x, display: x]] }",
+        )]);
+        let line = r#"ls ma "bad\q**"#;
+        assert_eq!(run_complete_hooks(&t, &host, line, 5), None);
+        assert!(sink.lock().unwrap().is_empty());
+        assert!(run_complete_hooks(&t, &host, "ls ma", 5).is_some());
     }
 
     /// Each event fixes its hook's result, so two plugins' `complete` hooks
