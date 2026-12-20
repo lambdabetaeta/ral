@@ -277,37 +277,39 @@ impl Baseline {
 }
 
 fn chain_region(chain: &[Grant<Resolved>], op: FsOp) -> Option<FsRules> {
-    let last = chain.iter().rposition(|l| l.fs().is_some())?;
-    chain[..=last]
-        .iter()
-        .scan(None::<ExecRules>, |run, layer| {
-            if let Some(exec) = layer.exec().cloned() {
-                *run = Some(match run.take() {
-                    Some(held) => held.meet(exec),
-                    None => exec,
-                });
-            }
-            Some(layer.fs().map(|fs| {
-                let table = fs.table(op);
-                match op {
-                    FsOp::Read => {
-                        table.join(Table::new(run.iter().flat_map(ExecRules::places), []))
+    match op {
+        FsOp::Write => chain
+            .iter()
+            .filter_map(Grant::<Resolved>::fs)
+            .map(|fs| fs.table(FsOp::Write))
+            .reduce(Meet::meet),
+        FsOp::Read => {
+            let last = chain.iter().rposition(|l| l.fs().is_some())?;
+            chain[..=last]
+                .iter()
+                .scan(None::<ExecRules>, |run, layer| {
+                    if let Some(exec) = layer.exec().cloned() {
+                        *run = Some(match run.take() {
+                            Some(held) => held.meet(exec),
+                            None => exec,
+                        });
                     }
-                    FsOp::Write => table,
-                }
-            }))
-        })
-        .flatten()
-        .reduce(Meet::meet)
+                    Some(layer.fs().map(|fs| {
+                        fs.table(FsOp::Read)
+                            .join(Table::new(run.iter().flat_map(ExecRules::places), []))
+                    }))
+                })
+                .flatten()
+                .reduce(Meet::meet)
+        }
+    }
 }
 
-/// The stack's table for `op`: each lexical chain's `fs` region (pairing each
-/// opining `fs` layer with the running `exec` meet within that chain), met
-/// across independent chains, and for `Read` joined with the [`Baseline`],
-/// which only an exclusion removes.  `None` exactly when no layer held an `fs`
-/// opinion, so the guard is unrestricted and the projection needs no fs rules;
-/// a layer that opined and admitted nothing withholds support beyond the
-/// baseline.
+/// The stack's table for `op`: meet the fs regions of its independent chains.
+/// For `Read` only, pair each fs opinion with its chain's running exec meet
+/// and join the [`Baseline`] after the meet; exclusions still apply to it.
+/// `None` means no layer supplied an fs opinion, so the guard is unrestricted
+/// and the projection needs no fs rules.
 pub(crate) fn region(grants: &GrantStack, op: FsOp, baseline: &Baseline) -> Option<FsRules> {
     let met = grants
         .chains()
@@ -1003,7 +1005,11 @@ mod tests {
         let reads_nothing = fs_layer(FsTable::default());
         let beneath = stack([reads_nothing.clone(), running(&["/x/prog"])]);
         assert!(beneath.read(&baseline, &at("/x/prog")).is_err());
-        let above = stack([running(&["/x/prog"]), reads_nothing]);
+        let above = stack([
+            running(&["/x/prog"]),
+            reads_nothing,
+            grant(Some(ExecTable::default()), None),
+        ]);
         assert!(above.read(&baseline, &at("/x/prog")).is_ok());
     }
 
@@ -1256,6 +1262,32 @@ mod tests {
             allow: vec![Target::File(absolute(path))],
             ..ExecTable::default()
         }
+    }
+
+    #[test]
+    fn write_meets_only_the_fs_opinions() {
+        let tree = Tree::nowhere();
+        let writes = |write, deny| {
+            fs_layer(FsTable {
+                write: vec![absolute(tree.path(write))],
+                deny: vec![absolute(tree.path(deny))],
+                ..FsTable::default()
+            })
+        };
+        let write = |grants: &GrantStack| region(grants, FsOp::Write, &Baseline::default());
+        let exec = running(&["/w/run"]);
+        assert_eq!(write(&stack([exec.clone()])), None);
+
+        let grants = stack([
+            writes("/w", "/w/sub/secret"),
+            exec,
+            writes("/w/sub", "/private"),
+        ]);
+        let denies = [lit("/w/sub/secret"), lit("/private")];
+        assert_eq!(write(&grants), Some(table(&[lit("/w/sub")], &denies)));
+
+        let empty = stack([fs_layer(FsTable::default())]);
+        assert_eq!(write(&grants.meet(empty)), Some(table(&[], &denies)));
     }
 
     #[test]
