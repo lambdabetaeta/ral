@@ -216,7 +216,7 @@ fn arg_items(argv: &[ValListElem]) -> Vec<ValListElem> {
 /// Elaborate one statement, unwrapped from its sole `Run` phrase — for
 /// tests over a single non-`let` statement.
 fn elaborate_one(
-    ast: &[Stmt],
+    ast: &[Stmt<'_>],
     bindings: impl IntoIterator<Item = Name>,
     script: Option<&Path>,
 ) -> Arc<Comp> {

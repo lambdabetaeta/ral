@@ -27,7 +27,7 @@ pub fn is_bare_word(s: &str) -> bool {
     let mut significant = tokens.iter().filter(|l| l.token != Token::Eof);
     matches!(
         (significant.next(), significant.next()),
-        (Some(Lexeme { token: Token::Word(Word::Plain(w) | Word::Path(w)), .. }), None) if w == s
+        (Some(Lexeme { token: Token::Word(Word::Plain(w) | Word::Path(w)), .. }), None) if *w == s
     )
 }
 
@@ -133,7 +133,7 @@ mod tests {
 
     fn lex_round_trip(src: &str, expected: &str) {
         let toks = lex(src).expect("lex");
-        let payloads: Vec<&Token> = toks
+        let payloads: Vec<&Token<'_>> = toks
             .iter()
             .map(|l| &l.token)
             .filter(|t| **t != Token::Eof)
@@ -144,17 +144,18 @@ mod tests {
             "expected one non-Eof token, got {payloads:?} from {src:?}"
         );
         let body = match payloads[0] {
-            Token::SingleQuoted(s)
-            | Token::Word(crate::syntax::ast::Word::Plain(s) | crate::syntax::ast::Word::Path(s)) => {
-                s.clone()
+            Token::SingleQuoted(s) | Token::Word(Word::Plain(s) | Word::Path(s)) => {
+                Cow::Borrowed(*s)
             }
-            Token::DoubleQuoted(parts) => parts
-                .iter()
-                .map(|p| match &p.item {
-                    StringPart::Literal(s) => s.as_str(),
-                    StringPart::Splice(_) => panic!("{src:?} splices"),
-                })
-                .collect(),
+            Token::DoubleQuoted(parts) => Cow::Owned(
+                parts
+                    .iter()
+                    .map(|p| match &p.item {
+                        StringPart::Literal(s) => s.as_ref(),
+                        StringPart::Splice(_) => panic!("{src:?} splices"),
+                    })
+                    .collect(),
+            ),
             other => panic!("unexpected token kind for {src:?}: {other:?}"),
         };
         assert_eq!(body, expected, "round-trip failed for source {src:?}");
@@ -248,7 +249,7 @@ mod tests {
             let spelled: String = parts
                 .iter()
                 .map(|p| match &p.item {
-                    StringPart::Literal(s) => s.as_str(),
+                    StringPart::Literal(s) => s.as_ref(),
                     StringPart::Splice(_) => panic!("{word:?} splices"),
                 })
                 .collect();

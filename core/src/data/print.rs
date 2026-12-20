@@ -390,23 +390,24 @@ mod tests {
         }
     }
 
-    fn printed_ast(value: &FOValue, params: &PrintParams) -> Ast {
+    fn with_printed_ast(value: &FOValue, params: &PrintParams, check: impl FnOnce(&Ast<'_>)) {
         let text = pretty_print(value, 0, params);
-        let mut program = parse(&format!("return {text}")).expect("printed value must parse");
-        let Ast::Return(Some(value)) = program.remove(0).item else {
+        let source = format!("return {text}");
+        let program = parse(&source).expect("printed value must parse");
+        let Ast::Return(Some(value)) = &program[0].item else {
             panic!("expected a returned value");
         };
-        *value.item
+        check(&value.item);
     }
 
-    fn record_keys(ast: &Ast) -> Vec<&str> {
+    fn record_keys<'a>(ast: &'a Ast<'_>) -> Vec<&'a str> {
         let Ast::Record(fields) = ast else {
             panic!("expected a record, got {ast:?}");
         };
         fields
             .iter()
             .map(|field| match field {
-                RecordEntry::Field { key, .. } => key.item.as_str(),
+                RecordEntry::Field { key, .. } => key.item.as_ref(),
                 RecordEntry::Spread(_) => panic!("printed records cannot spread"),
             })
             .collect()
@@ -487,20 +488,24 @@ mod tests {
                     min_quote_hashes: floor,
                     ..params()
                 };
-                assert_eq!(record_keys(&printed_ast(&record(key, 1), &params)), [key]);
+                with_printed_ast(&record(key, 1), &params, |ast| {
+                    assert_eq!(record_keys(ast), [key]);
+                });
                 let table = FOValue::List {
                     items: vec![record(key, 1), record(key, 12)].into(),
                 };
-                let Ast::List(rows) = printed_ast(&table, &params) else {
-                    panic!("expected a list");
-                };
-                assert_eq!(rows.len(), 2);
-                for row in rows {
-                    let ListElem::Single(row) = row else {
-                        panic!("printed lists cannot spread");
+                with_printed_ast(&table, &params, |ast| {
+                    let Ast::List(rows) = ast else {
+                        panic!("expected a list");
                     };
-                    assert_eq!(record_keys(&row.item), [key]);
-                }
+                    assert_eq!(rows.len(), 2);
+                    for row in rows {
+                        let ListElem::Single(row) = row else {
+                            panic!("printed lists cannot spread");
+                        };
+                        assert_eq!(record_keys(&row.item), [key]);
+                    }
+                });
             }
         }
     }

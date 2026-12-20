@@ -380,7 +380,7 @@ fn extends(name: &str, needle: &str) -> bool {
 // ── The simple command at the cursor ─────────────────────────────────────────
 
 /// Boundaries of the editor's simple command.
-fn separates(tok: &Token) -> bool {
+fn separates(tok: &Token<'_>) -> bool {
     matches!(
         tok,
         Token::Pipe
@@ -395,7 +395,7 @@ fn separates(tok: &Token) -> bool {
 /// True for token kinds that carry word-like content (command names,
 /// arguments, variable references) as opposed to pure syntax (pipes,
 /// braces, separators) that only delimit them.
-fn is_word_token(tok: &Token) -> bool {
+fn is_word_token(tok: &Token<'_>) -> bool {
     matches!(
         tok,
         Token::Word(_)
@@ -417,9 +417,9 @@ fn is_word_token(tok: &Token) -> bool {
 /// from the source span — its `\n`, `\"`, `$…` escapes verbatim, not
 /// interpreted.  Plugins tokenizing the buffer see double-quoted text exactly
 /// as typed; unescaping it is theirs to do if they need the runtime value.
-fn word_text(text: &str, tok: &Token, span: ByteSpan, unclosed: Option<ByteSpan>) -> String {
+fn word_text(text: &str, tok: &Token<'_>, span: ByteSpan, unclosed: Option<ByteSpan>) -> String {
     if let Token::SingleQuoted(s) = tok {
-        return s.clone();
+        return s.to_string();
     }
     let (start, end) = (span.start as usize, span.end as usize);
     match tok {

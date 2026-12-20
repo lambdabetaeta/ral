@@ -3,56 +3,60 @@ use crate::path::TildePath;
 use crate::syntax::ast::ScopeAst;
 use crate::syntax::{CompareOp, EqOp, StderrTarget};
 
-fn plain(s: &str) -> Ast {
-    Ast::Word(Word::Plain(s.into()))
+fn plain(s: &str) -> Ast<'_> {
+    Ast::Word(Word::Plain(s))
 }
 
 /// Span-free `Spanned`.  These fixtures compare shapes, never positions,
 /// so both sides of every assertion are normalised to `None` spans.
-fn sp(a: Ast) -> Spanned<Ast> {
+fn sp(a: Ast<'_>) -> Spanned<Ast<'_>> {
     Spanned::synthetic(a)
 }
 
-fn tilde_word(path: TildePath) -> Ast {
+fn tilde_word(path: TildePath) -> Ast<'static> {
     Ast::Word(Word::Tilde(path))
 }
 
-fn bare_head(s: &str) -> Head {
-    Head::Bare(s.into())
+fn bare_head(s: &str) -> Head<'_> {
+    Head::Bare(s)
 }
 
-fn path_head(s: &str) -> Head {
-    Head::Path(s.into())
+fn path_head(s: &str) -> Head<'_> {
+    Head::Path(s)
 }
 
-fn external_head(s: &str) -> Head {
-    Head::ExternalName(s.into())
+fn external_head(s: &str) -> Head<'_> {
+    Head::ExternalName(s)
 }
 
-fn value_head(ast: Ast) -> Head {
+fn value_head(ast: Ast<'_>) -> Head<'_> {
     Head::Value(Box::new(ast))
 }
 
-fn app(head: Head, args: Vec<Ast>) -> Ast {
+fn app<'s>(head: Head<'s>, args: Vec<Ast<'s>>) -> Ast<'s> {
     Ast::Call {
         head: Spanned::synthetic(head),
         args: args.into_iter().map(Spanned::synthetic).collect(),
     }
 }
 
-fn redirected(stage: Ast, redirects: Box<Redirects<Ast>>) -> Ast {
+fn redirected<'s>(stage: Ast<'s>, redirects: Box<Redirects<Ast<'s>>>) -> Ast<'s> {
     Ast::Redirected {
         stage: Spanned::synthetic_boxed(stage),
         redirects,
     }
 }
 
-fn app_redir(head: Head, args: Vec<Ast>, redirects: Box<Redirects<Ast>>) -> Ast {
+fn app_redir<'s>(
+    head: Head<'s>,
+    args: Vec<Ast<'s>>,
+    redirects: Box<Redirects<Ast<'s>>>,
+) -> Ast<'s> {
     redirected(app(head, args), redirects)
 }
 
 /// The stage and redirects of a parsed `Ast::Redirected`.
-fn unwrap_redirected(ast: &Ast) -> (&Ast, &Redirects<Ast>) {
+fn unwrap_redirected<'a, 's>(ast: &'a Ast<'s>) -> (&'a Ast<'s>, &'a Redirects<Ast<'s>>) {
     match ast {
         Ast::Redirected { stage, redirects } => (&stage.item, redirects),
         other => panic!("expected a redirected stage, got {other:?}"),
@@ -60,41 +64,41 @@ fn unwrap_redirected(ast: &Ast) -> (&Ast, &Redirects<Ast>) {
 }
 
 /// The redirects of `src`, the one statement it parses to.
-fn redirects_of(src: &str) -> Redirects<Ast> {
+fn redirects_of(src: &str) -> Redirects<Ast<'_>> {
     unwrap_redirected(&sole_stmt(src)).1.clone()
 }
 
 /// Bare `Ast`s in the `Vec<Stmt>` shape a block, lambda, or pipeline body
 /// demands.
-fn body(asts: Vec<Ast>) -> Vec<Stmt> {
+fn body(asts: Vec<Ast<'_>>) -> Vec<Stmt<'_>> {
     asts.into_iter().map(Spanned::synthetic).collect()
 }
 
 /// A parsed program as the bare `Vec<Ast>` the fixtures are written in.
-fn unwrap_stmts(stmts: Vec<Stmt>) -> Vec<Ast> {
+fn unwrap_stmts(stmts: Vec<Stmt<'_>>) -> Vec<Ast<'_>> {
     stmts.into_iter().map(|s| strip_one(s.item)).collect()
 }
 
 /// Like [`unwrap_stmts`], but for a nested body, where the `Stmt` wrapper
 /// has to stay for the expected shape to typecheck.
-fn strip_stmts(stmts: Vec<Stmt>) -> Vec<Stmt> {
+fn strip_stmts(stmts: Vec<Stmt<'_>>) -> Vec<Stmt<'_>> {
     stmts
         .into_iter()
         .map(|s| Spanned::synthetic(strip_one(s.item)))
         .collect()
 }
 
-fn strip_args(args: Vec<Ast>) -> Vec<Ast> {
+fn strip_args(args: Vec<Ast<'_>>) -> Vec<Ast<'_>> {
     args.into_iter().map(strip_one).collect()
 }
 
-fn strip_spanned_args(args: Vec<Spanned<Ast>>) -> Vec<Spanned<Ast>> {
+fn strip_spanned_args(args: Vec<Spanned<Ast<'_>>>) -> Vec<Spanned<Ast<'_>>> {
     args.into_iter()
         .map(|sp| Spanned::synthetic(strip_one(sp.item)))
         .collect()
 }
 
-fn strip_head(head: Head) -> Head {
+fn strip_head(head: Head<'_>) -> Head<'_> {
     match head {
         Head::Value(ast) => Head::Value(Box::new(strip_one(*ast))),
         other => other,
@@ -103,10 +107,10 @@ fn strip_head(head: Head) -> Head {
 
 /// Drop every span and unwrap a lone head out of its `Call`, so a fixture
 /// can name the shape without predicting byte positions.
-fn strip_one(n: Ast) -> Ast {
+fn strip_one(n: Ast<'_>) -> Ast<'_> {
     match n {
         Ast::Call { head, args } if args.is_empty() => match head.item {
-            Head::Bare(s) => plain(&s),
+            Head::Bare(s) => plain(s),
             Head::Path(s) => Ast::Word(Word::Path(s)),
             Head::TildePath(path) => tilde_word(path),
             Head::Value(ast) => strip_one(*ast),
@@ -129,12 +133,12 @@ fn strip_one(n: Ast) -> Ast {
                 .collect(),
         },
         Ast::Call { head, args } => {
-            let plain_args: Vec<Ast> = args.into_iter().map(|sp| sp.item).collect();
+            let plain_args: Vec<_> = args.into_iter().map(|sp| sp.item).collect();
             app(strip_head(head.item), strip_args(plain_args))
         }
         Ast::Redirected { stage, redirects } => match *stage.item {
             Ast::Call { head, args } => {
-                let plain_args: Vec<Ast> = args.into_iter().map(|sp| sp.item).collect();
+                let plain_args: Vec<_> = args.into_iter().map(|sp| sp.item).collect();
                 app_redir(strip_head(head.item), strip_args(plain_args), redirects)
             }
             other => redirected(strip_one(other), redirects),
@@ -222,18 +226,18 @@ fn strip_one(n: Ast) -> Ast {
     }
 }
 
-fn strip_boxed(node: Spanned<Box<Ast>>) -> Spanned<Box<Ast>> {
+fn strip_boxed(node: Spanned<Box<Ast<'_>>>) -> Spanned<Box<Ast<'_>>> {
     Spanned::synthetic_boxed(strip_one(*node.item))
 }
 
-fn strip_opts(opts: Options) -> Options {
+fn strip_opts(opts: Options<'_>) -> Options<'_> {
     opts.into_iter()
         .map(|(name, value)| (name, Spanned::synthetic(strip_one(value.item))))
         .collect()
 }
 
-fn strip_scope(op: ScopeAst) -> ScopeAst {
-    let s = |a: Box<Ast>| Box::new(strip_one(*a));
+fn strip_scope<'s>(op: ScopeAst<'s>) -> ScopeAst<'s> {
+    let s = |a: Box<Ast<'s>>| Box::new(strip_one(*a));
     match op {
         ScopeAst::Try { body, handler } => ScopeAst::Try {
             body: s(body),
@@ -274,9 +278,9 @@ fn parse_explicit_value_head_application() {
     assert_eq!(
         ast,
         vec![app(
-            value_head(Ast::Variable("map".into())),
+            value_head(Ast::Variable("map")),
             vec![
-                Ast::Variable("upper".into()),
+                Ast::Variable("upper"),
                 Ast::List(vec![ListElem::Single(sp(Ast::Literal("a".into())))]),
             ],
         )]
@@ -286,7 +290,7 @@ fn parse_explicit_value_head_application() {
 #[test]
 fn parse_explicit_value_head_without_args_remains_value() {
     let ast = unwrap_stmts(parse("$map").unwrap());
-    assert_eq!(ast, vec![Ast::Variable("map".into())]);
+    assert_eq!(ast, vec![Ast::Variable("map")]);
 }
 
 #[test]
@@ -390,7 +394,7 @@ fn expression_operands_are_atoms() {
     assert_eq!(
         ast,
         vec![binary(
-            Ast::Variable("s".into()),
+            Ast::Variable("s"),
             BinaryOp::Eq(EqOp::Eq),
             Ast::Literal("quit".into()),
         )]
@@ -548,12 +552,12 @@ fn the_empty_string_is_a_literal() {
     assert_eq!(
         unwrap_stmts(parse("return \"\"").unwrap()),
         vec![Ast::Return(Some(Spanned::synthetic_boxed(Ast::Literal(
-            String::new()
+            "".into()
         ))))]
     );
     assert_eq!(
         unwrap_stmts(parse("echo \"\"").unwrap()),
-        vec![app(bare_head("echo"), vec![Ast::Literal(String::new())])]
+        vec![app(bare_head("echo"), vec![Ast::Literal("".into())])]
     );
 }
 
@@ -607,7 +611,7 @@ fn parse_tag_key_errors_everywhere() {
     }
 }
 
-fn binary(l: Ast, op: BinaryOp, r: Ast) -> Ast {
+fn binary<'s>(l: Ast<'s>, op: BinaryOp, r: Ast<'s>) -> Ast<'s> {
     Ast::Binary(Spanned::synthetic_boxed(l), op, Spanned::synthetic_boxed(r))
 }
 
@@ -628,9 +632,9 @@ fn parse_arithmetic_precedence() {
 /// its sign, so the word is the one it is outside: `i64::MIN` included.
 #[test]
 fn a_sign_touching_a_numeral_is_its_sign() {
-    let neg = |a: Ast| Ast::Negate(Spanned::synthetic_boxed(a));
-    let tag = |payload: Ast| Ast::Tag {
-        label: "a".into(),
+    let neg = |a: Ast<'static>| Ast::Negate(Spanned::synthetic_boxed(a));
+    let tag = |payload: Ast<'static>| Ast::Tag {
+        label: "a",
         payload: Some(Spanned::synthetic_boxed(payload)),
     };
     for (src, want) in [
@@ -654,19 +658,39 @@ fn a_sign_touching_a_numeral_is_its_sign() {
     }
 }
 
+#[test]
+fn signed_words_borrow_their_absolute_spans_inside_splices() {
+    let source = "\"é$[-1.5e+3*+2]猫\"";
+    let ast = parse(source).unwrap();
+    let Ast::Interpolation(parts) = &ast[0].item else {
+        panic!("expected an interpolation");
+    };
+    let Ast::Binary(left, BinaryOp::Arith(ArithOp::Mul), right) = &parts[1].item else {
+        panic!("expected a multiplication");
+    };
+    for (operand, spelling) in [(left, "-1.5e+3"), (right, "+2")] {
+        let Ast::Word(Word::Plain(word)) = operand.item.as_ref() else {
+            panic!("expected a signed word");
+        };
+        let written = &source[operand.span.unwrap().range()];
+        assert_eq!(written, spelling);
+        assert!(std::ptr::eq(*word, written));
+    }
+}
+
 /// After a complete operand `-` is binary, however it is spaced, whatever
 /// the operand.
 #[test]
 fn a_sign_after_a_value_is_binary() {
-    let nullary = |l: &str| Ast::Tag {
-        label: l.into(),
+    let nullary = |label: &'static str| Ast::Tag {
+        label,
         payload: None,
     };
     for (src, left, right) in [
         ("$[5 -1]", plain("5"), plain("1")),
         ("$[5 - 1]", plain("5"), plain("1")),
         ("$[5-1]", plain("5"), plain("1")),
-        ("$[$x -1]", Ast::Variable("x".into()), plain("1")),
+        ("$[$x -1]", Ast::Variable("x"), plain("1")),
         ("$[(1)-5]", plain("1"), plain("5")),
         ("$['a' -1]", Ast::Literal("a".into()), plain("1")),
         ("$[`a - 1]", nullary("a"), plain("1")),
@@ -705,11 +729,39 @@ fn not_binds_tighter_than_binary_op() {
     assert_eq!(
         ast,
         vec![binary(
-            Ast::Not(Spanned::synthetic_boxed(Ast::Variable("x".into()))),
+            Ast::Not(Spanned::synthetic_boxed(Ast::Variable("x"))),
             BinaryOp::Eq(EqOp::Eq),
             plain("0"),
         )]
     );
+}
+
+#[test]
+fn literal_ast_retains_borrowed_and_decoded_text() {
+    for source in ["'é'", "\"é\""] {
+        let ast = parse(source).unwrap();
+        let written = &source[1..3];
+        assert!(
+            matches!(&ast[0].item, Ast::Literal(Cow::Borrowed(text)) if std::ptr::eq(*text, written))
+        );
+    }
+    let ast = parse("\"\\né\"").unwrap();
+    assert!(matches!(&ast[0].item, Ast::Literal(Cow::Owned(text)) if text == "\né"));
+    let source = "\"é$(x)\\t\"";
+    let ast = parse(source).unwrap();
+    let Ast::Interpolation(parts) = &ast[0].item else {
+        panic!("expected an interpolation");
+    };
+    let [prefix, splice, suffix] = parts.as_slice() else {
+        panic!("unexpected parts: {parts:?}");
+    };
+    let written = &source[1..3];
+    assert!(
+        matches!(&prefix.item, Ast::Literal(Cow::Borrowed(text)) if std::ptr::eq(*text, written))
+    );
+    assert_eq!(splice.item, Ast::Variable("x"));
+    assert!(matches!(&suffix.item, Ast::Literal(Cow::Owned(text)) if text == "\t"));
+    assert_eq!(suffix.span.unwrap().range(), 7..9);
 }
 
 /// `"!$d"` is the same force as `!$d`: a splice parses as the atom its
@@ -723,9 +775,7 @@ fn interpolated_force_of_a_variable_is_a_bare_force() {
             bare_head("echo"),
             vec![Ast::Interpolation(vec![
                 sp(Ast::Literal("<".into())),
-                sp(Ast::Force(Spanned::synthetic_boxed(Ast::Variable(
-                    "d".into()
-                )))),
+                sp(Ast::Force(Spanned::synthetic_boxed(Ast::Variable("d")))),
                 sp(Ast::Literal(">".into())),
             ])],
         )]
@@ -738,7 +788,7 @@ fn interpolated_force_of_a_variable_is_a_bare_force() {
 #[test]
 fn force_reaches_over_a_dereference_but_not_a_block() {
     let field = Ast::Force(Spanned::synthetic_boxed(Ast::Index {
-        target: Spanned::synthetic_boxed(Ast::Variable("p".into())),
+        target: Spanned::synthetic_boxed(Ast::Variable("p")),
         keys: vec![Spanned::synthetic(IndexKey::Label("tail".into()))],
     }));
     let result = Ast::Index {
@@ -818,21 +868,21 @@ fn a_delimited_name_takes_no_postfix_keys() {
 
 #[test]
 fn nested_computed_index_keys() {
-    let idx = |target: Ast, key: IndexKey| Ast::Index {
+    let idx = |target: Ast<'static>, key: IndexKey<'static>| Ast::Index {
         target: Spanned::synthetic_boxed(target),
         keys: vec![Spanned::synthetic(key)],
     };
-    let force = |inner: Ast| Ast::Force(Spanned::synthetic_boxed(inner));
+    let force = |inner: Ast<'static>| Ast::Force(Spanned::synthetic_boxed(inner));
     let block_f = Ast::Block(body(vec![plain("f")]));
 
     let cases = [
         (
             "$m[$r[k]]",
-            idx(Ast::Variable("r".into()), IndexKey::Label("k".into())),
+            idx(Ast::Variable("r"), IndexKey::Label("k".into())),
         ),
         (
             "$m[$xs[0]]",
-            idx(Ast::Variable("xs".into()), IndexKey::Position(0)),
+            idx(Ast::Variable("xs"), IndexKey::Position(0)),
         ),
         (
             "$m[!{f}[k]]",
@@ -840,12 +890,12 @@ fn nested_computed_index_keys() {
         ),
         (
             "$m[!$f[k]]",
-            force(idx(Ast::Variable("f".into()), IndexKey::Label("k".into()))),
+            force(idx(Ast::Variable("f"), IndexKey::Label("k".into()))),
         ),
     ];
 
     for (src, key_ast) in cases {
-        let expected = idx(Ast::Variable("m".into()), IndexKey::Data(Box::new(key_ast)));
+        let expected = idx(Ast::Variable("m"), IndexKey::Data(Box::new(key_ast)));
         assert_eq!(
             unwrap_stmts(parse(src).unwrap()),
             vec![expected.clone()],
@@ -902,7 +952,7 @@ fn curried_params_may_shadow() {
             bare_head("echo"),
             vec![arm_lambda(
                 x(),
-                vec![arm_lambda(x(), vec![Ast::Variable("x".into())])]
+                vec![arm_lambda(x(), vec![Ast::Variable("x")])]
             )],
         )]
     );
@@ -930,7 +980,7 @@ fn parse_map_on_written_keys_with_spread() {
                 key: sp(Ast::Literal("k".into())),
                 value: sp(Ast::Literal("v".into())),
             },
-            MapEntry::Spread(sp(Ast::Variable("d".into()))),
+            MapEntry::Spread(sp(Ast::Variable("d"))),
         ])]
     );
 }
@@ -961,7 +1011,7 @@ fn parse_leading_spread_disambiguates_to_record() {
     assert_eq!(
         ast,
         vec![Ast::Record(vec![
-            RecordEntry::Spread(sp(Ast::Variable("d".into()))),
+            RecordEntry::Spread(sp(Ast::Variable("d"))),
             RecordEntry::Field {
                 key: Spanned::synthetic("k".into()),
                 value: sp(Ast::Literal("v".into())),
@@ -1007,7 +1057,7 @@ fn parse_computed_key_disambiguates_to_map() {
                 value: sp(plain("1")),
             },
             MapEntry::Entry {
-                key: sp(Ast::Variable("k".into())),
+                key: sp(Ast::Variable("k")),
                 value: sp(plain("2")),
             },
         ])]
@@ -1016,25 +1066,25 @@ fn parse_computed_key_disambiguates_to_map() {
 
 #[test]
 fn computed_map_keys_parse_alone_mixed_and_under_map_prefix() {
-    let idx = |target: Ast, key: IndexKey| Ast::Index {
+    let idx = |target: Ast<'static>, key: IndexKey<'static>| Ast::Index {
         target: Spanned::synthetic_boxed(target),
         keys: vec![Spanned::synthetic(key)],
     };
-    let force = |inner: Ast| Ast::Force(Spanned::synthetic_boxed(inner));
+    let force = |inner: Ast<'static>| Ast::Force(Spanned::synthetic_boxed(inner));
     let block_f = Ast::Block(body(vec![plain("f")]));
 
     let keys = [
         ("$['k']", Ast::Literal("k".into())),
         ("!{f}", force(block_f.clone())),
-        ("!$f", force(Ast::Variable("f".into()))),
+        ("!$f", force(Ast::Variable("f"))),
         (
             "$r[k]",
-            idx(Ast::Variable("r".into()), IndexKey::Label("k".into())),
+            idx(Ast::Variable("r"), IndexKey::Label("k".into())),
         ),
         ("!{f}[k]", idx(force(block_f), IndexKey::Label("k".into()))),
         (
             "!$f[k]",
-            force(idx(Ast::Variable("f".into()), IndexKey::Label("k".into()))),
+            force(idx(Ast::Variable("f"), IndexKey::Label("k".into()))),
         ),
     ];
 
@@ -1180,7 +1230,7 @@ fn parse_leading_spread_disambiguates_to_list() {
     assert_eq!(
         ast,
         vec![Ast::List(vec![
-            ListElem::Spread(sp(Ast::Variable("xs".into()))),
+            ListElem::Spread(sp(Ast::Variable("xs"))),
             ListElem::Single(sp(plain("a"))),
         ])]
     );
@@ -1261,7 +1311,10 @@ fn parse_if_else_blocks_across_newline_with_explicit_else() {
         panic!("expected Ast::If, got {:?}", body[0]);
     };
     assert_eq!(branches.len(), 1);
-    assert!(matches!(branches[0].cond.item.as_ref(), Ast::Variable(s) if s == "is-mac"));
+    assert!(matches!(
+        branches[0].cond.item.as_ref(),
+        Ast::Variable("is-mac")
+    ));
     assert!(matches!(branches[0].body.item.as_ref(), Ast::Block(_)));
     assert!(matches!(
         else_.as_ref().map(|b| b.item.as_ref()),
@@ -1285,21 +1338,21 @@ fn parse_if_still_allows_a_newline_separated_next_statement() {
 /// The fixture `` case $r [`ok: { |v| echo $v }] ``.
 const ONE_ARMED_CASE: &str = "case $r [`ok: { |v| echo $v }]";
 
-fn one_armed_case() -> Ast {
+fn one_armed_case() -> Ast<'static> {
     Ast::Case {
-        scrutinee: Spanned::synthetic_boxed(Ast::Variable("r".into())),
+        scrutinee: Spanned::synthetic_boxed(Ast::Variable("r")),
         arms: vec![CaseArm {
-            tag: Spanned::synthetic("ok".into()),
+            tag: Spanned::synthetic("ok"),
             body: Spanned::synthetic_boxed(arm_lambda(
                 Pattern::Name("v".into()),
-                vec![app(bare_head("echo"), vec![Ast::Variable("v".into())])],
+                vec![app(bare_head("echo"), vec![Ast::Variable("v")])],
             )),
         }],
     }
 }
 
 /// An arm's own `{ |p| … }` is an ordinary lambda in the tree.
-fn arm_lambda(param: Pattern, stmts: Vec<Ast>) -> Ast {
+fn arm_lambda(param: Pattern, stmts: Vec<Ast<'_>>) -> Ast<'_> {
     Ast::Lambda {
         param: Spanned::synthetic(param),
         body: body(stmts),
@@ -1312,17 +1365,17 @@ fn parse_case_reads_a_tag_and_a_binder_per_arm() {
     assert_eq!(
         ast,
         vec![Ast::Case {
-            scrutinee: Spanned::synthetic_boxed(Ast::Variable("r".into())),
+            scrutinee: Spanned::synthetic_boxed(Ast::Variable("r")),
             arms: vec![
                 CaseArm {
-                    tag: Spanned::synthetic("ok".into()),
+                    tag: Spanned::synthetic("ok"),
                     body: Spanned::synthetic_boxed(arm_lambda(
                         Pattern::Name("v".into()),
-                        vec![app(bare_head("echo"), vec![Ast::Variable("v".into())])],
+                        vec![app(bare_head("echo"), vec![Ast::Variable("v")])],
                     )),
                 },
                 CaseArm {
-                    tag: Spanned::synthetic("err".into()),
+                    tag: Spanned::synthetic("err"),
                     body: Spanned::synthetic_boxed(arm_lambda(
                         Pattern::Wildcard,
                         vec![app(bare_head("echo"), vec![plain("no")])],
@@ -1361,7 +1414,7 @@ fn parse_case_arm_body_may_be_any_atom() {
     let Ast::Case { arms, .. } = &ast[0] else {
         panic!("expected a case");
     };
-    assert_eq!(arms[0].body.item.as_ref(), &Ast::Variable("handler".into()));
+    assert_eq!(arms[0].body.item.as_ref(), &Ast::Variable("handler"));
     assert!(matches!(arms[1].body.item.as_ref(), Ast::Force(_)));
 }
 
@@ -1392,7 +1445,8 @@ fn parse_case_rejects_trailing_same_line_argument() {
 
 #[test]
 fn parse_case_still_allows_a_newline_separated_next_statement() {
-    let ast = unwrap_stmts(parse(&format!("{ONE_ARMED_CASE}\necho after")).unwrap());
+    let source = format!("{ONE_ARMED_CASE}\necho after");
+    let ast = unwrap_stmts(parse(&source).unwrap());
     assert_eq!(
         ast,
         vec![
@@ -1404,7 +1458,8 @@ fn parse_case_still_allows_a_newline_separated_next_statement() {
 
 #[test]
 fn parse_case_still_allowed_as_a_pipeline_stage() {
-    let ast = unwrap_stmts(parse(&format!("{ONE_ARMED_CASE} | cat")).unwrap());
+    let source = format!("{ONE_ARMED_CASE} | cat");
+    let ast = unwrap_stmts(parse(&source).unwrap());
     assert_eq!(
         ast,
         vec![Ast::Pipeline(body(vec![one_armed_case(), plain("cat")]))]
@@ -1416,7 +1471,7 @@ fn parse_case_still_allowed_as_a_pipeline_stage() {
 fn parse_herestring_variable_payload() {
     assert_eq!(
         redirects_of("cat << $body").stdin,
-        Some(StdinSource::Here(Ast::Variable("body".into())))
+        Some(StdinSource::Here(Ast::Variable("body")))
     );
 }
 
@@ -1497,18 +1552,18 @@ fn herestring_fd_prefix() {
 }
 
 /// The one statement `src` parses to, spans and `Call` wrappers intact.
-fn sole_stmt(src: &str) -> Ast {
+fn sole_stmt(src: &str) -> Ast<'_> {
     let mut stmts = parse(src).unwrap();
     assert_eq!(stmts.len(), 1, "{src}");
     stmts.remove(0).item
 }
 
-fn home_word() -> Ast {
+fn home_word() -> Ast<'static> {
     tilde_word(TildePath { suffix: None })
 }
 
 /// The value bound by the lone `let` in `src`, unstripped.
-fn let_value(src: &str) -> Ast {
+fn let_value(src: &str) -> Ast<'_> {
     match sole_stmt(src) {
         Ast::Let { value, .. } => *value.item,
         other => panic!("expected a let, got {other:?}"),
@@ -1822,7 +1877,7 @@ fn else_and_elsif_are_refused_as_stage_heads() {
 
 // ── Control operators (try / guard / within / grant / audit / spawn / all)
 
-fn unwrap_single_scope(ast: Vec<Stmt>) -> ScopeAst {
+fn unwrap_single_scope(ast: Vec<Stmt<'_>>) -> ScopeAst<'_> {
     let stripped: Vec<_> = ast.into_iter().map(|s| s.item).collect();
     match stripped.as_slice() {
         [Ast::Scope(op)] => op.clone(),
@@ -1831,7 +1886,7 @@ fn unwrap_single_scope(ast: Vec<Stmt>) -> ScopeAst {
 }
 
 /// The scope and trailing redirects of the one statement `src` parses to.
-fn redirected_scope(src: &str) -> (ScopeAst, Redirects<Ast>) {
+fn redirected_scope(src: &str) -> (ScopeAst<'_>, Redirects<Ast<'_>>) {
     let ast = sole_stmt(src);
     let (Ast::Scope(op), redirects) = unwrap_redirected(&ast) else {
         panic!("expected a redirected scope, got {ast:?}");
@@ -1839,7 +1894,7 @@ fn redirected_scope(src: &str) -> (ScopeAst, Redirects<Ast>) {
     (op.clone(), redirects.clone())
 }
 
-fn unwrap_single_exec(ast: Vec<Stmt>) -> (Head, Vec<Ast>) {
+fn unwrap_single_exec(ast: Vec<Stmt<'_>>) -> (Head<'_>, Vec<Ast<'_>>) {
     let stripped: Vec<_> = ast.into_iter().map(|s| s.item).collect();
     match stripped.as_slice() {
         [Ast::Call { head, args }] => (
@@ -1887,7 +1942,9 @@ fn a_guard_requires_all_three_operands() {
 
 #[test]
 fn guard_grant_audit_and_gather_read_their_operands() {
-    let scope = |src: &str| unwrap_single_scope(parse(src).unwrap());
+    fn scope(src: &str) -> ScopeAst<'_> {
+        unwrap_single_scope(parse(src).unwrap())
+    }
     let ScopeAst::Guard {
         acquire,
         body,

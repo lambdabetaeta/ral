@@ -3,15 +3,15 @@ use super::{
     WithSpan, ast, wrap_binds,
 };
 
-impl<E> Elaborator<'_, E> {
+impl<'s, E> Elaborator<'_, E> {
     /// Nest `if`/`elsif`/`else` into `CompKind::If`, elaborating in source
     /// order.  The first cond always runs, so its hoists join the caller's
     /// `binds`; every later cond's are wrapped inside the `else_` computation
     /// that guards it.
     pub(super) fn elab_if(
         &mut self,
-        branches: &[IfBranch],
-        else_: Option<&Spanned<Box<Ast>>>,
+        branches: &[IfBranch<'s>],
+        else_: Option<&Spanned<Box<Ast<'s>>>>,
         binds: &mut Vec<(Pattern, Comp)>,
     ) -> Comp {
         let arms: Vec<_> = branches
@@ -59,7 +59,7 @@ impl<E> Elaborator<'_, E> {
 
     /// Elaborate an arm expression as a plain value without hoisting;
     /// anything effectful would run before the form chose.
-    fn elab_arm_val(&mut self, arm: &Spanned<Box<Ast>>) -> Option<Val> {
+    fn elab_arm_val(&mut self, arm: &Spanned<Box<Ast<'s>>>) -> Option<Val> {
         let mut hoisted = Vec::new();
         let comp = self.with_span(arm.span, |this| this.elab_expr(&arm.item, &mut hoisted));
         match comp.item {
@@ -79,7 +79,7 @@ impl<E> Elaborator<'_, E> {
     /// unwrapped to its computation, or a held value forced. A literal block
     /// whose body is itself a `Force` keeps `Force(Thunk)` so the checker can
     /// tell `{ !x }` from a bare non-block arm `x`.
-    pub(super) fn elab_arm(&mut self, arm: &Spanned<Box<Ast>>) -> Arc<Comp> {
+    pub(super) fn elab_arm(&mut self, arm: &Spanned<Box<Ast<'s>>>) -> Arc<Comp> {
         match self.elab_arm_val(arm) {
             Some(Val::Thunk(node)) if !matches!(node.shape().item, CompKind::Force(_)) => {
                 Arc::clone(node.shape())
@@ -93,7 +93,7 @@ impl<E> Elaborator<'_, E> {
     /// is discarded so that the form types as `F Unit`: `{ body; () }`, forcing
     /// a thunk in hand under the wrapper.  A non-block literal is left as
     /// `Force(val)` for the checker to refuse.
-    fn elab_arm_unit(&mut self, arm: &Spanned<Box<Ast>>) -> Arc<Comp> {
+    fn elab_arm_unit(&mut self, arm: &Spanned<Box<Ast<'s>>>) -> Arc<Comp> {
         let body = match self.elab_arm_val(arm) {
             Some(Val::Thunk(node)) => Arc::clone(node.shape()),
             Some(val @ Val::Variable(_)) => {
@@ -111,16 +111,16 @@ impl<E> Elaborator<'_, E> {
         ))
     }
 
-    pub(super) fn elab_case_arm(&mut self, arm: &ast::CaseArm) -> CaseArm {
+    pub(super) fn elab_case_arm(&mut self, arm: &ast::CaseArm<'s>) -> CaseArm {
         CaseArm {
-            tag: Spanned::with_span(arm.tag.span, arm.tag.item.as_str().into()),
+            tag: Spanned::with_span(arm.tag.span, arm.tag.item.into()),
             body: self.elab_arm(&arm.body),
         }
     }
 
     /// Keep hoists inside the guarded computation. A surface `{ … }` runs
     /// inline and inherits tail position.
-    pub(super) fn elab_guarded(&mut self, ast: &Ast) -> Comp {
+    pub(super) fn elab_guarded(&mut self, ast: &Ast<'s>) -> Comp {
         let mut branch_binds = Vec::new();
         let body = match ast {
             Ast::Block(stmts) => self.with_new_scope(|this| this.stmts_nested(stmts)),
@@ -131,7 +131,7 @@ impl<E> Elaborator<'_, E> {
 
     /// Keep hoists inside the pipeline stage. A surface `{ … }` is a thunk
     /// driven by the pipeline, whose interior handoffs carry bytes.
-    pub(super) fn elab_isolated(&mut self, ast: &Ast) -> Comp {
+    pub(super) fn elab_isolated(&mut self, ast: &Ast<'s>) -> Comp {
         let mut stage_binds = Vec::new();
         let body = self.elab_expr(ast, &mut stage_binds);
         wrap_binds(self.current_span, stage_binds, body)
@@ -141,8 +141,8 @@ impl<E> Elaborator<'_, E> {
     /// conditionally, so it lowers in an isolated `binds` vector.
     pub(super) fn lower_short_circuit(
         &mut self,
-        l: &Spanned<Box<Ast>>,
-        r: &Spanned<Box<Ast>>,
+        l: &Spanned<Box<Ast<'s>>>,
+        r: &Spanned<Box<Ast<'s>>>,
         binds: &mut Vec<(Pattern, Comp)>,
         junction: Junction,
     ) -> Comp {

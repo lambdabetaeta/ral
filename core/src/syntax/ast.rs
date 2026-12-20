@@ -9,22 +9,22 @@ use crate::path::TildePath;
 use crate::source::Spanned;
 use crate::syntax::numeral::{self, Shape};
 use crate::syntax::{BinaryOp, Pattern, Redirects};
-use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// Unquoted word, shaped once by the lexer. A separator under the host's
 /// path rules (`/`, and `\` under Windows), or a `~` standing for home, marks
 /// it as a path; a path head skips name lookup entirely.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Word {
-    Plain(String),
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Word<'a> {
+    Plain(&'a str),
     /// `./x`, `/bin/x`; under Windows `.\x`, `C:\x` too.
-    Path(String),
+    Path(&'a str),
     /// `~`, `~/x`
     Tilde(TildePath),
 }
 
-impl Word {
-    pub(crate) fn as_plain(&self) -> Option<&str> {
+impl<'a> Word<'a> {
+    pub(crate) fn as_plain(&self) -> Option<&'a str> {
         match self {
             Self::Plain(s) => Some(s),
             Self::Path(_) | Self::Tilde(_) => None,
@@ -33,23 +33,23 @@ impl Word {
 }
 
 /// An index key, classified by how it is written.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum IndexKey {
-    Label(String),
+#[derive(Debug, Clone, PartialEq)]
+pub enum IndexKey<'a> {
+    Label(Cow<'a, str>),
     Position(usize),
-    Data(Box<Ast>),
+    Data(Box<Ast<'a>>),
 }
 
 /// One syntactic form.
 ///
 /// Surrounding syntax determines statement and value positions. `$[…]` is
 /// a lexical mode for operators whose operands are ordinary atoms.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum Ast {
-    Word(Word),
-    Literal(String),
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ast<'a> {
+    Word(Word<'a>),
+    Literal(Cow<'a, str>),
     /// `$name`
-    Variable(String),
+    Variable(&'a str),
     /// `pattern = expr`
     Let {
         pattern: Spanned<Pattern>,
@@ -59,7 +59,7 @@ pub enum Ast {
     Return(Option<Spanned<Box<Self>>>),
     /// A head applied to arguments: `Exec` for command dispatch, `App` for a value.
     Call {
-        head: Spanned<Head>,
+        head: Spanned<Head<'a>>,
         args: Vec<Spanned<Self>>,
     },
     /// A stage with redirects. `Exec` stores them on the invocation; other
@@ -70,41 +70,41 @@ pub enum Ast {
     },
     /// A control operator. Operand shape is fixed per [`ScopeAst`] variant;
     /// the parser checks arity.
-    Scope(ScopeAst),
+    Scope(ScopeAst<'a>),
     /// `cmd1 | cmd2 | cmd3`
-    Pipeline(Vec<Stmt>),
+    Pipeline(Vec<Stmt<'a>>),
     /// `cmd1 ? cmd2 ? cmd3`
     Chain(Vec<Spanned<Self>>),
     /// `{ … }`
-    Block(Vec<Stmt>),
+    Block(Vec<Stmt<'a>>),
     /// `{ |param| … }` — always exactly one parameter; the parser curries the
     /// rest into nested lambdas.
     Lambda {
         param: Spanned<Pattern>,
-        body: Vec<Stmt>,
+        body: Vec<Stmt<'a>>,
     },
     /// `()` — punctuation that denotes the unit value, like `[]` and `[:]`,
     /// and so not a word.
     Unit,
     /// `[a, b, c]`
-    List(Vec<ListElem>),
+    List(Vec<ListElem<'a>>),
     /// `[key: val, key: val]` — every key a static label.
-    Record(Vec<RecordEntry>),
+    Record(Vec<RecordEntry<'a>>),
     /// `[:]`, `[:, key: val]`, `[$k: val]`: the keys are data.
-    Map(Vec<MapEntry>),
+    Map(Vec<MapEntry<'a>>),
     /// `"hello $name"`, one segment per literal fragment or `$…` insertion.
     Interpolation(Vec<Spanned<Self>>),
     /// `` `label `` or `` `label payload ``, where the payload is the next
     /// adjacent atom and `label` drops its backtick.
     Tag {
-        label: String,
+        label: &'a str,
         payload: Option<Spanned<Box<Self>>>,
     },
     /// Sum elimination: the written tags determine the alternatives for
     /// exhaustiveness checking.
     Case {
         scrutinee: Spanned<Box<Self>>,
-        arms: Vec<CaseArm>,
+        arms: Vec<CaseArm<'a>>,
     },
     /// `a op b` inside `$[…]`: arithmetic, ordering, equality.
     Binary(Spanned<Box<Self>>, BinaryOp, Spanned<Box<Self>>),
@@ -119,7 +119,7 @@ pub enum Ast {
     /// `target[k1][k2]`; each key's span covers its brackets too.
     Index {
         target: Spanned<Box<Self>>,
-        keys: Vec<Spanned<IndexKey>>,
+        keys: Vec<Spanned<IndexKey<'a>>>,
     },
     /// `!atom`; the span covers the `!` along with the operand.
     Force(Spanned<Box<Self>>),
@@ -128,7 +128,7 @@ pub enum Ast {
     /// `if cond then [elsif cond then]* [else else_]`. Without `else`, the
     /// result is Unit; with it, all branches must agree on a type.
     If {
-        branches: Vec<IfBranch>,
+        branches: Vec<IfBranch<'a>>,
         else_: Option<Spanned<Box<Self>>>,
     },
 }
@@ -140,18 +140,18 @@ pub enum Ast {
 /// the payload.  So `body` is the arm's own `{ |p| … }` — an [`Ast::Lambda`] —
 /// or a name holding one; elaboration refuses any other atom that would run
 /// before the `case` chose.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CaseArm {
-    pub tag: Spanned<String>,
-    pub(crate) body: Spanned<Box<Ast>>,
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaseArm<'a> {
+    pub tag: Spanned<&'a str>,
+    pub(crate) body: Spanned<Box<Ast<'a>>>,
 }
 
 /// One branch of an [`Ast::If`]: a condition and the body to run when that
 /// condition is the first to match.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct IfBranch {
-    pub(crate) cond: Spanned<Box<Ast>>,
-    pub(crate) body: Spanned<Box<Ast>>,
+#[derive(Debug, Clone, PartialEq)]
+pub struct IfBranch<'a> {
+    pub(crate) cond: Spanned<Box<Ast<'a>>>,
+    pub(crate) body: Spanned<Box<Ast<'a>>>,
 }
 
 /// One statement of a sequence: a program, a block body, a lambda body, a
@@ -159,89 +159,98 @@ pub struct IfBranch {
 ///
 /// The span covers the entire statement, from first token to last. A synthetic
 /// statement leaves the elaborator's current span unchanged.
-pub(crate) type Stmt = Spanned<Ast>;
+pub(crate) type Stmt<'a> = Spanned<Ast<'a>>;
 
 /// A parsed command head, classified for dispatch.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum Head {
+#[derive(Debug, Clone, PartialEq)]
+pub enum Head<'a> {
     /// Bare name, subject to value/handler/builtin/PATH lookup.
-    Bare(String),
+    Bare(&'a str),
     /// `^name` — external programs only, and exempt from the reserved-word
     /// ban, so `^try` runs the program of that name.
-    ExternalName(String),
+    ExternalName(&'a str),
     /// A [`Word::Path`] head: `./x`, `/bin/x`.
-    Path(String),
+    Path(&'a str),
     /// `~/x`; a lone `~` is a value head.
     TildePath(TildePath),
     /// A value head: `$f`, `!$f`, a block literal, `$[…]`, a literal word,
     /// a lone `~`.
-    Value(Box<Ast>),
+    Value(Box<Ast<'a>>),
 }
 
 /// Element of a list literal.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum ListElem {
-    Single(Spanned<Ast>),
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListElem<'a> {
+    Single(Spanned<Ast<'a>>),
     /// `...expr` — splice `expr`'s elements into this list.
-    Spread(Spanned<Ast>),
+    Spread(Spanned<Ast<'a>>),
 }
 
 /// Entry of a record literal; no variant can carry a computed key.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum RecordEntry {
+#[derive(Debug, Clone, PartialEq)]
+pub enum RecordEntry<'a> {
     /// A written label and its value.
     Field {
-        key: Spanned<String>,
-        value: Spanned<Ast>,
+        key: Spanned<Cow<'a, str>>,
+        value: Spanned<Ast<'a>>,
     },
     /// `...expr` — splice another record's fields into this one.
-    Spread(Spanned<Ast>),
+    Spread(Spanned<Ast<'a>>),
 }
 
 /// Entry of a map literal; a key is data, so no variant can carry a tag.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum MapEntry {
+#[derive(Debug, Clone, PartialEq)]
+pub enum MapEntry<'a> {
     /// A string key and its value.
     Entry {
-        key: Spanned<Ast>,
-        value: Spanned<Ast>,
+        key: Spanned<Ast<'a>>,
+        value: Spanned<Ast<'a>>,
     },
     /// `...expr` — splice another map's entries into this one.
-    Spread(Spanned<Ast>),
+    Spread(Spanned<Ast<'a>>),
 }
 
 /// Operand shape of a control-operator scope form, one variant per surface
 /// keyword.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum ScopeAst {
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScopeAst<'a> {
     /// `try BODY HANDLER` — run `body`; on error, dispatch to `handler`.
-    Try { body: Box<Ast>, handler: Box<Ast> },
+    Try {
+        body: Box<Ast<'a>>,
+        handler: Box<Ast<'a>>,
+    },
     /// `guard ACQUIRE BODY RELEASE` — acquire a resource, run the body, then release.
     Guard {
-        acquire: Box<Ast>,
-        body: Box<Ast>,
-        release: Box<Ast>,
+        acquire: Box<Ast<'a>>,
+        body: Box<Ast<'a>>,
+        release: Box<Ast<'a>>,
     },
     /// `within OPTS BODY` — install option overrides for the duration of `body`.
-    Within { opts: Options, body: Box<Ast> },
+    Within {
+        opts: Options<'a>,
+        body: Box<Ast<'a>>,
+    },
     /// `grant CAPS BODY` — attenuate active capabilities across `body`.
-    Grant { caps: Options, body: Box<Ast> },
+    Grant {
+        caps: Options<'a>,
+        body: Box<Ast<'a>>,
+    },
     /// `audit BODY` — run `body` while recording an audit subtree.
-    Audit { body: Box<Ast> },
+    Audit { body: Box<Ast<'a>> },
     /// `spawn [TITLE] BODY` — run `body` on a worker of its own; the title
     /// names it to people.
     Spawn {
-        title: Option<Box<Spanned<Ast>>>,
-        body: Box<Ast>,
+        title: Option<Box<Spanned<Ast<'a>>>>,
+        body: Box<Ast<'a>>,
     },
     /// `gather BODY` — run `body`, owning the workers spawned inside it.
-    Gather { body: Box<Ast> },
+    Gather { body: Box<Ast<'a>> },
     /// `use PATH` — link a written path when the containing unit is checked.
-    Use { path: Spanned<Box<Ast>> },
+    Use { path: Spanned<Box<Ast<'a>>> },
 }
 
 /// A form's written options: each label is syntax, each value a term.
-pub type Options = Vec<(String, Spanned<Ast>)>;
+pub type Options<'a> = Vec<(Cow<'a, str>, Spanned<Ast<'a>>)>;
 
 // ── Utilities ────────────────────────────────────────────────────────────
 

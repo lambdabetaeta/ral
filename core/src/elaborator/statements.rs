@@ -3,10 +3,10 @@ use super::{
     Stmt, StretchGraph, Val, WithSpan, group, wrap_binds,
 };
 
-impl<E> Elaborator<'_, E> {
+impl<'s, E> Elaborator<'_, E> {
     /// A non-`let` statement's own `Comp`: the hoisting boundary, folding
     /// whatever the subtree pushed into `binds` into a `Comp::Bind` chain.
-    fn stmt(&mut self, ast: &Ast) -> Comp {
+    fn stmt(&mut self, ast: &Ast<'s>) -> Comp {
         let mut binds = Vec::new();
         let comp = self.elab_expr(ast, &mut binds);
         wrap_binds(self.current_span, binds, comp)
@@ -14,7 +14,7 @@ impl<E> Elaborator<'_, E> {
 
     /// Elaborate a `let` RHS at its own span, before the pattern enters scope.
     /// In `let x = x`, the RHS sees the outer `x`.
-    fn elab_let_rhs(&mut self, value: &Spanned<Box<Ast>>) -> Comp {
+    fn elab_let_rhs(&mut self, value: &Spanned<Box<Ast<'s>>>) -> Comp {
         let mut binds = Vec::new();
         let comp = self.with_span(value.span, |this| this.elab_expr(&value.item, &mut binds));
         // Hoisted temporaries end with the RHS; the user's binding outlives them.
@@ -26,8 +26,8 @@ impl<E> Elaborator<'_, E> {
     /// as one `Rec` group, Levy's `rec x⃗. M⃗`.
     pub(super) fn elab_stretch(
         &mut self,
-        defs: &[Def<'_>],
-        after: &[group::Part<'_>],
+        defs: &[Def<'_, 's>],
+        after: &[group::Part<'_, 's>],
     ) -> Vec<(Option<Span>, Name, Comp)> {
         for def in defs {
             self.bind(def.name.span, [def.name.item.clone()]);
@@ -99,7 +99,7 @@ impl<E> Elaborator<'_, E> {
     /// One top-level phrase (depth 0): a `let` becomes a `Define`,
     /// anything else a `Run`.  The `Define` pattern's names enter scope only
     /// after the RHS is elaborated, as `nested_single`'s `let` arm does.
-    pub(super) fn toplevel_phrase(&mut self, stmt: &Stmt) -> Spanned<Phrase<()>> {
+    pub(super) fn toplevel_phrase(&mut self, stmt: &Stmt<'s>) -> Spanned<Phrase<()>> {
         let Spanned { item: kind, span } = stmt;
         let span = *span;
         self.with_span(span, |this| {
@@ -123,7 +123,7 @@ impl<E> Elaborator<'_, E> {
     }
 
     /// Right-nest statements into `Bind` and `Seq`; a trailing `let` returns `Unit`.
-    pub(super) fn stmts_nested(&mut self, stmts: &[Stmt]) -> Comp {
+    pub(super) fn stmts_nested(&mut self, stmts: &[Stmt<'s>]) -> Comp {
         let mut units: Vec<(Option<Span>, NestedUnit)> = Vec::new();
         let parts = group::parts(stmts);
         for (k, part) in parts.iter().enumerate() {
@@ -150,7 +150,7 @@ impl<E> Elaborator<'_, E> {
     }
 
     /// One nested statement, before its continuation is known.
-    fn nested_single(&mut self, stmt: &Stmt) -> (Option<Span>, NestedUnit) {
+    fn nested_single(&mut self, stmt: &Stmt<'s>) -> (Option<Span>, NestedUnit) {
         let Spanned { item: kind, span } = stmt;
         let span = *span;
         self.with_span(span, |this| {

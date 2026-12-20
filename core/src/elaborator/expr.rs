@@ -11,15 +11,14 @@ use crate::syntax::parser::ParseError;
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-impl<E> Elaborator<'_, E> {
-    fn elab_use(&mut self, path: &Spanned<Box<Ast>>) -> Comp {
+impl<'s, E> Elaborator<'_, E> {
+    fn elab_use(&mut self, path: &Spanned<Box<Ast<'s>>>) -> Comp {
         if self.error.is_some() {
             return comp!(self, CompKind::Return(Val::Unit));
         }
         let written = match path.item.as_ref() {
-            Ast::Word(Word::Plain(path) | Word::Path(path)) | Ast::Literal(path) => {
-                Cow::Borrowed(path.as_str())
-            }
+            Ast::Word(Word::Plain(path) | Word::Path(path)) => Cow::Borrowed(*path),
+            Ast::Literal(path) => Cow::Borrowed(path.as_ref()),
             Ast::Word(Word::Tilde(path)) => Cow::Owned(path.to_literal()),
             _ => {
                 self.refuse(ParseError::new(path.span, crate::syntax::USE_WRITTEN_PATH));
@@ -51,7 +50,7 @@ impl<E> Elaborator<'_, E> {
         }
     }
 
-    fn elab_lambda(&mut self, param: &Spanned<Pattern>, body: &[Stmt]) -> Comp {
+    fn elab_lambda(&mut self, param: &Spanned<Pattern>, body: &[Stmt<'s>]) -> Comp {
         let mut params = vec![(self.current_span, param)];
         let mut body = body;
         let mut body_span = self.current_span;
@@ -112,12 +111,12 @@ impl<E> Elaborator<'_, E> {
 
     /// Elaborate `ast` as a computation, pushing every sub-expression that must
     /// run before its parent into `binds` for the caller to `wrap_binds`.
-    pub(super) fn elab_expr(&mut self, ast: &Ast, binds: &mut Vec<(Pattern, Comp)>) -> Comp {
+    pub(super) fn elab_expr(&mut self, ast: &Ast<'s>, binds: &mut Vec<(Pattern, Comp)>) -> Comp {
         match ast {
             Ast::Word(Word::Plain(s) | Word::Path(s)) => {
                 comp!(self, CompKind::Return(word_val(s)))
             }
-            Ast::Literal(s) => comp!(self, CompKind::Return(Val::String(s.clone().into()))),
+            Ast::Literal(s) => comp!(self, CompKind::Return(Val::String(s.as_ref().into()))),
             Ast::Variable(s) => {
                 comp!(self, CompKind::Return(self.variable_val(s)))
             }
@@ -267,7 +266,7 @@ impl<E> Elaborator<'_, E> {
             }
 
             Ast::List(elems) => {
-                let plain: Option<Vec<&Spanned<Ast>>> = elems
+                let plain: Option<Vec<&Spanned<Ast<'s>>>> = elems
                     .iter()
                     .map(|e| match e {
                         ListElem::Single(a) => Some(a),
@@ -304,10 +303,10 @@ impl<E> Elaborator<'_, E> {
             }
 
             Ast::Record(entries) => {
-                let plain: Option<Vec<(&String, &Spanned<Ast>)>> = entries
+                let plain: Option<Vec<_>> = entries
                     .iter()
                     .map(|e| match e {
-                        RecordEntry::Field { key, value } => Some((&key.item, value)),
+                        RecordEntry::Field { key, value } => Some((key.item.as_ref(), value)),
                         RecordEntry::Spread(_) => None,
                     })
                     .collect();
@@ -325,7 +324,7 @@ impl<E> Elaborator<'_, E> {
                             let RecordEntry::Field { key, value } = entry else {
                                 unreachable!("a record update has one base")
                             };
-                            (key.item.clone().into(), self.spanned_val(value, binds))
+                            (key.item.as_ref().into(), self.spanned_val(value, binds))
                         })
                         .collect();
                     comp!(self, CompKind::Prim(Prim::Update { base, fields }))
@@ -333,11 +332,11 @@ impl<E> Elaborator<'_, E> {
             }
 
             Ast::Map(entries) => {
-                let plain: Option<Vec<(&String, &Spanned<Ast>)>> = entries
+                let plain: Option<Vec<_>> = entries
                     .iter()
                     .map(|e| match e {
                         MapEntry::Entry { key, value } => match &key.item {
-                            Ast::Literal(key) => Some((key, value)),
+                            Ast::Literal(key) => Some((key.as_ref(), value)),
                             _ => None,
                         },
                         MapEntry::Spread(_) => None,
@@ -375,7 +374,7 @@ impl<E> Elaborator<'_, E> {
                 comp!(
                     self,
                     CompKind::Return(Val::Variant {
-                        label: label.as_str().into(),
+                        label: (*label).into(),
                         payload: Box::new(payload_val),
                     })
                 )
@@ -426,7 +425,7 @@ impl<E> Elaborator<'_, E> {
                         Spanned::with_span(
                             key.span,
                             self.with_span(key.span, |this| match &key.item {
-                                IndexKey::Label(label) => Key::Label(label.clone().into()),
+                                IndexKey::Label(label) => Key::Label(label.as_ref().into()),
                                 IndexKey::Position(n) => Key::Position(*n),
                                 IndexKey::Data(ast) => Key::Data(this.to_val(ast, binds)),
                             }),
@@ -472,7 +471,7 @@ impl<E> Elaborator<'_, E> {
     /// element and entry value.
     fn spanned_val(
         &mut self,
-        ast: &Spanned<Ast>,
+        ast: &Spanned<Ast<'s>>,
         binds: &mut Vec<(Pattern, Comp)>,
     ) -> Spanned<Val> {
         Spanned::with_span(
@@ -481,20 +480,25 @@ impl<E> Elaborator<'_, E> {
         )
     }
 
-    fn options(&mut self, opts: &Options, binds: &mut Vec<(Pattern, Comp)>) -> Arc<FieldsNode> {
-        FieldsNode::from_entries(self.fields(opts.iter().map(|(key, value)| (key, value)), binds))
+    fn options(&mut self, opts: &Options<'s>, binds: &mut Vec<(Pattern, Comp)>) -> Arc<FieldsNode> {
+        FieldsNode::from_entries(
+            self.fields(opts.iter().map(|(key, value)| (key.as_ref(), value)), binds),
+        )
     }
 
     /// Elaborate entries in written order; duplicate keys are T0022 at the
     /// later value.
-    fn fields<'a>(
+    fn fields<'t>(
         &mut self,
-        items: impl IntoIterator<Item = (&'a String, &'a Spanned<Ast>)>,
+        items: impl IntoIterator<Item = (&'t str, &'t Spanned<Ast<'s>>)>,
         binds: &mut Vec<(Pattern, Comp)>,
-    ) -> Vec<(Name, Spanned<Val>)> {
+    ) -> Vec<(Name, Spanned<Val>)>
+    where
+        's: 't,
+    {
         let mut written: Vec<(Name, _)> = items
             .into_iter()
-            .map(|(key, value)| (key.as_str().into(), self.spanned_val(value, binds)))
+            .map(|(key, value)| (key.into(), self.spanned_val(value, binds)))
             .collect();
         written.sort_by(|(a, _), (b, _)| a.cmp(b));
         let mut repeats: Vec<_> = written

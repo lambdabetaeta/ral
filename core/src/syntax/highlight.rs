@@ -35,7 +35,7 @@ pub fn classify(src: &str) -> Vec<(Range<usize>, Class)> {
         .collect()
 }
 
-fn class(tok: &Token) -> Class {
+fn class(tok: &Token<'_>) -> Class {
     match tok {
         Token::SingleQuoted(_) | Token::DoubleQuoted(_) => Class::String,
         Token::Variable { .. } => Class::Variable,

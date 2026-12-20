@@ -19,7 +19,7 @@ use crate::source::{FileId, Span, Spanned};
 use crate::syntax::ast::Word;
 use crate::syntax::numeral;
 use crate::syntax::{ArithOp, BinaryOp, CompareOp, EqOp, WriteMode};
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 /// The identifier alphabet, `[a-zA-Z_]([a-zA-Z0-9_-]*[a-zA-Z0-9_])?`: the
 /// two predicates the char-by-char scan needs, and the rule that a name
@@ -143,29 +143,29 @@ fn operator_prefix(source: &str) -> Option<(Operator, usize)> {
 
 /// Parts of an interpolated (double-quoted) string.
 #[derive(Debug, Clone, PartialEq)]
-pub enum StringPart {
-    Literal(String),
+pub enum StringPart<'s> {
+    Literal(Cow<'s, str>),
     /// A `$…` or `!…` splice, as the very tokens it lexes to outside a
     /// string — `$name`, `$(name)`, `$[…]`, `!{…}`, `!$name`, the two
     /// undelimited forms with their `[key]` groups (see [`Lexer::scan_splice`])
     /// — so the parser reads it as one atom.  Also a leading `~` before `/`
     /// or the closing quote, as a lone tilde word.
-    Splice(Vec<Lexeme>),
+    Splice(Vec<Lexeme<'s>>),
 }
 
 /// A token with its location.  Always located, unlike an AST node's
 /// `Spanned<T>`, whose span may be synthetic.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Lexeme {
-    pub token: Token,
+pub struct Lexeme<'s> {
+    pub token: Token<'s>,
     pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Token {
-    Word(Word),
-    SingleQuoted(String),
-    DoubleQuoted(Vec<Spanned<StringPart>>),
+pub enum Token<'s> {
+    Word(Word<'s>),
+    SingleQuoted(&'s str),
+    DoubleQuoted(Vec<Spanned<StringPart<'s>>>),
     Caret,
     Pipe,
     Question,
@@ -179,15 +179,15 @@ pub enum Token {
     Comma,
     Spread,
     /// Variant tag `` `ident ``, stored without its backtick.
-    Tag(String),
+    Tag(&'s str),
     /// `$name` or `$(name)`, stored without its sigil; `delimited` records
     /// which.
     Variable {
-        name: String,
+        name: &'s str,
         delimited: bool,
     },
     /// Expression block `$[…]`, carrying its body's token stream.
-    Expr(Vec<Lexeme>),
+    Expr(Vec<Lexeme<'s>>),
     Bang,
     /// An operator of `$[…]`, emitted nowhere else.
     Op(Operator),
@@ -230,7 +230,7 @@ pub enum RedirectOp {
 }
 
 /// Every redirect spelling ral accepts, and the token each lexes to.
-const REDIRECTS: [(&str, Token); 9] = [
+const REDIRECTS: [(&str, Token<'static>); 9] = [
     ("<", Token::Redirect(RedirectOp::Read)),
     ("<<", Token::Redirect(RedirectOp::HereString)),
     (">", Token::Redirect(RedirectOp::Stdout(WriteMode::Write))),
@@ -248,7 +248,7 @@ const REDIRECTS: [(&str, Token); 9] = [
     ("2>&1", Token::StderrToStdout),
 ];
 
-impl Token {
+impl Token<'_> {
     /// The spelling of a redirect token; the table has one for each.
     fn redirect_spelling(&self) -> &'static str {
         REDIRECTS
@@ -266,48 +266,49 @@ impl fmt::Display for RedirectOp {
 
 /// A token as a diagnostic names it: its spelling as code, a string's
 /// shape without its body.
-impl fmt::Display for Token {
+impl fmt::Display for Token<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let spelling = match self {
-            Self::Newline => return f.write_str("a newline"),
-            Self::Eof => return f.write_str("end of input"),
+        f.write_str(match self {
+            Self::Newline => "a newline",
+            Self::Eof => "end of input",
             Self::Tag(s) => return write!(f, "`` `{s} ``"),
-            Self::Word(Word::Tilde(path)) => path.to_literal(),
-            Self::Word(Word::Plain(s) | Word::Path(s)) => s.clone(),
-            Self::SingleQuoted(_) => "'…'".into(),
-            Self::DoubleQuoted(_) => "\"…\"".into(),
+            Self::Word(Word::Tilde(path)) => return write!(f, "`{}`", path.to_literal()),
+            Self::Word(Word::Plain(s) | Word::Path(s)) => return write!(f, "`{s}`"),
+            Self::SingleQuoted(_) => "`'…'`",
+            Self::DoubleQuoted(_) => "`\"…\"`",
             Self::Variable {
                 name,
                 delimited: false,
-            } => format!("${name}"),
+            } => return write!(f, "`${name}`"),
             Self::Variable {
                 name,
                 delimited: true,
-            } => format!("$({name})"),
-            Self::Expr(_) => "$[…]".into(),
-            Self::Op(op) => op.to_string(),
-            Self::Redirect(_) | Self::StderrToStdout => self.redirect_spelling().into(),
-            Self::Caret => "^".into(),
-            Self::Pipe => "|".into(),
-            Self::Question => "?".into(),
-            Self::Colon => ":".into(),
-            Self::LBrace => "{".into(),
-            Self::RBrace => "}".into(),
-            Self::LBracket => "[".into(),
-            Self::RBracket => "]".into(),
-            Self::LParen => "(".into(),
-            Self::RParen => ")".into(),
-            Self::Comma => ",".into(),
-            Self::Spread => "...".into(),
-            Self::Bang => "!".into(),
-            Self::Semi => ";".into(),
-        };
-        write!(f, "`{spelling}`")
+            } => return write!(f, "`$({name})`"),
+            Self::Expr(_) => "`$[…]`",
+            Self::Op(op) => return write!(f, "`{op}`"),
+            Self::Redirect(_) | Self::StderrToStdout => {
+                return write!(f, "`{}`", self.redirect_spelling());
+            }
+            Self::Caret => "`^`",
+            Self::Pipe => "`|`",
+            Self::Question => "`?`",
+            Self::Colon => "`:`",
+            Self::LBrace => "`{`",
+            Self::RBrace => "`}`",
+            Self::LBracket => "`[`",
+            Self::RBracket => "`]`",
+            Self::LParen => "`(`",
+            Self::RParen => "`)`",
+            Self::Comma => "`,`",
+            Self::Spread => "`...`",
+            Self::Bang => "`!`",
+            Self::Semi => "`;`",
+        })
     }
 }
 
-impl Token {
-    pub fn as_plain_word(&self) -> Option<&str> {
+impl<'s> Token<'s> {
+    pub fn as_plain_word(&self) -> Option<&'s str> {
         match self {
             Self::Word(word) => word.as_plain(),
             _ => None,
@@ -458,7 +459,7 @@ impl fmt::Display for LexError {
 /// # Errors
 /// An unterminated string, delimiter, or `$(…)`, or a lexical fault such as
 /// an invalid escape or an unexpected character.
-pub fn lex(source: &str) -> Result<Vec<Lexeme>, LexError> {
+pub fn lex(source: &str) -> Result<Vec<Lexeme<'_>>, LexError> {
     lex_with(source, FileId::DUMMY)
 }
 
@@ -467,7 +468,7 @@ pub fn lex(source: &str) -> Result<Vec<Lexeme>, LexError> {
 /// The tokens refer only to written bytes; no closing tokens are invented.
 /// The span is the outermost unclosed string, which has no closing quote to
 /// strip.  Definite lexical faults and unfinished `$(…)` return `None`.
-pub fn lex_open(text: &str) -> Option<(Vec<Lexeme>, Option<Span>)> {
+pub fn lex_open(text: &str) -> Option<(Vec<Lexeme<'_>>, Option<Span>)> {
     tokenize(text, FileId::DUMMY, PathRules::HOST, EofPolicy::AllowOpen).ok()
 }
 
@@ -476,13 +477,13 @@ pub fn lex_open(text: &str) -> Option<(Vec<Lexeme>, Option<Span>)> {
 /// # Errors
 /// An unterminated string, delimiter, or `$(…)`, or a lexical fault such as
 /// an invalid escape or an unexpected character.
-pub(crate) fn lex_with(source: &str, file: FileId) -> Result<Vec<Lexeme>, LexError> {
+pub(crate) fn lex_with(source: &str, file: FileId) -> Result<Vec<Lexeme<'_>>, LexError> {
     lex_for(source, file, PathRules::HOST)
 }
 
 /// [`lex_with`] under given path rules, which decide what makes a bare word
 /// a path: a `\` separates only under Windows.
-fn lex_for(source: &str, file: FileId, rules: PathRules) -> Result<Vec<Lexeme>, LexError> {
+fn lex_for(source: &str, file: FileId, rules: PathRules) -> Result<Vec<Lexeme<'_>>, LexError> {
     tokenize(source, file, rules, EofPolicy::RequireClosed).map(|(tokens, _)| tokens)
 }
 
@@ -491,7 +492,7 @@ fn tokenize(
     file: FileId,
     rules: PathRules,
     eof: EofPolicy,
-) -> Result<(Vec<Lexeme>, Option<Span>), LexError> {
+) -> Result<(Vec<Lexeme<'_>>, Option<Span>), LexError> {
     u32::try_from(source.len()).map_err(|_| {
         Lexer::error(
             Span::point(file, 0),
@@ -527,23 +528,71 @@ fn tokenize(
     Ok((tokens, lexer.unclosed_string))
 }
 
-/// A nonempty literal run and its first source byte.
 #[derive(Default)]
-struct LiteralRun(Option<(u32, String)>);
+enum LiteralRun {
+    #[default]
+    Empty,
+    Slice {
+        start: u32,
+        end: u32,
+    },
+    Owned {
+        start: u32,
+        text: String,
+    },
+}
 
 impl LiteralRun {
-    fn push(&mut self, at: u32, ch: char) {
-        self.0.get_or_insert_with(|| (at, String::new())).1.push(ch);
+    fn push(&mut self, at: u32, next: u32, ch: char) {
+        match self {
+            Self::Empty => {
+                *self = Self::Slice {
+                    start: at,
+                    end: next,
+                }
+            }
+            Self::Slice { end, .. } => *end = next,
+            Self::Owned { start, text } => Self::push_owned(start, text, at, ch),
+        }
     }
 
-    /// Emit the run as a `Literal` spanning `start..end`, if non-empty.
-    fn flush(&mut self, parts: &mut Vec<Spanned<StringPart>>, end: u32, file: FileId) {
-        if let Some((start, text)) = self.0.take() {
-            parts.push(Spanned::new(
-                Span::new(file, start, end),
-                StringPart::Literal(text),
-            ));
+    fn escape(&mut self, source: &str, at: u32, ch: Option<char>) {
+        let (mut start, mut text) = match std::mem::take(self) {
+            Self::Empty => (at, String::new()),
+            Self::Slice { start, end } => {
+                let prefix = &source[start as usize..end as usize];
+                let mut text = String::with_capacity(prefix.len() + ch.map_or(0, char::len_utf8));
+                text.push_str(prefix);
+                (start, text)
+            }
+            Self::Owned { start, text } => (start, text),
+        };
+        if let Some(ch) = ch {
+            Self::push_owned(&mut start, &mut text, at, ch);
         }
+        *self = Self::Owned { start, text };
+    }
+
+    fn push_owned(start: &mut u32, text: &mut String, at: u32, ch: char) {
+        // A leading line continuation emits nothing and does not start the span.
+        if text.is_empty() {
+            *start = at;
+        }
+        text.push(ch);
+    }
+
+    fn take<'s>(&mut self, source: &'s str, at: Span) -> Option<Spanned<StringPart<'s>>> {
+        let (start, text) = match std::mem::take(self) {
+            Self::Slice { start, end } => {
+                (start, Cow::Borrowed(&source[start as usize..end as usize]))
+            }
+            Self::Owned { start, text } if !text.is_empty() => (start, Cow::Owned(text)),
+            Self::Empty | Self::Owned { .. } => return None,
+        };
+        Some(Spanned::new(
+            Span::new(at.file, start, at.start),
+            StringPart::Literal(text),
+        ))
     }
 }
 
@@ -589,7 +638,7 @@ impl DelimKind {
         }
     }
 
-    fn tokens(self) -> (Token, Token) {
+    fn tokens(self) -> (Token<'static>, Token<'static>) {
         match self {
             Self::Brace => (Token::LBrace, Token::RBrace),
             Self::Bracket | Self::Expr => (Token::LBracket, Token::RBracket),
@@ -750,7 +799,7 @@ impl<'a> Lexer<'a> {
         !self.hash_opens_quoted() && self.unit_end != Some(self.pos)
     }
 
-    fn eof_or_unterminated(&self) -> Result<Token, LexError> {
+    fn eof_or_unterminated(&self) -> Result<Token<'a>, LexError> {
         if self.eof == EofPolicy::RequireClosed
             && let Some(open) = self.delim_stack.last().copied()
         {
@@ -767,7 +816,7 @@ impl<'a> Lexer<'a> {
         Ok(Token::Eof)
     }
 
-    fn next_token(&mut self) -> Result<Lexeme, LexError> {
+    fn next_token(&mut self) -> Result<Lexeme<'a>, LexError> {
         self.skip_inline_whitespace();
 
         let span = self.span();
@@ -865,7 +914,7 @@ impl<'a> Lexer<'a> {
                          a backtick never runs a command here; write `!{cmd}` for that",
                     ));
                 }
-                Token::Tag(label.into())
+                Token::Tag(label)
             }
             Some(_)
                 if self.in_expr()
@@ -898,7 +947,7 @@ impl<'a> Lexer<'a> {
         })
     }
 
-    fn bump_simple(&mut self, token: Token) -> Token {
+    fn bump_simple(&mut self, token: Token<'a>) -> Token<'a> {
         self.bump();
         token
     }
@@ -910,14 +959,14 @@ impl<'a> Lexer<'a> {
 
     /// In `$[…]` `+` and `-` are operators, so the word is the numeral prefix
     /// plus any bare text glued to it; the parser rejoins a numeral's sign.
-    fn scan_numeral_word(&mut self, len: usize) -> Token {
+    fn scan_numeral_word(&mut self, len: usize) -> Token<'a> {
         let start = self.pos;
         self.pos += len;
         self.scan_bare_fragment();
-        Token::Word(Word::Plain(self.source[start..self.pos].into()))
+        Token::Word(Word::Plain(&self.source[start..self.pos]))
     }
 
-    fn open_delim(&mut self, token: Token, kind: DelimKind) -> Token {
+    fn open_delim(&mut self, token: Token<'a>, kind: DelimKind) -> Token<'a> {
         let opened = self.bump_spanned();
         self.delim_stack.push(OpenDelim { kind, opened });
         token
@@ -926,7 +975,7 @@ impl<'a> Lexer<'a> {
     /// Emit the closing token under the cursor, popping the innermost opener
     /// it closes.  A closer that closes something else is an error; one at
     /// depth 0 is a token, which the parser reports as unmatched.
-    fn close_delim(&mut self, token: Token) -> Result<Token, LexError> {
+    fn close_delim(&mut self, token: Token<'a>) -> Result<Token<'a>, LexError> {
         let start = self.span();
         let close = self.bump().expect("caller peeked a closer");
         let span = self.finish(start);
@@ -950,7 +999,7 @@ impl<'a> Lexer<'a> {
     /// Merge a maximal run of newlines, semicolons, whitespace, and comments
     /// into one separator token: [`Token::Semi`] if the run contains a `;`,
     /// soft [`Token::Newline`] otherwise.
-    fn scan_separator(&mut self) -> Token {
+    fn scan_separator(&mut self) -> Token<'a> {
         let mut hard = self.peek() == Some(';');
         self.bump();
         loop {
@@ -977,7 +1026,7 @@ impl<'a> Lexer<'a> {
             .is_none_or(|next| is_blank(next) || matches!(next, ']' | '}' | ')' | ','))
     }
 
-    fn scan_bare_word(&mut self) -> Result<Token, LexError> {
+    fn scan_bare_word(&mut self) -> Result<Token<'a>, LexError> {
         if self.peek() == Some(':') && self.colon_splits_here() {
             return Ok(self.bump_simple(Token::Colon));
         }
@@ -990,9 +1039,9 @@ impl<'a> Lexer<'a> {
             if let Some(path) = TildePath::parse_for(word, self.rules) {
                 Word::Tilde(path)
             } else if names_a_path_for(word, self.rules) {
-                Word::Path(word.into())
+                Word::Path(word)
             } else {
-                Word::Plain(word.into())
+                Word::Plain(word)
             },
         ))
     }
@@ -1054,7 +1103,7 @@ impl<'a> Lexer<'a> {
     }
 
     /// Hashes are consumed, the opening quote is not. A closer takes precedence.
-    fn scan_quoted(&mut self, span: Span, level: usize) -> Result<Token, LexError> {
+    fn scan_quoted(&mut self, span: Span, level: usize) -> Result<Token<'a>, LexError> {
         self.bump();
         let opened = self.finish(span);
         let start = self.pos;
@@ -1096,59 +1145,55 @@ impl<'a> Lexer<'a> {
                 }
             }
         };
-        Ok(Token::SingleQuoted(self.source[start..end].into()))
+        Ok(Token::SingleQuoted(&self.source[start..end]))
     }
 
-    fn scan_double_quoted(&mut self, span: Span) -> Result<Token, LexError> {
+    fn scan_double_quoted(&mut self, span: Span) -> Result<Token<'a>, LexError> {
         self.bump();
         let opened = self.finish(span);
-        let file = span.file;
-        let mut parts: Vec<Spanned<StringPart>> = Vec::new();
+        let mut parts = Vec::new();
         let mut run = LiteralRun::default();
         let form = StringForm::DoubleQuoted;
 
         loop {
             // Where whatever this iteration produces begins — a part, or a
             // literal run — read before any bumping.
-            let cursor = self.byte_pos();
+            let cursor = self.span();
             match self.peek() {
                 None => {
                     self.unclosed_string(opened, form)?;
-                    run.flush(&mut parts, cursor, file);
+                    parts.extend(run.take(self.source, cursor));
                     break;
                 }
                 Some('"') => {
-                    run.flush(&mut parts, cursor, file);
+                    parts.extend(run.take(self.source, cursor));
                     self.bump();
                     break;
                 }
                 Some('\\') => {
                     let escape = self.bump_spanned();
-                    if let Some(ch) = self.scan_double_quoted_escape(escape)? {
-                        run.push(cursor, ch);
-                    }
+                    let ch = self.scan_double_quoted_escape(escape)?;
+                    run.escape(self.source, cursor.start, ch);
                 }
                 Some(sigil @ ('$' | '!')) => {
                     let splice = self
                         .scan_splice()
                         .map_err(|inner| Self::rewrap_inner_into_string(opened, form, inner))?;
                     if let Some(tokens) = splice {
-                        run.flush(&mut parts, cursor, file);
-                        let part_end = self.byte_pos();
+                        parts.extend(run.take(self.source, cursor));
                         parts.push(Spanned::new(
-                            Span::new(file, cursor, part_end),
+                            self.finish(cursor),
                             StringPart::Splice(tokens),
                         ));
                     } else {
                         // A sigil that opens nothing is text: `"$ 5"`, `"hi!"`.
-                        run.push(cursor, sigil);
+                        run.push(cursor.start, self.byte_pos(), sigil);
                     }
                 }
                 Some('~')
-                    if cursor == span.start + 1 && matches!(self.peek_n(1), Some('/' | '"')) =>
+                    if cursor.start == opened.end && matches!(self.peek_n(1), Some('/' | '"')) =>
                 {
-                    self.bump();
-                    let tilde = Span::new(file, cursor, self.byte_pos());
+                    let tilde = self.bump_spanned();
                     let home = Token::Word(Word::Tilde(TildePath { suffix: None }));
                     parts.push(Spanned::new(
                         tilde,
@@ -1159,8 +1204,8 @@ impl<'a> Lexer<'a> {
                     ));
                 }
                 Some(ch) => {
-                    run.push(cursor, ch);
                     self.bump();
+                    run.push(cursor.start, self.byte_pos(), ch);
                 }
             }
         }
@@ -1256,7 +1301,7 @@ impl<'a> Lexer<'a> {
     ///
     /// `$(name)` marks the end of a name, so the `[` after it is string
     /// text; every other splice continues into adjacent `[key]` groups.
-    fn scan_splice(&mut self) -> Result<Option<Vec<Lexeme>>, LexError> {
+    fn scan_splice(&mut self) -> Result<Option<Vec<Lexeme<'a>>>, LexError> {
         let start = self.span();
         let mut tokens = Vec::new();
         if self.peek() == Some('!') {
@@ -1318,7 +1363,7 @@ impl<'a> Lexer<'a> {
     fn scan_splice_group(
         &mut self,
         kind: DelimKind,
-        tokens: &mut Vec<Lexeme>,
+        tokens: &mut Vec<Lexeme<'a>>,
     ) -> Result<(), LexError> {
         let open = self.bump_spanned();
         let (body, close) = self.scan_token_group(open, kind)?;
@@ -1339,11 +1384,11 @@ impl<'a> Lexer<'a> {
     /// `$os-$arch` is two derefs around a `-`.
     /// A following `[key]` is not this token's business: outside a string it
     /// lexes as an ordinary bracket group and the parser reads the adjacency.
-    fn scan_dollar(&mut self) -> Result<Option<Token>, LexError> {
+    fn scan_dollar(&mut self) -> Result<Option<Token<'a>>, LexError> {
         let dollar = Span::new(self.file, self.byte_pos() - 1, self.byte_pos());
         match self.peek() {
             Some(ch) if is_ident_start(ch) => Ok(Some(Token::Variable {
-                name: self.scan_ident().into(),
+                name: self.scan_ident(),
                 delimited: false,
             })),
             Some('{') => Err(Self::error(
@@ -1412,7 +1457,7 @@ impl<'a> Lexer<'a> {
                 }
                 self.bump();
                 Ok(Some(Token::Variable {
-                    name: name.into(),
+                    name,
                     delimited: true,
                 }))
             }
@@ -1455,7 +1500,7 @@ impl<'a> Lexer<'a> {
         &mut self,
         opener: Span,
         kind: DelimKind,
-    ) -> Result<(Vec<Lexeme>, Option<Span>), LexError> {
+    ) -> Result<(Vec<Lexeme<'a>>, Option<Span>), LexError> {
         // Recursive lexing goes through this delimiter check before descending.
         if self.delim_stack.len() >= crate::syntax::NESTING_DEPTH_LIMIT {
             return Err(Self::error(
@@ -1491,7 +1536,7 @@ impl<'a> Lexer<'a> {
 
     /// A whole redirect spelling, digit prefix included, looked up in
     /// [`REDIRECTS`]; one outside it is refused.
-    fn scan_redirect(&mut self, span: Span) -> Result<Token, LexError> {
+    fn scan_redirect(&mut self, span: Span) -> Result<Token<'a>, LexError> {
         let start = self.pos;
         self.take_while(|ch| ch.is_ascii_digit());
         if self.eat('<') {
@@ -1575,7 +1620,7 @@ impl<'a> Lexer<'a> {
 }
 
 /// The tokens a word could be glued to, after which nothing may begin.
-fn ends_unit(token: &Token) -> bool {
+fn ends_unit(token: &Token<'_>) -> bool {
     matches!(
         token,
         Token::Word(_)
@@ -1619,11 +1664,11 @@ const NO_LINE_CONTINUATION: &str = "ral has no line continuation: this `\\` woul
 mod tests {
     use super::*;
 
-    fn plain(s: &str) -> Token {
-        Token::Word(Word::Plain(s.into()))
+    fn plain(s: &str) -> Token<'_> {
+        Token::Word(Word::Plain(s))
     }
 
-    fn op(s: &str) -> Token {
+    fn op(s: &str) -> Token<'static> {
         let arith = |op| Operator::Binary(BinaryOp::Arith(op));
         let compare = |op| Operator::Binary(BinaryOp::Compare(op));
         let eq = |op| Operator::Binary(BinaryOp::Eq(op));
@@ -1645,11 +1690,11 @@ mod tests {
         })
     }
 
-    fn path_word(s: &str) -> Token {
-        Token::Word(Word::Path(s.into()))
+    fn path_word(s: &str) -> Token<'_> {
+        Token::Word(Word::Path(s))
     }
 
-    fn tilde_tok(suffix: Option<&str>) -> Token {
+    fn tilde_tok(suffix: Option<&str>) -> Token<'static> {
         Token::Word(Word::Tilde(TildePath {
             suffix: suffix.map(str::to_owned),
         }))
@@ -1676,12 +1721,12 @@ mod tests {
         lex_ok("\"\u{1}\"");
     }
 
-    fn tok_types(source: &str) -> Vec<Token> {
+    fn tok_types(source: &str) -> Vec<Token<'_>> {
         lex(source).unwrap().into_iter().map(|l| l.token).collect()
     }
 
     /// [`tok_types`] under given path rules, so both are pinned on every host.
-    fn tok_types_for(source: &str, rules: PathRules) -> Vec<Token> {
+    fn tok_types_for(source: &str, rules: PathRules) -> Vec<Token<'_>> {
         lex_for(source, FileId::DUMMY, rules)
             .unwrap()
             .into_iter()
@@ -1689,7 +1734,7 @@ mod tests {
             .collect()
     }
 
-    fn lex_ok(source: &str) -> Vec<Token> {
+    fn lex_ok(source: &str) -> Vec<Token<'_>> {
         lex(source)
             .unwrap_or_else(|e| panic!("expected Ok: {source:?}\n  error: {}", e.message()))
             .into_iter()
@@ -1712,30 +1757,30 @@ mod tests {
     }
 
     /// The parts of the one double-quoted token `source` lexes to.
-    fn string_parts(source: &str) -> Vec<Spanned<StringPart>> {
+    fn string_parts(source: &str) -> Vec<Spanned<StringPart<'_>>> {
         match lex_ok(source).into_iter().next() {
             Some(Token::DoubleQuoted(parts)) => parts,
             other => panic!("expected DoubleQuoted, got {other:?}"),
         }
     }
 
-    fn splice_kinds(part: &StringPart) -> Vec<&Token> {
+    fn splice_kinds<'a, 's>(part: &'a StringPart<'s>) -> Vec<&'a Token<'s>> {
         let StringPart::Splice(tokens) = part else {
             panic!("expected a splice, got {part:?}");
         };
         tokens.iter().map(|l| &l.token).collect()
     }
 
-    fn variable(name: &str) -> Token {
+    fn variable(name: &str) -> Token<'_> {
         Token::Variable {
-            name: name.into(),
+            name,
             delimited: false,
         }
     }
 
-    fn delimited(name: &str) -> Token {
+    fn delimited(name: &str) -> Token<'_> {
         Token::Variable {
-            name: name.into(),
+            name,
             delimited: true,
         }
     }
@@ -1772,7 +1817,7 @@ mod tests {
                 plain("echo"),
                 plain("a"),
                 sep,
-                Token::SingleQuoted("hi".into()),
+                Token::SingleQuoted("hi"),
                 Token::Eof,
             ]
         };
@@ -2057,10 +2102,12 @@ mod tests {
         assert_eq!(&src[tokens[6].span.range()], "]");
 
         for splice in ["$x[k]", "!$x[k]", "!{f}[k]", "$[xs][0]"] {
-            let parts = string_parts(&format!("\"{splice}\""));
+            let quoted = format!("\"{splice}\"");
+            let parts = string_parts(&quoted);
             assert_eq!(parts.len(), 1, "{splice}");
             // The space stands in for the `"`, so nested spans line up.
-            let outside = tok_types(&format!(" {splice}"));
+            let bare = format!(" {splice}");
+            let outside = tok_types(&bare);
             let outside: Vec<&Token> = outside[..outside.len() - 1].iter().collect();
             assert_eq!(splice_kinds(&parts[0].item), outside, "{splice}");
         }
@@ -2084,19 +2131,23 @@ mod tests {
         assert_eq!(parts[0].item, StringPart::Literal("cost: $ 5!$ ok".into()));
     }
 
+    fn decoded(source: &str) -> Cow<'_, str> {
+        match string_parts(source)
+            .into_iter()
+            .next()
+            .map(|part| part.item)
+        {
+            Some(StringPart::Literal(s)) => s,
+            other => panic!("expected a literal, got {other:?}"),
+        }
+    }
+
     #[test]
     fn double_quoted_x_escape() {
         // \x41 = 'A'; \x7F = DEL (upper ASCII boundary).
-        let t = |src: &str| match &lex_ok(src)[0] {
-            Token::DoubleQuoted(p) => match &p[0].item {
-                StringPart::Literal(s) => s.clone(),
-                StringPart::Splice(_) => panic!("expected Literal"),
-            },
-            _ => panic!("expected DoubleQuoted"),
-        };
-        assert_eq!(t(r#""\x41""#), "A");
-        assert_eq!(t(r#""\x7F""#), "\x7F");
-        assert_eq!(t(r#""\x00""#), "\x00");
+        assert_eq!(decoded(r#""\x41""#), "A");
+        assert_eq!(decoded(r#""\x7F""#), "\x7F");
+        assert_eq!(decoded(r#""\x00""#), "\x00");
         lex_err(r#""\x80""#);
         lex_err(r#""\xZZ""#);
         lex_err(r#""\x4""#);
@@ -2104,16 +2155,9 @@ mod tests {
 
     #[test]
     fn double_quoted_u_escape() {
-        let t = |src: &str| match &lex_ok(src)[0] {
-            Token::DoubleQuoted(p) => match &p[0].item {
-                StringPart::Literal(s) => s.clone(),
-                StringPart::Splice(_) => panic!("expected Literal"),
-            },
-            _ => panic!("expected DoubleQuoted"),
-        };
-        assert_eq!(t(r#""\u{41}""#), "A");
-        assert_eq!(t(r#""\u{0}""#), "\x00");
-        assert_eq!(t(r#""\u{1F600}""#), "😀");
+        assert_eq!(decoded(r#""\u{41}""#), "A");
+        assert_eq!(decoded(r#""\u{0}""#), "\x00");
+        assert_eq!(decoded(r#""\u{1F600}""#), "😀");
         // Surrogate, out of range, too many digits, no braces.
         lex_err(r#""\u{D800}""#);
         lex_err(r#""\u{110000}""#);
@@ -2588,7 +2632,7 @@ mod tests {
                 let hashes = "#".repeat(level);
                 let spelling = format!("{hashes}'{body}'{hashes}");
                 let round_trips = lex(&spelling).is_ok_and(|tokens| {
-                    matches!(tokens.as_slice(), [Lexeme { token: Token::SingleQuoted(s), .. }, Lexeme { token: Token::Eof, .. }] if s == body)
+                    matches!(tokens.as_slice(), [Lexeme { token: Token::SingleQuoted(s), .. }, Lexeme { token: Token::Eof, .. }] if *s == body)
                 });
                 assert_eq!(level >= fence_level(body), round_trips, "{spelling:?}");
             }
@@ -2627,17 +2671,14 @@ mod tests {
             ("#'a#'#", "a#"),
             ("#'it's'#", "it's"),
         ] {
-            assert_eq!(
-                tok_types(src),
-                vec![Token::SingleQuoted(body.into()), Token::Eof]
-            );
+            assert_eq!(tok_types(src), vec![Token::SingleQuoted(body), Token::Eof]);
         }
     }
 
     #[test]
     fn bumped_string_level1_empty() {
         let toks = tok_types("#''#");
-        assert_eq!(toks, vec![Token::SingleQuoted(String::new()), Token::Eof]);
+        assert_eq!(toks, vec![Token::SingleQuoted(""), Token::Eof]);
     }
 
     /// A raw string retains embedded CRLF bytes and closes at its fence.
@@ -2646,7 +2687,7 @@ mod tests {
         let toks = tok_types("#'line1\r\nline2'#");
         assert_eq!(
             toks,
-            vec![Token::SingleQuoted("line1\r\nline2".into()), Token::Eof]
+            vec![Token::SingleQuoted("line1\r\nline2"), Token::Eof]
         );
     }
 
@@ -2654,10 +2695,7 @@ mod tests {
     fn bumped_string_no_escape_processing() {
         // `\n` in a raw literal is two bytes, not a newline.
         let toks = tok_types(r"#'\n\t\\'#");
-        assert_eq!(
-            toks,
-            vec![Token::SingleQuoted(r"\n\t\\".into()), Token::Eof]
-        );
+        assert_eq!(toks, vec![Token::SingleQuoted(r"\n\t\\"), Token::Eof]);
     }
 
     #[test]
@@ -2683,7 +2721,7 @@ mod tests {
     fn bumped_string_close_followed_by_comment() {
         // The `#` after the close starts a comment.
         let toks = tok_types("#'foo'# # comment");
-        assert_eq!(toks, vec![Token::SingleQuoted("foo".into()), Token::Eof]);
+        assert_eq!(toks, vec![Token::SingleQuoted("foo"), Token::Eof]);
     }
 
     // ── byte-range span sanity checks ─────────────────────────────────────

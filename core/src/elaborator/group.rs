@@ -7,14 +7,14 @@ use crate::syntax::{Name, Pattern};
 use std::collections::HashSet;
 
 /// `let name = rhs`, `rhs` a block or a lambda: what a stretch admits.
-pub(super) struct Def<'a> {
+pub(super) struct Def<'a, 's> {
     pub span: Option<Span>,
     pub name: Spanned<&'a Name>,
-    pub value: &'a Spanned<Box<Ast>>,
+    pub value: &'a Spanned<Box<Ast<'s>>>,
 }
 
-impl<'a> Def<'a> {
-    fn of(stmt: &'a Stmt) -> Option<Self> {
+impl<'a, 's> Def<'a, 's> {
+    fn of(stmt: &'a Stmt<'s>) -> Option<Self> {
         let Ast::Let { pattern, value } = &stmt.item else {
             return None;
         };
@@ -31,14 +31,14 @@ impl<'a> Def<'a> {
 
 /// A part of a statement list: its bindings scope over the parts after it,
 /// and a stretch's also over the stretch itself.
-pub(super) enum Part<'a> {
-    Stmt(&'a Stmt),
-    Stretch(Vec<Def<'a>>),
+pub(super) enum Part<'a, 's> {
+    Stmt(&'a Stmt<'s>),
+    Stretch(Vec<Def<'a, 's>>),
 }
 
-impl<'a> Part<'a> {
+impl<'a, 's> Part<'a, 's> {
     /// A stretch's definitions; a statement has none.
-    pub(super) fn defs(&self) -> &[Def<'a>] {
+    pub(super) fn defs(&self) -> &[Def<'a, 's>] {
         match self {
             Self::Stmt(_) => &[],
             Self::Stretch(defs) => defs,
@@ -47,9 +47,9 @@ impl<'a> Part<'a> {
 }
 
 /// `stmts` as parts, in source order.
-pub(super) fn parts(stmts: &[Stmt]) -> Vec<Part<'_>> {
+pub(super) fn parts<'a, 's>(stmts: &'a [Stmt<'s>]) -> Vec<Part<'a, 's>> {
     let mut bound: HashSet<&Name> = HashSet::new();
-    let mut out: Vec<Part<'_>> = Vec::new();
+    let mut out: Vec<Part<'a, 's>> = Vec::new();
     for stmt in stmts {
         let Some(def) = Def::of(stmt) else {
             if let Ast::Let { pattern, .. } = &stmt.item {

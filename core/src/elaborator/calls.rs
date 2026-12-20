@@ -3,7 +3,7 @@ use super::{
     Refusal, Spanned, Val, ValListElem, WithSpan,
 };
 
-impl<E> Elaborator<'_, E> {
+impl<'s, E> Elaborator<'_, E> {
     fn exec(&self, head: CommandWord, argv: Box<[ValListElem]>, redirects: Redirects<Val>) -> Comp {
         comp!(
             self,
@@ -19,9 +19,9 @@ impl<E> Elaborator<'_, E> {
     /// A head applied to `args`, with the stage's trailing `redirects`.
     pub(super) fn elab_call(
         &mut self,
-        head: &Spanned<Head>,
-        args: &[Spanned<Ast>],
-        redirects: &Redirects<Ast>,
+        head: &Spanned<Head<'s>>,
+        args: &[Spanned<Ast<'s>>],
+        redirects: &Redirects<Ast<'s>>,
         binds: &mut Vec<(Pattern, Comp)>,
     ) -> Comp {
         // A value head runs before the arguments' hoists, whatever its type.
@@ -53,7 +53,7 @@ impl<E> Elaborator<'_, E> {
 
         match &head.item {
             Head::ExternalName(s) => self.exec(
-                CommandWord::External(CommandName::Bare(s.clone().into())),
+                CommandWord::External(CommandName::Bare((*s).into())),
                 argv,
                 redirect_vals,
             ),
@@ -63,20 +63,20 @@ impl<E> Elaborator<'_, E> {
                 // around it.
                 let head_comp = self.with_span(head.span, |this| {
                     this.refer(s);
-                    comp!(this, CompKind::Force(Val::Variable(s.clone().into())))
+                    comp!(this, CompKind::Force(Val::Variable((*s).into())))
                 });
                 self.apply_head(head_comp, argv, redirect_vals)
             }
             Head::Bare(s) => {
                 self.with_span(head.span, |this| this.refer(s));
                 self.exec(
-                    CommandWord::Name(CommandName::Bare(s.clone().into())),
+                    CommandWord::Name(CommandName::Bare((*s).into())),
                     desugar_zero_arg_exit(s, argv),
                     redirect_vals,
                 )
             }
             Head::Path(path) => self.exec(
-                CommandWord::Name(CommandName::Path(path.clone())),
+                CommandWord::Name(CommandName::Path((*path).to_owned())),
                 argv,
                 redirect_vals,
             ),
@@ -143,7 +143,7 @@ impl<E> Elaborator<'_, E> {
     /// like any other value.
     pub(super) fn lower_redirects(
         &mut self,
-        redirects: &Redirects<Ast>,
+        redirects: &Redirects<Ast<'s>>,
         binds: &mut Vec<(Pattern, Comp)>,
     ) -> Redirects<Val> {
         redirects.map(|a| self.to_val(a, binds))

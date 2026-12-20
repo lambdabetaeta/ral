@@ -24,7 +24,7 @@ use crate::syntax::{
     WriteMode,
 };
 use crate::text::plural;
-use std::fmt;
+use std::{borrow::Cow, fmt, mem::discriminant};
 
 // ── Parse Error ──────────────────────────────────────────────────────────
 
@@ -79,10 +79,10 @@ pub(crate) enum EntryReading {
 }
 
 impl EntryReading {
-    fn of(tok: &Token) -> Self {
+    fn of(tok: &Token<'_>) -> Self {
         match tok {
-            Token::Word(Word::Plain(w)) if w == "let" => Self::Binding,
-            Token::Word(Word::Plain(w)) if begins_statement(w) => Self::Statement(w.clone()),
+            Token::Word(Word::Plain("let")) => Self::Binding,
+            Token::Word(Word::Plain(w)) if begins_statement(w) => Self::Statement((*w).to_owned()),
             Token::Word(Word::Plain(w)) if WordLiteral::classify(w).is_some() => Self::Value,
             Token::Word(_) | Token::Variable { .. } | Token::Bang | Token::LBrace => Self::Command,
             _ => Self::Value,
@@ -146,7 +146,7 @@ impl From<LexError> for ParseError {
 ///
 /// # Errors
 /// Returns `Err` if lexing fails or the tokens do not form a valid program.
-pub fn parse(source: &str) -> Result<Vec<Stmt>, ParseError> {
+pub fn parse(source: &str) -> Result<Vec<Stmt<'_>>, ParseError> {
     parse_with(source, crate::source::FileId::DUMMY)
 }
 
@@ -169,10 +169,11 @@ pub fn needs_continuation(input: &str) -> bool {
 pub(crate) fn parse_with(
     source: &str,
     file: crate::source::FileId,
-) -> Result<Vec<Stmt>, ParseError> {
+) -> Result<Vec<Stmt<'_>>, ParseError> {
     let tokens = lexer::lex_with(source, file)?;
     Parser::run_complete(
-        tokens,
+        source,
+        &tokens,
         Span::point(file, 0),
         trailing_input,
         Parser::parse_program,
@@ -261,8 +262,9 @@ impl Form {
     }
 }
 
-struct Parser {
-    tokens: Vec<Lexeme>,
+struct Parser<'s, 't> {
+    source: &'s str,
+    tokens: &'t [Lexeme<'s>],
     pos: usize,
     /// Where the stream came from: the `$[…]` token or the string splice for
     /// a sub-stream, the file's start at the top level.  A sub-stream carries
@@ -273,26 +275,29 @@ struct Parser {
     depth: usize,
 }
 
-impl Parser {
+impl<'s, 't> Parser<'s, 't> {
     /// Require `body` to consume the complete stream. `leftover` diagnoses
     /// the first unconsumed token.
     fn run_complete<T>(
-        tokens: Vec<Lexeme>,
+        source: &'s str,
+        tokens: &'t [Lexeme<'s>],
         at: Span,
-        leftover: fn(&Token) -> String,
+        leftover: fn(&Token<'s>) -> String,
         body: impl FnOnce(&mut Self) -> Result<T, ParseError>,
     ) -> Result<T, ParseError> {
-        Self::run_complete_at(0, tokens, at, leftover, body)
+        Self::run_complete_at(0, source, tokens, at, leftover, body)
     }
 
     fn run_complete_at<T>(
         depth: usize,
-        tokens: Vec<Lexeme>,
+        source: &'s str,
+        tokens: &'t [Lexeme<'s>],
         at: Span,
-        leftover: fn(&Token) -> String,
+        leftover: fn(&Token<'s>) -> String,
         body: impl FnOnce(&mut Self) -> Result<T, ParseError>,
     ) -> Result<T, ParseError> {
         let mut parser = Self {
+            source,
             tokens,
             pos: 0,
             at,
@@ -320,12 +325,12 @@ impl Parser {
         result
     }
 
-    fn peek(&self) -> &Token {
+    fn peek(&self) -> &'t Token<'s> {
         self.peek_at(0)
     }
 
     /// The token `ahead` of the cursor, `Eof` past the end.
-    fn peek_at(&self, ahead: usize) -> &Token {
+    fn peek_at(&self, ahead: usize) -> &'t Token<'s> {
         self.tokens
             .get(self.pos + ahead)
             .map_or(&Token::Eof, |l| &l.token)
@@ -341,16 +346,14 @@ impl Parser {
             .map_or(self.at, |l| l.span)
     }
 
-    fn advance(&mut self) -> &Token {
-        let tok = self.tokens.get(self.pos).map_or(&Token::Eof, |l| &l.token);
+    fn advance(&mut self) {
         if self.pos < self.tokens.len() {
             self.pos += 1;
         }
-        tok
     }
 
     /// Consume `tok` if it is next.
-    fn eat(&mut self, tok: &Token) -> bool {
+    fn eat(&mut self, tok: &Token<'_>) -> bool {
         let hit = self.peek() == tok;
         if hit {
             self.advance();
@@ -358,9 +361,9 @@ impl Parser {
         hit
     }
 
-    fn expect(&mut self, expected: &Token) -> Result<(), ParseError> {
-        let tok = self.peek().clone();
-        if std::mem::discriminant(&tok) == std::mem::discriminant(expected) {
+    fn expect(&mut self, expected: &Token<'_>) -> Result<(), ParseError> {
+        let tok = self.peek();
+        if discriminant(tok) == discriminant(expected) {
             self.advance();
             Ok(())
         } else {
@@ -468,7 +471,7 @@ impl Parser {
     // ── Grammar productions ──────────────────────────────────────────
 
     /// program = stmt*
-    fn parse_program(&mut self) -> Result<Vec<Stmt>, ParseError> {
+    fn parse_program(&mut self) -> Result<Vec<Stmt<'s>>, ParseError> {
         let mut stmts = Vec::new();
         self.skip_separators();
         while self.peek() != &Token::Eof && self.peek() != &Token::RBrace {
@@ -486,7 +489,7 @@ impl Parser {
     /// Peeling `let` off above the chain is what keeps `Ast::Let` out of
     /// expression position, where the elaborator treats one as unreachable.
     /// The trailing newline stays for `parse_program`.
-    fn parse_stmt(&mut self) -> Result<Ast, ParseError> {
+    fn parse_stmt(&mut self) -> Result<Ast<'s>, ParseError> {
         match self.parse_binding_opt()? {
             Some(binding) => Ok(binding),
             None => self.parse_chain(),
@@ -496,7 +499,7 @@ impl Parser {
     /// chain = pipeline (NL* '?' NL* pipeline)*
     ///
     /// `Ast::Chain` has at least two arms. A trailing `?` requests continuation.
-    fn parse_chain(&mut self) -> Result<Ast, ParseError> {
+    fn parse_chain(&mut self) -> Result<Ast<'s>, ParseError> {
         let mut arms = vec![self.spanned(Self::parse_pipeline)?];
         while self.eat_continuation(&Token::Question) {
             self.require_continuation("a command after `?`")?;
@@ -510,7 +513,7 @@ impl Parser {
     }
 
     /// pipeline = stage ('|' stage)*
-    fn parse_pipeline(&mut self) -> Result<Ast, ParseError> {
+    fn parse_pipeline(&mut self) -> Result<Ast<'s>, ParseError> {
         let mut stages = vec![self.spanned(Self::parse_stage)?];
 
         while self.eat_continuation(&Token::Pipe) {
@@ -530,7 +533,7 @@ impl Parser {
 
     /// Consume `tok` with any number of newlines on either side; rewinds and
     /// returns false on a miss.
-    fn eat_continuation(&mut self, tok: &Token) -> bool {
+    fn eat_continuation(&mut self, tok: &Token<'_>) -> bool {
         let save = self.pos;
         self.skip_newlines();
         if self.peek() == tok {
@@ -551,16 +554,16 @@ impl Parser {
     ///
     /// A keyword is a word like any other for the words rule: `return'x'` and
     /// `try{a}{b}` are refused before dispatch.
-    fn parse_stage(&mut self) -> Result<Ast, ParseError> {
-        let head = self.peek().as_plain_word().map(str::to_owned);
-        if head.as_deref().is_some_and(is_stage_keyword) {
+    fn parse_stage(&mut self) -> Result<Ast<'s>, ParseError> {
+        let head = self.peek().as_plain_word();
+        if head.is_some_and(is_stage_keyword) {
             let keyword = self.span();
             if self.glued_atom(1) {
                 self.advance();
                 return Err(self.touching(keyword));
             }
         }
-        let (span, (form, redirects)) = self.capture_span(|p| match head.as_deref() {
+        let (span, (form, redirects)) = self.capture_span(|p| match head {
             // `parse_stmt` peels `let` off first, so arriving here means a
             // binding embedded in pipeline or chain position.
             Some("let") => Err(p.error(
@@ -597,12 +600,12 @@ impl Parser {
     fn trailed(
         &mut self,
         keyword: &str,
-        parse: impl FnOnce(&mut Self) -> Result<Ast, ParseError>,
-    ) -> Result<(Ast, Redirects<Ast>), ParseError> {
+        parse: impl FnOnce(&mut Self) -> Result<Ast<'s>, ParseError>,
+    ) -> Result<(Ast<'s>, Redirects<Ast<'s>>), ParseError> {
         let form = parse(self)?;
         let redirects = self.collect_trailing_redirects()?;
         if !self.at_cmd_end() {
-            let found = self.peek().clone();
+            let found = self.peek();
             return Err(self.error(format!(
                 "unexpected {found} after the `{keyword}` form: a new statement \
                  needs a separator (a newline or `;`)"
@@ -613,7 +616,7 @@ impl Parser {
 
     /// Only a fixed-arity form can collect redirects at the end like this;
     /// `parse_command` interleaves them, since a command takes them anywhere.
-    fn collect_trailing_redirects(&mut self) -> Result<Redirects<Ast>, ParseError> {
+    fn collect_trailing_redirects(&mut self) -> Result<Redirects<Ast<'s>>, ParseError> {
         let mut redirects = Redirects::default();
         while !self.at_cmd_end() && self.at_redirect() {
             self.parse_redirect_into(&mut redirects)?;
@@ -624,7 +627,7 @@ impl Parser {
     /// The control operator `name` and exactly its operands, each an atom or
     /// the form's own option bracket — not an argument: `parse_arg` would
     /// admit an `Ast::Spread` that these fixed positions have no lowering for.
-    fn parse_control_op(&mut self, name: &str) -> Result<Ast, ParseError> {
+    fn parse_control_op(&mut self, name: &str) -> Result<Ast<'s>, ParseError> {
         self.advance(); // consume the head name
         let op = match name {
             "try" => {
@@ -725,7 +728,7 @@ impl Parser {
         Ok(())
     }
 
-    fn operand(&mut self, form: &mut Form) -> Result<Ast, ParseError> {
+    fn operand(&mut self, form: &mut Form) -> Result<Ast<'s>, ParseError> {
         self.operand_slot(form)?;
         self.parse_atom()
     }
@@ -742,7 +745,7 @@ impl Parser {
     ///
     /// `[]` is the empty option set. Names must be written labels; values
     /// may be computed.
-    fn parse_options(&mut self, form: Form, example: &str) -> Result<Options, ParseError> {
+    fn parse_options(&mut self, form: Form, example: &str) -> Result<Options<'s>, ParseError> {
         let written = || {
             format!(
                 "`{name}` takes its options written in its own bracket. The values may be \
@@ -774,7 +777,7 @@ impl Parser {
         })?;
         self.end_unit(open.join(self.prev_byte_span()))?;
 
-        let mut options: Options = Vec::new();
+        let mut options: Options<'s> = Vec::new();
         for item in items {
             match item {
                 CollectionItem::Spread(base) => return Err(ParseError::new(base.span, written())),
@@ -828,7 +831,7 @@ impl Parser {
     ///
     /// The scrutinee is any atom. The written list of distinct tags fixes the
     /// alternatives for exhaustiveness checking.
-    fn parse_case(&mut self) -> Result<Ast, ParseError> {
+    fn parse_case(&mut self) -> Result<Ast<'s>, ParseError> {
         self.advance(); // consume `case`
         self.skip_newlines();
         self.require_continuation("the value `case` matches")?;
@@ -836,7 +839,7 @@ impl Parser {
         self.skip_newlines();
         self.require_continuation("the `case` arms")?;
         if self.peek() != &Token::LBracket {
-            let found = self.peek().clone();
+            let found = self.peek();
             return Err(self.error(format!(
                 "`case` wants its arms here, one per tag, written out: \
                  case $x [`ok: {{ |v| … }}, `err: {{ |e| … }}]: but found {found}. \
@@ -852,7 +855,7 @@ impl Parser {
                  Write one arm per tag, as in case $x [`ok: { |v| … }].",
             ));
         }
-        let mut arms: Vec<CaseArm> = Vec::new();
+        let mut arms: Vec<CaseArm<'s>> = Vec::new();
         self.parse_bracket_items(Bracketed::CaseArms, |p| {
             let arm = p.parse_case_arm()?;
             if arms.iter().any(|a| a.tag.item == arm.tag.item) {
@@ -880,7 +883,7 @@ impl Parser {
     ///
     /// The tag token names the arm without a payload. A literal body must
     /// bind exactly one parameter; an atom can refer to a function elsewhere.
-    fn parse_case_arm(&mut self) -> Result<CaseArm, ParseError> {
+    fn parse_case_arm(&mut self) -> Result<CaseArm<'s>, ParseError> {
         if self.peek() == &Token::Spread {
             return Err(self.error(
                 "a `case` lists its arms one by one, so a `...` spread has no meaning \
@@ -889,8 +892,8 @@ impl Parser {
             ));
         }
         let tag_span = self.span();
-        let Token::Tag(label) = self.peek().clone() else {
-            let found = self.peek().clone();
+        let found = self.peek();
+        let Token::Tag(label) = *found else {
             return Err(self.error(format!(
                 "a `case` arm is labelled by a tag, as in \
                  case $x [`some: {{ |p| … }}]: but found {found}."
@@ -908,14 +911,14 @@ impl Parser {
             ));
         }
         if self.peek() != &Token::Colon {
-            let found = self.peek().clone();
+            let found = self.peek();
             return Err(self.error(format!(
                 "expected `:` after the `{label} arm's tag, found {found}."
             )));
         }
         self.advance(); // consume `:`
         let (body_span, body) = if self.peek() == &Token::LBrace {
-            self.capture_span(|p| p.nested(|p| p.parse_case_arm_lambda(&label)))?
+            self.capture_span(|p| p.nested(|p| p.parse_case_arm_lambda(label)))?
         } else {
             self.capture_span(Self::parse_atom)?
         };
@@ -929,7 +932,7 @@ impl Parser {
     ///
     /// Literal arms require exactly one parameter and use arm-specific
     /// arity diagnostics.
-    fn parse_case_arm_lambda(&mut self, label: &str) -> Result<Ast, ParseError> {
+    fn parse_case_arm_lambda(&mut self, label: &str) -> Result<Ast<'s>, ParseError> {
         self.advance(); // consume `{`
         if self.peek() != &Token::Pipe {
             return Err(self.error(format!(
@@ -960,7 +963,7 @@ impl Parser {
     /// Conditions and bodies are any atom; the elaborator demands that a body be
     /// a block, or a name holding one.
     /// The leading `if` and every `elsif` collapse into one `branches` vector.
-    fn parse_if(&mut self) -> Result<Ast, ParseError> {
+    fn parse_if(&mut self) -> Result<Ast<'s>, ParseError> {
         self.advance(); // consume 'if'
         let mut branches = vec![self.parse_if_branch("if")?];
         let mut else_ = None;
@@ -1011,7 +1014,7 @@ impl Parser {
     }
 
     /// The `cond body` pair after `keyword`: the leading `if` or an `elsif`.
-    fn parse_if_branch(&mut self, keyword: &str) -> Result<IfBranch, ParseError> {
+    fn parse_if_branch(&mut self, keyword: &str) -> Result<IfBranch<'s>, ParseError> {
         self.skip_newlines();
         self.require_continuation(&format!("the `{keyword}` condition"))?;
         let (cond_span, cond) = self.capture_span(Self::parse_atom)?;
@@ -1024,7 +1027,7 @@ impl Parser {
         })
     }
 
-    fn parse_return_stage(&mut self) -> Result<Ast, ParseError> {
+    fn parse_return_stage(&mut self) -> Result<Ast<'s>, ParseError> {
         self.advance(); // consume `return`
 
         if self.at_cmd_end() || self.at_redirect() {
@@ -1048,7 +1051,7 @@ impl Parser {
     ///
     /// `None` when the next token is not `let`, so the caller falls through to
     /// the chain statement.
-    fn parse_binding_opt(&mut self) -> Result<Option<Ast>, ParseError> {
+    fn parse_binding_opt(&mut self) -> Result<Option<Ast<'s>>, ParseError> {
         if self.peek().as_plain_word() != Some("let") {
             return Ok(None);
         }
@@ -1106,9 +1109,8 @@ impl Parser {
                 Err(self.error(crate::syntax::reserved_keyword_message(name)))
             }
             Token::Word(Word::Plain(name)) if lexer::is_ident(name) => {
-                let name = name.clone();
                 self.advance();
-                Ok(Pattern::Name(name.into()))
+                Ok(Pattern::Name((*name).into()))
             }
             _ => Err(self
                 .glued_equals()
@@ -1127,7 +1129,7 @@ impl Parser {
         let Token::Word(Word::Plain(word) | Word::Path(word)) = self.peek() else {
             return None;
         };
-        (word.contains('=') && word != "=").then(|| {
+        (word.contains('=') && *word != "=").then(|| {
             self.error(format!(
                 "`{word}` is one word: `let` wants spaces around `=`, as in `let x = 5`"
             ))
@@ -1175,15 +1177,15 @@ impl Parser {
             // after it.
             if p.eat(&Token::Spread) {
                 p.attached(SPREAD_ATTACHES)?;
-                let Token::Word(Word::Plain(name)) = p.peek().clone() else {
+                let Some(name) = p.peek().as_plain_word() else {
                     return Err(p
                         .error("`...` in a pattern needs a name after it")
                         .with_hint("name the rest: `[x, ...rest]`"));
                 };
-                if is_reserved(&name) {
-                    return Err(p.error(crate::syntax::reserved_keyword_message(&name)));
+                if is_reserved(name) {
+                    return Err(p.error(crate::syntax::reserved_keyword_message(name)));
                 }
-                if !lexer::is_ident(&name) {
+                if !lexer::is_ident(name) {
                     return Err(p
                         .error("a rest pattern binds a plain name")
                         .with_hint("write a name after the dots, as in `...rest`"));
@@ -1217,7 +1219,7 @@ impl Parser {
             let (key_span, key) = p.capture_span(Self::parse_static_key)?;
             // Compare parsed keys within this pattern: `[a: x, 'a': y]`
             // repeats a key; `[a: [a: x]]` uses two separate patterns.
-            if entries.iter().any(|e: &FieldPattern| e.key == key) {
+            if entries.iter().any(|e: &FieldPattern| e.key == key.as_ref()) {
                 return Err(ParseError::new(
                     Some(key_span),
                     format!("this pattern binds '{key}' twice"),
@@ -1228,7 +1230,10 @@ impl Parser {
             }
             p.expect(&Token::Colon)?;
             let pattern = p.parse_pattern()?;
-            entries.push(FieldPattern { key, pattern });
+            entries.push(FieldPattern {
+                key: key.into_owned(),
+                pattern,
+            });
             Ok(SepFlow::Cont)
         })?;
 
@@ -1236,13 +1241,13 @@ impl Parser {
     }
 
     /// A written field name.
-    fn parse_static_key(&mut self) -> Result<String, ParseError> {
+    fn parse_static_key(&mut self) -> Result<Cow<'s, str>, ParseError> {
         let key = match self.peek() {
-            Token::Word(Word::Plain(k)) if lexer::is_ident(k) => k.clone(),
-            Token::SingleQuoted(k) => k.clone(),
-            Token::DoubleQuoted(parts) => constant_string(parts)
-                .ok_or_else(|| self.error("a pattern's key is written out; \"…$x…\" is computed"))?
-                .to_owned(),
+            Token::Word(Word::Plain(k)) if lexer::is_ident(k) => Cow::Borrowed(*k),
+            Token::SingleQuoted(k) => Cow::Borrowed(*k),
+            Token::DoubleQuoted(parts) => constant_string(parts).cloned().ok_or_else(|| {
+                self.error("a pattern's key is written out; \"…$x…\" is computed")
+            })?,
             Token::Tag(label) => return Err(self.invalid_tag_key(label)),
             _ => {
                 return Err(self.error("expected a key").with_hint(
@@ -1276,7 +1281,7 @@ impl Parser {
     }
 
     /// Written key in a literal, which a computed one could have stood for.
-    fn parse_label_key(&mut self) -> Result<Spanned<String>, ParseError> {
+    fn parse_label_key(&mut self) -> Result<Spanned<Cow<'s, str>>, ParseError> {
         if let Token::Word(Word::Plain(k)) = self.peek()
             && !lexer::is_ident(k)
         {
@@ -1299,7 +1304,7 @@ impl Parser {
     /// The value grammar's `nested()` chokepoint.  Expressions and patterns
     /// guard their own prefixes too, at [`Self::parse_expr_operand`] and
     /// [`Self::parse_pattern`]; the lexer caps its delimiter nesting likewise.
-    fn parse_primary(&mut self) -> Result<Ast, ParseError> {
+    fn parse_primary(&mut self) -> Result<Ast<'s>, ParseError> {
         self.nested(|p| match p.peek() {
             Token::LBrace => p.parse_block(),
             Token::LBracket => p.parse_collection(),
@@ -1310,7 +1315,7 @@ impl Parser {
 
     /// `unit-literal = '(' ')'` — the whole of what `(` opens out here.  Parenthesised
     /// sub-expressions live in the arithmetic grammar of `$[…]` and nowhere else.
-    fn parse_unit(&mut self) -> Result<Ast, ParseError> {
+    fn parse_unit(&mut self) -> Result<Ast<'s>, ParseError> {
         self.expect(&Token::LParen)?;
         if self.eat(&Token::RParen) {
             return Ok(Ast::Unit);
@@ -1322,7 +1327,7 @@ impl Parser {
     }
 
     /// An atom, and no atom touching it: the words rule.
-    fn parse_atom(&mut self) -> Result<Ast, ParseError> {
+    fn parse_atom(&mut self) -> Result<Ast<'s>, ParseError> {
         let (span, atom) = self.capture_span(Self::parse_atom_unchecked)?;
         self.end_unit(span)?;
         Ok(atom)
@@ -1331,7 +1336,7 @@ impl Parser {
     /// `atom = primary ('[' index-key ']')*`
     ///
     /// Postfix keys flatten into one `Ast::Index`. `$(name)` ends a name and takes none.
-    fn parse_atom_unchecked(&mut self) -> Result<Ast, ParseError> {
+    fn parse_atom_unchecked(&mut self) -> Result<Ast<'s>, ParseError> {
         let delimited = self.at_delimited_name();
         let (node_span, node) = self.capture_span(Self::parse_primary)?;
         if delimited {
@@ -1359,13 +1364,13 @@ impl Parser {
         })
     }
 
-    fn parse_index_key(&mut self) -> Result<IndexKey, ParseError> {
+    fn parse_index_key(&mut self) -> Result<IndexKey<'s>, ParseError> {
         // Parse computed keys as atoms so postfix `[...]` chains stay attached.
         if self.at_computed_key() {
             return self.parse_atom().map(|ast| IndexKey::Data(Box::new(ast)));
         }
         if let Some(numeral) = self.signed_numeral() {
-            return Err(self.invalid_position(&numeral));
+            return Err(self.invalid_position(numeral));
         }
         match self.peek() {
             Token::Word(Word::Plain(word)) => {
@@ -1375,7 +1380,7 @@ impl Parser {
                             .map_err(|_| self.invalid_position(word))?,
                     ),
                     Some(Shape::Float) => return Err(self.invalid_position(word)),
-                    None => IndexKey::Label(word.clone()),
+                    None => IndexKey::Label(Cow::Borrowed(word)),
                 };
                 self.advance();
                 Ok(key)
@@ -1437,17 +1442,20 @@ impl Parser {
     /// The numeral the sign at the cursor spells with the word it touches,
     /// when the pair is one.  `$[…]` lexes every sign as an operator; where a
     /// value is due, one is not.
-    fn signed_numeral(&self) -> Option<String> {
-        let Token::Op(Operator::Binary(BinaryOp::Arith(sign @ (ArithOp::Add | ArithOp::Sub)))) =
-            self.peek()
-        else {
+    fn signed_numeral(&self) -> Option<&'s str> {
+        let next = self.pos + 1;
+        if !matches!(
+            self.peek(),
+            Token::Op(Operator::Binary(BinaryOp::Arith(
+                ArithOp::Add | ArithOp::Sub
+            )))
+        ) || !matches!(self.peek_at(1), Token::Word(Word::Plain(_)))
+            || !self.glued(next)
+        {
             return None;
-        };
-        let Token::Word(Word::Plain(word)) = self.peek_at(1) else {
-            return None;
-        };
-        let numeral = format!("{sign}{word}");
-        (self.glued(self.pos + 1) && numeral::shape(&numeral).is_some()).then_some(numeral)
+        }
+        let numeral = &self.source[self.span().join(self.tokens[next].span).range()];
+        numeral::shape(numeral).map(|_| numeral)
     }
 
     /// The words rule, checked once at the end of a unit: nothing may begin
@@ -1494,9 +1502,9 @@ impl Parser {
 
     /// A redirect and its target, which is any atom: the checker decides
     /// which values name a file, as `> $paths[log]` does.
-    fn parse_redirect(&mut self) -> Result<Redirect<Ast>, ParseError> {
+    fn parse_redirect(&mut self) -> Result<Redirect<Ast<'s>>, ParseError> {
         let op_span = self.span();
-        match self.peek().clone() {
+        match *self.peek() {
             Token::StderrToStdout => {
                 self.advance();
                 self.end_unit(op_span)?;
@@ -1527,7 +1535,7 @@ impl Parser {
 
     /// One redirect, bound into `into`; a clash is reported at the whole
     /// second redirect.
-    fn parse_redirect_into(&mut self, into: &mut Redirects<Ast>) -> Result<(), ParseError> {
+    fn parse_redirect_into(&mut self, into: &mut Redirects<Ast<'s>>) -> Result<(), ParseError> {
         let (span, redirect) = self.capture_span(Self::parse_redirect)?;
         into.bind(redirect)
             .map_err(|m| ParseError::new(Some(span), m))
@@ -1541,20 +1549,20 @@ impl Parser {
     ///
     /// The [`Ast::Spread`] node tells the elaborator to splice `x`'s elements
     /// into the argument list; `[...x]` is a literal and stays one argument.
-    fn parse_arg(&mut self) -> Result<Ast, ParseError> {
+    fn parse_arg(&mut self) -> Result<Ast<'s>, ParseError> {
         self.arg_of(Self::parse_atom)
     }
 
     /// [`Self::parse_arg`] without the words rule on its atom, which
     /// [`Self::touching`] needs to read the run it refuses.
-    fn parse_arg_unchecked(&mut self) -> Result<Ast, ParseError> {
+    fn parse_arg_unchecked(&mut self) -> Result<Ast<'s>, ParseError> {
         self.arg_of(Self::parse_atom_unchecked)
     }
 
     fn arg_of(
         &mut self,
-        atom: fn(&mut Self) -> Result<Ast, ParseError>,
-    ) -> Result<Ast, ParseError> {
+        atom: fn(&mut Self) -> Result<Ast<'s>, ParseError>,
+    ) -> Result<Ast<'s>, ParseError> {
         if self.eat(&Token::Spread) {
             if self.at_cmd_end() {
                 return Err(ParseError::new(
@@ -1570,11 +1578,11 @@ impl Parser {
         }
     }
 
-    fn parse_head(&mut self) -> Result<Head, ParseError> {
+    fn parse_head(&mut self) -> Result<Head<'s>, ParseError> {
         if self.eat(&Token::Caret) {
             let caret = self.prev_byte_span();
             self.attached("`^` attaches to the name it marks: write `^ls`")?;
-            return match self.peek().clone() {
+            return match *self.peek() {
                 Token::Word(Word::Plain(name)) => {
                     self.advance();
                     self.end_unit(caret.join(self.prev_byte_span()))?;
@@ -1596,7 +1604,7 @@ impl Parser {
         // A literal word (`42`, `true`) and a lone `~` are values too.
         Ok(match self.parse_atom()? {
             Ast::Word(Word::Path(s)) => Head::Path(s),
-            Ast::Word(Word::Plain(s)) if WordLiteral::classify(&s).is_none() => Head::Bare(s),
+            Ast::Word(Word::Plain(s)) if WordLiteral::classify(s).is_none() => Head::Bare(s),
             Ast::Word(Word::Tilde(path)) if path.suffix.is_some() => Head::TildePath(path),
             other => Head::Value(Box::new(other)),
         })
@@ -1622,7 +1630,7 @@ impl Parser {
     }
 
     /// command = head (arg | redir)*
-    fn parse_command(&mut self) -> Result<(Ast, Redirects<Ast>), ParseError> {
+    fn parse_command(&mut self) -> Result<(Ast<'s>, Redirects<Ast<'s>>), ParseError> {
         if self.at_redirect() {
             return Err(self.error("redirect must follow a command"));
         }
@@ -1636,7 +1644,7 @@ impl Parser {
             return Err(self.error(message));
         }
         let head = self.spanned(Self::parse_head)?;
-        let mut args: Vec<Spanned<Ast>> = Vec::new();
+        let mut args: Vec<Spanned<Ast<'s>>> = Vec::new();
         let mut redirects = Redirects::default();
         while !self.at_cmd_end() {
             if self.at_redirect() {
@@ -1671,8 +1679,8 @@ impl Parser {
     }
 
     /// word = WORD | sign WORD | QUOTED | INTERP | deref | force | expr-block
-    fn parse_word(&mut self) -> Result<Ast, ParseError> {
-        match self.peek().clone() {
+    fn parse_word(&mut self) -> Result<Ast<'s>, ParseError> {
+        match self.peek() {
             _ if let Some(numeral) = self.signed_numeral() => {
                 self.advance();
                 self.advance();
@@ -1680,16 +1688,16 @@ impl Parser {
             }
             Token::Word(w) => {
                 self.advance();
-                Ok(Ast::Word(w))
+                Ok(Ast::Word(w.clone()))
             }
             Token::SingleQuoted(s) => {
                 self.advance();
-                Ok(Ast::Literal(s))
+                Ok(Ast::Literal(Cow::Borrowed(s)))
             }
             Token::DoubleQuoted(parts) => {
                 let at = self.span();
                 self.advance();
-                self.parse_interpolation_parts(&parts, at)
+                self.parse_interpolation_parts(parts, at)
             }
             Token::Variable { name, .. } => {
                 self.advance();
@@ -1752,7 +1760,7 @@ impl Parser {
     /// `force = '!' variable index* | '!' primary`
     ///
     /// `!$p[k]` forces the indexed field; `!{cmd}[k]` leaves `[k]` to `parse_atom_unchecked`.
-    fn parse_bang(&mut self) -> Result<Ast, ParseError> {
+    fn parse_bang(&mut self) -> Result<Ast<'s>, ParseError> {
         let (span, inner) = self.capture_span(|p| {
             let bang = p.span();
             p.advance(); // consume `!`
@@ -1773,7 +1781,7 @@ impl Parser {
     }
 
     /// block = '{' program '}' | '{' '|' pattern+ '|' program '}'
-    fn parse_block(&mut self) -> Result<Ast, ParseError> {
+    fn parse_block(&mut self) -> Result<Ast<'s>, ParseError> {
         self.expect(&Token::LBrace)?;
         if self.peek() == &Token::Newline && self.peek_at(1) == &Token::Pipe {
             self.advance();
@@ -1832,7 +1840,7 @@ impl Parser {
     }
 
     /// Written keys make a record; a computed key or `[:,` makes a map.
-    fn parse_collection(&mut self) -> Result<Ast, ParseError> {
+    fn parse_collection(&mut self) -> Result<Ast<'s>, ParseError> {
         self.expect(&Token::LBracket)?;
 
         if self.eat(&Token::RBracket) {
@@ -1868,7 +1876,7 @@ impl Parser {
     }
 
     /// item = '...' atom | mapkey ':' atom | atom
-    fn parse_collection_item(&mut self) -> Result<CollectionItem, ParseError> {
+    fn parse_collection_item(&mut self) -> Result<CollectionItem<'s>, ParseError> {
         if self.eat(&Token::Spread) {
             self.attached(SPREAD_ATTACHES)?;
             return Ok(CollectionItem::Spread(self.parse_entry_value()?));
@@ -1897,7 +1905,7 @@ impl Parser {
         Ok(CollectionItem::Elem(self.parse_entry_value()?))
     }
 
-    fn finish_entry(&mut self, key: MapKeyForm) -> Result<CollectionItem, ParseError> {
+    fn finish_entry(&mut self, key: MapKeyForm<'s>) -> Result<CollectionItem<'s>, ParseError> {
         if matches!(self.peek(), Token::Comma | Token::RBracket) {
             return Err(ParseError::new(
                 Some(self.prev_byte_span()),
@@ -1912,7 +1920,7 @@ impl Parser {
     }
 
     /// An entry is one atom; a trailing argument, pipe, `?`, or redirect is refused.
-    fn parse_entry_value(&mut self) -> Result<Spanned<Ast>, ParseError> {
+    fn parse_entry_value(&mut self) -> Result<Spanned<Ast<'s>>, ParseError> {
         let first = self.pos;
         let (head, value) = self.capture_span(Self::parse_atom)?;
         self.finish_entry_value(first, head, value)
@@ -1922,8 +1930,8 @@ impl Parser {
         &self,
         first: usize,
         head: Span,
-        value: Ast,
-    ) -> Result<Spanned<Ast>, ParseError> {
+        value: Ast<'s>,
+    ) -> Result<Spanned<Ast<'s>>, ParseError> {
         if !continues_command(self.peek()) {
             return Ok(Spanned::new(head, value));
         }
@@ -1978,11 +1986,11 @@ impl Parser {
     /// spans still address the outer source.
     fn parse_interpolation_parts(
         &self,
-        parts: &[Spanned<StringPart>],
+        parts: &'t [Spanned<StringPart<'s>>],
         at: Span,
-    ) -> Result<Ast, ParseError> {
+    ) -> Result<Ast<'s>, ParseError> {
         if let Some(s) = constant_string(parts) {
-            return Ok(Ast::Literal(s.to_owned()));
+            return Ok(Ast::Literal(s.clone()));
         }
 
         let mut ast_parts = Vec::new();
@@ -1991,7 +1999,8 @@ impl Parser {
                 StringPart::Literal(s) => Ast::Literal(s.clone()),
                 StringPart::Splice(tokens) => Self::run_complete_at(
                     self.depth,
-                    tokens.clone(),
+                    self.source,
+                    tokens,
                     part.span.unwrap_or(at),
                     trailing_input,
                     Self::parse_atom,
@@ -2007,7 +2016,7 @@ impl Parser {
 
     /// Parse the pre-lexed body of `$[…]` as one expression.  `at` is the `$[…]`
     /// token itself, the only span an empty body can be reported against.
-    fn parse_expr_block(&self, tokens: Vec<Lexeme>, at: Span) -> Result<Ast, ParseError> {
+    fn parse_expr_block(&self, tokens: &'t [Lexeme<'s>], at: Span) -> Result<Ast<'s>, ParseError> {
         if tokens.is_empty() {
             return Err(ParseError::new(
                 Some(at),
@@ -2016,6 +2025,7 @@ impl Parser {
         }
         Self::run_complete_at(
             self.depth,
+            self.source,
             tokens,
             at,
             |found| format!("expected an operator before {found}: `$[…]` holds one expression"),
@@ -2028,7 +2038,7 @@ impl Parser {
     /// of its own: every depth-growing recursion bottoms out in
     /// [`Self::parse_expr_operand`], and the binary right-hand side is bounded
     /// by the precedence ladder.
-    fn parse_expr_prec(&mut self, min_prec: u8) -> Result<Spanned<Box<Ast>>, ParseError> {
+    fn parse_expr_prec(&mut self, min_prec: u8) -> Result<Spanned<Box<Ast<'s>>>, ParseError> {
         let start = self.span();
         let (span, first) = self.capture_span(Self::parse_expr_operand)?;
         let mut left = Spanned::boxed(span, first);
@@ -2084,8 +2094,8 @@ impl Parser {
     /// guard bounds every depth-growing path inside `$[…]`.  An operand is
     /// any atom — the typechecker, not the parser, says which values `+`
     /// or `==` accept.
-    fn parse_expr_operand(&mut self) -> Result<Ast, ParseError> {
-        self.nested(|p| match p.peek().clone() {
+    fn parse_expr_operand(&mut self) -> Result<Ast<'s>, ParseError> {
+        self.nested(|p| match p.peek() {
             // `()` is the unit literal, an atom; anything else `(` opens
             // here is a grouped sub-expression.
             Token::LParen if p.peek_at(1) != &Token::RParen => {
@@ -2108,7 +2118,7 @@ impl Parser {
                 numeric_operand(&inner, false)?;
                 Ok(Ast::Negate(inner))
             }
-            Token::Word(Word::Plain(s)) if s == "not" => {
+            Token::Word(Word::Plain("not")) => {
                 let word = p.span();
                 p.advance();
                 p.end_unit(word)?;
@@ -2159,7 +2169,10 @@ fn redirect_needs_a_target(op: RedirectOp) -> String {
 /// a dropped `$`.  Refused here so the error can say so; `==` and `!=` accept
 /// strings and are exempt.  Right of a binary `-`, the words of test(1)'s
 /// `-lt` and kin are named for what they spell.
-fn numeric_operand(operand: &Spanned<Box<Ast>>, right_of_minus: bool) -> Result<(), ParseError> {
+fn numeric_operand(
+    operand: &Spanned<Box<Ast<'_>>>,
+    right_of_minus: bool,
+) -> Result<(), ParseError> {
     match &*operand.item {
         Ast::Word(Word::Plain(w)) if WordLiteral::classify(w).is_none() => Err(ParseError::new(
             operand.span,
@@ -2230,14 +2243,14 @@ fn unkeyed_entry(at: Option<Span>) -> ParseError {
 
 /// A bracket literal as its items arrive. Each item lifts it to at least its
 /// own kind along list < record < map, so no item meets a kind already ruled out.
-enum Literal {
-    List(Vec<ListElem>),
-    Record(Vec<RecordEntry>),
-    Map(Vec<MapEntry>),
+enum Literal<'s> {
+    List(Vec<ListElem<'s>>),
+    Record(Vec<RecordEntry<'s>>),
+    Map(Vec<MapEntry<'s>>),
 }
 
-impl Literal {
-    fn push(self, item: CollectionItem) -> Result<Self, ParseError> {
+impl<'s> Literal<'s> {
+    fn push(self, item: CollectionItem<'s>) -> Result<Self, ParseError> {
         match (self, item) {
             (Self::List(mut elems), CollectionItem::Elem(a)) => {
                 elems.push(ListElem::Single(a));
@@ -2302,7 +2315,7 @@ impl Literal {
     /// Read against the bracket's *final* classification, never while it is
     /// being built: `push` walks list → record → map, so `[...[:], ...[:], x:
     /// 1, $k: 2]` is a map and its two spreads are entries, not bases.
-    fn into_ast(self) -> Result<Ast, ParseError> {
+    fn into_ast(self) -> Result<Ast<'s>, ParseError> {
         match self {
             Self::List(elems) => Ok(Ast::List(elems)),
             Self::Record(entries) => record_literal(entries),
@@ -2313,7 +2326,7 @@ impl Literal {
 
 /// A record literal permits at most one spread, before all written fields:
 /// `[...$r, k: v]` updates the base record.
-fn record_literal(entries: Vec<RecordEntry>) -> Result<Ast, ParseError> {
+fn record_literal(entries: Vec<RecordEntry<'_>>) -> Result<Ast<'_>, ParseError> {
     let mut spreads = entries.iter().enumerate().filter_map(|(i, e)| match e {
         RecordEntry::Spread(a) => Some((i, a)),
         RecordEntry::Field { .. } => None,
@@ -2340,9 +2353,10 @@ fn record_literal(entries: Vec<RecordEntry>) -> Result<Ast, ParseError> {
     Ok(Ast::Record(entries))
 }
 
-fn constant_string(parts: &[Spanned<StringPart>]) -> Option<&str> {
+fn constant_string<'s, 't>(parts: &'t [Spanned<StringPart<'s>>]) -> Option<&'t Cow<'s, str>> {
+    static EMPTY: Cow<'static, str> = Cow::Borrowed("");
     match parts {
-        [] => Some(""),
+        [] => Some(&EMPTY),
         [
             Spanned {
                 item: StringPart::Literal(s),
@@ -2353,8 +2367,8 @@ fn constant_string(parts: &[Spanned<StringPart>]) -> Option<&str> {
     }
 }
 
-impl MapKeyForm {
-    fn into_ast(self) -> Spanned<Ast> {
+impl<'s> MapKeyForm<'s> {
+    fn into_ast(self) -> Spanned<Ast<'s>> {
         match self {
             Self::Label(key) => key.map(Ast::Literal),
             Self::Data(key) => key,
@@ -2364,7 +2378,7 @@ impl MapKeyForm {
 
 /// What a token the parse never reached means for a whole program or a
 /// string splice.
-fn trailing_input(found: &Token) -> String {
+fn trailing_input(found: &Token<'_>) -> String {
     // `parse_program` stops at `}` without consuming it, so a leftover one
     // means an unmatched brace — which may sit mid-program, where "trailing
     // input" would be doubly false.
@@ -2375,7 +2389,7 @@ fn trailing_input(found: &Token) -> String {
 }
 
 /// A connective spelled as a word, and the operator `$[…]` writes for it.
-fn word_connective(found: &Token) -> Option<(&str, &'static str)> {
+fn word_connective<'s>(found: &Token<'s>) -> Option<(&'s str, &'static str)> {
     match found.as_plain_word()? {
         word @ "and" => Some((word, "&&")),
         word @ "or" => Some((word, "||")),
@@ -2385,7 +2399,7 @@ fn word_connective(found: &Token) -> Option<(&str, &'static str)> {
 
 /// What may follow a command's first word: an argument, or what hands its
 /// result on.
-fn continues_command(tok: &Token) -> bool {
+fn continues_command(tok: &Token<'_>) -> bool {
     is_atom_start(tok)
         || matches!(
             tok,
@@ -2394,7 +2408,7 @@ fn continues_command(tok: &Token) -> bool {
 }
 
 /// The tokens an atom may begin with.
-fn is_atom_start(tok: &Token) -> bool {
+fn is_atom_start(tok: &Token<'_>) -> bool {
     matches!(
         tok,
         Token::Word(_)
@@ -2430,18 +2444,18 @@ fn is_reserved(s: &str) -> bool {
 }
 
 /// A literal's key before its entry is built: a static label or computed data.
-enum MapKeyForm {
-    Label(Spanned<String>),
-    Data(Spanned<Ast>),
+enum MapKeyForm<'s> {
+    Label(Spanned<Cow<'s, str>>),
+    Data(Spanned<Ast<'s>>),
 }
 
 /// One item of a bracketed literal, read before the literal's shape is known.
-enum CollectionItem {
-    Spread(Spanned<Ast>),
-    Elem(Spanned<Ast>),
+enum CollectionItem<'s> {
+    Spread(Spanned<Ast<'s>>),
+    Elem(Spanned<Ast<'s>>),
     Entry {
-        key: MapKeyForm,
-        value: Spanned<Ast>,
+        key: MapKeyForm<'s>,
+        value: Spanned<Ast<'s>>,
     },
 }
 

@@ -25,6 +25,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
+static PRELUDE: LazyLock<HashSet<&'static str>> =
+    LazyLock::new(|| prelude_manifest::PRELUDE_EXPORTS.iter().copied().collect());
+
 /// Links the module a written `use` path names. `at` is the path's span;
 /// `script` is the containing file, if any.
 pub type Loader<'a, E> =
@@ -55,8 +58,6 @@ impl<E> From<ParseError> for Refusal<E> {
 struct Elaborator<'a, E> {
     /// Fresh-name counter for `gensym`.
     counter: usize,
-    /// Shared prelude exports, in scope beneath every lexical frame.
-    prelude: Arc<HashSet<String>>,
     /// Bound names, innermost last; the base frame holds the caller's bindings,
     /// the one above it the top-level statements' own.
     lexical_scopes: Vec<HashSet<Name>>,
@@ -101,7 +102,7 @@ impl<E> WithSpan for Elaborator<'_, E> {
     }
 }
 
-impl<'a, E> Elaborator<'a, E> {
+impl<'a, 's, E> Elaborator<'a, E> {
     /// `bindings` are names already live in the caller (REPL definitions, say);
     /// `script` is the file the source was read from, if any.
     fn new_with_bindings(
@@ -111,7 +112,6 @@ impl<'a, E> Elaborator<'a, E> {
     ) -> Self {
         Self {
             counter: 0,
-            prelude: prelude_scope(),
             lexical_scopes: vec![bindings.into_iter().collect(), HashSet::new()],
             stretches: Vec::new(),
             current_span: None,
@@ -183,7 +183,7 @@ impl<'a, E> Elaborator<'a, E> {
             .iter()
             .rev()
             .any(|scope| scope.contains(name))
-            || self.prelude.contains(name)
+            || PRELUDE.contains(name)
     }
 
     /// Note a reference to `name`: refused if a block further down the list
@@ -229,7 +229,7 @@ impl<'a, E> Elaborator<'a, E> {
     }
 
     #[allow(clippy::wrong_self_convention)]
-    fn to_val(&mut self, ast: &Ast, binds: &mut Vec<(Pattern, Comp)>) -> Val {
+    fn to_val(&mut self, ast: &Ast<'s>, binds: &mut Vec<(Pattern, Comp)>) -> Val {
         let comp = self.elab_expr(ast, binds);
         self.hoist(comp, binds)
     }
@@ -244,19 +244,6 @@ fn wrap_binds(span: Option<Span>, binds: Vec<(Pattern, Comp)>, inner: Comp) -> C
         .fold(inner, |rest, (pattern, comp)| {
             Spanned::with_span(span, CompKind::bind(pattern, comp, rest))
         })
-}
-
-/// The prelude's exported names, built once and shared by refcount thereafter.
-fn prelude_scope() -> Arc<HashSet<String>> {
-    static PRELUDE: LazyLock<Arc<HashSet<String>>> = LazyLock::new(|| {
-        Arc::new(
-            prelude_manifest::PRELUDE_EXPORTS
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-        )
-    });
-    Arc::clone(&PRELUDE)
 }
 
 /// The value a bare word denotes, by the shape rules of
@@ -288,7 +275,7 @@ pub(crate) fn word_val(s: &str) -> Val {
 /// # Errors
 /// An invalid binding or operand, or a module the loader refuses.
 pub fn elaborate<E>(
-    ast: &[Stmt],
+    ast: &[Stmt<'_>],
     bindings: impl IntoIterator<Item = Name>,
     script: Option<&Path>,
     loader: Loader<'_, E>,
