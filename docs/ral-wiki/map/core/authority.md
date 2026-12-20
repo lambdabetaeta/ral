@@ -1,6 +1,6 @@
 ---
-generated_at_commit: b1339c083
-generated_at_date: 2026-12-19
+generated_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
+generated_at_date: 2026-12-20
 covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/authority/policy/, core/src/authority/grant.rs, core/src/authority/grant/, core/src/authority/guard.rs, core/src/authority/guard/, core/src/authority/remedy.rs, core/src/shell/grant.rs, core/src/shell/grant/decode.rs, core/src/shell/load/profile.rs, core/src/own.rs, core/src/own/]
 ---
 
@@ -29,9 +29,9 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 ### `grant/` — construction from authored values
 
 - `value.rs` — the grant value as data: `Grant<S>` (`exec`, `fs`, `net`, `gpu`, `editor`, `shell`; `Written` by default, `Resolved` after resolution), `ExecTable`, `FsTable`, `Target` (`Name`, `File`, `Dir`, `Select`), `Grant::deny_all`, the `Datum` of each, and `ExtendedGrant { grant, extension }` ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
-- `freeze.rs` — path resolution: `GrantResolver`, `WrittenPath { base, payload }`, `PathBase`, `Selector` (`Path | Toolchain(Toolchain)`), `host_absolute`, `refuse_the_world`; error-path steps `at_field`, `at_index`, `at_payload` ([[design/capability-freeze|capability-freeze]]).
+- `freeze.rs` — path resolution: `GrantResolver`, `WrittenPath { base, payload }`, `PathBase`, `Selector` (`Path | Toolchain(Toolchain)`), `host_absolute`, `refuse_the_world` ([[design/capability-freeze|capability-freeze]]).
 - `paths.rs` — `Polar`: an allowance keeps a position, an exclusion the objects its walk held.
-- `resolve.rs` — `Grant::{resolve, resolve_extension}`; `Keyed` and `name_rules` resolve exec targets, including `PATH` lookup ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
+- `resolve.rs` — `Grant::{resolve, resolve_extension}`; `Keyed` and `name_rules` resolve exec targets, including `PATH` lookup. `Error::at` adds `Projection::{Field, Index, Payload}` to locate a refusal in the grant ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
 - `toolchains.rs` — `Toolchain`, `Location`, `LISTED`, `SYSTEM_READS`; `chosen`, `walked`, `expand_in`, `system_reads_in` ([[design/grant|grant]] §Selectors states the rules).
 - `host.rs` — `Baseline::of_env` / `of_home`: the system reads as prefixes.
 
@@ -45,7 +45,7 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 ## `core/src/own.rs`, `own/`
 
 - `own.rs` — files a program touches on its own account, outside any grant: `OwnDir`, `UserFile`, `read_named`, `read_named_source`, `open_named`, `kind_named`, `create_named`; authority comes from `Ungoverned`, actions use `fact::OwnAct`, and `OwnError` (including `NoXdgBaseDir`) wraps into `io::Error` via `IoCause` so `io` never depends on `own` ([[decisions/261022_own-files|own-files]]).
-- `own/site.rs` — the two authority mints, `Silent::{Read, Write}`; no syscall sites.
+- `own/site.rs` — `Silent::{Read, Write}` mark the authority mints; `Silent::ListEntryName` marks the Unicode check for listing entries.
 
 ## See also
 

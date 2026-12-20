@@ -1,5 +1,5 @@
 ---
-verified_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+verified_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
 verified_at_date: 2026-12-20
 anchors: [Event, Effect, step, CollectState, CollectState::fold, CollectState::vacate, CollectState::settle_lone, CollectState::cancel_all, CollectState::kill_live, StageObservation, ExternalEnd::observe, drained]
 ---

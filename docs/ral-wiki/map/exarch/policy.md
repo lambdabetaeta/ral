@@ -1,6 +1,6 @@
 ---
-generated_at_commit: b1339c083
-generated_at_date: 2026-12-19
+generated_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
+generated_at_date: 2026-12-20
 covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exarch/data/dangerous.exarch.ral, exarch/data/reasonable.exarch.ral, exarch/data/edit-only.exarch.ral, exarch/data/read-only.exarch.ral, exarch/data/minimal.exarch.ral, exarch/data/confined.exarch.ral]
 ---
 
@@ -21,7 +21,7 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 - **Restricts.** Each `--restrict` file is pushed as its own layer.
 - **Deny layers**, only when `!stack.fs_is_top()`: one over the restrict files' paths (if any), one over every product's credential files. They are separate layers so no profile can omit them and no `--extend` can widen them; the `--extend` file is not denied.
 - **Self layer**, only when `!stack.exec_is_top()`: `self_layer` excludes the binary `own` names from exec. `own: None` refuses as `PolicyFailure::OwnBinaryUnpinned`.
-- `dangerous` with no restrict adds no layer, so no launch needs an OS sandbox.
+- Without a restrict or extension, `dangerous` pushes a neutral ceiling and imposes no confinement.
 - `deny_layer` and `self_layer` build typed `Grant`; `carve_out` resolves them with `Grant::resolve_extension` and extends the top by the extension ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). A path `host_absolute` refuses fails the layer whole.
 - What these layers guarantee is [[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]].
 
@@ -34,7 +34,7 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 
 ## Spawned children
 
-- `resolve_profile(profile_name, ctx)` is exarch's `ProfileResolver`, installed as the `EngineDefinition`'s `resolve_profile`; it resolves a profile against the child's cwd and scratch.
+- `resolve_profile(profile_name, resolver)` is exarch's `ProfileResolver`, installed as the `EngineDefinition`'s `resolve_profile`; it resolves a profile against the child's cwd and scratch.
 - A spawn's grant is one layer ([[decisions/260922_a-spawn-is-one-layer|a-spawn-is-one-layer]]): `SpawnGrant::resolve` (`core/src/shell/grant/spawn.rs`) maps `Inherit` to the neutral layer, `Profile(name)` to the profile resolver and `Restrict(grant)` to `Grant::resolve`.
 - `enquiry.rs::Grant::decode` admits `` `inherit ``, the names `spawn_profiles` yields (`Profile::spawnable` excludes `dangerous` and `minimal`) and `` `restrict R `` with `R` a map.
 - `agent/enquiry/agents.rs` makes the child engine at the parent's location with `Origin::Child`; core's `Shell::child_of` pushes the layer with `SpawnGrant::push_onto` ([[map/core/transport|transport]]).

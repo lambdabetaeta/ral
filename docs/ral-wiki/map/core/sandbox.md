@@ -1,5 +1,5 @@
 ---
-generated_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+generated_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
 generated_at_date: 2026-12-20
 covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 ---

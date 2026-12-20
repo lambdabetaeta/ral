@@ -1,5 +1,5 @@
 ---
-verified_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+verified_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
 verified_at_date: 2026-12-20
 anchors: [spawn_child, WorkerParent, WorkerGroupGuard, exit_worker_group, HandleInner, CompletionPermit, Sample, first_ready, convert_own_stop, DeferredSurface, WorkerRegistryHandle, outlive]
 ---
@@ -31,7 +31,7 @@ A shell's `WorkerParent` fixes the scope and optional group of new workers.
 
 ## The handle
 
-Clones of a live handle share one allocation for its state and buffers, and compare by that allocation's identity. A mutex protects the state; only the handle's `CompletionPermit` publishes the ending.
+Clones of a live handle compare by the identity of the shared allocation that holds its state and buffer references. Each `ByteBuffer` is an `Arc<CapturedBytes>`. A mutex protects the state; only the handle's `CompletionPermit` publishes the ending.
 
 | state | meaning | leaves by |
 |---|---|---|

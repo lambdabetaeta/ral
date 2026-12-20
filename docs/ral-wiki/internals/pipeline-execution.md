@@ -1,5 +1,5 @@
 ---
-verified_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+verified_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
 verified_at_date: 2026-12-20
 anchors: [pipeline::run, resolve_pipeline, StageLaunch, open_stage_routes, spawn_stage, launch_thread_stage, HeldEdge, PipelineGroup::prepare, PipelineGroup::joining, Source::offered, Connection, PendingDrains]
 ---

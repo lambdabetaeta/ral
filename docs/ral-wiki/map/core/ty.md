@@ -1,6 +1,6 @@
 ---
-generated_at_commit: b1339c083
-generated_at_date: 2026-12-19
+generated_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
+generated_at_date: 2026-12-20
 covers_paths: [core/src/ty.rs, core/src/ty/]
 ---
 

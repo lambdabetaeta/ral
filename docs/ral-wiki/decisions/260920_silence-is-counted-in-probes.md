@@ -1,6 +1,6 @@
 ---
 status: active
-verified_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+verified_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
 verified_at_date: 2026-12-20
 anchors: [spawn_heartbeat, Liveness, WireTransport::adopt, await_state]
 ---
@@ -18,9 +18,9 @@ anchors: [spawn_heartbeat, Liveness, WireTransport::adopt, await_state]
 ## Decision
 
 - A probe is evidence because this process authored it. The configured deadline becomes a count, deadline divided by interval, and the heartbeat disconnects on that many unanswered `Ping`s ([[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]]).
-- The engine, which sends no probes, counts the poll ticks it ran that returned nothing; a front-end awaiting attachment spends its patience in condvar waits it observed.
+- The engine, which sends no probes, counts the poll ticks it ran that returned nothing. A front-end awaiting attachment or teardown counts completed condition-variable timeouts.
 - Suspension then needs no detection, slack factor or second clock. A thread that is not scheduled sends no probes and so accuses nobody; it wakes, resumes asking, and the peer gets a full deadline to answer.
-- Death is concluded from EOF, which the kernel guarantees and which needs no clock, or from probes that went unanswered. A duration may bound how long a caller waits; it may never decide that a peer died. A silence diagnosis reports the span represented by the unanswered probes.
+- Death is concluded from EOF, which the kernel guarantees and which needs no clock, or from probes that went unanswered. A duration may bound how long a caller waits; it may never decide that a peer died. A silence diagnosis reports the configured deadline, whether the unanswered-probe count or the condition-variable wait budget was exhausted.
 
 ## Rejected
 
@@ -32,7 +32,7 @@ anchors: [spawn_heartbeat, Liveness, WireTransport::adopt, await_state]
 
 ## Where
 
-- `core/src/carrier/wire/front.rs`: `spawn_heartbeat` records `Disconnect::Lost(ConnectionFailure::Silent(duration))`; `WireTransport::adopt`, `await_state`.
+- `core/src/carrier/wire/front.rs`: `WireTransport::adopt` sets the deadline; `spawn_heartbeat` and `await_state` record `Disconnect::Lost(ConnectionFailure::Silent(deadline))`.
 - `core/src/protocol/channel.rs`: `Liveness`, `Liveness::probes`.
 - `core/src/carrier.rs`: `Line::write` records `Disconnect::Lost(ConnectionFailure::Closed(cause))` on write failure.
 - `core/src/carrier/wire/serve.rs`: the engine's silent-tick count.

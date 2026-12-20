@@ -1,6 +1,6 @@
 ---
-generated_at_commit: b1339c083
-generated_at_date: 2026-12-19
+generated_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
+generated_at_date: 2026-12-20
 covers_paths: [core/src/process/, core/src/process.rs]
 ---
 
@@ -10,13 +10,13 @@ covers_paths: [core/src/process/, core/src/process.rs]
 
 ## Launch and birth
 
-- `launch.rs` — `Launch`, the owned launch value. `spawn` returns `Spawned<Group>`; `spawn_detached` (Unix) returns a `Survivor`. `Ownership` is `Kept` or `Surrendered`. `born` creates kept children; `handover_refused` reports a refused terminal loan.
-  - `launch/landing.rs` — `Placement::land` computes the child's group once ([[invariants/a-child-lands-once|a-child-lands-once]]).
+- `launch.rs` — `Launch`, the owned launch value. `spawn_detached` (Unix) returns a `Survivor`. `Ownership` is `Kept` or `Surrendered`. `born` creates kept children; `handover_refused` reports a refused terminal loan.
+  - `launch/landing.rs` — `Launch::spawn` returns `Spawned<Group>`; `Placement::land` computes the child's group once ([[invariants/a-child-lands-once|a-child-lands-once]]).
   - `launch/wrapper.rs` (Linux) — `WrappedLaunch` (including `jailed`) and `WrapperStdio`, the wrapped payload's launch and standard streams ([[invariants/no-program-runs-before-ral-holds-its-group|no-program-runs-before-ral-holds-its-group]]).
   - `launch/setup.rs` — the pre-exec hook's parent-owned context.
   - `launch/windows.rs` and `launch/windows_args.rs` (Windows) — the raw `CreateProcessW` boundary; the launch carries a `ContainerToken` and mints none ([[decisions/260702_windows-spawn-boundary|windows-spawn-boundary]]).
 - `fork.rs` (Unix) — a bare `fork` for a child that runs ral's own code, `reap`, and `resume_stopped`.
-- `spawn_lock.rs` — platform spawn locks and `cloexec_pipe`, `cloexec_socketpair`; `spawn` is the only fork entry, with `wait`, `output` and `status` resuming stopped children on Unix ([[invariants/a-child-inherits-only-named-handles|a-child-inherits-only-named-handles]], [[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]).
+- `spawn_lock.rs` — platform spawn locks and `cloexec_pipe`, `cloexec_socketpair`; `spawn` wraps `Command::spawn`. `wait`, `output` and `status` resume stopped children on Unix ([[invariants/a-child-inherits-only-named-handles|a-child-inherits-only-named-handles]], [[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]).
 - `report.rs` (Unix) — the launch report socket: `StartupReporter` and `ExitReporter` write from the trampoline; `ReportReader` reads in the parent ([[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]], [[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]]).
 - `limits.rs`, `limits/fork_brake.rs` — a grant's child budget, applied before the child runs ([[invariants/a-process-limit-binds-before-the-child-runs|a-process-limit-binds-before-the-child-runs]]).
 - `jail.rs`, `jail/linux.rs` — the guest spawn jail: `GuestJail`, `JailLimits` (6 GiB memory, 1024 pids, 400% CPU), `Network` (`Shared`, `Isolated`), `Entry::enter_steps` and `enter_scope`; it takes the network and the compiled deny-set as values and names no `authority` path; entered in the launch's one pre-exec hook ([[internals/the-guest|the-guest]], [[invariants/core-is-layered|core-is-layered]]).

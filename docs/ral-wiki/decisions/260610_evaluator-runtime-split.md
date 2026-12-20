@@ -1,6 +1,6 @@
 ---
 status: active
-verified_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+verified_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
 verified_at_date: 2026-12-20
 anchors: [StageEval, machine::evaluate, Value::close_argv, pipeline::run, Resolution, RedirectState]
 ---
