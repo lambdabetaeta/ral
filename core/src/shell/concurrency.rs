@@ -28,7 +28,7 @@ use crate::fact::InvalidCause;
 use crate::shell::runtime::{Settled, Value};
 
 /// A nonempty, single-line worker title or detached process description.
-pub(crate) fn legible_title(arg: &Value, verb: &str) -> Settled<String> {
+pub(crate) fn legible_title<'a>(arg: &'a Value, verb: &str) -> Settled<&'a str> {
     let title = arg.as_str(verb)?.trim();
     if title.is_empty() {
         return Err(Error::invalid(verb, InvalidCause::Empty).into());
@@ -38,5 +38,5 @@ pub(crate) fn legible_title(arg: &Value, verb: &str) -> Settled<String> {
             Error::invalid(verb, InvalidCause::Multiline(title.lines().count().into())).into(),
         );
     }
-    Ok(title.to_string())
+    Ok(title)
 }

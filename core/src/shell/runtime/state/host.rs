@@ -109,11 +109,11 @@ impl Shell {
             Sample::Consumed => return None,
         };
         Some(WorkerRow {
-            id: h.id.0,
-            title: h.title.clone(),
+            id: h.id().0,
+            title: h.title().to_owned(),
             owner: entry.owner,
             state,
-            started: unix_secs(h.started.wall),
+            started: unix_secs(h.started().wall),
             elapsed: snap.elapsed.into(),
             settled: snap.ended.map(|s| unix_secs(s.wall)),
             retention_left,
@@ -361,7 +361,7 @@ mod tests {
         let make = |id: u64, title: &str| {
             HandleInner::new(
                 WorkerId(id),
-                title,
+                title.to_owned(),
                 SessionScope::default().child(),
                 Streams::default(),
             )

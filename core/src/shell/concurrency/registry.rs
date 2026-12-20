@@ -325,15 +325,15 @@ impl WorkerRegistry {
         let (mut live, mut ready) = (HashSet::new(), HashSet::new());
         for entry in inner.entries.iter() {
             match entry.handle.sample() {
-                Sample::Ready(()) => ready.insert(entry.handle.id),
-                sample if sample.is_live() => live.insert(entry.handle.id),
+                Sample::Ready(()) => ready.insert(entry.handle.id()),
+                sample if sample.is_live() => live.insert(entry.handle.id()),
                 _ => false,
             };
         }
         let reaped: Vec<WorkerEntry> = inner
             .entries
             .extract_if(|entry| {
-                let held = !ready.contains(&entry.handle.id)
+                let held = !ready.contains(&entry.handle.id())
                     || entry.owner == Owner::Gather
                     || matches!(entry.owner, Owner::Worker(parent) if live.contains(&parent));
                 match entry.settled_epoch {
@@ -349,8 +349,8 @@ impl WorkerRegistry {
         inner
             .reap_notices
             .extend(reaped.iter().map(|entry| ReapNotice {
-                id: entry.handle.id,
-                title: entry.handle.title.clone(),
+                id: entry.handle.id(),
+                title: entry.handle.title().to_owned(),
                 cause: ReapCause::Retention,
             }));
         drop(inner);
@@ -365,7 +365,7 @@ impl WorkerRegistry {
     /// pure read.
     pub(crate) fn snapshot(&self) -> Vec<WorkerEntry> {
         let mut entries = self.retained().entries.to_vec();
-        entries.sort_by_key(|entry| entry.handle.id.0);
+        entries.sort_by_key(|entry| entry.handle.id().0);
         entries
     }
 
@@ -435,7 +435,7 @@ mod tests {
     fn test_handle(id: u64, title: &str) -> (HandleInner, impl FnOnce()) {
         let (handle, permit) = HandleInner::new(
             WorkerId(id),
-            title,
+            title.to_owned(),
             SessionScope::default().child(),
             Streams::default(),
         );
@@ -685,11 +685,12 @@ mod tests {
         let snap = registry.snapshot();
         assert_eq!(snap.len(), 5);
         for entry in &snap {
-            let expected = (entry.handle.id == WorkerId(5)).then_some(0);
+            let expected = (entry.handle.id() == WorkerId(5)).then_some(0);
             assert_eq!(
-                entry.settled_epoch, expected,
+                entry.settled_epoch,
+                expected,
                 "unexpected settled_epoch for worker {:?}",
-                entry.handle.id
+                entry.handle.id()
             );
         }
 
@@ -712,7 +713,7 @@ mod tests {
         let snap = registry.snapshot();
         let child_entry = snap
             .iter()
-            .find(|e| e.handle.id == WorkerId(3))
+            .find(|e| e.handle.id() == WorkerId(3))
             .expect("child-of-stopping still present");
         assert_eq!(child_entry.settled_epoch, Some(2));
 

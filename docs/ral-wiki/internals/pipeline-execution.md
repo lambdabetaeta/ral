@@ -1,18 +1,18 @@
 ---
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
-anchors: [PipeNode::run, resolve_pipeline, StageLaunch, open_stage_routes, spawn_stage, launch_thread_stage, HeldEdge, PipelineGroup::prepare, PipelineGroup::joining, Source::offered, Connection, PendingDrains]
+verified_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+verified_at_date: 2026-12-20
+anchors: [pipeline::run, resolve_pipeline, StageLaunch, open_stage_routes, spawn_stage, launch_thread_stage, HeldEdge, PipelineGroup::prepare, PipelineGroup::joining, Source::offered, Connection, PendingDrains]
 ---
 
 # Pipeline execution
 
 **A pipeline is resolved, wired with positional OS pipes and held by an anchor: externals form one process group the shell is not in, ral stages run on threads, and every output drain owns its reader before anything is spawned.**
 
-The machine's `Pipeline` arm, which always has at least two stages, hands the node to `PipeNode::run` ([[internals/evaluator-machine|evaluator-machine]]). The four phases below build the pipeline; the collector that settles it is [[internals/pipeline-collector|pipeline-collector]]. What a pipeline means is [[design/pipelines|pipelines]].
+The machine's `Pipeline` arm, which always has at least two stages, passes its stages to `pipeline::run` ([[internals/evaluator-machine|evaluator-machine]]). The four phases below build the pipeline; the collector that settles it is [[internals/pipeline-collector|pipeline-collector]]. What a pipeline means is [[design/pipelines|pipelines]].
 
 - **No stage runs in the parent**, so none is in tail position and no frame crosses into a stage. A stage carries only its computation and the pipeline node's lexical environment, and its stack starts empty.
 - Ordinary application and `let` compose values in the machine and never enter this runtime.
-- A standalone external is not a `PipeNode`: it supplies its own placement and boundary streams, shares the launch and drain machinery below, and is collected by the same collector.
+- A standalone external supplies its own placement and boundary streams, shares the launch and drain machinery below, and is collected by the same collector.
 
 ## Resolve
 
@@ -45,14 +45,14 @@ Every pipeline that owns its group, including one of only ral stages, runs in on
 - It writes a zero readiness byte after every handler is installed, and `prepare` waits for it. The group is therefore addressable from the moment `prepare` returns, with a real member in it, and a key cannot race the handler installation.
 - **Why an anchor.** A fast-exiting first stage cannot strand its successors without a group to join. The anchor reports signals delivered to the group even when every stage runs on a thread, as in `!{ a } | !{ b }`. The terminal guard interprets a reported signal as a cancellation only if the terminal was lent ([[internals/signals-and-gestures|signals-and-gestures]]).
 - The anchor's own death, when it is not the collector's doing, ends the pipeline. The anchor ends before the fold: `join` is `drive`, then `end_anchor`, then `fold`. The tty signals the whole group in one pass, so by the time `end_anchor` returns every report is on the channel, even when every stage ended before `drive` read one.
-- **The terminal.** `PipeNode::run` asks `Shell::group_owner` once. An owning pipeline uses its terminal permit to capture a `TerminalSnapshot` before the anchor exists. After the readiness byte, `prepare` lends the terminal to the anchor's group and returns a `TerminalGuard`. A refused handover refuses the pipeline. Without a permit, terminal input is withheld and the guard is empty ([[internals/an-external-end-to-end|an-external-end-to-end]], [[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]]).
+- **The terminal.** `pipeline::run` asks `Shell::group_owner` once. An owning pipeline uses its terminal permit to capture a `TerminalSnapshot` before the anchor exists. After the readiness byte, `prepare` lends the terminal to the anchor's group and returns a `TerminalGuard`. A refused handover refuses the pipeline. Without a permit, terminal input is withheld and the guard is empty ([[internals/an-external-end-to-end|an-external-end-to-end]], [[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]]).
 - **Nested pipelines join.** A pipeline launched inside a stage thread builds `PipelineGroup::joining` from its stage's membership: no anchor, no foreground claim, and no whole-group signalling. Its stages share the outermost owner's membership, so a member at any depth answers to the outermost owner's stage scope.
 - Where each external landed decides what the collector may address ([[invariants/a-child-lands-once|a-child-lands-once]], [[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]). A `spawn` worker's externals lead groups of their own and never touch the pipeline's.
 - On Windows the anchor leads the Job Object and sends no signal reports; every external a stage spawns joins the job at creation ([[internals/pipeline-collector|pipeline-collector]]).
 
 ## Start
 
-`PipeNode::run`'s launch loop starts the stages in order through `spawn_stage`, polling the run's scope before each; `spawn_stage` returns a handle that pairs the stage with its held edge. A thread stage (`launch_thread_stage`) gets a child scope, a stdin source, `Sink::Pipe` or the parent's stdout, and a membership in the group; it posts its own `Returned` event as its last act. A direct external is registered with the reaper and posts `Ended`.
+`pipeline::run` starts the stages in order through `spawn_stage`, polling the run's scope before each; `spawn_stage` returns a handle that pairs the stage with its held edge. A thread stage (`launch_thread_stage`) gets a child scope, a stdin source, `Sink::Pipe` or the parent's stdout, and a membership in the group; it posts its own `Returned` event as its last act. A direct external is registered with the reaper and posts `Ended`.
 
 - A launch that fails part-way stops at the first stage it cannot start, whether admission or argument validation refused it, a wiring step failed, or a stop was read. Every stage already running is observed and settled: the collector rolls it back, then joins, then settles the failed start's drains, and only then is the launch's own failure the verdict ([[internals/pipeline-collector|pipeline-collector]]).
 - A failed start returns its reason together with its drains, and the caller settles them after teardown. A lone run settles before propagating the reason. A joining node cannot kill its borrowed group, so descendants holding its streams are its owner's to kill, and its drain settlement must not wait on them ([[invariants/a-failed-birth-is-reaped-before-its-request-is-released|a-failed-birth-is-reaped-before-its-request-is-released]]).

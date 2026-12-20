@@ -6,6 +6,7 @@ use crate::fact::WorkerId;
 use crate::process::{Scope, wait_ended};
 use crate::shell::runtime::Owner;
 use crate::sync::LockExt as _;
+use std::borrow::Borrow;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -148,11 +149,11 @@ impl WorkerGroupGuard {
         wait_ended(Instant::now() + grace, || all_ended(&children));
     }
 
-    /// The halt rule with its drain: stop every child, then wait up
-    /// to `grace` for all of them to reach a terminal state.
+    /// Close enrolment, stop every child, and wait up to `grace` for teardown.
     pub(crate) fn end(&self, grace: Duration) {
-        self.stop();
-        self.drain(grace);
+        self.close();
+        let children = self.children();
+        stop_and_drain(&children, grace);
     }
 
     #[cfg(test)]
@@ -175,16 +176,16 @@ impl Drop for WorkerGroupGuard {
 /// Claim and stop every unclaimed handle in `handles`, then wait up to a
 /// single `grace` deadline for all of `handles` (including ones already
 /// `Stopping`) to reach a terminal state.
-pub(crate) fn stop_and_drain(handles: &[HandleInner], grace: Duration) {
+pub(crate) fn stop_and_drain(handles: &[impl Borrow<HandleInner>], grace: Duration) {
     for handle in handles {
-        handle.claim_and_stop();
+        handle.borrow().claim_and_stop();
     }
     wait_ended(Instant::now() + grace, || all_ended(handles));
 }
 
 /// A worker can publish its ending before its thread exits.
-fn all_ended(handles: &[HandleInner]) -> bool {
-    handles.iter().all(|h| h.sample().has_ended())
+fn all_ended(handles: &[impl Borrow<HandleInner>]) -> bool {
+    handles.iter().all(|h| h.borrow().sample().has_ended())
 }
 
 #[cfg(test)]
@@ -199,7 +200,7 @@ mod tests {
     fn fresh_handle() -> (HandleInner, CompletionPermit) {
         HandleInner::new(
             WorkerId::mint(),
-            "<worker-group-test>",
+            "<worker-group-test>".into(),
             SessionScope::default().child(),
             Streams::default(),
         )
@@ -216,7 +217,7 @@ mod tests {
         let (running, _running_permit) = fresh_handle();
         assert_eq!(group.enrol(running.clone()), Err(EnrolClosed));
         assert_eq!(running.sample(), Sample::Stopping);
-        assert!(running.home.is_cancelled());
+        assert!(running.home().is_cancelled());
 
         // An already-ready handle rejected by closed enrolment is immediately Consumed.
         let (ready, ready_permit) = fresh_handle();
@@ -236,11 +237,11 @@ mod tests {
 
         drop(group);
         assert_eq!(child.sample(), Sample::Running(()));
-        assert!(!child.home.is_cancelled());
+        assert!(!child.home().is_cancelled());
 
         drop(owner);
         assert_eq!(child.sample(), Sample::Stopping);
-        assert!(child.home.is_cancelled());
+        assert!(child.home().is_cancelled());
     }
 
     #[test]

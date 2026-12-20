@@ -10,7 +10,7 @@
 
 ## Where
 
-- `StageObservation::names` and `forgiven` for a thread stage, and `Settlement::observe` through `WaitOutcome::cancelled_by` for an external (`core/src/shell/exec/pipeline/collect.rs`).
+- `StageObservation::names` and `forgiven` for a thread stage, and `ExternalEnd::observe` through `WaitOutcome::cancelled_by` for an external (`core/src/shell/exec/pipeline/collect.rs`).
 - Pinned in `collect/tests.rs` by `a_stage_kill_is_forgiven_by_sent_and_kept_without_it`, `a_reader_gone_writer_is_forgiven_by_its_name`, `a_foreign_reader_gone_is_forwarded` and `an_armed_stage_that_ends_interrupted_is_kept`.
 
 ## See also

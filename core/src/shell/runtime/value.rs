@@ -197,7 +197,7 @@ impl Value {
         Self(Repr::Thunk { node, env })
     }
     pub(crate) fn handle(inner: HandleInner) -> Self {
-        Self(Repr::Handle(Handle::Live(Box::new(inner))))
+        Self(Repr::Handle(Handle::Live(inner)))
     }
     pub(crate) fn withheld(title: impl Into<Str>) -> Self {
         Self(Repr::Handle(Handle::Withheld(title.into())))
@@ -681,7 +681,7 @@ mod tests {
             let buffers = Streams::default();
             let chain = (0..30_000).fold(Value::UNIT, |prev, _| {
                 let (handle, permit) =
-                    HandleInner::new(WorkerId::mint(), "h", home.clone(), buffers.clone());
+                    HandleInner::new(WorkerId::mint(), "h".into(), home.clone(), buffers.clone());
                 permit.finish(End::Ok(prev));
                 Value::handle(handle)
             });

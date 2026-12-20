@@ -1,6 +1,6 @@
 ---
-generated_at_commit: b1339c083
-generated_at_date: 2026-12-19
+generated_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+generated_at_date: 2026-12-20
 covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/src/protocol/, core/src/carrier.rs, core/src/carrier/, core/src/shell/run/report.rs]
 ---
 
@@ -25,6 +25,7 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 ## Carriers
 
 - `carrier.rs` — `Transport` exposes the `ClientEndpoint`, `disconnect_cause`, and typed probes including `recorded_grants`. `ClientEndpoint` holds `ControlSender`, `EventReceiver`, the `FirstFailure<Disconnect>` latch, and a deferred sink. `ProbeError::{Rejected, Disconnected}` distinguishes refusal from loss; `dispatch_to_report` yields `DispatchLoss::{NotSent, InFlight}` if no report arrives. See `forbid_reentry` ([[invariants/a-desk-never-reenters-its-transport|transport re-entry]]).
+- `Disconnect` (`carrier.rs`) is `Refused(WireError)` or `Lost(ConnectionFailure)`; `ConnectionFailure::{Closed, Silent, Faulted}` lives in `fact/error/protocol.rs`.
 - `carrier/identity.rs` — `IdentityTransport`, an in-process `Engine` behind a session lock; `IdentityEnquiries` calls the `Host` directly.
 - `carrier/wire/front.rs` — `WireTransport::{adopt, attach, await_attached, end}`, with a reader and a heartbeat thread.
 - `carrier/wire/serve.rs` — `run_engine` adopts `ENGINE_FD` and calls `engine_session`; `WireEnquiries` waits for an `Answer` or cancellation. `SETTLE_TIMEOUT` bounds teardown.

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: b1339c083
-generated_at_date: 2026-12-19
+generated_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+generated_at_date: 2026-12-20
 covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shell/concurrency.rs, core/src/shell/concurrency/]
 ---
 
@@ -38,7 +38,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 
 `shell/concurrency.rs` is the module root: private submodules, one re-exported path per item, and `legible_title`. `Handle` and `HandleInner` are `ral_core`'s; `DoneEvent`, `Owner`, `ReapCause`, `ReapNotice`, `WatchEvent` and `WorkerEntry` are also named through `shell::runtime`. It imports neither the machine nor the builtins. The lifecycle is [[internals/workers|workers]]; the builtin rows over it are [[map/core/builtins|builtins]].
 
-- `concurrency/handle.rs` — `Handle` (`Live` or `Withheld`), `HandleInner` and its state, published only by its sole `CompletionPermit`; `Sample` and `pins_live_work`.
+- `concurrency/handle.rs` — `Handle::Live(HandleInner)` and `Handle::Withheld`. `HandleInner` wraps one `Arc<HandleData>` and exposes `id`, `title`, `started` and `home`. `CompletionPermit` publishes the ending; `Sample` describes the observed state; `pins_live_work` serves binding leases.
 - `concurrency/group.rs` — `WorkerParent` (parent scope and optional group), `WorkerGroup` (enrolment), `WorkerGroupOwner` and `WorkerGroupGuard` (teardown); `stop_and_drain`.
 - `concurrency/compacting.rs` — the birth-ordered handle list that forgets consumed handles in amortised O(1).
 - `concurrency/surface.rs` — `DeferredSurface`, a worker's surface buffered until it settles, then handed once to the deferred sink.

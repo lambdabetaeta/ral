@@ -16,11 +16,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Worker title and output mode.
-pub(crate) enum Birth {
+#[derive(Clone, Copy)]
+pub(crate) enum Birth<'a> {
     /// `spawn [TITLE] BODY`.
-    Spawn { title: Option<String> },
+    Spawn { title: Option<&'a str> },
     /// `watch LABEL BODY`: as `Spawn`, its lines streamed live.
-    Watch { label: String },
+    Watch { label: &'a str },
 }
 
 /// Spawn a child concurrent block on a new OS thread and return its handle.
@@ -30,7 +31,7 @@ pub(crate) enum Birth {
 pub(crate) fn spawn_child<F>(
     mooring: &Mooring,
     shell: &mut Shell,
-    birth: Birth,
+    birth: Birth<'_>,
     work: F,
 ) -> Settled<HandleInner>
 where
@@ -59,10 +60,10 @@ where
     let worker_mooring = Mooring::for_thread(mooring, node.clone(), surface);
     let (title, watched) = match birth {
         Birth::Spawn { title } => (
-            title.unwrap_or_else(|| format!("block at {}", shell.call_site())),
+            title.map_or_else(|| format!("block at {}", shell.call_site()), str::to_owned),
             None,
         ),
-        Birth::Watch { label } => (label.clone(), Some(label)),
+        Birth::Watch { label } => (label.to_owned(), Some(label)),
     };
     let unheard = watched.is_some() && mooring.deferred.is_none();
     let (sinks, buffers) = match watched {
@@ -83,7 +84,7 @@ where
             };
             let err = format!("{label}:err");
             let sinks = Streams {
-                stdout: watch(label),
+                stdout: watch(label.to_owned()),
                 stderr: watch(err),
             };
             (sinks, Streams::default())
@@ -91,7 +92,7 @@ where
     };
 
     let id = WorkerId::mint();
-    let (handle, permit) = HandleInner::new(id, title.as_str(), node, buffers);
+    let (handle, permit) = HandleInner::new(id, title, node, buffers);
     // Enrol and register before starting the thread so `done` has a row.
     // Report session worker births after successful starts.
     if let Some(group) = &group {
@@ -107,7 +108,7 @@ where
             handle: handle.clone(),
         },
     );
-    let receipt = flushed.map(|surface| (handle.started, title.clone(), surface));
+    let receipt = flushed.map(|surface| (handle.started(), handle.title().to_owned(), surface));
     shell
         .spawn_worker(worker_mooring, sinks, move |mooring, child| {
             let end = child.base(&mooring.home, |child| {
@@ -138,6 +139,7 @@ where
         })
         .inspect_err(|_| handle.claim_and_stop())?;
     if unheard {
+        let title = handle.title();
         let _ = shell.write_stderr(
             format!(
                 "note: watch '{title}': this host installs no deferred sink, \
@@ -147,7 +149,13 @@ where
         );
     }
     if group.is_none() {
-        shell.observe(mooring, Observed::Worker(Worker { id, title }));
+        shell.observe(
+            mooring,
+            Observed::Worker(Worker {
+                id,
+                title: handle.title().to_owned(),
+            }),
+        );
     }
     Ok(handle)
 }

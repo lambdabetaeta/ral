@@ -1,6 +1,6 @@
 ---
-verified_at_commit: b1339c083
-verified_at_date: 2026-12-19
+verified_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+verified_at_date: 2026-12-20
 anchors: [Machine, Stack, Stack::step, Stack::resume, Stack::next_arg, Stack::enter, Frame, Frame::abandon, Value::close, Env::restrict, run_phrases, NESTED_MACHINE_LIMIT]
 ---
 
@@ -284,8 +284,8 @@ closes inputs, reserves, installs state, pushes the undo, then forces the body.
   Its new worker parent uses the current scope at entry
   ([[invariants/a-worker-ends-with-its-children|worker ownership]]).
 - `Exec`, `Pipeline`, `Spawn`, `Tilde`, `Use` and builtin bodies are host
-  operations. A `PipeNode` runs in one shell arm; ral stages enter fresh
-  machines on threads and external stages are processes
+  operations. The `Pipeline` arm calls `pipeline::run`; ral stages enter
+  fresh machines on threads and direct external stages are processes
   ([[internals/pipeline-execution|pipeline execution]]).
 
 ## Two reductions

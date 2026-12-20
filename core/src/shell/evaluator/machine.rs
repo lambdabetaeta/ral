@@ -851,9 +851,13 @@ impl<'m> Stack<'m> {
             }
 
             CompKind::Spawn { title, body } => {
-                let title = title
+                let title_value = title
                     .as_ref()
-                    .map(|t| legible_title(&Value::close(&t.item, &env, shell.sig())?, "spawn"))
+                    .map(|t| Value::close(&t.item, &env, shell.sig()))
+                    .transpose()?;
+                let title = title_value
+                    .as_ref()
+                    .map(|value| legible_title(value, "spawn"))
                     .transpose()?;
                 let body = Value::close(body, &env, shell.sig())?;
                 ControlFlow::Break(spawn(title, body, mooring, shell)?)
@@ -1198,12 +1202,7 @@ impl Machine<'_> {
 /// replays to the awaiter's own streams.  The worker's own `Shell` is the only
 /// one the body touches, so "blocks discard their state" falls out of the
 /// thread's lifecycle with no boundary ceremony.
-fn spawn(
-    title: Option<String>,
-    body: Value,
-    mooring: &Mooring,
-    shell: &mut Shell,
-) -> Settled<Value> {
+fn spawn(title: Option<&str>, body: Value, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     if title.is_none() && mooring.worker_title == TitlePolicy::Required {
         return Err(Error::invalid("spawn", InvalidCause::TitleRequired).into());
     }

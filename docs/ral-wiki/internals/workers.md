@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
-verified_at_date: 2026-12-19
+verified_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+verified_at_date: 2026-12-20
 anchors: [spawn_child, WorkerParent, WorkerGroupGuard, exit_worker_group, HandleInner, CompletionPermit, Sample, first_ready, convert_own_stop, DeferredSurface, WorkerRegistryHandle, outlive]
 ---
 
@@ -31,7 +31,7 @@ A shell's `WorkerParent` fixes the scope and optional group of new workers.
 
 ## The handle
 
-A handle is one mutex over its state, shared by every clone; its terminal state is published by its sole `CompletionPermit`.
+Clones of a live handle share one allocation for its state and buffers, and compare by that allocation's identity. A mutex protects the state; only the handle's `CompletionPermit` publishes the ending.
 
 | state | meaning | leaves by |
 |---|---|---|

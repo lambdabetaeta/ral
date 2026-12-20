@@ -1,6 +1,6 @@
 ---
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
+verified_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+verified_at_date: 2026-12-20
 anchors: [Unifier, Generator, Rank, SchemeId, Graph, Site, SiteMap, bind_rhs, suspended, comp_in, generalizing, mark_weak, MAX_UNIFY_DEPTH]
 ---
 
@@ -62,7 +62,7 @@ A host file's tail is checked against its table during the pass ([[design/record
 
 ## Finish and seal
 
-- `finish` consumes the `Generator` into a `SolvedUnit` or the errors, checking deferred argv gates against final heads and sorting errors by span. Only a unit with no errors is snapshotted.
+- `Generator::finish` checks deferred argv gates against final heads and checks module exports. It returns errors in span order or seals the checked `Toplevel`.
 - Each `Define`'s schemes are snapshotted into `Graph`s, first-use readmissions into the toplevel's admit sites, and a unit with boundary calls is rebuilt through `SiteMap`, which replaces each placeholder with its sealed `Site` under one fresh unit id.
 - Re-checking a checked tree accepts it and inserts no further capture.
 

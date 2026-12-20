@@ -9,7 +9,7 @@ The identity carrier is the wire carrier without the codec. A host facility that
 - One engine answers a run and a probe. The identity carrier calls it on the dispatching thread; the wire carrier runs it behind a frame loop over a socketpair, a re-exec'd process or a vsock into a guest.
 - The carriers differ only in the rails a dispatch is given: where its events go and who answers its enquiries. `Control`, reentrancy and every probe class are defined once.
 - Both carriers start a session with an `Attach` that names the engine definition and either fresh-session parameters or a marshalled parent. The fresh parameters carry the cwd, environment overlay, ceiling, recorded narrowings, host configuration and console ownership. The host's boot function can return a ceiling layer; the engine meets the recorded narrowings above the ceiling ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
-- A fresh session that owns the console lends inherited stdin, the hook table and the startup terminal lease. A hook's aside keeps its session's stdin. A refused attach reaches the host as `Disconnect::Refused`.
+- A fresh session that owns the console lends inherited stdin, the hook table and the startup terminal lease. A hook's aside keeps its session's stdin. A refused attach reaches the host with the engine's diagnostic.
 - A run's host side is one object, `Host`, handed to each dispatch, so its surface and its enquiry handler cannot be bound to two hosts. The mute host `()` renders nothing and refuses every enquiry.
 
 ## Channels
@@ -36,7 +36,7 @@ The identity carrier is the wire carrier without the codec. A host facility that
 - Resolved state stays on its host. An authored ceiling crosses as a grant value and is decoded where it lands; the narrowings above it cross back as opaque `RecordedGrants`, which the host keeps unread and returns when starting a fresh session ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). A grant goes back out for display as its value ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
 - A diagnostic crosses rendered, never as a live error ([[invariants/a-diagnostic-crosses-the-wire-rendered|a-diagnostic-crosses-the-wire-rendered]]).
 - A change to a payload's shape bumps the protocol version, because the guest's engine ships in media built before the host ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
-- Frames are length-prefixed JSON with no depth cap; only the frame-length fuse bounds a frame. A frame that decodes but is out of protocol is a breach: the front-end disconnects with `Faulted`, and the wire engine ends the session `Corrupt`.
+- Frames are length-prefixed JSON with no depth cap; only the frame-length fuse bounds a frame. A frame that decodes but is out of protocol is a breach: the front-end reports a connection loss due to a protocol fault, and the wire engine ends the session `Corrupt`.
 
 ## Control
 
@@ -57,14 +57,14 @@ The identity carrier is the wire carrier without the codec. A host facility that
 ## Probes
 
 - A probe's payload and its answer are one typed enum, so the two ends cannot disagree about what a probe means and a payload a probe does not take is unrepresentable.
-- An answer is data, never a handle. An answer outside its class's shape is the engine breaking the protocol: the typed reading disconnects the transport with `Faulted`.
+- An answer is data, never a handle. An answer outside its class's shape is a protocol fault and disconnects the transport.
 - A failed probe distinguishes a probe the engine would not read (a program error on the caller's side) from a probe no answer will ever come for (the far side's death), and never merges them.
 
 ## Liveness and disconnection
 
 - Any frame that arrives is proof of life. Heartbeats exist only to manufacture traffic where the failure mode is silence rather than EOF, as across a vsock. The first `Ping` an engine receives arms its read deadline; a front-end that never pings leaves its patience infinite.
 - A peer is declared dead only by EOF or by unanswered probes this process sent ([[invariants/silence-is-counted-in-probes|silence-is-counted-in-probes]]). The one declared exception is a write blocked past the deadline, which reads as the peer's death.
-- Every terminal cause is one `Disconnect`: the attach refused, the stream closed or a frame failed to cross, silence past the deadline, or the engine answered outside the protocol. It is terminal for that transport: first cause wins, and no frame ever retries into a disconnected transport.
+- Every terminal cause is one `Disconnect`: either the engine refused the attach or the connection was lost by closure, silence or a protocol fault. The first cause wins, and no frame retries into a disconnected transport.
 - A frame the fuse refuses is the writer's fault. It is answered where its writer stands (a `Report` or reading by the engine's refusal, a `Dispatch` by a host-fault `Report`, a `Probe` by a rejection, an `Answer` by `Err`, an `Attach` by a refused attach); a frame with nowhere to refuse into is diagnosed and dropped.
 - The reader disconnects before it closes the event stream, so a closed stream proves a cause exists to read back. A disconnected transport refuses a dispatch and a probe itself.
 - Transport disconnection binds no host cancellation scope: EOF stops the wire engine's own runs and unblocks in-flight calls on that transport, while the host's life scope stands apart so a location can retire the dead session and boot a replacement.

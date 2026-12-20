@@ -43,14 +43,14 @@ pub(crate) fn pins_live_work(v: &Value) -> bool {
 /// Live in its spawning shell, withheld in a marshalled parent.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Handle {
-    Live(Box<HandleInner>),
+    Live(HandleInner),
     Withheld(Str),
 }
 
 impl Handle {
     pub fn title(&self) -> &str {
         match self {
-            Self::Live(handle) => &handle.title,
+            Self::Live(handle) => handle.title(),
             Self::Withheld(title) => title,
         }
     }
@@ -128,26 +128,23 @@ pub(crate) struct Snapshot<R, L = ()> {
 
 /// Shared handle to a spawned computation.
 #[derive(Debug, Clone)]
-pub struct HandleInner {
+pub struct HandleInner(Arc<HandleData>);
+
+#[derive(Debug)]
+struct HandleData {
     /// Lock order: registry or worker group -> handle state -> stdout/stderr buffers.
-    state: Arc<Mutex<HandleState>>,
-    /// Drained when the worker publishes its terminal state.  Empty for a
-    /// watched handle, whose lines surface live through `Sink::Watch`.
+    state: Mutex<HandleState>,
+    /// Drained on publication; empty for watched workers.
     buffers: Streams<ByteBuffer>,
-    pub id: WorkerId,
-    /// Display title.
-    pub title: String,
-    pub started: Stamp,
-    /// The worker's own node: a child of its worker parent's scope, the session
-    /// root for a session birth, the gather's entry scope (a worker's own
-    /// node, for its body) for a gather's child.  `cancel $h`, a halting parent
-    /// and `race`'s losers fire it, and the worker stops at its next poll.
-    pub home: ScopeNode,
+    id: WorkerId,
+    title: String,
+    started: Stamp,
+    home: ScopeNode,
 }
 
 impl PartialEq for HandleInner {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.state, &other.state)
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -156,20 +153,37 @@ impl HandleInner {
     /// sole [`CompletionPermit`] that publishes its terminal state.
     pub(crate) fn new(
         id: WorkerId,
-        title: impl Into<String>,
+        title: String,
         home: ScopeNode,
         buffers: Streams<ByteBuffer>,
     ) -> (Self, CompletionPermit) {
-        let handle = Self {
-            state: Arc::new(Mutex::new(HandleState::Running)),
+        let handle = Self(Arc::new(HandleData {
+            state: Mutex::new(HandleState::Running),
             buffers,
             id,
-            title: title.into(),
+            title,
             started: Stamp::now(),
             home,
-        };
+        }));
         let permit = CompletionPermit(Some(handle.clone()));
         (handle, permit)
+    }
+
+    pub fn id(&self) -> WorkerId {
+        self.0.id
+    }
+
+    pub fn title(&self) -> &str {
+        &self.0.title
+    }
+
+    pub fn started(&self) -> Stamp {
+        self.0.started
+    }
+
+    /// The worker's own cancellation node, below its parent's scope.
+    pub fn home(&self) -> &ScopeNode {
+        &self.0.home
     }
 
     /// Sample lifecycle, elapsed duration and optional end stamp under one
@@ -182,12 +196,12 @@ impl HandleInner {
         running: impl FnOnce() -> L,
         ready: impl FnOnce(&CompletedHandle) -> R,
     ) -> Snapshot<R, L> {
-        let state = self.state.lock_ignore_poison();
+        let state = self.0.state.lock_ignore_poison();
         let ended = state.ended();
         let elapsed = ended
             .unwrap_or_else(Stamp::now)
             .mono
-            .saturating_duration_since(self.started.mono);
+            .saturating_duration_since(self.started().mono);
         let sample = match &*state {
             HandleState::Running => Sample::Running(running()),
             HandleState::Stopping => Sample::Stopping,
@@ -219,14 +233,14 @@ impl HandleInner {
     /// `Ready` once, and copies no bytes for `Stopping` or `Consumed`.
     pub(crate) fn snapshot_io(&self) -> Snapshot<CompletedHandle, Io> {
         self.project(
-            || self.buffers.as_ref().map(|buf| buf.peek().into()),
+            || self.0.buffers.as_ref().map(|buf| buf.peek().into()),
             CompletedHandle::clone,
         )
     }
 
     /// Claim a ready result, moving it out into `Consumed` without cloning.
     pub(crate) fn claim_ready(&self) -> Sample<CompletedHandle> {
-        let mut state = self.state.lock_ignore_poison();
+        let mut state = self.0.state.lock_ignore_poison();
         match &mut *state {
             HandleState::Running => Sample::Running(()),
             HandleState::Stopping => Sample::Stopping,
@@ -241,10 +255,10 @@ impl HandleInner {
     /// completion out to `Consumed` and drops it outside the lock; otherwise
     /// nothing.
     pub(crate) fn claim_and_stop(&self) {
-        let mut state = self.state.lock_ignore_poison();
+        let mut state = self.0.state.lock_ignore_poison();
         let discarded = match &mut *state {
             HandleState::Running => {
-                self.home.cancel(CancelCause::Cancelled);
+                self.home().cancel(CancelCause::Cancelled);
                 *state = HandleState::Stopping;
                 return;
             }
@@ -256,17 +270,17 @@ impl HandleInner {
     }
 
     fn publish(&self, end: End) -> Stamp {
-        self.install_terminal(self.state.lock_ignore_poison(), end)
+        self.install_terminal(self.0.state.lock_ignore_poison(), end)
     }
 
     /// An unfinished [`CompletionPermit`] dropped, so the worker never
     /// reported: its end is a panic.
     fn publish_abandoned(&self) {
-        self.install_terminal(self.state.lock_ignore_poison(), End::unreported());
+        self.install_terminal(self.0.state.lock_ignore_poison(), End::unreported());
     }
 
     fn install_terminal(&self, mut state: MutexGuard<'_, HandleState>, end: End) -> Stamp {
-        let written = self.buffers.as_ref().map(|buf| buf.take());
+        let written = self.0.buffers.as_ref().map(|buf| buf.take());
         let ended = Stamp::now();
         let completed = Box::new(CompletedHandle { written, end });
         let (result, discarded) = match &*state {
@@ -314,7 +328,7 @@ impl Drop for CompletionPermit {
 pub(crate) fn idle_handle() -> Value {
     let (handle, _) = HandleInner::new(
         WorkerId::mint(),
-        "<test>",
+        "<test>".into(),
         crate::process::SessionScope::default().child(),
         Streams::default(),
     );
@@ -331,11 +345,22 @@ mod tests {
         let buffers = Streams::<ByteBuffer>::default();
         let (handle, permit) = HandleInner::new(
             WorkerId::mint(),
-            "<handle-test>",
+            "<handle-test>".into(),
             SessionScope::default().child(),
             buffers.clone(),
         );
         (handle, permit, buffers.stdout, buffers.stderr)
+    }
+
+    #[test]
+    fn cloning_a_live_handle_preserves_allocation_identity() {
+        let (handle, _permit, _, _) = make_handle();
+        let value = Value::handle(handle);
+        let cloned = value.clone();
+        let original = value.expect_handle("test").unwrap();
+        let duplicate = cloned.expect_handle("test").unwrap();
+        assert!(Arc::ptr_eq(&original.0, &duplicate.0));
+        assert_eq!(original, duplicate);
     }
 
     #[test]
@@ -437,7 +462,7 @@ mod tests {
 
         handle.claim_and_stop();
         assert_eq!(handle.sample(), Sample::Stopping);
-        assert!(handle.home.is_cancelled());
+        assert!(handle.home().is_cancelled());
         assert!(handle.sample().is_live());
         assert!(!handle.sample().has_ended());
         assert!(handle.sample().is_claimed());
@@ -528,7 +553,7 @@ mod tests {
                 Sample::Running(()) => std::thread::yield_now(),
                 Sample::Stopping => {
                     assert!(
-                        handle.home.is_cancelled(),
+                        handle.home().is_cancelled(),
                         "cancel must be signalled before state becomes Stopping"
                     );
                     break;
@@ -573,10 +598,14 @@ mod tests {
         let root = SessionScope::default();
         let parent = root.child();
         let child_node = parent.child();
-        let (handle, permit) =
-            HandleInner::new(WorkerId::mint(), "<child>", child_node, Streams::default());
+        let (handle, permit) = HandleInner::new(
+            WorkerId::mint(),
+            "<child>".into(),
+            child_node,
+            Streams::default(),
+        );
         parent.cancel(CancelCause::Cancelled);
-        assert!(handle.home.is_cancelled());
+        assert!(handle.home().is_cancelled());
         // Not directly claimed: still Running, not Stopping.
         assert_eq!(handle.sample(), Sample::Running(()));
         permit.finish(End::Ok(Value::UNIT));

@@ -222,7 +222,7 @@ fn resource_rows_survey_the_agents_accumulators() {
     for entry in workers(&session) {
         entry
             .handle
-            .home
+            .home()
             .cancel(ral_core::process::CancelCause::Cancelled);
     }
 }

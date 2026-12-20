@@ -9,6 +9,7 @@ use crate::error::Error;
 use crate::fact::{Reason, StateFailure};
 use crate::io::{Retained, Streams};
 use crate::shell::runtime::{Owner, Settled, Shell, Value};
+use std::borrow::Borrow;
 use std::time::Duration;
 
 /// Replay stdout, stderr, then truncation notices to the awaiter's sinks.
@@ -17,7 +18,7 @@ fn replay(handle: &HandleInner, written: &Streams<Retained>, shell: &mut Shell) 
     shell.write_stderr(&written.stderr.bytes)?;
     for (stream, retained) in written.as_ref().named() {
         if !retained.is_whole() {
-            shell.write_stderr(cut_note(&handle.title, stream, retained).as_bytes())?;
+            shell.write_stderr(cut_note(handle.title(), stream, retained).as_bytes())?;
         }
     }
     Ok(())
@@ -50,7 +51,7 @@ fn exact(handle: &HandleInner, settle: CompletedHandle, shell: &mut Shell) -> Se
 /// Poll for foreground cancellation before each scan. Return the first ready
 /// sample in list order, or `None` when no candidate is running.
 pub(crate) fn first_ready<R>(
-    handles: &[HandleInner],
+    handles: &[impl Borrow<HandleInner>],
     sample: impl Fn(&HandleInner) -> Sample<R>,
     shell: &Shell,
 ) -> Settled<Option<(usize, R)>> {
@@ -58,7 +59,7 @@ pub(crate) fn first_ready<R>(
         shell.poll()?;
         let mut running = false;
         for (i, handle) in handles.iter().enumerate() {
-            match sample(handle) {
+            match sample(handle.borrow()) {
                 Sample::Ready(value) => return Ok(Some((i, value))),
                 Sample::Running(()) => running = true,
                 Sample::Stopping | Sample::Consumed => {}
@@ -73,7 +74,7 @@ pub(crate) fn first_ready<R>(
 
 /// [`first_ready`], claiming the first ready result.
 fn claim_first(
-    handles: &[HandleInner],
+    handles: &[impl Borrow<HandleInner>],
     shell: &Shell,
 ) -> Settled<Option<(usize, CompletedHandle)>> {
     first_ready(handles, HandleInner::claim_ready, shell)
@@ -111,19 +112,23 @@ pub(crate) fn await_handle(handle: &HandleInner, verb: &str, shell: &mut Shell) 
 /// Claim the first ready handle, stop the remaining unclaimed workers and wait
 /// up to `grace` for teardown. Replay and conclude the winner as `await` does.
 /// If all handles have been claimed, fail.
-pub(crate) fn race(handles: &[HandleInner], grace: Duration, shell: &mut Shell) -> Settled<Value> {
+pub(crate) fn race(
+    handles: &[impl Borrow<HandleInner>],
+    grace: Duration,
+    shell: &mut Shell,
+) -> Settled<Value> {
     let first = claim_first(handles, shell);
     // Stop and drain even if the wait was cancelled.
     stop_and_drain(handles, grace);
     let (index, settle) = first?.ok_or_else(|| already_claimed("race"))?;
-    exact(&handles[index], settle, shell)
+    exact(handles[index].borrow(), settle, shell)
 }
 
 /// The index of the first of `handles` to become ready: cancel-aware, writing
 /// and claiming nothing, so the caller may await the one it names.  A handle
 /// another caller claimed is skipped; with every handle claimed, it fails as
 /// an `await` does.
-pub(crate) fn first_settled(handles: &[HandleInner], shell: &Shell) -> Settled<usize> {
+pub(crate) fn first_settled(handles: &[impl Borrow<HandleInner>], shell: &Shell) -> Settled<usize> {
     let (index, ()) = first_ready(handles, HandleInner::sample, shell)?
         .ok_or_else(|| already_claimed("first-settled"))?;
     Ok(index)

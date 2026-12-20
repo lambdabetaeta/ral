@@ -732,7 +732,7 @@ mod chokepoint_tests {
         let mut shell = armed_shell(2);
         let (handle, permit) = HandleInner::new(
             WorkerId(99),
-            "stopping-pin",
+            "stopping-pin".into(),
             SessionScope::default().child(),
             Streams::default(),
         );

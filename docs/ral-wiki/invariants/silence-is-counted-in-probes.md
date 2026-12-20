@@ -12,7 +12,7 @@ A configured deadline is turned into a count of probes, and the front-end's hear
 
 ## Where
 
-- `spawn_heartbeat` (`core/src/carrier/wire/front.rs`) disconnects `Disconnect::Silent` on `unanswered >= Liveness::probes()` (`core/src/protocol/channel.rs`); the engine's silent-tick count is in `core/src/carrier/wire/serve.rs`.
+- `spawn_heartbeat` (`core/src/carrier/wire/front.rs`) records `Disconnect::Lost(ConnectionFailure::Silent(duration))` on `unanswered >= Liveness::probes()` (`core/src/protocol/channel.rs`); the engine's silent-tick count is in `core/src/carrier/wire/serve.rs`.
 - Pinned by `a_peer_is_condemned_by_unanswered_probes_not_by_elapsed_time` (`core/src/carrier/wire/front/tests.rs`).
 
 ## See also

@@ -1,7 +1,7 @@
 ---
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
-anchors: [Event, Effect, step, CollectState, CollectState::fold, CollectState::vacate, CollectState::settle_lone, CollectState::cancel_all, CollectState::kill_live, StageObservation, Settlement::observe, drained]
+verified_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+verified_at_date: 2026-12-20
+anchors: [Event, Effect, step, CollectState, CollectState::fold, CollectState::vacate, CollectState::settle_lone, CollectState::cancel_all, CollectState::kill_live, StageObservation, ExternalEnd::observe, drained]
 ---
 
 # The pipeline collector
@@ -43,7 +43,7 @@ A stop is not an event: both wait paths — the reaper's scan for a watched chil
 The collector consumes a stop or death only when its own act caused it ([[invariants/a-collector-forgives-only-what-it-caused|a-collector-forgives-only-what-it-caused]]):
 
 - A thread stage's stop that names the stage's own node is forgiven by `StageObservation::forgiven`, whatever its cause; the audit is kept. A stop naming another node, or a cleanup that halted on anything else, is forwarded.
-- An external's death is forgiven by `Settlement::observe` when it is a death by the cause the collector sent that stage (`sent`). A cause in force that the collector did not send is not, and `drained` counts a reader-gone cause on the scope for nothing, since it names a collector above.
+- An external's death is forgiven by `ExternalEnd::observe` when it is a death by the cause the collector sent that stage (`sent`). A cause in force that the collector did not send is not, and `drained` counts a reader-gone cause on the scope for nothing, since it names a collector above.
 - A cleanup failure of a command's domain displaces success or the program's own error, which it keeps as context; beside an exit or a stop it goes to the session's notices ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
 
 ## A lone command

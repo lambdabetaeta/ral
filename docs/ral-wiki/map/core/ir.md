@@ -1,6 +1,6 @@
 ---
-generated_at_commit: b1339c083
-generated_at_date: 2026-12-19
+generated_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+generated_at_date: 2026-12-20
 covers_paths: [core/src/ir.rs, core/src/ir/tests.rs]
 ---
 
@@ -13,7 +13,7 @@ covers_paths: [core/src/ir.rs, core/src/ir/tests.rs]
 - `Val` — pure syntactic data with no runtime-only variants: `Unit`, `String`, `Int`, `Float`, `Bool`, `Variable`, `Thunk`, `List` (`Box<[Spanned<Val<D>>]>`), `Record`, `Map` and `Variant`. `Key::{Label, Position, Data}`, `ValListElem` and `MapEntryV` carry the written form of an index, spread or entry.
 - `Comp` is `Spanned<CompKind>`. `CompKind` has the control forms (`Return`, `Force`, `Lam`, `App`, `Bind`, `Seq`, `Rec`, `If`, `Case`, `Try`, `Guard`, `Capture` — with `Arc<Comp<D>>` arms on `If` and `CaseArm`), `Prim`, and the shell layer (`Exec`, `Pipeline`, `Redirect`, `Within`, `Grant`, `Spawn`, `Gather`, `Audit`, `Tilde`, `Use`).
 - `Prim` — operations on values only: `Binary`, `Negate`, `Not`, `Render`, `Concat`, `Decode`, `Index`, `Update`, `List`, `Map`; `Prim::operands` is the common traversal.
-- `Exec { head, argv, redirects, site }` with `CommandWord`/`CommandName` (the structured head) and `Argv` (list slots admitting spreads); `site` is the sealed boundary type, `None` off a boundary.
+- `Exec { head, argv, redirects, site }` with `CommandWord`/`CommandName` (the structured head) and `Box<[ValListElem<D>]>` (argument slots admitting spreads). `argv_positional` and `argv_arity` recognise spread-free arguments; `site` is the sealed boundary type, `None` off a boundary.
 - `Node<S>`, `Occ`, `Mentions` — a node shares its shape with the names it mentions, computed on first use; `ThunkNode`, `FieldsNode` and `GroupNode` are the aliases. Serde carries the shape alone, so a decoded node recomputes its occ.
 - `synthetic` and `is_synthetic` mint and recognise compiler-written names (`%…`).
 - `SiteMap` — rebuilds a tree with each `Exec` site replaced by its image; used when the checker seals a unit ([[map/core/typecheck|typecheck]]).

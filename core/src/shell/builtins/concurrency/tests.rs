@@ -64,10 +64,8 @@ fn expect_claimed(b: Break, verb: &str) {
 }
 
 /// A titled spawn's birth.
-fn spawned(title: &str) -> Birth {
-    Birth::Spawn {
-        title: Some(title.into()),
-    }
+fn spawned(title: &str) -> Birth<'_> {
+    Birth::Spawn { title: Some(title) }
 }
 
 /// A handle whose worker dropped its completion permit unfinished, modelling a
@@ -78,7 +76,7 @@ fn handle_with_panicked_worker(stdout: &[u8], stderr: &[u8]) -> HandleInner {
     buffers.stderr.append(stderr);
     let (handle, _) = HandleInner::new(
         WorkerId::mint(),
-        "<test>",
+        "<test>".into(),
         SessionScope::default().child(),
         buffers,
     );
@@ -345,7 +343,7 @@ fn await_unwinds_on_foreground_cancel_sparing_the_worker() {
     let worker_scope = shell.session.root.child();
     let (handle, _permit) = HandleInner::new(
         WorkerId::mint(),
-        "<test>",
+        "<test>".into(),
         worker_scope.clone(),
         Streams::default(),
     );
@@ -370,7 +368,7 @@ fn first_ready_reraises_mid_wait_cancel_without_claiming_the_worker() {
     // Retain the unfinished permit so the handle stays running.
     let (handle, _permit) = HandleInner::new(
         WorkerId::mint(),
-        "<test>",
+        "<test>".into(),
         worker_scope.clone(),
         Streams::default(),
     );
@@ -488,11 +486,11 @@ fn cancel_through_the_handle_ends_a_titled_worker() {
         .expect("cancel must succeed on a running worker");
 
     assert!(
-        handle.home.is_cancelled(),
+        handle.home().is_cancelled(),
         "cancel fires the worker's scope"
     );
     assert_eq!(
-        handle.home.cause(),
+        handle.home().cause(),
         Some(crate::process::CancelCause::Cancelled)
     );
     wait_ended(&handle);
@@ -833,7 +831,7 @@ fn cancel_after_await_is_nothing() {
         .expect("cancel of a claimed handle succeeds");
     assert_eq!(cancelled, Value::UNIT);
     assert!(
-        !handle.home.is_cancelled(),
+        !handle.home().is_cancelled(),
         "a claimed handle's worker is not stopped"
     );
 }
@@ -865,7 +863,7 @@ fn await_replays_a_cut_stream_then_notes_the_cut() {
     buffers.stderr.append(b"err\n");
     let (handle, permit) = HandleInner::new(
         WorkerId::mint(),
-        "<chatty>",
+        "<chatty>".into(),
         SessionScope::default().child(),
         buffers,
     );
@@ -1397,7 +1395,7 @@ fn worker_flushes_done_to_deferred_sink() {
         assert_eq!(got.len(), 1, "one batch per completed worker");
         let batch = got.pop().unwrap();
         let done = crate::shell::runtime::DoneEvent::from_surface(batch.last().unwrap()).unwrap();
-        assert_eq!(done.id, shell.session.workers.snapshot()[0].handle.id);
+        assert_eq!(done.id, shell.session.workers.snapshot()[0].handle.id());
         batch
     }
 
@@ -1427,9 +1425,7 @@ fn watched_lines_surface_one_by_one() {
     let batches = Arc::new(Mutex::new(Vec::new()));
     let mut m = Mooring::adrift();
     m.deferred = Some(Arc::new(RecDeferred(batches.clone())));
-    let birth = Birth::Watch {
-        label: "job".into(),
-    };
+    let birth = Birth::Watch { label: "job" };
     let handle = spawn_child(&m, &mut shell, birth, |_, child| {
         child.write_stdout(b"one\ntwo")?;
         child.write_stderr(b"bad\r\n")?;
@@ -1703,8 +1699,8 @@ fn retention_stamps_then_expires_an_unclaimed_settled_entry() {
     assert_eq!(shell.session.workers.count(), 0, "7 − 5 ≥ 2: expired");
     let notices = shell.take_worker_reap_notices();
     assert_eq!(notices.len(), 1, "one notice per retention expiry");
-    assert_eq!(notices[0].id, stamped[0].handle.id);
-    assert_eq!(notices[0].title, stamped[0].handle.title);
+    assert_eq!(notices[0].id, stamped[0].handle.id());
+    assert_eq!(notices[0].title, stamped[0].handle.title());
     assert_eq!(notices[0].cause, ReapCause::Retention);
 }
 
@@ -1727,11 +1723,11 @@ fn dropping_a_shell_cancels_its_workers() {
         .snapshot()
         .pop()
         .expect("the spawn registered its worker");
-    assert!(!entry.handle.home.is_cancelled());
+    assert!(!entry.handle.home().is_cancelled());
 
     drop(shell);
     assert!(
-        entry.handle.home.is_cancelled(),
+        entry.handle.home().is_cancelled(),
         "the dropped shell must cancel its registered workers"
     );
 
@@ -1998,7 +1994,7 @@ fn a_worker_stopped_unclaimed_is_its_awaiters_error() {
     let mut shell = crate::test_helper::core_shell();
     let m = Mooring::adrift();
     let handle = spawn_child(&m, &mut shell, spawned("<test>"), check_loop).unwrap();
-    handle.home.cancel(CancelCause::Cancelled);
+    handle.home().cancel(CancelCause::Cancelled);
     let err = await_handle(&handle, "await", &mut shell).expect_err("stopped from elsewhere");
     expect_worker_stop(&stopped_error(err), CancelCause::Cancelled);
 }
@@ -2304,11 +2300,11 @@ fn cancelling_a_worker_cancels_its_children() {
         .workers
         .snapshot()
         .into_iter()
-        .find(|e| e.handle.id == inner.id)
+        .find(|e| e.handle.id() == inner.id())
         .expect("registered");
-    assert_eq!(entry.owner, Owner::Worker(outer.id));
+    assert_eq!(entry.owner, Owner::Worker(outer.id()));
     builtin_cancel(&[Value::handle(outer.clone())]).unwrap();
-    assert!(within(2, || inner.home.cause()
+    assert!(within(2, || inner.home().cause()
         == Some(CancelCause::Cancelled)
         && outer.sample().has_ended()
         && inner.sample().has_ended()
@@ -2421,7 +2417,7 @@ fn a_top_level_birth_hangs_at_the_root() {
         .session
         .root
         .cancel(crate::process::RootCause::Terminated);
-    assert!(handle.home.is_cancelled(), "the root reaches it");
+    assert!(handle.home().is_cancelled(), "the root reaches it");
 }
 
 #[test]
@@ -2737,7 +2733,7 @@ fn a_gather_cancels_its_children_on_an_interrupt() {
     striker.join().unwrap();
     assert!(matches!(err, Break::Escape(Escape::Stopped(_))));
     assert!(
-        child.home.is_cancelled(),
+        child.home().is_cancelled(),
         "the run's stop reaches the child"
     );
     assert!(within(6, || child.sample().has_ended()));
@@ -2823,7 +2819,7 @@ fn a_worker_group_prunes_only_a_claimed_and_ended_child() {
     let group = owner.group();
     let (running, _settler) = HandleInner::new(
         WorkerId::mint(),
-        "<running>",
+        "<running>".into(),
         SessionScope::default().child(),
         Streams::default(),
     );
@@ -2909,7 +2905,7 @@ fn gather_exit_join_panic_cancels_remaining_siblings_top_level_and_nested() {
             Sample::Stopping,
             "dropping the group guard must claim and stop the remaining sibling on unwind"
         );
-        assert!(sibling.home.is_cancelled());
+        assert!(sibling.home().is_cancelled());
 
         gate.release();
         wait_ended(&sibling);
@@ -2951,7 +2947,7 @@ fn gather_exit_join_panic_cancels_remaining_siblings_top_level_and_nested() {
             Sample::Stopping,
             "the nested gather must stop the gated sibling on unwind"
         );
-        assert!(sibling.home.is_cancelled());
+        assert!(sibling.home().is_cancelled());
 
         gate.release();
         wait_ended(&sibling);
@@ -2988,7 +2984,7 @@ fn gather_body_panic_cancels_enrolled_children_via_scope_owner_drop() {
 
     let child = child_slot.expect("child was spawned before body panic");
     assert_eq!(child.sample(), Sample::Stopping);
-    assert!(child.home.is_cancelled());
+    assert!(child.home().is_cancelled());
 
     gate.release();
     wait_ended(&child);
@@ -3071,9 +3067,7 @@ fn watch_flushes_partial_lines_on_body_panic_and_child_join_panic() {
         let batches = Arc::new(Mutex::new(Vec::new()));
         let mut m = Mooring::adrift();
         m.deferred = Some(Arc::new(RecDeferred(batches.clone())));
-        let birth = Birth::Watch {
-            label: "job".into(),
-        };
+        let birth = Birth::Watch { label: "job" };
         let _handle = spawn_child(&m, &mut shell, birth, |_, child| {
             child.write_stdout(b"partial-out").unwrap();
             child.write_stderr(b"partial-err").unwrap();
@@ -3121,9 +3115,7 @@ fn watch_flushes_partial_lines_on_body_panic_and_child_join_panic() {
         let batches = Arc::new(Mutex::new(Vec::new()));
         let mut m = Mooring::adrift();
         m.deferred = Some(Arc::new(RecDeferred(batches.clone())));
-        let birth = Birth::Watch {
-            label: "parent".into(),
-        };
+        let birth = Birth::Watch { label: "parent" };
         let _handle = spawn_child(&m, &mut shell, birth, |mooring, child| {
             child.write_stdout(b"parent-partial").unwrap();
             let c = spawn_child(mooring, child, spawned("<boom-child>"), |_, _| {
@@ -3217,9 +3209,7 @@ fn watch_flush_panic_isolation_and_precedence_and_no_duplicate_flush() {
         });
         let mut m = Mooring::adrift();
         m.deferred = Some(sink.clone());
-        let birth = Birth::Watch {
-            label: "job".into(),
-        };
+        let birth = Birth::Watch { label: "job" };
         let handle = spawn_child(&m, &mut shell, birth, move |_, child| {
             child.write_stdout(b"out-part").unwrap();
             child.write_stderr(b"err-part").unwrap();
@@ -3293,9 +3283,7 @@ fn watch_flush_panic_isolation_and_precedence_and_no_duplicate_flush() {
     });
     let mut m = Mooring::adrift();
     m.deferred = Some(sink.clone());
-    let birth = Birth::Watch {
-        label: "job".into(),
-    };
+    let birth = Birth::Watch { label: "job" };
     let handle = spawn_child(&m, &mut shell, birth, |_, child| {
         child.write_stdout(b"a\nb\nc").unwrap();
         Ok(Value::UNIT)
@@ -3319,7 +3307,7 @@ fn a_closed_worker_group_starts_no_worker() {
         (spawned("<late-spawn>"), "<late-spawn>"),
         (
             Birth::Watch {
-                label: "late-watch".into(),
+                label: "late-watch",
             },
             "late-watch",
         ),
@@ -3364,7 +3352,7 @@ fn a_closed_worker_group_starts_no_worker() {
             shell
                 .workers()
                 .iter()
-                .all(|entry| entry.handle.title != title),
+                .all(|entry| entry.handle.title() != title),
             "a refused birth left a registry row"
         );
 
@@ -3394,7 +3382,7 @@ fn a_worker_finds_its_own_row() {
                 let found = child
                     .workers()
                     .iter()
-                    .any(|entry| entry.handle.title == own);
+                    .any(|entry| entry.handle.title() == own);
                 Ok(Value::bool(found))
             })
             .unwrap()
@@ -3402,7 +3390,12 @@ fn a_worker_finds_its_own_row() {
         .collect();
     for handle in &handles {
         let found = await_handle(handle, "await", &mut shell).unwrap();
-        assert_eq!(found, Value::bool(true), "{} missed its row", handle.title);
+        assert_eq!(
+            found,
+            Value::bool(true),
+            "{} missed its row",
+            handle.title()
+        );
     }
 }
 

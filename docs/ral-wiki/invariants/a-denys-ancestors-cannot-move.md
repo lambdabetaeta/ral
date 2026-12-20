@@ -11,7 +11,7 @@ A deny names a path. A confined `mv` or `rm` of an ancestor carries the denied o
 
 ## Where
 
-- `pinned_dirs` (`core/src/path/render.rs`) is the set: every ancestor within a write prefix of every position a deny holds (its name's and its link target's), under each spelling. `SandboxProjection::rendered` derives it for every Unix launch.
+- `pinned_dirs` (`core/src/path/render.rs`) is the set: every ancestor within a write prefix of every position a deny holds (its name's and its link target's), under each spelling. `FsProjection::rendered` (`core/src/authority/sandbox/projection.rs`) derives it for the Unix sandbox backends.
 - macOS: `build_profile` (`core/src/authority/sandbox/macos.rs`) emits `(deny file-write-unlink (literal "<dir>"))` for each, after every allow; `literal`, never `subpath`, so entries stay mutable.
 - Linux: `Layer::Spine` (`core/src/authority/sandbox/linux/shown.rs`) binds each existing pinned directory, writable, onto its own name; a mountpoint refuses `rename` and `rmdir` with `EBUSY`. An absent pinned name gets no bind; one that resolves through a link refuses the launch.
 - Windows: `carve` (`core/src/authority/sandbox/carve.rs`) grants each directory on the way to an exclusion only `GrantKind::List`, which carries neither `DELETE` nor inheritance.

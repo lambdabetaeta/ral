@@ -1,9 +1,9 @@
 ---
 status: active
 amended_by: [decisions/261016_delimiters-are-handlers-for-poll]
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [Edge, HeldEdge, Sink::Pipe, Shell::write_sink, listen, StageHandle::cut, StageObservation::names, StageObservation::forgiven, Settlement::observe]
+verified_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+verified_at_date: 2026-12-20
+anchors: [Edge, HeldEdge, Sink::Pipe, Shell::write_sink, listen, StageHandle::cut, StageObservation::names, StageObservation::forgiven, ExternalEnd::observe]
 ---
 
 # The cut is at the write
@@ -52,5 +52,5 @@ anchors: [Edge, HeldEdge, Sink::Pipe, Shell::write_sink, listen, StageHandle::cu
 
 - `Edge`: `core/src/io/edge.rs`. `Sink::Pipe`, `write_sliced`: `core/src/io/sink.rs`; `Shell::write_sink`: `core/src/shell/runtime/state/mod.rs`.
 - `HeldEdge`: `core/src/shell/exec/pipeline/route.rs`. The sentinel `listen`: `core/src/shell/exec/pipeline/sentinel.rs`. `StageHandle::listen`, `cut`: `core/src/shell/exec/pipeline/stage.rs`.
-- Forgiveness: `StageObservation::names`, `forgiven`, `Settlement::observe`: `core/src/shell/exec/pipeline/collect.rs`.
+- Forgiveness: `StageObservation::names`, `forgiven`, `ExternalEnd::observe`: `core/src/shell/exec/pipeline/collect.rs`.
 - Invariants: [[invariants/a-dead-reader-is-felt-at-the-write|a-dead-reader-is-felt-at-the-write]], [[invariants/a-collector-forgives-only-what-it-caused|a-collector-forgives-only-what-it-caused]]. Settlement: [[internals/pipeline-collector|pipeline-collector]]. Meaning of a pipeline: [[design/pipelines|pipelines]].

@@ -295,7 +295,7 @@ fn stopping_suppresses_wakeup_while_ready_and_running_deliver() {
     for entry in workers(&session) {
         entry
             .handle
-            .home
+            .home()
             .cancel(ral_core::process::CancelCause::Cancelled);
     }
 }

@@ -27,7 +27,7 @@ pub(super) fn builtin_watch(
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    let label = args[0].as_str("watch")?.to_owned();
+    let label = args[0].as_str("watch")?;
     args[1].expect_block("watch")?;
     let body = args[1].clone();
     Ok(Value::handle(spawn_child(
@@ -58,7 +58,7 @@ pub(super) fn builtin_detach(
         .iter()
         .cloned()
         .collect::<Vec<_>>();
-    crate::shell::exec::detach(&desc, program, &argv, mooring, shell)
+    crate::shell::exec::detach(desc, program, &argv, mooring, shell)
 }
 
 // ── eliminators and observations ────────────────────────────────────────
@@ -164,11 +164,11 @@ pub(super) fn builtin_first_settled(args: &[Value], shell: &Shell) -> Settled<Va
 }
 
 /// The handles in `verb`'s list argument; an empty list is `verb`'s failure.
-fn handles_of(list: &Value, verb: &str) -> Settled<Vec<HandleInner>> {
+fn handles_of<'a>(list: &'a Value, verb: &str) -> Settled<Vec<&'a HandleInner>> {
     let handles = list
         .as_list(verb)?
         .iter()
-        .map(|v| v.expect_handle(verb).cloned())
+        .map(|v| v.expect_handle(verb))
         .collect::<Result<Vec<_>, _>>()?;
     if handles.is_empty() {
         return Err(Error::new(Reason::State(Box::new(StateFailure::EmptyWait(

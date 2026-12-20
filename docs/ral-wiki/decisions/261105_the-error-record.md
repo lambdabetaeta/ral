@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
+verified_at_commit: d8a1599715199b0e9d50eb52d6cbd31d264bfe1c
+verified_at_date: 2026-12-20
 anchors: [Reason, Claim, HostCause, HostFailure, WitnessSite, ErrorFact, ErrorFact::record, ErrorRecord, FailureCode, Place, Provenance, Break::locate, DisplacedSite, Error, WireError]
 ---
 
@@ -40,7 +40,7 @@ raise : ∀ε α. ErrorRecord → F^ε α   raises the record's own Claim
 - **One provenance, from the continuation.** `frame` names the innermost visible operation frame, the redex's own included, and is shown with the site. Visible means the span lies in a session source, so the baked prelude is invisible and `last []` names and sites the user's `last`. `Provenance { name, place }` and `Error`'s boundary witness share `Place` (`Live(Span) | Resolved(Box<CallSite>)`), so crossing a shell boundary resolves non-inherited spans once for both. `Break::locate` claims an unset provenance once, with name and span together. The current frame is one total register saved and restored with the continuation; its displaced value is an opaque `DisplacedSite` that only `restore_site` consumes. A failure no inner frame claims is sited at its run's start. Stops carry the same provenance, and a worker completes an unlocated error before publication, so `done`, `poll` and `try` around `await` receive identical records.
 - **Report facts are not the value.** Stored hints, context and unwind facts (`Unwound { abandoned_tail, discarded }`) belong to one unwinding and are report-only; hosts attach situational advice at their call sites as stored hints (`with_hint`) or carry it in `HostCause::advice`, hints accumulate in attachment order, and none overrides another. A re-raised record drops them. A resolved site renders without a caret.
 - **The record carries no output bytes, arbitrary payload or failure aggregation.** Audit keeps forensic bytes; domain outcomes are values.
-- **The wire carries the fact.** `protocol::Ending` is `Ending<FOValue, ErrorFact, CancelCause>`; `Done` carries the `ErrorRecord`. An enquiry refusal crosses as a `WireError { reason, context, hints }` that `to_error` restores without reclassifying rendered text as `Raised`.
+- **The wire carries the fact.** `protocol::Ending` is `Ending<FOValue, ErrorFact, CancelCause>`; `Done` carries the `ErrorRecord`. An enquiry refusal carries its typed reason, context and hints but no provenance; the receiving operation supplies its own.
 - **`exited n` is an ending and, separately, a process `Failure`.** The reason is `process [...]`, so the two never share a sum.
 
 ## Rejected
@@ -55,7 +55,7 @@ raise : ∀ε α. ErrorRecord → F^ε α   raises the record's own Claim
 - `core/src/fact/error.rs`: `Reason`, `Claim`, `WitnessSite`, `ErrorFact`, `ErrorFact::record`, `ErrorRecord`, `ErrorRecord::claim`; `core/src/fact/error/host.rs`: `HostCause`, `HostFailure`; `core/src/fact/ending.rs`: `FailureCode for Reason`, `Done`.
 - `core/src/error.rs`: `Error`, `Place`, `Provenance`, `Unwound`; `core/src/shell/load.rs`: `LoadError`; `core/src/shell/runtime/flow.rs`: `Break::locate`.
 - `core/src/shell/runtime/audit.rs`: `DisplacedSite`, `enter_site`, `restore_site`.
-- `core/src/shell/builtins/misc.rs`: `builtin_raise`, `claimed_fact`; `core/src/protocol.rs`: `WireError`, `Ending`.
+- `core/src/shell/builtins/misc.rs`: `builtin_raise`, `claimed_fact`; `core/src/protocol.rs`: `WireError` (`From<Error>` and `into_error`), `Ending`.
 - Pinned by `raise_of_a_hand_built_record_is_its_claim`, `a_caught_record_is_raised_as_a_claim_of_its_message`, `raise_refuses_status_zero_with_advice_to_return` (misc.rs).
 
 See [[design/failure|failure]], [[design/endings|endings]], [[map/core/diagnostics|diagnostics]] and `docs/SPEC.md` §8.5–§8.6, §13.
