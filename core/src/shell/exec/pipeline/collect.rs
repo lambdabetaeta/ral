@@ -45,14 +45,20 @@ impl ExternalEnd {
     /// A death matching `sent` consumes the collector's stop. A reader-gone
     /// cut counts as success unless cleanup fails; other stops outrank cleanup.
     fn observe(
-        frame: Option<Box<StageFrame>>,
+        self,
         outcome: WaitOutcome,
-        cause: Option<CancelCause>,
         sent: Option<CancelCause>,
-        cleanup: Cleanup,
-        ending: impl FnOnce(Cleanup) -> Settled<()>,
+        window: Window<'_>,
         shell: &Shell,
     ) -> StageObservation {
+        let Self {
+            domain,
+            drains,
+            name,
+            frame,
+            denials,
+        } = self;
+        let (cause, cleanup) = drained(domain, drains, sent, window);
         let settled = match outcome.cancelled_by(cause) {
             Some(CancelCause::ReaderGone) if sent == Some(CancelCause::ReaderGone) => {
                 amend(Ok(()), cleanup)
@@ -61,7 +67,14 @@ impl ExternalEnd {
                 outranked(cleanup);
                 Ok(())
             }
-            _ => ending(cleanup),
+            _ => Self::ending(
+                &name,
+                outcome,
+                cause,
+                window.scope,
+                denials.as_ref(),
+                cleanup,
+            ),
         }
         .map_err(|broke| claimed(broke, frame.as_deref()));
         let audit = frame
@@ -97,27 +110,7 @@ impl StageEnd {
         match self {
             Self::Thread { obs, stage } if obs.names(&stage) => obs.forgiven(),
             Self::Thread { obs, .. } => obs,
-            Self::External { end, outcome, sent } => {
-                let ExternalEnd {
-                    domain,
-                    drains,
-                    name,
-                    frame,
-                    denials,
-                } = end;
-                let (cause, cleanup) = drained(domain, drains, sent, window);
-                let ending = |cleanup| {
-                    ExternalEnd::ending(
-                        &name,
-                        outcome,
-                        cause,
-                        window.scope,
-                        denials.as_ref(),
-                        cleanup,
-                    )
-                };
-                ExternalEnd::observe(frame, outcome, cause, sent, cleanup, ending, shell)
-            }
+            Self::External { end, outcome, sent } => end.observe(outcome, sent, window, shell),
         }
     }
 

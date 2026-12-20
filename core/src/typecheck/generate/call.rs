@@ -702,7 +702,7 @@ mod tests {
         // This nullary block is refused at the slot, not also for its return value.
         generator.arm(
             &Val::thunk(Arc::new(home(1))),
-            Arm::Named("tool"),
+            Arm::Named(&"tool".into()),
             Some(at(0)),
         );
         let (_, errors) = refused(generator);
@@ -716,11 +716,11 @@ mod tests {
     }
 
     #[test]
-    fn an_argv_builtin_is_typed_as_a_handler_for_its_name() {
+    fn an_argv_builtin_has_the_named_handler_type() {
         let manifest = crate::HostSurface::default().manifest();
+        let expected = Binders::close(|_| Ty::thunk(Arm::Named(&"tool".into()).ty()));
         for entry in manifest.argv_builtins() {
-            let expected = Arm::Named(&entry.name).ty();
-            assert_eq!(*entry.scheme(), Binders::close(|_| Ty::thunk(expected)));
+            assert_eq!(*entry.scheme(), expected);
             let mut generator = generator();
             generator.builtins = manifest.clone();
             let source = bare(&entry.name, Box::default());

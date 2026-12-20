@@ -15,8 +15,10 @@ use crate::fact::Probe;
 use crate::ir::{CaseArm, Comp, CompKind, Exec, Val};
 #[cfg(unix)]
 use crate::path::Walked;
+use crate::process::CancelCause;
 use crate::protocol::Frame;
 use crate::protocol::channel::{WireChannel, WireStream};
+use crate::shell::concurrency::HandleInner;
 use crate::shell::runtime::{Mooring, Settled, Shell};
 use crate::ty::{Scheme, Ty, Var};
 use crate::typecheck::Unifier;
@@ -234,6 +236,16 @@ pub fn answer_probe(shell: &Shell, probe: &Probe) -> FOValue {
 /// included, for a test watching a worker outlive its engine.
 pub fn workers(transport: &IdentityTransport) -> Vec<crate::shell::runtime::WorkerEntry> {
     transport.inspect(Shell::workers)
+}
+
+/// Whether cancellation has reached the worker's scope.
+pub fn worker_is_cancelled(handle: &HandleInner) -> bool {
+    handle.home().is_cancelled()
+}
+
+/// Signal a test worker's scope without claiming its handle.
+pub fn cancel_worker_for_cleanup(handle: &HandleInner) {
+    handle.home().cancel(CancelCause::Cancelled);
 }
 
 /// The site of a boundary call whose result the checker solved as `ty`: what a

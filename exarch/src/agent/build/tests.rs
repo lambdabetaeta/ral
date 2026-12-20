@@ -10,6 +10,7 @@ use crate::test_helper::{FakeFactory, Guest};
 use genai::chat::ChatMessage;
 use ral_core::process::SessionScope;
 use ral_core::protocol::probe::Grants;
+use ral_core::test_access::worker_is_cancelled;
 use ral_core::test_helper::absolute;
 use std::fs;
 #[cfg(unix)]
@@ -191,9 +192,9 @@ fn agent_drop_cancels_its_own_unclosed_workers() {
     );
     let entries = workers(&agent);
     assert_eq!(entries.len(), 1);
-    assert!(!entries[0].handle.home().is_cancelled());
+    assert!(!worker_is_cancelled(&entries[0].handle));
     drop(agent);
-    assert!(entries[0].handle.home().is_cancelled());
+    assert!(worker_is_cancelled(&entries[0].handle));
 }
 
 #[test]

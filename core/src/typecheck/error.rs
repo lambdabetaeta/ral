@@ -10,7 +10,7 @@ use crate::ty::{CompIx, CompShape, GradeShape, Graph, Kind, Label, RefusedArg, V
 #[derive(Debug, Clone)]
 pub enum Standing {
     /// A named command.
-    Command(String),
+    Command(Name),
     /// The catch-all `handler:`, for every command in its extent.
     EveryCommand,
 }

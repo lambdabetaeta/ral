@@ -1395,7 +1395,7 @@ mod tests {
             (&errors[1], "second", "{ |args| return true }"),
         ] {
             assert!(
-                matches!(&error.reason, Some(Reason::StandsIn(crate::typecheck::error::Standing::Command(found))) if found == name),
+                matches!(&error.reason, Some(Reason::StandsIn(crate::typecheck::error::Standing::Command(found))) if found.as_ref() == name),
                 "{source}: {error:?}"
             );
             let pos = error.pos.expect("arm");

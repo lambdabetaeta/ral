@@ -4,6 +4,7 @@ use crate::record::{ChildStatus, Forensic, Record, Transcript};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::Transport as _;
 use ral_core::data::FOValue;
+use ral_core::test_access::worker_is_cancelled;
 use std::borrow::Cow;
 use std::time::Instant;
 
@@ -331,7 +332,7 @@ impl Seeded {
                 .iter()
                 .any(|name| name == "keep")
         );
-        assert!(!self.entries[0].handle.home().is_cancelled());
+        assert!(!worker_is_cancelled(&self.entries[0].handle));
         assert_eq!(crate::agent::testkit::schedules(agent).len(), 1);
         assert_eq!(agent.body.pins.len(), 1);
         assert_eq!(
@@ -598,7 +599,7 @@ fn clear_cancels_workers_and_ends_the_agent_when_outgoing_retirement_is_uncertif
     );
     assert!(!agent.handle().is_live());
     assert_eq!(outgoing.session_ended().unwrap(), Some(143));
-    assert!(entries[0].handle.home().is_cancelled());
+    assert!(worker_is_cancelled(&entries[0].handle));
     let failures = agent.teardown().failures;
     assert_eq!(failures.len(), 1);
     assert!(failures[0].contains("ended without certified engine teardown"));

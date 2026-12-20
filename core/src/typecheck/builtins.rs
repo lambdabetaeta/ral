@@ -9,6 +9,7 @@
 use super::error::Standing;
 use super::unify::{TyId, Unifier};
 use crate::fact::{DirEntry, ErrorRecord, FileInfo, Io, Observation, Receipt, WorkerRow};
+use crate::syntax::Name;
 use crate::ty::{
     Binders, CompShape, CompTy, CompTyNode, Grade, Kind, Row, Scheme, Ty, TyNode, TyVar, Typed,
     ValShape, closed_record, closed_variant,
@@ -41,7 +42,7 @@ pub enum Convention {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Arm<'a> {
-    Named(&'a str),
+    Named(&'a Name),
     CatchAll,
 }
 
@@ -72,7 +73,7 @@ impl Arm<'_> {
 
     pub(crate) fn standing(self) -> Standing {
         match self {
-            Self::Named(name) => Standing::Command(name.into()),
+            Self::Named(name) => Standing::Command(Arc::clone(name)),
             Self::CatchAll => Standing::EveryCommand,
         }
     }
@@ -164,7 +165,7 @@ impl Decl {
                 }
             }
             let scheme = Binders::close(|binders| match self.convention {
-                Convention::Argv => Ty::thunk(Arm::Named(&self.name).ty()),
+                Convention::Argv => Ty::thunk(command_handler()),
                 Convention::Value(rule) => {
                     let ty = rule(binders);
                     match ty.node() {

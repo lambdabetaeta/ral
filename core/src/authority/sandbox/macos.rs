@@ -310,8 +310,8 @@ fn emit_exec_rules(profile: &mut Profile, exec: &ExecProjection) -> Result<(), P
                 profile.exec_rules.push(ANY_EXEC.to_string());
                 continue;
             }
-            KernelAllow::Dir(dir) => (render_real(&dir.position())?, Filter::Subpath),
-            KernelAllow::File(real) => (render_real(real)?, Filter::Literal),
+            KernelAllow::Dir(dir) => (render_real(&dir.position())?, |name| Filter::Subpath(name)),
+            KernelAllow::File(real) => (render_real(real)?, |name| Filter::Literal(name)),
         };
         profile
             .exec_rules

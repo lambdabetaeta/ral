@@ -169,20 +169,21 @@ impl HandleInner {
         (handle, permit)
     }
 
-    pub fn id(&self) -> WorkerId {
+    pub(crate) fn id(&self) -> WorkerId {
         self.0.id
     }
 
-    pub fn title(&self) -> &str {
+    pub(crate) fn title(&self) -> &str {
         &self.0.title
     }
 
-    pub fn started(&self) -> Stamp {
+    pub(crate) fn started(&self) -> Stamp {
         self.0.started
     }
 
     /// The worker's own cancellation node, below its parent's scope.
-    pub fn home(&self) -> &ScopeNode {
+    #[cfg(any(test, feature = "test-util"))]
+    pub(crate) fn home(&self) -> &ScopeNode {
         &self.0.home
     }
 
@@ -258,7 +259,7 @@ impl HandleInner {
         let mut state = self.0.state.lock_ignore_poison();
         let discarded = match &mut *state {
             HandleState::Running => {
-                self.home().cancel(CancelCause::Cancelled);
+                self.0.home.cancel(CancelCause::Cancelled);
                 *state = HandleState::Stopping;
                 return;
             }

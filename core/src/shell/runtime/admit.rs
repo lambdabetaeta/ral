@@ -219,13 +219,7 @@ impl<'a> Walk<'a> {
                             Tail::Closed => {
                                 return Err(self.uses_found(
                                     Found::Variant(label.to_string()),
-                                    Expected::Tags(
-                                        fields
-                                            .unique_names()
-                                            .into_iter()
-                                            .map(str::to_owned)
-                                            .collect(),
-                                    ),
+                                    Expected::Tags(owned_names(fields)),
                                     at,
                                 ));
                             }
@@ -320,11 +314,7 @@ impl<'a> Walk<'a> {
                         at,
                         AdmissionCause::Decode(DecodeCause::UnknownField {
                             field: key.to_string(),
-                            offered: fields
-                                .unique_names()
-                                .into_iter()
-                                .map(str::to_owned)
-                                .collect(),
+                            offered: owned_names(fields),
                         }),
                     ));
                 }
@@ -448,6 +438,14 @@ impl<'a> Walk<'a> {
     }
 }
 
+fn owned_names(fields: &Fields) -> Vec<String> {
+    fields
+        .unique_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The solved value expectation, without compiler or diagnostic state.
 fn expected(shape: &ValShape) -> Expected {
     match shape {
@@ -459,13 +457,7 @@ fn expected(shape: &ValShape) -> Expected {
         ValShape::Bytes => Expected::Shape(ValueShape::Bytes),
         ValShape::List(_) => Expected::Shape(ValueShape::List),
         ValShape::Map(_) => Expected::Shape(ValueShape::Map),
-        ValShape::Record(fields) => Expected::Record(
-            fields
-                .unique_names()
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-        ),
+        ValShape::Record(fields) => Expected::Record(owned_names(fields)),
         ValShape::Variant(_) => Expected::Shape(ValueShape::Variant),
         ValShape::Thunk(_) => Expected::Shape(ValueShape::Block),
         ValShape::Handle(..) => Expected::Shape(ValueShape::Handle),

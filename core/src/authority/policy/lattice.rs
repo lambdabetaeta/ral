@@ -533,11 +533,7 @@ impl GrantStack {
 /// The independent chains, oldest first.
 impl Datum for GrantStack {
     fn encode(self) -> FOValue {
-        let mut layers = self.layers.into_iter();
-        let chains: Vec<Vec<_>> = Self::spans(&self.cuts, layers.len())
-            .map(|span| layers.by_ref().take(span.len()).collect())
-            .collect();
-        chains.encode()
+        self.into_chains().collect::<Vec<_>>().encode()
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {

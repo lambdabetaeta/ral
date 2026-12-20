@@ -10,6 +10,7 @@ use ral_core::carrier::Disconnect;
 use ral_core::fact::WorkerState;
 use ral_core::process::SessionScope;
 use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
+use ral_core::test_access::cancel_worker_for_cleanup;
 use std::time::{Duration, Instant};
 
 fn attach_sink(session: &Agent) -> (Emitter, crate::bus::BusReceiver) {
@@ -293,10 +294,7 @@ fn stopping_suppresses_wakeup_while_ready_and_running_deliver() {
             .is_some()
     );
     for entry in workers(&session) {
-        entry
-            .handle
-            .home()
-            .cancel(ral_core::process::CancelCause::Cancelled);
+        cancel_worker_for_cleanup(&entry.handle);
     }
 }
 

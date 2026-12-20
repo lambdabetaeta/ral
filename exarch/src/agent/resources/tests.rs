@@ -4,6 +4,7 @@ use crate::agent::testkit::*;
 use crate::bus::{Command, Emitter, Input, Read, Rewrite};
 use crate::record::Voice;
 use ral_core::process::SessionScope;
+use ral_core::test_access::cancel_worker_for_cleanup;
 
 fn probe_rows(session: &Agent) -> Vec<ProbeRow> {
     resource_rows(
@@ -220,10 +221,7 @@ fn resource_rows_survey_the_agents_accumulators() {
 
     // End the blocked worker so the test does not leak a live thread.
     for entry in workers(&session) {
-        entry
-            .handle
-            .home()
-            .cancel(ral_core::process::CancelCause::Cancelled);
+        cancel_worker_for_cleanup(&entry.handle);
     }
 }
 
