@@ -6,7 +6,7 @@ use crate::fact::{IoOperation, IoSubject};
 use crate::io::{Io, Sink, Source, Streams};
 use crate::process::{Membership, Scope, SessionScope};
 use crate::shell::concurrency::{WorkerParent, WorkerRegistryHandle};
-use crate::shell::runtime::{Audit, Error};
+use crate::shell::runtime::{Audit, Error, ThreadMooring};
 use std::sync::Arc;
 
 struct Holding {
@@ -105,7 +105,7 @@ impl Shell {
     /// Returns `Err` if the OS refuses to start the thread.
     pub(crate) fn spawn_worker<F, R>(
         &self,
-        mooring: Mooring,
+        mooring: ThreadMooring,
         out: Streams<Sink>,
         f: F,
     ) -> Result<std::thread::JoinHandle<R>, Error>
@@ -133,7 +133,7 @@ impl Shell {
     /// Returns `Err` if the OS refuses to start the thread.
     pub(crate) fn spawn_stage<F, R>(
         &self,
-        mooring: Mooring,
+        mooring: ThreadMooring,
         io: Io,
         membership: Membership,
         f: F,
@@ -156,7 +156,7 @@ impl Shell {
     /// drains them.
     fn spawn_thread<F, R>(
         &self,
-        mooring: Mooring,
+        mooring: ThreadMooring,
         child_io: ChildIo,
         kind: &str,
         f: F,
@@ -180,7 +180,7 @@ impl Shell {
                 // The live-thread ticket outlasts child and mooring teardown,
                 // including during unwind.
                 let result = {
-                    let mooring = mooring;
+                    let mooring = mooring.into_mooring();
                     let mut child = child;
                     f(&mooring, &mut child)
                 };
@@ -196,6 +196,11 @@ mod tests {
     use super::*;
     use crate::shell::runtime::state::DEFAULT_STACK_LIMIT;
     use crate::shell::runtime::{DefaultPolicy, HookName, HookSig, block_over};
+
+    fn thread_mooring() -> ThreadMooring {
+        let mooring = Mooring::adrift();
+        mooring.for_thread(mooring.home.clone(), None)
+    }
 
     fn inherited() -> Streams<Sink> {
         Streams {
@@ -224,7 +229,7 @@ mod tests {
         assert!(!aside.has_hook(&HookName::session("prompt")));
         assert!(matches!(aside.io.stdin, crate::io::Source::Empty));
         let join = parent
-            .spawn_worker(Mooring::adrift(), inherited(), |_, child| {
+            .spawn_worker(thread_mooring(), inherited(), |_, child| {
                 (
                     child.has_hook(&HookName::session("prompt")),
                     matches!(child.io.stdin, crate::io::Source::Empty),
@@ -247,14 +252,14 @@ mod tests {
         let place = |child: &Shell| (child.local.interactive, child.local.stage.is_some());
 
         let worker = parent
-            .spawn_worker(Mooring::adrift(), inherited(), move |_, child| place(child))
+            .spawn_worker(thread_mooring(), inherited(), move |_, child| place(child))
             .expect("spawn_worker");
         assert_eq!(worker.join().expect("worker thread"), (false, false));
 
         let membership = Membership::new(group, parent.scope.clone());
         let stage = parent
             .spawn_stage(
-                Mooring::adrift(),
+                thread_mooring(),
                 Io::default(),
                 membership,
                 move |_, child| place(child),
@@ -273,7 +278,7 @@ mod tests {
         let mut parent = crate::test_helper::core_shell();
         parent.set_stack_limit(DEFAULT_STACK_LIMIT + 7);
         let join = parent
-            .spawn_worker(Mooring::adrift(), inherited(), |_, child| {
+            .spawn_worker(thread_mooring(), inherited(), |_, child| {
                 child.session.stack_limit
             })
             .expect("spawn_worker");
@@ -294,7 +299,7 @@ mod tests {
         );
         let span = crate::source::Span::new(file, 8, 11);
         let join = parent
-            .spawn_worker(Mooring::adrift(), inherited(), move |_, child| {
+            .spawn_worker(thread_mooring(), inherited(), move |_, child| {
                 let mut error =
                     crate::shell::runtime::Error::new(crate::fact::Reason::raised("boom"));
                 error.provenance = Some(crate::shell::runtime::Provenance::live("fail", span));
@@ -392,11 +397,14 @@ mod tests {
             let (mooring_gate, mooring_entered, mooring_release) = Gate::pair();
             let _guard = ReleaseOnDrop(vec![child_release.clone(), mooring_release.clone()]);
 
-            let mut mooring = Mooring::adrift();
-            mooring.surface = Some(Arc::new(GatedSurface(mooring_gate)));
+            let mooring = Mooring::adrift();
+            let worker = mooring.for_thread(
+                mooring.home.clone(),
+                Some(Arc::new(GatedSurface(mooring_gate))),
+            );
 
             let join = parent
-                .spawn_worker(mooring, inherited(), move |_, child| {
+                .spawn_worker(worker, inherited(), move |_, child| {
                     let on_drop = GatedDrop(child_gate);
                     child.io.stdout = Sink::Watch {
                         line: Arc::new(move |_| {

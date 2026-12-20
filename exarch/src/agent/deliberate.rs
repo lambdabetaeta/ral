@@ -13,7 +13,7 @@ use crate::agent::gauge::Warning;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
 use crate::agent::{Agent, EngineLost, EngineState, Loss};
-use crate::bus::{Emitter, Unit};
+use crate::bus::{Unit, View};
 use crate::provider::{Delta, ProviderError, StepOut, StopReason, ToolCall};
 use crate::record::stream::Stream;
 use crate::record::{
@@ -40,20 +40,15 @@ impl Agent {
     /// # Errors
     /// A provider round-trip failed, the engine was lost, a session-log mutation
     /// was refused, or recording failed ([`Fault::Unavailable`]), which has ended the session.
-    pub(super) fn deliberate(
-        &mut self,
-        exchange: &Scope,
-        emit: &Emitter,
-    ) -> Result<Outcome, Fault> {
-        self.couple(emit);
+    pub(super) fn deliberate(&mut self, exchange: &Scope) -> Result<Outcome, Fault> {
         self.body.reply = None;
-        let deliberated = self.deliberation(exchange, emit);
+        let deliberated = self.deliberation(exchange);
         // Every return repairs; an unwind is `attempt`'s.
         self.abort_unready()?;
         deliberated
     }
 
-    fn deliberation(&mut self, exchange: &Scope, emit: &Emitter) -> Result<Outcome, Fault> {
+    fn deliberation(&mut self, exchange: &Scope) -> Result<Outcome, Fault> {
         if self.live_engine().is_none() {
             return self.halted();
         }
@@ -77,7 +72,7 @@ impl Agent {
                 Turn::Retry => retried = true,
                 Turn::Calls(calls) => {
                     retried = false;
-                    if let ControlFlow::Break(outcome) = self.answer(exchange, calls, emit)? {
+                    if let ControlFlow::Break(outcome) = self.answer(exchange, calls)? {
                         return Ok(outcome);
                     }
                 }
@@ -89,26 +84,25 @@ impl Agent {
     /// `retried` is whether this round-trip already follows an overflow's
     /// eviction, which is never taken twice running.
     fn round_trip(&mut self, exchange: &Scope, retried: bool) -> Result<Turn, Fault> {
-        let provider = self.body.client.clone();
-        let (tuning, via) = self.mailbox.transact(|txn| {
-            let selected = txn.model().selected();
+        let provider = &self.body.client;
+        let (tuning, via) = self.address().inspect(|view| {
+            let selected = view.selected();
             (selected.tuning.clone(), selected.via.clone())
         })?;
-        let recorder = self.recorder();
+        let recorder = self.seam();
         let turn = self.body.log.context().next_id();
         recorder
             .emit(Forensic::TurnStarted { turn, tuning, via })
             .map(drop)?;
         let messages = self.body.log.render_messages().map_err(Fault::Refused)?;
-        let system = self.body.log.context().system().clone();
         recorder.transient(Transient::State(AgentState::AwaitingModel));
         let mut stream = Stream::default();
         let taken = provider.complete(
             crate::provider::Request {
-                system: &system,
+                system: self.body.log.context().system(),
                 transcript: &messages,
-                tools: self.fleet.launch.tools,
-                search: self.handle.0.search,
+                tools: self.fleet.launch.policy.tools,
+                search: self.fleet.launch.policy.search,
             },
             &mut |delta: Delta<'_>| {
                 match delta {
@@ -116,7 +110,7 @@ impl Agent {
                     Delta::Think(r) => recorder.transient(Transient::Thinking(r.to_string())),
                     Delta::Retry { .. } => {}
                 }
-                stream.push(&recorder, delta);
+                stream.push(recorder, delta);
                 if let Delta::Retry { cause, lost } = delta {
                     recorder.transient(Transient::Boundary);
                     if let Some(usage) = lost {
@@ -137,7 +131,7 @@ impl Agent {
         recorder.check_available()?;
         let cancelled =
             exchange.is_cancelled() || matches!(taken, Err(ProviderError::Cancelled(_)));
-        stream.close(&recorder);
+        stream.close(recorder);
         match taken {
             _ if cancelled => self.halted().map(Turn::Ends),
             Ok(step) => self.settle_turn(step),
@@ -199,7 +193,7 @@ impl Agent {
                 StopReason::Completed(_) | StopReason::ToolCall(_) | StopReason::MaxTokens(_)
             )
         {
-            self.recorder()
+            self.seam()
                 .transient(Transient::StopReason(reason.raw().to_string()));
         }
         let tool_calls = admit_assistant(&mut assistant_message);
@@ -244,10 +238,9 @@ impl Agent {
         &mut self,
         exchange: &Scope,
         calls: Vec<ToolCall>,
-        emit: &Emitter,
     ) -> Result<ControlFlow<Outcome>, Fault> {
-        self.run_batch(exchange, calls, emit)?;
-        self.body.readings.nudges.reset();
+        self.run_batch(exchange, calls)?;
+        self.body.nudges.reset();
         let reply = self.body.reply.take();
         // A cancelled or lost batch admits nothing: a read run or a steer recorded
         // here would belong to the exchange being dropped.
@@ -259,7 +252,7 @@ impl Agent {
             return self.replied(payload).map(ControlFlow::Break);
         }
         self.fire_schedules()?;
-        self.steer(emit)?;
+        self.steer()?;
         if exchange.is_cancelled() {
             return self.halted().map(ControlFlow::Break);
         }
@@ -278,7 +271,7 @@ impl Agent {
         Ok(ControlFlow::Continue(()))
     }
 
-    fn steer(&mut self, emit: &Emitter) -> Result<(), Fault> {
+    fn steer(&mut self) -> Result<(), Fault> {
         let mut hand = self.mailbox.drain();
         while let Some(unit) = hand.front() {
             if let Unit::Input(_) = unit {
@@ -304,14 +297,7 @@ impl Agent {
                     }
                 }
             } else {
-                let rewrite = take_front(
-                    &mut hand,
-                    &mut self.body,
-                    &self.state,
-                    &self.fleet,
-                    &self.handle,
-                    emit,
-                )?;
+                let rewrite = take_front(&mut hand, &mut self.body, &self.state, &self.fleet)?;
                 assert!(rewrite.is_none(), "steering lends no rewrites");
             }
         }
@@ -340,9 +326,7 @@ impl Agent {
                     self.note(line);
                     None
                 }
-                Warning::Model(reminder) => {
-                    self.body.readings.nudges.remind(&reminder, &self.body.log)
-                }
+                Warning::Model(reminder) => self.body.nudges.remind(&reminder, &self.body.log),
             })
             .collect()
     }
@@ -354,7 +338,7 @@ impl Agent {
         let Some(span) = self.body.planned_forced_eviction() else {
             return false;
         };
-        self.recorder()
+        self.seam()
             .transient(Transient::State(AgentState::Evicting));
         if let Err(e) = self.evict_unbidden(span, EditAuthority::Harness) {
             self.note_error(&format!("evict failed: {e}"));
@@ -364,17 +348,12 @@ impl Agent {
     }
 
     /// Answer each call before starting the next, on one engine generation.
-    fn run_batch(
-        &mut self,
-        exchange: &Scope,
-        tool_calls: Vec<ToolCall>,
-        emit: &Emitter,
-    ) -> Result<(), Fault> {
-        let generation = self.mailbox.transact(|txn| txn.generation())?;
+    fn run_batch(&mut self, exchange: &Scope, tool_calls: Vec<ToolCall>) -> Result<(), Fault> {
+        let generation = self.address().inspect(View::generation)?;
         for call in tool_calls {
             let lost = match self.state.live(self.run_dir()) {
                 Err(ended) => Some(ended),
-                Ok(_) if self.mailbox.transact(|txn| txn.generation())? != generation => {
+                Ok(_) if self.address().inspect(View::generation)? != generation => {
                     Some(EngineLost::UNRUN_AFTER_REPLACEMENT.to_string())
                 }
                 Ok(_) => None,
@@ -386,7 +365,7 @@ impl Agent {
             if exchange.is_cancelled() {
                 break;
             }
-            tools::dispatch(self, exchange, call, emit)?;
+            tools::dispatch(self, exchange, call)?;
         }
         Ok(())
     }

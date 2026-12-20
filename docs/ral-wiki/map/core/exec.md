@@ -1,5 +1,5 @@
 ---
-generated_at_commit: c6a023bd9
+generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
 generated_at_date: 2026-12-20
 covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 ---
@@ -27,12 +27,12 @@ covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 - `pipeline.rs` — `run` resolves the plan, prepares or joins the group, launches each stage onto the collector, rolls back a part-way failed launch, then joins.
 - `pipeline/resolve.rs` — `StageLaunch`, the selected launch for each stage (`Direct` external or `Thread`) ([[decisions/260902_stages-are-threads|stages-are-threads]]).
 - `pipeline/route.rs` — `open_stage_routes` allocates the interior byte pipes from stage position alone; `HeldEdge` is the parent's duplicate of a read end.
-- `pipeline/launch.rs` — `PipelineLaunch` supplies the shared inputs to `spawn_stage`.
-- `pipeline/thread.rs` — `launch_thread_stage` installs the stage node on its pipe sink; `ThreadStage` holds the node and thread.
+- `pipeline/launch.rs` — `PipelineLaunch<'a>` supplies the shared inputs to `spawn_stage`, including the parent `Mooring<'a>`.
+- `pipeline/thread.rs` — `launch_thread_stage` forms the stage's `ThreadMooring` and installs the stage node on its pipe sink; `ThreadStage` holds the node and thread.
 - `pipeline/stage.rs` — `StageHandle` over `External` or `Thread` stages: `cancel`, `cut`, `listen` and filing the stage end.
 - `pipeline/group.rs` — `PipelineGroup` is `Owns(AnchorProcess)` or `Joins(Membership)`.
 - `pipeline/anchor.rs` — the `--ral-pipeline-anchor` child that holds the group's pgid open.
-- `pipeline/sentinel.rs` — `listen`, the held edge's pending-byte snapshot and write cue ([[invariants/a-dead-reader-is-felt-at-the-write|a-dead-reader-is-felt-at-the-write]]).
+- `pipeline/sentinel.rs` — `listen` drains the abandoned edge and sends the write cue at the first byte past its snapshot ([[invariants/a-dead-reader-is-felt-at-the-write|a-dead-reader-is-felt-at-the-write]]).
 - `pipeline/collect.rs`, `pipeline/collect/` — `CollectState` and `step` own stage events and outcomes; `drained` settles domains and drains, `delivered` and `amend` rank their failures. `Started::register` connects a child to the reaper and returns its `TerminalGuard` ([[internals/pipeline-collector|pipeline-collector]]).
 
 The process layer under these files is [[map/core/process|process]]; the byte layer is [[map/core/io|io]].

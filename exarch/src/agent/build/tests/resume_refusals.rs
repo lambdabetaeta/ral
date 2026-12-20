@@ -33,6 +33,7 @@ fn resume(
 ) -> io::Result<Vec<(Agent, Resumed)>> {
     Agent::resume(
         cfg(launch_config(dir, 0)),
+        "system".into(),
         engine,
         &scripted("new-model", Script::new()),
     )

@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 #[test]
 fn recall_during_steering_preparation_leaves_only_the_peers_line() {
     let (_dir, journal, mut mailbox) = journaled(Admission::Free, "recall-lent-steering");
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     let exchange = start(&mut mailbox);
     address.steer("A".into(), None).unwrap();
     address.post(message("B", false)).unwrap();
@@ -69,9 +69,9 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
 #[test]
 fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     let (_dir, journal, mut mailbox) = journaled(Admission::Free, "stop-lent-steering");
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     let exchange = start(&mut mailbox);
-    let job = address.status().unwrap().job.unwrap();
+    let job = address.inspect(|view| view.mail().job()).unwrap().unwrap();
     address.post(message("peer", false)).unwrap();
     let pending = address.queued_posts();
     let before = commits(&journal).len();
@@ -116,7 +116,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
 fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place() {
     for unwind in [false, true] {
         let (_dir, journal, mut mailbox) = journaled(Admission::Free, "partial-hand");
-        let address = mailbox.address();
+        let address = mailbox.address().clone();
         let _exchange = start(&mut mailbox);
         address.steer("taken".into(), None).unwrap();
         let join = AgentId::new(8);

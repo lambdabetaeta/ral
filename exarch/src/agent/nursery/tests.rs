@@ -27,11 +27,11 @@ fn ended_helpers_without_debt_are_not_pending_and_failures_are_taken_once() {
     let parent = trunk(false);
     let mut helper = test_agent(
         &parent.fleet,
-        TestAgentSpec::child("helper", &parent.handle(), parent.mailbox.home().child()),
+        TestAgentSpec::child("helper", parent.address(), parent.mailbox.home().child()),
     )
     .unwrap();
     let handle = (*helper).clone();
-    crate::agent::testkit::take_task(&handle, &mut helper.mailbox);
+    crate::agent::testkit::take_task(&mut helper.mailbox);
     let mut nursery = Nursery::default();
     let (release, receiver) = std::sync::mpsc::channel();
     nursery.adopt(
@@ -45,9 +45,11 @@ fn ended_helpers_without_debt_are_not_pending_and_failures_are_taken_once() {
         })),
     );
     assert!(nursery.owing(), "the taken task owes a report");
-    handle.report(ChildStatus::Replied(FOValue::Unit)).unwrap();
+    handle
+        .deliver_report(ChildStatus::Replied(FOValue::Unit))
+        .unwrap();
     assert!(!nursery.owing(), "a live resting helper owes nothing");
-    handle.end();
+    handle.end_life();
     assert!(
         !nursery.owing(),
         "an ended helper without debt is not pending"
@@ -66,23 +68,24 @@ fn dismiss_all_ends_every_helper_before_joining_any() {
     let parent = trunk(false);
     let first = test_agent(
         &parent.fleet,
-        TestAgentSpec::child("first", &parent.handle(), parent.mailbox.home().child()),
+        TestAgentSpec::child("first", parent.address(), parent.mailbox.home().child()),
     )
     .unwrap();
     let second = test_agent(
         &parent.fleet,
-        TestAgentSpec::child("second", &parent.handle(), parent.mailbox.home().child()),
+        TestAgentSpec::child("second", parent.address(), parent.mailbox.home().child()),
     )
     .unwrap();
     let first_handle = (*first).clone();
     let second_handle = (*second).clone();
+    let (first_id, second_id) = (first_handle.id(), second_handle.id());
     let wait_for_both = [first_handle.clone(), second_handle.clone()];
     let mut nursery = Nursery::default();
     nursery.adopt(
-        first_handle.clone(),
+        first_handle,
         Joined::new(std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
-            while wait_for_both.iter().any(crate::agent::AgentHandle::is_live) {
+            while wait_for_both.iter().any(crate::bus::AgentAddress::is_live) {
                 assert!(
                     Instant::now() < deadline,
                     "all helpers must be ended before the first join"
@@ -96,7 +99,7 @@ fn dismiss_all_ends_every_helper_before_joining_any() {
         })),
     );
     nursery.adopt(
-        second_handle.clone(),
+        second_handle,
         Joined::new(std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
             while second.is_live() {
@@ -116,8 +119,8 @@ fn dismiss_all_ends_every_helper_before_joining_any() {
         nursery.dismiss_all(),
         vec!["first failure", "second failure"]
     );
-    assert!(!nursery.holds(first_handle.id()));
-    assert!(!nursery.holds(second_handle.id()));
+    assert!(!nursery.holds(first_id));
+    assert!(!nursery.holds(second_id));
     assert!(!nursery.owing());
     assert_eq!(nursery.dismiss_all(), Vec::<String>::new());
 }
@@ -128,34 +131,34 @@ fn newest_name_remains_discoverable_after_join() {
     let mut nursery = Nursery::default();
     let old = test_agent(
         &parent.fleet,
-        TestAgentSpec::child("helper", &parent.handle(), parent.mailbox.home().child()),
+        TestAgentSpec::child("helper", parent.address(), parent.mailbox.home().child()),
     )
     .unwrap();
-    let old_handle = (*old).clone();
+    let old_id = old.id();
     nursery.adopt(
-        old_handle.clone(),
+        old.mailbox.address().clone(),
         Joined::new(std::thread::spawn(move || {
             drop(old);
             Teardown { failures: vec![] }
         })),
     );
-    assert_eq!(nursery.join(old_handle.id()), Vec::<String>::new());
+    assert_eq!(nursery.join(old_id), Vec::<String>::new());
     let new = test_agent(
         &parent.fleet,
-        TestAgentSpec::child("helper", &parent.handle(), parent.mailbox.home().child()),
+        TestAgentSpec::child("helper", parent.address(), parent.mailbox.home().child()),
     )
     .unwrap();
-    let new_handle = (*new).clone();
+    let new_id = new.id();
     nursery.adopt(
-        new_handle.clone(),
+        new.mailbox.address().clone(),
         Joined::new(std::thread::spawn(move || {
             drop(new);
             Teardown { failures: vec![] }
         })),
     );
-    assert_eq!(nursery.named("helper").unwrap().id(), new_handle.id());
-    assert_eq!(nursery.join(new_handle.id()), Vec::<String>::new());
-    assert_eq!(nursery.named("helper").unwrap().id(), new_handle.id());
+    assert_eq!(nursery.named("helper").unwrap().id(), new_id);
+    assert_eq!(nursery.join(new_id), Vec::<String>::new());
+    assert_eq!(nursery.named("helper").unwrap().id(), new_id);
     assert!(nursery.named("missing").is_none());
 }
 
@@ -167,9 +170,8 @@ fn report_commit_holds_the_helper_cell_until_its_parent_notice_is_posted() {
     for crossing_message in [false, true] {
         let parent = trunk(false);
         let mut helper = parent.fresh_child_named("barrier-helper").unwrap();
-        crate::agent::testkit::take_task(&helper.handle(), &mut helper.mailbox);
-        let handle = helper.handle();
-        let address = handle.0.address.clone();
+        crate::agent::testkit::take_task(&mut helper.mailbox);
+        let handle = helper.address();
         let mut nursery = Nursery::default();
         let (finish, finishing) = mpsc::channel();
         nursery.adopt(
@@ -181,13 +183,16 @@ fn report_commit_holds_the_helper_cell_until_its_parent_notice_is_posted() {
         );
         let (paused, pausing) = mpsc::channel();
         let (resume, resuming) = mpsc::channel();
-        address.after_report_commit(move || {
+        handle.after_report_commit(move || {
             paused.send(()).unwrap();
             resuming.recv_timeout(WAIT).unwrap();
         });
         nursery = std::thread::scope(|scope| {
-            let report =
-                scope.spawn(|| handle.report(ChildStatus::Replied(FOValue::Unit)).unwrap());
+            let report = scope.spawn(|| {
+                handle
+                    .deliver_report(ChildStatus::Replied(FOValue::Unit))
+                    .unwrap();
+            });
             pausing.recv_timeout(WAIT).unwrap();
             let records = read_records(&handle.log_dir().path().join(RECORD)).unwrap();
             assert!(matches!(
@@ -195,7 +200,7 @@ fn report_commit_holds_the_helper_cell_until_its_parent_notice_is_posted() {
                 Some(Record::Control(Control::Status { .. }))
             ));
             assert_eq!(
-                parent.handle().0.address.queued_posts(),
+                parent.address().queued_posts(),
                 Vec::<crate::record::PostId>::new()
             );
             let (started, starting) = mpsc::channel();
@@ -203,29 +208,33 @@ fn report_commit_holds_the_helper_cell_until_its_parent_notice_is_posted() {
             let (owing_done, owing_finished) = mpsc::channel();
             let (post_done, post_finished) = mpsc::channel();
             let started_status = started.clone();
-            let parent_address = parent.handle().0.address.clone();
-            let status_address = &address;
+            let parent_address = parent.address();
             let status = scope.spawn(move || {
                 started_status.send(()).unwrap();
-                let status = status_address.status().unwrap();
+                let (replied, owes) = handle
+                    .inspect(|view| {
+                        (
+                            view.report() == Some(&ChildStatus::Replied(FOValue::Unit)),
+                            view.owes(),
+                        )
+                    })
+                    .unwrap();
                 status_done.send(()).unwrap();
-                (status, parent_address.queued_posts().len())
+                (replied, owes, parent_address.queued_posts().len())
             });
             let started_owing = started.clone();
-            let owing_parent = parent.handle().0.address.clone();
+            let owing_parent = parent.address();
             let owing = scope.spawn(move || {
                 started_owing.send(()).unwrap();
                 let pending = nursery.owing();
                 owing_done.send(()).unwrap();
                 (nursery, pending, owing_parent.queued_posts().len())
             });
-            let handle_ref = &handle;
-            let parent_handle = parent.handle();
             let post = crossing_message.then(|| {
                 scope.spawn(move || {
                     started.send(()).unwrap();
-                    handle_ref
-                        .message(&parent_handle, "crossing follow up".into())
+                    handle
+                        .message(parent_address, "crossing follow up".into())
                         .unwrap();
                     post_done.send(()).unwrap();
                 })
@@ -247,8 +256,8 @@ fn report_commit_holds_the_helper_cell_until_its_parent_notice_is_posted() {
             }
             resume.send(()).unwrap();
             report.join().unwrap();
-            let (status, delivered) = status.join().unwrap();
-            assert_eq!(status.report, Some(ChildStatus::Replied(FOValue::Unit)));
+            let (replied, owed, delivered) = status.join().unwrap();
+            assert!(replied);
             assert_eq!(
                 delivered, 1,
                 "status cannot observe payment before delivery"
@@ -257,14 +266,17 @@ fn report_commit_holds_the_helper_cell_until_its_parent_notice_is_posted() {
             assert_eq!(delivered, 1, "owing cannot observe payment before delivery");
             if !crossing_message {
                 assert!(!pending);
-                assert!(!status.owes);
+                assert!(!owed);
             }
             if let Some(post) = post {
                 post.join().unwrap();
             }
             nursery
         });
-        assert_eq!(handle.status().unwrap().owes, crossing_message);
+        assert_eq!(
+            handle.inspect(crate::bus::View::owes).unwrap(),
+            crossing_message
+        );
         if crossing_message {
             let records = read_records(&handle.log_dir().path().join(RECORD)).unwrap();
             let status = records

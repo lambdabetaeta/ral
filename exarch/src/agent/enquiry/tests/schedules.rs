@@ -72,20 +72,8 @@ fn schedules_lists_what_add_registered() {
 /// A duplicate label is refused with its own row, not a second booking.
 #[test]
 fn a_duplicate_schedule_is_refused_and_tiers_its_act_row() {
-    let (tx, rx) = channel();
-    with_granted_enquiries(|mut enquiries, _agent| {
-        enquiries
-            .loan
-            .get()
-            .unwrap()
-            .log
-            .record_emitter()
-            .attach(Box::new(FleetSink {
-                id: AgentId::new(0),
-                tx: tx.downgrade(),
-                meter: crate::bus::UsageMeter::default(),
-            }));
-        enquiries.call.emit = Emitter::new(tx, AgentId::new(0));
+    with_granted_enquiries(|enquiries, _agent| {
+        let feed = enquiries.observe();
         enquiries
             .ask(add_req("1s", "nightly", "wake"))
             .expect("the first schedule must succeed");
@@ -102,7 +90,7 @@ fn a_duplicate_schedule_is_refused_and_tiers_its_act_row() {
             1
         );
 
-        let acts: Vec<(String, bool)> = crate::bus::drain_records(&rx)
+        let acts: Vec<(String, bool)> = crate::bus::drain_records(feed.rx())
             .into_iter()
             .filter_map(|rec| match rec {
                 Record::Display(Display::HarnessCall {
@@ -138,7 +126,7 @@ fn schedules_list_reads_the_cell_even_when_the_timer_resource_is_empty() {
     with_granted_enquiries(|enquiries, mailbox| {
         enquiries.ask(add_req("2h", "fold-backed", "wake")).unwrap();
         // Dropping timers changes no recorded booking.
-        enquiries.loan.get().unwrap().schedules.clear();
+        enquiries.body.schedules.clear();
         let rows = table(enquiries.ask(Request::Schedules(Schedules::List)).unwrap());
         assert_eq!(rows.len(), 1);
         assert_eq!(str_field(&rows[0], "label"), Some("fold-backed"));
@@ -164,14 +152,15 @@ fn schedule_logical_refusal_is_not_a_recording_transaction_failure() {
                 ScheduleFailure::DuplicateLiveLabel("same".into())
             ))
         );
-        let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-        let before = commits(&recorder).len();
+        let recorder = enquiries.body.log.seam();
+        let before = commits(recorder).len();
         let syncs = recorder.sync_count();
-        let audit = enquiries.call.audit();
+        let audit = enquiries.audit();
         assert!(enquiries.ask(remove_req("absent")).is_ok());
-        assert_eq!(enquiries.call.audit(), audit);
+        assert_eq!(enquiries.audit(), audit);
+        let recorder = enquiries.body.log.seam();
         assert_eq!(recorder.sync_count(), syncs);
-        let lines = commits(&recorder);
+        let lines = commits(recorder);
         let [row] = &lines[before..] else {
             panic!("an absent removal must write only its row");
         };
@@ -190,16 +179,20 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
     use jiff::Timestamp;
 
     with_granted_enquiries(|enquiries, mailbox| {
-        let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-        let assert_refused = |request, expected_verb, expected_label: &str| {
+        let assert_refused = |enquiries: &mut Dispatch<'_>,
+                              request,
+                              expected_verb,
+                              expected_label: &str| {
             let refusal = Reason::host(&ExarchFailure::Schedule(ScheduleFailure::Reserved(
                 expected_label.into(),
             )));
-            let start = commits(&recorder).len();
+            let recorder = enquiries.body.log.seam();
+            let start = commits(recorder).len();
             let syncs = recorder.sync_count();
             let error = enquiries.ask(request).unwrap_err();
             assert_eq!(error.reason, refusal);
-            let lines = commits(&recorder);
+            let recorder = enquiries.body.log.seam();
+            let lines = commits(recorder);
             let [row] = &lines[start..] else {
                 panic!("a reserved operation must write just its refusal row");
             };
@@ -208,9 +201,10 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
                 Record::Forensic(Forensic::HarnessResult { .. }),
             ] if verb == expected_verb && label == expected_label));
             assert_eq!(recorder.sync_count(), syncs);
-            assert!(enquiries.call.audit().is_none());
+            assert!(enquiries.audit().is_none());
         };
         assert_refused(
+            enquiries,
             add_req("2h", RESUME_LABEL, "fake reset"),
             "schedule",
             RESUME_LABEL,
@@ -225,10 +219,9 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
             .unwrap();
         let label = "harness-booking";
         {
-            let mut body = enquiries.loan.get().unwrap();
             mailbox
                 .transact(|txn| {
-                    body.schedules.schedule(
+                    enquiries.body.schedules.schedule(
                         txn,
                         Trigger::At(at),
                         "real reset".into(),
@@ -255,7 +248,7 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
             before,
             (Some(_), Some(ScheduleOrigin::ProviderReset))
         ));
-        assert_refused(remove_req(label), "unschedule", label);
+        assert_refused(enquiries, remove_req(label), "unschedule", label);
         assert_eq!(booking(), before);
     });
 }
@@ -274,12 +267,13 @@ fn a_failed_schedule_sync_keeps_the_effect_and_its_single_row() {
             } else {
                 add_req("2h", label, "wake")
             };
-            let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-            let before = commits(&recorder).len();
+            let recorder = enquiries.body.log.seam();
+            let before = commits(recorder).len();
             let syncs = recorder.sync_count();
             recorder.before_sync(|| Err(std::io::Error::other("schedule S3 failure")));
 
             let error = enquiries.ask(request).unwrap_err();
+            let recorder = enquiries.body.log.seam();
             assert_eq!(
                 error.reason,
                 Reason::host(&ExarchFailure::Recording(
@@ -287,7 +281,7 @@ fn a_failed_schedule_sync_keeps_the_effect_and_its_single_row() {
                 ))
             );
             assert_eq!(recorder.sync_count(), syncs + 1);
-            let after = commits(&recorder);
+            let after = commits(recorder);
             let [commit] = &after[before..] else {
                 panic!("a failed sync must not add a refusal row");
             };

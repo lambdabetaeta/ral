@@ -60,6 +60,7 @@ pub use crate::protocol::{CapturePolicy, TitlePolicy};
 pub use crate::source::CallSite;
 
 mod mooring;
+pub(crate) use mooring::ThreadMooring;
 pub use mooring::{
     DeferredSink, EnquiryHandler, EventSink, Mooring, SurfaceSink, no_enquiry_handler,
 };

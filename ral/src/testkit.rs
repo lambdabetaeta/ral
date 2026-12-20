@@ -93,7 +93,7 @@ pub(crate) fn engine_at(
 
 /// Dispatch `src` as an input line under the mute host.
 pub(crate) fn run_line(t: &dyn ral_core::carrier::Transport, src: &str) {
-    ral_core::carrier::dispatch_to_report(t, line_run(src), Arc::new(()), None)
+    ral_core::carrier::dispatch_to_report(t, line_run(src), &mut (), None)
         .expect("the engine is attached");
 }
 
@@ -119,7 +119,7 @@ pub(crate) mod in_temp {
 
 /// Dispatch a native directly, as session boot does, without a machine around it.
 pub(crate) fn dispatch_native_hook(
-    host: &Arc<ReplHost>,
+    host: &ReplHost,
     runtime: ral_core::Runtime,
     entry: impl FnOnce(&mut ral_core::Shell) -> BuiltinEntry + 'static,
 ) -> IdentityTransport {

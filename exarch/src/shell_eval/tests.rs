@@ -9,7 +9,7 @@
 
 use super::surface::{Decoded, Surface, decode_surface};
 use super::*;
-use crate::bus::{Emitter, Input, Then, Unit, channel};
+use crate::bus::{FleetBus, Input, Then, Unit};
 use crate::card::Change;
 use crate::card::Row;
 use crate::record::AgentId;
@@ -72,18 +72,18 @@ fn run_shell_direct(
     timeout_secs: u64,
     recorder: &crate::record::Emitter,
 ) -> ToolResult {
-    let applier = Arc::new(super::surface::SurfaceApplier::new(recorder.clone()));
+    let mut applier = super::surface::SurfaceApplier::new(recorder.clone());
     let outcome = run_shell(
         transport,
         "turn 1",
         cmd,
         timeout_secs,
-        applier.clone(),
+        &mut applier,
         Some(&SessionScope::default().child()),
     );
     match outcome {
         Ok(ral_core::protocol::Report::Ran(ran)) => {
-            report::tool_result(ran, &applier.births(), None, &[], timeout_secs)
+            report::tool_result(ran, applier.births(), None, &[], timeout_secs)
         }
         Ok(ral_core::protocol::Report::Static { rendered, .. }) => {
             panic!("static failure: {rendered}")
@@ -620,82 +620,16 @@ fn deferred_batch_leaves_only_its_last_completion_for_take_up() {
     assert_eq!(done, Some(last));
 }
 
-#[test]
-fn worker_delivery_groups_visible_records_without_syncing() {
-    use crate::card::{Card, Mark, encode_card};
-    use crate::record::{Control, Display, Record, Voice};
-
-    let mut agent = crate::agent::Agent::for_test("system").unwrap();
-    let address = agent.mailbox.address();
-    let recorder = agent.recorder();
-    let (tx, rx) = channel();
-    let emit = Emitter::new(tx, agent.id());
-    agent.couple(&emit);
-    assert!(matches!(
-        rx.try_recv().unwrap(),
-        crate::bus::Signal::Synced { .. }
-    ));
-    let before = recorder.sync_count();
-    let read = Observation::instant(
-        ral_core::test_helper::site(),
-        None,
-        Observed::Read(Read {
-            path: "a.rs".into(),
-        }),
-    );
-    let done = DoneEvent {
-        id: WorkerId(7),
-        title: "build".into(),
-        elapsed_ms: 1,
-        outcome: Done::Ok(()),
-    };
-    let card = |bytes: &[u8]| {
-        encode_card(&Card(vec![Mark::Raw {
-            bytes: bytes.to_vec(),
-        }]))
-    };
-    let old = deferred_sink(&address, 0);
-    old.deliver(vec![
-        card(b"before"),
-        read.clone().to_surface(),
-        done.to_surface(),
-        card(b"after"),
-    ]);
-    let crate::bus::Signal::Commit(id, line) = rx.try_recv().unwrap() else {
-        panic!("the worker must publish one commit without a sync");
-    };
-    assert_eq!(id, agent.id());
-    let records = line.values();
-    assert!(matches!(records.as_slice(), [
-        Record::Control(Control::Posted(post)),
-        Record::Display(Display::Card { card: first }),
-        Record::Display(Display::Observation { value, deferred: true }),
-        Record::Display(Display::Card { card: last }),
-    ] if post.voice == Some(Voice::Harness)
-        && matches!(first.0.as_slice(), [Mark::Raw { bytes }] if bytes == b"before")
-        && Observation::decode(value).is_ok_and(|recorded| recorded == read)
-        && matches!(last.0.as_slice(), [Mark::Raw { bytes }] if bytes == b"after")
-    ));
-    assert!(rx.try_recv().is_err(), "delivery only publishes this line");
-    assert_eq!(recorder.sync_count(), before);
-    assert!(matches!(
-        agent.mailbox.drain().front(),
-        Some(Unit::Input(_))
-    ));
-}
-
 /// A failed worker wakes the model with how it really ended, never `exit 0`,
 /// and with the call that gets its result back.
 #[test]
 fn a_failed_spawn_wakes_the_model_with_its_failure() {
     let mut session = crate::agent::Agent::for_test("system").unwrap();
-    let (tx, _rx) = channel();
-    let emit = Emitter::new(tx, session.id());
+    let _feed = crate::agent::testkit::observe(&session);
     let _ = session.ral(
         &SessionScope::default().child(),
         "let h = spawn \"boom\" { fail 'boom' }",
         10,
-        &emit,
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let text = loop {
@@ -1360,15 +1294,13 @@ fn explore_dir_rejects_a_depth_that_is_not_a_natural() {
     let r = run_once(&engine, "explore-dir $[0 - 1] .");
     assert_ne!(r.exit, 0, "a negative depth must fail");
 
-    let applier = Arc::new(super::surface::SurfaceApplier::new(
-        crate::record::Emitter::none(),
-    ));
+    let mut applier = super::surface::SurfaceApplier::new(crate::record::Emitter::none());
     let outcome = run_shell(
         &engine,
         "turn 1",
         "explore-dir 'deep' .",
         30,
-        applier,
+        &mut applier,
         Some(&SessionScope::default().child()),
     );
     assert!(
@@ -1677,15 +1609,11 @@ fn run_capturing(
     engine: &IdentityTransport,
     cmd: &str,
 ) -> (ToolResult, Vec<crate::record::Record>) {
-    let (tx, rx) = channel();
+    let (publisher, feed) = FleetBus::session();
     let recorder = crate::record::Emitter::none();
-    recorder.attach(Box::new(crate::bus::FleetSink {
-        id: AgentId::new(0),
-        tx: tx.downgrade(),
-        meter: crate::bus::UsageMeter::default(),
-    }));
+    recorder.attach(publisher.sink(AgentId::new(0)));
     let result = run_shell_direct(engine, cmd, 30, &recorder);
-    (result, crate::bus::drain_records(&rx))
+    (result, crate::bus::drain_records(feed.rx()))
 }
 
 /// The [`Observed`] facts carried by a foreground run, in order.
@@ -1998,20 +1926,16 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
         ..Grant::default()
     })]);
     let engine = crate::boot::test_transport_under(stack);
-    let (tx, rx) = channel();
+    let (publisher, feed) = FleetBus::session();
     let recorder = crate::record::Emitter::none();
-    recorder.attach(Box::new(crate::bus::FleetSink {
-        id: AgentId::new(0),
-        tx: tx.downgrade(),
-        meter: crate::bus::UsageMeter::default(),
-    }));
-    let applier = Arc::new(super::surface::SurfaceApplier::new(recorder));
+    recorder.attach(publisher.sink(AgentId::new(0)));
+    let mut applier = super::surface::SurfaceApplier::new(recorder);
     let outcome = run_shell(
         &engine,
         "turn 1",
         &format!("let never_bound = 1\nuse '{path}'"),
         30,
-        applier.clone(),
+        &mut applier,
         Some(&SessionScope::default().child()),
     )
     .expect("an identity engine never disconnects");
@@ -2031,8 +1955,11 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
     assert_eq!(check.resource, ral_core::fact::Resource::Fs);
     assert_eq!(check.fields.get("op").map(String::as_str), Some("read"));
     assert_eq!(check.fields.get("path"), Some(&path));
-    report::record_trail(&trail, applier.as_ref());
-    assert_eq!(observations(&crate::bus::drain_records(&rx)), [event.what]);
+    report::record_trail(&trail, &mut applier);
+    assert_eq!(
+        observations(&crate::bus::drain_records(feed.rx())),
+        [event.what]
+    );
     assert!(report::rejection(&rendered).contains("no command ran"));
     assert!(
         !ral_core::carrier::Transport::completion_names(&engine)

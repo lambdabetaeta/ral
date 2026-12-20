@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
-verified_at_date: 2026-12-19
+verified_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+verified_at_date: 2026-12-20
 anchors: [Port, AgentRow, Registry, Host, Selected, take_command, Tabs::settled, Leaving]
 ---
 
@@ -16,7 +16,7 @@ exarch has two frontends, the TUI and Synod, and both outlive individual agents.
 ## Decision
 
 - **One reach.** Frontends name agents by `AgentId` and act only through `Port`. The reach is pinned by [[invariants/exarch-is-a-dag|exarch-is-a-dag]].
-- **Folded, not copied.** An agent owns its immutable client in `Body.client`. The port reads the cell's status, including the mail's debt and `Model::selected()`, exposed as `AgentRow.selected`, never the client. Model, account and tuning come from that fold, so a frontend has no second copy to drift.
+- **Folded, not copied.** The agent owns the provider client. The port projects the cell's live state and model selection, never the client. Model, account and tuning come from the fold, so a frontend has no second source of selection.
 - **Frontends never write a log.** `Born.reader` permits catch-up, not append. `Emitter` and `AgentLog` are crate-private; the agent records its own model switches.
 - **A port never retains a launch.** It holds `Arc<Registry>` and a usage meter, not `Fleet` or `Launch`, so a port kept across `Host::end` cannot keep Synod's engine factory alive.
 - **A frontend's end is observed.** After a drain to empty the TUI finishes once no root tab is still attended, that is, every root has received `Died`. Initial births precede `tui::run`; a later root's birth precedes its creator's death; a helper's death precedes its root's, because teardown joins helpers first. So no producer can remain unseen after that drain.

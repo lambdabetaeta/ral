@@ -29,7 +29,8 @@ fn a_fire_coalesces_per_booking_and_a_cleared_schedule_does_not_fire() {
     book(&mailbox, "one");
     book(&mailbox, "other");
     let booking = mailbox
-        .transact(|txn| txn.schedules().booked("one").unwrap())
+        .address()
+        .inspect(|view| view.schedules().booked("one").unwrap())
         .unwrap();
     for text in ["first", "coalesced"] {
         assert!(
@@ -78,7 +79,7 @@ fn a_fire_coalesces_per_booking_and_a_cleared_schedule_does_not_fire() {
 fn an_ended_mailbox_drops_a_ring() {
     let mailbox = mailbox(Admission::Free);
     let address = mailbox.address();
-    address.end(CancelCause::Cancelled);
+    address.end_life();
     address.ring("one".into(), ScheduleId::new(1));
     #[allow(
         clippy::redundant_closure_for_method_calls,

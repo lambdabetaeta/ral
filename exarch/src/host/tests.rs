@@ -48,7 +48,7 @@ fn dropping_a_host_joins_every_root_without_end() {
     assert!(fleet.join_children().is_empty(), "drop consumes every join");
 }
 
-fn open_unnamed(host: &Host, expected_name: &str) -> AgentHandle {
+fn open_unnamed(host: &Host, expected_name: &str) -> AgentAddress {
     let main = host.children()[0];
     host.port()
         .command(
@@ -92,7 +92,7 @@ fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
     let host = Host::adopt(vec![(trunk(false), None)]).unwrap();
     let fleet = host.fleet().clone();
     let main = fleet.registry.get(host.children()[0]).unwrap();
-    assert_eq!(main.0.name, "main");
+    assert_eq!(main.name(), "main");
     let first = open_unnamed(&host, "agent-1");
     assert_eq!(host.children(), [main.id(), first.id()]);
     let second = open_unnamed(&host, "agent-2");
@@ -126,11 +126,14 @@ fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
 
 #[test]
 fn an_unnamed_human_child_skips_a_live_helpers_name() {
-    let mut main = trunk(false);
+    let main = trunk(false);
     let child = main.fresh_child_named("agent-1").unwrap();
-    let (emit, _feed) = crate::bus::dummy_emitter();
-    let helper = testkit::launch_child(&mut main, child, None, &emit);
-    let host = Host::adopt(vec![(main, None)]).unwrap();
+    let helper = child.address().clone();
+    let mut child = Some(child);
+    let host = Host::adopt_staged(vec![(main, None)], |root| {
+        testkit::launch_child(root, child.take().unwrap(), None);
+    })
+    .unwrap();
     assert!(helper.is_live());
     let child = open_unnamed(&host, "agent-2");
     assert_eq!(host.children(), [host.children()[0], child.id()]);
@@ -142,7 +145,7 @@ fn an_unnamed_human_child_skips_a_live_helpers_name() {
 #[test]
 fn end_preserves_join_failures() {
     let fleet = Fleet::for_test();
-    let bus = FleetBus::session();
+    let bus = fleet.take_feed().expect("the unclaimed feed");
     let (release, gate) = mpsc::channel();
     let owner = testkit::test_agent(&fleet, testkit::TestAgentSpec::new("retained")).unwrap();
     fleet.adopt(
@@ -169,14 +172,13 @@ fn end_preserves_join_failures() {
 }
 
 #[test]
-fn a_job_settles_on_the_feed_while_a_sender_is_retained() {
+fn a_job_settles_on_the_feed_without_ending_the_host() {
     let mut root = trunk(false);
     set_provider(
         &mut root,
         scripted("test-model", Script::new().then(Reply::text("done"))),
     );
     let host = Host::adopt(vec![(root, None)]).expect("launch root");
-    let _sender = host.bus.emitter(host.children()[0]);
     host.port()
         .submit(host.children()[0], "go".into(), None)
         .unwrap();
@@ -252,15 +254,10 @@ fn a_retained_port_does_not_retain_the_factory_after_end() {
     use crate::agent::Factory as _;
     use crate::test_helper::{FakeFactory, Guest};
     let factory = FakeFactory::new(Guest::Spawns);
-    let (root, _scratch) = Agent::wire_for_test(
-        crate::agent::TestLaunch {
-            returns: false,
-            fuel: 0,
-            ..crate::agent::TestLaunch::new("system")
-        },
-        factory.engine().unwrap(),
-        factory.clone(),
-    );
+    let mut launch = crate::agent::TestLaunch::new("system");
+    launch.policy.returns = false;
+    launch.policy.fuel = 0;
+    let (root, _scratch) = Agent::wire_for_test(launch, factory.engine().unwrap(), factory.clone());
     let weak_factory = Arc::downgrade(&factory);
     drop(factory);
     let host = testkit::host(root);
@@ -279,7 +276,7 @@ fn a_retained_port_does_not_retain_the_factory_after_end() {
 #[test]
 fn host_end_returns_a_final_session_end_recording_failure() {
     let root = trunk(false);
-    let recorder = root.recorder();
+    let recorder = root.seam().clone();
     let host = Host::adopt(vec![(root, None)]).unwrap();
     recorder.fail_after(0);
     let failures = host.end();
@@ -296,12 +293,10 @@ fn job_opened(records: &[Record]) -> usize {
 
 #[test]
 fn a_scheduled_wakeup_opens_a_job_at_rest_through_the_host() {
-    let mut root = Agent::for_test_with(TestLaunch {
-        returns: false,
-        allow_schedule: true,
-        ..TestLaunch::new("system")
-    })
-    .unwrap();
+    let mut launch = TestLaunch::new("system");
+    launch.policy.returns = false;
+    launch.policy.allow_schedule = true;
+    let mut root = Agent::for_test_with(launch).unwrap();
     set_provider(
         &mut root,
         scripted(
@@ -338,24 +333,22 @@ fn a_scheduled_wakeup_opens_a_job_at_rest_through_the_host() {
 
 #[test]
 fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
-    let mut root = Agent::for_test_with(TestLaunch {
-        returns: false,
-        admission: Admission::Gated,
-        ..TestLaunch::new("system")
-    })
-    .unwrap();
+    let mut launch = TestLaunch::new("system");
+    launch.policy.returns = false;
+    launch.policy.admission = Admission::Gated;
+    let mut root = Agent::for_test_with(launch).unwrap();
     set_provider(
         &mut root,
         scripted("test-model", Script::new().then(Reply::text("ok"))),
     );
     let child = testkit::marshalled_child(&root, "helper", "`inherit");
-    let (emit, _unused_feed) = crate::bus::dummy_emitter();
-    let helper = testkit::launch_child(&mut root, child, None, &emit);
-    root.handle()
+    let helper = child.address().clone();
+    let mut child = Some(child);
+    root.address()
         .steer("human before clear".into(), None)
         .unwrap();
     // Queued behind the Clear, ahead of the report: the gate holds the human text back.
-    let _posted = root.handle().command(Command::Rewrite(Rewrite::Clear));
+    let _posted = root.address().command(Command::Rewrite(Rewrite::Clear));
     root.mailbox
         .address()
         .post(Input::Child {
@@ -365,7 +358,10 @@ fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
             elapsed: Duration::ZERO,
         })
         .unwrap();
-    let host = testkit::host(root);
+    let host = Host::adopt_staged(vec![(root, None)], |root| {
+        testkit::launch_child(root, child.take().unwrap(), None);
+    })
+    .unwrap();
     let root = host
         .fleet()
         .registry
@@ -438,7 +434,6 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
 
     let run_dir = scratch.test_sibling("run").unwrap();
     let cfg = LaunchConfig {
-        system: format!("system\n{}", crate::prompt::GRANT_PLACEHOLDER),
         run_dir,
         returns: false,
         admission: Admission::Free,
@@ -477,6 +472,7 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
     );
     let host = Host::start(
         cfg,
+        format!("system\n{}", crate::prompt::GRANT_PLACEHOLDER),
         engine,
         provider,
         ral_core::protocol::RecordedGrants::default(),
@@ -628,11 +624,14 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
     assert_eq!(host.end(), Vec::<String>::new());
 
     // Helper case: unjoined helper triggers Busy; settled/joined helper is ignored.
-    let mut root = trunk(false);
+    let root = trunk(false);
     let child = testkit::marshalled_child(&root, "busy-helper", "`inherit");
-    let (emit, _unused) = crate::bus::dummy_emitter();
-    let helper = testkit::launch_child(&mut root, child, None, &emit);
-    let host = testkit::host(root);
+    let helper = child.address().clone();
+    let mut child = Some(child);
+    let host = Host::adopt_staged(vec![(root, None)], |root| {
+        testkit::launch_child(root, child.take().unwrap(), None);
+    })
+    .unwrap();
     let root_id = host.children()[0];
     {
         let mut hold = host.try_hold().expect("idle host can be held");
@@ -715,11 +714,14 @@ fn rebind_engine_on_ended_root_returns_ended() {
 
 #[test]
 fn rebind_engine_refuses_a_helper() {
-    let mut root = trunk(false);
+    let root = trunk(false);
     let child = testkit::marshalled_child(&root, "rebound-helper", "`inherit");
-    let (emit, _unused) = crate::bus::dummy_emitter();
-    let helper = testkit::launch_child(&mut root, child, None, &emit);
-    let host = testkit::host(root);
+    let helper = child.address().clone();
+    let mut child = Some(child);
+    let host = Host::adopt_staged(vec![(root, None)], |root| {
+        testkit::launch_child(root, child.take().unwrap(), None);
+    })
+    .unwrap();
     let outcome = {
         let mut hold = host.try_hold().expect("idle host can be held");
         host.rebind_engine(
@@ -743,7 +745,7 @@ fn rebind_engine_refuses_a_helper() {
 #[test]
 fn rebind_engine_ends_a_root_whose_log_refuses_the_new_prompt() {
     let root = trunk(false);
-    let recorder = root.recorder();
+    let recorder = root.seam().clone();
     let host = Host::adopt(vec![(root, None)]).unwrap();
     let root_id = host.children()[0];
     let handle = host.fleet().registry.get(root_id).unwrap();
@@ -833,7 +835,7 @@ fn rebind_returns_ended_when_prior_helper_already_recorded_uncertified_teardown(
             teardown_failures: vec![PRIOR.into()],
         }
     );
-    assert!(!root.handle().is_live());
+    assert!(!root.address().is_live());
     assert_eq!(
         root.body.log.context().system(),
         &system,

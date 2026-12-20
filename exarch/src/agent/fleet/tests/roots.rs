@@ -1,9 +1,9 @@
 use super::*;
-use crate::agent::AgentHandle;
+use crate::agent::Admission;
 use crate::agent::nursery::{Joined, Teardown};
-use crate::agent::testkit::trunk;
-use crate::bus::{Emitter, Signal, WORKER_PANIC_PREFIX, channel};
-use crate::record::{Born, Transient};
+use crate::bus::AgentAddress;
+use crate::bus::{Input, Signal, WORKER_PANIC_PREFIX};
+use crate::record::{Born, Control, Record, Transient};
 use ral_core::process::{CancelCause, RootCause};
 use ral_core::sync::LockExt;
 use ral_core::test_helper::eventually;
@@ -73,7 +73,7 @@ fn joining_roots_collects_each_failure_and_drains_only_once() {
 fn joining_waits_for_a_root_after_its_last_name_leaves() {
     let fleet = Fleet::for_test();
     let owner = agent(&fleet, "departing", None);
-    let retained = AgentHandle::clone(&owner);
+    let retained = AgentAddress::clone(&owner);
     let (left, departed) = mpsc::channel();
     let (release, resume) = mpsc::channel();
     fleet.adopt(
@@ -165,29 +165,53 @@ fn joining_roots_also_joins_a_root_adopted_during_the_join() {
 }
 
 #[test]
-fn a_launched_root_releases_its_name_and_announces_death_once() {
-    let root = trunk(false);
-    let handle = root.handle();
+fn a_launched_root_announces_birth_input_and_death_on_the_original_feed() {
+    let mut launch = TestLaunch::new("system");
+    launch.policy.admission = Admission::Gated;
+    launch.policy.returns = false;
+    let root = Agent::for_test_with(launch).unwrap();
+    let handle = root.address().clone();
     let fleet = root.fleet.clone();
     let born = Born {
         log_dir: root.log_dir().clone(),
-        name: handle.0.name.clone(),
+        name: handle.name().to_owned(),
         parent: None,
         resumed: None,
-        reader: root.recorder().reader(),
+        reader: root.seam().reader(),
     };
-    let (tx, rx) = channel();
-    let emit = Emitter::new(tx, handle.id());
-    let thread = root.launch(born, None, &emit).expect("a root thread");
+    let through = born.reader.since(None).unwrap().1;
+    let feed = fleet.take_feed().expect("the fleet's first feed claim");
+    assert!(fleet.take_feed().is_none());
+    let rx = feed.rx();
+    let first = Input::Human {
+        text: "first input".into(),
+        preface: None,
+    };
+    let thread = root.launch(born, Some(first)).expect("a root thread");
     fleet.adopt(handle.clone(), thread);
+    let id = handle.id();
+    assert!(
+        matches!(rx.try_recv().unwrap(), Signal::Born(agent, born) if agent == id && born.parent.is_none())
+    );
+    assert!(
+        matches!(rx.try_recv().unwrap(), Signal::Synced { agent, through: synced } if agent == id && synced == through)
+    );
+    let Signal::Commit(agent, posted) = rx.try_recv().unwrap() else {
+        panic!("the first input is posted after the initial watermark");
+    };
+    assert_eq!(agent, id);
+    assert!(matches!(posted.values().as_slice(),
+        [Record::Control(Control::Posted(post))] if post.text == "first input"
+    ));
     fleet.registry.end(RootCause::Cancelled);
     assert_eq!(fleet.join_children(), Vec::<String>::new());
     assert!(fleet.registry.is_empty());
-    assert!(fleet.registry.resolve(&handle.0.name).is_none());
-    assert!(fleet.registry.name(&handle.0.name).is_ok());
+    assert!(fleet.registry.resolve(handle.name()).is_none());
+    assert!(fleet.registry.name(handle.name()).is_ok());
     let mut deaths = 0;
-    while let Ok(signal) = rx.try_recv() {
-        if matches!(signal, Signal::Transient(id, Transient::Died { .. }) if id == handle.id()) {
+    for signal in rx.drain_pending() {
+        assert!(!matches!(signal, Signal::Born(agent, _) if agent == id));
+        if matches!(signal, Signal::Transient(agent, Transient::Died { .. }) if agent == id) {
             deaths += 1;
         }
     }

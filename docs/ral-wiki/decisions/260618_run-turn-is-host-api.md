@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
+verified_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+verified_at_date: 2026-12-20
 anchors: [Shell::run, RunRequest, RunReport, Mooring, IoLoan, SurfaceSink, EventSink, SessionState, LocalState]
 ---
 
@@ -18,9 +18,9 @@ anchors: [Shell::run, RunRequest, RunReport, Mooring, IoLoan, SurfaceSink, Event
 ## Decision
 
 - **One entry.** `Shell::run(RunRequest) -> RunReport` is the only host-facing entry for a program. A run is over when the call returns. The phrase-level evaluator behind it is crate-private; a host builtin applies a value through the public `evaluator::apply` under the mooring of the run that called it.
-- **Policy crosses, resources stay.** The `RunRequest` is the protocol's `Run` (serialisable policy: program, byte regime, wall, grace, worker limits, terminal request, trail) plus the live handles a wire cannot carry (surface sink, deferred sink, enquiry handler). Core builds the `Sink`, `Source`, guards, buffers and scopes from it. `RunReport` is `Static` (never reached evaluation), `Checked`, or `Ran` with an ending, captured bytes and the trail. A second vocabulary is allowed only where it enforces a different invariant; a type that mirrors the request or the report is deleted.
+- **Policy crosses, resources stay.** The `RunRequest<'a>` carries the protocol's `Run` policy plus the local surface and deferred sinks and a borrow of the foreground enquiry handler. Core builds the `Sink`, `Source`, guards, buffers and scopes from it. `RunReport` is `Static` (never reached evaluation), `Checked`, or `Ran` with an ending, captured bytes and the trail. A second vocabulary is allowed only where it enforces a different invariant; a type that mirrors the request or the report is deleted.
 - **State is partitioned by lifetime.** `env` and `context` cross evaluation boundaries and are what a run checkpoints, with the binding ledger that annotates `env`; `SessionState` holds exactly what outlives a run, the worker roster and binding ledger included; `LocalState` is this thread's own: audit, cradle, machine depth, interactivity and stage membership. What a run fixes once is a `Mooring`, an owned local on the run's stack lent as `&Mooring`, disjoint from `&mut Shell`. The run's loan is `io`, `scope` and the call-site register, taken through `IoLoan` and restored on `Drop` ([[invariants/a-loan-restores-on-unwind|a-loan-restores-on-unwind]]).
-- **The surface is run-scoped.** The sink lives on the `Mooring`, is installed only by a run, and holds no liveness role. Same-thread children inherit it; a deferred worker gets a bounded buffer instead and delivers once at completion ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]).
+- **The surface is run-scoped.** The live sink holds no liveness role. A child joined within its parent can inherit the surface route; a deferred worker gets a bounded buffer instead and delivers once at completion ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]).
 - **Core is synchronous.** The seam is a synchronous `EventSink` that takes first-order data; core names no async runtime and no host arms a process lifetime ([[invariants/ral-core-is-synchronous|ral-core-is-synchronous]]). A host that wants an animated UI runs the call on its own thread.
 - **Every host is a request supplier.** The REPL, batch and exarch build a `Run`, dispatch it and render the `Report` ([[internals/a-run-end-to-end|a-run-end-to-end]], [[design/engine-protocol|engine-protocol]]).
 

@@ -1,15 +1,12 @@
 use super::super::*;
-use crate::agent::enquiry::{AgentEnquiries, Call, RunHost};
+use crate::agent::enquiry::Dispatch;
 use crate::agent::{Agent, Factory as _};
-use crate::bus::{Admission, AgentMailbox, Emitter, Input, Unit};
-use crate::shell_eval::surface::SurfaceApplier;
+use crate::bus::{Admission, AgentIdentity, AgentMailbox, Input, Unit};
 use crate::test_helper::{FakeFactory, Guest};
-use atomic_refcell::AtomicRefCell;
 use ral_core::carrier::Host;
 use ral_core::error::Error;
 use ral_core::process::{CancelCause, SessionScope};
 use ral_core::protocol::{Ran, Report};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn wire_engine() -> Engine {
@@ -21,39 +18,13 @@ fn wire_engine() -> Engine {
     .unwrap_or_else(|unbooted| panic!("a freshly spawned engine attaches: {unbooted:?}"))
 }
 
-fn with_wire_host<R>(
-    parent: &mut Agent,
-    emit: &Emitter,
-    run: impl FnOnce(Arc<dyn Host>) -> R,
-) -> R {
-    let call = Call {
-        fleet: parent.fleet.clone(),
-        handle: parent.handle(),
-        home: parent.mailbox.home(),
-        emit: emit.clone(),
-        acts: AtomicRefCell::new(Vec::new()),
-    };
-    let recorder = parent.recorder();
-    parent.body.lend(|loan| {
-        run(Arc::new(RunHost {
-            enquiries: AgentEnquiries {
-                loan: loan.clone(),
-                call,
-            },
-            apply: SurfaceApplier::new(recorder),
-        }))
-    })
-}
+struct SurfaceHost<F>(F);
 
-/// A `Host` that only records the values it is surfaced, for the
-/// round-trip below — this run raises no enquiry and forks nothing.
-struct SurfaceCollector(std::sync::Mutex<Vec<ral_core::data::FOValue>>);
-
-impl Host for SurfaceCollector {
-    fn surface(&self, val: &ral_core::data::FOValue) {
-        self.0.lock().unwrap().push(val.clone());
+impl<F: FnMut(&FOValue)> Host for SurfaceHost<F> {
+    fn surface(&mut self, val: &FOValue) {
+        (self.0)(val);
     }
-    fn enquire(&self, _req: ral_core::data::FOValue) -> Result<ral_core::data::FOValue, Error> {
+    fn enquire(&mut self, _req: FOValue) -> Result<FOValue, Error> {
         unreachable!("this run raises no enquiry")
     }
 }
@@ -62,14 +33,15 @@ impl Host for SurfaceCollector {
 fn wire_engine_run_round_trips_and_surfaces_a_value() {
     let engine = wire_engine();
 
-    let host = Arc::new(SurfaceCollector(std::sync::Mutex::new(Vec::new())));
+    let mut surfaced = Vec::new();
+    let mut host = SurfaceHost(|value: &FOValue| surfaced.push(value.clone()));
     let report = ral_core::carrier::dispatch_to_report(
         engine.transport(),
         ral_core::protocol::Run::captured(
             "exarch-surface `ping",
             ral_core::source::SourceOrigin::named("<test>"),
         ),
-        host.clone() as Arc<dyn Host>,
+        &mut host,
         None,
     )
     .expect("the engine must answer the dispatch with a Report");
@@ -84,7 +56,6 @@ fn wire_engine_run_round_trips_and_surfaces_a_value() {
         ),
         "`surface \\`ping` must settle to Report::Ran {{ Ok }}, got {report:?}"
     );
-    let surfaced = host.0.lock().unwrap().clone();
     assert!(
         surfaced.contains(&ral_core::data::FOValue::Variant {
             label: "ping".into(),
@@ -101,19 +72,16 @@ fn wire_engine_run_round_trips_and_surfaces_a_value() {
 #[test]
 fn wire_engine_enquiry_is_answered_through_the_drain_loop() {
     let engine = wire_engine();
-    let (emit, _rx) = crate::bus::dummy_emitter();
     let mut parent = Agent::for_test("system").unwrap();
-    let report = with_wire_host(&mut parent, &emit, |host| {
-        ral_core::carrier::dispatch_to_report(
-            engine.transport(),
-            ral_core::protocol::Run::captured(
-                "exarch-agents `list",
-                ral_core::source::SourceOrigin::named("<test>"),
-            ),
-            host,
-            None,
-        )
-    })
+    let mut dispatch = Dispatch::new(&mut parent.body, parent.mailbox.address(), &parent.fleet);
+    let report = crate::shell_eval::run_shell(
+        engine.transport(),
+        "<test>",
+        "exarch-agents `list",
+        10,
+        &mut dispatch,
+        None,
+    )
     .expect("the engine must answer the dispatch with a Report");
 
     match report {
@@ -136,27 +104,30 @@ fn wire_engine_enquiry_is_answered_through_the_drain_loop() {
 fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
     let engine = wire_engine();
     let id = crate::record::AgentId::new(0);
-    let (log, mail, schedules, model) =
-        crate::record::AgentLog::for_test(id, "test-model").unwrap();
+    let (log, control) = crate::record::AgentLog::for_test(id, "test-model").unwrap();
     let mut mailbox = AgentMailbox::new(
-        id,
-        SessionScope::default().child(),
-        log.record_emitter(),
-        std::sync::Arc::default(),
-        Admission::Free,
-        None,
-        (mail, schedules, model),
+        AgentIdentity {
+            id,
+            name: "wire".into(),
+            log_dir: log.dir().clone(),
+            started: Instant::now(),
+            parent: None,
+            fuel: 0,
+            home: SessionScope::default().child(),
+            admission: Admission::Free,
+            journal: log.seam().clone(),
+            barrier: std::sync::Arc::default(),
+        },
+        control,
     );
-    engine.install(&mailbox.address(), 0);
-    let host: Arc<dyn Host> = Arc::new(SurfaceCollector(std::sync::Mutex::new(Vec::new())));
-
+    engine.install(mailbox.address(), 0);
     let report = ral_core::carrier::dispatch_to_report(
         engine.transport(),
         ral_core::protocol::Run::captured(
             "let h = spawn { /bin/sleep 1 }",
             ral_core::source::SourceOrigin::named("<test>"),
         ),
-        host,
+        &mut (),
         None,
     )
     .expect("the engine must answer the dispatch with a Report");
@@ -200,9 +171,8 @@ fn cancelled_within_settles_an_in_flight_wire_run_promptly() {
     const WAIT: Duration = Duration::from_secs(20);
     let engine = wire_engine();
     let within = SessionScope::default().child();
-    let host = Arc::new(SurfaceCollector(std::sync::Mutex::new(Vec::new())));
-
     let settled = std::thread::scope(|s| {
+        let (surface, values) = std::sync::mpsc::channel();
         let dispatch = s.spawn(|| {
             ral_core::carrier::dispatch_to_report(
                 engine.transport(),
@@ -210,7 +180,9 @@ fn cancelled_within_settles_an_in_flight_wire_run_promptly() {
                     "exarch-surface `running\n/bin/sleep 30",
                     ral_core::source::SourceOrigin::named("<test>"),
                 ),
-                host.clone(),
+                &mut SurfaceHost(move |value: &FOValue| {
+                    let _ = surface.send(value.clone());
+                }),
                 Some(&within),
             )
         });
@@ -219,13 +191,13 @@ fn cancelled_within_settles_an_in_flight_wire_run_promptly() {
             label: "running".into(),
             payload: None,
         };
-        while !host.0.lock().unwrap().contains(&running) {
-            assert!(Instant::now() < deadline, "the wire dispatch never started");
-            assert!(
-                !dispatch.is_finished(),
-                "the run settled before its start marker"
-            );
-            std::thread::sleep(Duration::from_millis(5));
+        loop {
+            let value = values
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("the wire dispatch never sent its start marker");
+            if value == running {
+                break;
+            }
         }
         assert!(!dispatch.is_finished(), "the run must still be in flight");
         let started = Instant::now();

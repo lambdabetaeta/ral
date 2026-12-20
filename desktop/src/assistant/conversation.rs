@@ -234,8 +234,7 @@ impl Conversation {
             None,
         )?;
 
-        let mut config = LaunchConfig {
-            system: String::new(),
+        let config = LaunchConfig {
             run_dir,
             allow_schedule: false,
             resume_on_reset: false,
@@ -279,7 +278,7 @@ impl Conversation {
                 .baseline()
                 .clone();
             let (grants, cwd) = (product.host_workspace)(&options, &shared, &scratch)?;
-            config.system = (product.host_prompt)(&options, &shared, &grants, &cwd)?;
+            let system = (product.host_prompt)(&options, &shared, &grants, &cwd)?;
             let engine = LaunchEngine::Identity {
                 scratch: Arc::clone(&scratch),
                 cwd,
@@ -288,6 +287,7 @@ impl Conversation {
             };
             let host = Host::start(
                 config,
+                system,
                 engine,
                 provider,
                 ral_core::protocol::RecordedGrants::default(),
@@ -484,21 +484,21 @@ fn start_vm(
     settle: impl FnOnce() -> Result<Vec<Tenure>, String>,
     policy: ral_core::egress::NetPolicy,
     booted: vm_manager::Booted,
-    mut config: LaunchConfig,
+    config: LaunchConfig,
     provider: Arc<provider::Provider>,
 ) -> Result<(Guest, Vec<Tenure>), String> {
-    let setup = || -> Result<(Vec<Tenure>, ral_core::authority::grant::value::Grant, netgate::AuditLog), String> {
+    let setup = || {
         let tenures = settle()?;
-        config.system = (product.vm_prompt)(&options, &shared_of(&tenures))?;
+        let system = (product.vm_prompt)(&options, &shared_of(&tenures))?;
         let ceiling = (product.vm_ceiling)(&options)?;
         let audit = product
             .app
             .own(XdgKind::State)
             .and_then(netgate::AuditLog::open)
             .map_err(|e| format!("network audit ledger: {e}"))?;
-        Ok((tenures, ceiling, audit))
+        Ok::<_, String>((tenures, system, ceiling, audit))
     };
-    let (tenures, ceiling, audit) = match setup() {
+    let (tenures, system, ceiling, audit) = match setup() {
         Ok(parts) => parts,
         Err(why) => {
             return Err(match booted.machine.shutdown() {
@@ -514,6 +514,7 @@ fn start_vm(
     let guest = Guest::start(
         booted,
         config,
+        system,
         ceiling,
         provider,
         netgate::Config {

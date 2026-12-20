@@ -12,13 +12,13 @@
 //! `ChatMessage` serialisation the live request uses.
 
 use crate::agent::outcome::{Fault, Outcome};
-use crate::agent::testkit::set_provider;
+use crate::agent::testkit::{observe, set_provider};
 use crate::agent::{Agent, Prompt};
-use crate::bus::{Emitter, channel};
+use crate::bus::{BusReceiver, Signal};
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{CutShort, Provider, ProviderError};
+use crate::record::AgentState;
 use crate::record::Recorded;
-use crate::record::{AgentId, AgentState};
 use crate::record::{Display, Forensic, Record, Transcript, Transient};
 use crate::record::{EditAuthority, Eviction};
 use genai::chat::{ChatRole, ContentPart, ToolCall};
@@ -38,27 +38,22 @@ struct Drive {
     transients: Vec<Transient>,
 }
 
-/// Run one `deliberate` against a fresh `Emitter`/collector pair, draining
-/// the bus into its facts and transients.
-fn drive_deliberate(session: &mut Agent, prompt: &str) -> Drive {
-    let id: AgentId = session.id();
-    let (tx, rx) = channel();
-    let emit = Emitter::new(tx, id);
+/// Run one exchange and drain its facts and transients.
+fn drive_deliberate(session: &mut Agent, rx: &BusReceiver, prompt: &str) -> Drive {
+    let id = session.id();
     let outcome = session.deliberate_with_prompt(
         &SessionScope::default().child(),
         Prompt::human(prompt.to_string()),
-        &emit,
     );
-    drop(emit);
     let mut facts = Vec::new();
     let mut transients = Vec::new();
-    for sig in rx {
-        match sig {
-            crate::bus::Signal::Commit(_, commit) => {
+    for signal in rx.drain_pending() {
+        match signal {
+            Signal::Commit(agent, commit) if agent == id => {
                 facts.extend(commit.into_records().into_iter().map(Recorded::into_value));
             }
-            crate::bus::Signal::Transient(_, transient) => transients.push(transient),
-            crate::bus::Signal::Born(..) | crate::bus::Signal::Synced { .. } => {}
+            Signal::Transient(agent, transient) if agent == id => transients.push(transient),
+            _ => {}
         }
     }
     Drive {
@@ -112,7 +107,8 @@ fn reasoning_commits_ahead_of_every_paragraph_of_the_answer() {
     );
     set_provider(&mut session, provider);
 
-    let Drive { facts, .. } = drive_deliberate(&mut session, "hi");
+    let feed = observe(&session);
+    let Drive { facts, .. } = drive_deliberate(&mut session, feed.rx(), "hi");
     let kinds: Vec<&Display> = facts
         .iter()
         .filter_map(|record| match record {
@@ -154,7 +150,8 @@ fn bindings_persist_across_tool_calls() {
     );
     set_provider(&mut session, provider);
 
-    let Drive { outcome, .. } = drive_deliberate(&mut session, "compute");
+    let feed = observe(&session);
+    let Drive { outcome, .. } = drive_deliberate(&mut session, feed.rx(), "compute");
     assert!(matches!(outcome, Ok(Outcome::Complete)));
 
     // The second tool result must show 42 — the binding survived.
@@ -198,7 +195,9 @@ fn truncated_with_tool_calls_runs_and_continues() {
     );
     set_provider(&mut session, provider);
 
-    let Drive { outcome, facts, .. } = drive_deliberate(&mut session, "do work then get cut off");
+    let feed = observe(&session);
+    let Drive { outcome, facts, .. } =
+        drive_deliberate(&mut session, feed.rx(), "do work then get cut off");
     match outcome {
         Ok(Outcome::Complete) => {}
         other => panic!("truncated-with-tools must run and complete, got {other:?}"),
@@ -229,7 +228,9 @@ fn stalled_stream_commits_partial_and_truncates() {
     );
     set_provider(&mut session, provider);
 
-    let Drive { outcome, facts, .. } = drive_deliberate(&mut session, "answer at length");
+    let feed = observe(&session);
+    let Drive { outcome, facts, .. } =
+        drive_deliberate(&mut session, feed.rx(), "answer at length");
     match &outcome {
         Err(Fault::Provider(ProviderError::Truncated { cause })) => match cause.as_ref() {
             CutShort::Stalled(cause) => assert_eq!(
@@ -296,7 +297,8 @@ fn empty_reply_commits_a_stub_not_empty_content() {
     let provider = scripted("test-model", Script::new().then(Reply::empty()));
     set_provider(&mut session, provider);
 
-    let Drive { outcome, .. } = drive_deliberate(&mut session, "say nothing");
+    let feed = observe(&session);
+    let Drive { outcome, .. } = drive_deliberate(&mut session, feed.rx(), "say nothing");
     assert!(
         matches!(outcome, Ok(Outcome::Empty)),
         "an empty reply still surfaces as Empty for the nudge"
@@ -336,7 +338,8 @@ fn eviction_fires_at_the_turn_boundary_and_keeps_the_recent_exchange() {
 
     let first = format!("EXCHANGE1 {}", "x".repeat(450_000));
     let second = format!("EXCHANGE2 {}", "y".repeat(150_000));
-    let Drive { outcome: acked, .. } = drive_deliberate(&mut session, &first);
+    let feed = observe(&session);
+    let Drive { outcome: acked, .. } = drive_deliberate(&mut session, feed.rx(), &first);
     assert!(matches!(acked, Ok(Outcome::Complete)));
     // The second prompt tips the history over the threshold, so its own
     // first turn boundary sheds the first exchange — the prompt in hand
@@ -345,7 +348,7 @@ fn eviction_fires_at_the_turn_boundary_and_keeps_the_recent_exchange() {
         outcome: acked,
         transients,
         ..
-    } = drive_deliberate(&mut session, &second);
+    } = drive_deliberate(&mut session, feed.rx(), &second);
     assert!(matches!(acked, Ok(Outcome::Complete)));
     assert!(
         transients
@@ -353,7 +356,7 @@ fn eviction_fires_at_the_turn_boundary_and_keeps_the_recent_exchange() {
             .any(|t| matches!(t, Transient::State(AgentState::Evicting))),
         "the eviction must announce its own state"
     );
-    let Drive { outcome, .. } = drive_deliberate(&mut session, "after");
+    let Drive { outcome, .. } = drive_deliberate(&mut session, feed.rx(), "after");
     match outcome {
         Ok(Outcome::Complete) => {}
         other => panic!("expected Complete, got {other:?}"),
@@ -422,11 +425,9 @@ fn eviction_fires_at_the_turn_boundary_and_keeps_the_recent_exchange() {
 
 #[test]
 fn non_shell_answers_add_no_syncs_to_the_two_scripted_attempts() {
-    let mut session = Agent::for_test_with(crate::agent::TestLaunch {
-        tools: crate::provider::Toolset::offered(true),
-        ..crate::agent::TestLaunch::new("system")
-    })
-    .unwrap();
+    let mut launch = crate::agent::TestLaunch::new("system");
+    launch.policy.tools = crate::provider::Toolset::offered(true);
+    let mut session = Agent::for_test_with(launch).unwrap();
     let call = |id: &str, name: &str, input| ToolCall {
         call_id: id.into(),
         fn_name: name.into(),
@@ -452,16 +453,16 @@ fn non_shell_answers_add_no_syncs_to_the_two_scripted_attempts() {
         ),
     );
 
-    let recorder = session.recorder();
-    let before = recorder.sync_count();
+    let before = session.seam().sync_count();
+    let feed = observe(&session);
     let Drive {
         outcome,
         facts,
         transients,
-    } = drive_deliberate(&mut session, "answer without shell");
+    } = drive_deliberate(&mut session, feed.rx(), "answer without shell");
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     assert_eq!(
-        recorder.sync_count() - before,
+        session.seam().sync_count() - before,
         2,
         "one S1 per attempt, no S2"
     );

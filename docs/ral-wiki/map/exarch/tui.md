@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
-generated_at_date: 2026-12-19
+generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+generated_at_date: 2026-12-20
 covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 ---
 
@@ -11,7 +11,7 @@ covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 - `tui.rs`: `enter` (the terminal guard), re-exports `choose` (the model picker before a session) and `run`; the constants `LINGER`, `DEMOTE_IDLE`.
 - `tui/tui_loop.rs`: `run` and `ui_loop`, which drain the feed and UI jobs, poll overlays, route input through `App`, and return `Leaving`. `tui/terminal.rs`: `TerminalGuard`, raw mode, alternate screen, paste and mouse modes, Unix stderr redirection (`rustix::stdio::dup2_stderr`), panic restore, and the external-editor hand-off, whose command `core/src/external_editor.rs` splits with `shlex` on Unix and `CommandLineToArgvW` on Windows ([[map/repl/frontend|repl frontend]]).
 - `tui/app.rs`: `App`, the one state value: tabs, scrollbacks, prompt, overlays and gesture state. It folds `Signal`s through `App::commit`, `born` and `transient`, and routes keys through `App::key` into `KeyAction` and `Handoff`. `tui/commands.rs`: the slash-command registry and `route_submit`.
-- `tui/tabs.rs`: `Tabs`, one `Tab` per announced agent in id order, with its `Status` and `Life`. `tui/matrix.rs`: the multi-agent strip, a projection of tabs and scrollbacks keyed by agent identity.
+- `tui/tabs.rs`: `Tabs::born` opens a `Tab` for a fleet announcement; `Tab` holds the TUI's `Status` and `Life`. `tui/matrix.rs`: the multi-agent strip, a projection of tabs and scrollbacks keyed by agent identity.
 - `tui/scrollback.rs`: `Scrollback`, the per-agent view: a cursor over the log (`Scrollback::commit`, `catch_up`), incremental layout, live tails and the synced watermark. `tui/mirror.rs`: `Mirror`, which steps the view fold's `Blocks<Face>` and glosses what a step touched. `tui/export.rs`: `export_to` and `inactive_snapshot`, the plain-text render of a `Snapshot` through `Mirror`.
 - `tui/block.rs`: `Face`, the per-block slot holding gloss, dials and render memo; `Chrome`, the unrecorded rows. `tui/group.rs`, `tui/dial.rs`, `tui/diff.rs`: a burst's call group, the `Detail` dial and a patch block.
 - `tui/render.rs`: `draw`, frame layout as a value and painting. `tui/row.rs`: `Row`, gutter apart from content. `tui/text.rs`, `tui/md.rs`, `tui/highlight.rs`: spans, markdown and ral highlighting. `tui/line.rs`: line builders that turn a `Card` into rows ([[map/exarch/cards|cards]]).

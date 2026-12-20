@@ -52,8 +52,8 @@ fn pin_set_and_clear_round_trip_through_the_enquiries() {
     use crate::record::Forensic;
 
     with_enquiries(|d, _agent| {
-        let recorder = d.loan.get().unwrap().log.record_emitter();
-        let start = commits(&recorder).len();
+        let recorder = d.body.log.seam();
+        let start = commits(recorder).len();
         let syncs = recorder.sync_count();
         assert!(
             slot(d.ask(pin_read_req("tasks")).expect("a read answers")).is_none(),
@@ -83,7 +83,8 @@ fn pin_set_and_clear_round_trip_through_the_enquiries() {
             slot(d.ask(pin_read_req("tasks")).expect("a read answers")).is_none(),
             "`clear` must empty the slot `set` wrote"
         );
-        let lines = commits(&recorder);
+        let recorder = d.body.log.seam();
+        let lines = commits(recorder);
         let [set, clear] = &lines[start..] else {
             panic!("only set and clear should append, one line each");
         };
@@ -105,8 +106,8 @@ fn pin_set_and_clear_round_trip_through_the_enquiries() {
 fn a_failed_append_stages_nothing() {
     for pin in [true, false] {
         with_enquiries(|enquiries, _| {
-            let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-            let before = (commits(&recorder).len(), recorder.sync_count());
+            let recorder = enquiries.body.log.seam();
+            let before = (commits(recorder).len(), recorder.sync_count());
             recorder.fail_after(0);
             let request = if pin {
                 pin_set_req("draft", "not recorded")
@@ -114,18 +115,17 @@ fn a_failed_append_stages_nothing() {
                 reply_req(text("not recorded"))
             };
             let error = enquiries.ask(request).unwrap_err();
+            let recorder = enquiries.body.log.seam();
             assert_eq!(
                 error.reason,
                 Reason::host(&ExarchFailure::Recording(
                     recorder.check_available().unwrap_err().failure(),
                 ))
             );
-            let body = enquiries.loan.get().unwrap();
-            assert!(!body.pins.contains_key("draft"));
-            assert!(body.reply.is_none());
-            drop(body);
-            assert!(enquiries.call.audit().is_none());
-            assert_eq!((commits(&recorder).len(), recorder.sync_count()), before);
+            assert!(!enquiries.body.pins.contains_key("draft"));
+            assert!(enquiries.body.reply.is_none());
+            assert!(enquiries.audit().is_none());
+            assert_eq!((commits(recorder).len(), recorder.sync_count()), before);
         });
     }
 }
@@ -141,19 +141,8 @@ fn live_surfaces_record_their_seam_twins() {
     use crate::record::{Display, Forensic, Record, Transient};
 
     with_enquiries(|d, _agent| {
-        let (tx, rx) = channel();
-        d.loan
-            .get()
-            .unwrap()
-            .log
-            .record_emitter()
-            .attach(Box::new(crate::bus::FleetSink {
-                id: AgentId::new(0),
-                tx: tx.downgrade(),
-                meter: crate::bus::UsageMeter::default(),
-            }));
-        let applier = SurfaceApplier::new(d.loan.get().unwrap().log.record_emitter());
-
+        let feed = d.observe();
+        let rx = feed.rx();
         let read = ral_core::shell::runtime::Observation::instant(
             ral_core::test_helper::site(),
             None,
@@ -161,8 +150,8 @@ fn live_surfaces_record_their_seam_twins() {
                 path: "a.rs".into(),
             }),
         );
-        applier.surface(&read.to_surface());
-        applier.surface(&FOValue::Variant {
+        d.surface(&read.to_surface());
+        d.surface(&FOValue::Variant {
             label: "card".into(),
             payload: Some(
                 FOValue::List {
@@ -171,7 +160,7 @@ fn live_surfaces_record_their_seam_twins() {
                 .into(),
             ),
         });
-        applier.surface(
+        d.surface(
             &ral_core::shell::runtime::DoneEvent {
                 id: ral_core::shell::runtime::WorkerId(7),
                 title: "<block>".into(),
@@ -180,7 +169,7 @@ fn live_surfaces_record_their_seam_twins() {
             }
             .to_surface(),
         );
-        applier.surface(
+        d.surface(
             &ral_core::shell::runtime::Notice::Reap(ral_core::shell::runtime::ReapNotice {
                 id: ral_core::shell::runtime::WorkerId(1),
                 title: "sleep 10".into(),
@@ -195,8 +184,8 @@ fn live_surfaces_record_their_seam_twins() {
 
         let mut facts: Vec<&'static str> = Vec::new();
         let mut transients: Vec<&'static str> = Vec::new();
-        while let Ok(sig) = rx.try_recv() {
-            match sig {
+        for signal in rx.drain_pending() {
+            match signal {
                 Signal::Commit(_, commit) => {
                     facts.extend(commit.records().iter().filter_map(|fact| {
                         Some(match fact.value() {

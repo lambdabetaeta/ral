@@ -4,13 +4,15 @@ use super::*;
 use crate::agent::Admission;
 use crate::agent::arrival::join;
 use crate::agent::nursery::Joined;
+use crate::bus::View;
 use crate::bus::{Refused, Source};
 use crate::record::{ChildStatus, RECORD, read_records};
 use std::sync::Arc;
 
 fn next_child(parent: &mut Agent) -> (crate::record::AgentId, ChildStatus) {
-    let handle = parent.handle();
-    let _timeout = ral_core::process::arm_callback(Duration::from_secs(10), move || handle.end());
+    let handle = parent.address().clone();
+    let _timeout =
+        ral_core::process::arm_callback(Duration::from_secs(10), move || handle.end_life());
     let Some(Input::Child { id, status, .. }) = next_input(parent) else {
         panic!("the parent's next input is its helper's report");
     };
@@ -18,7 +20,7 @@ fn next_child(parent: &mut Agent) -> (crate::record::AgentId, ChildStatus) {
 }
 
 fn next_join(parent: &mut Agent) -> crate::record::AgentId {
-    let Next::Hand(mut hand) = parent.mailbox.next(parent.rest()) else {
+    let Next::Hand(mut hand) = parent.mailbox.next(parent.owing()) else {
         panic!("the parent's next item is its helper's join");
     };
     hand.join().unwrap().expect("a queued join")
@@ -35,10 +37,11 @@ fn a_returned_helper_accepts_a_second_human_message_without_focus() {
             Script::new().then(reply("1")).then(reply("2")),
         ),
     );
-    let (emit, _rx) = emitter(&parent);
-    let helper = launch_child(&mut parent, child, Some("first task".into()), &emit);
+    let helper = launch_child(&mut parent, child, Some("first task".into()));
     wait_until("initial report", || {
-        !helper.status().unwrap().working() && helper.status().unwrap().report.is_some()
+        helper
+            .inspect(|view| !view.working() && view.report().is_some())
+            .unwrap()
     });
     assert!(matches!(
         next_child(&mut parent),
@@ -46,10 +49,12 @@ fn a_returned_helper_accepts_a_second_human_message_without_focus() {
     ));
     helper.steer("second task".into(), None).unwrap();
     wait_until("human follow-up report", || {
-        matches!(
-            helper.status().unwrap().report,
-            Some(ChildStatus::Replied(FOValue::Int { value: 2 }))
-        ) && !helper.status().unwrap().working()
+        helper
+            .inspect(|view| {
+                !view.working()
+                    && view.report() == Some(&ChildStatus::Replied(FOValue::Int { value: 2 }))
+            })
+            .unwrap()
     });
     assert!(
         parent.mailbox.drain().front().is_none(),
@@ -60,12 +65,10 @@ fn a_returned_helper_accepts_a_second_human_message_without_focus() {
 
 #[test]
 fn helper_idle_limits_rest_not_work() {
-    let mut parent = Agent::for_test_with(TestLaunch {
-        helper_idle: Duration::from_millis(25),
-        definitions: dressed(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS)),
-        ..TestLaunch::new("system")
-    })
-    .unwrap();
+    let mut launch = TestLaunch::new("system");
+    launch.policy.helper_idle = Duration::from_millis(25);
+    launch.definitions = dressed(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS));
+    let mut parent = Agent::for_test_with(launch).unwrap();
     let mut child = marshalled_child(&parent, "helper", "`inherit");
     set_provider(
         &mut child,
@@ -77,10 +80,9 @@ fn helper_idle_limits_rest_not_work() {
             )])),
         ),
     );
-    let (emit, _rx) = emitter(&parent);
-    let helper = launch_child(&mut parent, child, Some("work".into()), &emit);
+    let helper = launch_child(&mut parent, child, Some("work".into()));
     wait_until("helper did not open a job", || {
-        helper.status().unwrap().job.is_some()
+        helper.inspect(|view| view.mail().job()).unwrap().is_some()
     });
     std::thread::sleep(Duration::from_millis(100));
     assert!(helper.is_live(), "idle must not bound working time");
@@ -93,19 +95,16 @@ fn helper_idle_limits_rest_not_work() {
 
 #[test]
 fn helper_ends_after_resting_and_does_not_repeat_its_report() {
-    let mut parent = Agent::for_test_with(TestLaunch {
-        helper_idle: Duration::from_millis(50),
-        ..TestLaunch::new("system")
-    })
-    .unwrap();
+    let mut launch = TestLaunch::new("system");
+    launch.policy.helper_idle = Duration::from_millis(50);
+    let mut parent = Agent::for_test_with(launch).unwrap();
     let mut child = parent.fresh_child_named("helper").unwrap();
     set_provider(
         &mut child,
         scripted("test-model", Script::new().then(reply("42"))),
     );
     let id = child.id();
-    let (emit, _rx) = emitter(&parent);
-    let helper = launch_child(&mut parent, child, Some("work".into()), &emit);
+    let helper = launch_child(&mut parent, child, Some("work".into()));
     assert!(matches!(
         next_child(&mut parent),
         (_, ChildStatus::Replied(FOValue::Int { value: 42 }))
@@ -128,12 +127,11 @@ fn a_previous_reply_does_not_suppress_followup_repairs() {
     ] {
         let mut parent = trunk(false);
         let mut child = parent.fresh_child_named("helper").unwrap();
-        let (emit, _rx) = emitter(&child);
         set_provider(
             &mut child,
             scripted("test-model", Script::new().then(reply("1"))),
         );
-        let first = task_exchange(&mut child, "first task", &emit);
+        let first = task_exchange(&mut child, "first task");
         settle(&mut child, first);
         assert!(matches!(
             next_child(&mut parent),
@@ -144,18 +142,18 @@ fn a_previous_reply_does_not_suppress_followup_repairs() {
             scripted("test-model", Script::new().then(repair).then(reply("2"))),
         );
         child
-            .handle()
-            .message(&parent.handle(), "second task".into())
+            .address()
+            .message(parent.address(), "second task".into())
             .unwrap();
         let exchange = child.take_exchange().expect("follow-up");
-        let outcome = child.exchange(&exchange, &emit);
+        let outcome = child.exchange(&exchange);
         assert!(matches!(outcome, AgentOutcome::Replied));
         settle(&mut child, outcome);
         assert!(matches!(
             next_child(&mut parent),
             (_, ChildStatus::Replied(FOValue::Int { value: 2 }))
         ));
-        assert!(!child.handle().status().unwrap().working());
+        assert!(!child.address().inspect(View::working).unwrap());
         assert!(child.is_ready());
     }
 }
@@ -177,29 +175,28 @@ fn nonreply_followups_publish_new_failure_instead_of_the_previous_reply() {
     ] {
         let mut parent = trunk(false);
         let mut child = parent.fresh_child_named("helper").unwrap();
-        let (emit, _rx) = emitter(&child);
         set_provider(
             &mut child,
             scripted("test-model", Script::new().then(reply("1"))),
         );
-        let first = task_exchange(&mut child, "first task", &emit);
+        let first = task_exchange(&mut child, "first task");
         settle(&mut child, first);
         let _report = next_child(&mut parent);
         set_provider(&mut child, scripted("test-model", failure));
         child
-            .handle()
-            .message(&parent.handle(), "follow up".into())
+            .address()
+            .message(parent.address(), "follow up".into())
             .unwrap();
         let exchange = child.take_exchange().expect("follow-up");
-        let outcome = child.exchange(&exchange, &emit);
+        let outcome = child.exchange(&exchange);
         let reason = outcome.clone().reason();
         settle(&mut child, outcome);
         let (_, status) = next_child(&mut parent);
         assert!(matches!(status, ChildStatus::Failed(ref failure) if failure == &reason));
         assert!(
-            matches!(child.handle().status().unwrap().report, Some(ChildStatus::Failed(failure)) if failure == reason)
+            child.address().inspect(|view| matches!(view.report(), Some(ChildStatus::Failed(failure)) if failure == &reason)).unwrap()
         );
-        assert!(!child.handle().status().unwrap().working());
+        assert!(!child.address().inspect(View::working).unwrap());
         assert!(child.is_ready());
     }
 }
@@ -208,30 +205,34 @@ fn nonreply_followups_publish_new_failure_instead_of_the_previous_reply() {
 fn status_records_publish_reports_without_a_working_compatibility_record() {
     let mut parent = trunk(false);
     let mut child = parent.fresh_child_named("helper").unwrap();
-    take_task(&child.handle(), &mut child.mailbox);
+    take_task(&mut child.mailbox);
     let log = child.log_dir().path().join(RECORD);
-    assert!(child.handle().status().unwrap().working());
+    assert!(child.address().inspect(View::working).unwrap());
     child.report(ChildStatus::Replied(FOValue::Int { value: 1 }));
     assert!(matches!(
         next_child(&mut parent),
         (_, ChildStatus::Replied(FOValue::Int { value: 1 }))
     ));
     child
-        .handle()
-        .message(&parent.handle(), "follow up".into())
+        .address()
+        .message(parent.address(), "follow up".into())
         .unwrap();
-    assert!(child.handle().status().unwrap().working());
-    assert!(matches!(
-        child.handle().status().unwrap().report,
-        Some(ChildStatus::Replied(FOValue::Int { value: 1 }))
-    ));
+    assert!(child.address().inspect(View::working).unwrap());
+    assert!(
+        child
+            .address()
+            .inspect(|view| {
+                view.report() == Some(&ChildStatus::Replied(FOValue::Int { value: 1 }))
+            })
+            .unwrap()
+    );
     let _teardown = child.teardown();
     let (_, status) = next_child(&mut parent);
     assert!(
         matches!(status, ChildStatus::Failed(ref why) if why == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting))
     );
     assert!(
-        matches!(child.handle().status().unwrap().report, Some(ChildStatus::Failed(ref why)) if why == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting))
+        child.address().inspect(|view| matches!(view.report(), Some(ChildStatus::Failed(why)) if why == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting))).unwrap()
     );
     drop(child);
     let records = read_records(&log).unwrap();
@@ -266,7 +267,7 @@ fn status_records_publish_reports_without_a_working_compatibility_record() {
 fn a_followup_crossing_a_reply_keeps_the_parent_pending_and_the_report_unread() {
     let mut parent = trunk(false);
     let child = parent.fresh_child_named("helper").unwrap();
-    let helper = child.handle();
+    let helper = child.address().clone();
     let (release, ready) = std::sync::mpsc::channel();
     parent.body.nursery.adopt(
         helper.clone(),
@@ -277,18 +278,27 @@ fn a_followup_crossing_a_reply_keeps_the_parent_pending_and_the_report_unread() 
         })),
     );
     let _exchange = open_job(&mut parent);
-    let job = parent.handle().status().unwrap().job.unwrap();
-    helper
-        .message(&parent.handle(), "follow up".into())
+    let job = parent
+        .address()
+        .inspect(|view| view.mail().job())
+        .unwrap()
         .unwrap();
-    helper.report(ChildStatus::Replied(FOValue::Unit)).unwrap();
+    helper
+        .message(parent.address(), "follow up".into())
+        .unwrap();
+    helper
+        .deliver_report(ChildStatus::Replied(FOValue::Unit))
+        .unwrap();
     assert!(
-        helper.status().unwrap().owes,
+        helper.inspect(View::owes).unwrap(),
         "queued parent input is still owed"
     );
-    assert!(parent.rest().pending);
+    assert!(parent.owing());
     let _report = parent.take_exchange().expect("report, not settlement");
-    assert_eq!(parent.handle().status().unwrap().job, Some(job));
+    assert_eq!(
+        parent.address().inspect(|view| view.mail().job()).unwrap(),
+        Some(job)
+    );
     release.send(()).unwrap();
     let failures = parent.body.nursery.join(helper.id());
     assert_eq!(failures, Vec::<String>::new());
@@ -296,7 +306,7 @@ fn a_followup_crossing_a_reply_keeps_the_parent_pending_and_the_report_unread() 
         next_child(&mut parent),
         (_, ChildStatus::Failed(_))
     ));
-    assert!(parent.handle().is_live());
+    assert!(parent.address().is_live());
 }
 
 #[test]
@@ -305,11 +315,11 @@ fn a_parent_waking_after_a_report_cannot_settle_without_reading_it() {
         let mut parent = trunk(kind);
         let mut helper = test_agent(
             &parent.fleet,
-            TestAgentSpec::child("helper", &parent.handle(), parent.mailbox.home().child()),
+            TestAgentSpec::child("helper", parent.address(), parent.mailbox.home().child()),
         )
         .unwrap();
         let handle = (*helper).clone();
-        take_task(&handle, &mut helper.mailbox);
+        take_task(&mut helper.mailbox);
         parent.body.nursery.adopt(
             handle.clone(),
             Joined::new(std::thread::spawn(move || {
@@ -318,19 +328,21 @@ fn a_parent_waking_after_a_report_cannot_settle_without_reading_it() {
                 Teardown { failures: vec![] }
             })),
         );
-        let parent_handle = parent.handle();
+        let parent_handle = parent.address().clone();
         let _timeout = ral_core::process::arm_callback(Duration::from_secs(10), move || {
-            parent_handle.end();
+            parent_handle.end_life();
         });
-        parent.handle().steer("work".into(), None).unwrap();
+        parent.address().steer("work".into(), None).unwrap();
         let exchange = parent.take_exchange().expect("human input");
-        assert_eq!(parent.handle().status().unwrap().owes, kind);
-        handle.report(ChildStatus::Replied(FOValue::Unit)).unwrap();
+        assert_eq!(parent.address().inspect(View::owes).unwrap(), kind);
+        handle
+            .deliver_report(ChildStatus::Replied(FOValue::Unit))
+            .unwrap();
         assert!(
-            !parent.rest().pending,
+            !parent.owing(),
             "report is already queued when the debt clears"
         );
-        assert!(!handle.status().unwrap().owes);
+        assert!(!handle.inspect(View::owes).unwrap());
         assert!(parent.mailbox.has_input());
         set_provider(
             &mut parent,
@@ -339,9 +351,10 @@ fn a_parent_waking_after_a_report_cannot_settle_without_reading_it() {
                 Script::new().then(Reply::text("read the report next")),
             ),
         );
-        let (emit, rx) = emitter(&parent);
-        let _outcome = parent.exchange(&exchange, &emit);
-        let records = crate::bus::drain_records(&rx);
+        let feed = crate::agent::testkit::observe(&parent);
+        let rx = feed.rx();
+        let _outcome = parent.exchange(&exchange);
+        let records = crate::bus::drain_records(rx);
         assert_eq!(
             records
                 .iter()
@@ -357,7 +370,7 @@ fn a_parent_waking_after_a_report_cannot_settle_without_reading_it() {
         assert!(parent.mailbox.has_input());
         let _report = parent.take_exchange().expect("report before settlement");
         assert!(matches!(
-            parent.mailbox.next(parent.rest()),
+            parent.mailbox.next(parent.owing()),
             Next::Settled { stopped: false, .. }
         ));
     }
@@ -372,76 +385,100 @@ fn human_work_on_a_resting_helper_is_quiet_under_every_parent_admission() {
             idle: Duration::from_hours(5),
         },
     ] {
-        let mut parent = Agent::for_test_with(TestLaunch {
-            returns: false,
-            admission,
-            ..TestLaunch::new("system")
-        })
-        .unwrap();
+        let mut launch = TestLaunch::new("system");
+        launch.policy.returns = false;
+        launch.policy.admission = admission;
+        let mut parent = Agent::for_test_with(launch).unwrap();
         let mut child = parent.fresh_child_named("helper").unwrap();
-        take_task(&child.handle(), &mut child.mailbox);
+        take_task(&mut child.mailbox);
         parent.body.nursery.adopt(
-            child.handle(),
+            child.address().clone(),
             Joined::new(std::thread::spawn(|| Teardown { failures: vec![] })),
         );
-        assert!(parent.rest().pending);
+        assert!(parent.owing());
         child.report(ChildStatus::Replied(FOValue::Int { value: 1 }));
-        assert!(!parent.rest().pending);
+        assert!(!parent.owing());
         let _report = next_child(&mut parent);
-        let (emit, rx) = emitter(&parent);
-        parent.couple(&emit);
-        let (child_emit, child_rx) = emitter(&child);
-        let child_handle = child.handle();
+        let feed = observe(&parent);
+        attach(&child);
+        let take_commits = || {
+            feed.rx()
+                .drain_pending()
+                .into_iter()
+                .filter_map(|signal| match signal {
+                    Signal::Commit(id, commit) => Some((id, commit)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let child_handle = child.address().clone();
         let _timeout = ral_core::process::arm_callback(Duration::from_secs(10), move || {
-            child_handle.end();
+            child_handle.end_life();
         });
-        child.handle().steer("human task".into(), None).unwrap();
+        child.address().steer("human task".into(), None).unwrap();
         let exchange = child.take_exchange().expect("human input");
-        assert!(child.handle().status().unwrap().working());
-        assert!(!child.handle().status().unwrap().owes);
+        assert!(child.address().inspect(View::working).unwrap());
+        assert!(!child.address().inspect(View::owes).unwrap());
         assert!(parent.mailbox.drain().front().is_none());
-        assert!(parent.handle().status().unwrap().job.is_none());
+        assert!(
+            parent
+                .address()
+                .inspect(|view| view.mail().job())
+                .unwrap()
+                .is_none()
+        );
         set_provider(
             &mut child,
             scripted("test-model", Script::new().then(reply("2"))),
         );
-        let outcome = child.exchange(&exchange, &child_emit);
+        let outcome = child.exchange(&exchange);
         settle(&mut child, outcome);
-        assert!(matches!(
-            child.handle().status().unwrap().report,
-            Some(ChildStatus::Replied(FOValue::Int { value: 2 }))
-        ));
-        assert!(!child.handle().status().unwrap().working());
+        assert!(
+            child
+                .address()
+                .inspect(|view| {
+                    view.report() == Some(&ChildStatus::Replied(FOValue::Int { value: 2 }))
+                })
+                .unwrap()
+        );
+        assert!(!child.address().inspect(View::working).unwrap());
         assert!(parent.mailbox.drain().front().is_none());
         assert!(parent.rendered_messages().is_empty());
         assert!(
-            !crate::bus::drain_records(&rx).iter().any(|record| matches!(
-                record,
-                Record::Control(crate::record::Control::JobOpened)
-                    | Record::Display(Display::SubagentDone { .. })
-            )),
+            !take_commits()
+                .into_iter()
+                .any(|(id, commit)| id == parent.id()
+                    && commit.records().iter().any(|record| matches!(
+                        record.value(),
+                        Record::Control(crate::record::Control::JobOpened)
+                            | Record::Display(Display::SubagentDone { .. })
+                    ))),
             "the parent's recorder receives nothing about human-only work"
         );
-        let _records = crate::bus::drain_records(&child_rx);
-        assert!(!child.handle().status().unwrap().owes);
-        assert!(!parent.rest().pending);
-        child.handle().steer("human note".into(), None).unwrap();
-        assert!(!child.handle().status().unwrap().owes);
-        assert!(!parent.rest().pending);
+        assert!(!child.address().inspect(View::owes).unwrap());
+        assert!(!parent.owing());
+        child.address().steer("human note".into(), None).unwrap();
+        assert!(!child.address().inspect(View::owes).unwrap());
+        assert!(!parent.owing());
         let exchange = child.take_exchange().expect("second human input");
-        assert!(!child.handle().status().unwrap().owes);
-        assert!(!parent.rest().pending);
+        assert!(!child.address().inspect(View::owes).unwrap());
+        assert!(!parent.owing());
         set_provider(
             &mut child,
             scripted("test-model", Script::new().then(Reply::text("noted"))),
         );
-        let outcome = child.exchange(&exchange, &child_emit);
-        assert!(!child.handle().status().unwrap().owes);
-        assert!(!parent.rest().pending);
+        let outcome = child.exchange(&exchange);
+        assert!(!child.address().inspect(View::owes).unwrap());
+        assert!(!parent.owing());
         settle(&mut child, outcome);
-        assert!(!child.handle().status().unwrap().owes);
-        assert!(!parent.rest().pending);
-        let records = crate::bus::drain_records(&child_rx);
+        assert!(!child.address().inspect(View::owes).unwrap());
+        assert!(!parent.owing());
+        let commits = take_commits();
+        let records: Vec<_> = commits
+            .iter()
+            .filter(|(id, _)| *id == child.id())
+            .flat_map(|(_, commit)| commit.records().iter().map(crate::record::Recorded::value))
+            .collect();
         assert_eq!(
             records
                 .iter()
@@ -454,16 +491,26 @@ fn human_work_on_a_resting_helper_is_quiet_under_every_parent_admission() {
             Record::Forensic(Forensic::Nudge { .. })
                 | Record::Control(crate::record::Control::Status { .. })
         )));
-        assert!(matches!(
-            child.handle().status().unwrap().report,
-            Some(ChildStatus::Replied(FOValue::Int { value: 2 }))
-        ));
-        assert!(!child.handle().status().unwrap().working());
+        assert!(
+            child
+                .address()
+                .inspect(|view| {
+                    view.report() == Some(&ChildStatus::Replied(FOValue::Int { value: 2 }))
+                })
+                .unwrap()
+        );
+        assert!(!child.address().inspect(View::working).unwrap());
         assert!(!parent.mailbox.has_input());
         assert!(parent.mailbox.drain().front().is_none());
-        assert!(parent.handle().status().unwrap().job.is_none());
+        assert!(
+            parent
+                .address()
+                .inspect(|view| view.mail().job())
+                .unwrap()
+                .is_none()
+        );
         assert!(parent.rendered_messages().is_empty());
-        assert!(crate::bus::drain_records(&rx).is_empty());
+        assert!(commits.iter().all(|(id, _)| *id != parent.id()));
     }
 }
 
@@ -472,11 +519,11 @@ fn stop_recalls_human_text_but_helpers_wake_the_same_parent_job() {
     let mut parent = trunk(false);
     let mut helper = test_agent(
         &parent.fleet,
-        TestAgentSpec::child("helper", &parent.handle(), parent.mailbox.home().child()),
+        TestAgentSpec::child("helper", parent.address(), parent.mailbox.home().child()),
     )
     .unwrap();
     let handle = (*helper).clone();
-    take_task(&handle, &mut helper.mailbox);
+    take_task(&mut helper.mailbox);
     parent.body.nursery.adopt(
         handle.clone(),
         Joined::new(std::thread::spawn(move || {
@@ -485,23 +532,30 @@ fn stop_recalls_human_text_but_helpers_wake_the_same_parent_job() {
             Teardown { failures: vec![] }
         })),
     );
-    parent.handle().steer("work".into(), None).unwrap();
+    parent.address().steer("work".into(), None).unwrap();
     let exchange = parent.take_exchange().expect("work");
-    let job = parent.handle().status().unwrap().job.unwrap();
-    parent.handle().steer("queued one".into(), None).unwrap();
-    parent.handle().steer("queued two".into(), None).unwrap();
+    let job = parent
+        .address()
+        .inspect(|view| view.mail().job())
+        .unwrap()
+        .unwrap();
+    parent.address().steer("queued one".into(), None).unwrap();
+    parent.address().steer("queued two".into(), None).unwrap();
     assert_eq!(
-        parent.handle().stop(job).unwrap(),
+        parent.address().stop(job).unwrap(),
         Some(vec!["queued one\nqueued two".into()])
     );
     assert!(exchange.is_cancelled());
     assert!(handle.is_live());
-    assert!(handle.status().unwrap().owes);
+    assert!(handle.inspect(View::owes).unwrap());
     handle
-        .report(ChildStatus::Replied(FOValue::Int { value: 42 }))
+        .deliver_report(ChildStatus::Replied(FOValue::Int { value: 42 }))
         .unwrap();
     let resumed = parent.take_exchange().expect("helper wakes parent");
-    assert_eq!(parent.handle().status().unwrap().job, Some(job));
+    assert_eq!(
+        parent.address().inspect(|view| view.mail().job()).unwrap(),
+        Some(job)
+    );
     assert!(!resumed.is_cancelled());
     set_provider(
         &mut parent,
@@ -510,8 +564,7 @@ fn stop_recalls_human_text_but_helpers_wake_the_same_parent_job() {
             Script::new().then(Reply::text("read helper report")),
         ),
     );
-    let (emit, _rx) = emitter(&parent);
-    let outcome = parent.exchange(&resumed, &emit);
+    let outcome = parent.exchange(&resumed);
     assert!(matches!(outcome, AgentOutcome::Failed(_)));
     assert!(
         serde_json::to_string(&parent.rendered_messages())
@@ -519,7 +572,7 @@ fn stop_recalls_human_text_but_helpers_wake_the_same_parent_job() {
             .contains("helper")
     );
     assert!(matches!(
-        parent.mailbox.next(parent.rest()),
+        parent.mailbox.next(parent.owing()),
         Next::Settled { stopped: true, .. }
     ));
 }
@@ -530,26 +583,27 @@ fn a_stopped_helper_reports_stopped_even_after_a_later_exchange_runs() {
         let mut parent = trunk(false);
         let mut child = parent.fresh_child_named("helper").unwrap();
         child
-            .handle()
-            .0
-            .address
+            .address()
             .post(Input::Task(crate::bus::AgentMessage {
                 from: parent.id(),
-                from_name: parent.handle().0.name.clone(),
+                from_name: parent.address().name().to_owned(),
                 text: "first".into(),
             }))
             .unwrap();
         let exchange = child.take_exchange().expect("first input");
-        let job = child.handle().status().unwrap().job.unwrap();
+        let job = child
+            .address()
+            .inspect(|view| view.mail().job())
+            .unwrap()
+            .unwrap();
         if followup {
             child
-                .handle()
-                .message(&parent.handle(), "queued follow-up".into())
+                .address()
+                .message(parent.address(), "queued follow-up".into())
                 .unwrap();
         }
-        assert_eq!(child.handle().stop(job).unwrap(), Some(vec![]));
+        assert_eq!(child.address().stop(job).unwrap(), Some(vec![]));
         assert!(exchange.is_cancelled());
-        let (emit, _rx) = emitter(&child);
         let outcome = if followup {
             set_provider(
                 &mut child,
@@ -565,16 +619,18 @@ fn a_stopped_helper_reports_stopped_even_after_a_later_exchange_runs() {
                 .take_exchange()
                 .expect("Stop preserves the queued parent message");
             assert!(!exchange.is_cancelled());
-            child.exchange(&exchange, &emit)
+            child.exchange(&exchange)
         } else {
             AgentOutcome::Cancelled
         };
         settle(&mut child, outcome);
         assert!(matches!(next_child(&mut parent), (_, ChildStatus::Stopped)));
-        assert!(matches!(
-            child.handle().status().unwrap().report,
-            Some(ChildStatus::Stopped)
-        ));
+        assert!(
+            child
+                .address()
+                .inspect(|view| view.report() == Some(&ChildStatus::Stopped))
+                .unwrap()
+        );
     }
 }
 
@@ -582,7 +638,7 @@ fn a_stopped_helper_reports_stopped_even_after_a_later_exchange_runs() {
 fn ending_a_parent_joins_helper_engines_before_ending_its_own() {
     let mut parent = trunk(false);
     let child = parent.fresh_child_named("helper").unwrap();
-    let helper = child.handle();
+    let helper = child.address().clone();
     let parent_engine = Arc::clone(parent.engine().identity());
     let observed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ended = observed.clone();
@@ -590,7 +646,7 @@ fn ending_a_parent_joins_helper_engines_before_ending_its_own() {
         helper.clone(),
         Joined::new(std::thread::spawn(move || {
             wait_until("parent life did not end helper", || {
-                !child.handle().is_live()
+                !child.address().is_live()
             });
             let mut child = child;
             let teardown = child.teardown();
@@ -616,7 +672,7 @@ fn joining_a_helper_collects_failures_without_recording_them_again_in_the_parent
     let mut parent = trunk(false);
     let helper = test_agent(
         &parent.fleet,
-        TestAgentSpec::child("helper", &parent.handle(), parent.mailbox.home().child()),
+        TestAgentSpec::child("helper", parent.address(), parent.mailbox.home().child()),
     )
     .unwrap();
     let id = helper.id();
@@ -665,18 +721,16 @@ fn an_uncertified_helper_end_is_recorded_once_and_travels_in_parent_teardown() {
     dress_next_shell(|shell| shell.set_worker_drain_grace(Duration::from_millis(20)));
     let mut child = parent.fresh_child_named("helper").unwrap();
     let log = child.log_dir().path().join(RECORD);
-    let (emit, _rx) = emitter(&parent);
     let result = child.ral(
         &SessionScope::default().child(),
         "let h = spawn \"held\" { test-uncertified-helper-worker }",
         5,
-        &emit,
     );
     assert!(!result.failed, "{}", result.text);
     let entries = workers(&child);
     assert_eq!(entries.len(), 1);
     worker.wait_entered();
-    let helper = launch_child(&mut parent, child, None, &emit);
+    let helper = launch_child(&mut parent, child, None);
     let teardown = parent.teardown();
     assert_eq!(teardown.failures.len(), 1);
     assert!(teardown.failures[0].contains("ended without certified engine teardown"));
@@ -710,11 +764,11 @@ fn a_job_settles_when_an_ended_helper_has_no_debt() {
     let home = SessionScope::default().child();
     let mut helper = test_agent(
         &parent.fleet,
-        TestAgentSpec::child("helper", &parent.handle(), home.clone()),
+        TestAgentSpec::child("helper", parent.address(), home.clone()),
     )
     .unwrap();
     let handle = (*helper).clone();
-    take_task(&handle, &mut helper.mailbox);
+    take_task(&mut helper.mailbox);
     let (release, receiver) = std::sync::mpsc::channel();
     parent.body.nursery.adopt(
         handle.clone(),
@@ -725,16 +779,18 @@ fn a_job_settles_when_an_ended_helper_has_no_debt() {
         })),
     );
     let _exchange = open_job(&mut parent);
-    handle.report(ChildStatus::Replied(FOValue::Unit)).unwrap();
+    handle
+        .deliver_report(ChildStatus::Replied(FOValue::Unit))
+        .unwrap();
     let _report = next_child(&mut parent);
     home.cancel(CancelCause::Cancelled);
-    assert!(!parent.rest().pending);
-    let parent_handle = parent.handle();
+    assert!(!parent.owing());
+    let parent_handle = parent.address().clone();
     let _timeout = ral_core::process::arm_callback(Duration::from_secs(10), move || {
-        parent_handle.end();
+        parent_handle.end_life();
     });
     assert!(matches!(
-        parent.mailbox.next(parent.rest()),
+        parent.mailbox.next(parent.owing()),
         Next::Settled { stopped: false, .. }
     ));
     release.send(()).unwrap();
@@ -747,11 +803,11 @@ fn read_uses_a_helpers_published_status_even_before_its_report_is_taken_up() {
     let mut parent = trunk(false);
     let mut helper = test_agent(
         &parent.fleet,
-        TestAgentSpec::child("helper", &parent.handle(), parent.mailbox.home().child()),
+        TestAgentSpec::child("helper", parent.address(), parent.mailbox.home().child()),
     )
     .unwrap();
     let handle = (*helper).clone();
-    take_task(&handle, &mut helper.mailbox);
+    take_task(&mut helper.mailbox);
     parent.body.nursery.adopt(
         handle.clone(),
         Joined::new(std::thread::spawn(move || {
@@ -760,17 +816,15 @@ fn read_uses_a_helpers_published_status_even_before_its_report_is_taken_up() {
             Teardown { failures: vec![] }
         })),
     );
-    let (emit, _rx) = emitter(&parent);
     let working = parent.ral(
         &SessionScope::default().child(),
         "exarch-agents `read 'helper'",
         5,
-        &emit,
     );
     assert!(working.failed);
     assert!(working.text.contains("working"), "{}", working.text);
     handle
-        .report(ChildStatus::Replied(FOValue::String {
+        .deliver_report(ChildStatus::Replied(FOValue::String {
             value: "published answer".into(),
         }))
         .unwrap();
@@ -778,7 +832,6 @@ fn read_uses_a_helpers_published_status_even_before_its_report_is_taken_up() {
         &SessionScope::default().child(),
         "exarch-agents `read 'helper'",
         5,
-        &emit,
     );
     assert!(!answer.failed, "{}", answer.text);
     assert!(answer.text.contains("published answer"), "{}", answer.text);
@@ -793,7 +846,7 @@ fn clear_joins_a_retiring_helper_before_discarding_its_notification() {
     let mut parent = trunk(false);
     let helper = test_agent(
         &parent.fleet,
-        TestAgentSpec::child("helper", &parent.handle(), parent.mailbox.home().child()),
+        TestAgentSpec::child("helper", parent.address(), parent.mailbox.home().child()),
     )
     .unwrap();
     let handle = (*helper).clone();
@@ -809,7 +862,7 @@ fn clear_joins_a_retiring_helper_before_discarding_its_notification() {
             Teardown { failures: vec![] }
         })),
     );
-    handle.end();
+    handle.end_life();
     release.send(()).unwrap();
     parent.clear().unwrap();
     assert!(
@@ -831,21 +884,20 @@ fn a_helper_writer_failure_at_teardown_failed_reaches_died_and_parent() {
     .unwrap();
     dress_next_shell(|shell| shell.set_worker_drain_grace(Duration::from_millis(20)));
     let mut child = parent.fresh_child_named("helper").unwrap();
-    let (emit, rx) = emitter(&parent);
+    let feed = parent.fleet.take_feed().expect("an unclaimed feed");
+    let rx = feed.rx();
     let result = child.ral(
         &SessionScope::default().child(),
         "let h = spawn \"held\" { test-uncertified-writer-worker }",
         5,
-        &emit,
     );
     assert!(!result.failed, "{}", result.text);
     let entries = workers(&child);
     assert_eq!(entries.len(), 1);
     worker.wait_entered();
     child.report(ChildStatus::Replied(FOValue::Unit));
-    let recorder = child.recorder();
-    recorder.fail_after(0);
-    let helper = launch_child(&mut parent, child, None, &emit);
+    child.seam().fail_after(0);
+    let helper = launch_child(&mut parent, child, None);
     let failures = parent.teardown().failures;
     assert_eq!(failures.len(), 2);
     assert!(
@@ -872,11 +924,9 @@ fn a_helper_writer_failure_at_teardown_failed_reaches_died_and_parent() {
 #[test]
 fn a_parent_messaging_at_the_idle_deadline_gets_a_report_or_a_refusal_never_silence() {
     let idle = Duration::from_millis(25);
-    let mut parent = Agent::for_test_with(TestLaunch {
-        helper_idle: idle,
-        ..TestLaunch::new("system")
-    })
-    .unwrap();
+    let mut launch = TestLaunch::new("system");
+    launch.policy.helper_idle = idle;
+    let mut parent = Agent::for_test_with(launch).unwrap();
     let mut child = parent.fresh_child_named("helper").unwrap();
     set_provider(
         &mut child,
@@ -885,15 +935,13 @@ fn a_parent_messaging_at_the_idle_deadline_gets_a_report_or_a_refusal_never_sile
             (0..200).fold(Script::new(), |script, _| script.then(reply("1"))),
         ),
     );
-    let (emit, _rx) = emitter(&parent);
-    let helper = launch_child(&mut parent, child, Some("work".into()), &emit);
+    let helper = launch_child(&mut parent, child, Some("work".into()));
     assert!(matches!(
         next_child(&mut parent),
         (_, ChildStatus::Replied(_))
     ));
-    let parent_handle = parent.handle();
     let mut accepted = 0;
-    while helper.message(&parent_handle, "again".into()).is_ok() {
+    while helper.message(parent.address(), "again".into()).is_ok() {
         accepted += 1;
         assert!(accepted < 200, "the helper never timed out");
         assert!(
@@ -903,7 +951,7 @@ fn a_parent_messaging_at_the_idle_deadline_gets_a_report_or_a_refusal_never_sile
         std::thread::sleep(idle);
     }
     assert!(matches!(
-        helper.message(&parent_handle, "late".into()),
+        helper.message(parent.address(), "late".into()),
         Err(Refused::Ended)
     ));
     assert_eq!(next_join(&mut parent), helper.id());
@@ -929,11 +977,13 @@ fn dropping_an_unrun_parent_joins_its_working_helper_before_ending_its_engine() 
             )])),
         ),
     );
-    let (emit, _rx) = emitter(&root);
     let grand_engine = Arc::clone(grandchild.engine().identity());
-    let grandchild = launch_child(&mut parent, grandchild, Some("work".into()), &emit);
+    let grandchild = launch_child(&mut parent, grandchild, Some("work".into()));
     wait_until("grandchild did not start work", || {
-        grandchild.status().unwrap().job.is_some()
+        grandchild
+            .inspect(|view| view.mail().job())
+            .unwrap()
+            .is_some()
     });
     let engine = Arc::clone(parent.engine().identity());
     let order = {
@@ -965,29 +1015,26 @@ fn dropping_an_unrun_parent_joins_its_working_helper_before_ending_its_engine() 
 #[test]
 fn an_unread_human_post_makes_a_returning_roots_teardown_report_failed_once() {
     let mut root = trunk(true);
-    let handle = root.handle();
+    let handle = root.address();
     handle.steer("never admitted".into(), None).unwrap();
-    assert!(handle.status().unwrap().job.is_none());
-    assert!(handle.status().unwrap().owes);
-    let pending = handle.0.address.queued_posts();
+    assert!(handle.inspect(|view| view.mail().job()).unwrap().is_none());
+    assert!(handle.inspect(View::owes).unwrap());
+    let pending = handle.queued_posts();
     let home = root.mailbox.home();
-    handle
-        .0
-        .address
-        .after_report_commit(move || assert!(home.is_cancelled()));
+    handle.after_report_commit(move || assert!(home.is_cancelled()));
     assert_eq!(root.teardown().failures, [] as [String; 0]);
-    assert_eq!(
-        handle.status().unwrap().report,
-        Some(ChildStatus::Failed(crate::record::ChildFailure::Cause(
-            crate::failure::HelperFailure::EndedBeforeReporting
-        )))
+    let handle = root.address();
+    assert!(
+        handle
+            .inspect(|view| view.report()
+                == Some(&ChildStatus::Failed(crate::record::ChildFailure::Cause(
+                    crate::failure::HelperFailure::EndedBeforeReporting
+                ))))
+            .unwrap()
     );
-    assert!(!handle.status().unwrap().owes);
-    assert_eq!(
-        handle.0.address.queued_posts(),
-        [] as [crate::record::PostId; 0]
-    );
-    let reader = root.recorder().reader();
+    assert!(!handle.inspect(View::owes).unwrap());
+    assert_eq!(handle.queued_posts(), [] as [crate::record::PostId; 0]);
+    let reader = root.seam().reader();
     let _run_owner = root.fleet.clone();
     drop(root);
     let commits: Vec<_> = reader.since(None).unwrap().2.map(Result::unwrap).collect();
@@ -1010,16 +1057,15 @@ fn an_unread_human_post_makes_a_returning_roots_teardown_report_failed_once() {
 fn human_posts_coalesce_across_a_pending_helper_join() {
     let mut parent = trunk(false);
     let mut child = parent.fresh_child_named("helper").unwrap();
-    take_task(&child.handle(), &mut child.mailbox);
+    take_task(&mut child.mailbox);
     child.report(ChildStatus::Replied(FOValue::Unit));
     let _initial_report = next_child(&mut parent);
     parent
-        .handle()
+        .address()
         .steer("first fragment".into(), None)
         .unwrap();
-    child.handle().end();
-    let (emit, _rx) = emitter(&parent);
-    let helper = launch_child(&mut parent, child, None, &emit);
+    child.address().end_life();
+    let helper = launch_child(&mut parent, child, None);
     wait_until("helper did not depart", || {
         parent.fleet.registry.resolve("helper").is_none()
     });
@@ -1032,11 +1078,11 @@ fn human_posts_coalesce_across_a_pending_helper_join() {
             .any(|(source, depth)| *source == Source::Agent && *depth == 1)
     });
     parent
-        .handle()
+        .address()
         .steer("second fragment".into(), None)
         .unwrap();
     assert_eq!(
-        parent.handle().queued(),
+        parent.address().queued(),
         ["first fragment\nsecond fragment"]
     );
     let exchange = parent.take_exchange().expect("coalesced human prompt");
@@ -1052,7 +1098,7 @@ fn human_posts_coalesce_across_a_pending_helper_join() {
         &mut parent,
         scripted("test-model", Script::new().then(Reply::text("one answer"))),
     );
-    let outcome = parent.exchange(&exchange, &emit);
+    let outcome = parent.exchange(&exchange);
     let records = read_records(&parent.log_dir().path().join(RECORD)).unwrap();
     let prompts: Vec<_> = records
         .iter()
@@ -1084,21 +1130,22 @@ fn human_posts_coalesce_across_a_pending_helper_join() {
 fn a_dead_helpers_unread_parent_post_is_paid_before_the_parents_reply_reminder_with_join_pending() {
     let mut parent = trunk(true);
     let mut child = parent.fresh_child_named("helper").unwrap();
-    take_task(&child.handle(), &mut child.mailbox);
+    take_task(&mut child.mailbox);
     child.report(ChildStatus::Replied(FOValue::Unit));
     let _initial_report = next_child(&mut parent);
     // Establish the returning parent's human debt without invoking the provider yet.
-    parent.handle().steer("work".into(), None).unwrap();
+    parent.address().steer("work".into(), None).unwrap();
     let _work = parent.take_exchange().expect("human input");
     child
-        .handle()
-        .message(&parent.handle(), "unread follow-up".into())
+        .address()
+        .message(parent.address(), "unread follow-up".into())
         .unwrap();
-    let pending = child.handle().0.address.queued_posts();
-    let journal = child.recorder().reader();
-    child.handle().end();
-    let (emit, rx) = emitter(&parent);
-    let helper = launch_child(&mut parent, child, None, &emit);
+    let pending = child.address().queued_posts();
+    let journal = child.seam().reader();
+    child.address().end_life();
+    let feed = crate::agent::testkit::observe(&parent);
+    let rx = feed.rx();
+    let helper = launch_child(&mut parent, child, None);
     wait_until("failure notice and join were not queued", || {
         parent
             .mailbox
@@ -1107,8 +1154,8 @@ fn a_dead_helpers_unread_parent_post_is_paid_before_the_parents_reply_reminder_w
             .iter()
             .any(|(source, depth)| *source == Source::Agent && *depth == 2)
     });
-    assert!(!helper.status().unwrap().owes);
-    assert!(!parent.rest().pending);
+    assert!(!helper.inspect(View::owes).unwrap());
+    assert!(!parent.owing());
     let records = read_records(&helper.log_dir().path().join(RECORD)).unwrap();
     let commits: Vec<_> = journal.since(None).unwrap().2.map(Result::unwrap).collect();
     let failure_commit = commits.iter().find(|commit| commit.records().iter().any(|record| matches!(record.value(), Record::Control(crate::record::Control::Status { status: ChildStatus::Failed(reason) }) if reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting)))).unwrap();
@@ -1116,7 +1163,7 @@ fn a_dead_helpers_unread_parent_post_is_paid_before_the_parents_reply_reminder_w
     assert_eq!(records.iter().filter(|record| matches!(record, Record::Control(crate::record::Control::Status { status: ChildStatus::Failed(reason) }) if reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::EndedBeforeReporting))).count(), 1);
     assert!(records.iter().any(|record| matches!(record, Record::Control(crate::record::Control::Withdrawn { posts }) if posts.iter().copied().collect::<Vec<_>>() == pending)));
     let exchange = {
-        let Next::Take { mut hand, exchange } = parent.mailbox.next(parent.rest()) else {
+        let Next::Take { mut hand, exchange } = parent.mailbox.next(parent.owing()) else {
             panic!("failure before join")
         };
         let Some(Unit::Input(inputs)) = hand.front() else {
@@ -1143,9 +1190,11 @@ fn a_dead_helpers_unread_parent_post_is_paid_before_the_parents_reply_reminder_w
                 .then(reply("'parent answer'")),
         ),
     );
-    let outcome = parent.exchange(&exchange, &emit);
+    let outcome = parent.exchange(&exchange);
     assert!(matches!(outcome, AgentOutcome::Replied));
-    assert!(crate::bus::drain_records(&rx).iter().any(|record| matches!(record, Record::Forensic(Forensic::Nudge { cause, .. }) if cause == "no-reply finish (returning agent)")));
+    assert!(records_for(rx, parent.id()).iter().any(|record| matches!(record,
+        Record::Forensic(Forensic::Nudge { cause, .. }) if cause == "no-reply finish (returning agent)"
+    )));
     assert!(parent.body.nursery.holds(helper.id()));
     assert_eq!(next_join(&mut parent), helper.id());
     join(&mut parent.body, helper.id());

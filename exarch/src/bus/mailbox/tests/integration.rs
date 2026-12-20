@@ -11,12 +11,12 @@ fn run_commits_job_opened_before_the_first_prompt_record() {
         &mut root,
         scripted("test-model", Script::new().then(Reply::text("done"))),
     );
-    let handle = root.handle();
-    let log = handle.log_dir().path().join(RECORD);
+    let address = root.address().clone();
+    let log = address.log_dir().path().join(RECORD);
     let host = host(root);
     // Keep the test log's scratch alive after joining.
     let _fleet = host.fleet().clone();
-    handle.steer("first prompt".into(), None).unwrap();
+    address.steer("first prompt".into(), None).unwrap();
     let deadline = Instant::now() + WAIT;
     let mut settled = false;
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
@@ -24,7 +24,7 @@ fn run_commits_job_opened_before_the_first_prompt_record() {
             break;
         };
         if let Signal::Commit(id, commit) = signal
-            && id == handle.id()
+            && id == address.id()
             && commit
                 .records()
                 .iter()

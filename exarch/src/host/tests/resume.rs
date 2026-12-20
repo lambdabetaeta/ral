@@ -5,7 +5,7 @@ use crate::agent::fleet::HELPER_IDLE;
 use crate::agent::outcome::Outcome;
 use crate::agent::{Admission, Agent, LaunchConfig, LaunchEngine, Prompt};
 use crate::app::{EXARCH, Scratch};
-use crate::bus::{Emitter, Signal, channel};
+use crate::bus::Signal;
 use crate::host::Host;
 use crate::provider::Provider;
 use crate::provider::Toolset;
@@ -49,19 +49,15 @@ fn kind_contains(blocks: &Blocks, needle: &str) -> bool {
 }
 
 fn drive(session: &mut Agent, prompt: &str) {
-    let (tx, _rx) = channel();
-    let emit = Emitter::new(tx, session.id());
     let outcome = session.deliberate_with_prompt(
         &SessionScope::default().child(),
         Prompt::human(prompt.to_string()),
-        &emit,
     );
     assert!(matches!(outcome, Ok(Outcome::Complete)));
 }
 
 fn launch_config(run_dir: &OwnDir) -> LaunchConfig {
     LaunchConfig {
-        system: "system".into(),
         run_dir: OwnDir::clone(run_dir),
         returns: false,
         admission: Admission::Free,
@@ -138,6 +134,7 @@ fn scripted_run_kill_resume_and_continue() {
     let [(mut resumed, _)] = <[_; 1]>::try_from(
         Agent::resume_for_test(
             launch_config(&child_dir),
+            "system".into(),
             identity_engine("resume-parent"),
             &scripted("test-model", Script::new().then(Reply::text("continued"))),
         )
@@ -199,6 +196,7 @@ fn the_host_resumes_a_crashed_run_and_carries_on() {
     let (_state, child_dir) = crashed_run();
     let host = Host::resume(
         launch_config(&child_dir),
+        "system".into(),
         identity_engine("resume-host"),
         &scripted("test-model", Script::new().then(Reply::text("continued"))),
     )
@@ -288,6 +286,7 @@ fn resume_child() {
         .expect("the run dir the parent made");
     let mut session = Agent::born_for_test(
         launch_config(&dir),
+        "system".into(),
         identity_engine("resume-child"),
         scripted("test-model", Script::new().then(Reply::text("before kill"))),
     )

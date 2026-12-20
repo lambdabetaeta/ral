@@ -569,6 +569,7 @@ mod tests {
     use crate::testkit::eval;
     use ral_core::fact::InvalidFailure;
     use ral_core::{RequestedTerminalAccess, protocol::Run};
+    use std::cell::Cell;
 
     /// The perimeter test's plugin half: a row whose result only its own call
     /// determines is a boundary, and `_ed-state` is the editor surface's one.
@@ -592,19 +593,19 @@ mod tests {
 
     /// An enquiry handler for the plugin's cell: it answers `StateGet` with what an
     /// earlier session stored and counts every request it is asked.
-    struct Cell {
+    struct StateCell {
         stored: FOValue,
-        asked: std::sync::atomic::AtomicUsize,
+        asked: Cell<usize>,
     }
 
-    impl ral_core::shell::runtime::EnquiryHandler for Cell {
+    impl ral_core::shell::runtime::EnquiryHandler for StateCell {
         fn enquire(
             &self,
             req: FOValue,
             _scope: &ral_core::process::Scope,
         ) -> ral_core::shell::runtime::Settled<FOValue> {
             use crate::protocol::enquiry::Enquiry;
-            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.asked.set(self.asked.get() + 1);
             match Enquiry::decode(&req) {
                 Ok(Enquiry::Editor(EditorOp::StateGet)) => Ok(Some(self.stored.clone()).encode()),
                 Ok(Enquiry::Editor(EditorOp::StateSet(_))) => Ok(FOValue::Unit),
@@ -618,26 +619,23 @@ mod tests {
     /// Run `run` against a cell holding `stored`; its result and how many
     /// requests the cell was asked.
     fn run_with_cell(stored: FOValue, run: Run) -> (Result<Value, Break>, usize) {
-        let cell = std::sync::Arc::new(Cell {
+        let cell = StateCell {
             stored,
-            asked: std::sync::atomic::AtomicUsize::new(0),
-        });
+            asked: Cell::new(0),
+        };
         let mut runtime = ral_core::test_helper::core_runtime();
         runtime.install_builtins(ED_BUILTINS);
         let mut shell =
             ral_core::Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
         shell.set_interactive(true);
         let report = shell.run(ral_core::shell::run::RunRequest {
-            enquiry: Some(cell.clone()),
+            enquiry: Some(&cell),
             ..ral_core::shell::run::RunRequest::from(run)
         });
         let ral_core::shell::run::RunReport::Ran { ending, .. } = report else {
             panic!("the line must check and run");
         };
-        (
-            ending.into_settled(),
-            cell.asked.load(std::sync::atomic::Ordering::SeqCst),
-        )
+        (ending.into_settled(), cell.asked.get())
     }
 
     /// The cell persists across sessions, so what it holds is admitted against
@@ -729,7 +727,7 @@ mod tests {
         runtime.install_builtins(&ENTRIES);
         let mut shell = Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
         let report = shell.run(ral_core::shell::run::RunRequest {
-            enquiry: Some(Arc::new(EmptyCell)),
+            enquiry: Some(&EmptyCell),
             ..ral_core::shell::run::RunRequest::from(line_run(
                 "_ed-state-test { return 1 } { |f| return $f }",
             ))
@@ -819,7 +817,7 @@ mod tests {
                 Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
             let ral_core::shell::run::RunReport::Ran { ending, .. } =
                 shell.run(ral_core::shell::run::RunRequest {
-                    enquiry: Some(Arc::new(FixedAnswer(answer))),
+                    enquiry: Some(&FixedAnswer(answer)),
                     ..ral_core::shell::run::RunRequest::from(line_run("_ed-parse"))
                 })
             else {

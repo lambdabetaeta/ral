@@ -1,32 +1,40 @@
 use super::*;
 use crate::agent::testkit::{take_input_without_job, take_job};
 use crate::bus::{
-    Admission, AgentMailbox, Command, Input, Next, Read, Rest, Rewrite, Signal, Then, Unit,
+    Admission, AgentIdentity, AgentMailbox, Command, FleetBus, Input, Next, Read, Rewrite, Signal,
+    Then, Unit,
 };
 use crate::record::{Blocks, ScheduleOrigin, View};
 use crate::schedule::{ScheduleRegistry, Trigger};
 use genai::chat::Binary;
 use ral_core::process::SessionScope;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-fn cell(log: &AgentLog, folds: (Mail, Schedules, Model)) -> AgentMailbox {
+fn cell(log: &AgentLog, control: ControlState) -> AgentMailbox {
     let home = SessionScope::default().child();
-    let journal = log.record_emitter();
+    let journal = log.seam().clone();
     journal.bind(home.clone());
     AgentMailbox::new(
-        log.id(),
-        home,
-        journal,
-        std::sync::Arc::default(),
-        Admission::Free,
-        None,
-        folds,
+        AgentIdentity {
+            id: log.id(),
+            name: "main".into(),
+            log_dir: log.dir().clone(),
+            started: Instant::now(),
+            parent: None,
+            fuel: 0,
+            home,
+            admission: Admission::Free,
+            journal,
+            barrier: Arc::default(),
+        },
+        control,
     )
 }
 
 fn live_root(tag: &str, returns: bool, selected: &Selected) -> (TestDir, AgentLog, AgentMailbox) {
     let sessions = sessions_root(tag);
-    let (log, mail, schedules, model) = AgentLog::create(
+    let (log, control) = AgentLog::create(
         &sessions,
         AgentId::new(0),
         crate::record::Opening {
@@ -40,7 +48,7 @@ fn live_root(tag: &str, returns: bool, selected: &Selected) -> (TestDir, AgentLo
         },
     )
     .unwrap();
-    let mailbox = cell(&log, (mail, schedules, model));
+    let mailbox = cell(&log, control);
     (sessions, log, mailbox)
 }
 
@@ -52,16 +60,22 @@ fn open_job(mailbox: &mut AgentMailbox) {
             text: "start job".into(),
         })
         .unwrap();
-    drop(take_job(mailbox, Rest { pending: false }).expect("the owner opens the job"));
-    assert!(!mailbox.address().status().unwrap().owes);
+    drop(take_job(mailbox, false).expect("the owner opens the job"));
+    assert!(!mailbox.address().owes());
 }
 
 fn snapshot(mailbox: &AgentMailbox) -> String {
     mailbox
-        .transact(|txn| {
+        .address()
+        .inspect(|view| {
             format!(
                 "{:?}",
-                (txn.mail(), txn.schedules(), txn.model(), txn.generation())
+                (
+                    view.mail(),
+                    view.schedules(),
+                    view.model(),
+                    view.generation()
+                )
             )
         })
         .unwrap()
@@ -70,24 +84,23 @@ fn snapshot(mailbox: &AgentMailbox) -> String {
 #[test]
 fn live_folds_match_disk_at_input_steering_and_command_cuts() {
     let (sessions, mut log, mut mailbox) = live_root("hand-cuts", true, &Selected::for_test("m"));
-    let address = mailbox.address();
-    let emitter = log.record_emitter();
+    let address = mailbox.address().clone();
+    let emitter = log.seam();
     let reader = emitter.reader();
     // Catch up the opening, then drive the live view only from publications.
-    let [opening]: [_; 1] = commits(&log.record_emitter()).try_into().unwrap();
+    let [opening]: [_; 1] = commits(emitter).try_into().unwrap();
     let mut blocks = Blocks::default();
     for record in opening.records() {
         drop(blocks.step(record));
     }
     let mut cursor = Cursor::start().past(&opening);
-    let (tx, rx) = crate::bus::channel();
-    let bus = crate::bus::Emitter::new(tx, log.id());
-    emitter.attach(bus.fleet_sink());
+    let (publisher, feed) = FleetBus::session();
+    emitter.attach(publisher.sink(log.id()));
     let path = record_path(&log);
     let mut advance_and_check = |log: &mut AgentLog, cut: &Commit| {
         log.advance(cut);
         let (_, _, mut disk) = reader.since(Some(cursor)).unwrap();
-        while let Ok(signal) = rx.try_recv() {
+        for signal in feed.rx().drain_pending() {
             if let Signal::Commit(id, live) = signal {
                 assert_eq!(id, log.id());
                 let back = disk.next().expect("a published line is on disk").unwrap();
@@ -103,14 +116,12 @@ fn live_folds_match_disk_at_input_steering_and_command_cuts() {
         assert!(disk.next().is_none(), "every appended line was published");
         assert_eq!(cursor, Cursor::start().past(cut));
 
-        let (context, (mail, schedules, model)) =
-            crate::record::context::resume(&sessions, log.id()).unwrap();
+        let (context, control) = crate::record::context::resume(&sessions, log.id()).unwrap();
         address
-            .transact(|txn| {
-                assert_eq!(
-                    (txn.mail(), txn.schedules(), txn.model()),
-                    (&mail, &schedules, &model)
-                );
+            .inspect(|view| {
+                assert_eq!(view.mail(), control.mail());
+                assert_eq!(view.schedules(), control.schedules());
+                assert_eq!(view.model(), control.model());
             })
             .unwrap();
         let live = log.context();
@@ -152,7 +163,7 @@ fn live_folds_match_disk_at_input_steering_and_command_cuts() {
         .unwrap();
     address.steer("begin".into(), None).unwrap();
     let input = address.queued_posts()[0];
-    let Next::Take { mut hand, exchange } = mailbox.next(Rest { pending: false }) else {
+    let Next::Take { mut hand, exchange } = mailbox.next(false) else {
         panic!("expected the opening input");
     };
     let (cut, _) = hand
@@ -258,7 +269,7 @@ fn a_failed_commit_to_preserves_the_callers_cell_and_queue() {
         let before = snapshot(&mailbox);
         let queued = mailbox.address().queued_posts();
         let prefix = fs::read(record_path(&log)).unwrap();
-        log.record_emitter().fail_after(bytes);
+        log.seam().fail_after(bytes);
 
         let error = mailbox
             .transact(|txn| {
@@ -338,7 +349,11 @@ fn reopen_reconciles_one_line_and_its_cell_equals_the_reopened_file() {
     let (sessions, mut log, mut mailbox) = live_root("reconcile-cell", true, &selected);
     complete_round(&mut log, "transcript", "answer");
     open_job(&mut mailbox);
-    let job = mailbox.address().status().unwrap().job.unwrap();
+    let job = mailbox
+        .address()
+        .inspect(|view| view.mail().job())
+        .unwrap()
+        .expect("the opened job is still active");
     let long = "é".repeat(90);
     mailbox
         .address()
@@ -369,24 +384,25 @@ fn reopen_reconciles_one_line_and_its_cell_equals_the_reopened_file() {
         })
         .unwrap();
     let rows = log.context().transcript_index();
-    let before = commits(&log.record_emitter()).len();
+    let before = commits(log.seam()).len();
     drop((timers, mailbox, log));
 
-    let (log, mail, schedules, model) =
+    let (log, control) =
         AgentLog::reopen(&sessions, AgentId::new(0), &selected, true, "new sys", 42).unwrap();
-    let mailbox = cell(&log, (mail, schedules, model));
+    let mailbox = cell(&log, control);
     assert_eq!(mailbox.address().queued(), Vec::<String>::new());
     mailbox
-        .transact(|txn| {
-            assert_eq!(txn.mail().pending().count(), 0);
-            assert_eq!(txn.mail().job(), None);
-            assert!(!txn.mail().owes());
-            assert!(txn.schedules().is_empty());
-            assert_eq!(txn.model().window(), Some(100_000));
+        .address()
+        .inspect(|view| {
+            assert_eq!(view.mail().pending().count(), 0);
+            assert_eq!(view.mail().job(), None);
+            assert!(!view.mail().owes());
+            assert!(view.schedules().is_empty());
+            assert_eq!(view.model().window(), Some(100_000));
         })
         .unwrap();
     assert_eq!(log.context().transcript_index(), rows);
-    let lines = commits(&log.record_emitter());
+    let lines = commits(log.seam());
     assert_eq!(
         lines.len(),
         before + 2,
@@ -406,14 +422,14 @@ fn reopen_reconciles_one_line_and_its_cell_equals_the_reopened_file() {
     assert!(matches!(lines[before + 1].records().first.value(),
         Record::Transcript(Transcript::System { text }) if text == "new sys"));
 
-    let (again, mail, schedules, model) =
+    let (again, control) =
         AgentLog::reopen(&sessions, AgentId::new(0), &selected, true, "new sys", 43).unwrap();
     mailbox
-        .transact(|txn| {
-            assert_eq!(
-                (txn.mail(), txn.schedules(), txn.model()),
-                (&mail, &schedules, &model)
-            );
+        .address()
+        .inspect(|view| {
+            assert_eq!(view.mail(), control.mail());
+            assert_eq!(view.schedules(), control.schedules());
+            assert_eq!(view.model(), control.model());
         })
         .unwrap();
     assert_eq!(
@@ -425,7 +441,7 @@ fn reopen_reconciles_one_line_and_its_cell_equals_the_reopened_file() {
         serde_json::to_value(log.context().rendered()).unwrap()
     );
     assert_eq!(
-        commits(&again.record_emitter()).len(),
+        commits(again.seam()).len(),
         lines.len() + 1,
         "an already reconciled reopen adds only its resume"
     );
@@ -439,16 +455,16 @@ fn reopen_keeps_taken_debt_but_withdraws_unread_debt() {
         mailbox.address().steer("work".into(), None).unwrap();
         if taken {
             assert!(matches!(
-                take_input_without_job(&mut mailbox, Rest { pending: false }),
+                take_input_without_job(&mut mailbox, false),
                 Some(Input::Human { text, .. }) if text == "work"
             ));
         }
-        assert!(mailbox.address().status().unwrap().owes);
+        assert!(mailbox.address().owes());
         drop((mailbox, log));
-        let (log, mail, schedules, model) =
+        let (log, control) =
             AgentLog::reopen(&sessions, AgentId::new(0), &selected, true, "sys", 1).unwrap();
-        let mailbox = cell(&log, (mail, schedules, model));
-        assert_eq!(mailbox.address().status().unwrap().owes, taken);
+        let mailbox = cell(&log, control);
+        assert_eq!(mailbox.address().owes(), taken);
         assert_eq!(
             mailbox.address().queued_posts(),
             Vec::<crate::record::PostId>::new()
@@ -485,13 +501,14 @@ fn reopen_preserves_the_frontends_narrowed_window_until_a_switch() {
             context_window: Some(listed),
             ..Selected::for_test(name)
         };
-        let (log, mail, schedules, model) =
+        let (log, control) =
             AgentLog::reopen(&sessions, AgentId::new(0), &selected, false, "sys", 1).unwrap();
-        let mailbox = cell(&log, (mail, schedules, model));
+        let mailbox = cell(&log, control);
         mailbox
-            .transact(|txn| {
-                assert_eq!(txn.model().selected(), &selected);
-                assert_eq!(txn.model().window(), Some(expected));
+            .address()
+            .inspect(|view| {
+                assert_eq!(view.model().selected(), &selected);
+                assert_eq!(view.model().window(), Some(expected));
             })
             .unwrap();
         let blocks = crate::record::replay::<crate::record::View>(
@@ -521,7 +538,10 @@ fn reopen_preserves_the_frontends_narrowed_window_until_a_switch() {
                     .unwrap(),
             );
             assert_eq!(
-                mailbox.transact(|txn| txn.model().window()).unwrap(),
+                mailbox
+                    .address()
+                    .inspect(|view| view.model().window())
+                    .unwrap(),
                 Some(listed)
             );
         }

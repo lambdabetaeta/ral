@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 2bd0ecb599d65ab698de7a3a65f633f48ea01b03
+generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
 generated_at_date: 2026-12-20
 covers_paths: [plugins/, ral/src/repl/plugin.rs, ral/src/repl/plugin/, ral/src/repl/keybinding.rs, ral/src/protocol/keys.rs, ral/src/protocol/manifest.rs, ral/src/engine/install.rs, ral/src/engine/ed_builtins.rs]
 ---
@@ -15,7 +15,7 @@ covers_paths: [plugins/, ral/src/repl/plugin.rs, ral/src/repl/plugin/, ral/src/r
 - `plugin.rs` — `PluginRuntime`, the `Arc<Mutex<…>>` the `ReplHost` holds: the plugin list (`LoadedPlugin`), the `KeyRouter`, and `EditorHooks`, `Keybindings` and `DeferredDiagnostics`. `admit` takes the manifest the installer tells the host: it binds the keybindings, appends them to the router and runs the shadow lint. `run_buffer_change_hooks` and `run_complete_hooks` dispatch through `run_braked`, which runs each under a wall and folds the outcome into `HookHealth`, the circuit breaker (`FAULT_LIMIT`, `BUFFER_CHANGE`, `COMPLETE`). `defer_plugin_message` and `flush_pending_messages` hold plugin diagnostics past a line erase; `format_plugin_disabled` and `format_plugin_warning` spell them. The lock is never held across a dispatch.
 - `plugin/router.rs` — `KeyRouter` owns every binding as a `RouterEntry` (plugin, binding index, `KeyBinding`) in load order and only grows: `admit` appends, `resolve` answers the first allowing entry as `Option<&RouterEntry>`, where `None` is the editor's built-in action, and `bound_keys` lists the distinct sequences. `dead_entries` pairs a binding with the unguarded entry that shadows it.
 - `keybinding.rs` — `dispatch_keybinding` dispatches a claimed binding's handler outside the readline borrow with a fresh context; `PendingKeybinding` names the plugin, the binding's index within it and its notation. The rustyline side, `frontend/rustyline/keys.rs`, is on [[map/repl/frontend|frontend]].
-- `plugin/editor.rs` — host-side editor types: `PluginContext`, installed by `ReplHost` around one hook's dispatch, `EditorState`, and `PluginContext::apply` for one `EditorOp`. `apply` answers `parse` with `completion::parse_at`, and refuses a highlight span of an unknown style, so a `HighlightSpan` carries its resolved escape. All offsets are character offsets.
+- `plugin/editor.rs` — host-side editor types: `PluginContext` for one hook dispatch ([[map/repl/loop|loop]]), `EditorState`, and `PluginContext::apply` for one `EditorOp`. `apply` answers `parse` with `completion::parse_at`, and refuses a highlight span of an unknown style, so a `HighlightSpan` carries its resolved escape. All offsets are character offsets.
 - `plugins/` (repo root) — shipped plugin modules (`autosuggestion`, `fzf-*`, `zoxide`) and `lib/fzf.ral`.
 
 ## Hook events

@@ -48,23 +48,19 @@ fn malformed_arguments_are_rejected() {
 #[test]
 fn dispatch_stages_a_reply_through_the_loan_and_returns_the_body() {
     use crate::agent::Agent;
-    use crate::agent::testkit::{open_tool_batch, ral_call};
-    use crate::bus::Emitter;
+    use crate::agent::testkit::{observe, open_tool_batch, ral_call};
     use crate::record::{Record, Transcript};
     use ral_core::data::FOValue;
 
     let mut session = Agent::for_test("system").unwrap();
-    let (tx, rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
     let call = ral_call("reply", "exarch-agents `reply 'loaned'");
     open_tool_batch(&mut session, vec![call.clone()]);
-    session.couple(&emit);
+    let feed = observe(&session);
     dispatch(
         call.call_id,
         &call.fn_arguments,
         &mut session,
         &ral_core::process::SessionScope::default().child(),
-        &emit,
     )
     .unwrap();
     assert_eq!(
@@ -74,10 +70,13 @@ fn dispatch_stages_a_reply_through_the_loan_and_returns_the_body() {
         })
     );
     assert!(
-        session.handle().status().unwrap().report.is_none(),
+        session
+            .address()
+            .inspect(|view| view.report().is_none())
+            .unwrap(),
         "only the batch boundary publishes a reply"
     );
-    let records = crate::bus::drain_records(&rx);
+    let records = crate::bus::drain_records(feed.rx());
     assert!(
         matches!(
             records.as_slice(),

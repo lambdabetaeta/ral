@@ -8,7 +8,7 @@ use crate::test_helper::{FakeFactory, Guest};
 
 fn with_wire_enquiries<R>(
     factory: Arc<FakeFactory>,
-    f: impl FnOnce(AgentEnquiries, Arc<Fleet>, TestAgent) -> R,
+    f: impl FnOnce(&mut Dispatch<'_>, Arc<Fleet>, TestAgent) -> R,
 ) -> R {
     with_fleet_enquiries(
         3,
@@ -51,7 +51,7 @@ fn wire_spawn_refuses_when_the_engine_closes_before_attaching() {
         );
         assert!(host.advice().is_empty(), "got: {:?}", host.advice());
         assert_eq!(
-            summary(&enquiries.call.handle, &enquiries.call.fleet).live,
+            summary(enquiries.address, enquiries.fleet).live,
             0,
             "an engine that never attached names no child on the roster"
         );
@@ -96,7 +96,6 @@ fn a_marshalled_parent_reaches_the_child_engine() {
     with_wire_enquiries(factory.clone(), |enquiries, _fleet, _agent| {
         let parent = parent_bytes();
         let child = enquiries
-            .call
             .fleet
             .launch
             .location

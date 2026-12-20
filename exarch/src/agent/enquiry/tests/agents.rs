@@ -4,11 +4,8 @@ use super::*;
 use crate::agent::nursery::{Joined, Teardown};
 use crate::agent::testkit::{TestAgentSpec, take_job, test_agent};
 
-fn set_enquiries_provider(enquiries: &AgentEnquiries, provider: Arc<Provider>) {
+fn set_enquiries_provider(enquiries: &mut Dispatch<'_>, provider: Arc<Provider>) {
     enquiries
-        .call
-        .handle
-        .0
         .address
         .try_transact(|txn| {
             txn.commit(
@@ -20,7 +17,7 @@ fn set_enquiries_provider(enquiries: &AgentEnquiries, provider: Arc<Provider>) {
         })
         .map(drop)
         .unwrap();
-    enquiries.loan.get().unwrap().client = provider;
+    enquiries.body.client = provider;
 }
 
 /// The report is a message; read answers the helper's published status.
@@ -35,15 +32,14 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
                 "exarch-agents `reply 'hi from child'",
             )])),
         ));
-        set_enquiries_provider(&enquiries, provider);
+        set_enquiries_provider(enquiries, provider);
 
-        let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-        let syncs = recorder.sync_count();
-        let answer = with_parent(&enquiries, |enquiries, parent| {
+        let syncs = enquiries.body.log.seam().sync_count();
+        let answer = with_parent(enquiries, |enquiries, parent| {
             enquiries.ask(start_req(parent, TASK, "helper"))
         })
         .expect("a valid `start must succeed");
-        assert_eq!(recorder.sync_count(), syncs + 1);
+        assert_eq!(enquiries.body.log.seam().sync_count(), syncs + 1);
 
         let (live, _) = summary_counts(&answer);
         assert_eq!(live, 1, "the child is the one other agent alive");
@@ -92,16 +88,11 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
     });
 }
 
-fn adopt_synthetic(enquiries: &AgentEnquiries, helper: &TestAgent) {
+fn adopt_synthetic(enquiries: &mut Dispatch<'_>, helper: &TestAgent) {
     let thread = Joined::new(std::thread::spawn(|| Teardown {
         failures: Vec::new(),
     }));
-    enquiries
-        .loan
-        .get()
-        .unwrap()
-        .nursery
-        .adopt((**helper).clone(), thread);
+    enquiries.body.nursery.adopt((**helper).clone(), thread);
 }
 
 #[test]
@@ -112,13 +103,13 @@ fn read_answers_the_published_reply_even_after_the_helper_ends() {
             TestAgentSpec::child("helper", &agent, agent.mailbox.home().child()),
         )
         .unwrap();
-        adopt_synthetic(&enquiries, &child);
+        adopt_synthetic(enquiries, &child);
         child
-            .report(ChildStatus::Replied(text("hi from child")))
+            .deliver_report(ChildStatus::Replied(text("hi from child")))
             .unwrap();
         for ended in [false, true] {
             if ended {
-                child.end();
+                child.end_life();
             }
             let answer = enquiries
                 .ask(Request::Agents(Agents::Read("helper".into())))
@@ -148,16 +139,15 @@ fn read_distinguishes_working_failed_stopped_and_unowned_helpers() {
             TestAgentSpec::child("helper", &agent, agent.mailbox.home().child()),
         )
         .unwrap();
-        let handle = crate::agent::AgentHandle::clone(&child);
-        crate::agent::testkit::take_task(&handle, &mut child.mailbox);
-        adopt_synthetic(&enquiries, &child);
+        crate::agent::testkit::take_task(&mut child.mailbox);
+        adopt_synthetic(enquiries, &child);
         let grandchild = test_agent(
             &fleet,
             TestAgentSpec::child("grandchild", &child, child.mailbox.home().child()),
         )
         .unwrap();
         grandchild
-            .report(ChildStatus::Replied(text("not yours")))
+            .deliver_report(ChildStatus::Replied(text("not yours")))
             .unwrap();
         assert!(
             enquiries
@@ -175,7 +165,7 @@ fn read_distinguishes_working_failed_stopped_and_unowned_helpers() {
         );
         assert!(error.plain().contains("reads only your own helpers"));
         child
-            .report(ChildStatus::Failed(crate::record::ChildFailure::Cause(
+            .deliver_report(ChildStatus::Failed(crate::record::ChildFailure::Cause(
                 crate::failure::HelperFailure::Connection(
                     ral_core::fact::ConnectionFailure::Closed(
                         ral_core::fact::ConnectionClosed::TransportDropped,
@@ -201,8 +191,8 @@ fn read_distinguishes_working_failed_stopped_and_unowned_helpers() {
             TestAgentSpec::child("silent", &agent, agent.mailbox.home().child()),
         )
         .unwrap();
-        adopt_synthetic(&enquiries, &silent);
-        silent.end();
+        adopt_synthetic(enquiries, &silent);
+        silent.end_life();
         assert!(
             enquiries
                 .agent_read("silent".into())
@@ -210,7 +200,7 @@ fn read_distinguishes_working_failed_stopped_and_unowned_helpers() {
                 .describe()
                 .contains("has no reply to read")
         );
-        child.report(ChildStatus::Stopped).unwrap();
+        child.deliver_report(ChildStatus::Stopped).unwrap();
         let error = enquiries.agent_read("helper".into()).unwrap_err();
         assert!(error.describe().contains("stopped without a reply to read"));
         assert!(!error.describe().contains("message it to continue"));
@@ -226,17 +216,20 @@ fn read_refuses_an_old_reply_while_a_follow_up_is_working() {
             TestAgentSpec::child("helper", &agent, agent.mailbox.home().child()),
         )
         .unwrap();
-        adopt_synthetic(&enquiries, &child);
+        adopt_synthetic(enquiries, &child);
         child
-            .report(ChildStatus::Replied(text("old answer")))
+            .deliver_report(ChildStatus::Replied(text("old answer")))
             .unwrap();
-        let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-        let before = (commits(&recorder).len(), recorder.sync_count());
+        let cursor = |enquiries: &Dispatch<'_>| {
+            let recorder = enquiries.body.log.seam();
+            (commits(recorder).len(), recorder.sync_count())
+        };
+        let before = cursor(enquiries);
         let answer = enquiries
             .ask(Request::Agents(Agents::Read("helper".into())))
             .unwrap();
         assert_eq!(str_field(&answer, "reply"), Some("old answer"));
-        assert_eq!((commits(&recorder).len(), recorder.sync_count()), before);
+        assert_eq!(cursor(enquiries), before);
         child.message(&agent, "follow up".into()).unwrap();
         assert!(
             enquiries
@@ -245,7 +238,7 @@ fn read_refuses_an_old_reply_while_a_follow_up_is_working() {
                 .describe()
                 .contains("still working")
         );
-        assert_eq!((commits(&recorder).len(), recorder.sync_count()), before);
+        assert_eq!(cursor(enquiries), before);
     });
 }
 
@@ -256,7 +249,7 @@ fn read_refuses_an_old_reply_while_a_follow_up_is_working() {
 fn start_answers_the_fleets_state_not_a_receipt() {
     with_spawnable_enquiries(3, |enquiries, fleet, mut agent| {
         set_enquiries_provider(
-            &enquiries,
+            enquiries,
             Arc::new(Provider::scripted(
                 "test-model",
                 Script::new().then(Reply::tool_calls(vec![ral_call(
@@ -269,14 +262,14 @@ fn start_answers_the_fleets_state_not_a_receipt() {
         // settles out from under the assertion below.
         let sibling = crate::agent::testkit::TestAgentSpec::child(
             "already-there",
-            &enquiries.call.handle,
+            enquiries.address,
             agent.mailbox.home().child(),
         );
         let _already_there = crate::agent::testkit::test_agent(&fleet, sibling)
             .expect("a fresh child of a live parent");
 
         let (live, _) = summary_counts(
-            &with_parent(&enquiries, |enquiries, parent| {
+            &with_parent(enquiries, |enquiries, parent| {
                 enquiries.ask(start_req(parent, "go", "helper"))
             })
             .expect("the spawn must succeed"),
@@ -285,7 +278,7 @@ fn start_answers_the_fleets_state_not_a_receipt() {
             live, 2,
             "the spawn counts the fleet's state, the sibling it did not start included"
         );
-        let rows = listed(&enquiries);
+        let rows = listed(enquiries);
         let mut names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
         names.sort_unstable();
         assert_eq!(
@@ -313,19 +306,13 @@ fn inherit_is_the_parents_provider_and_a_role_the_bound_one() {
         "cheap".to_string(),
         Arc::clone(&bound),
     )]));
-    let launch = crate::agent::fleet::Launch {
-        roles,
-        ..crate::agent::fleet::Launch::for_test()
-    };
+    let mut launch = crate::agent::fleet::Launch::for_test();
+    launch.policy.roles = roles;
     with_fleet_enquiries(3, launch, |enquiries, _, _agent| {
-        let body = enquiries.loan.get().unwrap();
-        let parent = body.client.clone();
-        let inherited = enquiries
-            .child_provider(&body, &Selection::Inherit)
-            .unwrap();
-        assert!(Arc::ptr_eq(&parent, &inherited));
+        let inherited = enquiries.child_provider(&Selection::Inherit).unwrap();
+        assert!(Arc::ptr_eq(&enquiries.body.client, &inherited));
         let child = enquiries
-            .child_provider(&body, &Selection::Role("cheap".into()))
+            .child_provider(&Selection::Role("cheap".into()))
             .unwrap();
         assert!(Arc::ptr_eq(&bound, &child));
     });
@@ -335,13 +322,11 @@ fn inherit_is_the_parents_provider_and_a_role_the_bound_one() {
 #[test]
 fn a_refused_role_never_registers_a_child() {
     let bound = Arc::new(Provider::scripted("role-model", Script::new()));
-    let configured = crate::agent::fleet::Launch {
-        roles: crate::provider::roles::Roles(std::collections::BTreeMap::from([(
-            "cheap".to_string(),
-            bound,
-        )])),
-        ..crate::agent::fleet::Launch::for_test()
-    };
+    let mut configured = crate::agent::fleet::Launch::for_test();
+    configured.policy.roles = crate::provider::roles::Roles(std::collections::BTreeMap::from([(
+        "cheap".to_string(),
+        bound,
+    )]));
     for (launch, offered) in [
         (crate::agent::fleet::Launch::for_test(), vec![]),
         (configured, vec!["cheap".into()]),
@@ -368,7 +353,7 @@ fn a_refused_role_never_registers_a_child() {
             assert_eq!(err.context(), Some("exarch-agents `start"));
             assert_eq!(err.hints(), []);
             assert_eq!(
-                summary(&enquiries.call.handle, &enquiries.call.fleet).live,
+                summary(enquiries.address, enquiries.fleet).live,
                 0,
                 "a refused role must never register a child"
             );
@@ -379,7 +364,7 @@ fn a_refused_role_never_registers_a_child() {
 #[test]
 fn agent_start_refuses_at_zero_fuel_with_the_exhaustion_text() {
     with_spawnable_enquiries(0, |enquiries, _fleet, _agent| {
-        let err = with_parent(&enquiries, |enquiries, parent| {
+        let err = with_parent(enquiries, |enquiries, parent| {
             enquiries.ask(start_req(parent, "hi", "helper"))
         });
         let err = err.expect_err("zero fuel must refuse");
@@ -407,14 +392,14 @@ fn agent_start_refuses_a_name_already_borne_by_a_live_agent() {
                 "exarch-agents `reply 'a'",
             )])),
         ));
-        set_enquiries_provider(&enquiries, provider);
+        set_enquiries_provider(enquiries, provider);
 
-        let answer = with_parent(&enquiries, |enquiries, parent| {
+        let answer = with_parent(enquiries, |enquiries, parent| {
             enquiries.ask(start_req(parent, "go", "helper"))
         });
         assert!(answer.is_ok(), "the first spawn must succeed");
 
-        let err = with_parent(&enquiries, |enquiries, parent| {
+        let err = with_parent(enquiries, |enquiries, parent| {
             enquiries.ask(start_req(parent, "go again", "helper"))
         });
         let err = err.expect_err("a second spawn naming a live agent must be refused");
@@ -424,7 +409,7 @@ fn agent_start_refuses_a_name_already_borne_by_a_live_agent() {
             err.describe()
         );
         assert_eq!(
-            summary(&enquiries.call.handle, &enquiries.call.fleet).live,
+            summary(enquiries.address, enquiries.fleet).live,
             1,
             "the second, refused spawn must leave no child behind"
         );
@@ -437,7 +422,7 @@ fn agent_start_refuses_a_name_already_borne_by_a_live_agent() {
 #[test]
 fn agent_start_refuses_a_malformed_name_before_child_construction() {
     with_spawnable_enquiries(3, |enquiries, _fleet, _agent| {
-        let err = with_parent(&enquiries, |enquiries, parent| {
+        let err = with_parent(enquiries, |enquiries, parent| {
             enquiries.ask(start_req(parent, "go", "help/er"))
         });
         let err = err.expect_err("a malformed name must be refused");
@@ -447,7 +432,7 @@ fn agent_start_refuses_a_malformed_name_before_child_construction() {
             err.describe()
         );
         assert_eq!(
-            summary(&enquiries.call.handle, &enquiries.call.fleet).live,
+            summary(enquiries.address, enquiries.fleet).live,
             0,
             "a refused spawn leaves no child behind"
         );
@@ -475,10 +460,10 @@ fn fuel_bounds_depth_not_fanout() {
                     "exarch-agents `reply 'c'",
                 )])),
         ));
-        set_enquiries_provider(&enquiries, provider);
+        set_enquiries_provider(enquiries, provider);
 
         for i in 0..3 {
-            let answer = with_parent(&enquiries, move |enquiries, parent| {
+            let answer = with_parent(enquiries, move |enquiries, parent| {
                 enquiries.ask(start_req(parent, "go", &format!("t{i}")))
             });
             assert!(
@@ -505,7 +490,7 @@ fn fuel_bounds_depth_not_fanout() {
 fn child_construction_refuses_a_malformed_grant() {
     with_spawnable_enquiries(3, |enquiries, _fleet, _agent| {
         let (enquired, report) = run_start(
-            &enquiries,
+            enquiries,
             r"exarch-agents `start [prompt: #'go'#, name: 'helper', type: `amnemon, grant: `restrict [net: 'yes'], model: `inherit]",
             |_, _| (),
         );
@@ -520,10 +505,7 @@ fn child_construction_refuses_a_malformed_grant() {
                 ran.rendered
             );
         }
-        assert_eq!(
-            summary(&enquiries.call.handle, &enquiries.call.fleet).live,
-            0
-        );
+        assert_eq!(summary(enquiries.address, enquiries.fleet).live, 0);
     });
 }
 
@@ -532,7 +514,7 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
     with_fleet_enquiries(
         3,
         crate::agent::fleet::Launch::for_test(),
-        |mut enquiries, fleet, root| {
+        |enquiries, fleet, root| {
             let mid = test_agent(
                 &fleet,
                 TestAgentSpec::child("mid", &root, root.mailbox.home().child()),
@@ -557,15 +539,15 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
                 ),
             )
             .unwrap();
-            enquiries.call.handle = (*mid).clone();
-            enquiries.call.home = mid.mailbox.home();
-            let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-            let assert_stop_row = |refused| {
-                let before = commits(&recorder).len();
+            let mut enquiries = Dispatch::new(enquiries.body, &mid, &fleet);
+            let assert_stop_row = |enquiries: &mut Dispatch<'_>, refused| {
+                let recorder = enquiries.body.log.seam();
+                let before = commits(recorder).len();
                 let syncs = recorder.sync_count();
                 enquiries.agent_stop("grandchild").unwrap();
+                let recorder = enquiries.body.log.seam();
                 assert_eq!(recorder.sync_count(), syncs);
-                let lines = commits(&recorder);
+                let lines = commits(recorder);
                 let [row] = &lines[before..] else {
                     panic!("Stop must write just its row");
                 };
@@ -574,8 +556,8 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
                     Record::Forensic(crate::record::Forensic::HarnessResult { .. }),
                 ] if verb == "stop" && *failed == refused));
             };
-            assert_stop_row(true);
-            assert!(enquiries.call.audit().is_none());
+            assert_stop_row(&mut enquiries, true);
+            assert!(enquiries.audit().is_none());
             assert!(
                 enquiries
                     .agent_stop("parent")
@@ -586,13 +568,12 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
             assert!(enquiries.agent_stop("sibling").is_err());
             assert!(enquiries.agent_stop("mid").is_err());
             grandchild.steer("go".into(), None).unwrap();
-            let (_, exchange) = take_job(&mut grandchild.mailbox, Rest { pending: false })
+            let (_, exchange) = take_job(&mut grandchild.mailbox, false)
                 .expect("a human message resumes the descendant");
             grandchild.steer("human follow-up".into(), None).unwrap();
-            assert_stop_row(false);
+            assert_stop_row(&mut enquiries, false);
             assert!(
                 enquiries
-                    .call
                     .audit()
                     .unwrap()
                     .contains("stopped agent 'grandchild'")
@@ -612,22 +593,23 @@ fn a_stop_that_cannot_append_its_row_does_not_interrupt() {
         with_enquiries(|enquiries, root| {
             let life = root.mailbox.home().child();
             let mut child = test_agent(
-                &enquiries.call.fleet,
+                enquiries.fleet,
                 TestAgentSpec::child("helper", &root, life.child()),
             )
             .unwrap();
             child.steer("go".into(), None).unwrap();
-            let (_, exchange) = take_job(&mut child.mailbox, Rest { pending: false }).unwrap();
-            let recorder = enquiries.loan.get().unwrap().log.record_emitter();
+            let (_, exchange) = take_job(&mut child.mailbox, false).unwrap();
+            let recorder = enquiries.body.log.seam();
             if bound {
                 recorder.bind(life);
             }
-            let before = (commits(&recorder).len(), recorder.sync_count());
+            let before = (commits(recorder).len(), recorder.sync_count());
             recorder.fail_after(0);
 
             let error = enquiries
                 .ask(Request::Agents(Agents::Stop("helper".into())))
                 .unwrap_err();
+            let recorder = enquiries.body.log.seam();
             assert_eq!(
                 error.reason,
                 Reason::host(&ExarchFailure::Recording(
@@ -639,17 +621,16 @@ fn a_stop_that_cannot_append_its_row_does_not_interrupt() {
                 bound.then_some(ral_core::process::CancelCause::Cancelled),
                 "only the bound recording fault may cancel the exchange"
             );
-            assert!(child.status().unwrap().working());
-            assert!(enquiries.call.audit().is_none());
-            assert_eq!((commits(&recorder).len(), recorder.sync_count()), before);
+            assert!(child.inspect(crate::bus::View::working).unwrap());
+            assert!(enquiries.audit().is_none());
+            assert_eq!((commits(recorder).len(), recorder.sync_count()), before);
         });
     }
 }
 
 /// The texts the enquiries's acts committed to the parent's record, in order.
-fn harness_results(enquiries: &AgentEnquiries) -> Vec<String> {
-    let body = enquiries.loan.get().unwrap();
-    crate::record::read_records(&body.log.dir().path().join(crate::record::RECORD))
+fn harness_results(enquiries: &Dispatch<'_>) -> Vec<String> {
+    crate::record::read_records(&enquiries.body.log.dir().path().join(crate::record::RECORD))
         .unwrap()
         .into_iter()
         .filter_map(|record| match record {
@@ -662,12 +643,12 @@ fn harness_results(enquiries: &AgentEnquiries) -> Vec<String> {
 /// A synthetic helper adopted into `enquiries`'s nursery, whose thread returns
 /// `failures` once its life ends.
 fn adopt_failing(
-    enquiries: &AgentEnquiries,
+    enquiries: &mut Dispatch<'_>,
     helper: TestAgent,
     failures: Vec<String>,
-) -> crate::agent::AgentHandle {
+) -> crate::bus::AgentAddress {
     let handle = (*helper).clone();
-    enquiries.loan.get().unwrap().nursery.adopt(
+    enquiries.body.nursery.adopt(
         handle.clone(),
         Joined::new(std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -687,7 +668,7 @@ fn stop_answers_say_what_they_did_or_why_they_refused() {
     with_fleet_enquiries(
         3,
         crate::agent::fleet::Launch::for_test(),
-        |mut enquiries, fleet, root| {
+        |enquiries, fleet, root| {
             let mid = test_agent(
                 &fleet,
                 TestAgentSpec::child("mid", &root, root.mailbox.home().child()),
@@ -703,8 +684,7 @@ fn stop_answers_say_what_they_did_or_why_they_refused() {
                 TestAgentSpec::child("sibling", &root, root.mailbox.home().child()),
             )
             .unwrap();
-            enquiries.call.handle = (*mid).clone();
-            enquiries.call.home = mid.mailbox.home();
+            let mut enquiries = Dispatch::new(enquiries.body, &mid, &fleet);
             for refused in ["sibling", "mid"] {
                 let message = enquiries
                     .agent_stop(refused)
@@ -719,7 +699,7 @@ fn stop_answers_say_what_they_did_or_why_they_refused() {
             }
             enquiries.agent_stop("grandchild").unwrap();
             grandchild.steer("go".into(), None).unwrap();
-            let (_, _exchange) = take_job(&mut grandchild.mailbox, Rest { pending: false })
+            let (_, _exchange) = take_job(&mut grandchild.mailbox, false)
                 .expect("the human prompt starts the descendant's job");
             enquiries.agent_stop("grandchild").unwrap();
             assert_eq!(
@@ -742,18 +722,14 @@ fn dismiss_propagates_the_helpers_teardown_failures_to_its_parent() {
             TestAgentSpec::child("helper", &root, root.mailbox.home().child()),
         )
         .unwrap();
-        let helper = adopt_failing(&enquiries, helper, vec!["helper's teardown failure".into()]);
-        let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-        let syncs = recorder.sync_count();
+        let helper = adopt_failing(enquiries, helper, vec!["helper's teardown failure".into()]);
+        let syncs = enquiries.body.log.seam().sync_count();
         enquiries
             .ask(Request::Agents(Agents::Dismiss("helper".into())))
             .unwrap();
-        assert_eq!(recorder.sync_count(), syncs + 1);
-        assert_eq!(harness_results(&enquiries), ["agent 'helper' dismissed"]);
-        assert_eq!(
-            enquiries.loan.get().unwrap().failures,
-            ["helper's teardown failure"]
-        );
+        assert_eq!(enquiries.body.log.seam().sync_count(), syncs + 1);
+        assert_eq!(harness_results(enquiries), ["agent 'helper' dismissed"]);
+        assert_eq!(enquiries.body.failures, ["helper's teardown failure"]);
         assert!(!helper.is_live());
         assert!(fleet.registry.resolve("helper").is_none());
     });
@@ -763,24 +739,21 @@ fn dismiss_propagates_the_helpers_teardown_failures_to_its_parent() {
 fn dismissing_an_already_joined_helper_does_not_claim_an_act() {
     with_enquiries(|enquiries, root| {
         let helper = test_agent(
-            &enquiries.call.fleet,
+            enquiries.fleet,
             TestAgentSpec::child("helper", &root, root.mailbox.home().child()),
         )
         .unwrap();
-        let helper = adopt_failing(&enquiries, helper, vec![]);
-        helper.end();
-        assert_eq!(
-            enquiries.loan.get().unwrap().nursery.join(helper.id()),
-            [] as [String; 0]
-        );
-        let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-        let syncs = recorder.sync_count();
+        let helper = adopt_failing(enquiries, helper, vec![]);
+        helper.end_life();
+        assert_eq!(enquiries.body.nursery.join(helper.id()), [] as [String; 0]);
+        let syncs = enquiries.body.log.seam().sync_count();
         enquiries
             .ask(Request::Agents(Agents::Dismiss("helper".into())))
             .unwrap();
+        let recorder = enquiries.body.log.seam();
         assert_eq!(recorder.sync_count(), syncs);
-        assert!(enquiries.call.audit().is_none());
-        let lines = commits(&recorder);
+        assert!(enquiries.audit().is_none());
+        let lines = commits(recorder);
         assert!(matches!(lines.last().unwrap().values().as_slice(), [
             Record::Display(Display::HarnessCall { verb, failed: true, .. }),
             Record::Forensic(crate::record::Forensic::HarnessResult { text }),
@@ -793,7 +766,7 @@ fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() 
     with_fleet_enquiries(
         3,
         crate::agent::fleet::Launch::for_test(),
-        |mut enquiries, fleet, root| {
+        |enquiries, fleet, root| {
             let mid = test_agent(
                 &fleet,
                 TestAgentSpec::child("mid", &root, root.mailbox.home().child()),
@@ -804,12 +777,10 @@ fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() 
                 TestAgentSpec::child("sibling", &root, root.mailbox.home().child()),
             )
             .unwrap();
-            enquiries.call.handle = (*mid).clone();
-            enquiries.call.home = mid.mailbox.home();
-            let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-            let syncs = recorder.sync_count();
+            let mut enquiries = Dispatch::new(enquiries.body, &mid, &fleet);
+            let syncs = enquiries.body.log.seam().sync_count();
             enquiries.ask(message_req("parent", "hi")).unwrap();
-            assert_eq!(recorder.sync_count(), syncs + 1);
+            assert_eq!(enquiries.body.log.seam().sync_count(), syncs + 1);
             assert!(
                 enquiries
                     .ask(message_req("mid", "hi"))
@@ -824,7 +795,7 @@ fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() 
                     .contains("rests; only 'parent' can message it now")
             );
             sibling.steer("go".into(), None).unwrap();
-            let (_, _exchange) = take_job(&mut sibling.mailbox, Rest { pending: false })
+            let (_, _exchange) = take_job(&mut sibling.mailbox, false)
                 .expect("the human prompt starts the sibling's job");
             assert!(enquiries.ask(message_req("sibling", "hi")).is_ok());
             assert!(
@@ -838,7 +809,7 @@ fn message_reaches_a_working_peer_but_a_resting_helper_admits_only_its_parent() 
 fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
     with_spawnable_enquiries(3, |enquiries, fleet, mut agent| {
         set_enquiries_provider(
-            &enquiries,
+            enquiries,
             Arc::new(Provider::scripted(
                 "test-model",
                 Script::new()
@@ -852,7 +823,7 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
                     )])),
             )),
         );
-        with_parent(&enquiries, |enquiries, parent| {
+        with_parent(enquiries, |enquiries, parent| {
             enquiries.ask(start_req(parent, "go", "helper"))
         })
         .unwrap();
@@ -869,18 +840,18 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
             .ask(Request::Agents(Agents::Dismiss("helper".into())))
             .unwrap();
         assert!(!old.is_live());
-        assert!(!enquiries.loan.get().unwrap().nursery.holds(old.id()));
+        assert!(!enquiries.body.nursery.holds(old.id()));
         assert!(
             fleet.registry.resolve("helper").is_none(),
             "dismiss returns only after the name is released"
         );
-        with_parent(&enquiries, |enquiries, parent| {
+        with_parent(enquiries, |enquiries, parent| {
             enquiries.ask(start_req(parent, "again", "helper"))
         })
         .unwrap();
         let newest = fleet.registry.resolve("helper").unwrap();
         assert_ne!(old.id(), newest.id());
-        let Next::Hand(mut hand) = agent.mailbox.next(Rest { pending: true }) else {
+        let Next::Hand(mut hand) = agent.mailbox.next(true) else {
             panic!("the dismissed helper's join precedes the new helper's report");
         };
         assert_eq!(hand.join().unwrap(), Some(old.id()));
@@ -908,7 +879,7 @@ fn dismiss_refuses_a_grandchild_and_leaves_both_lives_untouched() {
             TestAgentSpec::child("helper", &root, root.mailbox.home().child()),
         )
         .unwrap();
-        adopt_synthetic(&enquiries, &child);
+        adopt_synthetic(enquiries, &child);
         let grandchild = test_agent(
             &fleet,
             TestAgentSpec::child("grandchild", &child, child.mailbox.home().child()),
@@ -930,44 +901,42 @@ fn dismiss_refuses_a_grandchild_and_leaves_both_lives_untouched() {
         );
         assert!(child.is_live());
         assert!(grandchild.is_live());
-        assert!(enquiries.loan.get().unwrap().nursery.holds(child.id()));
+        assert!(enquiries.body.nursery.holds(child.id()));
     });
 }
 
-/// The read-after-write law once more, through a real spawn: a surfaced
-/// value must render before an enquiry raised after it in the same run.
 #[test]
-fn surface_then_spawn_observes_the_surface_first() {
+fn clearing_a_pin_emits_unpin_before_the_spawn_record() {
     let mut session = crate::agent::Agent::for_test("system").unwrap();
-    let (tx, rx) = channel();
-    let emit = Emitter::new(tx, session.id());
+    let feed = crate::agent::testkit::observe(&session);
+    let rx = feed.rx();
     let _ = session.ral(
         &ral_core::process::SessionScope::default().child(),
         r#"exarch-pins `clear "test-marker"; exarch-agents `start [prompt: #'go'#, name: 't', type: `amnemon, grant: `confined, model: `inherit]"#,
         5,
-        &emit,
     );
-    drop(emit);
 
     let mut saw_unpin = false;
     let mut saw_spawn = false;
-    while let Ok(sig) = rx.try_recv() {
-        match sig {
-            Signal::Transient(_, Transient::Unpin { .. }) => saw_unpin = true,
-            Signal::Commit(_, commit) => {
+    for signal in rx.drain_pending() {
+        match signal {
+            Signal::Transient(id, Transient::Unpin { .. }) if id == session.id() => {
+                saw_unpin = true;
+            }
+            Signal::Commit(id, commit) if id == session.id() => {
                 for fact in commit.records() {
                     if let Record::Display(Display::HarnessCall { verb, .. }) = fact.value()
                         && verb == "spawn"
                     {
                         assert!(
                             saw_unpin,
-                            "the surfaced unpin must be observed before the spawn's HarnessCall line"
+                            "pin clear must emit Unpin before the spawn's HarnessCall"
                         );
                         saw_spawn = true;
                     }
                 }
             }
-            Signal::Born(..) | Signal::Transient(..) | Signal::Synced { .. } => {}
+            _ => {}
         }
     }
     assert!(
@@ -980,25 +949,25 @@ fn surface_then_spawn_observes_the_surface_first() {
 #[test]
 fn reply_stages_the_payload_last_write_wins() {
     with_enquiries(|enquiries, _agent| {
-        let recorder = enquiries.loan.get().unwrap().log.record_emitter();
-        let start = commits(&recorder).len();
+        let recorder = enquiries.body.log.seam();
+        let start = commits(recorder).len();
         let syncs = recorder.sync_count();
         for payload in ["first", "second"] {
             enquiries
                 .ask(reply_req(text(payload)))
                 .expect("a returning agent's reply must succeed");
         }
-        assert_eq!(recorder.sync_count(), syncs);
+        assert_eq!(enquiries.body.log.seam().sync_count(), syncs);
 
         assert_eq!(
-            enquiries.loan.get().unwrap().reply.take(),
+            enquiries.body.reply.take(),
             Some(FOValue::String {
                 value: "second".into()
             }),
             "the last staged reply wins"
         );
 
-        let lines = commits(&recorder);
+        let lines = commits(enquiries.body.log.seam());
         assert_eq!(lines.len() - start, 2);
         for (line, expected) in lines[start..].iter().zip(["first", "second"]) {
             assert!(matches!(line.values().as_slice(), [
@@ -1014,12 +983,12 @@ fn reply_refuses_a_poisoned_mail_cell_without_staging_a_value() {
     with_enquiries(|enquiries, agent| {
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _result = agent.0.address.transact(|_| panic!("poison the mail cell"));
+                let _result = agent.transact(|_| panic!("poison the mail cell"));
             }))
             .is_err()
         );
         let error = enquiries.agent_reply(text("not staged")).unwrap_err();
-        let failure = agent.status().err().unwrap().failure();
+        let failure = agent.inspect(|_| ()).err().unwrap().failure();
         assert_eq!(
             failure,
             crate::failure::RecordingFailure::CellPoisoned(agent.id().get().into())
@@ -1033,7 +1002,7 @@ fn reply_refuses_a_poisoned_mail_cell_without_staging_a_value() {
                 .plain()
                 .contains("resuming the run rebuilds its state from the log")
         );
-        assert!(enquiries.loan.get().unwrap().reply.is_none());
+        assert!(enquiries.body.reply.is_none());
     });
 }
 
@@ -1063,6 +1032,7 @@ fn a_helper_started_with_inherit_after_a_model_switch_runs_on_the_switched_provi
     Arc::get_mut(&mut parent.fleet)
         .expect("the unlaunched parent alone owns its fleet")
         .launch
+        .policy
         .bureau = Arc::new(Bureau::scripted([script]));
     let host = crate::agent::testkit::host(parent);
     let root = host.children()[0];
@@ -1146,8 +1116,10 @@ fn agent_read_preserves_causes_refusal_envelopes_and_portable_panic() {
                 TestAgentSpec::child("helper", &agent, agent.mailbox.home().child()),
             )
             .unwrap();
-            adopt_synthetic(&enquiries, &child);
-            child.report(ChildStatus::Failed(failure.clone())).unwrap();
+            adopt_synthetic(enquiries, &child);
+            child
+                .deliver_report(ChildStatus::Failed(failure.clone()))
+                .unwrap();
             let error = enquiries.agent_read("helper".into()).unwrap_err();
             match failure {
                 ChildFailure::Refused(_) => {
@@ -1187,7 +1159,7 @@ fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() 
     with_spawnable_enquiries(3, |enquiries, fleet, agent| {
         let child = crate::agent::Agent::born(
             &fleet,
-            crate::agent::build::Parent::Agent(&agent, agent.mailbox.home().child()),
+            crate::agent::build::Parent::Agent(&agent),
             fleet.registry.name("helper").unwrap(),
             crate::agent::engine::Engine::Identity(Arc::new(crate::boot::test_transport())),
             &fleet.launch.recipe().template,
@@ -1195,7 +1167,7 @@ fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() 
             None,
         )
         .unwrap();
-        let recorder = child.recorder();
+        let recorder = child.seam();
         recorder.before_sync(|| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
         let error = enquiries
             .message(Message {
@@ -1215,20 +1187,13 @@ fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() 
             error.hints().is_empty(),
             "no intrinsic resend advice is stored at the producer"
         );
-        assert_eq!(child.handle().0.address.queued_posts().len(), 1);
+        assert_eq!(child.address().queued_posts().len(), 1);
         assert_eq!(
-            enquiries.call.acts.borrow().as_slice(),
+            enquiries.acts.as_slice(),
             [(EnquiryAction::Message, Some("helper".into()))]
         );
         let records = crate::record::read_records(
-            &enquiries
-                .loan
-                .get()
-                .unwrap()
-                .log
-                .dir()
-                .path()
-                .join(crate::record::RECORD),
+            &enquiries.body.log.dir().path().join(crate::record::RECORD),
         )
         .unwrap();
         assert!(records.iter().any(|record| matches!(record, Record::Display(Display::HarnessCall { verb, failed: false, .. }) if verb == "message")));

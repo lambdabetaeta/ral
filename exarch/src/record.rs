@@ -37,7 +37,7 @@ mod tests;
 
 pub use crate::provider::Selected;
 pub use context::{Eviction, ItemKind, Linked, Location, Pointer, Span, SpanRow, TurnRow};
-pub(crate) use control::{Folds, Replay};
+pub(crate) use control::ControlState;
 pub(crate) use log::Snapshot;
 pub use log::Unavailable;
 #[cfg(test)]
@@ -674,8 +674,8 @@ pub enum Forensic {
     },
 }
 
-/// An agent's birth facts, announced whole on the channel by the minting of
-/// its emitter (`bus::Emitter::child`), so they precede every signal it sends.
+/// An agent's birth facts, announced on the fleet feed before its initial
+/// watermark and subsequent publications.
 #[derive(Debug, Clone)]
 pub struct Born {
     /// What the frontend must still know once the agent has settled: the

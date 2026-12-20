@@ -1,6 +1,6 @@
 ---
-verified_at_commit: b1339c083
-verified_at_date: 2026-12-19
+verified_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+verified_at_date: 2026-12-20
 against: [design/types, design/capture, internals/type-inference, decisions/261206_single-pass-graph-hm]
 ---
 

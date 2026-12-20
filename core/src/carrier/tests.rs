@@ -102,7 +102,7 @@ mod typed_readings {
             &self,
             id: DispatchId,
             _: Run,
-            _: &Arc<dyn Host>,
+            _: &mut dyn Host,
             _: Option<&Scope>,
         ) -> Result<(), DispatchLoss> {
             self.endpoint
@@ -139,7 +139,7 @@ mod typed_readings {
         let report = dispatch_to_report(
             &transport,
             Run::captured("1", crate::source::SourceOrigin::named("<test>")),
-            Arc::new(()),
+            &mut (),
             None,
         );
         assert_eq!(

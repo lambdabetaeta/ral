@@ -1,14 +1,12 @@
 //! A frontend's whole reach into a host's agents.
 
-pub use crate::agent::Ended;
-pub use crate::bus::{BusReceiver, Command, Read, Refused, Rewrite, Signal, Sink};
+pub use crate::bus::{BusReceiver, Command, Ended, Read, Refused, Rewrite, Signal, Sink};
 #[cfg(any(test, feature = "test-util"))]
 pub use crate::bus::{BusSender, channel};
 pub(crate) use crate::bus::{MERGE_TEXT_CAP, WORKER_PANIC_PREFIX};
 
-use crate::agent::AgentHandle;
 use crate::agent::fleet::Registry;
-use crate::bus::UsageMeter;
+use crate::bus::{AgentAddress, UsageMeter};
 use crate::provider::{Selected, Usage};
 use crate::record::{AgentId, JobId, PostId, Unavailable};
 use std::sync::Arc;
@@ -142,7 +140,7 @@ impl Port {
     /// # Errors
     /// Returns `Ended` once the agent has ended.
     pub fn end(&self, agent: AgentId) -> Result<(), Ended> {
-        self.live(agent)?.end();
+        self.live(agent)?.end_life();
         Ok(())
     }
 
@@ -151,21 +149,25 @@ impl Port {
         self.meter.total()
     }
 
-    fn live(&self, agent: AgentId) -> Result<AgentHandle, Ended> {
+    fn live(&self, agent: AgentId) -> Result<AgentAddress, Ended> {
         self.registry.get(agent).ok_or(Ended(agent))
     }
 }
 
-fn row_of(handle: &AgentHandle) -> Option<AgentRow> {
-    let status = handle.status().ok()?;
-    Some(AgentRow {
-        id: handle.id(),
-        waiting_for_input: status.waiting_for_input,
-        idle: status
-            .last_exchange
-            .map_or_else(|| handle.elapsed(), |at| at.elapsed()),
-        selected: status.selected,
-    })
+fn row_of(address: &AgentAddress) -> Option<AgentRow> {
+    address
+        .inspect(|view| {
+            view.is_live().then(|| AgentRow {
+                id: address.id(),
+                waiting_for_input: view.waiting_for_input(),
+                idle: view
+                    .last_exchange()
+                    .map_or_else(|| address.elapsed(), |at| at.elapsed()),
+                selected: view.selected().clone(),
+            })
+        })
+        .ok()
+        .flatten()
 }
 
 #[cfg(test)]

@@ -608,29 +608,37 @@ mod tests {
     use crate::agent::testkit::{
         drain_one, host, ral_call, scripted, set_provider, take_job, take_task, trunk,
     };
-    use crate::bus::{AgentMailbox, Input, Next, Rest, Signal};
+    use crate::bus::{Admission, AgentIdentity, AgentMailbox, Input, Next, Signal};
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{
         AgentId, AgentLog, AgentState, ChildStatus, Forensic, JobId, Transcript, Transient, Voice,
     };
     use jiff::civil::date;
-    use ral_core::process::{CancelCause, SessionScope};
+    use ral_core::process::SessionScope;
+    use std::sync::Arc;
+    use std::time::Instant;
 
     fn mailbox() -> (AgentMailbox, AgentLog) {
         let id = AgentId::new(0);
-        let (log, mail, schedules, model) = AgentLog::for_test(id, "test-model").unwrap();
+        let (log, control) = AgentLog::for_test(id, "test-model").unwrap();
         let home = SessionScope::default().child();
-        let journal = log.record_emitter();
+        let journal = log.seam().clone();
         journal.bind(home.clone());
         (
             AgentMailbox::new(
-                id,
-                home,
-                journal,
-                std::sync::Arc::default(),
-                crate::agent::Admission::Free,
-                None,
-                (mail, schedules, model),
+                AgentIdentity {
+                    id,
+                    name: "test".into(),
+                    log_dir: log.dir().clone(),
+                    started: Instant::now(),
+                    parent: None,
+                    fuel: 0,
+                    home,
+                    admission: Admission::Free,
+                    journal,
+                    barrier: Arc::default(),
+                },
+                control,
             ),
             log,
         )
@@ -660,9 +668,10 @@ mod tests {
 
     fn listed(mailbox: &AgentMailbox) -> Vec<ScheduleInfo> {
         mailbox
-            .transact(|txn| {
+            .address()
+            .inspect(|view| {
                 let now = Timestamp::now();
-                txn.schedules()
+                view.schedules()
                     .iter()
                     .map(|(label, schedule)| ScheduleInfo::of(label, schedule, now))
                     .collect()
@@ -904,7 +913,7 @@ mod tests {
             ScheduleOrigin::Agent,
         )
         .unwrap();
-        reg.ring("later", &mailbox.address());
+        reg.ring("later", mailbox.address());
         fire(&mut reg, &mailbox, Timestamp::now());
         assert!(mailbox.drain().front().is_none());
         let live = listed(&mailbox);
@@ -933,7 +942,7 @@ mod tests {
     }
 
     const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
-    const QUIET: Rest = Rest { pending: false };
+    const QUIET: bool = false;
 
     fn open_job(mailbox: &mut AgentMailbox) {
         mailbox.address().steer("start".into(), None).unwrap();
@@ -986,7 +995,8 @@ mod tests {
 
     fn next_fire(mailbox: &AgentMailbox) -> Timestamp {
         let next = mailbox
-            .transact(|txn| txn.schedules().get("last").unwrap().next_unix_ms)
+            .address()
+            .inspect(|view| view.schedules().get("last").unwrap().next_unix_ms)
             .unwrap();
         Timestamp::from_millisecond(i64::try_from(next).unwrap()).unwrap()
     }
@@ -996,7 +1006,7 @@ mod tests {
         for family in [Terminal::After, Terminal::At, Terminal::ExhaustedCron] {
             let (mut registry, mut mailbox, _log, now) = terminal(family);
             open_job(&mut mailbox);
-            registry.ring("last", &mailbox.address());
+            registry.ring("last", mailbox.address());
             assert!(matches!(mailbox.next(QUIET), Next::Rung));
             fire(&mut registry, &mailbox, now);
             assert!(matches!(take_job(&mut mailbox, QUIET),
@@ -1010,7 +1020,7 @@ mod tests {
     #[test]
     fn clear_before_answering_a_ring_suppresses_the_old_id_and_keeps_the_new_one() {
         let (mut registry, mut mailbox, _log, now) = terminal(Terminal::After);
-        registry.ring("last", &mailbox.address());
+        registry.ring("last", mailbox.address());
         #[allow(
             clippy::redundant_closure_for_method_calls,
             reason = "the method item is not general enough for transact's higher-ranked lifetime"
@@ -1036,7 +1046,7 @@ mod tests {
     #[test]
     fn unschedule_before_answering_a_ring_suppresses_publication() {
         let (mut registry, mut mailbox, _log, now) = terminal(Terminal::After);
-        registry.ring("last", &mailbox.address());
+        registry.ring("last", mailbox.address());
         assert!(remove(&mut registry, &mailbox, "last"));
         fire(&mut registry, &mailbox, now);
         assert!(mailbox.drain().front().is_none());
@@ -1046,7 +1056,7 @@ mod tests {
     #[test]
     fn unschedule_after_publication_does_not_recall_the_queued_wakeup() {
         let (mut registry, mut mailbox, _log, now) = terminal(Terminal::After);
-        registry.ring("last", &mailbox.address());
+        registry.ring("last", mailbox.address());
         fire(&mut registry, &mailbox, now);
         assert!(!remove(&mut registry, &mailbox, "last"));
         assert!(matches!(drain_one(&mut mailbox),
@@ -1059,7 +1069,8 @@ mod tests {
         for family in [Terminal::After, Terminal::At, Terminal::ExhaustedCron] {
             let (mut registry, mut mailbox, _log, now) = terminal(family);
             let booking = mailbox
-                .transact(|txn| txn.schedules().booked("last").unwrap())
+                .address()
+                .inspect(|view| view.schedules().booked("last").unwrap())
                 .unwrap();
             mailbox
                 .address()
@@ -1068,7 +1079,7 @@ mod tests {
                     text: "already queued".into(),
                 })
                 .unwrap();
-            registry.ring("last", &mailbox.address());
+            registry.ring("last", mailbox.address());
             fire(&mut registry, &mailbox, now);
             assert!(registry.by_label.is_empty());
             assert!(matches!(drain_one(&mut mailbox),
@@ -1080,8 +1091,8 @@ mod tests {
     #[test]
     fn repeated_terminal_rings_publish_only_one_wakeup() {
         let (mut registry, mut mailbox, _log, now) = terminal(Terminal::After);
-        registry.ring("last", &mailbox.address());
-        registry.ring("last", &mailbox.address());
+        registry.ring("last", mailbox.address());
+        registry.ring("last", mailbox.address());
         fire(&mut registry, &mailbox, now);
         assert!(registry.by_label.is_empty());
         assert!(matches!(drain_one(&mut mailbox), Input::Wakeup { .. }));
@@ -1091,17 +1102,17 @@ mod tests {
     fn recurring_publication_stays_armed_and_skips_queued_overlap() {
         let (mut registry, mut mailbox, _log, _) = terminal(Terminal::ExhaustedCron);
         let now = next_fire(&mailbox);
-        registry.ring("last", &mailbox.address());
+        registry.ring("last", mailbox.address());
         fire(&mut registry, &mailbox, now);
         assert!(!registry.by_label.is_empty());
         let next = next_fire(&mailbox);
-        registry.ring("last", &mailbox.address());
+        registry.ring("last", mailbox.address());
         fire(&mut registry, &mailbox, next);
         assert_eq!(listed(&mailbox)[0].fires, 1);
         assert!(matches!(drain_one(&mut mailbox), Input::Wakeup { .. }));
         assert!(!registry.by_label.is_empty());
         let next = next_fire(&mailbox);
-        registry.ring("last", &mailbox.address());
+        registry.ring("last", mailbox.address());
         fire(&mut registry, &mailbox, next);
         assert_eq!(listed(&mailbox)[0].fires, 2);
         assert!(matches!(drain_one(&mut mailbox), Input::Wakeup { .. }));
@@ -1110,8 +1121,8 @@ mod tests {
     #[test]
     fn a_recurring_ring_for_an_ended_life_posts_nothing_and_the_owner_drops_its_timer() {
         let (mut registry, mut mailbox, _log, now) = terminal(Terminal::ExhaustedCron);
-        mailbox.address().end(CancelCause::Cancelled);
-        registry.ring("last", &mailbox.address());
+        mailbox.address().end_life();
+        registry.ring("last", mailbox.address());
         fire(&mut registry, &mailbox, now);
         assert!(mailbox.drain().front().is_none());
         registry.clear();
@@ -1122,8 +1133,8 @@ mod tests {
     fn a_scheduled_job_can_end_before_the_owner_answers_its_ring() {
         let (mut registry, mut mailbox, _log, now) = terminal(Terminal::After);
         open_job(&mut mailbox);
-        registry.ring("last", &mailbox.address());
-        mailbox.address().end(CancelCause::Cancelled);
+        registry.ring("last", mailbox.address());
+        mailbox.address().end_life();
         assert!(matches!(mailbox.next(QUIET), Next::Ended));
         registry.clear();
         fire(&mut registry, &mailbox, now);
@@ -1199,7 +1210,7 @@ mod tests {
             scripted("test-model", Script::new().then(Reply::text("awake"))),
         );
         let host = host(agent);
-        let handle = host
+        let address = host
             .fleet()
             .registry
             .get(host.children()[0])
@@ -1210,10 +1221,8 @@ mod tests {
                 if text.contains("wake from rest")
         )));
         assert_eq!(
-            handle
-                .0
-                .address
-                .transact(|txn| txn
+            address
+                .inspect(|view| view
                     .schedules()
                     .iter()
                     .map(|(label, _)| label.to_string())
@@ -1222,7 +1231,7 @@ mod tests {
             ["kept"],
             "conversation schedules outlive their job"
         );
-        assert!(handle.status().unwrap().job.is_none());
+        assert!(address.inspect(|view| view.mail().job().is_none()).unwrap());
         assert_eq!(host.end(), [] as [String; 0]);
     }
 
@@ -1295,23 +1304,20 @@ mod tests {
                 "exarch-agents `reply 'fresh'",
             )]));
         set_provider(&mut agent, scripted("test-model", script));
-        agent.handle().steer("start".into(), None).unwrap();
+        agent.address().steer("start".into(), None).unwrap();
         let host = host(agent);
-        let handle = host
+        let address = host
             .fleet()
             .registry
             .get(host.children()[0])
             .expect("a live root");
         let first_job = wait_for_scheduled_rest(&host);
-        assert_eq!(handle.status().unwrap().job, Some(first_job));
-        assert_eq!(
-            handle
-                .0
-                .address
-                .transact(|txn| txn.schedules().iter().count())
-                .unwrap(),
-            2
-        );
+        address
+            .inspect(|view| {
+                assert_eq!(view.mail().job(), Some(first_job));
+                assert_eq!(view.schedules().iter().count(), 2);
+            })
+            .unwrap();
         // A due timer would race the rest; the human's post is the next input.
         host.port()
             .submit(host.children()[0], "reply now".into(), None)
@@ -1330,11 +1336,7 @@ mod tests {
                 if value == &ral_core::data::FOValue::String { value: "awake".into() }
         )));
         assert!(
-            handle
-                .0
-                .address
-                .transact(|txn| txn.schedules().is_empty())
-                .unwrap(),
+            address.inspect(|view| view.schedules().is_empty()).unwrap(),
             "the report clears even schedules that have not fired"
         );
         host.port()
@@ -1352,7 +1354,7 @@ mod tests {
     #[test]
     fn a_ring_from_before_clear_posts_nothing_and_opens_no_job() {
         let mut agent = trunk(false);
-        let address = agent.mailbox.address();
+        let address = agent.address().clone();
         book(
             &mut agent.body.schedules,
             &agent.mailbox,
@@ -1368,7 +1370,7 @@ mod tests {
             .transact(|txn| agent.body.schedules.fire(txn, Timestamp::now()))
             .unwrap()
             .unwrap();
-        agent.handle().steer("fresh prompt".into(), None).unwrap();
+        address.steer("fresh prompt".into(), None).unwrap();
         set_provider(
             &mut agent,
             scripted(
@@ -1393,13 +1395,13 @@ mod tests {
     }
 
     fn commit_count(log: &AgentLog) -> usize {
-        crate::record::commits(&log.record_emitter()).len()
+        crate::record::commits(log.seam()).len()
     }
 
     #[test]
     fn a_removed_then_readded_label_ignores_its_old_ring_without_a_commit() {
         let (mut registry, mut mailbox, log, _) = terminal(Terminal::After);
-        registry.ring("last", &mailbox.address());
+        registry.ring("last", mailbox.address());
         assert!(remove(&mut registry, &mailbox, "last"));
         book(
             &mut registry,
@@ -1418,7 +1420,7 @@ mod tests {
             Vec::<crate::record::PostId>::new()
         );
         assert_eq!(listed(&mailbox)[0].fires, 0);
-        registry.ring("last", &mailbox.address());
+        registry.ring("last", mailbox.address());
         fire(&mut registry, &mailbox, next_fire(&mailbox));
         assert!(matches!(drain_one(&mut mailbox),
             Input::Wakeup { text, .. } if text.contains("replacement")
@@ -1431,9 +1433,9 @@ mod tests {
         let mut registry = ScheduleRegistry::new();
         let address = mailbox.address();
         let current = || {
-            mailbox
-                .transact(|txn| {
-                    let schedules = txn.schedules();
+            address
+                .inspect(|view| {
+                    let schedules = view.schedules();
                     let schedule = schedules.get(RESUME_LABEL).unwrap();
                     (
                         schedules.booked(RESUME_LABEL).unwrap(),
@@ -1467,7 +1469,7 @@ mod tests {
         reset_booking(&mut registry, recurring, "original reset");
         let (booking, next, _) = current();
         let old_timer = registry.by_label[RESUME_LABEL].id;
-        registry.ring(RESUME_LABEL, &address);
+        registry.ring(RESUME_LABEL, address);
         let due = Timestamp::from_millisecond(i64::try_from(next).unwrap()).unwrap();
         fire(&mut registry, &mailbox, due);
         let (rearmed, _, fires) = current();
@@ -1484,7 +1486,7 @@ mod tests {
         assert_eq!(commit_count(&log), written, "the stale ring writes nothing");
         assert_eq!(address.queued_posts(), [queued]);
 
-        registry.ring(RESUME_LABEL, &address);
+        registry.ring(RESUME_LABEL, address);
         fire(&mut registry, &mailbox, reset);
         assert!(registry.by_label.is_empty());
         assert!(listed(&mailbox).is_empty());
@@ -1499,22 +1501,21 @@ mod tests {
     fn rings_retired_by_clear_or_report_are_noops_and_drop_their_timers() {
         for report in [false, true] {
             let (mut registry, mailbox, log, now) = terminal(Terminal::After);
-            registry.ring("last", &mailbox.address());
-            mailbox
-                .transact(|txn| {
-                    if report {
-                        txn.report(ChildStatus::Stopped, |_| Input::Human {
-                            text: "unused notice".into(),
-                            preface: None,
-                        })
-                    } else {
-                        txn.clear()
-                    }
-                })
-                .unwrap()
-                .unwrap();
+            registry.ring("last", mailbox.address());
+            if report {
+                mailbox
+                    .address()
+                    .deliver_report(ChildStatus::Stopped)
+                    .unwrap();
+            } else {
+                #[expect(
+                    clippy::redundant_closure_for_method_calls,
+                    reason = "the method item is not higher-ranked over Txn's lifetime"
+                )]
+                mailbox.try_transact(|txn| txn.clear()).unwrap();
+            }
             // Leave the retired timer for fire to reconcile from the cell.
-            registry.ring("last", &mailbox.address());
+            registry.ring("last", mailbox.address());
             let before = commit_count(&log);
             fire(&mut registry, &mailbox, now);
             assert_eq!(commit_count(&log), before);
@@ -1532,10 +1533,10 @@ mod tests {
         for family in [Terminal::After, Terminal::ExhaustedCron] {
             let mut parent = trunk(false);
             let mut helper = parent.fresh_child_named("scheduled-helper").unwrap();
-            let handle = helper.handle();
+            let address = helper.address().clone();
             let mailbox = &mut helper.mailbox;
-            take_task(&handle, mailbox);
-            let body = &mut *helper.body;
+            take_task(mailbox);
+            let body = &mut helper.body;
             let log = &body.log;
             let registry = &mut body.schedules;
             let trigger = if matches!(family, Terminal::After) {
@@ -1556,7 +1557,7 @@ mod tests {
             )
             .unwrap();
             let now = next_fire(mailbox);
-            registry.ring("last", &mailbox.address());
+            registry.ring("last", mailbox.address());
             fire(registry, mailbox, now);
             let queued = mailbox.address().queued_posts();
             assert_eq!(queued.len(), 1);
@@ -1565,8 +1566,8 @@ mod tests {
                 matches!(family, Terminal::After)
             );
             let before = commit_count(log);
-            handle
-                .report(ChildStatus::Replied(ral_core::data::FOValue::Unit))
+            address
+                .deliver_report(ChildStatus::Replied(ral_core::data::FOValue::Unit))
                 .unwrap();
             assert!(matches!(
                 drain_one(&mut parent.mailbox),
@@ -1576,7 +1577,7 @@ mod tests {
                 }
             ));
             assert_eq!(commit_count(log), before + 1);
-            let commits = crate::record::commits(&log.record_emitter());
+            let commits = crate::record::commits(log.seam());
             let last = commits.last().unwrap();
             assert!(matches!(
                 last.records().first.value(),
@@ -1610,7 +1611,7 @@ mod tests {
     #[test]
     fn a_ring_blocked_by_the_cell_records_nothing_and_only_the_owner_fires() {
         let (mut registry, mut mailbox, log, now) = terminal(Terminal::After);
-        let address = mailbox.address();
+        let address = mailbox.address().clone();
         let before = commit_count(&log);
         let (started, start) = std::sync::mpsc::channel();
         let (done, finished) = std::sync::mpsc::channel();
@@ -1656,7 +1657,7 @@ mod tests {
         )
         .unwrap();
         let before = commit_count(&log);
-        let address = mailbox.address();
+        let address = mailbox.address().clone();
         let (done, finished) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             let rung = matches!(mailbox.next(QUIET), Next::Rung);
@@ -1665,7 +1666,7 @@ mod tests {
         });
         let rung = finished.recv_timeout(SYNC_TIMEOUT);
         if rung.is_err() {
-            address.end(CancelCause::Cancelled);
+            address.end_life();
         }
         let mailbox = worker.join().unwrap();
         assert!(rung.unwrap(), "the callback hands a ring to the owner");
@@ -1714,7 +1715,7 @@ mod tests {
     fn no_future_occurrence_keeps_the_trigger_without_committing() {
         let (mailbox, log) = mailbox();
         let mut registry = ScheduleRegistry::new();
-        let commits = || crate::record::commits(&log.record_emitter()).len();
+        let commits = || commit_count(&log);
         let before = commits();
         let error = book(
             &mut registry,
@@ -1730,7 +1731,12 @@ mod tests {
             ScheduleFailure::NoFutureOccurrence(format!("after {}", fmt_duration(Duration::MAX)))
         );
         assert!(registry.by_label.is_empty());
-        assert!(mailbox.transact(|txn| txn.schedules().is_empty()).unwrap());
+        assert!(
+            mailbox
+                .address()
+                .inspect(|view| view.schedules().is_empty())
+                .unwrap()
+        );
         assert_eq!(commits(), before);
     }
 }

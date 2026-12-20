@@ -169,7 +169,7 @@ impl Shell {
     }
 
     /// Gather group ownership and terminal authority once, before capture.
-    pub(crate) fn group_owner<'a>(&'a self, mooring: &'a Mooring) -> GroupOwner<'a> {
+    pub(crate) fn group_owner<'a>(&'a self, mooring: &'a Mooring<'_>) -> GroupOwner<'a> {
         match &self.local.stage {
             Some(stage) => GroupOwner::Stage(stage.clone()),
             None => GroupOwner::Session {
@@ -267,11 +267,9 @@ mod tests {
             "precondition: the outer mooring holds a lease"
         );
 
-        let stage_mooring = Mooring::for_thread(
-            &outer,
-            SessionScope::default().child(),
-            outer.surface.clone(),
-        );
+        let stage_mooring = outer
+            .for_thread(SessionScope::default().child(), outer.surface.clone())
+            .into_mooring();
         assert!(
             matches!(
                 parent.group_owner(&stage_mooring),

@@ -6,7 +6,7 @@ use crate::agent::nursery::Teardown;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
 use crate::bus::{
-    AgentOutcome, Emitter, Hand, Lease, Next, RebindOutcome, RebindRequest, Rest, Then, Unit,
+    AgentOutcome, Hand, Lease, Next, RebindOutcome, RebindRequest, Then, Unit, View,
     WORKER_PANIC_PREFIX, panic_msg,
 };
 use crate::clock;
@@ -19,7 +19,7 @@ use crate::record::{
 use crate::schedule::{RESUME_LABEL, Trigger};
 use ral_core::process::Scope;
 
-/// Work that needs the mailbox back.
+// Effects run after `Next` releases the mailbox borrow.
 enum Work {
     Fire,
     Settle { stopped: bool, owes: bool },
@@ -58,26 +58,21 @@ pub(super) fn take_input(
 }
 
 impl Agent {
-    pub(crate) fn run(mut self, emit: &Emitter) -> Teardown {
+    pub(crate) fn run(mut self) -> Teardown {
         #[cfg(test)]
         hooks::before_run(self.id());
-        self.couple(emit);
-        let recorder = self.recorder();
         let mut last = None;
         loop {
-            let rest = self.rest();
-            if self.handle.is_live() {
-                recorder.transient(Transient::State(if rest.pending {
+            let owing = self.owing();
+            if self.address().is_live() {
+                self.seam().transient(Transient::State(if owing {
                     AgentState::WaitingOnAgents
                 } else {
                     AgentState::Ready
                 }));
             }
-            let work = match self.mailbox.next(rest) {
+            let work = match self.mailbox.next(owing) {
                 Next::Ended => break,
-                Next::Rung => Work::Fire,
-                Next::Settled { stopped, owes } => Work::Settle { stopped, owes },
-                Next::Rebind(request) => Work::Rebind(request),
                 Next::Take { mut hand, exchange } => {
                     match take_input(&mut hand, &mut self.body, &self.state) {
                         Ok(true) => Work::Exchange(exchange),
@@ -85,43 +80,41 @@ impl Agent {
                         Err(_) => break,
                     }
                 }
-                Next::Hand(mut hand) => match take_front(
-                    &mut hand,
-                    &mut self.body,
-                    &self.state,
-                    &self.fleet,
-                    &self.handle,
-                    emit,
-                ) {
-                    Ok(Some(after)) => Work::After(after),
-                    Ok(None) => continue,
-                    Err(_) => break,
-                },
+                Next::Hand(mut hand) => {
+                    match take_front(&mut hand, &mut self.body, &self.state, &self.fleet) {
+                        Ok(Some(after)) => Work::After(after),
+                        Ok(None) => continue,
+                        Err(_) => break,
+                    }
+                }
+                Next::Rung => Work::Fire,
+                Next::Settled { stopped, owes } => Work::Settle { stopped, owes },
+                Next::Rebind(request) => Work::Rebind(request),
             };
             match work {
+                Work::Exchange(exchange) => {
+                    last = Some(self.exchange(&exchange));
+                    self.seam().transient(Transient::ExchangeEnded);
+                }
+                Work::After(AfterTake::Clear) => {
+                    if let Err(error) = self.clear() {
+                        self.note_error(&format!("clear failed: {error}"));
+                    }
+                    if !self.address().is_live() {
+                        break;
+                    }
+                }
+                Work::After(AfterTake::Close) => {
+                    self.seam().emit_or_end(Forensic::SessionClosed);
+                    self.address().end_life();
+                    break;
+                }
                 Work::Fire => {
                     if self.fire_schedules().is_err() {
                         break;
                     }
                 }
                 Work::Settle { stopped, owes } => self.settled(stopped, owes, last.take()),
-                Work::After(AfterTake::Clear) => {
-                    if let Err(error) = self.clear() {
-                        self.note_error(&format!("clear failed: {error}"));
-                    }
-                    if !self.handle.is_live() {
-                        break;
-                    }
-                }
-                Work::After(AfterTake::Close) => {
-                    recorder.emit_or_end(Forensic::SessionClosed);
-                    self.handle.end();
-                    break;
-                }
-                Work::Exchange(exchange) => {
-                    last = Some(self.exchange(&exchange, emit));
-                    recorder.transient(Transient::ExchangeEnded);
-                }
                 Work::Rebind(RebindRequest {
                     grants,
                     cwd,
@@ -144,16 +137,13 @@ impl Agent {
         self.teardown()
     }
 
-    pub(super) fn rest(&self) -> Rest {
-        let nursery = &self.body.nursery;
-        Rest {
-            pending: nursery.owing(),
-        }
+    pub(super) fn owing(&self) -> bool {
+        self.body.nursery.owing()
     }
 
-    fn exchange(&mut self, exchange: &Scope, emit: &Emitter) -> AgentOutcome {
-        self.body.readings.nudges.reset();
-        let mut attempted = self.attempt(exchange, emit);
+    fn exchange(&mut self, exchange: &Scope) -> AgentOutcome {
+        self.body.nudges.reset();
+        let mut attempted = self.attempt(exchange);
         loop {
             let outcome = match attempted {
                 Ok(outcome) => Ok(outcome),
@@ -176,11 +166,11 @@ impl Agent {
             };
             let final_outcome = agent_outcome(&outcome);
             // Read debts before checking the queue.
-            let rest = self.rest();
-            let Ok((must_reply, schedules)) = self.mailbox.transact(|txn| {
+            let owing = self.owing();
+            let Ok((must_reply, schedules)) = self.address().inspect(|view| {
                 (
-                    txn.mail().owes(),
-                    txn.mail().returns() && !txn.schedules().is_empty(),
+                    view.owes(),
+                    view.mail().returns() && !view.schedules().is_empty(),
                 )
             }) else {
                 return final_outcome;
@@ -195,14 +185,10 @@ impl Agent {
             let facts = nudge::Facts {
                 must_reply,
                 pinned: self.pinned_digest(),
-                quiet: workers_idle && !rest.pending && !schedules,
+                quiet: workers_idle && !owing && !schedules,
             };
-            let body = &mut *self.body;
-            let Some(text) = body
-                .readings
-                .nudges
-                .react(outcome.as_ref(), &facts, &body.log)
-            else {
+            let body = &mut self.body;
+            let Some(text) = body.nudges.react(outcome.as_ref(), &facts, &body.log) else {
                 return final_outcome;
             };
             let Some(continues) = body.log.context().current_prompt() else {
@@ -215,25 +201,23 @@ impl Agent {
                 .log
                 .append_user(text, Some(continues), Voice::Harness, None)
                 .map_err(Fault::from)
-                .and_then(|()| self.attempt(exchange, emit));
+                .and_then(|()| self.attempt(exchange));
         }
     }
 
-    fn attempt(&mut self, exchange: &Scope, emit: &Emitter) -> Result<Outcome, Fault> {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.deliberate(exchange, emit)
-        }))
-        .unwrap_or_else(|payload| {
-            self.abort_unready()?;
-            Err(Fault::Panicked(format!(
-                "{WORKER_PANIC_PREFIX}{}",
-                panic_msg(&payload)
-            )))
-        })
+    fn attempt(&mut self, exchange: &Scope) -> Result<Outcome, Fault> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.deliberate(exchange)))
+            .unwrap_or_else(|payload| {
+                self.abort_unready()?;
+                Err(Fault::Panicked(format!(
+                    "{WORKER_PANIC_PREFIX}{}",
+                    panic_msg(&payload)
+                )))
+            })
     }
 
     pub(super) fn report(&mut self, status: ChildStatus) {
-        let _reported = self.handle.report(status);
+        let _reported = self.address().deliver_report(status);
         self.body.schedules.clear();
     }
 
@@ -264,11 +248,11 @@ impl Agent {
             EngineState::Lost(Loss::Uncertified) | EngineState::Replacing => None,
         };
         self.body.schedules.clear();
-        self.handle.end();
-        if self
-            .mailbox
-            .transact(|txn| txn.mail().owes())
-            .unwrap_or_else(|_| self.handle.parent().is_some())
+        let address = self.address();
+        address.end_life();
+        if address
+            .inspect(View::owes)
+            .unwrap_or_else(|_| address.parent().is_some())
         {
             let reason = disconnected.as_ref().map_or_else(
                 || ChildFailure::Cause(HelperFailure::EndedBeforeReporting),
@@ -300,7 +284,7 @@ impl Agent {
     }
 
     fn record_failure(&mut self, error: &ProviderError) -> Result<(), Unavailable> {
-        self.recorder().emit_or_end(Forensic::ProviderError {
+        self.seam().emit_or_end(Forensic::ProviderError {
             error: error.clone(),
         });
         if let ProviderError::Refused(refusal) = error
@@ -327,7 +311,7 @@ impl Agent {
                 clock::hms(clock::until(resets_at, now).as_secs())
             ),
         };
-        let body = &mut *self.body;
+        let body = &mut self.body;
         let scheduled = self.mailbox.transact(|txn| {
             body.schedules.schedule(
                 txn,
@@ -340,7 +324,7 @@ impl Agent {
         })?;
         match scheduled {
             // A failed append has latched the log, so `sync` reports it.
-            Ok(()) | Err(ScheduleFailure::Recording { .. }) => self.recorder().sync(),
+            Ok(()) | Err(ScheduleFailure::Recording { .. }) => self.seam().sync(),
             Err(refusal) => {
                 self.note_error(&format!(
                     "{}: the resume could not be scheduled: {}",
@@ -353,7 +337,7 @@ impl Agent {
     }
 
     pub(crate) fn fire_schedules(&mut self) -> Result<(), Unavailable> {
-        let body = &mut *self.body;
+        let body = &mut self.body;
         self.mailbox
             .try_transact(|txn| body.schedules.fire(txn, jiff::Timestamp::now()))
     }

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
-generated_at_date: 2026-12-19
+generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+generated_at_date: 2026-12-20
 covers_paths: [desktop/]
 ---
 
@@ -29,7 +29,7 @@ The layers depend downward only: folder < wire < assistant < seam < window. `sit
 ## Assistant
 
 - `assistant/accounts.rs`: `wallet`, exarch's `Wallet` prepared once before any thread; `menu.rs`: cached model listings.
-- `assistant/conversation.rs`: `Conversation::begin`, `Tenure`, `Ledger::{ReadOnly, Kept, Void}`, `judge`, `Seat::{ready, change, settled, invalidate}`, `start_vm`; the folder count is bounded by `exarch::vm::room_for`.
+- `assistant/conversation.rs`: `Conversation::begin`, `Tenure`, `Ledger::{ReadOnly, Kept, Void}`, `judge`, `Seat::{ready, change, settled, invalidate}`, `start_vm`. Startup passes the prompt from `host_prompt` or `vm_prompt` alongside immutable `LaunchConfig` ([[map/exarch|exarch]]); `exarch::vm::room_for` bounds the folder count.
 - `assistant/runtime.rs`: `Runtime::{Vm(Guest), Host}`, `Proof`, `Unmade`; `share` and `withdraw`; `apply_rebind_outcome`, a host rebind's `RebindOutcome` as an `Unmade`.
 - `assistant/gate.rs`: `run`, the job loop and ordered ingress; `Seat`, `Stage`, `Release`, `Rewinding`, `Shell`, `Note`, `told`.
 - `assistant/prompt.rs`: `preface`, the harness note ahead of a human message.

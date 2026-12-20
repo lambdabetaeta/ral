@@ -186,7 +186,7 @@ fn check(
             SourceOrigin::named(format!("<guest-acceptance:{name}>")),
         )
     };
-    let report = dispatch_to_report(transport, run, Arc::new(()), None)
+    let report = dispatch_to_report(transport, run, &mut (), None)
         .map_err(|lost| format!("lost the guest engine: {}", lost.into_disconnect()))?;
     let Ran {
         ending,

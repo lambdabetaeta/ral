@@ -13,9 +13,9 @@ use super::context::{
 };
 use super::inflight::{UNRUN_TOOL_CALL, in_flight_answer};
 use super::{
-    AgentId, BlockId, Commit, Control, Cursor, Display, EditAuthority, Folds, Forensic, Locus,
-    Mail, Model, NonEmpty, Post, QuiesceReason, RECORD, Record, Recorded, Role, Schedules,
-    Selected, Seq, Started, ToolResult, Transcript, Unavailable, Verdict, Voice,
+    AgentId, BlockId, Commit, Control, ControlState, Cursor, Display, EditAuthority, Forensic,
+    Locus, NonEmpty, Post, QuiesceReason, RECORD, Record, Recorded, Role, Selected, Seq, Started,
+    ToolResult, Transcript, Unavailable, Verdict, Voice,
 };
 use crate::failure::{ContextFailure, ContextOperation, ExarchFailure, ProviderMessageRole};
 use crate::provider::tools::RAL_TOOL;
@@ -125,9 +125,7 @@ pub struct AgentLog {
     /// query in this file answers from; advanced through [`Self::advance`]
     /// after opening.
     context: Context,
-    /// The one seam: every fact this log authors crosses here as a `Record` —
-    /// appended to `sessions/<n>/record.jsonl` and published on whatever bus
-    /// `Agent::couple` has attached, in that order, under one lock.
+    /// Appends facts and publishes them to the fleet sink attached at launch.
     seam: crate::record::Emitter,
 }
 
@@ -186,10 +184,10 @@ impl AgentLog {
         sessions_root: &OwnDir,
         id: AgentId,
         opening: Opening<'_>,
-    ) -> Result<(Self, Mail, Schedules, Model), Error> {
+    ) -> Result<(Self, ControlState), Error> {
         let mut log = Self::open_fresh(sessions_root, id)?;
-        let (mail, schedules, model) = log.open(opening)?;
-        Ok((log, mail, schedules, model))
+        let control = log.open(opening)?;
+        Ok((log, control))
     }
 
     /// A root log in a directory of its own, deleted when the log is.
@@ -203,7 +201,7 @@ impl AgentLog {
     pub(crate) fn for_test(
         session_id: AgentId,
         model: &str,
-    ) -> Result<(Self, Mail, Schedules, Model), Error> {
+    ) -> Result<(Self, ControlState), Error> {
         let scratch = OwnDir::for_test("agent-log").map_err(|error| {
             Error::io(
                 IoOperation::CreateDirectory,
@@ -212,7 +210,7 @@ impl AgentLog {
             )
         })?;
         let selected = Selected::for_test(model);
-        let (log, mail, schedules, model) = Self::create(
+        let (log, control) = Self::create(
             &scratch,
             session_id,
             Opening {
@@ -230,13 +228,11 @@ impl AgentLog {
                 _scratch: Some(scratch),
                 ..log
             },
-            mail,
-            schedules,
-            model,
+            control,
         ))
     }
 
-    /// Fold the context and the three control folds from `record.jsonl`,
+    /// Recover the context and control state from `record.jsonl`,
     /// quiesce an unready context, and commit the resume line reconciling
     /// them, then `System` if it changed.
     ///
@@ -249,14 +245,14 @@ impl AgentLog {
     /// # Errors
     /// Returns an error when the log is missing, malformed, foreign, or
     /// cannot be reopened after validation.
-    pub fn reopen(
+    pub(crate) fn reopen(
         sessions_root: &OwnDir,
         session_id: AgentId,
         selected: &Selected,
         returns: bool,
         system: &str,
         at_unix_ms: u64,
-    ) -> io::Result<(Self, Mail, Schedules, Model)> {
+    ) -> io::Result<(Self, ControlState)> {
         let dir = sessions_root.dir(&session_id.to_string())?;
         let record_path = dir.path().join(RECORD);
         if dir.stat(RECORD).is_none() {
@@ -266,8 +262,8 @@ impl AgentLog {
                 dir
             )));
         }
-        let (context, (mut mail, mut schedules, mut model)) =
-            crate::record::context::resume(sessions_root, session_id).map_err(|error| {
+        let (context, mut control) = crate::record::context::resume(sessions_root, session_id)
+            .map_err(|error| {
                 io::Error::new(
                     error.kind(),
                     format!(
@@ -292,7 +288,7 @@ impl AgentLog {
         if !resumed.context.is_ready() {
             resumed.quiesce(QuiesceReason::Restarted)?;
         }
-        let pending: Vec<_> = mail.pending().collect();
+        let pending: Vec<_> = control.mail().pending().collect();
         let mut line = NonEmpty::one(Control::SessionResumed {
             selected: selected.clone(),
             returns,
@@ -306,31 +302,31 @@ impl AgentLog {
         } else {
             None
         };
-        if let Some(job) = mail.job() {
+        if let Some(job) = control.mail().job() {
             line.rest.push(Control::JobSettled {
                 job,
                 stopped: false,
             });
         }
-        line.rest
-            .extend(schedules.iter().map(|(label, _)| Control::Unscheduled {
-                label: label.to_string(),
-            }));
-        drop(resumed.seam.commit_to(
-            Folds {
-                mail: &mut mail,
-                schedules: &mut schedules,
-                model: &mut model,
-            },
-            line,
-            withdrawn.into_iter().collect(),
-        )?);
+        line.rest.extend(
+            control
+                .schedules()
+                .iter()
+                .map(|(label, _)| Control::Unscheduled {
+                    label: label.to_string(),
+                }),
+        );
+        drop(
+            resumed
+                .seam()
+                .commit_to(&mut control, line, withdrawn.into_iter().collect())?,
+        );
         if *system != **resumed.context.system() {
             resumed.record_transcript(Transcript::System {
                 text: system.to_string(),
             })?;
         }
-        Ok((resumed, mail, schedules, model))
+        Ok((resumed, control))
     }
 
     pub fn resumed_summary(&self) -> Resumed {
@@ -341,11 +337,8 @@ impl AgentLog {
         }
     }
 
-    /// The record seam this session authors through — a cheap clone whoever
-    /// couples a live bus, records a display record, or feeds the chopper
-    /// takes for themselves.
-    pub(crate) fn record_emitter(&self) -> crate::record::Emitter {
-        self.seam.clone()
+    pub(crate) fn seam(&self) -> &crate::record::Emitter {
+        &self.seam
     }
 
     pub(crate) fn check_available(&self) -> Result<(), Unavailable> {
@@ -819,7 +812,7 @@ impl AgentLog {
             inherited,
             grants,
         }: Opening<'_>,
-    ) -> Result<(Mail, Schedules, Model), Error> {
+    ) -> Result<ControlState, Error> {
         let started = Started {
             session_id: self.id,
             name: name.to_string(),
@@ -838,7 +831,7 @@ impl AgentLog {
             }
             .into()])
             .collect();
-        let (folds, commit) = self
+        let (control, commit) = self
             .seam
             .begin(started, Vec::new(), tail)
             .map_err(|failure| recording_error(&failure))?;
@@ -855,7 +848,7 @@ impl AgentLog {
                 })?;
         }
         self.grants = grants;
-        Ok(folds)
+        Ok(control)
     }
 
     fn record_transcript(&mut self, record: Transcript) -> Result<(), Unavailable> {

@@ -349,14 +349,16 @@ fn prompt(text: &str) -> Transcript {
 }
 
 /// A record log publishing onto a fresh channel, and the facts it has sent.
-fn on_air(recorder: &Recorder) -> crate::bus::BusReceiver {
-    let (tx, rx) = crate::bus::channel();
-    recorder.attach(crate::bus::Emitter::new(tx, crate::record::AgentId::new(0)).fleet_sink());
-    rx
+fn on_air(recorder: &Recorder) -> crate::bus::FleetBus {
+    let (publisher, feed) = crate::bus::FleetBus::session();
+    recorder.attach(publisher.sink(crate::record::AgentId::new(0)));
+    feed
 }
 
-fn heard(rx: &crate::bus::BusReceiver) -> Vec<Commit> {
-    std::iter::from_fn(|| rx.try_recv().ok())
+fn heard(feed: &crate::bus::FleetBus) -> Vec<Commit> {
+    feed.rx()
+        .drain_pending()
+        .into_iter()
         .filter_map(|sig| match sig {
             crate::bus::Signal::Commit(_, rec) => Some(rec),
             crate::bus::Signal::Born(..)
@@ -376,16 +378,16 @@ fn a_late_mirror_catches_up_hears_nothing_twice_and_reads_past_a_gap() {
         let _recorded = recorder.emit(prompt(text)).expect("the log appends");
     };
     emit("alpha");
-    let rx = on_air(&recorder);
+    let feed = on_air(&recorder);
     emit("bravo");
     let mut sb = Scrollback::new(AgentSlot(0), Detail::Full, recorder.reader(), None);
     sb.catch_up();
-    for rec in heard(&rx) {
+    for rec in heard(&feed) {
         sb.commit(&rec);
     }
     emit("charlie");
     emit("delta");
-    let delta = heard(&rx).pop().expect("delta is heard");
+    let delta = heard(&feed).pop().expect("delta is heard");
     sb.commit(&delta);
 
     let all = text(&mut sb);
@@ -407,7 +409,7 @@ fn a_late_mirror_catches_up_across_multi_record_commits() {
             .expect("the log appends")
     };
     let first = emit("alpha", &["bravo"]);
-    let rx = on_air(&recorder);
+    let feed = on_air(&recorder);
     let second = emit("charlie", &["delta", "echo"]);
     let mut sb = Scrollback::new(AgentSlot(0), Detail::Full, recorder.reader(), None);
     sb.catch_up();
@@ -430,7 +432,7 @@ fn a_late_mirror_catches_up_across_multi_record_commits() {
         "{all:?}"
     );
     assert_eq!(sb.cursor.map(Cursor::next), Some(5));
-    assert_eq!(heard(&rx).len(), 3);
+    assert_eq!(heard(&feed).len(), 3);
 
     let mut recalled = Scrollback::new(AgentSlot(0), Detail::Full, recorder.reader(), None);
     recalled.recall(first.bytes().end);
@@ -448,7 +450,7 @@ fn a_late_mirror_catches_up_across_multi_record_commits() {
 fn a_cleared_record_starts_the_mirror_over_and_keeps_the_cursor() {
     let dir = ral_core::own::OwnDir::for_test("scrollback").expect("a test directory");
     let recorder = Recorder::create(&dir).expect("a record log");
-    let rx = on_air(&recorder);
+    let feed = on_air(&recorder);
     let _recorded = recorder.emit(prompt("before")).expect("the log appends");
     let opening = Card(vec![Mark::heading("the session card")]);
     let mut sb = Scrollback::new(AgentSlot(0), Detail::Full, recorder.reader(), Some(opening));
@@ -456,7 +458,7 @@ fn a_cleared_record_starts_the_mirror_over_and_keeps_the_cursor() {
     assert!(text(&mut sb).contains("before"));
     let _recorded = recorder.emit(Transcript::Cleared).expect("the log appends");
     let _recorded = recorder.emit(prompt("after")).expect("the log appends");
-    let mut live = heard(&rx);
+    let mut live = heard(&feed);
     let after = live.pop().expect("the prompt after the clear");
     let cleared = live.pop().expect("the clear");
 

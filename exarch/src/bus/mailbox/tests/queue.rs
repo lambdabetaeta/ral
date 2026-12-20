@@ -29,7 +29,7 @@ fn adjacent_human_fragments_coalesce_without_crossing_other_inputs() {
 #[test]
 fn recall_extracts_only_human_text_preserving_other_inputs() {
     let mut mailbox = mailbox(Admission::Free);
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     address.steer("first".into(), None).unwrap();
     address.post(wakeup(1, "tick")).unwrap();
     address.steer("second".into(), None).unwrap();
@@ -57,8 +57,8 @@ fn recall_extracts_only_human_text_preserving_other_inputs() {
 #[test]
 fn recall_preserves_an_untaken_parent_task_and_its_debt() {
     let (_dir, journal, mut mailbox) = journaled(Admission::Parent { idle: WAIT }, "recall-task");
-    let address = mailbox.address();
-    assert!(!address.status().unwrap().owes);
+    let address = mailbox.address().clone();
+    assert!(!address.owes());
     address.post(task("first line\nsecond line")).unwrap();
     super::acceptance::replay_is_cell(&mailbox, &journal);
     let pending = address.queued_posts();
@@ -68,11 +68,11 @@ fn recall_preserves_an_untaken_parent_task_and_its_debt() {
     assert_eq!(address.queued(), [] as [String; 0]);
     assert_eq!(address.queued_posts(), pending);
     super::acceptance::replay_is_cell(&mailbox, &journal);
-    assert!(address.status().unwrap().owes);
+    assert!(address.owes());
     assert!(matches!(take(&mut mailbox).0,
         Input::Task(message) if message.text == "first line\nsecond line"
             && message.from == AgentId::new(7)));
-    assert!(address.status().unwrap().owes);
+    assert!(address.owes());
     super::acceptance::replay_is_cell(&mailbox, &journal);
 }
 
@@ -129,7 +129,7 @@ fn cancelled_exchange_drains_nothing_but_the_next_exchange_takes_queued_input() 
 #[test]
 fn clear_and_its_fence_drop_old_engine_and_helper_inputs_but_keep_typed_input() {
     let mut mailbox = mailbox(Admission::Free);
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     address.steer("old".into(), None).unwrap();
     address.post(child(ChildStatus::Stopped)).unwrap();
     address.queue_join(AgentId::new(8));
@@ -263,7 +263,7 @@ fn a_fence_withdraws_an_earlier_worker_line_and_refuses_a_later_stale_line() {
 #[test]
 fn source_depths_count_every_kind_without_changing_the_queue() {
     let mut mailbox = mailbox(Admission::Free);
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     address.steer("a".into(), None).unwrap();
     address.steer("b".into(), None).unwrap();
     address.post(wakeup(1, "tick")).unwrap();
@@ -302,7 +302,7 @@ fn source_depths_count_every_kind_without_changing_the_queue() {
 #[test]
 fn human_peer_and_child_inputs_count_as_prompting() {
     let mut mailbox = mailbox(Admission::Free);
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     address.post(surface()).unwrap();
     address.post(wakeup(1, "tick")).unwrap();
     assert!(!mailbox.has_input());
@@ -321,7 +321,7 @@ fn human_peer_and_child_inputs_count_as_prompting() {
 #[test]
 fn ending_refuses_posts_and_ignores_queued_work() {
     let mut mailbox = mailbox(Admission::Free);
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     address.steer("queued".into(), None).unwrap();
     address.end(CancelCause::Cancelled);
     assert!(matches!(mailbox.next(QUIET), Next::Ended));
@@ -341,7 +341,7 @@ fn ending_refuses_posts_and_ignores_queued_work() {
 #[test]
 fn dropping_the_mailbox_ends_retained_addresses_and_their_exchange() {
     let mut mailbox = mailbox(Admission::Free);
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     let weak = address.transact(|txn| txn.weak()).unwrap();
     let exchange = start(&mut mailbox);
     address.steer("pending at drop".into(), None).unwrap();
@@ -350,7 +350,7 @@ fn dropping_the_mailbox_ends_retained_addresses_and_their_exchange() {
     assert_eq!(address.queued_posts(), [] as [PostId; 0]);
     assert_eq!(
         address
-            .transact(|txn| txn.mail().pending().map(|(id, _)| id).collect::<Vec<_>>())
+            .inspect(|view| view.mail().pending().map(|(id, _)| id).collect::<Vec<_>>())
             .unwrap(),
         pending
     );
@@ -367,7 +367,7 @@ fn a_parked_owner_observes_ancestor_cancellation() {
     let root = SessionScope::default();
     let mut mailbox =
         configured_mailbox(Admission::Free, Recorder::none(), root.child(), None, false);
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     let worker = std::thread::spawn(move || matches!(mailbox.next(QUIET), Next::Ended));
     root.cancel(ral_core::process::RootCause::Cancelled);
     let finished = wait_until(|| worker.is_finished());

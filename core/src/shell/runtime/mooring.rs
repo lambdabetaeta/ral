@@ -31,7 +31,7 @@ pub fn no_enquiry_handler() -> Error {
 }
 
 /// Answers a run's enquiries synchronously.
-pub trait EnquiryHandler: Send + Sync {
+pub trait EnquiryHandler {
     /// Answer one enquiry synchronously.
     ///
     /// A waiting handler polls the enquiring run's current scope.
@@ -60,12 +60,12 @@ pub trait DeferredSink: Send + Sync {
 /// this alongside `&mut Shell`; the current cancellation scope can vary
 /// independently of `home` during evaluation.
 #[derive(Clone)]
-pub struct Mooring {
+pub struct Mooring<'a> {
     /// `None` outside a host, which makes [`Self::surface`] the identity.
     pub(crate) surface: Option<SurfaceSink>,
     pub(crate) deferred: Option<Arc<dyn DeferredSink>>,
     /// A child thread cannot send enquiries on the foreground run's channel.
-    pub(crate) enquiry: Option<Arc<dyn EnquiryHandler>>,
+    pub(crate) enquiry: Option<&'a dyn EnquiryHandler>,
     /// The run, worker or stage's owner scope. Terminal cancellation targets
     /// this node. Frame-local polls use `Shell::scope`, which starts here.
     pub home: ScopeNode,
@@ -81,26 +81,53 @@ pub struct Mooring {
     pub(crate) terminal_access: TerminalAccess,
 }
 
-impl Mooring {
+/// The part of a mooring that can cross to a worker or stage thread.
+pub(crate) struct ThreadMooring {
+    pub(crate) surface: Option<SurfaceSink>,
+    pub(crate) deferred: Option<Arc<dyn DeferredSink>>,
+    pub(crate) home: ScopeNode,
+    pub(crate) cleanup_grace: Duration,
+    pub(crate) worker_cap: Option<usize>,
+    pub(crate) worker_title: TitlePolicy,
+}
+
+impl ThreadMooring {
+    pub(crate) fn into_mooring(self) -> Mooring<'static> {
+        Mooring {
+            surface: self.surface,
+            deferred: self.deferred,
+            enquiry: None,
+            home: self.home,
+            cleanup_grace: self.cleanup_grace,
+            worker_cap: self.worker_cap,
+            worker_title: self.worker_title,
+            terminal_access: TerminalAccess::Denied,
+        }
+    }
+}
+
+impl Mooring<'_> {
     /// Child threads inherit the deferred sink and worker policy, but cannot
     /// enquire or borrow the terminal.
-    pub(crate) fn for_thread(parent: &Self, node: ScopeNode, surface: Option<SurfaceSink>) -> Self {
-        Self {
+    pub(crate) fn for_thread(
+        &self,
+        node: ScopeNode,
+        surface: Option<SurfaceSink>,
+    ) -> ThreadMooring {
+        ThreadMooring {
             surface,
-            deferred: parent.deferred.clone(),
-            enquiry: None,
+            deferred: self.deferred.clone(),
             home: node,
-            cleanup_grace: parent.cleanup_grace,
-            worker_cap: parent.worker_cap,
-            worker_title: parent.worker_title,
-            terminal_access: TerminalAccess::Denied,
+            cleanup_grace: self.cleanup_grace,
+            worker_cap: self.worker_cap,
+            worker_title: self.worker_title,
         }
     }
 
     /// For calls outside a run: a fresh scope, default cleanup grace, no host
     /// interfaces and denied terminal access.
-    pub fn adrift() -> Self {
-        Self {
+    pub fn adrift() -> Mooring<'static> {
+        Mooring {
             surface: None,
             deferred: None,
             enquiry: None,
@@ -165,7 +192,7 @@ mod tests {
         }
     }
 
-    fn mooring_with(recorder: Arc<RecordingSink>) -> Mooring {
+    fn mooring_with(recorder: Arc<RecordingSink>) -> Mooring<'static> {
         let mut mooring = Mooring::adrift();
         mooring.surface = Some(recorder);
         mooring

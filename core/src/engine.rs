@@ -168,7 +168,7 @@ impl Engine {
     }
 
     /// Run dispatch `id` under the scope opened by [`Scopes::open`].
-    pub(crate) fn run(&mut self, request: RunRequest, scope: &Scope) -> Report {
+    pub(crate) fn run(&mut self, request: RunRequest<'_>, scope: &Scope) -> Report {
         self.shell
             .run_under(scope, request)
             .into_report(&self.shell)

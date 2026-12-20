@@ -55,8 +55,7 @@ fn a_host_panic_after_dispatch_quiesces_aborted_and_never_runs_later_calls() {
                 .then(Reply::panicking()),
         ),
     );
-    let (emit, _rx) = emitter(&session);
-    let outcome = human_exchange(&mut session, "run a, b, c", &emit);
+    let outcome = human_exchange(&mut session, "run a, b, c");
     assert!(
         matches!(outcome, AgentOutcome::Failed(ChildFailure::Panicked(ref text))
         if text == &format!("{WORKER_PANIC_PREFIX}replacement boot fault")),
@@ -65,5 +64,5 @@ fn a_host_panic_after_dispatch_quiesces_aborted_and_never_runs_later_calls() {
     assert_eq!(dir.read("witnessed-b").unwrap(), b"witnessed");
     assert!(dir.stat("must-not-run").is_none());
     assert!(session.is_ready());
-    assert!(session.handle().is_live());
+    assert!(session.address().is_live());
 }

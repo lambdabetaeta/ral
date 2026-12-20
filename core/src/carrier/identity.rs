@@ -1,5 +1,6 @@
 //! The in-process carrier runs an [`Engine`] on the caller's thread.
 
+use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -88,12 +89,12 @@ impl IdentityTransport {
 }
 
 /// Drain earlier surface events before answering a host enquiry.
-struct IdentityEnquiries {
-    host: Arc<dyn Host>,
-    events: Arc<EventReceiver>,
+struct IdentityEnquiries<'a> {
+    host: RefCell<&'a mut dyn Host>,
+    events: &'a EventReceiver,
 }
 
-impl crate::shell::runtime::EnquiryHandler for IdentityEnquiries {
+impl crate::shell::runtime::EnquiryHandler for IdentityEnquiries<'_> {
     /// The handler answers synchronously and does not poll `_scope`. See
     /// [`EnquiryHandler::enquire`](crate::shell::runtime::EnquiryHandler::enquire).
     fn enquire(
@@ -101,18 +102,18 @@ impl crate::shell::runtime::EnquiryHandler for IdentityEnquiries {
         req: FOValue,
         _scope: &crate::process::Scope,
     ) -> crate::shell::runtime::Settled<FOValue> {
+        let mut host = self.host.borrow_mut();
         let mut carried = std::collections::VecDeque::new();
         while let Some((did, event)) = self.events.try_recv() {
             match event {
-                Event::Surface(val) => self.host.surface(&val),
+                Event::Surface(val) => host.surface(&val),
                 other => carried.push_back((did, other)),
             }
         }
         for item in carried {
             self.events.stash.lock_ignore_poison().push_back(item);
         }
-        self.host
-            .enquire(req)
+        host.enquire(req)
             .map_err(|e| WireError::from(e).into_error().into())
     }
 }
@@ -126,7 +127,7 @@ impl Transport for IdentityTransport {
         &self,
         id: DispatchId,
         run: Run,
-        host: &Arc<dyn Host>,
+        host: &mut dyn Host,
         within: Option<&Scope>,
     ) -> Result<(), DispatchLoss> {
         if let Some(cause) = self.disconnect_cause() {
@@ -134,6 +135,10 @@ impl Transport for IdentityTransport {
         }
         let scope = self.scopes.open(id, within);
         let events = self.event_tx.clone();
+        let enquiry = IdentityEnquiries {
+            host: RefCell::new(host),
+            events: &self.endpoint.events,
+        };
         let request = RunRequest {
             run,
             surface: Some(surface(
@@ -145,10 +150,7 @@ impl Transport for IdentityTransport {
                 }),
             )),
             deferred: self.endpoint.deferred_sink.lock_ignore_poison().clone(),
-            enquiry: Some(Arc::new(IdentityEnquiries {
-                host: host.clone(),
-                events: self.endpoint.events.clone(),
-            })),
+            enquiry: Some(&enquiry),
         };
         let report = self.engine.lock_ignore_poison().run(request, &scope);
         let _ = self.event_tx.send((id, Event::Report(report)));

@@ -1,5 +1,5 @@
 use super::*;
-use crate::bus::{FleetSink, Signal, UsageMeter, channel};
+use crate::bus::{FleetBus, Signal};
 use crate::card::{Card, Change, Effect, Landed, Mark};
 use crate::failure::{RecordingFailure, RecordingStage};
 use crate::record::{BlockKind, Blocks, Burst, View, replay};
@@ -62,7 +62,7 @@ fn assert_line(commit: &Commit, expected: &[Record]) {
 fn begin(log: &mut AgentLog, id: &str) -> BlockId {
     log.begin_tool_call(id.into(), "pwd".into(), format!("run {id}"))
         .unwrap();
-    let lines = commits(&log.record_emitter());
+    let lines = commits(log.seam());
     let line = lines.last().unwrap();
     assert_line(
         line,
@@ -109,7 +109,7 @@ fn change(path: &str, deferred: bool) -> Display {
 }
 
 fn witness(log: &AgentLog, path: &str) -> Recorded<Record> {
-    log.record_emitter().emit(change(path, false)).unwrap()
+    log.seam().emit(change(path, false)).unwrap()
 }
 
 fn result(id: &str, content: &str) -> ToolResult {
@@ -235,13 +235,13 @@ fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_reco
                     log.complete_tool_call(result("a", FIRST_RESULT), false)
                         .unwrap();
                     assert_answers_line(
-                        commits(&log.record_emitter()).last().unwrap(),
+                        commits(log.seam()).last().unwrap(),
                         [("a", FIRST_RESULT)],
                         Some((dispatched.take().unwrap(), false)),
                     );
                 }
                 TearCompletionA => {
-                    log.record_emitter().fail_after(TEAR_AT);
+                    log.seam().fail_after(TEAR_AT);
                     assert!(matches!(
                         log.complete_tool_call(result("a", FIRST_RESULT), false),
                         Err(Uncommitted::Unavailable(_))
@@ -252,7 +252,7 @@ fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_reco
         }
         let path = record_path(&log);
         let before = fs::read(&path).unwrap();
-        let lines = commits(&log.record_emitter());
+        let lines = commits(log.seam());
         let sealed_end = usize::try_from(lines.last().unwrap().bytes().end).unwrap();
         let (sealed, tail) = before.split_at(sealed_end);
         assert_eq!(tail.len(), if torn { TEAR_AT } else { 0 });
@@ -270,7 +270,7 @@ fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_reco
         } else {
             assert!(!quarantine.exists());
         }
-        let resumed = commits(&log.record_emitter());
+        let resumed = commits(log.seam());
         let [repair, resume] = &resumed[lines.len()..] else {
             panic!("cut {steps:?} must append one repair and one resume");
         };
@@ -286,7 +286,7 @@ fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_reco
 
         let log = reopen(&sessions, 2);
         assert!(fs::read(&path).unwrap().starts_with(&after));
-        let again = commits(&log.record_emitter());
+        let again = commits(log.seam());
         let [resume] = &again[resumed.len()..] else {
             panic!("cut {steps:?} must append only its second resume");
         };
@@ -299,19 +299,15 @@ fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_reco
 fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_changed() {
     let sessions = sessions_root("live-and-restarted-batch");
     let mut live = batch(&sessions);
-    let mut published = commits(&live.record_emitter());
-    let (tx, rx) = channel();
-    live.record_emitter().attach(Box::new(FleetSink {
-        id: live.id(),
-        tx: tx.downgrade(),
-        meter: UsageMeter::default(),
-    }));
+    let mut published = commits(live.seam());
+    let (publisher, feed) = FleetBus::session();
+    live.seam().attach(publisher.sink(live.id()));
     let a = begin(&mut live, "a");
     drop(witness(&live, "a.txt"));
     live.complete_tool_call(result("a", FIRST_RESULT), false)
         .unwrap();
     let b = begin(&mut live, "b");
-    let emitter = live.record_emitter();
+    let emitter = live.seam();
     let syncs = emitter.sync_count();
     drop(witness(&live, "b.txt"));
     let seen = emitter.emit(read("seen.txt", false)).unwrap();
@@ -343,7 +339,6 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
     drop(emitter.emit(read("later.txt", false)).unwrap());
     drop(witness(&live, "b-after.txt"));
     assert_eq!(emitter.sync_count(), syncs);
-    drop(emitter);
     let path = record_path(&live);
     let cut = fs::read(&path).unwrap();
 
@@ -360,10 +355,13 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
     assert_settled(&live, live_answers);
     let rows = live.context().transcript_index();
     published.extend(
-        std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|signal| match signal {
-            Signal::Commit(_, commit) => Some(commit),
-            _ => None,
-        }),
+        feed.rx()
+            .drain_pending()
+            .into_iter()
+            .filter_map(|signal| match signal {
+                Signal::Commit(_, commit) => Some(commit),
+                _ => None,
+            }),
     );
     assert_answers_line(
         published.last().unwrap(),
@@ -450,7 +448,7 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
     let reopened = reopen(&sessions, 1);
     assert_eq!(reopened.context().transcript_index(), rows);
     assert_settled(&reopened, live_answers);
-    let replayed = commits(&reopened.record_emitter());
+    let replayed = commits(reopened.seam());
     assert_eq!(replayed.len(), published.len() + 1);
     for (live, disk) in published.iter().zip(&replayed) {
         assert_eq!((live.number(), live.bytes()), (disk.number(), disk.bytes()));
@@ -483,16 +481,15 @@ fn a_live_evidence_read_failure_latches_the_writer_without_appending_repair() {
     begin(&mut log, "a");
     drop(witness(&log, "first.txt"));
     drop(witness(&log, "unreadable.txt"));
-    let writer = log.record_emitter();
     let home = SessionScope::default().child();
-    writer.bind(home.clone());
+    log.seam().bind(home.clone());
     let path = record_path(&log);
     let intact = fs::read(&path).unwrap();
     let mut corrupt = intact.clone();
     assert_eq!(corrupt.pop(), Some(b'\n'));
     fs::write(&path, &corrupt).unwrap();
 
-    assert!(writer.check_available().is_ok());
+    assert!(log.seam().check_available().is_ok());
     assert!(!home.is_cancelled());
     let failure = log.quiesce(QuiesceReason::Aborted).unwrap_err();
     assert!(matches!(
@@ -505,7 +502,7 @@ fn a_live_evidence_read_failure_latches_the_writer_without_appending_repair() {
     let error = failure.to_string();
     assert!(error.contains("without the newline"), "{error}");
     assert!(home.is_cancelled());
-    assert_eq!(writer.check_available().unwrap_err().to_string(), error);
+    assert_eq!(log.seam().check_available().unwrap_err().to_string(), error);
     assert_eq!(log.context().pending_calls().collect::<Vec<_>>(), IDS);
     assert!(log.context().in_flight().is_some());
     assert_eq!(fs::read(&path).unwrap(), corrupt);

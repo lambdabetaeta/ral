@@ -2,16 +2,14 @@
 //! [`Log`] appends and publishes under one lock, so the channel a printer
 //! drains can never run ahead of the file a resume replays.
 //!
-//! The channel is the fleet-wide bus, unbounded for facts on purpose: a
-//! bounded queue would couple the seam's availability to how fast a terminal
-//! drains, which is the dependency the whole plan exists to forbid.  A
-//! pressured consumer's escape is the log itself, since every fact carries a
-//! sequence number.
+//! At launch the fleet announces birth and installs the log's sink under
+//! that same lock. Publication never waits for a consumer; a consumer that
+//! falls behind catches up from the sequenced log.
 
 use super::log::Log;
 use super::{
-    Commit, Control, Cursor, Folds, Mail, Model, NonEmpty, Publish, Record, Recorded, Replay,
-    Schedules, Started, Transient, Unavailable,
+    Commit, Control, ControlState, Cursor, NonEmpty, Publish, Record, Recorded, Started, Transient,
+    Unavailable,
 };
 use crate::failure::RecordingStage;
 use ral_core::own::OwnDir;
@@ -100,9 +98,17 @@ impl Emitter {
         }
     }
 
-    /// Point this session's log at a [`Publish`]er; facts append and
-    /// publish under one lock from then on.  Idempotent, and re-attaching
-    /// after its bus died is the ordinary path back on air.
+    /// Announce birth, install its sink and publish the watermark under the
+    /// append lock. On poison, announce birth without installing a sink.
+    /// The constructor must only enqueue birth and return the sink.
+    ///
+    /// # Panics
+    /// The log already has a sink.
+    pub(crate) fn attach_with(&self, birth: impl FnOnce() -> Box<dyn Publish>) {
+        self.log.attach_with(birth);
+    }
+
+    #[cfg(test)]
     pub(crate) fn attach(&self, sink: Box<dyn Publish>) {
         self.log.attach(sink);
     }
@@ -185,27 +191,23 @@ impl Emitter {
         self.log.append(records)
     }
 
-    /// Append before stepping: a failed append leaves every fold unchanged.
+    /// Append before stepping: a failed append leaves the control state unchanged.
     /// # Errors
     /// The append failed and latched the writer.
     /// # Panics
     /// `tail` carries a `Control`, or a fold refuses a live record.
     pub(crate) fn commit_to(
         &self,
-        mut folds: Folds<'_>,
+        state: &mut ControlState,
         line: NonEmpty<Control>,
         tail: Vec<Record>,
     ) -> Result<Commit, Unavailable> {
         let commit = self.append_control(line, tail)?;
-        for record in commit.records() {
-            folds
-                .step(record)
-                .unwrap_or_else(|refusal| panic!("control fold refused a live record: {refusal}"));
-        }
+        step_live(state, commit.records());
         Ok(commit)
     }
 
-    /// Append the head and return its folds and commit.
+    /// Append the head and return its control state and commit.
     /// # Errors
     /// The append failed and latched the writer.
     /// # Panics
@@ -215,7 +217,7 @@ impl Emitter {
         started: Started,
         rest: Vec<Control>,
         tail: Vec<Record>,
-    ) -> Result<((Mail, Schedules, Model), Commit), Unavailable> {
+    ) -> Result<(ControlState, Commit), Unavailable> {
         let commit = self.append_control(
             NonEmpty {
                 first: Control::SessionStarted(started),
@@ -224,14 +226,10 @@ impl Emitter {
             tail,
         )?;
         let records = commit.records();
-        let mut replay = Replay::open(&records.first)
+        let mut state = ControlState::open(&records.first)
             .unwrap_or_else(|refusal| panic!("control fold refused a live opening: {refusal}"));
-        for record in &records.rest {
-            replay
-                .step(record)
-                .unwrap_or_else(|refusal| panic!("control fold refused a live record: {refusal}"));
-        }
-        Ok((replay.finish(), commit))
+        step_live(&mut state, &records.rest);
+        Ok((state, commit))
     }
 
     fn append_control(
@@ -280,6 +278,17 @@ impl Emitter {
     /// durable form and no sequence number of its own.
     pub fn transient(&self, t: Transient) {
         self.log.publish_transient(t);
+    }
+}
+
+fn step_live<'a>(
+    state: &mut ControlState,
+    records: impl IntoIterator<Item = &'a Recorded<Record>>,
+) {
+    for record in records {
+        state
+            .step(record)
+            .unwrap_or_else(|refusal| panic!("control fold refused a live record: {refusal}"));
     }
 }
 

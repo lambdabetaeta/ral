@@ -16,7 +16,8 @@ const WAIT: Duration = Duration::from_secs(10);
 
 fn host(scripts: Vec<Script>) -> Host {
     let mut root = testkit::trunk(false);
-    Arc::get_mut(&mut root.fleet).unwrap().launch.bureau = Arc::new(Bureau::scripted(scripts));
+    Arc::get_mut(&mut root.fleet).unwrap().launch.policy.bureau =
+        Arc::new(Bureau::scripted(scripts));
     testkit::host(root)
 }
 
@@ -161,14 +162,14 @@ fn live_model_persistence_waits_for_the_exact_record_watermark() {
 
 #[test]
 fn catching_up_a_synced_model_change_never_persists_it_as_a_live_choice() {
-    use crate::record::{AgentLog, Born, Folds, NonEmpty};
+    use crate::record::{AgentLog, Born, NonEmpty};
     let project = OwnDir::for_test("model-catchup-no-save").unwrap();
     let (mut app, _, _) = crate::tui::app::tests::app();
     app.project = Ok((*project).clone());
     let id = app.tabs.focused();
     let sessions = OwnDir::for_test("model-catchup-sessions").unwrap();
     let selected = crate::provider::Selected::for_test("initial");
-    let (log, mut mail, mut schedules, mut model) = AgentLog::create(
+    let (log, mut control) = AgentLog::create(
         &sessions,
         id,
         crate::record::Opening {
@@ -182,14 +183,10 @@ fn catching_up_a_synced_model_change_never_persists_it_as_a_live_choice() {
         },
     )
     .unwrap();
-    let recorder = log.record_emitter();
+    let recorder = log.seam();
     let changed = recorder
         .commit_to(
-            Folds {
-                mail: &mut mail,
-                schedules: &mut schedules,
-                model: &mut model,
-            },
+            &mut control,
             NonEmpty::one(Control::ModelChanged {
                 selected: crate::provider::Selected::for_test("replayed"),
             }),
@@ -254,7 +251,7 @@ fn births_and_reopens_do_not_persist_a_next_launch_selection() {
     let id = app.tabs.focused();
     let sessions = OwnDir::for_test("tui-selection-sessions").unwrap();
     let selected = crate::provider::Selected::for_test("born-model");
-    let (log, _, _, _) = AgentLog::create(
+    let (log, _) = AgentLog::create(
         &sessions,
         id,
         crate::record::Opening {
@@ -273,7 +270,7 @@ fn births_and_reopens_do_not_persist_a_next_launch_selection() {
         name: "main".into(),
         parent: None,
         resumed: None,
-        reader: log.record_emitter().reader(),
+        reader: log.seam().reader(),
     };
     app.born(id, &born);
     for commit in born.reader.since(None).unwrap().2 {
@@ -293,7 +290,7 @@ fn births_and_reopens_do_not_persist_a_next_launch_selection() {
     let saved_bytes = project.read("state.json").unwrap();
     drop(log);
     let resumed_selected = crate::provider::Selected::for_test("reopened-model");
-    let (log, _, _, _) = AgentLog::reopen(
+    let (log, _) = AgentLog::reopen(
         &sessions,
         id,
         &resumed_selected,
@@ -302,10 +299,10 @@ fn births_and_reopens_do_not_persist_a_next_launch_selection() {
         crate::app::now_unix_ms(),
     )
     .unwrap();
-    let commits = crate::record::commits(&log.record_emitter());
+    let commits = crate::record::commits(log.seam());
     assert!(commits.iter().any(|commit| commit.records().iter().any(|record| matches!(record.value(), Record::Control(Control::SessionResumed { selected, .. }) if selected.model == "reopened-model"))));
     let reopened = Born {
-        reader: log.record_emitter().reader(),
+        reader: log.seam().reader(),
         log_dir: log.dir().clone(),
         resumed: Some(log.resumed_summary()),
         ..born

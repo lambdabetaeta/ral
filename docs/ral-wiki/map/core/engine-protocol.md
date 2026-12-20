@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 2bd0ecb599d65ab698de7a3a65f633f48ea01b03
+generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
 generated_at_date: 2026-12-20
 covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/src/protocol/, core/src/carrier.rs, core/src/carrier/, core/src/shell/run/report.rs]
 ---
@@ -24,11 +24,11 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 
 ## Carriers
 
-- `carrier.rs` — `Transport` exposes the `ClientEndpoint`, `disconnect_cause`, and typed probes including `recorded_grants`. `ClientEndpoint` holds `ControlSender`, `EventReceiver`, the `FirstFailure<Disconnect>` latch, and a deferred sink. `ProbeError::{Rejected, Disconnected}` distinguishes refusal from loss; `dispatch_to_report` yields `DispatchLoss::{NotSent, InFlight}` if no report arrives. See `forbid_reentry` ([[invariants/a-desk-never-reenters-its-transport|transport re-entry]]).
+- `carrier.rs` — `Transport` exposes the `ClientEndpoint`, `disconnect_cause`, and typed probes including `recorded_grants`. `ClientEndpoint` holds `ControlSender`, `EventReceiver`, the `FirstFailure<Disconnect>` latch, and a deferred sink. `ProbeError::{Rejected, Disconnected}` distinguishes refusal from loss; `dispatch_to_report` borrows `&mut dyn Host` for surface and enquiry callbacks and yields `DispatchLoss::{NotSent, InFlight}` if no report arrives. See `forbid_reentry` ([[invariants/a-desk-never-reenters-its-transport|transport re-entry]]).
 - `Disconnect` (`carrier.rs`) is `Refused(WireError)` or `Lost(ConnectionFailure)`; `ConnectionFailure::{Closed, Silent, Faulted}` lives in `fact/error/protocol.rs`.
-- `carrier/identity.rs` — `IdentityTransport`, an in-process `Engine` behind a session lock; `IdentityEnquiries` calls the `Host` directly.
+- `carrier/identity.rs` — `IdentityTransport`, an in-process `Engine` behind a session lock; `IdentityEnquiries<'a>` adapts the borrowed `Host` to the engine's `EnquiryHandler`.
 - `carrier/wire/front.rs` — `WireTransport::{adopt, attach, await_attached, end}`, with a reader and a heartbeat thread.
-- `carrier/wire/serve.rs` — `run_engine` adopts `ENGINE_FD` and calls `engine_session`; `WireEnquiries` waits for an `Answer` or cancellation. `SETTLE_TIMEOUT` bounds teardown.
+- `carrier/wire/serve.rs` — `run_engine` adopts `ENGINE_FD` and calls `engine_session`; `WireEnquiries` is borrowed by one run and waits for an `Answer` or cancellation. `SETTLE_TIMEOUT` bounds teardown.
 - `carrier/testkit.rs` (`cfg(test)`) — test engine definitions and attach fixtures. `IdentityTransport::inspect` and `test_access` (feature `test-util`) expose engine state to tests ([[decisions/260909_pub-crate-by-default|pub-crate-by-default]]).
 
 ## Report

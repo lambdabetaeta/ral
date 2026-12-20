@@ -3,7 +3,7 @@
 #![cfg(unix)]
 
 use ral_core::HostSurface;
-use ral_core::carrier::{Host, IdentityTransport, Transport, WireTransport, dispatch_to_report};
+use ral_core::carrier::{IdentityTransport, Transport, WireTransport, dispatch_to_report};
 use ral_core::data::datum::Datum as _;
 use ral_core::engine::EngineDefinition;
 use ral_core::fact::ExitCode as _;
@@ -17,10 +17,6 @@ use ral_core::test_helper::eventually;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-fn mute_host() -> Arc<dyn Host> {
-    Arc::new(())
-}
 
 /// These tests use the deadline to bound stalled writes.
 fn brisk_liveness() -> Liveness {
@@ -61,7 +57,7 @@ fn a_stalled_write_disconnects_the_transport() {
 
     let dispatcher = transport.clone();
     std::thread::spawn(move || {
-        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mute_host(), None);
+        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mut (), None);
     });
 
     let started = Instant::now();
@@ -91,7 +87,7 @@ fn cancel_returns_after_a_stalled_write_disconnects() {
 
     let dispatcher = transport.clone();
     std::thread::spawn(move || {
-        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mute_host(), None);
+        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mut (), None);
     });
     // Wait for the dispatch to hold the write lock before sending the cancel.
     assert!(
@@ -139,7 +135,7 @@ fn liveness_refresh_cannot_mask_a_write_stall() {
 
     let dispatcher = transport.clone();
     std::thread::spawn(move || {
-        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mute_host(), None);
+        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mut (), None);
     });
 
     assert!(
@@ -155,7 +151,7 @@ fn no_well_formed_frame_follows_a_failed_partial_write() {
 
     let dispatcher = transport.clone();
     std::thread::spawn(move || {
-        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mute_host(), None);
+        let _ = dispatcher.dispatch(DispatchId(1), big_run(), &mut (), None);
     });
 
     assert!(
@@ -224,7 +220,7 @@ fn an_interrupt_through_the_control_sender_stops_an_in_flight_run() {
                 SourceOrigin::named("<test>"),
             )
         },
-        Arc::new(()),
+        &mut (),
         None,
     )
     .expect("the identity transport sends the Report synchronously");

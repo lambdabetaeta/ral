@@ -8,8 +8,8 @@ A control commit is one log line that steps an agent's `Mail`, `Schedules` and `
 
 ## Where
 
-- `control_commits_belong_to_record_and_bus` in `lint/tests/arch/exarch_layering.rs` rejects any production file outside `exarch/src/record/` and `exarch/src/bus/` that calls `commit_to(` or builds `Folds {`.
-- The cell's transaction is the one caller: `AgentAddress::transact` hands out a `Txn` ([[internals/agent-lifecycle|agent-lifecycle]]).
+- `ControlState` has private fields and exposes only shared borrows of its components outside `record`; `ControlState::{open, step}` stay inside `record` (`exarch/src/record/control.rs`).
+- `control_commits_belong_to_record_and_bus` (`lint/tests/arch/exarch_layering.rs`) rejects production calls to `commit_to` outside `record` and `bus`. In `bus`, `Txn::{commit, post_with}` supply the mutable cell state to the seam (`exarch/src/bus/mailbox.rs`).
 
 ## See also
 

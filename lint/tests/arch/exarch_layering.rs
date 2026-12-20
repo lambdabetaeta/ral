@@ -75,15 +75,6 @@ fn commit_hits(tokens: TokenStream) -> Vec<(usize, &'static str)> {
                 {
                     out.push((id.span().start().line, "commit_to("));
                 }
-                TokenTree::Ident(id)
-                    if id == "Folds"
-                        && matches!(
-                            tts.get(i + 1),
-                            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace
-                        ) =>
-                {
-                    out.push((id.span().start().line, "Folds {"));
-                }
                 TokenTree::Group(g) => go(g.stream(), out),
                 _ => {}
             }

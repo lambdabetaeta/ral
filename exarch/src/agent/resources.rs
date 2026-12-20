@@ -10,8 +10,8 @@
 use crate::agent::engine::Engine;
 use crate::agent::fleet::Fleet;
 use crate::agent::gauge::{EVICT_THRESHOLD, eviction_trigger, scratch_bytes};
-use crate::agent::{AgentHandle, Body, EngineState};
-use crate::bus::AgentAddress;
+use crate::agent::{Body, EngineState};
+use crate::bus::{AgentAddress, View};
 use crate::card::resources::{Policy, ProbeRow, rows_mark};
 use crate::card::{Card, Mark};
 use crate::shell_eval;
@@ -28,7 +28,7 @@ pub(crate) fn resources_card(rows: &[ProbeRow]) -> Card {
 /// the pressure shown is the pressure that fires: a known window evicts on
 /// tokens against that window, and only the unknown-window fallback still
 /// runs on serialised bytes. `measured` is `None` when the token count is
-/// stale ([`Body::measured_input`]) — a stale read must report unknown,
+/// stale ([`super::gauge::Gauges::measured_input`]) — a stale read must report unknown,
 /// never a number that could sit at or over the trigger, so the
 /// `context.tokens` row is omitted rather than shown with a fabricated figure.
 fn pressure_rows(measured: Option<u64>, history_bytes: u64, window: Option<u64>) -> Vec<ProbeRow> {
@@ -168,9 +168,9 @@ fn resource_rows(
         Some("counts the events the context still owns".to_string()),
     ));
     rows.extend(pressure_rows(
-        body.measured_input(),
+        body.gauges.measured_input(&body.log),
         history_bytes,
-        address.transact(|txn| txn.model().window()).ok().flatten(),
+        address.inspect(|view| view.model().window()).ok().flatten(),
     ));
 
     rows.push(ProbeRow::new(
@@ -216,13 +216,13 @@ fn resource_rows(
         ));
     }
 
-    let idle = fleet.launch.idle;
+    let idle = fleet.launch.policy.helper_idle;
     let nearest = fleet
         .registry
         .live()
         .iter()
         .filter(|agent| agent.parent().is_some())
-        .filter_map(|agent| agent.status().ok()?.rest)
+        .filter_map(|agent| agent.inspect(View::rest_since).ok().flatten())
         .map(|rest| idle.saturating_sub(rest.elapsed()))
         .min();
     rows.push(ProbeRow::new(
@@ -241,10 +241,10 @@ pub(super) fn probe(
     body: &Body,
     state: &EngineState,
     fleet: &Fleet,
-    handle: &AgentHandle,
+    address: &AgentAddress,
 ) -> Result<Card, String> {
-    let engine = state.live(handle.run_dir())?;
-    let rows = resource_rows(body, engine, fleet, &handle.0.address).map_err(|cause| {
+    let engine = state.live(fleet.launch.run_dir())?;
+    let rows = resource_rows(body, engine, fleet, address).map_err(|cause| {
         format!(
             "the ral engine was lost ({}): {cause}; it will be replaced on the next turn",
             cause.code()

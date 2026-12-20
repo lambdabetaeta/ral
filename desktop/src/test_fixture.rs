@@ -69,6 +69,7 @@ pub(crate) fn scripted_host(
     let provider = Arc::new(Provider::scripted("test-model", script));
     exarch::host::Host::start(
         config,
+        "system".into(),
         engine,
         provider,
         ral_core::protocol::RecordedGrants::default(),

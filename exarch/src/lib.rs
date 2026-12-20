@@ -239,15 +239,7 @@ pub fn run() -> Result<(), String> {
     let system_size = system.len();
     let search = net_policy::load()?.search;
     let (opened, roles) = prepared.open(&c, (!headless).then_some(&run))?;
-    let config = launch_config(
-        &c,
-        system,
-        run,
-        disk_warn_bytes,
-        search,
-        &opened.bureau,
-        roles,
-    );
+    let config = launch_config(&c, run, disk_warn_bytes, search, &opened.bureau, roles);
     let engine = agent::LaunchEngine::Identity {
         scratch,
         cwd: launch_cwd.clone(),
@@ -255,10 +247,11 @@ pub fn run() -> Result<(), String> {
         terminal,
     };
     let host = if resumes {
-        Host::resume(config, engine, &opened.provider)
+        Host::resume(config, system, engine, &opened.provider)
     } else {
         Host::start(
             config,
+            system,
             engine,
             Arc::clone(&opened.provider),
             ral_core::protocol::RecordedGrants::default(),
@@ -450,7 +443,6 @@ fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
     let (opened, roles) = prepared.open(c, (!headless).then_some(&run))?;
     let config = launch_config(
         c,
-        system,
         run,
         disk_warn_bytes,
         net_policy.search,
@@ -463,6 +455,7 @@ fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
     let guest = vm::Guest::start(
         booted,
         config,
+        system,
         ceiling,
         Arc::clone(&opened.provider),
         netgate::Config {
@@ -521,7 +514,6 @@ fn opening_shares(
 /// The launch's configuration under the parsed command line.
 fn launch_config(
     c: &cli::Cli,
-    system: String,
     run_dir: OwnDir,
     disk_warn_bytes: Option<u64>,
     search: bool,
@@ -530,7 +522,6 @@ fn launch_config(
 ) -> agent::LaunchConfig {
     let headless = c.is_headless();
     agent::LaunchConfig {
-        system,
         run_dir,
         returns: headless,
         admission: agent::Admission::Free,
@@ -709,7 +700,6 @@ mod tests {
             .unwrap();
             let cfg = launch_config(
                 &c,
-                "system".into(),
                 (*dir).clone(),
                 None,
                 false,
@@ -725,6 +715,7 @@ mod tests {
             let provider = Arc::new(Provider::scripted("test-model", Script::new()));
             Host::start(
                 cfg,
+                "system".into(),
                 engine,
                 provider,
                 ral_core::protocol::RecordedGrants::default(),
@@ -736,7 +727,7 @@ mod tests {
             (&["--helper-idle", "90m"][..], Duration::from_mins(90)),
         ] {
             let host = found(args);
-            assert_eq!(host.fleet().launch.idle, idle);
+            assert_eq!(host.fleet().launch.policy.helper_idle, idle);
             assert_eq!(host.end(), [] as [String; 0]);
         }
     }
@@ -799,7 +790,7 @@ mod tests {
         assert!(!is_locked(&closed), "a declined run's lock is not taken");
 
         let run = project.make_dir("open").unwrap();
-        AgentLog::create(
+        let _ = AgentLog::create(
             &run.make_dir("sessions").unwrap(),
             AgentId::new(0),
             Opening {

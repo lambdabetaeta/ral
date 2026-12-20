@@ -115,7 +115,6 @@ fn settlement_waits_for_the_last_root_including_a_new_root_born_before_its_creat
 fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
     let run = OwnDir::for_test("tui-resumed-roots").unwrap();
     let config = || LaunchConfig {
-        system: "system".into(),
         run_dir: (*run).clone(),
         returns: false,
         admission: Admission::Free,
@@ -139,6 +138,7 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
     let provider = scripted("test-model", Script::new());
     let host = Host::start(
         config(),
+        "system".into(),
         engine(),
         provider.clone(),
         ral_core::protocol::RecordedGrants::default(),
@@ -161,7 +161,7 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
     );
     assert_eq!(host.end(), [] as [String; 0]);
 
-    let host = Host::resume(config(), engine(), &provider).unwrap();
+    let host = Host::resume(config(), "system".into(), engine(), &provider).unwrap();
     let [first, second] = *host.children().as_slice() else {
         panic!("both recorded roots resume")
     };
@@ -333,12 +333,10 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
             Ok(ral_core::Value::UNIT)
         })),
     )]);
-    let mut parent = crate::agent::Agent::for_test_with(crate::agent::TestLaunch {
-        returns: false,
-        definitions: dressed(move |runtime| runtime.install_captured_builtins(&builtins)),
-        ..crate::agent::TestLaunch::new("system")
-    })
-    .unwrap();
+    let mut launch = crate::agent::TestLaunch::new("system");
+    launch.policy.returns = false;
+    launch.definitions = dressed(move |runtime| runtime.install_captured_builtins(&builtins));
+    let mut parent = crate::agent::Agent::for_test_with(launch).unwrap();
     set_provider(
         &mut parent,
         scripted(
@@ -347,9 +345,9 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
         ),
     );
     // The conversing parent may finish prose without replying or settling.
-    let mut helper = testkit::marshalled_child(&parent, "held-helper", "`inherit");
+    let mut prepared = testkit::marshalled_child(&parent, "held-helper", "`inherit");
     set_provider(
-        &mut helper,
+        &mut prepared,
         scripted(
             "test-model",
             Script::new().then(Reply::tool_calls(vec![ral_call(
@@ -358,12 +356,15 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
             )])),
         ),
     );
-    let (emit, _feed) = crate::bus::dummy_emitter();
-    let helper = launch_child(&mut parent, helper, Some("work".into()), &emit);
+    let helper = prepared.address().clone();
+    let mut prepared = Some(prepared);
+    let host = Host::adopt_staged(vec![(parent, None)], |parent| {
+        launch_child(parent, prepared.take().unwrap(), Some("work".into()));
+    })
+    .unwrap();
     ready
         .recv_timeout(WAIT)
         .expect("helper entered its real dispatch");
-    let host = testkit::host(parent);
     let mut app = app_for_host(&host);
     let root = app.tabs.focused();
     submit(&mut app, "please help");
@@ -388,7 +389,7 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
         _ => false,
     });
     assert!(
-        helper.status().unwrap().owes,
+        helper.inspect(crate::bus::View::owes).unwrap(),
         "helper is still held, not reported"
     );
     assert!(host.port().is_live(root));

@@ -31,8 +31,6 @@ pub(super) type Printer = Box<dyn rustyline::ExternalPrinter + Send>;
 
 pub(crate) struct ReplHost {
     pub(crate) runtime: Arc<Mutex<PluginRuntime>>,
-    /// The editor context of the dispatch in flight, if it installed one.
-    editor: Mutex<Option<PluginContext>>,
     printer: Mutex<Option<Printer>>,
     /// The session prompt's latest fault, so a broken prompt says so once.
     prompt_fault: Mutex<Option<String>>,
@@ -87,7 +85,6 @@ impl ReplHost {
     pub(crate) fn new(runtime: Arc<Mutex<PluginRuntime>>) -> Arc<Self> {
         Arc::new(Self {
             runtime,
-            editor: Mutex::default(),
             printer: Mutex::default(),
             prompt_fault: Mutex::default(),
             clipboard: Mutex::new(Clipboard::new(
@@ -112,24 +109,26 @@ impl ReplHost {
         *self.printer.lock_ignore_poison() = printer;
     }
 
-    /// Dispatch `run` with `ctx` installed as its editor context, and take
-    /// the context back.
+    /// Dispatch `run` and return its updated editor context.
     pub(crate) fn dispatch(
-        self: &Arc<Self>,
+        &self,
         t: &dyn Transport,
         run: Run,
         ctx: Option<PluginContext>,
     ) -> (Result<Report, Disconnect>, Option<PluginContext>) {
-        *self.editor.lock_ignore_poison() = ctx;
+        let mut call = ReplCall {
+            host: self,
+            editor: ctx,
+        };
         let report =
-            dispatch_to_report(t, run, self.clone(), None).map_err(DispatchLoss::into_disconnect);
-        (report, self.editor.lock_ignore_poison().take())
+            dispatch_to_report(t, run, &mut call, None).map_err(DispatchLoss::into_disconnect);
+        (report, call.editor)
     }
 
     /// Run plugin `plugin`'s handler for `P`'s event on `payload`, settling
     /// on its event's result.
     pub(super) fn run_plugin_hook<P: HookPayload>(
-        self: &Arc<Self>,
+        &self,
         t: &dyn Transport,
         plugin: &str,
         payload: P,
@@ -145,7 +144,7 @@ impl ReplHost {
     }
 
     pub(super) fn run_hook(
-        self: &Arc<Self>,
+        &self,
         t: &dyn Transport,
         name: HookName,
         args: Vec<FOValue>,
@@ -216,12 +215,17 @@ impl ReplHost {
     }
 }
 
-impl Host for ReplHost {
-    fn surface(&self, val: &FOValue) {
-        self.render(val);
+struct ReplCall<'a> {
+    host: &'a ReplHost,
+    editor: Option<PluginContext>,
+}
+
+impl Host for ReplCall<'_> {
+    fn surface(&mut self, val: &FOValue) {
+        self.host.render(val);
     }
 
-    fn enquire(&self, req: FOValue) -> Result<FOValue, Error> {
+    fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
         match Enquiry::decode(&req).map_err(|cause| {
             Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
                 kind: ProtocolData::Request,
@@ -231,7 +235,6 @@ impl Host for ReplHost {
         })? {
             Enquiry::Editor(op) => self
                 .editor
-                .lock_ignore_poison()
                 .as_mut()
                 .ok_or_else(|| {
                     Error::new(Reason::host(&RalFailure::Editor(
@@ -239,12 +242,12 @@ impl Host for ReplHost {
                     )))
                 })?
                 .apply(op),
-            Enquiry::Plugin(manifest) => super::plugin::lock(&self.runtime)
+            Enquiry::Plugin(manifest) => super::plugin::lock(&self.host.runtime)
                 .admit(manifest)
                 .map(|()| FOValue::Unit),
             Enquiry::Clipboard(ClipboardReq { text, osc52 }) => {
                 let whole = matches!(
-                    self.clipboard.lock_ignore_poison().copy(&text, osc52),
+                    self.host.clipboard.lock_ignore_poison().copy(&text, osc52),
                     Ok(Copied::Whole)
                 );
                 Ok(whole.encode())
@@ -358,13 +361,15 @@ mod tests {
         assert_eq!(host.prompt_fault(boom()), boom());
     }
 
-    /// Outside an editor context the host refuses in the words the builtins used
-    /// before the context moved host-side.
     #[test]
     fn an_editor_op_outside_a_handler_is_refused() {
         let host = ReplHost::new(Arc::default());
+        let mut call = ReplCall {
+            host: &host,
+            editor: None,
+        };
         let req = Enquiry::Editor(crate::protocol::enquiry::EditorOp::Get).encode();
-        let err = host.enquire(req).expect_err("no context installed");
+        let err = call.enquire(req).expect_err("no context installed");
         assert_eq!(
             err.reason,
             Reason::host(&RalFailure::Editor(EditorFailure::NoPluginContext))
@@ -376,17 +381,21 @@ mod tests {
         use crate::protocol::manifest::{KeySpec, Manifest};
         use ral_core::shell::runtime::Guard;
         let host = ReplHost::new(Arc::default());
+        let mut call = ReplCall {
+            host: &host,
+            editor: None,
+        };
         let manifest = Manifest {
             name: "p".into(),
             hooks: vec![],
             keybindings: vec![],
         };
         assert_eq!(
-            host.enquire(Enquiry::Plugin(manifest.clone()).encode())
+            call.enquire(Enquiry::Plugin(manifest.clone()).encode())
                 .unwrap(),
             FOValue::Unit
         );
-        let error = host
+        let error = call
             .enquire(Enquiry::Plugin(manifest).encode())
             .unwrap_err();
         assert_eq!(
@@ -395,7 +404,7 @@ mod tests {
                 "p".into()
             )))
         );
-        let error = host
+        let error = call
             .enquire(
                 Enquiry::Plugin(Manifest {
                     name: "bad".into(),

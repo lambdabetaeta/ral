@@ -191,11 +191,11 @@ struct Stack<'m> {
     frames: Vec<Frame>,
     /// Provenance frames do not consume the computational stack budget.
     call_site_frames: usize,
-    mooring: &'m Mooring,
+    mooring: &'m Mooring<'m>,
 }
 
 impl<'m> Stack<'m> {
-    fn new(mooring: &'m Mooring) -> Self {
+    fn new(mooring: &'m Mooring<'m>) -> Self {
         Self {
             frames: Vec::new(),
             call_site_frames: 0,

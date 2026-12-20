@@ -3,7 +3,7 @@ use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{
     TestAgent, TestAgentSpec, single_input, take_input_without_job, take_job, test_agent,
 };
-use crate::bus::{Next, Signal, Then, Unit, UsageMeter};
+use crate::bus::{FleetBus, Next, Signal, Then, Unit, UsageMeter};
 use crate::record::AgentState;
 use crate::record::Control;
 use crate::tui::palette::READ_W;
@@ -17,20 +17,20 @@ fn prompt(vi: bool) -> PromptState {
 
 /// The root is returned alongside its `App` because the frontend resolves
 /// it through the fleet only: dropping it here would settle the agent mid-test.
-pub(in crate::tui) fn app() -> (App, BusReceiver, TestAgent) {
+pub(in crate::tui) fn app() -> (App, FleetBus, TestAgent) {
     app_born(&Born::for_test("main", None))
 }
 
 /// [`app`] over a root announced as `born`.
-pub(in crate::tui) fn app_born(born: &Born) -> (App, BusReceiver, TestAgent) {
-    let (app, rx, root, _fleet) = app_in_fleet(born);
-    (app, rx, root)
+pub(in crate::tui) fn app_born(born: &Born) -> (App, FleetBus, TestAgent) {
+    let (app, feed, root, _fleet) = app_in_fleet(born);
+    (app, feed, root)
 }
 
 /// [`app_born`], with the fleet a test adds helpers to.
-fn app_in_fleet(born: &Born) -> (App, BusReceiver, TestAgent, Arc<Fleet>) {
-    let (_tx, rx) = crate::bus::channel();
+fn app_in_fleet(born: &Born) -> (App, FleetBus, TestAgent, Arc<Fleet>) {
     let fleet = Fleet::for_test();
+    let feed = fleet.take_feed().expect("the fixture's unclaimed feed");
     let root = test_agent(&fleet, TestAgentSpec::new("main")).expect("a fresh root");
     let mut app = App::new(
         root.id(),
@@ -42,11 +42,15 @@ fn app_in_fleet(born: &Born) -> (App, BusReceiver, TestAgent, Arc<Fleet>) {
         mpsc::channel().0,
     );
     app.copy_sink = Some(Box::new(|_| Ok(clipboard::Copied::Whole)));
-    (app, rx, root, fleet)
+    (app, feed, root, fleet)
 }
 
 pub(in crate::tui) fn app_for_host(host: &crate::host::Host) -> App {
-    let Signal::Born(id, born) = host.feed().recv().expect("the host announces its root") else {
+    let Signal::Born(id, born) = host
+        .feed()
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the host announces its root")
+    else {
         panic!("the first signal is the root's birth")
     };
     App::new(
@@ -60,7 +64,7 @@ pub(in crate::tui) fn app_for_host(host: &crate::host::Host) -> App {
     )
 }
 
-const REST: crate::bus::Rest = crate::bus::Rest { pending: false };
+const REST: bool = false;
 
 fn job_commit(app: &mut App, id: AgentId, number: u64, fact: crate::record::Control) {
     app.commit(
@@ -77,9 +81,8 @@ fn open_exchange(app: &mut App, root: &mut TestAgent) -> crate::bus::Lease {
     root.steer("busy".into(), None).unwrap();
     let (_, exchange) = take_job(&mut root.mailbox, REST).expect("the queued prompt starts a job");
     let job = root
-        .status()
+        .inspect(|view| view.mail().job())
         .expect("the cell is available")
-        .job
         .expect("taking the prompt records a job");
     job_commit(app, root.id(), job.get(), crate::record::Control::JobOpened);
     exchange
@@ -143,8 +146,7 @@ fn recording_failure_with_independent_root(poison: bool) {
     use crate::agent::Prompt;
     use crate::agent::outcome::Outcome;
     use crate::agent::testkit::human_child;
-    use crate::agent::testkit::{scripted, set_provider, trunk};
-    use crate::bus::FleetBus;
+    use crate::agent::testkit::{attach, scripted, set_provider, trunk};
     use crate::provider::scripted::{Reply, Script};
     use crate::record::Memory;
     use ral_core::process::SessionScope;
@@ -154,28 +156,27 @@ fn recording_failure_with_independent_root(poison: bool) {
     let fleet = root.fleet.clone();
     let mut other = human_child(&root, Memory::Amnemon, Some("independent".into()))
         .expect("an independent root");
-    let bus = FleetBus::session();
-    let emit = bus.emitter(id);
+    let feed = fleet.take_feed().expect("the fleet's unclaimed feed");
     let born = Born {
         log_dir: root.log_dir().clone(),
         name: "main".into(),
         parent: None,
         resumed: None,
-        reader: root.recorder().reader(),
+        reader: root.seam().reader(),
     };
     let other_born = Born {
         log_dir: other.log_dir().clone(),
-        name: other.handle().0.name.clone(),
+        name: other.address().name().to_owned(),
         parent: None,
         resumed: None,
-        reader: other.recorder().reader(),
+        reader: other.seam().reader(),
     };
     if poison {
-        root.recorder().poison_append();
+        root.seam().poison_append();
     } else {
-        root.recorder().fail_after(7);
+        root.seam().fail_after(7);
     }
-    let recorder = root.recorder();
+    let recorder = root.seam().clone();
     let thread = root
         .launch(
             born,
@@ -183,10 +184,9 @@ fn recording_failure_with_independent_root(poison: bool) {
                 text: "must be recorded before sending".into(),
                 preface: None,
             }),
-            &emit,
         )
         .expect("the owner thread starts");
-    let rx = bus.rx();
+    let rx = feed.rx();
     let Signal::Born(born_id, born) = rx.recv_timeout(Duration::from_secs(5)).unwrap() else {
         panic!("birth precedes the owner's output");
     };
@@ -194,56 +194,75 @@ fn recording_failure_with_independent_root(poison: bool) {
     let mut app = App::new(
         id,
         &born,
-        Port::new(fleet.registry.clone(), bus.meter()),
+        Port::new(fleet.registry.clone(), fleet.bus.meter()),
         Err("no project in this fixture".into()),
         prompt(false),
         Card(Vec::new()),
         mpsc::channel().0,
     );
     app.born(other.id(), &other_born);
+    if !poison {
+        let initial = rx.try_recv().expect("birth installs the initial watermark");
+        assert!(matches!(initial, Signal::Synced { agent, .. } if agent == id));
+        apply_signal(&mut app, rx, initial);
+    }
     let mut faults = 0;
     loop {
         let signal = rx
             .recv_timeout(Duration::from_secs(5))
             .expect("the failed owner ends");
-        let died =
-            matches!(&signal, Signal::Transient(agent, Transient::Died { .. }) if *agent == id);
-        if matches!(&signal, Signal::Transient(agent, Transient::Fault { .. }) if *agent == id) {
-            faults += 1;
+        assert!(!matches!(&signal, Signal::Born(agent, _) if *agent == id));
+        if poison {
+            assert!(!matches!(
+                &signal,
+                Signal::Commit(..) | Signal::Synced { .. }
+            ));
         }
-        if died {
-            assert!(
-                fleet.registry.resolve("main").is_none(),
-                "the name leaves before Died"
-            );
-            assert_eq!(faults, 1, "the fault precedes Died");
-        }
+        let died = match &signal {
+            Signal::Transient(agent, Transient::Fault { .. }) if *agent == id => {
+                faults += 1;
+                false
+            }
+            Signal::Transient(agent, Transient::Died { failures }) if *agent == id => {
+                let cause = recorder.check_available().unwrap_err().to_string();
+                assert!(
+                    failures.contains(&cause),
+                    "Died carries the recording failure"
+                );
+                assert!(
+                    fleet.registry.resolve("main").is_none(),
+                    "the name leaves before Died"
+                );
+                assert_eq!(faults, 1, "the fault precedes Died");
+                true
+            }
+            _ => false,
+        };
         apply_signal(&mut app, rx, signal);
         if died {
             break;
         }
     }
     thread.join().unwrap();
-    assert!(recorder.check_available().is_err());
-    assert_eq!(faults, 1);
+    assert!(rx.drain_pending().is_empty(), "Died is the final signal");
     assert!(matches!(
         app.tabs.status(id).unwrap().state,
         StateSpan::Ended
     ));
     assert!(app.tabs.lingering(id));
     assert_eq!(app.tabs.focused(), other.id());
-    assert!(other.handle().is_live() && app.is_steerable());
+    assert!(other.address().is_live() && app.is_steerable());
 
     let provider = scripted(
         "test-model",
         Script::new().then(Reply::text("still usable")),
     );
     set_provider(&mut other, provider);
+    attach(&other);
     assert!(matches!(
         other.deliberate_with_prompt(
             &SessionScope::default().child(),
             Prompt::human("independent work".into()),
-            &bus.emitter(other.id())
         ),
         Ok(Outcome::Complete)
     ));
@@ -259,8 +278,8 @@ fn recording_failure_with_independent_root(poison: bool) {
 fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
     use crate::agent::Prompt;
     use crate::agent::outcome::Outcome;
-    use crate::agent::testkit::{ral_call, scripted, set_provider, trunk};
-    use crate::bus::{FleetBus, Input};
+    use crate::agent::testkit::{attach, ral_call, scripted, set_provider, trunk};
+    use crate::bus::Input;
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{ChildStatus, Display};
     use ral_core::process::SessionScope;
@@ -271,8 +290,8 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
         let fleet = parent.fleet.clone();
         let mut child = parent.fresh_child_named("failing").unwrap();
         let id = child.id();
-        let recorder = child.recorder();
-        let handle = child.handle();
+        let recorder = child.seam().clone();
+        let handle = child.address().clone();
         let path = child.log_dir().path().join("record.jsonl");
         set_provider(
             &mut child,
@@ -284,18 +303,18 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
                 )])),
             ),
         );
-        let bus = FleetBus::session();
+        let feed = fleet.take_feed().expect("the fleet's unclaimed feed");
         let parent_born = Born {
             log_dir: parent.log_dir().clone(),
-            name: parent.handle().0.name.clone(),
+            name: parent.address().name().to_owned(),
             parent: None,
             resumed: None,
-            reader: parent.recorder().reader(),
+            reader: parent.seam().reader(),
         };
         let mut app = App::new(
             parent.id(),
             &parent_born,
-            Port::new(fleet.registry.clone(), bus.meter()),
+            Port::new(fleet.registry.clone(), fleet.bus.meter()),
             Err("no project in this fixture".into()),
             prompt(false),
             Card(Vec::new()),
@@ -313,17 +332,20 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
                 born,
                 Some(Input::Task(crate::bus::AgentMessage {
                     from: parent.id(),
-                    from_name: parent.handle().0.name.clone(),
+                    from_name: parent.address().name().to_owned(),
                     text: "reply then rest".into(),
                 })),
-                &bus.emitter(id),
             )
             .unwrap();
         assert!(
             eventually(Duration::from_secs(5), || {
-                let status = handle.status().expect("the cell is available");
-                (status.job.is_none() && matches!(status.report, Some(ChildStatus::Replied(_))))
-                    .then_some(())
+                handle
+                    .inspect(|view| {
+                        (view.mail().job().is_none()
+                            && matches!(view.report(), Some(ChildStatus::Replied(_))))
+                        .then_some(())
+                    })
+                    .expect("the cell is available")
             })
             .is_some(),
             "the helper replies and rests before its writer fails"
@@ -343,7 +365,7 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
         }
         let cause = recorder.check_available().unwrap_err().to_string();
         let bytes = std::fs::read(&path).unwrap();
-        let rx = bus.rx();
+        let rx = feed.rx();
         let mut faults = 0;
         loop {
             let signal = rx
@@ -400,17 +422,17 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
             cause
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert!(app.is_steerable() && parent.handle().is_live());
+        assert!(app.is_steerable() && parent.address().is_live());
         let provider = scripted(
             "test-model",
             Script::new().then(Reply::text("still usable")),
         );
         set_provider(&mut parent, provider);
+        attach(&parent);
         assert!(matches!(
             parent.deliberate_with_prompt(
                 &SessionScope::default().child(),
                 Prompt::human("independent work".into()),
-                &bus.emitter(parent.id())
             ),
             Ok(Outcome::Complete)
         ));
@@ -423,7 +445,7 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
 
 #[test]
 fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
-    use crate::agent::AgentHandle;
+    use crate::bus::AgentAddress;
     use crate::bus::Input;
     use ral_core::process::CancelCause;
 
@@ -451,8 +473,8 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             born(&mut app, child.id(), "child", root.id());
             let root_exchange = open_exchange(&mut app, &mut root);
             let child_exchange = open_exchange(&mut app, &mut child);
-            let root_handle = AgentHandle::clone(&root);
-            let child_handle = AgentHandle::clone(&child);
+            let root_handle = AgentAddress::clone(&root);
+            let child_handle = AgentAddress::clone(&child);
             let (focused, mailbox, exchange, untouched) = if helper_focused {
                 (
                     &child_handle,
@@ -535,7 +557,6 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
 
 #[test]
 fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_continues_the_job() {
-    use crate::agent::AgentHandle;
     use crate::bus::Input;
     use crate::record::ChildStatus;
     use ral_core::process::CancelCause;
@@ -546,14 +567,12 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
         TestAgentSpec::child("helper", &root, root.mailbox.home().child()),
     )
     .unwrap();
-    let handle = AgentHandle::clone(&helper);
-    crate::agent::testkit::take_task(&handle, &mut helper.mailbox);
+    crate::agent::testkit::take_task(&mut helper.mailbox);
     born(&mut app, helper.id(), "helper", root.id());
     let root_exchange = open_exchange(&mut app, &mut root);
     let job = root
-        .status()
+        .inspect(|view| view.mail().job())
         .expect("the cell is available")
-        .job
         .expect("the root's job is open");
 
     app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &ctx());
@@ -562,7 +581,7 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
     assert!(helper.is_live(), "Stop preserves helpers");
     assert!(!helper.mailbox.home().is_cancelled());
     helper
-        .report(ChildStatus::Stopped)
+        .deliver_report(ChildStatus::Stopped)
         .expect("the helper reports");
     let Some((Input::Child { id, .. }, exchange)) = take_job(&mut root.mailbox, REST) else {
         panic!("the helper's report wakes the stopped root");
@@ -570,7 +589,8 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
     assert_eq!(id, helper.id());
     assert!(!exchange.is_cancelled(), "the report runs a live exchange");
     assert_eq!(
-        root.status().expect("the cell is available").job,
+        root.inspect(|view| view.mail().job())
+            .expect("the cell is available"),
         Some(job),
         "the same job continues"
     );
@@ -596,7 +616,10 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
     app.key(esc, &ctx());
     assert_eq!(root.queued(), ["waiting at rest"]);
     let (_, exchange) = take_job(&mut root.mailbox, REST).expect("the queued prompt starts a job");
-    let job = root.status().expect("the cell is available").job.unwrap();
+    let job = root
+        .inspect(|view| view.mail().job())
+        .expect("the cell is available")
+        .unwrap();
     app.key(esc, &ctx());
     assert!(
         !exchange.is_cancelled(),
@@ -631,7 +654,7 @@ fn popup_and_overlay_own_escape_before_stop() {
         name: "main".into(),
         parent: None,
         resumed: None,
-        reader: root.recorder().reader(),
+        reader: root.seam().reader(),
     };
     let mut app = App::new(
         root.id(),
@@ -642,15 +665,14 @@ fn popup_and_overlay_own_escape_before_stop() {
         Card(Vec::new()),
         mpsc::channel().0,
     );
-    let (tx, rx) = crate::bus::channel();
-    let emit = crate::bus::Emitter::new(tx, root.id());
-    root.recorder().attach(emit.fleet_sink());
-    let handle = root.handle();
-    handle.steer("busy".into(), None).unwrap();
+    let feed = crate::agent::testkit::observe(&root);
+    let rx = feed.rx();
+    root.address().steer("busy".into(), None).unwrap();
     let (_, exchange) = take_job(&mut root.mailbox, REST).expect("the queued prompt starts a job");
+    let handle = root.address();
     handle.steer("queued".into(), None).unwrap();
     for signal in rx.drain_pending() {
-        apply_signal(&mut app, &rx, signal);
+        apply_signal(&mut app, rx, signal);
     }
     app.prompt_state.set_prompt("/th");
     app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &ctx());
@@ -660,7 +682,7 @@ fn popup_and_overlay_own_escape_before_stop() {
     assert_eq!(app.prompt_state.prompt_text(), "/th");
 
     let commit = root
-        .recorder()
+        .seam()
         .commit(NonEmpty::one(Record::Transcript(Transcript::UserPrompt {
             turn: 1,
             text: "hello".into(),
@@ -1062,7 +1084,7 @@ fn matrix_mode_swallows_prompt_editing() {
 fn a_dying_tab_admits_no_straggler() {
     use crate::record::{Commit, Display, NonEmpty, Record};
 
-    let (mut app, rx, root) = app();
+    let (mut app, feed, root) = app();
     let helper = AgentId::new(root.id().get() + 1);
     born(&mut app, helper, "helper", root.id());
     let number = 1;
@@ -1075,7 +1097,7 @@ fn a_dying_tab_admits_no_straggler() {
             })),
         ),
     );
-    app.transient(helper, Transient::Died { failures: vec![] }, &rx);
+    app.transient(helper, Transient::Died { failures: vec![] }, feed.rx());
     let frozen = text(&mut app, helper);
 
     let number = 2;
@@ -1104,10 +1126,11 @@ fn a_clear_wipes_the_pins_and_the_state() {
 
     let dir = ral_core::own::OwnDir::for_test("clear").expect("a test directory");
     let recorder = Recorder::create(&dir).expect("a record log");
-    let (tx, rx) = crate::bus::channel();
-    recorder.attach(crate::bus::Emitter::new(tx, AgentId::new(0)).fleet_sink());
     let fleet = Fleet::for_test();
     let root = test_agent(&fleet, TestAgentSpec::new("main")).expect("a fresh root");
+    let feed = fleet.take_feed().expect("the fixture's unclaimed feed");
+    recorder.attach(fleet.bus.sink(root.id()));
+    let rx = feed.rx();
     let born = Born {
         log_dir: ral_core::own::OwnDir::clone(&dir),
         reader: recorder.reader(),
@@ -1123,9 +1146,9 @@ fn a_clear_wipes_the_pins_and_the_state() {
         mpsc::channel().0,
     );
     let hear = |app: &mut App| {
-        while let Ok(signal) = rx.try_recv() {
-            if let Signal::Commit(_, rec) = signal {
-                app.commit(root.id(), &rec);
+        for signal in rx.drain_pending() {
+            if let Signal::Commit(id, commit) = signal {
+                app.commit(id, &commit);
             }
         }
     };
@@ -1139,14 +1162,14 @@ fn a_clear_wipes_the_pins_and_the_state() {
         })
         .expect("the log appends");
     hear(&mut app);
-    app.transient(root.id(), Transient::State(AgentState::Evaluating), &rx);
+    app.transient(root.id(), Transient::State(AgentState::Evaluating), rx);
     app.transient(
         root.id(),
         Transient::Pin {
             key: "tasks".into(),
             card: Card(Vec::new()),
         },
-        &rx,
+        rx,
     );
     let status = app.tabs.status(root.id()).expect("root has a status");
     assert!(

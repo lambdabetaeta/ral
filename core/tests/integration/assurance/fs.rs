@@ -146,7 +146,6 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
     use ral_core::path::EnginePath;
     use ral_core::protocol::{Attach, EngineSpec, FreshSession, Ran, Report, Run};
     use ral_core::source::SourceOrigin;
-    use std::sync::Arc;
 
     static ENGINES: [EngineDefinition; 1] = [EngineDefinition {
         tag: "bare",
@@ -201,7 +200,7 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
         let report = dispatch_to_report(
             &transport,
             Run::captured(body, SourceOrigin::named("<moved exclusion>")),
-            Arc::new(()),
+            &mut (),
             None,
         )
         .unwrap();

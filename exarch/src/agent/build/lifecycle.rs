@@ -5,7 +5,7 @@ use crate::agent::fleet::Recipe;
 use crate::agent::location::Location;
 use crate::agent::{
     Agent, ENGINE_ENDED, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindMode,
-    RebindOutcome,
+    RebindOutcome, gauge,
 };
 use crate::record::{Forensic, NonEmpty, Record, Transcript, Unavailable};
 use ral_core::authority::policy::GrantStack;
@@ -27,7 +27,7 @@ impl Agent {
             self.record_disconnect(cause);
         }
         self.state = EngineState::Lost(loss);
-        self.handle.end();
+        self.address().end_life();
     }
 
     /// Record the engine's death, and tell its location.
@@ -36,7 +36,7 @@ impl Agent {
             .launch
             .location
             .lost(&EngineLost::running(cause, self.run_dir()));
-        self.recorder().emit_or_end(Forensic::EngineDisconnected {
+        self.seam().emit_or_end(Forensic::EngineDisconnected {
             cause: cause.clone(),
         });
     }
@@ -50,9 +50,9 @@ impl Agent {
         let why = engine.end().err()?;
         let failure = format!(
             "agent '{}' ended without certified engine teardown: {why}",
-            self.handle.0.name
+            self.address().name()
         );
-        self.recorder().emit_or_end(Forensic::TeardownFailed {
+        self.seam().emit_or_end(Forensic::TeardownFailed {
             failure: failure.clone(),
         });
         self.body.failures.push(failure.clone());
@@ -65,7 +65,7 @@ impl Agent {
             return Ok(None);
         };
         self.body.log.advance(&commit);
-        self.recorder().sync()?;
+        self.seam().sync()?;
         Ok(Some(generation))
     }
 
@@ -78,8 +78,8 @@ impl Agent {
             self.lose(loss);
             return Err(failure);
         }
-        fresh.install(&self.mailbox.address(), generation);
-        self.body.readings.gauges.reset_engine_local();
+        fresh.install(self.address(), generation);
+        self.body.gauges.reset_engine_local();
         self.state = EngineState::Live { engine: fresh };
         Ok(())
     }
@@ -229,10 +229,10 @@ impl Agent {
         let system = match launch.prompt_for(
             &template,
             &fresh,
-            &self.handle.0.name,
-            self.handle.0.parent.as_ref(),
-            launch.returns,
-            self.handle.0.fuel,
+            self.address().name(),
+            self.address().parent(),
+            launch.policy.returns,
+            self.address().fuel(),
         ) {
             Ok(system) => system,
             Err(lost) => {
@@ -291,7 +291,8 @@ impl Agent {
         )]
         let cleared = self.mailbox.try_transact(|txn| txn.clear());
         self.body.schedules.clear();
-        self.body.readings = self.body.readings.reborn();
+        self.body.gauges = gauge::Gauges::default();
+        self.body.nudges = self.body.nudges.reborn();
         cleared.map_err(|why| why.to_string())
     }
 }

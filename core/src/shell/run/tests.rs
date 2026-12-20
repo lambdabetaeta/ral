@@ -940,8 +940,9 @@ fn the_run_catches_an_enquiry_handler_panic() {
     });
     let mut shell = Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
 
+    let enquiry = PanickingEnquiryHandler;
     match shell.run(RunRequest {
-        enquiry: Some(Arc::new(PanickingEnquiryHandler)),
+        enquiry: Some(&enquiry),
         ..RunRequest::from(Run::captured(
             "let enquiry_panic = 4\nenquire",
             test_origin(),

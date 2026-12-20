@@ -15,11 +15,11 @@ fn last(journal: &Recorder) -> u64 {
 #[test]
 fn post_command_recall_and_stop_return_only_after_sync_outside_the_cell() {
     let (_dir, journal, mut mailbox) = journaled(Admission::Free, "mailbox-sync-boundaries");
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     let observing = address.clone();
     journal.before_sync(move || {
         assert!(
-            observing.status().is_ok(),
+            observing.inspect(|_| ()).is_ok(),
             "post released its cell before syncing"
         );
         Ok(())
@@ -29,7 +29,7 @@ fn post_command_recall_and_stop_return_only_after_sync_outside_the_cell() {
     let observing = address.clone();
     journal.before_sync(move || {
         assert!(
-            observing.status().is_ok(),
+            observing.inspect(|_| ()).is_ok(),
             "command released its cell before syncing"
         );
         Ok(())
@@ -39,7 +39,7 @@ fn post_command_recall_and_stop_return_only_after_sync_outside_the_cell() {
     let observing = address.clone();
     journal.before_sync(move || {
         assert!(
-            observing.status().is_ok(),
+            observing.inspect(|_| ()).is_ok(),
             "recall released its cell before syncing"
         );
         Ok(())
@@ -55,14 +55,14 @@ fn post_command_recall_and_stop_return_only_after_sync_outside_the_cell() {
     let observing = address.clone();
     journal.before_sync(move || {
         assert!(
-            observing.status().is_ok(),
+            observing.inspect(|_| ()).is_ok(),
             "Stop released its cell before syncing"
         );
         Ok(())
     });
     assert_eq!(
         address
-            .stop(address.status().unwrap().job.unwrap())
+            .stop(address.inspect(|view| view.mail().job()).unwrap().unwrap())
             .unwrap(),
         Some(vec!["withdraw".into()])
     );
@@ -103,7 +103,7 @@ fn recall_and_stop_do_not_swallow_failed_withdrawal_or_sync() {
         if stop {
             assert!(
                 address
-                    .stop(address.status().unwrap().job.unwrap())
+                    .stop(address.inspect(|view| view.mail().job()).unwrap().unwrap())
                     .is_err()
             );
             assert!(exchange.is_cancelled());
@@ -126,8 +126,8 @@ fn report_syncs_its_status_before_parent_delivery_and_parent_sync() {
     let helper = configured_mailbox(
         Admission::Parent { idle: WAIT },
         helper_journal.clone(),
-        parent.home().child(),
-        Some(parent.address()),
+        parent.address().home().child(),
+        Some(parent.address().clone()),
         true,
     );
     helper.address().post(task("report")).unwrap();
@@ -139,7 +139,7 @@ fn report_syncs_its_status_before_parent_delivery_and_parent_sync() {
     });
     helper
         .address()
-        .report(ChildStatus::Replied(FOValue::Unit), child)
+        .deliver_report(ChildStatus::Replied(FOValue::Unit))
         .unwrap();
     helper_journal.assert_synced_through(status_commit);
     parent_journal.assert_synced_through(last(&parent_journal));
@@ -160,29 +160,29 @@ fn failed_status_sync_uses_precommit_debt_and_sends_only_one_failed_fallback() {
     let mut helper = configured_mailbox(
         Admission::Parent { idle: WAIT },
         journal.clone(),
-        parent.home().child(),
-        Some(parent.address()),
+        parent.address().home().child(),
+        Some(parent.address().clone()),
         true,
     );
     helper.address().post(task("owed")).unwrap();
     let (input, _exchange) = take(&mut helper);
     assert!(matches!(input, Input::Task(message) if message.text == "owed"));
-    assert!(helper.address().status().unwrap().owes);
+    assert!(helper.address().owes());
     journal.before_sync(|| Err(std::io::Error::other("status sync failed")));
     assert!(
         helper
             .address()
-            .report(ChildStatus::Replied(FOValue::Unit), child)
+            .deliver_report(ChildStatus::Replied(FOValue::Unit))
             .is_err()
     );
     assert!(
-        !helper.address().status().unwrap().owes,
+        !helper.address().owes(),
         "Status cleared the fold's debt before sync failed"
     );
     assert!(
         helper
             .address()
-            .report(ChildStatus::Stopped, child)
+            .deliver_report(ChildStatus::Stopped)
             .is_err()
     );
     assert_eq!(parent.address().queued_posts().len(), 1);
@@ -196,7 +196,7 @@ fn a_parentless_report_still_syncs_status() {
     let (_dir, journal, mailbox) = journaled(Admission::Free, "parentless-status-sync");
     mailbox
         .address()
-        .report(ChildStatus::Stopped, child)
+        .deliver_report(ChildStatus::Stopped)
         .unwrap();
     journal.assert_synced_through(last(&journal));
 }

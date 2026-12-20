@@ -1,6 +1,6 @@
 ---
-verified_at_commit: b1339c083
-verified_at_date: 2026-12-19
+verified_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+verified_at_date: 2026-12-20
 against: [design/engine-protocol, design/effects-handlers, design/agents]
 ---
 
@@ -21,7 +21,7 @@ against: [design/engine-protocol, design/effects-handlers, design/agents]
 ## Divergences
 
 - **Interrupt handlers belong to the runtime alone.** In Æff a computation installs handlers for the interrupts it expects. In ral only the runtime handles `Control` (`Scopes::apply`); the nearest a program comes is a `guard` release, which runs on a stop but cannot resume the computation.
-- **The synchronous call stays primitive.** Decomposed, an enquiry's reply could arrive after its dispatch's `Report`; fused, it cannot, which keeps a transcript ordered. A worker, which can outlive its `Report`, cannot enquire.
+- **The synchronous call stays primitive.** An enquiry borrows its handler for the dispatch and must be answered before its `Report`, preserving transcript order. A worker or pipeline stage does not inherit this capability ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]).
 - **Signals wait for their scope.** An Æff signal propagates at once. A session worker's `surface` is buffered on a session-scoped channel, flushed at its completion and rendered at the host's next boundary ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]), as a Unix kernel delivers a pending signal only on the return to user mode.
 - **Point to point, not broadcast.** Æff broadcasts a signal to every parallel process. An engine speaks only to its host, and a host fans out by its own machinery ([[design/agents|agents]]).
 - **First-order payloads, not modal ones.** The sequel types code that may cross between processes with a modality. ral admits only first-order `FOValue`s at an open payload position and carries a child's parent as opaque `Marshalled` bytes that only the receiving engine reads.

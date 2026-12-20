@@ -244,7 +244,7 @@ fn spawn_polling_worker(shell: &Shell, cancel_via: impl FnOnce(&ScopeNode)) -> (
     let (ready_tx, ready_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
     let node = shell.session.root.child();
-    let worker_mooring = Mooring::for_thread(&Mooring::adrift(), node.clone(), None);
+    let worker_mooring = Mooring::adrift().for_thread(node.clone(), None);
     let _join = shell
         .spawn_worker(
             worker_mooring,
@@ -273,7 +273,7 @@ fn spawn_polling_worker(shell: &Shell, cancel_via: impl FnOnce(&ScopeNode)) -> (
 fn worker_scope_cancel_stops_the_worker() {
     let shell = crate::test_helper::core_shell();
     let sibling = shell.session.root.child();
-    let sibling_mooring = Mooring::for_thread(&Mooring::adrift(), sibling.clone(), None);
+    let sibling_mooring = Mooring::adrift().for_thread(sibling.clone(), None);
     let _idle_join = shell
         .spawn_worker(
             sibling_mooring,
@@ -318,7 +318,7 @@ fn foreground_cancel_spares_worker() {
     let shell = crate::test_helper::core_shell();
     let m = Mooring::adrift();
     let worker_scope = shell.session.root.child();
-    let worker_mooring = Mooring::for_thread(&m, worker_scope.clone(), None);
+    let worker_mooring = m.for_thread(worker_scope.clone(), None);
     let _join = shell
         .spawn_worker(
             worker_mooring,
@@ -449,8 +449,11 @@ impl crate::shell::runtime::EnquiryHandler for EchoEnquiry {
 #[test]
 fn spawned_worker_cannot_use_the_runs_enquiry_handler() {
     let mut shell = crate::test_helper::core_shell();
-    let mut m = Mooring::adrift();
-    m.enquiry = Some(Arc::new(EchoEnquiry));
+    let enquiry = EchoEnquiry;
+    let m = Mooring {
+        enquiry: Some(&enquiry),
+        ..Mooring::adrift()
+    };
     let (tx, rx) = mpsc::channel::<Settled<crate::data::FOValue>>();
     let handle = spawn_child(&m, &mut shell, spawned("<test>"), move |mooring, child| {
         let outcome = child.enquire(mooring, crate::data::FOValue::Unit);
@@ -590,7 +593,7 @@ fn run_captured(
 /// [`run_captured`] under a frame, and with loans, the caller dressed.
 fn run_framed(
     shell: &mut Shell,
-    request: crate::shell::run::RunRequest,
+    request: crate::shell::run::RunRequest<'_>,
 ) -> (Settled<Value>, Vec<u8>) {
     use crate::shell::run::RunReport;
     let src = format!("{:?}", request.run.program);

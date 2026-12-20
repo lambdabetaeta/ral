@@ -1,5 +1,5 @@
 use crate::agent::{Admission, Agent, TestLaunch};
-use crate::bus::{Command, Emitter, Next, Read, Rewrite};
+use crate::bus::{Command, Next, Read, Rewrite};
 use crate::record::{Commit, Control, Cursor, Forensic, PostId, Record, Transcript};
 
 use crate::agent::testkit::{self, ral_call, scripted, set_provider};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 #[test]
 fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     let session = Agent::for_test("system").unwrap();
-    let recorder = session.recorder();
+    let recorder = session.seam();
     recorder.fail_after(3);
     recorder
         .emit(crate::record::Display::Answer {
@@ -25,20 +25,21 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     let _fleet = session.fleet.clone();
     let sessions = session.fleet.launch.sessions_root.clone();
     let id = session.id();
-    let handle = session.handle();
+    let handle = session.address().clone();
     let before = dir.read("record.jsonl").unwrap();
     let _posted = handle.command(Command::Read(Read::Hatch {
         memory: crate::record::Memory::Amnemon,
         name: Some("must-not-open".into()),
     }));
     let _posted = handle.command(Command::Rewrite(Rewrite::Clear));
-    let (tx, rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, id);
-    let _teardown = session.run(&emit);
+    let feed = testkit::observe(&session);
+    let rx = feed.rx();
+    let _teardown = session.run();
     assert!(!handle.is_live());
     assert_eq!(dir.read("record.jsonl").unwrap(), before);
     assert!(
-        !std::iter::from_fn(|| rx.try_recv().ok())
+        !rx.drain_pending()
+            .into_iter()
             .any(|signal| matches!(signal, crate::bus::Signal::Born(..)))
     );
     assert_eq!(
@@ -47,33 +48,27 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     );
 }
 
-fn take(session: &mut Agent, command: Command, emit: &Emitter) -> (PostId, u64, Vec<Commit>) {
-    let handle = session.handle();
+fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
+    let handle = session.address();
     let post = handle.command(command).unwrap();
-    let recorder = session.recorder();
+    let recorder = session.seam();
     let reader = recorder.reader();
     let posted = reader.since(None).unwrap().2.last().unwrap().unwrap();
     assert_eq!(PostId::of(&posted), post);
     let before = recorder.sync_count();
-    let Next::Hand(mut hand) = session.mailbox.next(session.rest()) else {
+    let Next::Hand(mut hand) = session.mailbox.next(session.owing()) else {
         panic!("a queued command lends a hand");
     };
     assert!(
-        super::take_command(
-            &mut hand,
-            &mut session.body,
-            &session.state,
-            &session.fleet,
-            &handle,
-            emit
-        )
-        .unwrap()
-        .is_none()
+        super::take_command(&mut hand, &mut session.body, &session.state, &session.fleet)
+            .unwrap()
+            .is_none()
     );
+    drop(hand);
     let (_, _, tail) = reader.since(Some(Cursor::start().past(&posted))).unwrap();
     (
         post,
-        recorder.sync_count() - before,
+        session.seam().sync_count() - before,
         tail.collect::<Result<_, _>>().unwrap(),
     )
 }
@@ -82,14 +77,17 @@ fn take(session: &mut Agent, command: Command, emit: &Emitter) -> (PostId, u64, 
 /// and the close line; returns the clear's effect line, the syncs paid, and
 /// the teardown failures.
 fn clear_then_close(session: Agent) -> (Commit, u64, Vec<String>) {
-    let handle = session.handle();
+    let handle = session.address();
     let clear = handle.command(Command::Rewrite(Rewrite::Clear)).unwrap();
     let close = handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
-    let recorder = session.recorder();
+    let recorder = session.seam().clone();
     let before = recorder.sync_count();
-    let (tx, rx) = crate::bus::channel();
-    let failures = session.run(&Emitter::new(tx, handle.id())).failures;
-    let commits: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+    let feed = testkit::observe(&session);
+    let rx = feed.rx();
+    let failures = session.run().failures;
+    let commits: Vec<_> = rx
+        .drain_pending()
+        .into_iter()
         .filter_map(|signal| match signal {
             crate::bus::Signal::Commit(_, commit) => Some(commit),
             _ => None,
@@ -120,7 +118,7 @@ fn clear_then_close(session: Agent) -> (Commit, u64, Vec<String>) {
 fn clear_and_close_take_before_their_separate_effects() {
     let session = Agent::for_test("system").unwrap();
     let _fleet = session.fleet.clone();
-    let reader = session.recorder().reader();
+    let reader = session.seam().reader();
     let (cleared, syncs, failures) = clear_then_close(session);
     assert_eq!(failures, [] as [String; 0]);
     assert_eq!(syncs, 1, "only clear's S7");
@@ -134,25 +132,23 @@ fn clear_and_close_take_before_their_separate_effects() {
 
 #[test]
 fn resources_command_runs_at_gated_rest_once_without_opening_a_job() {
-    let session = Agent::for_test_with(TestLaunch {
-        admission: Admission::Gated,
-        ..TestLaunch::new("system")
-    })
-    .unwrap();
+    let mut launch = TestLaunch::new("system");
+    launch.policy.admission = Admission::Gated;
+    let session = Agent::for_test_with(launch).unwrap();
     let post = session
-        .handle()
+        .address()
         .command(Command::Read(Read::Resources))
         .unwrap();
     session
-        .handle()
+        .address()
         .command(Command::Rewrite(Rewrite::Close))
         .unwrap();
-    let recorder = session.recorder();
+    let recorder = session.seam().clone();
     let before = recorder.sync_count();
-    let (tx, rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
-    assert_eq!(session.run(&emit).failures, [] as [String; 0]);
-    let signals: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    let feed = testkit::observe(&session);
+    let rx = feed.rx();
+    assert_eq!(session.run().failures, [] as [String; 0]);
+    let signals = rx.drain_pending();
     let (at, taken) = signals
         .iter()
         .enumerate()
@@ -201,8 +197,7 @@ fn a_lost_resources_probe_is_a_note_on_the_take_line() {
                 ral_core::fact::ConnectionClosed::TransportDropped,
             ),
         ));
-    let (emit, _rx) = crate::bus::dummy_emitter();
-    let (post, syncs, commits) = take(&mut session, Command::Read(Read::Resources), &emit);
+    let (post, syncs, commits) = take(&mut session, Command::Read(Read::Resources));
     assert_eq!(syncs, 0);
     let [commit] = commits.as_slice() else {
         panic!("one take line: {commits:?}");
@@ -220,6 +215,7 @@ fn with_minting(mut session: Agent, scripts: Vec<Script>) -> Agent {
     Arc::get_mut(&mut session.fleet)
         .expect("the unlaunched root alone owns its fleet")
         .launch
+        .policy
         .bureau = Arc::new(Bureau::scripted(scripts));
     session
 }
@@ -299,13 +295,12 @@ fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success()
             testkit::trunk(false),
             mint.then(Script::new).into_iter().collect(),
         );
-        let (tx, rx) = crate::bus::channel();
-        let emit = Emitter::new(tx, session.id());
-        session.couple(&emit);
+        let feed = testkit::observe(&session);
+        let rx = feed.rx();
         assert!(matches!(rx.try_recv().unwrap(), Signal::Synced { .. }));
         let pick = routed_pick();
         let old = session.body.client.selected().clone();
-        let (post, syncs, commits) = take(&mut session, Command::Model(pick.clone()), &emit);
+        let (post, syncs, commits) = take(&mut session, Command::Model(pick.clone()));
         let [commit] = commits.as_slice() else {
             panic!("one take line: {commits:?}");
         };
@@ -314,7 +309,7 @@ fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success()
             panic!("take and outcome: {records:?}");
         };
         assert!(posts.iter().copied().eq([post]));
-        let signals: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        let signals = rx.drain_pending();
         if mint {
             assert!(
                 matches!(outcome, Record::Control(Control::ModelChanged { selected }) if is_pick(selected, &pick))
@@ -583,7 +578,11 @@ fn switching_from_a_shared_plan_records_the_launch_cap_not_the_old_clients_cap()
         testkit::trunk(false),
         vec![Script::new().then(Reply::text("metered answer"))],
     );
-    Arc::get_mut(&mut session.fleet).unwrap().launch.max_tokens = Some(731);
+    Arc::get_mut(&mut session.fleet)
+        .unwrap()
+        .launch
+        .policy
+        .max_tokens = Some(731);
     let old = Bureau::scripted([Script::new()])
         .build(
             Choice {

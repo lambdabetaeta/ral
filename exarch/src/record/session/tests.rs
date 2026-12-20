@@ -89,7 +89,7 @@ fn records(log: &AgentLog) -> Vec<Record> {
 #[test]
 fn turn_partition_joins_steering_and_opens_one_turn_per_id() {
     let mut s = fresh_root();
-    s.record_emitter().emit_or_end(Forensic::Error {
+    s.seam().emit_or_end(Forensic::Error {
         text: "before the first prompt".into(),
     });
     s.import_note(ChatMessage::user("inherited")).unwrap();
@@ -275,7 +275,7 @@ fn a_transcript_read_answers_one_element_per_turn() {
     let mut s = fresh_root();
     s.append_user("first prompt".into(), None, Voice::Human, None)
         .unwrap();
-    s.record_emitter().emit_or_end(Forensic::TurnStarted {
+    s.seam().emit_or_end(Forensic::TurnStarted {
         turn: s.context().next_id(),
         tuning: Tuning::default(),
         via: None,
@@ -985,14 +985,14 @@ fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
             .unwrap();
         let before = serde_json::to_value(log.context().rendered()).unwrap();
         let prefix = records(&log);
-        log.record_emitter().fail_after(bytes);
+        log.seam().fail_after(bytes);
         let error = log.quiesce(QuiesceReason::Aborted).unwrap_err();
         assert!(
             error.to_string().contains("injected record write failure"),
             "{error}"
         );
         assert!(!log.context().is_ready());
-        assert!(log.record_emitter().check_available().is_err());
+        assert!(log.seam().check_available().is_err());
         assert_eq!(
             serde_json::to_value(log.context().rendered()).unwrap(),
             before
@@ -1017,7 +1017,7 @@ fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
         .unwrap()
         .0;
         assert!(resumed.context().is_ready());
-        assert!(resumed.record_emitter().check_available().is_ok());
+        assert!(resumed.seam().check_available().is_ok());
         let results: Vec<_> = records(&resumed)
             .into_iter()
             .filter_map(|record| match record {
@@ -1048,11 +1048,11 @@ fn a_failed_capstone_keeps_the_committed_result() {
     let before = serde_json::to_value(log.context().rendered()).unwrap();
     let committed = records(&log);
 
-    log.record_emitter().fail_after(11);
+    log.seam().fail_after(11);
     log.quiesce(QuiesceReason::Replied).unwrap_err();
     assert!(log.context().is_ready(), "the tool result committed");
     assert!(
-        log.record_emitter().check_available().is_err(),
+        log.seam().check_available().is_err(),
         "readiness is not availability"
     );
     assert_eq!(
@@ -1073,7 +1073,7 @@ fn a_failed_capstone_keeps_the_committed_result() {
     )
     .unwrap()
     .0;
-    assert!(resumed.record_emitter().check_available().is_ok());
+    assert!(resumed.seam().check_available().is_ok());
     assert_eq!(
         serde_json::to_value(&records(&resumed)[..committed.len()]).unwrap(),
         serde_json::to_value(committed).unwrap()
@@ -1652,7 +1652,7 @@ fn resume_matches_live_after_a_small_edit_sequence_family() {
                     .unwrap();
             }
             7 => {
-                let emit = live.record_emitter();
+                let emit = live.seam();
                 emit.emit_or_end(Forensic::Error {
                     text: "forensics".into(),
                 });
@@ -1938,7 +1938,7 @@ fn a_mnemon_child_reads_an_ancestors_evicted_turns_and_mints_ids_above_it() {
         .unwrap();
 
     let mut child = mnemon(&parent, AgentId::new(1));
-    let lines = commits(&child.record_emitter());
+    let lines = commits(child.seam());
     let [head] = lines.as_slice() else {
         panic!("an inherited opening is one line");
     };
@@ -2725,9 +2725,8 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
     );
     log.append_user("question".into(), None, Voice::Human, None)
         .unwrap();
-    let writer = log.record_emitter();
     let bytes = log.dir().read(RECORD).unwrap();
-    let syncs = writer.sync_count();
+    let syncs = log.seam().sync_count();
     assert!(matches!(
         log.append_assistant(ChatMessage::user("wrong role"), None),
         Err(Uncommitted::Refused(ContextFailure::AssistantRole(
@@ -2745,7 +2744,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
         );
     }
     assert_eq!(log.dir().read(RECORD).unwrap(), bytes);
-    assert_eq!(writer.sync_count(), syncs);
+    assert_eq!(log.seam().sync_count(), syncs);
     assert_eq!(log.context().pending_calls().count(), 0);
     log.append_assistant(reply(["a", "b"]), None).unwrap();
     let result = |id: &str| ToolResult {
@@ -2774,7 +2773,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
         );
     }
     assert_eq!(log.dir().read(RECORD).unwrap(), bytes);
-    assert_eq!(writer.sync_count(), syncs);
+    assert_eq!(log.seam().sync_count(), syncs);
     assert_eq!(
         log.context().pending_calls().collect::<Vec<_>>(),
         ["a", "b"]
@@ -2806,7 +2805,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
         matches!(log.complete_tool_call(result("b"), false), Err(Uncommitted::Refused(ContextFailure::NotNextCall { next, got })) if next == "a" && got == "b")
     );
     assert_eq!(log.dir().read(RECORD).unwrap(), bytes);
-    assert_eq!(writer.sync_count(), syncs + 1);
+    assert_eq!(log.seam().sync_count(), syncs + 1);
     assert_eq!(
         log.context().pending_calls().collect::<Vec<_>>(),
         ["a", "b"]
@@ -2873,7 +2872,7 @@ fn a_corrupt_inherited_ancestor_fails_opening_as_context_not_recording() {
 fn a_live_append_failure_remains_recording_unavailable_before_the_fold_moves() {
     let mut log = fresh_root();
     let before = log.context().log_len();
-    log.record_emitter().fail_after(0);
+    log.seam().fail_after(0);
     let Err(Uncommitted::Unavailable(unavailable)) =
         log.append_user("question".into(), None, Voice::Human, None)
     else {
@@ -2906,7 +2905,7 @@ fn recorded_grants_persist_across_create_and_reopen() {
         },
     )
     .unwrap();
-    let lines = commits(&log.record_emitter());
+    let lines = commits(log.seam());
     let [head] = lines.as_slice() else {
         panic!("a root opening is one line");
     };
@@ -2922,7 +2921,7 @@ fn recorded_grants_persist_across_create_and_reopen() {
     );
     assert_eq!(&**log.context().system(), "sys");
     drop(log);
-    let (resumed, _, _, _) =
+    let (resumed, _) =
         AgentLog::reopen(&sessions, AgentId::new(0), &selected, false, "sys", 1).unwrap();
     assert_eq!(&**resumed.context().system(), "sys");
     assert_eq!(resumed.grants(), &grants);

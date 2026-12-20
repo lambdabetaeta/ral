@@ -2,9 +2,7 @@
 
 use super::Context;
 use crate::record::log::Log;
-use crate::record::{
-    AgentId, Control, Fold as _, Mail, Model, RECORD, Record, Refusal, Replay, Schedules,
-};
+use crate::record::{AgentId, Control, ControlState, Fold as _, RECORD, Record, Refusal};
 use ral_core::own::OwnDir;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -59,7 +57,7 @@ fn quarantine_tail(session: &OwnDir) -> io::Result<()> {
 /// Returns an error if the file cannot be read, cannot be quarantined, is not
 /// headed by a root's `SessionStarted { parent: None, .. }`, or holds a
 /// protocol record the fold refuses.
-pub fn resume(sessions: &OwnDir, id: AgentId) -> io::Result<(Context, (Mail, Schedules, Model))> {
+pub(crate) fn resume(sessions: &OwnDir, id: AgentId) -> io::Result<(Context, ControlState)> {
     let session = sessions.dir(&id.to_string())?;
     let path: PathBuf = session.path().join(RECORD);
     let refused = |refusal: Refusal| io::Error::other(refusal.to_string());
@@ -70,7 +68,7 @@ pub fn resume(sessions: &OwnDir, id: AgentId) -> io::Result<(Context, (Mail, Sch
             ral_core::path::shown(&path)
         ))
     })?;
-    let mut replay = Replay::open(&head).map_err(|refusal| match refusal {
+    let mut control = ControlState::open(&head).map_err(|refusal| match refusal {
         Refusal::Foreign { record, .. } => io::Error::other(format!(
             "cannot resume {}: the first record is {record:?}; expected a root, SessionStarted {{ parent: None, .. }}; is this a copied child log?",
             ral_core::path::shown(&path)
@@ -91,9 +89,9 @@ pub fn resume(sessions: &OwnDir, id: AgentId) -> io::Result<(Context, (Mail, Sch
     Context::step(&mut context, head).map_err(refused)?;
     for record in records {
         let record = record?;
-        replay.step(&record).map_err(refused)?;
+        control.step(&record).map_err(refused)?;
         Context::step(&mut context, record).map_err(refused)?;
     }
     quarantine_tail(&session)?;
-    Ok((context, replay.finish()))
+    Ok((context, control))
 }

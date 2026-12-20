@@ -1,26 +1,25 @@
 //! Children remain owned until their threads have joined.
 
-use crate::agent::AgentHandle;
-use crate::bus::{WORKER_PANIC_PREFIX, panic_msg};
+use crate::bus::{AgentAddress, WORKER_PANIC_PREFIX, panic_msg};
 use crate::record::AgentId;
 use std::thread::JoinHandle;
 
 #[derive(Default)]
-pub(crate) struct Nursery(Vec<(AgentHandle, Option<Joined<Teardown>>)>);
+pub(crate) struct Nursery(Vec<(AgentAddress, Option<Joined<Teardown>>)>);
 impl Nursery {
-    pub(crate) fn children(&self) -> impl Iterator<Item = &AgentHandle> {
-        self.0.iter().map(|(handle, _)| handle)
+    pub(crate) fn children(&self) -> impl Iterator<Item = &AgentAddress> {
+        self.0.iter().map(|(address, _)| address)
     }
 
-    pub(crate) fn adopt(&mut self, handle: AgentHandle, thread: Joined<Teardown>) {
-        self.0.push((handle, Some(thread)));
+    pub(crate) fn adopt(&mut self, address: AgentAddress, thread: Joined<Teardown>) {
+        self.0.push((address, Some(thread)));
     }
 
-    pub(crate) fn named(&self, name: &str) -> Option<&AgentHandle> {
+    pub(crate) fn named(&self, name: &str) -> Option<&AgentAddress> {
         self.0
             .iter()
             .rev()
-            .find_map(|(handle, _)| (handle.0.name == name).then_some(handle))
+            .find_map(|(address, _)| (address.name() == name).then_some(address))
     }
 
     pub(crate) fn holds(&self, id: AgentId) -> bool {
@@ -43,24 +42,23 @@ impl Nursery {
 
     pub(super) fn unjoined_names(&self) -> Vec<String> {
         self.unjoined()
-            .map(|handle| handle.0.name.clone())
+            .map(|address| address.name().to_owned())
             .collect()
     }
 
-    fn unjoined(&self) -> impl Iterator<Item = &AgentHandle> {
+    fn unjoined(&self) -> impl Iterator<Item = &AgentAddress> {
         self.0
             .iter()
             .filter_map(|(handle, thread)| thread.is_some().then_some(handle))
     }
 
-    /// Some unjoined helper owes a report.
+    /// An unjoined helper owes a report or has unreadable debt.
     pub(crate) fn owing(&self) -> bool {
-        self.unjoined()
-            .any(|handle| handle.status().is_ok_and(|status| status.owes))
+        self.unjoined().any(AgentAddress::owes)
     }
 
     pub(crate) fn dismiss_all(&mut self) -> Vec<String> {
-        self.unjoined().for_each(AgentHandle::end);
+        self.unjoined().for_each(AgentAddress::end_life);
         self.0
             .iter_mut()
             .filter_map(|(_, thread)| thread.take())

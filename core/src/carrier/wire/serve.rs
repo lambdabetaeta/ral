@@ -364,15 +364,16 @@ fn engine_session(
                 let probing = matches!(item, WorkItem::Probe(_));
                 let event = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match item {
                     WorkItem::Run(run, scope) => {
+                        let enquiry = WireEnquiries {
+                            id,
+                            send_event: send_event.clone(),
+                            pending: pending.clone(),
+                        };
                         let request = RunRequest {
                             run: *run,
                             surface: Some(surface(id, send_event.clone())),
                             deferred: Some(deferred.clone()),
-                            enquiry: Some(Arc::new(WireEnquiries {
-                                id,
-                                send_event: send_event.clone(),
-                                pending: pending.clone(),
-                            })),
+                            enquiry: Some(&enquiry),
                         };
                         Event::Report(engine.run(request, &scope))
                     }
@@ -703,8 +704,8 @@ mod engine_session_tests {
         use crate::test_helper::reason_families;
         struct Refuser(Error);
         impl EnquiryHost for Refuser {
-            fn surface(&self, _: &FOValue) {}
-            fn enquire(&self, _: FOValue) -> Result<FOValue, Error> {
+            fn surface(&mut self, _: &FOValue) {}
+            fn enquire(&mut self, _: FOValue) -> Result<FOValue, Error> {
                 Err(self.0.clone())
             }
         }
@@ -731,7 +732,7 @@ mod engine_session_tests {
             let report = dispatch_to_report(
                 &transport,
                 Run::captured("ask-host", crate::source::SourceOrigin::named("engine.ral")),
-                Arc::new(Refuser(host_error(reason.clone()))),
+                &mut Refuser(host_error(reason.clone())),
                 None,
             )
             .unwrap();

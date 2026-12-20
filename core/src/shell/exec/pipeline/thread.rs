@@ -8,7 +8,9 @@ use crate::ir::Comp;
 use crate::process::{CancelCause, POLL_SLICE, ScopeId, ScopeNode};
 #[cfg(test)]
 use crate::process::{Scope, SessionScope};
-use crate::shell::runtime::{Mooring, Settled};
+#[cfg(test)]
+use crate::shell::runtime::Mooring;
+use crate::shell::runtime::Settled;
 use std::sync::Arc;
 
 /// The parent's handle onto a running stage thread.
@@ -92,11 +94,9 @@ pub(super) fn launch_thread_stage(
 ) -> Settled<(ThreadStage, Option<HeldEdge>)> {
     let node = pipeline.shell.scope.child();
     let stdin = super::launch::stage_stdin(stdin, pipeline.shell, &node, pipeline.input)?;
-    let mooring = Mooring::for_thread(
-        pipeline.mooring,
-        node.clone(),
-        pipeline.mooring.surface.clone(),
-    );
+    let mooring = pipeline
+        .mooring
+        .for_thread(node.clone(), pipeline.mooring.surface.clone());
 
     let (stdout, held) = match stdout {
         ByteOut::Parent => (pipeline.shell.io.stdout.clone(), None),

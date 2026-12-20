@@ -7,21 +7,17 @@ use crate::agent::EngineLost;
 use crate::agent::SPAWN_FUEL;
 use crate::agent::engine::Engine;
 use crate::agent::factory::{Dialled, Factory};
-#[cfg(test)]
-use crate::agent::fleet::HELPER_IDLE;
 use crate::agent::fleet::{Fleet, Launch, Name, Recipe};
-use crate::agent::handle::Shared;
 use crate::agent::index::BuiltinIndex;
-use crate::agent::loan::Loanable;
 use crate::agent::location::{self, Location, Unbooted};
 use crate::agent::nursery::Nursery;
-use crate::agent::{Admission, Agent, AgentHandle, Body, EngineState, Readings};
+use crate::agent::{Admission, Agent, Body, EngineState, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch, guest_scratch_env};
-use crate::bus::AgentMailbox;
+use crate::bus::{AgentAddress, AgentIdentity, AgentMailbox};
 use crate::failure::EngineStep;
 use crate::provider::{Provider, Toolset};
 use crate::record::Opening;
-use crate::record::{AgentId, AgentLog, Inherited, Mail, Model, Resumed, Schedules, Selected};
+use crate::record::{AgentId, AgentLog, ControlState, Inherited, Resumed, Selected};
 use crate::shell_eval::builtins;
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
@@ -78,37 +74,35 @@ const RESUME_NOTE: &str = "session resumed from disk; the shell is fresh: bindin
 /// Whom a new agent answers. Every other difference is in [`Parent::terms`].
 pub(crate) enum Parent<'a> {
     Human,
-    /// The parent and the home the child's is cut from.
-    Agent(&'a AgentHandle, ScopeNode),
+    Agent(&'a AgentAddress),
 }
 
 /// What a parent lends its child.
 pub(crate) struct Terms {
-    pub(crate) parent: Option<AgentHandle>,
+    pub(crate) parent: Option<AgentAddress>,
     home: ScopeNode,
     pub(crate) fuel: u32,
-    search: bool,
     admission: Admission,
     pub(crate) returns: bool,
 }
 impl Parent<'_> {
     fn terms(self, fleet: &Fleet) -> Terms {
-        let launch = &fleet.launch;
+        let policy = &fleet.launch.policy;
         match self {
             Self::Human => Terms {
                 parent: None,
                 home: fleet.registry.root.child(),
-                fuel: launch.fuel,
-                search: launch.search,
-                admission: launch.admission,
-                returns: launch.returns,
+                fuel: policy.fuel,
+                admission: policy.admission,
+                returns: policy.returns,
             },
-            Self::Agent(parent, home) => Terms {
+            Self::Agent(parent) => Terms {
                 parent: Some(parent.clone()),
-                home,
-                fuel: parent.0.fuel.saturating_sub(1),
-                search: parent.0.search,
-                admission: Admission::Parent { idle: launch.idle },
+                home: parent.home().child(),
+                fuel: parent.fuel().saturating_sub(1),
+                admission: Admission::Parent {
+                    idle: policy.helper_idle,
+                },
                 returns: true,
             },
         }
@@ -117,7 +111,6 @@ impl Parent<'_> {
 
 #[allow(clippy::struct_excessive_bools, reason = "independent launch policies")]
 pub struct LaunchConfig {
-    pub system: String,
     pub run_dir: OwnDir,
     pub returns: bool,
     pub admission: Admission,
@@ -139,7 +132,6 @@ impl LaunchConfig {
     #[must_use]
     pub fn for_test(run_dir: &OwnDir) -> Self {
         Self {
-            system: "system".into(),
             run_dir: OwnDir::clone(run_dir),
             returns: false,
             admission: Admission::Gated,
@@ -217,31 +209,17 @@ impl LaunchEngine {
 impl Fleet {
     pub(crate) fn start(
         cfg: LaunchConfig,
+        system: String,
         launch_engine: LaunchEngine,
         definitions: &'static [EngineDefinition],
         recorded: RecordedGrants,
     ) -> io::Result<(Arc<Self>, Engine)> {
-        let LaunchConfig {
-            system,
-            run_dir,
-            returns,
-            admission,
-            helper_idle,
-            tools,
-            max_tokens,
-            allow_schedule,
-            resume_on_reset,
-            disk_warn_bytes,
-            fuel,
-            search,
-            bureau,
-            roles,
-        } = cfg;
+        let run_dir = &cfg.run_dir;
         let sessions_root = run_dir.make_dir("sessions").and_then(|dir| {
             run_dir.sync()?;
             Ok(dir)
         })?;
-        let lost = |s: Disconnect| io::Error::other(EngineLost::starting(&s, &run_dir));
+        let lost = |s: Disconnect| io::Error::other(EngineLost::starting(&s, run_dir));
         let first_session = |session: &FreshSession| FreshSession {
             recorded,
             console: true,
@@ -255,7 +233,7 @@ impl Fleet {
                 terminal,
             } => {
                 let location = Location::identity(definitions, terminal, Arc::clone(&scratch))
-                    .map_err(|cause| unstarted(Unbooted::Unmade(cause), &run_dir))?;
+                    .map_err(|cause| unstarted(Unbooted::Unmade(cause), run_dir))?;
                 let session = FreshSession {
                     env: scratch.env().clone(),
                     ceiling: grants,
@@ -276,7 +254,7 @@ impl Fleet {
                 (Location::Wire { spec, factory }, session, booted)
             }
         };
-        let engine = booted.map_err(|unbooted| unstarted(unbooted, &run_dir))?;
+        let engine = booted.map_err(|unbooted| unstarted(unbooted, run_dir))?;
         let index = BuiltinIndex::resolve(engine.read(|t| t.builtin_names()).map_err(lost)?);
         let scratch: Arc<str> = engine
             .read(|t| t.env_var(SCRATCH_VAR))
@@ -288,26 +266,14 @@ impl Fleet {
             })?
             .into();
         let fleet = Self::new(Launch {
-            returns,
-            admission,
-            idle: helper_idle,
-            allow_schedule,
-            resume_on_reset,
-            tools,
-            max_tokens,
-            disk_warn_bytes,
+            policy: cfg,
             location,
-            bureau,
-            roles,
             scratch,
             recipe: Mutex::new(Recipe {
                 template: system.into(),
                 engine: session,
             }),
             index,
-            fuel,
-            search,
-            run_dir,
             sessions_root,
             #[cfg(test)]
             _scratch: None,
@@ -319,13 +285,13 @@ impl Fleet {
 impl Agent {
     #[allow(
         clippy::too_many_arguments,
-        reason = "construction takes the owner resources and reconciled folds separately"
+        reason = "construction takes the owner resources and control state separately"
     )]
     pub(crate) fn assemble(
         name: Name,
         engine: Engine,
         log: AgentLog,
-        folds: (Mail, Schedules, Model),
+        control: ControlState,
         terms: Terms,
         provider: Arc<Provider>,
         fleet: Arc<Fleet>,
@@ -334,38 +300,31 @@ impl Agent {
             parent,
             home,
             fuel,
-            search,
             admission,
             ..
         } = terms;
-        log.record_emitter().bind(home.clone());
+        let journal = log.seam().clone();
+        journal.bind(home.clone());
         let mailbox = AgentMailbox::new(
-            log.id(),
-            home,
-            log.record_emitter(),
-            Arc::clone(&fleet.barrier),
-            admission,
-            parent.as_ref().map(|parent| parent.0.address.clone()),
-            folds,
+            AgentIdentity {
+                id: log.id(),
+                name: Arc::clone(name.as_arc()),
+                log_dir: log.dir().clone(),
+                started: Instant::now(),
+                parent,
+                fuel,
+                home,
+                admission,
+                journal,
+                barrier: Arc::clone(&fleet.barrier),
+            },
+            control,
         );
-        engine.install(&mailbox.address(), 0);
-        let handle = AgentHandle(Arc::new(Shared {
-            id: log.id(),
-            name: name.name().to_string(),
-            log_dir: log.dir().clone(),
-            run_dir: fleet.launch.run_dir().clone(),
-            started: Instant::now(),
-            parent,
-            fuel,
-            search,
-            address: mailbox.address(),
-        }));
-        fleet.registry.bind(&name, &handle);
-        let readings = Readings::new(!fleet.launch.tools.is_empty());
+        engine.install(mailbox.address(), 0);
+        fleet.registry.bind(&name, mailbox.address());
         Self {
-            handle,
             mailbox,
-            body: Loanable::new(Body {
+            body: Body {
                 log,
                 client: provider,
                 nursery: Nursery::default(),
@@ -373,8 +332,9 @@ impl Agent {
                 failures: Vec::new(),
                 pins: BTreeMap::default(),
                 schedules: crate::schedule::ScheduleRegistry::new(),
-                readings,
-            }),
+                gauges: gauge::Gauges::default(),
+                nudges: nudge::Nudges::new(!fleet.launch.policy.tools.is_empty()),
+            },
             state: EngineState::Live { engine },
             losses: 0,
             fleet,
@@ -394,9 +354,9 @@ impl Agent {
     ) -> Result<Self, Error> {
         let id = fresh_id();
         let terms = parent.terms(fleet);
-        let parent = terms.parent.as_ref().map(AgentHandle::id);
+        let parent = terms.parent.as_ref().map(AgentAddress::id);
         let returns = terms.returns;
-        let log_name = name.name().to_string();
+        let log_name = Arc::clone(name.as_arc());
         let grants = engine
             .read(|t| t.recorded_grants())
             .map_err(|lost| crate::agent::engine::failure(EngineStep::Starting, &lost))?;
@@ -436,6 +396,7 @@ impl Agent {
     /// Refuses chat, wire engines, missing sessions, or failed construction.
     pub(crate) fn resume(
         cfg: LaunchConfig,
+        system: String,
         engine: LaunchEngine,
         provider: &Arc<Provider>,
     ) -> io::Result<Vec<(Self, Resumed)>> {
@@ -462,6 +423,7 @@ impl Agent {
         };
         let (fleet, first_engine) = Fleet::start(
             cfg,
+            system,
             engine,
             &crate::ENGINE_DEFINITIONS,
             first_grants.clone(),
@@ -525,7 +487,7 @@ impl Agent {
                 terms.fuel,
             )
             .map_err(|lost| io::Error::other(EngineLost::starting(&lost, launch.run_dir())))?;
-        let (log, mail, schedules, model) = AgentLog::reopen(
+        let (log, control) = AgentLog::reopen(
             &launch.sessions_root,
             id,
             provider.selected(),
@@ -534,15 +496,7 @@ impl Agent {
             crate::app::now_unix_ms(),
         )?;
         let resumed = log.resumed_summary();
-        let mut agent = Self::assemble(
-            name,
-            engine,
-            log,
-            (mail, schedules, model),
-            terms,
-            provider,
-            fleet.clone(),
-        );
+        let mut agent = Self::assemble(name, engine, log, control, terms, provider, fleet.clone());
         if let Err(error) = agent
             .body
             .log
@@ -563,7 +517,7 @@ impl Agent {
         engine: Engine,
         template: &str,
         provider: Arc<Provider>,
-        open: impl FnOnce(&OwnDir, &Selected, &str) -> Result<(AgentLog, Mail, Schedules, Model), Error>,
+        open: impl FnOnce(&OwnDir, &Selected, &str) -> Result<(AgentLog, ControlState), Error>,
     ) -> Result<Self, Error> {
         let launch = &fleet.launch;
         let system = launch
@@ -576,13 +530,12 @@ impl Agent {
                 terms.fuel,
             )
             .map_err(|lost| crate::agent::engine::failure(EngineStep::Starting, &lost))?;
-        let (log, mail, schedules, model) =
-            open(&launch.sessions_root, provider.selected(), &system)?;
+        let (log, control) = open(&launch.sessions_root, provider.selected(), &system)?;
         Ok(Self::assemble(
             name,
             engine,
             log,
-            (mail, schedules, model),
+            control,
             terms,
             provider,
             fleet.clone(),
@@ -591,7 +544,7 @@ impl Agent {
 
     #[cfg(test)]
     pub(crate) fn seed(&self, prompt: String) {
-        let _ = self.handle.steer(prompt, None);
+        let _ = self.address().steer(prompt, None);
     }
 
     #[cfg(test)]
@@ -619,7 +572,7 @@ impl Agent {
             .map_err(|unbooted| Error::from(unbooted).to_string())?;
         Self::born(
             &self.fleet,
-            Parent::Agent(&self.handle, self.mailbox.home().child()),
+            Parent::Agent(self.address()),
             name,
             engine,
             &recipe.template,
@@ -634,11 +587,13 @@ impl Agent {
     #[cfg(test)]
     pub fn born_for_test(
         cfg: LaunchConfig,
+        system: String,
         engine: LaunchEngine,
         provider: Arc<Provider>,
     ) -> io::Result<Self> {
         let (fleet, engine) = Fleet::start(
             cfg,
+            system,
             engine,
             &crate::ENGINE_DEFINITIONS,
             RecordedGrants::default(),
@@ -665,17 +620,18 @@ impl Agent {
     #[cfg(test)]
     pub fn resume_for_test(
         cfg: LaunchConfig,
+        system: String,
         engine: LaunchEngine,
         provider: &Arc<Provider>,
     ) -> io::Result<Vec<(Self, Resumed)>> {
-        Self::resume(cfg, engine, provider)
+        Self::resume(cfg, system, engine, provider)
     }
 
     /// # Errors
     /// Refuses a scratch directory or session log that cannot be created.
     #[cfg(test)]
     pub fn for_test(system: &str) -> io::Result<Self> {
-        Self::for_test_with(TestLaunch::new(system))
+        Self::for_test_with(TestLaunch::try_new(system)?)
     }
 
     /// # Errors
@@ -704,37 +660,12 @@ impl Agent {
         wire: Option<(Dialled, Arc<dyn Factory>)>,
     ) -> io::Result<(Self, Arc<Scratch>)> {
         let TestLaunch {
+            policy,
             system,
-            allow_schedule,
-            resume_on_reset,
-            search,
-            disk_warn_bytes,
-            helper_idle,
-            returns,
-            admission,
-            tools,
-            fuel,
             definitions,
             grants,
+            scratch,
         } = cfg;
-        let scratch = Arc::new(Scratch::for_test(crate::app::EXARCH, "agent")?);
-        let run_dir = scratch.test_sibling("run")?;
-        let config = LaunchConfig {
-            system,
-            run_dir,
-            returns,
-            admission,
-            helper_idle,
-            tools,
-            max_tokens: None,
-            allow_schedule,
-            resume_on_reset,
-            disk_warn_bytes,
-            fuel,
-            search,
-            bureau: Arc::new(crate::provider::Bureau::scripted([])),
-            roles: crate::provider::roles::Roles::default(),
-        };
         let cwd = ral_core::host::cwd().expect("test process has a cwd");
         let engine = match wire {
             None => LaunchEngine::Identity {
@@ -758,7 +689,13 @@ impl Agent {
             "test-model",
             crate::provider::scripted::Script::new(),
         ));
-        let (fleet, engine) = Fleet::start(config, engine, definitions, RecordedGrants::default())?;
+        let (fleet, engine) = Fleet::start(
+            policy,
+            system,
+            engine,
+            definitions,
+            RecordedGrants::default(),
+        )?;
         let name = fleet
             .registry
             .name(FIRST_NAME)
@@ -779,38 +716,36 @@ impl Agent {
 }
 
 #[cfg(test)]
-#[allow(clippy::struct_excessive_bools, reason = "independent launch policies")]
 pub(crate) struct TestLaunch {
+    pub(crate) policy: LaunchConfig,
     pub(crate) system: String,
     pub(crate) grants: GrantStack,
-    pub(crate) allow_schedule: bool,
-    pub(crate) resume_on_reset: bool,
-    pub(crate) search: bool,
-    pub(crate) disk_warn_bytes: Option<u64>,
-    pub(crate) helper_idle: Duration,
-    pub(crate) returns: bool,
-    pub(crate) admission: Admission,
-    pub(crate) tools: Toolset,
-    pub(crate) fuel: u32,
     pub(crate) definitions: &'static [EngineDefinition],
+    pub(crate) scratch: Arc<Scratch>,
 }
 #[cfg(test)]
 impl TestLaunch {
     pub(crate) fn new(system: &str) -> Self {
-        Self {
+        Self::try_new(system).expect("test launch directories")
+    }
+
+    fn try_new(system: &str) -> io::Result<Self> {
+        let scratch = Arc::new(Scratch::for_test(crate::app::EXARCH, "agent")?);
+        let run_dir = scratch.test_sibling("run")?;
+        Ok(Self {
+            policy: LaunchConfig {
+                search: true,
+                returns: true,
+                admission: Admission::Free,
+                tools: Toolset::offered(false),
+                fuel: SPAWN_FUEL,
+                ..LaunchConfig::for_test(&run_dir)
+            },
             system: system.to_string(),
             grants: GrantStack::default(),
-            allow_schedule: false,
-            resume_on_reset: false,
-            search: true,
-            disk_warn_bytes: None,
-            helper_idle: HELPER_IDLE,
-            returns: true,
-            admission: Admission::Free,
-            tools: Toolset::offered(false),
-            fuel: SPAWN_FUEL,
             definitions: &crate::ENGINE_DEFINITIONS,
-        }
+            scratch,
+        })
     }
 }
 impl Drop for Agent {
@@ -819,7 +754,7 @@ impl Drop for Agent {
         // An unwind leaves the fields to end the home and join helpers.
         if !std::thread::panicking() {
             let _unclaimed = self.teardown();
-            self.recorder()
+            self.seam()
                 .emit_or_end(crate::record::Forensic::SessionEnded);
         }
     }

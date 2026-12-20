@@ -2,17 +2,13 @@
 //! this log. This module alone knows the line format: `read` serves replay
 //! and resume, `since` a mirror, [`LocusReader`] the transcript reader.
 //!
-//! The fleet publisher lives inside the same mutex as the writer ([`Inner`]),
-//! so a record can only be published while its append is held: no code path
-//! reaches the sender without the writer, and channel order is log order by
-//! construction.  The publisher is *attachable* rather than fixed at
-//! construction because the log outlives any one bus — a session's log is
-//! built before the first frontend and survives every bus a
-//! headless run mints.
+//! A session opens before launch. Launch announces its birth, installs the
+//! fleet sink and publishes the current watermark under the append lock.
+//! Catch-up from birth therefore sees all pre-attachment commits; subsequent
+//! appends also publish on the feed in log order.
 //!
-//! The channel is a fast path, never the record: a record appended with no
-//! sink attached, or onto a dead channel, is published nowhere.  A consumer
-//! that mirrors the log catches up from the file instead ([`Log::since`]).
+//! The feed is a fast path, not the record. The sink does not keep it alive;
+//! a consumer catches up from the file ([`Log::since`]).
 
 use super::{Commit, Cursor, Locus, NonEmpty, Publish, RECORD, Record, Recorded, Sum, Transient};
 use crate::app::now_unix_ms;
@@ -376,21 +372,23 @@ impl Log {
         }
     }
 
-    /// Point this log's publisher at a fleet channel.  Called wherever a
-    /// session's seam meets a run's bus (attend, deliberate, a direct
-    /// `Agent::ral`); re-attaching over a dead channel is the
-    /// ordinary way a headless session's next exchange comes back on air.
-    pub(super) fn attach(&self, sink: Box<dyn Publish>) {
+    pub(super) fn attach_with(&self, birth: impl FnOnce() -> Box<dyn Publish>) {
         if let Ok(mut inner) = self.inner.lock_strict() {
+            assert!(inner.sink.is_none(), "a record log attaches only once");
             let through = inner.synced;
-            inner.sink.insert(sink).synced(through);
+            inner.sink.insert(birth()).synced(through);
+        } else {
+            drop(birth());
         }
     }
 
-    /// Where `after` stands, the synced commit watermark, and the commits past
-    /// it.  The lock fixes only the log's extent and a handle on its file:
-    /// whatever lands later reaches the channel, so a consumer that reads this
-    /// and then drains misses nothing.
+    #[cfg(test)]
+    pub(super) fn attach(&self, sink: Box<dyn Publish>) {
+        self.attach_with(|| sink);
+    }
+
+    /// The starting cursor, sync watermark, and commits after that cursor.
+    /// After birth, the reader's extent and later feed commits cover the log.
     ///
     /// # Errors
     /// The lock is poisoned or the file will not open; a missing, truncated
@@ -763,7 +761,7 @@ impl Snapshot {
     }
 
     fn validate(&self, id: Option<super::AgentId>) -> io::Result<()> {
-        use super::{Blocks, Control, Replay};
+        use super::{Blocks, Control, ControlState};
         let mut records = self.records()?;
         let head = records.next().transpose()?.ok_or_else(|| {
             io::Error::other(
@@ -780,12 +778,12 @@ impl Snapshot {
                 "the session head's session_id does not match its held sessions/<id> directory",
             ));
         }
-        let mut replay = Replay::open(&head).map_err(io::Error::other)?;
+        let mut control = ControlState::open(&head).map_err(io::Error::other)?;
         let mut blocks = Blocks::default();
         let _delta = blocks.try_step(&head).map_err(io::Error::other)?;
         for record in records {
             let record = record?;
-            replay.step(&record).map_err(io::Error::other)?;
+            control.step(&record).map_err(io::Error::other)?;
             let _delta = blocks.try_step(&record).map_err(io::Error::other)?;
         }
         Ok(())

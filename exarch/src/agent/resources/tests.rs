@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::Agent;
 use crate::agent::testkit::*;
-use crate::bus::{Command, Emitter, Input, Read, Rewrite};
+use crate::bus::{Command, Input, Read, Rewrite};
 use crate::record::Voice;
 use ral_core::process::SessionScope;
 use ral_core::test_access::cancel_worker_for_cleanup;
@@ -11,7 +11,7 @@ fn probe_rows(session: &Agent) -> Vec<ProbeRow> {
         &session.body,
         session.engine(),
         &session.fleet,
-        &session.mailbox.address(),
+        session.mailbox.address(),
     )
     .expect("an identity engine never disconnects")
 }
@@ -36,14 +36,16 @@ fn context_survey_records_a_display_commit() {
         log.append_assistant(genai::chat::ChatMessage::assistant("answer"), None)
             .unwrap();
     }
-    let handle = session.handle();
+    let handle = session.address();
     let post = handle.command(Command::Read(Read::Context)).unwrap();
     handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
-    let (tx, rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
-    assert_eq!(session.run(&emit).failures, [] as [String; 0]);
+    let feed = crate::agent::testkit::observe(&session);
+    let rx = feed.rx();
+    assert_eq!(session.run().failures, [] as [String; 0]);
 
-    let fact = std::iter::from_fn(|| rx.try_recv().ok())
+    let fact = rx
+        .drain_pending()
+        .into_iter()
         .find_map(|signal| {
             let crate::bus::Signal::Commit(_, commit) = signal else {
                 return None;
@@ -85,33 +87,23 @@ fn resource_rows_survey_the_agents_accumulators() {
         runtime.install_captured_builtins(&builtins);
     });
     let _release = held.release_on_drop();
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
 
     session.ral(
         &SessionScope::default().child(),
         "spawn \"blocker\" { test-clear-block-forever }",
         30,
-        &emit,
     );
     session.ral(
         &SessionScope::default().child(),
         "let h_stop = spawn \"stopping\" { test-resources-hold }",
         30,
-        &emit,
     );
     held.wait_entered();
-    session.ral(
-        &SessionScope::default().child(),
-        "cancel $h_stop",
-        30,
-        &emit,
-    );
+    session.ral(&SessionScope::default().child(), "cancel $h_stop", 30);
     session.ral(
         &SessionScope::default().child(),
         "spawn \"seven\" { return 7 }",
         30,
-        &emit,
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while !{
@@ -131,12 +123,7 @@ fn resource_rows_survey_the_agents_accumulators() {
     }
 
     let before = row(&probe_rows(&session), "bindings.count").current;
-    session.ral(
-        &SessionScope::default().child(),
-        "let probe_marker = 1",
-        30,
-        &emit,
-    );
+    session.ral(&SessionScope::default().child(), "let probe_marker = 1", 30);
     let rows = probe_rows(&session);
     assert_eq!(
         row(&rows, "bindings.count").current,
@@ -193,7 +180,7 @@ fn resource_rows_survey_the_agents_accumulators() {
     // The settled spawn's deferred `Surface` batch may also sit queued —
     // a legitimate arrival, not the probe's doing — so stability
     // compares snapshots rather than pinning the whole vector.
-    session.handle().steer("hold".into(), None).unwrap();
+    session.address().steer("hold".into(), None).unwrap();
     session
         .mailbox
         .address()

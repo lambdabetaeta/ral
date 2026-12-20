@@ -1,15 +1,14 @@
 ---
-verified_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
-verified_at_date: 2026-12-19
-anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, FirstFailure, Folds, Replay, Blocks::try_step, Delta, BLOCKS_WINDOW, Scrollback::commit, context::resume]
+verified_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+verified_at_date: 2026-12-20
+anchors: [AgentLog::seam, Emitter::commit_to, ControlState, Log::append, Log::sync, Log::attach_with, Publisher, WeakSender, Reader::since, Blocks::try_step, Scrollback::commit, context::resume]
 ---
 
 # Session record: one seam, one log
 
 **A session's one durable source is `sessions/<id>/record.jsonl`: one seam appends sealed commits, and every fold reads the same records in commit order.**
 
-- Workers author facts through one cloneable `record::Emitter`. The model's context, the agent's mail, schedules and model, each frontend's blocks and the exported transcript are folds or renderings of that file.
-- The bus is delivery, not a second authority: a consumer that misses a signal reads the file.
+- `AgentLog::seam` lends the `record::Emitter`; a producer that outlives the borrow may retain a clone of the same seam. The context, control state, scrollback and exported transcript are folds or renderings of the same log.
 - Posting and taking are distinct transitions. A take commits the consumed posts with their prompt or command records; lending the posts is not a transition of the log.
 - The decision is [[decisions/260814_one-seam-one-log|one-seam-one-log]]; the commit boundary is [[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]].
 
@@ -18,18 +17,24 @@ anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, FirstFail
 **One commit is one sealed line, and every append goes through `Log::append`.**
 
 - `Emitter::commit` takes non-control records and returns the `Commit`, each record located by a `Locus` of `(commit, index)`, the line's byte range and its sum; `emit` commits one record. It asserts that no record is `Control`: control lines go only through `begin` and `commit_to`.
-- `Emitter::begin` appends the head with its inheritance, if any, and system prompt, then seeds and steps the control folds as replay does. `Emitter::commit_to` appends a control line with its non-control tail and then steps the borrowed folds. A failed append steps nothing ([[invariants/control-commits-belong-to-record-and-bus|control-commits-belong-to-record-and-bus]]).
-- `Log::append` holds the writer's mutex across four steps: refuse if the latch stands; seal the records under one timestamp and sum; write the one line; advance the commit count and byte cursor and publish the whole commit as one `Signal::Commit`. Usage is metered at that publication, so a muted child still counts.
-- `Emitter::transient` takes the same mutex but writes no line and takes no commit number: a `Signal::Transient` is live-only and has no replay path. `Transient` is outside `Record`: token and thinking deltas, state changes, boundaries, deaths, live pins and resources, and recording faults.
+- `Emitter::begin` appends the head with its inheritance, if any, and system prompt, then opens and steps `ControlState`. `Emitter::commit_to` appends a control line with its non-control tail before stepping the cell's state. A failed append changes no fold; refusal of an authored line is an invariant failure, not a recoverable transition ([[invariants/control-commits-belong-to-record-and-bus|control-commits-belong-to-record-and-bus]]).
+- `Log::append` holds the writer's mutex across four steps: refuse if the latch stands; seal the records under one timestamp and sum; write the one line; advance the commit count and byte cursor and publish the whole commit as one `Signal::Commit` if a sink is attached ([[invariants/a-commit-is-published-under-its-append|a-commit-is-published-under-its-append]]).
+- `Emitter::transient` takes the same mutex but writes no line and takes no commit number: a `Signal::Transient` is live-only and has no replay path.
+
+## Publication
+
+**The fleet feed delivers observations; only the log supplies catch-up.** `Port` and `Signal` form a local interface, distinct from the engine protocol.
+
+- The fleet pairs one feed with one immutable `Publisher`. Each launched agent's log gets a sink for its id. The host owns the feed; the publisher has only a weak sender and acquires no sender lease, so an unread `Born.reader` cannot retain the queue through its log.
+- `Log::attach_with` enqueues `Born`, installs the one sink and publishes the current `Synced` watermark under the append lock. If that mutex is poisoned, `Born` is still announced, with no sink or watermark. For a healthy log, `Reader::since` covers the pre-attachment commits; later appends publish in log order. The reader's cursor and watermark distinguish catch-up from certification.
+- Publication does not wait for a consumer. Receiver drop closes the queue and releases its contents outside the queue lock. It neither ends agents nor stops the sink from metering usage at append. There is no publisher replacement: a consumer recovers missed commits from the log, not from the transients.
 
 ## Durability
 
 **Append publishes provisionally; a sync certifies a prefix; the first failure ends the life.**
 
-- **Append and publish are one critical section** ([[invariants/a-commit-is-published-under-its-append|a-commit-is-published-under-its-append]]). The publisher is attached, weak and replaceable, because the log outlives any one bus; with none attached a record is published nowhere and a mirror reads it with `Reader::since`.
-- **One latch holds the writer's first failure** ([[invariants/a-failed-append-ends-the-session|a-failed-append-ends-the-session]]). `FirstFailure<Unavailable>` is a leaf lock beside the append mutex; latching ends the home bound by `Emitter::bind`. Producers do not announce it. The owner's terminus syncs once more, which fails with the latched cause, announces it once as `Transient::Fault` on the independent fleet sink and returns it in `Died { failures }`.
-- **A sync certifies a prefix** ([[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]]). `Log::sync` notes the last commit under the append lock, releases it, and runs `sync_data` under a separate sync mutex. It rechecks the latch, then publishes `Signal::Synced` under the append lock. Adjacent syncs coalesce, and appends never wait for disk IO. The sync mutex stays held through latching and publication, so concurrent syncs cannot miss a one-shot write-back error.
-- A new writer's watermark starts at zero: surviving bytes prove no earlier sync. Attach publishes the current watermark before any later commit, and `Reader::since` returns it beside the cursor.
+- **One latch holds the writer's first failure** ([[invariants/a-failed-append-ends-the-session|a-failed-append-ends-the-session]]). `FirstFailure<Unavailable>` is a leaf lock beside the append mutex; latching ends the home bound by `Emitter::bind`. The terminal guard syncs once more, then publishes any recording failure as `Fault` and includes it in `Died` through the publisher independently of the log sink.
+- **A sync certifies a prefix** ([[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]]). The watermark starts at zero: surviving bytes prove no earlier sync. `Log::sync` notes the last commit under the append lock, releases it, and runs `sync_data` under a separate sync mutex. It rechecks the latch, then publishes `Signal::Synced` under the append lock. Adjacent syncs coalesce; appends do not acquire the sync mutex. The sync mutex stays held through latching and publication, so concurrent syncs cannot miss a one-shot write-back error.
 - `Log::create` syncs the session directory, and a quarantine syncs its sidecar and directory before it trims the live file. `App::own` opens the application's directories with `OwnDir::xdg_synced`, which syncs created entries and writable held ancestors.
 - A transcript mutation that cannot record is `Uncommitted::Unavailable`, which ends the session; `Uncommitted::Refused` leaves the session usable without recording.
 
@@ -48,7 +53,7 @@ anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, FirstFail
 
 - `record::replay` drives any `Fold` over `Log::read`, which yields one commit at a time and flattens it, so a resume holds the memo it builds, never the file. An unparseable or unrecognised record is a `Refusal`, never a silent skip.
 - The context fold steps only `Transcript` records, applied live by `AgentLog::advance` in line order after the seam returns and by `context::resume` from disk. Its structure (turns, evictions, the frontier, rendering) is [[internals/context-fold|context-fold]].
-- The control folds are `Mail`, `Schedules` and `Model`, driven by `Folds`; `Replay` rebuilds all three from the head, refusing a second head or a transition the live fold would refuse ([[invariants/replaying-the-log-rebuilds-the-live-state|replaying-the-log-rebuilds-the-live-state]]). The cell that holds them, jobs, posts, debt and reports are [[internals/agent-lifecycle|agent-lifecycle]].
+- `ControlState` seeds `Mail`, `Schedules` and `Model` from the head and steps them in order on each subsequent record. A second head is refused. Replay discards the whole state on refusal, since a component may have stepped before another refuses ([[invariants/replaying-the-log-rebuilds-the-live-state|replaying-the-log-rebuilds-the-live-state]]).
 - `Model` is the model in force. `ModelChanged` installs a choice and clears narrowing; `SessionResumed` installs the launch choice and keeps narrowing only for the same model name; `WindowNarrowed` must name the model in force and tighten its window (`Model::narrows`, used by the writer and the fold alike). The effective window is the smaller of catalog and narrowing.
 - The view fold is `Blocks`, below.
 
@@ -69,7 +74,7 @@ anchors: [Emitter::commit, Emitter::commit_to, Log::append, Log::sync, FirstFail
 
 **Resume and a live tab are one construction.**
 
-- `context::resume` checks the head, folds `Context` and `Replay` before quarantining a torn tail, so a refused resume leaves the file as found ([[invariants/a-damaged-line-ends-the-record|a-damaged-line-ends-the-record]], [[invariants/the-record-only-grows|the-record-only-grows]]). A missing `record.jsonl` is a named refusal, not an empty session.
+- `context::resume` checks the head and folds `Context` and `ControlState` before quarantining a torn tail, so a refused resume leaves the file as found ([[invariants/a-damaged-line-ends-the-record|a-damaged-line-ends-the-record]], [[invariants/the-record-only-grows|the-record-only-grows]]). A missing `record.jsonl` is a named refusal, not an empty session.
 - `AgentLog::human_children` names each root to reopen with the grants its head records, which its fresh engine boots under. `AgentLog::reopen` answers any interrupted batch before committing a separate line: `SessionResumed`, `Withdrawn` for every pending post, `JobSettled` for an open job and `Unscheduled` for every booking, with a forensic note naming the withdrawn inputs; `System` is recorded again only if the freshly built prompt differs. Debt for what was taken but not answered survives. No helper, shell worker or timer revives.
 - A tab's `Scrollback` is a cursor counted in commits: `Scrollback::commit` steps the next commit, ignores one heard twice and otherwise catches up from the file, so birth, a gap and a resumed session read history as if it had arrived live. A resumed root reads only the bytes that predate this run, draws the "resumed" note at that boundary, then catches up the new run.
 - `/clear` commits `Transcript::Cleared` on the engine fence line ([[internals/agent-lifecycle|agent-lifecycle]]); a failed commit ends life through the latch. The view fold drops every block and opens `BlockKind::Cleared`; the file keeps everything.

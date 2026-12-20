@@ -36,7 +36,7 @@ mod identity_cancel_tests {
                             format!("{SLEEP} 30"),
                             crate::source::SourceOrigin::named("<test>"),
                         ),
-                        &(Arc::new(()) as Arc<dyn Host>),
+                        &mut (),
                         None,
                     )
                     .expect("a fresh identity accepts the dispatch");
@@ -204,16 +204,17 @@ mod enquiry_tests {
         use crate::test_helper::reason_families;
         struct Refuser(Error);
         impl Host for Refuser {
-            fn surface(&self, _val: &FOValue) {}
-            fn enquire(&self, _req: FOValue) -> Result<FOValue, Error> {
+            fn surface(&mut self, _val: &FOValue) {}
+            fn enquire(&mut self, _req: FOValue) -> Result<FOValue, Error> {
                 Err(self.0.clone())
             }
         }
         for reason in reason_families() {
             let original = host_error(reason);
+            let mut host = Refuser(original.clone());
             let enquiries = IdentityEnquiries {
-                host: Arc::new(Refuser(original.clone())),
-                events: no_events(),
+                host: RefCell::new(&mut host),
+                events: &no_events(),
             };
             let Err(Break::Error(err)) = EnquiryHandler::enquire(
                 &enquiries,
@@ -226,16 +227,17 @@ mod enquiry_tests {
         }
     }
 
-    fn no_events() -> Arc<EventReceiver> {
+    fn no_events() -> EventReceiver {
         let (_tx, rx) = mpsc::channel();
-        Arc::new(EventReceiver::new(rx))
+        EventReceiver::new(rx)
     }
 
     /// A stub host that maps `Int{n}` to `Int{n+1}`, otherwise echoes.
-    struct IncrementHost;
-    impl Host for IncrementHost {
-        fn surface(&self, _val: &FOValue) {}
-        fn enquire(&self, req: FOValue) -> Result<FOValue, Error> {
+    struct IncrementHost<'a>(&'a std::cell::Cell<usize>);
+    impl Host for IncrementHost<'_> {
+        fn surface(&mut self, _val: &FOValue) {}
+        fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
+            self.0.set(self.0.get() + 1);
             match req {
                 FOValue::Int { value } => Ok(FOValue::Int { value: value + 1 }),
                 other => Ok(other),
@@ -253,13 +255,15 @@ mod enquiry_tests {
         });
         let mut shell =
             crate::Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
-        let enquiries: Arc<dyn EnquiryHandler> = Arc::new(IdentityEnquiries {
-            host: Arc::new(IncrementHost),
-            events: no_events(),
-        });
+        let calls = std::cell::Cell::new(0);
+        let mut host = IncrementHost(&calls);
+        let enquiries = IdentityEnquiries {
+            host: RefCell::new(&mut host),
+            events: &no_events(),
+        };
 
         match shell.run(RunRequest {
-            enquiry: Some(enquiries),
+            enquiry: Some(&enquiries),
             ..RunRequest::from(Run::captured("ask-host", SourceOrigin::named("<test>")))
         }) {
             RunReport::Ran { .. } => {}
@@ -267,6 +271,7 @@ mod enquiry_tests {
             RunReport::Checked { .. } => panic!("a source run must not report check-only success"),
         }
 
+        assert_eq!(calls.get(), 1);
         let answer = answer
             .lock()
             .unwrap()
@@ -284,8 +289,8 @@ mod enquiry_tests {
 
     struct ReentrantProbeHost(std::sync::Arc<IdentityTransport>);
     impl Host for ReentrantProbeHost {
-        fn surface(&self, _val: &FOValue) {}
-        fn enquire(&self, req: FOValue) -> Result<FOValue, Error> {
+        fn surface(&mut self, _val: &FOValue) {}
+        fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
             let _ = self.0.cwd();
             Ok(req)
         }
@@ -294,31 +299,35 @@ mod enquiry_tests {
     #[test]
     #[should_panic(expected = "reentrant session access")]
     fn enquiry_handler_cannot_reenter_probe() {
-        reenter(|transport| Arc::new(ReentrantProbeHost(transport)));
+        reenter(ReentrantProbeHost);
     }
 
-    fn reenter(host: impl FnOnce(Arc<IdentityTransport>) -> Arc<dyn Host>) {
+    fn reenter<H: Host>(host: impl FnOnce(Arc<IdentityTransport>) -> H) {
         let transport = Arc::new(crate::carrier::testkit::boot(
             &crate::carrier::testkit::BARE,
         ));
         let _dispatching = Dispatching::enter(&*transport);
         let shell = crate::test_helper::core_shell();
-        let mut mooring = Mooring::adrift();
-        mooring.enquiry = Some(Arc::new(IdentityEnquiries {
-            host: host(transport),
-            events: no_events(),
-        }));
+        let mut host = host(transport);
+        let enquiry = IdentityEnquiries {
+            host: RefCell::new(&mut host),
+            events: &no_events(),
+        };
+        let mooring = Mooring {
+            enquiry: Some(&enquiry),
+            ..Mooring::adrift()
+        };
         let _ = shell.enquire(&mooring, FOValue::Unit);
     }
 
     struct ReentrantDispatchHost(std::sync::Arc<IdentityTransport>);
     impl Host for ReentrantDispatchHost {
-        fn surface(&self, _val: &FOValue) {}
-        fn enquire(&self, req: FOValue) -> Result<FOValue, Error> {
+        fn surface(&mut self, _val: &FOValue) {}
+        fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
             let _ = dispatch_to_report(
                 &*self.0,
                 crate::protocol::Run::captured("", crate::source::SourceOrigin::named("<test>")),
-                Arc::new(()),
+                &mut (),
                 None,
             );
             Ok(req)
@@ -328,7 +337,7 @@ mod enquiry_tests {
     #[test]
     #[should_panic(expected = "reentrant session access")]
     fn enquiry_handler_cannot_reenter_dispatch() {
-        reenter(|transport| Arc::new(ReentrantDispatchHost(transport)));
+        reenter(ReentrantDispatchHost);
     }
 }
 
@@ -382,7 +391,7 @@ mod durability_tests {
                     crate::source::SourceOrigin::named("<test>"),
                 )
             },
-            Arc::new(()),
+            &mut (),
             None,
         )
         .expect("a panic still reports");
@@ -609,7 +618,7 @@ mod probe_tests {
         let refused = dispatch_to_report(
             &transport,
             Run::captured("$[1 + 1]", SourceOrigin::named("<test>")),
-            Arc::new(()),
+            &mut (),
             None,
         );
         assert_eq!(refused, Err(DispatchLoss::NotSent(first)));
@@ -627,7 +636,7 @@ mod probe_tests {
             transport.dispatch(
                 DispatchId(1),
                 Run::captured("$[1 + 1]", SourceOrigin::named("<test>")),
-                &(Arc::new(()) as Arc<dyn Host>),
+                &mut (),
                 Some(&within),
             ),
             Err(DispatchLoss::NotSent(cause))
@@ -774,8 +783,8 @@ mod typed_refusal_reports {
 
     struct Refuser(Error);
     impl Host for Refuser {
-        fn surface(&self, _: &FOValue) {}
-        fn enquire(&self, _: FOValue) -> Result<FOValue, Error> {
+        fn surface(&mut self, _: &FOValue) {}
+        fn enquire(&mut self, _: FOValue) -> Result<FOValue, Error> {
             Err(self.0.clone())
         }
     }
@@ -802,7 +811,7 @@ mod typed_refusal_reports {
             let report = dispatch_to_report(
                 &transport,
                 Run::captured("ask-host", crate::source::SourceOrigin::named("engine.ral")),
-                Arc::new(Refuser(host_error(reason.clone()))),
+                &mut Refuser(host_error(reason.clone())),
                 None,
             )
             .unwrap();

@@ -13,7 +13,7 @@
 
 - `exarch/src/provider/tools.rs`: `Toolset` offers `RAL`, and `THINKING` (a relay that acts on nothing) under `--thinking-tool`; `--chat` offers none.
 - `exarch/src/agent/tools.rs`: `dispatch` invokes `RAL` or `THINKING` only if offered, answering all other calls as unknown.
-- `exarch/src/shell_eval/builtins/harness.rs`: the families `exarch-agents`, `exarch-schedules`, `exarch-pins`, `exarch-context`, `exarch-transcript`, each answered by `AgentEnquiries` (`exarch/src/agent/enquiry.rs`).
+- `exarch/src/shell_eval/builtins/harness.rs`: the families `exarch-agents`, `exarch-schedules`, `exarch-pins`, `exarch-context`, `exarch-transcript`, each answered by `Dispatch::enquire` (`exarch/src/agent/enquiry.rs`).
 - Test: `an_unoffered_tool_is_answered_as_unknown_and_noted` (`exarch/src/agent/deliberate/tests/unoffered.rs`).
 
 ## See also

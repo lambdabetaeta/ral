@@ -4,7 +4,7 @@ use super::*;
 fn resumed_agent_adds_only_the_fresh_shell_note() {
     let dir = tmp("resume-agent");
     let sessions = dir.make_dir("sessions").unwrap();
-    let (mut log, _, _, _) = AgentLog::create(
+    let (mut log, _) = AgentLog::create(
         &sessions,
         AgentId::new(0),
         crate::record::Opening {
@@ -27,6 +27,7 @@ fn resumed_agent_adds_only_the_fresh_shell_note() {
     let [(agent, resumed)] = <[_; 1]>::try_from(
         Agent::resume(
             launch_config(&dir, 0),
+            "system".into(),
             identity_engine("resume-agent"),
             &scripted("new-model", Script::new()),
         )
@@ -67,7 +68,7 @@ fn resumed_agent_adds_only_the_fresh_shell_note() {
 fn resume_seeds_child_ids_past_existing_session_directories() {
     let dir = tmp("resume-id-seed");
     let sessions = dir.make_dir("sessions").unwrap();
-    let (log, _, _, _) = AgentLog::create(
+    let (log, _) = AgentLog::create(
         &sessions,
         AgentId::new(0),
         crate::record::Opening {
@@ -87,6 +88,7 @@ fn resume_seeds_child_ids_past_existing_session_directories() {
     drop(log);
     let (root, _) = Agent::resume(
         launch_config(&dir, 1),
+        "system".into(),
         identity_engine("resume-id-seed"),
         &scripted("new-model", Script::new()),
     )
@@ -104,7 +106,7 @@ fn resumed_roots_keep_their_recorded_report_without_reporting_again() {
     for returns in [true, false] {
         let dir = tmp("resume-published-status");
         let sessions = dir.make_dir("sessions").unwrap();
-        let (log, mail, schedules, model) = AgentLog::create(
+        let (log, control) = AgentLog::create(
             &sessions,
             AgentId::new(0),
             crate::record::Opening {
@@ -119,24 +121,22 @@ fn resumed_roots_keep_their_recorded_report_without_reporting_again() {
         )
         .unwrap();
         let status = ChildStatus::Replied(FOValue::Int { value: 1 });
-        let home = ral_core::process::SessionScope::default().child();
-        let mailbox = crate::bus::AgentMailbox::new(
-            log.id(),
-            home,
-            log.record_emitter(),
-            std::sync::Arc::default(),
-            Admission::Free,
-            None,
-            (mail, schedules, model),
+        let mailbox = AgentMailbox::new(
+            AgentIdentity {
+                id: log.id(),
+                name: "main".into(),
+                log_dir: log.dir().clone(),
+                started: Instant::now(),
+                parent: None,
+                fuel: 0,
+                home: ral_core::process::SessionScope::default().child(),
+                admission: Admission::Free,
+                journal: log.seam().clone(),
+                barrier: Arc::default(),
+            },
+            control,
         );
-        mailbox
-            .try_transact(|txn| {
-                txn.report(status.clone(), |_| crate::bus::Input::Human {
-                    text: "unused".into(),
-                    preface: None,
-                })
-            })
-            .unwrap();
+        mailbox.address().deliver_report(status.clone()).unwrap();
         drop(mailbox);
         let record = log.dir().path().join(RECORD);
         drop(log);
@@ -145,13 +145,18 @@ fn resumed_roots_keep_their_recorded_report_without_reporting_again() {
                 returns,
                 ..launch_config(&dir, 0)
             },
+            "system".into(),
             identity_engine("resume-published-status"),
             &scripted("new-model", Script::new()),
         )
         .unwrap()
         .remove(0);
-        assert_eq!(root.handle().status().unwrap().report, Some(status.clone()));
-        assert!(!root.handle().status().unwrap().owes);
+        root.address()
+            .inspect(|view| {
+                assert_eq!(view.report(), Some(&status));
+                assert!(!view.owes());
+            })
+            .unwrap();
         drop(root);
         let statuses = read_records(&record)
             .unwrap()
@@ -198,6 +203,7 @@ fn resume_reapplies_recorded_sealed_grants_on_every_reopened_root() {
 
     let mut reopened = Agent::resume(
         launch_config(&dir, 0),
+        "system".into(),
         identity_engine("resume-sealed-grants"),
         &scripted("new-model", Script::new()),
     )

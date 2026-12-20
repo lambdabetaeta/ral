@@ -21,7 +21,7 @@ mod rest;
 mod sync;
 mod wakeups;
 
-const QUIET: Rest = Rest { pending: false };
+const QUIET: bool = false;
 const WAIT: Duration = Duration::from_secs(5);
 
 fn mailbox(admission: Admission) -> AgentMailbox {
@@ -55,11 +55,13 @@ fn configured_mailbox(
     record.bind(home.clone());
     let helper = matches!(admission, Admission::Parent { .. });
     let id = AgentId::new(if helper { 8 } else { 7 });
-    let (folds, _) = record
+    let name = if helper { "helper" } else { "parent" };
+    let log_dir = OwnDir::temp_for_test().unwrap();
+    let (control, _) = record
         .begin(
             Started {
                 session_id: id,
-                name: if helper { "helper" } else { "parent" }.into(),
+                name: name.into(),
                 parent: helper.then_some(AgentId::new(7)),
                 returns,
                 selected: Selected::for_test("test-model"),
@@ -72,13 +74,19 @@ fn configured_mailbox(
         )
         .unwrap();
     AgentMailbox::new(
-        id,
-        home,
-        record,
-        std::sync::Arc::default(),
-        admission,
-        parent,
-        folds,
+        AgentIdentity {
+            id,
+            name: name.into(),
+            log_dir,
+            started: Instant::now(),
+            parent,
+            fuel: 0,
+            home,
+            admission,
+            journal: record,
+            barrier: Arc::default(),
+        },
+        control,
     )
 }
 
@@ -94,17 +102,14 @@ fn helper_of(parent: &AgentMailbox) -> AgentMailbox {
             idle: Duration::from_secs(60),
         },
         Recorder::none(),
-        parent.home().child(),
-        Some(parent.address()),
+        parent.address().home().child(),
+        Some(parent.address().clone()),
         true,
     )
 }
 
 fn publish(address: &AgentAddress, status: ChildStatus) {
-    address
-        .transact(|txn| txn.report(status, child))
-        .unwrap()
-        .unwrap();
+    address.deliver_report(status).unwrap();
 }
 
 fn combined(inputs: NonEmpty<(PostId, Input)>) -> Input {
@@ -255,9 +260,13 @@ fn depth(mailbox: &AgentMailbox, source: Source) -> u64 {
 
 fn settled(mailbox: &mut AgentMailbox, stopped: bool) {
     assert!(matches!(mailbox.next(QUIET), Next::Settled { stopped: mark, .. } if mark == stopped));
-    let status = mailbox.address().status().unwrap();
-    assert!(status.job.is_none());
-    assert!(status.rest.is_some());
+    mailbox
+        .address()
+        .inspect(|view| {
+            assert!(view.mail().job().is_none());
+            assert!(view.rest_since().is_some());
+        })
+        .unwrap();
 }
 
 fn wait_until(mut probe: impl FnMut() -> bool) -> bool {

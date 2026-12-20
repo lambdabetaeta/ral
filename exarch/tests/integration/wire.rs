@@ -18,12 +18,11 @@
 //! ([`exarch::pre_main_ctor!`]), so `std::env::current_exe()` is a genuine
 //! engine.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use exarch::test_helper;
 
-use ral_core::carrier::{Host, Transport, WireTransport, dispatch_to_report};
+use ral_core::carrier::{Transport, WireTransport, dispatch_to_report};
 use ral_core::environ::EnvVars;
 use ral_core::fact::ExitCode as _;
 use ral_core::path::EnginePath;
@@ -88,7 +87,7 @@ fn an_idle_session_stays_alive_on_the_heartbeat_alone() {
     let report = dispatch_to_report(
         &transport,
         Run::captured("$[1 + 1]", SourceOrigin::named("<test>")),
-        Arc::new(()),
+        &mut (),
         None,
     )
     .expect("the engine must answer the dispatch with a Report");
@@ -131,7 +130,7 @@ fn a_cancel_that_overtakes_its_dispatch_still_stops_the_run() {
         .dispatch(
             id,
             Run::captured("/bin/sleep 30", SourceOrigin::named("<test>")),
-            &(Arc::new(()) as Arc<dyn Host>),
+            &mut (),
             None,
         )
         .expect("an attached transport accepts the dispatch");
@@ -179,7 +178,7 @@ fn a_dead_peer_fails_the_in_flight_run_as_cancelled() {
         .dispatch(
             DispatchId(1),
             Run::captured("/bin/sleep 30", SourceOrigin::named("<test>")),
-            &(Arc::new(()) as Arc<dyn Host>),
+            &mut (),
             None,
         )
         .expect("an attached transport accepts the dispatch");

@@ -1,9 +1,9 @@
 use super::*;
-use crate::bus::{BusReceiver, BusSender, FleetSink, Signal, UsageMeter, channel};
+use crate::bus::{FleetBus, Signal};
 use crate::failure::RecordingFailure;
 use crate::record::{
-    AgentId, Display, Forensic, Locus, Post, PostId, RECORD, Refusal, Schedule, ScheduleOrigin,
-    Selected, Voice, commits, commits_after, context, log::Log,
+    AgentId, Born, Display, Forensic, Locus, Post, PostId, RECORD, Refusal, Schedule,
+    ScheduleOrigin, Selected, Voice, commits, commits_after, context, log::Log,
 };
 use ral_core::fact::IoLeaf;
 use ral_core::process::SessionScope;
@@ -28,16 +28,14 @@ fn head(emit: &Emitter, dir: &OwnDir, id: AgentId) -> Commit {
         .1
 }
 
-/// Attaches a fleet sink and consumes its initial watermark; `tx` must outlive `rx`'s use.
-fn watched(emit: &Emitter, id: AgentId) -> (BusSender, BusReceiver) {
-    let (tx, rx) = channel();
-    emit.attach(Box::new(FleetSink {
-        id,
-        tx: tx.downgrade(),
-        meter: UsageMeter::default(),
-    }));
-    assert!(matches!(rx.try_recv().unwrap(), Signal::Synced { agent, through: 0 } if agent == id));
-    (tx, rx)
+/// Attaches a fleet sink and consumes its initial watermark.
+fn watched(emit: &Emitter, id: AgentId) -> FleetBus {
+    let (publisher, feed) = FleetBus::session();
+    emit.attach(publisher.sink(id));
+    assert!(
+        matches!(feed.rx().try_recv().unwrap(), Signal::Synced { agent, through: 0 } if agent == id)
+    );
+    feed
 }
 
 fn assert_locus(bytes: &[u8], locus: &Locus) {
@@ -50,26 +48,8 @@ fn assert_locus(bytes: &[u8], locus: &Locus) {
     assert_eq!(sum, locus.sum());
 }
 
-fn borrowed((mail, schedules, model): &mut (Mail, Schedules, Model)) -> Folds<'_> {
-    Folds {
-        mail,
-        schedules,
-        model,
-    }
-}
-
-fn replay(commits: &[Commit]) -> (Mail, Schedules, Model) {
-    let (head, rest) = commits.split_first().unwrap();
-    let mut replay = Replay::open(&head.records().first).unwrap();
-    for record in head
-        .records()
-        .rest
-        .iter()
-        .chain(rest.iter().flat_map(Commit::records))
-    {
-        replay.step(record).unwrap();
-    }
-    replay.finish()
+fn replay(commits: &[Commit]) -> ControlState {
+    ControlState::replay_for_test(commits.iter().flat_map(Commit::records))
 }
 
 fn scheduled() -> Control {
@@ -91,7 +71,8 @@ fn a_mixed_commit_is_published_and_replayed_as_one_line() {
     let dir = OwnDir::for_test("commit-one-signal").unwrap();
     let emit = Emitter::create(&dir).unwrap();
     let id = AgentId::new(7);
-    let (_tx, rx) = watched(&emit, id);
+    let feed = watched(&emit, id);
+    let rx = feed.rx();
 
     let started = opening(&dir, id);
     let post = Post {
@@ -114,14 +95,14 @@ fn a_mixed_commit_is_published_and_replayed_as_one_line() {
             Vec::new(),
         )
         .unwrap();
-    assert_eq!(live.0.post(PostId::of(&head)), Some(&post));
+    assert_eq!(live.mail().post(PostId::of(&head)), Some(&post));
     let opening = commits(&emit);
     assert_eq!(opening.len(), 1);
     assert_eq!(replay(&opening), live);
 
     let next = emit
         .commit_to(
-            borrowed(&mut live),
+            &mut live,
             NonEmpty {
                 first: scheduled(),
                 rest: vec![changed.clone()],
@@ -129,8 +110,8 @@ fn a_mixed_commit_is_published_and_replayed_as_one_line() {
             vec![answer.clone().into()],
         )
         .unwrap();
-    assert_eq!(live.1.booked("check"), Some(next.number()));
-    assert_eq!(live.2.selected(), &selected);
+    assert_eq!(live.schedules().booked("check"), Some(next.number()));
+    assert_eq!(live.model().selected(), &selected);
     let recorded = commits(&emit);
     assert_eq!(recorded.len(), 2);
     assert_eq!(replay(&recorded), live);
@@ -196,7 +177,7 @@ fn a_control_in_either_tail_panics_before_appending() {
     let before = dir.read(RECORD).unwrap();
     assert!(
         catch_unwind(AssertUnwindSafe(|| emit.commit_to(
-            borrowed(&mut live),
+            &mut live,
             NonEmpty::one(scheduled()),
             tail()
         )))
@@ -256,13 +237,13 @@ fn booking_identity_survives_rearms_and_replacements_but_not_removal() {
             },
         };
         let commit = emit
-            .commit_to(borrowed(&mut live), NonEmpty::one(line), Vec::new())
+            .commit_to(&mut live, NonEmpty::one(line), Vec::new())
             .unwrap();
         let prefix = commits(&emit);
         assert_eq!(prefix.len() as u64, commit.number());
         assert!(prefix.last().unwrap().records().rest.is_empty());
-        assert_eq!(live.1.booked("check"), booked);
-        assert_eq!(live.1.get("check"), schedule);
+        assert_eq!(live.schedules().booked("check"), booked);
+        assert_eq!(live.schedules().get("check"), schedule);
         assert_eq!(replay(&prefix), live);
     }
 
@@ -278,11 +259,8 @@ fn booking_identity_survives_rearms_and_replacements_but_not_removal() {
                 schedule,
             })),
         );
-        let refusal = borrowed(&mut live)
-            .step(&invalid.records().first)
-            .unwrap_err();
+        let refusal = replay(&prefix).step(&invalid.records().first).unwrap_err();
         assert!(matches!(refusal, Refusal::Foreign { reason, .. } if reason.contains(diagnosis)));
-        assert_eq!(replay(&prefix), live);
     }
 }
 
@@ -329,7 +307,8 @@ fn a_failed_writer_preserves_its_commits_until_explicit_resume() {
         let emit = Emitter::create(&dir).unwrap();
         let first = emit.clone();
         let second = emit.clone();
-        let (_tx, rx) = watched(&emit, id);
+        let feed = watched(&emit, id);
+        let rx = feed.rx();
         emit.check_available().unwrap();
         let (mut live, head) = emit
             .begin(opening(&dir, id), Vec::new(), Vec::new())
@@ -352,7 +331,7 @@ fn a_failed_writer_preserves_its_commits_until_explicit_resume() {
         second.fail_after(allowed);
         let error = second
             .commit_to(
-                borrowed(&mut live),
+                &mut live,
                 NonEmpty {
                     first: Control::JobOpened,
                     rest: vec![
@@ -501,7 +480,7 @@ fn a_torn_last_commit_is_quarantined_whole() {
             bytes[at] = b'S';
         }
         fs::write(&path, &bytes).unwrap();
-        let (_context, _selection) = context::resume(&sessions, id).unwrap();
+        let _ = context::resume(&sessions, id).unwrap();
         assert_eq!(fs::read(&path).unwrap(), bytes[..start]);
         assert_eq!(
             fs::read(dir.path().join("record.jsonl.crash")).unwrap(),
@@ -638,34 +617,36 @@ fn sync_publishes_a_watermark_on_success_attach_and_catch_up_but_not_on_append()
     let dir = OwnDir::for_test("sync-watermark").unwrap();
     let emit = Emitter::create(&dir).unwrap();
     let id = AgentId::new(7);
-    let (_tx, rx) = watched(&emit, id);
-    let commit = emit
+    let first = emit
         .commit(NonEmpty::one(Forensic::Cancelled.into()))
         .unwrap();
-    assert!(matches!(rx.try_recv().unwrap(), Signal::Commit(agent, _) if agent == id));
-    assert!(rx.try_recv().is_err());
-    assert_eq!(emit.reader().since(None).unwrap().1, 0);
     emit.sync().unwrap();
-    emit.assert_synced_through(commit.number());
+
+    let (publisher, feed) = FleetBus::session();
+    emit.attach(publisher.sink(id));
+    let rx = feed.rx();
     assert!(
-        matches!(rx.try_recv().unwrap(), Signal::Synced { agent, through } if agent == id && through == commit.number())
+        matches!(rx.try_recv().unwrap(), Signal::Synced { agent, through } if agent == id && through == first.number())
+    );
+    let later = emit
+        .commit(NonEmpty::one(Forensic::SessionEnded.into()))
+        .unwrap();
+    assert!(
+        matches!(rx.try_recv().unwrap(), Signal::Commit(agent, commit) if agent == id && commit.number() == later.number())
+    );
+    assert!(rx.try_recv().is_err());
+    assert_eq!(emit.reader().since(None).unwrap().1, first.number());
+
+    emit.sync().unwrap();
+    emit.assert_synced_through(later.number());
+    assert!(
+        matches!(rx.try_recv().unwrap(), Signal::Synced { agent, through } if agent == id && through == later.number())
     );
     emit.sync().unwrap();
-    assert_eq!(emit.sync_count(), 2);
+    assert_eq!(emit.sync_count(), 3);
     assert!(rx.try_recv().is_err());
-    let (late_tx, late_rx) = channel();
-    emit.attach(Box::new(FleetSink {
-        id,
-        tx: late_tx.downgrade(),
-        meter: UsageMeter::default(),
-    }));
-    let _later = emit.emit(Forensic::SessionEnded).unwrap();
-    assert!(
-        matches!(late_rx.try_recv().unwrap(), Signal::Synced { agent, through } if agent == id && through == commit.number())
-    );
-    assert!(matches!(late_rx.try_recv().unwrap(), Signal::Commit(agent, _) if agent == id));
     let (_, synced, commits) = emit.reader().since(None).unwrap();
-    assert_eq!(synced, commit.number());
+    assert_eq!(synced, later.number());
     assert_eq!(commits.count(), 2);
     drop(emit);
     let reopened = Emitter::append_to(&dir).unwrap();
@@ -679,18 +660,138 @@ fn sync_publishes_a_watermark_on_success_attach_and_catch_up_but_not_on_append()
 }
 
 #[test]
+fn birth_orders_the_initial_watermark_and_a_racing_append_without_a_catch_up_gap() {
+    use std::sync::{Barrier, mpsc};
+    use std::time::Duration;
+
+    let dir = OwnDir::for_test("birth-catch-up").unwrap();
+    let emit = Emitter::create(&dir).unwrap();
+    let id = AgentId::new(7);
+    let first = head(&emit, &dir, id);
+    emit.sync().unwrap();
+    let (publisher, feed) = FleetBus::session();
+    let ready = Barrier::new(3);
+    let (racing, synced, snapshot) = std::thread::scope(|scope| {
+        let (release, paused) = mpsc::channel();
+        let seam = &emit;
+        let dir = &*dir;
+        let attach = scope.spawn(move || {
+            seam.attach_with(|| {
+                publisher.born(
+                    id,
+                    Born {
+                        log_dir: dir.clone(),
+                        name: "main".into(),
+                        parent: None,
+                        resumed: None,
+                        reader: seam.reader(),
+                    },
+                );
+                paused.recv_timeout(Duration::from_secs(5)).unwrap();
+                publisher.sink(id)
+            });
+        });
+        let Signal::Born(agent, born) = feed.rx().recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("birth is the first signal");
+        };
+        assert_eq!(agent, id);
+        let start = &ready;
+        let append = scope.spawn(move || {
+            let _ready = start.wait();
+            seam.emit(Forensic::Cancelled).unwrap()
+        });
+        let catch_up = scope.spawn(move || {
+            let _ready = start.wait();
+            let (_, synced, commits) = born.reader.since(None).unwrap();
+            (synced, commits.collect::<io::Result<Vec<_>>>().unwrap())
+        });
+        let _ready = ready.wait();
+        release.send(()).unwrap();
+        attach.join().unwrap();
+        let (synced, snapshot) = catch_up.join().unwrap();
+        (append.join().unwrap(), synced, snapshot)
+    });
+    let signals = feed.rx().drain_pending();
+    let [
+        Signal::Synced { agent, through },
+        Signal::Commit(source, live),
+    ] = signals.as_slice()
+    else {
+        panic!("one initial watermark precedes the racing append's commit");
+    };
+    assert_eq!((*agent, *source), (id, id));
+    assert_eq!((*through, synced), (first.number(), first.number()));
+    assert_eq!(live.records().first.locus(), racing.locus());
+    let mut seen: Vec<_> = snapshot.iter().map(Commit::number).collect();
+    if seen.last().is_some_and(|&n| n < live.number()) {
+        seen.push(live.number());
+    }
+    assert_eq!(seen, [first.number(), live.number()]);
+}
+
+#[test]
+fn poisoned_attachment_announces_birth_without_a_watermark() {
+    let emit = Emitter::none();
+    let id = AgentId::new(7);
+    let (publisher, feed) = FleetBus::session();
+    emit.poison_append();
+    emit.attach_with(|| {
+        publisher.born(
+            id,
+            Born {
+                reader: emit.reader(),
+                ..Born::for_test("main", None)
+            },
+        );
+        publisher.sink(id)
+    });
+    let failure = emit.check_available().unwrap_err();
+    publisher.transient(
+        id,
+        Transient::Fault {
+            text: failure.to_string(),
+        },
+    );
+    assert!(matches!(feed.rx().drain_pending().as_slice(), [
+        Signal::Born(born_id, _), Signal::Transient(fault_id, Transient::Fault { .. })
+    ] if *born_id == id && *fault_id == id));
+}
+
+#[test]
+fn dropping_the_feed_releases_its_unread_birth_with_the_seam_still_alive() {
+    let emit = Emitter::none();
+    let home = SessionScope::default().child();
+    emit.bind(home.clone());
+    let id = AgentId::new(7);
+    let (publisher, feed) = FleetBus::session();
+    emit.attach_with(|| {
+        publisher.born(
+            id,
+            Born {
+                reader: emit.reader(),
+                ..Born::for_test("main", None)
+            },
+        );
+        publisher.sink(id)
+    });
+    assert_eq!(Arc::strong_count(&emit.log), 2);
+    drop(feed);
+    assert_eq!(Arc::strong_count(&emit.log), 1);
+    assert!(!home.is_cancelled());
+    emit.check_available().unwrap();
+}
+
+#[test]
 fn a_failed_sync_ends_life_and_never_certifies_its_commit() {
     let dir = OwnDir::for_test("failed-sync-life").unwrap();
     let emit = Emitter::create(&dir).unwrap();
     let node = SessionScope::default().child();
     emit.bind(node.clone());
     let id = AgentId::new(7);
-    let (tx, rx) = channel();
-    emit.attach(Box::new(FleetSink {
-        id,
-        tx: tx.downgrade(),
-        meter: UsageMeter::default(),
-    }));
+    let (publisher, feed) = FleetBus::session();
+    emit.attach(publisher.sink(id));
+    let rx = feed.rx();
     let _record = emit.emit(Forensic::Cancelled).unwrap();
     assert_eq!(
         rx.drain_pending().len(),

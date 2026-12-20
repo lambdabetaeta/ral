@@ -19,8 +19,9 @@ pub use barrier::Hold;
 pub use channel::BusReceiver;
 #[cfg(any(test, feature = "test-util"))]
 pub use channel::{BusSender, channel};
-pub use emitter::Emitter;
-pub use mailbox::{Admission, Command, Gate, RebindMode, RebindOutcome, Refused};
+pub use mailbox::{
+    Admission, AgentAddress, Command, Ended, Gate, RebindMode, RebindOutcome, Refused,
+};
 pub use post::{AgentOutcome, ScheduleId};
 pub use post::{Read, Rewrite};
 pub use signal::Signal;
@@ -28,10 +29,10 @@ pub use sink::Sink;
 
 pub(crate) use barrier::Barrier;
 pub(crate) use channel::MERGE_TEXT_CAP;
-pub(crate) use emitter::{FleetBus, UsageMeter};
+pub(crate) use emitter::{FleetBus, Publisher, UsageMeter};
 pub(crate) use lease::Lease;
 pub(crate) use mailbox::{
-    AgentAddress, AgentMailbox, Hand, Input, Next, RebindRequest, Rest, Status, Then, Txn, Unit,
+    AgentIdentity, AgentMailbox, Hand, Input, Next, RebindRequest, Then, Txn, Unit, View,
     WeakAgentAddress,
 };
 #[cfg(test)]
@@ -41,6 +42,3 @@ pub(crate) use signal::WORKER_PANIC_PREFIX;
 #[cfg(test)]
 pub(crate) use sink::drain_records;
 pub(crate) use sink::panic_msg;
-
-#[cfg(test)]
-pub(crate) use emitter::{FleetSink, dummy_emitter};

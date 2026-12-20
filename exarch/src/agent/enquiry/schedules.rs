@@ -1,24 +1,22 @@
 //! The schedules family of the enquiries.
 
-use crate::bus::Txn;
 use crate::enquiry::Add;
 use crate::failure::{ExarchFailure, ScheduleFailure};
-use crate::record::{ScheduleOrigin, Unavailable};
+use crate::record::{ScheduleOrigin, Schedules, Unavailable};
 use crate::schedule::{RESUME_LABEL, ScheduleInfo, Trigger};
 use jiff::Timestamp;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
-use ral_core::shell::runtime::no_enquiry_handler;
 
-use super::{AgentEnquiries, Call, EnquiryAction, refuse, sync_answer};
+use super::{Dispatch, EnquiryAction, refuse, sync_answer};
 
-impl AgentEnquiries {
+impl Dispatch<'_> {
     /// The self-wakeup guard the whole schedule family runs first. It is
     /// handed the tag the model typed, so the refusal names that and not a
     /// vocabulary the model was never taught.
     pub(super) fn require_schedule_grant(&self, verb: &str) -> Result<(), Error> {
-        if self.call.fleet.launch.allow_schedule {
+        if self.fleet.launch.policy.allow_schedule {
             return Ok(());
         }
         Err(failure(ScheduleFailure::NoGrant(verb.into())))
@@ -29,25 +27,24 @@ impl AgentEnquiries {
     /// The answer is the table it now appears in; its `next-s` column already
     /// says everything a receipt could.
     pub(super) fn schedule(
-        &self,
+        &mut self,
         Add {
             trigger,
             label,
             prompt,
         }: Add,
     ) -> Result<FOValue, Error> {
-        let mut body = self.loan.get().ok_or_else(no_enquiry_handler)?;
         let act = EnquiryAction::Schedule;
         let subject = Some(label.as_str());
         self.require_schedule_grant("exarch-schedules `add")
-            .map_err(|error| refuse(&mut body.log, act, subject, error))?;
+            .map_err(|error| refuse(&mut self.body.log, act, subject, error))?;
         if label == RESUME_LABEL {
             let error = failure(ScheduleFailure::Reserved(label.clone()));
-            return Err(refuse(&mut body.log, act, subject, error));
+            return Err(refuse(&mut self.body.log, act, subject, error));
         }
         let trigger = Trigger::from(trigger);
         let described = trigger.describe();
-        let row = Call::row(
+        let row = Self::row(
             act,
             subject,
             described.clone(),
@@ -55,12 +52,10 @@ impl AgentEnquiries {
             format!("scheduled '{label}'"),
         );
         let result = self
-            .call
-            .handle
-            .0
             .address
             .transact(|txn| {
-                body.schedules
+                self.body
+                    .schedules
                     .schedule(
                         txn,
                         trigger,
@@ -69,43 +64,35 @@ impl AgentEnquiries {
                         ScheduleOrigin::Agent,
                         row.into(),
                     )
-                    .map(|()| live_table(txn))
+                    .map(|()| live_table(txn.schedules()))
             })
             .map_err(|why| recording_failed(subject, Some(&described), &why))?;
         match result {
             Ok(table) => {
-                self.call.stood(act, subject);
-                sync_answer(&body.log)?;
+                self.stood(act, subject);
+                sync_answer(&self.body.log)?;
                 Ok(table)
             }
             Err(cause @ ScheduleFailure::Recording { .. }) => Err(failure(cause)),
-            Err(cause) => Err(refuse(&mut body.log, act, subject, failure(cause))),
+            Err(cause) => Err(refuse(&mut self.body.log, act, subject, failure(cause))),
         }
     }
 
     /// A snapshot of this agent's live wakeups — every `` `exarch-schedules ``
     /// tag's answer.
     pub(super) fn schedule_table(&self) -> Result<FOValue, Error> {
-        let _body = self.loan.get().ok_or_else(no_enquiry_handler)?;
-        self.call
-            .handle
-            .0
-            .address
-            .transact(live_table)
+        self.address
+            .inspect(|view| live_table(view.schedules()))
             .map_err(|why| recording_failed(None, None, &why))
     }
 
     /// An absent label answers the table without committing an `Unscheduled`.
-    pub(super) fn unschedule(&self, label: &str) -> Result<FOValue, Error> {
-        let mut body = self.loan.get().ok_or_else(no_enquiry_handler)?;
+    pub(super) fn unschedule(&mut self, label: &str) -> Result<FOValue, Error> {
         let act = EnquiryAction::Unschedule;
         let subject = Some(label);
         self.require_schedule_grant("exarch-schedules `remove")
-            .map_err(|error| refuse(&mut body.log, act, subject, error))?;
+            .map_err(|error| refuse(&mut self.body.log, act, subject, error))?;
         let result = self
-            .call
-            .handle
-            .0
             .address
             .try_transact(|txn| {
                 let removed = match txn.schedules().get(label).map(|schedule| schedule.origin) {
@@ -113,28 +100,28 @@ impl AgentEnquiries {
                         return Ok(Err(ScheduleFailure::Reserved(label.into())));
                     }
                     Some(ScheduleOrigin::Agent) => {
-                        let row = Call::row(
+                        let row = Self::row(
                             act,
                             subject,
                             String::new(),
                             false,
                             format!("unscheduled '{label}'"),
                         );
-                        body.schedules.unschedule(txn, label, row.into())?
+                        self.body.schedules.unschedule(txn, label, row.into())?
                     }
                     None => false,
                 };
-                Ok(Ok((removed, live_table(txn))))
+                Ok(Ok((removed, live_table(txn.schedules()))))
             })
             .map_err(|why| recording_failed(subject, None, &why))?;
         let (removed, table) =
-            result.map_err(|cause| refuse(&mut body.log, act, subject, failure(cause)))?;
+            result.map_err(|cause| refuse(&mut self.body.log, act, subject, failure(cause)))?;
         if removed {
-            self.call.stood(act, subject);
-            sync_answer(&body.log)?;
+            self.stood(act, subject);
+            sync_answer(&self.body.log)?;
         } else {
-            Call::decline(
-                &mut body.log,
+            Self::decline(
+                &mut self.body.log,
                 act,
                 subject,
                 "no live schedule by that label".into(),
@@ -145,9 +132,9 @@ impl AgentEnquiries {
     }
 }
 
-fn live_table(txn: &mut Txn<'_>) -> FOValue {
+fn live_table(schedules: &Schedules) -> FOValue {
     let now = Timestamp::now();
-    txn.schedules()
+    schedules
         .iter()
         .map(|(label, schedule)| ScheduleInfo::of(label, schedule, now))
         .collect::<Vec<_>>()

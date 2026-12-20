@@ -13,7 +13,6 @@
 
 use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use guest_abi::init::{Answer, HOST_REAP_TIMEOUT, Request, Serial, read_answer, write_request};
@@ -278,7 +277,7 @@ fn run(source: String) -> Run {
 
 /// Runs `source` in the guest's root engine and returns its standard output.
 fn in_guest(transport: &WireTransport, source: &str) -> Result<String, String> {
-    match dispatch_to_report(transport, run(source.to_owned()), Arc::new(()), None) {
+    match dispatch_to_report(transport, run(source.to_owned()), &mut (), None) {
         Ok(Report::Ran(Ran {
             ending: ral_core::fact::Ending::Ok(_),
             captured,
@@ -410,7 +409,7 @@ fn prove_the_host_can_dial_in(machine: &dyn Machine, transport: &WireTransport) 
     println!("\nputting a vsock listener in the guest and dialling it from here...");
     // `dyn Machine` is Send but not Sync, so it stays here while the listener runs on another thread.
     std::thread::scope(|scope| {
-        let listening = scope.spawn(|| dispatch_to_report(transport, run, Arc::new(()), None));
+        let listening = scope.spawn(|| dispatch_to_report(transport, run, &mut (), None));
 
         // The guest's accept window exceeds this delay for Python to bind.
         std::thread::sleep(Duration::from_secs(3));

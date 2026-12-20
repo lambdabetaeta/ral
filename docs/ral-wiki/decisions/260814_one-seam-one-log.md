@@ -1,8 +1,8 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
-anchors: [Emitter::commit, Emitter::commit_to, Log::append, Folds, Replay, Context::step, Blocks::try_step, Stream, Transient]
+verified_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+verified_at_date: 2026-12-20
+anchors: [AgentLog::seam, Emitter::commit, Emitter::commit_to, Log::append, ControlState, Context::step, Blocks::try_step, Stream, Transient]
 ---
 
 # One seam, one log
@@ -15,9 +15,9 @@ A session with two writers has two authorities. When the model's log and the scr
 
 ## Decision
 
-- **Recorded once, by what the event is.** Whether a fact is durable is decided by its kind at the seam, never by the thread that raised it. Every worker stamps facts through `record::Emitter`; the screen authors none. A UI act that matters, such as a model switch, is posted to the agent, which records it as `Control::ModelChanged`; view chrome is drawn, not recorded.
+- **Recorded once, by what the event is.** Whether a fact is durable is decided by its kind at the seam, never by the thread that raised it. Every producer records facts through that session's seam; the screen authors none. A UI act that matters, such as a model switch, is posted to the agent, which records it as `Control::ModelChanged`; view chrome is drawn, not recorded.
 - **One vocabulary, four classes.** `Record` is `Transcript` (what the provider sees), `Control` (the agent's own state), `Display` (what a reader's screen draws) and `Forensic` (evidence no fold acts on). `Transient` is the channel's disjoint other passenger and never touches the file. Names say what happened, not how it is drawn. A record no fold recognises refuses the session, so the vocabulary is a designed protocol, not a by-product.
-- **Append, then publish, inside one lock.** The channel is a fast path and the file is the record ([[invariants/a-commit-is-published-under-its-append|a-commit-is-published-under-its-append]]). A failed append is a session error ([[invariants/a-failed-append-ends-the-session|a-failed-append-ends-the-session]]).
+- **Append, then publish, inside one lock.** The feed delivers observations; the file supplies catch-up ([[invariants/a-commit-is-published-under-its-append|a-commit-is-published-under-its-append]]). A failed append is a session error ([[invariants/a-failed-append-ends-the-session|a-failed-append-ends-the-session]]).
 - **The context is a projection, and the record only grows.** No recorded line is removed ([[invariants/the-record-only-grows|the-record-only-grows]]). A turn that leaves the context keeps the address of its records, `/clear` and `/rewind` withdraw by recording, and an eviction states the span it took, so replay reconstructs the view. Ids are resolved once by the writer and recorded; replay reads them and infers nothing from position.
 - **Every view is a fold of the log.** The model view folds `Transcript`; control state folds `Control` ([[invariants/replaying-the-log-rebuilds-the-live-state|replaying-the-log-rebuilds-the-live-state]]); a scrollback folds `Display` and `Forensic` into blocks. The live step and the replay step are one function, so resume is the live path run from the head.
 - **A trace is a fold.** There is no second durable file. What the operational trace held has a truer home in the log: a per-commit clock (`at_unix_ms`), a child's `SessionStarted` and `SessionEnded`, and `stop_reason` on `AssistantMessage`. `/resources` pressure figures are not recorded: no session keeps a pressure history, and a reading is a live card.
@@ -39,8 +39,8 @@ A session with two writers has two authorities. When the model's log and the scr
 
 ## Where
 
-- Seam and writer: `Emitter::commit`, `Emitter::commit_to`, `Log::append` (`exarch/src/record/seam.rs`, `exarch/src/record/log.rs`).
-- Folds: `Replay` and `Folds` (`exarch/src/record/control.rs`), `Context::step` (`exarch/src/record/context.rs`), `Blocks::try_step` (`exarch/src/record/view.rs`).
+- Seam and writer: `AgentLog::seam`, `Emitter::{commit, commit_to}`, `Log::append` (`exarch/src/record/{session,seam,log}.rs`).
+- Folds: `ControlState::{open, step}` (`exarch/src/record/control.rs`), `Context::step` (`exarch/src/record/context.rs`), `Blocks::try_step` (`exarch/src/record/view.rs`).
 - Producers of display records: `Stream` (`exarch/src/record/stream.rs`).
 
 ## See also

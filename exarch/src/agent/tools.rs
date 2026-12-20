@@ -6,7 +6,6 @@
 //! `shell_eval/builtins/harness.rs`, answered by [`crate::agent::enquiry`].
 
 use crate::agent::Agent;
-use crate::bus::Emitter;
 use crate::provider::ToolCall;
 use crate::provider::tools::{RAL, THINKING};
 use crate::record::{Forensic, ToolResult, Uncommitted};
@@ -21,7 +20,6 @@ pub(super) fn dispatch(
     session: &mut Agent,
     exchange: &Scope,
     call: ToolCall,
-    emit: &Emitter,
 ) -> Result<(), Uncommitted> {
     let ToolCall {
         call_id,
@@ -29,10 +27,10 @@ pub(super) fn dispatch(
         fn_arguments,
         ..
     } = call;
-    let offered = session.fleet.launch.tools.contains(&fn_name);
+    let offered = session.fleet.launch.policy.tools.contains(&fn_name);
     match (offered, fn_name.as_str()) {
         (true, name) if name == RAL.name => {
-            ral::dispatch(call_id, &fn_arguments, session, exchange, emit)
+            ral::dispatch(call_id, &fn_arguments, session, exchange)
         }
         (true, name) if name == THINKING.name => {
             thinking::dispatch(call_id, &fn_arguments, session)

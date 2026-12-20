@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
-generated_at_date: 2026-12-19
+generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+generated_at_date: 2026-12-20
 covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/agent/spawn.rs, exarch/src/agent/spawn/, exarch/src/agent/enquiry.rs, exarch/src/agent/enquiry/]
 ---
 
@@ -12,12 +12,12 @@ covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/ag
 - `agent/tools.rs`: `dispatch` matches an offered name to its module and answers unknown for any other; `required_str` and `input_error` word every malformed input the same way.
 - `agent/tools/ral.rs`: the `ral` call. Its input is a required `command` and a required one-line `description`; `timeout_secs` is optional. It evaluates through `Agent::ral` and [[map/exarch/shell-eval|run_shell]], using `AgentLog` to record dispatch and completion ([[internals/agent-lifecycle|agent-lifecycle]]).
 - `agent/tools/thinking.rs`: offered only under `--thinking-tool`; records its one field, `thought`, as a `Display::Thinking` and answers `relayed`.
-- `agent/spawn.rs`: `Agent::launch` gives one agent its own joined thread, and `human_child` births the human's `/new` and `/branch` children through `Agent::born`, each engine booted at the launch's location. The `` exarch-agents `start `` enquiry asks the location for a child engine (`enquiry/agents.rs`) and launches helpers through the same `launch` ([[design/agents|agents]], [[map/exarch/agent|agent]]).
-- **The advertised toolset is the dispatched set.** The fleet's `Launch` carries one `Toolset`; the provider request puts `Toolset::wire()` on the wire and `dispatch` asks `Toolset::contains` before invoking a tool, so an unadvertised name is answered `unknown tool` and noted. Pinned by `an_unoffered_tool_is_answered_as_unknown_and_noted` (`agent/deliberate/tests/unoffered.rs`).
+- `agent/spawn.rs`: `Agent::launch` starts the attending thread and attaches its record sink through `Emitter::attach_with`; `Terminal` publishes the terminal notices. `human_child` births `/new` and `/branch` children through `Agent::born`, each engine booted at the launch's location. The `` exarch-agents `start `` enquiry asks the location for a child engine (`enquiry/agents.rs`) and launches helpers through the same `launch` ([[design/agents|agents]], [[map/exarch/agent|agent]]).
+- `LaunchConfig::tools` supplies the same `Toolset` to the provider request (`wire`) and to `agent/tools.rs` (`contains`).
 
 ## Enquiry handling
 
-- `agent/enquiry.rs`: `Agent::ral` builds one `RunHost { enquiries, apply }` per call; `AgentEnquiries` reaches the agent's `Body` only through its loan, and `handle` decodes a request and dispatches it. Verbs live in `enquiry/{agents,context,pins,schedules}.rs`, raising `crate::failure::*` via `Reason::host` and attaching situational hints via `Error::with_hint` ([[invariants/core-names-no-host|core-names-no-host]]).
-- `Call` holds the call's committed `EnquiryAction`s: `row` prepares `Display::HarnessCall` and `Forensic::HarnessResult`; committed acts feed `Call::audit` ([[map/exarch/shell-eval|shell-eval]]). Listings and reads commit none.
+- `agent/enquiry.rs`: `Dispatch<'a>` implements `carrier::Host` for one shell call. It borrows the body mutably and the agent address and fleet immutably, delegates surface events to `SurfaceApplier` and routes decoded enquiries to `enquiry/{agents,context,pins,schedules}.rs` ([[invariants/core-names-no-host|core-names-no-host]]).
+- `Dispatch::row` prepares `Display::HarnessCall` and `Forensic::HarnessResult`; `Dispatch::finish` returns the audit of committed `EnquiryAction`s and the worker births ([[map/exarch/shell-eval|shell-eval]]).
 - Acts render as acts, not observations ([[design/transcript-graphic|transcript-graphic]]).
 - `agent/index.rs`'s `BuiltinIndex` withholds from the prompt the verbs an agent can never use; the handler still checks authority.

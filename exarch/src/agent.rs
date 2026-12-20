@@ -1,5 +1,7 @@
 //! One owner, one mailbox, one cancellation tree.
 
+#[cfg(test)]
+mod address_tests;
 mod arrival;
 mod attend;
 mod build;
@@ -12,9 +14,7 @@ pub(crate) mod enquiry;
 mod factory;
 pub mod fleet;
 pub(crate) mod gauge;
-mod handle;
 pub(crate) mod index;
-pub(crate) mod loan;
 pub(crate) mod location;
 pub mod nudge;
 pub(crate) mod nursery;
@@ -40,14 +40,12 @@ pub(crate) use build::{FIRST_NAME, Parent};
 pub use build::{LaunchConfig, LaunchEngine, WireLaunch};
 pub use engine_lost::EngineLost;
 pub use factory::{Dialled, Factory, Reaper};
-pub use handle::{AgentHandle, Ended};
 pub(crate) use shell::Evaluated;
 
 use crate::agent::engine::Engine;
 use crate::agent::fleet::{Fleet, Name};
-use crate::agent::loan::Loanable;
 use crate::agent::nursery::Nursery;
-use crate::bus::AgentMailbox;
+use crate::bus::{AgentAddress, AgentMailbox};
 use crate::card::Card;
 use crate::provider::Provider;
 #[cfg(test)]
@@ -100,10 +98,9 @@ impl EngineState {
 
 /// An agent, owned by the one thread that attends it.
 pub struct Agent {
-    handle: AgentHandle,
     // Drop order: end home, join helpers, drop engine, release name.
     pub(crate) mailbox: AgentMailbox,
-    pub(crate) body: Loanable<Body>,
+    pub(crate) body: Body,
     pub(crate) state: EngineState,
     /// Engine losses since the last completed run.
     losses: u8,
@@ -119,42 +116,29 @@ pub(crate) struct Body {
     pub(crate) failures: Vec<String>,
     pub(crate) pins: Pins,
     pub(crate) schedules: ScheduleRegistry,
-    pub(crate) readings: Readings,
+    pub(crate) gauges: gauge::Gauges,
+    pub(crate) nudges: nudge::Nudges,
 }
 
 pub(crate) type Pins = BTreeMap<String, Card>;
 
-pub(crate) struct Readings {
-    measure: Option<gauge::Measure>,
-    gauges: gauge::Gauges,
-    nudges: nudge::Nudges,
-}
-impl Readings {
-    fn new(steers: bool) -> Self {
-        Self {
-            measure: None,
-            gauges: gauge::Gauges::default(),
-            nudges: nudge::Nudges::new(steers),
-        }
-    }
-    fn reborn(&self) -> Self {
-        Self::new(self.nudges.steers())
-    }
-}
 pub const SPAWN_FUEL: u32 = 3;
 
 impl Agent {
-    pub fn handle(&self) -> AgentHandle {
-        self.handle.clone()
+    pub fn address(&self) -> &AgentAddress {
+        self.mailbox.address()
     }
     pub fn id(&self) -> AgentId {
-        self.handle.id()
+        self.address().id()
     }
     pub fn log_dir(&self) -> &OwnDir {
-        &self.handle.0.log_dir
+        self.address().log_dir()
     }
     pub fn run_dir(&self) -> &OwnDir {
-        self.handle.run_dir()
+        self.fleet.launch.run_dir()
+    }
+    pub(crate) fn seam(&self) -> &crate::record::Emitter {
+        self.body.log.seam()
     }
     pub(crate) fn live_engine(&self) -> Option<&Engine> {
         match &self.state {
@@ -172,16 +156,16 @@ impl Agent {
     }
     #[cfg(test)]
     pub(crate) fn generation(&self) -> u64 {
-        self.mailbox
-            .transact(|txn| txn.generation())
+        self.address()
+            .inspect(crate::bus::View::generation)
             .expect("expected a readable mailbox")
     }
     /// A root owns the console; a helper never does.
     fn owns_console(&self) -> bool {
-        self.handle.parent().is_none()
+        self.address().parent().is_none()
     }
     pub(crate) fn resumes_at_reset(&self) -> bool {
-        self.handle.parent().is_none() && self.fleet.launch.resume_on_reset
+        self.owns_console() && self.fleet.launch.policy.resume_on_reset
     }
     #[cfg(test)]
     pub(crate) fn is_ready(&self) -> bool {
@@ -191,7 +175,7 @@ impl Agent {
     /// Recording failed: this session has ended; resuming the run reconstructs what was recorded.
     #[cfg(test)]
     pub(crate) fn check_available(&self) -> Result<(), Unavailable> {
-        self.body.log.record_emitter().check_available()
+        self.seam().check_available()
     }
     #[cfg(test)]
     pub(crate) fn rendered_messages(&self) -> Vec<genai::chat::ChatMessage> {

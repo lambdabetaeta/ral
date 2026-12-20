@@ -1,8 +1,8 @@
 ---
 status: active
-verified_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
-verified_at_date: 2026-12-19
-anchors: [DeferredSink, DeferredSurface, CompletionPermit, DoneEvent, SessionEvent::DeferredSurface, Mooring::for_thread, SurfacePoster, Input::Surface, AgentAddress::post_surface]
+verified_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+verified_at_date: 2026-12-20
+anchors: [DeferredSink, DeferredSurface, CompletionPermit, DoneEvent, SessionEvent::DeferredSurface, Mooring::for_thread, ThreadMooring, SurfacePoster, Input::Surface, AgentAddress::post_surface]
 ---
 
 # A worker's `surface` is a second channel, scoped to the session
@@ -22,7 +22,7 @@ anchors: [DeferredSink, DeferredSurface, CompletionPermit, DoneEvent, SessionEve
 - **The worker buffers and delivers once.** A session worker's surface is a `DeferredSurface`: a bounded buffer (an overflow marker past the cap) over the session's sink. Its thread flushes the buffer plus a `DoneEvent` `{id, title, elapsed-ms, outcome}` after its completion permit has published the terminal state, on every exit: return, raise or panic. A host woken by the batch therefore never sees the worker still `running` or `stopping`.
 - **No sink, no surface.** A mooring without a deferred sink gives its session workers no surface; what they would have surfaced is dropped.
 - **`watch` streams on the same channel.** Each line leaves as a one-value `` `watch `` delivery as it arrives.
-- **Thread moorings are rebuilt.** `Mooring::for_thread` carries the session sink into every worker and stage thread and denies the enquiry handler and terminal access, so a nested session `spawn` delivers at its own completion. A gather's child takes the run's live surface instead and flushes no `done`.
+- **Thread inheritance excludes foreground authority.** Worker and stage threads inherit the deferred sink and a surface selected for their owner, but cannot inherit an enquiry handler or terminal access. A group-owned child uses its caller's surface and flushes no `done` of its own.
 - **The host announces only unclaimed completions.** Exarch commits a batch with its post only while the producing engine's generation is current. It announces the completion at take-up only if the worker is then unclaimed; awaiting, racing or cancelling the worker suppresses that announcement.
 
 ## Rejected
@@ -33,16 +33,16 @@ anchors: [DeferredSink, DeferredSurface, CompletionPermit, DoneEvent, SessionEve
 
 ## Consequences
 
-- A worker holds neither the live sink nor an enquiry handler.
+- A session worker holds no live sink.
 - A deferred effect never becomes evidence of a foreground call, even if its line lands while that call is in progress.
 - A batch is first-order data, so it crosses the wire and lands in the session record without special cases ([[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]]).
 
 ## Where
 
-- `core/src/shell/runtime/mooring.rs`: `DeferredSink`, `Mooring::for_thread`.
+- `core/src/shell/runtime/mooring.rs`: `DeferredSink`, `Mooring::for_thread`, `ThreadMooring::into_mooring`.
 - `core/src/shell/concurrency/handle.rs`: `CompletionPermit`; `core/src/shell/concurrency/surface.rs`: `DeferredSurface`.
 - `core/src/shell/concurrency/registry.rs`: `DoneEvent`.
 - `core/src/shell/concurrency/birth.rs`: `spawn_child`, publishing the terminal state before the flush.
 - `core/src/protocol.rs`: `SessionEvent::DeferredSurface`, carried by `core/src/carrier/wire/{serve,front}.rs`.
-- `exarch/src/shell_eval.rs`: `SurfacePoster`, which posts `Input::Surface` (`exarch/src/bus/mailbox.rs`) to the agent's address; `exarch/src/agent/arrival.rs`: `vet` and `admit`; `exarch/src/bus/post.rs`: the completion notice.
+- `exarch/src/agent/engine.rs`: `SurfacePoster`, which posts `Input::Surface` (`exarch/src/bus/mailbox.rs`) to the agent's address; `exarch/src/agent/arrival.rs`: `vet` and `admit`; `exarch/src/bus/post.rs`: the completion notice.
 - Mechanism: [[internals/workers|workers]].

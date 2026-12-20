@@ -23,7 +23,7 @@ fn sleep(transport: &IdentityTransport, within: &Scope) -> Report {
     dispatch_to_report(
         transport,
         Run::captured(SLEEP, SourceOrigin::named("<test>")),
-        Arc::new(()),
+        &mut (),
         Some(within),
     )
     .expect("an identity dispatch answers")

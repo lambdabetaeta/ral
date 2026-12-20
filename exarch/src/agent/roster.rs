@@ -1,69 +1,85 @@
 //! Fresh projections of fleet identity and mailbox status.
 
-use crate::agent::{AgentHandle, fleet::Fleet};
+use crate::agent::fleet::Fleet;
+use crate::bus::AgentAddress;
 use crate::enquiry::{AgentInfo, RosterState, Spawner, Summary};
 use crate::record::ChildStatus;
 use std::time::Duration;
 
 impl AgentInfo {
-    fn of(agent: &AgentHandle) -> Option<Self> {
-        let status = agent.status().ok()?;
-        let state = if status.working() {
-            if status.busy {
-                RosterState::WaitingOnAgents
-            } else {
-                RosterState::Busy
-            }
-        } else if matches!(status.report, Some(ChildStatus::Replied(_))) {
-            RosterState::Replied
-        } else {
-            RosterState::Waiting
-        };
+    fn of(agent: &AgentAddress) -> Option<Self> {
+        let (state, idle) = agent
+            .inspect(|view| {
+                if !view.is_live() {
+                    return None;
+                }
+                let state = if view.working() {
+                    if view.busy() {
+                        RosterState::WaitingOnAgents
+                    } else {
+                        RosterState::Busy
+                    }
+                } else if matches!(view.report(), Some(ChildStatus::Replied(_))) {
+                    RosterState::Replied
+                } else {
+                    RosterState::Waiting
+                };
+                Some((
+                    state,
+                    view.rest_since().map_or(Duration::ZERO, |at| at.elapsed()),
+                ))
+            })
+            .ok()
+            .flatten()?;
         Some(Self {
-            name: agent.0.name.clone(),
+            name: agent.name().to_owned(),
             spawner: agent
                 .parent()
-                .map_or(Spawner::Human, |up| Spawner::Agent(up.0.name.clone())),
-            log_dir: agent.0.log_dir.path().to_path_buf(),
+                .map_or(Spawner::Human, |up| Spawner::Agent(up.name().to_owned())),
+            log_dir: agent.log_dir().path().to_path_buf(),
             elapsed: agent.elapsed(),
             state,
-            idle: status.rest.map_or(Duration::ZERO, |at| at.elapsed()),
+            idle,
         })
     }
 }
-pub(crate) fn listing(reader: &AgentHandle, fleet: &Fleet) -> Vec<AgentInfo> {
+pub(crate) fn listing(reader: &AgentAddress, fleet: &Fleet) -> Vec<AgentInfo> {
     let root = reader.root().id();
     fleet
         .registry
-        .live()
+        .addresses()
         .iter()
         .filter(|node| node.root().id() == root)
         .filter_map(AgentInfo::of)
         .collect()
 }
-pub(crate) fn summary(reader: &AgentHandle, fleet: &Fleet) -> Summary {
+pub(crate) fn summary(reader: &AgentAddress, fleet: &Fleet) -> Summary {
     let root = reader.root().id();
-    let counted: Vec<_> = fleet
+    let reader = reader.id();
+    fleet
         .registry
-        .live()
+        .addresses()
         .into_iter()
-        .filter(|node| node.root().id() == root)
+        .filter(|node| node.id() != reader && node.root().id() == root)
         .filter_map(|node| {
-            let status = node.status().ok()?;
-            Some((node, status))
-        })
-        .collect();
-    let reader_counted = counted.iter().any(|(node, _)| node.id() == reader.id());
-    Summary {
-        live: counted.len() - usize::from(reader_counted),
-        replied: counted
-            .iter()
-            .filter(|(node, status)| {
-                node.parent()
-                    .is_some_and(|parent| parent.id() == reader.id())
-                    && !status.working()
-                    && matches!(status.report, Some(ChildStatus::Replied(_)))
+            node.inspect(|view| {
+                view.is_live().then(|| {
+                    node.parent().is_some_and(|parent| parent.id() == reader)
+                        && !view.working()
+                        && matches!(view.report(), Some(ChildStatus::Replied(_)))
+                })
             })
-            .count(),
-    }
+            .ok()
+            .flatten()
+        })
+        .fold(
+            Summary {
+                live: 0,
+                replied: 0,
+            },
+            |sum, replied| Summary {
+                live: sum.live + 1,
+                replied: sum.replied + usize::from(replied),
+            },
+        )
 }

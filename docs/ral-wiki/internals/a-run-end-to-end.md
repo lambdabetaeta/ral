@@ -1,6 +1,6 @@
 ---
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
+verified_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+verified_at_date: 2026-12-20
 anchors: [Shell::run, Shell::run_under, Engine::run, RunRequest, RunReport, Program, Mooring, IoLoan, compile_run, run_framed, run_phrases, dispatch_to_report]
 ---
 
@@ -14,7 +14,7 @@ A run is one synchronous call against a persistent `Shell`. The host-facing entr
 
 - A `Run` is policy that crosses the protocol: a `Program`, its origin, the wall, the cleanup grace, the worker cap and title policy, the byte regime, the terminal request, stdin, the trail policy and `last`.
 - A `Program` is source text to run, source text to check, or a registered hook applied to first-order arguments. A hook is a value in the session's hook table, so a host conveys data, never closures.
-- The `RunRequest` adds the live handles a host lends and a wire cannot carry: the run's surface sink, the session's deferred sink and the enquiry handler.
+- A `RunRequest<'a>` adds the run's surface sink, the session's deferred sink and a borrow of the foreground enquiry handler. These capabilities do not cross the wire.
 
 ## The steps
 

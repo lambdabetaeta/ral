@@ -18,8 +18,7 @@ pub enum Signal {
     Commit(AgentId, Commit),
     /// Every commit through this number has reached stable storage.
     Synced { agent: AgentId, through: u64 },
-    /// An agent's birth: sent by minting its emitter, so ahead of anything
-    /// that emitter carries.
+    /// An agent's birth, queued before its record sink is installed.
     Born(AgentId, Born),
     /// A live-only delta — a token, a state, a terminal fault — with no
     /// durable form and no sequence number of its own.

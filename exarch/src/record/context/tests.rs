@@ -310,7 +310,6 @@ fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
         .unwrap();
     let turn = log.context().next_id();
     log.append_assistant(batch(&BATCH), None).unwrap();
-    let emitter = log.record_emitter();
     let sessions = log.sessions_root().clone();
     let id = log.id();
     let assert_replay = |live: &Context| {
@@ -326,7 +325,8 @@ fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
 
     log.begin_tool_call("a".into(), "pwd".into(), "locate".into())
         .unwrap();
-    let commit = emitter
+    let commit = log
+        .seam()
         .reader()
         .since(None)
         .unwrap()
@@ -447,7 +447,7 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
         log.append_user("where?".into(), None, Voice::Human, None)
             .unwrap();
         let refused = log.context().log_len() + records.len();
-        let emitter = log.record_emitter();
+        let emitter = log.seam();
         for record in records {
             drop(emitter.emit(record).unwrap());
         }

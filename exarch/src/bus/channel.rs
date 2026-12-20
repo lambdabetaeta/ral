@@ -1,8 +1,6 @@
-//! The bus transport: a coalescing queue shaped like `std::sync::mpsc` — same
-//! method names, same error types — so `Emitter` and `sink.rs`'s
-//! `drain_signals` and `Sink::drive` need only name the type.  Coalescing
-//! bounds a text flood's *entry*, not the queue's *depth*: reserved signals
-//! still push one entry apiece, uncapped and undropped.
+//! A coalescing queue with `std::sync::mpsc` receive and disconnect semantics.
+//! Coalescing bounds a text flood's *entry*, not the queue's *depth*: reserved
+//! signals still push one entry apiece, uncapped and undropped.
 //!
 //! Pushing a `Token`/`Thinking` (concatenate) or `State` (replace) merges into
 //! the tail entry iff that tail is the same class and the same agent; every
@@ -20,9 +18,9 @@ use crate::record::AgentId;
 use crate::record::Transient;
 use ral_core::sync::{CondvarExt, LockExt};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, SendError, TryRecvError};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 /// The coalescible class a signal belongs to; `None` is a reserved signal.
@@ -76,7 +74,9 @@ struct QueueEntry {
     elided: u64,
 }
 
+#[derive(Default)]
 struct BusQueue {
+    closed: bool,
     items: VecDeque<QueueEntry>,
     /// Served ahead of `items`, so a marker immediately follows the entry it
     /// describes.
@@ -87,14 +87,6 @@ struct BusQueue {
 }
 
 impl BusQueue {
-    fn new() -> Self {
-        Self {
-            items: VecDeque::new(),
-            markers: VecDeque::new(),
-            bytes: 0,
-        }
-    }
-
     fn push(&mut self, signal: Signal) {
         if let Some(key) = merge_key(&signal)
             && let Some(tail) = self.items.back_mut()
@@ -164,23 +156,31 @@ fn pop_one(q: &mut BusQueue) -> Option<Signal> {
     Some(entry.signal)
 }
 
-/// `receiver_alive` lets a sender whose receiver is already gone — a frontend
-/// that exited while agent threads still emit — fail its pushes instead of
-/// growing a queue nobody will drain.
 struct BusShared {
     state: Mutex<BusQueue>,
     signal: Condvar,
-    receiver_alive: AtomicBool,
     senders: AtomicUsize,
 }
 
 impl BusShared {
-    /// Ignore poison rather than propagate it — as the mailbox does: every
-    /// mutation under this lock is total, so a panicked holder cannot leave the
-    /// queue torn, and poisoning would deafen every later sender and receiver
-    /// over one unrelated panic.
+    /// Queue updates do not invoke publishers or consumers.
     fn lock(&self) -> MutexGuard<'_, BusQueue> {
         self.state.lock_ignore_poison()
+    }
+
+    #[allow(
+        clippy::result_large_err,
+        reason = "the error returns the undelivered Signal"
+    )]
+    fn send_signal(&self, sig: Signal) -> Result<(), SendError<Signal>> {
+        let mut queue = self.lock();
+        if queue.closed || self.senders.load(Ordering::Acquire) == 0 {
+            return Err(SendError(sig));
+        }
+        queue.push(sig);
+        drop(queue);
+        self.signal.notify_all();
+        Ok(())
     }
 }
 
@@ -197,13 +197,8 @@ impl Clone for BusSender {
 impl Drop for BusSender {
     fn drop(&mut self) {
         if self.0.senders.fetch_sub(1, Ordering::AcqRel) == 1 {
-            // The lock enqueues nothing; taking it *is* the handshake. A
-            // receiver holds it from its `senders == 0` test until `wait`
-            // atomically releases it on parking, so acquiring it here orders
-            // this drop wholly before that test — where the receiver reads the
-            // zero itself — or wholly after the park, where `notify_all` is
-            // heard. Notifying without it may land in the gap between the two,
-            // and `recv` has no timeout to recover a wake lost there.
+            // A receiver either sees zero under this lock or parks before
+            // we can notify.
             drop(self.0.lock());
             self.0.signal.notify_all();
         }
@@ -216,52 +211,34 @@ impl BusSender {
     ///
     /// # Errors
     /// Returns `Err(SendError(sig))` when the receiver has been dropped.
+    #[cfg(any(test, feature = "test-util"))]
     #[allow(
         clippy::result_large_err,
-        reason = "the Err payload is the undelivered Signal itself: handing it back is the contract, and its width is Signal's, not an error type's"
+        reason = "the error returns the undelivered Signal"
     )]
     pub fn send_signal(&self, sig: Signal) -> Result<(), SendError<Signal>> {
-        if !self.0.receiver_alive.load(Ordering::Acquire) {
-            return Err(SendError(sig));
-        }
-        self.0.lock().push(sig);
-        self.0.signal.notify_all();
-        Ok(())
+        self.0.send_signal(sig)
     }
 
-    /// Downgrade to a sender that does not hold the channel open — the record
-    /// seam's publisher.  A session's log outlives any one bus, and its facts
-    /// are durable without a channel, so the seam must never make a drain's
-    /// disconnect wait on a session object's lifetime: liveness belongs to
-    /// the real producers alone.
     pub(crate) fn downgrade(&self) -> WeakSender {
-        WeakSender(self.0.clone())
+        WeakSender(Arc::downgrade(&self.0))
     }
 }
 
-/// A [`BusSender`] that plays no part in disconnect: it never counts as a
-/// live sender, and a push after every real sender has gone may be seen or
-/// may race the receiver's disconnect — either is sound, because a fact it
-/// carries is already durable and a consumer catches up from the file.
-pub(crate) struct WeakSender(Arc<BusShared>);
+/// A sender that owns neither the queue nor a live sender lease.
+pub(crate) struct WeakSender(Weak<BusShared>);
 
 impl WeakSender {
-    /// Push under the same merge rule as [`BusSender::send_signal`]; a no-op once
-    /// the receiver is gone.
-    ///
-    /// # Errors
-    /// Returns `Err(SendError(sig))` when the receiver has been dropped.
+    /// Enqueue only while the receiver is open and a real sender is live.
     #[allow(
         clippy::result_large_err,
-        reason = "the Err payload is the undelivered Signal itself: the same contract as BusSender::send"
+        reason = "the error returns the undelivered Signal"
     )]
     pub(crate) fn send_signal(&self, sig: Signal) -> Result<(), SendError<Signal>> {
-        if !self.0.receiver_alive.load(Ordering::Acquire) {
+        let Some(shared) = self.0.upgrade() else {
             return Err(SendError(sig));
-        }
-        self.0.lock().push(sig);
-        self.0.signal.notify_all();
-        Ok(())
+        };
+        shared.send_signal(sig)
     }
 }
 
@@ -352,7 +329,15 @@ impl BusReceiver {
 
 impl Drop for BusReceiver {
     fn drop(&mut self) {
-        self.0.receiver_alive.store(false, Ordering::Release);
+        let pending = std::mem::replace(
+            &mut *self.0.lock(),
+            BusQueue {
+                closed: true,
+                ..BusQueue::default()
+            },
+        );
+        // A queued birth owns a log reader. Release it outside the queue lock.
+        drop(pending);
     }
 }
 
@@ -369,9 +354,8 @@ impl Iterator for BusReceiver {
 /// A fresh queue — the `mpsc::channel()` replacement.
 pub fn channel() -> (BusSender, BusReceiver) {
     let shared = Arc::new(BusShared {
-        state: Mutex::new(BusQueue::new()),
+        state: Mutex::new(BusQueue::default()),
         signal: Condvar::new(),
-        receiver_alive: AtomicBool::new(true),
         senders: AtomicUsize::new(1),
     });
     (BusSender(shared.clone()), BusReceiver(shared))

@@ -1,15 +1,16 @@
 //! Fleet names, launch services, and the human's nursery.
 
+use crate::agent::LaunchConfig;
 use crate::agent::engine::Engine;
 use crate::agent::index::{BuiltinIndex, Grants};
 use crate::agent::location::Location;
 use crate::agent::nursery::{Joined, Nursery, Teardown};
-use crate::agent::{Admission, AgentHandle};
-use crate::bus::Barrier;
+use crate::bus::{AgentAddress, Barrier, FleetBus, Publisher};
 use crate::enquiry::check_name;
 use crate::failure::{AgentFailure, describe_invalid_agent_name};
-use crate::provider::{Bureau, Toolset, roles::Roles};
 use crate::record::AgentId;
+#[cfg(test)]
+use crate::{agent::Admission, provider::Toolset};
 use ral_core::carrier::Disconnect;
 use ral_core::own::OwnDir;
 #[cfg(test)]
@@ -26,27 +27,14 @@ use std::{
 /// How long a helper rests before ending, unless `--helper-idle` says otherwise.
 pub const HELPER_IDLE: Duration = Duration::from_hours(5);
 
-#[allow(clippy::struct_excessive_bools, reason = "independent launch policies")]
 pub(crate) struct Launch {
-    pub returns: bool,
-    pub admission: Admission,
-    pub idle: Duration,
-    pub allow_schedule: bool,
-    pub resume_on_reset: bool,
-    pub tools: Toolset,
-    pub max_tokens: Option<u32>,
-    pub disk_warn_bytes: Option<u64>,
-    pub location: Location,
-    pub bureau: Arc<Bureau>,
-    pub roles: Roles,
+    pub(crate) policy: LaunchConfig,
+    pub(crate) location: Location,
     /// The scratch dir every rendered prompt names.
-    pub scratch: Arc<str>,
-    pub recipe: Mutex<Recipe>,
-    pub index: Arc<BuiltinIndex>,
-    pub fuel: u32,
-    pub search: bool,
-    pub run_dir: OwnDir,
-    pub sessions_root: OwnDir,
+    pub(crate) scratch: Arc<str>,
+    pub(crate) recipe: Mutex<Recipe>,
+    pub(crate) index: Arc<BuiltinIndex>,
+    pub(crate) sessions_root: OwnDir,
     #[cfg(test)]
     pub(crate) _scratch: Option<TestDir>,
 }
@@ -61,7 +49,7 @@ pub(crate) struct Recipe {
 
 impl Launch {
     pub(crate) fn run_dir(&self) -> &OwnDir {
-        &self.run_dir
+        &self.policy.run_dir
     }
 
     /// One reading of the recipe, so a session never boots from one rebind and renders another's.
@@ -76,7 +64,7 @@ impl Launch {
         template: &str,
         engine: &Engine,
         name: &str,
-        parent: Option<&AgentHandle>,
+        parent: Option<&AgentAddress>,
         returns: bool,
         fuel: u32,
     ) -> Result<String, Disconnect> {
@@ -84,7 +72,7 @@ impl Launch {
             &template.replace(crate::prompt::SCRATCH_PLACEHOLDER, &self.scratch),
             &engine.read(|t| t.grants())?,
         );
-        Ok(if self.tools.is_empty() {
+        Ok(if self.policy.tools.is_empty() {
             own
         } else {
             self.index.apply(
@@ -92,9 +80,9 @@ impl Launch {
                 &Grants {
                     spawned: parent.is_some(),
                     returns,
-                    allow_schedule: self.allow_schedule,
+                    allow_schedule: self.policy.allow_schedule,
                     spawns: fuel > 0,
-                    roles: &self.roles,
+                    roles: &self.policy.roles,
                 },
                 name,
             )
@@ -108,17 +96,13 @@ impl Launch {
         let scratch = OwnDir::for_test("launch").expect("a test run directory");
         let cwd = ral_core::host::cwd().expect("a test cwd");
         Self {
-            returns: true,
-            admission: Admission::Free,
-            idle: HELPER_IDLE,
-            allow_schedule: false,
-            resume_on_reset: false,
-            tools: Toolset::offered(false),
-            max_tokens: None,
-            disk_warn_bytes: None,
+            policy: LaunchConfig {
+                returns: true,
+                admission: Admission::Free,
+                tools: Toolset::offered(false),
+                ..LaunchConfig::for_test(&scratch)
+            },
             location: Location::for_test(),
-            bureau: Arc::new(Bureau::scripted([])),
-            roles: Roles::default(),
             scratch: Arc::from(""),
             recipe: Mutex::new(Recipe {
                 template: Arc::from(""),
@@ -132,9 +116,6 @@ impl Launch {
                     .map(str::to_string)
                     .collect(),
             ),
-            fuel: 0,
-            search: false,
-            run_dir: OwnDir::clone(&scratch),
             sessions_root: scratch.make_dir("sessions").expect("a test sessions root"),
             _scratch: Some(scratch),
         }
@@ -151,7 +132,7 @@ pub(crate) struct Registry {
 #[derive(Default)]
 struct Directory {
     names: HashMap<Arc<str>, Option<AgentId>>,
-    agents: BTreeMap<AgentId, AgentHandle>,
+    agents: BTreeMap<AgentId, AgentAddress>,
 }
 
 pub(crate) struct Fleet {
@@ -160,6 +141,8 @@ pub(crate) struct Fleet {
     pub(crate) human: Mutex<Nursery>,
     /// Every agent takes up its items through it.
     pub(crate) barrier: Arc<Barrier>,
+    pub(crate) bus: Arc<Publisher>,
+    feed: Mutex<Option<FleetBus>>,
 }
 
 /// A reserved directory name, removed when its owner drops.
@@ -172,19 +155,28 @@ impl Name {
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
+    pub(crate) fn as_arc(&self) -> &Arc<str> {
+        &self.name
+    }
 }
 impl Drop for Name {
     fn drop(&mut self) {
         if let Some(registry) = self.registry.upgrade() {
-            let mut directory = registry.directory.lock_ignore_poison();
-            if let Some(Some(id)) = directory.names.remove(&self.name) {
-                directory.agents.remove(&id);
-            }
+            let address = {
+                let mut directory = registry.directory.lock_ignore_poison();
+                directory
+                    .names
+                    .remove(&self.name)
+                    .flatten()
+                    .and_then(|id| directory.agents.remove(&id))
+            };
+            drop(address);
         }
     }
 }
 impl Fleet {
     pub(crate) fn new(launch: Launch) -> Arc<Self> {
+        let (bus, feed) = FleetBus::session();
         Arc::new(Self {
             registry: Arc::new(Registry {
                 root: SessionScope::default(),
@@ -193,14 +185,19 @@ impl Fleet {
             launch,
             human: Mutex::default(),
             barrier: Arc::default(),
+            bus,
+            feed: Mutex::new(Some(feed)),
         })
+    }
+    pub(crate) fn take_feed(&self) -> Option<FleetBus> {
+        self.feed.lock_ignore_poison().take()
     }
     #[cfg(test)]
     pub(crate) fn for_test() -> Arc<Self> {
         Self::new(Launch::for_test())
     }
-    pub(crate) fn adopt(&self, handle: AgentHandle, thread: Joined<Teardown>) {
-        self.human.lock_ignore_poison().adopt(handle, thread);
+    pub(crate) fn adopt(&self, address: AgentAddress, thread: Joined<Teardown>) {
+        self.human.lock_ignore_poison().adopt(address, thread);
     }
     pub(crate) fn join_children(&self) -> Vec<String> {
         let mut failures = Vec::new();
@@ -242,37 +239,35 @@ impl Registry {
             name,
         })
     }
-    pub(crate) fn bind(&self, name: &Name, handle: &AgentHandle) {
+    pub(crate) fn bind(&self, name: &Name, address: &AgentAddress) {
         let mut directory = self.directory.lock_ignore_poison();
         let reserved = directory
             .names
             .get_mut(&name.name)
             .expect("a name is reserved before binding");
         assert!(reserved.is_none(), "a reserved name is bound once");
-        *reserved = Some(handle.id());
-        directory.agents.insert(handle.id(), handle.clone());
-        drop(directory);
+        *reserved = Some(address.id());
+        directory.agents.insert(address.id(), address.clone());
     }
-    pub(crate) fn resolve(&self, name: &str) -> Option<AgentHandle> {
-        let directory = self.directory.lock_ignore_poison();
-        let id = (*directory.names.get(name)?)?;
-        directory.agents.get(&id).filter(|h| h.is_live()).cloned()
+    pub(crate) fn resolve(&self, name: &str) -> Option<AgentAddress> {
+        let address = {
+            let directory = self.directory.lock_ignore_poison();
+            let id = (*directory.names.get(name)?)?;
+            directory.agents.get(&id).cloned()
+        };
+        address.filter(AgentAddress::is_live)
     }
-    pub(crate) fn get(&self, id: AgentId) -> Option<AgentHandle> {
-        self.directory
-            .lock_ignore_poison()
-            .agents
-            .get(&id)
-            .filter(|h| h.is_live())
-            .cloned()
+    pub(crate) fn get(&self, id: AgentId) -> Option<AgentAddress> {
+        let address = self.directory.lock_ignore_poison().agents.get(&id).cloned();
+        address.filter(AgentAddress::is_live)
     }
     /// The live agents, in id order.
-    pub(crate) fn live(&self) -> Vec<AgentHandle> {
-        let mut handles = self.handles();
-        handles.retain(AgentHandle::is_live);
-        handles
+    pub(crate) fn live(&self) -> Vec<AgentAddress> {
+        let mut addresses = self.addresses();
+        addresses.retain(AgentAddress::is_live);
+        addresses
     }
-    fn handles(&self) -> Vec<AgentHandle> {
+    pub(super) fn addresses(&self) -> Vec<AgentAddress> {
         self.directory
             .lock_ignore_poison()
             .agents
@@ -280,7 +275,7 @@ impl Registry {
             .cloned()
             .collect()
     }
-    pub(crate) fn human_children(&self) -> Vec<AgentHandle> {
+    pub(crate) fn human_children(&self) -> Vec<AgentAddress> {
         self.live()
             .into_iter()
             .filter(|handle| handle.parent().is_none())
@@ -288,8 +283,8 @@ impl Registry {
     }
     pub(crate) fn end(&self, cause: RootCause) {
         self.root.cancel(cause);
-        for handle in self.handles() {
-            handle.0.address.end(cause.into());
+        for address in self.addresses() {
+            address.end(cause.into());
         }
     }
     #[cfg(test)]

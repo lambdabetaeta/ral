@@ -8,9 +8,7 @@ fn exit_line(text: &str) -> Option<&str> {
 }
 
 fn run(session: &mut Agent, cmd: &str, timeout_secs: u64) -> Evaluated {
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
-    session.ral(&SessionScope::default().child(), cmd, timeout_secs, &emit)
+    session.ral(&SessionScope::default().child(), cmd, timeout_secs)
 }
 
 #[test]

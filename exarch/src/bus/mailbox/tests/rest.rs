@@ -12,7 +12,7 @@ enum Park {
 fn parking_syncs_only_a_dirty_prefix_including_a_settlement() {
     for park in [Park::Clean, Park::Dirty, Park::Settled, Park::Reported] {
         let (_dir, journal, mut mailbox) = journaled(Admission::Free, "mailbox-park");
-        let address = mailbox.address();
+        let address = mailbox.address().clone();
         let _exchange = match park {
             Park::Settled | Park::Reported => Some(start(&mut mailbox)),
             Park::Clean | Park::Dirty => {
@@ -54,22 +54,15 @@ fn parking_syncs_only_a_dirty_prefix_including_a_settlement() {
             }
         };
 
-        assert!(!address.status().unwrap().waiting_for_input);
+        assert!(!address.inspect(View::waiting_for_input).unwrap());
         let (send, done) = mpsc::channel();
         let owner = std::thread::spawn(move || {
             send.send(matches!(mailbox.next(QUIET), Next::Ended))
                 .unwrap();
         });
-        let parked = wait_until(|| {
-            address
-                .0
-                .cell
-                .try_lock()
-                .is_ok_and(|cell| cell.waiting_for_input)
-        });
+        let parked = wait_until(|| address.inspect(View::waiting_for_input).unwrap());
         let early = done.recv_timeout(PARK_POLL * 3);
-        address.0.home.cancel(CancelCause::Cancelled);
-        address.0.notify();
+        address.end_life();
         assert!(parked, "{park:?}: the owner did not reach its wait");
         assert_eq!(
             early,
@@ -92,7 +85,7 @@ fn parking_syncs_only_a_dirty_prefix_including_a_settlement() {
 )]
 fn dirty_immediate_work_does_not_sync_before_a_ring_input_command_or_join() {
     let (_dir, journal, mut mailbox) = journaled(Admission::Free, "mailbox-immediate-work");
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     address.steer("ready".into(), None).unwrap();
     address.command(Command::Read(Read::Context)).unwrap();
     let join = AgentId::new(8);
@@ -129,7 +122,7 @@ fn dirty_immediate_work_does_not_sync_before_a_ring_input_command_or_join() {
 #[test]
 fn a_failed_park_sync_ends_without_another_line_or_retry() {
     let (_dir, journal, mut mailbox) = journaled(Admission::Free, "mailbox-failed-park");
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     let before = commits(&journal).len();
     let syncs = journal.sync_count();
     journal.before_sync(|| Err(std::io::Error::other("cannot sync at park")));
@@ -140,8 +133,7 @@ fn a_failed_park_sync_ends_without_another_line_or_retry() {
     });
     let ended = done.recv_timeout(WAIT);
     if ended.is_err() {
-        address.0.home.cancel(CancelCause::Cancelled);
-        address.0.notify();
+        address.end_life();
     }
     assert!(ended.unwrap());
     owner.join().unwrap();

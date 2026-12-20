@@ -3,7 +3,6 @@
 
 use super::{input_error, required_str};
 use crate::agent::Agent;
-use crate::bus::Emitter;
 use crate::provider::tools::{CALL_TIMEOUT_SECS, COMMAND, DESCRIPTION_MAX, RAL_TOOL};
 use crate::record::{Display, INVALID_INPUT, ToolResult, Uncommitted};
 use ral_core::process::Scope;
@@ -63,7 +62,6 @@ pub(super) fn dispatch(
     input: &Value,
     session: &mut Agent,
     exchange: &Scope,
-    emit: &Emitter,
 ) -> Result<(), Uncommitted> {
     let RalArgs {
         command,
@@ -90,8 +88,7 @@ pub(super) fn dispatch(
         .body
         .log
         .begin_tool_call(id.clone(), command.clone(), description)?;
-    let crate::agent::Evaluated { text, failed } =
-        session.ral(exchange, &command, timeout_secs, emit);
+    let crate::agent::Evaluated { text, failed } = session.ral(exchange, &command, timeout_secs);
     session
         .body
         .log

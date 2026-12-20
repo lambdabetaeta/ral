@@ -406,6 +406,7 @@ impl Guest {
     pub fn start<'a>(
         booted: Booted,
         config: LaunchConfig,
+        system: String,
         ceiling: Grant,
         provider: Arc<Provider>,
         net: netgate::Config,
@@ -430,6 +431,7 @@ impl Guest {
         );
         let host = match Host::start(
             config,
+            system,
             launch_engine,
             provider,
             ral_core::protocol::RecordedGrants::default(),
@@ -700,6 +702,7 @@ mod tests {
         ));
         let host = Host::start(
             LaunchConfig::for_test(run_dir),
+            "system".into(),
             engine,
             provider,
             ral_core::protocol::RecordedGrants::default(),
@@ -793,7 +796,7 @@ mod tests {
         };
         let config = LaunchConfig::for_test(&run_dir);
         let unused = Grant::default();
-        assert!(Guest::start(booted, config, unused, provider, net, []).is_err());
+        assert!(Guest::start(booted, config, "system".into(), unused, provider, net, []).is_err());
         assert!(machine.shutdown.load(Ordering::SeqCst));
     }
 

@@ -10,7 +10,8 @@ use std::sync::Arc;
 #[test]
 fn an_engine_lost_during_provider_streaming_cancels_nothing() {
     let mut session = trunk(false);
-    let (emit, rx) = emitter(&session);
+    let feed = crate::agent::testkit::observe(&session);
+    let rx = feed.rx();
     let transport = Arc::clone(session.engine().identity());
     let cause = Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(
         ral_core::fact::ConnectionClosed::TransportDropped,
@@ -59,18 +60,18 @@ fn an_engine_lost_during_provider_streaming_cancels_nothing() {
         &mut session,
         Arc::new(Pool::loopback_for_test(endpoint, Billing::Metered)),
     );
-    session.handle().steer("go".into(), None).unwrap();
+    session.address().steer("go".into(), None).unwrap();
     let exchange = session.take_exchange().expect("the prompt is taken");
-    let _outcome = session.exchange(&exchange, &emit);
+    let _outcome = session.exchange(&exchange);
     server.join().unwrap();
-    assert!(session.handle().is_live());
+    assert!(session.address().is_live());
     assert_eq!(
         session.generation(),
         0,
         "the post-exchange probe does not replace at rest"
     );
     assert_eq!(session.disconnect_cause(), Some(cause));
-    assert!(crate::bus::drain_records(&rx).iter().any(|r| matches!(
+    assert!(crate::bus::drain_records(rx).iter().any(|r| matches!(
         r,
         Record::Display(crate::record::Display::Answer { text, .. }) if text == "done"
     )));

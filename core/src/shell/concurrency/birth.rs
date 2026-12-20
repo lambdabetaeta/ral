@@ -57,7 +57,7 @@ where
             deferred,
         )
     };
-    let worker_mooring = Mooring::for_thread(mooring, node.clone(), surface);
+    let worker_mooring = mooring.for_thread(node.clone(), surface);
     let (title, watched) = match birth {
         Birth::Spawn { title } => (
             title.map_or_else(|| format!("block at {}", shell.call_site()), str::to_owned),

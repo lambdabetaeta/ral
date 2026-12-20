@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
-generated_at_date: 2026-12-19
+generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+generated_at_date: 2026-12-20
 covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/src/shell_eval/clip/, exarch/src/shell_eval/report.rs, exarch/src/shell_eval/report/, exarch/src/shell_eval/surface.rs, exarch/src/shell_eval/tests.rs]
 ---
 
@@ -10,28 +10,26 @@ covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/s
 
 ## `shell_eval.rs`
 
-- `run_shell(transport, source, cmd, timeout_secs, host, within)` builds a captured `Run` and returns the terminal `Report`, or a `DispatchLoss` telling an engine gone before the run was sent from one lost while it ran. It dispatches through `ral_core::carrier::dispatch_to_report` against the agent's engine transport, in-process or wire ([[map/core/engine-protocol|engine-protocol]]). `within` is the exchange scope: a cancelled exchange starts no dispatch ([[internals/cancellation|cancellation]]).
+- `run_shell` builds a captured `Run` and calls `dispatch_to_report` with the engine transport, `&mut dyn Host` and the exchange scope. It returns `Report` or `DispatchLoss` ([[map/core/engine-protocol|engine-protocol]]).
 - Run fields exarch sets: `wall` (`timeout_secs`), `cleanup_grace` (2 s), `worker_cap` (`LIVE_WORKER_CAP`, 64), `worker_title: TitlePolicy::Required`, and `trail: Some(CapturePolicy::Off)`; the surface already carries every observation. The run holds no terminal and reads an empty stdin.
 - Session grants are boot inputs, not `Run` fields ([[map/exarch/policy|policy]], [[design/engine-protocol|engine protocol]]). `boot::boot_engine` installs the scratch overlay from `FreshSession::env`.
 - `arm_session_ledgers` is the one site of ledger policy, called from `boot::boot_engine`: `BINDING_IDLE_CALLS` (256, [[internals/binding-leases|binding-leases]]), `LARGE_BINDING_BYTES` (1 MiB) and `SETTLED_WORKER_RETENTION` (256 ral calls, the figure `BINDING_IDLE_CALLS` shares). The worker lifecycle is [[internals/workers|workers]].
-- `deferred_sink(address, generation)` installs `SurfacePoster`, whose `deliver` passes the decoded batch and completion to `AgentAddress::post_surface` ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]).
 - `ToolResult` is the model's sections, `ral_value_to_text` renders the `VALUE` section with `VALUE_PRINT_PARAMS`, and `user_json` is the JSON of a headless `reply`: core's writer in `JsonDialect::Conventional`, a variant keyed by its label and bytes in base64.
 - `PRELUDE` is the baked prelude both carriers boot with.
 
 ## `report.rs`
 
 - `tool_result(ran, births, audit, workers, timeout_secs)` is the model-facing ending of a run that reached evaluation; `render` composes the stderr suffix in one order: the engine's rendering, the exit, timeout or panic tip, the audit, then the orphaned-worker sentence (`orphan_note`, at most `NAMED` survivors, the rest counted). Its exit byte is `Ending::code()` ([[design/endings|endings]]).
-- `rejection` and `fault` word the two calls that never produced a `Ran`: refused before evaluation, or report lost. `record_trail` replays a report's check-time observations onto the surface.
+- `rejection` renders a static refusal; `fault` renders a faulted report. `record_trail` replays check-time observations through `&mut dyn Host`.
 - A timed-out call keeps its effects and bindings ([[invariants/a-failed-run-keeps-its-bindings|a-failed-run-keeps-its-bindings]]); the tip says so and names the remedy.
-- The audit string is rendered by the enquiry handler (`Call::audit`, [[map/exarch/tools|tools]]).
 - `clip.rs`: the head and tail cut shared by `rejection`, `fault` and `agent::digest`.
-- `Agent::ral` (`agent/shell.rs`) lends the body, builds the `RunHost`, calls `run_shell`, then renders through this file ([[map/exarch/agent|agent]]).
+- `Agent::ral` supplies the report renderer with the audit and worker births from `Dispatch::finish` ([[map/exarch/tools|tools]]).
 
 ## `surface.rs`
 
 - `decode_surface` is the one decoder both delivery regimes share: the live drain (`SurfaceApplier`, a `Host` whose `enquire` answers `no_enquiry_handler()`) and the deferred batch (`deferred`). Each class is a variant with its own label, so arm order carries no meaning.
 - Arms and where each decodes: an observation through `Observation::from_surface`, then `Change::of` or `Landed::of` (`card/change.rs`, `card/observation.rs`); an edit through `value_to_edit`; a `Notice`; a card through `value_to_card` (`card/decode.rs`); a worker's completion through `DoneEvent::from_surface`. `Decoded::Landed` is an observation the host keeps off the rail; `Decoded::Unknown` records a `Forensic::SystemNote` naming the dropped shape.
 - No pin arm: `exarch-pins` is answered by the enquiry handler ([[design/pins|pins]]).
-- `SurfaceApplier` writes foreground records; `deferred` collects a `Vec<Record>` and the last completion. Observation cards are built in [[map/exarch/cards|cards]] and grouping is the view fold's ([[map/exarch/frontend|frontend]]).
+- `SurfaceApplier` writes foreground records and collects worker births in its `HashSet`; `deferred` collects a `Vec<Record>` and the last completion for `SurfacePoster` ([[map/exarch/agent|agent]]). Observation cards are built in [[map/exarch/cards|cards]] and grouping is the view fold's ([[map/exarch/frontend|frontend]]).
 - `vet` and `admit` for the completion are in `agent/arrival.rs` ([[map/exarch/agent|agent]]).
 - Core reports each operation and exarch gives it its appearance ([[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]); redirect observations are always the model's own I/O ([[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]]); every exempt call site in core is typed ([[invariants/a-banned-call-is-exempt-only-at-a-typed-site|a-banned-call-is-exempt-only-at-a-typed-site]]).

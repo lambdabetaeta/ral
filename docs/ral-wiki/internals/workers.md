@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
+verified_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
 verified_at_date: 2026-12-20
-anchors: [spawn_child, WorkerParent, WorkerGroupGuard, exit_worker_group, HandleInner, CompletionPermit, Sample, first_ready, convert_own_stop, DeferredSurface, WorkerRegistryHandle, outlive]
+anchors: [spawn_child, WorkerParent, WorkerGroupGuard, exit_worker_group, HandleInner, CompletionPermit, Sample, first_ready, convert_own_stop, DeferredSurface, ThreadMooring, WorkerRegistryHandle, outlive]
 ---
 
 # Workers
@@ -14,7 +14,7 @@ anchors: [spawn_child, WorkerParent, WorkerGroupGuard, exit_worker_group, Handle
 
 1. **Reserve worker capacity** before creating a thread or entry. The cap counts `running` and `stopping` entries and outstanding reservations.
 2. **Create a scope node** below the worker parent's `scope`.
-3. **Select the owner and sink.** A group child has owner `gather` or `worker N` and writes to the run's live surface. An ungrouped child belongs to the session and buffers surface events for the deferred sink.
+3. **Select the owner and sink.** A group child has owner `gather` or `worker N` and inherits the parent's surface route. An ungrouped child belongs to the session and buffers surface events for the deferred sink. The thread inherits neither foreground enquiries nor terminal authority.
 4. **Enrol a group child** before starting its thread. A closed group refuses it with `gather-closed` and releases the reservation.
 5. **Register the worker** and release its reservation in one locked step. Its body can look up its own row.
 6. **Start the thread** with a copy of the parent's dynamic environment (including grants) and a shared registry. Stdin is empty; stdout and stderr are per-handle buffers. `watch` sends lines to the deferred sink, leaving the buffers empty. If the OS refuses to start the thread, the handle is claimed and its entry leaves at the next registry read.

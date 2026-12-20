@@ -259,7 +259,6 @@ fn failed(content: FailedContent) -> String {
 
 fn config(run_dir: OwnDir) -> LaunchConfig {
     LaunchConfig {
-        system: "system".into(),
         run_dir,
         returns: true,
         admission: Admission::Free,
@@ -387,6 +386,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         let run_dir = scratch.test_sibling("run").unwrap();
         let host = Host::start(
             config(run_dir.clone()),
+            "system".into(),
             engine(scratch.clone()),
             provider.clone(),
             ral_core::protocol::RecordedGrants::default(),
@@ -451,7 +451,8 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
                 .sum::<usize>()
         );
 
-        let host = Host::resume(config(run_dir), engine(scratch), &provider).unwrap();
+        let host =
+            Host::resume(config(run_dir), "system".into(), engine(scratch), &provider).unwrap();
         run_json(&host, &provider);
         assert_eq!(host.end(), [] as [String; 0]);
         let requests = server.finish();
@@ -465,7 +466,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
 fn an_s1_failure_prevents_the_initial_or_retried_http_request() {
     for retry in [false, true] {
         let mut root = testkit::trunk(true);
-        let recorder = root.recorder();
+        let recorder = root.seam().clone();
         let fail_s1 = |recorder: &record::Emitter| {
             recorder.before_sync(|| Err(io::Error::other("S1 fixture failure")));
         };
@@ -482,11 +483,9 @@ fn an_s1_failure_prevents_the_initial_or_retried_http_request() {
             fail_s1(&recorder);
         }
         let before = recorder.sync_count();
-        let (emit, _rx) = crate::bus::dummy_emitter();
         let result = root.deliberate_with_prompt(
             &ral_core::process::SessionScope::default().child(),
             Prompt::human("certify before sending".into()),
-            &emit,
         );
         assert!(
             matches!(result, Err(Fault::Unavailable(ref failure))
@@ -495,7 +494,7 @@ fn an_s1_failure_prevents_the_initial_or_retried_http_request() {
         );
         assert_eq!(recorder.sync_count() - before, 1 + u64::from(retry));
         assert_eq!(server.finish_available().len(), usize::from(retry));
-        assert!(!root.handle().is_live());
+        assert!(!root.address().is_live());
         let records = record::read_records(&root.log_dir().path().join(record::RECORD)).unwrap();
         assert_eq!(
             records

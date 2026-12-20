@@ -357,7 +357,7 @@ impl Transport for WireTransport {
         &self,
         id: DispatchId,
         run: Run,
-        _host: &Arc<dyn Host>,
+        _host: &mut dyn Host,
         _within: Option<&Scope>,
     ) -> Result<(), DispatchLoss> {
         // The reader may have recorded a disconnect while the socket is still writable.

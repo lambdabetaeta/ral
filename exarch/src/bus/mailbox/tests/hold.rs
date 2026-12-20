@@ -26,7 +26,7 @@ fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
     std::thread::scope(|scope| {
         let (send, recv) = mpsc::channel();
         let mailbox = &mut agent.mailbox;
-        let address = mailbox.address();
+        let address = mailbox.address().clone();
         scope.spawn(move || send.send(take(mailbox).0).unwrap());
         assert!(
             matches!(
@@ -35,7 +35,7 @@ fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
             ),
             "a hold bars the next item"
         );
-        assert!(!address.status().unwrap().waiting_for_input);
+        assert!(!address.inspect(View::waiting_for_input).unwrap());
         drop(hold);
         assert!(matches!(
             recv.recv_timeout(WAIT).unwrap(),
@@ -65,12 +65,11 @@ fn revoking_a_release_reports_the_gate_as_it_stood() {
     assert_eq!(root.revoke(), Some(Gate::Shut));
     root.steer("job".into(), None).unwrap();
     assert!(root.release());
-    let address = root.mailbox.address();
     let Next::Take { hand, exchange } = root.mailbox.next(QUIET) else {
         panic!("expected input")
     };
     assert_eq!(
-        address.revoke(),
+        hand.address().revoke(),
         Some(Gate::Busy),
         "the input in hand may yet open a job on the release"
     );
@@ -79,7 +78,7 @@ fn revoking_a_release_reports_the_gate_as_it_stood() {
     drop(exchange);
     settled(&mut root.mailbox, false);
     assert_eq!(root.revoke(), Some(Gate::Shut), "the job spent the release");
-    root.end();
+    root.end_life();
     assert_eq!(root.revoke(), None);
 }
 
@@ -94,7 +93,7 @@ fn only_an_input_in_hand_or_an_open_job_makes_a_gate_busy() {
         },
     )
     .unwrap();
-    let address = root.mailbox.address();
+    let address = root.mailbox.address().clone();
     assert!(root.release());
     root.steer("declined".into(), None).unwrap();
     address.queue_join(AgentId::new(8));

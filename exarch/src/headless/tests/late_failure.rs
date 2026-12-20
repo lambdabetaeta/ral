@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, mpsc};
 fn headless_recording_failure_ends_the_run_in_both_formats() {
     for format in [OutputFormat::Text, OutputFormat::Json] {
         let root = frontend_root(Script::new(), true);
-        let recorder = root.recorder();
+        let recorder = root.seam().clone();
         let host = testkit::host(root);
         let root_handle = host
             .fleet()
@@ -61,7 +61,7 @@ fn headless_recording_failure_ends_the_run_in_both_formats() {
 fn a_late_recording_fault_keeps_the_already_published_report() {
     for script in [reply_script("42"), no_reply_script()] {
         let root = frontend_root(script, true);
-        let recorder = root.recorder();
+        let recorder = root.seam().clone();
         let mut other = crate::agent::testkit::human_child(
             &root,
             crate::record::Memory::Amnemon,
@@ -72,7 +72,7 @@ fn a_late_recording_fault_keeps_the_already_published_report() {
             &mut other,
             scripted("test-model", reply_script("'independent work completed'")),
         );
-        let independent = other.handle();
+        let independent = other.address().clone();
         let host = Host::adopt(vec![(root, None), (other, None)]).unwrap();
         let root_handle = host
             .fleet()
@@ -180,21 +180,23 @@ fn headless_reply_is_not_clean_when_its_helpers_engine_teardown_fails() {
     .unwrap();
     set_provider(&mut root, scripted("test-model", reply_script("42")));
     let mut child = testkit::marshalled_child(&root, "helper", "`inherit");
-    let child_recorder = child.recorder();
-    let (emit, _unused_feed) = crate::bus::dummy_emitter();
+    let child_recorder = child.seam().clone();
     let setup = child.ral(
         &child.mailbox.home().child(),
         "headless-short-drain\nlet h = spawn \"held helper worker\" { headless-held-worker }",
         5,
-        &emit,
     );
     assert!(setup.text.contains("EXIT: 0"), "{}", setup.text);
     working
         .recv_timeout(WAIT)
         .expect("helper worker really started");
-    let helper = testkit::launch_child(&mut root, child, None, &emit);
+    let helper = child.address().clone();
+    let mut child = Some(child);
     let fleet = root.fleet.clone();
-    let host = testkit::host(root);
+    let host = Host::adopt_staged(vec![(root, None)], |root| {
+        testkit::launch_child(root, child.take().unwrap(), None);
+    })
+    .unwrap();
     run_frontend(&host, OutputFormat::Json).expect("root deliberately replied");
     assert!(
         helper.is_live(),

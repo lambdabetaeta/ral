@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
-generated_at_date: 2026-12-19
+generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+generated_at_date: 2026-12-20
 covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/app/, exarch/src/boot.rs, exarch/src/clock.rs, exarch/src/config.rs, exarch/src/failure.rs, exarch/src/failure/, exarch/src/latch.rs, exarch/src/signals.rs, exarch/src/site.rs, exarch/src/net_policy.rs, exarch/src/net_policy/, exarch/src/port.rs, exarch/src/port/, exarch/src/prompt.rs, exarch/src/prompt/, exarch/src/vm.rs, exarch/src/test_helper.rs, exarch/data/system.md, exarch/data/ral.md, exarch/data/context.md, exarch/data/tasks.md, exarch/data/surface.md, exarch/data/grant-legend.md, exarch/data/edit-hash.md, exarch/data/edit-replace.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/skills/, exarch-gui/]
 ---
 
@@ -11,7 +11,7 @@ covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/
 ## Entry
 
 - `main.rs` calls `exit_if_re_exec_child`, then `lib.rs::run`, then `ral_core::authority::sandbox::teardown_session`. Which role a re-exec child serves is [[map/repl/startup|startup]]'s; `ENGINE_DEFINITIONS` registers exarch's engine definition and `pre_main_ctor!` the test form of the dispatch.
-- `lib.rs::run` is the session path, lifted out of `main` so tests link the whole crate: parse `cli::Cli`; run a subcommand and return; else settle the provider (`prepare_provider`, [[map/exarch/provider|provider]]), compose policy (`policy::for_invocation`, [[map/exarch/policy|policy]]), assemble the prompt, `Host::start` (or `Host::resume`), hand the host to one frontend, then `Host::end` joins the fleet. `run_vm` is the `--vm` variant over `vm::Guest`.
+- `lib.rs::run` is the session path, lifted out of `main` so tests link the whole crate: parse `cli::Cli`; run a subcommand and return; else settle the provider (`prepare_provider`, [[map/exarch/provider|provider]]), compose policy (`policy::for_invocation`, [[map/exarch/policy|policy]]), pass `LaunchConfig` and the assembled `system` separately to `Host::start` or `Host::resume`, hand the host to one frontend, then `Host::end` joins the fleet. `run_vm` is the `--vm` variant over `vm::Guest`.
 - `cli.rs`: `Cli` and the subcommands `login`, `logout`, `accounts` and `export`. `--vm` conflicts with `--resume`, `--chat`, `--extend` and `--restrict`.
 - The frontend is the inline TUI or the headless runner, chosen by `--headless` or by `--prompt` ([[map/exarch/tui|tui]], [[map/exarch/frontend|frontend]]).
 
@@ -20,8 +20,8 @@ covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/
 **Other crates reach agents through `host` and `port` only.** The boundary is [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]'s.
 
 - `host.rs` (mapped on [[map/exarch/agent|agent]]): `Host`, launch and admission types, `Host::rebind_engine`.
-- `port.rs`: `Port`, published `AgentRow`s, command and signal types; operations address an `AgentId`. A retained port keeps registry and usage, not the launch or engine factory.
-- `vm.rs` (feature `vm`, absent from static musl guest builds): the VM harness for `exarch --vm` and both desktop products: `boot_media`, `root_engine`, `available`, `Folder`, `room_for`, `opening_folders` and `Guest`; `MachineFactory` and `GuestReaper`, the guest's engine location, sharing the machine behind one lock and reading each engine's serial prologue ([[design/guest-machine|guest-machine]], [[map/vm|vm]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
+- `port.rs`: `Port`, `AgentRow`, command and signal types; `row_of` projects a row through `AgentAddress::inspect`. A retained port keeps registry and usage, not the launch or engine factory.
+- `vm.rs` (feature `vm`, absent from static musl guest builds): the VM harness for `exarch --vm` and both desktop products: `boot_media`, `root_engine`, `available`, `Folder`, `room_for`, `opening_folders` and `Guest::start`, which takes `LaunchConfig` and `system` separately; `MachineFactory` and `GuestReaper`, the guest's engine location, sharing the machine behind one lock and reading each engine's serial prologue ([[design/guest-machine|guest-machine]], [[map/vm|vm]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
 - Public launch support is `app`, `card`, `clock`, `config`, `failure`, `net_policy`, `policy`, `prompt`, `provider`, `record`, `vm` and `wallet`; the rest of the crate is crate-private.
 - `exarch-gui/`: the companion desktop product over [[map/desktop|desktop]], using `policy::for_workspace` and `prompt::{assemble_guest, assemble_workspace}`.
 

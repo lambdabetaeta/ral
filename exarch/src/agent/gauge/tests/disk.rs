@@ -15,11 +15,9 @@ fn warned(session: &mut Agent) -> bool {
 }
 
 fn under_ceiling() -> Agent {
-    Agent::for_test_with(TestLaunch {
-        disk_warn_bytes: Some(CEILING),
-        ..TestLaunch::new("system")
-    })
-    .expect("a trunk under a disk-warn ceiling")
+    let mut launch = TestLaunch::new("system");
+    launch.policy.disk_warn_bytes = Some(CEILING);
+    Agent::for_test_with(launch).expect("a trunk under a disk-warn ceiling")
 }
 
 #[test]
@@ -46,7 +44,7 @@ fn the_disk_walk_is_throttled_to_its_interval() {
         !warned(&mut session),
         "the second call within the interval walks nothing"
     );
-    session.body.readings.gauges.disk_walked = Instant::now().checked_sub(DISK_WALK_INTERVAL * 2);
+    session.body.gauges.disk_walked = Instant::now().checked_sub(DISK_WALK_INTERVAL * 2);
     assert!(
         warned(&mut session),
         "a call past the interval walks and sees the file"

@@ -48,11 +48,12 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
     });
     open_tool_batch(&mut session, calls.to_vec());
     let [certified, uncertified] = calls;
-    let (emit, rx) = crate::bus::dummy_emitter();
+    let feed = observe(&session);
+    let rx = feed.rx();
     let dispatch = |session: &mut Agent, call: crate::provider::ToolCall| {
-        crate::agent::tools::dispatch(session, &SessionScope::default().child(), call, &emit)
+        crate::agent::tools::dispatch(session, &SessionScope::default().child(), call)
     };
-    let recorder = session.recorder();
+    let recorder = session.seam();
     let before = recorder.sync_count();
     let observing = ral_core::own::OwnDir::clone(&dir);
     recorder.before_sync(move || {
@@ -63,6 +64,7 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
         Ok(())
     });
     dispatch(&mut session, certified).unwrap();
+    let recorder = session.seam();
     assert_eq!(recorder.sync_count() - before, 1, "S2, not completion");
     let dispatched = recorder
         .reader()
@@ -88,7 +90,7 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
         Err(std::io::Error::other("dispatch sync failed"))
     });
     let result = dispatch(&mut session, uncertified);
-    assert_eq!(recorder.sync_count() - before, 2, "one failed S2");
+    assert_eq!(session.seam().sync_count() - before, 2, "one failed S2");
     assert!(matches!(
         result,
         Err(Uncommitted::Unavailable(ref failure)) if failure.to_string().contains("dispatch sync failed")
@@ -98,7 +100,8 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
         "failed certification must not enter the shell"
     );
     assert_eq!(
-        std::iter::from_fn(|| rx.try_recv().ok())
+        rx.drain_pending()
+            .into_iter()
             .filter(|signal| matches!(
                 signal,
                 crate::bus::Signal::Transient(_, Transient::State(AgentState::Evaluating))
@@ -130,14 +133,11 @@ fn let_bound_context_read_does_not_echo_the_transcript() {
         )
         .unwrap();
     }
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
     let result = session
         .ral(
             &SessionScope::default().child(),
             "let ctx = exarch-transcript `read [turns: [1, 2]]",
             5,
-            &emit,
         )
         .text;
     assert!(
@@ -165,12 +165,9 @@ fn worker_panic_preserves_completed_bindings_and_clean_context() {
                 .then(Reply::text("recovered")),
         ),
     );
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
     let outcome = session.deliberate_with_prompt(
         &session.mailbox.home().child(),
         Prompt::human("compute then crash".into()),
-        &emit,
     );
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     assert_eq!(
@@ -188,7 +185,6 @@ fn worker_panic_preserves_completed_bindings_and_clean_context() {
     let outcome = session.deliberate_with_prompt(
         &SessionScope::default().child(),
         Prompt::human("continue".into()),
-        &emit,
     );
     assert!(
         matches!(outcome, Ok(Outcome::Complete)),
@@ -207,21 +203,16 @@ fn large_binding_install_warns_on_its_own_run_stderr() {
             });
         },
     );
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
     let result = session
         .ral(
             &SessionScope::default().child(),
             "let large_binding_x = 'well over eight bytes long'",
             5,
-            &emit,
         )
         .text;
     assert_eq!(result.matches("large binding `large_binding_x`").count(), 1);
-    let (tx2, _rx2) = crate::bus::channel();
-    let emit2 = Emitter::new(tx2, session.id());
     let result2 = session
-        .ral(&SessionScope::default().child(), "return 1", 5, &emit2)
+        .ral(&SessionScope::default().child(), "return 1", 5)
         .text;
     assert!(!result2.contains("large binding"));
 }
@@ -230,14 +221,11 @@ fn large_binding_install_warns_on_its_own_run_stderr() {
 #[test]
 fn a_non_zero_exit_carries_the_audit_of_what_already_stands() {
     let mut session = Agent::for_test("system").unwrap();
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
     let result = session
         .ral(
             &SessionScope::default().child(),
             "exarch-agents `reply 'the work stands'\n/bin/sh -c 'exit 3'",
             10,
-            &emit,
         )
         .text;
     assert!(result.contains("EXIT: 3"), "{result}");
@@ -253,14 +241,11 @@ fn a_non_zero_exit_carries_the_audit_of_what_already_stands() {
 #[test]
 fn the_wall_names_the_workers_that_survived_it() {
     let mut session = Agent::for_test("system").unwrap();
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
     let result = session
         .ral(
             &SessionScope::default().child(),
             "let sleeper = spawn \"sleeper\" { /bin/sleep 20 }\n/bin/sleep 20",
             2,
-            &emit,
         )
         .text;
     assert!(result.contains("EXIT: 124"), "{result}");
@@ -281,10 +266,8 @@ fn panic_after_prune_does_not_resurrect_binding() {
             });
         },
     );
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
     for command in ["let panic_prune_x = 1", "let _spin1 = 0", "let _spin2 = 0"] {
-        session.ral(&SessionScope::default().child(), command, 5, &emit);
+        session.ral(&SessionScope::default().child(), command, 5);
     }
     assert!(!scope_has(&mut session, "panic_prune_x"));
     set_provider(
@@ -303,7 +286,6 @@ fn panic_after_prune_does_not_resurrect_binding() {
     let outcome = session.deliberate_with_prompt(
         &session.mailbox.home().child(),
         Prompt::human("compute then crash".into()),
-        &emit,
     );
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     assert!(scope_has(&mut session, "survives_y"));
@@ -313,8 +295,6 @@ fn panic_after_prune_does_not_resurrect_binding() {
 #[test]
 fn boot_names_survive_past_the_idle_bound() {
     let mut session = Agent::for_test("system").unwrap();
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
     let boot_name = session
         .engine()
         .read(|t| t.completion_names())
@@ -324,12 +304,7 @@ fn boot_names_survive_past_the_idle_bound() {
         .next()
         .expect("boot seeds at least one binding");
     for _ in 0..(shell_eval::BINDING_IDLE_CALLS + 5) {
-        session.ral(
-            &SessionScope::default().child(),
-            "let _boot_spin = 0",
-            5,
-            &emit,
-        );
+        session.ral(&SessionScope::default().child(), "let _boot_spin = 0", 5);
     }
     assert!(
         scope_has(&mut session, &boot_name),
@@ -340,7 +315,6 @@ fn boot_names_survive_past_the_idle_bound() {
 #[test]
 fn pre_dispatch_disconnect_answers_replaced_before_run_without_partial_effects() {
     let mut session = Agent::for_test("system").unwrap();
-    let (emit, _rx) = crate::bus::dummy_emitter();
     session
         .engine()
         .transport()
@@ -350,7 +324,7 @@ fn pre_dispatch_disconnect_answers_replaced_before_run_without_partial_effects()
             ),
         ));
 
-    let evaluated = session.ral(&SessionScope::default().child(), "$[1 + 1]", 5, &emit);
+    let evaluated = session.ral(&SessionScope::default().child(), "$[1 + 1]", 5);
     let text = &evaluated.text;
     assert!(evaluated.failed && text.contains("did not run"), "{text}");
     assert!(!text.contains("Partial effects"), "{text}");
@@ -380,13 +354,11 @@ fn post_ran_worker_probe_disconnect_preserves_output_and_appends_replacement_not
     )]);
     let mut session = dressed_trunk(move |runtime| runtime.install_captured_builtins(&builtins));
     *engine.lock().unwrap() = Some(Arc::clone(session.engine().identity()));
-    let (emit, _rx) = crate::bus::dummy_emitter();
 
     let evaluated = session.ral(
         &SessionScope::default().child(),
         "test-disconnect-after-value",
         5,
-        &emit,
     );
     let text = &evaluated.text;
     assert!(!evaluated.failed, "{text}");

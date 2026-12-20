@@ -30,7 +30,7 @@ mod state;
 mod table;
 mod transcript;
 
-pub use resume::resume;
+pub(crate) use resume::resume;
 pub use span::Span;
 
 use super::replay::ForeignRecord;

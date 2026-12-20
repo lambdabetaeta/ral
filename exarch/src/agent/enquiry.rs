@@ -1,25 +1,21 @@
 //! Routes a shell run's enquiries to its agent.
 
+use crate::agent::Body;
 use crate::agent::fleet::Fleet;
-use crate::agent::loan::Loan;
 use crate::agent::roster::listing;
-use crate::agent::{AgentHandle, Body};
-use crate::bus::Emitter;
+use crate::bus::AgentAddress;
 use crate::enquiry::{
-    Agents, Context, Hits, Indexed, Material, Pins, Request, Schedules, Survey, Transcript,
+    Agents, Context, Hits, Indexed, Material, Pins, Request, Schedules, Transcript,
 };
 use crate::failure::ExarchFailure;
 use crate::record::{AgentLog, Display, Forensic, NonEmpty, Record, Unavailable};
 use crate::shell_eval::surface::SurfaceApplier;
-use atomic_refcell::AtomicRefCell;
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
-use ral_core::process::Scope;
-use ral_core::shell::runtime::no_enquiry_handler;
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 /// Agent operations recorded in the transcript and audit.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -74,23 +70,42 @@ impl EnquiryAction {
     }
 }
 
-/// Plain values fixed for one shell call.
-pub(crate) struct Call {
-    pub(crate) handle: AgentHandle,
-    pub(crate) home: Scope,
-    pub(crate) fleet: Arc<Fleet>,
-    pub(crate) emit: Emitter,
-    pub(crate) acts: AtomicRefCell<Vec<(EnquiryAction, Option<String>)>>,
+/// Handles enquiries and renders surface events for one shell run.
+pub(crate) struct Dispatch<'a> {
+    pub(crate) body: &'a mut Body,
+    pub(crate) address: &'a AgentAddress,
+    pub(crate) fleet: &'a Arc<Fleet>,
+    acts: Vec<(EnquiryAction, Option<String>)>,
+    surface: SurfaceApplier,
 }
 
-impl Call {
+impl<'a> Dispatch<'a> {
+    pub(crate) fn new(
+        body: &'a mut Body,
+        address: &'a AgentAddress,
+        fleet: &'a Arc<Fleet>,
+    ) -> Self {
+        let surface = SurfaceApplier::new(body.log.seam().clone());
+        Self {
+            body,
+            address,
+            fleet,
+            acts: Vec::new(),
+            surface,
+        }
+    }
+
+    pub(crate) fn finish(self) -> (Option<String>, HashSet<u64>) {
+        (self.audit(), self.surface.into_births())
+    }
+
     /// Committed acts survive a failed dispatch, even when its bindings do not.
-    pub(crate) fn audit(&self) -> Option<String> {
-        let acts = self.acts.borrow();
-        if acts.is_empty() {
+    fn audit(&self) -> Option<String> {
+        if self.acts.is_empty() {
             return None;
         }
-        let done = acts
+        let done = self
+            .acts
             .iter()
             .map(|(act, subject)| act.done(subject.as_deref()))
             .collect::<Vec<_>>()
@@ -119,16 +134,13 @@ impl Call {
         ]
     }
 
-    fn stood(&self, act: EnquiryAction, subject: Option<&str>) {
-        self.acts
-            .borrow_mut()
-            .push((act, subject.map(str::to_string)));
+    fn stood(&mut self, act: EnquiryAction, subject: Option<&str>) {
+        self.acts.push((act, subject.map(str::to_string)));
     }
 
     /// Commit `effect` with the act's row, then count the act as done.
     fn stand(
-        &self,
-        log: &mut AgentLog,
+        &mut self,
         effect: Option<Record>,
         act: EnquiryAction,
         subject: Option<&str>,
@@ -146,7 +158,12 @@ impl Call {
                 rest: vec![result],
             },
         };
-        drop(log.record_line(line).map_err(|why| recording(&why))?);
+        drop(
+            self.body
+                .log
+                .record_line(line)
+                .map_err(|why| recording(&why))?,
+        );
         self.stood(act, subject);
         Ok(())
     }
@@ -169,30 +186,20 @@ impl Call {
     }
 }
 
-/// The loan is the only access to owner state; handling returns it.
-pub(crate) struct AgentEnquiries {
-    pub(crate) loan: Arc<Loan<Body>>,
-    pub(crate) call: Call,
-}
+impl Host for Dispatch<'_> {
+    fn surface(&mut self, val: &FOValue) {
+        self.surface.surface(val);
+    }
 
-impl AgentEnquiries {
-    /// Decode one enquiry and answer it. The decode is the vocabulary's, so
-    /// an ill-shaped request is refused here in the words its builtin would use.
-    ///
-    /// # Errors
-    /// The decoder's refusal, or the addressed handler's.
-    pub(crate) fn handle(&self, req: &FOValue) -> Result<FOValue, Error> {
-        drop(self.loan.get().ok_or_else(no_enquiry_handler)?);
-        match Request::decode(req).map_err(|cause| {
+    fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
+        match Request::decode(&req).map_err(|cause| {
             Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
                 kind: ProtocolData::Request,
                 operation: "exarch enquiry".into(),
                 cause,
             })))
         })? {
-            Request::Agents(Agents::List) => {
-                Ok(listing(&self.call.handle, &self.call.fleet).encode())
-            }
+            Request::Agents(Agents::List) => Ok(listing(self.address, self.fleet).encode()),
             Request::Agents(Agents::Start(start)) => self.launch(start),
             Request::Agents(Agents::Message(message)) => self.message(message),
             Request::Agents(Agents::Stop(name)) => self.agent_stop(&name),
@@ -207,9 +214,9 @@ impl AgentEnquiries {
             Request::Schedules(Schedules::Remove(label)) => self.unschedule(&label),
             Request::Pins(Pins::Set(pin)) => self.apply_pin(pin.key, Some(pin.body)),
             Request::Pins(Pins::Clear(key)) => self.apply_pin(key, None),
-            Request::Pins(Pins::Read(key)) => self.pin_read(&key),
-            Request::Pins(Pins::List) => self.pin_list(),
-            Request::Context(Context::Survey) => Ok(Survey::from(self.context_survey()?).encode()),
+            Request::Pins(Pins::Read(key)) => Ok(self.pin_read(&key)),
+            Request::Pins(Pins::List) => Ok(self.pin_list()),
+            Request::Context(Context::Survey) => Ok(self.context_survey()),
             Request::Context(Context::Evict(evict)) => self.context_evict(evict),
             Request::Transcript(Transcript::Index) => self.locate_then_read(
                 None,
@@ -243,22 +250,6 @@ impl AgentEnquiries {
     }
 }
 
-/// Handles enquiries and renders surface events for a shell run.
-pub(crate) struct RunHost {
-    pub(crate) enquiries: AgentEnquiries,
-    pub(crate) apply: SurfaceApplier,
-}
-
-impl Host for RunHost {
-    fn surface(&self, val: &FOValue) {
-        self.apply.surface(val);
-    }
-
-    fn enquire(&self, req: FOValue) -> Result<FOValue, Error> {
-        self.enquiries.handle(&req)
-    }
-}
-
 mod agents;
 mod context;
 mod pins;
@@ -266,13 +257,13 @@ mod schedules;
 
 fn refuse(log: &mut AgentLog, act: EnquiryAction, subject: Option<&str>, error: Error) -> Error {
     let text = error.plain();
-    Call::decline(log, act, subject, format!("refused: {text}"), text)
+    Dispatch::decline(log, act, subject, format!("refused: {text}"), text)
         .err()
         .unwrap_or(error)
 }
 
 fn sync_answer(log: &AgentLog) -> Result<(), Error> {
-    log.record_emitter().sync().map_err(|why| recording(&why))
+    log.seam().sync().map_err(|why| recording(&why))
 }
 
 fn recording(why: &Unavailable) -> Error {

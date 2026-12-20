@@ -4,14 +4,9 @@
 use super::{clear_then_close, take};
 use crate::agent::Agent;
 use crate::agent::testkit::{close_exchange, ral_call};
-use crate::bus::{Command, Emitter, Read, Rewrite};
+use crate::bus::{Command, Read, Rewrite};
 use crate::record::{AgentLog, Commit, Control, Forensic, Memory, Record, Transcript, Voice};
 use genai::chat::{ChatMessage, ContentPart};
-
-fn emitter(session: &Agent) -> (Emitter, crate::bus::BusReceiver) {
-    let (tx, rx) = crate::bus::channel();
-    (Emitter::new(tx, session.id()), rx)
-}
 
 fn owe_a_tool_result(session: &mut Agent) {
     let log = &mut session.body.log;
@@ -38,8 +33,7 @@ fn a_refused_clear_reports_after_its_take_without_sync() {
 /// Takes /evict on `session`: the one line it commits, without sync, after
 /// its take; returns that line.
 fn evict_line(session: &mut Agent) -> Commit {
-    let (emit, _rx) = emitter(session);
-    let (post, syncs, mut commits) = take(session, Command::Rewrite(Rewrite::Evict), &emit);
+    let (post, syncs, mut commits) = take(session, Command::Rewrite(Rewrite::Evict));
     assert_eq!(syncs, 0);
     let (Some(commit), None) = (commits.pop(), commits.pop()) else {
         panic!("one evict line");
@@ -92,13 +86,8 @@ fn rewind_takes_and_records_the_rewind_or_refusal_without_sync() {
     let mut session = Agent::for_test("system").unwrap();
     close_exchange(&mut session, "keep", "answer");
     close_exchange(&mut session, "rewind", "answer");
-    let (emit, _rx) = emitter(&session);
     for anchor in [99, 3] {
-        let (post, syncs, commits) = take(
-            &mut session,
-            Command::Rewrite(Rewrite::Rewind(anchor)),
-            &emit,
-        );
+        let (post, syncs, commits) = take(&mut session, Command::Rewrite(Rewrite::Rewind(anchor)));
         assert_eq!(syncs, 0);
         let [commit] = commits.as_slice() else {
             panic!("one rewind line: {commits:?}");
@@ -127,15 +116,13 @@ fn rewind_takes_and_records_the_rewind_or_refusal_without_sync() {
 fn a_hatch_that_cannot_open_a_session_reports_and_opens_nothing() {
     let mut session = Agent::for_test("system").unwrap();
     let sessions = session.fleet.launch.sessions_root.clone();
-    let (emit, _rx) = emitter(&session);
-    let name = session.handle().0.name.clone();
+    let name = session.address().name().to_owned();
     let (post, syncs, commits) = take(
         &mut session,
         Command::Read(Read::Hatch {
             memory: Memory::Amnemon,
             name: Some(name),
         }),
-        &emit,
     );
     assert_eq!(syncs, 0);
     let [taken, refusal] = commits.as_slice() else {

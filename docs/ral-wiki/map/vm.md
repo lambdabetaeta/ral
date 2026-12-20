@@ -1,6 +1,6 @@
 ---
-generated_at_commit: b1339c083
-generated_at_date: 2026-12-19
+generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+generated_at_date: 2026-12-20
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 ---
 
@@ -59,7 +59,7 @@ Machines and media; the crate root is the public facade.
 - `dial.rs` — `DialBackend`, `DialError`; `error.rs` — the data-only `Error`, worded at the boundary by `Error::worded`, and `GuestConsole`.
 - `vz/{mod,config,queue}.rs` — macOS arm64 over Virtualization.framework.
 - `openvmm/` — Windows x86_64 ([[decisions/261124_windows-runs-openvmm|windows-runs-openvmm]]): `hypervisor.rs` (`OpenVmm`, `Devices`), `proto.rs` and `ttrpc.rs` (hand-encoded RPC), `relay.rs` (`CONNECT`/`OK`), `process.rs` (job and spawn), `afunix.rs`, `console.rs`, `win.rs`.
-- `examples/boot-smoke.rs` — boots an empty guest, reads the `Serial` prologue and starts an engine session with `Attach::fresh`; exercises sharing, `Reap` and `Halt`.
+- `examples/boot-smoke.rs` — boots an empty guest, reads the `Serial` prologue and starts an engine session with `Attach::fresh` and dispatches through a mute host; exercises sharing, `Reap` and `Halt`.
 
 ## vm-image/
 

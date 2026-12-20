@@ -1,18 +1,17 @@
 use super::*;
-use crate::record::Replay;
 use crate::schedule::{CronSchedule, ScheduleRegistry, Trigger};
 use jiff::Timestamp;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 fn queue_is_mail(address: &AgentAddress, seed: u64, turn: usize) {
     address
-        .transact(|txn| {
+        .inspect(|view| {
             assert!(
-                txn.cell
+                view.cell
                     .queue
                     .iter()
                     .filter_map(Item::post)
-                    .eq(txn.mail().pending().map(|(id, _)| id)),
+                    .eq(view.mail().pending().map(|(id, _)| id)),
                 "seed {seed}, turn {turn}"
             );
         })
@@ -43,17 +42,10 @@ pub(super) fn replay_is_cell(mailbox: &AgentMailbox, journal: &Recorder) {
         .into_iter()
         .flat_map(|commit| commit.records().iter().cloned().collect::<Vec<_>>())
         .collect();
-    let mut replay = Replay::open(&records[0]).unwrap();
-    for record in &records[1..] {
-        replay.step(record).unwrap();
-    }
-    let (mail, schedules, model) = replay.finish();
+    let replay = ControlState::replay_for_test(&records);
     mailbox
-        .transact(|txn| {
-            assert_eq!(&mail, txn.mail());
-            assert_eq!(&schedules, txn.schedules());
-            assert_eq!(&model, txn.model());
-        })
+        .address()
+        .inspect(|view| assert_eq!(replay, view.cell.control))
         .unwrap();
 }
 
@@ -66,8 +58,9 @@ fn recurring() -> Trigger {
 
 fn due(mailbox: &AgentMailbox, label: &str) -> Timestamp {
     mailbox
-        .transact(|txn| {
-            txn.schedules()
+        .address()
+        .inspect(|view| {
+            view.schedules()
                 .get(label)
                 .map_or_else(Timestamp::now, |schedule| {
                     Timestamp::from_millisecond(i64::try_from(schedule.next_unix_ms).unwrap())
@@ -99,11 +92,11 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
             let mut mailbox = configured_mailbox(
                 admission,
                 journal.clone(),
-                parent.home().child(),
-                matches!(admission, Admission::Parent { .. }).then(|| parent.address()),
+                parent.address().home().child(),
+                matches!(admission, Admission::Parent { .. }).then(|| parent.address().clone()),
                 true,
             );
-            let address = mailbox.address();
+            let address = mailbox.address().clone();
             let parent_address = parent.address();
             let mut registry = ScheduleRegistry::new();
             let mut random = seed;
@@ -113,7 +106,7 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                 ($operation:expr) => {{
                     let result = $operation;
                     queue_is_mail(&address, seed, turn);
-                    queue_is_mail(&parent_address, seed, turn);
+                    queue_is_mail(parent_address, seed, turn);
                     turn += 1;
                     result
                 }};
@@ -192,7 +185,7 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                                 .unwrap();
                             step!(open_job_fixture(&mailbox));
                             let budget =
-                                step!(address.transact(|txn| txn.cell.queue.len())).unwrap() + 2;
+                                step!(address.inspect(|view| view.cell.queue.len())).unwrap() + 2;
                             let mut settled = false;
                             for _ in 0..budget {
                                 match step!(mailbox.next(QUIET)) {
@@ -230,7 +223,9 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                         15 => {
                             step!(open_job_fixture(&mailbox));
                             step!(address.steer("stop target".into(), None)).unwrap();
-                            let job = step!(address.status()).unwrap().job.unwrap();
+                            let job = step!(address.inspect(|view| view.mail().job()))
+                                .unwrap()
+                                .unwrap();
                             let recalled = step!(address.stop(job)).unwrap().unwrap();
                             assert!(recalled.last().unwrap().ends_with("stop target"));
                         }
@@ -340,7 +335,7 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
                             step!(address.steer("coalesce b".into(), None)).unwrap();
                             step!(open_job_fixture(&mailbox));
                             let budget =
-                                step!(mailbox.transact(|txn| txn.cell.queue.len())).unwrap() + 1;
+                                step!(address.inspect(|view| view.cell.queue.len())).unwrap() + 1;
                             let mut taken = false;
                             for _ in 0..budget {
                                 let rung = match step!(mailbox.next(QUIET)) {
@@ -445,7 +440,7 @@ fn random_cell_operations_keep_queue_equal_to_mail_and_file_replay_equal_to_cell
 fn a_join_does_not_split_human_posts_in_queue_next_or_drain() {
     for draining in [false, true] {
         let mut mailbox = mailbox(Admission::Free);
-        let address = mailbox.address();
+        let address = mailbox.address().clone();
         address.steer("a".into(), None).unwrap();
         address.queue_join(AgentId::new(8));
         address.steer("b".into(), None).unwrap();
@@ -466,7 +461,7 @@ fn a_join_does_not_split_human_posts_in_queue_next_or_drain() {
 #[test]
 fn a_wakeup_is_taken_alone_before_a_coalesced_human_run() {
     let mut mailbox = mailbox(Admission::Free);
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     address.post(wakeup(0, "tick")).unwrap();
     address.steer("a".into(), None).unwrap();
     address.steer("b".into(), None).unwrap();
@@ -478,7 +473,7 @@ fn a_wakeup_is_taken_alone_before_a_coalesced_human_run() {
 #[test]
 fn a_hand_leaves_a_poisoned_cell_alone_and_take_reports_the_failure() {
     let (_dir, journal, mut mailbox) = journaled(Admission::Free, "poisoned-hand");
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     address.steer("lent".into(), None).unwrap();
     let [post]: [_; 1] = address.queued_posts().try_into().unwrap();
     let lines = commits(&journal).len();
@@ -505,18 +500,53 @@ fn a_hand_leaves_a_poisoned_cell_alone_and_take_reports_the_failure() {
         assert!(matches!(cell.queue.front(), Some(Item::Lent(id, Source::User)) if *id == post));
         assert_eq!(cell.queue.len(), 1);
         assert!(cell.exchange.is_some());
-        assert!(cell.mail.job().is_none());
+        assert!(cell.control.mail().job().is_none());
         drop(cell);
     }
     assert_eq!(commits(&journal).len(), lines);
     assert_eq!(journal.sync_count(), syncs);
     assert_eq!(
         failure.failure(),
-        crate::failure::RecordingFailure::CellPoisoned(address.0.id.get().into())
+        crate::failure::RecordingFailure::CellPoisoned(address.id().get().into())
     );
-    assert!(address.status().is_err());
+    assert!(address.inspect(|_| ()).is_err());
     assert!(!address.is_live());
     assert!(matches!(address.post(surface()), Err(Refused::Ended)));
+    assert!(matches!(mailbox.next(QUIET), Next::Ended));
+}
+
+#[test]
+fn reads_only_notify_when_the_cell_is_poisoned() {
+    let (_dir, journal, mut mailbox) = journaled(Admission::Free, "inspect-poison");
+    let address = mailbox.address().clone();
+    address.steer("queued".into(), None).unwrap();
+    let notifications = || address.0.notifications.load(Ordering::Relaxed);
+    let before = notifications();
+
+    assert!(address.is_live());
+    assert!(!address.owes());
+    assert_eq!(address.queued(), ["queued"]);
+    assert_eq!(address.recallable(), ["queued"]);
+    assert_eq!(depth(&mailbox, Source::User), 1);
+    assert_eq!(address.queued_posts().len(), 1);
+    assert!(mailbox.has_input());
+    assert_eq!(notifications(), before);
+
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| {
+            let _result = address.transact(|_| panic!("transaction panic"));
+        }))
+        .is_err()
+    );
+    assert!(!address.home().is_cancelled());
+    let failure = address.inspect(|_| ()).unwrap_err().failure();
+    assert_eq!(
+        failure,
+        crate::failure::RecordingFailure::CellPoisoned(address.id().get().into())
+    );
+    assert_eq!(journal.check_available().unwrap_err().failure(), failure);
+    assert!(address.home().is_cancelled());
+    assert_eq!(notifications(), before + 1);
     assert!(matches!(mailbox.next(QUIET), Next::Ended));
 }
 
@@ -528,7 +558,7 @@ fn reentering_the_same_cell_names_the_agent_instead_of_deadlocking() {
     let address = mailbox.address();
     address
         .transact(|_| {
-            let _status = address.status();
+            let _result = address.inspect(|_| ());
         })
         .unwrap();
 }
@@ -536,7 +566,7 @@ fn reentering_the_same_cell_names_the_agent_instead_of_deadlocking() {
 #[test]
 fn release_while_working_does_not_release_the_next_gated_job() {
     let mut mailbox = mailbox(Admission::Gated);
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     address.release();
     let _exchange = start(&mut mailbox);
     assert!(address.release());
@@ -549,7 +579,7 @@ fn release_while_working_does_not_release_the_next_gated_job() {
         Command::Read(Read::Resources)
     ));
     assert_eq!(address.queued(), ["held"]);
-    assert!(address.status().unwrap().job.is_none());
+    assert!(address.inspect(|view| view.mail().job().is_none()).unwrap());
     assert!(address.release());
     assert!(matches!(take(&mut mailbox).0, Input::Human { text, .. } if text == "held"));
 }

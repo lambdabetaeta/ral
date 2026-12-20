@@ -1,6 +1,6 @@
 use super::*;
+use crate::agent::fleet::HELPER_IDLE;
 use crate::agent::testkit::*;
-use crate::bus::Emitter;
 use crate::provider::scripted::Script;
 use crate::record::{AgentId, AgentLog, Memory, RECORD, Selected, Voice};
 #[cfg(unix)]
@@ -24,7 +24,6 @@ mod startup;
 
 fn launch_config(run_dir: &OwnDir, fuel: u32) -> LaunchConfig {
     LaunchConfig {
-        system: "system".into(),
         run_dir: run_dir.clone(),
         returns: false,
         admission: Admission::Free,
@@ -67,19 +66,19 @@ fn fork_inherits_host_builtins() {
 #[test]
 fn fork_fans_out_without_spending_the_parents_fuel() {
     let parent = Agent::for_test("system").unwrap();
-    assert_eq!(parent.handle.0.fuel, SPAWN_FUEL);
+    assert_eq!(parent.address().fuel(), SPAWN_FUEL);
     for _ in 0..3 {
         let child = parent.fresh_child().unwrap();
-        assert_eq!(child.handle.0.fuel, SPAWN_FUEL - 1);
+        assert_eq!(child.address().fuel(), SPAWN_FUEL - 1);
     }
-    assert_eq!(parent.handle.0.fuel, SPAWN_FUEL);
+    assert_eq!(parent.address().fuel(), SPAWN_FUEL);
     let mut chain = vec![parent];
     for expected in (0..SPAWN_FUEL).rev() {
         let child = chain.last().unwrap().fresh_child().unwrap();
-        assert_eq!(child.handle.0.fuel, expected);
+        assert_eq!(child.address().fuel(), expected);
         chain.push(child);
     }
-    assert_eq!(chain.last().unwrap().handle.0.fuel, 0);
+    assert_eq!(chain.last().unwrap().address().fuel(), 0);
 }
 
 #[test]
@@ -129,18 +128,16 @@ fn mnemon_root_imports_context_withholds_reply_and_resumes() {
     assert!(view.rfind("the invariant matters") > view.rfind("what did we learn?"));
     assert!(
         !child
-            .handle
-            .0
-            .address
+            .address()
             .transact(|txn| txn.mail().returns())
             .unwrap()
     );
-    assert!(child.handle.parent().is_none());
+    assert!(child.address().parent().is_none());
     assert_eq!(
         child.engine().read(|t| t.grants()).unwrap(),
         parent.engine().read(|t| t.grants()).unwrap()
     );
-    assert_eq!(child.handle.0.fuel, parent.handle.0.fuel);
+    assert_eq!(child.address().fuel(), parent.address().fuel());
     let sessions = parent.fleet.launch.sessions_root.clone();
     let live = AgentLog::human_children(&sessions).unwrap();
     let names: Vec<_> = live.iter().map(|(_, name, _)| name.as_str()).collect();
@@ -148,7 +145,7 @@ fn mnemon_root_imports_context_withholds_reply_and_resumes() {
     let id = child.id();
     let before = child.rendered_messages();
     drop(child);
-    let (resumed, _, _, _) = AgentLog::reopen(
+    let (resumed, _) = AgentLog::reopen(
         &sessions,
         id,
         parent.body.client.selected(),
@@ -170,11 +167,10 @@ fn a_closed_root_is_not_resumable() {
     let sessions = &fleet.launch.sessions_root;
     assert_eq!(AgentLog::human_children(sessions).unwrap().len(), 1);
     session
-        .handle()
+        .address()
         .command(crate::bus::Command::Rewrite(crate::bus::Rewrite::Close))
         .unwrap();
-    let (emit, _rx) = crate::bus::dummy_emitter();
-    assert_eq!(session.run(&emit).failures, [] as [String; 0]);
+    assert_eq!(session.run().failures, [] as [String; 0]);
     assert_eq!(AgentLog::human_children(sessions).unwrap(), vec![]);
 }
 
@@ -182,13 +178,10 @@ fn a_closed_root_is_not_resumable() {
 fn agent_drop_cancels_its_own_unclosed_workers() {
     let mut agent =
         dressed_trunk(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS));
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, agent.id());
     agent.ral(
         &SessionScope::default().child(),
         "spawn \"blocker\" { test-clear-block-forever }",
         30,
-        &emit,
     );
     let entries = workers(&agent);
     assert_eq!(entries.len(), 1);
@@ -200,14 +193,7 @@ fn agent_drop_cancels_its_own_unclosed_workers() {
 #[test]
 fn clear_reseals_baseline_and_forgets_ledger() {
     let mut session = Agent::for_test("system").unwrap();
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
-    session.ral(
-        &SessionScope::default().child(),
-        "let pre_clear_x = 1",
-        5,
-        &emit,
-    );
+    session.ral(&SessionScope::default().child(), "let pre_clear_x = 1", 5);
     session.clear().unwrap();
     assert!(!scope_has(&mut session, "pre_clear_x"));
 }
@@ -215,25 +201,15 @@ fn clear_reseals_baseline_and_forgets_ledger() {
 #[test]
 fn fork_child_inherited_scratch_is_baseline() {
     let mut session = Agent::for_test("system").unwrap();
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
     session.ral(
         &SessionScope::default().child(),
         "let parent_scratch = 1",
         5,
-        &emit,
     );
     let mut child = marshalled_child(&session, "child", "`inherit");
     assert!(scope_has(&mut child, "parent_scratch"));
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, child.id());
     for _ in 0..(crate::shell_eval::BINDING_IDLE_CALLS + 5) {
-        child.ral(
-            &SessionScope::default().child(),
-            "let _child_spin = 0",
-            5,
-            &emit,
-        );
+        child.ral(&SessionScope::default().child(), "let _child_spin = 0", 5);
     }
     assert!(scope_has(&mut child, "parent_scratch"));
 }
@@ -265,16 +241,15 @@ fn a_root_runs_under_its_launch_grants() {
                 .unwrap(),
             [] as [ral_core::protocol::probe::PathEntry; 0]
         );
-        let (emit, _rx) = crate::bus::dummy_emitter();
         for _ in 0..2 {
-            let result = session.ral(&SessionScope::default().child(), "cd .", 5, &emit);
+            let result = session.ral(&SessionScope::default().child(), "cd .", 5);
             assert!(
                 result.failed && result.text.contains("denied"),
                 "{}",
                 result.text
             );
         }
-        let result = session.ral(&SessionScope::default().child(), "$[1 + 1]", 5, &emit);
+        let result = session.ral(&SessionScope::default().child(), "$[1 + 1]", 5);
         assert!(
             !result.failed && result.text.contains("VALUE:\n2"),
             "{}",
@@ -365,12 +340,10 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         child.engine().read(|t| t.grants()).unwrap(),
         Grants::of(&grants)
     );
-    let (emit, _rx) = crate::bus::dummy_emitter();
     let result = child.ral(
         &SessionScope::default().child(),
         &format!("view-text '{}' 1 2", shown(&b)),
         5,
-        &emit,
     );
     assert!(
         !result.failed && result.text.contains("child-readable-b"),
@@ -397,7 +370,7 @@ fn unwind_ends_non_owing_agents_with_schedules() {
         "ping".into(),
         "ping".into(),
     );
-    let handle = agent.handle();
+    let handle = agent.address().clone();
     let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _agent = agent;
         panic!("unwind the owner");
@@ -439,7 +412,7 @@ fn failed_inherited_opening_never_assembles_or_binds_a_child() {
         .unwrap();
     let error = Agent::born(
         fleet,
-        Parent::Agent(&parent.handle, parent.mailbox.home().child()),
+        Parent::Agent(parent.address()),
         name,
         engine,
         &recipe.template,
@@ -517,12 +490,10 @@ fn two_dirs() -> (tempfile::TempDir, [PathBuf; 2]) {
 #[cfg(unix)]
 fn narrowed_helper(parent: &mut Agent, files: &[PathBuf; 2]) -> Agent {
     let dir = |file: &PathBuf| ral_core::path::shown(file.parent().unwrap());
-    let (emit, _rx) = crate::bus::dummy_emitter();
     let cd = parent.ral(
         &SessionScope::default().child(),
         &format!("cd {}", ral_core::syntax::quote_word(&dir(&files[1]))),
         5,
-        &emit,
     );
     assert!(!cd.failed, "{}", cd.text);
     let grant = format!("`restrict [fs: [read: [`absolute '{}']]]", dir(&files[0]));
@@ -556,23 +527,17 @@ fn disconnect(agent: &Agent) -> Disconnect {
 fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_grants() {
     let (_tmp, files) = two_dirs();
     let factory = FakeFactory::new(Guest::Spawns);
-    let (mut parent, _scratch) = Agent::wire_for_test(
-        TestLaunch {
-            returns: false,
-            fuel: 3,
-            ..TestLaunch::new("system")
-        },
-        factory.engine().unwrap(),
-        factory.clone(),
-    );
+    let mut launch = TestLaunch::new("system");
+    launch.policy.returns = false;
+    launch.policy.fuel = 3;
+    let (mut parent, _scratch) =
+        Agent::wire_for_test(launch, factory.engine().unwrap(), factory.clone());
     let mut helper = narrowed_helper(&mut parent, &files);
     close_exchange(&mut helper, "kept-question", "kept-answer");
-    let (emit, _rx) = crate::bus::dummy_emitter();
     let pin = helper.ral(
         &SessionScope::default().child(),
         r#"exarch-pins `set [key: "goal", body: `text [spans: [[text: "wire-pin"]]]]"#,
         5,
-        &emit,
     );
     assert!(!pin.failed, "{}", pin.text);
     schedule(
@@ -608,15 +573,11 @@ fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_gra
 fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
     let outgoing = FakeFactory::new(Guest::Lingers);
     let factory = FakeFactory::new(Guest::Spawns);
-    let (mut root, _scratch) = Agent::wire_for_test(
-        TestLaunch {
-            returns: false,
-            fuel: 0,
-            ..TestLaunch::new("system")
-        },
-        outgoing.engine().unwrap(),
-        factory.clone(),
-    );
+    let mut launch = TestLaunch::new("system");
+    launch.policy.returns = false;
+    launch.policy.fuel = 0;
+    let (mut root, _scratch) =
+        Agent::wire_for_test(launch, outgoing.engine().unwrap(), factory.clone());
     let record = root.log_dir().path().join(RECORD);
 
     let _ = root

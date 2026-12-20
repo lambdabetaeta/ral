@@ -1,7 +1,6 @@
 use super::*;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{self, TestAgentSpec, scripted, set_provider, test_agent};
-use crate::bus::Rest;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Control, Forensic, NonEmpty, Record, Selected};
 use std::time::Instant;
@@ -37,10 +36,10 @@ fn ended_agents_refuse_every_port_operation_even_while_their_names_remain() {
 }
 
 #[test]
-fn submit_and_command_preserve_post_commit_sync_failures_through_handle_and_port() {
+fn submit_and_command_preserve_post_commit_sync_failures_through_address_and_port() {
     for command in [false, true] {
         let agent = crate::agent::Agent::for_test("system").unwrap();
-        let recorder = agent.recorder();
+        let recorder = agent.seam();
         let port = Port::new(agent.fleet.registry.clone(), UsageMeter::default());
         recorder.before_sync(|| Err(std::io::Error::other("port sync failure")));
         let result = if command {
@@ -65,7 +64,7 @@ fn roster_orders_live_mailbox_rows_by_id_with_their_recorded_selection_and_waiti
     let first = test_agent(&fleet, TestAgentSpec::new("z-first")).unwrap();
     let mut second = test_agent(&fleet, TestAgentSpec::new("a-second")).unwrap();
     let ended = test_agent(&fleet, TestAgentSpec::new("ended")).unwrap();
-    ended.end();
+    ended.end_life();
     let selected = Selected::for_test("published-model");
     second
         .mailbox
@@ -81,7 +80,7 @@ fn roster_orders_live_mailbox_rows_by_id_with_their_recorded_selection_and_waiti
         .unwrap();
     let port = Port::new(fleet.registry.clone(), UsageMeter::default());
     port.submit(second.id(), "working".into(), None).unwrap();
-    let (_, exchange) = testkit::take_job(&mut second.mailbox, Rest { pending: false })
+    let (_, exchange) = testkit::take_job(&mut second.mailbox, false)
         .expect("the second agent takes its queued prompt");
     let rows = port.roster();
     assert_eq!(
@@ -89,7 +88,9 @@ fn roster_orders_live_mailbox_rows_by_id_with_their_recorded_selection_and_waiti
         [first.id(), second.id()]
     );
     assert!(rows[0].waiting_for_input);
-    assert_eq!(rows[0].selected, first.status().unwrap().selected);
+    first
+        .inspect(|view| assert_eq!(&rows[0].selected, view.selected()))
+        .unwrap();
     assert!(!rows[1].waiting_for_input);
     assert_eq!(rows[1].selected, selected);
     assert!(port.row(ended.id()).is_none());

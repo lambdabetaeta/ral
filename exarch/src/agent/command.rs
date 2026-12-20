@@ -2,8 +2,8 @@
 
 use crate::agent::arrival::join;
 use crate::agent::fleet::Fleet;
-use crate::agent::{AgentHandle, Body, EngineState, resources, spawn};
-use crate::bus::{Command, Emitter, Hand, Read, Rewrite, Then, Unit};
+use crate::agent::{Body, EngineState, resources, spawn};
+use crate::bus::{Command, Hand, Read, Rewrite, Then, Unit};
 use crate::provider::Pick;
 use crate::record::{
     AgentLog, AgentState, Display, EditAuthority, Eviction, Forensic, Record, Transcript,
@@ -23,11 +23,9 @@ pub(super) fn take_front(
     body: &mut Body,
     state: &EngineState,
     fleet: &Arc<Fleet>,
-    handle: &AgentHandle,
-    emit: &Emitter,
 ) -> Result<Option<AfterTake>, Unavailable> {
     match hand.front() {
-        Some(Unit::Command(..)) => take_command(hand, body, state, fleet, handle, emit),
+        Some(Unit::Command(..)) => take_command(hand, body, state, fleet),
         Some(Unit::Join(_)) => {
             if let Some(id) = hand.join()? {
                 join(body, id);
@@ -44,26 +42,20 @@ pub(super) fn take_command(
     body: &mut Body,
     state: &EngineState,
     fleet: &Arc<Fleet>,
-    handle: &AgentHandle,
-    emit: &Emitter,
 ) -> Result<Option<AfterTake>, Unavailable> {
     let Some(Unit::Command(_, command)) = hand.front() else {
         unreachable!("take_command requires a command at the front of the hand");
     };
-    let recorder = body.log.record_emitter();
     match command {
         Command::Model(pick) => {
             let Pick { choice, tuning } = pick.clone();
             let model = choice.model.clone();
-            match fleet
-                .launch
-                .bureau
-                .build(choice, &tuning, fleet.launch.max_tokens)
-            {
+            let policy = &fleet.launch.policy;
+            match policy.bureau.build(choice, &tuning, policy.max_tokens) {
                 Ok(client) => {
                     let then = Then::Model(client.selected().clone());
                     if take(hand, &mut body.log, then, Vec::new())? {
-                        recorder.sync()?;
+                        body.log.seam().sync()?;
                         body.client = client;
                     }
                 }
@@ -80,7 +72,7 @@ pub(super) fn take_command(
                 Ok(()) => {
                     let tail = vec![Transcript::Rewound { anchor }.into()];
                     if take(hand, &mut body.log, Then::Nothing, tail)? {
-                        body.readings.nudges = body.readings.nudges.reborn();
+                        body.nudges = body.nudges.reborn();
                     }
                 }
                 Err(error) => refuse(
@@ -110,7 +102,9 @@ pub(super) fn take_command(
                             .into(),
                         ];
                         if take(hand, &mut body.log, Then::Nothing, tail)? {
-                            recorder.transient(Transient::State(AgentState::Evicting));
+                            body.log
+                                .seam()
+                                .transient(Transient::State(AgentState::Evicting));
                         }
                     }
                     Err(error) => refuse(
@@ -128,29 +122,31 @@ pub(super) fn take_command(
             let tail = vec![Display::Context { rows: survey.rows }.into()];
             take(hand, &mut body.log, Then::Nothing, tail)?;
         }
-        Command::Read(Read::Resources) => match resources::probe(body, state, fleet, handle) {
-            Ok(card) => {
-                if take(hand, &mut body.log, Then::Nothing, Vec::new())? {
-                    recorder.transient(Transient::Resources { card });
+        Command::Read(Read::Resources) => {
+            match resources::probe(body, state, fleet, hand.address()) {
+                Ok(card) => {
+                    if take(hand, &mut body.log, Then::Nothing, Vec::new())? {
+                        body.log.seam().transient(Transient::Resources { card });
+                    }
+                }
+                Err(text) => {
+                    let tail = vec![Forensic::SystemNote { text }.into()];
+                    take(hand, &mut body.log, Then::Nothing, tail)?;
                 }
             }
-            Err(text) => {
-                let tail = vec![Forensic::SystemNote { text }.into()];
-                take(hand, &mut body.log, Then::Nothing, tail)?;
-            }
-        },
+        }
         Command::Read(Read::Hatch { memory, name }) => {
             let (memory, name) = (*memory, name.clone());
             if take(hand, &mut body.log, Then::Nothing, Vec::new())? {
-                let note = match spawn::human_child(fleet, body, memory, name, emit) {
+                let note = match spawn::human_child(fleet, body, memory, name) {
                     Ok(root) => Forensic::SystemNote {
-                        text: format!("session {} opened (agent {})", root.0.name, root.id()),
+                        text: format!("session {} opened (agent {})", root.name(), root.id()),
                     },
                     Err(error) => Forensic::Error {
                         text: format!("could not open a session: {error}"),
                     },
                 };
-                drop(recorder.emit(note)?);
+                drop(body.log.seam().emit(note)?);
             }
         }
         Command::Rewrite(rewrite @ (Rewrite::Clear | Rewrite::Close)) => {

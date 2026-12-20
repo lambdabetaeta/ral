@@ -1,14 +1,15 @@
 use super::*;
 use crate::agent::fleet::Name;
-use crate::agent::{AgentHandle, roster};
-use crate::bus::{Input, Next, Rest, Then, Unit};
+use crate::agent::roster;
+use crate::bus::View;
+use crate::bus::{AgentAddress, Input, Next, Then, Unit};
 use crate::enquiry::RosterState;
 use crate::record::ChildStatus;
 use ral_core::data::FOValue;
 use ral_core::process::CancelCause;
 use std::sync::Barrier;
 
-const REST: Rest = Rest { pending: false };
+const REST: bool = false;
 
 #[test]
 fn a_reserved_name_counts_construction_until_it_is_dropped() {
@@ -125,7 +126,7 @@ fn ended_agents_leave_the_directory_views_but_reserve_their_names_until_drop() {
     let root = agent(&fleet, "root", None);
     let child = agent(&fleet, "child", Some(&root));
     assert_eq!(roster::listing(&root, &fleet).len(), 2);
-    child.end();
+    child.end_life();
     assert!(fleet.registry.resolve("child").is_none());
     assert_eq!(roster::listing(&root, &fleet).len(), 1);
     assert_eq!(fleet.registry.live().len(), 1);
@@ -142,7 +143,7 @@ fn ended_agents_leave_the_directory_views_but_reserve_their_names_until_drop() {
 fn retained_handles_do_not_reserve_a_dropped_owners_name() {
     let fleet = Fleet::for_test();
     let owner = agent(&fleet, "reused", None);
-    let retained = AgentHandle::clone(&owner);
+    let retained = AgentAddress::clone(&owner);
     drop(owner);
     assert!(!retained.is_live());
     assert!(fleet.registry.is_empty());
@@ -165,7 +166,7 @@ fn owner_drop_ends_descendants_and_releases_only_its_own_name() {
     let root = agent(&fleet, "root", None);
     let child = agent(&fleet, "child", Some(&root));
     let grandchild = agent(&fleet, "grandchild", Some(&child));
-    let retained = AgentHandle::clone(&root);
+    let retained = AgentAddress::clone(&root);
     drop(root);
     assert!(!retained.is_live());
     assert!(!child.is_live());
@@ -187,7 +188,7 @@ fn ending_a_subtree_spares_its_parent_and_sibling() {
     let child = agent(&fleet, "child", Some(&root));
     let grandchild = agent(&fleet, "grandchild", Some(&child));
     let sibling = agent(&fleet, "sibling", Some(&root));
-    child.end();
+    child.end_life();
     assert!(!child.is_live());
     assert!(!grandchild.is_live());
     assert!(root.is_live());
@@ -198,7 +199,7 @@ fn ending_a_subtree_spares_its_parent_and_sibling() {
 fn a_child_constructed_beneath_an_ended_parent_is_born_cancelled() {
     let fleet = Fleet::for_test();
     let root = agent(&fleet, "root", None);
-    root.end();
+    root.end_life();
     let late = agent(&fleet, "late", Some(&root));
     assert!(!late.is_live());
     assert!(fleet.registry.resolve("late").is_none());
@@ -246,7 +247,7 @@ fn the_summary_counts_only_resting_replies_to_the_reader() {
     assert_eq!(before.live, 3);
     assert_eq!(before.replied, 0);
     child
-        .report(ChildStatus::Replied(FOValue::Int { value: 1 }))
+        .deliver_report(ChildStatus::Replied(FOValue::Int { value: 1 }))
         .unwrap();
     let answered = roster::summary(&mid, &fleet);
     assert_eq!(answered.live, 3, "a report does not end its owner");
@@ -260,7 +261,7 @@ fn the_summary_counts_only_resting_replies_to_the_reader() {
         RosterState::Busy
     ));
     assert!(matches!(child.mailbox.next(REST), Next::Settled { .. }));
-    child.report(ChildStatus::Stopped).unwrap();
+    child.deliver_report(ChildStatus::Stopped).unwrap();
     assert_eq!(roster::summary(&mid, &fleet).replied, 0);
 }
 
@@ -281,7 +282,7 @@ fn a_second_root_is_outside_the_first_roots_tree_and_roots_are_sorted() {
             .registry
             .live()
             .iter()
-            .map(AgentHandle::id)
+            .map(AgentAddress::id)
             .collect::<Vec<_>>(),
         [root.id(), child.id(), branch.id()]
     );
@@ -290,11 +291,11 @@ fn a_second_root_is_outside_the_first_roots_tree_and_roots_are_sorted() {
             .registry
             .human_children()
             .iter()
-            .map(AgentHandle::id)
+            .map(AgentAddress::id)
             .collect::<Vec<_>>(),
         [root.id(), branch.id()]
     );
-    branch.end();
+    branch.end_life();
     assert_eq!(fleet.registry.human_children().len(), 1);
 }
 
@@ -302,12 +303,12 @@ fn a_second_root_is_outside_the_first_roots_tree_and_roots_are_sorted() {
 fn beginning_an_exchange_stamps_its_clock_without_observation_renewing_rest() {
     let fleet = Fleet::for_test();
     let mut root = agent(&fleet, "root", None);
-    let handle = AgentHandle::clone(&root);
-    let resting = handle.status().unwrap().rest;
-    assert!(handle.status().unwrap().last_exchange.is_none());
+    let handle = root.mailbox.address();
+    let resting = handle.inspect(View::rest_since).unwrap();
+    assert!(handle.inspect(View::last_exchange).unwrap().is_none());
     handle.steer("hi".into(), None).unwrap();
-    assert!(handle.status().unwrap().last_exchange.is_none());
-    assert_eq!(handle.status().unwrap().rest, resting);
+    assert!(handle.inspect(View::last_exchange).unwrap().is_none());
+    assert_eq!(handle.inspect(View::rest_since).unwrap(), resting);
     let Next::Take {
         mut hand,
         exchange: _exchange,
@@ -319,11 +320,15 @@ fn beginning_an_exchange_stamps_its_clock_without_observation_renewing_rest() {
         if matches!(&posts.first.1, Input::Human { text, .. } if text == "hi")
             && posts.rest.is_empty()));
     assert!(
-        handle.status().unwrap().last_exchange.is_none(),
+        hand.address()
+            .inspect(View::last_exchange)
+            .unwrap()
+            .is_none(),
         "lending alone does not stamp the exchange"
     );
     assert!(hand.take(Then::Job, vec![]).unwrap().is_some());
     drop(hand);
-    assert!(handle.status().unwrap().rest.is_none());
-    assert!(handle.status().unwrap().last_exchange.is_some());
+    let handle = root.mailbox.address();
+    assert!(handle.inspect(View::rest_since).unwrap().is_none());
+    assert!(handle.inspect(View::last_exchange).unwrap().is_some());
 }

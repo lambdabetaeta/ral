@@ -48,7 +48,7 @@ fn spanless(e: &Error, hints: &crate::shell::runtime::ExitHints) -> (String, Non
 }
 
 /// A protocol [`Run`] and its local host callbacks.
-pub struct RunRequest {
+pub struct RunRequest<'a> {
     pub run: Run,
     /// Run-local sink for structured events; `None` is the identity.
     pub surface: Option<SurfaceSink>,
@@ -56,10 +56,10 @@ pub struct RunRequest {
     /// to; `None` drops a worker's surface.
     pub deferred: Option<Arc<dyn DeferredSink>>,
     /// Enquiries are available only on the run's thread.
-    pub enquiry: Option<Arc<dyn EnquiryHandler>>,
+    pub enquiry: Option<&'a dyn EnquiryHandler>,
 }
 
-impl From<Run> for RunRequest {
+impl From<Run> for RunRequest<'static> {
     fn from(run: Run) -> Self {
         Self {
             run,
@@ -118,7 +118,7 @@ impl Shell {
     ///
     /// A panic restores `env`, `dynamic_env`, and the binding ledger. A
     /// panicking source run still advances both session clocks.
-    pub fn run(&mut self, req: impl Into<RunRequest>) -> RunReport {
+    pub fn run<'a>(&mut self, req: impl Into<RunRequest<'a>>) -> RunReport {
         let anchor = self.session.anchor.clone();
         self.run_under(&anchor, req.into())
     }
@@ -128,7 +128,7 @@ impl Shell {
     ///
     /// Close the trail outside `catch_unwind`: rollback excludes `local.audit`.
     /// Discard the closed trail if the run panicked.
-    pub(crate) fn run_under(&mut self, under: &Scope, req: RunRequest) -> RunReport {
+    pub(crate) fn run_under(&mut self, under: &Scope, req: RunRequest<'_>) -> RunReport {
         // Invalidate cached PATH lookups at each run boundary.
         crate::path::forget_located_commands();
         if matches!(req.run.program, Program::Source(_)) {
@@ -176,7 +176,7 @@ impl Shell {
 
     /// Resolve the run's [`Program`] and hand it to the framed scaffold, with
     /// this run's foreground frame minted under `under`.
-    fn dispatch(&mut self, under: &Scope, mut req: RunRequest) -> RunReport {
+    fn dispatch(&mut self, under: &Scope, mut req: RunRequest<'_>) -> RunReport {
         // Arm before compiling; clearing signal escalation leaves the deadline
         // armed. Nested runs inherit cancellation from their parent scope.
         let foreground = under.child();
@@ -256,7 +256,7 @@ impl Shell {
     /// the evaluator. Nested runs leave the outer mooring intact.
     fn run_built(
         &mut self,
-        req: RunRequest,
+        req: RunRequest<'_>,
         foreground: ScopeNode,
         wall: Option<Deadline>,
         root: Option<Provenance>,

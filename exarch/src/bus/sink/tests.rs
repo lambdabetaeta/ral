@@ -29,21 +29,19 @@ impl Sink for Trace {
 
 #[test]
 fn accept_routes_birth_sync_commit_records_and_transient_in_feed_order() {
-    let bus = FleetBus::session();
+    let (publisher, feed) = FleetBus::session();
     let id = AgentId::new(1);
     let recorder = crate::record::Emitter::none();
-    let dir = ral_core::own::OwnDir::for_test("sink-birth").unwrap();
-    let child = bus.emitter(AgentId::new(0)).child(
-        id,
-        Born {
-            log_dir: (*dir).clone(),
-            name: "helper".into(),
-            parent: Some(AgentId::new(0)),
-            resumed: None,
-            reader: recorder.reader(),
-        },
-    );
-    recorder.attach(child.fleet_sink());
+    recorder.attach_with(|| {
+        publisher.born(
+            id,
+            Born {
+                reader: recorder.reader(),
+                ..Born::for_test("helper", Some(AgentId::new(0)))
+            },
+        );
+        publisher.sink(id)
+    });
     let committed = recorder
         .commit(NonEmpty {
             first: Forensic::SystemNote {
@@ -72,7 +70,7 @@ fn accept_routes_birth_sync_commit_records_and_transient_in_feed_order() {
 
     let mut batches = Batches::default();
     let mut trace = Trace::default();
-    while let Ok(signal) = bus.rx().try_recv() {
+    for signal in feed.rx().drain_pending() {
         if let Signal::Commit(id, line) = &signal {
             batches.accept(Signal::Commit(*id, line.clone()));
         }

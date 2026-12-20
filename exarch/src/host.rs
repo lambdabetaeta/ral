@@ -10,8 +10,8 @@ pub use crate::agent::{
 use crate::agent::{FIRST_NAME, Parent};
 use ral_core::sync::LockExt;
 
-use crate::agent::{Agent, AgentHandle, Ended};
-use crate::bus::{BusReceiver, FleetBus};
+use crate::agent::Agent;
+use crate::bus::{AgentAddress, BusReceiver, Ended, FleetBus};
 pub use crate::bus::{Gate, Hold};
 use crate::port::Port;
 use crate::provider::Provider;
@@ -35,11 +35,13 @@ impl Host {
     /// The agent's engine, log, or thread could not be started.
     pub fn start(
         cfg: LaunchConfig,
+        system: String,
         engine: LaunchEngine,
         provider: Arc<Provider>,
         recorded: RecordedGrants,
     ) -> io::Result<Self> {
-        let (fleet, engine) = Fleet::start(cfg, engine, &crate::ENGINE_DEFINITIONS, recorded)?;
+        let (fleet, engine) =
+            Fleet::start(cfg, system, engine, &crate::ENGINE_DEFINITIONS, recorded)?;
         let name = fleet
             .registry
             .name(FIRST_NAME)
@@ -66,11 +68,12 @@ impl Host {
     /// An agent could not be reopened or its thread could not be started.
     pub fn resume(
         cfg: LaunchConfig,
+        system: String,
         engine: LaunchEngine,
         provider: &Arc<Provider>,
     ) -> io::Result<Self> {
         Self::adopt(
-            Agent::resume(cfg, engine, provider)?
+            Agent::resume(cfg, system, engine, provider)?
                 .into_iter()
                 .map(|(root, resumed)| (root, Some(resumed)))
                 .collect(),
@@ -78,6 +81,21 @@ impl Host {
     }
 
     pub(crate) fn adopt(roots: Vec<(Agent, Option<Resumed>)>) -> io::Result<Self> {
+        Self::adopt_with(roots, |_| {})
+    }
+
+    #[cfg(test)]
+    pub(crate) fn adopt_staged(
+        roots: Vec<(Agent, Option<Resumed>)>,
+        stage: impl FnMut(&mut Agent),
+    ) -> io::Result<Self> {
+        Self::adopt_with(roots, stage)
+    }
+
+    fn adopt_with(
+        roots: Vec<(Agent, Option<Resumed>)>,
+        mut stage: impl FnMut(&mut Agent),
+    ) -> io::Result<Self> {
         let fleet = Arc::clone(
             &roots
                 .first()
@@ -85,8 +103,17 @@ impl Host {
                 .0
                 .fleet,
         );
+        if roots
+            .iter()
+            .any(|(root, _)| !Arc::ptr_eq(&root.fleet, &fleet))
+        {
+            return Err(io::Error::other("all roots must belong to the same fleet"));
+        }
+        let bus = fleet
+            .take_feed()
+            .ok_or_else(|| io::Error::other("this fleet's feed has already been claimed"))?;
         let mut host = Self {
-            bus: FleetBus::session(),
+            bus,
             signals: Some(crate::signals::face(&fleet.registry)),
             fleet,
         };
@@ -95,14 +122,14 @@ impl Host {
             let id = root.id();
             let born = Born {
                 log_dir: root.log_dir().clone(),
-                name: root.handle().0.name.clone(),
+                name: root.address().name().to_owned(),
                 parent: None,
                 resumed,
-                reader: root.recorder().reader(),
+                reader: root.seam().reader(),
             };
-            let handle = root.handle();
-            match root.launch(born, None, &host.bus.emitter(id)) {
-                Ok(thread) => host.fleet.adopt(handle, thread),
+            let address = root.address().clone();
+            match root.launch_with(born, None, &mut stage) {
+                Ok(thread) => host.fleet.adopt(address, thread),
                 Err(LaunchError { cause, failures }) => {
                     let failures: Vec<_> =
                         std::iter::once(format!("could not start root agent {id}: {cause}"))
@@ -123,7 +150,7 @@ impl Host {
             .human
             .lock_ignore_poison()
             .children()
-            .map(AgentHandle::id)
+            .map(AgentAddress::id)
             .collect()
     }
 
@@ -132,7 +159,7 @@ impl Host {
     }
 
     pub fn port(&self) -> Port {
-        Port::new(self.fleet.registry.clone(), self.bus.meter())
+        Port::new(self.fleet.registry.clone(), self.fleet.bus.meter())
     }
 
     /// Admit one job on a gated child of the human; `false` once it has ended.
@@ -178,22 +205,22 @@ impl Host {
             hold.belongs_to(&self.fleet.barrier),
             "rebind_engine requires a Hold taken from this Host's fleet barrier"
         );
-        let handle = self.fleet.registry.get(root).ok_or(Ended(root))?;
-        if handle.parent().is_some() {
+        let address = self.fleet.registry.get(root).ok_or(Ended(root))?;
+        if address.parent().is_some() {
             return Ok(RebindOutcome::Failed(format!(
                 "agent '{}' is a helper, not a root: only a root's engine can be rebound",
-                handle.0.name
+                address.name()
             )));
         }
         let roots = self.fleet.registry.human_children();
         if roots.len() > 1 {
             return Ok(RebindOutcome::Failed(format!(
                 "cannot rebind agent '{}': {} roots share this fleet, and launch grants belong to the whole fleet",
-                handle.0.name,
+                address.name(),
                 roots.len()
             )));
         }
-        handle.rebind(grants, cwd, system, mode)
+        address.rebind(grants, cwd, system, mode)
     }
 
     /// Hold every agent of the fleet between items, unless one has an item in hand.

@@ -10,7 +10,7 @@ use crate::agent::engine::Engine;
 use crate::agent::{Agent, Body};
 use crate::latch::Latch;
 use crate::provider::{Served, Usage};
-use crate::record::{Forensic, Span, Unavailable};
+use crate::record::{AgentLog, Forensic, Span, Unavailable};
 use ral_core::carrier::Disconnect;
 use std::time::{Duration, Instant};
 
@@ -41,9 +41,9 @@ pub(crate) enum Reminder {
 /// Input tokens as the provider last counted them, and the log position the
 /// count stood at: stale once the context is edited past it.
 #[derive(Clone, Copy)]
-pub(crate) struct Measure {
-    pub tokens: u64,
-    pub at: usize,
+struct Measure {
+    tokens: u64,
+    at: usize,
 }
 
 /// One stateless reading of the context-pressure gauge, taken by the caller.
@@ -87,9 +87,20 @@ pub(crate) struct Gauges {
     /// When the disk ceiling was last walked; `None` before the first walk.
     disk_walked: Option<Instant>,
     ration: ration::Ration,
+    measure: Option<Measure>,
 }
 
 impl Gauges {
+    pub(crate) fn record_measure(&mut self, tokens: u64, at: usize) {
+        self.measure = Some(Measure { tokens, at });
+    }
+
+    /// The provider's last input-token count, if still current.
+    pub(crate) fn measured_input(&self, log: &AgentLog) -> Option<u64> {
+        let Measure { tokens, at } = self.measure?;
+        (!log.context().token_measure_is_stale(at)).then_some(tokens)
+    }
+
     pub(crate) fn pressure(&mut self, reading: Pressure) -> Option<Warning> {
         match reading {
             Pressure::Unknown => None,
@@ -185,12 +196,6 @@ pub(crate) fn suffix_keep_budget(history_bytes: usize) -> usize {
 }
 
 impl Body {
-    /// The provider's last input-token count, if still current.
-    pub(super) fn measured_input(&self) -> Option<u64> {
-        let Measure { tokens, at } = self.readings.measure?;
-        (!self.log.context().token_measure_is_stale(at)).then_some(tokens)
-    }
-
     /// The span a forced eviction would take now, never the newest item.
     pub(super) fn planned_forced_eviction(&self) -> Option<Span> {
         let context = self.log.context();
@@ -216,7 +221,7 @@ impl Agent {
     pub(super) fn measure(&mut self, usage: Usage, served: Served) -> Result<(), Unavailable> {
         let at = {
             let log = &self.body.log;
-            log.record_emitter()
+            log.seam()
                 .emit(Forensic::UsageDelta {
                     usage,
                     generation: served.generation,
@@ -226,7 +231,7 @@ impl Agent {
             log.context().log_len()
         };
         if let Some(tokens) = usage.measured_input() {
-            self.body.readings.measure = Some(Measure { tokens, at });
+            self.body.gauges.record_measure(tokens, at);
         }
         Ok(())
     }
@@ -235,13 +240,16 @@ impl Agent {
     /// saw against its window, firing once they grow into the reserve.  An
     /// unknown window falls back to the byte heuristic.
     pub(super) fn must_force_evict(&self) -> Result<bool, Unavailable> {
-        Ok(match self.mailbox.transact(|txn| txn.model().window())? {
-            Some(window) => self
-                .body
-                .measured_input()
-                .is_some_and(|tokens| forced_eviction_due(tokens, window)),
-            None => self.body.log.context().history_bytes() >= EVICT_THRESHOLD,
-        })
+        Ok(
+            match self.address().inspect(|view| view.model().window())? {
+                Some(window) => self
+                    .body
+                    .gauges
+                    .measured_input(&self.body.log)
+                    .is_some_and(|tokens| forced_eviction_due(tokens, window)),
+                None => self.body.log.context().history_bytes() >= EVICT_THRESHOLD,
+            },
+        )
     }
 
     /// Every standing condition newly climbed, for the tool boundary to tell.
@@ -250,27 +258,22 @@ impl Agent {
     /// Recording failed.
     pub(super) fn climbed(&mut self) -> Result<Vec<Warning>, Unavailable> {
         let pressure = self.pressure()?;
-        let mut climbed: Vec<Warning> = self
-            .body
-            .readings
-            .gauges
-            .pressure(pressure)
-            .into_iter()
-            .collect();
+        let mut climbed: Vec<Warning> = self.body.gauges.pressure(pressure).into_iter().collect();
         // A disconnected probe latches its transport, for the boundary to replace.
         climbed.extend(self.disk_warning().ok().flatten());
-        let provider = self.body.client.clone();
+        let provider = &self.body.client;
         let account = provider.account();
         climbed.extend(ration::told(
             account,
             &provider.climb_allowances(ration::USER_HEARS),
         ));
         let resumes = self.resumes_at_reset();
-        climbed.extend(self.body.readings.gauges.ration.climb(
-            account,
-            &provider.allowances(),
-            resumes,
-        ));
+        climbed.extend(
+            self.body
+                .gauges
+                .ration
+                .climb(account, &provider.allowances(), resumes),
+        );
         Ok(climbed)
     }
 
@@ -281,9 +284,9 @@ impl Agent {
     /// cut [`Body::planned_forced_eviction`] would make, so the reminder can name it.
     fn pressure(&self) -> Result<Pressure, Unavailable> {
         let (used, total, trigger, unit) =
-            match self.mailbox.transact(|txn| txn.model().window())? {
+            match self.address().inspect(|view| view.model().window())? {
                 Some(window) if window > 0 => {
-                    let Some(tokens) = self.body.measured_input() else {
+                    let Some(tokens) = self.body.gauges.measured_input(&self.body.log) else {
                         return Ok(Pressure::Unknown);
                     };
                     if !pressure_due(tokens, window) {
@@ -315,10 +318,10 @@ impl Agent {
     /// # Errors
     /// The engine's disconnect cause, from the `EXARCH_SCRATCH` probe.
     fn disk_warning(&mut self) -> Result<Option<Warning>, Disconnect> {
-        let Some(ceiling) = self.fleet.launch.disk_warn_bytes else {
+        let Some(ceiling) = self.fleet.launch.policy.disk_warn_bytes else {
             return Ok(None);
         };
-        if !self.body.readings.gauges.disk_due() {
+        if !self.body.gauges.disk_due() {
             return Ok(None);
         }
         let mut total = ral_core::path::tree::bytes(self.body.log.dir().path());
@@ -327,7 +330,7 @@ impl Agent {
         {
             total += bytes;
         }
-        Ok(self.body.readings.gauges.disk(total, ceiling))
+        Ok(self.body.gauges.disk(total, ceiling))
     }
 }
 

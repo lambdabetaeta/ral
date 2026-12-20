@@ -42,7 +42,7 @@ pub(super) fn stage_stdin(
 }
 
 pub(super) struct PipelineLaunch<'a> {
-    pub(super) mooring: &'a Mooring,
+    pub(super) mooring: &'a Mooring<'a>,
     pub(super) shell: &'a mut Shell,
     /// The lexical environment captured by thread stages.
     pub(super) env: &'a Env,

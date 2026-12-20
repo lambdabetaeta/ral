@@ -9,9 +9,7 @@ use ral_core::data::datum::Datum as _;
 use ral_core::error::Error;
 use ral_core::fact::Worker;
 use ral_core::shell::runtime::{DoneEvent, Notice, Observation, Observed, no_enquiry_handler};
-use ral_core::sync::LockExt;
 use std::collections::HashSet;
-use std::sync::Mutex;
 
 /// The decoded facts the `surface` channel carries, before rendering.
 pub enum Surface {
@@ -119,38 +117,43 @@ pub(crate) struct SurfaceApplier {
     recorder: Emitter,
     /// Every `Observed::Worker` this call's drain has heard: the births the
     /// orphan sentence joins against the run-boundary `workers` probe.
-    births: Mutex<HashSet<u64>>,
+    births: HashSet<u64>,
 }
 
 impl SurfaceApplier {
     pub(crate) fn new(recorder: Emitter) -> Self {
         Self {
             recorder,
-            births: Mutex::default(),
+            births: HashSet::new(),
         }
     }
 
-    pub(crate) fn births(&self) -> HashSet<u64> {
-        self.births.lock_ignore_poison().clone()
+    #[cfg(test)]
+    pub(crate) fn births(&self) -> &HashSet<u64> {
+        &self.births
+    }
+
+    pub(crate) fn into_births(self) -> HashSet<u64> {
+        self.births
     }
 }
 
 /// An applier alone is the mute host the bare harness runs under:
 /// nothing answers.
 impl Host for SurfaceApplier {
-    fn surface(&self, val: &FOValue) {
+    fn surface(&mut self, val: &FOValue) {
         let decoded = decode_surface(val);
         if let Decoded::Surface(Surface::Observation(event)) = &decoded
             && let Observed::Worker(Worker { id, .. }) = &event.what
         {
-            self.births.lock_ignore_poison().insert(id.0);
+            self.births.insert(id.0);
         }
         if let Some(record) = decoded.into_record(false) {
             self.recorder.emit_or_end(record);
         }
     }
 
-    fn enquire(&self, _req: FOValue) -> Result<FOValue, Error> {
+    fn enquire(&mut self, _req: FOValue) -> Result<FOValue, Error> {
         Err(no_enquiry_handler())
     }
 }

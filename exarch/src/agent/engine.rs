@@ -3,11 +3,33 @@
 use crate::agent::Reaper;
 use crate::bus::AgentAddress;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};
-use crate::shell_eval::deferred_sink;
+use crate::shell_eval::surface;
 use ral_core::carrier::{Disconnect, IdentityTransport, ProbeError, Transport, WireTransport};
+use ral_core::data::FOValue;
 use ral_core::error::Error;
 use ral_core::fact::{ConnectionFailure, ConnectionFault, Reason};
+use ral_core::shell::runtime::DeferredSink;
 use std::sync::Arc;
+
+struct SurfacePoster {
+    address: AgentAddress,
+    generation: u64,
+}
+
+impl DeferredSink for SurfacePoster {
+    fn deliver(&self, values: Vec<FOValue>) {
+        let (tail, done) = surface::deferred(&values);
+        self.address.post_surface(self.generation, done, tail);
+    }
+}
+
+/// Workers retain their engine's generation across later dispatches.
+pub(super) fn deferred_sink(address: &AgentAddress, generation: u64) -> Arc<dyn DeferredSink> {
+    Arc::new(SurfacePoster {
+        address: address.clone(),
+        generation,
+    })
+}
 
 pub(crate) enum Engine {
     Identity(Arc<IdentityTransport>),

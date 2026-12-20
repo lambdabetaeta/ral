@@ -180,7 +180,7 @@ pub(crate) fn run_source(
     };
     let booted = run(boot.program(), None);
     if let Err(status) = settle(
-        dispatch_to_report(&transport, booted, Arc::new(()), None)
+        dispatch_to_report(&transport, booted, &mut (), None)
             .map_err(DispatchLoss::into_disconnect),
     ) {
         return ExitCode::from(status);
@@ -207,7 +207,7 @@ pub(crate) fn run_source(
 /// `--audit` (`Some(pretty)`), its report envelope instead of diagnostics.
 /// The run's status.
 fn dispatch(transport: &IdentityTransport, run: Run, audit: Option<bool>) -> u8 {
-    let report = match dispatch_to_report(transport, run, Arc::new(()), None) {
+    let report = match dispatch_to_report(transport, run, &mut (), None) {
         Ok(report) => report,
         Err(lost) => {
             errln!("ral: {}", lost.into_disconnect());

@@ -4,7 +4,11 @@ use super::*;
 fn begin_records_one_job_before_its_exchange_records_and_settles_the_same_id() {
     let (dir, record, mut mailbox) = journaled(Admission::Free, "mailbox-job-records");
     let _first = start(&mut mailbox);
-    let id = mailbox.address().status().unwrap().job.unwrap();
+    let id = mailbox
+        .address()
+        .inspect(|view| view.mail().job())
+        .unwrap()
+        .unwrap();
     let _recorded = record
         .emit(Forensic::SystemNote {
             text: "first exchange".into(),
@@ -12,7 +16,10 @@ fn begin_records_one_job_before_its_exchange_records_and_settles_the_same_id() {
         .unwrap();
     mailbox.address().steer("mid-job".into(), None).unwrap();
     let (_input, _second) = take_with(&mut mailbox, Then::Job);
-    assert_eq!(mailbox.address().status().unwrap().job, Some(id));
+    assert_eq!(
+        mailbox.address().inspect(|view| view.mail().job()).unwrap(),
+        Some(id)
+    );
     settled(&mut mailbox, false);
     let records = read_records(&dir.path().join(RECORD)).unwrap();
     let jobs: Vec<_> = records
@@ -52,12 +59,12 @@ fn begin_records_one_job_before_its_exchange_records_and_settles_the_same_id() {
 #[test]
 fn stop_with_a_stale_id_leaves_the_job_exchange_and_queued_text_unchanged() {
     let mut mailbox = mailbox(Admission::Free);
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     let _first = start(&mut mailbox);
-    let stale = address.status().unwrap().job.unwrap();
+    let stale = address.inspect(|view| view.mail().job()).unwrap().unwrap();
     settled(&mut mailbox, false);
     let current = start(&mut mailbox);
-    let id = address.status().unwrap().job.unwrap();
+    let id = address.inspect(|view| view.mail().job()).unwrap().unwrap();
     assert_ne!(id, stale);
     address.steer("keep".into(), None).unwrap();
     assert_eq!(address.stop(stale).unwrap(), None);
@@ -71,7 +78,7 @@ fn stop_with_a_stale_id_leaves_the_job_exchange_and_queued_text_unchanged() {
 fn stop_winning_or_losing_a_take_syncs_one_line_and_interrupts_its_exchange() {
     for stop_first in [true, false] {
         let (_dir, journal, mut mailbox) = journaled(Admission::Free, "stop-versus-take");
-        let address = mailbox.address();
+        let address = mailbox.address().clone();
         let first = start(&mut mailbox);
         address.steer("next".into(), None).unwrap();
         let [post]: [_; 1] = address.queued_posts().try_into().unwrap();
@@ -80,7 +87,7 @@ fn stop_winning_or_losing_a_take_syncs_one_line_and_interrupts_its_exchange() {
         let Next::Take { mut hand, exchange } = mailbox.next(QUIET) else {
             panic!("expected input")
         };
-        let id = address.status().unwrap().job.unwrap();
+        let id = address.inspect(|view| view.mail().job()).unwrap().unwrap();
         if stop_first {
             assert_eq!(address.stop(id).unwrap(), Some(vec!["next".into()]));
             assert!(hand.take(Then::Job, Vec::new()).unwrap().is_none());
@@ -115,7 +122,7 @@ fn stop_winning_or_losing_a_take_syncs_one_line_and_interrupts_its_exchange() {
 #[test]
 fn stop_at_rest_including_after_a_pop_before_begin_is_refused() {
     let mut mailbox = mailbox(Admission::Free);
-    let address = mailbox.address();
+    let address = mailbox.address().clone();
     assert!(!address.stop_current());
     address.steer("first".into(), None).unwrap();
     let Next::Take { hand, exchange } = mailbox.next(QUIET) else {
@@ -124,7 +131,7 @@ fn stop_at_rest_including_after_a_pop_before_begin_is_refused() {
     address.steer("queued".into(), None).unwrap();
     assert!(!address.stop_current());
     assert!(!exchange.is_cancelled());
-    assert!(address.status().unwrap().job.is_none());
+    assert!(address.inspect(|view| view.mail().job().is_none()).unwrap());
     assert!(
         matches!(take_input(hand, Then::Nothing), Input::Human { text, .. } if text == "first")
     );
@@ -135,10 +142,10 @@ fn stop_at_rest_including_after_a_pop_before_begin_is_refused() {
 fn stop_recalls_only_human_text_and_preserves_helpers_and_the_job() {
     let mut mailbox = mailbox(Admission::Free);
     let exchange = start(&mut mailbox);
-    let address = mailbox.address();
-    let helper_life = mailbox.home().child();
+    let address = mailbox.address().clone();
+    let helper_life = address.home().child();
     let helper_exchange = Lease::under(&helper_life);
-    let job = address.status().unwrap().job;
+    let job = address.inspect(|view| view.mail().job()).unwrap();
     let id = job.unwrap();
     address.steer("first".into(), None).unwrap();
     address.post(surface()).unwrap();
@@ -155,7 +162,7 @@ fn stop_recalls_only_human_text_and_preserves_helpers_and_the_job() {
     assert!(address.is_live());
     assert!(!helper_life.is_cancelled());
     assert!(!helper_exchange.is_cancelled());
-    assert_eq!(address.status().unwrap().job, job);
+    assert_eq!(address.inspect(|view| view.mail().job()).unwrap(), job);
     let (_batch, _exchange) = take(&mut mailbox);
     assert!(matches!(
         drain(&mut mailbox).as_slice(),
@@ -169,7 +176,7 @@ fn stop_recalls_only_human_text_and_preserves_helpers_and_the_job() {
         .post(child(ChildStatus::Replied(FOValue::Unit)))
         .unwrap();
     assert!(matches!(take(&mut mailbox).0, Input::Child { .. }));
-    assert_eq!(address.status().unwrap().job, job);
+    assert_eq!(address.inspect(|view| view.mail().job()).unwrap(), job);
     settled(&mut mailbox, true);
 }
 
@@ -177,15 +184,15 @@ fn stop_recalls_only_human_text_and_preserves_helpers_and_the_job() {
 fn queued_input_after_stop_runs_a_live_exchange_but_settlement_stays_stopped() {
     let mut mailbox = helper();
     let first = start(&mut mailbox);
-    let address = mailbox.address();
-    let job = address.status().unwrap().job;
+    let address = mailbox.address().clone();
+    let job = address.inspect(|view| view.mail().job()).unwrap();
     address.post(message("follow up", true)).unwrap();
     assert_eq!(address.stop(job.unwrap()).unwrap(), Some(Vec::new()));
     let (input, exchange) = take_with(&mut mailbox, Then::Job);
     assert!(matches!(input, Input::Message(message) if message.from == AgentId::new(7)));
     assert!(first.is_cancelled());
     assert!(!exchange.is_cancelled());
-    assert_eq!(address.status().unwrap().job, job);
+    assert_eq!(address.inspect(|view| view.mail().job()).unwrap(), job);
     settled(&mut mailbox, true);
 }
 
@@ -194,8 +201,8 @@ fn peer_message_racing_settlement_is_taken_in_the_job_or_refused_at_rest() {
     for _ in 0..32 {
         let mut mailbox = helper();
         let _exchange = start(&mut mailbox);
-        let address = mailbox.address();
-        let job = address.status().unwrap().job;
+        let address = mailbox.address().clone();
+        let job = address.inspect(|view| view.mail().job()).unwrap();
         let barrier = Barrier::new(2);
         let (posted, next) = std::thread::scope(|scope| {
             let post = scope.spawn(|| {
@@ -216,11 +223,11 @@ fn peer_message_racing_settlement_is_taken_in_the_job_or_refused_at_rest() {
         match (posted, next) {
             (Ok(()), Some(Input::Message(message))) => {
                 assert_eq!(message.text, "peer");
-                assert_eq!(address.status().unwrap().job, job);
+                assert_eq!(address.inspect(|view| view.mail().job()).unwrap(), job);
                 settled(&mut mailbox, false);
             }
             (Err(Refused::Resting), None) => {
-                assert!(address.status().unwrap().job.is_none());
+                assert!(address.inspect(|view| view.mail().job().is_none()).unwrap());
             }
             _ => panic!("a peer post and settlement must linearize under the same lock"),
         }
@@ -249,8 +256,8 @@ fn every_post_kind_racing_settlement_is_taken_in_the_job_or_opens_the_next() {
         for _ in 0..32 {
             let mut mailbox = mailbox(Admission::Free);
             let _exchange = start(&mut mailbox);
-            let address = mailbox.address();
-            let job = address.status().unwrap().job.unwrap();
+            let address = mailbox.address().clone();
+            let job = address.inspect(|view| view.mail().job()).unwrap().unwrap();
             let barrier = Barrier::new(2);
             let next = std::thread::scope(|scope| {
                 let poster = scope.spawn(|| {
@@ -271,12 +278,18 @@ fn every_post_kind_racing_settlement_is_taken_in_the_job_or_opens_the_next() {
             });
             if let Some(input) = next {
                 assert!(expected(&input));
-                assert_eq!(address.status().unwrap().job, Some(job));
+                assert_eq!(
+                    address.inspect(|view| view.mail().job()).unwrap(),
+                    Some(job)
+                );
                 settled(&mut mailbox, false);
             } else {
                 let (input, _exchange) = take_with(&mut mailbox, Then::Job);
                 assert!(expected(&input), "a post racing settlement is not lost");
-                assert_ne!(address.status().unwrap().job, Some(job));
+                assert_ne!(
+                    address.inspect(|view| view.mail().job()).unwrap(),
+                    Some(job)
+                );
             }
         }
     }
@@ -294,13 +307,13 @@ fn helper_and_parent_traffic_in_both_directions_never_deadlocks() {
             std::thread::scope(|scope| {
                 scope.spawn(|| {
                     barrier.wait();
-                    publish(&down, ChildStatus::Replied(FOValue::Unit));
+                    publish(down, ChildStatus::Replied(FOValue::Unit));
                 });
                 scope.spawn(|| {
                     barrier.wait();
                     down.end(CancelCause::Cancelled);
                     publish(
-                        &down,
+                        down,
                         ChildStatus::Failed(crate::record::ChildFailure::Cause(
                             crate::failure::HelperFailure::EndedBeforeReporting,
                         )),
@@ -313,7 +326,7 @@ fn helper_and_parent_traffic_in_both_directions_never_deadlocks() {
                 scope.spawn(|| {
                     barrier.wait();
                     let _ = up.post(child(ChildStatus::Stopped));
-                    let _ = up.status().unwrap();
+                    assert!(up.inspect(|_| ()).is_ok());
                 });
             });
         }
@@ -330,8 +343,8 @@ fn stop_racing_settlement_has_the_same_verdict_as_the_settled_record() {
     for _ in 0..32 {
         let mut mailbox = mailbox(Admission::Free);
         let _exchange = start(&mut mailbox);
-        let address = mailbox.address();
-        let id = address.status().unwrap().job.unwrap();
+        let address = mailbox.address().clone();
+        let id = address.inspect(|view| view.mail().job()).unwrap().unwrap();
         let barrier = Barrier::new(2);
         let (stop, next) = std::thread::scope(|scope| {
             let stop = scope.spawn(|| {
@@ -343,7 +356,7 @@ fn stop_racing_settlement_has_the_same_verdict_as_the_settled_record() {
             (stop.join().unwrap(), next)
         });
         assert!(matches!(next, Next::Settled { stopped, .. } if stopped == stop.is_some()));
-        assert!(address.status().unwrap().job.is_none());
+        assert!(address.inspect(|view| view.mail().job().is_none()).unwrap());
         assert_eq!(address.stop(id).unwrap(), None);
     }
 }
@@ -352,7 +365,7 @@ fn stop_racing_settlement_has_the_same_verdict_as_the_settled_record() {
 fn a_failed_job_open_or_settlement_ends_the_bound_life() {
     for fail_on_open in [false, true] {
         let (dir, record, mut mailbox) = journaled(Admission::Free, "mailbox-writer-failure");
-        let address = mailbox.address();
+        let address = mailbox.address().clone();
         if fail_on_open {
             address.steer("opening input".into(), None).unwrap();
             let pending = address.queued_posts();
@@ -365,7 +378,7 @@ fn a_failed_job_open_or_settlement_ends_the_bound_life() {
             };
             record.fail_after(0);
             assert!(hand.take(Then::Job, Vec::new()).is_err());
-            assert!(address.status().unwrap().job.is_none());
+            assert!(address.inspect(|view| view.mail().job().is_none()).unwrap());
             assert_eq!(address.queued_posts(), pending);
         } else {
             let _exchange = start(&mut mailbox);

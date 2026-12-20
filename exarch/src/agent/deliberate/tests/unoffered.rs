@@ -18,13 +18,11 @@ fn an_unoffered_tool_is_answered_as_unknown_and_noted() {
         (Agent::for_test("system").unwrap(), bash),
         (chat_trunk(), ral_call("c1", "pwd")),
     ] {
-        let (tx, rx) = crate::bus::channel();
-        let emit = Emitter::new(tx, session.id());
         open_tool_batch(&mut session, vec![call.clone()]);
-        session.couple(&emit);
+        let feed = crate::agent::testkit::observe(&session);
         let unknown = format!("unknown tool `{}`", call.fn_name);
-        tools::dispatch(&mut session, &SessionScope::default().child(), call, &emit).unwrap();
-        let records = crate::bus::drain_records(&rx);
+        tools::dispatch(&mut session, &SessionScope::default().child(), call).unwrap();
+        let records = crate::bus::drain_records(feed.rx());
         assert!(
             matches!(
                 records.as_slice(),

@@ -3,10 +3,11 @@
 
 use crate::agent::build::Parent;
 use crate::agent::fleet::{Fleet, Name, Unborn};
-use crate::agent::handle::Shared;
 use crate::agent::outcome::{Fault, Outcome};
-use crate::agent::{Admission, Agent, AgentHandle, Prompt, TestLaunch};
-use crate::bus::{AgentMailbox, Emitter, Input, Lease, Next, Rest, Then, Unit};
+use crate::agent::{Admission, Agent, Prompt, TestLaunch};
+use crate::bus::{
+    AgentAddress, AgentIdentity, AgentMailbox, FleetBus, Input, Lease, Next, Then, Unit,
+};
 use crate::host::Host;
 use crate::provider::Toolset;
 use crate::provider::scripted::Script;
@@ -121,13 +122,12 @@ pub(crate) fn scripted(model: &str, script: Script) -> Arc<Provider> {
 /// A synthetic owner without an engine or session log.
 pub(crate) struct TestAgentSpec {
     pub(crate) name: String,
-    pub(crate) parent: Option<AgentHandle>,
+    pub(crate) parent: Option<AgentAddress>,
     pub(crate) returns: bool,
     pub(crate) admission: Admission,
     pub(crate) home: Option<ScopeNode>,
     pub(crate) elapsed: Duration,
     pub(crate) fuel: u32,
-    pub(crate) search: bool,
 }
 
 impl TestAgentSpec {
@@ -140,11 +140,10 @@ impl TestAgentSpec {
             home: None,
             elapsed: Duration::ZERO,
             fuel: 0,
-            search: false,
         }
     }
 
-    pub(crate) fn child(name: &str, parent: &AgentHandle, home: ScopeNode) -> Self {
+    pub(crate) fn child(name: &str, parent: &AgentAddress, home: ScopeNode) -> Self {
         Self {
             parent: Some(parent.clone()),
             returns: true,
@@ -152,8 +151,7 @@ impl TestAgentSpec {
                 idle: crate::agent::fleet::HELPER_IDLE,
             },
             home: Some(home),
-            fuel: parent.0.fuel.saturating_sub(1),
-            search: parent.0.search,
+            fuel: parent.fuel().saturating_sub(1),
             ..Self::new(name)
         }
     }
@@ -161,16 +159,15 @@ impl TestAgentSpec {
 
 /// The mailbox ends the home before the name is released.
 pub(crate) struct TestAgent {
-    handle: AgentHandle,
     pub(crate) mailbox: AgentMailbox,
     _name: Name,
 }
 
 impl std::ops::Deref for TestAgent {
-    type Target = AgentHandle;
+    type Target = AgentAddress;
 
     fn deref(&self) -> &Self::Target {
-        &self.handle
+        self.mailbox.address()
     }
 }
 
@@ -184,7 +181,6 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
         home,
         elapsed,
         fuel,
-        search,
     } = spec;
     let reserved = fleet.registry.name(&name)?;
     let id = crate::agent::fresh_id();
@@ -194,12 +190,12 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
     let home = home.unwrap_or_else(|| fleet.registry.root.child());
     let recorder = crate::record::Emitter::none();
     recorder.bind(home.clone());
-    let (folds, _) = recorder
+    let (control, _) = recorder
         .begin(
             crate::record::Started {
                 session_id: id,
-                name: name.clone(),
-                parent: parent.as_ref().map(AgentHandle::id),
+                name,
+                parent: parent.as_ref().map(AgentAddress::id),
                 returns,
                 selected: crate::provider::Selected::for_test("test-model"),
                 log_dir: fleet.launch.run_dir().path().to_path_buf(),
@@ -211,28 +207,22 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
         )
         .expect("a synthetic agent's head");
     let mailbox = AgentMailbox::new(
-        id,
-        home,
-        recorder,
-        Arc::clone(&fleet.barrier),
-        admission,
-        parent.as_ref().map(|parent| parent.0.address.clone()),
-        folds,
+        AgentIdentity {
+            id,
+            name: Arc::clone(reserved.as_arc()),
+            log_dir: fleet.launch.run_dir().clone(),
+            started,
+            parent,
+            fuel,
+            home,
+            admission,
+            journal: recorder,
+            barrier: Arc::clone(&fleet.barrier),
+        },
+        control,
     );
-    let handle = AgentHandle(Arc::new(Shared {
-        id,
-        name,
-        log_dir: fleet.launch.run_dir().clone(),
-        run_dir: fleet.launch.run_dir().clone(),
-        started,
-        parent,
-        fuel,
-        search,
-        address: mailbox.address(),
-    }));
-    fleet.registry.bind(&reserved, &handle);
+    fleet.registry.bind(&reserved, mailbox.address());
     Ok(TestAgent {
-        handle,
         mailbox,
         _name: reserved,
     })
@@ -254,15 +244,12 @@ pub(crate) fn shown_grant_layers(session: &Agent) -> usize {
 /// Whether `name` resolves, asked through a real eval — which ticks the ral
 /// epoch and the binding-lease ledger, so an idle-arithmetic test must count it.
 pub(crate) fn scope_has(session: &mut Agent, name: &str) -> bool {
-    let (tx, _rx) = crate::bus::channel();
-    let emit = Emitter::new(tx, session.id());
     // Discarded, so a block- or handle-valued binding still settles on data.
     let text = session
         .ral(
             &session.mailbox.home().child(),
             &format!("let _ = ${name}"),
             5,
-            &emit,
         )
         .text;
     if text.lines().any(|line| line == "EXIT: 0") {
@@ -277,7 +264,6 @@ pub(crate) fn scope_has(session: &mut Agent, name: &str) -> bool {
 
 /// `path`'s text as `session` views it, or the refusal.
 pub(crate) fn view_text(session: &mut Agent, path: &std::path::Path) -> Result<String, String> {
-    let (emit, _rx) = crate::bus::dummy_emitter();
     let viewed = session.ral(
         &ral_core::process::SessionScope::default().child(),
         &format!(
@@ -285,7 +271,6 @@ pub(crate) fn view_text(session: &mut Agent, path: &std::path::Path) -> Result<S
             ral_core::syntax::quote_word(&ral_core::path::shown(path))
         ),
         5,
-        &emit,
     );
     if viewed.failed {
         Err(viewed.text)
@@ -342,7 +327,7 @@ pub(crate) fn schedule(
     prompt: String,
     label: String,
 ) {
-    let body = &mut *session.body;
+    let body = &mut session.body;
     session
         .mailbox
         .transact(|txn| {
@@ -387,25 +372,36 @@ pub(crate) fn ral_call(id: &str, cmd: &str) -> ToolCall {
 
 /// An owned root, not yet launched.
 pub(crate) fn trunk(returns: bool) -> Agent {
-    Agent::for_test_with(TestLaunch {
-        returns,
-        ..TestLaunch::new("system")
-    })
-    .expect("test trunk")
+    let mut cfg = TestLaunch::new("system");
+    cfg.policy.returns = returns;
+    Agent::for_test_with(cfg).expect("test trunk")
 }
 
 pub(crate) fn host(root: Agent) -> Host {
     Host::adopt(vec![(root, None)]).expect("test host launches its root")
 }
 
+/// Claim the fleet feed and attach a directly driven agent's log.
+pub(crate) fn observe(agent: &Agent) -> FleetBus {
+    let feed = agent
+        .fleet
+        .take_feed()
+        .expect("a test fleet's unclaimed feed");
+    attach(agent);
+    feed
+}
+
+/// Attach another directly driven log to its fleet.
+pub(crate) fn attach(agent: &Agent) {
+    agent.seam().attach(agent.fleet.bus.sink(agent.id()));
+}
+
 /// The toolless, conversing `--chat` root.
 pub(crate) fn chat_trunk() -> Agent {
-    Agent::for_test_with(TestLaunch {
-        returns: false,
-        tools: Toolset::default(),
-        ..TestLaunch::new("system")
-    })
-    .expect("chat test trunk")
+    let mut cfg = TestLaunch::new("system");
+    cfg.policy.returns = false;
+    cfg.policy.tools = Toolset::default();
+    Agent::for_test_with(cfg).expect("chat test trunk")
 }
 
 /// An unlaunched child built from its parent's marshalled shell and narrowed grant.
@@ -419,15 +415,15 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
     use ral_core::protocol::Run;
     use ral_core::source::SourceOrigin;
 
-    struct Capture {
-        fleet: Arc<Fleet>,
-        child: std::sync::Mutex<Option<(Engine, Memory)>>,
+    struct Capture<'a> {
+        fleet: &'a Fleet,
+        child: Option<(Engine, Memory)>,
     }
 
-    impl ral_core::carrier::Host for Capture {
-        fn surface(&self, _val: &FOValue) {}
+    impl ral_core::carrier::Host for Capture<'_> {
+        fn surface(&mut self, _val: &FOValue) {}
 
-        fn enquire(&self, req: FOValue) -> Result<FOValue, Error> {
+        fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
             let Ok(Request::Agents(Agents::Start(Start { spec, parent }))) = Request::decode(&req)
             else {
                 panic!("a start request carries its marshalled parent")
@@ -438,16 +434,16 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
                 .location
                 .make(ral_core::protocol::Origin::Child(parent))
                 .expect("the parent this run marshalled");
-            *self.child.lock().unwrap() = Some((engine, spec.memory));
+            self.child = Some((engine, spec.memory));
             Ok(FOValue::Unit)
         }
     }
 
     let reserved = parent.fleet.registry.name(name).expect("a free child name");
-    let host = Arc::new(Capture {
-        fleet: Arc::clone(&parent.fleet),
-        child: std::sync::Mutex::default(),
-    });
+    let mut host = Capture {
+        fleet: &parent.fleet,
+        child: None,
+    };
     let script = format!(
         "exarch-agents `start [prompt: #'go'#, name: '{name}', type: `amnemon, \
          grant: {grant}, model: `inherit]"
@@ -455,19 +451,16 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
     let report = ral_core::carrier::dispatch_to_report(
         parent.engine().transport(),
         Run::captured(script.as_str(), SourceOrigin::named("<test>")),
-        host.clone(),
+        &mut host,
         None,
     )
     .expect("parent engine dispatches marshalled child start");
     let (engine, memory) = host
         .child
-        .lock()
-        .unwrap()
-        .take()
         .unwrap_or_else(|| panic!("the run never marshalled a child: {report:?}"));
     Agent::born(
         &parent.fleet,
-        Parent::Agent(&parent.handle, parent.mailbox.home().child()),
+        Parent::Agent(parent.address()),
         reserved,
         engine,
         &parent.fleet.launch.recipe().template,
@@ -517,9 +510,7 @@ impl Agent {
         &mut self,
         exchange: &Scope,
         prompt: Prompt,
-        emit: &Emitter,
     ) -> Result<Outcome, Fault> {
-        self.couple(emit);
         let Prompt {
             text,
             voice,
@@ -530,13 +521,13 @@ impl Agent {
             self.abort_unready()?;
             return Err(refused.into());
         }
-        self.deliberate(exchange, emit)
+        self.deliberate(exchange)
     }
 
     /// Admit and commit a queued exchange's prompt without deliberating.
     pub(crate) fn take_exchange(&mut self) -> Option<Lease> {
-        let rest = self.rest();
-        let Next::Take { mut hand, exchange } = self.mailbox.next(rest) else {
+        let owing = self.owing();
+        let Next::Take { mut hand, exchange } = self.mailbox.next(owing) else {
             return None;
         };
         super::attend::take_input(&mut hand, &mut self.body, &self.state)
@@ -546,17 +537,17 @@ impl Agent {
 }
 
 /// Open a job for a single queued input without preparing transcript records.
-pub(crate) fn take_job(mailbox: &mut AgentMailbox, rest: Rest) -> Option<(Input, Lease)> {
-    take_single(mailbox, rest, Then::Job)
+pub(crate) fn take_job(mailbox: &mut AgentMailbox, owing: bool) -> Option<(Input, Lease)> {
+    take_single(mailbox, owing, Then::Job)
 }
 
 /// Take a single queued input without opening a job or entering the context.
-pub(crate) fn take_input_without_job(mailbox: &mut AgentMailbox, rest: Rest) -> Option<Input> {
-    take_single(mailbox, rest, Then::Nothing).map(|(input, _)| input)
+pub(crate) fn take_input_without_job(mailbox: &mut AgentMailbox, owing: bool) -> Option<Input> {
+    take_single(mailbox, owing, Then::Nothing).map(|(input, _)| input)
 }
 
-fn take_single(mailbox: &mut AgentMailbox, rest: Rest, then: Then) -> Option<(Input, Lease)> {
-    let Next::Take { mut hand, exchange } = mailbox.next(rest) else {
+fn take_single(mailbox: &mut AgentMailbox, owing: bool, then: Then) -> Option<(Input, Lease)> {
+    let Next::Take { mut hand, exchange } = mailbox.next(owing) else {
         return None;
     };
     let (_, unit) = hand.take(then, vec![]).expect("fixture take-up records")?;
@@ -588,16 +579,15 @@ pub(crate) fn drain_one(mailbox: &mut AgentMailbox) -> Input {
 }
 
 /// Take up the parent's opening task without opening a job.
-pub(crate) fn take_task(handle: &AgentHandle, mailbox: &mut AgentMailbox) {
-    let parent = handle
+pub(crate) fn take_task(mailbox: &mut AgentMailbox) {
+    let address = mailbox.address();
+    let parent = address
         .parent()
         .expect("a task's sender is the agent's parent");
-    handle
-        .0
-        .address
+    address
         .post(Input::Task(crate::bus::AgentMessage {
             from: parent.id(),
-            from_name: parent.0.name.clone(),
+            from_name: parent.name().to_owned(),
             text: "task".into(),
         }))
         .unwrap();
@@ -615,40 +605,39 @@ pub(crate) fn launch_child(
     parent: &mut Agent,
     child: Agent,
     first: Option<String>,
-    emit: &Emitter,
-) -> AgentHandle {
+) -> AgentAddress {
     assert!(
         child
-            .handle
+            .address()
             .parent()
-            .is_some_and(|handle| handle.id() == parent.id()),
+            .is_some_and(|address| address.id() == parent.id()),
         "a child is launched by its own parent"
     );
-    let handle = child.handle();
+    let address = child.address().clone();
     let born = Born {
         log_dir: child.log_dir().clone(),
-        name: handle.0.name.clone(),
+        name: address.name().to_owned(),
         parent: Some(parent.id()),
         resumed: None,
-        reader: child.recorder().reader(),
+        reader: child.seam().reader(),
     };
     let first = first.map(|text| {
         crate::bus::Input::Task(crate::bus::AgentMessage {
             from: parent.id(),
-            from_name: parent.handle.0.name.clone(),
+            from_name: parent.address().name().to_owned(),
             text,
         })
     });
-    let thread = child.launch(born, first, emit).unwrap_or_else(|error| {
+    let thread = child.launch(born, first).unwrap_or_else(|error| {
         parent.body.failures.extend(error.failures);
         panic!(
             "could not launch test child {}: {}",
-            handle.id(),
+            address.id(),
             error.cause
         )
     });
-    parent.body.nursery.adopt(handle.clone(), thread);
-    handle
+    parent.body.nursery.adopt(address.clone(), thread);
+    address
 }
 
 // ── worker registry: `/clear` cascade ─────────────────────────────────

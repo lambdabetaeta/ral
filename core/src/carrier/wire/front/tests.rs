@@ -288,7 +288,7 @@ fn session_frame_with_no_dispatch_reaches_the_installed_sink() {
         .dispatch(
             id,
             Run::captured("$[1 + 1]", SourceOrigin::named("<test>")),
-            &(Arc::new(()) as Arc<dyn Host>),
+            &mut (),
             None,
         )
         .expect("an attached transport accepts the dispatch");
@@ -384,8 +384,8 @@ fn enquiry_answers_and_reports_preserve_all_families_but_not_host_provenance() {
     use crate::test_helper::reason_families;
     struct Refuser(Error);
     impl Host for Refuser {
-        fn surface(&self, _: &FOValue) {}
-        fn enquire(&self, _: FOValue) -> Result<FOValue, Error> {
+        fn surface(&mut self, _: &FOValue) {}
+        fn enquire(&mut self, _: FOValue) -> Result<FOValue, Error> {
             Err(self.0.clone())
         }
     }
@@ -445,7 +445,7 @@ fn enquiry_answers_and_reports_preserve_all_families_but_not_host_provenance() {
         let report = crate::carrier::dispatch_to_report(
             &transport,
             Run::captured("ask", SourceOrigin::named("engine.ral")),
-            Arc::new(Refuser(original.clone())),
+            &mut Refuser(original.clone()),
             None,
         )
         .unwrap();
@@ -590,7 +590,7 @@ fn dispatch_to_report_tells_not_sent_from_in_flight() {
         crate::carrier::dispatch_to_report(
             transport,
             Run::captured("1", SourceOrigin::named("<test>")),
-            Arc::new(()),
+            &mut (),
             None,
         )
     };

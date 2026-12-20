@@ -332,8 +332,7 @@ impl Tabs {
         !expired.is_empty()
     }
 
-    /// Open a tab for an agent the stream has just announced.  Once per agent:
-    /// a birth is sent by minting the agent's one emitter.
+    /// Open a tab for an agent announced by the fleet.
     pub(super) fn born(&mut self, id: AgentId, born: &Born, opening: Option<Card>) {
         let at = self.tabs.partition_point(|t| t.id < id);
         let tab = Tab::new(id, born, self.tabs.len(), self.thinking, opening);

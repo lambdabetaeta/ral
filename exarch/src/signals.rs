@@ -159,8 +159,8 @@ mod tests {
         let fleet = crate::agent::fleet::Fleet::for_test();
         let mut trunk = test_agent(&fleet, TestAgentSpec::new("trunk")).expect("a fresh trunk");
         trunk.steer("open an exchange".into(), None).unwrap();
-        let (_, exchange) = take_job(&mut trunk.mailbox, crate::bus::Rest { pending: false })
-            .expect("the queued prompt must mint an exchange");
+        let (_, exchange) =
+            take_job(&mut trunk.mailbox, false).expect("the queued prompt must mint an exchange");
         trunk.steer("queued human text".into(), None).unwrap();
         let _signals = face(&fleet.registry);
 

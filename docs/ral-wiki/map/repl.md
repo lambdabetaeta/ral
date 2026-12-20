@@ -1,6 +1,6 @@
 ---
-generated_at_commit: b1339c083
-generated_at_date: 2026-12-19
+generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+generated_at_date: 2026-12-20
 covers_paths: [ral/src/site.rs, ral/src/protocol.rs, ral/src/protocol/failure.rs, ral/src/testkit.rs]
 ---
 
@@ -18,7 +18,7 @@ covers_paths: [ral/src/site.rs, ral/src/protocol.rs, ral/src/protocol/failure.rs
 
 - Batch and the REPL each boot an `IdentityTransport` from their own definition and dispatch the `boot` session hook as their first run. The hook's value is a native in no one's Σ, so no program can name it. Every evaluation after it is a dispatch and every read of engine state a typed probe ([[map/repl/startup|startup]]).
 - The REPL presents one `Surface`, `Minimal` (canonical stdin) or `Readline` (the default editor), chosen by `--surface`, else the rc `surface:` key; `RAL_INTERACTIVE_MODE=minimal` forces `Minimal` ([[map/repl/frontend|frontend]]).
-- Editor state is host-side, in `ReplHost` and `PluginRuntime`. The `_ed-*` builtins are engine-side and ask the host for it through the `` `repl-editor `` enquiry; core holds no editor state ([[design/builtins|builtins]]).
+- Editor state is host-side: `PluginRuntime` holds the plugin registry and `ReplCall` carries the editor context for one dispatch ([[map/repl/loop|loop]]). The `_ed-*` builtins are engine-side and ask the host for it through the `` `repl-editor `` enquiry; core holds no editor state ([[design/builtins|builtins]]).
 - `site.rs` declares the crate's typed exemption sites for banned calls ([[invariants/a-banned-call-is-exempt-only-at-a-typed-site|typed sites]]).
 - `testkit.rs` (test-only) holds shared engine and rc fixtures: `engine_at`, `dispatch_native_hook`, `booted`, `dressed`.
 

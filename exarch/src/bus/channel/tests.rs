@@ -216,18 +216,85 @@ fn bus_queue_bytes_tracks_resident_merged_text() {
     assert_eq!(rx.bytes(), 0, "draining the entry frees its bytes");
 }
 
-/// A late emitter must not leak the queue behind a gone receiver.
 #[test]
-fn bus_sender_send_past_dropped_receiver_is_rejected_not_grown() {
+fn dropping_the_receiver_releases_pending_signals_and_rejects_both_senders() {
     let (tx, rx) = channel();
+    let weak = tx.downgrade();
+    tx.send_signal(Signal::Transient(ONE, Transient::Token("pending".into())))
+        .unwrap();
     drop(rx);
-    let err = tx
-        .send_signal(Signal::Transient(
-            AgentId::new(1),
-            Transient::Token("x".into()),
-        ))
-        .unwrap_err();
-    assert!(matches!(err.0, Signal::Transient(ONE, Transient::Token(ref s)) if s == "x"));
+    let late = || Signal::Transient(ONE, Transient::Token("late".into()));
+    for err in [
+        tx.send_signal(late()).unwrap_err(),
+        weak.send_signal(late()).unwrap_err(),
+    ] {
+        assert!(matches!(err.0, Signal::Transient(ONE, Transient::Token(text)) if text == "late"));
+    }
+    let q = tx.0.lock();
+    assert!(q.items.is_empty());
+    assert!(q.markers.is_empty());
+    assert_eq!(q.bytes, 0);
+}
+
+#[test]
+fn closing_the_receiver_drops_pending_births_outside_the_queue_lock() {
+    use crate::record::{Born, Commit, Emitter, Publish};
+    use std::sync::{Arc, Weak};
+
+    struct Probe(Weak<super::BusShared>);
+
+    impl Publish for Probe {
+        fn commit(&self, _: Commit) {}
+        fn synced(&self, _: u64) {}
+        fn transient(&self, _: Transient) {}
+    }
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            let shared = self.0.upgrade().expect("the sender still owns the queue");
+            assert!(
+                shared
+                    .state
+                    .try_lock()
+                    .expect("births drop outside the queue lock")
+                    .closed
+            );
+        }
+    }
+
+    let (tx, rx) = channel();
+    let recorder = Emitter::none();
+    recorder.attach(Box::new(Probe(Arc::downgrade(&tx.0))));
+    tx.send_signal(Signal::Born(
+        ONE,
+        Born {
+            reader: recorder.reader(),
+            ..Born::for_test("main", None)
+        },
+    ))
+    .unwrap();
+    drop(recorder);
+    drop(rx);
+}
+
+#[test]
+fn a_weak_sender_owns_neither_a_sender_lease_nor_the_queue() {
+    let (tx, rx) = channel();
+    let weak = tx.downgrade();
+    weak.send_signal(Signal::Transient(ONE, Transient::Boundary))
+        .unwrap();
+    drop(tx);
+    assert!(
+        weak.send_signal(Signal::Transient(ONE, Transient::Boundary))
+            .is_err()
+    );
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Signal::Transient(ONE, Transient::Boundary))
+    ));
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected)));
+    drop(rx);
+    assert!(weak.0.upgrade().is_none());
 }
 
 #[test]

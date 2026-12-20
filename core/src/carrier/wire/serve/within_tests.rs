@@ -1,5 +1,6 @@
 use super::*;
-use crate::carrier::{Transport as _, WireTransport, dispatch_to_report};
+use crate::carrier::{Host, IdentityTransport, Transport, WireTransport, dispatch_to_report};
+use crate::data::datum::untag;
 use crate::host::test_support::env_guard;
 use crate::path::EnginePath;
 use crate::process::cancel::REQUEST_SERIAL;
@@ -60,14 +61,7 @@ fn with_engine<R>(run: impl FnOnce(&WireTransport) -> R) -> (R, Vec<Frame>) {
         )
     });
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
-    // Match the test process's cwd and HOME to keep its settings unchanged.
-    transport.attach(Attach::new(
-        "bare",
-        EnginePath::Host(std::env::current_dir().unwrap()),
-        EnginePath::Host(
-            std::env::var_os("HOME").map_or_else(|| "/".into(), std::path::PathBuf::from),
-        ),
-    ));
+    transport.attach(attach("bare"));
     transport.await_attached().unwrap();
     let result = run(&transport);
     drop(transport);
@@ -77,14 +71,110 @@ fn with_engine<R>(run: impl FnOnce(&WireTransport) -> R) -> (R, Vec<Frame>) {
     (result, frames)
 }
 
+fn attach(tag: &str) -> Attach {
+    // Match the test process's cwd and HOME to keep its settings unchanged.
+    Attach::new(
+        tag,
+        EnginePath::Host(std::env::current_dir().unwrap()),
+        EnginePath::Host(
+            std::env::var_os("HOME").map_or_else(|| "/".into(), std::path::PathBuf::from),
+        ),
+    )
+}
+
 fn dispatch(transport: &WireTransport, src: &str, within: Option<&Scope>) -> Report {
     dispatch_to_report(
         transport,
         Run::captured(src, SourceOrigin::named("<test>")),
-        Arc::new(()),
+        &mut (),
         within,
     )
     .expect("the wire engine answers the dispatch")
+}
+
+#[test]
+fn both_carriers_deliver_a_surface_before_the_next_enquiry() {
+    use crate::carrier::testkit::{definition, enquiring_runtime};
+    use crate::shell::builtins::SURFACE_BUILTIN;
+
+    static DEFINITIONS: [EngineDefinition; 1] = [definition(
+        "surface-then-ask",
+        |spec| {
+            let mut runtime = enquiring_runtime(spec)?;
+            runtime.install_builtins(SURFACE_BUILTIN);
+            Ok(runtime)
+        },
+        |_, _| Ok(None),
+    )];
+
+    #[derive(Default)]
+    struct SurfaceFirst {
+        surfaced: bool,
+        enquiries: usize,
+    }
+
+    impl Host for SurfaceFirst {
+        fn surface(&mut self, value: &FOValue) {
+            self.surfaced |= untag(value) == Some(("surface-first", None));
+        }
+
+        fn enquire(&mut self, _: FOValue) -> Result<FOValue, Error> {
+            assert!(self.surfaced, "surface must reach the host before ask-host");
+            self.enquiries += 1;
+            Ok(FOValue::Unit)
+        }
+    }
+
+    let exercise = |transport: &dyn Transport, carrier: &str| {
+        let mut host = SurfaceFirst::default();
+        let within = SessionScope::default().child();
+        let report = dispatch_to_report(
+            transport,
+            Run {
+                wall: Some(WAIT),
+                ..Run::captured(
+                    "surface `surface-first; ask-host",
+                    SourceOrigin::named("<test>"),
+                )
+            },
+            &mut host,
+            Some(&within),
+        )
+        .unwrap_or_else(|loss| panic!("{carrier} dispatch failed: {loss:?}"));
+        assert!(
+            matches!(
+                report,
+                Report::Ran(Ran {
+                    ending: Ending::Ok(FOValue::Unit),
+                    ..
+                })
+            ),
+            "{carrier} must finish both calls: {report:?}"
+        );
+        assert_eq!(host.enquiries, 1, "{carrier} must ask the host once");
+    };
+
+    let _serial = REQUEST_SERIAL.lock();
+    let _env = env_guard();
+    let request = attach(DEFINITIONS[0].tag);
+    let identity = IdentityTransport::boot(&DEFINITIONS, request.clone()).unwrap();
+    exercise(&identity, "identity");
+
+    let (front, back) = crate::process::cloexec_socketpair().unwrap();
+    let engine = std::thread::spawn(move || {
+        engine_session(
+            WireChannel::from_stream(back),
+            &DEFINITIONS,
+            HOST_SILENCE_DEADLINE,
+            HOST_SILENCE_DEADLINE,
+        )
+    });
+    let wire = WireTransport::adopt(front, Liveness::default()).unwrap();
+    wire.attach(request);
+    wire.await_attached().unwrap();
+    exercise(&wire, "wire");
+    wire.end().unwrap();
+    assert_eq!(engine.join().unwrap(), 0);
 }
 
 #[test]

@@ -135,7 +135,7 @@ fn render(
 }
 
 /// Check-time observations have no live surface delivery.
-pub(crate) fn record_trail(trail: &[FOValue], host: &dyn Host) {
+pub(crate) fn record_trail(trail: &[FOValue], host: &mut dyn Host) {
     for observation in trail {
         host.surface(&tag(Observation::SURFACE_TAG, Some(observation.clone())));
     }

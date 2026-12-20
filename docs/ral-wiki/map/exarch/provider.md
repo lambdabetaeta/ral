@@ -1,6 +1,6 @@
 ---
-generated_at_commit: dbb9e994d13b56b9476a77a1a14a493f7db25245
-generated_at_date: 2026-12-19
+generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+generated_at_date: 2026-12-20
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
 ---
 
@@ -30,7 +30,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 - `state.rs`: `State` (account, model, via; tuning never persisted), `Opening` (`Named`, `Restored`, `Choose`), `named`.
 - `roles.rs`: `Roles`, models bound to names by `--role` for spawned agents, minted once at launch through `Bureau::build`.
 - `via.rs`: `Via`, the ordered upstream tags sent as `provider.order` with fallbacks off. `Via::new` is its one constructor, so the flag, the saved state, a record and the picker all meet `check`.
-- `request.rs`: `Tuning`, `EFFORT_LADDER` and per-request `ChatOptions`; `tools.rs`: `ToolSpec` and `Toolset`, wire definitions only (dispatch is `agent::tools`).
+- `request.rs`: `Request<'a>` borrows its inputs, including the system prompt; `Tuning`, `EFFORT_LADDER` and per-request `ChatOptions`; `tools.rs`: `ToolSpec` and `Toolset`, wire definitions only (dispatch is `agent::tools`).
 
 ## Allowances and cost
 

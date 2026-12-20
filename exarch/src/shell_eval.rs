@@ -12,13 +12,11 @@ pub(crate) mod clip;
 pub(crate) mod report;
 pub mod surface;
 
-use crate::bus::AgentAddress;
 use ral_core::Shell;
 use ral_core::data::FOValue;
 use ral_core::data::json::write::JsonDialect;
 use ral_core::data::print::{PrintParams, pretty_print};
-use ral_core::shell::runtime::{CapturePolicy, DeferredSink, TitlePolicy};
-use std::sync::Arc;
+use ral_core::shell::runtime::{CapturePolicy, TitlePolicy};
 use std::time::Duration;
 
 /// Admission cap on live (`running` or `stopping`) workers per agent, enforced
@@ -62,42 +60,19 @@ pub struct ToolResult {
     pub exit: u8,
 }
 
-/// Deferred worker batches carry the engine generation that produced them.
-struct SurfacePoster {
-    address: AgentAddress,
-    generation: u64,
-}
-
-impl DeferredSink for SurfacePoster {
-    fn deliver(&self, values: Vec<FOValue>) {
-        let (tail, done) = surface::deferred(&values);
-        self.address.post_surface(self.generation, done, tail);
-    }
-}
-
-/// Workers retain their engine's generation across later dispatches.
-pub(crate) fn deferred_sink(address: &AgentAddress, generation: u64) -> Arc<dyn DeferredSink> {
-    Arc::new(SurfacePoster {
-        address: address.clone(),
-        generation,
-    })
-}
-
 /// Evaluate `cmd` against `transport`, capturing stdout and
 /// stderr.  Everything crosses the engine protocol: a `Source` `Run` out, a
 /// stream of surface events drained to the bus, one terminal `Report` back.
 ///
 /// `source` names the call's text wherever a position is shown — a
-/// diagnostic, a trail site, a worker spawned from it.  `host` is the host's
-/// side of this run — the test harness's bare `IdentityTransport` hands a
-/// pin-less, enquiries-less [`surface::SurfaceApplier`], every real
-/// caller a [`crate::agent::enquiry::RunHost`].
+/// diagnostic, a trail site, a worker spawned from it. `host` handles live
+/// surface events and enquiries for this dispatch.
 pub(crate) fn run_shell(
     transport: &dyn ral_core::carrier::Transport,
     source: &str,
     cmd: &str,
     timeout_secs: u64,
-    host: Arc<dyn ral_core::carrier::Host>,
+    host: &mut dyn ral_core::carrier::Host,
     within: Option<&ral_core::process::Scope>,
 ) -> Result<ral_core::protocol::Report, ral_core::carrier::DispatchLoss> {
     // Trace-only timing.

@@ -5,10 +5,11 @@ use super::post::Source;
 use super::{AgentMessage, Lease, Read, Rewrite, ScheduleId, notice, surface_notice};
 use crate::provider::{Pick, Selected};
 use crate::record::{
-    AgentId, ChildStatus, Commit, Control, Emitter as Recorder, Folds, JobId, Mail, Model,
+    AgentId, ChildStatus, Commit, Control, ControlState, Emitter as Recorder, JobId, Mail, Model,
     NonEmpty, Post, PostId, Record, Schedule, Schedules, Unavailable, Voice,
 };
 use ral_core::authority::policy::GrantStack;
+use ral_core::own::OwnDir;
 use ral_core::path::CwdPath;
 use ral_core::process::{CancelCause, Scope, ScopeNode};
 use ral_core::shell::runtime::DoneEvent;
@@ -16,6 +17,8 @@ use ral_core::sync::LockExt;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::ops::Range;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
@@ -102,26 +105,44 @@ pub(crate) enum Then {
 }
 
 /// Dropping the owner's end ends the home.
-pub(crate) struct AgentMailbox {
-    shared: Arc<Shared>,
-}
+pub(crate) struct AgentMailbox(AgentAddress);
 
+/// Identity and the one way to address an agent; retaining it never retains the owner.
 #[derive(Clone)]
-pub(crate) struct AgentAddress(Arc<Shared>);
+pub struct AgentAddress(Arc<Shared>);
+
+pub(crate) struct AgentIdentity {
+    pub(crate) id: AgentId,
+    pub(crate) name: Arc<str>,
+    pub(crate) log_dir: OwnDir,
+    pub(crate) started: Instant,
+    pub(crate) parent: Option<AgentAddress>,
+    pub(crate) fuel: u32,
+    pub(crate) home: ScopeNode,
+    pub(crate) admission: Admission,
+    pub(crate) journal: Recorder,
+    pub(crate) barrier: Arc<Barrier>,
+}
 
 #[derive(Clone)]
 pub(crate) struct WeakAgentAddress(Weak<Shared>);
 
 struct Shared {
     id: AgentId,
+    name: Arc<str>,
+    log_dir: OwnDir,
+    started: Instant,
     parent: Option<AgentAddress>,
+    fuel: u32,
     home: ScopeNode,
     admission: Admission,
     journal: Recorder,
     barrier: Arc<Barrier>,
-    // A panic can leave these folds disagreeing with the journal: keep poison.
+    // A panic can leave the fold disagreeing with the journal: keep poison.
     cell: Mutex<Cell>,
     signal: Condvar,
+    #[cfg(test)]
+    notifications: AtomicUsize,
     /// At most one `Failed` notice from a failed report reaches the parent.
     failure_noticed: AtomicBool,
     #[cfg(test)]
@@ -133,9 +154,7 @@ struct Shared {
     reason = "independent loop observations and stop/release marks, not a shared phase"
 )]
 struct Cell {
-    mail: Mail,
-    schedules: Schedules,
-    model: Model,
+    control: ControlState,
     queue: VecDeque<Item>,
     generation: u64,
     stopped: bool,
@@ -158,32 +177,54 @@ pub(crate) struct Txn<'a> {
     cell: MutexGuard<'a, Cell>,
 }
 
-#[derive(Clone)]
-pub(crate) struct Status {
-    pub(crate) selected: Selected,
-    pub(crate) rest: Option<Instant>,
-    pub(crate) waiting_for_input: bool,
-    pub(crate) busy: bool,
-    pub(crate) job: Option<JobId>,
-    pub(crate) report: Option<ChildStatus>,
-    pub(crate) owes: bool,
-    pub(crate) last_exchange: Option<Instant>,
+pub(crate) struct View<'a> {
+    shared: &'a Shared,
+    cell: MutexGuard<'a, Cell>,
 }
 
-impl Status {
+impl View<'_> {
+    pub(crate) fn mail(&self) -> &Mail {
+        self.cell.control.mail()
+    }
+    pub(crate) fn schedules(&self) -> &Schedules {
+        self.cell.control.schedules()
+    }
+    pub(crate) fn model(&self) -> &Model {
+        self.cell.control.model()
+    }
+    pub(crate) fn generation(&self) -> u64 {
+        self.cell.generation
+    }
+    pub(crate) fn is_live(&self) -> bool {
+        !self.shared.home.is_cancelled()
+    }
+    pub(crate) fn owes(&self) -> bool {
+        self.mail().owes()
+    }
     pub(crate) fn working(&self) -> bool {
-        self.owes || self.job.is_some()
+        self.owes() || self.mail().job().is_some()
     }
-
-    /// A reply is still due: a debt is outstanding, or a running job has reported nothing.
     pub(crate) fn reply_pending(&self) -> bool {
-        self.owes || (self.report.is_none() && self.job.is_some())
+        self.owes() || (self.report().is_none() && self.mail().job().is_some())
     }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Rest {
-    pub pending: bool,
+    pub(crate) fn waiting_for_input(&self) -> bool {
+        self.cell.waiting_for_input
+    }
+    pub(crate) fn busy(&self) -> bool {
+        self.cell.busy
+    }
+    pub(crate) fn rest_since(&self) -> Option<Instant> {
+        self.mail().job().is_none().then_some(self.cell.since)
+    }
+    pub(crate) fn last_exchange(&self) -> Option<Instant> {
+        self.cell.last_exchange
+    }
+    pub(crate) fn selected(&self) -> &Selected {
+        self.model().selected()
+    }
+    pub(crate) fn report(&self) -> Option<&ChildStatus> {
+        self.mail().status()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,6 +295,18 @@ pub enum Gate {
     /// An input that may open a job is in hand, or a job is open; nothing changed.
     Busy,
 }
+
+/// The agent's life has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ended(pub AgentId);
+
+impl fmt::Display for Ended {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "agent {} has ended", self.0)
+    }
+}
+
+impl std::error::Error for Ended {}
 
 #[derive(Debug)]
 pub enum Refused {
@@ -338,7 +391,8 @@ impl Cell {
         let Item::Posted(id, queued) = item else {
             return true;
         };
-        if self.mail.job().is_some() {
+        let mail = self.control.mail();
+        if mail.job().is_some() {
             return true;
         }
         match queued {
@@ -348,9 +402,7 @@ impl Cell {
                 Admission::Gated => self.released,
                 Admission::Parent { .. } => {
                     matches!(input, Input::Human { .. })
-                        || self
-                            .mail
-                            .by_parent(self.mail.post(*id).expect("queued post is pending"))
+                        || mail.by_parent(mail.post(*id).expect("queued post is pending"))
                 }
             },
         }
@@ -363,7 +415,7 @@ impl Cell {
     }
 
     fn schedules_pending(&self) -> bool {
-        self.mail.returns() && !self.schedules.is_empty()
+        self.control.mail().returns() && !self.control.schedules().is_empty()
     }
 
     fn exchange_cancelled(&self) -> bool {
@@ -523,13 +575,13 @@ impl Item {
 
 impl Txn<'_> {
     pub(crate) fn mail(&self) -> &Mail {
-        &self.cell.mail
+        self.cell.control.mail()
     }
     pub(crate) fn schedules(&self) -> &Schedules {
-        &self.cell.schedules
+        self.cell.control.schedules()
     }
     pub(crate) fn model(&self) -> &Model {
-        &self.cell.model
+        self.cell.control.model()
     }
     pub(crate) fn generation(&self) -> u64 {
         self.cell.generation
@@ -550,13 +602,8 @@ impl Txn<'_> {
         tail: Vec<Record>,
     ) -> Result<PostId, Unavailable> {
         let post = item.posted();
-        let cell = &mut *self.cell;
         let commit = self.shared.journal.commit_to(
-            Folds {
-                mail: &mut cell.mail,
-                schedules: &mut cell.schedules,
-                model: &mut cell.model,
-            },
+            &mut self.cell.control,
             NonEmpty {
                 first: Control::Posted(post),
                 rest: change.into_iter().collect(),
@@ -597,17 +644,13 @@ impl Txn<'_> {
             "only post may append Posted with its payload"
         );
         let cell = &mut *self.cell;
-        let commit = self.shared.journal.commit_to(
-            Folds {
-                mail: &mut cell.mail,
-                schedules: &mut cell.schedules,
-                model: &mut cell.model,
-            },
-            line,
-            tail,
-        )?;
+        let commit = self
+            .shared
+            .journal
+            .commit_to(&mut cell.control, line, tail)?;
+        let mail = cell.control.mail();
         cell.queue
-            .retain(|item| item.post().is_none_or(|id| cell.mail.post(id).is_some()));
+            .retain(|item| item.post().is_none_or(|id| mail.post(id).is_some()));
         Ok(commit)
     }
 
@@ -625,7 +668,7 @@ impl Txn<'_> {
             .collect()
     }
 
-    pub(crate) fn report(
+    fn report(
         &mut self,
         status: ChildStatus,
         notice: impl FnOnce(ChildStatus) -> Input,
@@ -812,6 +855,10 @@ impl Unit {
 }
 
 impl Hand<'_> {
+    pub(crate) fn address(&self) -> &AgentAddress {
+        self.mailbox.address()
+    }
+
     pub(crate) fn front(&self) -> Option<&Unit> {
         self.units.front()
     }
@@ -942,7 +989,7 @@ impl Hand<'_> {
                 *slot = Item::Posted(*id, payload);
             }
         }
-        if cell.mail.job().is_none() {
+        if cell.control.mail().job().is_none() {
             cell.exchange = None;
         }
     }
@@ -950,7 +997,7 @@ impl Hand<'_> {
 
 impl Drop for Hand<'_> {
     fn drop(&mut self) {
-        let shared = &self.mailbox.shared;
+        let shared = &self.mailbox.address().0;
         let _entered = super::transaction::Entered::new(shared, shared.id);
         if let Ok(mut cell) = shared.cell.lock_strict() {
             Self::release(&mut self.units, &mut cell);
@@ -981,67 +1028,78 @@ impl Shared {
     }
 
     fn notify(&self) {
+        #[cfg(test)]
+        self.notifications.fetch_add(1, Ordering::Relaxed);
         self.signal.notify_all();
     }
 }
 
 impl AgentMailbox {
-    pub(crate) fn new(
-        id: AgentId,
-        home: ScopeNode,
-        journal: Recorder,
-        barrier: Arc<Barrier>,
-        admission: Admission,
-        parent: Option<AgentAddress>,
-        (mail, schedules, model): (Mail, Schedules, Model),
-    ) -> Self {
+    pub(crate) fn new(identity: AgentIdentity, control: ControlState) -> Self {
         assert!(
-            mail.pending().next().is_none() && mail.job().is_none() && schedules.is_empty(),
+            control.mail().pending().next().is_none()
+                && control.mail().job().is_none()
+                && control.schedules().is_empty(),
             "an agent's cell must start with reconciled mail and schedules"
         );
-        Self {
-            shared: Arc::new(Shared {
-                id,
-                parent,
-                home,
-                admission,
-                journal,
-                barrier,
-                cell: Mutex::new(Cell {
-                    mail,
-                    schedules,
-                    model,
-                    queue: VecDeque::new(),
-                    generation: 0,
-                    stopped: false,
-                    released: false,
-                    activity: None,
-                    since: Instant::now(),
-                    exchange: None,
-                    waiting_for_input: true,
-                    busy: false,
-                    last_exchange: None,
-                    rung: BTreeMap::new(),
-                    rebind: None,
-                }),
-                signal: Condvar::new(),
-                failure_noticed: AtomicBool::new(false),
-                #[cfg(test)]
-                after_report_commit: Mutex::new(None),
+        let AgentIdentity {
+            id,
+            name,
+            log_dir,
+            started,
+            parent,
+            fuel,
+            home,
+            admission,
+            journal,
+            barrier,
+        } = identity;
+        Self(AgentAddress(Arc::new(Shared {
+            id,
+            name,
+            log_dir,
+            started,
+            parent,
+            fuel,
+            home,
+            admission,
+            journal,
+            barrier,
+            cell: Mutex::new(Cell {
+                control,
+                queue: VecDeque::new(),
+                generation: 0,
+                stopped: false,
+                released: false,
+                activity: None,
+                since: Instant::now(),
+                exchange: None,
+                waiting_for_input: true,
+                busy: false,
+                last_exchange: None,
+                rung: BTreeMap::new(),
+                rebind: None,
             }),
-        }
+            signal: Condvar::new(),
+            #[cfg(test)]
+            notifications: AtomicUsize::new(0),
+            failure_noticed: AtomicBool::new(false),
+            #[cfg(test)]
+            after_report_commit: Mutex::new(None),
+        })))
     }
 
-    pub(crate) fn address(&self) -> AgentAddress {
-        AgentAddress(self.shared.clone())
+    pub(crate) fn address(&self) -> &AgentAddress {
+        &self.0
     }
+    #[cfg(test)]
     pub(crate) fn home(&self) -> Scope {
-        (*self.shared.home).clone()
+        self.address().home().clone()
     }
     pub(crate) fn transact<T>(&self, f: impl FnOnce(&mut Txn<'_>) -> T) -> Result<T, Unavailable> {
         self.address().transact(f)
     }
-    /// Merges a poisoned cell and a failed operation into one error; see [`AgentAddress::report`].
+    /// Merges a poisoned cell and a failed operation into one error.
     pub(crate) fn try_transact<T>(
         &self,
         f: impl FnOnce(&mut Txn<'_>) -> Result<T, Unavailable>,
@@ -1053,15 +1111,13 @@ impl AgentMailbox {
         clippy::significant_drop_tightening,
         reason = "the transaction guard is handed to the condvar and reacquired for the next iteration"
     )]
-    pub(crate) fn next(&mut self, rest: Rest) -> Next<'_> {
-        let mut entered = super::transaction::Entered::new(&self.shared, self.shared.id);
-        let Ok(cell) = self.shared.lock() else {
+    pub(crate) fn next(&mut self, owing: bool) -> Next<'_> {
+        let shared = &self.address().0;
+        let mut entered = super::transaction::Entered::new(shared, shared.id);
+        let Ok(cell) = shared.lock() else {
             return Next::Ended;
         };
-        let mut txn = Txn {
-            shared: &self.shared,
-            cell,
-        };
+        let mut txn = Txn { shared, cell };
         txn.cell.activity = None;
         txn.cell.exchange = None;
         loop {
@@ -1075,10 +1131,10 @@ impl AgentMailbox {
             if !txn.cell.rung.is_empty() {
                 return Next::Rung;
             }
-            txn.cell.busy = rest.pending;
-            let index = txn.cell.next_index(self.shared.admission);
+            txn.cell.busy = owing;
+            let index = txn.cell.next_index(shared.admission);
             if let Some(index) = index
-                && let Some(activity) = self.shared.barrier.lease()
+                && let Some(activity) = shared.barrier.lease()
             {
                 let group = txn
                     .cell
@@ -1086,8 +1142,7 @@ impl AgentMailbox {
                     .next()
                     .expect("the ready slot opens a unit");
                 let unit = txn.cell.lend(group);
-                let exchange =
-                    matches!(unit, Unit::Input(_)).then(|| Lease::under(&self.shared.home));
+                let exchange = matches!(unit, Unit::Input(_)).then(|| Lease::under(&shared.home));
                 txn.cell.exchange = exchange.as_ref().map(Lease::node);
                 txn.cell.waiting_for_input = false;
                 txn.cell.activity = Some(activity);
@@ -1104,8 +1159,8 @@ impl AgentMailbox {
             }
             // An item ready to be taken up waits only on a hold.
             let held = index.is_some();
-            let wait = match (txn.mail().job(), self.shared.admission) {
-                (Some(job), _) if !held && !rest.pending && !txn.cell.schedules_pending() => {
+            let wait = match (txn.mail().job(), shared.admission) {
+                (Some(job), _) if !held && !owing && !txn.cell.schedules_pending() => {
                     let stopped = txn.cell.stopped;
                     if txn
                         .append_line(NonEmpty::one(Control::JobSettled { job, stopped }))
@@ -1123,38 +1178,37 @@ impl AgentMailbox {
                 (None, Admission::Parent { idle }) if !held => {
                     let remaining = idle.saturating_sub(txn.cell.since.elapsed());
                     if remaining.is_zero() {
-                        self.shared.home.cancel(CancelCause::TimedOut);
-                        self.shared.notify();
+                        shared.home.cancel(CancelCause::TimedOut);
+                        shared.notify();
                         return Next::Ended;
                     }
                     PARK_POLL.min(remaining)
                 }
                 _ => PARK_POLL,
             };
-            if !self.shared.journal.is_synced() {
+            if !shared.journal.is_synced() {
                 drop(txn.cell);
                 drop(entered);
-                if self.shared.journal.sync().is_err() {
+                if shared.journal.sync().is_err() {
                     return Next::Ended;
                 }
-                entered = super::transaction::Entered::new(&self.shared, self.shared.id);
-                let Ok(cell) = self.shared.lock() else {
+                entered = super::transaction::Entered::new(shared, shared.id);
+                let Ok(cell) = shared.lock() else {
                     return Next::Ended;
                 };
                 txn.cell = cell;
                 continue;
             }
-            txn.cell.waiting_for_input = !held && !rest.pending && !txn.cell.schedules_pending();
+            txn.cell.waiting_for_input = !held && !owing && !txn.cell.schedules_pending();
             let waited = crate::site::site!(super::transaction::Silent::CellWait,
-            &self.shared.signal => wait_timeout_while(txn.cell, wait, |cell: &mut Cell| {
-                !self.shared.home.is_cancelled() && cell.rebind.is_none() && cell.rung.is_empty()
-                    && (cell.next_index(self.shared.admission).is_none()
-                        || self.shared.barrier.is_held())
+            &shared.signal => wait_timeout_while(txn.cell, wait, |cell: &mut Cell| {
+                !shared.home.is_cancelled() && cell.rebind.is_none() && cell.rung.is_empty()
+                    && (cell.next_index(shared.admission).is_none() || shared.barrier.is_held())
             }));
             if let Ok((cell, _)) = waited {
                 txn.cell = cell;
             } else {
-                self.shared.poisoned();
+                shared.poisoned();
                 return Next::Ended;
             }
         }
@@ -1197,23 +1251,24 @@ impl AgentMailbox {
     }
 
     pub(crate) fn has_input(&self) -> bool {
-        self.transact(|txn| {
-            txn.cell.queue.iter().any(|item| {
-                matches!(
-                    item,
-                    Item::Posted(
-                        _,
-                        Queued::Input(
-                            Input::Human { .. }
-                                | Input::Task(_)
-                                | Input::Message(_)
-                                | Input::Child { .. }
+        self.address()
+            .inspect(|view| {
+                view.cell.queue.iter().any(|item| {
+                    matches!(
+                        item,
+                        Item::Posted(
+                            _,
+                            Queued::Input(
+                                Input::Human { .. }
+                                    | Input::Task(_)
+                                    | Input::Message(_)
+                                    | Input::Child { .. }
+                            )
                         )
                     )
-                )
+                })
             })
-        })
-        .unwrap_or(false)
+            .unwrap_or(false)
     }
 
     pub(crate) fn clear_joins(&self) {
@@ -1225,10 +1280,9 @@ impl AgentMailbox {
 
 impl Drop for AgentMailbox {
     fn drop(&mut self) {
-        self.address().end(CancelCause::Cancelled);
-        // Even a poisoned cell gives back its lease, or no hold is ever granted again,
-        // and drops a pending rebind, or its requester waits forever.
-        let mut cell = self.shared.cell.lock_ignore_poison();
+        self.address().end_life();
+        // Even a poisoned cell must release its hold lease and rebind sender.
+        let mut cell = self.address().0.cell.lock_ignore_poison();
         cell.activity = None;
         cell.rebind = None;
         cell.queue.clear();
@@ -1242,14 +1296,61 @@ impl WeakAgentAddress {
 }
 
 impl AgentAddress {
+    pub(crate) fn id(&self) -> AgentId {
+        self.0.id
+    }
+    pub(crate) fn name(&self) -> &str {
+        self.name_arc()
+    }
+    pub(crate) fn name_arc(&self) -> &Arc<str> {
+        &self.0.name
+    }
+    pub(crate) fn log_dir(&self) -> &OwnDir {
+        &self.0.log_dir
+    }
+    pub(crate) fn started(&self) -> Instant {
+        self.0.started
+    }
+    pub(crate) fn elapsed(&self) -> Duration {
+        self.started().elapsed()
+    }
+    pub(crate) fn parent(&self) -> Option<&Self> {
+        self.0.parent.as_ref()
+    }
+    pub(crate) fn fuel(&self) -> u32 {
+        self.0.fuel
+    }
+    pub(crate) fn home(&self) -> &Scope {
+        &self.0.home
+    }
+    pub(crate) fn root(&self) -> &Self {
+        let mut here = self;
+        while let Some(parent) = here.parent() {
+            here = parent;
+        }
+        here
+    }
+    pub(crate) fn descendant(&self, target: &Self) -> Option<Self> {
+        let mut above = target.parent();
+        while let Some(node) = above {
+            if node.id() == self.id() {
+                return Some(target.clone());
+            }
+            above = node.parent();
+        }
+        None
+    }
+
     /// Delivers the terminal `status`; a poisoned cell still owes the parent one failure.
-    pub(crate) fn report(
-        &self,
-        status: ChildStatus,
-        notice: impl Fn(ChildStatus) -> Input,
-    ) -> Result<(), Unavailable> {
-        // Not `try_transact`: only a poisoned cell falls back here; a failed commit is `Txn::report`'s.
-        self.transact(|txn| txn.report(status, &notice))
+    pub(crate) fn deliver_report(&self, status: ChildStatus) -> Result<(), Unavailable> {
+        let notice = |status| Input::Child {
+            id: self.id(),
+            name: Arc::clone(self.name_arc()),
+            status,
+            elapsed: self.elapsed(),
+        };
+        // Only cell poison falls back here; `Txn::report` handles recording failures.
+        self.transact(|txn| txn.report(status, notice))
             .inspect_err(|poisoned| {
                 self.0.report_failure(notice(ChildStatus::Failed(
                     crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Recording(
@@ -1259,7 +1360,7 @@ impl AgentAddress {
             })?
     }
 
-    /// Merges a poisoned cell and a failed operation into one error; see [`Self::report`].
+    /// Merges a poisoned cell and a failed operation into one error.
     pub(crate) fn try_transact<T>(
         &self,
         f: impl FnOnce(&mut Txn<'_>) -> Result<T, Unavailable>,
@@ -1267,8 +1368,20 @@ impl AgentAddress {
         self.transact(f)?
     }
 
+    pub(crate) fn inspect<'a, T>(
+        &'a self,
+        f: impl FnOnce(&View<'a>) -> T,
+    ) -> Result<T, Unavailable> {
+        let _entered = super::transaction::Entered::new(&self.0, self.id());
+        let cell = self.0.lock()?;
+        Ok(f(&View {
+            shared: &self.0,
+            cell,
+        }))
+    }
+
     pub(crate) fn transact<T>(&self, f: impl FnOnce(&mut Txn<'_>) -> T) -> Result<T, Unavailable> {
-        let _entered = super::transaction::Entered::new(&self.0, self.0.id);
+        let _entered = super::transaction::Entered::new(&self.0, self.id());
         let value = {
             let cell = self.0.lock()?;
             f(&mut Txn {
@@ -1286,7 +1399,7 @@ impl AgentAddress {
         cwd: Option<CwdPath>,
         system: Option<String>,
         mode: RebindMode,
-    ) -> Option<RebindOutcome> {
+    ) -> Result<RebindOutcome, Ended> {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let req = RebindRequest {
             grants,
@@ -1304,8 +1417,12 @@ impl AgentAddress {
                 txn.cell.rebind = Some(req);
                 true
             })
-            .ok()?;
-        queued.then(|| rx.recv().ok()).flatten()
+            .map_err(|_| Ended(self.id()))?;
+        if queued {
+            rx.recv().map_err(|_| Ended(self.id()))
+        } else {
+            Err(Ended(self.id()))
+        }
     }
 
     pub(crate) fn ring(&self, label: String, id: ScheduleId) {
@@ -1363,6 +1480,14 @@ impl AgentAddress {
         self.post(Input::Human { text, preface })
     }
 
+    pub(crate) fn message(&self, from: &Self, text: String) -> Result<(), Refused> {
+        self.post(Input::Message(AgentMessage {
+            from: from.id(),
+            from_name: from.name().to_owned(),
+            text,
+        }))
+    }
+
     pub(crate) fn queued(&self) -> Vec<String> {
         self.listed(true)
     }
@@ -1373,11 +1498,11 @@ impl AgentAddress {
     }
 
     fn listed(&self, commands: bool) -> Vec<String> {
-        self.transact(|txn| {
-            if !txn.is_live() {
+        self.inspect(|view| {
+            if !view.is_live() {
                 return Vec::new();
             }
-            pending(txn.mail())
+            pending(view.mail())
                 .filter_map(|group| match group {
                     Group::Run(run) => Some(joined(&run)),
                     Group::One((_, post)) => {
@@ -1450,26 +1575,22 @@ impl AgentAddress {
         let _ended = self.transact(|txn| txn.shared.home.cancel(cause));
     }
 
-    pub(crate) fn is_live(&self) -> bool {
-        self.transact(|txn| txn.is_live()).unwrap_or(false)
+    /// End this home and every descendant; teardown remains the owner's work.
+    pub(crate) fn end_life(&self) {
+        self.end(CancelCause::Cancelled);
     }
 
-    pub(crate) fn status(&self) -> Result<Status, Unavailable> {
-        self.transact(|txn| Status {
-            selected: txn.model().selected().clone(),
-            rest: txn.mail().job().is_none().then_some(txn.cell.since),
-            waiting_for_input: txn.cell.waiting_for_input,
-            busy: txn.cell.busy,
-            job: txn.mail().job(),
-            report: txn.mail().status().cloned(),
-            owes: txn.mail().owes(),
-            last_exchange: txn.cell.last_exchange,
-        })
+    pub(crate) fn is_live(&self) -> bool {
+        self.inspect(View::is_live).unwrap_or(false)
+    }
+
+    pub(crate) fn owes(&self) -> bool {
+        self.inspect(View::owes).unwrap_or(true)
     }
 
     pub(crate) fn source_depths(&self) -> Vec<(Source, u64)> {
-        self.transact(|txn| {
-            let users = pending(txn.mail())
+        self.inspect(|view| {
+            let users = pending(view.mail())
                 .filter(|group| matches!(group, Group::Run(_)))
                 .count();
             Source::ALL
@@ -1478,7 +1599,7 @@ impl AgentAddress {
                     let depth = if source == Source::User {
                         users
                     } else {
-                        txn.cell
+                        view.cell
                             .queue
                             .iter()
                             .filter(|slot| slot.source() == source)
@@ -1499,7 +1620,7 @@ impl AgentAddress {
 
     #[cfg(test)]
     pub(crate) fn queued_posts(&self) -> Vec<PostId> {
-        self.transact(|txn| txn.cell.queue.iter().filter_map(Item::post).collect())
+        self.inspect(|view| view.cell.queue.iter().filter_map(Item::post).collect())
             .unwrap_or_default()
     }
 }

@@ -37,22 +37,18 @@ fn taught(system: &str) -> Vec<&'static str> {
 }
 
 fn launched(tools: Toolset, returns: bool) -> Agent {
-    Agent::for_test_with(TestLaunch {
-        returns,
-        tools,
-        ..TestLaunch::new(&template())
-    })
-    .unwrap()
+    let mut launch = TestLaunch::new(&template());
+    launch.policy.returns = returns;
+    launch.policy.tools = tools;
+    Agent::for_test_with(launch).unwrap()
 }
 
 #[test]
 fn a_new_agents_prompt_carries_its_own_name_grant_and_scratch() {
     let dir = tmp("startup-prompt");
     let agent = Agent::born_for_test(
-        LaunchConfig {
-            system: template(),
-            ..launch_config(&dir, 0)
-        },
+        launch_config(&dir, 0),
+        template(),
         identity_engine("startup-prompt"),
         scripted("test-model", Script::new()),
     )

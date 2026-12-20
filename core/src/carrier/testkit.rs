@@ -61,7 +61,7 @@ pub(crate) fn eval(transport: &IdentityTransport, src: &str) -> Report {
     super::dispatch_to_report(
         transport,
         Run::captured(src, SourceOrigin::named("<test>")),
-        std::sync::Arc::new(()),
+        &mut (),
         None,
     )
     .expect("an identity transport answers synchronously")

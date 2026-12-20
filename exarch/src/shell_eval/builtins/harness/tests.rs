@@ -1,19 +1,15 @@
-use crate::agent::testkit::{close_exchange, ral_call, scripted, set_provider, single_input};
+use crate::agent::testkit::{
+    close_exchange, observe, ral_call, scripted, set_provider, single_input,
+};
 use crate::agent::{Agent, Prompt};
-use crate::bus::{Emitter, Input, Then, channel};
+use crate::bus::{FleetBus, Input, Then};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::ChildStatus;
 use ral_core::process::SessionScope;
 
 fn run(session: &mut Agent, source: &str, budget: u64) -> String {
-    let (tx, _rx) = channel();
     session
-        .ral(
-            &SessionScope::default().child(),
-            source,
-            budget,
-            &Emitter::new(tx, session.id()),
-        )
+        .ral(&SessionScope::default().child(), source, budget)
         .text
 }
 
@@ -21,8 +17,12 @@ fn eval(session: &mut Agent, source: &str) -> String {
     run(session, source, 5)
 }
 
-fn trunk() -> Agent {
-    Agent::for_test("system").unwrap()
+fn drive(session: Agent) -> (FleetBus, Agent) {
+    (observe(&session), session)
+}
+
+fn trunk() -> (FleetBus, Agent) {
+    drive(Agent::for_test("system").unwrap())
 }
 
 fn schedules(session: &Agent) -> Vec<crate::schedule::ScheduleInfo> {
@@ -31,7 +31,7 @@ fn schedules(session: &Agent) -> Vec<crate::schedule::ScheduleInfo> {
 
 fn no_children(session: &Agent) {
     assert_eq!(
-        crate::agent::roster::summary(&session.handle(), &session.fleet).live,
+        crate::agent::roster::summary(session.address(), &session.fleet).live,
         0,
     );
 }
@@ -52,7 +52,7 @@ fn bare_grant_tags() -> impl Iterator<Item = &'static str> {
 
 #[test]
 fn unknown_grant_label_errors_before_any_enquiry_crosses() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     let result = eval(
         &mut session,
         r"exarch-agents `start [prompt: #'hi'#, name: 't', type: `amnemon, grant: `bogus, model: `inherit]",
@@ -65,7 +65,7 @@ fn unknown_grant_label_errors_before_any_enquiry_crosses() {
 
 #[test]
 fn inherit_and_restrict_are_accepted_as_grants() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     for grant in ["`inherit", "`restrict [net: `offline]"] {
         let result = eval(
             &mut session,
@@ -83,7 +83,7 @@ fn inherit_and_restrict_are_accepted_as_grants() {
 
 #[test]
 fn misspelled_start_field_errors_statically_naming_the_field() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     let result = eval(
         &mut session,
         r"exarch-agents `start [prompt: #'hi'#, name: 't', type: `amnemon, grnat: `confined, model: `inherit]",
@@ -125,7 +125,7 @@ fn start_child(session: &mut Agent, name: &str, prompt: &str, command: &str) -> 
                 .registry
                 .resolve(name)
                 .expect("the replying helper is live");
-            while helper.status().unwrap().working() {
+            while helper.inspect(crate::bus::View::working).unwrap() {
                 assert!(
                     std::time::Instant::now() < deadline,
                     "the helper never rested"
@@ -145,7 +145,7 @@ fn start_child(session: &mut Agent, name: &str, prompt: &str, command: &str) -> 
 
 #[test]
 fn agent_full_stack_round_trip_answers_the_summary_and_parks_a_reply() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     let item = start_child(
         &mut session,
         "helper",
@@ -162,7 +162,7 @@ fn agent_full_stack_round_trip_answers_the_summary_and_parks_a_reply() {
 
 #[test]
 fn agents_dismiss_joins_before_its_summary_excludes_the_helper() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     start_child(
         &mut session,
         "doomed",
@@ -180,7 +180,7 @@ fn agents_dismiss_joins_before_its_summary_excludes_the_helper() {
 
 #[test]
 fn bad_cron_expr_errors_before_any_enquiry_crosses() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     let result = eval(
         &mut session,
         "exarch-schedules `add [trigger: `cron '* * * *', label: 'nightly', prompt: #'wake'#]",
@@ -191,7 +191,7 @@ fn bad_cron_expr_errors_before_any_enquiry_crosses() {
 
 #[test]
 fn unknown_extra_spec_field_errors_statically_naming_the_field() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     let result = eval(
         &mut session,
         "exarch-schedules `add [trigger: `after '1s', label: 'nightly', prompt: #'wake'#, extra: 1]",
@@ -200,12 +200,10 @@ fn unknown_extra_spec_field_errors_statically_naming_the_field() {
     assert!(schedules(&session).is_empty());
 }
 
-fn granted_trunk() -> Agent {
-    Agent::for_test_with(crate::agent::TestLaunch {
-        allow_schedule: true,
-        ..crate::agent::TestLaunch::new("system")
-    })
-    .expect("a granted test trunk")
+fn granted_trunk() -> (FleetBus, Agent) {
+    let mut cfg = crate::agent::TestLaunch::new("system");
+    cfg.policy.allow_schedule = true;
+    drive(Agent::for_test_with(cfg).expect("a granted test trunk"))
 }
 
 const NIGHTLY: &str =
@@ -213,7 +211,7 @@ const NIGHTLY: &str =
 
 #[test]
 fn schedule_full_stack_round_trip_answers_the_table_and_posts_a_wakeup() {
-    let mut session = granted_trunk();
+    let (_feed, mut session) = granted_trunk();
     let result = eval(
         &mut session,
         "exarch-schedules `add [trigger: `after '1s', label: 'nightly', prompt: #'wake'#]",
@@ -244,7 +242,7 @@ fn schedule_full_stack_round_trip_answers_the_table_and_posts_a_wakeup() {
 
 #[test]
 fn schedule_remove_full_stack_disarms_by_label() {
-    let mut session = granted_trunk();
+    let (_feed, mut session) = granted_trunk();
     let result = eval(&mut session, NIGHTLY);
     assert!(result.contains("EXIT: 0"), "{result}");
     assert_eq!(schedules(&session).len(), 1);
@@ -258,7 +256,7 @@ fn schedule_remove_full_stack_disarms_by_label() {
 
 #[test]
 fn reply_full_stack_round_trip_delivers_a_structured_record_to_the_parent() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     start_child(
         &mut session,
         "finder",
@@ -274,7 +272,7 @@ fn reply_full_stack_round_trip_delivers_a_structured_record_to_the_parent() {
 
 #[test]
 fn reply_refuses_a_non_first_order_value_and_does_not_terminate() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     let result = eval(&mut session, "exarch-agents `reply { echo hi }");
     assert!(
         result.contains("T0074") && result.contains("data"),
@@ -286,7 +284,7 @@ fn reply_refuses_a_non_first_order_value_and_does_not_terminate() {
 
 #[test]
 fn double_reply_in_one_exchange_is_last_wins() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     set_provider(
         &mut session,
         scripted(
@@ -297,20 +295,18 @@ fn double_reply_in_one_exchange_is_last_wins() {
             )])),
         ),
     );
-    let (tx, _rx) = channel();
-    let emit = Emitter::new(tx, session.id());
-    let outcome = session.deliberate_with_prompt(
-        &SessionScope::default().child(),
-        Prompt::human("go".into()),
-        &emit,
-    );
+    let outcome = session
+        .deliberate_with_prompt(&SessionScope::default().child(), Prompt::human("go".into()));
     match outcome {
         Ok(crate::agent::outcome::Outcome::Replied) => {
-            assert_eq!(
-                session.handle().status().unwrap().report,
-                Some(ChildStatus::Replied(ral_core::data::FOValue::String {
-                    value: "second".into()
-                })),
+            assert!(
+                session
+                    .address()
+                    .inspect(|view| view.report()
+                        == Some(&ChildStatus::Replied(ral_core::data::FOValue::String {
+                            value: "second".into()
+                        })))
+                    .unwrap()
             );
         }
         other => panic!("expected Replied, got {other:?}"),
@@ -319,7 +315,7 @@ fn double_reply_in_one_exchange_is_last_wins() {
 
 #[test]
 fn pin_read_full_stack_round_trip_returns_canonical_card_to_parent() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     let item = start_child(
         &mut session,
         "pinner",
@@ -336,7 +332,7 @@ fn pin_read_full_stack_round_trip_returns_canonical_card_to_parent() {
 
 #[test]
 fn a_reply_missing_a_projected_field_is_refused_at_the_read() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     start_child(
         &mut session,
         "lazy",
@@ -355,7 +351,7 @@ fn a_reply_missing_a_projected_field_is_refused_at_the_read() {
 
 #[test]
 fn pin_read_full_stack_absent_key_replies_none() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     let item = start_child(
         &mut session,
         "reader",
@@ -370,7 +366,7 @@ fn pin_read_full_stack_absent_key_replies_none() {
 #[test]
 fn kit_round_trip_holds_every_field_including_tags_and_notes() {
     const BUDGET: u64 = 60;
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     for source in [
         r#"exarch-tasks `add "fix the parser""#,
         r#"exarch-tasks `add "write docs""#,
@@ -406,7 +402,7 @@ fn kit_round_trip_holds_every_field_including_tags_and_notes() {
 
 #[test]
 fn add_task_inside_a_function_body_survives_the_block_and_the_call() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     eval(
         &mut session,
         r#"let f = { exarch-tasks `add "inside a block" }; !{f}"#,
@@ -417,7 +413,7 @@ fn add_task_inside_a_function_body_survives_the_block_and_the_call() {
 
 #[test]
 fn sub_agent_pinning_tasks_leaves_the_parents_register_untouched() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     eval(&mut session, r#"exarch-tasks `add "parent task""#);
     start_child(
         &mut session,
@@ -432,7 +428,7 @@ fn sub_agent_pinning_tasks_leaves_the_parents_register_untouched() {
 
 #[test]
 fn an_all_done_list_stays_pinned_until_cleared() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     eval(&mut session, r#"exarch-tasks `add "only task""#);
     eval(&mut session, "exarch-tasks `status [id: 1, status: `done]");
     let listed = eval(&mut session, "exarch-tasks `list");
@@ -451,7 +447,7 @@ fn an_all_done_list_stays_pinned_until_cleared() {
 
 #[test]
 fn a_foreign_card_under_tasks_fails_the_kit_didactically() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     eval(
         &mut session,
         r#"exarch-pins `set [key: "tasks", body: `card [`text [spans: [[text: "not task shaped"]]]]]"#,
@@ -463,15 +459,15 @@ fn a_foreign_card_under_tasks_fails_the_kit_didactically() {
     );
 }
 
-fn trunk_with_an_answered_prompt() -> Agent {
-    let mut session = trunk();
+fn trunk_with_an_answered_prompt() -> (FleetBus, Agent) {
+    let (feed, mut session) = trunk();
     close_exchange(&mut session, "first prompt", "first answer");
-    session
+    (feed, session)
 }
 
 #[test]
 fn a_missing_or_foreign_key_is_a_type_error_naming_it() {
-    let mut session = trunk();
+    let (_feed, mut session) = trunk();
     for (call, key) in [
         ("exarch-context `evict [from: 1, to: 1]", "note"),
         ("exarch-context `evict [turns: [1], note: 'x']", "from"),
@@ -491,7 +487,7 @@ fn a_missing_or_foreign_key_is_a_type_error_naming_it() {
 
 #[test]
 fn an_eviction_answers_the_survey_it_leaves_behind() {
-    let mut session = trunk_with_an_answered_prompt();
+    let (_feed, mut session) = trunk_with_an_answered_prompt();
     close_exchange(&mut session, "second prompt", "second answer");
     let result = eval(
         &mut session,
@@ -504,7 +500,7 @@ fn an_eviction_answers_the_survey_it_leaves_behind() {
 
 #[test]
 fn transcript_answers_turn_records_with_variant_parts() {
-    let mut session = trunk_with_an_answered_prompt();
+    let (_feed, mut session) = trunk_with_an_answered_prompt();
     let result = eval(
         &mut session,
         r#"let material = exarch-transcript `read [turns: [1, 2]]
@@ -545,7 +541,7 @@ fn transcript_answers_turn_records_with_variant_parts() {
 
 #[test]
 fn transcript_read_addresses_turns_wherever_they_lie() {
-    let mut session = trunk_with_an_answered_prompt();
+    let (_feed, mut session) = trunk_with_an_answered_prompt();
     close_exchange(&mut session, "second prompt", "second answer");
     let result = eval(
         &mut session,
@@ -563,7 +559,7 @@ fn transcript_read_addresses_turns_wherever_they_lie() {
 
 #[test]
 fn index_and_grep_answer_their_own_shapes() {
-    let mut session = trunk_with_an_answered_prompt();
+    let (_feed, mut session) = trunk_with_an_answered_prompt();
     let result = eval(
         &mut session,
         r"let listed = exarch-transcript `index
@@ -749,8 +745,9 @@ mod typed_boundaries {
     }
 
     fn enquire(answer: Settled<FOValue>) -> Settled<Value> {
+        let answers = Answers(answer);
         let request = RunRequest {
-            enquiry: Some(Arc::new(Answers(answer))),
+            enquiry: Some(&answers),
             ..Run::captured("exarch-pins `list", SourceOrigin::named("<typed-enquiry>")).into()
         };
         shell().run(request).expect_ran().into_settled()

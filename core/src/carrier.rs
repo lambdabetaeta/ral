@@ -135,22 +135,22 @@ impl DispatchLoss {
 
 // ── The host ───────────────────────────────────────────────────────────
 
-/// Receives a run's surfaced values and answers its enquiries.
-pub trait Host: Send + Sync {
-    fn surface(&self, val: &FOValue);
+/// Receives a run's surfaced values and answers its enquiries on the dispatching thread.
+pub trait Host {
+    fn surface(&mut self, val: &FOValue);
 
     /// Answer one enquiry.
     ///
     /// # Errors
     /// Returns `Err` when this host cannot answer `req`.
-    fn enquire(&self, req: FOValue) -> Result<FOValue, Error>;
+    fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error>;
 }
 
 /// The mute host: renders nothing, answers nothing.
 impl Host for () {
-    fn surface(&self, _val: &FOValue) {}
+    fn surface(&mut self, _val: &FOValue) {}
 
-    fn enquire(&self, _req: FOValue) -> Result<FOValue, Error> {
+    fn enquire(&mut self, _req: FOValue) -> Result<FOValue, Error> {
         Err(no_enquiry_handler())
     }
 }
@@ -161,7 +161,7 @@ impl Host for () {
 /// and session sink.
 pub struct ClientEndpoint {
     control: ControlSender,
-    events: Arc<EventReceiver>,
+    events: EventReceiver,
     disconnected: Arc<FirstFailure<Disconnect>>,
     /// Settled workers' batches are dropped until a sink is installed.
     deferred_sink: Arc<Mutex<Option<Arc<dyn DeferredSink>>>>,
@@ -176,7 +176,7 @@ impl ClientEndpoint {
     ) -> Self {
         Self {
             control,
-            events: Arc::new(events),
+            events,
             disconnected,
             deferred_sink: Arc::default(),
         }
@@ -208,7 +208,7 @@ pub trait Transport: Send + Sync {
         &self,
         id: DispatchId,
         run: Run,
-        host: &Arc<dyn Host>,
+        host: &mut dyn Host,
         within: Option<&Scope>,
     ) -> Result<(), DispatchLoss>;
 
@@ -448,14 +448,10 @@ impl Drop for Dispatching {
 ///
 /// # Panics
 /// If a `Host` handler re-enters `transport` during this dispatch.
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "an owned Arc mirrors Transport::dispatch's own host handoff; the body only ever borrows it"
-)]
 pub fn dispatch_to_report(
     transport: &dyn Transport,
     run: Run,
-    host: Arc<dyn Host>,
+    host: &mut dyn Host,
     within: Option<&Scope>,
 ) -> Result<Report, DispatchLoss> {
     let _dispatching = Dispatching::enter(transport);
@@ -476,7 +472,7 @@ pub fn dispatch_to_report(
     };
     // A strike can precede its dispatch: the engine opens it born cancelled.
     strike();
-    transport.dispatch(id, run, &host, within)?;
+    transport.dispatch(id, run, host, within)?;
 
     loop {
         let received = match within {
