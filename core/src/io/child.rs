@@ -3,17 +3,32 @@
 //! Installation transfers each writer to the launch and retains its reader
 //! and destination for the drain.
 
-use super::{Sink, Source};
+use super::{Sink, Source, pending_bytes};
 use crate::process::{Launch, POLL_SLICE, Scope, StdioSpec};
+#[cfg(all(unix, not(target_os = "linux")))]
+use std::io::Write as _;
 use std::io::{self, Read};
-use std::thread::JoinHandle;
+use std::thread::{self, JoinHandle};
 #[cfg(target_os = "linux")]
 use {
     crate::fact::StandardStream,
-    rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, poll},
-    rustix::io::Errno,
+    rustix::event::{EventfdFlags, Timespec},
     std::os::fd::OwnedFd,
+    std::panic::{AssertUnwindSafe, catch_unwind},
     std::sync::{Arc, mpsc},
+};
+#[cfg(windows)]
+use {
+    crate::sync::LockExt as _,
+    std::sync::{
+        Arc, Mutex, TryLockError,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+#[cfg(unix)]
+use {
+    rustix::event::{PollFd, PollFlags, poll},
+    rustix::io::Errno,
 };
 
 /// Prepared child endpoints and their output drains.
@@ -155,118 +170,294 @@ impl PendingDrains {
 const CHUNK: usize = 8 * 1024;
 
 impl PendingDrain {
-    #[cfg(target_os = "linux")]
     fn start(self, scope: Scope) -> io::Result<DrainThread> {
-        let cut = Arc::new(rustix::event::eventfd(0, EventfdFlags::CLOEXEC)?);
-        let (answer, held) = mpsc::channel();
-        let ours = Arc::clone(&cut);
-        std::thread::Builder::new()
-            .spawn(move || self.run(scope, ours, answer))
-            .map(|thread| DrainThread { thread, cut, held })
+        self.start_with(
+            scope,
+            #[cfg(test)]
+            || {},
+        )
     }
 
-    #[cfg(not(target_os = "linux"))]
-    fn start(self, scope: Scope) -> io::Result<DrainThread> {
-        std::thread::Builder::new()
-            .spawn(move || self.run(&scope))
-            .map(|thread| DrainThread { thread })
+    fn start_with(
+        self,
+        scope: Scope,
+        #[cfg(test)] setup: impl FnOnce() + Send + 'static,
+    ) -> io::Result<DrainThread> {
+        #[cfg(target_os = "linux")]
+        let (wake, listener, disposition, requests) = {
+            let wake = Arc::new(rustix::event::eventfd(0, EventfdFlags::CLOEXEC)?);
+            let listener = Arc::clone(&wake);
+            let (disposition, requests) = mpsc::channel();
+            (wake, listener, disposition, requests)
+        };
+        #[cfg(all(unix, not(target_os = "linux")))]
+        let (listener, wake) = crate::process::cloexec_pipe()?;
+        #[cfg(windows)]
+        let (cut, listener) = {
+            let cut = Arc::new(ReadCut::default());
+            let listener = Arc::clone(&cut);
+            (cut, listener)
+        };
+        #[cfg(target_os = "linux")]
+        let run = move || self.run_linux(scope, listener, requests);
+        #[cfg(windows)]
+        let run = move || self.run_windows(&scope, &listener);
+        #[cfg(all(unix, not(target_os = "linux")))]
+        let run = move || {
+            let Self { reader, mut sink } = self;
+            let result = deliver_unix(&reader, &listener, &mut sink, &scope, || true);
+            sink.flush_pending();
+            result
+        };
+        #[cfg(test)]
+        let run = move || {
+            setup();
+            run()
+        };
+        let thread = thread::Builder::new().spawn(run)?;
+        Ok(DrainThread {
+            thread,
+            #[cfg(unix)]
+            wake,
+            #[cfg(target_os = "linux")]
+            disposition,
+            #[cfg(windows)]
+            cut,
+        })
     }
 
-    /// At the cut, flush buffered output and release the sink before reporting
-    /// which stream is still open. Discard later writes so surviving processes
-    /// don't receive EPIPE.
     #[cfg(target_os = "linux")]
-    fn run(self, scope: Scope, cut: Arc<OwnedFd>, answer: mpsc::Sender<StandardStream>) {
+    fn run_linux(
+        self,
+        scope: Scope,
+        wake: Arc<OwnedFd>,
+        requests: mpsc::Receiver<Disposition>,
+    ) -> io::Result<()> {
         let Self {
             reader,
-            mut sink,
+            sink,
             stream,
         } = self;
-        let mut buf = [0u8; CHUNK];
-        let held = loop {
-            match cut_before_read(&reader, &cut) {
-                Ok(false) if carry(&mut &reader, &mut sink, &scope, &mut buf) => {}
-                Ok(false) | Err(_) => break false,
-                Ok(true) => break deliver_cut(&reader, &mut sink, &scope, &mut buf),
+        let receive = || {
+            let disposition = requests.recv().ok()?;
+            // A closed pipe has already received every byte it will hold.
+            let closed = match &disposition {
+                Disposition::HandOff(_) => hung_up(&reader),
+                Disposition::Join | Disposition::Finish => Ok(true),
+            };
+            Some((disposition, closed))
+        };
+        let mut disposition = None;
+        let delivery = catch_unwind(AssertUnwindSafe(|| {
+            let mut sink = sink;
+            let result = deliver_unix(&reader, &*wake, &mut sink, &scope, || {
+                disposition = receive();
+                matches!(
+                    &disposition,
+                    Some((Disposition::Finish | Disposition::HandOff(_), _))
+                )
+            });
+            sink.flush_pending();
+            result
+        }));
+        drop(scope);
+
+        // A failed sink phase may precede disposition. Keep taking data so a
+        // live writer can exit, but still listen for the disposition.
+        let disposition = disposition.or_else(|| {
+            if matches!(&delivery, Ok(Ok(())))
+                || matches!(discard_until_request(&reader, &wake), Ok(false))
+            {
+                None
+            } else {
+                receive()
+            }
+        });
+        drop((wake, requests));
+        match disposition {
+            Some((Disposition::HandOff(reply), closed)) => {
+                let held = (!matches!(&closed, Ok(true))).then_some(stream);
+                let probe = closed.map(|_| ());
+                let delivery = delivery.map(|result| result.and(probe));
+                let _ = reply.send((held, delivery));
+                if held.is_some() {
+                    let _ = io::copy(&mut &reader, &mut io::sink());
+                }
+                Ok(())
+            }
+            _ => delivery.unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        }
+    }
+
+    #[cfg(windows)]
+    fn run_windows(self, scope: &Scope, cut: &ReadCut) -> io::Result<()> {
+        let Self { reader, sink } = self;
+        let mut window = cut.in_read_window.lock_ignore_poison();
+        let mut sink = sink;
+        let mut buf = [0; CHUNK];
+        let result = loop {
+            if cut.requested.load(Ordering::Acquire) {
+                break deliver_cut(&reader, &mut sink, scope, &mut buf);
+            }
+            *window = true;
+            drop(window);
+            let read = read_chunk(&mut &reader, &mut buf);
+            window = cut.in_read_window.lock_ignore_poison();
+            *window = false;
+            match read {
+                Ok(Some(0)) => break Ok(()),
+                Ok(Some(n)) => deliver(&mut sink, scope, &buf[..n]),
+                Ok(None) => {}
+                Err(error) => break Err(error),
             }
         };
         sink.flush_pending();
-        drop((sink, scope, cut));
-        if held {
-            let _ = answer.send(stream);
-        }
-        drop(answer);
-        let _ = io::copy(&mut &reader, &mut io::sink());
-    }
-
-    /// Drain to EOF. Windows teardown may interrupt either a read or a write.
-    #[cfg(not(target_os = "linux"))]
-    fn run(self, scope: &Scope) {
-        let Self { reader, mut sink } = self;
-        let mut buf = [0u8; CHUNK];
-        while carry(&mut &reader, &mut sink, scope, &mut buf) {}
-        sink.flush_pending();
+        drop(sink);
+        drop(window);
+        result
     }
 }
 
-/// End on EOF or a failed read. Keep draining after sink errors so the
-/// child's ending is unaffected.
-fn carry(reader: &mut impl Read, sink: &mut Sink, scope: &Scope, buf: &mut [u8]) -> bool {
-    match reader.read(buf) {
-        Ok(0) => false,
-        Ok(n) => {
-            let _ = sink.write_under(scope, &buf[..n]);
-            true
-        }
-        Err(e) if e.kind() == io::ErrorKind::Interrupted => true,
+/// `None` means no bytes were consumed and control must be checked again.
+fn read_chunk(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    #[cfg(test)]
+    tests::checkpoint(tests::Point::BeforeRead)?;
+    let result = reader.read(buf);
+    #[cfg(test)]
+    tests::checkpoint(tests::Point::AfterRead)?;
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(None),
         #[cfg(windows)]
-        Err(e) if super::aborted(&e) => true,
-        Err(_) => false,
+        Err(e) if super::aborted(&e) => Ok(None),
+        result => result.map(Some),
     }
 }
 
-/// Block until the reader is ready or the drain is cut: `true` on the cut.
-#[cfg(target_os = "linux")]
-fn cut_before_read(reader: &os_pipe::PipeReader, cut: &OwnedFd) -> io::Result<bool> {
+fn deliver(sink: &mut Sink, scope: &Scope, bytes: &[u8]) {
+    let _ = sink.write_under(scope, bytes);
+}
+
+#[cfg(unix)]
+fn deliver_unix(
+    mut reader: &os_pipe::PipeReader,
+    wake: &impl std::os::fd::AsFd,
+    sink: &mut Sink,
+    scope: &Scope,
+    mut on_wake: impl FnMut() -> bool,
+) -> io::Result<()> {
+    let mut buf = [0; CHUNK];
+    let mut wake = Some(wake);
     loop {
+        if cut_before_read(reader, &mut wake)? {
+            if on_wake() {
+                return deliver_cut(reader, sink, scope, &mut buf);
+            }
+            wake = None;
+        }
+        match read_chunk(&mut reader, &mut buf)? {
+            Some(0) => return Ok(()),
+            Some(n) => deliver(sink, scope, &buf[..n]),
+            None => {}
+        }
+    }
+}
+
+#[cfg(unix)]
+fn cut_before_read(
+    reader: &os_pipe::PipeReader,
+    wake: &mut Option<&impl std::os::fd::AsFd>,
+) -> io::Result<bool> {
+    while let Some(listener) = *wake {
         let mut fds = [
-            PollFd::new(cut, PollFlags::IN),
+            PollFd::new(listener, PollFlags::IN),
             PollFd::new(reader, PollFlags::IN),
         ];
         match poll(&mut fds, None) {
-            Ok(_) => return Ok(!fds[0].revents().is_empty()),
+            Ok(_) => {
+                let events = fds[0].revents();
+                if events.intersects(PollFlags::ERR | PollFlags::NVAL) {
+                    return Err(io::Error::other("drain wake descriptor failed"));
+                }
+                if events.intersects(PollFlags::IN | PollFlags::HUP) {
+                    // eventfd reads a u64; pipe readability can also be EOF.
+                    let mut request = [0u8; if cfg!(target_os = "linux") { 8 } else { 1 }];
+                    match rustix::io::read(listener, &mut request) {
+                        Ok(0) => {
+                            *wake = None;
+                            break;
+                        }
+                        Ok(_) => return Ok(true),
+                        Err(Errno::INTR) => continue,
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                let source = fds[1].revents();
+                if source.intersects(PollFlags::ERR | PollFlags::NVAL) {
+                    return Err(io::Error::other("drain source descriptor failed"));
+                }
+                if !source.is_empty() {
+                    break;
+                }
+            }
             Err(Errno::INTR) => {}
             Err(e) => return Err(e.into()),
         }
     }
+    Ok(false)
 }
 
-/// Deliver the bytes the pipe holds at the cut: `true` if a writer still
-/// holds it. Hang-up is read before the count, so a pipe seen closed has
-/// already received every byte it will hold.
-#[cfg(target_os = "linux")]
 fn deliver_cut(
     reader: &os_pipe::PipeReader,
     sink: &mut Sink,
     scope: &Scope,
     buf: &mut [u8],
-) -> bool {
-    let held = !hung_up(reader);
-    let mut buffered = reader.take(rustix::io::ioctl_fionread(reader).unwrap_or(0));
-    while carry(&mut buffered, sink, scope, buf) {}
-    held
+) -> io::Result<()> {
+    #[cfg(test)]
+    tests::checkpoint(tests::Point::BeforeCount)?;
+    let mut prefix = reader.take(pending_bytes(reader)?);
+    #[cfg(test)]
+    tests::checkpoint(tests::Point::AfterCount)?;
+    while prefix.limit() != 0 {
+        match read_chunk(&mut prefix, buf)? {
+            Some(0) => break,
+            Some(n) => deliver(sink, scope, &buf[..n]),
+            None => {}
+        }
+    }
+    Ok(())
 }
 
-/// Whether every writer has closed the pipe. On check failure, report it open.
+/// True on wake; false on EOF.
 #[cfg(target_os = "linux")]
-fn hung_up(reader: &os_pipe::PipeReader) -> bool {
+fn discard_until_request(mut reader: &os_pipe::PipeReader, wake: &OwnedFd) -> io::Result<bool> {
+    let mut wake = Some(wake);
+    let mut buf = [0; CHUNK];
+    while !cut_before_read(reader, &mut wake)? {
+        match reader.read(&mut buf) {
+            Ok(0) => return Ok(false),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(target_os = "linux")]
+fn hung_up(reader: &os_pipe::PipeReader) -> io::Result<bool> {
     let now = Timespec::default();
     loop {
         let mut fds = [PollFd::new(reader, PollFlags::IN)];
         match poll(&mut fds, Some(&now)) {
-            Ok(_) => return fds[0].revents().contains(PollFlags::HUP),
+            Ok(_) => {
+                let source = fds[0].revents();
+                if source.intersects(PollFlags::ERR | PollFlags::NVAL) {
+                    return Err(io::Error::other("drain source descriptor failed"));
+                }
+                return Ok(source.contains(PollFlags::HUP));
+            }
             Err(Errno::INTR) => {}
-            Err(_) => return false,
+            Err(error) => return Err(error.into()),
         }
     }
 }
@@ -275,21 +466,96 @@ fn hung_up(reader: &os_pipe::PipeReader) -> bool {
 #[derive(Debug, Default)]
 pub(crate) struct Drains(Vec<DrainThread>);
 
-/// A drain's thread; on Linux also the eventfd that cuts it and the channel
-/// on which it answers the cut.
+type Delivery = thread::Result<io::Result<()>>;
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+enum Disposition {
+    Join,
+    Finish,
+    HandOff(mpsc::Sender<(Option<StandardStream>, Delivery)>),
+}
+
+#[cfg(windows)]
+#[derive(Debug, Default)]
+struct ReadCut {
+    requested: AtomicBool,
+    in_read_window: Mutex<bool>,
+}
+
 #[derive(Debug)]
 struct DrainThread {
-    thread: JoinHandle<()>,
+    thread: JoinHandle<io::Result<()>>,
     #[cfg(target_os = "linux")]
-    cut: Arc<OwnedFd>,
+    wake: Arc<OwnedFd>,
     #[cfg(target_os = "linux")]
-    held: mpsc::Receiver<StandardStream>,
+    disposition: mpsc::Sender<Disposition>,
+    #[cfg(all(unix, not(target_os = "linux")))]
+    wake: os_pipe::PipeWriter,
+    #[cfg(windows)]
+    cut: Arc<ReadCut>,
+}
+
+impl DrainThread {
+    #[cfg(target_os = "linux")]
+    fn request_finish(&self) {
+        self.request(Disposition::Finish);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn request(&self, disposition: Disposition) {
+        if self.disposition.send(disposition).is_err() {
+            return;
+        }
+        loop {
+            match rustix::io::write(&*self.wake, &1u64.to_ne_bytes()) {
+                Err(Errno::INTR) => {}
+                result => {
+                    result.expect("a fresh eventfd takes one increment");
+                    return;
+                }
+            }
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    fn request_finish(&self) {
+        match (&self.wake).write_all(&[1]) {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {}
+            result => result.expect("a fresh wake pipe takes one byte"),
+        }
+    }
+
+    #[cfg(windows)]
+    fn request_finish(&self) {
+        self.cut.requested.store(true, Ordering::Release);
+    }
+
+    #[cfg(windows)]
+    fn interrupt_read(&self) {
+        let window = match self.cut.in_read_window.try_lock() {
+            Ok(window) => window,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        if *window {
+            super::interrupt(&self.thread);
+        }
+    }
+}
+
+fn combine_delivery(first: Delivery, next: Delivery) -> Delivery {
+    first.and_then(|first| next.map(|next| first.and(next)))
 }
 
 impl Drains {
     /// On cancellation, kill once to release writers. Windows also needs
     /// repeated interruption of drains blocked writing to an undrained edge.
     pub(crate) fn join_under(self, scope: &Scope, kill: impl FnOnce()) {
+        #[cfg(target_os = "linux")]
+        for drain in &self.0 {
+            drain.request(Disposition::Join);
+        }
         let mut kill = Some(kill);
         while !self.0.iter().all(|drain| drain.thread.is_finished()) {
             if scope.is_cancelled() {
@@ -308,17 +574,54 @@ impl Drains {
         }
     }
 
-    /// Cut delivery to the sinks and return the streams still open at the cut.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn hand_off(self) -> Vec<StandardStream> {
+    /// Deliver each pipe's finite prefix, release the sinks and close the readers.
+    pub(crate) fn finish_cut(self) -> io::Result<()> {
         for drain in &self.0 {
-            rustix::io::write(&*drain.cut, &1u64.to_ne_bytes())
-                .expect("a fresh eventfd takes one increment");
+            drain.request_finish();
+        }
+        #[cfg(windows)]
+        while self.0.iter().any(|drain| !drain.thread.is_finished()) {
+            for drain in &self.0 {
+                if !drain.thread.is_finished() {
+                    drain.interrupt_read();
+                }
+            }
+            thread::sleep(POLL_SLICE);
         }
         self.0
             .into_iter()
-            .filter_map(|drain| drain.held.recv().ok())
-            .collect()
+            .map(|drain| drain.thread.join())
+            .fold(Ok(Ok(())), combine_delivery)
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// Cut sink delivery, leaving held pipes draining without their sinks.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn hand_off(self) -> (Vec<StandardStream>, thread::Result<io::Result<()>>) {
+        let replies: Vec<_> = self
+            .0
+            .into_iter()
+            .map(|drain| {
+                let (reply, answer) = mpsc::channel();
+                drain.request(Disposition::HandOff(reply));
+                (drain.thread, answer)
+            })
+            .collect();
+        let mut held = Vec::new();
+        let delivery = replies
+            .into_iter()
+            .map(|(thread, answer)| {
+                match answer.recv() {
+                    Ok((stream, delivery)) => {
+                        held.extend(stream);
+                        delivery
+                    }
+                    // The worker finished before taking the request.
+                    Err(_) => thread.join(),
+                }
+            })
+            .fold(Ok(Ok(())), combine_delivery);
+        (held, delivery)
     }
 }
 

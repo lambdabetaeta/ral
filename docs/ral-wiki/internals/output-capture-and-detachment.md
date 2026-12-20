@@ -1,24 +1,31 @@
 ---
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
-anchors: [Connection, PendingDrains::start, Drains::join_under, Drains::hand_off, drained, SINK_BUFFER_CAP, arm_lifetime, spawn_child, Prepared::detach, Launch::spawn_detached, LaunchFailure::DetachInDomain, Ownership::Surrendered]
+verified_at_commit: c6a023bd9
+verified_at_date: 2026-12-20
+anchors: [Connection, Drains::join_under, Drains::finish_cut, Drains::hand_off, pending_bytes, drained, install_terminal, arm_lifetime, spawn_child, Prepared::detach, Launch::spawn_detached, LaunchFailure::DetachInDomain]
 ---
 
 # Output capture and detachment
 
-**A run captures a child's output by draining its pipe to EOF, so work that never closes the pipe is bounded by the foreground wall; `spawn` moves it onto a session worker and `detach` renounces it.** A long-running server is the canonical case: run inline it holds the call to the wall and is killed with its tree; spawned it returns at once and lives until it completes, is cancelled or the session ends; detached it outlives the session.
+**A run settles captured child output before publication: ordinary delivery ends at EOF, while a reader-gone cut or hand-off delivers a finite prefix.**
 
-## Capture is a drain to EOF
+## Three ways to settle a drain
 
-A captured stream is a buffer sink fed by a drain thread over a pipe the parent owns ([[internals/pipeline-execution|pipeline-execution]]: `Connection` makes the pipe before spawn, `PendingDrains` keeps its reader with the sink and starts the drain). The frame that turns bytes into a value is [[design/capture|capture]], a separate mechanism.
+A drain serves one distinct destination through the pipe it owns before spawn ([[internals/pipeline-execution|pipeline-execution]]). The frame that turns bytes into a value is [[design/capture|capture]], a separate mechanism.
 
-- Each drain reads to EOF even after writes to its destination fail, then flushes.
-- The drain is joined after the child's end is filed and after the kill: settlement disposes of a guest command's domain, joins the drains under the run's scope (`Drains::join_under`), and only then reads the ending (`drained`). A foreground command returns only after every byte the child wrote has been copied and the pipe has closed.
-- **The release is EOF, not exit.** A pipe closes when its last writer closes, so an exited child that left a grandchild holding the inherited write end keeps the drain blocked.
-- A join under a cause in force kills the owned group once, a slice at a time, so a survivor holding the pipe cannot hold the run past the stop. A child cut for a dead write, and a collector dropped by an unwind, detach their drains instead of joining them ([[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]]).
-- The join never delays the terminal ([[invariants/the-terminal-returns-before-the-pumps|the-terminal-returns-before-the-pumps]]).
-- **In a synod guest** a populated command domain at the command's own end is adopted by the session, and its drains are handed off (`Drains::hand_off`): each delivers exactly the bytes already in its pipe, then discards to EOF. The capture is exact and nothing waits ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
-- A failed start keeps its already-started drains until its caller settles them ([[internals/pipeline-execution|pipeline-execution]]).
+- **EOF join.** `join_under` waits for the last writer to close, not just the child to exit. It can kill an owned group once under cancellation and, on Windows, keeps interrupting blocked drains under the ordinary teardown rule.
+- **Finite finish.** `finish_cut` delivers the finite prefix, releases the sink, closes the reader and joins the drain without waiting for descendant EOF.
+- **Linux hand-off.** `hand_off` uses the same finite delivery boundary. Each drain checks for hang-up before counting, releases its sink, and reports any stream that may still have a writer. For a held stream it discards to EOF without a sink, so survivors do not get EPIPE from the hand-off. The collector waits for the replies, not the discard loops.
+- **Domain disposition.** In the guest, cancellation finishes the domain before the selected join or finite finish. An empty domain is released, but its emptiness does not prove pipe EOF. Cleanup failure or possible adoption needs hand-off; held-stream reporting is independent of delivery failure or panic, and adoption is resolved before rethrowing a hand-off panic ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
+- Dropping a drain on unwind does not join it. Failed starts keep their drains until the launch's caller can settle them ([[internals/pipeline-execution|pipeline-execution]]).
+
+## The finite delivery boundary
+
+- Request every drain before waiting on any. After any in-flight chunk is delivered, each reader takes one count of its unread bytes at its next read boundary. It delivers at most that quota, or stops at earlier EOF. A successful racing read is delivered before the count; a retry that consumed nothing rechecks control. This is one boundary per reader, not a timestamp at child death.
+- **Unix.** An ordinary read waits on both the source and a wake descriptor (Linux eventfd, otherwise a pipe). A cut request takes priority over ready input. A wake pipe closed without a request is removed from polling; ordinary delivery continues.
+- **Windows.** Reads block. A drain holds its gate across all sink work and the finite pass, releasing it only for an ordinary read. The coordinator publishes sticky requests independently of the gates, skips busy gates, and interrupts only while holding the gate of an unfinished drain in its ordinary read window. It retries because an interrupt can arrive just before the read starts. A blocked sink cannot prevent waking a peer or become the target of a cut interrupt.
+- The count includes queued bytes even after the last writer closes. A real poll, count or read error is retained, even if it predates the request; it is not EOF.
+- Tees append to the buffer first, and a sink write fault does not stop source delivery. Drains flush pending watch tails and release their sinks before reporting the finite outcome, including after a source error. All sink phases end before a finite error or panic escapes.
+- A blocked sink delays publication; no timeout substitutes for sink release. After settlement, no settled drain can add to audit, capture or worker buffers. The collector ranks delivery errors before constructing records ([[internals/pipeline-collector|pipeline-collector]]).
 
 ## A never-closing pipe is bounded by the wall
 

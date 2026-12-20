@@ -5,7 +5,7 @@ use super::edge::Edge;
 use crate::data::datum::{Datum, exact_keys, field, record_map};
 use crate::data::{Bytes, FOValue};
 use crate::fact::{Count, DecodeCause, DecodeFailure};
-use crate::process::{CancelCause, Cancellation, Scope, ScopeId};
+use crate::process::{CancelCause, Cancellation, Scope, ScopeNode};
 use crate::sync::LockExt as _;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
@@ -134,11 +134,11 @@ pub enum Sink {
     /// to `line`. `pending` holds the partial line `flush_pending` later emits.
     Watch { line: LineFn, pending: Vec<u8> },
     /// An interior pipe. The parent keeps the read end open; writing to a
-    /// dead edge produces a reader-gone stop attributed to `stage`.
+    /// dead edge stops the owning stage.
     Pipe {
         writer: Arc<os_pipe::PipeWriter>,
         edge: Arc<Edge>,
-        stage: ScopeId,
+        stage: ScopeNode,
     },
 }
 
@@ -166,21 +166,14 @@ impl From<Cancellation> for WriteFault {
     }
 }
 
-fn reader_gone(stage: &ScopeId) -> WriteFault {
-    WriteFault::Stopped(Cancellation {
-        cause: CancelCause::ReaderGone,
-        owner: stage.clone(),
-    })
-}
-
-/// Poll the writer's scope before each chunk. Check for a dead edge after
+/// Poll the current scope before each chunk. Check for a dead edge after
 /// each attempt so the sentinel can receive the write. On Windows an aborted
 /// write may have delivered an unknown prefix: report cancellation or error
 /// without retrying.
 fn write_sliced(
     w: &os_pipe::PipeWriter,
     edge: &Edge,
-    stage: &ScopeId,
+    stage: &ScopeNode,
     scope: &Scope,
     mut bytes: &[u8],
 ) -> Result<(), WriteFault> {
@@ -199,7 +192,11 @@ fn write_sliced(
             Err(e) => return Err(e.into()),
         }
         if edge.is_dead() {
-            return Err(reader_gone(stage));
+            stage.cancel(CancelCause::ReaderGone);
+            return Err(WriteFault::Stopped(Cancellation {
+                cause: CancelCause::ReaderGone,
+                owner: stage.id(),
+            }));
         }
     }
     Ok(())
@@ -387,22 +384,15 @@ pub fn without_terminator(bytes: &[u8]) -> &[u8] {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    #[cfg(unix)]
-    use super::WriteFault;
-    use super::{CapturedBytes, Edge, Retained, Sink, without_terminator};
+    use super::{
+        CapturedBytes, Edge, Retained, Sink, WriteFault, tee_with_buffer, without_terminator,
+    };
     #[cfg(unix)]
     use crate::io::{Source, child::Connection};
-    #[cfg(unix)]
-    use crate::process::CancelCause;
-    #[cfg(unix)]
-    use crate::process::Scope;
-    use crate::process::SessionScope;
-    #[cfg(unix)]
-    use std::io::Read as _;
-    #[cfg(unix)]
-    use std::io::Write as _;
+    use crate::process::cancel::TestClock;
+    use crate::process::{CancelCause, Cancellation, ScopeNode, SessionScope};
+    use std::io::{Read as _, Write as _};
     use std::sync::{Arc, Mutex};
-    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     #[test]
@@ -460,11 +450,8 @@ mod tests {
         }
     }
 
-    /// A pipe sink over a fresh stage node, the read end, the edge and the
-    /// writer `fill` can top up.
-    #[cfg(unix)]
     fn pipe_sink(
-        node: &Scope,
+        node: &ScopeNode,
     ) -> (
         os_pipe::PipeReader,
         Sink,
@@ -476,7 +463,7 @@ mod tests {
         let sink = Sink::Pipe {
             writer: writer.clone(),
             edge: edge.clone(),
-            stage: node.id(),
+            stage: node.clone(),
         };
         (reader, sink, edge, writer)
     }
@@ -493,35 +480,84 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    fn write_stopped(fault: WriteFault) -> crate::process::Cancellation {
+    fn write_stopped(fault: WriteFault) -> Cancellation {
         match fault {
             WriteFault::Stopped(stop) => stop,
             other => panic!("expected a stop, got {other:?}"),
         }
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_write_past_a_dead_edge_is_the_stages_reader_gone_stop() {
+    fn a_landed_dead_write_through_a_cloned_tee_strikes_the_stage_under_a_shield() {
         let node = SessionScope::default().child();
-        let (_reader, mut sink, edge, _writer) = pipe_sink(&node);
+        let (mut reader, sink, edge, writer) = pipe_sink(&node);
+        let (sink, prefix) = tee_with_buffer(sink, 1);
+        let _clock = TestClock::enter(Instant::now());
+        let shield = node.shielded(Duration::from_secs(1));
         edge.mark_dead();
-        let stop = write_stopped(sink.write_under(&node, b"x").expect_err("a dead edge"));
+        let stop = write_stopped(
+            sink.clone()
+                .write_under(&shield, b"x")
+                .expect_err("dead edge"),
+        );
+        drop((sink, writer));
         assert_eq!(stop.cause, CancelCause::ReaderGone);
         assert_eq!(stop.owner, node.id());
+        assert_eq!(node.poll(), Err(stop.clone()));
+        shield.poll().expect("the stage's strike stays shielded");
+        TestClock::advance(Duration::from_secs(1));
+        assert_eq!(shield.poll(), Err(stop));
+        assert_eq!(prefix.take().bytes, b"x");
+        let mut landed = [0];
+        reader.read_exact(&mut landed).unwrap();
+        assert_eq!(&landed, b"x");
+    }
+
+    #[test]
+    fn live_writes_and_empty_dead_writes_do_not_strike_the_stage() {
+        let node = SessionScope::default().child();
+        let (_reader, mut sink, edge, _writer) = pipe_sink(&node);
+        sink.write_under(&node, b"x").expect("live edge");
+        node.poll().expect("a live write must not strike");
+        edge.mark_dead();
+        sink.write_under(&node, b"").expect("empty write");
+        node.poll().expect("an empty write must not strike");
+    }
+
+    #[test]
+    fn the_dead_write_names_the_stage_without_overriding_a_stronger_outer_stop() {
+        let outer = SessionScope::default().child();
+        let node = outer.child();
+        let (_reader, mut sink, edge, _writer) = pipe_sink(&node);
+        let _clock = TestClock::enter(Instant::now());
+        outer.cancel(CancelCause::Interrupted);
+        node.cancel(CancelCause::Interrupted);
+        let shield = node.shielded(Duration::from_secs(1));
+        edge.mark_dead();
+        let stop = write_stopped(sink.write_under(&shield, b"x").expect_err("dead edge"));
+        assert_eq!(
+            (stop.cause, stop.owner),
+            (CancelCause::ReaderGone, node.id())
+        );
+        let in_force = node.poll().expect_err("interrupted");
+        assert_eq!(
+            (in_force.cause, in_force.owner),
+            (CancelCause::Interrupted, outer.id())
+        );
     }
 
     #[cfg(unix)]
     #[test]
     fn a_write_to_a_closed_pipe_is_a_broken_pipe() {
         let node = SessionScope::default().child();
-        let (reader, mut sink, ..) = pipe_sink(&node);
+        let (reader, mut sink, edge, _writer) = pipe_sink(&node);
+        edge.mark_dead();
         drop(reader);
         assert!(matches!(
             sink.write_under(&node, b"x"),
             Err(WriteFault::BrokenPipe)
         ));
+        node.poll().expect("a broken pipe must not strike");
     }
 
     #[cfg(unix)]
@@ -597,32 +633,30 @@ mod tests {
     #[test]
     fn a_full_dead_edge_stops_a_blocked_write() {
         let node = SessionScope::default().child();
-        let (_reader, mut sink, edge, writer) = pipe_sink(&node);
-        node.cancel(CancelCause::Interrupted);
-        let shield = node.shielded(Duration::from_secs(1));
+        let (mut reader, mut sink, edge, writer) = pipe_sink(&node);
         fill(&writer);
         edge.mark_dead();
         let start = Instant::now();
-        let stop = write_stopped(sink.write_under(&shield, b"x").expect_err("stopped"));
-        assert_eq!(
-            (stop.cause, stop.owner),
-            (CancelCause::ReaderGone, node.id())
-        );
+        let stop = write_stopped(sink.write_under(&node, b"x").expect_err("stopped"));
+        assert_eq!(stop.cause, CancelCause::ReaderGone);
+        assert_eq!(stop.owner, node.id());
+        assert_eq!(node.poll(), Err(stop));
         assert!(start.elapsed() < crate::test_helper::NEVER_RETURNS);
+        drop((sink, writer));
+        let mut filled = Vec::new();
+        reader.read_to_end(&mut filled).unwrap();
+        assert!(filled.iter().all(|&byte| byte == 0), "no write landed");
     }
 
     #[cfg(unix)]
     #[test]
     fn pipe_reader_eof_waits_for_sink_and_child() {
-        use std::io::Read;
-        use std::time::Duration;
-
         let (mut reader, writer) = crate::process::cloexec_pipe().expect("pipe");
         let writer = Arc::new(writer);
         let sink = Sink::Pipe {
             writer: writer.clone(),
             edge: Edge::new(),
-            stage: SessionScope::default().child().id(),
+            stage: SessionScope::default().child(),
         };
         let io = Connection::new(&Source::Empty, &sink, &Sink::Stderr).expect("stdio");
 
@@ -730,19 +764,10 @@ mod tests {
     /// Block a write of one chunk on a pipe already holding a prefix's worth,
     /// then `interrupt` it until it returns: what `scope` makes of the abort.
     #[cfg(windows)]
-    fn aborted_write(
-        node: &crate::process::ScopeNode,
-        scope: crate::process::Scope,
-    ) -> Result<(), super::WriteFault> {
-        use std::io::Write as _;
-        use std::time::Duration;
-        let (_reader, writer) = crate::process::cloexec_pipe().expect("pipe");
-        (&writer).write_all(&[0; 1024]).expect("a prefix's worth");
-        let mut sink = Sink::Pipe {
-            writer: Arc::new(writer),
-            edge: Edge::new(),
-            stage: node.id(),
-        };
+    fn aborted_write(node: &ScopeNode, scope: crate::process::Scope) -> Result<(), WriteFault> {
+        let (_reader, mut sink, edge, writer) = pipe_sink(node);
+        (&*writer).write_all(&[0; 1024]).expect("a prefix's worth");
+        edge.mark_dead();
         let (send, receive) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             send.send(sink.write_under(&scope, &[1; 4096])).unwrap();
@@ -781,12 +806,13 @@ mod tests {
     #[test]
     fn an_aborted_write_under_a_shield_is_an_error_not_a_retry() {
         let node = SessionScope::default().child();
-        node.cancel(crate::process::CancelCause::Interrupted);
-        let shielded =
-            crate::process::Scope::clone(&node).shielded(std::time::Duration::from_secs(30));
+        let current = node.child();
+        current.cancel(CancelCause::Interrupted);
+        let shielded = current.shielded(Duration::from_secs(30));
         assert!(matches!(
             aborted_write(&node, shielded),
-            Err(super::WriteFault::Io(_))
+            Err(WriteFault::Io(_))
         ));
+        node.poll().expect("an aborted write must not strike");
     }
 }

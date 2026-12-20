@@ -86,6 +86,24 @@ mod failed {
     }
 
     #[test]
+    fn a_failed_cleanup_outranks_delivery_but_keeps_it_with_the_program_error() {
+        let (cleanup, session) = failed_cleanup();
+        let program = program_error();
+        let read = io::Error::other("test drain read");
+        let ending = delivered(Err(program.clone().into()), Err(read), "tool");
+        match amend(ending, cleanup) {
+            Err(Break::Error(error)) => {
+                assert_eq!(error.describe(), cleanup_error().describe());
+                let context = error.context().expect("displaced failures are context");
+                assert!(context.contains("test drain read"), "{context}");
+                assert!(context.contains(&*program.describe()), "{context}");
+            }
+            other => panic!("expected a cleanup error: {other:?}"),
+        }
+        assert!(session.take_notices().is_empty());
+    }
+
+    #[test]
     fn a_failed_cleanup_under_an_exit_or_a_stop_is_queued() {
         for ending in [exit(), stop()] {
             let (cleanup, session) = failed_cleanup();
@@ -245,7 +263,8 @@ mod disposition {
             owned: None,
             teardown,
         };
-        let (cause, cleanup) = drained(domain, drains, sent, window);
+        let (cause, cleanup, delivery) = drained(domain, drains, sent, window);
+        delivery.expect("no output drains");
         (cause, cleanup, session, root)
     }
 

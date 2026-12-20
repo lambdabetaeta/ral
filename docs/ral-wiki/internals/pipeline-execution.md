@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
+verified_at_commit: c6a023bd9
 verified_at_date: 2026-12-20
 anchors: [pipeline::run, resolve_pipeline, StageLaunch, open_stage_routes, spawn_stage, launch_thread_stage, HeldEdge, PipelineGroup::prepare, PipelineGroup::joining, Source::offered, Connection, PendingDrains]
 ---
@@ -33,9 +33,11 @@ The machine's `Pipeline` arm, which always has at least two stages, passes its s
 
 ### The held read end
 
-The parent keeps a duplicate of each interior edge's read end (`HeldEdge`), so no observed writer ever receives EPIPE or a write error from a dead reader. A write to a dead edge is instead the writer's reader-gone stop, and an external's write is heard by a sentinel on the held end and answered with a kill ([[invariants/a-dead-reader-is-felt-at-the-write|a-dead-reader-is-felt-at-the-write]], [[decisions/260905_the-cut-is-at-the-write|the-cut-is-at-the-write]]).
+The parent keeps a duplicate of each interior read end (`HeldEdge`), so the reader stage's exit does not give a live writer EPIPE ([[invariants/a-dead-reader-is-felt-at-the-write|a-dead-reader-is-felt-at-the-write]]).
 
-- **Exception.** The hold is dropped when the writer's own observation completes, and before a forced end joins its stage. A thread stage still blocked writing then fails on the broken pipe and the join returns, and a descendant of a finished stage still writing is released. Neither has a verdict to protect.
+- **Managed writes.** Clones and tees of a stage's pipe sink retain the writing stage's node. The sink polls the current scope but strikes that node only when a nonempty write attempt reaches the dead-edge check, including a full Unix pipe where no byte landed. A pre-existing stop, an empty write, a broken pipe, or an aborted write of unknown extent is not that evidence. The strike survives a caller discarding the write result; its ownership is described in [[internals/cancellation|cancellation]].
+- **Raw writes.** Both a direct stage and a child launched inside a thread stage can inherit a descriptor that bypasses the sink. The sentinel discards one sampled prefix, using zero if the probe fails. Unix counts at arming, after marking a cuttable edge dead and before starting the listener; Windows counts in the listener because the probe can block. A racing write can enter that prefix. The first byte past it is a cue, not exact detection of the first dead write or a latency bound.
+- The sentinel keeps draining after the cue while it can borrow the hold. The hold is released when the writer is filed, or before a forced drop can join a blocked writer. A surviving writer can then encounter a broken pipe.
 
 ## Anchor
 
@@ -44,7 +46,7 @@ Every pipeline that owns its group, including one of only ral stages, runs in on
 - The anchor reads a release pipe the parent keeps and reports on a stdout pipe the parent reads. It ignores `SIGTSTP`, `SIGTTIN` and `SIGTTOU`, so it never stops ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]]). It catches `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` and writes the signal number to its stdout instead of dying.
 - It writes a zero readiness byte after every handler is installed, and `prepare` waits for it. The group is therefore addressable from the moment `prepare` returns, with a real member in it, and a key cannot race the handler installation.
 - **Why an anchor.** A fast-exiting first stage cannot strand its successors without a group to join. The anchor reports signals delivered to the group even when every stage runs on a thread, as in `!{ a } | !{ b }`. The terminal guard interprets a reported signal as a cancellation only if the terminal was lent ([[internals/signals-and-gestures|signals-and-gestures]]).
-- The anchor's own death, when it is not the collector's doing, ends the pipeline. The anchor ends before the fold: `join` is `drive`, then `end_anchor`, then `fold`. The tty signals the whole group in one pass, so by the time `end_anchor` returns every report is on the channel, even when every stage ended before `drive` read one.
+- The anchor's own death, when it is not the collector's doing, ends the pipeline. How its reports are collected and the group's identity retained is part of [[internals/pipeline-collector|settlement]].
 - **The terminal.** `pipeline::run` asks `Shell::group_owner` once. An owning pipeline uses its terminal permit to capture a `TerminalSnapshot` before the anchor exists. After the readiness byte, `prepare` lends the terminal to the anchor's group and returns a `TerminalGuard`. A refused handover refuses the pipeline. Without a permit, terminal input is withheld and the guard is empty ([[internals/an-external-end-to-end|an-external-end-to-end]], [[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]]).
 - **Nested pipelines join.** A pipeline launched inside a stage thread builds `PipelineGroup::joining` from its stage's membership: no anchor, no foreground claim, and no whole-group signalling. Its stages share the outermost owner's membership, so a member at any depth answers to the outermost owner's stage scope.
 - Where each external landed decides what the collector may address ([[invariants/a-child-lands-once|a-child-lands-once]], [[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]). A `spawn` worker's externals lead groups of their own and never touch the pipeline's.

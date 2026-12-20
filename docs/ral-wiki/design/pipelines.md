@@ -16,7 +16,7 @@
 !{ return () } | cat              # cat reads EOF
 !{ echo hi } | cat                # cat reads "hi"
 echo hi | !{ return 5 }           # the consumer ignores stdin; the pipeline returns 5
-yes | !{ return 5 }               # terminates: yes's next write finds its reader gone
+yes | !{ return 5 }               # terminates: continued writes to a dead edge cut yes
 ```
 
 ## Stage typing
@@ -42,7 +42,7 @@ Each rule constrains one stage, never a pair of neighbours.
 ## Failure and the cut
 
 - A stage's failure propagates and cancels no sibling; the pipeline's verdict is the strongest halt among its stages. Recovery is `?` and `try`; branching is on `Bool` ([[design/failure|failure]]).
-- **A stage learns its reader is gone only at its next write to the dead edge, and the pipeline forgives exactly that stop; every other status is kept** ([[decisions/260905_the-cut-is-at-the-write|the-cut-is-at-the-write]]).
+- **A stage is cut on evidence of a dead write, not on reader exit alone. The pipeline forgives a stop attributable to that cut, not an independently settled failure** ([[decisions/260905_the-cut-is-at-the-write|the-cut-is-at-the-write]]).
 
 ## Rejected
 

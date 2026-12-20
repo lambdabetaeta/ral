@@ -1,8 +1,8 @@
 ---
 status: active
 amended_by: [decisions/261020_gather, decisions/261105_the-error-record]
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
+verified_at_commit: c6a023bd9
+verified_at_date: 2026-12-20
 anchors: [Escape, Stop, Break::stopped, Break::rank, final_poll, Shell::poll, Shell::scope, Mooring::home, convert_own_stop, StageObservation::names, Frame::Try, Frame::Cleanup, ExitCode]
 ---
 
@@ -17,12 +17,12 @@ A cancellation is a fact about the environment, not a value a computation return
 ## Decision
 
 - **Two sorts of halt.** An error is unlabelled and the nearest `try` takes it. An escape is consumed by one owner and passed by every other frame. `Break` is `Error | Escape`; `Escape` is `Exit n | Stopped { cause, owner, at }`, and a stop is minted only by `Break::stopped`. The cause chooses the stop's message and status and nothing else; the owner is the scope node that attains the join. `try`, `?`, `attempt`, `retry` and `succeeds` catch errors only ([[invariants/a-try-never-sees-a-stop|a try never sees a stop]]).
-- **`poll` is one operation read at step boundaries and in sliced waits.** The delimiters that interpret it are a worker's base, a pipeline's collector, a guard's shield and the top of a run; `try` and `audit` pass a stop ([[design/effects-handlers|effects-handlers]], [[internals/cancellation|cancellation]]). `Shell::poll` reads `Shell::scope`, the current scope; writes aim at `Mooring::home`, the run-invariant node. They are two cells because a shield replaces the current scope inside a cleanup and nothing may write a shield.
+- **`poll` is one operation read at step boundaries and in sliced waits.** The delimiters that interpret it are a worker's base, a pipeline's collector, a guard's shield and the top of a run; `try` and `audit` pass a stop ([[design/effects-handlers|effects-handlers]], [[internals/cancellation|cancellation]]). Polling reads the current scope; a strike targets a node independently of that read. A shield replaces the current scope but is never struck.
 - **The owner is the outermost node whose own flag attains the join.** This is a declared tie-break, not a record of who struck first, so a cause a collector writes on a stage an ancestor already carries renames nothing ([[decisions/260706_signals-are-causes|signals are causes]]).
 - **Owners are argv builtins.** A run's top, a worker and a stage each run their body under one base whose return clause opens with a closing poll (`final_poll`): the owner's node is read once more after the body settled, so a stop that landed after the last poll is not lost. The join supersedes what the body ended in unless that ending outranks it or is the join itself.
 - **Consumption is by name.**
   - A worker converts a `Cancelled` or `TimedOut` stop whose owner is any node but the session root into the handle's error (`Reason::Cancelled`, `Reason::TimedOut`); every other stop passes.
-  - A pipeline's collector consumes every stop naming one of its stages (`StageObservation::names`): the reader-gone stop and the teardown it ran itself. It forgives by name, never by the shape of the break.
+  - A pipeline's collector consumes a stop naming one of its stages, including a reader-gone stop raised by the stage's pipe sink. The delegated strike does not delegate consumption ([[decisions/260905_the-cut-is-at-the-write|the-cut-is-at-the-write]]).
   - A stop naming a host node, or none, is a top-level effect: no frame of the program interprets it, and the host reads it off the empty stack as `Ending::Stopped`, as it reads `exit n` as `Ending::Exited`.
 - **A stop is level-triggered.** The condition is the node's flag, which only rises ([[invariants/cancellation-is-monotone|cancellation is monotone]]); consuming a stop clears nothing, so the next poll outside the consumer reads it again.
 - **A guard's release runs shielded, then re-raises the halt it ran under** (law 3; [[decisions/261111_a-guard-acquires|a guard acquires]], [[invariants/a-strike-buys-one-grace|a strike buys one grace]]).
@@ -40,7 +40,7 @@ Which construct intercepts which halt is tabulated in [[design/control-operators
 1. `try (return V) H = return V`; `try (fail e) H = H e`; `try (esc ℓ) H = esc ℓ`, the third covering every stop and every `exit`.
 2. `M ? N = try M { |_| N }`; `attempt`, `retry` and `succeeds` inherit it.
 3. `guard (return V) N ≃ shield (N ; return V)` and `guard (halt σ) N ≃ shield (N ; halt σ)`.
-4. A stop at a base is consumed iff its owner consumes by name as above; no stop has two owners, since an owner consumes at most what one writer wrote on its node.
+4. A stop at a base is consumed only by its named owner, regardless of who struck the node.
 5. `code(fail e) = e.failure_code()`; `code(exit n) = n`; `code(stop c) = c.failure_code()`; `code(panic) = 101`.
 
 ## Rejected
@@ -49,7 +49,7 @@ Which construct intercepts which halt is tabulated in [[design/control-operators
 - **Ownership by the stop's kind or by cause equality.** Sound only while each kind has one owner on a chain; a name is one pointer.
 - **Nearest node on a tie, with causes copied onto stage nodes.** A worker's lease `TimedOut` copied onto a stage inside it names the stage, and `await` would raise an uncatchable stop instead of the lease error.
 - **One cell for the owner's node and the current scope.** A terminal loan would strike the shield, and a test could strike nothing but the current scope.
-- **Wakes, a watch table or an expiry daemon.** A sticky self-pipe shared by a stage and its pumps hangs two pollers and loses a re-arm that races a fire; one-shot watches never re-fire a shielded stage. Sliced waits need neither.
+- **A shared wake in place of scope polls.** A sticky self-pipe shared by a stage and its pumps hangs two pollers and loses a re-arm that races a fire; one-shot watches never re-fire a shielded stage. A finite drain request is separate from scope cancellation ([[internals/output-capture-and-detachment|output capture and detachment]]).
 - **The kernel as the reader-gone sentinel**, closing the collector's read end so `EPIPE` stops each writer. It hands the verdict to each tool's SIGPIPE disposition, and under a shield that death would be a process failure.
 - **A strike for the closed-stdout stop.** Naming the final stage would make it forgivable; naming the run's node needs the node at every stdout write. Its condition is the kernel's broken pipe.
 - **Deleting the closing poll.** It reports a key whose stages all survived it.

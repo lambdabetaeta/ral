@@ -1,43 +1,9 @@
-//! Detect writes after a pipeline reader exits, excluding bytes already buffered.
+//! Drain an abandoned edge and report the first byte past its snapshot.
 
 use super::collect::{Event, Slot};
+use crate::io::pending_bytes;
 use std::io::Read;
-use std::sync::Weak;
-
-/// Bytes buffered at the snapshot, or zero if the snapshot fails.
-#[cfg(unix)]
-fn pending_bytes(reader: &os_pipe::PipeReader) -> u64 {
-    use std::os::fd::AsRawFd;
-    let mut n: libc::c_int = 0;
-    // SAFETY: `reader` owns an open fd for the call's duration, and FIONREAD
-    // writes one `c_int` through the pointer.
-    let rc = unsafe { libc::ioctl(reader.as_raw_fd(), libc::FIONREAD, &raw mut n) };
-    if rc < 0 {
-        0
-    } else {
-        u64::try_from(n).unwrap_or(0)
-    }
-}
-
-#[cfg(windows)]
-fn pending_bytes(reader: &os_pipe::PipeReader) -> u64 {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
-    let mut avail: u32 = 0;
-    // SAFETY: `reader` keeps the handle open. Null optional arguments disable
-    // the other outputs; `avail` is a writable `u32`.
-    let ok = unsafe {
-        PeekNamedPipe(
-            reader.as_raw_handle().cast(),
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null_mut(),
-            &raw mut avail,
-            std::ptr::null_mut(),
-        )
-    };
-    if ok == 0 { 0 } else { u64::from(avail) }
-}
+use std::sync::{Arc, Weak};
 
 /// Upgrade the weak hold for each read; return EOF once it expires.
 struct WhileHeld(Weak<os_pipe::PipeReader>);
@@ -50,9 +16,14 @@ impl Read for WhileHeld {
 
 /// Discard the snapshot's buffered bytes and report the next write. Keep
 /// draining for surviving writers, including shielded cleanup.
-pub(super) fn listen(hold: Weak<os_pipe::PipeReader>, slot: Slot) {
+pub(super) fn listen(reader: &Arc<os_pipe::PipeReader>, slot: Slot) {
+    #[cfg(unix)]
+    let owed = pending_bytes(reader).unwrap_or(0);
+    let hold = Arc::downgrade(reader);
     std::thread::spawn(move || {
-        let owed = hold.upgrade().map_or(0, |r| pending_bytes(&r));
+        // A synchronous Windows peek can block.
+        #[cfg(windows)]
+        let owed = hold.upgrade().map_or(0, |r| pending_bytes(&r).unwrap_or(0));
         let mut edge = WhileHeld(hold);
         if std::io::copy(&mut edge.by_ref().take(owed), &mut std::io::sink()).is_err() {
             return;
@@ -69,27 +40,45 @@ pub(super) fn listen(hold: Weak<os_pipe::PipeReader>, slot: Slot) {
 #[cfg(all(test, unix))]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use super::super::collect::{Event, Slot};
+    use super::*;
     use std::io::Write;
-    use std::sync::Arc;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::time::{Duration, Instant};
 
     #[test]
-    fn the_sentinel_drains_past_its_cue_until_the_hold_is_dropped() {
-        let (r, w) = crate::process::cloexec_pipe().expect("a pipe");
+    fn the_sentinel_excludes_the_pending_prefix() {
+        let (r, mut w) = crate::process::cloexec_pipe().expect("a pipe");
         let hold = Arc::new(r);
-        let (tx, rx) = std::sync::mpsc::channel();
-        super::listen(Arc::downgrade(&hold), Slot { ix: 0, tx });
-        // Exceed the pipe capacity so a write follows the snapshot.
-        let (done, landed) = std::sync::mpsc::channel();
+        w.write_all(b"prefix").expect("write before arming");
+        let (tx, rx) = channel();
+        listen(&hold, Slot { ix: 0, tx });
+        drop(w);
+        assert!(
+            matches!(
+                rx.recv_timeout(Duration::from_secs(5)),
+                Err(RecvTimeoutError::Disconnected)
+            ),
+            "expected EOF without a cue for the pending prefix"
+        );
+        assert_eq!(pending_bytes(&hold).expect("count at EOF"), 0);
+    }
+
+    #[test]
+    fn the_sentinel_drains_past_its_cue_until_the_hold_is_dropped() {
+        let (r, mut w) = crate::process::cloexec_pipe().expect("a pipe");
+        let hold = Arc::new(r);
+        let (tx, rx) = channel();
+        listen(&hold, Slot { ix: 0, tx });
+        w.write_all(b"x").expect("write one byte after arming");
+        assert!(
+            matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Event::Wrote(0))),
+            "a raw write after arming did not produce a cue"
+        );
+        let (done, landed) = channel();
         let writer = std::thread::spawn(move || {
-            let _ = done.send((&w).write_all(&vec![0u8; 1 << 20]).is_ok());
+            let _ = done.send(w.write_all(&vec![0u8; 1 << 20]).is_ok());
             w
         });
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_secs(5)),
-            Ok(Event::Wrote(0))
-        ));
         assert_eq!(
             landed.recv_timeout(Duration::from_secs(5)),
             Ok(true),

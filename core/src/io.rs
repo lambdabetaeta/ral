@@ -13,6 +13,7 @@ mod streams;
 pub mod terminal;
 pub use bounded::read_bounded;
 pub(crate) use edge::Edge;
+pub(crate) use poll::pending_bytes;
 #[cfg(unix)]
 pub(crate) use poll::poll_slice;
 #[cfg(windows)]

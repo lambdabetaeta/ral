@@ -100,7 +100,7 @@ Six layers, each with a different relationship to staleness:
 - [[internals/an-external-end-to-end|an-external-end-to-end]] — An external runs in prepare, start and ending stages; each has one place where failures become the run's error, with blame decided by where the failure arose.
 - [[internals/pipeline-execution|pipeline-execution]] — A pipeline is wired with positional OS pipes: externals share one process group the shell is not in, ral stages are threads, and drains own their readers before any spawn.
 - [[internals/pipeline-collector|pipeline-collector]] — One collector settles a pipeline by a pure fold over lifecycle events, forgives only what it caused, and kills everything before joining anything.
-- [[internals/output-capture-and-detachment|output-capture-and-detachment]] — A run captures output by draining a pipe to EOF, so work that never closes it is bounded by the wall; `spawn` moves it to a worker, `detach` renounces it.
+- [[internals/output-capture-and-detachment|output-capture-and-detachment]] — A run settles captured child output before publication: ordinary delivery ends at EOF, while a reader-gone cut or hand-off delivers a finite prefix.
 - [[internals/workers|workers]] — A worker is a block on its own thread under the frame that owns it, a gather or the session; its handle is claimed once and its output buffered.
 - [[internals/cancellation|cancellation]] — Stopping work is one monotone, cause-bearing scope tree read cooperatively at steps and waits; a stop names its owner, no `try` catches it, and its status follows its cause.
 - [[internals/signals-and-gestures|signals-and-gestures]] — A signal or key only raises a cause on the one cancellation order; only the third shutdown signal since the last acknowledgment forces exit.
@@ -204,8 +204,8 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-child-inherits-only-named-handles|a-child-inherits-only-named-handles]] — A launched child inherits exactly the descriptors and handles its launch names, never one another thread made inheritable concurrently.
 - [[invariants/a-child-is-placed-before-it-runs|a-child-is-placed-before-it-runs]] — A child joins its process group or job before any of its own code runs.
 - [[invariants/a-child-lands-once|a-child-lands-once]] — A child's group landing is computed once, at birth, from the placement requested, and nothing downstream recomputes it.
-- [[invariants/a-collector-forgives-only-what-it-caused|a-collector-forgives-only-what-it-caused]] — A pipeline collector consumes a stage's stop or death only when its own act caused it; every other halt is the verdict.
-- [[invariants/a-dead-reader-is-felt-at-the-write|a-dead-reader-is-felt-at-the-write]] — No observed pipeline writer sees EPIPE: the collector holds each interior read end, and a writer whose reader is gone stops at its next write.
+- [[invariants/a-collector-forgives-only-what-it-caused|a-collector-forgives-only-what-it-caused]] — A pipeline collector forgives a thread stop by its own stage's node, or an external death by the cause it sent.
+- [[invariants/a-dead-reader-is-felt-at-the-write|a-dead-reader-is-felt-at-the-write]] — Reader exit alone never cuts a pipeline writer: the collector holds the read end and requires write evidence.
 - [[invariants/a-failed-birth-is-reaped-before-its-request-is-released|a-failed-birth-is-reaped-before-its-request-is-released]] — A child whose birth fails is killed and reaped, its handed-over payload group first, before its terminal state and jail are released.
 - [[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]] — No bare number signals a group: every group signal goes through a capability holding the witness of the group's identity.
 - [[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]] — Only the trampoline can write a launch's report: a socketpair whose writer the parent drops at the fork and the program never inherits.
@@ -372,7 +372,7 @@ Chronological within a topic.
 - [[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]] — A stopped child is resumed at once by whoever waits on it, one rule on every platform; ral has no job control, and background work is `spawn`.
 - [[decisions/260904_one-reaper-one-fold|one-reaper-one-fold]] — One process-wide reaper owns every child wait; a subscriber receives its child's exit on a channel of its own event type and never sees a stop.
 - [[decisions/260905_one-delivery-path|one-delivery-path]] — A cancellation reaches each process once, through the teardown of the scope that owns it.
-- [[decisions/260905_the-cut-is-at-the-write|the-cut-is-at-the-write]] — A stage learns its reader is gone at its next write to the dead edge, and the pipeline forgives exactly that stop, by that stage's name.
+- [[decisions/260905_the-cut-is-at-the-write|the-cut-is-at-the-write]] — Pipeline reader exit is not a cut: write evidence justifies a cut, and forgiveness requires attribution to that stage.
 - [[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]] — Only a terminal ral lent can report a key pressed on it; no death mints a cancellation cause.
 - [[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]] — A stop is an escape owned by one scope node, not a catchable error, and every delimiter with an opinion about cancellation is a handler for `poll`.
 - [[decisions/261020_gather|gather]] — A frame owns the workers born under it through one mechanism, the brood, which `gather` gives syntax; `await` is the handle's block run at the await.

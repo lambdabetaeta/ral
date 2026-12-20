@@ -3,15 +3,17 @@
 
 use super::super::command::{self, Started};
 use super::stage::{ExternalEnd, LiveExternal, StageFrame, StageHandle, StageKind};
-use crate::authority::sandbox::Denials;
-use crate::fact::{AuditIo, DomainFailure, LaunchFailure, Observation};
+use crate::fact::{AuditIo, DomainFailure, IoOperation, IoSubject, LaunchFailure, Observation};
 use crate::io::child::Drains;
 use crate::process::domain::{Domain, Session};
 use crate::process::{
     CancelCause, Group, GroupHandle, POLL_SLICE, Scope, ScopeId, Spawned, TEARDOWN_GRACE,
     TerminalGuard, WaitOutcome, Watch, signal_before_kill,
 };
-use crate::shell::runtime::{Break, End, Mooring, Settled, Shell, Stop, UNREPORTED, Value};
+use crate::shell::runtime::{
+    Break, End, Error, Escape, Mooring, Settled, Shell, Stop, UNREPORTED, Value,
+};
+use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -28,22 +30,8 @@ struct Window<'a> {
 type Cleanup = Result<(), (DomainFailure, &'static Session, String)>;
 
 impl ExternalEnd {
-    fn ending(
-        name: &str,
-        outcome: WaitOutcome,
-        cause: Option<CancelCause>,
-        scope: &Scope,
-        denials: Option<&Denials>,
-        cleanup: Cleanup,
-    ) -> Settled<()> {
-        amend(
-            command::ending(name, outcome, cause, scope, denials),
-            cleanup,
-        )
-    }
-
-    /// A death matching `sent` consumes the collector's stop. A reader-gone
-    /// cut counts as success unless cleanup fails; other stops outrank cleanup.
+    /// Forgive a death attributed to `sent`. Only a reader-gone cut can
+    /// surface delivery or cleanup failure after forgiveness.
     fn observe(
         self,
         outcome: WaitOutcome,
@@ -58,23 +46,15 @@ impl ExternalEnd {
             frame,
             denials,
         } = self;
-        let (cause, cleanup) = drained(domain, drains, sent, window);
-        let settled = match outcome.cancelled_by(cause) {
-            Some(CancelCause::ReaderGone) if sent == Some(CancelCause::ReaderGone) => {
-                amend(Ok(()), cleanup)
-            }
-            Some(cause) if sent == Some(cause) => {
-                outranked(cleanup);
-                Ok(())
-            }
-            _ => Self::ending(
-                &name,
-                outcome,
-                cause,
-                window.scope,
-                denials.as_ref(),
-                cleanup,
-            ),
+        let (cause, cleanup, delivery) = drained(domain, drains, sent, window);
+        let ending = command::ending(&name, outcome, cause, window.scope, denials.as_ref());
+        let forgive = forgives(&ending, sent, cause);
+        let settled = if forgive && sent != Some(CancelCause::ReaderGone) {
+            outranked(cleanup);
+            Ok(())
+        } else {
+            let ending = if forgive { Ok(()) } else { ending };
+            amend(delivered(ending, delivery, &name), cleanup)
         }
         .map_err(|broke| claimed(broke, frame.as_deref()));
         let audit = frame
@@ -130,6 +110,32 @@ fn claimed(broke: Break, frame: Option<&StageFrame>) -> Break {
     }
 }
 
+fn forgives(
+    ending: &Settled<()>,
+    sent: Option<CancelCause>,
+    attributed: Option<CancelCause>,
+) -> bool {
+    sent == attributed
+        && matches!(ending, Err(Break::Escape(Escape::Stopped(stop))) if Some(stop.cause) <= sent)
+}
+
+fn delivered(ending: Settled<()>, delivery: io::Result<()>, name: &str) -> Settled<()> {
+    let Err(failure) = delivery else {
+        return ending;
+    };
+    let error = || Error::io(IoOperation::Read, IoSubject::Pipe, &failure).with_context(name);
+    match ending {
+        Ok(())
+        | Err(Break::Escape(Escape::Stopped(Stop {
+            cause: CancelCause::ReaderGone,
+            owner: Some(_),
+            ..
+        }))) => Err(error().into()),
+        Err(Break::Error(program)) => Err(program.with_context(error()).into()),
+        halted @ Err(Break::Escape(_)) => halted,
+    }
+}
+
 /// Cleanup failure replaces success or a program error, retaining the error
 /// as context. An exit or stop takes precedence and queues a cleanup notice.
 fn amend(ending: Settled<()>, cleanup: Cleanup) -> Settled<()> {
@@ -160,9 +166,8 @@ fn outranked(cleanup: Cleanup) {
 
 /// Kill a cancelled domain before joining its pumps: surviving members may
 /// hold pipe ends. Without cancellation, release an empty domain or adopt a
-/// populated one with its pumps. Cancellation during a join kills the owned
-/// group; a reader-gone cut detaches pumps. Attribute the stronger of `sent`
-/// and the final scope cause, ignoring reader-gone from the scope.
+/// populated one with its pumps. A sent cut needs only finite delivery;
+/// cancellation during an EOF join kills the owned group.
 fn drained(
     domain: Option<Domain>,
     drains: Drains,
@@ -172,56 +177,58 @@ fn drained(
         owned,
         teardown,
     }: Window<'_>,
-) -> (Option<CancelCause>, Cleanup) {
+) -> (Option<CancelCause>, Cleanup, io::Result<()>) {
     let join = |drains: Drains| {
-        if sent != Some(CancelCause::ReaderGone) {
+        if sent == Some(CancelCause::ReaderGone) {
+            drains.finish_cut()
+        } else {
             drains.join_under(scope, || owned.into_iter().for_each(GroupHandle::kill));
+            Ok(())
         }
     };
     let in_force = sent.is_some() || teardown.is_some() || scope.cause().is_some();
-    let cleanup = if let Some(domain) = domain {
+    let (cleanup, delivery) = if let Some(domain) = domain {
         let (session, command) = (domain.session(), domain.command().to_owned());
-        disposed(domain, in_force, drains, join).map_err(|failure| (failure, session, command))
+        let (cleanup, delivery) = disposed(domain, in_force, drains, join);
+        (
+            cleanup.map_err(|failure| (failure, session, command)),
+            delivery,
+        )
     } else {
-        join(drains);
-        Ok(())
+        (Ok(()), join(drains))
     };
     let cause = sent.max(scope.cause().filter(|c| *c != CancelCause::ReaderGone));
-    (cause, cleanup)
+    (cause, cleanup, delivery)
 }
 
-/// Hand off pumps if domain cleanup fails or population is unreadable, so
-/// settlement does not wait for pipe holders. The session retains cleanup.
+/// Hand off pumps when survivors may remain. Resolve the domain before
+/// propagating a hand-off panic.
 #[cfg(target_os = "linux")]
 fn disposed(
     domain: Domain,
     in_force: bool,
     drains: Drains,
-    join: impl FnOnce(Drains),
-) -> Result<(), DomainFailure> {
-    if in_force {
-        return match domain.finish(TEARDOWN_GRACE) {
-            Ok(()) => {
-                join(drains);
-                Ok(())
-            }
-            Err(failure) => {
-                drop(drains.hand_off());
-                Err(failure)
-            }
-        };
-    }
-    match domain.populated() {
-        Ok(false) => {
-            let released = domain.release();
-            join(drains);
-            released
+    join: impl FnOnce(Drains) -> io::Result<()>,
+) -> (Result<(), DomainFailure>, io::Result<()>) {
+    let (cleanup, delivery) = if in_force {
+        match domain.finish(TEARDOWN_GRACE) {
+            Ok(()) => return (Ok(()), join(drains)),
+            failed => (failed, drains.hand_off().1),
         }
-        observed => {
-            let adopted = domain.adopt(drains.hand_off());
-            observed.and(adopted)
+    } else {
+        match domain.populated() {
+            Ok(false) => return (domain.release(), join(drains)),
+            observed => {
+                let (held, delivery) = drains.hand_off();
+                let adopted = domain.adopt(held);
+                (observed.and(adopted), delivery)
+            }
         }
-    }
+    };
+    (
+        cleanup,
+        delivery.unwrap_or_else(|payload| std::panic::resume_unwind(payload)),
+    )
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -230,8 +237,8 @@ fn disposed(
     domain: Domain,
     _: bool,
     _: Drains,
-    _: impl FnOnce(Drains),
-) -> Result<(), DomainFailure> {
+    _: impl FnOnce(Drains) -> io::Result<()>,
+) -> (Result<(), DomainFailure>, io::Result<()>) {
     match domain {}
 }
 
@@ -780,16 +787,10 @@ impl CollectState {
             denials,
             ..
         } = end;
-        let (cause, cleanup) = drained(domain, drains, sent, self.window());
+        let (cause, cleanup, delivery) = drained(domain, drains, sent, self.window());
         drop(self.owned.take());
-        ExternalEnd::ending(
-            &name,
-            outcome,
-            cause,
-            &self.scope,
-            denials.as_ref(),
-            cleanup,
-        )
+        let ending = command::ending(&name, outcome, cause, &self.scope, denials.as_ref());
+        amend(delivered(ending, delivery, &name), cleanup)
     }
 
     fn window(&self) -> Window<'_> {
@@ -931,6 +932,10 @@ impl Drop for CollectState {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod delivery_tests;
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]

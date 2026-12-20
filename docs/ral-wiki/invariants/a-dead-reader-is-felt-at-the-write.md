@@ -1,19 +1,18 @@
 # A dead reader is felt at the write
 
-**No observed pipeline writer sees EPIPE: the collector holds each interior edge's read end, and a writer whose reader is gone is stopped at its next write as reader-gone.**
+**Reader exit alone never cuts a pipeline writer: the collector holds the read end and requires write evidence.**
 
 ## Why
 
-- With a second read end always open, neither SIGPIPE nor a write error can reach the writer, so its own signal disposition never decides its pipeline's verdict.
-- The stop is a reader-gone stop naming the writing stage's node, so no `try` in the stage sees it and the collector consumes it ([[invariants/a-collector-forgives-only-what-it-caused|a-collector-forgives-only-what-it-caused]]).
-- A stage that never writes again is never stopped.
-- **Exception.** The hold is released when the writer's observation completes and before a forced end joins its stage; a thread stage still blocked writing then fails on the broken pipe, which is harmless because a forced end has no verdict to protect.
+- The held reader keeps a live writer from taking SIGPIPE or EPIPE merely because its reader stage ended.
+- A stage can finish on its own account without attempting another write.
 
 ## Where
 
-- `HeldEdge` holds the duplicate read end, and `StageHandle` drops it before its stage joins (`core/src/shell/exec/pipeline/route.rs`, `stage.rs`).
-- A thread stage's `Sink::Pipe` judges the edge after each chunk it lands (`core/src/io/sink.rs`). An external's write is heard by the sentinel, which emits `Wrote` (`sentinel.rs`), and `step` answers with `KillStage` (`collect.rs`).
-- Pinned in `collect/tests.rs` by `a_write_to_a_dead_edge_kills_its_writer` and `a_try_in_a_stage_cannot_see_its_reader_gone_stop`; the sentinel's own test `the_sentinel_drains_past_its_cue_until_the_hold_is_dropped` pins the exception.
+- `HeldEdge` and `StageHandle` (`core/src/shell/exec/pipeline/route.rs`, `stage.rs`) retain the read end through observation or until forced drop.
+- `write_sliced` (`core/src/io/sink.rs`) judges managed attempts; `sentinel::listen` and `step` (`core/src/shell/exec/pipeline/sentinel.rs`, `collect.rs`) turn a byte past the snapshot into a cut request for a live writer.
+- `sink.rs`: `a_full_dead_edge_stops_a_blocked_write`; `core/src/io/child/tests.rs`: `a_drain_strikes_the_stage_even_though_it_discards_the_dead_write_result`.
+- `sentinel.rs`: `the_sentinel_excludes_the_pending_prefix`, `the_sentinel_drains_past_its_cue_until_the_hold_is_dropped`; `collect/tests.rs`: `a_write_heard_after_its_writer_was_filed_is_ignored`.
 
 ## See also
 

@@ -47,14 +47,18 @@ fn write_sink_preserves_a_tee_prefix_and_a_typed_stream_io_failure() {
 #[test]
 fn write_sink_keeps_cancellation_owner_instead_of_turning_it_into_io() {
     use crate::fact::StandardStream;
-    let owner = crate::process::SessionScope::default().child();
+    let session = crate::process::SessionScope::default();
+    let owner = session.child();
     let scope = owner.child();
     owner.cancel(CancelCause::Cancelled);
     let (_reader, writer) = crate::process::cloexec_pipe().unwrap();
+    let edge = crate::io::Edge::new();
+    edge.mark_dead();
+    let stage = session.child();
     let mut sink = crate::io::Sink::Pipe {
         writer: std::sync::Arc::new(writer),
-        edge: crate::io::Edge::new(),
-        stage: scope.id(),
+        edge,
+        stage: stage.clone(),
     };
     let Err(Break::Escape(crate::shell::runtime::Escape::Stopped(stop))) =
         Shell::write_sink(&mut sink, &scope, b"unwritten", StandardStream::Stdout)
@@ -63,6 +67,9 @@ fn write_sink_keeps_cancellation_owner_instead_of_turning_it_into_io() {
     };
     assert_eq!(stop.cause, CancelCause::Cancelled);
     assert_eq!(stop.owner, Some(owner.id()));
+    stage
+        .poll()
+        .expect("a pre-existing stop must not strike the stage");
 }
 
 #[test]

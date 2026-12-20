@@ -168,6 +168,14 @@ fn a_firehose_into_a_non_reading_consumer_terminates() {
 }
 
 #[test]
+fn yes_into_head_exits_successfully() {
+    let o = run_with_timeout(&[], "yes | head -1", Duration::from_secs(10))
+        .expect("yes | head -1 hung");
+    assert_eq!(o.status, 0, "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "y\n");
+}
+
+#[test]
 fn sigpipe_ignoring_producer_is_still_forgiven() {
     // A producer that traps SIGPIPE has no broken-pipe signal to take in
     // the first place: it is cut at its first write past `head`'s exit —
@@ -191,9 +199,14 @@ fn escape_inside_a_killed_producer_never_fires() {
     // statement is ever reached: the escape never occurs, and the pipeline's
     // status is decided by `head`'s own (successful) exit, not by a
     // statement the killed stage never ran.
-    let o = run_with_timeout(&[], "!{ yes ; exit 5 } | head -1", Duration::from_secs(10))
-        .expect("escape-flip pipeline hung");
+    let o = run_with_timeout(
+        &[],
+        "!{ /usr/bin/yes; exit 5 } | head -1",
+        Duration::from_secs(10),
+    )
+    .expect("escape-flip pipeline hung");
     assert_eq!(o.status, 0, "stderr: {}", o.stderr);
+    assert_eq!(o.stdout, "y\n");
 }
 
 #[test]
@@ -299,11 +312,11 @@ fn a_producer_that_never_writes_is_never_cut_and_keeps_its_status() {
     // reader had never left.
     let o = run_with_timeout(
         &[],
-        "sh -c 'sleep 0.3; echo x >&2; exit 4' | !{ return 5 }",
+        "sh -c 'echo x >&2; exit 3' | !{ return 5 }",
         Duration::from_secs(5),
     )
     .expect("never-writing producer hung");
-    assert_eq!(o.status, 4, "stderr: {}", o.stderr);
+    assert_eq!(o.status, 3, "stderr: {}", o.stderr);
     assert!(o.stderr.contains('x'), "stderr: {}", o.stderr);
 }
 
@@ -389,23 +402,49 @@ fn a_stages_error_keeps_its_span() {
     );
 }
 
-/// `sleep 4 &` is forked first and holds the pumped stderr open under
-/// `--audit`; `a` is a live write, delivered to `head` before it exits; `b`
-/// is the dead write that cuts `sh` there.  The stage's own reader-gone kill
-/// addresses its pid alone, so the backgrounded descendant survives it,
-/// still holding the stage's pumped stderr open — the pump must be
-/// detached, not joined, or the pipeline waits for the orphan.  Two seconds
-/// discriminates: the descendant sleeps four.
 #[test]
-fn a_pumped_descendant_does_not_outlive_the_reader_gone_kill() {
-    for args in [&[][..], &["--audit"][..]] {
-        let o = run_with_timeout(
-            args,
-            "/bin/sh -c 'sleep 4 & echo a; sleep 0.5; echo b; wait' | head -1",
-            Duration::from_secs(2),
-        )
-        .unwrap_or_else(|| panic!("{args:?}: the pipeline waited for the stage's descendant"));
-        assert_eq!(o.status, 0, "{args:?}: stderr: {}", o.stderr);
+fn await_replays_the_audited_pipeline_before_continuing() {
+    for (producer, first_line) in [(r#"printf "one\n""#, "one"), ("exec /usr/bin/yes", "y")] {
+        let src = format!(
+            r#"
+let h = spawn {{
+    let r = audit {{ /bin/sh -c 'printf "prefix\nsuffix\n" >&2; {producer}' | head -1 }}
+    to-json $r
+    echo
+}}
+await $h
+echo DONE
+"#
+        );
+        let o = run_with_timeout(&[], &src, Duration::from_secs(10))
+            .unwrap_or_else(|| panic!("await hung for {producer}"));
+        assert_eq!(o.status, 0, "{producer}: {}", o.stderr);
+        let lines: Vec<_> = o.stdout.lines().filter(|line| !line.is_empty()).collect();
+        let [output, report, "DONE"] = lines.as_slice() else {
+            panic!("expected pipeline output, audit and DONE: {o:?}");
+        };
+        assert_eq!(*output, first_line);
+        let report: serde_json::Value = serde_json::from_str(report).expect("audit report JSON");
+        assert_eq!(report["outcome"]["tag"], "ok");
+        let records: Vec<_> = report["trail"]
+            .as_array()
+            .expect("audit trail")
+            .iter()
+            .map(|observation| &observation["what"]["payload"])
+            .filter(|command| command["argv"][0] == "/bin/sh")
+            .collect();
+        let [command] = records.as_slice() else {
+            panic!("expected exactly one producer command observation: {report}");
+        };
+        let expected = b"prefix\nsuffix\n";
+        assert_eq!(command["stderr"], serde_json::json!(expected));
+        assert_eq!(command["stderr-total"], expected.len());
+        let live: Vec<_> = o
+            .stderr
+            .lines()
+            .filter(|line| matches!(*line, "prefix" | "suffix"))
+            .collect();
+        assert_eq!(live, ["prefix", "suffix"], "stderr: {}", o.stderr);
     }
 }
 

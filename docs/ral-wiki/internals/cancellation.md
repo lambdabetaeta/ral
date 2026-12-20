@@ -1,6 +1,6 @@
 ---
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
+verified_at_commit: c6a023bd9
+verified_at_date: 2026-12-20
 anchors: [Scope::poll, ScopeNode::cancel, SessionScope, CancelCause, ScopeId, POLL_SLICE, Shell::poll, Shell::shield, final_poll, Break::stopped, signal_before_kill, WaitOutcome::cancelled_by]
 ---
 
@@ -23,7 +23,7 @@ The causes escalate in one order, `CancelCause`:
 
 | cause | value | meaning | raised by |
 |---|---|---|---|
-| `ReaderGone` | 1 | a pipeline stage's reader has ended | the pipeline collector |
+| `ReaderGone` | 1 | a write at an abandoned pipeline edge | the pipeline collector or the stage's managed pipe sink |
 | `Interrupted` | 2 | the foreground was asked to stop | Ctrl-C, Esc, a batch SIGINT |
 | `Cancelled` | 3 | a targeted teardown | `cancel`, a `race` loser, a gather's halt, a host's life ending |
 | `TimedOut` | 4 | a wall-clock ceiling expired | `process::deadline` |
@@ -40,7 +40,11 @@ Every node descends from a session's `SessionScope`, which hands out no node of 
 - A pipeline mints one node per thread stage under the *current* scope, so a pipeline inside a cleanup is masked with it.
 - A guard's acquisition and release each mint a shield, a view nothing writes.
 
-Each node has one writer: the root by a shutdown cause, the dispatch scope by the host's interrupt, a run's node by its wall and the key its terminal tenant heard, a worker's by `cancel`, a `race` loss, its owner's halt and the session wipe, a stage's by its collector alone, a shield by nobody. An owner consumes at most what one writer wrote on its node, so no stop has two owners.
+**A stop has one owner, not necessarily one source of strikes.**
+
+- Shutdown strikes the root, the host interrupts the dispatch node, and the wall and terminal reports strike the run's node.
+- `cancel`, a `race` loss, the owning frame's halt and session teardown can strike a worker.
+- A collector strikes its stage nodes and delegates only the local `ReaderGone` strike to a stage's pipe sink. This delegates neither consumption of the stop nor authority to signal a child.
 
 A gather is a scope over its births. On return it closes enrolment and joins each unclaimed child; on halt it cancels and drains them; either way it waits, within one shared grace and without polling, for every accepted child to reach a terminal state ([[invariants/a-worker-ends-with-its-children|a-worker-ends-with-its-children]], [[invariants/a-cancel-reaches-what-its-target-started|a-cancel-reaches-what-its-target-started]], [[internals/workers|workers]]).
 
@@ -50,7 +54,7 @@ A gather is a scope over its births. On return it closes enrolment and joins eac
 - **`ScopeNode`** writes (`cancel`) and derefs to its view.
 - **`SessionScope`** is minted once per `Shell`, and exarch holds one per fleet. In exarch an agent's life `ScopeNode` is bound only to its log recorder's `FirstFailure<Unavailable>` (`Emitter::bind`), never to its engine transport's `FirstFailure<Disconnect>`: a disconnect stops the wire engine's own runs on EOF and unblocks in-flight wire calls, while leaving the host's provider stream, helpers and schedules untouched so the owner can replace the engine at its next touch ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
 
-The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; writes aim at it: the key a terminal tenant heard, a stage's group membership, a `cancel`. The current scope is a descendant swapped by frames and lives on `Shell::scope`, a `Scope`; reads consult it: `poll`, every sliced wait, a child's attribution, the collector's loop. At a base they coincide; inside acquisition or release the scope is a shield under the node. A write never aims at the current scope.
+The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; writes aim at it: the key a terminal tenant heard, a stage's group membership, a `cancel`. The current scope is a descendant swapped by frames and lives on `Shell::scope`, a `Scope`; reads consult it: `poll`, every sliced wait, a child's attribution, the collector's loop. At a base they coincide; inside acquisition or release the scope is a shield under the node. A managed pipe sink strikes the stage node it carries, not whatever current scope it polls ([[internals/pipeline-execution|pipeline-execution]]).
 
 ## Where cancellation is observed
 
@@ -65,12 +69,12 @@ Returning a value is not a poll boundary: delivering a returned value to a frame
 
 **One base frame.** `Shell::base` is every base: the body under `catch_unwind`, the closing poll on `home`, and an unlocated failure or stop claimed for the last call site, so a stop that passes a worker keeps its caret as an error does. A thread that never reported is a panic with one wording, which a collector re-raises as it does a panicked stage.
 
-**Sliced waits.** Every blocked operation of ral's own is a sequence of (read the scope; wait at most `POLL_SLICE`, 10 ms), the read first so an always-ready stream still polls once per chunk.
+**Sliced waits.** A scoped wait reads the scope before each wait of at most `POLL_SLICE`, so an always-ready stream still polls once per chunk.
 
-- The operations are a pipe write and read, a child's wait and its pumps' drain, the collector's receive, the enquiry park, and the `await`, `race` and `first-settled` sweep. The sweep polls the caller's scope before inspecting any handle, so a pending cancellation is never lost to an already-ready worker.
+- These waits include scoped pipe I/O, the collector's receive, ordinary drain joins, the enquiry park, and the `await`, `race` and `first-settled` sweep. A drain's source read and finite delivery protocol are separate ([[internals/output-capture-and-detachment|output capture and detachment]]). The worker sweep polls the caller's scope before inspecting any handle, so a pending cancellation is never lost to an already-ready worker.
 - The slice is a sampling period, not a bound: the latency to a stop is the slice plus the step in progress plus the scheduler.
 - **Teardown waits read no scope**, since the waiter's own may be what was cancelled. `wait_ended(deadline, ended)` re-reads a witness each slice: a worker group and `race`'s losers wait on published handles; the registry's `cancel_all` waits on live-thread tickets, which outlive the handle's publish.
-- On Windows a pipe cannot be waited on with a timeout, so a blocked thread stage or pump is interrupted (`CancelSynchronousIo`) and the aborted call re-reads its scope. An aborted read took nothing and is retried; an aborted write may have delivered an unknown prefix, so it is never retried: under the scope's cause it is that stop, under a shield an error naming the unknown delivery. Any scoped read, `ask`'s terminal read included, ends on Windows only when something interrupts it.
+- On Windows a pipe cannot be waited on with a timeout, so cancellation interrupts blocked thread stages and ordinary drain joins can interrupt blocked pumps (`CancelSynchronousIo`). An aborted read took nothing and a retry rechecks control; an aborted write may have delivered an unknown prefix, so it is never retried: under the scope's cause it is that stop, under a shield an error naming the unknown delivery. A blocked scoped read, `ask`'s terminal read included, needs an interrupt to see a stop.
 
 A computation that reaches neither a step nor a slice, a tight Rust loop inside one builtin or a host wait outside the sliced rule (a stopped tty, an inherited terminal stdin, a file read), is not interruptible by this path: the contract is cooperative.
 
@@ -96,7 +100,7 @@ The process-wide reaper posts a child's exit onto its collector's channel, a lon
 
 - **`Interrupted`** opens with SIGINT, waits `TEARDOWN_GRACE` (500 ms), then kills the group (or, ungrouped, the pid): a child that traps SIGINT still dies, with its grandchildren.
 - **`Cancelled`, `TimedOut`, `Terminated`** open with SIGTERM, with the same grace and kill; a `Terminated` hands the tree the very signal the supervisor sent ral.
-- **`ReaderGone`, `Aborted`** kill at once with no grace: a reader-gone cut must not hand the verdict back to the producer's own disposition, and an abort has none to offer.
+- **`ReaderGone`, `Aborted`** have no grace signal: a reader-gone cut must not hand the verdict back to the producer's own disposition, and an abort has none to offer. When a sink strikes a stage, the collector polling that stage's scope still owns any child signal and records what it sent.
 - **On Windows** every graceful cause opens with Ctrl-Break, which only an owned console group takes; a pid is killed at once in the grace's place.
 
 A collector signals only the group it owns and addresses every other child by pid ([[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]); a teardown kills before it joins ([[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]]). Every external wait, a lone command's included, is this one receive-and-teardown shape; ral does not suspend, so a stop never reaches the channel ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]], [[internals/pipeline-execution|pipeline-execution]]). A SIGTERM delivered to ral preempts even a foreground wait through the root cause, read at the next slice. Each process is sent each signal at most once, through the teardown of the scope that owns it ([[decisions/260905_one-delivery-path|one-delivery-path]]).

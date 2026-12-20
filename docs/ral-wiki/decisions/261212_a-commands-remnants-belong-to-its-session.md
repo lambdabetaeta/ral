@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
+verified_at_commit: c6a023bd9
+verified_at_date: 2026-12-20
 anchors: [Session::admit, Domain, Admission, Domain::adopt, Domain::abandon, CgroupNotice, Drains::hand_off, amend, enclosing, LaunchFailure::DetachInDomain, TEARDOWN_GRACE, session_cgroup]
 ---
 
@@ -32,7 +32,7 @@ anchors: [Session::admit, Domain, Admission, Domain::adopt, Domain::abandon, Cgr
   | top-level `detach` | no domain: the process joins `ral-exec/detached` and outlives the session |
 
   The primary's exit status stays the command's outcome; adoption is not a failure.
-- **Output at adoption.** Once the primary has exited, every byte it wrote is in its pipes, so each drain delivers exactly what its pipe holds and then discards to end of file holding no sink (`Drains::hand_off`). The capture stays deterministic, nothing waits, and a remnant logging to an inherited stdout gets no `EPIPE`.
+- **Output at adoption.** Each drain settles a finite prefix before publication. Publication waits for sink release, not for descendants to close their pipes; the drain discards any later writes without the sink, so a remnant does not get `EPIPE` ([[internals/output-capture-and-detachment|output capture and detachment]]).
 - **Report.** Adoptions queue on the session as `CgroupNotice`; each run's ready boundary writes them to that run's stderr, outside any capture, naming at most three processes, then one hint:
 
   ```text

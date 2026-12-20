@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
+verified_at_commit: c6a023bd9
 verified_at_date: 2026-12-20
 anchors: [Event, Effect, step, CollectState, CollectState::fold, CollectState::vacate, CollectState::settle_lone, CollectState::cancel_all, CollectState::kill_live, StageObservation, ExternalEnd::observe, drained]
 ---
@@ -16,7 +16,7 @@ Every lifecycle edge arrives as one `Event` on one channel. `Event` has six vari
 
 - `Ended(ix, outcome)`: an external's raw exit, posted by the reaper's watch ([[decisions/260904_one-reaper-one-fold|one-reaper-one-fold]]).
 - `Returned(ix, observation)`: a thread stage's own report, sent as its last act or, if it unwinds, by its `SettleOnDrop` as an unreported panic. No stage index can go silent.
-- `Wrote(ix)`: the sentinel heard a write on an edge whose reader is gone.
+- `Wrote(ix)`: the sentinel read a byte past its snapshot on an abandoned edge.
 - `Cancelled(cause)`: a cause on the run's scope stronger than the teardown so far. Only `recv` mints it, reading the scope before each wait of at most `POLL_SLICE`, so a stop is read cooperatively.
 - `AnchorDied` and `Heard(signal)` (Unix): the anchor's death, and a signal it swallowed.
 
@@ -28,27 +28,29 @@ A stop is not an event: both wait paths — the reaper's scan for a watched chil
 - `drive` is `while live() { recv; step; run }`. A pipeline is finished exactly when no stage handle is left, so completion is a state, not a flag, and the corner cases are a transition table testable by feeding `step` events.
 - `Wrote(ix)` yields `KillStage(ix)` only while stage `ix` is still unsettled, so a stage that already finished keeps its outcome.
 - A stage's escape tears the pipeline down: a `Returned` carrying an `exit`, or a stop the collector did not cause, yields `CancelAll` with its cause (`Cancelled` for an `exit`). A panic yields `CancelAll { Aborted }`.
-- Reader-gone has two halves ([[invariants/a-dead-reader-is-felt-at-the-write|a-dead-reader-is-felt-at-the-write]]). The arm is derived from state: before every wait, `sweep_edges` arms each live writer whose reader is filed or never launched. The kill is `step`'s, on `Wrote`.
+- Before waiting, `sweep_edges` arms each live writer whose reader is filed or never launched. Raw descriptors rely on `Wrote → KillStage → StageHandle::cut`; a managed sink can strike the stage's node without that cue ([[internals/pipeline-execution|pipeline-execution]]). On Windows `recv` repeatedly interrupts cancelled live threads, including ones struck by a sink.
 
 ## `fold` and forgiveness
 
 `CollectState::fold` is the one place `&mut Shell` reaches an external's settlement.
 
-- It opens with `vacate`: every key the ended anchor reported is struck, and the terminal is reclaimed once no stage is live, before any pump is joined ([[invariants/the-terminal-returns-before-the-pumps|the-terminal-returns-before-the-pumps]]).
+- `join` runs `drive`, then `end_anchor`, then `fold`. On Unix ending the anchor closes its release pipe and joins its report reader. `fold` begins with `vacate`: apply queued terminal reports and, once no stage is live, consume the terminal guard before drain settlement, denial lookups and the fold's observation callbacks. This ordering leaves an interval between the end of reporting and terminal restoration; it does not govern callbacks inside a running thread stage ([[invariants/the-terminal-returns-before-the-pumps|the-terminal-returns-before-the-pumps]]).
+- Ending reports does not release group identity. The collector retains its owned group handle through settlement, with an unreaped leader watch on Unix or a Job on Windows. An ordinary drain join can still kill that owned group; a joining collector does not acquire that authority.
 - Stages fold in launch order, so which stage the collector killed first never changes which failure is reported. Audit fragments are merged before the verdict is ranked, so a failing stage still contributes what it observed.
 - The verdict is the strongest break by `Break::rank`: a reader-gone stop naming a node ranks 0, then `Error < Exit < Stopped c`, stops by cause, ties to the earlier stage. The pipeline's value is the last `Ok`, the final stage's whenever it is `Ok`.
 - A panic is re-raised on the run thread after the fold, where the top restores its checkpoint.
 - With no stage halted, the teardown's own cause is the verdict, so a teardown every stage survived as a clean EOF still ends the pipeline stopped. It names an owner only when the cause in force on the scope is the teardown's.
 
-The collector consumes a stop or death only when its own act caused it ([[invariants/a-collector-forgives-only-what-it-caused|a-collector-forgives-only-what-it-caused]]):
+The collector forgives thread stops by node identity and external deaths by the cause it sent ([[invariants/a-collector-forgives-only-what-it-caused|a-collector-forgives-only-what-it-caused]]):
 
-- A thread stage's stop that names the stage's own node is forgiven by `StageObservation::forgiven`, whatever its cause; the audit is kept. A stop naming another node, or a cleanup that halted on anything else, is forwarded.
-- An external's death is forgiven by `ExternalEnd::observe` when it is a death by the cause the collector sent that stage (`sent`). A cause in force that the collector did not send is not, and `drained` counts a reader-gone cause on the scope for nothing, since it names a collector above.
-- A cleanup failure of a command's domain displaces success or the program's own error, which it keeps as context; beside an exit or a stop it goes to the session's notices ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
+- A thread report is filed with the stage's node identity, not a sent cause. Its named stop is forgiven regardless of which permitted writer raised the cause; the audit is kept. A stop naming another node is forwarded.
+- An external death is attributed once, using the sent cause and the scope resampled after drain settlement. A reader-gone cause on the scope alone does not establish attribution or select a finite finish. For an external, the ordinary drain operation is an EOF join; `sent == ReaderGone` selects a finite finish, regardless of the raw death or eventual verdict. Domain disposition can require hand-off instead ([[internals/output-capture-and-detachment|output capture and detachment]]).
+- Before constructing records, finite delivery failure replaces success (including a forgiven reader-gone death) or a named reader-gone stop. It becomes a pipe-read error with command context and provenance. A program error keeps its reason and exit status, with delivery failure as context; an exit or stronger stop wins, even if subsequently forgiven.
+- Domain cleanup is separate and applied after delivery. Its failure displaces success or an error, which it keeps as context; beside an exit or a stop it goes to the session's notices ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
 
 ## A lone command
 
-`CollectState::lone` is a collector of one external. `settle_lone` reclaims the terminal first, hearing the key the leader died of, since no anchor reports one; then `drained` disposes of the domain and joins the pumps; then the owned group handle is dropped; then the ending is read once against what was sent and the current scope.
+`CollectState::lone` is a collector of one external. `settle_lone` reclaims the terminal against the leader's recorded death, since no anchor reports a key. It uses the same drain and domain settlement, releases the owned group handle, then classifies the ending and applies delivery and cleanup before returning.
 
 ## Teardown
 
@@ -60,7 +62,7 @@ The collector consumes a stop or death only when its own act caused it ([[invari
 4. `kill_live`: `SIGKILL` through the owned group handle, else by pid; each wrapped stage's payload group through its handle; every stage's guest domain, live or filed.
 5. An unbounded drain of the remaining events.
 
-- A teardown cuts nothing at an edge, so the sweep leaves the sentinel unmarked: a shielded cleanup upstream of a dead reader is neither blocked nor cut.
+- Teardown arms sentinels without marking new dead edges and ignores their kill requests, so a shielded cleanup can still write on an edge abandoned during teardown.
 - A launch that fails part-way is `roll_back`: `cancel_all` under the cause in force, else `Cancelled`, then the join as for any pipeline. The launch's failure is the verdict.
 - A dropped collector with a stage unobserved writes `Terminated` on every live thread stage, runs `kill_live` and joins no pump; each unobserved thread stage cancels and joins itself in its own `Drop`. A stage handle drops its edge hold before it joins, so a writer blocked on that edge fails on the broken pipe instead of holding the join.
 - The anchor is reaped last, when the last handle on its group drops ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]).

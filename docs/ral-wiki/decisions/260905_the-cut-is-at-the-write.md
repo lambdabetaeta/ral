@@ -1,14 +1,14 @@
 ---
 status: active
 amended_by: [decisions/261016_delimiters-are-handlers-for-poll]
-verified_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
+verified_at_commit: c6a023bd9
 verified_at_date: 2026-12-20
 anchors: [Edge, HeldEdge, Sink::Pipe, Shell::write_sink, listen, StageHandle::cut, StageObservation::names, StageObservation::forgiven, ExternalEnd::observe]
 ---
 
 # The cut is at the write
 
-**A stage learns its reader is gone at its next write to the dead edge, and the pipeline forgives exactly that stop, by that stage's name; every other status is kept.**
+**Pipeline reader exit is not a cut: write evidence justifies a cut, and forgiveness requires attribution to that stage.**
 
 ## Context
 
@@ -18,16 +18,13 @@ anchors: [Edge, HeldEdge, Sink::Pipe, Shell::write_sink, listen, StageHandle::cu
 - The kill is `SIGKILL` (`TerminateProcess` with a distinctive code on Windows). Any catchable signal hands the verdict back to the producer's handler table.
 - A recorded exit status is never rewritten. The kill is sent only before the stage is waited, so it lands on a live process or a zombie, and a zombie's status cannot change.
 - Cancellation outranks forgiveness. A death attributed to a cancellation in force is kept even when the signal ral sent was `SIGKILL`: stages and children carry the strongest cause written on them, and a stronger cause displaces the reader-gone one.
-- The residual race is a producer that exits on its own account inside the kill's few microseconds. The race picks which event occurs, the exit or the kill; whichever status is recorded is kept.
+- A producer can exit on its own account before the kill lands. Its recorded exit is kept.
 
 ## Decision
 
-- `Edge` is one interior edge's fate, dead once its reader stage has ended outside a teardown. Marking it dead changes nothing for a stage that is not writing.
-- A ral stage's write to a dead edge raises the stop itself. `Sink::Pipe` judges the edge after each chunk it lands, and a chunk that cannot land on a dead edge (pipe full, nobody draining) is the stop too. The stop is `Break::stopped(ReaderGone, Some(stage))`, naming the writing stage's own node, so no `try` in the stage sees it and its shielded cleanups run on the way out ([[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]]).
-- An external's write is invisible to ral, so a sentinel reads the held read end in its place: it discards the bytes pending when the reader ended, which were owed to a reader that left, and takes the first byte written after them as the cue to kill the stage by pid.
-- A write in flight when the edge dies completes into ral's own read and is then judged dead.
-- The pipeline's one forgiven death is that stop, consumed by the collector by the stage's name: a thread stage's stop naming its own node, and an external's death by the cause the collector sent it. A stop naming any other node is forwarded.
-- Everything a stage does before its first dead write is its own account and runs to completion: its stderr, its files, its children that never write the edge, its own exit status if it never writes again.
+- Marking an edge dead does not by itself stop its writer. A managed attempt can establish a dead write even on a full Unix pipe where no byte lands. It raises the local reader-gone cause on the writing stage's node, so even a caller that discards the result cannot discard the strike. Only the collector consumes the stage's stop ([[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]]).
+- A raw descriptor bypasses that check, even for a child in a thread stage. A sentinel discards a sampled prefix on the held reader and offers the first byte past it as a cue; only the collector acts on that cue for a stage that is still live. The snapshot is not atomic with marking the edge dead, so it can miss a racing write ([[internals/pipeline-execution|pipeline-execution]]).
+- Forgiveness is by the stage's own node for a thread stop, or by the sent cause for a matching external death ([[invariants/a-collector-forgives-only-what-it-caused|a-collector-forgives-only-what-it-caused]]).
 - A stage whose root redirect sends all of stdout to a file never performs the write the cut watches for, so `cmd > file | next` runs `cmd` to completion without a special case.
 
 ## Rejected
@@ -44,9 +41,8 @@ anchors: [Edge, HeldEdge, Sink::Pipe, Shell::write_sink, listen, StageHandle::cu
 ## Consequences
 
 - `yes | head -1` exits 0. `!{ yes; exit 5 } | head -1` exits 0, cut mid-`yes`, so the `exit` never runs. `sh -c 'exit 3' | true` exits 3, since it never writes and is never cut. `sh -c 'echo world >&2; echo hello' | true` prints `world` and exits 0. `!{ echo x > f; echo hello } | !{ return () }` writes `f`.
-- A stage that never writes again is never cut: `sleep 1000 | true` waits for the sleep, and `cat | head -1` at a terminal returns only after the next typed line reaches `cat`, as in every shell.
-- A producer cannot opt out of the cut by ignoring SIGPIPE; one that must run to completion is its own statement, or is spawned.
-- The cut is exact for a ral stage and lands within the kill's latency after the first dead write for a process. Stages are concurrent, so which write is first dead is a race; which other effects occur is not. This is SIGPIPE's cut point without its signal-dependent verdict.
+- Reader exit alone does not cut a nonwriting stage: `sleep 1000 | true` waits for the sleep.
+- A producer cannot opt out of a cut by ignoring SIGPIPE; one that must run to completion is its own statement, or is spawned.
 
 ## Where
 

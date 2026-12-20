@@ -123,7 +123,7 @@ impl StageHandle {
                 held.edge.mark_dead();
             }
             if !held.listening.replace(true) {
-                sentinel::listen(Arc::downgrade(&held.reader), self.slot.clone());
+                sentinel::listen(&held.reader, self.slot.clone());
             }
         }
     }

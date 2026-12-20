@@ -1,4 +1,4 @@
-//! Cancellation points for blocked pipe I/O. Unix polls the descriptor in
+//! Pipe probes and cancellation points. Unix polls the descriptor in
 //! slices; on Windows another thread interrupts the call so it checks its scope.
 
 use std::io;
@@ -10,6 +10,42 @@ use {
     std::os::fd::AsFd,
     std::time::Instant,
 };
+
+/// Count unread pipe bytes, including those queued after the last writer closed.
+#[cfg(unix)]
+pub(crate) fn pending_bytes(reader: &os_pipe::PipeReader) -> io::Result<u64> {
+    rustix::io::ioctl_fionread(reader).map_err(Into::into)
+}
+
+/// Count unread pipe bytes, including those queued after the last writer closed.
+#[cfg(windows)]
+pub(crate) fn pending_bytes(reader: &os_pipe::PipeReader) -> io::Result<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED};
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+
+    let mut available = 0;
+    // SAFETY: `reader` keeps the handle open; only `available` is an output.
+    let ok = unsafe {
+        PeekNamedPipe(
+            reader.as_raw_handle().cast(),
+            null_mut(),
+            0,
+            null_mut(),
+            &raw mut available,
+            null_mut(),
+        )
+    };
+    if ok != 0 {
+        return Ok(u64::from(available));
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error().map(i32::cast_unsigned) {
+        Some(ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED) => Ok(0),
+        _ => Err(error),
+    }
+}
 
 /// Wait up to `POLL_SLICE` for `events`; return `None` on timeout.
 /// Retries after `EINTR` share the original deadline.
@@ -44,6 +80,26 @@ pub(crate) fn interrupt<T>(thread: &std::thread::JoinHandle<T>) {
 #[cfg(windows)]
 pub(crate) fn aborted(e: &io::Error) -> bool {
     e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED.cast_signed())
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::pending_bytes;
+    use std::io::{Read as _, Write as _};
+
+    #[test]
+    fn a_closed_writer_leaves_queued_bytes_readable_until_eof() {
+        let (mut reader, mut writer) = crate::process::cloexec_pipe().expect("a pipe");
+        writer.write_all(b"prefix").expect("write prefix");
+        drop(writer);
+
+        assert_eq!(pending_bytes(&reader).expect("count queued bytes"), 6);
+        let mut prefix = [0; 6];
+        reader.read_exact(&mut prefix).expect("read queued bytes");
+        assert_eq!(&prefix, b"prefix");
+        assert_eq!(pending_bytes(&reader).expect("count at EOF"), 0);
+        assert_eq!(reader.read(&mut [0]).expect("read at EOF"), 0);
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -82,7 +82,7 @@ impl Drop for ThreadStage {
     }
 }
 
-/// Tag the pipe sink with the stage's scope ID for reader-gone attribution.
+/// Give the pipe sink the stage node so it can stop its writer.
 pub(super) fn launch_thread_stage(
     stage: &Arc<Comp>,
     stdin: ByteIn,
@@ -104,7 +104,7 @@ pub(super) fn launch_thread_stage(
             Sink::Pipe {
                 writer: Arc::new(writer),
                 edge: Arc::clone(&held.edge),
-                stage: node.id(),
+                stage: node.clone(),
             },
             Some(held),
         ),
@@ -147,6 +147,63 @@ pub(super) fn launch_thread_stage(
     ))
 }
 
+#[cfg(all(test, windows))]
+#[test]
+fn a_locally_struck_stage_is_interrupted_without_a_sentinel() {
+    use super::collect::CollectState;
+    use super::stage::{StageHandle, StageKind};
+    use crate::shell::runtime::{End, Value};
+    use std::io::Read as _;
+
+    crate::isolated!(
+        a_locally_struck_stage_is_interrupted_without_a_sentinel,
+        || {
+            let home = SessionScope::default().child();
+            let (mut idle, _keep_open) = crate::process::cloexec_pipe().unwrap();
+            let (mut collect, tx) = CollectState::for_step_test();
+            let slot = Slot { ix: 0, tx };
+            let returned = SettleOnDrop::new(slot.clone());
+            let scope = Scope::clone(&home);
+            let join = std::thread::spawn(move || {
+                // A retried synchronous request requires another interrupt.
+                for _ in 0..2 {
+                    let err = idle
+                        .read(&mut [0])
+                        .expect_err("the idle read must be interrupted");
+                    assert!(crate::io::aborted(&err), "unexpected read failure: {err}");
+                }
+                returned.send(StageObservation {
+                    end: End::settled(scope.poll().map(|()| Value::UNIT).map_err(Into::into)),
+                    audit: Vec::new(),
+                });
+            });
+            collect.push(StageHandle::new(
+                StageKind::Thread(ThreadStage {
+                    join: Some(join),
+                    home: home.clone(),
+                }),
+                None,
+                slot,
+            ));
+
+            let (_held, writer) = crate::process::cloexec_pipe().unwrap();
+            let edge = crate::io::Edge::new();
+            edge.mark_dead();
+            let mut sink = Sink::Pipe {
+                writer: Arc::new(writer),
+                edge,
+                stage: home.clone(),
+            };
+            sink.write_under(&home, b"x").expect_err("dead edge");
+            assert_eq!(home.cause(), Some(CancelCause::ReaderGone));
+            collect.drive();
+            collect
+                .fold(&Mooring::adrift(), &mut crate::test_helper::core_shell())
+                .expect("the collector forgives the stage's own stop");
+        }
+    );
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::super::group::PipelineGroup;
@@ -175,11 +232,15 @@ mod tests {
             .0
     }
 
-    fn downstream(writer: os_pipe::PipeWriter, reader: &os_pipe::PipeReader) -> ByteOut {
+    fn downstream(
+        writer: os_pipe::PipeWriter,
+        reader: &os_pipe::PipeReader,
+        edge: Arc<Edge>,
+    ) -> ByteOut {
         ByteOut::Downstream {
             writer,
             held: HeldEdge {
-                edge: Edge::new(),
+                edge,
                 reader: Arc::new(reader.try_clone().expect("hold")),
                 listening: std::cell::Cell::default(),
             },
@@ -292,7 +353,7 @@ mod tests {
         let (handle, _held) = launch_thread_stage(
             &stage,
             ByteIn::Parent,
-            downstream(writer, &reader),
+            downstream(writer, &reader, Edge::new()),
             &pipeline,
             Slot { ix: 0, tx },
         )
@@ -321,20 +382,22 @@ mod tests {
         );
     }
 
-    /// A cut after the body's last poll still names the stage in its ending.
     #[test]
-    fn a_stage_reads_its_node_once_more_after_its_body() {
+    fn a_stage_that_discards_a_dead_write_still_returns_its_own_stop() {
         let mut shell = crate::test_helper::core_shell();
         let env = shell.env.clone();
         let group = prepared_group();
         let (reader, writer) = crate::process::cloexec_pipe().expect("route pipe");
+        let edge = Edge::new();
+        edge.mark_dead();
+        let output = downstream(writer, &reader, edge);
         let mooring = Mooring::adrift();
         let pipeline = PipelineLaunch {
             mooring: &mooring,
             shell: &mut shell,
             env: &env,
-            eval: |_, _, mooring, _| {
-                mooring.home.cancel(CancelCause::ReaderGone);
+            eval: |_, _, _, child| {
+                let _ = child.write_stdout(b"x");
                 Ok(crate::shell::runtime::Value::UNIT)
             },
             group: &group,
@@ -344,14 +407,15 @@ mod tests {
         let (stage, _held) = launch_thread_stage(
             &compile_one("echo unused"),
             ByteIn::Parent,
-            downstream(writer, &reader),
+            output,
             &pipeline,
             Slot { ix: 0, tx },
         )
         .expect("launch");
 
-        let super::super::collect::Event::Returned(_, obs) =
-            rx.recv().expect("the stage sends its own Returned")
+        let super::super::collect::Event::Returned(_, obs) = rx
+            .recv_timeout(crate::test_helper::NEVER_RETURNS)
+            .expect("the stage sends its own Returned without a sentinel")
         else {
             panic!("a thread stage must settle as Event::Returned");
         };
@@ -367,6 +431,7 @@ mod tests {
             "the closing poll ends the stage in its own cut: {:?}",
             obs.end
         );
+        stage.join_after_settled();
     }
 
     /// Nested stage moorings preserve the owner's stdin even when they deny

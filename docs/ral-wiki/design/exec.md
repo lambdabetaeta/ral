@@ -110,7 +110,7 @@ A command's populated domain passes to its session, whose end kills it, and only
 - **A death is a cancellation exactly when it is by a signal of a cause in force.** Any other signal is the program's own `signaled s`; an exit is never a signal ([[invariants/a-death-is-a-cancellation-only-by-its-causes-signal|a-death-is-a-cancellation-only-by-its-causes-signal]]).
 - **A failure to start is blamed by where it arose**, never by `errno` ([[invariants/ral-s-failure-is-never-the-programs|ral-s-failure-is-never-the-programs]]).
 - **A grant refusal is a typed `denied` reason, not a process failure**: the program was never looked at, and the refusal reveals nothing about the file.
-- **A pipeline forgives one death:** a stage cut at its next write after its reader ended ([[decisions/260905_the-cut-is-at-the-write|the-cut-is-at-the-write]]).
+- **A pipeline forgives one death:** a stage's death attributed to its reader-gone cut ([[decisions/260905_the-cut-is-at-the-write|the-cut-is-at-the-write]]).
 - **A worker's boundary converts its own stops** to the failures `await` and `poll` report ([[internals/workers|workers]]).
 
 ## See also

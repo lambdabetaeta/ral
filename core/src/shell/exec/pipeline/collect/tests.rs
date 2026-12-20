@@ -1204,6 +1204,200 @@ fn drive_settles_a_stage_whose_producer_unwound() {
     drop(group);
 }
 
+// ── Publication after a reader-gone cut ───────────────────────────────────
+
+/// Only the producer reads the checkpoint on fd 3 before G;
+/// only its stderr holder reads after S.
+#[cfg(unix)]
+const CUT_FIXTURE: &str = r"
+set -e
+exec 3<&0
+printf 'first\n' >&2
+IFS= read -r go <&3
+(
+    exec >/dev/null
+    IFS= read -r release <&3
+    trap '' PIPE
+    if printf late >&2 2>/dev/null; then printf W >&3; else printf H >&3; fi
+) &
+printf 'suffix\n' >&2
+printf S >&3
+printf cut
+wait
+";
+
+#[cfg(unix)]
+fn settle_managed_writer(
+    shell: &Shell,
+    stage: &crate::process::ScopeNode,
+    child: crate::test_helper::terminal::Checkpoint,
+    filed: &Sender<()>,
+) -> Settled<()> {
+    use crate::process::{Launch, Placement, StdioSpec};
+    use std::os::fd::OwnedFd;
+
+    let mut launch = Launch::new("/bin/sh");
+    launch.args(["-c", CUT_FIXTURE]);
+    let drains = Connection::new(&Source::Empty, &shell.io.stdout, &shell.io.stderr)
+        .expect("audited stdout and stderr")
+        .install(&mut launch)
+        .start(stage)
+        .expect("start drains");
+    launch.stdin(StdioSpec::from_owned(OwnedFd::from(child)));
+    let spawned = launch
+        .spawn(Placement::Inherit, stage)
+        .expect("spawn producer");
+
+    let mut collect = CollectState::lone(unconfined(spawned, "sh", drains), shell);
+    collect.scope = Scope::clone(stage);
+    collect.drive();
+    assert!(matches!(
+        collect.observed.as_slice(),
+        [Some(StageEnd::External {
+            outcome: WaitOutcome::Signaled(signal),
+            sent: Some(CancelCause::ReaderGone),
+            ..
+        })] if *signal == crate::process::Signal::new(libc::SIGKILL)
+    ));
+    filed
+        .send(())
+        .expect("report the filed cut before settlement");
+    collect.settle_lone()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cut_settles_audit_and_worker_output_before_await_can_publish() {
+    use crate::shell::concurrency::{Birth, await_handle, spawn_child};
+    use crate::shell::exec::capture::with_audit_capture;
+    use crate::shell::runtime::CapturePolicy;
+    use crate::sync::LockExt as _;
+    use crate::test_helper::terminal::{WAIT, checkpoints};
+    use std::sync::{Mutex, mpsc};
+
+    crate::isolated!(
+        a_cut_settles_audit_and_worker_output_before_await_can_publish,
+        || {
+            const PREFIX: &[u8] = b"first\nsuffix\n";
+            let (mut producer, child) = checkpoints().expect("producer checkpoints");
+            let (mut sink, blocker) = checkpoints().expect("sink checkpoints");
+            let blocker = Mutex::new(blocker);
+            let (filed, cut) = mpsc::channel();
+            let (published, audit) = mpsc::channel();
+            let mut shell = crate::test_helper::core_shell();
+            let mooring = Mooring::adrift();
+            let (output, transcript) = crate::io::new_buffer();
+            shell.io.stdout = output.clone();
+            shell.io.stderr = output;
+
+            let work = move |mooring: &Mooring, shell: &mut Shell| {
+                let Sink::Buffer(worker_bytes) = shell.io.stderr.clone() else {
+                    panic!("spawn must capture worker stderr");
+                };
+                let watch = Sink::Watch {
+                    line: Arc::new(move |line| {
+                        if line == b"first" {
+                            let mut blocker = blocker.lock_ignore_poison();
+                            blocker
+                                .send(b'B')
+                                .expect("first delivery after audit append");
+                            blocker.expect(b'G').expect("release the first delivery");
+                        } else {
+                            assert_eq!(line, b"suffix");
+                        }
+                    }),
+                    pending: Vec::new(),
+                };
+                shell.io.stderr = Sink::Tee(Box::new(shell.io.stderr.clone()), Box::new(watch));
+                let stage = shell.scope.child();
+                let (_reader, writer) = crate::process::cloexec_pipe().expect("stage edge");
+                let edge = crate::io::Edge::new();
+                edge.mark_dead();
+                shell.io.stdout = Sink::Pipe {
+                    writer: Arc::new(writer),
+                    edge,
+                    stage: stage.clone(),
+                };
+
+                let trail = shell.local.audit.open(CapturePolicy::Bytes);
+                let record = CommandRecord::begun_at(0, "sh", &[], shell);
+                let (result, io) = with_audit_capture(shell, |shell| {
+                    settle_managed_writer(shell, &stage, child, &filed)
+                });
+                let Err(Break::Escape(Escape::Stopped(stop))) = &result else {
+                    panic!("expected the stage-owned stop, got {result:?}");
+                };
+                assert_eq!(stop.cause, CancelCause::ReaderGone);
+                assert_eq!(stop.owner.as_ref(), Some(&stage.id()));
+                record.close(result.as_ref().err(), io, mooring, shell);
+                let trail = shell.local.audit.close(trail);
+                published
+                    .send((trail, worker_bytes))
+                    .expect("settled output");
+                Ok(Value::UNIT)
+            };
+            let worker = spawn_child(
+                &mooring,
+                &mut shell,
+                Birth::Spawn { title: Some("cut") },
+                work,
+            )
+            .expect("spawn capture worker");
+
+            sink.expect(b'B')
+                .expect("first stderr delivery is blocked after capture");
+            producer
+                .release_line()
+                .expect("queue suffix, then write to the dead edge");
+            producer
+                .expect(b'S')
+                .expect("suffix was queued before the dead stdout write");
+            cut.recv_timeout(WAIT)
+                .expect("the producer was cut and filed");
+            let premature = audit.recv_timeout(Duration::from_millis(200));
+            let still_running = worker.sample().is_live();
+            sink.send(b'G').expect("release stderr");
+            assert!(
+                matches!(premature, Err(mpsc::RecvTimeoutError::Timeout)),
+                "audit settled before stderr delivery: {premature:?}"
+            );
+            assert!(still_running, "worker ended before stderr delivery");
+
+            let (trail, worker_bytes) = audit
+                .recv_timeout(WAIT)
+                .expect("audit must settle with the duplicate still open");
+            let [
+                Observation {
+                    what: Observed::Command(recorded),
+                    ..
+                },
+            ] = trail.as_slice()
+            else {
+                panic!("expected exactly one command observation: {trail:?}");
+            };
+            assert_eq!(recorded.stdout.as_slice(), b"cut");
+            assert_eq!(recorded.stderr.as_slice(), PREFIX);
+            assert_eq!(recorded.stderr_total, PREFIX.len() as u64);
+            await_handle(&worker, "await", &mut shell).expect("await the cut pipeline");
+            shell.write_stdout(b"DONE\n").expect("report completion");
+            assert_eq!(transcript.take().bytes, b"first\nsuffix\nDONE\n");
+
+            producer
+                .release_line()
+                .expect("ask the still-live holder to write again");
+            producer
+                .expect(b'H')
+                .expect("the duplicate writer must find its reader closed");
+            assert!(
+                worker_bytes.peek().is_empty(),
+                "worker buffer mutated after await"
+            );
+            assert_eq!(worker_bytes.take().total, PREFIX.len() as u64);
+            assert!(transcript.peek().is_empty(), "output arrived after DONE");
+        }
+    );
+}
+
 // ── Standalone external commands ───────────────────────────────────────
 
 #[cfg(unix)]
@@ -1767,7 +1961,7 @@ fn an_external_is_hinted_only_with_its_confinement_evidence() {
     let start = |confined: bool| {
         let mut cmd = crate::process::Launch::new("/bin/sh");
         cmd.args(["-c", "exit 128"]);
-        let begun = Denials::begin();
+        let begun = crate::authority::sandbox::Denials::begin();
         let spawned = spawned(cmd);
         let denials = confined.then(|| begun(&spawned));
         (spawned, denials)

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
+generated_at_commit: c6a023bd9
 generated_at_date: 2026-12-20
 covers_paths: [core/src/io/, core/src/io.rs]
 ---
@@ -12,10 +12,10 @@ covers_paths: [core/src/io/, core/src/io.rs]
 
 - `state.rs` — `Io`, a shell's three streams, and `IoPatch`, the swap a redirect or capture applies ([[map/core/shell-state|shell-state]]). `streams.rs` — `Streams<T>`, one `T` per output stream.
 - `source.rs` — `Source`, a stage's byte input: `Terminal` (the inherited fd 0), `Empty` (immediate EOF, no fall-through to fd 0) and `Reader` (a pipe or file, polled under a scope). `Source::reader` hands out a duplicate and never takes the source; `Source::offered` replaces a withheld `Terminal` with `Empty`.
-- `sink.rs` — `Sink`, byte output and destination identity (stdout, stderr, file, `ByteBuffer`, tee, watch line surface, a stage's pipe edge); `ByteBuffer` keeps a capped prefix plus the total, and `Retained` is whole iff they agree ([[design/capture|capture]]); on the wire it is that prefix in base64 and the total ([[map/core/transport|transport]]).
+- `sink.rs` — `Sink`, byte output and destination identity; `Sink::Pipe` carries the writing stage's `ScopeNode` for `write_sliced`. `ByteBuffer` keeps a capped prefix plus the total, and `Retained` is whole iff they agree ([[design/capture|capture]]); on the wire it is that prefix in base64 and the total ([[map/core/transport|transport]]).
 - `edge.rs` — `Edge`, which marks an interior pipe's reader as finished, shared by its writer and the collector ([[decisions/260905_the-cut-is-at-the-write|the-cut-is-at-the-write]]).
-- `child.rs` — `Connection` binds shell streams to a child's descriptors. `PendingDrains` owns readers before threads start; `Drains` joins threads or cuts delivery when the session adopts a cgroup ([[internals/pipeline-execution|pipeline-execution]]).
-- `poll.rs` — `poll_slice`, which bounds the wait between cancellation polls ([[internals/cancellation|cancellation]]); on Windows `interrupt` and `aborted` stand in for fd polling.
+- `child.rs` — `Connection` binds child descriptors; `PendingDrains` owns readers before threads start. `Drains` exposes `join_under`, `finish_cut` and Linux `hand_off` ([[internals/output-capture-and-detachment|output capture and detachment]]).
+- `poll.rs` — `pending_bytes`, the shared unread-pipe probe; Unix `poll_slice` and Windows `interrupt` and `aborted` support scoped waits ([[internals/cancellation|cancellation]]).
 - `regime.rs` — `RunIo` and `RunStdin`, what a run asks of its streams.
 - `bounded.rs` — `read_bounded`, a read that refuses a stream over a limit.
 - `terminal.rs`, `terminal/stderr.rs` — `TerminalState`, capabilities probed at start (isatty, colour, hyperlinks, mode) and installed by the frontend, plus `TerminalState::record` and `TerminalState::scheme` (`TERMINAL_FIELDS`) owning the 18-field `TERMINAL` host record; `stdin_is_terminal`, the one stdin probe; `cmd_error` and `shell_warning`, stderr lines below the renderer ([[map/core/diagnostics|diagnostics]]).
