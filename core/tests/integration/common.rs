@@ -51,7 +51,7 @@ pub fn no_modules(
     _: Option<&std::path::Path>,
 ) -> Result<Arc<ral_core::ir::Module>, ral_core::compile::UseRefusal> {
     Err(ral_core::compile::UseRefusal::Unavailable {
-        reason: "compile-only fixture has no shell".into(),
+        reason: "compile-only fixture has no shell",
     })
 }
 
@@ -169,8 +169,8 @@ fn walk_val(val: &ral_core::ir::Val, visit: &mut impl FnMut(&Comp)) {
 pub struct Recorder(pub Arc<Mutex<Vec<Value>>>);
 
 impl EventSink for Recorder {
-    fn emit(&self, ev: &ral_core::data::FOValue) {
-        if let Some(obs) = Observation::from_surface(ev) {
+    fn emit(&self, ev: ral_core::data::FOValue) {
+        if let Some(obs) = Observation::from_surface(&ev) {
             self.0.lock().unwrap().push(Value::from_datum(obs));
         }
     }

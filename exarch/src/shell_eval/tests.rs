@@ -657,7 +657,7 @@ fn worker_delivery_groups_visible_records_without_syncing() {
     let old = deferred_sink(&address, 0);
     old.deliver(vec![
         card(b"before"),
-        read.to_surface(),
+        read.clone().to_surface(),
         done.to_surface(),
         card(b"after"),
     ]);

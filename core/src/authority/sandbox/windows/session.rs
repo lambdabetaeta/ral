@@ -17,9 +17,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::authority::policy::FsAllow;
-use crate::authority::sandbox::SandboxProjection;
 use crate::authority::sandbox::carve;
 use crate::authority::sandbox::launch::refused;
+use crate::authority::sandbox::{FsLists, SandboxProjection};
 use crate::error::Error;
 use crate::fact::{
     LaunchFailure, PrepareFailure, PrepareStep, PrepareSubject, UnavailableFailure,
@@ -160,7 +160,8 @@ pub(crate) fn confine(
     // Empty when fs is `Unrestricted`: an AppContainer is deny-by-default, so
     // an unattenuated projection grants nothing but the image and rests on the
     // ambient ALL APPLICATION PACKAGES grants.
-    let lists = projection.fs.lists().cloned().unwrap_or_default();
+    let empty = FsLists::default();
+    let lists = projection.fs.lists().unwrap_or(&empty);
     let excluding = !lists.deny.is_empty();
     let (read, write) = (
         positions(&lists.read, excluding)?,

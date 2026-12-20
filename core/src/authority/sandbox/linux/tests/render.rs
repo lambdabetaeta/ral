@@ -76,10 +76,9 @@ fn render(
     ownership: Ownership,
     host: &SandboxFeatures,
 ) -> Vec<String> {
-    let rendered = policy.rendered().expect("ASCII paths render");
     let chdir = chdir.map(|dir| CwdPath::new(dir.into()).expect("absolute cwd"));
     bwrap_argv(
-        &rendered,
+        policy,
         chdir.as_ref(),
         ownership,
         host,
@@ -208,10 +207,9 @@ fn a_cwd_within_a_deny_is_refused_naming_both() {
     std::os::unix::fs::symlink(&denied, &link).unwrap();
     let argv = |deny: &std::path::Path, cwd: &std::path::Path| {
         let policy = deny_within(&dir, &[deny]);
-        let rendered = policy.rendered().expect("ASCII paths render");
         let binds = binds(&policy, WHOLE);
         bwrap_argv(
-            &rendered,
+            &policy,
             Some(&CwdPath::new(cwd.to_path_buf()).expect("absolute cwd")),
             Ownership::Kept,
             &WHOLE,
@@ -529,10 +527,9 @@ fn a_deny_that_hides_proc_is_refused() {
             }),
             ..unrestricted()
         };
-        let rendered = policy.rendered().expect("renders");
         let binds = binds(&policy, WHOLE);
         let argv = bwrap_argv(
-            &rendered,
+            &policy,
             None,
             Ownership::Kept,
             &WHOLE,
@@ -575,6 +572,7 @@ fn a_prefix_whose_component_became_a_symlink_since_render_is_refused() {
     std::fs::create_dir_all(parent.join("data")).unwrap();
     std::fs::create_dir_all(elsewhere.join("data")).unwrap();
     let rendered = restricted(&[&parent.join("data")], &[], &[])
+        .fs
         .rendered()
         .expect("ASCII paths render");
     std::fs::rename(&parent, dir.join("moved")).unwrap();
@@ -601,7 +599,7 @@ fn a_directory_recreated_after_the_render_is_what_the_bind_holds() {
     let data = dir.join("data");
     std::fs::create_dir(&data).unwrap();
     let policy = restricted(&[&data], &[], &[]);
-    let rendered = policy.rendered().expect("ASCII paths render");
+    let rendered = policy.fs.rendered().expect("ASCII paths render");
     let before = std::fs::metadata(&data).unwrap().ino();
     std::fs::rename(&data, dir.join("old")).unwrap();
     std::fs::create_dir(&data).unwrap();
@@ -625,7 +623,7 @@ fn a_position_turned_link_refuses_the_launch_as_a_redirected_allowance() {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&elsewhere).unwrap();
     let policy = restricted(&[&data], &[], &[]);
-    let rendered = policy.rendered().expect("ASCII paths render");
+    let rendered = policy.fs.rendered().expect("ASCII paths render");
     std::fs::rename(&data, dir.join("old")).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &data).unwrap();
     let shown = Shown::of(&rendered).expect("the plan builds");
@@ -783,6 +781,7 @@ fn a_pinned_directory_turned_link_refuses_the_launch() {
     std::fs::create_dir_all(p.join("secret")).unwrap();
     std::fs::create_dir(&elsewhere).unwrap();
     let rendered = deny_within(&dir, &[&p.join("secret")])
+        .fs
         .rendered()
         .expect("ASCII paths render");
     std::fs::rename(&p, dir.join("moved")).unwrap();
@@ -805,7 +804,7 @@ fn a_pinned_directory_turned_link_refuses_the_launch() {
 /// own words, never blamed on its version.
 #[test]
 fn a_bwrap_that_cannot_mount_by_descriptor_launches_nothing() {
-    let rendered = unrestricted().rendered().expect("renders");
+    let policy = unrestricted();
     let pin = stand_in();
     let path = crate::path::shown(pin.arg0());
     let refusal = |builds| {
@@ -813,10 +812,10 @@ fn a_bwrap_that_cannot_mount_by_descriptor_launches_nothing() {
         let host = SandboxFeatures { builds, ..WHOLE };
         let launch = bwrap_command(
             &on(&pin, host),
-            plan(&unrestricted()),
+            plan(&policy),
             fds,
             slots,
-            &rendered,
+            &policy,
             None,
             Ownership::Kept,
         );
@@ -975,9 +974,8 @@ fn gpu() -> GpuNodes {
 }
 
 fn render_gpu(policy: &SandboxProjection) -> Vec<String> {
-    let rendered = policy.rendered().expect("ASCII paths render");
     bwrap_argv(
-        &rendered,
+        policy,
         None,
         Ownership::Kept,
         &WHOLE,
@@ -1211,13 +1209,14 @@ fn the_fresh_proc_and_dev_go_over_every_projection_bind() {
 #[test]
 fn the_launcher_is_the_pinned_bwrap() {
     let pin = stand_in();
+    let policy = unrestricted();
     let (fds, slots) = null_warrant();
     let (cmd, _streams, _diagnostics, _evidence) = bwrap_command(
         &on(&pin, WHOLE),
-        plan(&unrestricted()),
+        plan(&policy),
         fds,
         slots,
-        &unrestricted().rendered().expect("renders"),
+        &policy,
         None,
         Ownership::Kept,
     )

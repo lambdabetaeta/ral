@@ -460,7 +460,7 @@ mod probe_tests {
     fn at(dir: &std::path::Path) -> IdentityTransport {
         boot_at(
             &BARE,
-            &Attach::fresh(
+            Attach::fresh(
                 attach(&BARE).engine,
                 FreshSession::new(EnginePath::Host(dir.to_path_buf())),
             ),
@@ -523,7 +523,7 @@ mod probe_tests {
                 ..FreshSession::new(EnginePath::Host(std::env::temp_dir()))
             },
         );
-        let transport = boot_at(&BARE, &attach);
+        let transport = boot_at(&BARE, attach);
         assert_eq!(transport.env_var("PROBE_TEST_VAR_ABSENT"), Ok(None));
         assert_eq!(
             transport.env_var("PROBE_TEST_VAR"),
@@ -592,12 +592,14 @@ mod probe_tests {
     #[test]
     fn an_identity_disconnect_keeps_the_first_cause() {
         let transport = fresh();
-        let first = Disconnect::Faulted(crate::fact::ConnectionFault::ReadingForDispatch);
+        let first = Disconnect::Lost(crate::fact::ConnectionFailure::Faulted(
+            crate::fact::ConnectionFault::ReadingForDispatch,
+        ));
         assert_eq!(transport.disconnect(first.clone()), first);
         assert_eq!(
-            transport.disconnect(Disconnect::Closed(
-                crate::fact::ConnectionClosed::TransportDropped
-            )),
+            transport.disconnect(Disconnect::Lost(crate::fact::ConnectionFailure::Closed(
+                crate::fact::ConnectionClosed::TransportDropped,
+            ))),
             first
         );
         assert_eq!(
@@ -616,9 +618,10 @@ mod probe_tests {
     #[test]
     fn a_disconnected_identity_refuses_a_scoped_dispatch_outright() {
         let transport = fresh();
-        let cause = transport.disconnect(Disconnect::Faulted(
-            crate::fact::ConnectionFault::ReadingForDispatch,
-        ));
+        let cause =
+            transport.disconnect(Disconnect::Lost(crate::fact::ConnectionFailure::Faulted(
+                crate::fact::ConnectionFault::ReadingForDispatch,
+            )));
         let within = crate::process::SessionScope::default().child();
         assert_eq!(
             transport.dispatch(
@@ -637,12 +640,12 @@ mod probe_tests {
         let runtime = bare_runtime();
         let shell = crate::test_helper::core_shell();
         let parent = shell.marshal(&SpawnGrant::Inherit);
-        IdentityTransport::make(Arc::clone(&runtime), &BARE[0], &Origin::Child(parent))
+        IdentityTransport::make(Arc::clone(&runtime), &BARE[0], Origin::Child(parent))
             .expect("an inheriting child");
         let refusal = IdentityTransport::make(
             runtime,
             &BARE[0],
-            &Origin::Child(shell.marshal(&SpawnGrant::Profile("confined".into()))),
+            Origin::Child(shell.marshal(&SpawnGrant::Profile("confined".into()))),
         )
         .err()
         .expect("the bare definition refuses profiles");
@@ -682,11 +685,11 @@ mod probe_tests {
         shell.seed_cwd(crate::path::CwdPath::new(std::env::temp_dir()).unwrap());
         let parent = shell.marshal(&SpawnGrant::Inherit);
         let child =
-            IdentityTransport::make(bare_runtime(), &BARE[0], &Origin::Child(parent.clone()))
+            IdentityTransport::make(bare_runtime(), &BARE[0], Origin::Child(parent.clone()))
                 .unwrap();
         let booted = Engine::boot(
             &BARE,
-            &Attach {
+            Attach {
                 engine: attach(&BARE).engine,
                 origin: Origin::Child(parent),
             },
@@ -785,10 +788,10 @@ mod typed_refusal_reports {
                 unreachable!()
             };
             session.host_config = reason.clone().encode();
-            let Err(Disconnect::Refused(wire)) = IdentityTransport::boot(&REFUSE, &request) else {
+            let Err(Disconnect::Refused(wire)) = IdentityTransport::boot(&REFUSE, request) else {
                 panic!("host boot refuses before evaluation");
             };
-            crate::carrier::testkit::assert_normalized(&host_error(reason), &wire.to_error());
+            crate::carrier::testkit::assert_normalized(&host_error(reason), &wire.into_error());
         }
     }
 

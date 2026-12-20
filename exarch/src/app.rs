@@ -640,7 +640,7 @@ mod tests {
             env.iter().count(),
             1 + TOOL_HOMES.len() + CONFINED_TOOL_SETTINGS.len()
         );
-        let get = |name: &str| env.get(name).map(String::as_str);
+        let get = |name: &str| env.get(name);
         assert_eq!(get(SCRATCH_VAR), Some("/tmp"));
         assert_eq!(get("TMPDIR"), Some("/tmp/tmp"));
         assert_eq!(get("XDG_CACHE_HOME"), Some("/tmp/xdg-cache"));

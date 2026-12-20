@@ -14,7 +14,7 @@ fn check_with_stored(names: &[&str], src: &str) -> Vec<super::TypeError> {
     let schemes = SessionSchemes {
         bindings: names
             .iter()
-            .map(|name| ((*name).to_string(), stored.clone()))
+            .map(|name| ((*name).into(), stored.clone()))
             .collect(),
         ..crate::test_helper::core_schemes()
     };

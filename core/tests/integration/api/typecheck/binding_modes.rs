@@ -76,7 +76,7 @@ fn defined_scheme<'a>(tree: &'a Toplevel, name: &str) -> &'a Arc<Scheme> {
         .find_map(|phrase| match &phrase.item {
             Phrase::Define { schemes, .. } => schemes
                 .iter()
-                .find(|(n, _)| n == name)
+                .find(|(n, _)| n.as_ref() == name)
                 .map(|(_, scheme)| scheme),
             Phrase::Run(_) => None,
         })

@@ -7,6 +7,7 @@
 use super::scheme::Scheme;
 use super::site::{CompIx, CompShape, Fields, GradeShape, Ix, Nodes, Tail, ValIx, ValShape};
 use super::{CompTyVar, GradeVar, Kind, RowVar, TAG_PREFIX, TyVar, Var, on_graph_stack};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -32,10 +33,10 @@ const fn alphabet(var: Var) -> usize {
 }
 
 /// An alphabet's letters, then the same again with a round number.
-fn letters(alphabet: &'static [&'static str]) -> impl Iterator<Item = String> {
+fn letters(alphabet: &'static [&'static str]) -> impl Iterator<Item = Cow<'static, str>> {
     (0..).map(move |i: usize| match i / alphabet.len() {
-        0 => alphabet[i].to_owned(),
-        round => format!("{}{round}", alphabet[i % alphabet.len()]),
+        0 => Cow::Borrowed(alphabet[i]),
+        round => Cow::Owned(format!("{}{round}", alphabet[i % alphabet.len()])),
     })
 }
 
@@ -212,8 +213,8 @@ enum Mode {
 
 struct Renderer<'a> {
     nodes: &'a Nodes,
-    names: HashMap<Var, String>,
-    mus: Vec<(Ix, String)>,
+    names: HashMap<Var, Cow<'static, str>>,
+    mus: Vec<(Ix, Cow<'static, str>)>,
     /// Each node's cycle in `mus`, by its dense index, found once.
     unrolls: Vec<Option<usize>>,
 }
@@ -227,7 +228,9 @@ impl<'a> Renderer<'a> {
                 .expect("an alphabet never runs out")
         };
         let marked = |met: &Met| mode == Mode::Scheme && met.weak;
-        let mut names: HashMap<Var, String> = (scan.met.iter())
+        let mut names: HashMap<_, _> = scan
+            .met
+            .iter()
             .filter(|met| !marked(met))
             .map(|met| (met.var, mint(alphabet(met.var))))
             .collect();
@@ -241,7 +244,7 @@ impl<'a> Renderer<'a> {
             })
             .collect();
         for met in scan.met.iter().filter(|met| marked(met)) {
-            names.insert(met.var, format!("_{}", mint(alphabet(met.var))));
+            names.insert(met.var, Cow::Owned(format!("_{}", mint(alphabet(met.var)))));
         }
         let nodes = scan.nodes;
         let unrolls = (nodes.nodes())
@@ -256,7 +259,7 @@ impl<'a> Renderer<'a> {
     }
 
     /// The cycle `ix` unrolls, so an unrolled node prints as its binder.
-    fn binder(&self, ix: Ix) -> Option<&(Ix, String)> {
+    fn binder(&self, ix: Ix) -> Option<&(Ix, Cow<'static, str>)> {
         self.unrolls[self.nodes.dense(ix)].map(|m| &self.mus[m])
     }
 
@@ -266,7 +269,7 @@ impl<'a> Renderer<'a> {
                 return self.shape(ix, open);
             };
             if open.contains(binder) {
-                return name.clone();
+                return name.to_string();
             }
             open.push(*binder);
             let body = self.shape(*binder, open);
@@ -301,12 +304,12 @@ impl<'a> Renderer<'a> {
                 ValShape::Record(fields) => format!("[{}]", self.fields(fields, false, open)),
                 ValShape::Variant(fields) => format!("[{}]", self.fields(fields, true, open)),
                 ValShape::Thunk(c) => format!("{{{}}}", self.node(Ix::Comp(*c), open)),
-                ValShape::Free { var, .. } => self.names[&Var::Ty(TyVar(*var))].clone(),
+                ValShape::Free { var, .. } => self.names[&Var::Ty(TyVar(*var))].to_string(),
             },
             Ix::Comp(c) => match self.nodes[c].shape {
                 CompShape::Return(g, a) => self.producer(g, a, open),
                 CompShape::Fun(..) => self.arrows(c, open),
-                CompShape::Free { var, .. } => self.names[&Var::Comp(CompTyVar(var))].clone(),
+                CompShape::Free { var, .. } => self.names[&Var::Comp(CompTyVar(var))].to_string(),
             },
         }
     }

@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn the_surface_form_is_the_record_under_its_tag() {
         let obs = Observation::instant(site(), None, Observed::Read(Read { path: "a".into() }));
-        let surfaced = obs.to_surface();
+        let surfaced = obs.clone().to_surface();
         assert_eq!(
             untag(&surfaced),
             Some((Observation::SURFACE_TAG, Some(&obs.clone().encode())))

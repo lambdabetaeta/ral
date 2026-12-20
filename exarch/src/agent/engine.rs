@@ -6,7 +6,7 @@ use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, Loca
 use crate::shell_eval::deferred_sink;
 use ral_core::carrier::{Disconnect, IdentityTransport, ProbeError, Transport, WireTransport};
 use ral_core::error::Error;
-use ral_core::fact::{ConnectionFault, Reason};
+use ral_core::fact::{ConnectionFailure, ConnectionFault, Reason};
 use std::sync::Arc;
 
 pub(crate) enum Engine {
@@ -49,12 +49,9 @@ impl Engine {
         let transport = self.transport();
         probe(transport).map_err(|e| match e {
             ProbeError::Disconnected(cause) => cause,
-            ProbeError::Rejected { probe, cause } => {
-                transport.disconnect(Disconnect::Faulted(ConnectionFault::ProbeRejected {
-                    probe,
-                    cause,
-                }))
-            }
+            ProbeError::Rejected { probe, cause } => transport.disconnect(Disconnect::Lost(
+                ConnectionFailure::Faulted(ConnectionFault::ProbeRejected { probe, cause }),
+            )),
         })
     }
 
@@ -76,10 +73,10 @@ pub(crate) fn failure(step: EngineStep, lost: &Disconnect) -> Error {
         Ok(cause) => Error::new(Reason::host(&ExarchFailure::Engine(
             EngineFailure::Helper {
                 step,
-                cause: EngineCause::Connection(cause),
+                cause: EngineCause::Connection(cause.clone()),
             },
         ))),
-        Err(refused) => refused.to_error(),
+        Err(refused) => refused.clone().into_error(),
     }
 }
 

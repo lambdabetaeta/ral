@@ -140,7 +140,10 @@ fn startup_preserves_disconnect_cause() {
         Err(unmade) => panic!("not a disconnect cause: {unmade:?}"),
         Ok(_) => panic!("an engine that never attached"),
     };
-    assert!(matches!(lost(spec, Guest::Closes), Disconnect::Closed(_)));
+    assert!(matches!(
+        lost(spec, Guest::Closes),
+        Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(_)),
+    ));
     let unknown = EngineSpec::new("unknown-definition", session.cwd.clone());
     assert!(matches!(
         lost(unknown, Guest::Spawns),

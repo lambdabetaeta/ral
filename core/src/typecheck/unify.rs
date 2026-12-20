@@ -423,7 +423,7 @@ impl Unifier {
         found: TyId,
         tag: &str,
     ) -> Option<(TyId, TyId)> {
-        self.payload_at(declared, found, &Label::Case(tag.into()))
+        self.payload_at(declared, found, true, tag)
     }
 
     /// The field `label` of two record types, beneath equal list depths.
@@ -433,25 +433,29 @@ impl Unifier {
         found: TyId,
         label: &str,
     ) -> Option<(TyId, TyId)> {
-        self.payload_at(declared, found, &Label::Field(label.into()))
+        self.payload_at(declared, found, false, label)
     }
 
     fn payload_at(
         &self,
         mut declared: TyId,
         mut found: TyId,
-        label: &Label,
+        is_variant: bool,
+        name: &str,
     ) -> Option<(TyId, TyId)> {
         // Bounded: a list type may be cyclic.
         for _ in 0..self.tys.len() {
-            match (self.desc(declared), self.desc(found), label) {
+            match (self.desc(declared), self.desc(found), is_variant) {
                 (ValDesc::List(d), ValDesc::List(f), _) => {
                     declared = *d;
                     found = *f;
                 }
-                (ValDesc::Variant(d), ValDesc::Variant(f), Label::Case(_))
-                | (ValDesc::Record(d), ValDesc::Record(f), Label::Field(_)) => {
-                    return Some((self.row_payload(*d, label)?, self.row_payload(*f, label)?));
+                (ValDesc::Variant(d), ValDesc::Variant(f), true)
+                | (ValDesc::Record(d), ValDesc::Record(f), false) => {
+                    return Some((
+                        self.row_payload(*d, is_variant, name)?,
+                        self.row_payload(*f, is_variant, name)?,
+                    ));
                 }
                 _ => return None,
             }
@@ -459,9 +463,9 @@ impl Unifier {
         None
     }
 
-    fn row_payload(&self, mut row: RowId, label: &Label) -> Option<TyId> {
-        while let RowDesc::Extend(at, payload, rest) = self.desc(row) {
-            if at == label {
+    fn row_payload(&self, mut row: RowId, is_variant: bool, name: &str) -> Option<TyId> {
+        while let RowDesc::Extend(label, payload, rest) = self.desc(row) {
+            if matches!(label, Label::Case(_)) == is_variant && label.name() == name {
                 return Some(*payload);
             }
             row = *rest;

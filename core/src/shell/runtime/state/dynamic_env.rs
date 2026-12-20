@@ -5,7 +5,6 @@ use crate::environ::{EnvVars, Reserved};
 use crate::fact::{AmbientSetting, Reason, StateFailure};
 use crate::path::{CwdPath, Resolver};
 use crate::record;
-use std::path::PathBuf;
 
 impl DynamicEnv {
     pub fn env_overrides(&self) -> &EnvVars {
@@ -52,12 +51,7 @@ impl DynamicEnv {
         self.env_overrides
             .get("USER")
             .filter(|u| !u.is_empty())
-            .cloned()
-    }
-
-    /// Working directory inherited by a child process.
-    pub(crate) fn launch_cwd(&self) -> PathBuf {
-        self.cwd().as_path().to_path_buf()
+            .map(str::to_owned)
     }
 
     /// A [`Resolver`] bound to this layer's environment and cwd: what anchors

@@ -129,7 +129,7 @@ fn validate_prelude_shape(top: &Toplevel) {
             );
         };
         if !matches!(comp.item, CompKind::Return(_)) {
-            let names: Vec<&str> = schemes.iter().map(|(n, _)| n.as_str()).collect();
+            let names: Vec<&str> = schemes.iter().map(|(name, _)| name.as_ref()).collect();
             panic!(
                 "prelude binding `{}` is computed at boot ({}), so it could differ between \
                  processes; bind a value or a thunk",

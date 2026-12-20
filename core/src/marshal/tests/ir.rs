@@ -47,7 +47,7 @@ fn ret(value: Val) -> Arc<Comp> {
 fn exec(redirects: Redirects<Val>) -> Exec {
     Exec {
         head: CommandWord::External(CommandName::Path("/bin/echo".into())),
-        argv: Vec::new().into(),
+        argv: Box::default(),
         redirects,
         site: None,
     }
@@ -622,7 +622,7 @@ fn primitives_keep_enum_payloads_and_real_operand_indices_in_refusal_paths() {
         (ValListElem::Spread(p()), "Spread"),
     ] {
         let mut call = exec(Redirects::default());
-        call.argv = vec![slot].into();
+        call.argv = Box::new([slot]);
         refuses_comp_probe(
             CompKind::Exec(call),
             vec![
@@ -880,7 +880,7 @@ fn closed_schemes_spans_sites_units_origins_and_module_admits_survive() {
         stdout: Some((WriteMode::Stream, probe())),
         stderr: Some(StderrTarget::Stdout),
     });
-    call.argv = vec![ValListElem::Single(Spanned::new(span, probe()))].into();
+    call.argv = Box::new([ValListElem::Single(Spanned::new(span, probe()))]);
     call.site = Some(site.clone());
     let linked = Arc::new(Module {
         top: Toplevel {

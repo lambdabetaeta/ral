@@ -845,7 +845,7 @@ impl GrantFailure {
             } => {
                 let base_tag = code(&format!("`{}", base.tag()));
                 let var = match base {
-                    PathBase::Xdg(kind) => kind.env_var().into(),
+                    PathBase::Xdg(kind) => kind.env_var(),
                     _ => base.tag(),
                 };
                 let clause = match xdg {

@@ -148,7 +148,7 @@ impl EnquiryHandler for WireEnquiries {
         const ORPHANED: &str = "an enquiry lost its sender before receiving an answer";
 
         // A ready answer takes precedence over cancellation; check both before waiting.
-        let raised = |e: WireError| Break::from(e.to_error());
+        let raised = |e: WireError| Break::from(e.into_error());
         loop {
             match rx.try_recv() {
                 Ok(answer) => return answer.map_err(raised),
@@ -296,14 +296,14 @@ fn engine_session(
             restore_process_dirs(&attach);
             // Colour follows the front end's terminal settings.
             attach.engine.terminal.seat();
-            match Engine::boot(definitions, &attach) {
+            match Engine::boot(definitions, attach) {
                 Ok(engine) => engine,
                 Err(refused) => {
                     crate::errln!("engine: {}", refused.plain());
                     engine_send(
                         &writer,
                         &wire_fault,
-                        Frame::Session(SessionEvent::Refused(WireError::of(&refused))),
+                        Frame::Session(SessionEvent::Refused(refused.into())),
                     );
                     return 1;
                 }
@@ -1100,7 +1100,7 @@ mod typed_fault_tests {
         use crate::test_helper::reason_families;
         for reason in reason_families() {
             let original = host_error(reason);
-            let wire = WireError::of(&original);
+            let wire = WireError::from(original.clone());
             let pending = Arc::new(PendingEnquiries::default());
             let enquiries = WireEnquiries {
                 id: DispatchId(1),

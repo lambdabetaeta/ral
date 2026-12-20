@@ -331,7 +331,7 @@ fn agent_failure(cause: AgentFailure) -> Error {
 
 fn reply_failure(name: &str, failure: ChildFailure) -> Error {
     let cause = match failure {
-        ChildFailure::Refused(wire) => return wire.to_error(),
+        ChildFailure::Refused(wire) => return wire.into_error(),
         ChildFailure::Cause(cause) => cause,
         ChildFailure::Panicked(_) => HelperFailure::Panicked,
     };

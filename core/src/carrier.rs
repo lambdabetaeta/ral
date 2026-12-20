@@ -49,19 +49,13 @@ pub enum Disconnect {
     /// The engine's `Attach` refusal, such as a version mismatch, unknown
     /// definition, or unreadable parent.
     Refused(WireError),
-    /// The stream closed or a frame failed to cross.
-    Closed(ConnectionClosed),
-    /// The liveness deadline expired without an incoming frame.
-    Silent(Duration),
-    /// A protocol violation ended the connection.
-    Faulted(ConnectionFault),
+    /// The connection closed, fell silent, or broke the protocol.
+    Lost(ConnectionFailure),
 }
 
 variant!(Disconnect {
     Refused(WireError): "refused",
-    Closed(ConnectionClosed): "closed",
-    Silent(Duration): "silent",
-    Faulted(ConnectionFault): "faulted",
+    Lost(ConnectionFailure): "lost",
 });
 
 impl Disconnect {
@@ -69,12 +63,10 @@ impl Disconnect {
     ///
     /// # Errors
     /// Returns the engine's diagnostic for an attach refusal.
-    pub fn connection_failure(&self) -> Result<ConnectionFailure, &WireError> {
+    pub fn connection_failure(&self) -> Result<&ConnectionFailure, &WireError> {
         match self {
             Self::Refused(why) => Err(why),
-            Self::Closed(cause) => Ok(ConnectionFailure::Closed(cause.clone())),
-            Self::Silent(duration) => Ok(ConnectionFailure::Silent(*duration)),
-            Self::Faulted(cause) => Ok(ConnectionFailure::Faulted(cause.clone())),
+            Self::Lost(cause) => Ok(cause),
         }
     }
 
@@ -83,9 +75,9 @@ impl Disconnect {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Refused(_) => "engine-refused",
-            Self::Closed(_) => "engine-closed",
-            Self::Silent(_) => "engine-silent",
-            Self::Faulted(_) => "engine-faulted",
+            Self::Lost(ConnectionFailure::Closed(_)) => "engine-closed",
+            Self::Lost(ConnectionFailure::Silent(_)) => "engine-silent",
+            Self::Lost(ConnectionFailure::Faulted(_)) => "engine-faulted",
         }
     }
 }
@@ -96,19 +88,19 @@ impl std::fmt::Display for Disconnect {
             Self::Refused(why) => write!(
                 f,
                 "the engine refused to attach: {}",
-                why.to_error().plain()
+                why.clone().into_error().plain()
             ),
-            Self::Closed(cause) => write!(
+            Self::Lost(ConnectionFailure::Closed(cause)) => write!(
                 f,
                 "the connection to the engine closed: {}",
                 cause.describe()
             ),
-            Self::Silent(d) => write!(
+            Self::Lost(ConnectionFailure::Silent(d)) => write!(
                 f,
                 "the engine fell silent for {}s and was declared dead",
                 d.as_secs()
             ),
-            Self::Faulted(cause) => {
+            Self::Lost(ConnectionFailure::Faulted(cause)) => {
                 write!(f, "the engine broke the protocol: {}", cause.describe())
             }
         }
@@ -393,12 +385,12 @@ pub(crate) fn read<T: Datum>(
 ) -> Result<T, ProbeError> {
     let answer = t.probe(probe)?;
     T::decode(&answer).map_err(|cause| {
-        ProbeError::Disconnected(
-            t.disconnect(Disconnect::Faulted(ConnectionFault::ProbeAnswer {
+        ProbeError::Disconnected(t.disconnect(Disconnect::Lost(ConnectionFailure::Faulted(
+            ConnectionFault::ProbeAnswer {
                 probe: probe.clone(),
                 cause,
-            })),
-        )
+            },
+        ))))
     })
 }
 
@@ -505,9 +497,11 @@ pub fn dispatch_to_report(
                 transport.answer(eid, answer);
                 None
             }
-            Ok((_, Event::Reading(_))) => Some(Err(DispatchLoss::InFlight(
-                transport.disconnect(Disconnect::Faulted(ConnectionFault::ReadingForDispatch)),
-            ))),
+            Ok((_, Event::Reading(_))) => Some(Err(DispatchLoss::InFlight(transport.disconnect(
+                Disconnect::Lost(ConnectionFailure::Faulted(
+                    ConnectionFault::ReadingForDispatch,
+                )),
+            )))),
             Ok((_, Event::Report(report))) => Some(Ok(report)),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => Some(Err(DispatchLoss::InFlight(
@@ -547,10 +541,12 @@ impl Line {
     fn write(&self, frame: Frame) -> Result<(), WriteError> {
         write_or_disconnect(&self.channel, frame, |e| {
             self.disconnected
-                .latch(Disconnect::Closed(ConnectionClosed::Io {
-                    operation: ConnectionOperation::Write,
-                    cause: crate::io::failure(e),
-                }));
+                .latch(Disconnect::Lost(ConnectionFailure::Closed(
+                    ConnectionClosed::Io {
+                        operation: ConnectionOperation::Write,
+                        cause: crate::io::failure(e),
+                    },
+                )));
         })
     }
 

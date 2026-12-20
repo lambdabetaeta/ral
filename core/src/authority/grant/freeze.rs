@@ -43,7 +43,6 @@ use crate::path::{
 };
 use crate::site::{Silent, site};
 use crate::text::code;
-use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::str::FromStr;
@@ -87,15 +86,19 @@ impl PathBase {
         .chain(XdgKind::VARIANTS.iter().map(|&k| Self::Xdg(k)))
     }
 
-    pub fn tag(self) -> Cow<'static, str> {
+    pub fn tag(self) -> &'static str {
         match self {
-            Self::Absolute => "absolute".into(),
-            Self::Cwd => "cwd".into(),
-            Self::Home => "home".into(),
-            Self::Tempdir => "tempdir".into(),
-            Self::Scratch => "scratch".into(),
-            Self::Gitdir => "gitdir".into(),
-            Self::Xdg(kind) => format!("xdg-{}", <&str>::from(kind)).into(),
+            Self::Absolute => "absolute",
+            Self::Cwd => "cwd",
+            Self::Home => "home",
+            Self::Tempdir => "tempdir",
+            Self::Scratch => "scratch",
+            Self::Gitdir => "gitdir",
+            Self::Xdg(XdgKind::Config) => "xdg-config",
+            Self::Xdg(XdgKind::Data) => "xdg-data",
+            Self::Xdg(XdgKind::Cache) => "xdg-cache",
+            Self::Xdg(XdgKind::State) => "xdg-state",
+            Self::Xdg(XdgKind::Bin) => "xdg-bin",
         }
     }
 
@@ -113,13 +116,13 @@ impl PathBase {
 
 impl PathBase {
     pub(crate) fn tags() -> Vec<String> {
-        Self::all().map(|a| a.tag().into_owned()).collect()
+        Self::all().map(|a| a.tag().to_owned()).collect()
     }
 }
 
 impl Datum for PathBase {
     fn encode(self) -> FOValue {
-        tag(&self.tag(), None)
+        tag(self.tag(), None)
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
@@ -132,7 +135,7 @@ impl Datum for PathBase {
 
 impl Datum for WrittenPath {
     fn encode(self) -> FOValue {
-        tag(&self.base.tag(), Some(self.payload.encode()))
+        tag(self.base.tag(), Some(self.payload.encode()))
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
@@ -350,8 +353,7 @@ impl GrantResolver {
     /// # Errors
     /// An invalid payload, base, or walk.
     pub(crate) fn walked<W: Polar>(&self, path: &WrittenPath) -> Result<Option<Placed<W>>, Error> {
-        let tag = path.base.tag();
-        let sub = || subpath(&tag, &path.payload);
+        let sub = || subpath(path.base, &path.payload);
         let spelling = match path.base {
             PathBase::Absolute => return Placed::absolute(&path.payload),
             PathBase::Cwd => join_sub(self.cwd.as_path(), sub()?)?,
@@ -374,7 +376,7 @@ impl GrantResolver {
             }
             PathBase::Xdg(kind) => return self.xdg::<W>(kind, sub()?).map(Some),
         };
-        GrantPath::<W>::walked(anchored(&tag, spelling)?)
+        GrantPath::<W>::walked(anchored(path.base, spelling)?)
             .map(Placed::Walked)
             .map(Some)
     }
@@ -403,8 +405,8 @@ impl GrantResolver {
         let home = self.home_dir()?.ok_or_else(home_unknown)?;
         let base =
             resolve_xdg_in(|k| self.var(k), kind, Some(&home.spelled)).ok_or_else(home_unknown)?;
-        let tag = PathBase::Xdg(kind).tag();
-        let resolved = GrantPath::<W>::walked(anchored(&tag, join_sub(base, sub)?)?)?;
+        let resolved =
+            GrantPath::<W>::walked(anchored(PathBase::Xdg(kind), join_sub(base, sub)?)?)?;
         let lands = resolved.real.followed().real();
         if home.real.as_ref().is_some_and(|home| home.contains(lands)) {
             return Ok(Placed::Walked(resolved));
@@ -457,12 +459,12 @@ impl Home {
 }
 
 /// A relative base would leave the grant dependent on the cwd at check time.
-fn anchored(tag: &str, spelling: GrantSpelling) -> Result<GrantSpelling, Error> {
+fn anchored(base: PathBase, spelling: GrantSpelling) -> Result<GrantSpelling, Error> {
     if spelling.is_absolute() {
         return Ok(spelling);
     }
     Err(grant_error(GrantFailure::RelativeBase {
-        base: PathBase::of_tag(tag).expect("a path base tag"),
+        base,
         path: spelling.shown(),
     }))
 }
@@ -527,13 +529,13 @@ fn not_absolute(raw: &str, cause: AbsolutePathRefusal) -> Error {
 /// A relative subpath, judged lexically so that a profile fails alike on
 /// every platform: the empty string, a leading separator and a drive prefix
 /// are refused, where `Path::join` would strip, replace or ignore them.
-fn subpath<'a>(tag: &str, s: &'a str) -> Result<&'a str, Error> {
+fn subpath(base: PathBase, s: &str) -> Result<&str, Error> {
     if let Some(err) = runtime_prefix(s) {
         return Err(err);
     }
     classify_subpath(s).map(|()| s).map_err(|cause| {
         grant_error(GrantFailure::Subpath {
-            base: PathBase::of_tag(tag).expect("a path base tag"),
+            base,
             raw: s.into(),
             cause,
         })

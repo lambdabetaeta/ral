@@ -26,7 +26,10 @@ fn a_rejected_probe_disconnects_with_its_fault() {
         .unwrap_err();
     assert_eq!(
         failure,
-        Disconnect::Faulted(ConnectionFault::ProbeRejected { probe, cause })
+        Disconnect::Lost(ConnectionFailure::Faulted(ConnectionFault::ProbeRejected {
+            probe,
+            cause
+        }))
     );
     assert_eq!(engine.disconnect_cause(), Some(failure));
 }
@@ -46,7 +49,7 @@ fn read_disconnect_and_computation_refusal_keep_the_original_envelope() {
     .with_context("original attach context")
     .with_hint("first")
     .with_hint("second");
-    let wire = WireError::of(&original);
+    let wire = WireError::from(original.clone());
     let lost = Disconnect::Refused(wire);
     let engine = Engine::Identity(Arc::new(crate::boot::test_transport()));
     assert_eq!(

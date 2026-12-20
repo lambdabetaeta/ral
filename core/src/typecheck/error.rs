@@ -3,7 +3,7 @@
 
 use super::table::{Table, Vocab};
 use crate::source::Span;
-use crate::syntax::BinaryOp;
+use crate::syntax::{BinaryOp, Name};
 use crate::ty::{CompIx, CompShape, GradeShape, Graph, Kind, Label, RefusedArg, ValIx, ValShape};
 
 /// Which commands an arm stands in for; its value is their output.
@@ -37,14 +37,6 @@ pub(super) type Clash = Box<(UnifyError, Reason)>;
 pub enum Collection {
     Handlers,
     Env,
-}
-
-/// A builtin still waiting for arguments where a ready computation is needed.
-#[derive(Debug, Clone)]
-pub struct UnderAppliedBuiltin {
-    pub name: String,
-    pub expected: usize,
-    pub got: usize,
 }
 
 /// Why the inferencer demanded that two types agree.
@@ -87,11 +79,13 @@ pub enum Reason {
     /// A pipeline stage forced to `Return` shape: a stage still waiting for an
     /// argument is not a computation that can run.
     PipelineStageShape {
-        builtin: Option<UnderAppliedBuiltin>,
+        /// The builtin name, expected argument count, and supplied count.
+        builtin: Option<(Name, usize, usize)>,
     },
     /// A statement in sequence or program tail checked for `Return` shape.
     DiscardedValueShape {
-        builtin: Option<UnderAppliedBuiltin>,
+        /// The builtin name, expected argument count, and supplied count.
+        builtin: Option<(Name, usize, usize)>,
     },
     /// A redirect scopes a ready computation, not a future application.
     RedirectShape,
@@ -146,7 +140,7 @@ pub enum Reason {
     /// A written option's value against the type the form declares at `key`.
     OptionField {
         form: &'static str,
-        key: String,
+        key: &'static str,
     },
     /// A written option's value against the closed set of tags a vocabulary names;
     /// the innermost one the clash met.
@@ -470,16 +464,16 @@ impl TypeErrorKind {
             }
             (
                 Reason::PipelineStageShape {
-                    builtin: Some(builtin),
+                    builtin: Some((name, expected, got)),
                 }
                 | Reason::DiscardedValueShape {
-                    builtin: Some(builtin),
+                    builtin: Some((name, expected, got)),
                 },
                 kind @ Self::CompTyMismatch { .. },
             ) if kind.is_arity_clash() => Self::BuiltinArity {
-                name: builtin.name.clone(),
-                expected: builtin.expected,
-                got: builtin.got,
+                name: name.to_string(),
+                expected: *expected,
+                got: *got,
                 list_last: false,
             },
             (_, kind) => kind,
@@ -681,11 +675,7 @@ mod tests {
         for (expected, actual) in [(&function, &producer), (&producer, &function)] {
             for pipeline in [false, true] {
                 for builtin in [false, true] {
-                    let context = builtin.then(|| UnderAppliedBuiltin {
-                        name: "add".into(),
-                        expected: 2,
-                        got: 1,
-                    });
+                    let context = builtin.then(|| ("add".into(), 2, 1));
                     let reason = if pipeline {
                         Reason::PipelineStageShape { builtin: context }
                     } else {
@@ -718,18 +708,10 @@ mod tests {
                 arms: vec![],
             },
             Reason::PipelineStageShape {
-                builtin: Some(UnderAppliedBuiltin {
-                    name: "add".into(),
-                    expected: 2,
-                    got: 1,
-                }),
+                builtin: Some(("add".into(), 2, 1)),
             },
             Reason::DiscardedValueShape {
-                builtin: Some(UnderAppliedBuiltin {
-                    name: "add".into(),
-                    expected: 2,
-                    got: 1,
-                }),
+                builtin: Some(("add".into(), 2, 1)),
             },
             Reason::Call,
             Reason::Argument,

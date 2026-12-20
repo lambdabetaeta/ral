@@ -138,7 +138,7 @@ fn within_dir_restores_the_cell_on_exit() {
     let mut shell = fresh_shell();
     top_level(&mut shell, &format!("cd '{}'", outer.display())).expect("cd");
     // `cd` resolves host aliases; restoration must preserve that exact cell.
-    let before = shell.cwd();
+    let before = shell.cwd().to_path_buf();
     let exited = top_level(
         &mut shell,
         &format!("within [dir: '{}'] {{ cd sub; exit 0 }}", inner.display()),

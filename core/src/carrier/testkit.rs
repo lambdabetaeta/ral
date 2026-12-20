@@ -47,13 +47,13 @@ pub(crate) fn attach(definitions: &[EngineDefinition]) -> Attach {
 /// Boot `attach` in this process.
 pub(crate) fn boot_at(
     definitions: &'static [EngineDefinition],
-    attach: &Attach,
+    attach: Attach,
 ) -> IdentityTransport {
     IdentityTransport::boot(definitions, attach).expect("a test engine boots")
 }
 
 pub(crate) fn boot(definitions: &'static [EngineDefinition]) -> IdentityTransport {
-    boot_at(definitions, &attach(definitions))
+    boot_at(definitions, attach(definitions))
 }
 
 /// Dispatch `src` under the mute host.

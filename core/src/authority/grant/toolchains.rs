@@ -466,25 +466,18 @@ impl Base {
     }
 }
 
-/// The variable that chose a directory, and its value as given.
-#[derive(Debug, PartialEq, Eq)]
-struct Via {
-    var: &'static str,
-    value: PathBuf,
-}
-
 /// A directory a location chooses, before anything is walked: and, where the
 /// environment chose it, the variable that did and its value as given.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Chosen {
-    pub(super) dir: PathBuf,
-    via: Option<Via>,
+struct Chosen {
+    dir: PathBuf,
+    via: Option<(&'static str, PathBuf)>,
 }
 
 impl Chosen {
     /// What chose this directory, and where it resolved if walked, for a refusal.
     fn subject(&self, resolved: Option<&RealPath>) -> String {
-        if let Some(Via { var, value }) = &self.via {
+        if let Some((var, value)) = &self.via {
             format!("{var} is {}", shown(value))
         } else {
             let written = shown(&self.dir);
@@ -512,17 +505,14 @@ impl Location {
         let dir = join_slash(&value, over.sub());
         vec![Chosen {
             dir,
-            via: Some(Via {
-                var: over.var(),
-                value,
-            }),
+            via: Some((over.var(), value)),
         }]
     }
 }
 
 /// The directories `locations` choose over an injected environment and
 /// home, native as the OS takes them, before any is walked.
-pub(super) fn chosen<'a>(
+fn chosen<'a>(
     locations: impl IntoIterator<Item = &'a Location>,
     env: impl Fn(&str) -> Option<String>,
     home: Option<&str>,
@@ -560,7 +550,7 @@ fn walked<'a, W: Polar>(
 /// refused it for `why`: what chose it, and what to change.
 fn malformed(chosen: &Chosen, holder: &str, why: Error) -> Error {
     let fix = match &chosen.via {
-        Some(Via { var, .. }) => format!("Set {var} to a well-formed absolute path, or unset it."),
+        Some((var, _)) => format!("Set {var} to a well-formed absolute path, or unset it."),
         None => "Check its HOME/XDG base.".to_owned(),
     };
     why.with_context(format!(
@@ -592,7 +582,7 @@ pub(crate) fn expand_in<W: Polar>(
         .filter(|(dir, _)| dir.real.followed().kind() == Some(Kind::Dir))
         .map(|(dir, chosen)| {
             let advice = || match &chosen.via {
-                Some(Via { var, .. }) => format!("Is {var} set correctly?"),
+                Some((var, _)) => format!("Is {var} set correctly?"),
                 None => "Check the default directory or symlink and its HOME/XDG base.".to_owned(),
             };
             refuse_the_world(

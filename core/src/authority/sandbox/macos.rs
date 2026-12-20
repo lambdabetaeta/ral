@@ -16,7 +16,7 @@ use crate::path::{
     Excluded, LeafMode, LexicalPath, Object, Rendered, join_slash, render_excluded, render_real,
     rendered_ancestors, walk_lenient,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::os::raw::{c_char, c_int};
@@ -142,10 +142,11 @@ pub(super) fn build_profile(policy: &SandboxProjection) -> Result<String, Launch
         gpu: policy.gpu,
         ..Profile::default()
     };
-    let rendered = policy
+    let fs = policy
+        .fs
         .rendered()
         .map_err(|e| LaunchFailure::Seatbelt(SeatbeltFailure::Profile(e)))?;
-    match &rendered.fs {
+    match &fs {
         FsProjection::Restricted(lists) => emit_fs_restricted(&mut profile, lists),
         FsProjection::Unrestricted => {
             // Pass fs through, so an exec-only grant can enter the sandbox
@@ -160,7 +161,7 @@ pub(super) fn build_profile(policy: &SandboxProjection) -> Result<String, Launch
         emit_gpu_caches(&mut profile.fs_allows, gpu_caches());
     }
 
-    emit_exec_rules(&mut profile, &rendered.exec)
+    emit_exec_rules(&mut profile, &policy.exec)
         .map_err(|e| LaunchFailure::Seatbelt(SeatbeltFailure::Profile(e)))?;
 
     // Ral's own file, rendered like the rest: execve presents `/tmp/x` as
@@ -168,10 +169,7 @@ pub(super) fn build_profile(policy: &SandboxProjection) -> Result<String, Launch
     let pin = super::reexec::own().map_err(LaunchFailure::Pin)?;
     let own = render_real(pin.trace().real())
         .map_err(|e| LaunchFailure::Seatbelt(SeatbeltFailure::Profile(e)))?;
-    let pinned = rendered
-        .fs
-        .lists()
-        .map_or_default(|l| l.pinned_dirs.as_slice());
+    let pinned = fs.lists().map_or_default(|l| l.pinned_dirs.as_slice());
     // Ral's own file is unwritable and its path unrenameable, whatever the
     // grant: a swap between the parent's check and the re-exec would never
     // enter Seatbelt.
@@ -305,15 +303,21 @@ fn emit_exec_rules(profile: &mut Profile, exec: &ExecProjection) -> Result<(), P
     // An exclusion at each position it holds, its name's and its link's
     // target's, as the fs renderers render one.
     let excluded = |excluded: &Excluded| render_excluded(&excluded.positions());
-    let positives = rules.allows().map(|scope| -> Result<_, ProjectionFailure> {
-        Ok(match scope {
-            KernelAllow::Any => vec![ANY_EXEC.to_string()],
-            KernelAllow::Dir(dir) => {
-                exec_clauses(true, &render_real(&dir.position())?, Filter::Subpath)
+    let mut rendered = BTreeMap::new();
+    for scope in rules.allows() {
+        let (names, filter): (_, fn(&Rendered) -> Filter<'_>) = match scope {
+            KernelAllow::Any => {
+                profile.exec_rules.push(ANY_EXEC.to_string());
+                continue;
             }
-            KernelAllow::File(real) => exec_clauses(true, &render_real(real)?, Filter::Literal),
-        })
-    });
+            KernelAllow::Dir(dir) => (render_real(&dir.position())?, Filter::Subpath),
+            KernelAllow::File(real) => (render_real(real)?, Filter::Literal),
+        };
+        profile
+            .exec_rules
+            .extend(exec_clauses(true, &names, filter));
+        rendered.insert(scope, names);
+    }
     let negatives = rules.denies().map(|scope| -> Result<_, ProjectionFailure> {
         Ok(match scope {
             ExecDeny::Dir(dir) => exec_clauses(false, &excluded(&dir.real)?, Filter::Subpath),
@@ -323,19 +327,14 @@ fn emit_exec_rules(profile: &mut Profile, exec: &ExecProjection) -> Result<(), P
             }
         })
     });
-    for clauses in positives.chain(negatives) {
+    for clauses in negatives {
         profile.exec_rules.extend(clauses?);
     }
     let granted = rules
         .live()
-        .filter_map(|scope| match scope {
-            KernelAllow::Dir(dir) => Some(render_real(&dir.position())),
-            KernelAllow::File(real) => Some(render_real(real)),
-            KernelAllow::Any => None,
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .concat();
-    emit_lookups(&mut profile.exec_ancestors, &rendered_ancestors(&granted));
+        .filter_map(|scope| rendered.get(scope))
+        .flatten();
+    emit_lookups(&mut profile.exec_ancestors, &rendered_ancestors(granted));
     Ok(())
 }
 

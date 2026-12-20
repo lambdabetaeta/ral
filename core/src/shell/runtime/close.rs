@@ -3,7 +3,7 @@
 use super::signature::{Signature, lookup};
 use super::{Env, Error, Value};
 use crate::fact::{EvalFailure, Reason};
-use crate::ir::{Argv, FieldMap, Val, ValListElem};
+use crate::ir::{FieldMap, Val, ValListElem};
 use std::sync::Arc;
 
 impl Value {
@@ -41,7 +41,11 @@ impl Value {
     }
 
     /// Close each argument; a spread contributes its list's elements.
-    pub(crate) fn close_argv(argv: &Argv, env: &Env, sig: &Signature) -> Result<Vec<Self>, Error> {
+    pub(crate) fn close_argv(
+        argv: &[ValListElem],
+        env: &Env,
+        sig: &Signature,
+    ) -> Result<Vec<Self>, Error> {
         let mut out = Vec::with_capacity(argv.len());
         for elem in argv {
             match elem {

@@ -85,8 +85,8 @@ fn ran(ending: Ending) -> Ran {
 }
 
 fn wire(reason: Reason) -> WireError {
-    WireError::of(
-        &Error::new(reason)
+    WireError::from(
+        Error::new(reason)
             .with_context("inner")
             .with_context("outer")
             .with_hints(["first", "second", "first", ""]),
@@ -138,7 +138,7 @@ fn every_reason_family_keeps_reason_description_code_and_ordered_report_facts() 
                 hints: vec!["one".into(), "two".into(), "one".into(), String::new()],
             };
             round_trip(&refusal);
-            let error = refusal.to_error();
+            let error = refusal.clone().into_error();
             assert_eq!(error.reason, reason);
             assert_eq!(error.describe(), reason.describe());
             assert_eq!(error.reason.advice(), reason.advice());
@@ -152,7 +152,7 @@ fn every_reason_family_keeps_reason_description_code_and_ordered_report_facts() 
                     .collect::<Vec<&str>>(),
                 ["one", "two", "one", ""]
             );
-            assert_eq!(WireError::of(&error), refusal);
+            assert_eq!(WireError::from(error), refusal);
         }
     }
 }
@@ -173,14 +173,15 @@ fn wire_normalization_discards_only_host_provenance_witness_and_unwind() {
         "host",
         crate::source::Span::new(crate::source::FileId::DUMMY, 0, 1),
     ));
-    let back = WireError::of(&error).to_error();
+    let back = WireError::from(error.clone()).into_error();
     assert_eq!(back.reason, error.reason);
     assert_eq!(back.context(), error.context());
     assert_eq!(back.hints(), error.hints());
     assert!(back.provenance.is_none());
     assert!(back.witness().is_none());
     assert_eq!(back.unwound(), crate::error::Unwound::default());
-    assert_eq!(WireError::of(&back).message(), back.to_string());
+    let message = back.to_string();
+    assert_eq!(WireError::from(back).message(), message);
 }
 
 #[test]
@@ -345,12 +346,12 @@ fn wire_errors_preserve_the_reason_without_host_provenance() {
             panic!("err report")
         };
         assert_eq!(back, record);
-        assert_eq!(back.reason(), &wire(reason.clone()).to_error().reason);
+        assert_eq!(back.reason(), &wire(reason.clone()).into_error().reason);
         assert_eq!(back.reason().describe(), reason.describe());
         assert_eq!(back.reason().advice(), reason.advice());
         assert_eq!(back.frame(), "supplied-frame");
         assert_eq!(back.site(), record.site());
-        assert!(wire(reason).to_error().provenance.is_none());
+        assert!(wire(reason).into_error().provenance.is_none());
     }
 }
 
@@ -731,7 +732,7 @@ fn fresh_session_env_refuses_reserved_and_duplicate_names() {
     let session = with_field(session, "env", env(&[("A", "value")]));
     let back = FreshSession::decode(&with_field(session, "console", false.encode())).unwrap();
     assert!(!back.console);
-    assert_eq!(back.env.get("A").map(String::as_str), Some("value"));
+    assert_eq!(back.env.get("A"), Some("value"));
 }
 
 /// A bad node is refused by the transport, wherever the frame holds data.

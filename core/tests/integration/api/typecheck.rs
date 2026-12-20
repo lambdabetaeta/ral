@@ -1173,7 +1173,7 @@ fn grant_written_nested_table_checks_a_list_in_either_statement_order() {
             assert!(
                 matches!(&err.kind, TypeErrorKind::RowExtraField {
                     label: ral_core::ty::Label::Case(tag), ..
-                } if tag == "cwdd"),
+                } if tag.as_ref() == "cwdd"),
                 "{src}: {err:?}"
             );
             ("T0020", "$t")
@@ -1229,7 +1229,7 @@ fn grant_refuses_bound_and_parameter_tables_and_checks_parameter_lists() {
         TypeErrorKind::RowExtraField {
             label: ral_core::ty::Label::Case(tag),
             ..
-        } if tag == "cwdd"
+        } if tag.as_ref() == "cwdd"
     ));
     let pos = errs[0].pos.expect("a located rejected argument");
     assert_eq!(&bad[pos.start as usize..pos.end as usize], "[`cwdd .]");

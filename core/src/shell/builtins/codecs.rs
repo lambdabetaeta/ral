@@ -43,7 +43,7 @@ fn read_stdin_text(name: &str, shell: &Shell) -> Settled<String> {
 
 /// Channel bytes for a `from-X` decoder.  The typechecker rejects a written
 /// argument outright, so this guard is for spread calls, whose arity it
-/// cannot see ([`crate::ir::Argv::positional`] gives up on them).
+/// cannot see ([`crate::ir::argv_positional`] gives up on them).
 fn no_arguments(args: &[Value], name: &str) -> Settled<()> {
     if args.is_empty() {
         return Ok(());

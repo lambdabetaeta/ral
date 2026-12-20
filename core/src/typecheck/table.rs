@@ -16,7 +16,7 @@ use super::builtins::{TypeRule, handlers_ty};
 use super::error::{Clash, Collection, Reason, Standing, UnifyError};
 use super::unify::{CompHead, CompId, TyId, Unifier};
 use crate::fact::{DecodeCause, GrantFailure, Vocabulary};
-use crate::ty::{Binders, CompTy, Grade, Head, Kind, Label, Row, TAG_PREFIX, Ty, closed_record};
+use crate::ty::{Binders, CompTy, Grade, Head, Kind, Label, Row, Ty, closed_record};
 
 /// Identifier of a declared table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +85,7 @@ impl Vocab {
                 .into_iter()
                 .rev()
                 .fold(Row::empty(), |rest, (tag, ty)| {
-                    Row::extend(Label::Case(tag), ty, rest)
+                    Row::extend(Label::Case(tag.into()), ty, rest)
                 }),
         )
     }
@@ -95,14 +95,6 @@ impl Vocab {
         (self.row)(&mut Binders::default())
             .into_iter()
             .map(|(tag, _)| tag)
-            .collect()
-    }
-
-    /// The tags as a refusal writes them, `` `cwd ``.
-    pub fn tags(&self) -> Vec<String> {
-        self.names()
-            .into_iter()
-            .map(|tag| format!("{TAG_PREFIX}{tag}"))
             .collect()
     }
 
@@ -151,9 +143,9 @@ impl Key {
                 key: self.label,
                 table: sub,
             },
-            _ => self.reason.clone().unwrap_or_else(|| Reason::OptionField {
+            _ => self.reason.clone().unwrap_or(Reason::OptionField {
                 form: table.form,
-                key: self.label.to_string(),
+                key: self.label,
             }),
         }
     }
@@ -620,13 +612,18 @@ mod tests {
         };
         let mut fields = Vec::new();
         while let RowNode::Extend(Label::Field(name), ty, rest) = row.node() {
-            let ty = if name == label { value } else { Some(ty) };
+            let ty = if name.as_ref() == label {
+                value
+            } else {
+                Some(ty)
+            };
             fields.extend(ty.map(|ty| (name.clone(), ty.clone())));
             let rest = rest.clone();
             row = rest;
         }
-        let fields: Vec<_> = (fields.iter())
-            .map(|(label, ty)| (label.as_str(), ty.clone()))
+        let fields: Vec<_> = fields
+            .iter()
+            .map(|(label, ty)| (label.as_ref(), ty.clone()))
             .collect();
         crate::ty::closed_record(&fields)
     }

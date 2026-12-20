@@ -180,8 +180,8 @@ fn a_hangup_records_the_disconnect_before_closing_the_event_stream() {
     );
     assert_eq!(
         transport.disconnect_cause(),
-        Some(Disconnect::Closed(ConnectionClosed::Eof(
-            ProtocolPeer::Engine
+        Some(Disconnect::Lost(ConnectionFailure::Closed(
+            ConnectionClosed::Eof(ProtocolPeer::Engine)
         )))
     );
 }
@@ -190,7 +190,9 @@ fn a_hangup_records_the_disconnect_before_closing_the_event_stream() {
 fn a_disconnected_transport_refuses_a_probe_before_writing() {
     let (front, back) = UnixStream::pair().unwrap();
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
-    let cause = Disconnect::Closed(ConnectionClosed::TransportDropped);
+    let cause = Disconnect::Lost(ConnectionFailure::Closed(
+        ConnectionClosed::TransportDropped,
+    ));
     transport.disconnect(cause.clone());
     assert_eq!(
         transport.probe(&Probe::Cwd),
@@ -214,10 +216,12 @@ fn a_failed_control_write_marks_the_transport_dead() {
     assert!(
         matches!(
             transport.disconnect_cause(),
-            Some(Disconnect::Closed(ConnectionClosed::Io {
-                operation: ConnectionOperation::Write,
-                ..
-            }))
+            Some(Disconnect::Lost(ConnectionFailure::Closed(
+                ConnectionClosed::Io {
+                    operation: ConnectionOperation::Write,
+                    ..
+                }
+            )))
         ),
         "a cancel that cannot be written is a typed put failure"
     );
@@ -319,8 +323,8 @@ fn session_frame_with_no_dispatch_reaches_the_installed_sink() {
 
 /// An attach refusal with a hint, which must cross the wire with it.
 fn refused() -> WireError {
-    WireError::of(
-        &Error::new(Reason::Protocol(Box::new(
+    WireError::from(
+        Error::new(Reason::Protocol(Box::new(
             ProtocolFailure::VersionMismatch {
                 front: PROTOCOL_VERSION + 1,
                 engine: PROTOCOL_VERSION,
@@ -354,7 +358,7 @@ fn every_attach_refusal_family_keeps_report_facts_and_discards_host_provenance()
     use crate::test_helper::reason_families;
     for reason in reason_families() {
         let original = host_error(reason);
-        let wire = WireError::of(&original);
+        let wire = WireError::from(original.clone());
         let (front, back) = UnixStream::pair().unwrap();
         let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
         let peer = std::thread::spawn(move || {
@@ -367,7 +371,7 @@ fn every_attach_refusal_family_keeps_report_facts_and_discards_host_provenance()
         let Err(Disconnect::Refused(received)) = transport.await_attached() else {
             panic!("an attach refusal is not closure or a report fault");
         };
-        assert_normalized(&original, &received.to_error());
+        assert_normalized(&original, &received.into_error());
         peer.join().unwrap();
     }
 }
@@ -422,7 +426,7 @@ fn enquiry_answers_and_reports_preserve_all_families_but_not_host_provenance() {
             else {
                 panic!("answer")
             };
-            assert_normalized(&expected, &wire.to_error());
+            assert_normalized(&expected, &wire.into_error());
             ch.write_frame(Frame::Event {
                 id,
                 event: Event::Report(Report::Ran(Ran {
@@ -476,15 +480,17 @@ fn unexpected_frame_keeps_receiver_phase_and_actual_kind() {
         assert!(transport.events().recv().is_none());
         assert_eq!(
             transport.disconnect_cause(),
-            Some(Disconnect::Faulted(ConnectionFault::UnexpectedFrame {
-                receiver: ProtocolPeer::Frontend,
-                phase: if attached {
-                    ProtocolPhase::Attached
-                } else {
-                    ProtocolPhase::AwaitAttach
+            Some(Disconnect::Lost(ConnectionFailure::Faulted(
+                ConnectionFault::UnexpectedFrame {
+                    receiver: ProtocolPeer::Frontend,
+                    phase: if attached {
+                        ProtocolPhase::Attached
+                    } else {
+                        ProtocolPhase::AwaitAttach
+                    },
+                    actual: crate::fact::FrameKind::Ping,
                 },
-                actual: crate::fact::FrameKind::Ping,
-            }))
+            )))
         );
     }
 }
@@ -499,12 +505,12 @@ fn partial_frame_read_keeps_original_cause_separate_from_dump_evidence() {
     assert!(transport.events().recv().is_none());
     assert_eq!(
         transport.disconnect_cause(),
-        Some(Disconnect::Closed(ConnectionClosed::Frame(
-            crate::fact::FrameFailure::Partial {
+        Some(Disconnect::Lost(ConnectionFailure::Closed(
+            ConnectionClosed::Frame(crate::fact::FrameFailure::Partial {
                 part: crate::fact::FramePart::Length,
                 got: 2u64.into(),
                 expected: 4u64.into(),
-            },
+            },)
         )))
     );
 }
@@ -558,7 +564,9 @@ fn reader_panic_latches_reader_thread_ended_before_the_event_stream_closes() {
     assert!(transport.events().recv().is_none());
     assert_eq!(
         transport.disconnect_cause(),
-        Some(Disconnect::Closed(ConnectionClosed::ReaderThreadEnded))
+        Some(Disconnect::Lost(ConnectionFailure::Closed(
+            ConnectionClosed::ReaderThreadEnded
+        )))
     );
 }
 
@@ -570,7 +578,9 @@ fn transport_drop_latches_typed_drop_even_before_the_late_reader_exits() {
     drop(transport);
     assert_eq!(
         disconnected.cause(),
-        Some(Disconnect::Closed(ConnectionClosed::TransportDropped))
+        Some(Disconnect::Lost(ConnectionFailure::Closed(
+            ConnectionClosed::TransportDropped
+        )))
     );
 }
 
@@ -587,7 +597,9 @@ fn dispatch_to_report_tells_not_sent_from_in_flight() {
     // A recorded disconnect prevents the write.
     let (front, back) = UnixStream::pair().unwrap();
     let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
-    let pre = Disconnect::Closed(ConnectionClosed::TransportDropped);
+    let pre = Disconnect::Lost(ConnectionFailure::Closed(
+        ConnectionClosed::TransportDropped,
+    ));
     transport.disconnect(pre.clone());
     assert_eq!(dispatch(&transport), Err(DispatchLoss::NotSent(pre)));
     let mut peer = WireChannel::from_stream(back);
@@ -600,7 +612,9 @@ fn dispatch_to_report_tells_not_sent_from_in_flight() {
         let frame = WireChannel::from_stream(back).read_frame().unwrap();
         assert!(matches!(frame, Some(Frame::Dispatch { .. })));
     });
-    let eof = Disconnect::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
+    let eof = Disconnect::Lost(ConnectionFailure::Closed(ConnectionClosed::Eof(
+        ProtocolPeer::Engine,
+    )));
     assert_eq!(dispatch(&transport), Err(DispatchLoss::InFlight(eof)));
     peer.join().unwrap();
 }

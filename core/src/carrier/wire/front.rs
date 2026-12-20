@@ -15,8 +15,8 @@ use crate::carrier::{ControlRoute, ControlSender, DispatchLoss, EventReceiver, f
 use crate::data::FOValue;
 use crate::error::Error;
 use crate::fact::{
-    ConnectionClosed, ConnectionFault, ConnectionOperation, Probe, ProbeFailure, ProtocolFailure,
-    ProtocolOperation, ProtocolPeer, ProtocolPhase, Reason,
+    ConnectionClosed, ConnectionFailure, ConnectionFault, ConnectionOperation, Probe, ProbeFailure,
+    ProtocolFailure, ProtocolOperation, ProtocolPeer, ProtocolPhase, Reason,
 };
 use crate::process::{FirstFailure, Scope};
 use crate::protocol::channel::{Liveness, WireChannel, WireStream, WriteError, ticks};
@@ -32,15 +32,13 @@ use crate::sync::{CondvarExt as _, LockExt};
 pub struct WireTransport {
     endpoint: ClientEndpoint,
     line: Arc<Line>,
-    /// The reader exits when the channel closes; dropping the handle detaches it.
-    _reader: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// `Ping`s sent since the last received frame. See [`Liveness::probes`].
     unanswered: Arc<AtomicU32>,
     /// Heartbeat settings consumed by the first [`WireTransport::attach`].
     pending_heartbeat: Mutex<Option<Liveness>>,
     session: Arc<(Mutex<SessionState>, Condvar)>,
     /// How long [`WireTransport::await_attached`] waits for the verdict before
-    /// declaring the engine [`Disconnect::Silent`].
+    /// declaring the engine silent.
     patience: Duration,
 }
 
@@ -59,7 +57,7 @@ fn spawn_wire_reader(
     disconnected: Arc<FirstFailure<Disconnect>>,
     unanswered: Arc<AtomicU32>,
     session: Arc<(Mutex<SessionState>, Condvar)>,
-) -> std::thread::JoinHandle<()> {
+) {
     std::thread::spawn(move || {
         struct RecordDisconnectOnExit<'a> {
             disconnected: &'a FirstFailure<Disconnect>,
@@ -68,7 +66,9 @@ fn spawn_wire_reader(
         impl Drop for RecordDisconnectOnExit<'_> {
             fn drop(&mut self) {
                 self.disconnected
-                    .latch(Disconnect::Closed(ConnectionClosed::ReaderThreadEnded));
+                    .latch(Disconnect::Lost(ConnectionFailure::Closed(
+                        ConnectionClosed::ReaderThreadEnded,
+                    )));
                 self.session.1.notify_all();
             }
         }
@@ -118,25 +118,27 @@ fn spawn_wire_reader(
                                     ProtocolPhase::Attached
                                 }
                             };
-                            disconnected.latch(Disconnect::Faulted(
+                            disconnected.latch(Disconnect::Lost(ConnectionFailure::Faulted(
                                 ConnectionFault::UnexpectedFrame {
                                     receiver: ProtocolPeer::Frontend,
                                     phase,
                                     actual: other.kind(),
                                 },
-                            ));
+                            )));
                             break;
                         }
                     }
                 }
                 Ok(None) => {
-                    disconnected.latch(Disconnect::Closed(ConnectionClosed::Eof(
-                        ProtocolPeer::Engine,
+                    disconnected.latch(Disconnect::Lost(ConnectionFailure::Closed(
+                        ConnectionClosed::Eof(ProtocolPeer::Engine),
                     )));
                     break;
                 }
                 Err(error) => {
-                    disconnected.latch(Disconnect::Closed(ConnectionClosed::Frame(error.cause)));
+                    disconnected.latch(Disconnect::Lost(ConnectionFailure::Closed(
+                        ConnectionClosed::Frame(error.cause),
+                    )));
                     match error.dump {
                         Some(crate::protocol::FrameDump::Written(path)) => {
                             crate::errln!(
@@ -153,7 +155,7 @@ fn spawn_wire_reader(
                 }
             }
         }
-    })
+    });
 }
 
 /// Heartbeats start after `Attach` is written. A silence disconnect shuts down
@@ -171,7 +173,9 @@ fn spawn_heartbeat(line: Weak<Line>, unanswered: Arc<AtomicU32>, liveness: Liven
             }
             // Count sent probes so suspending the host does not advance the deadline.
             if unanswered.load(Ordering::Relaxed) >= patience {
-                line.disconnect(Disconnect::Silent(liveness.deadline));
+                line.disconnect(Disconnect::Lost(ConnectionFailure::Silent(
+                    liveness.deadline,
+                )));
                 break;
             }
             seq += 1;
@@ -217,12 +221,14 @@ impl WireTransport {
         let endpoint = ClientEndpoint::new(control, EventReceiver::new(event_rx), disconnected);
         // Darwin can report a disconnected peer when setting the socket option.
         if let Err(e) = deadline {
-            line.disconnect(Disconnect::Closed(ConnectionClosed::Io {
-                operation: ConnectionOperation::SetWriteDeadline,
-                cause: crate::io::failure(&e),
-            }));
+            line.disconnect(Disconnect::Lost(ConnectionFailure::Closed(
+                ConnectionClosed::Io {
+                    operation: ConnectionOperation::SetWriteDeadline,
+                    cause: crate::io::failure(&e),
+                },
+            )));
         }
-        let reader = spawn_wire_reader(
+        spawn_wire_reader(
             reader_ch,
             event_tx,
             endpoint.deferred_sink.clone(),
@@ -234,7 +240,6 @@ impl WireTransport {
         Ok(Self {
             endpoint,
             line,
-            _reader: Mutex::new(Some(reader)),
             unanswered,
             pending_heartbeat: Mutex::new(Some(liveness)),
             session,
@@ -246,12 +251,11 @@ impl WireTransport {
     /// Call [`Self::await_attached`] for the verdict.
     pub fn attach(&self, attach: Attach) {
         if let Err(WriteError::Unencodable(e)) = self.write(Frame::Attach(attach)) {
-            self.disconnect(Disconnect::Refused(WireError::of(&Error::new(
-                Reason::Protocol(Box::new(ProtocolFailure::Unencodable {
-                    operation: ProtocolOperation::Attach,
-                    cause: e,
-                })),
-            ))));
+            let refusal = Error::new(Reason::Protocol(Box::new(ProtocolFailure::Unencodable {
+                operation: ProtocolOperation::Attach,
+                cause: e,
+            })));
+            self.disconnect(Disconnect::Refused(refusal.into()));
             return;
         }
         let pending = self.pending_heartbeat.lock_ignore_poison().take();
@@ -269,8 +273,7 @@ impl WireTransport {
     /// so time spent suspended does not exhaust the wait budget.
     ///
     /// # Errors
-    /// A refused `Attach`, a closed connection, or
-    /// [`Disconnect::Silent`] once no verdict arrives within `self.patience`.
+    /// A refused `Attach`, a closed connection, or silence past `self.patience`.
     pub fn await_attached(&self) -> Result<(), Disconnect> {
         self.await_state(SessionState::Attached)
     }
@@ -288,12 +291,12 @@ impl WireTransport {
             return Err(cause);
         }
         if let Err(WriteError::Unencodable(e)) = self.write(Frame::Detach) {
-            return Err(
-                self.disconnect(Disconnect::Faulted(ConnectionFault::Unencodable {
+            return Err(self.disconnect(Disconnect::Lost(ConnectionFailure::Faulted(
+                ConnectionFault::Unencodable {
                     operation: ProtocolOperation::Detach,
                     cause: e,
-                })),
-            );
+                },
+            ))));
         }
         self.await_state(SessionState::Ended)
     }
@@ -318,7 +321,9 @@ impl WireTransport {
                 return Ok(());
             }
             if left == 0 {
-                return Err(self.line.disconnect(Disconnect::Silent(self.patience)));
+                return Err(self
+                    .line
+                    .disconnect(Disconnect::Lost(ConnectionFailure::Silent(self.patience))));
             }
             let (next, timed_out) = self.session.1.wait_timeout_ignore_poison(guard, TICK);
             guard = next;
@@ -337,7 +342,9 @@ impl Drop for WireTransport {
     /// The session's end: the engine reads EOF.
     fn drop(&mut self) {
         self.line
-            .disconnect(Disconnect::Closed(ConnectionClosed::TransportDropped));
+            .disconnect(Disconnect::Lost(ConnectionFailure::Closed(
+                ConnectionClosed::TransportDropped,
+            )));
     }
 }
 
@@ -428,7 +435,7 @@ impl Transport for WireTransport {
 
     /// Send a protocol error in place of an unencodable answer to unblock the enquiry.
     fn answer(&self, eid: EnquiryId, answer: Result<FOValue, Error>) {
-        let answer = answer.map_err(|e| WireError::of(&e));
+        let answer = answer.map_err(WireError::from);
         if let Err(WriteError::Unencodable(e)) = self.write(Frame::Answer { id: eid, answer }) {
             let refusal = Error::new(Reason::Protocol(Box::new(ProtocolFailure::Unencodable {
                 operation: ProtocolOperation::Answer,
@@ -436,7 +443,7 @@ impl Transport for WireTransport {
             })));
             let _ = self.write(Frame::Answer {
                 id: eid,
-                answer: Err(WireError::of(&refusal)),
+                answer: Err(refusal.into()),
             });
         }
     }

@@ -79,9 +79,9 @@ fn a_helper_disconnect_mid_work_replaces_its_engine_and_replies_to_its_parent() 
     wait_until("helper did not start work", || {
         helper.status().unwrap().job.is_some()
     });
-    engine.disconnect(Disconnect::Closed(
+    engine.disconnect(Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(
         ral_core::fact::ConnectionClosed::TransportDropped,
-    ));
+    )));
     let _ = engine.end();
     assert!(matches!(
         next_input(&mut parent).1,

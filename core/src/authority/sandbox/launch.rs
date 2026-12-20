@@ -406,18 +406,18 @@ pub(super) fn wrapped(
     chdir: Option<&CwdPath>,
     ownership: Ownership,
 ) -> Result<WrappedLaunch, Error> {
-    let rendered = projection
+    let fs = projection
+        .fs
         .rendered()
         .map_err(|e| refused(LaunchFailure::Projection(e)))?;
-    let shown =
-        super::linux::Shown::of(&rendered).map_err(|e| refused(LaunchFailure::Projection(e)))?;
+    let shown = super::linux::Shown::of(&fs).map_err(|e| refused(LaunchFailure::Projection(e)))?;
     let mut fds = FdPlan::default();
     let confinement = landlock::build(
         &projection.exec,
         &projection.fs,
         View::Wrapper {
             shown: &shown,
-            writes: rendered.fs.lists().map(|lists| lists.write.as_slice()),
+            writes: fs.lists().map(|lists| lists.write.as_slice()),
         },
         wrapper.host.landlock,
         &mut fds,
@@ -425,7 +425,7 @@ pub(super) fn wrapped(
     let warrant = Warrant::new(WarrantConfinement(confinement), ownership, image, args);
     let (slots, report) = issue(&warrant, &mut fds)?;
     let bwrap =
-        super::linux::bwrap_command(wrapper, shown, fds, slots, &rendered, chdir, ownership)?;
+        super::linux::bwrap_command(wrapper, shown, fds, slots, projection, chdir, ownership)?;
     Ok(bwrapped(bwrap, report, ownership))
 }
 

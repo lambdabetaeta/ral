@@ -448,7 +448,7 @@ pub enum ChildFailure {
 impl ChildFailure {
     pub(crate) fn disconnected(cause: &Disconnect) -> Self {
         match cause.connection_failure() {
-            Ok(failure) => Self::Cause(HelperFailure::Connection(failure)),
+            Ok(failure) => Self::Cause(HelperFailure::Connection(failure.clone())),
             Err(refused) => Self::Refused(refused.clone()),
         }
     }
@@ -458,7 +458,7 @@ impl fmt::Display for ChildFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cause(cause) => f.write_str(&cause.describe()),
-            Self::Refused(wire) => f.write_str(&wire.to_error().plain()),
+            Self::Refused(wire) => f.write_str(&wire.clone().into_error().plain()),
             Self::Panicked(text) => f.write_str(text),
         }
     }

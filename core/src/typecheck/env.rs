@@ -1,6 +1,7 @@
 //! Lexical typing environment.
 
 use super::unify::SchemeId;
+use crate::syntax::Name;
 use crate::ty::Scheme;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -18,7 +19,7 @@ pub(super) enum BindingOrigin {
 
 #[derive(Default)]
 struct NameScope {
-    bindings: HashMap<String, (SchemeId, BindingOrigin)>,
+    bindings: HashMap<Name, (SchemeId, BindingOrigin)>,
     handled: HashSet<String>,
 }
 
@@ -73,7 +74,7 @@ impl TyEnv {
     pub(super) fn binding_names(&self) -> impl Iterator<Item = &str> {
         self.scopes
             .iter()
-            .flat_map(|scope| scope.bindings.keys().map(String::as_str))
+            .flat_map(|scope| scope.bindings.keys().map(AsRef::as_ref))
     }
 
     pub(super) fn is_handled(&self, name: &str) -> bool {
@@ -89,7 +90,7 @@ impl TyEnv {
         self.scopes.pop();
     }
 
-    fn bind_with(&mut self, name: String, scheme: SchemeId, origin: BindingOrigin) {
+    fn bind_with(&mut self, name: Name, scheme: SchemeId, origin: BindingOrigin) {
         self.scopes
             .last_mut()
             .unwrap()
@@ -97,13 +98,13 @@ impl TyEnv {
             .insert(name, (scheme, origin));
     }
 
-    pub(super) fn bind(&mut self, name: String, scheme: SchemeId) {
+    pub(super) fn bind(&mut self, name: Name, scheme: SchemeId) {
         self.bind_with(name, scheme, BindingOrigin::Plain);
     }
 
     pub(super) fn bind_seeded(
         &mut self,
-        name: String,
+        name: Name,
         scheme: SchemeId,
         residual: Option<Arc<Scheme>>,
     ) {
@@ -111,7 +112,7 @@ impl TyEnv {
         self.bind_with(name, scheme, origin);
     }
 
-    pub(super) fn bind_recursive(&mut self, name: String, scheme: SchemeId) {
+    pub(super) fn bind_recursive(&mut self, name: Name, scheme: SchemeId) {
         self.bind_with(name, scheme, BindingOrigin::Recursive);
     }
 

@@ -14,7 +14,7 @@ fn host_bindings_keep_the_declared_closed_scheme() {
             .session_schemes()
             .bindings
             .into_iter()
-            .find(|(name, _)| name == "TERMINAL"),
+            .find(|(name, _)| name.as_ref() == "TERMINAL"),
         Some(("TERMINAL".into(), scheme)),
     );
 }

@@ -1173,7 +1173,9 @@ fn answer_propagates_disconnect_from_arrival_worker_probe() {
     let mut session = dressed_trunk(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS));
     let exchange = open_for_drain(&mut session);
     let transport = Arc::clone(session.engine().identity());
-    let cause = Disconnect::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
+    let cause = Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(
+        ral_core::fact::ConnectionClosed::TransportDropped,
+    ));
     let recorder = session.recorder();
     let sever = cause.clone();
     T2_ARRIVAL.set(Some(Box::new(move || {
@@ -1733,7 +1735,7 @@ fn an_uncertified_engine_end_takes_precedence_over_cancellation_in_the_walk() {
 fn a_fourth_loss_with_no_completed_run_between_ends_the_agent() {
     use crate::agent::{EngineState, Loss};
     use ral_core::carrier::Disconnect;
-    use ral_core::fact::ConnectionClosed;
+    use ral_core::fact::{ConnectionClosed, ConnectionFailure};
 
     let mut session = Agent::for_test("system").unwrap();
     let (emit, _rx) = crate::bus::dummy_emitter();
@@ -1741,7 +1743,9 @@ fn a_fourth_loss_with_no_completed_run_between_ends_the_agent() {
         session
             .engine()
             .transport()
-            .disconnect(Disconnect::Closed(ConnectionClosed::TransportDropped));
+            .disconnect(Disconnect::Lost(ConnectionFailure::Closed(
+                ConnectionClosed::TransportDropped,
+            )));
         set_provider(
             session,
             scripted("test-model", Script::new().then(Reply::text("ok"))),

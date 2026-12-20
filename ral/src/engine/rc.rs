@@ -694,7 +694,7 @@ mod tests {
             ral_core::typecheck::Unit::Script,
             &mut |_, _, _| {
                 Err(UseRefusal::Unavailable {
-                    reason: "this typechecking helper has no module loader".into(),
+                    reason: "this typechecking helper has no module loader",
                 })
             },
         ) {

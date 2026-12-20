@@ -36,11 +36,11 @@ impl IdentityTransport {
     /// [`Disconnect::Refused`] with the engine's diagnostic, as on wire attach.
     pub fn boot(
         definitions: &'static [EngineDefinition],
-        attach: &Attach,
+        attach: Attach,
     ) -> Result<Self, Disconnect> {
         Engine::boot(definitions, attach)
             .map(Self::over)
-            .map_err(|refused| Disconnect::Refused(WireError::of(&refused)))
+            .map_err(|refused| Disconnect::Refused(refused.into()))
     }
 
     /// Make `origin`'s engine on `runtime`, in this process.
@@ -50,7 +50,7 @@ impl IdentityTransport {
     pub fn make(
         runtime: Arc<Runtime>,
         definition: &EngineDefinition,
-        origin: &Origin,
+        origin: Origin,
     ) -> Result<Self, Error> {
         Engine::make(runtime, definition, origin).map(Self::over)
     }
@@ -113,7 +113,7 @@ impl crate::shell::runtime::EnquiryHandler for IdentityEnquiries {
         }
         self.host
             .enquire(req)
-            .map_err(|e| WireError::of(&e).to_error().into())
+            .map_err(|e| WireError::from(e).into_error().into())
     }
 }
 

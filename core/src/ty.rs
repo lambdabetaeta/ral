@@ -8,6 +8,7 @@ mod scheme;
 mod site;
 mod typed;
 
+use crate::syntax::Name;
 use std::sync::{Arc, LazyLock};
 
 pub use exec_arg::RefusedArg;
@@ -242,8 +243,8 @@ impl Row {
 /// however they are spelled, so no spelling of one can pass for the other.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Label {
-    Field(String),
-    Case(String),
+    Field(Name),
+    Case(Name),
 }
 
 impl Label {

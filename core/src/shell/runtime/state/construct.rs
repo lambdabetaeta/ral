@@ -245,6 +245,19 @@ impl Image {
     }
 }
 
+pub(super) fn visible_names<'a>(
+    env: &'a Env,
+    sig: &'a Signature,
+) -> impl Iterator<Item = String> + 'a {
+    let unshadowed = sig
+        .prelude_names()
+        .filter(move |name| env.binding(name).is_none());
+    env.names()
+        .map(AsRef::as_ref)
+        .chain(unshadowed)
+        .map(str::to_owned)
+}
+
 impl Shell {
     /// A console session gets a hook table, inherited stdin and any startup
     /// terminal lease.
@@ -275,11 +288,7 @@ impl Shell {
         }
         let mut bindings = BindingLedger::default();
         if let Some(lease) = lease {
-            let baseline = env
-                .all_bindings(&runtime.sig)
-                .into_iter()
-                .map(|(name, _)| name);
-            bindings.arm(lease, baseline);
+            bindings.arm(lease, visible_names(&env, &runtime.sig));
         }
         let anchor = Scope::clone(&root.child());
         let worker_parent = WorkerParent::loose(Scope::clone(&root));

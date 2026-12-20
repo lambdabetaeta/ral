@@ -335,7 +335,7 @@ fn forty_definitions_write_forty_rows_not_exponentially_many() {
     for i in 0..40 {
         let block = discarding(&shell.env);
         shell.set_var(
-            format!("d{i}"),
+            format!("d{i}").into(),
             block,
             mono(Ty::thunk(CompTy::pure(Ty::unit()))),
         );

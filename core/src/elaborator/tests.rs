@@ -172,7 +172,7 @@ fn the_loader_receives_the_native_script_while_script_is_shown() {
 }
 
 /// Head name, argv, and whether the head was written `^name`.
-fn expect_exec_name(comp: &Comp) -> (&CommandName, &Argv, bool) {
+fn expect_exec_name(comp: &Comp) -> (&CommandName, &[ValListElem], bool) {
     let CompKind::Exec(e) = &comp.item else {
         panic!("expected exec, got {:?}", comp.item);
     };
@@ -209,7 +209,7 @@ fn strip_val(val: &Val) -> Val {
     }
 }
 
-fn arg_items(argv: &Argv) -> Vec<ValListElem> {
+fn arg_items(argv: &[ValListElem]) -> Vec<ValListElem> {
     argv.iter().map(strip_slot).collect()
 }
 
@@ -346,7 +346,7 @@ fn literal_path_head_elaborates_to_direct_exec() {
     let comp = elaborate_one(&ast, [], None);
     let (name, args, _) = expect_exec_name(&comp);
     assert_eq!(name, &CommandName::Path("./script".into()));
-    assert!(args.is_empty());
+    assert_eq!(args, []);
 }
 
 #[test]

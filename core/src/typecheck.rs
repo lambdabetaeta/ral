@@ -1,7 +1,7 @@
 //! Hindley-Milner inference over the CBPV IR: value types on `Val`,
 //! computation types on `Comp`, polymorphism by let-generalisation.
 //!
-//! Single-pass Algorithm J over [`Unifier`], with boundary sites sealed per unit.
+//! Single-pass Algorithm J over `Unifier`, with boundary sites sealed per unit.
 
 pub mod builtins;
 mod env;
@@ -14,20 +14,20 @@ pub mod table;
 mod unify;
 
 pub use self::builtins::{Decl, Manifest, builtin_type_hint};
-pub use self::error::{
-    Collection, CycleVia, Reason, Standing, TypeError, TypeErrorKind, UnderAppliedBuiltin,
-};
+pub use self::error::{Collection, CycleVia, Reason, Standing, TypeError, TypeErrorKind};
 pub(crate) use self::explain::{hyphen_boundary, hyphen_boundary_hint, spread_into_application};
 pub use self::table::{Form, Table};
+#[cfg(any(test, feature = "test-util"))]
 pub(crate) use self::unify::Unifier;
 pub use self::unify::WeakSource;
 #[cfg(test)]
 pub(crate) use self::unify::{RowId, TyId};
 
-use self::generate::{Generator, LiveSchemes, sort_errors};
-use crate::ir::{Comp, Phrase, SiteMap, Toplevel};
+use self::generate::Generator;
+use crate::ir::{Phrase, Toplevel};
 use crate::source::Spanned;
-use crate::ty::{Scheme, Site, UnitId};
+use crate::syntax::Name;
+use crate::ty::Scheme;
 use std::sync::Arc;
 
 /// The seed of a run's check, read off the live session by
@@ -37,7 +37,7 @@ use std::sync::Arc;
 /// write one beside each value, and the prelude its exported ones.
 #[derive(Debug, Clone)]
 pub struct SessionSchemes {
-    pub(crate) bindings: Vec<(String, Arc<Scheme>)>,
+    pub(crate) bindings: Vec<(Name, Arc<Scheme>)>,
     /// Installed handler names, used only to word diagnostics.
     pub(crate) handled: Vec<String>,
     pub(crate) builtins: Manifest,
@@ -83,8 +83,8 @@ pub enum Unit {
 /// `unit` selects a script, host options table, or closed module.
 ///
 /// # Errors
-/// Every diagnostic inference collected, whenever that list is non-empty.
-/// Erroneous units are refused whole and their inferred IR is dropped without freezing.
+/// A unit with inference errors is refused before freezing. A module is also
+/// refused if any final public scheme still contains an undecided type.
 ///
 /// # Panics
 /// If a checked `Exec` carries a site the generator did not mint: a checker bug.
@@ -99,76 +99,7 @@ pub fn typecheck(
         Unit::Script | Unit::Module => None,
     };
     let pending = generator.phrases(phrases, options);
-    let solved = generator.finish()?;
-    if matches!(unit, Unit::Module) {
-        let mut errors = undecided_exports(&solved.u, &pending);
-        if !errors.is_empty() {
-            sort_errors(&mut errors);
-            return Err(errors);
-        }
-    }
-    let unit_id = UnitId::fresh();
-    let seal = |site: &Arc<Site>| {
-        let (_, ty) = solved
-            .pending_sites
-            .get(&Arc::as_ptr(site))
-            .expect("every checked `Exec` site is a placeholder `Generator::pending_site` minted");
-        Arc::new(solved.u.snapshot_site(*ty, unit_id))
-    };
-    // Without pending sites, reuse the checked tree.
-    let mut sites = (!solved.pending_sites.is_empty()).then(|| SiteMap::new(seal));
-    let mut sealed = |comp: &Arc<Comp>| match &mut sites {
-        Some(sites) => Arc::new(sites.comp(comp)),
-        None => Arc::clone(comp),
-    };
-    let phrases = pending
-        .iter()
-        .map(|phrase| {
-            let item = match &phrase.item {
-                Phrase::Define {
-                    pattern,
-                    comp,
-                    schemes,
-                } => Phrase::Define {
-                    pattern: Arc::clone(pattern),
-                    comp: sealed(comp),
-                    schemes: schemes
-                        .iter()
-                        .map(|(name, scheme)| (name.clone(), solved.u.snapshot_scheme(*scheme)))
-                        .collect(),
-                },
-                Phrase::Run(comp) => Phrase::Run(sealed(comp)),
-            };
-            Spanned::with_span(phrase.span, item)
-        })
-        .collect();
-    let admits = solved
-        .residual_uses
-        .into_iter()
-        .map(|(name, ty)| (name, Arc::new(solved.u.snapshot_site(ty, unit_id))))
-        .collect();
-    Ok(Toplevel { phrases, admits })
-}
-
-fn undecided_exports(u: &Unifier, pending: &[Spanned<Phrase<LiveSchemes>>]) -> Vec<TypeError> {
-    crate::ir::public_exports(pending)
-        .into_iter()
-        .filter_map(|(name, (&scheme, span))| {
-            let source = u.undecided_source_in_scheme(scheme)?;
-            Some(TypeError {
-                pos: span,
-                kind: TypeErrorKind::UndecidedExport {
-                    name: name.into(),
-                    scheme: u.snapshot_scheme(scheme),
-                    source,
-                },
-                reason: None,
-                weak: None,
-                unit: None,
-                committed: None,
-            })
-        })
-        .collect()
+    generator.finish(pending, unit)
 }
 
 /// Type-check the prelude IR against `manifest`, returning the annotated
@@ -196,7 +127,9 @@ pub fn bake_prelude(phrases: &[Spanned<Phrase<()>>], manifest: &Manifest) -> Top
 mod unit_tests {
     use super::*;
     use crate::compile::{CompileError, compile_and_typecheck};
+    use crate::ir::SiteMap;
     use crate::source::FileId;
+    use crate::ty::Site;
 
     fn check(source: &str) -> Result<Toplevel, CompileError> {
         compile_and_typecheck(
@@ -325,7 +258,7 @@ mod unit_tests {
         let [(name, admit)] = checked.admits.as_slice() else {
             panic!("one readmission: {:?}", checked.admits)
         };
-        assert_eq!(name, "config");
+        assert_eq!(name.as_ref(), "config");
         let mut sites = Vec::new();
         {
             let mut collect = SiteMap::new(|site: &Arc<Site>| {

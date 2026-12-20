@@ -29,7 +29,7 @@ mod disconnect_codes {
     fn disconnect_codes_are_stable_and_distinct() {
         let codes = [
             (
-                Disconnect::Refused(WireError::of(&Error::new(crate::fact::Reason::Protocol(
+                Disconnect::Refused(WireError::from(Error::new(crate::fact::Reason::Protocol(
                     Box::new(crate::fact::ProtocolFailure::VersionMismatch {
                         front: 9,
                         engine: 10,
@@ -39,15 +39,21 @@ mod disconnect_codes {
                 "engine-refused",
             ),
             (
-                Disconnect::Closed(ConnectionClosed::Eof(crate::fact::ProtocolPeer::Engine)).code(),
+                Disconnect::Lost(ConnectionFailure::Closed(ConnectionClosed::Eof(
+                    crate::fact::ProtocolPeer::Engine,
+                )))
+                .code(),
                 "engine-closed",
             ),
             (
-                Disconnect::Silent(Duration::from_secs(30)).code(),
+                Disconnect::Lost(ConnectionFailure::Silent(Duration::from_secs(30))).code(),
                 "engine-silent",
             ),
             (
-                Disconnect::Faulted(ConnectionFault::ReadingForDispatch).code(),
+                Disconnect::Lost(ConnectionFailure::Faulted(
+                    ConnectionFault::ReadingForDispatch,
+                ))
+                .code(),
                 "engine-faulted",
             ),
         ];
@@ -116,10 +122,10 @@ mod typed_readings {
         let value = FOValue::Int { value: -1 };
         let expected: DecodeFailure = Option::<String>::decode(&value).unwrap_err();
         let transport = ReadingTransport::new(value);
-        let cause = Disconnect::Faulted(ConnectionFault::ProbeAnswer {
+        let cause = Disconnect::Lost(ConnectionFailure::Faulted(ConnectionFault::ProbeAnswer {
             probe: Probe::EnvVar("HOME".into()),
             cause: expected,
-        });
+        }));
         assert_eq!(
             transport.env_var("HOME"),
             Err(ProbeError::Disconnected(cause.clone()))
@@ -138,8 +144,8 @@ mod typed_readings {
         );
         assert_eq!(
             report,
-            Err(DispatchLoss::InFlight(Disconnect::Faulted(
-                ConnectionFault::ReadingForDispatch
+            Err(DispatchLoss::InFlight(Disconnect::Lost(
+                ConnectionFailure::Faulted(ConnectionFault::ReadingForDispatch)
             )))
         );
     }
@@ -160,7 +166,7 @@ mod disconnect_datum {
     fn disconnects() -> Vec<Disconnect> {
         let mut values: Vec<_> = reason_families()
             .into_iter()
-            .map(|reason| Disconnect::Refused(WireError::of(&host_error(reason))))
+            .map(|reason| Disconnect::Refused(WireError::from(host_error(reason))))
             .collect();
         values.extend(
             [
@@ -178,7 +184,7 @@ mod disconnect_datum {
                     expected: u64::MAX.into(),
                 }),
             ]
-            .map(Disconnect::Closed),
+            .map(|cause| Disconnect::Lost(ConnectionFailure::Closed(cause))),
         );
         values.extend(
             [
@@ -205,9 +211,12 @@ mod disconnect_datum {
                     },
                 },
             ]
-            .map(Disconnect::Faulted),
+            .map(|cause| Disconnect::Lost(ConnectionFailure::Faulted(cause))),
         );
-        values.push(Disconnect::Silent(Duration::new(u64::MAX, 999_999_999)));
+        values.push(Disconnect::Lost(ConnectionFailure::Silent(Duration::new(
+            u64::MAX,
+            999_999_999,
+        ))));
         values
     }
 
@@ -224,11 +233,14 @@ mod disconnect_datum {
 
     fn silent(seconds: u64, nanos: u32) -> FOValue {
         tag(
-            "silent",
-            Some(record_map(vec![
-                ("seconds".into(), crate::fact::Count::from(seconds).encode()),
-                ("nanos".into(), nanos.encode()),
-            ])),
+            "lost",
+            Some(tag(
+                "silent",
+                Some(record_map(vec![
+                    ("seconds".into(), crate::fact::Count::from(seconds).encode()),
+                    ("nanos".into(), nanos.encode()),
+                ])),
+            )),
         )
     }
 
@@ -240,7 +252,7 @@ mod disconnect_datum {
             assert_eq!(back.to_string(), value.to_string());
             assert_eq!(back.connection_failure(), value.connection_failure());
             if let Disconnect::Refused(wire) = back {
-                assert_normalized(&host_error(wire.reason.clone()), &wire.to_error());
+                assert_normalized(&host_error(wire.reason.clone()), &wire.into_error());
                 assert!(value.connection_failure().is_err());
             }
         }
@@ -258,15 +270,23 @@ mod disconnect_datum {
         );
         for (value, path) in [
             (
-                tag("closed", Some(tag("eof", Some(tag("not-a-peer", None))))),
+                tag(
+                    "lost",
+                    Some(tag(
+                        "closed",
+                        Some(tag("eof", Some(tag("not-a-peer", None)))),
+                    )),
+                ),
                 vec![
+                    Projection::Payload("lost".into()),
                     Projection::Payload("closed".into()),
                     Projection::Payload("eof".into()),
                 ],
             ),
             (
-                tag("faulted", Some(unexpected_frame)),
+                tag("lost", Some(tag("faulted", Some(unexpected_frame)))),
                 vec![
+                    Projection::Payload("lost".into()),
                     Projection::Payload("faulted".into()),
                     Projection::Payload("unexpected-frame".into()),
                     Projection::Field("receiver".into()),
@@ -288,7 +308,13 @@ mod disconnect_datum {
     #[test]
     fn a_silence_that_overflows_a_duration_is_refused_and_one_that_carries_is_not() {
         let error = Disconnect::decode(&silent(u64::MAX, 1_000_000_000)).unwrap_err();
-        assert_eq!(error.path, [Projection::Payload("silent".into())]);
+        assert_eq!(
+            error.path,
+            [
+                Projection::Payload("lost".into()),
+                Projection::Payload("silent".into())
+            ],
+        );
         assert_eq!(
             *error.cause,
             DecodeCause::DurationOverflow {
@@ -298,15 +324,17 @@ mod disconnect_datum {
         );
         assert_eq!(
             Disconnect::decode(&silent(2, 1_000_000_001)),
-            Ok(Disconnect::Silent(Duration::new(3, 1)))
+            Ok(Disconnect::Lost(ConnectionFailure::Silent(Duration::new(
+                3, 1
+            ))))
         );
     }
 
     #[test]
     fn sentence_only_disconnects_and_message_only_refusals_are_refused() {
         for value in [
-            tag("closed", None),
-            tag("faulted", None),
+            tag("lost", Some(tag("closed", None))),
+            tag("lost", Some(tag("faulted", None))),
             tag(
                 "refused",
                 Some(record_map(vec![

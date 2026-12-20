@@ -350,77 +350,21 @@ pub enum MapEntryV<D: IrData = RuntimeData> {
     Spread(Spanned<Val<D>>),
 }
 
-/// A command's argv — the same slots a list literal has, a `...` splicing a
-/// list in place.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "")]
-#[serde(transparent)]
-pub struct Argv<D: IrData = RuntimeData>(Vec<ValListElem<D>>);
-
-impl<D: IrData> Default for Argv<D> {
-    fn default() -> Self {
-        Self(Vec::new())
-    }
+/// The positional arguments, or `None` if any spread makes arity dynamic.
+pub(crate) fn argv_positional<D: IrData>(argv: &[ValListElem<D>]) -> Option<Vec<&Spanned<Val<D>>>> {
+    argv.iter()
+        .map(|elem| match elem {
+            ValListElem::Single(value) => Some(value),
+            ValListElem::Spread(_) => None,
+        })
+        .collect()
 }
 
-impl<D: IrData> Argv<D> {
-    /// The slots as a literal positional list, or `None` if any is a
-    /// `Spread` — dynamic arity, so callers fall back to weaker checks.
-    pub(crate) fn positional(&self) -> Option<Vec<&Spanned<Val<D>>>> {
-        self.0
-            .iter()
-            .map(|e| match e {
-                ValListElem::Single(v) => Some(v),
-                ValListElem::Spread(_) => None,
-            })
-            .collect()
-    }
-
-    /// How many arguments there are, unless a spread makes that dynamic.
-    pub(crate) fn arity(&self) -> Option<usize> {
-        self.positional().map(|p| p.len())
-    }
-}
-
-impl<D: IrData> std::ops::Deref for Argv<D> {
-    type Target = [ValListElem<D>];
-    fn deref(&self) -> &[ValListElem<D>] {
-        &self.0
-    }
-}
-
-impl<D: IrData> From<Vec<ValListElem<D>>> for Argv<D> {
-    fn from(elems: Vec<ValListElem<D>>) -> Self {
-        Self(elems)
-    }
-}
-
-impl<D: IrData> FromIterator<ValListElem<D>> for Argv<D> {
-    fn from_iter<I: IntoIterator<Item = ValListElem<D>>>(iter: I) -> Self {
-        Self(iter.into_iter().collect())
-    }
-}
-
-impl<D: IrData> Extend<ValListElem<D>> for Argv<D> {
-    fn extend<I: IntoIterator<Item = ValListElem<D>>>(&mut self, iter: I) {
-        self.0.extend(iter);
-    }
-}
-
-impl<D: IrData> IntoIterator for Argv<D> {
-    type Item = ValListElem<D>;
-    type IntoIter = std::vec::IntoIter<ValListElem<D>>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
-    }
-}
-
-impl<'a, D: IrData> IntoIterator for &'a Argv<D> {
-    type Item = &'a ValListElem<D>;
-    type IntoIter = std::slice::Iter<'a, ValListElem<D>>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
-    }
+/// The argument count, or `None` if any spread makes arity dynamic.
+pub(crate) fn argv_arity<D: IrData>(argv: &[ValListElem<D>]) -> Option<usize> {
+    argv.iter()
+        .all(|elem| matches!(elem, ValListElem::Single(_)))
+        .then_some(argv.len())
 }
 
 // ── Phrases ─────────────────────────────────────────────────────────────
@@ -436,7 +380,7 @@ pub struct Toplevel<D: IrData = RuntimeData> {
     pub phrases: Vec<UnitPhrase<D>>,
     /// Stored session data the checker solved this unit's uses of, each to be
     /// admitted against that type before the first phrase runs.
-    pub admits: Vec<(String, D::Site)>,
+    pub admits: Vec<(Name, D::Site)>,
 }
 
 /// A checked module and where it was read from.
@@ -448,7 +392,7 @@ pub struct Module<D: IrData = RuntimeData> {
 }
 
 /// A `Phrase::Define`'s names, each with its checker-closed scheme.
-pub type DefineSchemes<S = std::sync::Arc<crate::ty::Scheme>> = Vec<(String, S)>;
+pub type DefineSchemes<S = std::sync::Arc<crate::ty::Scheme>> = Vec<(Name, S)>;
 
 /// One top-level statement, checked unless `S` says it is not: the schemes
 /// are the checker's, so elaboration holds none.
@@ -471,7 +415,7 @@ pub enum Phrase<S = DefineSchemes, D: IrData = RuntimeData> {
 /// Public bindings in the final environment, with their winning definition spans.
 pub(crate) fn public_exports<S, D: IrData>(
     phrases: &[Spanned<Phrase<DefineSchemes<S>, D>>],
-) -> std::collections::BTreeMap<&str, (&S, Option<Span>)> {
+) -> BTreeMap<&Name, (&S, Option<Span>)> {
     phrases
         .iter()
         .filter_map(|phrase| match &phrase.item {
@@ -482,7 +426,7 @@ pub(crate) fn public_exports<S, D: IrData>(
             schemes
                 .iter()
                 .filter(|(name, _)| !name.starts_with('_'))
-                .map(move |(name, scheme)| (name.as_str(), (scheme, span)))
+                .map(move |(name, scheme)| (name, (scheme, span)))
         })
         .collect()
 }
@@ -519,7 +463,7 @@ impl<D: IrData> Toplevel<D> {
 
     /// The scheme each top-level name was closed at, the last `let` of a name
     /// winning as it does in the environment the phrases build.
-    pub(crate) fn exported_schemes(&self) -> Vec<(String, D::Scheme)> {
+    pub(crate) fn exported_schemes(&self) -> DefineSchemes<D::Scheme> {
         let last: std::collections::BTreeMap<_, _> = self
             .phrases
             .iter()
@@ -860,7 +804,7 @@ impl<D: IrData> Prim<D> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(bound = "")]
 pub struct CaseArm<D: IrData = RuntimeData> {
-    pub tag: Spanned<String>,
+    pub tag: Spanned<Name>,
     pub(crate) body: Arc<Comp<D>>,
 }
 
@@ -871,7 +815,7 @@ pub struct Exec<D: IrData = RuntimeData> {
     pub(crate) head: CommandWord,
     /// Each element crosses rendered, whichever boundary it reaches — a
     /// handler arm, an argv builtin, or the syscall itself.
-    pub(crate) argv: Argv<D>,
+    pub(crate) argv: Box<[ValListElem<D>]>,
     pub(crate) redirects: Redirects<Val<D>>,
     /// The type the checker solved at a boundary call, which the boundary admits
     /// the value it lets in against.  Unchecked, `None` everywhere; checked,

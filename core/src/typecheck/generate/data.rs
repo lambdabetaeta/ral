@@ -6,7 +6,7 @@ use crate::ir::{
     ValListElem,
 };
 use crate::source::{Span, Spanned, WithSpan};
-use crate::syntax::{ArithOp, BinaryOp, Redirects};
+use crate::syntax::{ArithOp, BinaryOp, Name, Redirects};
 use crate::ty::{Kind, Label};
 use crate::typecheck::builtins::{Decl, LANGUAGE_CONSTANTS};
 use crate::typecheck::error::{Reason, TypeErrorKind, UnitCall};
@@ -48,7 +48,7 @@ impl Generator {
     }
 
     // Last-declared fields are innermost.
-    fn fields_row(&mut self, fields: Vec<(String, TyId)>, tail: RowId) -> RowId {
+    fn fields_row(&mut self, fields: Vec<(Name, TyId)>, tail: RowId) -> RowId {
         fields.into_iter().rev().fold(tail, |rest, (key, ty)| {
             self.u.extend_row(Label::Field(key), ty, rest)
         })
@@ -69,7 +69,7 @@ impl Generator {
         }
         let fields = entries
             .keys()
-            .map(|key| (key.to_string(), tys[key.as_ref()]))
+            .map(|key| (key.clone(), tys[key.as_ref()]))
             .collect();
         let empty = self.u.empty_row();
         let row = self.fields_row(fields, empty);
@@ -79,15 +79,15 @@ impl Generator {
     fn update(&mut self, base: &Spanned<Val>, entries: &UpdateFields) -> (TyId, Prim) {
         let (base_ty, base_node) =
             self.with_span(base.span, |this| this.val(&base.item, base.span));
-        let mut fields: Vec<(String, TyId)> = Vec::new();
+        let mut fields: Vec<(Name, TyId)> = Vec::new();
         let mut nodes = Vec::new();
         for (key, value) in entries {
             let duplicate = self.with_span(value.span, |this| {
-                this.diagnose_if_duplicate(key, fields.iter().map(|(seen, _)| seen.as_str()))
+                this.diagnose_if_duplicate(key, fields.iter().map(|(seen, _)| seen.as_ref()))
             });
             let (ty, node) = self.field_val(value);
             if !duplicate {
-                fields.push((key.to_string(), ty));
+                fields.push((key.clone(), ty));
             }
             nodes.push((key.clone(), node));
         }
@@ -96,12 +96,11 @@ impl Generator {
             let old = self.u.fresh_ty();
             self.u.extend_row(Label::Field(key.clone()), old, rest)
         });
-        let reason = Reason::RecordUpdate {
-            base: written(&base.item).map(ToString::to_string),
-        };
         self.with_span(base.span, |this| {
             let probe_rec = this.u.record(probe);
-            this.equate(base_ty, probe_rec, reason);
+            this.equate_with(base_ty, probe_rec, || Reason::RecordUpdate {
+                base: written(&base.item).map(str::to_owned),
+            });
         });
         let updated_row = self.fields_row(fields, tail);
         (
@@ -120,7 +119,7 @@ impl Generator {
             .map(|(key, value)| {
                 let (value_ty, node) = self.field_val(value);
                 self.with_span(value.span, |this| {
-                    this.equate(value_ty, elem, Reason::MapElem);
+                    this.equate(value_ty, elem, &Reason::MapElem);
                 });
                 (key.clone(), node)
             })
@@ -130,7 +129,7 @@ impl Generator {
 
     fn map(&mut self, entries: &[MapEntryV]) -> (TyId, Prim) {
         let elem = self.u.fresh_ty();
-        let mut seen: Vec<String> = Vec::new();
+        let mut seen: Vec<&str> = Vec::new();
         let mut nodes = Vec::new();
         for entry in entries {
             match entry {
@@ -139,19 +138,16 @@ impl Generator {
                         self.with_span(key.span, |this| this.val(&key.item, key.span));
                     self.with_span(key.span, |this| {
                         let string = this.u.string();
-                        this.equate(key_ty, string, Reason::MapKey);
+                        this.equate(key_ty, string, &Reason::MapKey);
                         if let Val::String(label) = &key.item {
-                            this.diagnose_if_duplicate(
-                                label.as_str(),
-                                seen.iter().map(String::as_str),
-                            );
-                            seen.push(label.as_str().to_string());
+                            this.diagnose_if_duplicate(label.as_str(), seen.iter().copied());
+                            seen.push(label.as_str());
                         }
                     });
                     let (value_ty, value_node) =
                         self.with_span(value.span, |this| this.val(&value.item, value.span));
                     self.with_span(value.span, |this| {
-                        this.equate(value_ty, elem, Reason::MapElem);
+                        this.equate(value_ty, elem, &Reason::MapElem);
                     });
                     nodes.push(MapEntryV::Entry(
                         Spanned::with_span(key.span, key_node),
@@ -163,7 +159,7 @@ impl Generator {
                         self.with_span(value.span, |this| this.val(&value.item, value.span));
                     self.with_span(value.span, |this| {
                         let map_ty = this.u.map(elem);
-                        this.equate(spread_ty, map_ty, Reason::MapSpread);
+                        this.equate(spread_ty, map_ty, &Reason::MapSpread);
                     });
                     nodes.push(MapEntryV::Spread(Spanned::with_span(
                         value.span, value_node,
@@ -180,12 +176,12 @@ impl Generator {
             let entry_ty = if spread {
                 let inner = this.u.fresh_ty();
                 let list = this.u.list(inner);
-                this.equate(ty, list, Reason::ListSpread);
+                this.equate(ty, list, &Reason::ListSpread);
                 inner
             } else {
                 ty
             };
-            this.equate(entry_ty, elem, Reason::ListElem);
+            this.equate(entry_ty, elem, &Reason::ListElem);
             Spanned::with_span(value.span, node)
         })
     }
@@ -326,7 +322,7 @@ impl Generator {
                 let rest = self.u.fresh_row();
                 let row = self
                     .u
-                    .extend_row(Label::Case(label.to_string()), payload_ty, rest);
+                    .extend_row(Label::Case(label.clone()), payload_ty, rest);
                 (
                     self.u.variant(row),
                     Val::Variant {
@@ -373,22 +369,22 @@ impl Generator {
                 let tail = self.u.fresh_row();
                 let row = self
                     .u
-                    .extend_row(Label::Field(label.to_string()), elem, tail);
+                    .extend_row(Label::Field(label.as_str().into()), elem, tail);
                 let record = self.u.record(row);
-                self.equate(current_ty, record, Reason::RecordFieldRead);
+                self.equate(current_ty, record, &Reason::RecordFieldRead);
                 Key::Label(label.clone())
             }
             Key::Position(n) => {
                 let list = self.u.list(elem);
-                self.equate(current_ty, list, Reason::ListPositionRead);
+                self.equate(current_ty, list, &Reason::ListPositionRead);
                 Key::Position(*n)
             }
             Key::Data(value) => {
                 let (key_ty, value) = self.val(value, None);
                 let map = self.u.map(elem);
-                self.equate(current_ty, map, Reason::MapKeyRead);
+                self.equate(current_ty, map, &Reason::MapKeyRead);
                 let string = self.u.string();
-                self.equate(key_ty, string, Reason::MapIndexKey);
+                self.equate(key_ty, string, &Reason::MapIndexKey);
                 Key::Data(value)
             }
         };
@@ -401,7 +397,7 @@ impl Generator {
             Prim::Negate(value) => {
                 let (ty, value) = self.val(value, None);
                 let number = self.u.fresh_kinded(Kind::Number);
-                self.equate(ty, number, Reason::Negation);
+                self.equate(ty, number, &Reason::Negation);
                 (number, Prim::Negate(value))
             }
             Prim::Not(value) => self.not(value),
@@ -412,7 +408,7 @@ impl Generator {
             Prim::Render(value) => {
                 let (ty, value) = self.val(value, None);
                 let scalar = self.u.fresh_kinded(Kind::Scalar);
-                self.equate(ty, scalar, Reason::Interpolation);
+                self.equate(ty, scalar, &Reason::Interpolation);
                 (self.u.string(), Prim::Render(value))
             }
             Prim::Concat(parts) => {
@@ -420,7 +416,7 @@ impl Generator {
                 for value in parts {
                     let (ty, value) = self.val(value, None);
                     let string = self.u.string();
-                    self.equate(ty, string, Reason::Interpolation);
+                    self.equate(ty, string, &Reason::Interpolation);
                     nodes.push(value);
                 }
                 (self.u.string(), Prim::Concat(nodes.into()))
@@ -428,7 +424,7 @@ impl Generator {
             Prim::Decode(value) => {
                 let (ty, value) = self.val(value, None);
                 let bytes = self.u.bytes();
-                self.equate(ty, bytes, Reason::Capture);
+                self.equate(ty, bytes, &Reason::Capture);
                 (self.u.string(), Prim::Decode(value))
             }
         }
@@ -437,7 +433,7 @@ impl Generator {
     fn not(&mut self, val: &Val) -> (TyId, Prim) {
         let (ty, val) = self.val(val, None);
         let bool_ = self.u.bool();
-        self.equate(ty, bool_, Reason::NotOperand);
+        self.equate(ty, bool_, &Reason::NotOperand);
         (self.u.bool(), Prim::Not(val))
     }
 
@@ -450,11 +446,11 @@ impl Generator {
             BinaryOp::Compare(_) => self.u.fresh_kinded(Kind::Comparable),
             BinaryOp::Eq(_) => self.u.fresh_kinded(Kind::Data),
         };
-        self.equate(operand, lhs_ty, why.clone());
-        self.equate(operand, rhs_ty, why.clone());
+        self.equate(operand, lhs_ty, &why);
+        self.equate(operand, rhs_ty, &why);
         if op == BinaryOp::Arith(ArithOp::Mod) {
             let int = self.u.int();
-            self.equate(operand, int, why);
+            self.equate(operand, int, &why);
         }
         let ty = match op {
             BinaryOp::Eq(_) | BinaryOp::Compare(_) => self.u.bool(),
@@ -511,7 +507,7 @@ mod tests {
         let (second, _) = generator.val(&Val::Variable("imported".into()), None);
         assert_eq!(generator.residual_use_count(), 1);
         let string = generator.u.string();
-        generator.equate(first, string, Reason::Argument);
+        generator.equate(first, string, &Reason::Argument);
         let bool_ = generator.u.bool();
         generator.bind_mono("imported".into(), bool_);
         let (shadow, node) = generator.val(&Val::Variable("imported".into()), None);
@@ -565,8 +561,8 @@ mod tests {
             [Ty::argv()],
             CompTy::pure(Ty::bool()),
         )));
-        assert!(generator.equate(first, expected_int, Reason::Argument));
-        assert!(!generator.equate(second, expected_bool, Reason::Argument));
+        assert!(generator.equate(first, expected_int, &Reason::Argument));
+        assert!(!generator.equate(second, expected_bool, &Reason::Argument));
         let (store, errors) = refused(generator);
         assert_eq!(errors.len(), 1);
         assert_eq!(store.shown_ty(result), "Integer");
@@ -589,7 +585,7 @@ mod tests {
             assert!(matches!(node, Val::Variable(_)));
             let wanted = Ty::thunk(CompTy::arrows([Ty::int()], CompTy::pure(Ty::bool())));
             let wanted_id = generator.u.embed_ty(&wanted);
-            assert!(generator.equate(ty, wanted_id, Reason::Argument));
+            assert!(generator.equate(ty, wanted_id, &Reason::Argument));
             let u = solved(generator);
             assert_solved_type(&u, ty, &wanted);
         }
@@ -606,7 +602,7 @@ mod tests {
             this.gate(read, ArgvBoundary::InShell("echo".into()));
         });
         let unit = generator.u.unit();
-        generator.equate(ty, unit, Reason::Argument);
+        generator.equate(ty, unit, &Reason::Argument);
         let errors = refused(generator).1;
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].pos, Some(at(3)));
@@ -727,7 +723,7 @@ mod tests {
                 }
             ));
             let target_id = generator.u.embed_ty(&target);
-            assert!(generator.equate(unknown, target_id, Reason::Argument));
+            assert!(generator.equate(unknown, target_id, &Reason::Argument));
             let u = solved(generator);
             assert_eq!(u.shown_ty(result), "Integer");
         }

@@ -187,18 +187,18 @@ pub(crate) fn run_module(module: &Module, mooring: &Mooring, shell: &mut Shell) 
             }
         })
     })?;
-    Ok(Value::map(
-        crate::ir::public_exports(&module.top.phrases)
-            .into_keys()
-            .map(|name| {
-                let value = ran
-                    .env
-                    .get(name)
-                    .expect("a checked module's successful definition is bound")
-                    .clone();
-                (name.to_owned(), value)
-            }),
-    ))
+    let exports = crate::ir::public_exports(&module.top.phrases)
+        .into_keys()
+        .map(|name| {
+            let value = ran
+                .env
+                .get(name)
+                .expect("a checked module's successful definition is bound")
+                .clone();
+            (name.clone(), value)
+        })
+        .collect();
+    Ok(Value::from_map(exports))
 }
 
 /// Resolve, read, check against Σ and link the module `written` names,
@@ -215,7 +215,6 @@ pub(crate) fn load_module(
         Some(script) => resolver
             .resolve_in_script(written, script)
             .map_err(|error| UseRefusal::Read {
-                path: written.into(),
                 error: Box::new(Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
                     "use".into(),
                     InvalidCause::Path((&error).into()),
@@ -230,13 +229,11 @@ pub(crate) fn load_module(
                 unreachable!("path judgment neither evaluates nor polls cancellation")
             };
             UseRefusal::Read {
-                path: path.as_path().to_path_buf(),
                 error: Box::new(error),
             }
         })?;
     let file = SourceFile::new(located.real().as_path().to_path_buf()).map_err(|error| {
         UseRefusal::Read {
-            path: path.as_path().to_path_buf(),
             error: Box::new(Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
                 "use".into(),
                 InvalidCause::Path((&error).into()),
@@ -278,7 +275,6 @@ fn read_and_normalize(located: Located<Reading>, path: &Path) -> Result<String, 
     let read = located.read();
     drop(located);
     let refusal = |operation, error: std::io::Error| UseRefusal::Read {
-        path: path.to_path_buf(),
         error: Box::new(Error::io(
             operation,
             IoSubject::Path(crate::text::quote_native(path.as_os_str())),
@@ -427,8 +423,8 @@ mod tests {
         let at = import_site(&mut shell);
         let refusal = load_module(at, path.to_str().unwrap(), None, &[], &mut shell)
             .expect_err("module text must be UTF-8");
-        assert!(matches!(&refusal, UseRefusal::Read { path: refused, error }
-            if refused == &path && matches!(&error.reason, Reason::Io(io)
+        assert!(matches!(&refusal, UseRefusal::Read { error }
+            if matches!(&error.reason, Reason::Io(io)
                 if io.operation == IoOperation::Read
                     && matches!(io.cause.leaf.as_ref(), crate::fact::IoLeaf::Os(os)
                         if os.kind == crate::fact::IoKind::InvalidData))));
@@ -452,7 +448,7 @@ mod tests {
         let mut shell = crate::test_helper::core_shell();
         let at = import_site(&mut shell);
         let missing = load_module(at, path.to_str().unwrap(), None, &[], &mut shell).unwrap_err();
-        let UseRefusal::Read { error, .. } = &missing else {
+        let UseRefusal::Read { error } = &missing else {
             panic!("missing module is a read refusal")
         };
         assert!(matches!(&error.reason, Reason::Io(io)
@@ -465,7 +461,7 @@ mod tests {
             ..Grant::default()
         }));
         let denied = load_module(at, path.to_str().unwrap(), None, &[], &mut shell).unwrap_err();
-        let UseRefusal::Read { error, .. } = &denied else {
+        let UseRefusal::Read { error } = &denied else {
             panic!("denied module is a read refusal")
         };
         assert!(matches!(error.reason, Reason::Denied(_)));
@@ -499,7 +495,7 @@ mod tests {
         let at = import_site(&mut shell);
         let refusal =
             load_module(at, dir.path().to_str().unwrap(), None, &[], &mut shell).unwrap_err();
-        let UseRefusal::Read { error, .. } = &refusal else {
+        let UseRefusal::Read { error } = &refusal else {
             panic!("a directory cannot be module source")
         };
         let Reason::Io(io) = &error.reason else {

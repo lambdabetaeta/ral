@@ -303,7 +303,9 @@ fn stopping_suppresses_wakeup_while_ready_and_running_deliver() {
 #[test]
 fn worker_probe_disconnect_declines_the_completion() {
     let mut session = Agent::for_test("system").unwrap();
-    let cause = Disconnect::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
+    let cause = Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(
+        ral_core::fact::ConnectionClosed::TransportDropped,
+    ));
     session.engine().transport().disconnect(cause.clone());
     decline_completion(&mut session, surface(9, "unreadable"));
     assert_eq!(session.disconnect_cause(), Some(cause));

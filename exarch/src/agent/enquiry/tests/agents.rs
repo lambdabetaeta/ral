@@ -1138,7 +1138,7 @@ fn agent_read_preserves_causes_refusal_envelopes_and_portable_panic() {
                 .failure(),
         )),
         ChildFailure::Panicked("private lifecycle panic evidence".into()),
-        ChildFailure::Refused(WireError::of(&original)),
+        ChildFailure::Refused(WireError::from(original.clone())),
     ] {
         with_spawnable_enquiries(3, |enquiries, fleet, agent| {
             let child = test_agent(

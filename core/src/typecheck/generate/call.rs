@@ -1,12 +1,11 @@
 //! Calls, argv boundaries and handler arms.
 
-use super::control::JoinArm;
 use super::{ArgvBoundary, Generator, eta_exec, exec_node, written};
 use crate::ir::{
-    Argv, CommandName, CommandWord, Comp, CompKind, Exec, ThunkNode, Val, ValListElem,
+    CommandName, CommandWord, Comp, CompKind, Exec, ThunkNode, Val, ValListElem, argv_positional,
 };
 use crate::source::{Span, Spanned, WithSpan};
-use crate::syntax::Redirects;
+use crate::syntax::{Name, Redirects};
 use crate::ty::{Head, Scheme, Site};
 use crate::typecheck::builtins::{Arm, BuiltinDiagnostic, Decl, Manifest};
 use crate::typecheck::error::{Reason, SpreadHead, TypeErrorKind};
@@ -59,7 +58,7 @@ impl Generator {
         let (head_ty, head_node) = self.with_span(head.span, |this| match &head.item {
             CompKind::Force(value) => {
                 let (ty, node) = this.val(value, None);
-                let cty = this.forced(value, ty, Reason::Head { name: None });
+                let cty = this.forced(value, ty, &Reason::Head { name: None });
                 (cty, Spanned::with_span(head.span, CompKind::Force(node)))
             }
             _ => this.comp(head),
@@ -92,10 +91,19 @@ impl Generator {
             .collect();
         for &(arg, param_ty) in &args {
             head = self.with_span(arg.span, |this| {
-                let why = this.link_reason(head, callee, recursive);
+                let returns_block = matches!(
+                    this.u.inspect_comp(head),
+                    CompHead::Return(_, ty) if this.u.inspect_ty_head(ty) == Some(Head::Thunk)
+                );
                 let res = this.u.fresh_comp();
                 let arrow = this.u.fun(param_ty, res);
-                this.equate_comp(head, arrow, why);
+                this.equate_comp_with(head, arrow, || match (returns_block, recursive) {
+                    (true, _) => Reason::CallsReturnedBlock {
+                        callee: callee.map(str::to_owned),
+                    },
+                    (false, true) => Reason::LetRecSelf,
+                    (false, false) => Reason::Call,
+                });
                 res
             });
         }
@@ -106,22 +114,6 @@ impl Generator {
         };
         let nodes = self.check_arguments(&args, &why);
         (head, nodes)
-    }
-
-    /// Why `head` must take the next argument: a head that returns a block
-    /// takes none until that block is forced.
-    fn link_reason(&self, head: CompId, callee: Option<&str>, recursive: bool) -> Reason {
-        let returns_block = matches!(
-            self.u.inspect_comp(head),
-            CompHead::Return(_, ty) if self.u.inspect_ty_head(ty) == Some(Head::Thunk)
-        );
-        match (returns_block, recursive) {
-            (true, _) => Reason::CallsReturnedBlock {
-                callee: callee.map(str::to_owned),
-            },
-            (false, true) => Reason::LetRecSelf,
-            (false, false) => Reason::Call,
-        }
     }
 
     /// Each argument against its own parameter type.
@@ -137,7 +129,7 @@ impl Generator {
                     let wanted = self.u.fresh_comp();
                     self.with_span(arg.span, |this| {
                         let thunk = this.u.thunk(wanted);
-                        this.equate(ty, thunk, why.clone());
+                        this.equate(ty, thunk, why);
                     });
                     Some((body, wanted))
                 }
@@ -153,7 +145,7 @@ impl Generator {
                         this.demand_block(arg.span, body, wanted, why)
                     } else {
                         let (found, value) = this.val(&arg.item, arg.span);
-                        this.equate(ty, found, why.clone());
+                        this.equate(ty, found, why);
                         Spanned::with_span(arg.span, value)
                     }
                 });
@@ -174,7 +166,7 @@ impl Generator {
         Spanned::with_span(span, Val::thunk(Arc::new(node)))
     }
 
-    pub(in crate::typecheck) fn refuse_spread(&mut self, argv: &Argv, head: SpreadHead) {
+    pub(in crate::typecheck) fn refuse_spread(&mut self, argv: &[ValListElem], head: SpreadHead) {
         if let Some(span) = argv.iter().find_map(|slot| match slot {
             ValListElem::Spread(value) => Some(value.span),
             ValListElem::Single(_) => None,
@@ -213,13 +205,13 @@ impl Generator {
         (params, tail)
     }
 
-    fn builtin_call(&mut self, entry: &Decl, name: &str, argv: &Argv) -> BuiltinCall {
+    fn builtin_call(&mut self, entry: &Decl, name: &str, argv: &[ValListElem]) -> BuiltinCall {
         let arity = entry.fixed_arity();
         let (mut params, tail) = self.declared_spine(entry);
         let list_last = params
             .last()
             .is_some_and(|&ty| self.u.inspect_ty_head(ty) == Some(Head::List));
-        let Some(args) = argv.positional() else {
+        let Some(args) = argv_positional(argv) else {
             self.infer_refused_args(argv.iter().map(ValListElem::slot));
             self.refuse_spread(
                 argv,
@@ -331,7 +323,7 @@ impl Generator {
     fn exec_comp_ty(
         &mut self,
         comp: &Comp,
-        name: &str,
+        name: &Name,
         exec: &Exec,
         redirects: Redirects<Val>,
     ) -> (CompId, CompKind) {
@@ -342,7 +334,7 @@ impl Generator {
                 let ty = self.u.instantiate(scheme);
                 self.note_residual_use(name, residual.as_ref(), ty);
                 let head_ty = self.forced_name(name, ty);
-                let Some(args) = exec.argv.positional() else {
+                let Some(args) = argv_positional(&exec.argv) else {
                     self.infer_refused_args(exec.argv.iter().map(ValListElem::slot));
                     self.refuse_spread(&exec.argv, SpreadHead::Applied);
                     return (self.u.fresh_comp(), CompKind::Return(Val::Unit));
@@ -358,7 +350,7 @@ impl Generator {
                 (cty, call.item)
             }
             HeadClass::ArgvBuiltin => {
-                let argv = self.argv(&exec.argv, &ArgvBoundary::InShell(name.into()));
+                let argv = self.argv(&exec.argv, &ArgvBoundary::InShell(name.to_string()));
                 (
                     self.u.command(),
                     exec_node(&exec.head, argv, redirects, None),
@@ -384,7 +376,12 @@ impl Generator {
         }
     }
 
-    fn external_exec_comp_ty(&mut self, shown: &str, argv: &Argv, handled: bool) -> (CompId, Argv) {
+    fn external_exec_comp_ty(
+        &mut self,
+        shown: &str,
+        argv: &[ValListElem],
+        handled: bool,
+    ) -> (CompId, Box<[ValListElem]>) {
         (
             self.u.command(),
             self.argv(
@@ -397,7 +394,11 @@ impl Generator {
         )
     }
 
-    pub(in crate::typecheck) fn argv(&mut self, argv: &Argv, boundary: &ArgvBoundary) -> Argv {
+    pub(in crate::typecheck) fn argv(
+        &mut self,
+        argv: &[ValListElem],
+        boundary: &ArgvBoundary,
+    ) -> Box<[ValListElem]> {
         let generated = argument_order(argv.iter().map(ValListElem::slot))
             .into_iter()
             .map(|i| {
@@ -413,7 +414,7 @@ impl Generator {
                         ValListElem::Spread(_) => {
                             let elem = this.u.fresh_ty();
                             let list = this.u.list(elem);
-                            this.equate(ty, list, Reason::ListSpread);
+                            this.equate(ty, list, &Reason::ListSpread);
                             ValListElem::Spread(node)
                         }
                     }
@@ -427,22 +428,32 @@ impl Generator {
     /// Check `block` against `arm`'s parameter spine and `Command` tail.
     pub(in crate::typecheck) fn arm(&mut self, block: &Val, arm: Arm<'_>, at: Option<Span>) -> Val {
         let params = arm.params(&mut self.u);
-        let standing = arm.standing();
-        let params_why = Reason::HandlerParams(standing.clone());
-        let join = JoinArm::with_reasons(block, at, params, Reason::HandlerArm, params_why.clone());
+        let params_why = Reason::HandlerParams(arm.standing());
+        let block = Spanned::with_span(at, block);
         let cmd = self.u.command();
-        let stands_in = Reason::StandsIn(standing);
-        match block {
-            Val::Thunk(_) => {
-                let value = self.u.fresh_ty();
-                let producer = self.produces(value);
-                let node = self.check_arm(&join, producer, &params_why);
-                self.with_span(at, |this| {
-                    this.equate_comp(cmd, producer, stands_in);
-                });
-                node
-            }
-            _ => self.check_arm(&join, cmd, &stands_in),
+        let stands_in = || Reason::StandsIn(arm.standing());
+        if matches!(block.item, Val::Thunk(_)) {
+            let value = self.u.fresh_ty();
+            let producer = self.produces(value);
+            let node = self.check_arm(
+                &block,
+                &params,
+                producer,
+                &Reason::HandlerArm,
+                Some(&params_why),
+                &params_why,
+            );
+            self.with_span(at, |this| this.equate_comp_with(cmd, producer, stands_in));
+            node
+        } else {
+            self.check_arm(
+                &block,
+                &params,
+                cmd,
+                &Reason::HandlerArm,
+                Some(&params_why),
+                &stands_in(),
+            )
         }
     }
 }
@@ -471,7 +482,7 @@ mod tests {
         Spanned::new(at(start), Val::thunk(Arc::new(home(start))))
     }
 
-    fn bare(name: &str, argv: Argv) -> Comp {
+    fn bare(name: &str, argv: Box<[ValListElem]>) -> Comp {
         Spanned::new(
             at(0),
             exec_node(
@@ -505,7 +516,7 @@ mod tests {
             [param.clone(), param],
             CompTy::pure(Ty::int()),
         ));
-        assert!(generator.equate_comp(head, context, Reason::Argument));
+        assert!(generator.equate_comp(head, context, &Reason::Argument));
         assert_eq!(
             nodes.iter().map(|node| node.span).collect::<Vec<_>>(),
             [Some(at(1)), Some(at(2))]
@@ -552,7 +563,7 @@ mod tests {
             panic!("imported binding emits a direct exec")
         };
         assert_eq!(exec.head, CommandWord::Name(CommandName::Bare("f".into())));
-        assert_eq!(exec.argv.arity(), Some(1));
+        assert_eq!(crate::ir::argv_arity(&exec.argv), Some(1));
         assert_eq!(generator.residual_use_count(), 0);
         solved(generator);
 
@@ -625,7 +636,7 @@ mod tests {
         );
         generator.builtins.push(vec![entry].into());
         let ((), schemes) = generator.generalizing(|this| {
-            let (cty, _) = this.comp(&bare(&name, Argv::default()));
+            let (cty, _) = this.comp(&bare(&name, Box::default()));
             ((), vec![this.u.thunk(cty)])
         });
         let generalized = schemes[0];
@@ -653,7 +664,7 @@ mod tests {
         );
         generator.builtins.push(vec![entry].into());
         let (node, schemes) = generator.generalizing(|this| {
-            let (cty, node) = this.comp(&bare("decode-at", Argv::default()));
+            let (cty, node) = this.comp(&bare("decode-at", Box::default()));
             (node, vec![this.u.thunk(cty)])
         });
         let CompKind::Lam { body, .. } = node.item else {
@@ -678,8 +689,8 @@ mod tests {
         let bool_arrow = generator
             .u
             .embed_comp(&CompTy::arrows([Ty::argv()], CompTy::pure(Ty::bool())));
-        generator.equate_comp(first, int_arrow, Reason::Argument);
-        assert!(!generator.equate_comp(second, bool_arrow, Reason::Argument));
+        generator.equate_comp(first, int_arrow, &Reason::Argument);
+        assert!(!generator.equate_comp(second, bool_arrow, &Reason::Argument));
         let (store, errors) = refused(generator);
         assert_eq!(errors.len(), 1);
         assert_eq!(store.shown_ty(result), "Integer");
@@ -712,7 +723,7 @@ mod tests {
             assert_eq!(*entry.scheme(), Binders::close(|_| Ty::thunk(expected)));
             let mut generator = generator();
             generator.builtins = manifest.clone();
-            let source = bare(&entry.name, Argv::default());
+            let source = bare(&entry.name, Box::default());
             let (result, _) = generator.comp(&source);
             assert_eq!(solved(generator).shown_comp(result), "Command");
         }
@@ -726,9 +737,7 @@ mod tests {
             this.statement(&bare("tool", vec![ValListElem::Single(block(1))].into()));
         });
         assert!(!generator.env.is_handled("tool"));
-        let Err(errors) = generator.finish() else {
-            panic!("external gate refusal");
-        };
+        let (_, errors) = refused(generator);
         assert_eq!(errors.len(), 1);
         assert!(matches!(
             errors[0].kind,
@@ -766,9 +775,7 @@ mod tests {
                 ),
             );
             generator.statement(&source);
-            let Err(errors) = generator.finish() else {
-                panic!("external gate refusal");
-            };
+            let (_, errors) = refused(generator);
             assert_eq!(errors.len(), 1);
             assert!(matches!(
                 errors[0].kind,
@@ -825,7 +832,7 @@ mod tests {
 
     #[test]
     fn a_session_head_must_be_a_thunk() {
-        let bound = vec![("date".to_string(), Binders::close(|_| Ty::int()))];
+        let bound = vec![("date".into(), Binders::close(|_| Ty::int()))];
         assert_eq!(
             super::super::tests::error_codes_seeded("date +%s", bound),
             ["T0072"]

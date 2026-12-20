@@ -34,10 +34,10 @@ pub(crate) mod windows;
 
 #[cfg(any(unix, test))]
 pub(crate) use projection::ExecProjection;
+#[cfg(target_os = "linux")]
+pub(crate) use projection::RenderedFs;
 #[cfg(target_os = "macos")]
 pub(crate) use projection::RenderedLists;
-#[cfg(target_os = "linux")]
-pub(crate) use projection::RenderedProjection;
 pub use projection::{FsLists, FsProjection, SandboxProjection};
 pub use reexec::pinned_arg0;
 

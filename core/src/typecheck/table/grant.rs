@@ -171,7 +171,7 @@ fn nullary<V: VariantArray + Copy + Into<&'static str>>(_: &mut Binders) -> Tags
 
 fn written_path_row(_: &mut Binders) -> Tags {
     PathBase::all()
-        .map(|base| (base.tag().into_owned(), Ty::string()))
+        .map(|base| (base.tag().to_owned(), Ty::string()))
         .collect()
 }
 

@@ -9,10 +9,12 @@ use crate::site::{Silent, site};
 use ral_core::carrier::{Disconnect, IdentityTransport, WireTransport};
 use ral_core::engine::EngineDefinition;
 use ral_core::error::Error;
-use ral_core::fact::{ConnectionClosed, ConnectionOperation, ProtocolFailure, Reason};
+use ral_core::fact::{
+    ConnectionClosed, ConnectionFailure, ConnectionOperation, ProtocolFailure, Reason,
+};
 use ral_core::path::EnginePath;
 use ral_core::protocol::channel::Liveness;
-use ral_core::protocol::{Attach, EngineSpec, Origin, WireError};
+use ral_core::protocol::{Attach, EngineSpec, Origin};
 use std::sync::Arc;
 
 pub(crate) enum Location {
@@ -40,7 +42,7 @@ impl Unbooted {
     /// What a session that never started hears: a refusal unless the wire was lost.
     pub(crate) fn disconnect_cause(self) -> Disconnect {
         match self {
-            Self::Unmade(error) => Disconnect::Refused(WireError::of(&error)),
+            Self::Unmade(error) => Disconnect::Refused(error.into()),
             Self::Disconnected { lost, .. } => lost,
         }
     }
@@ -66,10 +68,12 @@ pub(crate) fn attach(
     };
     let disconnected = |lost| Unbooted::Disconnected { step, lost };
     let transport = WireTransport::adopt(stream, Liveness::default()).map_err(|e| {
-        disconnected(Disconnect::Closed(ConnectionClosed::Io {
-            operation: ConnectionOperation::Adopt,
-            cause: ral_core::io::failure(&e),
-        }))
+        disconnected(Disconnect::Lost(ConnectionFailure::Closed(
+            ConnectionClosed::Io {
+                operation: ConnectionOperation::Adopt,
+                cause: ral_core::io::failure(&e),
+            },
+        )))
     })?;
     transport.attach(request);
     transport.await_attached().map_err(disconnected)?;
@@ -113,7 +117,7 @@ impl Location {
                 runtime,
                 definition,
                 ..
-            } => IdentityTransport::make(Arc::clone(runtime), definition, &origin)
+            } => IdentityTransport::make(Arc::clone(runtime), definition, origin)
                 .map(|transport| Engine::Identity(Arc::new(transport)))
                 .map_err(Unbooted::Unmade),
             Self::Wire { spec, factory } => {

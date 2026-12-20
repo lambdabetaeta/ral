@@ -185,7 +185,7 @@ pub fn binding_scheme(shell: &Shell, name: &str) -> Option<Arc<Scheme>> {
         .session_schemes()
         .bindings
         .into_iter()
-        .find_map(|(n, scheme)| (n == name).then_some(scheme))
+        .find_map(|(n, scheme)| (n.as_ref() == name).then_some(scheme))
 }
 
 /// The literal value a bare word denotes during elaboration.

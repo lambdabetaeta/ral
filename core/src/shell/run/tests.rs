@@ -452,7 +452,7 @@ fn an_aside_hook_leaves_the_session_where_it_was() {
             crate::path::CwdPath::new(dir.path().to_path_buf())
                 .expect("a tempdir is a working directory"),
         );
-        let start = shell.cwd();
+        let start = shell.cwd().to_path_buf();
         let name = crate::shell::runtime::HookName::session("buffer-change");
         let ending = run_block_hook(&mut shell, name, "{ cd .. }", policy);
         assert!(matches!(ending, End::Ok(_)), "{ending:?}");
@@ -544,8 +544,8 @@ fn ready_boundary_notice_surfaces_an_idle_prune() {
 fn surfaced_notices(shell: &mut Shell, src: &str) -> Vec<crate::shell::runtime::Notice> {
     struct CapturingSink(Arc<Mutex<Vec<crate::data::FOValue>>>);
     impl crate::shell::runtime::EventSink for CapturingSink {
-        fn emit(&self, ev: &crate::data::FOValue) {
-            self.0.lock().unwrap().push(ev.clone());
+        fn emit(&self, ev: crate::data::FOValue) {
+            self.0.lock().unwrap().push(ev);
         }
     }
     let captured: Arc<Mutex<Vec<crate::data::FOValue>>> = Arc::new(Mutex::new(Vec::new()));

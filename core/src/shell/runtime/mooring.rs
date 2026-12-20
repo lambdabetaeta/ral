@@ -11,13 +11,13 @@ use std::time::Duration;
 /// A sink for first-order host events. Loose workers use a bounded buffer for
 /// deferred delivery at completion.
 pub trait EventSink: Send + Sync {
-    fn emit(&self, ev: &crate::data::FOValue);
+    fn emit(&self, ev: crate::data::FOValue);
 }
 
 /// The no-op surface, for a caller with no rail to speak into; an absent
 /// sink (`None`) behaves identically.
 impl EventSink for () {
-    fn emit(&self, _ev: &crate::data::FOValue) {}
+    fn emit(&self, _ev: crate::data::FOValue) {}
 }
 
 /// Shared handle to the run-local structured-event sink.
@@ -127,12 +127,12 @@ impl Mooring {
     /// handles with opaque placeholders. A missing sink makes emission a no-op.
     pub fn surface(&self, ev: &Value) {
         if let Some(sink) = self.surface.as_ref() {
-            sink.emit(&crate::data::FOValue::scrubbed(ev));
+            sink.emit(crate::data::FOValue::scrubbed(ev));
         }
     }
 
     /// Emit an event already encoded as first-order data, if a sink is installed.
-    pub fn surface_data(&self, ev: &crate::data::FOValue) {
+    pub fn surface_data(&self, ev: crate::data::FOValue) {
         if let Some(sink) = self.surface.as_ref() {
             sink.emit(ev);
         }
@@ -160,8 +160,8 @@ mod tests {
     struct RecordingSink(Mutex<Vec<FOValue>>);
 
     impl EventSink for RecordingSink {
-        fn emit(&self, ev: &FOValue) {
-            self.0.lock().unwrap().push(ev.clone());
+        fn emit(&self, ev: FOValue) {
+            self.0.lock().unwrap().push(ev);
         }
     }
 

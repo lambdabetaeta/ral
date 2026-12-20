@@ -254,7 +254,7 @@ mod tests {
             crate::test_helper::process_cwd(),
         )
         .expect("a test host resolves its baseline");
-        let before_cwd = shell.cwd();
+        let before_cwd = shell.cwd().to_path_buf();
         let tmp = shown(std::env::temp_dir());
 
         match shell.run(Run::captured(

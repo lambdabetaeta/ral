@@ -62,7 +62,7 @@ pub fn boot_engine(
         )))
         .with_context("exarch engine"));
     };
-    shell.set_scratch(scratch.as_str());
+    shell.set_scratch(scratch);
     let ceiling = if matches!(session.host_config, FOValue::Unit) {
         None
     } else {
@@ -163,7 +163,7 @@ mod testkit {
         let (spec, session) = test_attach();
         ral_core::carrier::IdentityTransport::boot(
             &crate::ENGINE_DEFINITIONS,
-            &ral_core::protocol::Attach::fresh(
+            ral_core::protocol::Attach::fresh(
                 spec,
                 FreshSession {
                     ceiling: grants,
@@ -218,7 +218,8 @@ mod tests {
         shell.set_env_var(SCRATCH_VAR, "/elsewhere").unwrap();
         let resolved = GrantResolver::at(
             shell.env_overrides().clone(),
-            ral_core::path::CwdPath::new(shell.cwd()).expect("the shell's cwd is absolute"),
+            ral_core::path::CwdPath::new(shell.cwd().to_path_buf())
+                .expect("the shell's cwd is absolute"),
         )
         .with_scratch(shell.scratch())
         .resolve_path(&PathBase::Scratch.path("cache"))
@@ -380,7 +381,7 @@ mod tests {
         };
         let transport = IdentityTransport::boot(
             &ENGINE_DEFINITIONS,
-            &Attach::fresh(
+            Attach::fresh(
                 EngineSpec::new(crate::shell_eval::builtins::ENGINE_TAG, at),
                 session,
             ),

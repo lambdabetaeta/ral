@@ -449,6 +449,21 @@ impl GrantStack {
         Self::spans(&self.cuts, self.layers.len()).map(move |span| &self.layers[span])
     }
 
+    /// Move out each independent lexical chain, oldest first.
+    pub(crate) fn into_chains(self) -> impl Iterator<Item = Vec<Grant<Resolved>>> {
+        let mut layers = self.layers.into_iter();
+        let len = layers.len();
+        let mut start = 0;
+        self.cuts
+            .into_iter()
+            .chain((len != 0).then_some(len))
+            .map(move |end| {
+                let count = end - start;
+                start = end;
+                layers.by_ref().take(count).collect()
+            })
+    }
+
     /// The layers from `offset` on, chain by chain, less the ambient
     /// [`Grant::<Resolved>::root`].
     #[must_use]

@@ -204,7 +204,7 @@ fn surface_read(shell: &Shell, mooring: &Mooring, path: &str) {
     let read = Observed::Read(Read {
         path: path.to_string(),
     });
-    mooring.surface_data(&shell.observation(read).to_surface());
+    mooring.surface_data(shell.observation(read).to_surface());
 }
 
 fn view_bound(arg: &Value, which: &str, tool: &str) -> Settled<usize> {
@@ -587,7 +587,7 @@ fn grep(hidden: bool, args: &[Value], mooring: &Mooring, shell: &mut Shell) -> S
         scope: path.to_string(),
         pattern: pattern.to_string(),
     });
-    mooring.surface_data(&shell.observation(grep).to_surface());
+    mooring.surface_data(shell.observation(grep).to_surface());
 
     let results = search_tree(shell, hidden, pattern, path)?
         .into_iter()
@@ -758,7 +758,7 @@ fn builtin_edit_hash(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Se
 fn surface_edit(mooring: &Mooring, path: &str, old: &str, new: &str) {
     let diff = Diff::between(old, new);
     if !diff.hunks.is_empty() {
-        mooring.surface_data(&encode_edit(path, &diff));
+        mooring.surface_data(encode_edit(path, &diff));
     }
 }
 
@@ -1055,7 +1055,7 @@ fn builtin_skill(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settle
     }
     // A root that lacks the skill, or may not be read, is not a miss for the
     // name: walk to the next.
-    let on_disk = skill::roots(&shell.cwd()).into_iter().find_map(|root| {
+    let on_disk = skill::roots(shell.cwd()).into_iter().find_map(|root| {
         let dir = root.join(name);
         let file = shell.file(&shell.anchor(&dir.join("SKILL.md")))?;
         Some(skill::Found {
@@ -1093,7 +1093,7 @@ fn scheme_skill_list(_: &mut Binders) -> Ty {
 )]
 fn builtin_skill_list(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     let (mut entries, mut errors) = (Vec::new(), Vec::new());
-    for found in skill::discover_all(&skill::roots(&shell.cwd()), shell) {
+    for found in skill::discover_all(&skill::roots(shell.cwd()), shell) {
         match skill::parse_skill(&found) {
             Ok(s) => entries.push(format!("{}: {}", s.name, s.description)),
             Err(why) => errors.push(format!(

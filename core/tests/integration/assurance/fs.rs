@@ -188,7 +188,7 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
     std::fs::rename(&absent, work.join("absent")).unwrap();
     let transport = IdentityTransport::boot(
         &ENGINES,
-        &Attach::fresh(
+        Attach::fresh(
             EngineSpec::new("bare", EnginePath::Host(work.clone())),
             FreshSession {
                 ceiling: grants,

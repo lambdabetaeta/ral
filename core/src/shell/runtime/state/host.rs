@@ -165,11 +165,7 @@ impl Shell {
 
     /// Every name visible in the scope chain right now.
     pub(super) fn visible_names(&self) -> Vec<String> {
-        self.env
-            .all_bindings(self.sig())
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect()
+        super::construct::visible_names(&self.env, self.sig()).collect()
     }
 
     /// Gather group ownership and terminal authority once, before capture.

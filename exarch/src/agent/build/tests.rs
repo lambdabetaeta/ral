@@ -540,12 +540,14 @@ fn forensics(path: &Path, test: impl Fn(&Forensic) -> bool) -> usize {
 
 #[cfg(unix)]
 fn disconnect(agent: &Agent) -> Disconnect {
-    use ral_core::fact::ConnectionClosed;
+    use ral_core::fact::{ConnectionClosed, ConnectionFailure};
 
     agent
         .engine()
         .transport()
-        .disconnect(Disconnect::Closed(ConnectionClosed::TransportDropped))
+        .disconnect(Disconnect::Lost(ConnectionFailure::Closed(
+            ConnectionClosed::TransportDropped,
+        )))
 }
 
 #[cfg(unix)]

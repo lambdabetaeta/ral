@@ -113,7 +113,7 @@ impl<E> Elaborator<'_, E> {
 
     pub(super) fn elab_case_arm(&mut self, arm: &ast::CaseArm) -> CaseArm {
         CaseArm {
-            tag: arm.tag.clone(),
+            tag: Spanned::with_span(arm.tag.span, arm.tag.item.as_str().into()),
             body: self.elab_arm(&arm.body),
         }
     }

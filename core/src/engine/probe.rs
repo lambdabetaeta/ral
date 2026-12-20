@@ -25,7 +25,7 @@ pub(crate) fn answer(shell: &Shell, probe: &Probe) -> FOValue {
         Probe::LeasedBindingCount => shell.leased_binding_count().encode(),
         Probe::LargestBindingBytes => shell.largest_binding_shallow_size().encode(),
         Probe::EnvVar(name) => shell.env_var(name).encode(),
-        Probe::Cwd => crate::path::utf8(&shell.cwd())
+        Probe::Cwd => crate::path::utf8(shell.cwd())
             .ok()
             .map(str::to_owned)
             .encode(),

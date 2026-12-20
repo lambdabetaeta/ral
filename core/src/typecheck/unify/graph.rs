@@ -284,9 +284,9 @@ impl Unifier {
         };
         fields.labels.iter().rev().fold(tail, |rest, (name, id)| {
             let label = if is_variant {
-                Label::Case(name.clone())
+                Label::Case(name.as_str().into())
             } else {
-                Label::Field(name.clone())
+                Label::Field(name.as_str().into())
             };
             let ty = self.import_val(graph, *id, env);
             self.alloc_raw(Rank::Generic, None, RowDesc::Extend(label, ty, rest))
@@ -524,7 +524,7 @@ mod tests {
         let function = u.thunk(body);
         let empty = u.empty_row();
         let row = (0..600).fold(empty, |rest, i| {
-            u.extend_row(Label::Field(format!("f{i}")), int, rest)
+            u.extend_row(Label::Field(format!("f{i}").into()), int, rest)
         });
         let record = u.record(row);
         for (ty, integers) in [(function, 601), (record, 600)] {

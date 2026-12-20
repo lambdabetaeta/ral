@@ -87,7 +87,7 @@ fn on(pin: &Pinned, host: SandboxFeatures) -> Wrapper<'_> {
 
 /// What the envelope would show of `policy`.
 fn plan(policy: &SandboxProjection) -> Shown {
-    let rendered = policy.rendered().expect("ASCII paths render");
+    let rendered = policy.fs.rendered().expect("ASCII paths render");
     Shown::of(&rendered).expect("the plan builds")
 }
 

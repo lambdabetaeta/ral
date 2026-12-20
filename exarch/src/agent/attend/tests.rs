@@ -570,8 +570,10 @@ fn ready_workers_and_non_done_surfaces_are_admitted_but_dead_transports_are_not(
         .prompt_for_input(&Input::Surface { done: None })
         .unwrap();
     assert!(prompt.text.contains("errand finished."), "{}", prompt.text);
-    session.engine().transport().disconnect(Disconnect::Closed(
-        ral_core::fact::ConnectionClosed::TransportDropped,
+    session.engine().transport().disconnect(Disconnect::Lost(
+        ral_core::fact::ConnectionFailure::Closed(
+            ral_core::fact::ConnectionClosed::TransportDropped,
+        ),
     ));
     assert!(session.prompt_for_input(&batch()).is_none());
     assert!(session.handle().is_live());

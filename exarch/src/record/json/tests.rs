@@ -10,8 +10,8 @@ use crate::record::ScheduleOrigin;
 use ral_core::data::datum::tag;
 use ral_core::data::json::{self, JsonDocument};
 use ral_core::fact::{
-    ConnectionClosed, ConnectionFault, ErrorFact, JsonInputFailure, Projection, ProtocolPeer,
-    Reason, StateFailure,
+    ConnectionClosed, ConnectionFailure, ConnectionFault, ErrorFact, JsonInputFailure, Projection,
+    ProtocolPeer, Reason, StateFailure,
 };
 use ral_core::test_helper::deep::{DEPTH, on_a_small_stack};
 use std::time::Duration;
@@ -560,9 +560,16 @@ fn record_json_nonfinite_bits_and_base64_use_existing_pure_validators() {
 fn record_json_disconnects_use_repeated_validation_and_later_checks() {
     for cause in [
         Disconnect::Refused(wire()),
-        Disconnect::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine)),
-        Disconnect::Silent(Duration::new(u64::MAX, 999_999_999)),
-        Disconnect::Faulted(ConnectionFault::ReadingForDispatch),
+        Disconnect::Lost(ConnectionFailure::Closed(ConnectionClosed::Eof(
+            ProtocolPeer::Engine,
+        ))),
+        Disconnect::Lost(ConnectionFailure::Silent(Duration::new(
+            u64::MAX,
+            999_999_999,
+        ))),
+        Disconnect::Lost(ConnectionFailure::Faulted(
+            ConnectionFault::ReadingForDispatch,
+        )),
     ] {
         round_trip(&Forensic::EngineDisconnected {
             cause: cause.clone(),
@@ -590,6 +597,28 @@ fn record_json_disconnects_use_repeated_validation_and_later_checks() {
             .cause,
         DecodeCause::Length { .. }
     ));
+}
+
+#[test]
+fn record_json_engine_loss_requires_the_lost_wrapper() {
+    let closed = r#"{"variant":{"label":"closed","payload":{"variant":{"label":"transport-dropped","payload":null}}}}"#;
+    for forensic in ["engine_disconnected", "engine_replacing"] {
+        let record = |cause: &str| format!(r#"{{"{forensic}":{{"cause":{cause}}}}}"#);
+        assert_eq!(
+            failure::<Forensic>(&record(closed)).path,
+            [
+                Projection::Payload(forensic.into()),
+                Projection::Field("cause".into())
+            ],
+        );
+        let lost = format!(r#"{{"variant":{{"label":"lost","payload":{closed}}}}}"#);
+        let text = record(&lost);
+        let decoded: Forensic = json::from_slice(text.as_bytes()).unwrap();
+        assert_eq!(
+            serialize_structural(&decoded, JsonFormat::Compact),
+            text.as_bytes()
+        );
+    }
 }
 
 #[test]
@@ -900,7 +929,9 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
             cause: Disconnect::Refused(wire()),
         },
         Forensic::EngineReplacing {
-            cause: Disconnect::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine)),
+            cause: Disconnect::Lost(ConnectionFailure::Closed(ConnectionClosed::Eof(
+                ProtocolPeer::Engine,
+            ))),
         },
         Forensic::TeardownFailed {
             failure: "lifecycle evidence".into(),

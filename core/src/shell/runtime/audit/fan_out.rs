@@ -25,10 +25,15 @@ impl Shell {
         {
             return;
         }
-        if let Some(m) = mooring.filter(|m| m.has_surface()) {
-            m.surface_data(&obs.to_surface());
+        let audit = &mut self.local.audit;
+        match (mooring.filter(|m| m.has_surface()), audit.active()) {
+            (Some(m), true) => {
+                m.surface_data(obs.clone().to_surface());
+                audit.push(obs);
+            }
+            (Some(m), false) => m.surface_data(obs.to_surface()),
+            (None, _) => audit.push(obs),
         }
-        self.local.audit.push(obs);
     }
 
     /// An instantaneous observation: stamped now, at the current dispatch site.

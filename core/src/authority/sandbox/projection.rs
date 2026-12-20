@@ -103,6 +103,46 @@ impl<A, X, P> FsProjection<A, X, P> {
     }
 }
 
+/// The filesystem projection with every name rendered and its pins derived.
+#[cfg(unix)]
+pub(crate) type RenderedFs = FsProjection<Object, Rendered, Vec<Rendered>>;
+#[cfg(target_os = "macos")]
+pub(crate) type RenderedLists = FsLists<Object, Rendered, Vec<Rendered>>;
+
+#[cfg(unix)]
+impl FsProjection {
+    /// Render resolved positions and derive pins from the rendered exclusion
+    /// and write paths.
+    ///
+    /// # Errors
+    ///
+    /// A name whose expansion cannot be spelled faithfully, as
+    /// [`render_excluded`] refuses it.
+    pub(crate) fn rendered(&self) -> Result<RenderedFs, ProjectionFailure> {
+        let Self::Restricted(lists) = self else {
+            return Ok(RenderedFs::Unrestricted);
+        };
+        let positions = lists.exclusion_positions();
+        let prefixes: Vec<_> = lists
+            .write
+            .iter()
+            .map(|scope| {
+                scope
+                    .real()
+                    .map_or_else(RealPath::universal, RealPath::clone)
+            })
+            .collect();
+        Ok(RenderedFs::Restricted(FsLists {
+            read: objects(&lists.read)?,
+            pinned_dirs: pinned_dirs(&positions, &prefixes)?,
+            write: objects(&lists.write)?,
+            deny: render_excluded(&positions)?,
+            #[cfg(target_os = "linux")]
+            tolerated: lists.tolerated.clone(),
+        }))
+    }
+}
+
 /// Exec rules for the kernel: the stack's table as the kernel holds it, its
 /// support joined as allows ([`ExecRules::for_kernel`],
 /// [`KernelRules::with_support`]).
@@ -169,8 +209,9 @@ impl ExecProjection {
 /// in the launching process. Unlike a [`Grant<Resolved>`](crate::authority::policy::Grant<crate::authority::policy::Resolved>),
 /// no further composition can widen it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SandboxProjection<A = FsAllow, X = GrantPath<Excluded>, P = ()> {
-    pub fs: FsProjection<A, X, P>,
+#[cfg_attr(any(test, feature = "test-util"), derive(Default))]
+pub struct SandboxProjection {
+    pub fs: FsProjection,
     /// The stack's network veto; `None` is online.
     pub net: Option<Net>,
     /// The stack's GPU veto, where this host can withhold the GPU; `None`
@@ -179,67 +220,7 @@ pub struct SandboxProjection<A = FsAllow, X = GrantPath<Excluded>, P = ()> {
     pub(crate) exec: ExecProjection,
 }
 
-/// A projection with every fs name rendered and its pins derived: what a
-/// Unix backend emits.
-#[cfg(unix)]
-pub(crate) type RenderedProjection = SandboxProjection<Object, Rendered, Vec<Rendered>>;
-#[cfg(target_os = "macos")]
-pub(crate) type RenderedLists = FsLists<Object, Rendered, Vec<Rendered>>;
-
-#[cfg(any(test, feature = "test-util"))]
-impl<A, X, P> Default for SandboxProjection<A, X, P> {
-    fn default() -> Self {
-        Self {
-            fs: FsProjection::default(),
-            net: None,
-            gpu: None,
-            exec: ExecProjection::default(),
-        }
-    }
-}
-
 impl SandboxProjection {
-    /// Render resolved filesystem positions and derive pins from the rendered
-    /// exclusion and write paths. Exec paths stay resolved for the backend.
-    ///
-    /// # Errors
-    ///
-    /// A name whose expansion cannot be spelled faithfully, as
-    /// [`render_excluded`] refuses it.
-    #[cfg(unix)]
-    pub(crate) fn rendered(&self) -> Result<RenderedProjection, ProjectionFailure> {
-        let Self { fs, net, gpu, exec } = self;
-        let fs = match fs {
-            FsProjection::Unrestricted => FsProjection::Unrestricted,
-            FsProjection::Restricted(lists) => {
-                let positions = lists.exclusion_positions();
-                let prefixes: Vec<_> = lists
-                    .write
-                    .iter()
-                    .map(|scope| {
-                        scope
-                            .real()
-                            .map_or_else(RealPath::universal, RealPath::clone)
-                    })
-                    .collect();
-                FsProjection::Restricted(FsLists {
-                    read: objects(&lists.read)?,
-                    pinned_dirs: pinned_dirs(&positions, &prefixes)?,
-                    write: objects(&lists.write)?,
-                    deny: render_excluded(&positions)?,
-                    #[cfg(target_os = "linux")]
-                    tolerated: lists.tolerated.clone(),
-                })
-            }
-        };
-        Ok(SandboxProjection {
-            fs,
-            net: *net,
-            gpu: *gpu,
-            exec: exec.clone(),
-        })
-    }
-
     /// Meet-fold the stack's fs, net, gpu, and exec dimensions into the
     /// OS-renderable projection; the GPU only where this host withholds it
     /// ([`crate::authority::sandbox::WITHHOLDS_GPU`]).  Exec is the stack's
@@ -475,9 +456,10 @@ mod rendered_tests {
     /// Containment, not equality: the renderer may add spellings.
     fn pinned(write: &[&str], deny: &[&str]) -> Vec<String> {
         let out = projection(write, deny)
+            .fs
             .rendered()
             .expect("ASCII paths render");
-        let lists = out.fs.lists().expect("restricted in, restricted out");
+        let lists = out.lists().expect("restricted in, restricted out");
         lists
             .pinned_dirs
             .iter()
@@ -526,8 +508,8 @@ mod rendered_tests {
             }),
             ..SandboxProjection::default()
         };
-        let out = projection.rendered().expect("ASCII paths render");
-        let lists = out.fs.lists().expect("restricted");
+        let out = projection.fs.rendered().expect("ASCII paths render");
+        let lists = out.lists().expect("restricted");
         let object = &lists.read[0];
         assert_eq!(object.real.as_str(), utf8(&real).unwrap());
         #[cfg(target_os = "macos")]
@@ -692,9 +674,10 @@ mod tests {
             let admitted = stack.admit(&baseline, program).expect("admitted");
             let rendered = super::SandboxProjection::of(&stack, &baseline, Some(&admitted))
                 .expect("fs restricted")
+                .fs
                 .rendered()
                 .expect("system paths render");
-            let read = &rendered.fs.lists().expect("fs restricted").read;
+            let read = &rendered.lists().expect("fs restricted").read;
             let carried = read
                 .iter()
                 .any(|o| o.real.as_str() == utf8(interp.as_path()).unwrap());

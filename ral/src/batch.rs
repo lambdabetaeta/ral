@@ -159,7 +159,7 @@ pub(crate) fn run_source(
             return ExitCode::from(2);
         }
     };
-    let transport = match IdentityTransport::boot(&ENGINE_DEFINITIONS, &attach) {
+    let transport = match IdentityTransport::boot(&ENGINE_DEFINITIONS, attach) {
         Ok(transport) => transport,
         Err(cause) => {
             errln!("ral: {cause}");

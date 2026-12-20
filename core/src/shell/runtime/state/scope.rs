@@ -2,6 +2,7 @@
 
 use super::Shell;
 use crate::shell::runtime::{Binding, Env, Error, FrameHandle, HandlerEntry, Value};
+use crate::syntax::Name;
 use crate::ty::Scheme;
 use std::sync::Arc;
 
@@ -41,9 +42,9 @@ impl Shell {
 
     /// Bind `name` to `value` with its host-declared closed scheme.
     /// The host must supply the scheme that describes `value`.
-    pub fn set_var(&mut self, name: String, value: Value, scheme: Arc<Scheme>) {
+    pub fn set_var(&mut self, name: Name, value: Value, scheme: Arc<Scheme>) {
         self.env.bind(
-            name.into(),
+            name,
             Binding {
                 value,
                 scheme: Some(scheme),
@@ -99,13 +100,17 @@ impl Shell {
     /// is the session's or empty.
     pub(crate) fn schemes_over(&self, env: &Env) -> crate::typecheck::SessionSchemes {
         crate::typecheck::SessionSchemes {
-            bindings: env.fold_union(self.sig(), |b| {
-                Arc::clone(
-                    b.scheme
-                        .as_ref()
-                        .expect("a session binding carries its checker's scheme"),
-                )
-            }),
+            bindings: env
+                .fold_union(self.sig(), |b| {
+                    Arc::clone(
+                        b.scheme
+                            .as_ref()
+                            .expect("a session binding carries its checker's scheme"),
+                    )
+                })
+                .into_iter()
+                .map(|(name, scheme)| (name.into(), scheme))
+                .collect(),
             handled: self.dynamic_env.handlers.handled_names(),
             builtins: self.session.runtime.builtins.manifest().clone(),
         }

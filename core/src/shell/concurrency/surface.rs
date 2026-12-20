@@ -33,10 +33,10 @@ impl DeferredSurface {
 }
 
 impl EventSink for DeferredSurface {
-    fn emit(&self, ev: &FOValue) {
+    fn emit(&self, ev: FOValue) {
         let mut buf = self.buf.lock_ignore_poison();
         if buf.len() < DEFERRED_SURFACE_CAP {
-            buf.push(ev.clone());
+            buf.push(ev);
         } else if buf.len() == DEFERRED_SURFACE_CAP {
             buf.push(FOValue::Variant {
                 label: "surface-overflow".into(),

@@ -895,7 +895,7 @@ fn a_guest_trampoline_accepts_non_utf8_fs_positions() {
         }),
         ..SandboxProjection::default()
     };
-    assert!(projection.rendered().is_err());
+    assert!(projection.fs.rendered().is_err());
     guest_trampolined(
         &projection,
         &Image::Tool("basename"),

@@ -27,7 +27,7 @@ pub(crate) use shown::{Binds, Shown};
 use super::launch::refused;
 use super::reexec::Pinned;
 use super::warrant::{FdPlan, FdSlot, Slots, nul_terminated, parcel};
-use super::{FsProjection, RenderedProjection};
+use super::{FsProjection, SandboxProjection};
 use crate::error::Error;
 use crate::fact::{
     FilterFailure, LaunchFailure, ParcelRole, PinnedBinary, ProjectionFailure, UnavailableFailure,
@@ -111,7 +111,7 @@ pub(crate) fn bwrap_command(
     shown: Shown,
     mut fds: FdPlan,
     mut slots: Slots,
-    policy: &RenderedProjection,
+    policy: &SandboxProjection,
     chdir: Option<&CwdPath>,
     ownership: Ownership,
 ) -> Result<
@@ -193,7 +193,7 @@ pub(crate) fn bwrap_command(
 /// confinement without it. Rendering checks the real cwd against denies and
 /// checks for existing device nodes when using the fallback `/dev`.
 pub(crate) fn bwrap_argv(
-    policy: &RenderedProjection,
+    policy: &SandboxProjection,
     chdir: Option<&CwdPath>,
     ownership: Ownership,
     host: &SandboxFeatures,

@@ -809,9 +809,9 @@ mod tests {
     fn the_console_is_captured_at_the_first_loss_only() {
         let run_dir = OwnDir::for_test("guest-capture-once").expect("run directory");
         let factory = MachineFactory::new(Box::new(FakeMachine::default()));
-        let cause = ral_core::carrier::Disconnect::Closed(
+        let cause = ral_core::carrier::Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(
             ral_core::fact::ConnectionClosed::TransportDropped,
-        );
+        ));
         factory.lost(&EngineLost::running(&cause, &run_dir));
         factory.lost(&EngineLost::starting(&cause, &run_dir));
         let log = std::fs::read_to_string(run_dir.path().join(FILE)).expect("captured loss");

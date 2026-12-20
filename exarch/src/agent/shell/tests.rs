@@ -344,8 +344,10 @@ fn pre_dispatch_disconnect_answers_replaced_before_run_without_partial_effects()
     session
         .engine()
         .transport()
-        .disconnect(ral_core::carrier::Disconnect::Closed(
-            ral_core::fact::ConnectionClosed::TransportDropped,
+        .disconnect(ral_core::carrier::Disconnect::Lost(
+            ral_core::fact::ConnectionFailure::Closed(
+                ral_core::fact::ConnectionClosed::TransportDropped,
+            ),
         ));
 
     let evaluated = session.ral(&SessionScope::default().child(), "$[1 + 1]", 5, &emit);
@@ -369,9 +371,9 @@ fn post_ran_worker_probe_disconnect_preserves_output_and_appends_replacement_not
         BuiltinBody::Captured(Arc::new(move |_, _, _| {
             let transport = disconnects.lock().unwrap().take();
             if let Some(transport) = transport {
-                transport.disconnect(Disconnect::Closed(
+                transport.disconnect(Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(
                     ral_core::fact::ConnectionClosed::TransportDropped,
-                ));
+                )));
             }
             Ok(Value::string("preserved-ran-value"))
         })),

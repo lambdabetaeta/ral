@@ -4,8 +4,8 @@ use super::super::wire::RawData;
 use crate::data::json::on_json_stack;
 use crate::fact::{DecodeCause, DecodeFailure};
 use crate::ir::{
-    Argv, CaseArm, Comp, CompKind, DefineSchemes, Exec, Fields, FieldsOf, Key, MapEntryV, Module,
-    Node, Phrase, Prim, Toplevel, UpdateFields, Val, ValListElem,
+    CaseArm, Comp, CompKind, DefineSchemes, Exec, Fields, FieldsOf, Key, MapEntryV, Module, Node,
+    Phrase, Prim, Toplevel, UpdateFields, Val, ValListElem,
 };
 use crate::source::Spanned;
 use crate::syntax::{NESTING_DEPTH_LIMIT, Name, Pattern, Redirects, StderrTarget, StdinSource};
@@ -335,7 +335,7 @@ fn admit_site(site: &RawSite) -> Result<Arc<Site>, DecodeFailure> {
     Site::new(site.clone()).map(Arc::new)
 }
 
-fn admit_argv(argv: &Argv<RawData>) -> Result<Argv, DecodeFailure> {
+fn admit_argv(argv: &[ValListElem<RawData>]) -> Result<Box<[ValListElem]>, DecodeFailure> {
     on_json_stack(|| {
         argv.iter()
             .enumerate()
@@ -548,19 +548,20 @@ fn admit_phrase(
 /// A module's exports are read off its schemes and looked up in the
 /// environment its patterns bind.
 fn bind_exactly(pattern: &Pattern, schemes: &DefineSchemes<RawGraph>) -> Result<(), DecodeFailure> {
-    let bound: Vec<String> = pattern.names().iter().map(ToString::to_string).collect();
-    let schemed: Vec<String> = schemes.iter().map(|(name, _)| name.clone()).collect();
-    let sorted = |names: &[String]| {
-        let mut names = names.to_vec();
-        names.sort_unstable();
-        names
-    };
-    if sorted(&bound) == sorted(&schemed) {
+    let mut bound = pattern.names();
+    let mut schemed: Vec<_> = schemes.iter().map(|(name, _)| name).collect();
+    bound.sort_unstable();
+    schemed.sort_unstable();
+    if bound == schemed {
         Ok(())
     } else {
         Err(DecodeFailure::new(DecodeCause::SchemeNames {
-            bound,
-            schemed,
+            bound: pattern
+                .names()
+                .into_iter()
+                .map(ToString::to_string)
+                .collect(),
+            schemed: schemes.iter().map(|(name, _)| name.to_string()).collect(),
         }))
     }
 }

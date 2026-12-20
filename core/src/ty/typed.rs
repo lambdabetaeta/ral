@@ -6,6 +6,7 @@ use crate::data::datum::{Datum, UnsignedInt};
 use crate::data::{Bytes, Finite};
 use crate::record;
 use crate::source::CallSite;
+use crate::syntax::Name;
 use std::collections::BTreeMap;
 use std::num::NonZeroU8;
 use std::sync::Arc;
@@ -32,9 +33,9 @@ pub fn field_ty<S, T: Typed>(_: impl Fn(&S) -> &T) -> Ty {
 }
 
 /// The row of `fields` under `label`, ending in `tail`.
-fn rfold(fields: &[(&str, Ty)], tail: Row, label: fn(String) -> Label) -> Row {
+fn rfold(fields: &[(&str, Ty)], tail: Row, label: fn(Name) -> Label) -> Row {
     fields.iter().rev().fold(tail, |row, (name, ty)| {
-        Row::extend(label((*name).to_string()), ty.clone(), row)
+        Row::extend(label((*name).into()), ty.clone(), row)
     })
 }
 

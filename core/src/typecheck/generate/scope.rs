@@ -1,6 +1,5 @@
 //! Scope forms and options.
 
-use super::control::JoinArm;
 use super::{Expected, Generator, Owed, written};
 use crate::ir::{Comp, CompKind, Fields, FieldsNode, Prim, Val, is_synthetic};
 use crate::source::{Span, Spanned, WithSpan};
@@ -317,7 +316,7 @@ impl Generator {
             self.with_span(title.span, |this| {
                 let (ty, node) = this.val(&title.item, title.span);
                 let string = this.u.string();
-                this.equate(ty, string, Reason::SpawnTitle);
+                this.equate(ty, string, &Reason::SpawnTitle);
                 Spanned::with_span(title.span, node)
             })
         });
@@ -345,7 +344,7 @@ impl Generator {
         self.body_block(
             body,
             expected,
-            vec![],
+            &[],
             &Reason::ScopeBody,
             &Reason::ReturnShape,
         )
@@ -358,7 +357,7 @@ impl Generator {
         &mut self,
         body: &Val,
         expected: Expected<'_>,
-        params: Vec<TyId>,
+        params: &[TyId],
         why: &Reason,
         ready: &Reason,
     ) -> (CompId, (GradeId, TyId), Val) {
@@ -367,13 +366,19 @@ impl Generator {
         let producer = self.u.ret(grade, ty);
         let tail_why = match expected {
             Some((exp, exp_why)) => {
-                self.equate_comp(exp, producer, exp_why.clone());
+                self.equate_comp(exp, producer, exp_why);
                 exp_why
             }
             None => ready,
         };
-        let arm = JoinArm::with_reasons(body, None, params, why.clone(), ready.clone());
-        let node = self.check_arm(&arm, producer, tail_why);
+        let node = self.check_arm(
+            &Spanned::synthetic(body),
+            params,
+            producer,
+            why,
+            Some(ready),
+            tail_why,
+        );
         (producer, (grade, ty), node)
     }
 }
@@ -381,7 +386,7 @@ impl Generator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{Argv, CommandName, CommandWord};
+    use crate::ir::{CommandName, CommandWord};
     use crate::source::FileId;
     use crate::syntax::{Name, Redirects};
     use crate::ty::Ty;
@@ -447,7 +452,7 @@ mod tests {
             start,
             exec_node(
                 &CommandWord::Name(CommandName::Bare(name.into())),
-                Argv::default(),
+                Box::default(),
                 Redirects::default(),
                 None,
             ),
@@ -639,7 +644,7 @@ mod tests {
         )]);
         generator.grant(&caps, &block(command(3, "emit")), None);
         let string = generator.u.string();
-        assert!(!generator.equate(unknown, string, Reason::Argument));
+        assert!(!generator.equate(unknown, string, &Reason::Argument));
         let (store, errors) = refused(generator);
         let [error] = &errors[..] else {
             panic!("{errors:?}")
@@ -664,7 +669,7 @@ mod tests {
         )]);
         generator.grant(&caps, &block(command(3, "emit")), None);
         let string = generator.u.string();
-        assert!(generator.equate(unknown, string, Reason::Argument));
+        assert!(generator.equate(unknown, string, &Reason::Argument));
         let (store, errors) = refused(generator);
         let [error] = &errors[..] else {
             panic!("{errors:?}")
@@ -1159,7 +1164,13 @@ mod tests {
                 panic!("{source}: {errors:?}")
             };
             assert!(
-                matches!(&error.reason, Some(Reason::OptionField { form: "custom", key }) if key == "flag"),
+                matches!(
+                    &error.reason,
+                    Some(Reason::OptionField {
+                        form: "custom",
+                        key: "flag"
+                    })
+                ),
                 "{source}: {error:?}"
             );
             let pos = error.pos.expect("the key's value");

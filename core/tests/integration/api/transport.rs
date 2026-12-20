@@ -191,7 +191,7 @@ fn an_interrupt_through_the_control_sender_stops_an_in_flight_run() {
     let temp = std::env::temp_dir();
     let transport = IdentityTransport::boot(
         &BARE,
-        &Attach::new(
+        Attach::new(
             "bare",
             EnginePath::Host(temp.clone()),
             EnginePath::Host(temp),

@@ -487,11 +487,11 @@ impl Shell {
             return;
         }
         for reap in self.take_worker_reap_notices() {
-            mooring.surface_data(&Notice::Reap(reap).to_surface());
+            mooring.surface_data(Notice::Reap(reap).to_surface());
         }
         let pruned = self.session.bindings.prune(&mut self.env);
         if !pruned.is_empty() {
-            mooring.surface_data(&Notice::Prune(pruned).to_surface());
+            mooring.surface_data(Notice::Prune(pruned).to_surface());
         }
     }
 }

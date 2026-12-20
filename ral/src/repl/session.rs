@@ -81,7 +81,7 @@ impl Session {
             ExitCode::from(2)
         })?;
         let transport = Arc::new(
-            IdentityTransport::boot(&ENGINE_DEFINITIONS, &attach).map_err(|cause| {
+            IdentityTransport::boot(&ENGINE_DEFINITIONS, attach).map_err(|cause| {
                 errln!("ral: {cause}");
                 ExitCode::from(2)
             })?,

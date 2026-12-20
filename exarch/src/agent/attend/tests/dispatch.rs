@@ -1,7 +1,7 @@
 use super::*;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::IdentityTransport;
-use ral_core::fact::ConnectionClosed;
+use ral_core::fact::{ConnectionClosed, ConnectionFailure};
 use ral_core::typecheck::builtins::{pure, thunk};
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -21,7 +21,9 @@ fn a_host_panic_after_dispatch_quiesces_aborted_and_never_runs_later_calls() {
                     .unwrap()
                     .upgrade()
                     .unwrap()
-                    .disconnect(Disconnect::Closed(ConnectionClosed::TransportDropped));
+                    .disconnect(Disconnect::Lost(ConnectionFailure::Closed(
+                        ConnectionClosed::TransportDropped,
+                    )));
                 Ok(ral_core::Value::UNIT)
             })),
         )]);

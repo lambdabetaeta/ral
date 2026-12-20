@@ -39,8 +39,8 @@ fn host_shell() -> Shell {
 struct RawRecorder(Arc<Mutex<Vec<FOValue>>>);
 
 impl EventSink for RawRecorder {
-    fn emit(&self, ev: &FOValue) {
-        self.0.lock().unwrap().push(ev.clone());
+    fn emit(&self, ev: FOValue) {
+        self.0.lock().unwrap().push(ev);
     }
 }
 

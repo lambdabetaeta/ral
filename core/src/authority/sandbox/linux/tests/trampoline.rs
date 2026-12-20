@@ -98,7 +98,6 @@ fn run_trampoline(
         &mut fds,
     )
     .expect("issues");
-    let rendered = policy.rendered().expect("renders");
     let env = Wrapper {
         trampoline: own,
         ..env.clone()
@@ -108,7 +107,7 @@ fn run_trampoline(
         plan(policy),
         fds,
         slots,
-        &rendered,
+        policy,
         None,
         Ownership::Kept,
     )

@@ -55,10 +55,8 @@ pub(crate) fn surface(id: DispatchId, send_event: DispatchEventSender) -> Surfac
 }
 
 impl crate::shell::runtime::EventSink for Surface {
-    fn emit(&self, ev: &FOValue) {
-        if let Err(WriteError::Unencodable(e)) =
-            (self.send_event)(self.id, Event::Surface(ev.clone()))
-        {
+    fn emit(&self, ev: FOValue) {
+        if let Err(WriteError::Unencodable(e)) = (self.send_event)(self.id, Event::Surface(ev)) {
             crate::errln!("engine: dropped a surface value: {}", e.describe());
         }
     }
@@ -92,12 +90,12 @@ impl Engine {
     /// An incompatible protocol version, unknown definition, or session boot refusal.
     pub(crate) fn boot(
         definitions: &'static [EngineDefinition],
-        attach: &Attach,
+        attach: Attach,
     ) -> Result<Self, Error> {
         let spec = &attach.engine;
         let definition = resolve_definition(definitions, spec.proto_version, &spec.definition)?;
         let runtime = Arc::new((definition.runtime)(spec)?);
-        Self::make(runtime, definition, &attach.origin)
+        Self::make(runtime, definition, attach.origin)
     }
 
     /// # Errors
@@ -106,13 +104,13 @@ impl Engine {
     pub(crate) fn make(
         runtime: Arc<Runtime>,
         definition: &EngineDefinition,
-        origin: &Origin,
+        origin: Origin,
     ) -> Result<Self, Error> {
         match origin {
             Origin::Fresh(session) => Self::from_fresh(runtime, definition, session),
             Origin::Child(parent) => Ok(Self::new(Shell::child_of(
                 runtime,
-                parent,
+                &parent,
                 definition.resolve_profile,
             )?)),
         }
@@ -121,7 +119,7 @@ impl Engine {
     fn from_fresh(
         runtime: Arc<Runtime>,
         definition: &EngineDefinition,
-        session: &FreshSession,
+        session: FreshSession,
     ) -> Result<Self, Error> {
         let cwd = CwdPath::new(session.cwd.native().to_path_buf()).map_err(|e| {
             Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
@@ -131,21 +129,21 @@ impl Engine {
         })?;
         let mut shell = Shell::fresh(runtime, cwd, session.console);
         crate::shell::boot::seed_host_env(&mut shell);
-        let host_ceiling = (definition.boot)(session, &mut shell)?;
+        let host_ceiling = (definition.boot)(&session, &mut shell)?;
         shell.dynamic_env.overlay_env(&session.env);
         if let Some(layer) = host_ceiling {
             shell.push_session_capabilities(layer);
         }
         // Filesystem holds do not cross the wire.
-        let mut ceiling = session.ceiling.clone();
+        let mut ceiling = session.ceiling;
         ceiling.rehold();
         // The first chain continues the host ceiling; the rest are independent.
-        let mut chains = ceiling.chains();
+        let mut chains = ceiling.into_chains();
         for layer in chains.next().into_iter().flatten() {
-            shell.push_session_capabilities(layer.clone());
+            shell.push_session_capabilities(layer);
         }
         for chain in chains {
-            shell.meet_session_capabilities(GrantStack::of_chain(chain.to_vec()));
+            shell.meet_session_capabilities(GrantStack::of_chain(chain));
         }
         shell.session.ceiling_len = shell.dynamic_env.grants.len();
         if !session.recorded.is_empty() {
@@ -285,7 +283,7 @@ mod tests {
         let depth = 1 + received.len();
         let engine = Engine::boot(
             &BARE,
-            &Attach::fresh(
+            Attach::fresh(
                 EngineSpec::new("bare", EnginePath::Host(tmp.path().to_path_buf())),
                 FreshSession {
                     ceiling: received,
@@ -323,7 +321,7 @@ mod tests {
                 console,
                 ..FreshSession::new(EnginePath::Host(std::env::temp_dir()))
             };
-            Engine::make(Arc::new(runtime), &BARE[0], &Origin::Fresh(session))
+            Engine::make(Arc::new(runtime), &BARE[0], Origin::Fresh(session))
                 .unwrap()
                 .shell
         };
@@ -367,13 +365,13 @@ mod tests {
             unreachable!()
         };
         session.ceiling = crate::test_helper::stack([ceiling]);
-        let mut parent = Engine::boot(&BARE, &request).unwrap().shell;
+        let mut parent = Engine::boot(&BARE, request.clone()).unwrap().shell;
         assert!(parent.recorded_grants().is_empty());
         let marshalled = parent.with_layer(narrowing.clone(), |sh| {
             sh.marshal(&crate::SpawnGrant::Inherit)
         });
         request.origin = Origin::Child(marshalled);
-        let child = Engine::boot(&BARE, &request).unwrap().shell;
+        let child = Engine::boot(&BARE, request).unwrap().shell;
         assert_eq!(child.recorded_grants().layers().next(), Some(&narrowing));
     }
 
@@ -385,7 +383,7 @@ mod tests {
             unreachable!()
         };
         session.recorded = crate::protocol::RecordedGrants(crate::data::FOValue::Unit);
-        let Err(err) = Engine::boot(&BARE, &request) else {
+        let Err(err) = Engine::boot(&BARE, request) else {
             panic!("malformed recorded grants must refuse the attach");
         };
         let Reason::Protocol(failure) = &err.reason else {
@@ -432,7 +430,7 @@ mod tests {
         let mut attach = crate::carrier::testkit::attach(&PANICKY);
         attach.origin = Origin::Child(parent);
         let engine =
-            Engine::boot(&PANICKY, &attach).unwrap_or_else(|e| panic!("a child attach boots: {e}"));
+            Engine::boot(&PANICKY, attach).unwrap_or_else(|e| panic!("a child attach boots: {e}"));
         assert!(engine.shell.session.hooks.is_none());
     }
 
@@ -443,7 +441,7 @@ mod tests {
         let garbage = Bytes::from(&b"not JSON"[..]).encode();
         let mut attach = crate::carrier::testkit::attach(&crate::carrier::testkit::BARE);
         attach.origin = Origin::Child(Marshalled::decode(&garbage).expect("bytes are marshalled"));
-        let Err(why) = Engine::boot(&crate::carrier::testkit::BARE, &attach) else {
+        let Err(why) = Engine::boot(&crate::carrier::testkit::BARE, attach.clone()) else {
             panic!("a parent that is not JSON must refuse the attach");
         };
         let Origin::Child(parent) = &attach.origin else {
@@ -474,7 +472,7 @@ mod typed_boot_tests {
             unreachable!()
         };
         session.cwd = crate::path::EnginePath::Host(relative);
-        let error = Engine::boot(&BARE, &request).err().expect("relative cwd");
+        let error = Engine::boot(&BARE, request).err().expect("relative cwd");
         assert_eq!(
             error.reason,
             Reason::Invalid(Box::new(InvalidFailure::new(

@@ -93,7 +93,7 @@ fn granted<W: Polar>(
     resolver
         .walked::<W>(path)
         .and_then(|placed| placed.map(Placed::grant).transpose())
-        .map_err(|e| e.at(Projection::Payload(path.base.tag().into_owned())))
+        .map_err(|e| e.at(Projection::Payload(path.base.tag().to_owned())))
 }
 
 fn targets<W: Keyed>(list: &[Target], resolver: &GrantResolver) -> Result<Vec<Rule>, Error> {
@@ -149,7 +149,7 @@ fn file_rules<W: Keyed>(path: &WrittenPath, resolver: &GrantResolver) -> Result<
         }
         Ok(vec![W::file(placed.grant()?)?])
     };
-    rules().map_err(|e: Error| e.at(Projection::Payload(path.base.tag().into_owned())))
+    rules().map_err(|e: Error| e.at(Projection::Payload(path.base.tag().to_owned())))
 }
 
 fn dir_rules<W: Keyed>(dirs: Result<Vec<GrantPath<W::Grant>>, Error>) -> Result<Vec<Rule>, Error> {

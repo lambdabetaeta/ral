@@ -11,7 +11,7 @@ pub(crate) mod scope;
 use crate::fact::{CallOrForce, EvalFailure, Reason};
 use crate::ir::{Comp, Phrase, Toplevel};
 use crate::shell::runtime::{Binding, Break, Env, Error, Mooring, Settled, Shell, Value, View};
-use crate::syntax::Pattern;
+use crate::syntax::{Name, Pattern};
 use crate::ty::Scheme;
 use std::sync::Arc;
 
@@ -104,7 +104,7 @@ impl Ran {
         &mut self,
         pattern: &Pattern,
         comp: &Arc<Comp>,
-        schemes: &[(String, Arc<Scheme>)],
+        schemes: &[(Name, Arc<Scheme>)],
         mode: Mode,
         mooring: &Mooring,
         shell: &mut Shell,
@@ -114,7 +114,7 @@ impl Ran {
         for (name, value) in pattern::destructure(pattern, &v)? {
             let scheme = schemes
                 .iter()
-                .find(|(n, _)| **n == *name)
+                .find(|(n, _)| n == &name)
                 .map(|(_, scheme)| scheme.clone());
             let binding = Binding { value, scheme };
             if session {

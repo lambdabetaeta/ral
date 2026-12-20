@@ -196,8 +196,10 @@ fn a_lost_resources_probe_is_a_note_on_the_take_line() {
     session
         .engine()
         .transport()
-        .disconnect(ral_core::carrier::Disconnect::Closed(
-            ral_core::fact::ConnectionClosed::TransportDropped,
+        .disconnect(ral_core::carrier::Disconnect::Lost(
+            ral_core::fact::ConnectionFailure::Closed(
+                ral_core::fact::ConnectionClosed::TransportDropped,
+            ),
         ));
     let (emit, _rx) = crate::bus::dummy_emitter();
     let (post, syncs, commits) = take(&mut session, Command::Read(Read::Resources), &emit);

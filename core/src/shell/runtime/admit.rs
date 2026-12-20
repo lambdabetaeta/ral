@@ -219,7 +219,13 @@ impl<'a> Walk<'a> {
                             Tail::Closed => {
                                 return Err(self.uses_found(
                                     Found::Variant(label.to_string()),
-                                    Expected::Tags(fields.unique_names()),
+                                    Expected::Tags(
+                                        fields
+                                            .unique_names()
+                                            .into_iter()
+                                            .map(str::to_owned)
+                                            .collect(),
+                                    ),
                                     at,
                                 ));
                             }
@@ -314,7 +320,11 @@ impl<'a> Walk<'a> {
                         at,
                         AdmissionCause::Decode(DecodeCause::UnknownField {
                             field: key.to_string(),
-                            offered: fields.unique_names(),
+                            offered: fields
+                                .unique_names()
+                                .into_iter()
+                                .map(str::to_owned)
+                                .collect(),
                         }),
                     ));
                 }
@@ -449,7 +459,13 @@ fn expected(shape: &ValShape) -> Expected {
         ValShape::Bytes => Expected::Shape(ValueShape::Bytes),
         ValShape::List(_) => Expected::Shape(ValueShape::List),
         ValShape::Map(_) => Expected::Shape(ValueShape::Map),
-        ValShape::Record(fields) => Expected::Record(fields.unique_names()),
+        ValShape::Record(fields) => Expected::Record(
+            fields
+                .unique_names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        ),
         ValShape::Variant(_) => Expected::Shape(ValueShape::Variant),
         ValShape::Thunk(_) => Expected::Shape(ValueShape::Block),
         ValShape::Handle(..) => Expected::Shape(ValueShape::Handle),

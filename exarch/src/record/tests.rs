@@ -1,7 +1,7 @@
 use super::*;
 use crate::failure::HelperFailure;
 use ral_core::data::datum::Datum;
-use ral_core::fact::{ConnectionClosed, ProtocolFailure, Reason};
+use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolFailure, Reason};
 use serde_json::json;
 
 #[test]
@@ -13,15 +13,15 @@ fn child_failures_keep_original_refusals_separate_from_portable_causes_and_panic
         },
     )))
     .with_context("helper attachment");
-    assert_eq!(WireError::of(&error).hints, Vec::<String>::new());
+    assert_eq!(WireError::from(error.clone()).hints, Vec::<String>::new());
     let error = error.with_hint("first").with_hint("second");
-    let wire = WireError::of(&error);
+    let wire = WireError::from(error.clone());
     let failure = ChildFailure::disconnected(&Disconnect::Refused(wire.clone()));
     assert_eq!(failure, ChildFailure::Refused(wire));
     let ChildFailure::Refused(refusal) = &failure else {
         panic!("original refusal")
     };
-    let restored = refusal.to_error();
+    let restored = refusal.clone().into_error();
     assert_eq!(restored.reason, error.reason);
     assert_eq!(restored.context(), error.context());
     assert_eq!(restored.hints(), error.hints());
@@ -57,7 +57,7 @@ fn child_failures_keep_original_refusals_separate_from_portable_causes_and_panic
         };
         assert_eq!(back, &status);
         if let ChildStatus::Failed(ChildFailure::Refused(wire)) = back {
-            let restored = wire.to_error();
+            let restored = wire.clone().into_error();
             assert_eq!(restored.reason, error.reason);
             assert_eq!(restored.context(), error.context());
             assert_eq!(restored.hints(), error.hints());
@@ -68,12 +68,13 @@ fn child_failures_keep_original_refusals_separate_from_portable_causes_and_panic
             status
         );
     }
-    let failure =
-        ChildFailure::disconnected(&Disconnect::Closed(ConnectionClosed::TransportDropped));
+    let failure = ChildFailure::disconnected(&Disconnect::Lost(ConnectionFailure::Closed(
+        ConnectionClosed::TransportDropped,
+    )));
     assert!(matches!(
         failure,
-        ChildFailure::Cause(HelperFailure::Connection(
-            ral_core::fact::ConnectionFailure::Closed(ConnectionClosed::TransportDropped)
-        ))
+        ChildFailure::Cause(HelperFailure::Connection(ConnectionFailure::Closed(
+            ConnectionClosed::TransportDropped
+        )))
     ));
 }

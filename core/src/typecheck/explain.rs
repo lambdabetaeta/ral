@@ -184,7 +184,7 @@ impl TypeErrorKind {
                 format!("{expected} doesn't match {actual}")
             }
             Self::CompTyMismatch { .. } => "types disagree here".into(),
-            Self::KindMismatch { found, .. } => describe(head(found)),
+            Self::KindMismatch { found, .. } => describe(head(found)).into(),
             Self::CommandNotFunction { ty } => {
                 let [ty] = shown(ty);
                 format!("{ty} cannot be invoked as a command")
@@ -262,7 +262,7 @@ fn head(ty: &Graph<[ValIx; 1]>) -> &ValShape {
 }
 
 /// What a value of this head is, for a sentence.
-fn describe(head: &ValShape) -> String {
+fn describe(head: &ValShape) -> &'static str {
     match head {
         ValShape::Unit => "nothing (`()`)",
         ValShape::Bool => "a Bool",
@@ -278,28 +278,27 @@ fn describe(head: &ValShape) -> String {
         ValShape::Handle(..) => "a handle",
         ValShape::Free { .. } => "a value of unknown type",
     }
-    .into()
 }
 
 /// What a kind asks of a value.
-fn needs(kind: Kind) -> String {
+fn needs(kind: Kind) -> &'static str {
     match kind {
-        Kind::Number => "a number (Int or Float)".into(),
-        Kind::Comparable => "a number or text".into(),
-        Kind::Scalar => "text, a number or a Bool".into(),
-        Kind::Data => "data (no blocks or handles)".into(),
-        Kind::Any => "any value".into(),
+        Kind::Number => "a number (Int or Float)",
+        Kind::Comparable => "a number or text",
+        Kind::Scalar => "text, a number or a Bool",
+        Kind::Data => "data (no blocks or handles)",
+        Kind::Any => "any value",
     }
 }
 
 /// What a value is being used as, under a kind.
-fn role(kind: Kind) -> String {
+fn role(kind: Kind) -> &'static str {
     match kind {
-        Kind::Number => "a number".into(),
-        Kind::Comparable => "something ordered with `<`".into(),
-        Kind::Scalar => "something interpolated into a string".into(),
-        Kind::Data => "data".into(),
-        Kind::Any => "a value".into(),
+        Kind::Number => "a number",
+        Kind::Comparable => "something ordered with `<`",
+        Kind::Scalar => "something interpolated into a string",
+        Kind::Data => "data",
+        Kind::Any => "a value",
     }
 }
 
@@ -533,11 +532,11 @@ fn not_a_block(kind: &TypeErrorKind) -> bool {
 }
 
 /// What a producer's value is, for a sentence: a command's is its output.
-fn describe_producer(nodes: &Nodes, producer: CompIx) -> String {
+fn describe_producer(nodes: &Nodes, producer: CompIx) -> &'static str {
     match nodes[producer].shape {
-        CompShape::Return(GradeShape::Output, _) => "its output, being a command".to_string(),
+        CompShape::Return(GradeShape::Output, _) => "its output, being a command",
         CompShape::Return(_, ty) => describe(&nodes[ty].shape),
-        CompShape::Fun(..) | CompShape::Free { .. } => "something else".to_string(),
+        CompShape::Fun(..) | CompShape::Free { .. } => "something else",
     }
 }
 
@@ -723,8 +722,8 @@ fn declared_hint(table: &Table, kind: &TypeErrorKind) -> String {
         TypeErrorKind::RowExtraField {
             label: Label::Field(label),
             ..
-        }
-        | TypeErrorKind::RowMissingField { label } => label.as_str(),
+        } => label.as_ref(),
+        TypeErrorKind::RowMissingField { label } => label.as_str(),
         _ => return format!("`{}` is a record, {}", table.form, code(&spelling(table))),
     };
     let form = table.form;
@@ -756,15 +755,12 @@ fn stage_writes_hint(stage: Option<&str>, next: Option<&str>, kind: &TypeErrorKi
                 next by writing, so write it with `echo`, or put a command here"
             .to_string();
     };
-    let returned = value_sides(kind).map_or_else(
-        || "a value".to_string(),
-        |(nodes, expected, actual)| {
-            describe(match &nodes[actual].shape {
-                ValShape::Unit => &nodes[expected].shape,
-                actual => actual,
-            })
-        },
-    );
+    let returned = value_sides(kind).map_or("a value", |(nodes, expected, actual)| {
+        describe(match &nodes[actual].shape {
+            ValShape::Unit => &nodes[expected].shape,
+            actual => actual,
+        })
+    });
     let reaches = next.map_or_else(|| "the next stage".to_string(), |next| format!("`{next}`"));
     format!(
         "a stage feeds the next by writing, and `{stage}` returns {returned} instead: \

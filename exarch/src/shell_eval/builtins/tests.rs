@@ -127,7 +127,7 @@ fn a_family_builtin_refuses_a_block_in_its_argument_statically() {
             ral_core::typecheck::Unit::Script,
             &mut |_, _, _| {
                 Err(ral_core::compile::UseRefusal::Unavailable {
-                    reason: "this builtin type-checking test has no module loader".into(),
+                    reason: "this builtin type-checking test has no module loader",
                 })
             },
         ) {

@@ -6,9 +6,11 @@ use ral_core::carrier::Disconnect;
 use ral_core::own::{OwnDir, TestDir};
 
 fn closed() -> Disconnect {
-    Disconnect::Closed(ral_core::fact::ConnectionClosed::Eof(
-        ral_core::fact::ProtocolPeer::Engine,
-    ))
+    use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolPeer};
+
+    Disconnect::Lost(ConnectionFailure::Closed(ConnectionClosed::Eof(
+        ProtocolPeer::Engine,
+    )))
 }
 
 /// A run directory of this test's own, deleted with the guard.
@@ -64,10 +66,7 @@ fn the_logged_form_keeps_what_the_sentence_drops() {
         },
     )))
     .with_hint("upgrade the engine");
-    let lost = EngineLost::running(
-        &Disconnect::Refused(ral_core::protocol::WireError::of(&refused)),
-        &run_dir(),
-    );
+    let lost = EngineLost::running(&Disconnect::Refused(refused.clone().into()), &run_dir());
     let logged = lost.logged();
     assert!(logged.starts_with(&lost.to_string()), "{logged}");
     assert!(

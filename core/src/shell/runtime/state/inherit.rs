@@ -365,7 +365,7 @@ mod tests {
 
         struct GatedSurface(Arc<Gate>);
         impl EventSink for GatedSurface {
-            fn emit(&self, _: &FOValue) {}
+            fn emit(&self, _: FOValue) {}
         }
         impl Drop for GatedSurface {
             fn drop(&mut self) {

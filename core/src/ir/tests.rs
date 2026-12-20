@@ -67,7 +67,7 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
     }));
     let exec_external = Spanned::synthetic(CompKind::Exec(Exec {
         head: CommandWord::External(CommandName::Bare("r_exec_external_head".into())),
-        argv: Argv::default(),
+        argv: Box::default(),
         // A dup has no operand, so contributes no reference to over-collect.
         redirects: Redirects {
             stderr: Some(StderrTarget::Stdout),
@@ -423,12 +423,29 @@ fn fields_cross_the_wire_as_ordered_pairs() {
     }
 }
 
-// ── Argv, Toplevel, Pattern, Redirects ───────────────────────────────
+// ── Arguments, Toplevel, Pattern, Redirects ──────────────────────────
+
+#[test]
+fn argv_is_positional_only_without_spreads() {
+    let argv = [
+        ValListElem::Single(svar("first")),
+        ValListElem::Single(svar("second")),
+        ValListElem::Spread(svar("rest")),
+    ];
+    assert_eq!(argv_arity(&argv[..0]), Some(0));
+    assert_eq!(argv_arity(&argv[..2]), Some(2));
+    assert_eq!(
+        argv_positional(&argv[..2]),
+        Some(vec![argv[0].slot(), argv[1].slot()])
+    );
+    assert_eq!(argv_arity(&argv), None);
+    assert_eq!(argv_positional(&argv), None);
+}
 
 fn exec() -> Arc<Comp> {
     Arc::new(Spanned::synthetic(CompKind::Exec(Exec {
         head: CommandWord::Name(CommandName::Bare("ls".into())),
-        argv: Argv::default(),
+        argv: Box::default(),
         redirects: Redirects::default(),
         site: None,
     })))
@@ -466,8 +483,8 @@ fn the_last_let_of_a_name_wins_the_exported_scheme() {
     assert_eq!(
         unit.exported_schemes(),
         [
-            ("x".to_string(), scheme(Ty::bool())),
-            ("y".to_string(), scheme(Ty::string()))
+            (Name::from("x"), scheme(Ty::bool())),
+            (Name::from("y"), scheme(Ty::string()))
         ]
     );
 }
@@ -535,7 +552,7 @@ fn site_map_replaces_each_site_and_shares_rec_groups() {
     let (placeholder, sealed) = (Site::placeholder(), Site::placeholder());
     let boundary: Comp = Spanned::synthetic(CompKind::Exec(Exec {
         head: CommandWord::Name(CommandName::Bare("from-json".into())),
-        argv: Argv::default(),
+        argv: Box::default(),
         redirects: Redirects::default(),
         site: Some(Arc::clone(&placeholder)),
     }));

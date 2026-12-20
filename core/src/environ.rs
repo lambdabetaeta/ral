@@ -116,8 +116,8 @@ impl EnvVars {
         Ok(env)
     }
 
-    pub fn get(&self, key: &str) -> Option<&String> {
-        self.0.get(key)
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
     }
 
     /// `key` from the overlay, else from the host. A non-UTF-8 host value
@@ -126,7 +126,7 @@ impl EnvVars {
         if Reserved::of(key).is_some() {
             return None;
         }
-        self.get(key).cloned().or_else(|| host::var(key))
+        self.get(key).map(str::to_owned).or_else(|| host::var(key))
     }
 
     /// `HOME`, then `USERPROFILE`: each key overlay first, then the host.

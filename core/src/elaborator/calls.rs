@@ -1,10 +1,10 @@
 use super::{
-    Arc, Argv, Ast, CommandName, CommandWord, Comp, CompKind, Elaborator, Exec, Head, Pattern,
-    Redirects, Refusal, Spanned, Val, ValListElem, WithSpan,
+    Arc, Ast, CommandName, CommandWord, Comp, CompKind, Elaborator, Exec, Head, Pattern, Redirects,
+    Refusal, Spanned, Val, ValListElem, WithSpan,
 };
 
 impl<E> Elaborator<'_, E> {
-    fn exec(&self, head: CommandWord, argv: Argv, redirects: Redirects<Val>) -> Comp {
+    fn exec(&self, head: CommandWord, argv: Box<[ValListElem]>, redirects: Redirects<Val>) -> Comp {
         comp!(
             self,
             CompKind::Exec(Exec {
@@ -36,7 +36,7 @@ impl<E> Elaborator<'_, E> {
 
         // Only an argument-position spread splices here: a list-literal
         // argument `f [...$xs]` stays one arg carrying its own spread.
-        let argv: Argv = args
+        let argv = args
             .iter()
             .map(|a| match &a.item {
                 Ast::Spread(inner) => ValListElem::Spread(Spanned::with_span(
@@ -94,7 +94,12 @@ impl<E> Elaborator<'_, E> {
 
     /// Apply a forced value head. Zero arguments yield the head computation;
     /// `App` requires at least one argument and rejects argv spreads.
-    fn apply_head(&mut self, head_comp: Comp, argv: Argv, redirects: Redirects<Val>) -> Comp {
+    fn apply_head(
+        &mut self,
+        head_comp: Comp,
+        argv: Box<[ValListElem]>,
+        redirects: Redirects<Val>,
+    ) -> Comp {
         let args: Box<[Spanned<Val>]> = argv
             .into_iter()
             .map(|elem| match elem {
@@ -146,9 +151,9 @@ impl<E> Elaborator<'_, E> {
 }
 
 /// Fill the required `Int` status with `0` for bare `exit` and `quit`.
-fn desugar_zero_arg_exit(name: &str, argv: Argv) -> Argv {
+fn desugar_zero_arg_exit(name: &str, argv: Box<[ValListElem]>) -> Box<[ValListElem]> {
     if argv.is_empty() && (name == "exit" || name == "quit") {
-        Argv::from(vec![ValListElem::Single(Spanned::synthetic(Val::Int(0)))])
+        Box::new([ValListElem::Single(Spanned::synthetic(Val::Int(0)))])
     } else {
         argv
     }

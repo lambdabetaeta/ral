@@ -167,7 +167,9 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
                 crate::host::RebindOutcome::Rebound
             ),
             Fence::Replace => {
-                let cause = Disconnect::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
+                let cause = Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(
+                    ral_core::fact::ConnectionClosed::TransportDropped,
+                ));
                 agent.engine().transport().disconnect(cause.clone());
                 agent.replace_engine(cause).unwrap();
             }

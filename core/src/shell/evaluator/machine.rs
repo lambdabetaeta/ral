@@ -103,11 +103,8 @@ fn step_case(
     let View::Variant { label, payload } = value.view() else {
         return Err(value.expected("case", Expected::Shape(ValueShape::Variant)));
     };
-    let Some(arm) = arms
-        .iter()
-        .find(|arm| arm.tag.item.as_str() == label.as_ref())
-    else {
-        let handled: Vec<String> = arms.iter().map(|a| a.tag.item.clone()).collect();
+    let Some(arm) = arms.iter().find(|arm| &arm.tag.item == label) else {
+        let handled = arms.iter().map(|arm| arm.tag.item.to_string()).collect();
         return Err(Error::new(Reason::Evaluation(Box::new(
             EvalFailure::CaseArm {
                 tag: label.to_string(),

@@ -8,8 +8,8 @@
 //! lowers to `Exec`.
 
 use crate::ir::{
-    Argv, CaseArm, CommandName, CommandWord, Comp, CompKind, Exec, GroupNode, MapEntryV, Module,
-    Phrase, Unchecked, Val, ValListElem, synthetic,
+    CaseArm, CommandName, CommandWord, Comp, CompKind, Exec, GroupNode, MapEntryV, Module, Phrase,
+    Unchecked, Val, ValListElem, synthetic,
 };
 use crate::prelude_manifest;
 use crate::source::Span;

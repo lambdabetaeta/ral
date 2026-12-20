@@ -3,9 +3,7 @@
 //! The baked prelude carries closed schemes for top-level bindings and
 //! checker-inserted captures inside phrases.
 
-use ral_core::ir::{CompKind, Phrase, Toplevel};
-use ral_core::ty::Scheme;
-use std::sync::Arc;
+use ral_core::ir::{CompKind, DefineSchemes, Phrase, Toplevel};
 
 /// Re-bake the prelude from source so the test owns the annotated toplevel.
 fn rebake() -> Toplevel {
@@ -18,11 +16,11 @@ fn rebake() -> Toplevel {
 
 /// The (name, scheme) pairs on an annotated toplevel's `Phrase::Define`s, in
 /// phrase order.
-fn schemes_on_defines(top: &Toplevel) -> Vec<(String, Arc<Scheme>)> {
+fn schemes_on_defines(top: Toplevel) -> DefineSchemes {
     top.phrases
-        .iter()
-        .flat_map(|phrase| match &phrase.item {
-            Phrase::Define { schemes, .. } => schemes.clone(),
+        .into_iter()
+        .flat_map(|phrase| match phrase.item {
+            Phrase::Define { schemes, .. } => schemes,
             Phrase::Run(_) => Vec::new(),
         })
         .collect()
@@ -30,8 +28,8 @@ fn schemes_on_defines(top: &Toplevel) -> Vec<(String, Arc<Scheme>)> {
 
 #[test]
 fn bake_returns_top_level_let_bindings() {
-    let schemes = schemes_on_defines(&rebake());
-    let names: std::collections::HashSet<&str> = schemes.iter().map(|(n, _)| n.as_str()).collect();
+    let schemes = schemes_on_defines(rebake());
+    let names: std::collections::HashSet<&str> = schemes.iter().map(|(n, _)| n.as_ref()).collect();
     assert!(
         !schemes.is_empty(),
         "expected the prelude's top-level lets to be visible after baking, got an empty Vec"
@@ -55,12 +53,12 @@ fn a_prelude_binding_colliding_with_a_native_survives_the_harvest() {
         ral_core::syntax::parser::parse("let upper = { |x| return $x }").expect("fixture parse");
     let top = ral_core::elaborator::elaborate(&ast, [], None, &mut crate::common::no_modules)
         .expect("elaborate");
-    let schemes = schemes_on_defines(&ral_core::bake_prelude(
+    let schemes = schemes_on_defines(ral_core::bake_prelude(
         &top,
         &ral_core::HostSurface::default().manifest(),
     ));
     assert!(
-        schemes.iter().any(|(name, _)| name == "upper"),
+        schemes.iter().any(|(name, _)| name.as_ref() == "upper"),
         "a prelude binding named after a native must survive the harvest, got {schemes:?}"
     );
 }
@@ -89,11 +87,11 @@ fn bake_inserts_an_interior_capture() {
 /// combinator that collects values requires its callback to return one.
 #[test]
 fn prelude_schemes_carry_their_grades() {
-    let schemes = schemes_on_defines(&rebake());
+    let schemes = schemes_on_defines(rebake());
     let shown = |name: &str| {
         let (_, scheme) = schemes
             .iter()
-            .find(|(n, _)| n == name)
+            .find(|(n, _)| n.as_ref() == name)
             .unwrap_or_else(|| panic!("the prelude binds {name}"));
         scheme.to_string()
     };

@@ -4,12 +4,12 @@ use super::Shell;
 use crate::fact::{InvalidCause, IoOperation};
 use crate::path::{CwdPath, Dir, Reading};
 use crate::shell::runtime::Error;
-use std::path::PathBuf;
+use std::path::Path;
 
 impl Shell {
     /// The shell's logical working directory.
-    pub fn cwd(&self) -> PathBuf {
-        self.dynamic_env.launch_cwd()
+    pub fn cwd(&self) -> &Path {
+        self.dynamic_env.cwd().as_path()
     }
 
     /// Set the shell's working directory without changing the process cwd.
@@ -72,7 +72,7 @@ mod tests {
     #[test]
     fn apply_chdir_keeps_the_requested_path_and_does_not_move_on_failure() {
         let mut shell = crate::test_helper::core_shell();
-        let before = shell.cwd();
+        let before = shell.cwd().to_path_buf();
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("file");
         std::fs::write(&file, b"not a directory").unwrap();

@@ -6,11 +6,10 @@ use crate::error::Error;
 use crate::fact::{IoKind, IoLeaf, IoOperation, Reason};
 use crate::ir::{Module, Toplevel};
 use crate::source::{FileId, Source, SourceOrigin, Span};
-use crate::syntax::Name;
 use crate::syntax::parser::{ParseError, parse_with};
 use crate::typecheck::{SessionSchemes, TypeError, Unit, typecheck};
 use std::num::NonZeroU8;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 /// A parse, type, or module-loading failure from [`compile_and_typecheck`].
@@ -50,7 +49,6 @@ impl From<Refusal<UseRefusal>> for CompileError {
 #[derive(Debug, Clone)]
 pub enum UseRefusal {
     Read {
-        path: PathBuf,
         error: Box<Error>,
     },
     Compile(Box<Rejection>),
@@ -62,7 +60,7 @@ pub enum UseRefusal {
         limit: usize,
     },
     Unavailable {
-        reason: String,
+        reason: &'static str,
     },
 }
 
@@ -76,7 +74,7 @@ impl std::fmt::Display for UseRefusal {
                 .join(" → ")
         };
         match self {
-            Self::Read { error, .. } => error.fmt(f),
+            Self::Read { error } => error.fmt(f),
             Self::Compile(rejection) => {
                 write!(f, "module {} could not be checked", rejection.source.name())
             }
@@ -93,7 +91,7 @@ impl std::fmt::Display for UseRefusal {
 impl UseRefusal {
     fn report(&self, at: Span) -> Report {
         let (code, label, hints) = match self {
-            Self::Read { error, .. } => {
+            Self::Read { error } => {
                 let mut hints = error
                     .hints()
                     .iter()
@@ -146,7 +144,7 @@ impl UseRefusal {
 /// A loader for compilation contexts that cannot read modules.
 pub(crate) fn no_modules(_: Span, _: &str, _: Option<&Path>) -> Result<Arc<Module>, UseRefusal> {
     Err(UseRefusal::Unavailable {
-        reason: "this compilation context has no module loader".into(),
+        reason: "this compilation context has no module loader",
     })
 }
 
@@ -248,7 +246,7 @@ pub fn compile_and_typecheck(
         let ast = parse_with(source, file).map_err(CompileError::Parse)?;
         let comp = elaborate(
             &ast,
-            schemes.bindings.iter().map(|(n, _)| Name::from(n.as_str())),
+            schemes.bindings.iter().map(|(name, _)| name.clone()),
             script,
             loader,
         )?;
@@ -414,11 +412,11 @@ mod tests {
     fn use_reports_distinguish_refusals_and_keep_read_advice_and_os_details() {
         use crate::fact::{IoLeaf, IoOperation, IoSubject};
 
-        let path = PathBuf::from("library.ral");
+        let path = std::ffi::OsStr::new("library.ral");
         let os = std::io::Error::from_raw_os_error(13);
         let error = Error::io(
             IoOperation::Open,
-            IoSubject::Path(crate::text::quote_native(path.as_os_str())),
+            IoSubject::Path(crate::text::quote_native(path)),
             &os,
         )
         .with_hint("first stored hint")
@@ -431,7 +429,6 @@ mod tests {
         };
         assert_eq!(cause.raw, os.raw_os_error());
         let refusal = UseRefusal::Read {
-            path,
             error: Box::new(error),
         };
         let at = Span::new(FileId::DUMMY, 4, 17);
@@ -498,7 +495,6 @@ mod tests {
         assert_eq!(cause.detail.as_deref(), Some(os.to_string().as_str()));
         let at = Span::point(FileId::DUMMY, 0);
         let refusal = |error| UseRefusal::Read {
-            path: PathBuf::from("missing.ral"),
             error: Box::new(error),
         };
         assert!(refusal(error.clone()).report(at).hint.is_none());

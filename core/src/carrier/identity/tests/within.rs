@@ -11,7 +11,7 @@ const SLEEP: &str = "sh -c 'touch running; exec sleep 30'";
 fn at(dir: &std::path::Path) -> IdentityTransport {
     boot_at(
         &BARE,
-        &Attach::new(
+        Attach::new(
             "bare",
             EnginePath::Host(dir.to_path_buf()),
             EnginePath::Host(dir.to_path_buf()),

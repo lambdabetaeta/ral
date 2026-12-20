@@ -391,8 +391,8 @@ impl Observation {
 
     /// The record tagged for the surface channel, so a host dispatches on the
     /// tag alone.
-    pub fn to_surface(&self) -> FOValue {
-        tag(Self::SURFACE_TAG, Some(self.clone().encode()))
+    pub fn to_surface(self) -> FOValue {
+        tag(Self::SURFACE_TAG, Some(self.encode()))
     }
 
     /// Inverse of [`Self::to_surface`]; `None` for any other surface event.

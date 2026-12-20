@@ -12,7 +12,9 @@ fn an_engine_lost_during_provider_streaming_cancels_nothing() {
     let mut session = trunk(false);
     let (emit, rx) = emitter(&session);
     let transport = Arc::clone(session.engine().identity());
-    let cause = Disconnect::Closed(ral_core::fact::ConnectionClosed::TransportDropped);
+    let cause = Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(
+        ral_core::fact::ConnectionClosed::TransportDropped,
+    ));
     let lost = cause.clone();
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

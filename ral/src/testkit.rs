@@ -88,7 +88,7 @@ pub(crate) fn engine_at(
     }];
     RUNTIME.set(Some(runtime));
     DRESS.set(Some(Box::new(dress)));
-    IdentityTransport::boot(&ENGINE_DEFINITIONS, attach).expect("a test engine boots")
+    IdentityTransport::boot(&ENGINE_DEFINITIONS, attach.clone()).expect("a test engine boots")
 }
 
 /// Dispatch `src` as an input line under the mute host.

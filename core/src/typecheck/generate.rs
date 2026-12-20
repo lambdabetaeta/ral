@@ -5,27 +5,26 @@ mod control;
 mod data;
 mod scope;
 
-use super::SessionSchemes;
 use super::builtins::{Decl, Manifest};
 use super::env::TyEnv;
-use super::error::{
-    Clash, Commitment, Reason, TypeError, TypeErrorKind, UnderAppliedBuiltin, UnitCall, Unwritten,
-};
+use super::error::{Clash, Commitment, Reason, TypeError, TypeErrorKind, UnitCall, Unwritten};
 use super::table::{self, Table};
 use super::unify::{CompHead, CompId, GradeHead, GradeId, RowId, SchemeId, TOP, TyId, Unifier};
+use super::{SessionSchemes, Unit};
 use crate::ir::{
-    Argv, CommandName, CommandWord, Comp, CompKind, Exec, FieldMap, Fields, FieldsNode, GroupNode,
-    Phrase, Prim, Val, ValListElem, is_synthetic, synthetic,
+    CommandName, CommandWord, Comp, CompKind, DefineSchemes, Exec, FieldMap, Fields, FieldsNode,
+    GroupNode, Phrase, Prim, SiteMap, Toplevel, Val, ValListElem, argv_arity, is_synthetic,
+    public_exports, synthetic,
 };
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{Name, Pattern, Redirects};
-use crate::ty::{Head, Label, RefusedArg, Scheme, Site};
+use crate::ty::{Head, Label, RefusedArg, Scheme, Site, UnitId};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// A `Define`'s bindings before snapshotting: live schemes in the unit's unifier.
-pub(super) type LiveSchemes = Vec<(String, SchemeId)>;
+pub(super) type LiveSchemes = DefineSchemes<SchemeId>;
 
 /// A recursive group checked once: its pinned source, member schemes, and checked node.
 type RecGroup = (Arc<GroupNode>, Box<[SchemeId]>, Arc<GroupNode>);
@@ -54,7 +53,7 @@ pub(super) enum BindMode {
     Capture,
 }
 
-pub(super) fn sort_errors(errors: &mut [TypeError]) {
+fn sort_errors(errors: &mut [TypeError]) {
     errors.sort_by_key(|error| error.pos.map(|span| (span.file, span.start, span.end)));
 }
 
@@ -128,7 +127,7 @@ fn suspended(comp: Comp) -> Comp {
 
 pub(super) fn exec_node(
     head: &CommandWord,
-    argv: Argv,
+    argv: Box<[ValListElem]>,
     redirects: Redirects<Val>,
     site: Option<Arc<Site>>,
 ) -> CompKind {
@@ -163,11 +162,15 @@ pub(super) fn eta_exec(
     counter: &mut usize,
 ) -> Comp {
     let params: Vec<Name> = (0..missing).map(|_| fresh_name(counter, "eta")).collect();
-    exec.argv.extend(
-        params
-            .iter()
-            .map(|param| ValListElem::Single(Spanned::synthetic(Val::Variable(param.clone())))),
-    );
+    if !params.is_empty() {
+        let mut argv = exec.argv.into_vec();
+        argv.extend(
+            params
+                .iter()
+                .map(|param| ValListElem::Single(Spanned::synthetic(Val::Variable(param.clone())))),
+        );
+        exec.argv = argv.into_boxed_slice();
+    }
     lambda_comp(span, params, CompKind::Exec(exec))
 }
 
@@ -180,13 +183,6 @@ pub(super) fn called_head(comp: &Comp) -> Option<String> {
         CompKind::Exec(exec) => Some(exec.head.name().written().into_owned()),
         _ => None,
     }
-}
-
-/// The unifier and deferred artifacts of a unit that checked without errors.
-pub(super) struct SolvedUnit {
-    pub(super) u: Unifier,
-    pub(super) pending_sites: HashMap<*const Site, (Arc<Site>, TyId)>,
-    pub(super) residual_uses: Vec<(String, TyId)>,
 }
 
 // ── Single-pass inferencer ──────────────────────────────────────────────
@@ -208,7 +204,7 @@ pub(super) struct Generator {
     rec_groups: HashMap<*const GroupNode, RecGroup>,
     /// Builtin names are unique in a manifest, so a name keys its import.
     builtin_schemes: HashMap<Cow<'static, str>, SchemeId>,
-    residual_uses: Vec<(String, TyId)>,
+    residual_uses: Vec<(Name, TyId)>,
     pub(super) synth_counter: usize,
 }
 
@@ -248,7 +244,7 @@ impl Generator {
         }
     }
 
-    pub(super) fn bind_mono(&mut self, name: String, ty: TyId) {
+    pub(super) fn bind_mono(&mut self, name: Name, ty: TyId) {
         let scheme = self.u.monomorphic(ty);
         self.env.bind(name, scheme);
     }
@@ -295,14 +291,27 @@ impl Generator {
 
     // ── Constraints & diagnostics ───────────────────────────────────────
 
-    pub(super) fn equate(&mut self, a: TyId, b: TyId, why: Reason) -> bool {
-        let outcome = self.u.unify_ty(a, b);
-        self.held(outcome.map_err(|err| Box::new((*err, why))))
+    pub(super) fn equate(&mut self, a: TyId, b: TyId, why: &Reason) -> bool {
+        self.equate_with(a, b, || why.clone())
     }
 
-    pub(super) fn equate_comp(&mut self, a: CompId, b: CompId, why: Reason) -> bool {
+    pub(super) fn equate_with(&mut self, a: TyId, b: TyId, why: impl FnOnce() -> Reason) -> bool {
+        let outcome = self.u.unify_ty(a, b);
+        self.held(outcome.map_err(|err| Box::new((*err, why()))))
+    }
+
+    pub(super) fn equate_comp(&mut self, a: CompId, b: CompId, why: &Reason) -> bool {
+        self.equate_comp_with(a, b, || why.clone())
+    }
+
+    pub(super) fn equate_comp_with(
+        &mut self,
+        a: CompId,
+        b: CompId,
+        why: impl FnOnce() -> Reason,
+    ) -> bool {
         let outcome = self.u.unify_comp(a, b);
-        self.held(outcome.map_err(|err| Box::new((*err, why))))
+        self.held(outcome.map_err(|err| Box::new((*err, why()))))
     }
 
     pub(super) fn equate_row(
@@ -424,13 +433,62 @@ impl Generator {
         Ok(())
     }
 
-    pub(super) fn finish(mut self) -> Result<SolvedUnit, Vec<TypeError>> {
+    pub(super) fn finish(
+        mut self,
+        pending: Vec<Spanned<Phrase<LiveSchemes>>>,
+        unit: Unit,
+    ) -> Result<Toplevel, Vec<TypeError>> {
         self.check_gates_and_errors()?;
-        Ok(SolvedUnit {
-            u: self.u,
-            pending_sites: self.pending_sites,
-            residual_uses: self.residual_uses,
-        })
+        let Self {
+            u,
+            pending_sites,
+            residual_uses,
+            ..
+        } = self;
+        if matches!(unit, Unit::Module) {
+            let mut errors = undecided_exports(&u, &pending);
+            if !errors.is_empty() {
+                sort_errors(&mut errors);
+                return Err(errors);
+            }
+        }
+        let unit_id = UnitId::fresh();
+        let seal = |site: &Arc<Site>| {
+            let (_, ty) = pending_sites.get(&Arc::as_ptr(site)).expect(
+                "every checked `Exec` site is a placeholder `Generator::pending_site` minted",
+            );
+            Arc::new(u.snapshot_site(*ty, unit_id))
+        };
+        let mut sites = (!pending_sites.is_empty()).then(|| SiteMap::new(seal));
+        let mut sealed = |comp: Arc<Comp>| match &mut sites {
+            Some(sites) => Arc::new(sites.comp(&comp)),
+            None => comp,
+        };
+        let phrases = pending
+            .into_iter()
+            .map(|phrase| {
+                phrase.map(|item| match item {
+                    Phrase::Define {
+                        pattern,
+                        comp,
+                        schemes,
+                    } => Phrase::Define {
+                        pattern,
+                        comp: sealed(comp),
+                        schemes: schemes
+                            .into_iter()
+                            .map(|(name, scheme)| (name, u.snapshot_scheme(scheme)))
+                            .collect(),
+                    },
+                    Phrase::Run(comp) => Phrase::Run(sealed(comp)),
+                })
+            })
+            .collect();
+        let admits = residual_uses
+            .into_iter()
+            .map(|(name, ty)| (name, Arc::new(u.snapshot_site(ty, unit_id))))
+            .collect();
+        Ok(Toplevel { phrases, admits })
     }
 
     // ── Computations & bindings ─────────────────────────────────────────
@@ -497,7 +555,7 @@ impl Generator {
         let outcome = table::unify_comp_as(&mut self.u, why, expected, found);
         let outcome = outcome.map_err(|clash| {
             let (err, why) = *clash;
-            Box::new((err, self.refused_at(comp, &why)))
+            Box::new((err, self.refused_at(comp, why)))
         });
         self.held(outcome);
         expected
@@ -505,7 +563,7 @@ impl Generator {
 
     /// `why`, naming the builtin `comp` leaves waiting for arguments when
     /// `why` refuses a non-producer.
-    fn refused_at(&self, comp: &Comp, why: &Reason) -> Reason {
+    fn refused_at(&self, comp: &Comp, why: Reason) -> Reason {
         match why {
             Reason::DiscardedValueShape { builtin: None } => Reason::DiscardedValueShape {
                 builtin: self.discarded_builtin_arity(comp),
@@ -513,7 +571,7 @@ impl Generator {
             Reason::PipelineStageShape { builtin: None } => Reason::PipelineStageShape {
                 builtin: self.discarded_builtin_arity(comp),
             },
-            other => other.clone(),
+            other => other,
         }
     }
 
@@ -527,7 +585,7 @@ impl Generator {
             CompKind::Force(value) => {
                 let (ty, node) = self.val(value, None);
                 (
-                    self.forced(value, ty, Reason::ForceOperand),
+                    self.forced(value, ty, &Reason::ForceOperand),
                     CompKind::Force(node),
                 )
             }
@@ -545,13 +603,10 @@ impl Generator {
             }
             CompKind::Use(module) => {
                 let mut row = self.u.empty_row();
-                for (name, (scheme, _)) in crate::ir::public_exports(&module.top.phrases)
-                    .into_iter()
-                    .rev()
-                {
+                for (name, (scheme, _)) in public_exports(&module.top.phrases).into_iter().rev() {
                     let imported = self.u.import_scheme(scheme);
                     let ty = self.u.instantiate(imported);
-                    row = self.u.extend_row(Label::Field(name.into()), ty, row);
+                    row = self.u.extend_row(Label::Field(name.clone()), ty, row);
                 }
                 let rec = self.u.record(row);
                 (self.produces(rec), CompKind::Use(Arc::clone(module)))
@@ -578,7 +633,7 @@ impl Generator {
         let body_expected = expected.map(|(cty, why)| {
             let result = self.u.fresh_comp();
             let shape = self.u.fun(param_ty, result);
-            self.equate_comp(cty, shape, why.clone());
+            self.equate_comp(cty, shape, why);
             (result, why)
         });
         let (body_ty, item) = self.lam(param, param_ty, |this| this.comp_in(body, body_expected));
@@ -596,7 +651,7 @@ impl Generator {
         body: impl FnOnce(&mut Self) -> (T, Comp),
     ) -> (T, CompKind) {
         let (metadata, body) = self.scope(|this| {
-            this.bind_mono(param.to_string(), param_ty);
+            this.bind_mono(param.clone(), param_ty);
             body(this)
         });
         (
@@ -690,7 +745,7 @@ impl Generator {
                             .env
                             .lookup_scheme(name)
                             .expect("bind_pattern just bound every collected name");
-                        (name.to_string(), scheme)
+                        (name.clone(), scheme)
                     })
                     .collect();
                 Phrase::Define {
@@ -767,7 +822,7 @@ impl Generator {
             ((result, names), tys)
         });
         for (name, scheme) in names.into_iter().zip(schemes) {
-            self.env.bind(name.to_string(), scheme);
+            self.env.bind(name.clone(), scheme);
         }
         result
     }
@@ -784,7 +839,7 @@ impl Generator {
             Pattern::List { elems, rest } => {
                 let elem = self.u.fresh_ty();
                 let list = self.u.list(elem);
-                self.equate(ty, list, Reason::ListPattern);
+                self.equate(ty, list, &Reason::ListPattern);
                 for pattern in elems {
                     self.collect_pattern(pattern, elem, bindings);
                 }
@@ -802,11 +857,14 @@ impl Generator {
                         .zip(&fields)
                         .rev()
                         .fold(tail, |row, (entry, &field_ty)| {
-                            self.u
-                                .extend_row(Label::Field(entry.key.clone()), field_ty, row)
+                            self.u.extend_row(
+                                Label::Field(entry.key.as_str().into()),
+                                field_ty,
+                                row,
+                            )
                         });
                 let record = self.u.record(row);
-                self.equate(ty, record, Reason::RecordPattern);
+                self.equate(ty, record, &Reason::RecordPattern);
                 for (entry, &field_ty) in entries.iter().zip(&fields) {
                     self.collect_pattern(&entry.pattern, field_ty, bindings);
                 }
@@ -837,7 +895,7 @@ impl Generator {
             let nodes = this.scope(|this| {
                 for ((name, _), &thunk) in members.iter().zip(&thunks) {
                     let mono = this.u.monomorphic(thunk);
-                    this.env.bind_recursive(name.to_string(), mono);
+                    this.env.bind_recursive(name.clone(), mono);
                 }
                 members
                     .iter()
@@ -858,33 +916,30 @@ impl Generator {
         self.u.ret(grade, ty)
     }
 
-    fn forced_under(&mut self, ty: TyId, why: Reason) -> CompId {
+    fn forced_under(&mut self, ty: TyId, why: impl FnOnce() -> Reason) -> CompId {
         let body = self.u.fresh_comp();
         let thunk = self.u.thunk(body);
-        self.equate(ty, thunk, why);
+        self.equate_with(ty, thunk, why);
         body
     }
 
     /// The computation a thunk of type `ty` runs, naming `name` on refusal.
     pub(super) fn forced_name(&mut self, name: &str, ty: TyId) -> CompId {
-        self.forced_under(
-            ty,
-            Reason::Head {
-                name: Some(name.to_owned()),
-            },
-        )
+        self.forced_under(ty, || Reason::Head {
+            name: Some(name.to_owned()),
+        })
     }
 
     /// The computation a thunk of type `ty` runs; a refusal names the written
     /// variable in `value` when there is one, and uses `unnamed` otherwise.
-    pub(super) fn forced(&mut self, value: &Val, ty: TyId, unnamed: Reason) -> CompId {
+    pub(super) fn forced(&mut self, value: &Val, ty: TyId, unnamed: &Reason) -> CompId {
         match written(value) {
             Some(name) => self.forced_name(name, ty),
-            None => self.forced_under(ty, unnamed),
+            None => self.forced_under(ty, || unnamed.clone()),
         }
     }
 
-    pub(super) fn force_return_shape(&mut self, cty: CompId, why: Reason) -> (GradeId, TyId) {
+    pub(super) fn force_return_shape(&mut self, cty: CompId, why: &Reason) -> (GradeId, TyId) {
         let grade = self.u.fresh_grade();
         let ty = self.u.fresh_ty();
         let ret = self.u.ret(grade, ty);
@@ -913,13 +968,13 @@ impl Generator {
         Some((exec, self.builtins.value(name)?))
     }
 
-    fn discarded_builtin_arity(&self, comp: &Comp) -> Option<UnderAppliedBuiltin> {
+    fn discarded_builtin_arity(&self, comp: &Comp) -> Option<(Name, usize, usize)> {
         let (exec, entry) = self.direct_builtin(comp)?;
-        Some(UnderAppliedBuiltin {
-            name: entry.name.to_string(),
-            expected: entry.fixed_arity(),
-            got: exec.argv.arity().unwrap_or(0),
-        })
+        Some((
+            entry.name.as_ref().into(),
+            entry.fixed_arity(),
+            argv_arity(&exec.argv).unwrap_or(0),
+        ))
     }
 
     fn note_called(&mut self, pattern: &Pattern, rhs: &Comp) {
@@ -942,7 +997,7 @@ impl Generator {
 
     pub(super) fn note_residual_use(
         &mut self,
-        name: &str,
+        name: &Name,
         residual: Option<&Arc<Scheme>>,
         ty: TyId,
     ) {
@@ -950,15 +1005,36 @@ impl Generator {
             return;
         };
         if !self.residual_uses.iter().any(|(n, _)| n == name) {
-            self.residual_uses.push((name.to_owned(), ty));
+            self.residual_uses.push((name.clone(), ty));
             if closed.delays_weak() {
                 self.diagnose(TypeErrorKind::DelayedResidual {
-                    name: name.to_owned(),
+                    name: name.to_string(),
                     scheme: Arc::clone(closed),
                 });
             }
         }
     }
+}
+
+fn undecided_exports(u: &Unifier, pending: &[Spanned<Phrase<LiveSchemes>>]) -> Vec<TypeError> {
+    public_exports(pending)
+        .into_iter()
+        .filter_map(|(name, (&scheme, span))| {
+            let source = u.undecided_source_in_scheme(scheme)?;
+            Some(TypeError {
+                pos: span,
+                kind: TypeErrorKind::UndecidedExport {
+                    name: name.to_string(),
+                    scheme: u.snapshot_scheme(scheme),
+                    source,
+                },
+                reason: None,
+                weak: None,
+                unit: None,
+                committed: None,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -981,7 +1057,7 @@ mod tests {
     /// an `Exec`.
     pub(super) fn error_codes_seeded(
         src: &str,
-        bindings: Vec<(String, Arc<Scheme>)>,
+        bindings: Vec<(Name, Arc<Scheme>)>,
     ) -> Vec<&'static str> {
         let ast = parse(src).unwrap_or_else(|e| panic!("parse error in {src:?}: {e:?}"));
         let comp = elaborate(&ast, [], None, &mut crate::compile::no_modules)
@@ -998,11 +1074,11 @@ mod tests {
             .collect()
     }
 
-    pub(super) fn solved(generator: Generator) -> Unifier {
+    pub(super) fn solved(mut generator: Generator) -> Unifier {
         generator
-            .finish()
-            .unwrap_or_else(|errors| panic!("{errors:?}"))
-            .u
+            .check_gates_and_errors()
+            .unwrap_or_else(|errors| panic!("{errors:?}"));
+        generator.u
     }
 
     pub(super) fn refused(mut generator: Generator) -> (Unifier, Vec<TypeError>) {
@@ -1161,8 +1237,8 @@ mod tests {
             let b = generator.u.bool();
             generator.u.list(b)
         };
-        assert!(generator.equate(first, int, Reason::ListPattern));
-        assert!(generator.equate(rest, bool_list, Reason::ListPattern));
+        assert!(generator.equate(first, int, &Reason::ListPattern));
+        assert!(generator.equate(rest, bool_list, &Reason::ListPattern));
         solved(generator);
     }
 
@@ -1179,8 +1255,8 @@ mod tests {
         let second = binding(&mut generator, "item");
         let int = generator.u.int();
         let bool_ = generator.u.bool();
-        assert!(generator.equate(first, int, Reason::ListPattern));
-        assert!(!generator.equate(second, bool_, Reason::ListPattern));
+        assert!(generator.equate(first, int, &Reason::ListPattern));
+        assert!(!generator.equate(second, bool_, &Reason::ListPattern));
         assert_eq!(refused(generator).1.len(), 1);
     }
 
@@ -1225,7 +1301,7 @@ mod tests {
                     [param],
                     CompTy::pure(Ty::string()),
                 )));
-                assert!(generator.equate(instance, expected, Reason::LetRecSelf));
+                assert!(generator.equate(instance, expected, &Reason::LetRecSelf));
             }
         }
         solved(generator);
@@ -1262,7 +1338,7 @@ mod tests {
             [Ty::bool()],
             CompTy::pure(Ty::string()),
         )));
-        assert!(generator.equate(other, expected, Reason::LetRecSelf));
+        assert!(generator.equate(other, expected, &Reason::LetRecSelf));
         solved(generator);
     }
 
@@ -1286,27 +1362,27 @@ mod tests {
         scratch.mark_weak(weak_var, &WeakSource::Residual);
         let weak_scheme = scratch.monomorphic(weak_var);
         let stored = scratch.snapshot_scheme(weak_scheme);
+        let name: Name = "imported".into();
         let mut generator = Generator::seeded(SessionSchemes {
-            bindings: vec![("imported".into(), stored.clone())],
+            bindings: vec![(name.clone(), stored.clone())],
             ..SessionSchemes::new(Manifest::default())
         });
-        let imported_scheme = generator.env.lookup_scheme("imported").unwrap();
+        let imported_scheme = generator.env.lookup_scheme(&name).unwrap();
         *generator.span_slot() = Some(at(1));
         let first = fresh_name(&mut generator.synth_counter, "eta");
         generator.scope(|this| {
             let s = this.u.string();
-            this.bind_mono("imported".into(), s);
+            this.bind_mono(name.clone(), s);
             *this.span_slot() = Some(at(2));
             assert_ne!(fresh_name(&mut this.synth_counter, "eta"), first);
         });
         assert_eq!(*generator.span_slot(), Some(at(1)));
-        let (restored_scheme, restored_residual) =
-            generator.env.lookup_residual("imported").unwrap();
+        let (restored_scheme, restored_residual) = generator.env.lookup_residual(&name).unwrap();
         assert_eq!(restored_scheme, imported_scheme);
         assert_eq!(restored_residual.as_ref(), Some(&stored));
         let ty = generator.u.instantiate(restored_scheme);
-        generator.note_residual_use("imported", restored_residual.as_ref(), ty);
-        generator.note_residual_use("imported", restored_residual.as_ref(), ty);
+        generator.note_residual_use(&name, restored_residual.as_ref(), ty);
+        generator.note_residual_use(&name, restored_residual.as_ref(), ty);
         assert_eq!(generator.residual_uses.len(), 1);
         assert_eq!(generator.synth_counter, 2);
     }

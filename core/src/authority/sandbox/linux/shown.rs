@@ -2,7 +2,7 @@
 
 use super::super::reexec::Pinned;
 use super::super::warrant::{FdPlan, FdSlot};
-use super::super::{FsProjection, RenderedProjection, TOKEN};
+use super::super::{RenderedFs, TOKEN};
 use super::host::SandboxFeatures;
 use super::{Options, Wrapper};
 use crate::authority::policy::FsOp;
@@ -221,8 +221,8 @@ impl Shown {
     /// covered binds. Bind read-only before writable and parents before children.
     /// Self-binds pin existing directories without adding roots. Read deny shapes
     /// for the mask plan.
-    pub(crate) fn of(policy: &RenderedProjection) -> Result<Self, ProjectionFailure> {
-        let FsProjection::Restricted(lists) = &policy.fs else {
+    pub(crate) fn of(fs: &RenderedFs) -> Result<Self, ProjectionFailure> {
+        let RenderedFs::Restricted(lists) = fs else {
             return Ok(Self {
                 binds: Vec::new(),
                 tolerated: BTreeSet::new(),

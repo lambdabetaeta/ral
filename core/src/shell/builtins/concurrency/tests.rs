@@ -1505,7 +1505,7 @@ fn deferred_batch_carries_body_surface_before_done() {
 
     let handle = spawn_child(&m, &mut shell, spawned("<block>"), |mooring, _child| {
         if let Some(sink) = mooring.surface.as_ref() {
-            sink.emit(&FOValue::Variant {
+            sink.emit(FOValue::Variant {
                 label: "card".into(),
                 payload: None,
             });

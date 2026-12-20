@@ -9,7 +9,7 @@ use crate::authority::policy::GrantStack;
 use crate::data::datum::Datum;
 use crate::data::{Bytes, FOValue};
 use crate::environ::EnvVars;
-use crate::error::Error;
+use crate::error::{Error, under_context};
 use crate::fact::{
     DecodeFailure, ErrorFact, ExitCode as _, FrameKind, HookName, Probe, ProbeFailure,
     ProtocolData, ProtocolFailure, Reason,
@@ -500,20 +500,21 @@ record!(WireError {
     hints: "hints",
 });
 
-impl WireError {
-    #[must_use]
-    pub fn of(error: &Error) -> Self {
+impl From<Error> for WireError {
+    fn from(error: Error) -> Self {
         Self {
-            reason: error.reason.clone(),
             context: error.context().map(str::to_owned),
             hints: error.hints().iter().map(ToString::to_string).collect(),
+            reason: error.reason,
         }
     }
+}
 
+impl WireError {
     #[must_use]
-    pub fn to_error(&self) -> Error {
-        let error = Error::new(self.reason.clone()).with_hints(self.hints.iter().cloned());
-        match &self.context {
+    pub fn into_error(self) -> Error {
+        let error = Error::new(self.reason).with_hints(self.hints);
+        match self.context {
             Some(context) => error.with_context(context),
             None => error,
         }
@@ -522,7 +523,7 @@ impl WireError {
     /// The message line for presentation, never failure identity.
     #[must_use]
     pub fn message(&self) -> String {
-        self.to_error().to_string()
+        under_context(self.context.as_deref(), &self.reason.describe()).into_owned()
     }
 }
 
