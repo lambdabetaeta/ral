@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
+generated_at_commit: f225ea134d480e4cc922b7b9d520f957599d6229
 generated_at_date: 2026-12-20
 covers_paths: [core/src/elaborator.rs, core/src/elaborator/]
 ---
@@ -8,9 +8,7 @@ covers_paths: [core/src/elaborator.rs, core/src/elaborator/]
 
 **The elaborator lowers the flat surface AST to CBPV [[map/core/ir|IR]] and is the only phase that knows surface sugar.** What it lowers and why is told in [[internals/compilation-ladder|compilation-ladder]]; the per-form rules are in `docs/SPEC.md`.
 
-Entry: `elaborate<E>(ast, bindings, script, loader: Loader<'_, E>) -> Result<Unchecked, Refusal<E>>` in `elaborator.rs`, parametric in module-loading refusal (`Refusal::{Parse, Spread, DuplicateFields, Use}`) so `elaborator` depends on neither `typecheck` nor `compile` (`compile.rs` lowers `Refusal<UseRefusal>` into `CompileError`). A `let` becomes `Phrase::Define`, the members of one recursive group share a `Rec` group, everything else is a `Run`. `Loader` links each written `use` path at check time and returns the checked `Module` ([[design/modules|modules]]).
-
-- `elaborator.rs` — `Elaborator` (scope, name resolution, the binds accumulator), `to_val` and `wrap_binds` (an effectful operand is bound to a fresh name so primitives see only values), `refer` (a lexical reference, which also draws stretch edges), `word_val` (a literal word's value, read from `WordLiteral::classify`), `refuse` (the first refusal stands, read once at the end).
+- `elaborator.rs` — `elaborate` takes source-borrowing `&[Stmt<'_>]` and returns owned `Unchecked` IR or `Refusal<E>`. `Loader` links each written `use` path ([[design/modules|modules]]). `Elaborator` tracks lexical scopes and the binds accumulator (`to_val`, `wrap_binds`); `is_bound` consults the shared `PRELUDE` set of static export names ([[map/core/prelude|prelude]]). `refer` records stretch edges, `word_val` lowers literal words, and `refuse` keeps the first refusal.
 - `elaborator/group.rs` — `parts` partitions a statement list into statements and stretches of block definitions (SPEC §5.7); `sccs` splits a stretch's dependency graph into recursive groups.
 - `elaborator/statements.rs` — `toplevel_phrase`, nested statements, and `elab_stretch`, which takes a stretch of block definitions from `group::parts` and splits it into recursive groups with `group::sccs`.
 - `elaborator/calls.rs` — head dispatch: a bound bare head becomes an application of its value, an unbound one `Exec`; `^name`, path and tilde heads select external dispatch directly ([[design/name-resolution|name-resolution]]); redirects.

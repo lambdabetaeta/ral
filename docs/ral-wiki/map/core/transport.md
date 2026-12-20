@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
+generated_at_commit: f225ea134d480e4cc922b7b9d520f957599d6229
 generated_at_date: 2026-12-20
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/]
 ---

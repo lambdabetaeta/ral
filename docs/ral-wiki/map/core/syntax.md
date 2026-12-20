@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
+generated_at_commit: f225ea134d480e4cc922b7b9d520f957599d6229
 generated_at_date: 2026-12-20
 covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/highlight.rs, core/src/syntax/lexer.rs, core/src/syntax/numeral.rs, core/src/syntax/op.rs, core/src/syntax/parser.rs, core/src/syntax/parser/, core/src/syntax/pattern.rs, core/src/syntax/quote.rs, core/src/syntax/redirect.rs, editors/]
 ---
@@ -9,20 +9,22 @@ covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/highl
 **`core/src/syntax/` turns bytes into the flat surface AST and is the only layer that sees raw text.** Elaboration is the next phase ([[map/core/elaboration|elaboration]]); the ladder is told in [[internals/compilation-ladder|compilation-ladder]], the grammar in `docs/SPEC.md` §3 and §17.1.
 
 - `syntax.rs` — module root. `Name = Arc<str>`, `CONTROL_OPERATORS` (eight: `try`, `guard`, `within`, `grant`, `audit`, `spawn`, `gather`, `use`; [[design/control-operators|control operators]]) and `FLOW_KEYWORDS` (`if`, `elsif`, `else`, `let`, `return`, `case`); `is_control_operator` and `is_keyword` are the one vocabulary the parser, checker and highlighters read. `NESTING_DEPTH_LIMIT` (64) bounds lexer delimiter depth and parser descent across every recursive value production (tag payloads included); term walks beyond it run on the compile stack ([[invariants/a-term-walk-runs-on-the-compile-stack|a-term-walk-runs-on-the-compile-stack]]).
-- `lexer.rs` — `lex(source) -> Vec<Lexeme>`; `lex_open` reads an editor buffer under `EofPolicy::AllowOpen`, inventing no closing tokens.
+- `lexer.rs` — `lex` returns `Lexeme<'s>` values carrying source-borrowing `Token<'s>` payloads; `lex_open` uses `EofPolicy::AllowOpen` without inventing closing tokens.
+  - `LiteralRun` emits a borrowed slice for unchanged double-quoted text and switches to owned text on an escape or line continuation.
   - `DelimKind` (`Brace`, `Bracket`, `Expr`), the innermost open delimiter, is the lexer's only mode: it decides whether a newline separates, whether `,` punctuates, and whether `<` `>` `<=` `>=` `!=` `&&` `||` and the arithmetic characters are `Token::Op(Operator)` (only inside `$[…]`; [[decisions/260909_expression-block-is-a-lexical-mode|expression-block-is-a-lexical-mode]]).
   - `ends_unit` and `opens_comment` are its one other memory: a `#` where a unit just ended is refused.
   - `REDIRECTS` is the table of the nine redirect spellings and their tokens; `Display` reads it too ([[invariants/redirects-are-the-three-standard-streams|redirects-are-the-three-standard-streams]]).
   - `fence_level` is the fewest `#`s a `'…'` fence around a body needs, found in one pass.
   - `scan_splice` lexes a `"…"` interpolation as the tokens it would be outside the string; `bash_parameter` refuses `$0`, `$@`, `$?` and kin.
   - Bare words are shaped once, by `Word::{Tilde, Path, Plain}`, under `PathRules`.
-- `parser.rs`, `parser/` — `parse` and `parse_with(source, file)` return `Vec<Stmt>`; `parse_control_op` reads the eight operators; `parse_options` reads the option record of `within` and `grant`; `parse_index_key` emits `IndexKey::{Label, Position, Data}`; `parse_entry_value` reads a collection entry as one atom; `parse_binder` refuses a duplicate name in one pattern; `$[…]` is a Pratt parser (`parse_expr_prec`) over ordinary atoms.
+- `parser.rs`, `parser/` — `parse` and `parse_with` return source-borrowing statement lists; `Parser<'s, 't>` borrows token slices separately, including expression and splice substreams.
+  - Form readers: `parse_control_op`, `parse_options`, `parse_index_key`, `parse_entry_value`, `parse_binder`. `parse_expr_prec` is the Pratt parser for `$[…]`.
   - `glued` is the one adjacency primitive; `end_unit` applies the words rule once per unit and raises `ParseErrorKind::Touching` ([[design/words|words]], [[invariants/atoms-never-touch|atoms-never-touch]]).
-  - `signed_numeral` reads a sign touching a numeral inside `$[…]` as that numeral's sign.
+  - `signed_numeral` slices the source across a touching sign and numeral inside `$[…]`.
   - `require_continuation` is the one place a missing stage, branch or body is reported, incomplete only at end of input; `eat_continuation` skips newlines after a trailing `|` or `?`.
   - `collect_trailing_redirects` gathers a stage's redirects into one `Ast::Redirected`; `Redirects::bind` (`redirect.rs`) refuses a second binding of a stream ([[decisions/260930_redirects-are-bindings|redirects-are-bindings]]).
   - `shell_assignment` refuses a `name=value` head.
-- `ast.rs` — the flat surface AST: `Ast`, `Stmt`, `Head` (a command head classified once as `Bare`, `^name`, `Path`, `TildePath` or `Value`), `ScopeAst`, `Word`, and `WordLiteral::classify`, which decides numerals lexically ([[invariants/numerals-denote-numbers|numerals-denote-numbers]]). `$[…]` leaves no node.
+- `ast.rs` — the flat surface AST (`Ast<'s>`, `Stmt<'s>`, `Head<'s>`, `ScopeAst<'s>`, `Word<'s>`). `Word::{Plain, Path}`, variable names and tag labels borrow source text; string literals and labels in record, option and index expressions use `Cow<'s, str>`. `WordLiteral::classify` decides numerals lexically ([[invariants/numerals-denote-numbers|numerals-denote-numbers]]). `$[…]` leaves no node.
 - `numeral.rs` — the one numeral grammar (`prefix`, `shape`), read by the lexer, `WordLiteral::classify` and `signed_numeral`.
 - `op.rs` (`BinaryOp`, `ArithOp`, `CompareOp`, `EqOp`), `pattern.rs` (`Pattern`, `FieldPattern`), `redirect.rs` (`Redirect`, `Redirects`, `StderrTarget`, `StdinSource`, `WriteMode`) — shared surface vocabulary living below [[map/core/ir|ir]] so `syntax` and `fact` never depend on `ir`.
 - `quote.rs` — `is_bare_word` and `quote_word`, the dual of `WordLiteral::classify`; `quoted` is the one quotation, a raw fence at least a floor wide, or `"…"` with escapes for a bidi control no raw quote may carry. The REPL's completion, the `ral-quote` builtin and the value printer (`data/print.rs`) all quote through it.
