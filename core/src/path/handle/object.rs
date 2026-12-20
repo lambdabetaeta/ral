@@ -440,7 +440,8 @@ pub struct DirEntry<'a> {
 /// evidence is for judging the listing, not authorising operations on a leaf.
 pub(crate) struct Listed<'a> {
     parent: &'a Trace,
-    step: Step,
+    name: &'a EntryName,
+    id: ObjectId,
 }
 
 /// An object named exactly: its trace and its leaf, which carries what the

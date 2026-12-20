@@ -440,12 +440,13 @@ impl OwnDir {
         let listing = (self.0.dir.read_dir()).map_err(|e| io_at(OwnAct::List, self.path(), e))?;
         let mut entries = Vec::new();
         for listed in listing {
-            let Ok(name) = listed.name().as_os_str().to_owned().into_string() else {
+            let Some(name) = site!(Silent::ListEntryName, listed.name().as_os_str() => to_str())
+            else {
                 continue;
             };
             match listed.stat() {
                 Ok(seen) => entries.push(Entry {
-                    name,
+                    name: name.to_owned(),
                     stat: seen.stat.clone(),
                 }),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}

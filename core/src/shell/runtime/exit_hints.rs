@@ -29,11 +29,11 @@ impl ExitHints {
     /// Hint for a program's exit status: the program's own entry, else the wildcard.
     ///
     /// Look up a `Failure::Exited` status, not an encoded signal.
-    pub(crate) fn lookup(&self, program: &str, status: i32) -> Option<String> {
+    pub(crate) fn lookup(&self, program: &str, status: i32) -> Option<&str> {
         [crate::path::basename(program), "*"]
             .into_iter()
             .find_map(|name| self.0.get(name)?.get(&status))
-            .cloned()
+            .map(String::as_str)
     }
 }
 

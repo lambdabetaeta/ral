@@ -3,6 +3,7 @@ use super::*;
 use crate::authority::policy::GrantStack;
 use crate::data::datum::{record_map, tag};
 use crate::data::json;
+use crate::environ::Reserved;
 use crate::error::Error;
 use crate::fact::*;
 use crate::io::terminal::{InteractiveMode, TerminalState};
@@ -715,7 +716,7 @@ fn fresh_session_env_refuses_reserved_and_duplicate_names() {
         *error.cause,
         DecodeCause::ReservedEnvironment {
             name: "PWD".into(),
-            reserved: ReservedVar::Pwd
+            reserved: Reserved::Pwd
         }
     );
     let duplicate = with_field(

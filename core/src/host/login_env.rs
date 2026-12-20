@@ -3,7 +3,7 @@
 use super::site::Silent;
 use crate::site::site;
 use nix::sys::signal::{self, SigAction, SigHandler, Signal};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::mem::ManuallyDrop;
@@ -26,12 +26,12 @@ pub(crate) fn serve_report() -> u8 {
     }
 }
 
-fn encode(env: Vec<(OsString, OsString)>) -> Vec<u8> {
+fn encode(env: impl IntoIterator<Item = (impl AsRef<OsStr>, impl AsRef<OsStr>)>) -> Vec<u8> {
     let mut bytes = Vec::new();
     for (key, value) in env {
-        bytes.extend_from_slice(key.as_bytes());
+        bytes.extend_from_slice(key.as_ref().as_bytes());
         bytes.push(b'=');
-        bytes.extend_from_slice(value.as_bytes());
+        bytes.extend_from_slice(value.as_ref().as_bytes());
         bytes.push(0);
     }
     bytes.push(0);
@@ -155,8 +155,9 @@ mod tests {
             ("A".into(), OsString::from_vec(b"a=b\n\xff".to_vec())),
             ("B".into(), OsString::new()),
         ];
-        assert_eq!(encode(env.clone()), b"A=a=b\n\xff\0B=\0\0");
-        assert_eq!(decode(&encode(env.clone())), Some(env));
+        let bytes = encode(env.iter().map(|(k, v)| (k, v)));
+        assert_eq!(bytes, b"A=a=b\n\xff\0B=\0\0");
+        assert_eq!(decode(&bytes), Some(env));
         assert_eq!(decode(b"\0"), Some(vec![]));
     }
 

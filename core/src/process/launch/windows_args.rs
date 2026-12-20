@@ -29,16 +29,15 @@ pub(super) fn make_command_line(
 
 fn append_arg(cmd: &mut Vec<u16>, arg: &OsStr) -> Result<(), crate::fact::PrepareInvalid> {
     ensure_no_nuls(arg)?;
-    let units: Vec<u16> = arg.encode_wide().collect();
-    let quote = units.is_empty()
-        || units
-            .iter()
-            .any(|c| *c == u16::from(b' ') || *c == u16::from(b'\t'));
+    let quote = arg.is_empty()
+        || arg
+            .encode_wide()
+            .any(|c| c == u16::from(b' ') || c == u16::from(b'\t'));
     if quote {
         cmd.push(u16::from(b'"'));
     }
     let mut backslashes = 0usize;
-    for unit in units {
+    for unit in arg.encode_wide() {
         if unit == u16::from(b'\\') {
             backslashes += 1;
         } else {

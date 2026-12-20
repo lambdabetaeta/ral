@@ -64,11 +64,10 @@ pub(crate) fn install(args: &[std::ffi::OsString]) -> Result<(), String> {
             "a guest engine takes one argument, the absolute path of its session's cgroup".into(),
         );
     };
-    let path = std::path::PathBuf::from(path);
-    if !crate::path::is_absolute(&path) {
+    if !crate::path::is_absolute(path) {
         return Err(format!(
             "a guest engine's session must be an absolute cgroup path, not {}",
-            crate::path::shown(&path)
+            crate::path::shown(path)
         ));
     }
     // SAFETY: geteuid has no preconditions.
@@ -79,7 +78,7 @@ pub(crate) fn install(args: &[std::ffi::OsString]) -> Result<(), String> {
              uid; this one is uid {euid}"
         ));
     }
-    let session = Session::open(&path).map_err(|failure| failure.describe())?;
+    let session = Session::open(path.as_ref()).map_err(|failure| failure.describe())?;
     SESSION
         .set(session)
         .map_err(|_| "this guest engine has already opened its session".into())

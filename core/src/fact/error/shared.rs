@@ -4,9 +4,24 @@ use super::decode::{DecodeCause, DecodeFailure};
 use crate::data::datum::{Datum, exact_keys, field, record_map};
 use crate::data::{FOValue, Finite};
 use crate::path::PathRules;
+use crate::ty::Head;
 use crate::{label, record, variant};
 use std::fmt;
 use strum::{IntoStaticStr, VariantArray};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
+pub enum PinnedBinary {
+    Ral,
+    Bwrap,
+}
+label!(PinnedBinary);
+
+impl PinnedBinary {
+    pub(super) fn describe(self) -> &'static str {
+        <&str>::from(self)
+    }
+}
 
 /// A `u64` count encoded as `{high, low}` 32-bit halves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,44 +359,6 @@ impl Found {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum DataHead {
-    Unit,
-    Bool,
-    Int,
-    Float,
-    String,
-    Bytes,
-    List,
-    Map,
-    Record,
-    Variant,
-    Thunk,
-    Handle,
-}
-label!(DataHead);
-
-impl DataHead {
-    #[must_use]
-    fn describe(self) -> &'static str {
-        match self {
-            Self::Unit => "()",
-            Self::Bool => "a boolean",
-            Self::Int => "an integer",
-            Self::Float => "a float",
-            Self::String => "a string",
-            Self::Bytes => "bytes",
-            Self::List => "a list",
-            Self::Map => "a map",
-            Self::Record => "a record",
-            Self::Variant => "a tag",
-            Self::Thunk => "a block",
-            Self::Handle => "a handle",
-        }
-    }
-}
-
 fn alternatives(items: &[&str]) -> String {
     match items {
         [] => "no value".into(),
@@ -398,7 +375,7 @@ pub enum Expected {
     Tags(Vec<String>),
     StringLiterals(Vec<String>),
     Kind {
-        heads: Vec<DataHead>,
+        heads: Vec<Head>,
         deep: bool,
     },
     /// A block where a bare builtin was given.
@@ -461,22 +438,6 @@ impl Expected {
         }
     }
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum NumberOrText {
-    Number,
-    Text,
-}
-label!(NumberOrText);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum ReservedVar {
-    Pwd,
-    Oldpwd,
-}
-label!(ReservedVar);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -641,10 +602,7 @@ mod tests {
 
     #[test]
     fn shared_tags_keep_runtime_shapes_distinct_from_checker_heads() {
-        assert_eq!(
-            DataHead::Thunk.encode(),
-            crate::data::datum::tag("thunk", None)
-        );
+        assert_eq!(Head::Thunk.encode(), crate::data::datum::tag("thunk", None));
         assert_eq!(
             ValueShape::String.encode(),
             crate::data::datum::tag("string", None)
@@ -658,7 +616,7 @@ mod tests {
             Expected::Tags(vec!["tag".into()]),
             Expected::StringLiterals(vec!["minimal".into(), "readline".into()]),
             Expected::Kind {
-                heads: vec![DataHead::Map, DataHead::Record, DataHead::Thunk],
+                heads: vec![Head::Map, Head::Record, Head::Thunk],
                 deep: true,
             },
             Expected::BlockNotBuiltin("length".into()),
@@ -666,10 +624,10 @@ mod tests {
         for expected in expectations {
             assert_eq!(Expected::decode(&expected.clone().encode()), Ok(expected));
         }
-        assert_eq!(DataHead::Thunk.describe(), "a block");
+        assert_eq!(Head::Thunk.describe(), "a block");
         assert_eq!(
             Expected::Kind {
-                heads: vec![DataHead::Map, DataHead::Record, DataHead::Thunk],
+                heads: vec![Head::Map, Head::Record, Head::Thunk],
                 deep: true,
             }
             .describe(),

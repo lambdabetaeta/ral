@@ -26,7 +26,7 @@ fn advice(reason: &Reason, exit_hints: &ExitHints) -> Vec<String> {
         && let Failure::Exited(code) = process.failure
         && let Some(hint) = exit_hints.lookup(&process.program, code)
     {
-        hints.push(hint);
+        hints.push(hint.to_owned());
     }
     hints
 }
@@ -226,7 +226,7 @@ impl Diagnosis<'_> {
                 place: Place::Resolved(site),
                 ..
             }) => format!("{}:{}:{}: {message}", site.script, site.line, site.col),
-            _ => message,
+            _ => message.into_owned(),
         };
         let mut notes = self
             .hints

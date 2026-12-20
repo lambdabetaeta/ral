@@ -66,7 +66,7 @@ impl LoadError {
     pub fn render(&self, db: &SourceDb, exit_hints: &ExitHints) -> String {
         match self {
             Self::Compile { context, rejection } => {
-                under_context(context.as_deref(), &rejection.render())
+                under_context(context.as_deref(), &rejection.render()).into_owned()
             }
             Self::Run(b) => b.render(db, exit_hints),
         }
@@ -79,7 +79,7 @@ impl LoadError {
         match self {
             Self::Compile { context, rejection } => {
                 let rendered = crate::io::ansi::strip(&rejection.render());
-                under_context(context.as_deref(), rendered.trim_end())
+                under_context(context.as_deref(), rendered.trim_end()).into_owned()
             }
             Self::Run(Break::Error(e)) => e.plain(),
             Self::Run(Break::Escape(escape)) => escape.to_string(),

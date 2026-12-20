@@ -1,10 +1,11 @@
 //! Running stage handles and resources retained after a stage exits.
 
 use super::super::record::CommandRecord;
-use super::collect::{Settlement, Slot, StageEnd, StageObservation};
+use super::collect::{Slot, StageEnd, StageObservation};
 use super::route::HeldEdge;
 use super::sentinel;
 use super::thread::ThreadStage;
+use crate::authority::sandbox::Denials;
 use crate::io::child::Drains;
 #[cfg(test)]
 use crate::process::Scope;
@@ -35,7 +36,10 @@ pub(super) struct ExternalEnd {
     /// The guest command domain, `None` outside a real Linux guest.
     pub(super) domain: Option<Domain>,
     pub(super) drains: Drains,
-    pub(super) settlement: Settlement,
+    pub(super) name: String,
+    /// A lone command settles within its original frame.
+    pub(super) frame: Option<Box<StageFrame>>,
+    pub(super) denials: Option<Denials>,
 }
 
 /// Failure provenance and audit record retained after the launch frame closes.
@@ -166,11 +170,9 @@ impl StageHandle {
                 end: ExternalEnd {
                     domain: None,
                     drains: Drains::default(),
-                    settlement: Settlement {
-                        name: name.to_string(),
-                        frame: None,
-                        denials: None,
-                    },
+                    name: name.to_string(),
+                    frame: None,
+                    denials: None,
                 },
             }),
             None,

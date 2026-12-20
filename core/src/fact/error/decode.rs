@@ -3,8 +3,8 @@
 use super::host::{HostCause, HostFailure};
 use super::shared::{
     Count, CountRule, EntryNameFailure, Expected, Found, JsonSyntaxFailure, Located, RegexFailure,
-    ReservedVar,
 };
+use crate::environ::Reserved;
 use crate::fact::{Decision, Resource};
 use crate::path::PathRules;
 use crate::text::near_names;
@@ -292,7 +292,7 @@ pub enum DecodeCause {
     NonDirectorySpine,
     ReservedEnvironment {
         name: String,
-        reserved: ReservedVar,
+        reserved: Reserved,
     },
     DurationOverflow {
         seconds: Count,

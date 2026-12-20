@@ -6,7 +6,7 @@
 use crate::Role;
 use crate::fact::PinCause;
 #[cfg(unix)]
-use crate::fact::{BinaryRole, PinFailure};
+use crate::fact::{PinFailure, PinnedBinary};
 #[cfg(unix)]
 use crate::path::ObjectId;
 use crate::path::{LeafMode, LexicalPath, Located, Trace, walk};
@@ -111,7 +111,7 @@ impl Pinned {
     #[cfg(target_os = "macos")]
     pub(super) fn verify(&self) -> Result<(), PinFailure> {
         let failure = |cause| PinFailure {
-            role: BinaryRole::Ral,
+            role: PinnedBinary::Ral,
             spelling: Some(crate::path::shown(self.arg0())),
             cause,
         };
@@ -148,7 +148,7 @@ pub fn pinned_arg0() -> Option<&'static Path> {
 #[cfg(unix)]
 pub(super) fn own() -> Result<&'static Pinned, PinFailure> {
     OWN.get().ok_or(PinFailure {
-        role: BinaryRole::Ral,
+        role: PinnedBinary::Ral,
         spelling: None,
         cause: PinCause::Unavailable,
     })

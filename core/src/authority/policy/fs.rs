@@ -20,16 +20,17 @@ use crate::path::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::marker::PhantomData;
-use strum::IntoStaticStr;
+use strum::{IntoStaticStr, VariantArray};
 
 /// Which fs table a check consults.  The order is load-bearing: `Write`
 /// grants `Read` too, and [`FsLayer`] keeps each prefix at its greatest op.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, IntoStaticStr)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
 pub enum FsOp {
     Read,
     Write,
 }
+crate::label!(FsOp);
 
 /// Authority for [`Handle::judged`], minted by the filesystem judgments or [`Ungoverned`].
 pub struct Verdict<O: Op>(PhantomData<O>);

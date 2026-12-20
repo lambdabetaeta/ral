@@ -117,5 +117,5 @@ fn serve_bundled_tool(args: &[OsString]) -> u8 {
         );
         return 2;
     };
-    uutils::serve(tool, args.to_vec())
+    uutils::serve(tool, args.iter().cloned())
 }

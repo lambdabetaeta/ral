@@ -28,7 +28,7 @@ use crate::Role;
 use crate::authority::policy::Net;
 use crate::authority::policy::{Admitted, Baseline, GrantStack, Program};
 use crate::error::Error;
-use crate::fact::{BinaryRole, LaunchFailure, PinCause, PinFailure, Reason};
+use crate::fact::{LaunchFailure, PinCause, PinFailure, PinnedBinary, Reason};
 
 #[cfg(unix)]
 use crate::fact::{ParcelRole, ParcelStep};
@@ -274,7 +274,7 @@ impl Image {
             Self::Tool(tool) => {
                 let mut launch = super::reexec::launch(Role::BundledTool).map_err(|e| {
                     refused(LaunchFailure::Pin(PinFailure {
-                        role: BinaryRole::Ral,
+                        role: PinnedBinary::Ral,
                         spelling: None,
                         cause: PinCause::CurrentExecutableRead(Box::new(crate::io::failure(&e))),
                     }))

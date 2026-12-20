@@ -1,5 +1,7 @@
 //! Bundled coreutils, diffutils, and ripgrep dispatch and exit status.
 
+use std::ffi::{OsStr, OsString};
+
 /// The `unix` utilities depend on uucore modules unavailable on Windows.
 macro_rules! declare_coreutils {
     (
@@ -34,12 +36,12 @@ macro_rules! declare_coreutils {
         ];
 
         #[cfg(feature = "coreutils")]
-        pub(crate) fn coreutils_invoke(tool: &str, args: Vec<std::ffi::OsString>) -> i32 {
+        pub(crate) fn coreutils_invoke(tool: &str, args: impl Iterator<Item = OsString>) -> i32 {
             match tool {
-                $($cname => $cmodule::uumain(args.into_iter()),)+
+                $($cname => $cmodule::uumain(args),)+
                 $($(
                     #[cfg(all(unix, feature = "coreutils-unix-only"))]
-                    $uname => $umodule::uumain(args.into_iter()),
+                    $uname => $umodule::uumain(args),
                 )+)?
                 _ => 1,
             }
@@ -52,8 +54,8 @@ const DIFFUTILS_TOOLS: &[&str] = &["cmp", "diff"];
 const RIPGREP_TOOLS: &[&str] = &["rg"];
 
 /// Bundled names take precedence over a PATH search.
-pub(crate) fn bundled_name(name: &std::ffi::OsStr) -> Option<&'static str> {
-    bundled_tools().into_iter().find(|tool| name == *tool)
+pub(crate) fn bundled_name(name: &OsStr) -> Option<&'static str> {
+    bundled_tools().find(|tool| name == *tool)
 }
 
 /// Check this build's bundled names, excluding Unix-only tools if
@@ -70,22 +72,16 @@ fn unix_only(name: &str) -> bool {
 ///
 /// Exec grants must admit bundled tools by name. Directory prefixes do not
 /// match them because they have no resolved path.
-#[cfg_attr(
-    not(any(feature = "coreutils", feature = "diffutils", feature = "ripgrep")),
-    allow(
-        unused_mut,
-        reason = "no bundled-tool feature is active, so nothing is pushed and the set is empty"
-    )
-)]
-pub fn bundled_tools() -> Vec<&'static str> {
-    let mut names = Vec::new();
-    #[cfg(feature = "coreutils")]
-    names.extend_from_slice(COREUTILS_TOOLS);
-    #[cfg(feature = "diffutils")]
-    names.extend_from_slice(DIFFUTILS_TOOLS);
-    #[cfg(feature = "ripgrep")]
-    names.extend_from_slice(RIPGREP_TOOLS);
-    names
+pub fn bundled_tools() -> impl Iterator<Item = &'static str> {
+    let groups: [&[&str]; _] = [
+        #[cfg(feature = "coreutils")]
+        COREUTILS_TOOLS,
+        #[cfg(feature = "diffutils")]
+        DIFFUTILS_TOOLS,
+        #[cfg(feature = "ripgrep")]
+        RIPGREP_TOOLS,
+    ];
+    groups.into_iter().flatten().copied()
 }
 
 /// Bundled tools across all build configurations.
@@ -115,7 +111,7 @@ fn get_exit_code() -> i32 {
 /// Run a bundled tool in its dedicated child process: uucore's exit status
 /// is process-global. Report unknown names on stderr and return 127; map
 /// statuses outside a byte to 255.
-pub(crate) fn serve(tool: &std::ffi::OsStr, args: Vec<std::ffi::OsString>) -> u8 {
+pub(crate) fn serve(tool: &OsStr, args: impl IntoIterator<Item = OsString>) -> u8 {
     #[cfg(any(feature = "coreutils", feature = "diffutils", feature = "ripgrep"))]
     if let Some(tool) = bundled_name(tool) {
         // Restore SIGPIPE termination for writes to a closed pipe.
@@ -141,8 +137,8 @@ pub(crate) fn serve(tool: &std::ffi::OsStr, args: Vec<std::ffi::OsString>) -> u8
 /// Prefix argv with the tool name. A nonzero global status overrides the
 /// tool's return value.
 #[cfg(any(feature = "coreutils", feature = "diffutils", feature = "ripgrep"))]
-fn invoke(tool: &str, args: Vec<std::ffi::OsString>) -> i32 {
-    let argv = std::iter::once(std::ffi::OsString::from(tool)).chain(args);
+fn invoke(tool: &str, args: impl IntoIterator<Item = OsString>) -> i32 {
+    let argv = std::iter::once(OsString::from(tool)).chain(args);
     let code = match tool {
         #[cfg(feature = "diffutils")]
         "cmp" => cmp_main(argv),
@@ -151,7 +147,7 @@ fn invoke(tool: &str, args: Vec<std::ffi::OsString>) -> i32 {
         #[cfg(feature = "ripgrep")]
         "rg" => rg_main(argv),
         #[cfg(feature = "coreutils")]
-        _ => coreutils_invoke(tool, argv.collect()),
+        _ => coreutils_invoke(tool, argv),
         #[cfg(not(feature = "coreutils"))]
         _ => 1,
     };
@@ -163,7 +159,7 @@ fn invoke(tool: &str, args: Vec<std::ffi::OsString>) -> i32 {
 
 /// ripgrep takes arguments without `argv[0]`.
 #[cfg(feature = "ripgrep")]
-fn rg_main<I: Iterator<Item = std::ffi::OsString>>(mut args: I) -> i32 {
+fn rg_main<I: Iterator<Item = OsString>>(mut args: I) -> i32 {
     let _argv0 = args.next();
     i32::from(ral_ripgrep_core::run_cli(args))
 }
@@ -229,7 +225,7 @@ declare_coreutils! {
 /// Recheck against upstream `cmp::main` on upgrade. This shim rereads
 /// same-file or both-stdin inputs and reports comparison errors under `--quiet`.
 #[cfg(feature = "diffutils")]
-fn cmp_main<I: Iterator<Item = std::ffi::OsString>>(args: I) -> i32 {
+fn cmp_main<I: Iterator<Item = OsString>>(args: I) -> i32 {
     use diffutilslib::cmp::{self, Cmp};
     let params = match cmp::parse_params(args.peekable()) {
         Ok(param) => param,
@@ -250,11 +246,10 @@ fn cmp_main<I: Iterator<Item = std::ffi::OsString>>(args: I) -> i32 {
 
 /// Recheck against upstream `diff::main` on upgrade. ED output errors return 2.
 #[cfg(feature = "diffutils")]
-fn diff_main<I: Iterator<Item = std::ffi::OsString>>(args: I) -> i32 {
+fn diff_main<I: Iterator<Item = OsString>>(args: I) -> i32 {
     use crate::site::{Silent, site};
     use diffutilslib::params::{Format, parse_params};
     use diffutilslib::utils::report_failure_to_read_input_file;
-    use std::ffi::OsString;
     use std::fs;
     use std::io::{self, Read, Write, stdout};
     let params = match parse_params(args.peekable()) {
@@ -280,7 +275,7 @@ fn diff_main<I: Iterator<Item = std::ffi::OsString>>(args: I) -> i32 {
         return 0;
     }
 
-    fn read_file_contents(filepath: &OsString) -> io::Result<Vec<u8>> {
+    fn read_file_contents(filepath: &OsStr) -> io::Result<Vec<u8>> {
         if filepath == "-" {
             let mut content = Vec::new();
             io::stdin().read_to_end(&mut content).and(Ok(content))

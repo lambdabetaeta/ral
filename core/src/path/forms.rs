@@ -234,6 +234,9 @@ impl LexicalPath {
     /// everywhere else.  The fs operations ask it of every name they are about to
     /// act on, as they ask [`is_discard`](Self::is_discard).
     pub(crate) fn reserved_device_refusal(&self) -> Option<String> {
+        if PathRules::HOST == PathRules::Posix {
+            return None;
+        }
         super::device::reserved_device_refusal(
             self.folded_name().as_os_str().as_encoded_bytes(),
             PathRules::HOST,

@@ -4,7 +4,7 @@ use super::decode::{DecodeCause, DecodeFailure, JsonShape};
 use super::io::IoCause;
 use super::shared::{
     Count, CountRule, Expected, Found, IntOrFloat, JsonSyntaxFailure, Located, Number, NumberFault,
-    NumberOrText, Projection, RegexFailure, Utf8Failure, ValueShape, write_path,
+    Projection, RegexFailure, Utf8Failure, ValueShape, write_path,
 };
 use crate::authority::grant::freeze::{PathBase, Selector, WrittenPath};
 use crate::authority::grant::value::Target;
@@ -14,7 +14,7 @@ use crate::path::{
 };
 use crate::syntax::quote::quote_word;
 use crate::text::{code, indefinite, near_names, plural};
-use crate::ty::{RefusedArg, TAG_PREFIX};
+use crate::ty::{RefusedArg, Side, TAG_PREFIX};
 use crate::{label, record, variant};
 use strum::{IntoStaticStr, VariantArray};
 
@@ -120,22 +120,14 @@ pub enum AdmissionCause {
     Decode(DecodeCause),
     Shares {
         other: String,
-        other_side: NumberOrText,
-        side: NumberOrText,
+        other_side: Side,
+        side: Side,
     },
 }
 variant!(AdmissionCause {
     Decode(DecodeCause): "decode",
     Shares { other: "other", other_side: "other-side", side: "side" }: "shares",
 });
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum AdmissionAdvice {
-    NumericConversion,
-    DecoderHasNoVariants,
-}
-label!(AdmissionAdvice);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
@@ -602,16 +594,10 @@ impl AdmissionFailure {
                         code(pointer)
                     }
                 };
-                let label = |side| match side {
-                    NumberOrText::Number => "a number",
-                    NumberOrText::Text => "text",
-                };
                 format!(
-                    "{} is {} and {} is {}, and this script compares them",
+                    "{} is {other_side} and {} is {side}, and this script compares them",
                     at(other),
-                    label(*other_side),
-                    at(&self.pointer),
-                    label(*side)
+                    at(&self.pointer)
                 )
             }
         }
@@ -1150,37 +1136,23 @@ fn number_description(number: Number) -> String {
 }
 
 impl AdmissionFailure {
-    pub(crate) fn advice(&self) -> Option<AdmissionAdvice> {
-        match &self.cause {
-            AdmissionCause::Decode(DecodeCause::Shape { expected, found }) => {
-                let numeric = match expected {
-                    Expected::Shape(ValueShape::Int) => matches!(found, Found::Float(_)),
-                    Expected::Shape(ValueShape::Float) => matches!(found, Found::Int(_)),
-                    _ => false,
-                };
-                if numeric {
-                    return Some(AdmissionAdvice::NumericConversion);
-                }
-                (matches!(
-                    expected,
-                    Expected::Shape(ValueShape::Variant) | Expected::Tags(_)
-                ) && !matches!(found, Found::Variant(_)))
-                .then_some(AdmissionAdvice::DecoderHasNoVariants)
+    pub(crate) fn advice(&self) -> Option<&'static str> {
+        let AdmissionCause::Decode(DecodeCause::Shape { expected, found }) = &self.cause else {
+            return None;
+        };
+        match (expected, found) {
+            (Expected::Shape(ValueShape::Int), Found::Float(_))
+            | (Expected::Shape(ValueShape::Float), Found::Int(_)) => Some(
+                "JSON has one number type, and ral reads a whole number as an Int and a number with a fraction as a Float; `float` or `int` at the use accepts the other",
+            ),
+            (Expected::Shape(ValueShape::Variant) | Expected::Tags(_), found)
+                if !matches!(found, Found::Variant(_)) =>
+            {
+                Some(
+                    "a decoder produces no variants: a tag is matched only on a value the program built, or one a host answered",
+                )
             }
-            AdmissionCause::Decode(_) | AdmissionCause::Shares { .. } => None,
-        }
-    }
-}
-
-impl AdmissionAdvice {
-    pub(crate) fn text(self) -> &'static str {
-        match self {
-            Self::NumericConversion => {
-                "JSON has one number type, and ral reads a whole number as an Int and a number with a fraction as a Float; `float` or `int` at the use accepts the other"
-            }
-            Self::DecoderHasNoVariants => {
-                "a decoder produces no variants: a tag is matched only on a value the program built, or one a host answered"
-            }
+            _ => None,
         }
     }
 }
@@ -1577,11 +1549,7 @@ impl InvalidFailure {
 impl InvalidCause {
     fn advice(&self) -> Vec<String> {
         match self {
-            Self::Admission(cause) => cause
-                .advice()
-                .map(|advice| advice.text().to_owned())
-                .into_iter()
-                .collect(),
+            Self::Admission(cause) => cause.advice().into_iter().map(str::to_owned).collect(),
             Self::ZeroStatus => vec!["to succeed, use `return`".into()],
             Self::SharedOutput(_) => vec![
                 "to send standard error there too, write `2>&1` in place of its own redirect"

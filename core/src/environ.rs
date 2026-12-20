@@ -29,28 +29,28 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::Path;
+use strum::{IntoStaticStr, VariantArray};
 
 /// A variable ral manages itself, so no overlay may bind it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
 pub enum Reserved {
     Pwd,
     Oldpwd,
 }
+crate::label!(Reserved);
 
 impl Reserved {
-    const ALL: [Self; 2] = [Self::Pwd, Self::Oldpwd];
-
     /// `name`, if it is reserved. Windows compares variable names without
     /// regard to ASCII case.
     pub fn of(name: &str) -> Option<Self> {
-        let spells = |reserved: Self| {
+        Self::VARIANTS.iter().copied().find(|reserved| {
             if cfg!(windows) {
                 reserved.name().eq_ignore_ascii_case(name)
             } else {
                 reserved.name() == name
             }
-        };
-        Self::ALL.into_iter().find(|&reserved| spells(reserved))
+        })
     }
 
     pub const fn name(self) -> &'static str {
@@ -162,7 +162,6 @@ impl EnvVars {
     /// [`Reserved`] ones.
     pub fn visible(&self) -> impl Iterator<Item = (String, String)> + '_ {
         let inherited = host::vars_os()
-            .into_iter()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
             .filter(|(k, _)| Reserved::of(k).is_none() && !self.0.contains_key(k));
         inherited.chain(self.iter().map(|(k, v)| (k.clone(), v.clone())))
@@ -171,22 +170,22 @@ impl EnvVars {
     /// The environment of a child launched in `cwd`. `restricted` (a grant
     /// is active) strips the loader variables.
     pub(crate) fn for_child<'a>(&'a self, cwd: &'a CwdPath, restricted: bool) -> ChildEnv<'a> {
-        let admitted = |name: &OsStr| !(restricted && is_loader_var(name));
         let mut set: Vec<(&OsStr, &OsStr)> = self
             .iter()
             .map(|(k, v)| (OsStr::new(k), OsStr::new(v)))
-            .filter(|(k, _)| admitted(k))
+            .filter(|(k, _)| !(restricted && is_loader_var(k)))
             .collect();
         set.push((OsStr::new(Reserved::Pwd.name()), cwd.as_path().as_os_str()));
         // Host loader variables would be inherited.
         let mut unset = vec![Cow::Borrowed(OsStr::new(Reserved::Oldpwd.name()))];
-        unset.extend(
-            host::vars_os()
-                .into_iter()
-                .map(|(k, _)| k)
-                .filter(|k| !admitted(k))
-                .map(Cow::Owned),
-        );
+        if restricted {
+            unset.extend(
+                host::vars_os()
+                    .map(|(k, _)| k)
+                    .filter(|k| is_loader_var(k))
+                    .map(Cow::Owned),
+            );
+        }
         ChildEnv {
             cwd: cwd.as_path(),
             set,
@@ -283,7 +282,7 @@ mod tests {
     #[test]
     fn no_overlay_holds_a_reserved_name() {
         let mut overlay = env_of(&[("A", "kept")]);
-        for reserved in Reserved::ALL {
+        for &reserved in Reserved::VARIANTS {
             let name = reserved.name();
             assert_eq!(Reserved::of(name), Some(reserved));
             assert_eq!(overlay.insert(name.into(), "x".into()), Err(reserved));
@@ -393,15 +392,6 @@ mod tests {
     }
 }
 
-impl From<Reserved> for crate::fact::ReservedVar {
-    fn from(value: Reserved) -> Self {
-        match value {
-            Reserved::Pwd => Self::Pwd,
-            Reserved::Oldpwd => Self::Oldpwd,
-        }
-    }
-}
-
 /// Decoding rejects repeated keys and reserved names.
 impl Datum for EnvVars {
     fn encode(self) -> FOValue {
@@ -413,7 +403,7 @@ impl Datum for EnvVars {
         if let Some((name, reserved)) = map.keys().find_map(|key| Some((key, Reserved::of(key)?))) {
             return Err(DecodeFailure::new(DecodeCause::ReservedEnvironment {
                 name: name.clone(),
-                reserved: reserved.into(),
+                reserved,
             })
             .field(name));
         }

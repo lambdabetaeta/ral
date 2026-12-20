@@ -14,7 +14,7 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0,
@@ -56,7 +56,7 @@ pub(crate) struct Launch {
     pub(in crate::process) process_cap: bool,
 }
 
-#[derive(Clone, Eq)]
+#[derive(Eq)]
 struct EnvKey {
     folded: Vec<u8>,
     original: OsString,
@@ -167,8 +167,8 @@ impl Launch {
         self
     }
 
-    pub(super) fn current_dir(&mut self, dir: impl Into<PathBuf>) -> &mut Self {
-        self.cwd = Some(dir.into());
+    pub(super) fn current_dir(&mut self, dir: &Path) -> &mut Self {
+        self.cwd = Some(dir.to_path_buf());
         self
     }
 
@@ -200,12 +200,12 @@ impl Launch {
 
     /// Create the child under `step`.
     pub(super) fn create(
-        mut self,
+        self,
         step: &crate::process::group::Step,
         scope: &crate::process::Scope,
     ) -> super::Created<impl FnOnce(&mut Unlanded<'_>) -> Result<(), Unstarted>> {
         scope.poll()?;
-        let child = spawn(&mut self, step)?;
+        let child = spawn(self, step)?;
         Ok((child, None, |_: &mut Unlanded<'_>| Ok(())))
     }
 }
@@ -224,7 +224,7 @@ fn env_key(key: &OsStr) -> EnvKey {
 )]
 const STARTUPINFOEXW_CB: u32 = std::mem::size_of::<STARTUPINFOEXW>() as u32;
 
-fn spawn(launch: &mut Launch, step: &Step) -> Result<ChildHandle, Unstarted> {
+fn spawn(launch: Launch, step: &Step) -> Result<ChildHandle, Unstarted> {
     reject_batch(&launch.program)?;
     let prepared = crate::process::group::prepare_group(step)
         .map_err(|e| refused(LaunchFailure::Prepare(e)))?;
@@ -240,7 +240,7 @@ fn spawn(launch: &mut Launch, step: &Step) -> Result<ChildHandle, Unstarted> {
 /// The child, born suspended where a Job Object must hold it first: its
 /// group's, or one made for it alone to carry a grant's process budget.
 fn launched(
-    launch: &mut Launch,
+    launch: Launch,
     step: &Step,
     prepared: &crate::process::group::PreparedGroup,
 ) -> Result<Created, Unstarted> {
@@ -339,32 +339,23 @@ impl Created {
     }
 }
 
-fn spawn_inner(launch: &mut Launch, step: &Step, suspended: bool) -> Result<Created, Unstarted> {
-    let stdin = ChildStdio::lower(
-        std::mem::replace(&mut launch.stdin, StdioSpec::Null),
-        Stream::Stdin,
-    )
-    .map_err(|e| {
+fn spawn_inner(launch: Launch, step: &Step, suspended: bool) -> Result<Created, Unstarted> {
+    let stdin = ChildStdio::lower(launch.stdin, Stream::Stdin).map_err(|e| {
         prepare_io(
             PrepareStep::Stdio,
             PrepareSubject::Stream(StandardStream::Stdin),
             &e,
         )
     })?;
-    let stdout = ChildStdio::lower(
-        std::mem::replace(&mut launch.stdout, StdioSpec::Null),
-        Stream::Stdout,
-    )
-    .map_err(|e| {
+    let stdout = ChildStdio::lower(launch.stdout, Stream::Stdout).map_err(|e| {
         prepare_io(
             PrepareStep::Stdio,
             PrepareSubject::Stream(StandardStream::Stdout),
             &e,
         )
     })?;
-    let stderr_spec = std::mem::replace(&mut launch.stderr, StdioSpec::Null);
     let stderr = if launch.stderr_to_stdout {
-        drop(stderr_spec);
+        drop(launch.stderr);
         // stdout owns this handle until CreateProcessW returns. The
         // inheritance list below admits the shared handle only once.
         ChildStdio {
@@ -376,7 +367,7 @@ fn spawn_inner(launch: &mut Launch, step: &Step, suspended: bool) -> Result<Crea
             _owned_child: None,
         }
     } else {
-        ChildStdio::lower(stderr_spec, Stream::Stderr).map_err(|e| {
+        ChildStdio::lower(launch.stderr, Stream::Stderr).map_err(|e| {
             prepare_io(
                 PrepareStep::Stdio,
                 PrepareSubject::Stream(StandardStream::Stderr),
@@ -417,7 +408,7 @@ fn spawn_inner(launch: &mut Launch, step: &Step, suspended: bool) -> Result<Crea
                 e,
             )
         })?;
-    let mut env = environment_block(&launch.env).map_err(|e| refused(LaunchFailure::Prepare(e)))?;
+    let mut env = environment_block(launch.env).map_err(|e| refused(LaunchFailure::Prepare(e)))?;
 
     // `launch.token` owns what the value points at and outlives CreateProcessW.
     let security_caps = launch.token.as_deref().map(ContainerToken::capabilities);
@@ -708,10 +699,10 @@ impl Drop for AttributeList {
     }
 }
 
-struct InheritableHandles(Vec<HANDLE>);
+struct InheritableHandles<'a>(&'a [HANDLE]);
 
-impl InheritableHandles {
-    fn set(handles: &[HANDLE]) -> io::Result<Self> {
+impl<'a> InheritableHandles<'a> {
+    fn set(handles: &'a [HANDLE]) -> io::Result<Self> {
         for &handle in handles {
             let ok =
                 unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
@@ -725,13 +716,13 @@ impl InheritableHandles {
                 return Err(error);
             }
         }
-        Ok(Self(handles.to_vec()))
+        Ok(Self(handles))
     }
 }
 
-impl Drop for InheritableHandles {
+impl Drop for InheritableHandles<'_> {
     fn drop(&mut self) {
-        for &handle in &self.0 {
+        for &handle in self.0 {
             unsafe {
                 SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
             }
@@ -745,7 +736,7 @@ fn wide_null(s: &OsStr) -> Result<Vec<u16>, PrepareInvalid> {
 }
 
 fn environment_block(
-    edits: &std::collections::BTreeMap<EnvKey, EnvEdit>,
+    edits: std::collections::BTreeMap<EnvKey, EnvEdit>,
 ) -> Result<Vec<u16>, PrepareFailure> {
     let mut env = std::collections::BTreeMap::<EnvKey, OsString>::new();
     for (k, v) in crate::host::vars_os() {
@@ -754,10 +745,10 @@ fn environment_block(
     for (k, edit) in edits {
         match edit {
             EnvEdit::Set(v) => {
-                env.insert(k.clone(), v.clone());
+                env.insert(k, v);
             }
             EnvEdit::Remove => {
-                env.remove(k);
+                env.remove(&k);
             }
         }
     }

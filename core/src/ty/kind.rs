@@ -5,11 +5,14 @@
 //! kinds meet at the smaller. Binding a kinded variable checks the head, and
 //! `data` imposes itself on every component (see `typecheck::unify`).
 
+use crate::label;
 use std::fmt;
+use strum::{IntoStaticStr, VariantArray};
 
 /// The outermost constructor of a non-variable value type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Head {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
+pub enum Head {
     Unit,
     Bool,
     Int,
@@ -23,22 +26,25 @@ pub(crate) enum Head {
     Thunk,
     Handle,
 }
+label!(Head);
 
 impl Head {
-    const ALL: [Self; 12] = [
-        Self::Unit,
-        Self::Bool,
-        Self::Int,
-        Self::Float,
-        Self::String,
-        Self::Bytes,
-        Self::List,
-        Self::Map,
-        Self::Record,
-        Self::Variant,
-        Self::Thunk,
-        Self::Handle,
-    ];
+    pub(crate) fn describe(self) -> &'static str {
+        match self {
+            Self::Unit => "()",
+            Self::Bool => "a boolean",
+            Self::Int => "an integer",
+            Self::Float => "a float",
+            Self::String => "a string",
+            Self::Bytes => "bytes",
+            Self::List => "a list",
+            Self::Map => "a map",
+            Self::Record => "a record",
+            Self::Variant => "a tag",
+            Self::Thunk => "a block",
+            Self::Handle => "a handle",
+        }
+    }
 
     /// The least kind that admits this head.
     const fn least(self) -> Kind {
@@ -50,25 +56,6 @@ impl Head {
                 Kind::Data
             }
             Self::Thunk | Self::Handle => Kind::Any,
-        }
-    }
-}
-
-impl From<Head> for crate::fact::DataHead {
-    fn from(head: Head) -> Self {
-        match head {
-            Head::Unit => Self::Unit,
-            Head::Bool => Self::Bool,
-            Head::Int => Self::Int,
-            Head::Float => Self::Float,
-            Head::String => Self::String,
-            Head::Bytes => Self::Bytes,
-            Head::List => Self::List,
-            Head::Map => Self::Map,
-            Head::Record => Self::Record,
-            Head::Variant => Self::Variant,
-            Head::Thunk => Self::Thunk,
-            Head::Handle => Self::Handle,
         }
     }
 }
@@ -119,10 +106,10 @@ impl Kind {
 impl From<Kind> for crate::fact::Expected {
     fn from(kind: Kind) -> Self {
         Self::Kind {
-            heads: Head::ALL
-                .into_iter()
-                .filter(|head| kind.admits(*head))
-                .map(Into::into)
+            heads: Head::VARIANTS
+                .iter()
+                .copied()
+                .filter(|&head| kind.admits(head))
                 .collect(),
             deep: kind.is_deep(),
         }
@@ -139,16 +126,14 @@ impl fmt::Display for Kind {
 mod tests {
     use super::*;
 
-    use strum::VariantArray as _;
-
     /// Every kind admits at least two heads, so no meet pins a variable.
     #[test]
     fn every_kind_admits_at_least_two_heads() {
         for &kind in Kind::VARIANTS {
             assert!(
-                Head::ALL
-                    .into_iter()
-                    .filter(|&head| kind.admits(head))
+                Head::VARIANTS
+                    .iter()
+                    .filter(|&&head| kind.admits(head))
                     .count()
                     >= 2
             );
@@ -169,8 +154,9 @@ mod tests {
                 ],
             ),
         ] {
-            let admitted: Vec<_> = Head::ALL
-                .into_iter()
+            let admitted: Vec<_> = Head::VARIANTS
+                .iter()
+                .copied()
                 .filter(|&head| kind.admits(head))
                 .collect();
             assert_eq!(admitted, heads, "{kind}");

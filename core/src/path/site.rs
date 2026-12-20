@@ -60,6 +60,8 @@ pub(in crate::path) enum Silent {
     /// The spellings from a work tree's root, already found, down to the cwd:
     /// a lexical read of names that opens no object.
     GitWorkTreeChain,
+    /// Lifts path text from git metadata for lexical anchoring.
+    GitPointer,
     /// Asks whether the `.git` entry that session-start discovery found is a
     /// directory or a pointer file.  It is ral's own repository discovery, not
     /// a name the model gave, so it raises no card.
@@ -71,6 +73,8 @@ pub(in crate::path) enum Silent {
     /// A surface already in normal form, lifted as a `Path`: lexical, with no
     /// I/O behind it.
     SurfaceLift,
+    /// Lifts a sigil-expanded spelling for lexical anchoring; opens nothing.
+    ResolveSpelling,
     /// A guest path read by the guest's own engine, whose OS spells it as the
     /// guest does: a lexical lift that opens no object.
     GuestNative,

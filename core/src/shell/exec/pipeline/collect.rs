@@ -27,49 +27,44 @@ struct Window<'a> {
 /// Domain cleanup failure with the session and command for a deferred notice.
 type Cleanup = Result<(), (DomainFailure, &'static Session, String)>;
 
-/// Metadata for attributing and recording an external's ending.
-pub(super) struct Settlement {
-    pub(super) name: String,
-    /// A lone command settles within its original frame.
-    pub(super) frame: Option<Box<StageFrame>>,
-    pub(super) denials: Option<Denials>,
-}
-
-impl Settlement {
+impl ExternalEnd {
     fn ending(
-        &self,
+        name: &str,
         outcome: WaitOutcome,
         cause: Option<CancelCause>,
         scope: &Scope,
+        denials: Option<&Denials>,
+        cleanup: Cleanup,
     ) -> Settled<()> {
-        command::ending(&self.name, outcome, cause, scope, self.denials.as_ref())
+        amend(
+            command::ending(name, outcome, cause, scope, denials),
+            cleanup,
+        )
     }
 
     /// A death matching `sent` consumes the collector's stop. A reader-gone
     /// cut counts as success unless cleanup fails; other stops outrank cleanup.
     fn observe(
-        self,
+        frame: Option<Box<StageFrame>>,
         outcome: WaitOutcome,
         cause: Option<CancelCause>,
-        cleanup: Cleanup,
         sent: Option<CancelCause>,
-        window: Window<'_>,
+        cleanup: Cleanup,
+        ending: impl FnOnce(Cleanup) -> Settled<()>,
         shell: &Shell,
     ) -> StageObservation {
         let settled = match outcome.cancelled_by(cause) {
             Some(CancelCause::ReaderGone) if sent == Some(CancelCause::ReaderGone) => {
                 amend(Ok(()), cleanup)
             }
-            // The stop outranks the cleanup failure, then is consumed.
             Some(cause) if sent == Some(cause) => {
                 outranked(cleanup);
                 Ok(())
             }
-            _ => amend(self.ending(outcome, cause, window.scope), cleanup),
+            _ => ending(cleanup),
         }
-        .map_err(|broke| claimed(broke, self.frame.as_deref()));
-        let audit = self
-            .frame
+        .map_err(|broke| claimed(broke, frame.as_deref()));
+        let audit = frame
             .and_then(|frame| {
                 frame
                     .record
@@ -106,10 +101,22 @@ impl StageEnd {
                 let ExternalEnd {
                     domain,
                     drains,
-                    settlement,
+                    name,
+                    frame,
+                    denials,
                 } = end;
                 let (cause, cleanup) = drained(domain, drains, sent, window);
-                settlement.observe(outcome, cause, cleanup, sent, window, shell)
+                let ending = |cleanup| {
+                    ExternalEnd::ending(
+                        &name,
+                        outcome,
+                        cause,
+                        window.scope,
+                        denials.as_ref(),
+                        cleanup,
+                    )
+                };
+                ExternalEnd::observe(frame, outcome, cause, sent, cleanup, ending, shell)
             }
         }
     }
@@ -776,11 +783,20 @@ impl CollectState {
         let ExternalEnd {
             domain,
             drains,
-            settlement,
+            name,
+            denials,
+            ..
         } = end;
         let (cause, cleanup) = drained(domain, drains, sent, self.window());
         drop(self.owned.take());
-        amend(settlement.ending(outcome, cause, &self.scope), cleanup)
+        ExternalEnd::ending(
+            &name,
+            outcome,
+            cause,
+            &self.scope,
+            denials.as_ref(),
+            cleanup,
+        )
     }
 
     fn window(&self) -> Window<'_> {
@@ -819,11 +835,9 @@ impl Started {
             end: ExternalEnd {
                 domain,
                 drains,
-                settlement: Settlement {
-                    name: shown,
-                    frame,
-                    denials,
-                },
+                name: shown,
+                frame,
+                denials,
             },
         };
         (stage, terminal)

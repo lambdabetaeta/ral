@@ -1,5 +1,6 @@
 //! Binary primitives on values, by category.
 
+use crate::variant;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fmt;
@@ -22,6 +23,13 @@ pub enum ArithOp {
     Div,
     Mod,
 }
+variant!(ArithOp {
+    Add: "add",
+    Sub: "subtract",
+    Mul: "multiply",
+    Div: "divide",
+    Mod: "modulo",
+});
 
 /// Numeric operands only; always a [`bool`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +59,16 @@ impl BinaryOp {
 }
 
 impl ArithOp {
+    pub(crate) fn describe(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Sub => "subtract",
+            Self::Mul => "multiply",
+            Self::Div => "divide",
+            Self::Mod => "modulo",
+        }
+    }
+
     pub fn symbol(self) -> &'static str {
         match self {
             Self::Add => "+",

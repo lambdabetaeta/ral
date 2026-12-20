@@ -402,13 +402,7 @@ mod tests {
                             Ok(crate::shell::runtime::Value::UNIT)
                         }
                     };
-                    super::super::PipeNode::run(
-                        &[compile_one("echo unused")],
-                        env,
-                        eval,
-                        mooring,
-                        shell,
-                    )
+                    super::super::run(&[compile_one("echo unused")], env, eval, mooring, shell)
                 }
 
                 let owner = prepared_group();
@@ -430,7 +424,7 @@ mod tests {
                     } else {
                         |_, env, mooring, child| nested(&env, mooring, child, false)
                     };
-                    super::super::PipeNode::run(
+                    super::super::run(
                         &[compile_one("echo unused")],
                         &env,
                         eval,

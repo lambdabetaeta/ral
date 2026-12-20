@@ -2,6 +2,7 @@
 
 use super::shared::{Count, CountRule, Found, ValueShape};
 use crate::data::Finite;
+use crate::syntax::ArithOp;
 use crate::text::plural;
 use crate::{label, variant};
 use strum::{IntoStaticStr, VariantArray};
@@ -50,22 +51,11 @@ pub enum DivOrMod {
 }
 label!(DivOrMod);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum BinaryArithmeticOp {
-    Add,
-    Subtract,
-    Multiply,
-    Divide,
-    Modulo,
-}
-label!(BinaryArithmeticOp);
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IntegerOverflow {
     Negate(i64),
     Binary {
-        operator: BinaryArithmeticOp,
+        operator: ArithOp,
         left: i64,
         right: i64,
     },
@@ -80,7 +70,7 @@ pub enum ArithmeticFailure {
     ZeroDivisor(DivOrMod),
     IntegerOverflow(IntegerOverflow),
     FloatOverflow {
-        operator: BinaryArithmeticOp,
+        operator: ArithOp,
         left: Finite,
         right: Finite,
     },
@@ -170,12 +160,6 @@ impl Access {
             Self::Key(value) => format!("the key {value:?}"),
             Self::Position(value) => format!("the position {value}"),
         }
-    }
-}
-
-impl BinaryArithmeticOp {
-    fn describe(self) -> &'static str {
-        <&str>::from(self)
     }
 }
 

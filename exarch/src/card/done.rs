@@ -48,7 +48,7 @@ pub fn settled_spans(
     }
     spans.extend([
         Span::new(Role::Muted, " ("),
-        Span::new(role, how.into_owned()),
+        Span::new(role, how),
         Span::new(Role::Muted, ")"),
     ]);
     if let Some(detail) = detail {

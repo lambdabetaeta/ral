@@ -41,8 +41,8 @@ pub fn var_os(key: &str) -> Option<OsString> {
 }
 
 /// Every variable of the host process, as the OS holds them.
-pub fn vars_os() -> Vec<(OsString, OsString)> {
-    site!(Silent::HostVars, std::env::vars_os()).collect()
+pub fn vars_os() -> std::env::VarsOs {
+    site!(Silent::HostVars, std::env::vars_os())
 }
 
 /// The host's temp directory: `TMPDIR`, `TMP` or `TEMP`, else the OS's

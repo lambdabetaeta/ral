@@ -80,12 +80,8 @@ pub(crate) enum LookupFailure {
     Refused {
         at: String,
         denial: Box<Denial>,
-        exhaustion: Option<PathExhaustion>,
+        no_allowed_directory: bool,
     },
-}
-
-pub(crate) enum PathExhaustion {
-    NoAllowedDirectory,
 }
 
 /// A program lookup failure reported after the run begins.
@@ -193,7 +189,7 @@ impl Command<Request> {
                     |denial| LookupFailure::Refused {
                         at: shown.clone(),
                         denial,
-                        exhaustion: None,
+                        no_allowed_directory: false,
                     },
                 )
             }
@@ -300,7 +296,7 @@ fn try_file(
                     LookupFailure::Refused {
                         at,
                         denial,
-                        exhaustion: None,
+                        no_allowed_directory: false,
                     }
                 })?;
             }
@@ -324,7 +320,7 @@ fn try_file(
     .map_err(|denial| LookupFailure::Refused {
         at,
         denial,
-        exhaustion: None,
+        no_allowed_directory: false,
     })?;
     // Inspect executability after grant admission.
     if let policy::Program::File { arg0, located } = admitted.program()
@@ -351,7 +347,7 @@ fn search_error(failures: Vec<LookupFailure>) -> LookupFailure {
         Some(LookupFailure::Refused { at, denial, .. }) if nowhere => LookupFailure::Refused {
             at,
             denial,
-            exhaustion: Some(PathExhaustion::NoAllowedDirectory),
+            no_allowed_directory: true,
         },
         Some(failure) => failure,
     }
@@ -378,15 +374,20 @@ impl Command<Lookup> {
             Ok(admitted) => Ok(admitted),
             Err(LookupFailure::Missing(missing)) => Err(missing.into_error(&shown)),
             Err(LookupFailure::Refused {
-                denial, exhaustion, ..
+                denial,
+                no_allowed_directory,
+                ..
             }) => {
                 let refusal = shell.exec_refused(*denial, mooring);
-                return Err(refusal.map_error(|error| match exhaustion {
-                    Some(PathExhaustion::NoAllowedDirectory) => error.with_hint(format!(
-                        "'{shown}' is not in any PATH directory the grant allows"
-                    )),
-                    None => error,
-                }));
+                return Err(if no_allowed_directory {
+                    refusal.map_error(|error| {
+                        error.with_hint(format!(
+                            "'{shown}' is not in any PATH directory the grant allows"
+                        ))
+                    })
+                } else {
+                    refusal
+                });
             }
         };
         Ok(Command {

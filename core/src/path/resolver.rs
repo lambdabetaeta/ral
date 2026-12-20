@@ -3,8 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
+use super::site::Silent;
 use super::{CwdPath, LexicalPath, NotACwd, lex, sigil};
 use crate::environ::EnvVars;
+use crate::site::site;
 
 /// Anchor a host-held path against the process's working directory, without expanding sigils.
 ///
@@ -40,7 +42,7 @@ impl<'a> Resolver<'a> {
     /// Stages 1 and 2: expand `~`/`xdg:`, then anchor against `cwd`.  No
     /// filesystem access, and no fold ([`LexicalPath::folded`]).
     pub fn resolve(&self, raw: &str) -> LexicalPath {
-        self.resolve_named(raw).0
+        self.anchor_expanded(&sigil::expand_path_prefix(raw, self.env))
     }
 
     /// [`Self::resolve`], and the expanded spelling where it reads against the
@@ -48,11 +50,15 @@ impl<'a> Resolver<'a> {
     /// for the path, beneath which a walk names its entries.
     pub fn resolve_named(&self, raw: &str) -> (LexicalPath, Option<String>) {
         let expanded = sigil::expand_path_prefix(raw, self.env);
-        let resolved = LexicalPath::from_lexed(lex::anchor(self.cwd, &PathBuf::from(&expanded)));
+        let resolved = self.anchor_expanded(&expanded);
         (
             resolved,
-            lex::is_cwd_relative(&expanded).then_some(expanded),
+            lex::is_cwd_relative(expanded.as_ref()).then(|| expanded.into_owned()),
         )
+    }
+
+    fn anchor_expanded(&self, spelling: &str) -> LexicalPath {
+        self.anchor(site!(Silent::ResolveSpelling, Path::new(spelling)))
     }
 
     /// Anchors a native path without decoding it as UTF-8 or expanding sigils.

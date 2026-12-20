@@ -43,16 +43,16 @@ pub(crate) mod internal {
         Base64Failure, DecodeIntegerTarget, JsonNumberFault, JsonNumberTarget, JsonStringFailure,
         LexicalPathFailure, NodeSort, OsStringPlatform, RowDefect, RowKind, VarSort,
     };
-    pub(crate) use super::denial::{PinnedBinary, ReadOrWrite, SingleOrNested, Withholding};
+    pub(crate) use super::denial::{SingleOrNested, Withholding};
     pub(crate) use super::evaluation::{
-        Access, ArithmeticFailure, BinaryArithmeticOp, CallOrForce, DivOrMod, EqualityOrOrder,
-        EvalFailure, IntegerOverflow, KeyOrField,
+        Access, ArithmeticFailure, CallOrForce, DivOrMod, EqualityOrOrder, EvalFailure,
+        IntegerOverflow, KeyOrField,
     };
     #[cfg(test)]
     pub(crate) use super::host::TestCause;
     pub(crate) use super::invalid::{
-        AdmissionAdvice, CodecJsonNumberFailure, CsvPosition, CsvReadFailure, GitPointerFailure,
-        GlobFailure, HomeClassification, JsonPointerCause, JsonValueFailure, JsonValueNumberCause,
+        CodecJsonNumberFailure, CsvPosition, CsvReadFailure, GitPointerFailure, GlobFailure,
+        HomeClassification, JsonPointerCause, JsonValueFailure, JsonValueNumberCause,
         LiteralOrRegex, MissingGrantBase, RuntimeSigilFailure, Vocabulary, WorldRelation,
     };
     #[allow(
@@ -68,23 +68,22 @@ pub(crate) mod internal {
         reason = "launch facts are cross-platform on the wire, while their constructors are OS-gated"
     )]
     pub(crate) use super::launch::{
-        AccessCheckOperation, AnchorReadinessFailure, BinaryRole, BudgetCountFailure,
-        BudgetFailure, BudgetProbeOperation, BudgetSetFailure, BwrapProbeFailure, CarveStep,
-        CgroupLimitFile, DaclFailure, DaclOperation, DaclWin32Cause, DescriptorSweepFailure,
-        DetachedPidCause, DomainFailure, DomainStep, FilterFailure, GrantLimit,
-        GroupHandshakeFailure, HandoffField, JailFailure, KernelFeatureFailure, LaunchFailure,
-        LaunchImageSubject, LauncherFailure, LauncherRole, MembershipStep, NativeStatus,
-        ParcelCause, ParcelFailure, ParcelRole, ParcelStep, PinCause, PinFailure, PrepareCause,
-        PrepareFailure, PrepareInvalid, PrepareStep, PrepareSubject, ProjectionFailure,
-        ProjectionOpenFailure, RedirectedTargetKind, RulesetFailure, SeatbeltFailure, SessionLimit,
-        SidFailure, UnavailableFailure, UnsupportedConfinement, WarrantFailure, WarrantField,
+        AccessCheckOperation, AnchorReadinessFailure, BudgetCountFailure, BudgetFailure,
+        BudgetProbeOperation, BudgetSetFailure, BwrapProbeFailure, CarveStep, CgroupLimitFile,
+        DaclFailure, DaclOperation, DaclWin32Cause, DescriptorSweepFailure, DetachedPidCause,
+        DomainFailure, DomainStep, FilterFailure, GrantLimit, GroupHandshakeFailure, HandoffField,
+        JailFailure, KernelFeatureFailure, LaunchFailure, LaunchImageSubject, LauncherFailure,
+        LauncherRole, MembershipStep, NativeStatus, ParcelCause, ParcelFailure, ParcelRole,
+        ParcelStep, PinCause, PinFailure, PrepareCause, PrepareFailure, PrepareInvalid,
+        PrepareStep, PrepareSubject, ProjectionFailure, ProjectionOpenFailure,
+        RedirectedTargetKind, RulesetFailure, SeatbeltFailure, SessionLimit, SidFailure,
+        UnavailableFailure, UnsupportedConfinement, WarrantFailure, WarrantField,
     };
     pub(crate) use super::protocol::{
         FrameFailure, FrameKind, FramePart, FrameTooLarge, ProtocolOperation, ProtocolPhase,
     };
     pub(crate) use super::shared::{
-        DataHead, EntryNameFailure, IntOrFloat, JsonCategory, NumberOrText, ReservedVar,
-        TextPreview,
+        EntryNameFailure, IntOrFloat, JsonCategory, PinnedBinary, TextPreview,
     };
     pub(crate) use super::state::{DepthKind, HookRegistrationFailure, HookSignature};
 }

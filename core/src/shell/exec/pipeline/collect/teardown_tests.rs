@@ -109,19 +109,20 @@ mod failed {
         };
         let root = tempfile::tempdir().unwrap();
         let session = Session::stand_in(root.path());
-        let (domain, drains) = (Some(session.stand_in_leaf()), Drains::default());
+        let domain = session.stand_in_leaf();
         std::fs::create_dir(root.path().join("exec-0/cgroup.kill")).unwrap();
-        let sent = Some(cause);
-        let (cause, cleanup) = drained(domain, drains, sent, window);
-        let settlement = Settlement {
-            name: "tool".into(),
-            frame: Some(Box::new(frame())),
-            denials: None,
+        let stage = StageEnd::External {
+            end: ExternalEnd {
+                domain: Some(domain),
+                drains: Drains::default(),
+                name: "tool".into(),
+                frame: Some(Box::new(frame())),
+                denials: None,
+            },
+            outcome: WaitOutcome::Signaled(crate::process::Signal::new(libc::SIGKILL)),
+            sent: Some(cause),
         };
-        let killed = WaitOutcome::Signaled(crate::process::Signal::new(libc::SIGKILL));
-        let end = settlement
-            .observe(killed, cause, cleanup, sent, window, &shell)
-            .end;
+        let end = stage.settle(&shell, window).end;
         (end, session.take_notices())
     }
 
@@ -361,11 +362,9 @@ mod disposition {
                 end: ExternalEnd {
                     domain: Some(domain),
                     drains: Drains::default(),
-                    settlement: Settlement {
-                        name: format!("stage {ix}"),
-                        frame: None,
-                        denials: None,
-                    },
+                    name: format!("stage {ix}"),
+                    frame: None,
+                    denials: None,
                 },
             }),
             None,

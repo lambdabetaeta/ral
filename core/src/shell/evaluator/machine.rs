@@ -775,9 +775,9 @@ impl<'m> Stack<'m> {
                 ControlFlow::Continue(step_case(scrutinee, arms, env, shell.sig())?)
             }
 
-            CompKind::Pipeline { stages } => ControlFlow::Break(pipeline::PipeNode::run(
-                stages, &env, evaluate, mooring, shell,
-            )?),
+            CompKind::Pipeline { stages } => {
+                ControlFlow::Break(pipeline::run(stages, &env, evaluate, mooring, shell)?)
+            }
 
             CompKind::Capture(body) => {
                 let slot = self.reserve(shell)?;

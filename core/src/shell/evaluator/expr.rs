@@ -3,8 +3,8 @@
 use super::assemble;
 use crate::data::Finite;
 use crate::fact::{
-    Access, ArithmeticFailure, BinaryArithmeticOp, DivOrMod, EvalFailure, Expected,
-    IntegerOverflow, InvariantFailure, KeyOrField, Reason, Utf8Subject, ValueShape,
+    Access, ArithmeticFailure, DivOrMod, EvalFailure, Expected, IntegerOverflow, InvariantFailure,
+    KeyOrField, Reason, Utf8Subject, ValueShape,
 };
 use crate::io;
 use crate::ir::{Key, Prim, Val};
@@ -196,7 +196,7 @@ fn arithmetic(l: &Value, op: ArithOp, r: &Value) -> Result<Value, Error> {
             _ => op.int(a, b).map(Value::int).ok_or_else(|| {
                 arithmetic_error(ArithmeticFailure::IntegerOverflow(
                     IntegerOverflow::Binary {
-                        operator: arithmetic_op(op),
+                        operator: op,
                         left: a,
                         right: b,
                     },
@@ -214,7 +214,7 @@ fn arithmetic(l: &Value, op: ArithOp, r: &Value) -> Result<Value, Error> {
                 // Finite operands with a nonzero divisor can still overflow to ±∞.
                 Finite::new(v).map(Value::float).ok_or_else(|| {
                     arithmetic_error(ArithmeticFailure::FloatOverflow {
-                        operator: arithmetic_op(op),
+                        operator: op,
                         left: Finite::new(a).expect("finite numeric operand"),
                         right: Finite::new(b).expect("finite numeric operand"),
                     })
@@ -223,16 +223,6 @@ fn arithmetic(l: &Value, op: ArithOp, r: &Value) -> Result<Value, Error> {
             (None, _) => Err(not_numeric(l)),
             (_, None) => Err(not_numeric(r)),
         },
-    }
-}
-
-fn arithmetic_op(op: ArithOp) -> BinaryArithmeticOp {
-    match op {
-        ArithOp::Add => BinaryArithmeticOp::Add,
-        ArithOp::Sub => BinaryArithmeticOp::Subtract,
-        ArithOp::Mul => BinaryArithmeticOp::Multiply,
-        ArithOp::Div => BinaryArithmeticOp::Divide,
-        ArithOp::Mod => BinaryArithmeticOp::Modulo,
     }
 }
 
@@ -307,18 +297,26 @@ mod tests {
 
     #[test]
     fn arithmetic_retains_operators_operands_and_zero_divisor_kind() {
-        for (operator, fact, a, b) in [
-            (ArithOp::Add, BinaryArithmeticOp::Add, i64::MAX, 1),
-            (ArithOp::Sub, BinaryArithmeticOp::Subtract, i64::MIN, 1),
-            (ArithOp::Mul, BinaryArithmeticOp::Multiply, i64::MAX, 2),
-            (ArithOp::Div, BinaryArithmeticOp::Divide, i64::MIN, -1),
-            (ArithOp::Mod, BinaryArithmeticOp::Modulo, i64::MIN, -1),
+        for (operator, label, a, b) in [
+            (ArithOp::Add, "add", i64::MAX, 1),
+            (ArithOp::Sub, "subtract", i64::MIN, 1),
+            (ArithOp::Mul, "multiply", i64::MAX, 2),
+            (ArithOp::Div, "divide", i64::MIN, -1),
+            (ArithOp::Mod, "modulo", i64::MIN, -1),
         ] {
+            let wire = crate::data::datum::tag(label, None);
+            assert_eq!(operator.encode(), wire);
+            assert_eq!(ArithOp::decode(&wire), Ok(operator));
+            let error = arithmetic(&Value::int(a), operator, &Value::int(b)).unwrap_err();
             assert_eq!(
-                eval_reason(arithmetic(&Value::int(a), operator, &Value::int(b)).unwrap_err()),
+                error.reason.describe(),
+                format!("integer {label} overflow for {a} and {b}")
+            );
+            assert_eq!(
+                eval_reason(error),
                 EvalFailure::Arithmetic(ArithmeticFailure::IntegerOverflow(
                     IntegerOverflow::Binary {
-                        operator: fact,
+                        operator,
                         left: a,
                         right: b,
                     }
@@ -337,7 +335,7 @@ mod tests {
                 arithmetic(&Value::float(large), ArithOp::Mul, &Value::int(2)).unwrap_err()
             ),
             EvalFailure::Arithmetic(ArithmeticFailure::FloatOverflow {
-                operator: BinaryArithmeticOp::Multiply,
+                operator: ArithOp::Mul,
                 left: large,
                 right: Finite::from(2_i64),
             })

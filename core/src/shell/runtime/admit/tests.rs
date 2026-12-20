@@ -107,6 +107,28 @@ fn a_key_with_a_slash_or_a_tilde_is_escaped_in_its_pointer() {
 }
 
 #[test]
+fn a_nested_map_and_record_keep_their_keys_in_a_refusal() {
+    let record = closed_record(&[("~leaf", Ty::int())]);
+    let ty = closed_record(&[("outer/", Ty::map(record))]);
+    let value = |leaf| {
+        let record = map(&[("~leaf", leaf)]);
+        map(&[("outer/", map(&[("entry/~", record)]))])
+    };
+    let site = ground(&ty);
+    let fixings = Fixings::default();
+    site.admit(&value(Value::int(1)), &fixings).unwrap();
+    let mismatch = site.admit(&value(Value::bool(true)), &fixings).unwrap_err();
+    assert_eq!(mismatch.failure.pointer, "/outer~1/entry~1~0/~0leaf");
+    assert_eq!(
+        mismatch.failure.cause,
+        AdmissionCause::Decode(DecodeCause::Shape {
+            found: Found::Bool(true),
+            expected: Expected::Shape(ValueShape::Int),
+        })
+    );
+}
+
+#[test]
 fn an_open_row_admits_extra_fields_and_a_closed_one_names_them() {
     let mut u = Unifier::new();
     let tail = u.fresh_row();
@@ -243,8 +265,8 @@ fn a_comparable_variable_is_fixed_to_numbers_or_to_text() {
         mismatch.failure.cause,
         AdmissionCause::Shares {
             other: "/a".into(),
-            other_side: crate::fact::NumberOrText::Number,
-            side: crate::fact::NumberOrText::Text,
+            other_side: Side::Number,
+            side: Side::Text,
         }
     );
 }
@@ -442,8 +464,8 @@ fn a_variant_site_needs_a_tag_of_its_row() {
                 mismatch.failure.cause,
                 AdmissionCause::Shares {
                     other: format!("/0{payload_path}"),
-                    other_side: crate::fact::NumberOrText::Number,
-                    side: crate::fact::NumberOrText::Text,
+                    other_side: Side::Number,
+                    side: Side::Text,
                 }
             );
         })

@@ -5,6 +5,8 @@
 //! XDG uses the Linux defaults on every platform, macOS included
 //! ([`crate::host`]).
 
+use std::borrow::Cow;
+
 use crate::environ::EnvVars;
 use crate::path::basedir::resolve_xdg_in;
 use crate::path::lex::join_relative;
@@ -91,7 +93,7 @@ pub(crate) fn literal_relative(name: &str) -> String {
 /// a drive component (`xdg:config/C:\x`) or a share or namespace head
 /// opening the sub-path (`xdg:config/\\?\UNC\srv\sh`, `xdg:config///x`).
 /// The resolver anchors an unexpanded literal against its cwd.
-pub fn expand_path_prefix(input: &str, env: &EnvVars) -> String {
+pub fn expand_path_prefix<'a>(input: &'a str, env: &EnvVars) -> Cow<'a, str> {
     let expanded = match SigilHead::of(input) {
         Some(SigilHead::Xdg(kind, sub)) => {
             resolve_xdg_in(|k| env.get_or_host(k), kind, env.home().as_deref())
@@ -102,7 +104,7 @@ pub fn expand_path_prefix(input: &str, env: &EnvVars) -> String {
     };
     expanded
         .and_then(|path| path.into_os_string().into_string().ok())
-        .unwrap_or_else(|| input.to_owned())
+        .map_or(Cow::Borrowed(input), Cow::Owned)
 }
 
 #[cfg(test)]
@@ -136,7 +138,10 @@ mod tests {
 
     #[test]
     fn unknown_xdg_token_passes_through_unchanged() {
-        assert_eq!(expand_path_prefix("xdg:cofnig", &home("/h")), "xdg:cofnig");
+        assert!(matches!(
+            expand_path_prefix("xdg:cofnig", &home("/h")),
+            Cow::Borrowed("xdg:cofnig")
+        ));
     }
 
     // Unix-only: the join yields `\h\.cache\foo` on Windows, so the `/foo` tail

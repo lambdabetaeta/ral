@@ -30,7 +30,7 @@ use super::warrant::{FdPlan, FdSlot, Slots, nul_terminated, parcel};
 use super::{FsProjection, RenderedProjection};
 use crate::error::Error;
 use crate::fact::{
-    BinaryRole, FilterFailure, LaunchFailure, ParcelRole, ProjectionFailure, UnavailableFailure,
+    FilterFailure, LaunchFailure, ParcelRole, PinnedBinary, ProjectionFailure, UnavailableFailure,
     WarrantField,
 };
 use crate::path::{CwdPath, LexicalPath, RealPath};
@@ -60,7 +60,7 @@ pub(super) fn pin_bwrap() {
 pub(super) fn pinned_bwrap() -> Result<&'static Pinned, UnavailableFailure> {
     PINNED_BWRAP
         .get()
-        .ok_or(UnavailableFailure::MissingBootPin(BinaryRole::Bwrap))
+        .ok_or(UnavailableFailure::MissingBootPin(PinnedBinary::Bwrap))
 }
 
 /// Append bwrap arguments without opening descriptors.

@@ -1,5 +1,7 @@
 //! Authority refusals contain requests and causes, never runtime errors.
 
+use super::shared::PinnedBinary;
+use crate::authority::policy::FsOp;
 use crate::fact::{Check, Resource};
 use crate::{label, variant};
 use strum::{IntoStaticStr, VariantArray};
@@ -21,7 +23,7 @@ pub enum Denial {
     },
     Fs {
         requested: String,
-        op: ReadOrWrite,
+        op: FsOp,
         cause: FsRefusal,
     },
     Flag {
@@ -65,22 +67,6 @@ pub enum SingleOrNested {
 label!(SingleOrNested);
 
 label!(MatchedBy);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum ReadOrWrite {
-    Read,
-    Write,
-}
-label!(ReadOrWrite);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum PinnedBinary {
-    Ral,
-    Bwrap,
-}
-label!(PinnedBinary);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FsRefusal {
@@ -139,11 +125,7 @@ impl Denial {
         }
     }
 
-    pub(crate) fn fs_withheld(
-        requested: String,
-        op: ReadOrWrite,
-        cause: Withholding<String>,
-    ) -> Self {
+    pub(crate) fn fs_withheld(requested: String, op: FsOp, cause: Withholding<String>) -> Self {
         Self::Fs {
             requested,
             op,
@@ -154,7 +136,7 @@ impl Denial {
     pub(crate) fn pinned_write(requested: String, binary: PinnedBinary) -> Self {
         Self::Fs {
             requested,
-            op: ReadOrWrite::Write,
+            op: FsOp::Write,
             cause: FsRefusal::Pinned(binary),
         }
     }
@@ -286,7 +268,7 @@ impl Denial {
                     ),
                     FsRefusal::Pinned(binary) => format!(
                         "fs {op} refused: {requested:?} is the {} binary ral pinned at startup, which confines every command run under a grant",
-                        <&str>::from(*binary)
+                        binary.describe()
                     ),
                 }
             }
@@ -326,8 +308,8 @@ impl Denial {
                 }
                 FsRefusal::Withheld(Withholding::MissingAllowance(SingleOrNested::Single)) => {
                     match op {
-                        ReadOrWrite::Read => "add it to the grant's fs `read` or `write` list",
-                        ReadOrWrite::Write => "add it to the grant's fs `write` list",
+                        FsOp::Read => "add it to the grant's fs `read` or `write` list",
+                        FsOp::Write => "add it to the grant's fs `write` list",
                     }
                 }
                 FsRefusal::Withheld(Withholding::Excluded { .. }) => EXCLUSION,

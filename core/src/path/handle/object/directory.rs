@@ -10,8 +10,8 @@ use std::sync::Arc;
 #[cfg(any(target_os = "linux", windows))]
 use super::Installing;
 use super::{
-    Dir, DirEntry, EntryName, Kind, Leaf, LeafMode, Listed, Listing, Located, Node, ObjectStat,
-    RealPath, Sharing, Stamp, Stat, Step, Trace, Vouched, host, step_into,
+    Dir, DirEntry, EntryName, Kind, Leaf, LeafMode, Listed, Listing, Located, Node, ObjectId,
+    ObjectStat, RealPath, Sharing, Stamp, Stat, Trace, Vouched, host, step_into,
 };
 use crate::text::quote_native;
 
@@ -151,25 +151,26 @@ impl DirEntry<'_> {
         let object = self.stat.as_ref().ok()?;
         Some(Listed {
             parent: self.parent,
-            step: Step {
-                name: self.name.clone(),
-                id: object.id,
-                kind: object.stat.kind,
-            },
+            name: &self.name,
+            id: object.id,
         })
     }
 }
 
-impl Listed<'_> {
+impl<'a> Listed<'a> {
     pub(crate) fn real(&self) -> RealPath {
-        self.parent.real().child(&self.step.name)
+        self.parent.real().child(self.name)
     }
 
-    pub(in crate::path) fn parent(&self) -> &Trace {
+    pub(in crate::path) fn parent(&self) -> &'a Trace {
         self.parent
     }
 
-    pub(in crate::path) fn step(&self) -> &Step {
-        &self.step
+    pub(in crate::path) fn name(&self) -> &'a EntryName {
+        self.name
+    }
+
+    pub(in crate::path) fn id(&self) -> ObjectId {
+        self.id
     }
 }

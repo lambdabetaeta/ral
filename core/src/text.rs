@@ -69,12 +69,16 @@ pub fn indefinite(noun: &str) -> String {
 ///
 /// An empty needle matches everything. Ties break alphabetically, then by
 /// input order.
-pub fn rank<T: AsRef<str>>(needle: &str, items: Vec<T>) -> Vec<T> {
+pub fn rank<T: AsRef<str>>(needle: &str, items: impl IntoIterator<Item = T>) -> Vec<T> {
     rank_by(needle, items, |item: &T| item.as_ref())
 }
 
 /// As [`rank`], using the borrowed text returned by `haystack`.
-pub fn rank_by<T>(needle: &str, items: Vec<T>, haystack: impl Fn(&T) -> &str) -> Vec<T> {
+pub fn rank_by<T>(
+    needle: &str,
+    items: impl IntoIterator<Item = T>,
+    haystack: impl Fn(&T) -> &str,
+) -> Vec<T> {
     let mut matcher = Matcher::new(Config::DEFAULT);
     // Search operators such as `'` and `^` are literal; whitespace splits atoms.
     let pattern = Pattern::new(

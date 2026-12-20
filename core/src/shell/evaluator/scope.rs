@@ -371,7 +371,8 @@ mod tests {
     }
     #[test]
     fn within_input_failures_keep_field_paths_and_reserved_names() {
-        use crate::fact::{Expected, Projection, ReservedVar, ValueShape};
+        use crate::environ::Reserved;
+        use crate::fact::{Expected, Projection, ValueShape};
         let mut shell = crate::test_helper::core_shell();
         let mut failure = |value: Value| {
             let opts = Value::map([("env".into(), value)]);
@@ -418,7 +419,7 @@ mod tests {
             reserved.detail.cause,
             InvalidCause::Decode(DecodeCause::ReservedEnvironment {
                 name: "PWD".into(),
-                reserved: ReservedVar::Pwd,
+                reserved: Reserved::Pwd,
             })
         );
         let Err(crate::shell::runtime::Break::Error(error)) =

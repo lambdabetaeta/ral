@@ -134,20 +134,24 @@ impl Rules {
         let (mut ignore, mut gitignore, mut exclude) = (Match::None, Match::None, Match::None);
         let mut bounded = false;
         for layer in self.layers.iter().rev() {
-            let path = || -> PathBuf {
-                (self.names[layer.depth..].iter().map(OsString::as_os_str))
+            let git = in_repository && !bounded;
+            let check_ignore = ignore.is_none() && !layer.ignore.is_empty();
+            let check_gitignore = git && gitignore.is_none() && !layer.gitignore.is_empty();
+            let check_exclude = git && exclude.is_none() && !layer.exclude.is_empty();
+            if check_ignore || check_gitignore || check_exclude {
+                let path: PathBuf = self.names[layer.depth..]
+                    .iter()
+                    .map(OsString::as_os_str)
                     .chain([name])
-                    .collect()
-            };
-            if ignore.is_none() && !layer.ignore.is_empty() {
-                ignore = layer.ignore.matched(path(), is_dir);
-            }
-            if in_repository && !bounded {
-                if gitignore.is_none() && !layer.gitignore.is_empty() {
-                    gitignore = layer.gitignore.matched(path(), is_dir);
+                    .collect();
+                if check_ignore {
+                    ignore = layer.ignore.matched(&path, is_dir);
                 }
-                if exclude.is_none() && !layer.exclude.is_empty() {
-                    exclude = layer.exclude.matched(path(), is_dir);
+                if check_gitignore {
+                    gitignore = layer.gitignore.matched(&path, is_dir);
+                }
+                if check_exclude {
+                    exclude = layer.exclude.matched(&path, is_dir);
                 }
             }
             bounded |= layer.repository;

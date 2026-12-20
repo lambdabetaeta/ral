@@ -4,7 +4,7 @@
 //! polling cancellation at each entry. The root bypasses filtering, and a
 //! reached but unreadable entry is always yielded.
 //!
-//! [`Walk::readable_by`] judges every directory entered, file read for filter
+//! [`Walk::entries`] judges every directory entered, file read for filter
 //! rules, and entry yielded. A caller opening a yielded entry must walk and
 //! judge it again.
 
@@ -34,9 +34,7 @@ use std::path::{Component, Path};
 #[must_use]
 pub fn bytes(root: &Path) -> u64 {
     LexicalPath::absolute(root).map_or(0, |root| {
-        Walk::all(&root)
-            .readable_by(site!(Silent::OwnTreeRegion, Ungoverned::region()))
-            .bytes()
+        Walk::all(&root).bytes(site!(Silent::OwnTreeRegion, Ungoverned::region()))
     })
 }
 
@@ -193,25 +191,12 @@ impl<F: Filter> Walk<F> {
         self
     }
 
-    /// The walk, judged by `region`.
-    pub fn readable_by(self, region: ReadRegion) -> Granted<F> {
-        Granted { walk: self, region }
-    }
-}
-
-/// A [`Walk`] and the region it may read.
-pub struct Granted<F = ()> {
-    walk: Walk<F>,
-    region: ReadRegion,
-}
-
-impl<F: Filter> Granted<F> {
-    /// The walk's entries, root first.  Each is settled against `scope`
-    /// before it is yielded, inside a listing too.
-    pub fn entries(self, scope: Scope) -> Entries<F> {
+    /// The walk's entries, root first, judged by `region`. Each is settled
+    /// against `scope` before it is yielded, inside a listing too.
+    pub fn entries(self, region: ReadRegion, scope: Scope) -> Entries<F> {
         Entries {
-            walk: self.walk,
-            region: self.region,
+            walk: self,
+            region,
             scope,
             started: false,
             root_id: None,
@@ -223,8 +208,8 @@ impl<F: Filter> Granted<F> {
     /// Total bytes of every regular file the walk yields beneath its root,
     /// run to its end: what the region withholds or the walk cannot read
     /// counts zero.
-    pub(crate) fn bytes(self) -> u64 {
-        self.entries(Scope::clone(&SessionScope::default()))
+    pub(crate) fn bytes(self, region: ReadRegion) -> u64 {
+        self.entries(region, Scope::clone(&SessionScope::default()))
             .filter_map(Result::ok)
             .filter(|entry| entry.depth() > 0)
             .map(|entry| match entry.found {
@@ -317,11 +302,11 @@ impl WalkEntry {
     /// # Errors
     /// A name no ral string can hold.
     pub fn name(&self, spelled: Option<&str>) -> Result<String, NotUtf8> {
-        let named = spelled.map_or_else(
-            || self.shown.as_path().to_path_buf(),
-            |spelled| spelled_names(spelled, &self.names),
-        );
-        to_text(&named).map(|text| literal_relative(&text))
+        let text = match spelled {
+            Some(spelled) => to_text(spelled_names(spelled, &self.names)),
+            None => to_text(self.shown.as_path()),
+        }?;
+        Ok(literal_relative(&text))
     }
 
     /// The names beneath the root, `/`-joined: a key that needs no root to be
@@ -479,25 +464,24 @@ impl<F: Filter> Entries<F> {
         let Some(state) = self.walk.filter.step(&top.state, &name, stat) else {
             return Ok(None);
         };
-        let (shown, hidden) = (top.shown.join(&name), hidden(&name, stat));
+        let linked = (self.walk.follow_links && stat.is_some_and(|s| s.kind == Kind::Symlink))
+            .then(|| self.follow(&name));
+        let is_dir = stat.is_some_and(|s| s.kind == Kind::Dir) || matches!(linked, Some(Ok(_)));
+        if self.skips(&name, is_dir, hidden(&name, stat)) {
+            return Ok(None);
+        }
+        let shown = top.shown.join(&name);
         let names = [&top.names[..], std::slice::from_ref(&name)].concat();
         let object = match object {
             Ok(object) => object,
             Err(e) => {
-                let kept = !self.skips(&name, false, hidden);
-                return Ok(kept.then_some(WalkEntry {
+                return Ok(Some(WalkEntry {
                     shown,
                     names,
                     found: Found::Unseen(e),
                 }));
             }
         };
-        let linked = (self.walk.follow_links && object.stat.kind == Kind::Symlink)
-            .then(|| self.follow(&name));
-        let is_dir = object.stat.kind == Kind::Dir || matches!(linked, Some(Ok(_)));
-        if self.skips(&name, is_dir, hidden) {
-            return Ok(None);
-        }
         let yields = self.walk.filter.yields(&state, is_dir);
         let found = match (is_dir, linked) {
             (false, Some(Err(e))) if !names_no_directory(&e) => refused(object.stat, e),

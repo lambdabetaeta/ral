@@ -64,8 +64,10 @@ pub(crate) fn linkers(excluded: impl Fn(&Trace) -> bool) -> Vec<RealPath> {
         .flat_map(|g| {
             let root = LexicalPath::absolute_str(g.prefix()).expect("a linker pattern is absolute");
             g.walk(&root)
-                .readable_by(site!(Silent::LinkerRegion, Ungoverned::region()))
-                .entries(scope.clone())
+                .entries(
+                    site!(Silent::LinkerRegion, Ungoverned::region()),
+                    scope.clone(),
+                )
                 .filter_map(Result::ok)
                 .filter(|entry| g.matches(entry))
                 .map(|entry| entry.shown)

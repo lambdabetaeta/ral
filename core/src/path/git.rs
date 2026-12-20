@@ -171,7 +171,7 @@ fn claims(
 fn against(dir: &Path, path: &str) -> Option<PathBuf> {
     anchor_on(
         CwdPath::new(dir.to_path_buf()).ok().as_ref(),
-        &PathBuf::from(path),
+        site!(Silent::GitPointer, Path::new(path)),
     )
 }
 

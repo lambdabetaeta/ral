@@ -92,6 +92,10 @@ pub(crate) enum Silent {
     SpawnedImageStat,
 
     // The wire and the engine process.
+    /// Lifts a probe path's text before anchoring it at the engine's cwd.
+    ProbePath,
+    /// Lists a probe entry only if its native name is Unicode.
+    ProbeEntryName,
     /// Exit on failure adopting the engine wire on fd 3, before shell boot
     /// acquires any leases, children, or staged writes.
     #[cfg(unix)]

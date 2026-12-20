@@ -11,12 +11,14 @@ use crate::path::tree::Walk;
 use crate::path::{Dir, Kind, LeafMode, Reading, walk_dir};
 use crate::protocol::probe::PathEntry;
 use crate::shell::runtime::Shell;
-use std::path::PathBuf;
+use crate::site::{Silent, site};
+use std::path::Path;
 
 /// `dir` held and judged for reading, with the region that judges what is
 /// beneath it; `None` where it cannot be entered or read.
 fn open(shell: &Shell, dir: &str) -> Option<(ReadRegion, Dir<Reading>)> {
-    let entered = walk_dir(&shell.anchor(&PathBuf::from(dir))).ok()?;
+    let dir = site!(Silent::ProbePath, Path::new(dir));
+    let entered = walk_dir(&shell.anchor(dir)).ok()?;
     let grants = &shell.dynamic_env.grants;
     let judged = grants.judge::<Reading, _>(shell.baseline(), entered).ok()?;
     Some((grants.read_region(shell.baseline()), judged))
@@ -44,7 +46,8 @@ pub(super) fn entries(shell: &Shell, dir: &str) -> Vec<PathEntry> {
             Some(PathEntry {
                 dir: object_stat.stat.kind == Kind::Dir,
                 exec,
-                name: entry.name().as_os_str().to_owned().into_string().ok()?,
+                name: site!(Silent::ProbeEntryName, entry.name().as_os_str() => to_str())?
+                    .to_owned(),
             })
         })
         .collect()
@@ -54,9 +57,8 @@ pub(super) fn entries(shell: &Shell, dir: &str) -> Vec<PathEntry> {
 /// target may leave the tree), judged for reading under the live grant;
 /// what it withholds or cannot be read counts zero.
 pub(super) fn bytes(shell: &Shell, root: &str) -> u64 {
-    Walk::all(&shell.anchor(&PathBuf::from(root)))
-        .readable_by(shell.dynamic_env.grants.read_region(shell.baseline()))
-        .bytes()
+    let root = site!(Silent::ProbePath, Path::new(root));
+    Walk::all(&shell.anchor(root)).bytes(shell.dynamic_env.grants.read_region(shell.baseline()))
 }
 
 #[cfg(test)]

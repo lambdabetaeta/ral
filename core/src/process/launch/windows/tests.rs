@@ -44,7 +44,7 @@ fn environment_nul_facts_name_the_key_not_the_secret_value() {
         ),
     ] {
         let edits = [(super::env_key(OsStr::new(key)), EnvEdit::Set(value.into()))].into();
-        let error = environment_block(&edits).unwrap_err();
+        let error = environment_block(edits).unwrap_err();
         assert_eq!(error.step, PrepareStep::Environment);
         assert_eq!(error.subject, subject);
         assert_eq!(error.cause, PrepareCause::Invalid(PrepareInvalid::Nul));

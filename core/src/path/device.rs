@@ -49,12 +49,15 @@ pub(crate) fn win32_trimmed(mut name: &[u8]) -> &[u8] {
 }
 
 fn is_reserved_device_stem(stem: &[u8]) -> bool {
-    let upper = stem.to_ascii_uppercase();
-    matches!(upper.as_slice(), b"NUL" | b"CON" | b"PRN" | b"AUX")
-        || upper
-            .strip_prefix(b"COM")
-            .or_else(|| upper.strip_prefix(b"LPT"))
-            .is_some_and(is_port_digit)
+    [b"NUL", b"CON", b"PRN", b"AUX"]
+        .into_iter()
+        .any(|name| stem.eq_ignore_ascii_case(name))
+        || stem
+            .split_first_chunk::<3>()
+            .is_some_and(|(prefix, digit)| {
+                (prefix.eq_ignore_ascii_case(b"COM") || prefix.eq_ignore_ascii_case(b"LPT"))
+                    && is_port_digit(digit)
+            })
 }
 
 /// A port number Windows reserves: one digit `1`-`9`, or one of the

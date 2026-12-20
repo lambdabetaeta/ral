@@ -17,9 +17,7 @@ use strum::{IntoStaticStr, VariantArray};
 
 use super::PathRules;
 use super::canon::twins;
-use super::handle::{
-    EntryName, Excluded, ExclusionEvidence, Listed, ObjectId, RealPath, Step, Trace,
-};
+use super::handle::{EntryName, Excluded, ExclusionEvidence, Listed, RealPath, Step, Trace};
 use super::lex::{WINDOWS_EXEC_EXTENSIONS, windows_components};
 use super::site::Silent;
 use crate::site::site;
@@ -143,45 +141,39 @@ impl RealPath {
     }
 }
 
-/// What an access passed: the identity of every object it opened, the root
-/// first, and the names it spelled below the root, one per step and then the
-/// tail.  The names past the `j`th object are `names[j..]`.
-struct Passed<'a> {
-    ids: Vec<ObjectId>,
-    names: Vec<&'a EntryName>,
-}
-
-impl<'a> Passed<'a> {
-    fn of(trace: &'a Trace) -> Self {
-        let steps = trace.steps();
-        Self {
-            ids: std::iter::once(trace.root_id())
-                .chain(steps.iter().map(Step::id))
-                .collect(),
-            names: steps.iter().map(Step::name).chain(trace.tail()).collect(),
-        }
-    }
-
-    /// A listing's record: the parent's trace plus its one step.
-    fn listed(listed: &'a Listed<'a>) -> Self {
-        let mut passed = Self::of(listed.parent());
-        passed.ids.push(listed.step().id());
-        passed.names.push(listed.step().name());
-        passed
-    }
+/// Names after the `at`th object (root = 0), optionally ending in a listed entry.
+fn names_after<'a>(
+    trace: &'a Trace,
+    at: usize,
+    listed: Option<&'a EntryName>,
+) -> (usize, impl Iterator<Item = &'a EntryName>) {
+    let steps = trace.steps();
+    let tail = trace.tail();
+    let len = steps.len() + tail.len() + usize::from(listed.is_some()) - at;
+    let names = steps
+        .iter()
+        .map(Step::name)
+        .chain(tail)
+        .chain(listed)
+        .skip(at);
+    (len, names)
 }
 
 /// Whether `rule`'s names are a prefix of `access`'s under `collision_key`
 /// (the whole of them under `Exact`).
-fn names_fit(rule: &[&EntryName], access: &[&EntryName], depth: Depth) -> bool {
-    fn key<'a>(name: &'a &EntryName) -> Cow<'a, [u8]> {
+fn names_fit<'a>(
+    (rule_len, rule): (usize, impl Iterator<Item = &'a EntryName>),
+    (access_len, access): (usize, impl Iterator<Item = &'a EntryName>),
+    depth: Depth,
+) -> bool {
+    fn key(name: &EntryName) -> Cow<'_, [u8]> {
         encoded_collision_key(name.as_os_str().as_encoded_bytes())
     }
     let long_enough = match depth {
-        Depth::Within => rule.len() <= access.len(),
-        Depth::Exact => rule.len() == access.len(),
+        Depth::Within => rule_len <= access_len,
+        Depth::Exact => rule_len == access_len,
     };
-    long_enough && rule.iter().zip(access).all(|(r, a)| key(r) == key(a))
+    long_enough && rule.zip(access).all(|(r, a)| key(r) == key(a))
 }
 
 impl ExclusionEvidence {
@@ -194,15 +186,24 @@ impl ExclusionEvidence {
         let position = subject.position()?;
         let by_position = self.trace().real().matched_by(position.as_path(), depth);
         by_position.or_else(|| {
-            let access = match subject {
-                Subject::Access(trace) => Passed::of(trace),
-                Subject::Listed(listed) => Passed::listed(listed),
+            let (access, listed) = match subject {
+                Subject::Access(trace) => (trace, None),
+                Subject::Listed(entry) => (entry.parent(), Some(entry)),
                 Subject::Position(_) | Subject::Everywhere => return None,
             };
-            let rule = Passed::of(self.trace());
-            let reaches = rule.ids.iter().enumerate().skip(1).any(|(k, id)| {
-                let at = |j: usize| names_fit(&rule.names[k..], &access.names[j..], depth);
-                (access.ids.iter().enumerate()).any(|(j, other)| other == id && at(j))
+            let access_ids = std::iter::once(access.root_id())
+                .chain(access.steps().iter().map(Step::id))
+                .chain(listed.map(Listed::id));
+            let rule = self.trace();
+            let reaches = rule.steps().iter().enumerate().any(|(k, step)| {
+                access_ids.clone().enumerate().any(|(j, id)| {
+                    step.id() == id
+                        && names_fit(
+                            names_after(rule, k + 1, None),
+                            names_after(access, j, listed.map(Listed::name)),
+                            depth,
+                        )
+                })
             });
             reaches.then_some(MatchedBy::Identity)
         })
@@ -242,7 +243,10 @@ pub(super) fn collision_key(name: &OsStr) -> Cow<'_, OsStr> {
     let Some(s) = site!(Silent::CollisionKey, name => to_str()) else {
         return Cow::Borrowed(name);
     };
-    Cow::Owned(collision_fold(s).into())
+    match collision_fold(s) {
+        Cow::Borrowed(_) => Cow::Borrowed(name),
+        Cow::Owned(folded) => Cow::Owned(folded.into()),
+    }
 }
 
 /// `collision_key` of a name as its host encodes it
@@ -250,15 +254,20 @@ pub(super) fn collision_key(name: &OsStr) -> Cow<'_, OsStr> {
 /// here too, byte for byte, so no two such names merge as their
 /// replacement-character decodings would.
 fn encoded_collision_key(name: &[u8]) -> Cow<'_, [u8]> {
-    std::str::from_utf8(name).map_or(Cow::Borrowed(name), |s| {
-        Cow::Owned(collision_fold(s).into_bytes())
-    })
+    match std::str::from_utf8(name).map(collision_fold) {
+        Ok(Cow::Owned(folded)) => Cow::Owned(folded.into_bytes()),
+        Ok(Cow::Borrowed(_)) | Err(_) => Cow::Borrowed(name),
+    }
 }
 
 /// `collision_key` of a name that is UTF-8.
-fn collision_fold(s: &str) -> String {
+fn collision_fold(s: &str) -> Cow<'_, str> {
     if s.is_ascii() {
-        return s.to_ascii_lowercase();
+        return if s.as_bytes().iter().any(u8::is_ascii_uppercase) {
+            Cow::Owned(s.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(s)
+        };
     }
     let nfd = DecomposingNormalizerBorrowed::new_nfd();
     let nfkd = DecomposingNormalizerBorrowed::new_nfkd();
@@ -269,13 +278,17 @@ fn collision_fold(s: &str) -> String {
     let once = nfkd
         .normalize(&case.fold_string(&nfd.normalize(&upper)))
         .into_owned();
-    nfkd.normalize(&case.fold_string(&once)).into_owned()
+    Cow::Owned(nfkd.normalize(&case.fold_string(&once)).into_owned())
 }
 
 /// A command name as a deny holds it: the host's name for it, under every
 /// spelling some filesystem takes for that.
 pub(crate) fn command_name_key(name: &str) -> String {
-    collision_fold(&name_key_on(name, PathRules::HOST))
+    let key = name_key_on(name, PathRules::HOST);
+    match collision_fold(&key) {
+        Cow::Borrowed(_) => key.into_owned(),
+        Cow::Owned(folded) => folded,
+    }
 }
 
 /// Off Windows the name itself; on Windows ASCII lower-case, a trailing
@@ -329,8 +342,11 @@ pub(super) fn path_within(path: &Path, prefix: &Path, identity: Identity) -> boo
 fn within_one(p: &Path, q: &Path, identity: Identity) -> bool {
     let rules = PathRules::HOST;
     match identity {
-        Identity::Stored if rules == PathRules::Windows => windows_stored_components(p.as_os_str())
-            .starts_with(&windows_stored_components(q.as_os_str())),
+        Identity::Stored if rules == PathRules::Windows => components_start_with(
+            windows_stored_components(p.as_os_str()),
+            windows_stored_components(q.as_os_str()),
+            |p, q| p == q,
+        ),
         Identity::Stored => site!(Silent::ContainmentPrefix, p => starts_with(q)),
         Identity::Collision => starts_with_collision(p, q, rules),
     }
@@ -352,24 +368,39 @@ pub(super) fn path_within_str(path: &str, prefix: &str) -> bool {
 /// [`Path::components`] otherwise, then compared key by key, so no fold
 /// crosses a component boundary (`/w/secretsx` is not within `/w/Secrets`).
 fn starts_with_collision(path: &Path, prefix: &Path, rules: PathRules) -> bool {
-    let keys = |p: &Path| -> Vec<Vec<u8>> {
-        match rules {
-            PathRules::Windows => windows_components(p.as_os_str().as_encoded_bytes())
-                .map(|c| encoded_collision_key(c).into_owned())
-                .collect(),
-            PathRules::Posix => site!(Silent::CollisionComponents, p => components())
-                .map(|c| encoded_collision_key(c.as_os_str().as_encoded_bytes()).into_owned())
-                .collect(),
-        }
-    };
-    let (path, prefix) = (keys(path), keys(prefix));
-    path.len() >= prefix.len() && path[..prefix.len()] == prefix[..]
+    let same_key = |p: &[u8], q: &[u8]| encoded_collision_key(p) == encoded_collision_key(q);
+    match rules {
+        PathRules::Windows => components_start_with(
+            windows_components(path.as_os_str().as_encoded_bytes()),
+            windows_components(prefix.as_os_str().as_encoded_bytes()),
+            same_key,
+        ),
+        PathRules::Posix => components_start_with(
+            site!(Silent::CollisionComponents, path => components()),
+            site!(Silent::CollisionComponents, prefix => components()),
+            |p, q| {
+                same_key(
+                    p.as_os_str().as_encoded_bytes(),
+                    q.as_os_str().as_encoded_bytes(),
+                )
+            },
+        ),
+    }
+}
+
+fn components_start_with<T>(
+    mut path: impl Iterator<Item = T>,
+    mut prefix: impl Iterator<Item = T>,
+    same: impl Fn(T, T) -> bool,
+) -> bool {
+    prefix.all(|q| path.next().is_some_and(|p| same(p, q)))
 }
 
 /// Component-wise prefix test: byte-exact under POSIX rules (via
 /// [`Path::starts_with`], so `/tmp` never matches `/tmpx`), and under Windows
 /// rules by Windows path identity: `/` ≡ `\`, ASCII-case-insensitive
 /// components, a `\\?\`-verbatim prefix equivalent to its plain spelling.
+/// The ASCII-only comparison can miss non-ASCII NTFS equivalences.
 ///
 /// Display only, for abbreviating home to `~`. Grant containment uses
 /// [`path_within`]: allowances compare stored names; exclusions compare
@@ -382,26 +413,16 @@ pub(crate) fn starts_with_identity(path: &str, prefix: &str, rules: PathRules) -
         );
         return site!(Silent::PosixIdentity, path => starts_with(prefix));
     }
-    let path = windows_identity_components(path);
-    let prefix = windows_identity_components(prefix);
-    path.len() >= prefix.len() && path[..prefix.len()] == prefix[..]
-}
-
-/// A path string as lower-cased components under Windows path identity: a
-/// verbatim prefix stripped, a verbatim UNC head folded to `\server\share`,
-/// `/` and `\` alike as separators.
-///
-/// For display, both separator spellings of the verbatim prefix normalise
-/// alike. The ASCII-only case fold can miss non-ASCII NTFS equivalences.
-fn windows_identity_components(p: &str) -> Vec<Vec<u8>> {
-    windows_components(p.as_bytes())
-        .map(<[u8]>::to_ascii_lowercase)
-        .collect()
+    components_start_with(
+        windows_components(path.as_bytes()),
+        windows_components(prefix.as_bytes()),
+        <[u8]>::eq_ignore_ascii_case,
+    )
 }
 
 /// A native path as one key under which every spelling some filesystem may
 /// take for the same object collides: split as
-/// [`windows_identity_components`] splits, each component through
+/// [`windows_components`] splits, each component through
 /// `collision_key`.  For a caller that must name a kernel object by a path
 /// and errs safe by merging, never by splitting: a lock.
 ///
@@ -432,16 +453,16 @@ pub(crate) fn windows_collision_key(p: &OsStr) -> Vec<u8> {
 /// Each component in the host's encoding ([`OsStr::as_encoded_bytes`]), so
 /// the identity is lossless: a name holding an unpaired surrogate is not the
 /// name holding U+FFFD that its lossy decoding would be.
-pub(crate) fn windows_stored_components(p: &OsStr) -> Vec<Vec<u8>> {
-    let mut parts: Vec<Vec<u8>> = windows_components(p.as_encoded_bytes())
-        .map(<[u8]>::to_vec)
-        .collect();
-    if let Some(drive) = parts.first_mut()
-        && drive.ends_with(b":")
-    {
-        drive.make_ascii_lowercase();
-    }
-    parts
+pub(crate) fn windows_stored_components(p: &OsStr) -> impl Iterator<Item = Cow<'_, [u8]>> {
+    windows_components(p.as_encoded_bytes())
+        .enumerate()
+        .map(|(i, part)| {
+            if i == 0 && part.ends_with(b":") && part.iter().any(u8::is_ascii_uppercase) {
+                Cow::Owned(part.to_ascii_lowercase())
+            } else {
+                Cow::Borrowed(part)
+            }
+        })
 }
 
 #[cfg(test)]
@@ -471,9 +492,9 @@ mod tests {
             assert!(!starts_with_collision(p, q, PathRules::Windows));
             assert!(!starts_with_collision(p, q, PathRules::Posix));
         }
-        assert_ne!(
-            windows_stored_components(raw.as_os_str()),
-            windows_stored_components(lossy.as_os_str())
+        assert!(
+            !windows_stored_components(raw.as_os_str())
+                .eq(windows_stored_components(lossy.as_os_str()))
         );
         assert_ne!(
             windows_collision_key(raw.as_os_str()),
@@ -594,6 +615,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_lowercase_ascii_takes_the_borrowed_fold_path() {
+        assert!(matches!(collision_fold("secret-1"), Cow::Borrowed(_)));
+        assert!(matches!(collision_fold("Secret-1"), Cow::Owned(_)));
+        assert_eq!(collision_fold("𝚤"), "i");
+    }
+
     /// The key merges every pair some filesystem merges, and nothing
     /// finer.
     #[test]
@@ -638,6 +666,7 @@ mod tests {
         assert!(within("/w/secrets/t", "/w/Secrets", Identity::Collision));
         assert!(within("/w/SECRETS", "/w/Secrets", Identity::Collision));
         assert!(!within("/w/secretsx", "/w/Secrets", Identity::Collision));
+        assert!(!within("/w", "/w/Secrets", Identity::Collision));
         assert!(!within("/w/other/t", "/w/Secrets", Identity::Collision));
         assert!(!within("/w/secrets/t", "/w/Secrets", Identity::Stored));
     }
@@ -683,13 +712,13 @@ mod tests {
 
     #[test]
     fn windows_stored_names_distinguish_case_except_in_the_drive() {
-        assert_eq!(
-            windows_stored_components(os(r"\\?\C:\Work\file")),
-            windows_stored_components(os("c:/Work/file"))
+        assert!(
+            windows_stored_components(os(r"\\?\C:\Work\file"))
+                .eq(windows_stored_components(os("c:/Work/file")))
         );
-        assert_ne!(
-            windows_stored_components(os(r"C:\Work")),
-            windows_stored_components(os(r"C:\work"))
+        assert!(
+            !windows_stored_components(os(r"C:\Work"))
+                .eq(windows_stored_components(os(r"C:\work")))
         );
     }
 

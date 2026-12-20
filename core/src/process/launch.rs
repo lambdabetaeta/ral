@@ -17,7 +17,7 @@ use crate::process::site::Surface;
 use crate::site::site;
 use std::ffi::OsStr;
 #[cfg(unix)]
-use std::path::PathBuf;
+use std::path::Path;
 
 #[cfg(windows)]
 mod windows;
@@ -355,8 +355,8 @@ impl Launch {
         self
     }
 
-    fn current_dir(&mut self, dir: impl Into<PathBuf>) -> &mut Self {
-        self.cmd.current_dir(dir.into());
+    fn current_dir(&mut self, dir: &Path) -> &mut Self {
+        self.cmd.current_dir(dir);
         self
     }
 

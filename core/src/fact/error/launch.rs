@@ -2,7 +2,7 @@
 
 use super::decode::JsonInputFailure;
 use super::io::{IoCause, OsFailure, StandardStream};
-use super::shared::Count;
+use super::shared::{Count, PinnedBinary};
 use crate::{label, record, variant};
 use strum::{IntoStaticStr, VariantArray};
 
@@ -49,14 +49,6 @@ variant!(LaunchFailure {
     DetachedPid { program: "program", cause: "cause" }: "detached-pid",
 });
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub enum BinaryRole {
-    Ral,
-    Bwrap,
-}
-label!(BinaryRole);
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NativeStatus {
     Exited(i32),
@@ -69,7 +61,7 @@ variant!(NativeStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnavailableFailure {
-    MissingBootPin(BinaryRole),
+    MissingBootPin(PinnedBinary),
     Unsupported(UnsupportedConfinement),
     BwrapProbe {
         binary: String,
@@ -78,7 +70,7 @@ pub enum UnavailableFailure {
     Kernel(KernelFeatureFailure),
 }
 variant!(UnavailableFailure {
-    MissingBootPin(BinaryRole): "missing-boot-pin",
+    MissingBootPin(PinnedBinary): "missing-boot-pin",
     Unsupported(UnsupportedConfinement): "unsupported",
     BwrapProbe { binary: "binary", cause: "cause" }: "bwrap-probe",
     Kernel(KernelFeatureFailure): "kernel",
@@ -248,7 +240,7 @@ variant!(PrepareInvalid {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinFailure {
-    pub role: BinaryRole,
+    pub role: PinnedBinary,
     pub spelling: Option<String>,
     pub cause: PinCause,
 }
@@ -1006,17 +998,11 @@ impl LaunchFailure {
     }
 }
 
-impl BinaryRole {
-    fn describe(self) -> &'static str {
-        <&str>::from(self)
-    }
-}
-
 impl UnavailableFailure {
     fn describe(&self) -> String {
         match self {
-            Self::MissingBootPin(BinaryRole::Bwrap) => "ral could not find and pin bwrap at startup; a grant confines every external command under bubblewrap, so nothing can start under this grant without it".into(),
-            Self::MissingBootPin(BinaryRole::Ral) => PIN_UNAVAILABLE.into(),
+            Self::MissingBootPin(PinnedBinary::Bwrap) => "ral could not find and pin bwrap at startup; a grant confines every external command under bubblewrap, so nothing can start under this grant without it".into(),
+            Self::MissingBootPin(PinnedBinary::Ral) => PIN_UNAVAILABLE.into(),
             Self::Unsupported(value) => value.describe(),
             Self::BwrapProbe { binary, cause } => format!(
                 "bwrap at '{binary}' cannot build an envelope on this host: {}",
@@ -2152,10 +2138,10 @@ impl DomainFailure {
 impl UnavailableFailure {
     fn advice(&self) -> Vec<String> {
         match self {
-            Self::MissingBootPin(BinaryRole::Bwrap) => vec![
+            Self::MissingBootPin(PinnedBinary::Bwrap) => vec![
                 "Is bubblewrap installed on this host and on the PATH ral was started with?".into(),
             ],
-            Self::MissingBootPin(BinaryRole::Ral) => PinCause::Unavailable.advice(),
+            Self::MissingBootPin(PinnedBinary::Ral) => PinCause::Unavailable.advice(),
             Self::Unsupported(cause) => cause.advice(),
             Self::BwrapProbe { cause, .. } => cause.advice(),
             Self::Kernel(cause) => cause.advice(),
@@ -2616,7 +2602,7 @@ mod tests {
     #[test]
     fn launch_report_context_is_not_intrinsic_description_or_stored_advice() {
         let failure = LaunchFailure::Pin(PinFailure {
-            role: BinaryRole::Ral,
+            role: PinnedBinary::Ral,
             spelling: Some("/bin/ral".into()),
             cause: PinCause::ChangedIdentity,
         });

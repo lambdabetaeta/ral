@@ -26,18 +26,19 @@ pub const BOLD_CYAN: &str = "\x1b[1;36m";
 pub const UNDERLINE_RED: &str = "\x1b[4;31m";
 
 /// SGR escape for an ASCII case-insensitive standard color name, or `None`.
-pub fn named_color(name: &str) -> Option<String> {
-    match name.to_ascii_lowercase().as_str() {
-        "black" => Some(BLACK.into()),
-        "red" => Some(RED.into()),
-        "green" => Some(GREEN.into()),
-        "yellow" => Some(YELLOW.into()),
-        "blue" => Some(BLUE.into()),
-        "magenta" => Some(MAGENTA.into()),
-        "cyan" => Some(CYAN.into()),
-        "white" => Some(WHITE.into()),
-        _ => None,
-    }
+pub fn named_color(name: &str) -> Option<&'static str> {
+    [
+        ("black", BLACK),
+        ("red", RED),
+        ("green", GREEN),
+        ("yellow", YELLOW),
+        ("blue", BLUE),
+        ("magenta", MAGENTA),
+        ("cyan", CYAN),
+        ("white", WHITE),
+    ]
+    .into_iter()
+    .find_map(|(key, code)| name.eq_ignore_ascii_case(key).then_some(code))
 }
 
 // ── OSC sequence builders ────────────────────────────────────────────────

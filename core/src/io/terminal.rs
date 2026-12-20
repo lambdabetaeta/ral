@@ -131,7 +131,6 @@ impl TerminalState {
     pub(crate) fn probe_with_mode(mode: InteractiveMode) -> Self {
         let (startup_stdin_tty, startup_stdout_tty, startup_stderr_tty) = probe_isatty();
         let startup_foreground = probe_foreground(startup_stdin_tty);
-        let env = TerminalEnv::from_process();
 
         let supports_ansi = ansi_supported(mode, startup_stdout_tty);
         let stderr_ansi_capable =
@@ -148,8 +147,8 @@ impl TerminalState {
             is_tmux: host::var_os("TMUX").is_some(),
             is_asciinema: host::var_os("ASCIINEMA_REC").is_some(),
             is_ci: anstyle_query::is_ci(),
-            truecolor: env.advertises_truecolor(),
-            modern_osc: env.recognises_modern_osc(),
+            truecolor: probe_truecolor(),
+            modern_osc: probe_modern_osc(),
             mode,
         }
     }
@@ -375,66 +374,34 @@ fn ansi_supported(mode: InteractiveMode, stdout_tty: bool) -> bool {
     }
 }
 
-// ── Environment snapshot for the capability probes ────────────────────────
+// ── Environment capability probes ─────────────────────────────────────────
 
-/// Environment values read by the capability probes.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct TerminalEnv {
-    term: Option<String>,
-    term_program: Option<String>,
-    colorterm: Option<String>,
-    vte_version: Option<String>,
-    kitty_window_id: bool,
-    wt_session: bool,
+fn probe_truecolor() -> bool {
+    matches!(
+        host::var("COLORTERM").as_deref(),
+        Some("truecolor" | "24bit")
+    )
 }
 
-impl TerminalEnv {
-    fn from_process() -> Self {
-        Self {
-            term: host::var("TERM"),
-            term_program: host::var("TERM_PROGRAM"),
-            colorterm: host::var("COLORTERM"),
-            vte_version: host::var("VTE_VERSION"),
-            kitty_window_id: host::var_os("KITTY_WINDOW_ID").is_some(),
-            wt_session: host::var_os("WT_SESSION").is_some(),
-        }
-    }
-
-    /// `COLORTERM` is the de-facto 24-bit signal every major terminal honours.
-    fn advertises_truecolor(&self) -> bool {
-        matches!(self.colorterm.as_deref(), Some("truecolor" | "24bit"))
-    }
-
-    /// The host is in the cohort honouring both OSC 8 and OSC 52; any one
-    /// signal suffices.  5000 is VTE 0.50, the first release with hyperlinks.
-    fn recognises_modern_osc(&self) -> bool {
-        self.term_program_is_modern()
-            || self.term_is_modern()
-            || self.vte_version_at_least(5000)
-            || self.kitty_window_id
-            || self.wt_session
-    }
-
-    fn term_program_is_modern(&self) -> bool {
-        matches!(
-            self.term_program.as_deref(),
-            Some("iTerm.app" | "WezTerm" | "vscode" | "ghostty"),
+fn probe_modern_osc() -> bool {
+    host::var_os("KITTY_WINDOW_ID").is_some()
+        || host::var_os("WT_SESSION").is_some()
+        || matches!(
+            host::var("TERM").as_deref(),
+            Some("xterm-kitty" | "foot" | "xterm-ghostty")
         )
-    }
-
-    fn term_is_modern(&self) -> bool {
-        matches!(
-            self.term.as_deref(),
-            Some("xterm-kitty" | "foot" | "xterm-ghostty"),
+        || matches!(
+            host::var("TERM_PROGRAM").as_deref(),
+            Some("iTerm.app" | "WezTerm" | "vscode" | "ghostty")
         )
-    }
-
-    fn vte_version_at_least(&self, minimum: u32) -> bool {
-        self.vte_version
+        || host::var("VTE_VERSION")
             .as_deref()
-            .and_then(|s| s.parse::<u32>().ok())
-            .is_some_and(|n| n >= minimum)
-    }
+            .is_some_and(vte_version_at_least)
+}
+
+fn vte_version_at_least(version: &str) -> bool {
+    // VTE 0.50 was the first release with hyperlinks.
+    version.parse::<u32>().is_ok_and(|n| n >= 5000)
 }
 
 // ── Windows console: TTY detection and VTP setup ──────────────────────────
@@ -536,33 +503,12 @@ mod tests {
         assert!(!make_state(InteractiveMode::Full, true, true, true).ui_ansi_ok());
     }
 
-    // ── Capability probes ─────────────────────────────────────────────────
-
-    /// Positional `TerminalEnv` builder; `None` means unset.
-    fn env(
-        term: Option<&str>,
-        term_program: Option<&str>,
-        colorterm: Option<&str>,
-        vte_version: Option<&str>,
-        kitty_window_id: bool,
-        wt_session: bool,
-    ) -> TerminalEnv {
-        TerminalEnv {
-            term: term.map(String::from),
-            term_program: term_program.map(String::from),
-            colorterm: colorterm.map(String::from),
-            vte_version: vte_version.map(String::from),
-            kitty_window_id,
-            wt_session,
-        }
-    }
-
     #[test]
     fn modern_osc_recognised_via_vte_version() {
-        assert!(env(None, None, None, Some("5000"), false, false).recognises_modern_osc());
-        assert!(env(None, None, None, Some("7600"), false, false).recognises_modern_osc());
-        assert!(!env(None, None, None, Some("4900"), false, false).recognises_modern_osc());
-        assert!(!env(None, None, None, Some("garbage"), false, false).recognises_modern_osc());
+        assert!(vte_version_at_least("5000"));
+        assert!(vte_version_at_least("7600"));
+        assert!(!vte_version_at_least("4900"));
+        assert!(!vte_version_at_least("garbage"));
     }
 
     #[test]

@@ -433,32 +433,6 @@ fn time(ticks: i64) -> Option<SystemTime> {
         .checked_add(since)
 }
 
-/// What a directory listing or a handle query answers of one object.
-struct Raw {
-    attributes: u32,
-    tag: u32,
-    len: i64,
-    btime: i64,
-    atime: i64,
-    mtime: i64,
-}
-
-impl Raw {
-    fn stat(&self) -> Stat {
-        let reparse = self.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-        Stat {
-            kind: kind_of(self.attributes, self.tag),
-            len: u64::try_from(self.len).unwrap_or_default(),
-            readonly: self.attributes & FILE_ATTRIBUTE_READONLY != 0,
-            mtime: time(self.mtime),
-            atime: time(self.atime),
-            btime: time(self.btime),
-            reparse_tag: reparse.then_some(self.tag),
-            hidden: self.attributes & FILE_ATTRIBUTE_HIDDEN != 0,
-        }
-    }
-}
-
 /// The serial and 64-bit index `GetFileInformationByHandle` answers, which a
 /// volume with no 128-bit ids still has.
 fn by_handle(f: &File) -> io::Result<(u32, u64)> {
@@ -525,18 +499,20 @@ fn reparse_tag(f: &File, attributes: u32) -> io::Result<u32> {
 /// its identity.
 pub(super) fn stat(f: &File) -> io::Result<ObjectStat> {
     let basic: FILE_BASIC_INFO = query(f, FileBasicInfo)?;
-    let tag = reparse_tag(f, basic.FileAttributes)?;
+    let attributes = basic.FileAttributes;
+    let tag = reparse_tag(f, attributes)?;
     let standard: FILE_STANDARD_INFO = query(f, FileStandardInfo)?;
-    let raw = Raw {
-        attributes: basic.FileAttributes,
-        tag,
-        len: standard.EndOfFile,
-        btime: basic.CreationTime,
-        atime: basic.LastAccessTime,
-        mtime: basic.LastWriteTime,
-    };
     Ok(ObjectStat {
-        stat: raw.stat(),
+        stat: Stat {
+            kind: kind_of(attributes, tag),
+            len: u64::try_from(standard.EndOfFile).unwrap_or_default(),
+            readonly: attributes & FILE_ATTRIBUTE_READONLY != 0,
+            mtime: time(basic.LastWriteTime),
+            atime: time(basic.LastAccessTime),
+            btime: time(basic.CreationTime),
+            reparse_tag: (attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0).then_some(tag),
+            hidden: attributes & FILE_ATTRIBUTE_HIDDEN != 0,
+        },
         id: object_id(f)?,
     })
 }
@@ -604,16 +580,20 @@ pub(super) fn decode(buf: &[u8]) -> io::Result<PathBuf> {
 
 /// An NT path as the Win32 path that names the same object.
 fn win32_path(nt: &[u16]) -> Vec<u16> {
-    let units = |s: &str| s.encode_utf16().collect::<Vec<_>>();
-    let Some(rest) = nt.strip_prefix(units(r"\??\").as_slice()) else {
+    const NT_PREFIX: &[u16] = &[SEPARATOR, b'?' as u16, b'?' as u16, SEPARATOR];
+    const UNC_MARKER: &[u16] = &[b'U' as u16, b'N' as u16, b'C' as u16, SEPARATOR];
+    const UNC_PREFIX: &[u16] = &[SEPARATOR, SEPARATOR];
+    const DRIVE_SUFFIX: &[u16] = &[b':' as u16];
+    const VERBATIM_PREFIX: &[u16] = &[SEPARATOR, SEPARATOR, b'?' as u16, SEPARATOR];
+    let Some(rest) = nt.strip_prefix(NT_PREFIX) else {
         return nt.to_vec();
     };
-    if let Some(share) = rest.strip_prefix(units(r"UNC\").as_slice()) {
-        [units(r"\\"), share.to_vec()].concat()
-    } else if rest.get(1) == units(":").first() {
+    if let Some(share) = rest.strip_prefix(UNC_MARKER) {
+        [UNC_PREFIX, share].concat()
+    } else if rest.get(1) == DRIVE_SUFFIX.first() {
         rest.to_vec()
     } else {
-        [units(r"\\?\"), rest.to_vec()].concat()
+        [VERBATIM_PREFIX, rest].concat()
     }
 }
 

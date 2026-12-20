@@ -820,7 +820,6 @@ mod tests {
             let (name, text) = (profile.to_string(), profile.source());
             let exec = exec_of(&load(&name, text, &resolver));
             let unsettled: Vec<&str> = ral_core::uutils::bundled_tools()
-                .into_iter()
                 .filter(|tool| {
                     let key = name_key(tool);
                     !exec.allow.contains(&key) && !exec.deny.contains(&key)

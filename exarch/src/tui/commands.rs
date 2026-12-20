@@ -241,10 +241,9 @@ pub(super) fn command_candidates(line: &str) -> Vec<Candidate> {
     if !composing_command(line) {
         return Vec::new();
     }
-    let tokens: Vec<&'static str> = COMMANDS
+    let tokens = COMMANDS
         .iter()
-        .flat_map(|c| std::iter::once(c.name).chain(c.aliases.iter().copied()))
-        .collect();
+        .flat_map(|c| std::iter::once(c.name).chain(c.aliases.iter().copied()));
     ral_core::text::rank(line, tokens)
         .into_iter()
         .map(|token| {

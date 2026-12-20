@@ -80,9 +80,7 @@ impl Mismatch {
     }
 
     pub fn hint(&self) -> Option<&'static str> {
-        self.failure()
-            .advice()
-            .map(crate::fact::AdmissionAdvice::text)
+        self.failure().advice()
     }
 
     /// The portable refusal and its report-only use witness.
@@ -104,7 +102,7 @@ pub(crate) fn pointer_token(token: &str) -> String {
     token.replace('~', "~0").replace('/', "~1")
 }
 
-fn pointer_of(path: &[Step]) -> String {
+fn pointer_of(path: &[Step<'_>]) -> String {
     let mut out = String::new();
     for step in path {
         match step {
@@ -151,8 +149,8 @@ impl Site {
 // ── Admission ───────────────────────────────────────────────────────────
 
 #[derive(Clone)]
-enum Step {
-    Key(String),
+enum Step<'a> {
+    Key(&'a str),
     At(usize),
     Payload,
 }
@@ -160,11 +158,11 @@ enum Step {
 struct Walk<'a> {
     site: &'a Site,
     fixings: &'a Fixings,
-    path: Vec<Step>,
+    path: Vec<Step<'a>>,
 }
 
-impl Walk<'_> {
-    fn below<T>(&mut self, step: Step, f: impl FnOnce(&mut Self) -> T) -> T {
+impl<'a> Walk<'a> {
+    fn below<T>(&mut self, step: Step<'a>, f: impl FnOnce(&mut Self) -> T) -> T {
         self.path.push(step);
         let out = f(self);
         self.path.pop();
@@ -195,15 +193,16 @@ impl Walk<'_> {
     fn run(
         &mut self,
         mut id: ValIx,
-        value: &Value,
+        value: &'a Value,
         inherited: Option<Span>,
     ) -> Result<(), Mismatch> {
+        let site: &'a Site = self.site;
         let (labels, terminal) = value.peel_variants();
         let saved = self.path.len();
         let result = on_graph_stack(|| {
             let mut at = inherited;
             for (index, label) in labels.iter().enumerate() {
-                let node = &self.site[id];
+                let node = &site[id];
                 at = node.witness.or(at);
                 match &node.shape {
                     ValShape::Variant(fields) => {
@@ -252,7 +251,7 @@ impl Walk<'_> {
                     .extend(std::iter::repeat_n(Step::Payload, labels.len() - index));
                 return self.data(terminal, at);
             }
-            let node = &self.site[id];
+            let node = &site[id];
             let at = node.witness.or(at);
             match (&node.shape, terminal.view()) {
                 (ValShape::Unit, View::Unit)
@@ -271,7 +270,7 @@ impl Walk<'_> {
                 }
                 (ValShape::Map(elem), View::Map(entries)) => {
                     for (key, item) in entries.iter() {
-                        self.below(Step::Key(key.to_owned()), |w| w.run(*elem, item, at))?;
+                        self.below(Step::Key(key), |w| w.run(*elem, item, at))?;
                     }
                     Ok(())
                 }
@@ -288,8 +287,8 @@ impl Walk<'_> {
 
     fn record(
         &mut self,
-        fields: &Fields,
-        entries: MapRef<'_>,
+        fields: &'a Fields,
+        entries: MapRef<'a>,
         at: Option<Span>,
     ) -> Result<(), Mismatch> {
         let mut seen = HashSet::with_capacity(fields.labels.len());
@@ -303,7 +302,7 @@ impl Walk<'_> {
                     AdmissionCause::Decode(DecodeCause::MissingField(name.clone())),
                 ));
             };
-            self.below(Step::Key(name.clone()), |w| w.run(*id, item, at))?;
+            self.below(Step::Key(name), |w| w.run(*id, item, at))?;
         }
         for (key, item) in entries.iter() {
             if seen.contains(key) {
@@ -320,7 +319,7 @@ impl Walk<'_> {
                     ));
                 }
                 Tail::Open { deep: true, .. } => {
-                    self.below(Step::Key(key.to_owned()), |w| w.data(item, at))?;
+                    self.below(Step::Key(key), |w| w.data(item, at))?;
                 }
                 Tail::Open { deep: false, .. } => {}
             }
@@ -333,7 +332,7 @@ impl Walk<'_> {
         var: u32,
         kind: Kind,
         weak: bool,
-        value: &Value,
+        value: &'a Value,
         at: Option<Span>,
     ) -> Result<(), Mismatch> {
         if !value.heads().iter().any(|&head| kind.admits(head)) {
@@ -354,8 +353,8 @@ impl Walk<'_> {
                         at,
                         AdmissionCause::Shares {
                             other: first.pointer,
-                            other_side: first.side.into(),
-                            side: side.into(),
+                            other_side: first.side,
+                            side,
                         },
                     )
                 })?;
@@ -364,11 +363,11 @@ impl Walk<'_> {
     }
 
     /// No block or handle anywhere in `value`.
-    fn data(&mut self, value: &Value, at: Option<Span>) -> Result<(), Mismatch> {
-        enum Frame<'a> {
-            Root(&'a Value),
-            Index(usize, &'a Value),
-            Field(&'a str, &'a Value),
+    fn data(&mut self, value: &'a Value, at: Option<Span>) -> Result<(), Mismatch> {
+        enum Frame<'v> {
+            Root(&'v Value),
+            Index(usize, &'v Value),
+            Field(&'v str, &'v Value),
             Pop(usize),
         }
 
@@ -387,7 +386,7 @@ impl Walk<'_> {
                     value
                 }
                 Frame::Field(key, value) => {
-                    self.path.push(Step::Key(key.to_owned()));
+                    self.path.push(Step::Key(key));
                     value
                 }
             };

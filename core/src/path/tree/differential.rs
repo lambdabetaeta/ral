@@ -172,8 +172,7 @@ fn theirs(root: &Path) -> BTreeSet<String> {
 /// What the walk yields beneath `root`, by the names it reached them by.
 fn ours(root: &Path) -> BTreeSet<String> {
     Walk::respecting_ignores(&lexical(root))
-        .readable_by(open())
-        .entries(scope())
+        .entries(open(), scope())
         .map(|entry| entry.unwrap())
         .filter(|entry| entry.depth() > 0)
         .map(|entry| entry.key().unwrap())

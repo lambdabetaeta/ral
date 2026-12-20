@@ -7,7 +7,7 @@ use super::host::SandboxFeatures;
 use super::{Options, Wrapper};
 use crate::authority::policy::FsOp;
 use crate::fact::{
-    BinaryRole, IoKind, IoLeaf, LaunchFailure, ParcelRole, PathIoLeaf, PinCause, PinFailure,
+    IoKind, IoLeaf, LaunchFailure, ParcelRole, PathIoLeaf, PinCause, PinFailure, PinnedBinary,
     ProjectionFailure, ProjectionOpenFailure,
 };
 use crate::path::{
@@ -387,7 +387,10 @@ pub(super) fn open_failure(real: &RealPath, source: &io::Error) -> ProjectionOpe
 /// writes and renames. Unlinked pins still exec by descriptor.
 fn pinned<'a>(pins: [&'a Pinned; 2]) -> Result<Vec<(Bind, BorrowedFd<'a>)>, LaunchFailure> {
     let mut locked: Vec<(Bind, BorrowedFd<'a>)> = Vec::new();
-    for (role, pin) in [BinaryRole::Bwrap, BinaryRole::Ral].into_iter().zip(pins) {
+    for (role, pin) in [PinnedBinary::Bwrap, PinnedBinary::Ral]
+        .into_iter()
+        .zip(pins)
+    {
         let what = crate::path::shown(pin.arg0());
         let names = pin.names().map_err(|e| {
             LaunchFailure::Pin(PinFailure {

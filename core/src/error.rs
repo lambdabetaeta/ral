@@ -314,16 +314,19 @@ impl Error {
 }
 
 /// The message line of a report: the context chain, then the record's words.
-pub(crate) fn under_context(context: Option<&str>, message: &str) -> String {
+pub(crate) fn under_context<'a>(context: Option<&str>, message: &'a str) -> Cow<'a, str> {
     match context {
-        Some(context) => format!("{context}: {message}"),
-        None => message.to_owned(),
+        Some(context) => Cow::Owned(format!("{context}: {message}")),
+        None => Cow::Borrowed(message),
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&under_context(self.context(), &self.describe()))
+        if let Some(context) = self.context() {
+            write!(f, "{context}: ")?;
+        }
+        f.write_str(&self.describe())
     }
 }
 

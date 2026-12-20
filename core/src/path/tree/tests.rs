@@ -63,7 +63,7 @@ pub(super) fn scope() -> Scope {
 }
 
 fn run<F: Filter>(walk: Walk<F>, region: ReadRegion) -> Vec<WalkEntry> {
-    let entries = walk.readable_by(region).entries(scope());
+    let entries = walk.entries(region, scope());
     entries
         .map(|entry| entry.expect("no scope is cancelled"))
         .collect()
@@ -648,7 +648,7 @@ fn what_the_walk_could_not_read_is_yielded_whatever_the_filter_yields() {
     ));
 
     // A listed entry whose stat fails, which no mode on Linux arranges.
-    let mut entries = (glob.walk(&lexical(&root)).readable_by(open())).entries(scope());
+    let mut entries = glob.walk(&lexical(&root)).entries(open(), scope());
     assert!(matches!(entries.next(), Some(Ok(top)) if top.found.unread().is_none()));
     let unseen = (
         EntryName::parse(OsStr::new("y")).unwrap(),
@@ -711,9 +711,7 @@ fn a_root_beneath_an_unenterable_directory_is_unseen() {
 fn an_entry_removed_between_the_listing_and_its_stat_is_unseen() {
     let (_tmp, root) = tmp();
     lay(&root, &[("gone", ""), ("here", "")]);
-    let entries = Walk::all(&lexical(&root))
-        .readable_by(open())
-        .entries(scope());
+    let entries = Walk::all(&lexical(&root)).entries(open(), scope());
     let dir = entries.region.judge(walk_dir(&lexical(&root)).unwrap());
     let dir = dir.unwrap_or_else(|_| panic!("the root is readable"));
     let listing = dir.read_dir().unwrap();
@@ -735,9 +733,7 @@ fn a_listing_states_the_live_length_before_its_writer_closes() {
         .append(true)
         .open(root.join("record.jsonl"))
         .unwrap();
-    let entries = Walk::all(&lexical(&root))
-        .readable_by(open())
-        .entries(scope());
+    let entries = Walk::all(&lexical(&root)).entries(open(), scope());
     let dir = entries.region.judge(walk_dir(&lexical(&root)).unwrap());
     let dir = dir.unwrap_or_else(|_| panic!("the root is readable"));
     let listing = dir.read_dir().unwrap();
@@ -755,7 +751,7 @@ fn a_cancelled_scope_stops_the_walk_at_the_next_entry() {
     let (_tmp, root) = tmp();
     lay(&root, &[("a", ""), ("b", "")]);
     let node = SessionScope::default().child();
-    let mut entries = (Walk::all(&lexical(&root)).readable_by(open())).entries(Scope::clone(&node));
+    let mut entries = Walk::all(&lexical(&root)).entries(open(), Scope::clone(&node));
     assert!(entries.next().expect("the root").is_ok());
     node.cancel(CancelCause::Interrupted);
     assert_eq!(
@@ -773,7 +769,7 @@ fn a_cancelled_scope_stops_a_listing_between_its_entries() {
     let (_tmp, root) = tmp();
     lay(&root, &[("a", ""), ("b", "")]);
     let node = SessionScope::default().child();
-    let entries = (Walk::all(&lexical(&root)).readable_by(open())).entries(Scope::clone(&node));
+    let entries = Walk::all(&lexical(&root)).entries(open(), Scope::clone(&node));
     let dir = entries.region.judge(walk_dir(&lexical(&root)).unwrap());
     let dir = dir.unwrap_or_else(|_| panic!("the root is readable"));
     let listing = dir.read_dir().unwrap();

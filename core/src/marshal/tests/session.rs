@@ -6,9 +6,9 @@ use crate::data::datum::Datum;
 use crate::data::json::{
     self, JsonDocument, JsonFormat, RawDatum, decode_structural, serialize_structural,
 };
+use crate::environ::Reserved;
 use crate::fact::{
     Count, DecodeCause, DecodeFailure, Projection, ProtocolData, ProtocolFailure, Reason,
-    ReservedVar,
 };
 use crate::ir::{Comp, CompKind, Module, Phrase, Toplevel, Val};
 use crate::marshal::{self, Marshalled, wire};
@@ -728,7 +728,7 @@ fn a_dynamic_env_refuses_unknown_fields_and_duplicates_in_records_and_variables(
         DynamicEnv::<()>::decode(&duplicate).unwrap_err(),
         DecodeFailure::new(DecodeCause::DuplicateField("A".into())).field("env-overrides")
     );
-    for (name, reserved) in [("PWD", ReservedVar::Pwd), ("OLDPWD", ReservedVar::Oldpwd)] {
+    for (name, reserved) in [("PWD", Reserved::Pwd), ("OLDPWD", Reserved::Oldpwd)] {
         let error = DynamicEnv::<()>::decode(&with_field(
             dynamic_env_record(),
             "env-overrides",

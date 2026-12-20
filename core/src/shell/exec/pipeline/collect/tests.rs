@@ -515,11 +515,9 @@ fn a_settled_stage_records_one_command_only_if_it_was_listened_to() {
             end: ExternalEnd {
                 domain: None,
                 drains: Drains::default(),
-                settlement: Settlement {
-                    name: "ls".to_string(),
-                    frame: Some(Box::new(stage_frame(&shell, record))),
-                    denials: None,
-                },
+                name: "ls".to_string(),
+                frame: Some(Box::new(stage_frame(&shell, record))),
+                denials: None,
             },
             outcome: WaitOutcome::Exited(3),
             sent: None,
@@ -550,11 +548,9 @@ fn a_stage_dead_of_the_key_is_cancelled_only_if_it_was_pressed() {
         end: ExternalEnd {
             domain: None,
             drains: Drains::default(),
-            settlement: Settlement {
-                name: "sleep".to_string(),
-                frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),
-                denials: None,
-            },
+            name: "sleep".to_string(),
+            frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),
+            denials: None,
         },
         outcome: WaitOutcome::Signaled(crate::process::Signal::new(libc::SIGINT)),
         sent: None,
@@ -1810,11 +1806,9 @@ fn an_external_is_hinted_only_with_its_confinement_evidence() {
             end: ExternalEnd {
                 domain: None,
                 drains: Drains::default(),
-                settlement: Settlement {
-                    name: "sh".into(),
-                    frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),
-                    denials,
-                },
+                name: "sh".into(),
+                frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),
+                denials,
             },
             outcome: WaitOutcome::Exited(code.expect("the stage exits")),
             sent: None,
@@ -1903,11 +1897,9 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
                 end: ExternalEnd {
                     domain: None,
                     drains,
-                    settlement: Settlement {
-                        name: "sh".into(),
-                        frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),
-                        denials: None,
-                    },
+                    name: "sh".into(),
+                    frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),
+                    denials: None,
                 },
             };
             collect.push(StageHandle::new(StageKind::External(stage), None, slot));

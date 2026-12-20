@@ -581,7 +581,7 @@ fn guard_refusals_are_portable_and_flags_have_no_audit_observation() {
             refusal,
             Denial::fs_withheld(
                 path.shown(),
-                crate::fact::ReadOrWrite::Read,
+                FsOp::Read,
                 Withholding::MissingAllowance(expected)
             )
         );

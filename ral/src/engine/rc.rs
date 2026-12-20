@@ -222,13 +222,14 @@ fn decode_theme(pairs: MapRef<'_>) -> Result<OutputTheme, String> {
                 theme.value_color = None;
             }
             ("value-color", View::String(s)) => {
-                theme.value_color = Some(named_color(s.as_str()).ok_or_else(|| {
+                let color = named_color(s.as_str()).map(str::to_owned).ok_or_else(|| {
                     format!(
                         "{} must be one of black, red, green, \
                          yellow, blue, magenta, cyan, white, or none; got '{s}'",
                         code("theme.value-color")
                     )
-                })?);
+                })?;
+                theme.value_color = Some(color);
             }
             _ => unreachable!("the rc's type holds every theme key (SPEC §15.3)"),
         }
@@ -822,7 +823,7 @@ mod tests {
         let pairs = theme_source("[value-prefix: `set '> ', value-color: `set red]");
         let theme = decode_theme(pairs.as_map("theme").unwrap()).unwrap();
         assert_eq!(theme.value_prefix, "> ");
-        assert_eq!(theme.value_color, named_color("red"));
+        assert_eq!(theme.value_color.as_deref(), named_color("red"));
     }
 
     #[test]

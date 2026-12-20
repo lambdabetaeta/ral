@@ -277,10 +277,8 @@ impl Datum for RealPath {
 impl Ord for RealPath {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         match PathRules::HOST {
-            PathRules::Windows => {
-                let identity = |p: &Self| windows_stored_components(p.0.as_os_str());
-                identity(self).cmp(&identity(other))
-            }
+            PathRules::Windows => windows_stored_components(self.0.as_os_str())
+                .cmp(windows_stored_components(other.0.as_os_str())),
             PathRules::Posix => self.0.cmp(&other.0),
         }
     }

@@ -253,13 +253,13 @@ pub type Done = Ending<(), ErrorRecord, CancelCause>;
 
 impl Done {
     /// The head and its detail; a failure's detail is its `message`.
-    pub fn parts(&self) -> (Cow<'static, str>, Option<String>) {
+    pub fn parts(&self) -> (Cow<'static, str>, Option<&str>) {
         match self {
             Self::Ok(()) => ("returned".into(), None),
-            Self::Err(f) => ("failed".into(), Some(f.message.clone())),
+            Self::Err(f) => ("failed".into(), Some(f.message.as_str())),
             Self::Exited(n) => (format!("ran `exit {n}`").into(), None),
             Self::Stopped(s) => (s.message().into(), None),
-            Self::Panic(t) => ("panicked".into(), Some(t.clone())),
+            Self::Panic(t) => ("panicked".into(), Some(t.as_str())),
         }
     }
 

@@ -8,7 +8,7 @@ use crate::path::{LexicalPath, MatchedBy, Trace};
 use std::fmt::{self, Display};
 
 pub(crate) use crate::fact::Denial;
-use crate::fact::{ReadOrWrite, SingleOrNested, Withholding};
+use crate::fact::{SingleOrNested, Withholding};
 
 fn layers(layers: impl Iterator) -> SingleOrNested {
     if layers.count() > 1 {
@@ -154,10 +154,7 @@ pub(crate) fn fs_denial(
     match refused {
         Refused::Withheld(why) => Denial::fs_withheld(
             path.shown(),
-            match op {
-                FsOp::Read => ReadOrWrite::Read,
-                FsOp::Write => ReadOrWrite::Write,
-            },
+            op,
             withholding(why, || layers(grants.fs()), |scope| scope.to_string()),
         ),
         Refused::Guarded(pinned) => Denial::pinned_write(path.shown(), pinned),

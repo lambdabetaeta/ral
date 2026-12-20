@@ -5,7 +5,7 @@ use std::collections::HashMap;
 /// # Safety
 /// No other thread exists: this sets the process environment.
 pub(crate) unsafe fn adopt_posix_profile() {
-    let before: HashMap<_, _> = ral_core::host::vars_os().into_iter().collect();
+    let before: HashMap<_, _> = ral_core::host::vars_os().collect();
     let after = match ral_core::host::login_env::collect() {
         Ok(after) => after.into_iter().collect::<HashMap<_, _>>(),
         Err(why) => {

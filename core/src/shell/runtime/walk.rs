@@ -40,7 +40,7 @@ impl Shell {
         }
         let region = self.dynamic_env.grants.read_region(self.baseline());
         Ok(Some(AdmittedWalk {
-            entries: walk(&root).readable_by(region).entries(self.scope.clone()),
+            entries: walk(&root).entries(region, self.scope.clone()),
             spelled,
             who,
         }))

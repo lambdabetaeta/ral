@@ -79,10 +79,10 @@ impl Manifest {
             TerritoryPolicy::StrictOffice => Walk::all(&named),
             TerritoryPolicy::Workspace => Walk::work_tree(&named),
         };
-        for entry in walk
-            .readable_by(site!(Silent::FolderManifest, Ungoverned::region()))
-            .entries(stop.scope())
-        {
+        for entry in walk.entries(
+            site!(Silent::FolderManifest, Ungoverned::region()),
+            stop.scope(),
+        ) {
             let entry = entry.map_err(|_| unfinished(name))?;
             if entry.depth() == 0 {
                 entered(&entry, root, name)?;

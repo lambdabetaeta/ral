@@ -54,7 +54,7 @@ mod request {
         let failure = |at: &str| LookupFailure::Refused {
             at: at.into(),
             denial: Box::new(first.clone()),
-            exhaustion: None,
+            no_allowed_directory: false,
         };
         let selected = search_error(vec![
             LookupFailure::ABSENT,
@@ -64,17 +64,14 @@ mod request {
         let LookupFailure::Refused {
             at,
             denial,
-            exhaustion,
+            no_allowed_directory,
         } = selected
         else {
             panic!("first refusal");
         };
         assert_eq!(at, "first");
         assert_eq!(*denial, first);
-        assert!(matches!(
-            exhaustion,
-            Some(PathExhaustion::NoAllowedDirectory)
-        ));
+        assert!(no_allowed_directory);
         let blocked = search_error(vec![
             failure("first"),
             LookupFailure::Missing(Missing::NotRunnable(NotRunnable {
@@ -85,7 +82,7 @@ mod request {
         assert!(matches!(
             blocked,
             LookupFailure::Refused {
-                exhaustion: None,
+                no_allowed_directory: false,
                 ..
             }
         ));

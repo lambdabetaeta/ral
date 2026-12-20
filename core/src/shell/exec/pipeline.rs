@@ -29,103 +29,97 @@ use route::open_stage_routes;
 /// Evaluator entry point for a stage thread.
 pub(crate) type StageEval = fn(Arc<Comp>, Env, &Mooring, &mut Shell) -> Settled<Value>;
 
-/// A pipeline and the process group its stages join.
-pub(crate) struct PipeNode {
-    collect: CollectState,
-    group: PipelineGroup,
+/// Run and join stages in a common process group. A partial launch is
+/// rolled back and joined before its failure is returned. Stages do not
+/// run in tail position. `env` is the pipeline's lexical environment.
+pub(crate) fn run(
+    stages: &[Arc<Comp>],
+    env: &Env,
+    eval: StageEval,
+    mooring: &Mooring,
+    shell: &mut Shell,
+) -> Settled<Value> {
+    shell.poll()?;
+    let launches = resolve_pipeline(stages, env, shell)?;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+
+    let (group, terminal, input) = match shell.group_owner(mooring) {
+        GroupOwner::Stage(membership) => (
+            PipelineGroup::joining(membership),
+            TerminalGuard::default(),
+            TerminalInput::Readable,
+        ),
+        GroupOwner::Session { permit, .. } => {
+            // Readable input requires handover to succeed before launch.
+            let input = if permit.is_some() {
+                TerminalInput::Readable
+            } else {
+                TerminalInput::Withheld
+            };
+            // Capture terminal modes before spawning the anchor.
+            let snapshot = permit.map(TerminalSnapshot::capture);
+            let (group, terminal) = PipelineGroup::prepare(tx.clone(), snapshot)?;
+            (group, terminal, input)
+        }
+    };
+
+    let mut collect = CollectState::new(
+        rx,
+        group.group(),
+        group.owned(),
+        terminal,
+        shell.scope.clone(),
+        mooring.cleanup_grace,
+    );
+    let mut pipeline = PipelineLaunch {
+        mooring,
+        shell,
+        env,
+        eval,
+        group: &group,
+        input,
+    };
+    let launched = launch(stages, launches, &mut pipeline, &mut collect, &tx);
+    // Let the channel close when the last producer drops its sender.
+    drop(tx);
+    finish(group, collect, launched, mooring, shell)
 }
 
-impl PipeNode {
-    /// Run and join stages in a common process group. A partial launch is
-    /// rolled back and joined before its failure is returned. Stages do not
-    /// run in tail position. `env` is the pipeline's lexical environment.
-    pub(crate) fn run(
-        stages: &[Arc<Comp>],
-        env: &Env,
-        eval: StageEval,
-        mooring: &Mooring,
-        shell: &mut Shell,
-    ) -> Settled<Value> {
-        shell.poll()?;
-        let launches = resolve_pipeline(stages, env, shell)?;
-
-        let (tx, rx) = std::sync::mpsc::channel();
-
-        let (group, terminal, input) = match shell.group_owner(mooring) {
-            GroupOwner::Stage(membership) => (
-                PipelineGroup::joining(membership),
-                TerminalGuard::default(),
-                TerminalInput::Readable,
-            ),
-            GroupOwner::Session { permit, .. } => {
-                // Readable input requires handover to succeed before launch.
-                let input = if permit.is_some() {
-                    TerminalInput::Readable
-                } else {
-                    TerminalInput::Withheld
-                };
-                // Capture terminal modes before spawning the anchor.
-                let snapshot = permit.map(TerminalSnapshot::capture);
-                let (group, terminal) = PipelineGroup::prepare(tx.clone(), snapshot)?;
-                (group, terminal, input)
-            }
-        };
-
-        let collect = CollectState::new(
-            rx,
-            group.group(),
-            group.owned(),
-            terminal,
-            shell.scope.clone(),
-            mooring.cleanup_grace,
-        );
-        let mut node = Self { collect, group };
-        let mut pipeline = PipelineLaunch {
-            mooring,
-            shell,
-            env,
-            eval,
-            group: &node.group,
-            input,
-        };
-        let launched = launch(stages, launches, &mut pipeline, &mut node.collect, &tx);
-        // Let the channel close when the last producer drops its sender.
-        drop(tx);
-        node.finish(launched, mooring, shell)
+/// Roll back before settling a failed start's output, including when no
+/// stage registered. A joining pipeline leaves group teardown to its owner.
+fn finish(
+    group: PipelineGroup,
+    mut collect: CollectState,
+    launched: Result<(), StartFailure>,
+    mooring: &Mooring,
+    shell: &mut Shell,
+) -> Settled<Value> {
+    if launched.is_err() {
+        // Argument order keeps the group alive if rollback unwinds.
+        collect.roll_back();
     }
+    let value = join(collect, group, mooring, shell);
+    // A failed joined launch may leave descendants holding its streams.
+    // The owner must finish rollback before we wait for those drains.
+    launched
+        .map_err(|failure| failure.settle(&shell.scope))
+        .and(value)
+}
 
-    /// Roll back before settling a failed start's output, including when no
-    /// stage registered. A joining node leaves group teardown to its owner.
-    fn finish(
-        mut self,
-        launched: Result<(), StartFailure>,
-        mooring: &Mooring,
-        shell: &mut Shell,
-    ) -> Settled<Value> {
-        if launched.is_err() {
-            self.collect.roll_back();
-        }
-        let value = self.join(mooring, shell);
-        // A failed joined launch may leave descendants holding its streams.
-        // The owner must finish rollback before we wait for those drains.
-        launched
-            .map_err(|failure| failure.settle(&shell.scope))
-            .and(value)
-    }
-
-    /// End the anchor before folding so queued terminal reports are applied
-    /// before the terminal is reclaimed.
-    fn join(self, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-        let Self {
-            mut collect,
-            mut group,
-        } = self;
-        collect.drive();
-        group.end_anchor();
-        let value = collect.fold(mooring, shell);
-        drop(group);
-        value
-    }
+/// End the anchor before folding so queued terminal reports are applied
+/// before the terminal is reclaimed.
+fn join(
+    mut collect: CollectState,
+    mut group: PipelineGroup,
+    mooring: &Mooring,
+    shell: &mut Shell,
+) -> Settled<Value> {
+    collect.drive();
+    group.end_anchor();
+    let value = collect.fold(mooring, shell);
+    drop(group);
+    value
 }
 
 fn launch(
@@ -159,7 +153,7 @@ mod tests {
         crate::test_helper::subprocess::isolated(
             "shell::exec::pipeline::tests::a_joined_failed_start_rolls_back_before_settling_its_drains",
             || {
-                use super::{CollectState, PipeNode, PipelineGroup};
+                use super::{CollectState, PipelineGroup, finish};
                 use crate::io::child::Connection;
                 use crate::io::{Sink, Source};
                 use crate::process::{Placement, Scope, SessionScope, TerminalGuard};
@@ -240,8 +234,7 @@ mod tests {
                             .send(())
                             .expect("start returned ownership of drains");
                         drop(tx);
-                        let node = PipeNode { collect, group };
-                        let settled = node.finish(Err(failure), &mooring, &mut shell);
+                        let settled = finish(group, collect, Err(failure), &mooring, &mut shell);
                         assert_eq!(matches!(settled, Err(Break::Escape(_))), cancelled);
                         if let Err(Break::Error(error)) = &settled {
                             assert!(matches!(&error.reason, crate::fact::Reason::Launch(failure)
@@ -408,7 +401,7 @@ mod tests {
             "shell::exec::pipeline::tests::a_key_heard_while_a_launch_failed_is_struck",
             || {
                 use super::stage::StageHandle;
-                use super::{CollectState, PipeNode, PipelineGroup, Slot};
+                use super::{CollectState, PipelineGroup, Slot, join};
                 use crate::shell::runtime::Mooring;
 
                 let trapper = Trapper::new();
@@ -449,9 +442,8 @@ mod tests {
                     .expect("owning group")
                     .signal(crate::process::Signal::new(libc::SIGINT));
 
-                let mut node = PipeNode { collect, group };
-                node.collect.roll_back();
-                let _ = node.join(&mooring, &mut shell);
+                collect.roll_back();
+                let _ = join(collect, group, &mooring, &mut shell);
                 assert_eq!(
                     frame.cause(),
                     Some(CancelCause::Interrupted),
