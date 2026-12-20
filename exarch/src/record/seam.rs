@@ -54,7 +54,7 @@ impl Reader {
     /// See [`super::log::Log::since`].
     ///
     /// # Errors
-    /// The log will not open.
+    /// The log will not open; a commit that cannot be read is an `Err` item.
     pub(crate) fn since(
         &self,
         after: Option<Cursor>,

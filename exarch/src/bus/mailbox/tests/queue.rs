@@ -347,7 +347,7 @@ fn dropping_the_mailbox_ends_retained_addresses_and_their_exchange() {
     address.steer("pending at drop".into(), None).unwrap();
     let pending = address.queued_posts();
     drop(mailbox);
-    assert_eq!(address.queued_posts(), pending);
+    assert_eq!(address.queued_posts(), [] as [PostId; 0]);
     assert_eq!(
         address
             .transact(|txn| txn.mail().pending().map(|(id, _)| id).collect::<Vec<_>>())

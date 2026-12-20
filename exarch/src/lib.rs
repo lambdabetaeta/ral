@@ -70,8 +70,8 @@ pub static ENGINE_DEFINITIONS: [ral_core::engine::EngineDefinition; 1] =
 ///
 /// Returns only when this process is no re-exec child, so a `main` calls it as
 /// its first real statement.  A `#[ctor]` calls
-/// [`exit_if_re_exec_child_before_main`] instead, which differs only in where
-/// it reads argv.
+/// [`exit_if_re_exec_child_before_main`] instead, which serves child roles
+/// without doing shell startup recovery for the test harness.
 pub fn exit_if_re_exec_child() {
     ral_core::invocation::exit_if_served(ral_core::invocation::serve_process(&ENGINE_DEFINITIONS));
 }

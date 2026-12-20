@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 07be3f387b128199af67a1b641710c0d55cc54fa
+verified_at_commit: f19f98f9caa5952712477dcb149b6e1ac393e2c4
 verified_at_date: 2026-12-19
 anchors: [AgentMailbox, Txn, Mail, Agent::run, run_batch, AgentLog::begin_tool_call, Agent::teardown, Agent::replace_engine, EngineState, Parent::terms, Nursery, Loanable, Host::try_hold]
 ---
@@ -20,7 +20,7 @@ anchors: [AgentMailbox, Txn, Mail, Agent::run, run_batch, AgentLog::begin_tool_c
 A control commit is one line of the agent's log that steps the cell's folds. Only the record and bus modules construct one ([[invariants/control-commits-belong-to-record-and-bus|control-commits-belong-to-record-and-bus]]).
 
 1. `AgentAddress::transact` locks the cell, runs a closure on a `Txn`, unlocks, then notifies. The closure never holds a guard out, and no transaction spans a provider request, a dispatch, a join or a `Context` access.
-2. Posting appends `Posted` and queues its payload. Commits that consume posts prune their slots. A lent payload leaves its slot in place, so at every unlock the queue's post ids equal `Mail::pending` in order.
+2. Posting appends `Posted` and queues its payload. Commits that consume posts prune their slots. A lent payload leaves its slot in place, so while the mailbox owner exists the queue's post ids equal `Mail::pending` in order. Dropping the owner discards the payloads without withdrawing the durable posts.
 3. The journal appends the line and steps the three folds in one call; a failed append steps nothing ([[internals/session-record|session-record]]).
 4. A post or command from outside syncs the journal after the cell unlocks and before it is acknowledged. A failed sync answers `Refused::Unsynced`: queued, possibly already read, not certified.
 5. A poisoned cell is a dead agent: the journal latches, the home scope is cancelled, posts answer `Refused::Ended`, and a helper tells its parent `Failed` itself, at most once (`Shared::failure_noticed`).

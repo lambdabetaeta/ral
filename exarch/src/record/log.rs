@@ -393,8 +393,8 @@ impl Log {
     /// and then drains misses nothing.
     ///
     /// # Errors
-    /// The lock is poisoned or the file will not open; a line that will not
-    /// parse arrives as an `Err` item.
+    /// The lock is poisoned or the file will not open; a missing, truncated
+    /// or unparseable commit arrives as an `Err` item.
     pub(super) fn since(
         &self,
         after: Option<Cursor>,
@@ -670,40 +670,38 @@ impl Log {
         mut pos: u64,
         until: u64,
     ) -> io::Result<impl Iterator<Item = io::Result<Commit>> + use<>> {
-        let mut lines = source
+        let mut source = source
             .map(|(path, mut file)| {
                 let _at = file.seek(SeekFrom::Start(pos))?;
-                Ok::<_, io::Error>((
-                    path,
-                    BufReader::new(file.take(until.saturating_sub(pos))).split(b'\n'),
-                ))
+                Ok::<_, io::Error>((path, BufReader::new(file.take(until.saturating_sub(pos)))))
             })
             .transpose()?;
+        let mut bytes = Vec::new();
         Ok(std::iter::from_fn(move || {
-            let (path, split) = lines.as_mut()?;
-            let result = match split.next()? {
-                Err(error) => Err(error),
-                Ok(line) => {
-                    let start = pos;
-                    pos += line.len() as u64 + 1;
-                    number += 1;
-                    if pos > until {
-                        Err(io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            format!(
-                                "{} ends commit {number} without the newline that completes it",
-                                ral_core::path::shown(path)
-                            ),
-                        ))
-                    } else {
-                        unseal(&line)
-                            .and_then(|line| commit_of(line.sum, line.body(), number, start..pos))
-                            .map_err(|fault| fault.at(number, path))
-                    }
-                }
-            };
+            if pos >= until {
+                return None;
+            }
+            let (path, reader) = source.as_mut()?;
+            bytes.clear();
+            number += 1;
+            let result = reader.read_until(b'\n', &mut bytes).and_then(|len| {
+                let line = bytes.strip_suffix(b"\n").ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        format!(
+                            "{} ended without the newline that completes commit {number}",
+                            ral_core::path::shown(path.as_path())
+                        ),
+                    )
+                })?;
+                let start = pos;
+                pos += len as u64;
+                unseal(line)
+                    .and_then(|line| commit_of(line.sum, line.body(), number, start..pos))
+                    .map_err(|fault| fault.at(number, path))
+            });
             if result.is_err() {
-                lines = None;
+                source = None;
             }
             Some(result)
         }))

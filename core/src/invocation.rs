@@ -61,6 +61,7 @@ pub fn serve_process(definitions: &'static [crate::engine::EngineDefinition]) ->
 }
 
 /// Serve a test re-exec before libtest can reject its role flag.
+/// An ordinary test harness pins the launchers without doing shell startup recovery.
 ///
 /// Without glibc on Linux, std's argv is still empty here. [`argv_before_main`]
 /// supplies the role, but cannot initialise std's argv for uucore; bundled-tool
@@ -70,13 +71,15 @@ pub fn serve_process_before_main(
 ) -> Option<u8> {
     let args = argv_before_main();
     let invocation = classify(&args);
+    if !matches!(invocation, Invocation::Shell) {
+        return serve(&invocation, definitions);
+    }
     #[cfg(any(test, feature = "test-util"))]
-    if matches!(invocation, Invocation::Shell)
-        && let Some(code) = crate::test_helper::confinement::probe::serve()
-    {
+    if let Some(code) = crate::test_helper::confinement::probe::serve() {
         return Some(code);
     }
-    serve(&invocation, definitions)
+    authority::sandbox::pin();
+    None
 }
 
 /// Read argv without `argv[0]` before std captures it on non-glibc Linux.

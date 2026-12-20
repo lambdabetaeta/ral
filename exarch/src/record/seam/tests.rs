@@ -1,9 +1,11 @@
 use super::*;
 use crate::bus::{BusReceiver, BusSender, FleetSink, Signal, UsageMeter, channel};
+use crate::failure::RecordingFailure;
 use crate::record::{
     AgentId, Display, Forensic, Locus, Post, PostId, RECORD, Refusal, Schedule, ScheduleOrigin,
     Selected, Voice, commits, commits_after, context, log::Log,
 };
+use ral_core::fact::IoLeaf;
 use ral_core::process::SessionScope;
 use std::fs;
 
@@ -623,7 +625,11 @@ fn a_failure_ends_the_life_bound_to_its_writer() {
     emit.poison_append();
     assert!(!node.is_cancelled());
     let failure = emit.check_available().unwrap_err();
-    assert!(failure.to_string().contains("panicked"), "{failure}");
+    assert!(matches!(
+        failure.failure(),
+        RecordingFailure::Recording { stage: RecordingStage::Append, cause, .. }
+            if *cause.leaf == IoLeaf::Torn
+    ));
     assert!(node.is_cancelled());
 }
 

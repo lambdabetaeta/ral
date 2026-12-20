@@ -591,12 +591,23 @@ fn refused_seed(source: &AgentLog, turns: Vec<Linked>) -> ContextFailure {
 #[test]
 fn an_inherited_resident_pointer_must_open_as_its_row() {
     let mut source = log();
-    rounds(&mut source, 2);
+    source
+        .append_user("first prompt".into(), None, Voice::Human, None)
+        .unwrap();
+    for text in ["first addition", "second addition"] {
+        source
+            .append_steering(text.into(), Voice::Human, None)
+            .unwrap();
+    }
+    source
+        .append_assistant(ChatMessage::assistant("first reply"), None)
+        .unwrap();
+    rounds(&mut source, 1);
     let turns = source.context().linked();
     let mut headless = turns.clone();
     drop(headless[0].at.loci.remove(0));
     let mut permuted = turns.clone();
-    permuted[0].at.loci.swap(0, 1);
+    permuted[0].at.loci.swap(1, 2);
     let mut wrong_id = turns.clone();
     wrong_id[0].at = turns[2].at.clone();
     let mut wrong_role = turns.clone();

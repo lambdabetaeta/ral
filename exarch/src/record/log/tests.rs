@@ -1,5 +1,6 @@
 use super::*;
 use crate::record::{ChildStatus, Control, Display, Forensic, Seq};
+use ral_core::fact::IoLeaf;
 use ral_core::own::TestDir;
 use ral_core::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
 
@@ -307,6 +308,38 @@ fn a_torn_last_line_is_never_read() {
 }
 
 #[test]
+fn live_catch_up_refuses_a_missing_or_unterminated_commit() {
+    for keep_body in [false, true] {
+        let dir = temp_dir("short-catch-up");
+        let path = dir.path().join(RECORD);
+        let log = Log::create(&dir).unwrap();
+        let first = log.append(NonEmpty::one(error("first"))).unwrap();
+        let second = log.append(NonEmpty::one(error("second"))).unwrap();
+        let length = if keep_body {
+            second.bytes().end - 1
+        } else {
+            first.bytes().end
+        };
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(length)
+            .unwrap();
+        let (_, _, mut commits) = log.since(None).unwrap();
+        assert_eq!(commits.next().unwrap().unwrap().bytes(), first.bytes());
+        let refusal = commits.next().unwrap().unwrap_err();
+        assert_eq!(refusal.kind(), io::ErrorKind::UnexpectedEof);
+        let text = refusal.to_string();
+        assert!(
+            text.contains(&format!("commit {}", second.number())),
+            "{text}"
+        );
+        assert!(commits.next().is_none());
+    }
+}
+
+#[test]
 fn every_byte_after_the_first_damage_is_torn() {
     let faults = [
         changed(terminated(commit_line(&[error("bravo")]))),
@@ -383,33 +416,34 @@ fn poison_is_latched_unless_a_failure_came_first() {
         let dir = temp_dir(&format!("poison-{failed}"));
         let path = dir.path().join(RECORD);
         let log = Log::create(&dir).unwrap();
-        if failed {
+        let earlier = failed.then(|| {
             log.fail_after(0);
             let failure = log
                 .append(NonEmpty::one(Forensic::Cancelled.into()))
                 .unwrap_err();
             assert_eq!(failure.kind(), io::ErrorKind::StorageFull);
             assert!(!log.inner.is_poisoned());
-        }
+            failure
+        });
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _guard = log.inner.lock_strict().unwrap();
             panic!("a torn append critical section")
         }));
         assert!(panic.is_err());
         let failure = log.check_available().unwrap_err();
-        let text = failure.to_string();
-        if failed {
-            assert_eq!(failure.kind(), io::ErrorKind::StorageFull);
-            assert!(text.contains("injected record write failure"), "{text}");
+        if let Some(earlier) = earlier {
+            assert!(Arc::ptr_eq(&failure.0, &earlier.0));
         } else {
-            assert!(text.contains("panicked"), "{text}");
+            assert!(matches!(
+                failure.failure(),
+                RecordingFailure::Recording { stage: RecordingStage::Append, cause, .. }
+                    if *cause.leaf == IoLeaf::Torn
+            ));
         }
-        assert_eq!(
-            log.append(NonEmpty::one(Forensic::Cancelled.into()))
-                .unwrap_err()
-                .to_string(),
-            text
-        );
+        let later = log
+            .append(NonEmpty::one(Forensic::Cancelled.into()))
+            .unwrap_err();
+        assert!(Arc::ptr_eq(&failure.0, &later.0));
         assert_eq!(std::fs::read(path).unwrap(), [] as [u8; 0]);
     }
 }
@@ -586,7 +620,13 @@ fn concurrent_syncs_share_the_first_failure_even_while_another_thread_appends() 
     let failure = first.join().unwrap().unwrap_err();
     let concurrent = second.join().unwrap().unwrap_err();
     assert!(Arc::ptr_eq(&failure.0, &concurrent.0));
-    assert!(failure.to_string().contains("syncing"));
+    assert!(matches!(
+        failure.failure(),
+        RecordingFailure::Recording {
+            stage: RecordingStage::Sync,
+            ..
+        }
+    ));
     assert!(
         failure
             .to_string()
@@ -732,7 +772,7 @@ fn locus_reader_reports_typed_records_only_after_both_seals_agree() {
 fn log_encoding_failure_is_typed_latched_and_never_appended_or_published() {
     use crate::provider::Selected;
     use crate::record::{AgentId, Started};
-    use ral_core::fact::{IoLeaf, JsonEncodeCause, Projection};
+    use ral_core::fact::{JsonEncodeCause, Projection};
     use std::os::unix::ffi::OsStringExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
