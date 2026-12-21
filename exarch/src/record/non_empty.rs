@@ -31,6 +31,13 @@ impl<T> NonEmpty<T> {
     pub fn iter(&self) -> Chain<Once<&T>, slice::Iter<'_, T>> {
         iter::once(&self.first).chain(&self.rest)
     }
+
+    pub fn map<U>(self, mut f: impl FnMut(T) -> U) -> NonEmpty<U> {
+        NonEmpty {
+            first: f(self.first),
+            rest: self.rest.into_iter().map(f).collect(),
+        }
+    }
 }
 
 impl<T> IntoIterator for NonEmpty<T> {

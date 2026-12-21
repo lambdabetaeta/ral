@@ -1,12 +1,12 @@
 //! Physical lines and the single writer of a run.
 
 use super::context::Context;
-use super::forest::End;
-use super::judge::judge_rows;
-use super::seam::{Group, Reader};
+use super::decision::{Entries, Pre, Stepped, local_line};
+use super::forest::{End, ForestDelta};
+use super::seam::Reader;
 use super::{
-    AgentId, Born, Cause, Commit, Control, ControlState, Cursor, Forensic, Forest, Locus, NonEmpty,
-    Post, Publish, RECORD, Record, Recorded, Refusal, Resumed, Sender, Seq, Sum, Transient,
+    AgentId, Born, Cause, Commit, ControlState, Cursor, Decision, Forensic, Forest, Locus,
+    NonEmpty, Publish, RECORD, Record, Recorded, Refusal, Resumed, Seq, Sum, Transient,
 };
 use crate::app::now_unix_ms;
 use crate::failure::{
@@ -29,7 +29,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 mod raw;
-use raw::{seal, unseal};
+#[cfg(test)]
+use raw::seal;
+pub(super) use raw::shared_encoding;
+use raw::{enclose, encode, unseal};
 
 #[derive(Debug)]
 enum Unsealed {
@@ -383,6 +386,44 @@ impl Inner {
         }
     }
 
+    /// Publish a written line's slices; `place` hands each agent's stepped state back.
+    fn publish(
+        &mut self,
+        slices: NonEmpty<Commit>,
+        mut place: impl FnMut(AgentId) -> Option<ControlState>,
+    ) -> Vec<(Commit, Option<ControlState>)> {
+        let mut projected = Vec::new();
+        let mut published = Vec::new();
+        let mut usage = Usage::default();
+        for slice in slices {
+            let agent = slice.agent();
+            for record in slice.records() {
+                if let Record::Forensic(Forensic::UsageDelta { usage: delta, .. }) = record.value()
+                {
+                    usage += *delta;
+                }
+            }
+            let newborn = place(agent);
+            if self.attached.contains(&agent) {
+                published.push(slice.clone());
+                if self.forest.get(agent).is_some_and(|node| !node.is_open()) {
+                    let _ = self.attached.remove(&agent);
+                    if matches!(self.roots.get(&agent), Some(RootSeal::Live(_))) {
+                        drop(self.roots.remove(&agent));
+                    }
+                }
+            }
+            projected.push((slice, newborn));
+        }
+        if let Some(sink) = &self.sink {
+            sink.usage(usage);
+            if let Some(published) = NonEmpty::collect(published) {
+                sink.commit(published);
+            }
+        }
+        projected
+    }
+
     fn seal_root(&mut self, root: AgentId, failure: Arc<Failure>) -> Option<ScopeNode> {
         if matches!(self.roots.get(&root), Some(RootSeal::Cut(_))) {
             return None;
@@ -394,23 +435,6 @@ impl Inner {
             Some(RootSeal::Cut(_)) | None => None,
         }
     }
-}
-
-fn cross_agent_author(record: &Record) -> Option<AgentId> {
-    let Record::Control(control) = record else {
-        return None;
-    };
-    if let Control::SessionStarted(started) = control {
-        return started.lineage.actor();
-    }
-    if let Control::Posted(Post {
-        sender: Sender::Agent { from },
-        ..
-    }) = control
-    {
-        return Some(*from);
-    }
-    None
 }
 
 impl Log {
@@ -569,15 +593,6 @@ impl Log {
         drop(inner);
         self.wake_cut(None);
         Err(failure)
-    }
-
-    pub(super) fn with_forest<T>(&self, f: impl FnOnce(&Forest) -> T) -> Result<T, Unavailable> {
-        let inner = self.lock()?;
-        self.health()?;
-        if inner.sealed {
-            return Err(Unavailable::Ended);
-        }
-        Ok(f(&inner.forest))
     }
 
     pub(super) fn subtree(&self, target: AgentId) -> Result<Vec<AgentId>, Unavailable> {
@@ -787,153 +802,154 @@ impl Log {
         Ok(())
     }
 
-    pub(super) fn append(
+    pub(super) fn decide(
         &self,
-        groups: NonEmpty<Group<'_>>,
+        decision: &Decision,
+        held: BTreeMap<AgentId, &mut ControlState>,
+        context: Option<&Context>,
         at: Option<u64>,
-        transcript: Option<(AgentId, &Context)>,
     ) -> Result<Vec<(Commit, Option<ControlState>)>, Unavailable> {
-        self.append_locked(groups, at, transcript)
-            .inspect_err(|error| {
-                if matches!(error, Unavailable::Failed(_)) {
-                    self.wake_cut(None);
-                }
-            })
+        self.woken(self.write(held, decision.agents(), context, at, |pre| {
+            decision.line(pre)
+        }))
     }
 
-    fn append_locked(
+    pub(super) fn local(
         &self,
-        groups: NonEmpty<Group<'_>>,
+        agent: AgentId,
+        records: NonEmpty<Record>,
+        state: Option<&mut ControlState>,
+        context: Option<&Context>,
         at: Option<u64>,
-        transcript: Option<(AgentId, &Context)>,
+    ) -> Result<Commit, Unavailable> {
+        let held = state.map(|state| (agent, state)).into_iter().collect();
+        let mut slices = self.woken(self.write(held, vec![agent], context, at, |pre| {
+            local_line(agent, records, pre)
+        }))?;
+        Ok(slices.pop().expect("a local line has one participant").0)
+    }
+
+    fn woken<T>(&self, result: Result<T, Unavailable>) -> Result<T, Unavailable> {
+        result.inspect_err(|error| {
+            if matches!(error, Unavailable::Failed(_)) {
+                self.wake_cut(None);
+            }
+        })
+    }
+
+    fn next_number(&self, inner: &Inner) -> Result<u64, Unavailable> {
+        inner.written.commit.checked_add(1).ok_or_else(|| {
+            self.latch(
+                RecordingStage::Append,
+                io::Error::other("run line number overflow"),
+            )
+        })
+    }
+
+    /// Build, accept, seal and write one line under the lock. A refusal cuts the
+    /// roots of the `named` agents. Each held agent's state steps in place; an
+    /// agent born on the line returns its opened state.
+    fn write(
+        &self,
+        mut held: BTreeMap<AgentId, &mut ControlState>,
+        named: Vec<AgentId>,
+        context: Option<&Context>,
+        at: Option<u64>,
+        build: impl FnOnce(&Pre<'_>) -> Result<(Entries, Stepped), Refusal>,
     ) -> Result<Vec<(Commit, Option<ControlState>)>, Unavailable> {
-        enum Participant<'a> {
-            Steps(&'a mut ControlState),
-            Born,
-            Rows,
-        }
         let mut inner = self.lock()?;
         self.health()?;
         if inner.sealed {
             return Err(Unavailable::Ended);
         }
         let at = at.unwrap_or_else(now_unix_ms);
-        let number = inner.written.commit.checked_add(1).ok_or_else(|| {
-            self.latch(
-                RecordingStage::Append,
-                io::Error::other("run line number overflow"),
-            )
-        })?;
-        let mut participants = BTreeMap::new();
-        let mut entries = Vec::new();
-        let mut states = BTreeMap::new();
-        let mut inherited_from = None;
-        let mut malformed = None;
-        for group in groups {
-            let slot = Seq::new(number, entries.len());
-            let (agent, records, participant) = match group {
-                Group::Steps {
-                    agent,
-                    state,
-                    records,
-                } => {
-                    let _ = states.insert(agent, state.clone());
-                    (agent, records, Participant::Steps(state))
-                }
-                Group::Born {
-                    agent,
-                    records,
-                    inherited_from: source,
-                } => {
-                    if let Some(source) = source
-                        && inherited_from.replace(source).is_some()
-                    {
-                        malformed = Some(Refusal::at(slot, "multiple inheritance witnesses"));
-                    }
-                    if !matches!(records.first, Record::Control(Control::SessionStarted(_))) {
-                        malformed = Some(Refusal::at(
-                            slot,
-                            "a birth group must start with SessionStarted",
-                        ));
-                    }
-                    (agent, records, Participant::Born)
-                }
-                Group::Rows { agent, records } => {
-                    if records.iter().any(Record::is_control) {
-                        malformed =
-                            Some(Refusal::at(slot, "a stateless group cannot carry Control"));
-                    }
-                    (agent, records, Participant::Rows)
-                }
-            };
-            if (!matches!(participant, Participant::Born) || inner.forest.get(agent).is_some())
-                && !inner.writable(agent)
-            {
-                return Err(Unavailable::Ended);
-            }
-            if participants.insert(agent, participant).is_some() {
-                malformed = Some(Refusal::at(
-                    slot,
-                    "more than one group names the same agent",
-                ));
-            }
-            entries.extend(records.into_iter().map(|record| (agent, record)));
-        }
-        let entries = NonEmpty::collect(entries).expect("a decision has nonempty groups");
-        let authors = || {
-            entries
-                .iter()
-                .filter_map(|(_, row)| cross_agent_author(row))
-        };
-        if authors().any(|id| inner.forest.get(id).is_some() && !inner.writable(id)) {
+        let number = self.next_number(&inner)?;
+        let touched: BTreeSet<_> = named.into_iter().collect();
+        if touched
+            .iter()
+            .any(|&id| inner.forest.get(id).is_some() && !inner.writable(id))
+        {
             return Err(Unavailable::Ended);
         }
-        let start = inner.written.end;
-        let judged = match malformed {
-            Some(refusal) => Err(refusal),
-            None => judge_rows(
-                number,
-                at,
-                entries.iter().map(|(id, row)| (*id, row)),
-                &inner.forest,
-                states,
-                inherited_from,
-                transcript,
-            ),
+        let states: BTreeMap<_, _> = held
+            .iter()
+            .map(|(&id, state)| (id, (**state).clone()))
+            .collect();
+        let built = build(&Pre {
+            number,
+            stamp: at,
+            forest: &inner.forest,
+            states: &states,
+            context,
+        });
+        let (entries, mut stepped) = match built {
+            Ok(built) => built,
+            Err(reason) => return Err(self.cut(inner, &touched, &reason)),
         };
-        let mut judged = match judged {
-            Ok(judged) => judged,
-            Err(reason) => {
-                let roots: BTreeSet<_> = participants
-                    .keys()
-                    .copied()
-                    .chain(authors())
-                    .filter_map(|id| inner.forest.get(id).map(|node| node.root))
-                    .collect();
-                let refusal =
-                    ExarchFailure::Recording(RecordingFailure::Refused(reason.to_string()));
-                let error = ral_core::error::Error::new(Reason::host(&refusal));
-                let failure = Arc::new(Failure {
-                    cause: Cause::Refused(error.into()),
-                    kind: io::ErrorKind::InvalidData,
-                });
-                let scopes: Vec<_> = roots
-                    .iter()
-                    .copied()
-                    .filter_map(|root| inner.seal_root(root, failure.clone()))
-                    .collect();
-                drop(inner);
-                for scope in scopes {
-                    scope.cancel(CancelCause::Cancelled);
-                }
-                for root in roots {
-                    self.wake_cut(Some(root));
-                }
-                return Err(Unavailable::Ended);
+        let body = stepped.body.take();
+        let slices = self.write_line(&mut inner, number, at, entries, body, stepped.delta)?;
+        let projected = inner.publish(slices, |agent| match held.get_mut(&agent) {
+            Some(state) => {
+                **state = stepped.states.remove(&agent).expect("a held agent steps");
+                None
             }
-        };
-        let (sum, mut bytes) = seal(at, entries.iter().map(|(agent, record)| (*agent, record)))
+            None => stepped.states.remove(&agent),
+        });
+        drop(inner);
+        Ok(projected)
+    }
+
+    /// A refused line cuts every root it touched, and cancels their work.
+    fn cut(
+        &self,
+        mut inner: MutexGuard<'_, Inner>,
+        touched: &BTreeSet<AgentId>,
+        reason: &Refusal,
+    ) -> Unavailable {
+        let roots: BTreeSet<_> = touched
+            .iter()
+            .filter_map(|&id| inner.forest.get(id).map(|node| node.root))
+            .collect();
+        let refusal = ExarchFailure::Recording(RecordingFailure::Refused(reason.to_string()));
+        let error = ral_core::error::Error::new(Reason::host(&refusal));
+        let failure = Arc::new(Failure {
+            cause: Cause::Refused(error.into()),
+            kind: io::ErrorKind::InvalidData,
+        });
+        let scopes: Vec<_> = roots
+            .iter()
+            .copied()
+            .filter_map(|root| inner.seal_root(root, failure.clone()))
+            .collect();
+        drop(inner);
+        for scope in scopes {
+            scope.cancel(CancelCause::Cancelled);
+        }
+        for root in roots {
+            self.wake_cut(Some(root));
+        }
+        Unavailable::Ended
+    }
+
+    /// Seal and write one accepted line, then install its forest delta. `body`
+    /// is the line's encoding if acceptance already computed it.
+    fn write_line(
+        &self,
+        inner: &mut Inner,
+        number: u64,
+        at: u64,
+        entries: Entries,
+        body: Option<Vec<u8>>,
+        delta: ForestDelta,
+    ) -> Result<NonEmpty<Commit>, Unavailable> {
+        let start = inner.written.end;
+        let body = body
+            .map_or_else(
+                || encode(at, entries.iter().map(|(agent, record)| (*agent, record))),
+                Ok,
+            )
             .map_err(|error| self.latch(RecordingStage::Append, io::Error::other(error)))?;
+        let (sum, mut bytes) = enclose(&body);
         bytes.push(b'\n');
         let end = start.checked_add(bytes.len() as u64).ok_or_else(|| {
             self.latch(
@@ -993,45 +1009,8 @@ impl Log {
         }
         inner.written = line.cursor();
         let slices = line.project(&inner.forest);
-        inner.forest.install(judged.delta);
-        let mut projected = Vec::new();
-        let mut published = Vec::new();
-        let mut usage = Usage::default();
-        for slice in slices {
-            let agent = slice.agent();
-            for record in slice.records() {
-                if let Record::Forensic(Forensic::UsageDelta { usage: delta, .. }) = record.value()
-                {
-                    usage += *delta;
-                }
-            }
-            let newborn = match participants.remove(&agent).expect("one group per slice") {
-                Participant::Steps(state) => {
-                    *state = judged.states.remove(&agent).expect("judged stepping group");
-                    None
-                }
-                Participant::Born => Some(judged.states.remove(&agent).expect("judged birth")),
-                Participant::Rows => None,
-            };
-            if inner.attached.contains(&agent) {
-                published.push(slice.clone());
-                if inner.forest.get(agent).is_some_and(|node| !node.is_open()) {
-                    let _ = inner.attached.remove(&agent);
-                    if matches!(inner.roots.get(&agent), Some(RootSeal::Live(_))) {
-                        drop(inner.roots.remove(&agent));
-                    }
-                }
-            }
-            projected.push((slice, newborn));
-        }
-        if let Some(sink) = &inner.sink {
-            sink.usage(usage);
-            if let Some(published) = NonEmpty::collect(published) {
-                sink.commit(published);
-            }
-        }
-        drop(inner);
-        Ok(projected)
+        inner.forest.install(delta);
+        Ok(slices)
     }
 
     pub(super) fn since(

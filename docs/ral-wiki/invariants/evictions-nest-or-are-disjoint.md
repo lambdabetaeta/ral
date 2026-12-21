@@ -10,8 +10,8 @@
 
 ## Where
 
-- `Context::resolve_cut` refuses a span whose `from` or `to + 1` lies strictly inside an eviction (`ContextFailure::StraddledEviction`), for the writer and, through `judge`, for replay (`exarch/src/record/context/fold.rs`).
-- `judge` also refuses a link whose evictions cross, and a `Rewound` anchor inside an eviction (`Context::rewindable`).
+- `Context::resolve_cut` refuses a span whose `from` or `to + 1` lies strictly inside an eviction (`ContextFailure::StraddledEviction`), for the writer and, through `accept`, for replay (`exarch/src/record/context/fold.rs`).
+- `accept` also refuses a link whose evictions cross, and a `Rewound` anchor inside an eviction (`Context::rewindable`).
 - Tests: `a_run_cutting_an_eviction_is_refused`, `a_larger_run_nests_the_eviction`, `a_run_over_one_eviction_rewrites_its_note`, `rewind_withdraws_by_id_and_refuses_an_anchor_inside_an_eviction`, `an_inherited_table_keeps_evictions` (`exarch/src/record/context/tests.rs`); `evict_refuses_the_unclosed_turn_the_unknown_and_a_run_cutting_an_eviction` (`exarch/src/record/session/tests.rs`).
 
 ## See also

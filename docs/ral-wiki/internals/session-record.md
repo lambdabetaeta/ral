@@ -1,20 +1,20 @@
 ---
-verified_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
+verified_at_commit: 4ed1aba61e8438a1e44efe6efa0a4225cb82e89c
 verified_at_date: 2026-12-21
-anchors: [RunLog, Log::append, judge_rows, Forest, Seq, Cursor, Emitter::attach, Log::ensure_synced, Log::with_admission, Reader::since, Reader::snapshot, Blocks::try_step]
+anchors: [RunLog, RunLog::decide, Decision, accept, Forest, Seq, Cursor, Emitter::attach, Log::ensure_synced, Log::with_admission, Reader::since, Reader::snapshot, Blocks::try_step]
 ---
 
 # Session record: one writer per run
 
-**One run has one writer for `record.jsonl`; it judges and appends each decision as one sealed line, then projects ordered slices for the participating agents.** The consequences for lives and engines are in [[design/agents|agents]]; the source map is [[map/exarch|exarch]].
+**One run has one writer for `record.jsonl`; it builds, accepts and appends each decision as one sealed line, then projects ordered slices for the participating agents.** The consequences for lives and engines are in [[design/agents|agents]]; the source map is [[map/exarch|exarch]].
 
-## Judgment and installation
+## Acceptance and installation
 
 - A line has one timestamp, a sum over its exact body bytes and a newline. Each row names its agent. `Seq` names the physical line and a slot on that line; a `Locus` also records its byte range and sum. Projections never renumber slots.
 - `RunLog` holds one writable file handle, from exclusive founding publication or from the locked scan on [[internals/resume|resume]]. Its forest records each head, human root, current epoch, last line and any close line; it allocates identities even when births leave gaps. Attachments and volatile seals are not durable closes.
-- A decision is judged as a whole: the judge checks the required participants and records, steps copies of their control folds and validates transcript transitions against context. A birth links context only with a witness from its actor ([[internals/context-fold|context-fold]]). A message, report or subtree close cannot leave half its durable effects on another line.
-- Under the writer lock the seam checks health and seals, judges, writes, then installs the stepped control states and forest change. Authorship refusal writes nothing and cuts the affected human-root trees; an encode, write, sync or live evidence-read fault latches the writer failure and cuts the run. A sealed or closed agent returns `Ended`, not a new recording fault ([[invariants/one-judge-admits-every-line|one judge]], [[internals/cancellation|cancellation]]).
-- `Control` determines mail, schedules, model and lineage; `Transcript` determines model context. `Display` supplies presentation and `Forensic` supplies observations such as errors, usage and engine events. Neither supplies authority for a decision. Recovery uses the same judgment and folds to read the surviving prefix; it does not run its effects.
+- A line is what its decision writes: `Decision::entries` builds the flat line from the pre-state, and `accept` admits a line only if that rebuild equals it byte for byte, or it is a local line of one agent. `accept` then steps copies of the participants' control folds and validates transcript transitions against context. A birth links context only with a witness from its actor ([[internals/context-fold|context-fold]]). A message, report or subtree close cannot leave half its durable effects on another line.
+- Under the writer lock `RunLog::decide` checks health and seals, builds, accepts, writes, then installs the stepped control states and forest change. Authorship refusal writes nothing and cuts the affected human-root trees; an encode, write, sync or live evidence-read fault latches the writer failure and cuts the run. A sealed or closed agent returns `Ended`, not a new recording fault ([[invariants/a-line-is-what-its-decision-writes|decision rebuild]], [[internals/cancellation|cancellation]]).
+- `Control` determines mail, schedules, model and lineage; `Transcript` determines model context. `Display` supplies presentation and `Forensic` supplies observations such as errors, usage and engine events. Neither supplies authority for a decision. Recovery uses the same `accept` and folds to read the surviving prefix; it does not run its effects.
 
 ## Publication and certification
 

@@ -14,4 +14,4 @@
 
 ## See also
 
-[[one-judge-admits-every-line]], [[restart-is-not-input]], [[internals/session-record|session-record]].
+[[a-line-is-what-its-decision-writes]], [[restart-is-not-input]], [[internals/session-record|session-record]].

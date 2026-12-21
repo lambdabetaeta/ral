@@ -14,11 +14,11 @@
 
 pub(crate) mod context;
 mod control;
+mod decision;
 pub mod fault;
 mod forest;
 mod inflight;
 pub(crate) mod json;
-pub(crate) mod judge;
 mod log;
 mod mail;
 mod model;
@@ -39,9 +39,10 @@ pub use crate::failure::{Cause, Status};
 pub use crate::provider::Selected;
 pub use context::{Eviction, ItemKind, Linked, Location, Pointer, Span, SpanRow, TurnRow};
 pub(crate) use control::ControlState;
+pub(crate) use decision::Decision;
+pub use decision::Refusal;
 pub(crate) use forest::Forest;
 pub(crate) use inflight::act_line;
-pub use judge::Refusal;
 pub(crate) use log::Snapshot;
 pub use log::{Failure, Unavailable};
 #[cfg(test)]
@@ -52,7 +53,7 @@ pub use non_empty::NonEmpty;
 pub use schedules::Schedules;
 pub use seam::Emitter;
 pub use seam::Reader;
-pub(crate) use seam::{Group, RunLog};
+pub(crate) use seam::RunLog;
 pub use session::{
     AgentLog, GrepAnswer, GrepHit, Inherited, Resumed, TranscriptMessage, TranscriptPart,
     TranscriptTurn, Uncommitted,
@@ -213,12 +214,6 @@ impl From<Display> for Record {
 impl From<Forensic> for Record {
     fn from(f: Forensic) -> Self {
         Self::Forensic(f)
-    }
-}
-
-impl Record {
-    pub(crate) fn is_control(&self) -> bool {
-        matches!(self, Self::Control(_))
     }
 }
 

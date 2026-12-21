@@ -11,21 +11,18 @@ fn publish(dir: &OwnDir, name: &str, bytes: &[u8]) {
     drop(dir.publish(name, bytes, Visibility::Private).unwrap());
 }
 
-fn step(run: &RunLog, state: &mut ControlState, line: judge::DecisionLine, at: u64) -> Commit {
-    assert!(line.rest.is_empty());
-    let (agent, records) = line.first;
-    run.commit_with_at(
-        NonEmpty::one(Group::Steps {
-            agent,
-            state,
-            records,
-        }),
-        at,
-    )
-    .unwrap()
-    .pop()
-    .unwrap()
-    .0
+fn step(
+    run: &RunLog,
+    agent: AgentId,
+    state: &mut ControlState,
+    decision: &Decision,
+    at: u64,
+) -> Commit {
+    run.decide(decision, [(agent, state)], None, Some(at))
+        .unwrap()
+        .pop()
+        .unwrap()
+        .0
 }
 
 fn book(
@@ -50,6 +47,7 @@ fn book(
                 },
             }),
             Vec::new(),
+            None,
         )
         .unwrap()
         .number()
@@ -91,8 +89,9 @@ fn resume(
         assert_eq!(plan.stage, [(root, SeedKind::Continue, CONTINUE.into())]);
         let stage = step(
             &run,
+            root,
             state,
-            judge::stage(NonEmpty::collect(plan.stage).unwrap()),
+            &Decision::Stage(NonEmpty::collect(plan.stage).unwrap()),
             now,
         );
         run.sync_through(stage.number()).unwrap();
@@ -129,6 +128,7 @@ fn fixed_clock_retry_converges_at_each_maintenance_configuration_and_stage_cut()
                     rest: vec![Control::JobOpened],
                 },
                 Vec::new(),
+                None,
             )
             .unwrap(),
     );
@@ -155,7 +155,7 @@ fn fixed_clock_retry_converges_at_each_maintenance_configuration_and_stage_cut()
     );
     let cron = book(&root, &mut root_state, "cron", true, ScheduleOrigin::Agent);
     let run = root.seam().run();
-    let reset = judge::fire(
+    let reset = Decision::fire(
         root_id,
         &root_state,
         "spent reset",
@@ -163,8 +163,8 @@ fn fixed_clock_retry_converges_at_each_maintenance_configuration_and_stage_cut()
         "obsolete reset input".into(),
     )
     .unwrap();
-    drop(step(run, &mut root_state, reset, 10));
-    let fire = judge::fire(
+    drop(step(run, root_id, &mut root_state, &reset, 10));
+    let fire = Decision::fire(
         root_id,
         &root_state,
         "cron",
@@ -172,7 +172,7 @@ fn fixed_clock_retry_converges_at_each_maintenance_configuration_and_stage_cut()
         "already pending cron input".into(),
     )
     .unwrap();
-    let pending_cron = PostId::of(&step(run, &mut root_state, fire, 10));
+    let pending_cron = PostId::of(&step(run, root_id, &mut root_state, &fire, 10));
     let usage = Usage {
         input: 23,
         output: 5,

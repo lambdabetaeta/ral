@@ -9,9 +9,9 @@
 
 ## Where
 
-- `Log::{append_locked, attach}` (`exarch/src/record/log.rs`); `<Arc<Publisher> as Publish>::commit` (`exarch/src/bus/emitter.rs`).
+- `RunLog::decide` (`exarch/src/record/seam.rs`), `Log::attach` (`exarch/src/record/log.rs`); `<Arc<Publisher> as Publish>::commit` (`exarch/src/bus/emitter.rs`).
 - Tests in `exarch/src/record/seam/tests.rs`: `a_line_publishes_once_with_ordered_participants_and_distinct_previous_touches`, `attachment_is_ordered_with_its_cursor_and_certificate_and_no_initial_synced_event`.
 
 ## See also
 
-[[internals/session-record|session-record]], [[one-judge-admits-every-line]], [[no-outside-action-outruns-its-sync]].
+[[internals/session-record|session-record]], [[a-line-is-what-its-decision-writes]], [[no-outside-action-outruns-its-sync]].

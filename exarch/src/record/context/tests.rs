@@ -3,9 +3,9 @@ use super::table::holder;
 use super::*;
 use crate::failure::{ContextFailure, WithdrawalEvidence};
 use crate::record::{
-    AgentId, AgentLog, Forensic, GrepHit, Group, Lineage, NonEmpty, RECORD, Record, Refusal,
-    Selected, Seq, Started, ToolResult, Uncommitted, Voice, commit_line, commits, fixture_dir,
-    judge, recover::scan, tests::assert_sealed_refusal,
+    AgentId, AgentLog, Control, Decision, Forensic, GrepHit, Lineage, NonEmpty, Post, RECORD,
+    Record, Refusal, Selected, Sender, Seq, Started, ToolResult, Uncommitted, Voice, commit_line,
+    commits, fixture_dir, recover::scan, tests::assert_sealed_refusal,
 };
 use regex::Regex;
 use std::io::Write as _;
@@ -540,37 +540,22 @@ fn fork(parent: &AgentLog, child: u64) -> AgentLog {
         grants: parent.grants().clone(),
     };
     let (link, seeds) = parent.prepare_inheritance().unwrap();
-    let decision = judge::spawn(
-        parent.id(),
-        id,
-        started.clone(),
-        "task".into(),
-        Some(&link),
-        String::new(),
-        vec![
+    let spawn = Decision::Spawn {
+        child: id,
+        started: started.clone(),
+        task: "task".into(),
+        inherited: Some(link),
+        system: String::new(),
+        rows: vec![
             Forensic::HarnessResult {
                 text: "spawned in test".into(),
             }
             .into(),
         ],
-    );
+    };
     let run = parent.seam().run();
     let (birth, _) = run
-        .commit_with(NonEmpty {
-            first: Group::Rows {
-                agent: parent.id(),
-                records: decision.first.1,
-            },
-            rest: decision
-                .rest
-                .into_iter()
-                .map(|(agent, records)| Group::Born {
-                    agent,
-                    records,
-                    inherited_from: Some(parent.context()),
-                })
-                .collect(),
-        })
+        .decide(&spawn, [], Some(parent.context()), None)
         .unwrap()
         .pop()
         .unwrap();
@@ -1022,38 +1007,23 @@ fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
             selected: Selected::for_test("model"),
             grants: parent.grants().clone(),
         };
-        let decision = judge::spawn(
-            parent.id(),
-            id,
-            started,
-            "task".into(),
-            Some(&forged),
-            String::new(),
-            vec![
+        let spawn = Decision::Spawn {
+            child: id,
+            started: started.clone(),
+            task: "task".into(),
+            inherited: Some(forged.clone()),
+            system: String::new(),
+            rows: vec![
                 Forensic::HarnessResult {
                     text: "attempted spawn".into(),
                 }
                 .into(),
             ],
-        );
+        };
         let dir = parent.context().run_dir();
         let before = dir.read(RECORD).unwrap();
         let run = parent.seam().run();
-        let result = run.commit_with(NonEmpty {
-            first: Group::Rows {
-                agent: parent.id(),
-                records: decision.first.1.clone(),
-            },
-            rest: decision
-                .rest
-                .iter()
-                .map(|(agent, records)| Group::Born {
-                    agent: *agent,
-                    records: records.clone(),
-                    inherited_from: Some(parent.context()),
-                })
-                .collect(),
-        });
+        let result = run.decide(&spawn, [], Some(parent.context()), None);
         assert!(matches!(result, Err(crate::record::Unavailable::Ended)));
         assert_eq!(dir.read(RECORD).unwrap(), before);
         assert!(!run.has_head(id));
@@ -1061,7 +1031,40 @@ fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
             parent.seam().fault().unwrap().cause(),
             crate::record::Cause::Refused(_)
         ));
-        assert_sealed_refusal(dir, 0, &decision, "actor's exact inheritance");
+        let line: Vec<(AgentId, Record)> = [
+            (
+                parent.id(),
+                Forensic::HarnessResult {
+                    text: "attempted spawn".into(),
+                }
+                .into(),
+            ),
+            (id, Record::Control(Control::SessionStarted(started))),
+            (
+                id,
+                Record::Control(Control::Posted(Post {
+                    sender: Sender::Agent { from: parent.id() },
+                    text: "task".into(),
+                })),
+            ),
+            (
+                id,
+                Transcript::Inherited {
+                    turns: forged.turns,
+                    evictions: forged.evictions,
+                }
+                .into(),
+            ),
+            (
+                id,
+                Transcript::System {
+                    text: String::new(),
+                }
+                .into(),
+            ),
+        ]
+        .into();
+        assert_sealed_refusal(dir, 0, &line, "exact snapshot");
     }
 }
 

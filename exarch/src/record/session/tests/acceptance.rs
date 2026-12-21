@@ -1,6 +1,13 @@
 use super::*;
-use crate::record::{BlockKind, Blocks, Burst, Delta, Schedule, ScheduleOrigin, Sum};
+use crate::provider::Usage;
+use crate::record::forest::End;
+use crate::record::tests::pending_post;
+use crate::record::{
+    BlockKind, Blocks, Born, Burst, Delta, Forest, InheritanceSeeds, Publish, Schedule,
+    ScheduleOrigin, Sum, Transient,
+};
 use genai::chat::Binary;
+use std::sync::{Arc, Mutex};
 
 fn raw_append(dir: &OwnDir, bytes: &[u8]) {
     dir.append(RECORD).unwrap().write_all(bytes).unwrap();
@@ -22,20 +29,15 @@ fn post_for(log: &AgentLog, state: &mut ControlState, sender: Sender, text: &str
                 text: text.into(),
             })),
             Vec::new(),
+            None,
         )
         .unwrap();
     PostId::of(&line)
 }
 
 fn stage_prompt(run: &RunLog, id: AgentId, state: &mut ControlState, text: &str) -> PostId {
-    let line = judge::stage(NonEmpty::one((id, SeedKind::Prompt, text.into())));
-    let mut slices = run
-        .commit_with(NonEmpty::one(Group::Steps {
-            agent: id,
-            state,
-            records: line.first.1,
-        }))
-        .unwrap();
+    let stage = Decision::Stage(NonEmpty::one((id, SeedKind::Prompt, text.into())));
+    let mut slices = run.decide(&stage, [(id, state)], None, None).unwrap();
     PostId::of(&slices.pop().unwrap().0)
 }
 
@@ -61,6 +63,7 @@ fn live_slices_and_blocks_match_the_scanned_prefix() {
                     posts: NonEmpty::one(post),
                 }),
                 Vec::new(),
+                None,
             )
             .unwrap(),
     );
@@ -222,6 +225,7 @@ fn recovery_pays_a_helper_once_and_imports_its_report_in_the_parent() {
                     posts: NonEmpty::one(task),
                 }),
                 Vec::new(),
+                None,
             )
             .unwrap(),
     );
@@ -324,7 +328,7 @@ fn read_only_admission_leaves_seed_and_unauthorized_booking_intact() {
     };
     drop(
         log.seam()
-            .commit_to(&mut state, NonEmpty::one(first), Vec::new())
+            .commit_to(&mut state, NonEmpty::one(first), Vec::new(), None)
             .unwrap(),
     );
     let dir = log.context().run_dir();
@@ -367,23 +371,17 @@ fn recovery_discards_a_spent_reset_wakeup_but_imports_one_missed_booking() {
                         schedule: booking,
                     }),
                     Vec::new(),
+                    None,
                 )
                 .unwrap(),
         );
     }
     let id = root.id();
-    let reset = judge::fire(id, &state, "reset", None, "old reset notice".into()).unwrap();
+    let reset = Decision::fire(id, &state, "reset", None, "old reset notice".into()).unwrap();
     drop(
         root.seam()
             .run()
-            .commit_with_at(
-                NonEmpty::one(Group::Steps {
-                    agent: id,
-                    state: &mut state,
-                    records: reset.first.1,
-                }),
-                2,
-            )
+            .decide(&reset, [(id, &mut state)], None, Some(2))
             .unwrap(),
     );
     assert!(state.schedules().booked("reset").is_none());
@@ -440,33 +438,19 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
     let id = BlockId::new(dispatch.records().rest[0].locus().seq());
     let dir = root.context().run_dir();
     let mut tree = scanned(dir);
-    let line = judge::dismiss(
-        &tree.forest,
-        |id| &tree.agents[&id].control,
-        root.id(),
-        child.id(),
-        Vec::new(),
-    );
-    let mut closing = tree.agents.remove(&child.id()).unwrap().control;
-    let actor = &mut tree.agents.get_mut(&root.id()).unwrap().control;
-    let mut tail = line.rest.into_iter();
-    let (_, actor_rows) = tail.next().unwrap();
-    assert!(tail.next().is_none());
+    let dismiss = Decision::Dismiss {
+        actor: root.id(),
+        helper: child.id(),
+        rows: Vec::new(),
+    };
+    let held = tree
+        .agents
+        .iter_mut()
+        .map(|(id, agent)| (*id, &mut agent.control));
     let slices = root
         .seam()
         .run()
-        .commit_with(NonEmpty {
-            first: Group::Steps {
-                agent: child.id(),
-                state: &mut closing,
-                records: line.first.1,
-            },
-            rest: vec![Group::Steps {
-                agent: root.id(),
-                state: actor,
-                records: actor_rows,
-            }],
-        })
+        .decide(&dismiss, held, None, None)
         .unwrap();
     let [(child_slice, _), (root_slice, _)] = slices.as_slice() else {
         panic!("two slices")
@@ -531,6 +515,7 @@ fn recovery_preserves_narrowing_and_only_records_a_changed_system() {
                     context_window: 100,
                 }),
                 Vec::new(),
+                None,
             )
             .unwrap(),
     );
@@ -624,4 +609,397 @@ fn imported_binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
         .unwrap();
     check(log.context());
     check(&read_context(&log));
+}
+
+/// Totals the usage the writer publishes.
+struct Meter(Arc<Mutex<Usage>>);
+
+impl Publish for Meter {
+    fn born(&self, _: AgentId, _: Born) {}
+    fn commit(&self, _: NonEmpty<Commit>) {}
+    fn synced(&self, _: u64) {}
+    fn transient(&self, _: AgentId, _: Transient) {}
+    fn usage(&self, usage: Usage) {
+        *self.0.lock().unwrap() += usage;
+    }
+}
+
+/// A run being written, beside everything its writer keeps in memory.
+struct Live {
+    dir: TestDir,
+    run: RunLog,
+    states: BTreeMap<AgentId, ControlState>,
+    logs: BTreeMap<AgentId, AgentLog>,
+    meter: Arc<Mutex<Usage>>,
+    lines: u64,
+    /// The scanned forest after the last line.
+    forest: Forest,
+}
+
+const AT: u64 = 1_000;
+
+fn usage_row() -> Record {
+    Forensic::UsageDelta {
+        usage: Usage {
+            input: 3,
+            output: 5,
+            ..Usage::default()
+        },
+        generation: None,
+        provider: None,
+    }
+    .into()
+}
+
+fn started_as(lineage: Lineage, name: &str) -> Started {
+    Started {
+        lineage,
+        name: name.into(),
+        selected: Selected::for_test("model"),
+        grants: RecordedGrants::default(),
+    }
+}
+
+fn posted(sender: Sender) -> Control {
+    Control::Posted(Post {
+        sender,
+        text: "input".into(),
+    })
+}
+
+fn assert_same_context(who: AgentId, live: &Context, scanned: &Context) {
+    assert_eq!(
+        live.transcript_index(),
+        scanned.transcript_index(),
+        "index of agent {who}"
+    );
+    assert_eq!(
+        live.evictions(),
+        scanned.evictions(),
+        "evictions of agent {who}"
+    );
+    assert_eq!(live.next_id(), scanned.next_id(), "next id of agent {who}");
+    assert_eq!(live.system(), scanned.system(), "system of agent {who}");
+    assert_eq!(
+        serde_json::to_value(live.rendered()).unwrap(),
+        serde_json::to_value(scanned.rendered()).unwrap(),
+        "rendering of agent {who}"
+    );
+}
+
+impl Live {
+    fn found() -> Self {
+        let dir = fixture_dir("scan-parity-every-variant");
+        let meter = Arc::new(Mutex::new(Usage::default()));
+        let started = started_as(Lineage::Found { resumable: true }, "main");
+        let (run, state, birth) = RunLog::found(
+            &dir,
+            &SessionScope::default(),
+            Box::new(Meter(Arc::clone(&meter))),
+            started.clone(),
+            "sys".into(),
+        )
+        .unwrap();
+        let root = AgentLog::born(run.emitter(birth.agent()), &dir, &started, &birth, None);
+        let mut live = Self {
+            states: BTreeMap::from([(root.id(), state)]),
+            logs: BTreeMap::from([(root.id(), root)]),
+            dir,
+            run,
+            meter,
+            lines: 0,
+            forest: Forest::default(),
+        };
+        live.check();
+        live
+    }
+
+    /// The file is a prefix of one line more than the last: `scan` accepts it
+    /// and rebuilds what the writer holds.
+    fn check(&mut self) {
+        let tree = scanned(&self.dir);
+        self.lines += 1;
+        assert_eq!(tree.written.commit, self.lines, "a step writes one line");
+        assert!(tree.tear.is_none());
+        assert_eq!(self.run.written().unwrap(), tree.written);
+        for (id, node) in tree.forest.iter() {
+            let ended = match node.end {
+                End::Open => None,
+                End::Closed(line) => Some(line),
+            };
+            assert!(self.run.has_head(id), "head of agent {id}");
+            assert_eq!(self.run.closed_at(id), ended, "end of agent {id}");
+            assert_eq!(
+                self.run.subtree(id).unwrap(),
+                tree.forest.subtree(id),
+                "subtree of agent {id}"
+            );
+        }
+        assert_eq!(
+            self.states.keys().collect::<Vec<_>>(),
+            tree.agents.keys().collect::<Vec<_>>(),
+            "agents after line {}",
+            self.lines
+        );
+        for (id, saved) in &tree.agents {
+            assert_eq!(
+                self.states.get(id),
+                Some(&saved.control),
+                "control state of agent {id} after line {}",
+                self.lines
+            );
+            match &saved.context {
+                Some(scanned) => assert_same_context(*id, self.logs[id].context(), scanned),
+                None => assert_eq!(saved.control.mail().life(), Life::Closed),
+            }
+        }
+        assert_eq!(
+            format!("{:?}", tree.usage),
+            format!("{:?}", *self.meter.lock().unwrap()),
+            "usage after line {}",
+            self.lines
+        );
+        self.forest = tree.forest;
+    }
+
+    /// The slice names the agent's previous line as the scan does.
+    fn assert_prev(&self, commit: &Commit) {
+        let last = self.forest.get(commit.agent()).map_or(0, |node| node.last);
+        assert_eq!(
+            commit.prev(),
+            last,
+            "the writer's previous line of agent {} before line {}",
+            commit.agent(),
+            commit.number()
+        );
+    }
+
+    fn pending(&self, agent: AgentId, wanted: impl Fn(&Sender) -> bool) -> PostId {
+        pending_post(&self.states[&agent], wanted)
+    }
+
+    /// Write `decision` through the log, then advance the contexts it touched
+    /// and hold the agents it births. `seeds` are the birth's inheritance.
+    fn decide(
+        &mut self,
+        decision: &Decision,
+        context: Option<AgentId>,
+        mut seeds: Option<InheritanceSeeds>,
+    ) {
+        let held = self.states.iter_mut().map(|(id, state)| (*id, state));
+        let context = context.map(|id| self.logs[&id].context());
+        for (commit, born) in self.run.decide(decision, held, context, Some(AT)).unwrap() {
+            let agent = commit.agent();
+            self.assert_prev(&commit);
+            if let Some(state) = born {
+                let Record::Control(Control::SessionStarted(started)) =
+                    commit.records().first.value()
+                else {
+                    panic!("a birth opens with its head")
+                };
+                let log = AgentLog::born(
+                    self.run.emitter(agent),
+                    &self.dir,
+                    started,
+                    &commit,
+                    seeds.take(),
+                );
+                drop(self.logs.insert(agent, log));
+                drop(self.states.insert(agent, state));
+            } else if let Some(log) = self.logs.get_mut(&agent) {
+                log.advance(&commit);
+            }
+        }
+        self.check();
+    }
+
+    fn local(&mut self, agent: AgentId, control: Control) -> PostId {
+        let commit = self
+            .run
+            .emitter(agent)
+            .commit_to(
+                self.states.get_mut(&agent).unwrap(),
+                NonEmpty::one(control),
+                Vec::new(),
+                None,
+            )
+            .unwrap();
+        self.assert_prev(&commit);
+        self.check();
+        PostId::of(&commit)
+    }
+
+    fn log(&mut self, agent: AgentId, act: impl FnOnce(&mut AgentLog)) {
+        act(self.logs.get_mut(&agent).unwrap());
+        self.check();
+    }
+
+    fn take_first(&mut self, agent: AgentId) {
+        let first = self.states[&agent].mail().pending().next().unwrap().0;
+        self.local(
+            agent,
+            Control::Taken {
+                posts: NonEmpty::one(first),
+            },
+        );
+    }
+
+    fn spawn(&mut self, parent: AgentId, child: AgentId) {
+        let (link, seeds) = self.logs[&parent].prepare_inheritance().unwrap();
+        let spawn = Decision::Spawn {
+            child,
+            started: started_as(Lineage::Helper { parent }, "helper"),
+            task: "task".into(),
+            inherited: Some(link),
+            system: String::new(),
+            rows: vec![usage_row()],
+        };
+        self.decide(&spawn, Some(parent), Some(seeds));
+    }
+}
+
+/// Every kind of decision, and some local lines, written through the log to a
+/// real file. After each line, the file is a prefix that `scan` accepts, and
+/// the scan equals what the writer holds.
+#[test]
+fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
+    let [root, h1, h2, h3, h4, h5, h6, h7, r1, r2] =
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(AgentId::new);
+    let mut live = Live::found();
+    live.log(root, |log| {
+        log.append_user("one".into(), None, Voice::Human, None)
+            .unwrap();
+    });
+    live.log(root, |log| {
+        log.append_assistant(ChatMessage::assistant("answer"), None)
+            .unwrap();
+    });
+    live.local(root, posted(Sender::Human { preface: None }));
+    live.log(root, |log| {
+        drop(log.seam().emit(usage_row()).unwrap());
+    });
+
+    for helper in [h1, h2, h3, h4, h5, h6] {
+        live.spawn(root, helper);
+    }
+    let message = Decision::Message {
+        actor: root,
+        target: h2,
+        text: "look at this".into(),
+        rows: vec![usage_row()],
+    };
+    live.decide(&message, None, None);
+
+    live.take_first(h1);
+    let pay = Decision::Pay {
+        agent: h1,
+        status: Status::Stopped,
+        report: Some("done".into()),
+    };
+    live.decide(&pay, None, None);
+    let close = Decision::Close {
+        target: h1,
+        taken: None,
+        owed: None,
+    };
+    live.decide(&close, None, None);
+    let owing = Decision::Close {
+        target: h6,
+        taken: None,
+        owed: Some((Cause::Ended, "closed".into())),
+    };
+    live.decide(&owing, None, None);
+    let dismiss = Decision::Dismiss {
+        actor: root,
+        helper: h2,
+        rows: vec![usage_row()],
+    };
+    live.decide(&dismiss, None, None);
+
+    let booking = Control::Scheduled {
+        label: "cron".into(),
+        schedule: Schedule {
+            prompt: "check".into(),
+            trigger: "every minute".into(),
+            cron: Some("* * * * *".into()),
+            next_unix_ms: 1,
+            fires: 0,
+            origin: ScheduleOrigin::Agent,
+        },
+    };
+    live.local(root, booking);
+    for next in [AT + 1, AT + 2] {
+        let state = &live.states[&root];
+        let fire = Decision::fire(root, state, "cron", Some(next), "tick".into()).unwrap();
+        live.decide(&fire, None, None);
+    }
+    let stage = Decision::Stage(NonEmpty::one((root, SeedKind::Prompt, "again".into())));
+    live.decide(&stage, None, None);
+
+    let new = live.local(root, posted(Sender::Command(Verb::New { name: None })));
+    let hatch = Decision::Hatch {
+        child: r1,
+        started: started_as(Lineage::New { actor: root }, "new"),
+        command: new,
+        inherited: None,
+        system: "sys".into(),
+        rows: Vec::new(),
+    };
+    live.decide(&hatch, None, None);
+    let branch = live.local(root, posted(Sender::Command(Verb::Branch { name: None })));
+    let (link, seeds) = live.logs[&root].prepare_inheritance().unwrap();
+    let hatch = Decision::Hatch {
+        child: r2,
+        started: started_as(Lineage::Branch { actor: root }, "branch"),
+        command: branch,
+        inherited: Some(link),
+        system: "sys".into(),
+        rows: vec![usage_row()],
+    };
+    live.decide(&hatch, Some(root), Some(seeds));
+    let stage = Decision::Stage(NonEmpty {
+        first: (r1, SeedKind::Continue, "carry on".into()),
+        rest: vec![(r2, SeedKind::Prompt, "go".into())],
+    });
+    live.decide(&stage, None, None);
+    live.take_first(r2);
+    let reply = Decision::Pay {
+        agent: r2,
+        status: Status::Stopped,
+        report: None,
+    };
+    live.decide(&reply, None, None);
+
+    live.take_first(h5);
+    let reopen = |agent, report: Option<&str>| Decision::Open {
+        agent,
+        reserved: None,
+        note: ChatMessage::user("resumed"),
+        rows: Vec::new(),
+        report: report.map(Into::into),
+    };
+    live.decide(&reopen(h5, Some("restarted")), Some(h5), None);
+    live.decide(&reopen(r1, None), Some(r1), None);
+
+    let rebind = Decision::Rebind {
+        owner: root,
+        system: "rebound".into(),
+    };
+    live.decide(&rebind, Some(root), None);
+    live.spawn(root, h7);
+    let clear = live.local(root, posted(Sender::Command(Verb::Clear)));
+    let clear = Decision::Clear {
+        owner: root,
+        command: clear,
+    };
+    live.decide(&clear, Some(root), None);
+    let seed = live.pending(root, |sender| matches!(sender, Sender::Seed(_)));
+    let open = Decision::Open {
+        agent: root,
+        reserved: Some(seed),
+        note: ChatMessage::user("resumed"),
+        rows: vec![usage_row()],
+        report: None,
+    };
+    live.decide(&open, Some(root), None);
 }

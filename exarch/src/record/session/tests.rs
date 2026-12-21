@@ -3,8 +3,8 @@ use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::Tuning;
 use crate::record::context::{ItemKind, Location};
 use crate::record::{
-    Cause, Control, ControlState, Group, Life, Lineage, Post, PostId, RunLog, SeedKind, Selected,
-    Sender, Spent, Status, TurnKind, Verb, commit_line, commits, judge,
+    Cause, Control, ControlState, Decision, Life, Lineage, Post, PostId, RunLog, SeedKind,
+    Selected, Sender, Spent, Status, TurnKind, Verb, commit_line, commits,
     recover::{
         Prepared, ResumeOptions, ResumePlan, SavedAgent, ValidatedTree, admit_resume, reconcile,
         scan,
@@ -125,27 +125,21 @@ fn clear_root(log: &mut AgentLog) {
                 text: "/clear".into(),
             })),
             Vec::new(),
+            None,
         )
         .unwrap();
-    let line = judge::clear(
-        &scan.forest,
-        |id| &scan.agents[&id].control,
-        id,
-        PostId::of(&posted),
-    );
-    let state = &mut scan.agents.get_mut(&id).unwrap().control;
+    let clear = Decision::Clear {
+        owner: id,
+        command: PostId::of(&posted),
+    };
+    let held = scan
+        .agents
+        .iter_mut()
+        .map(|(id, agent)| (*id, &mut agent.control));
     let (commit, _) = log
         .seam()
         .run()
-        .commit_with_context(
-            NonEmpty::one(Group::Steps {
-                agent: id,
-                state,
-                records: line.first.1,
-            }),
-            None,
-            (id, log.context()),
-        )
+        .decide(&clear, held, Some(log.context()), None)
         .unwrap()
         .pop()
         .unwrap();
@@ -1307,37 +1301,22 @@ fn fork_selected(parent: &AgentLog, child: AgentId, selected: Selected) -> Agent
         grants: RecordedGrants::default(),
     };
     let (link, seeds) = parent.prepare_inheritance().unwrap();
-    let line = judge::spawn(
-        parent.id(),
+    let spawn = Decision::Spawn {
         child,
-        started.clone(),
-        "task".into(),
-        Some(&link),
-        String::new(),
-        vec![
+        started: started.clone(),
+        task: "task".into(),
+        inherited: Some(link),
+        system: String::new(),
+        rows: vec![
             Forensic::HarnessResult {
                 text: "spawned in test".into(),
             }
             .into(),
         ],
-    );
+    };
     let run = parent.seam().run();
     let (birth, _) = run
-        .commit_with(NonEmpty {
-            first: Group::Rows {
-                agent: parent.id(),
-                records: line.first.1,
-            },
-            rest: line
-                .rest
-                .into_iter()
-                .map(|(agent, records)| Group::Born {
-                    agent,
-                    records,
-                    inherited_from: Some(parent.context()),
-                })
-                .collect(),
-        })
+        .decide(&spawn, [], Some(parent.context()), None)
         .unwrap()
         .pop()
         .unwrap();
@@ -1784,8 +1763,8 @@ fn an_unnarrowed_grep_refuses_unreadable_inherited_evidence() {
 }
 
 mod acceptance;
+mod decision;
 mod dispatch;
-mod judgment;
 mod repeat;
 
 /// A fork after a clear or a rewind carries the withdrawn rows as such: no

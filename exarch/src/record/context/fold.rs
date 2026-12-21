@@ -11,7 +11,7 @@ use crate::record::{Recorded, Refusal, Role, Transcript, TurnKind};
 
 impl Context {
     /// Whether an eviction may take the run `span`: the one place its rules
-    /// live, for the writer and the judge alike.
+    /// live, for the writer and the log's acceptance alike.
     ///
     /// # Errors
     /// Refuses an end never recorded or withdrawn, a run holding the turn
@@ -136,7 +136,7 @@ impl Context {
         };
         if rows.peek().is_none() {
             return self
-                .judge(&first)
+                .check(&first)
                 .map(drop)
                 .map_err(|why| Refusal::at(first.locus().seq(), why));
         }
@@ -155,7 +155,7 @@ impl Context {
         record: Recorded<Transcript>,
         seeds: Option<Seeds>,
     ) -> Result<(), String> {
-        let state = self.judge(&record)?;
+        let state = self.check(&record)?;
         match (record.value(), seeds) {
             (Transcript::Inherited { turns, evictions }, Some(seeds)) if self.len == 0 => {
                 self.table.install(turns, evictions, seeds);
@@ -209,7 +209,7 @@ impl Context {
     }
 
     /// What no live session could have written here.
-    fn judge(&self, record: &Recorded<Transcript>) -> Result<State, String> {
+    fn check(&self, record: &Recorded<Transcript>) -> Result<State, String> {
         let n = self.len + 1;
         let protocol = record.value();
         let foreign = |reason: String| reason;

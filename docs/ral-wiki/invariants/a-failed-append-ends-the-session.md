@@ -5,7 +5,7 @@
 ## Why
 
 - After an encoding, append, sync, writer-lock or live evidence-read failure, no participant can rely on further recording or certification, including births racing the failure.
-- `Unavailable::Ended` is not a writer fault, and a live judge refusal cuts only the implicated roots.
+- `Unavailable::Ended` is not a writer fault, and a live refusal by `accept` cuts only the implicated roots.
 
 ## Where
 

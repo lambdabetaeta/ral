@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
+verified_at_commit: 4ed1aba61e8438a1e44efe6efa0a4225cb82e89c
 verified_at_date: 2026-12-21
 anchors: [RunLock, ValidatedTree, recover::scan, admit_resume, Scratch::resumed, reconcile, Host::resume, retained_helpers, SeedKind, AssembledRun::activate, Headless::run]
 ---
@@ -11,8 +11,8 @@ anchors: [RunLock, ValidatedTree, recover::scan, admit_resume, Scratch::resumed,
 ## Select and admit
 
 - A target names a managed run or its `record.jsonl`. Without a target, discovery visits the current project's candidates newest first, skipping unpublished, locked, non-resumable and all-closed runs. Damage, I/O failure and admission refusal stop the search rather than selecting an older run.
-- With the existing run lock held, scan the measured extent on the handle that will become the writer. The scan judges each line and folds the forest, control state, open contexts, usage and last live activity without buffering the log. Only a final unterminated fragment or a final syntax or sum failure after the founding line is a tear. Foreign shape or records, damage inside the prefix, a refused decision and short reads are errors, not tears.
-- An admissible run was founded locally with harness tools and has an open human root. Admission checks open names, recorded grants and model selections, parses surviving schedules, and checks the scratch binding. One bounded read obtains the [[internals/context-fold|interrupted-call evidence]] used by both reconciliation passes. The dry run judges the proposed decisions and establishes seed eligibility before provider setup or scratch mutation. Headless requires exactly one open root and a nonblank prompt or an eligible `--continue` ([[invariants/resume-admission-is-read-only|read-only admission]]).
+- With the existing run lock held, scan the measured extent on the handle that will become the writer. The scan accepts each line against its pre-state and folds the forest, control state, open contexts, usage and last live activity without buffering the log. Only a final unterminated fragment or a final syntax or sum failure after the founding line is a tear. Foreign shape or records, damage inside the prefix, a refused decision and short reads are errors, not tears.
+- An admissible run was founded locally with harness tools and has an open human root. Admission checks open names, recorded grants and model selections, parses surviving schedules, and checks the scratch binding. One bounded read obtains the [[internals/context-fold|interrupted-call evidence]] used by both reconciliation passes. The dry run accepts the proposed decisions and establishes seed eligibility before provider setup or scratch mutation. Headless requires exactly one open root and a nonblank prompt or an eligible `--continue` ([[invariants/resume-admission-is-read-only|read-only admission]]).
 
 ## Prepare and certify
 

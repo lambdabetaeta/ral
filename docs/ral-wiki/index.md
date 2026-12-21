@@ -292,6 +292,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-damaged-line-ends-the-record|a-damaged-line-ends-the-record]] — Only an unterminated final fragment or a final syntax or sum failure after a valid founding line can be quarantined.
 - [[invariants/a-failed-append-ends-the-session|a-failed-append-ends-the-session]] — The first writer failure is sticky and cuts the entire run without deciding a close or report.
 - [[invariants/a-lease-is-renewed-by-mention-alone|a-lease-is-renewed-by-mention-alone]] — A leased name is renewed only by appearing in a successfully compiled program or by being rebound; evaluation and enumeration renew nothing.
+- [[invariants/a-line-is-what-its-decision-writes|a-line-is-what-its-decision-writes]] — The log accepts a line only if its decision rebuilds it exactly against the pre-state, or it is a local one-agent line of permitted rows.
 - [[invariants/a-log-inherits-only-at-its-opening|a-log-inherits-only-at-its-opening]] — Inheritance is the newborn's first transcript record and must equal the actor's complete linked context and evictions.
 - [[invariants/a-pin-reads-back-as-it-renders|a-pin-reads-back-as-it-renders]] — Reading a pin returns the canonical re-encoding of the stored card, never the authored value.
 - [[invariants/a-provider-key-never-reaches-a-child|a-provider-key-never-reaches-a-child]] — exarch reads each provider key once, while single-threaded, then unsets it and makes the process non-dumpable before any session runs.
@@ -304,14 +305,12 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/an-engine-is-replaced-only-over-a-certified-end|an-engine-is-replaced-only-over-a-certified-end]] — Replacement, `/clear` and rebind install an engine only after the location certifies its predecessor and its supervised processes stopped.
 - [[invariants/an-exchange-ends-ready|an-exchange-ends-ready]] — An exchange ends with a new turn admissible or with the session latched unavailable; only outstanding tool calls block a prompt.
 - [[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]] — exarch evaluates `config.ral` in a throwaway shell under a deny-all grant, so it can compute a value but perform no effect.
-- [[invariants/control-commits-belong-to-record-and-bus|control-commits-belong-to-record-and-bus]] — Only `record` and `bus` may construct and append a control decision.
 - [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]] — Core reports what it did as an observation that carries no mark; only exarch turns an observation into a card.
 - [[invariants/every-accumulator-has-a-probe|every-accumulator-has-a-probe]] — Every session-lived accumulator in exarch has a probe row naming its size, cap and pressure policy in the `/resources` fold.
 - [[invariants/every-open-helper-belongs-to-its-parents-current-epoch|every-open-helper-belongs-to-its-parents-current-epoch]] — Every open helper has an open parent and was born in its parent's current epoch.
 - [[invariants/evictions-nest-or-are-disjoint|evictions-nest-or-are-disjoint]] — Eviction spans are laminar: a run that reaches into an eviction must cover it whole.
 - [[invariants/no-edit-touches-the-unclosed-turn|no-edit-touches-the-unclosed-turn]] — No eviction, cut or read-back may include the turn currently being written.
 - [[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]] — Model attempts, shell dispatches and durable acknowledgements wait for certification; certification does not admit a new effect.
-- [[invariants/one-judge-admits-every-line|one-judge-admits-every-line]] — One whole-line judgment admits live appends, validates surviving lines and checks simulated recovery decisions.
 - [[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]] — An owned whole-history provider request is built only by the wire manufacturer, inside the retry closure, once per HTTP attempt.
 - [[invariants/only-a-keybinding-holds-the-terminal|only-a-keybinding-holds-the-terminal]] — Of all plugin hook runs, only a keybinding handler holds the terminal; every event hook runs with terminal access denied.
 - [[invariants/provider-recovery-reads-types|provider-recovery-reads-types]] — Whether a provider failure is retried, waited out or surfaced is read from the variant, status, headers and body of the typed error, never its `Display` string.

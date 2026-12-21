@@ -16,4 +16,4 @@
 
 ## See also
 
-[[invariants/control-commits-belong-to-record-and-bus|control-commits-belong-to-record-and-bus]], [[design/exarch-architecture|exarch-architecture]].
+[[invariants/a-line-is-what-its-decision-writes|a-line-is-what-its-decision-writes]], [[design/exarch-architecture|exarch-architecture]].

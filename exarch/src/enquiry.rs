@@ -1604,8 +1604,11 @@ mod tests {
         use genai::chat::ChatMessage;
 
         let mut log = AgentLog::for_test(AgentId::new(0), "m").unwrap().0;
-        for _ in 0..30 {
-            log.import_note(ChatMessage::user("earlier")).unwrap();
+        for _ in 0..15 {
+            log.append_user("earlier".into(), None, Voice::Human, None)
+                .unwrap();
+            log.append_assistant(ChatMessage::assistant("noted"), None)
+                .unwrap();
         }
         let label = "Reject duplicate flags in parse_options";
         let mut prompt = format!("{label}\n");

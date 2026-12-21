@@ -48,10 +48,10 @@ impl Forest {
         Some(id)
     }
 
-    /// Apply only the changes returned by the judge.
+    /// Apply only the changes an accepted line returned.
     pub(super) fn install(&mut self, delta: ForestDelta) {
         if let Some((&id, _)) = delta.last_key_value() {
-            self.next = self.next.max(id.get().checked_add(1).expect("judged ID"));
+            self.next = self.next.max(id.get().checked_add(1).expect("accepted ID"));
         }
         self.nodes.extend(delta);
     }

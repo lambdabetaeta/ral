@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
+generated_at_commit: 4ed1aba61e8438a1e44efe6efa0a4225cb82e89c
 generated_at_date: 2026-12-21
 covers_paths: [exarch/src/bus.rs, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
@@ -22,10 +22,10 @@ covers_paths: [exarch/src/bus.rs, exarch/src/bus/channel.rs, exarch/src/bus/chan
 The flow is [[internals/session-record|session-record]]; the decisions are [[decisions/260814_one-seam-one-log|one-seam-one-log]] and [[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]].
 
 - `record.rs`: `Record` (`Control`, `Transcript`, `Display`, `Forensic`), `Lineage`, `Life`, `Sender`, `EnquiryAction`, `Born` and `Transient`; `Recorded` with `Seq` and `Locus`, `Cursor`, projected `Commit` and `Publish`.
-- `record/seam.rs`: `RunLog::{commit_with, ensure_synced, sync_through}`, `Group`, agent-bound `Emitter::{attach, commit, commit_to}` and `Reader::{since, snapshot}`.
+- `record/seam.rs`: `RunLog::{decide, ensure_synced, sync_through}`, agent-bound `Emitter::{attach, local, commit, commit_to}` and `Reader::{since, snapshot}`.
 - `record/log.rs`: `Log`, physical `Line`, `Line::project`, `Snapshot`, `LocusReader` and `Unavailable`; `record/log/raw.rs` seals and opens lines. `record/json.rs` and `record/json/` define the typed JSON codec, including `RawEntry`.
 - `record/forest.rs`: `Forest`, `Node` and `Forest::subtree`, the run's lineage and ID allocation.
-- `record/judge.rs` and `record/judge/lines.rs`: `judge_rows`, `Refusal` and the decision constructors.
+- `record/decision.rs`: `Decision::{line, entries, require}`, `Pre`, `accept`, `local_line`, `context_agent` and `Refusal`.
 - `record/control.rs`: `ControlState::{open, step}` and `close_line`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model`.
 - `record/recover.rs`: `scan`, `ValidatedTree::quarantine`, `admit_resume` and `reconcile` ([[internals/resume|resume]]).
 - `record/context.rs` and `record/context/`: `Context`, transcript stepping and read-back through `Pointer` ([[internals/context-fold|context-fold]]).

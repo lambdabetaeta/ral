@@ -7,9 +7,9 @@ use crate::failure::{RecordingFailure, notice};
 use crate::provider::{Pick, Selected};
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Cause, Commit, Control, ControlState, Emitter as Recorder, Group as RecordGroup,
-    JobId, Mail, Memory, Model, NonEmpty, Post, PostId, Record, Schedules, SeedKind, Sender,
-    Status, Unavailable, Verb,
+    AgentId, Cause, Commit, Control, ControlState, Decision, Emitter as Recorder, JobId, Mail,
+    Memory, Model, NonEmpty, Post, PostId, Record, Schedules, SeedKind, Sender, Status,
+    Unavailable, Verb,
 };
 use ral_core::authority::policy::GrantStack;
 use ral_core::data::FOValue;
@@ -681,6 +681,7 @@ impl Txn<'_> {
             &mut self.cell.control,
             NonEmpty::one(Control::Posted(item.posted())),
             tail,
+            None,
         )?;
         let id = PostId::of(&commit);
         self.cell.enqueue(id, item);
@@ -709,30 +710,10 @@ impl Txn<'_> {
             "only post may append Posted with its payload"
         );
         self.shared.writable()?;
-        let journal = &self.shared.journal;
-        let commit = if let Some(context) = context {
-            let groups = NonEmpty::one(RecordGroup::Steps {
-                agent: self.shared.id,
-                state: &mut self.cell.control,
-                records: NonEmpty {
-                    first: Record::Control(line.first),
-                    rest: line
-                        .rest
-                        .into_iter()
-                        .map(Record::Control)
-                        .chain(tail)
-                        .collect(),
-                },
-            });
-            journal
-                .run()
-                .commit_with_context(groups, None, (self.shared.id, context))?
-                .pop()
-                .expect("one local slice")
-                .0
-        } else {
-            journal.commit_to(&mut self.cell.control, line, tail)?
-        };
+        let commit = self
+            .shared
+            .journal
+            .commit_to(&mut self.cell.control, line, tail, context)?;
         self.cell.prune();
         Ok(commit)
     }
@@ -759,25 +740,26 @@ impl Txn<'_> {
         {
             return Ok(false);
         }
-        let (_, records) = crate::record::judge::fire(
+        let decision = Decision::fire(
             self.shared.id,
             &self.cell.control,
             label,
             next,
             text.clone(),
         )
-        .expect("the fire rechecked its booking")
-        .first;
-        let posted = records
-            .iter()
-            .any(|record| matches!(record, Record::Control(Control::Posted(_))));
-        let mut commits = self.shared.journal.run().commit_with_at(
-            NonEmpty::one(RecordGroup::Steps {
-                agent: self.shared.id,
-                state: &mut self.cell.control,
-                records,
-            }),
-            now,
+        .expect("the fire rechecked its booking");
+        let posted = matches!(
+            decision,
+            Decision::Fire {
+                wakeup: Some(_),
+                ..
+            }
+        );
+        let mut commits = self.shared.journal.run().decide(
+            &decision,
+            [(self.shared.id, &mut self.cell.control)],
+            None,
+            Some(now),
         )?;
         let (commit, _) = commits.pop().expect("a fire has one participant");
         if posted {

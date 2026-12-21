@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
+verified_at_commit: 4ed1aba61e8438a1e44efe6efa0a4225cb82e89c
 verified_at_date: 2026-12-21
 anchors: [Scope::poll, ScopeNode::cancel, SessionScope, CancelCause, POLL_SLICE, Shell::shield, final_poll, signal_before_kill, WaitOutcome::cancelled_by, FirstFailure::bind_root, Registry::exit_root, Registry::exit_run]
 ---
@@ -58,7 +58,7 @@ The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; w
 
 ## Agent life ends
 
-**A scope strike stops work; only a judged line can close a durable life.** Human-root homes descend from the fleet root, and helper homes nest under their parent's.
+**A scope strike stops work; only an accepted decision can close a durable life.** Human-root homes descend from the fleet root, and helper homes nest under their parent's.
 
 - An *orderly end* decides the close of precisely the affected subtree, sealing it against new work while appending. It unlocks, certifies, then cancels the affected homes before joining. An observer of the close joins certification of that line before teardown; it does not flush an unrelated suffix. Clear and rebind use the same order to end superseded descendants.
 - A *cut* seals a human-root tree or the entire run in memory, detaches it and cancels scopes without writing or syncing a close. A newly compromised cell or a terminal human-root failure cuts its tree; a writer fault cuts the run. `Port::end` cuts a human root; host shutdown cuts the run. The cut leaves the record as a possible crash prefix, so a still-open life can be [[internals/resume|resumed]].

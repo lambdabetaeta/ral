@@ -3,30 +3,13 @@
 use super::context::Context;
 use super::log::{Log, ReadStep};
 use super::{
-    AgentId, Cause, Commit, Control, ControlState, Cursor, Failure, Forest, NonEmpty, Publish,
-    Record, Recorded, Resumed, Started, Transient, Unavailable, judge,
+    AgentId, Cause, Commit, Control, ControlState, Cursor, Decision, Failure, Forest, NonEmpty,
+    Publish, Record, Recorded, Resumed, Started, Transient, Unavailable,
 };
 use crate::failure::RecordingStage;
 use ral_core::own::OwnDir;
 use ral_core::process::{ScopeNode, SessionScope};
 use std::{fmt, fs::File, io, sync::Arc};
-
-pub(crate) enum Group<'a> {
-    Steps {
-        agent: AgentId,
-        state: &'a mut ControlState,
-        records: NonEmpty<Record>,
-    },
-    Born {
-        agent: AgentId,
-        records: NonEmpty<Record>,
-        inherited_from: Option<&'a Context>,
-    },
-    Rows {
-        agent: AgentId,
-        records: NonEmpty<Record>,
-    },
-}
 
 #[derive(Clone)]
 pub(crate) struct RunLog(Arc<Log>);
@@ -55,13 +38,8 @@ impl RunLog {
         started: Started,
         system: String,
     ) -> Result<(Commit, ControlState), Unavailable> {
-        let (agent, records) = judge::found(started, system).first;
-        let mut slices = self.commit_with(NonEmpty::one(Group::Born {
-            agent,
-            records,
-            inherited_from: None,
-        }))?;
-        let (commit, state) = slices.pop().expect("one founding group");
+        let mut slices = self.decide(&Decision::Found { started, system }, [], None, None)?;
+        let (commit, state) = slices.pop().expect("a founding has one slice");
         Ok((commit, state.expect("founding opens a state")))
     }
 
@@ -91,10 +69,6 @@ impl RunLog {
 
     pub(crate) fn subtree(&self, target: AgentId) -> Result<Vec<AgentId>, Unavailable> {
         self.0.subtree(target)
-    }
-
-    pub(crate) fn with_forest<T>(&self, f: impl FnOnce(&Forest) -> T) -> Result<T, Unavailable> {
-        self.0.with_forest(f)
     }
 
     pub(crate) fn written(&self) -> Result<Cursor, Unavailable> {
@@ -146,28 +120,20 @@ impl RunLog {
         self.0.sync_through(target)
     }
 
-    pub(crate) fn commit_with(
+    /// Write `decision` as one line, stepping the `held` folds it touches.
+    ///
+    /// # Errors
+    /// The writer failed or an agent ended, or the log refused the decision
+    /// and cut the roots it touched.
+    pub(crate) fn decide<'a>(
         &self,
-        groups: NonEmpty<Group<'_>>,
-    ) -> Result<Vec<(Commit, Option<ControlState>)>, Unavailable> {
-        self.0.append(groups, None, None)
-    }
-
-    pub(crate) fn commit_with_at(
-        &self,
-        groups: NonEmpty<Group<'_>>,
-        at: u64,
-    ) -> Result<Vec<(Commit, Option<ControlState>)>, Unavailable> {
-        self.0.append(groups, Some(at), None)
-    }
-
-    pub(crate) fn commit_with_context(
-        &self,
-        groups: NonEmpty<Group<'_>>,
+        decision: &Decision,
+        held: impl IntoIterator<Item = (AgentId, &'a mut ControlState)>,
+        context: Option<&Context>,
         at: Option<u64>,
-        transcript: (AgentId, &Context),
     ) -> Result<Vec<(Commit, Option<ControlState>)>, Unavailable> {
-        self.0.append(groups, at, Some(transcript))
+        self.0
+            .decide(decision, held.into_iter().collect(), context, at)
     }
 }
 
@@ -274,26 +240,38 @@ impl Emitter {
         self.run.sync_through(self.run.0.last(self.agent)?)
     }
 
+    /// Append one agent's rows as a line that no decision owns. `state` is
+    /// stepped over the line's control rows; `context` checks its transcript
+    /// rows. The log refuses any line that reads as a decision.
+    ///
+    /// # Errors
+    /// The writer failed, the agent ended, or the log refused the line.
+    pub(crate) fn local(
+        &self,
+        records: NonEmpty<Record>,
+        state: Option<&mut ControlState>,
+        context: Option<&Context>,
+        at: Option<u64>,
+    ) -> Result<Commit, Unavailable> {
+        self.run.0.local(self.agent, records, state, context, at)
+    }
+
     /// Append rows that need neither a control fold nor a context witness.
     ///
     /// # Errors
-    /// The writer failed, the agent ended, or the rows require a fold.
-    ///
-    /// # Panics
-    /// Panics if the writer accepts the group but returns no slice.
+    /// As for [`Self::local`].
     pub fn commit(&self, records: NonEmpty<Record>) -> Result<Commit, Unavailable> {
-        let mut slices = self.run.commit_with(NonEmpty::one(Group::Rows {
-            agent: self.agent,
-            records,
-        }))?;
-        Ok(slices.pop().expect("one stateless group").0)
+        self.local(records, None, None, None)
     }
 
+    /// Append `line` and then `tail` as a local line, stepping `state` over the
+    /// control rows; `context` checks the transcript rows of `tail`.
     pub(crate) fn commit_to(
         &self,
         state: &mut ControlState,
         line: NonEmpty<Control>,
         tail: Vec<Record>,
+        context: Option<&Context>,
     ) -> Result<Commit, Unavailable> {
         let records = NonEmpty {
             first: Record::Control(line.first),
@@ -304,12 +282,7 @@ impl Emitter {
                 .chain(tail)
                 .collect(),
         };
-        let mut slices = self.run.commit_with(NonEmpty::one(Group::Steps {
-            agent: self.agent,
-            state,
-            records,
-        }))?;
-        Ok(slices.pop().expect("one stepping group").0)
+        self.local(records, Some(state), context, None)
     }
 
     /// Append one presentation or evidence row.

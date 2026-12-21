@@ -1,4 +1,4 @@
-//! The fold stepped on copies by the whole-line judge.
+//! The fold stepped on copies when a whole line is accepted.
 
 #[cfg(test)]
 use super::Recorded;
@@ -46,7 +46,7 @@ impl ControlState {
         &self.model
     }
 
-    pub(crate) fn close_line(&self, why: Cause, taken: Option<PostId>) -> NonEmpty<Record> {
+    pub(super) fn close_line(&self, why: Cause, taken: Option<PostId>) -> NonEmpty<Record> {
         let controls = taken
             .map(|id| Control::Taken {
                 posts: NonEmpty::one(id),

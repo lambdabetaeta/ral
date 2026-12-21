@@ -1,9 +1,9 @@
 ---
 status: active
 amended_by: [decisions/261221_one-log-per-run]
-verified_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
+verified_at_commit: 4ed1aba61e8438a1e44efe6efa0a4225cb82e89c
 verified_at_date: 2026-12-21
-anchors: [AgentLog::seam, RunLog::commit_with, Log::append, ControlState::step, fold_transcripts, Blocks::try_step, Stream, Transient]
+anchors: [AgentLog::seam, RunLog::decide, Emitter::local, ControlState::step, fold_transcripts, Blocks::try_step, Stream, Transient]
 ---
 
 # One seam, one log
@@ -36,5 +36,5 @@ A conversation with two writers has two authorities. If the model history and th
 
 ## Where
 
-- `exarch/src/record/{session,seam,log}.rs`: `AgentLog::seam`, `RunLog::commit_with`, `Log::append`, `fold_transcripts`.
+- `exarch/src/record/{session,seam,log}.rs`: `AgentLog::seam`, `RunLog::decide`, `Emitter::local`, `fold_transcripts`.
 - `exarch/src/record/{control,view,stream}.rs`: `ControlState::step`, `Blocks::try_step`, `Stream`; `exarch/src/record.rs`: `Transient`.

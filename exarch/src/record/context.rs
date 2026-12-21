@@ -156,7 +156,7 @@ pub struct SpanRow {
     pub location: Location,
 }
 
-/// One turn as a link carries it, `location` kept for the link's judge.
+/// One turn as a link carries it, `location` kept for the check that admits the link.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TurnRow {

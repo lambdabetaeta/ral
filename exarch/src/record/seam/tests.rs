@@ -1,6 +1,6 @@
 use super::*;
 use crate::provider::{Selected, Usage};
-use crate::record::{Forensic, Lineage, Post, Sender, Transcript};
+use crate::record::{Forensic, Lineage, Transcript};
 use ral_core::own::TestDir;
 use ral_core::protocol::RecordedGrants;
 use std::sync::Mutex;
@@ -76,38 +76,20 @@ fn found(name: &str) -> (TestDir, SessionScope, Capture, RunLog, ControlState, C
 
 fn helper(run: &RunLog) -> (AgentId, ControlState, Commit) {
     let id = run.allocate().unwrap();
-    let groups = NonEmpty {
-        first: Group::Rows {
-            agent: ROOT,
-            records: NonEmpty::one(
-                Forensic::SystemNote {
-                    text: "spawn".into(),
-                }
-                .into(),
-            ),
-        },
-        rest: vec![Group::Born {
-            agent: id,
-            inherited_from: None,
-            records: NonEmpty {
-                first: Record::Control(Control::SessionStarted(head(
-                    "helper",
-                    Lineage::Helper { parent: ROOT },
-                ))),
-                rest: vec![
-                    Record::Control(Control::Posted(Post {
-                        sender: Sender::Agent { from: ROOT },
-                        text: "task".into(),
-                    })),
-                    Transcript::System {
-                        text: "system".into(),
-                    }
-                    .into(),
-                ],
-            },
-        }],
+    let spawn = Decision::Spawn {
+        child: id,
+        started: head("helper", Lineage::Helper { parent: ROOT }),
+        task: "task".into(),
+        inherited: None,
+        system: "system".into(),
+        rows: vec![
+            Forensic::SystemNote {
+                text: "spawn".into(),
+            }
+            .into(),
+        ],
     };
-    let (commit, state) = run.commit_with(groups).unwrap().pop().unwrap();
+    let (commit, state) = run.decide(&spawn, [], None, None).unwrap().pop().unwrap();
     (id, state.unwrap(), commit)
 }
 
@@ -169,26 +151,19 @@ fn a_line_publishes_once_with_ordered_participants_and_distinct_previous_touches
     drop(capture.drain());
     let child_row = child_emit.emit(Forensic::Cancelled).unwrap();
     drop(capture.drain());
+    let message = Decision::Message {
+        actor: child,
+        target: ROOT,
+        text: "message".into(),
+        rows: vec![
+            Forensic::SystemNote {
+                text: "message".into(),
+            }
+            .into(),
+        ],
+    };
     let line = run
-        .commit_with(NonEmpty {
-            first: Group::Rows {
-                agent: child,
-                records: NonEmpty::one(
-                    Forensic::SystemNote {
-                        text: "message".into(),
-                    }
-                    .into(),
-                ),
-            },
-            rest: vec![Group::Steps {
-                agent: ROOT,
-                state: &mut root_state,
-                records: NonEmpty::one(Record::Control(Control::Posted(Post {
-                    sender: Sender::Agent { from: child },
-                    text: "message".into(),
-                }))),
-            }],
-        })
+        .decide(&message, [(ROOT, &mut root_state)], None, None)
         .unwrap();
     let events = capture.drain();
     let [Event::Commit(slices)] = events.as_slice() else {
@@ -247,7 +222,7 @@ fn bounded_catch_up_reports_sibling_tails_without_certifying_them() {
 
 #[test]
 fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree() {
-    let (dir, scope, capture, run, mut state, head) = found("judge-refusal");
+    let (dir, scope, capture, run, mut state, head) = found("refusal");
     let root = run.emitter(ROOT);
     let home = scope.child();
     root.attach("root".into(), None, None, &home).unwrap();
@@ -259,7 +234,8 @@ fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree(
                 job: 99.into(),
                 stopped: false
             }),
-            Vec::new()
+            Vec::new(),
+            None
         ),
         Err(Unavailable::Ended)
     ));
@@ -292,17 +268,7 @@ fn a_transcript_needs_its_owners_context_before_writing() {
             .into(),
         )
     };
-    let slices = run
-        .commit_with_context(
-            NonEmpty::one(Group::Rows {
-                agent: ROOT,
-                records: records(),
-            }),
-            None,
-            (ROOT, &context),
-        )
-        .unwrap();
-    let commit = &slices[0].0;
+    let commit = root.local(records(), None, Some(&context), None).unwrap();
     assert_eq!(commit.prev(), head.number());
     assert!(matches!(root.commit(records()), Err(Unavailable::Ended)));
     assert_eq!(run.written().unwrap().commit, commit.number());
@@ -345,13 +311,13 @@ fn a_close_detaches_but_a_boundary_still_publishes_its_watermark() {
     let home = scope.child();
     root.attach("root".into(), None, None, &home).unwrap();
     drop(capture.drain());
-    let records = state.close_line(Cause::Ended, None);
+    let close = Decision::Close {
+        target: ROOT,
+        taken: None,
+        owed: None,
+    };
     let (close, _) = run
-        .commit_with(NonEmpty::one(Group::Steps {
-            agent: ROOT,
-            state: &mut state,
-            records,
-        }))
+        .decide(&close, [(ROOT, &mut state)], None, None)
         .unwrap()
         .pop()
         .unwrap();

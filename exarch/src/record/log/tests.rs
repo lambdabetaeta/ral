@@ -1,5 +1,5 @@
 use super::*;
-use crate::record::{Display, Status, Transcript};
+use crate::record::{Control, Display, Status, Transcript};
 use ral_core::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
 
 fn row(text: &str) -> Record {

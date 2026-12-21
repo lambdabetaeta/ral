@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
+verified_at_commit: 4ed1aba61e8438a1e44efe6efa0a4225cb82e89c
 verified_at_date: 2026-12-21
 anchors: [Context::step_transcript, transition, Context::in_flight, Context::resolve_cut, Context::plan_forced_eviction, Table::frontier, Context::linked, AgentLog::prepare_inheritance, read_seeds, Context::fork_seeds, LocusReader, inflight::evidence]
 ---
@@ -18,11 +18,11 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Context::res
 - `System` sets the prompt every request goes out under and enters no message. `Inherited`, `Evicted`, `Rewound` and `Cleared` open no turn.
 - Ids are minted by the log as the newest row's id plus one (`next_id`), never chosen by a caller. Departed and withdrawn rows are kept, so no id recurs.
 
-## 2. One step judges, then applies
+## 2. One step admits, then applies
 
-- `Context::step_transcript` judges a record before applying it. One partial `transition` both admits a transcript record and supplies its next sequencing state, live and during scan. The whole-line judge checks the affected context against its transcript rows; the live owner advances it over the returned slice after releasing any cells.
+- `Context::step_transcript` admits a record before applying it. One partial `transition` both admits a transcript record and supplies its next sequencing state, live and during scan. `accept` checks the affected context against its transcript rows; the live owner advances it over the returned slice after releasing any cells.
 - An assistant message supplies distinct, nonempty call ids in order. The state holds the unanswered suffix and at most one dispatch locus. Only the front call can dispatch or receive a result; a result pops it and clears the dispatch. The last result unblocks the next turn ([[invariants/an-exchange-ends-ready|an-exchange-ends-ready]]).
-- The judge refuses a record the sequencing automaton does not admit, a prompt, import or assistant message under an id the log has passed, a steering line with no turn, a record extending a turn that has left, a `Rewound` anchor that is unknown, withdrawn or inside an eviction, and an `Evicted` that `resolve_cut` refuses.
+- `accept` refuses a record the sequencing automaton does not admit, a prompt, import or assistant message under an id the log has passed, a steering line with no turn, a record extending a turn that has left, a `Rewound` anchor that is unknown, withdrawn or inside an eviction, and an `Evicted` that `resolve_cut` refuses.
 - Inheritance is not an ordinary transcript transition. It installs seeds only on a witnessed birth (below).
 
 ## 3. The table
@@ -36,7 +36,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Context::res
 
 ## 4. The cut planner
 
-`Context::resolve_cut(span)` is the one statement of what a cut may take, used in preparing the write and in judging its record. The model's `exarch-context` `evict` runs inside its own tool batch, so `resolve_cut` is its only gate.
+`Context::resolve_cut(span)` is the one statement of what a cut may take, used in preparing the write and in checking its record. The model's `exarch-context` `evict` runs inside its own tool batch, so `resolve_cut` is its only gate.
 
 - Both ends are recorded and not withdrawn.
 - The unclosed turn is not within the span ([[invariants/no-edit-touches-the-unclosed-turn|no-edit-touches-the-unclosed-turn]]).
@@ -65,7 +65,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Context::res
 
 ## 7. Forks and withdrawal
 
-- `Inherited` is the first transcript row of a fork's birth. The judge compares the entire table of links and evictions with the actor's folded context, including evicted and withdrawn rows. A pointer cannot prove its own line number on read-back; exact equality at each birth proves ancestry inductively from the original rows. A transitive ancestor's turn can be inherited, an unrelated agent's cannot.
+- `Inherited` is the first transcript row of a fork's birth. `Decision::require` compares the entire table of links and evictions with the actor's folded context, including evicted and withdrawn rows. A pointer cannot prove its own line number on read-back; exact equality at each birth proves ancestry inductively from the original rows. A transitive ancestor's turn can be inherited, an unrelated agent's cannot.
 - Live preparation reads resident rows back through their pointers before locking cells. It checks the opening id and role and the turn's sequencing, and keeps only a prefix that owes no results. Scan derives the same seeds from the actor's already-validated resident material. The seeds keep the original timestamps; a dangling batch and its partial results never enter the child's request.
 - `Rewound { anchor }` is `withdraw(anchor)` and `Cleared` is `withdraw(0)`. `rewindable` refuses an anchor inside an eviction; the state automaton then rests where the newest resident turn leaves it.
 

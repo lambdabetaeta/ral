@@ -3,10 +3,9 @@
 use super::guard::Guards;
 use super::{Admission, AgentAddress, AgentMessage, Cell, Input, Item, Queued, Refused, Txn};
 use crate::record::context::Context;
-use crate::record::judge as lines;
 use crate::record::{
-    AgentId, AgentLog, Cause, Commit, Control, ControlState, Forensic, Group, Inherited, NonEmpty,
-    PostId, Record, SeedKind, Started, Status, Unavailable,
+    AgentId, AgentLog, Cause, Commit, Control, ControlState, Decision, Forensic, Inherited,
+    NonEmpty, PostId, Record, SeedKind, Started, Status, Unavailable,
 };
 use ral_core::data::FOValue;
 use ral_core::process::CancelCause;
@@ -20,30 +19,11 @@ fn ordered(addresses: impl IntoIterator<Item = AgentAddress>) -> Vec<AgentAddres
     addresses
 }
 
-fn step(agent: AgentId, cell: &mut Cell, records: NonEmpty<Record>) -> Group<'_> {
-    Group::Steps {
-        agent,
-        state: &mut cell.control,
-        records,
-    }
-}
-
-fn steps<'a>(guards: &'a mut Guards<'_>, line: lines::DecisionLine) -> NonEmpty<Group<'a>> {
-    let mut cells: std::collections::BTreeMap<_, _> = guards
+/// Every locked cell's control fold, for a decision to step in place.
+fn held<'a>(guards: &'a mut Guards<'_>) -> impl Iterator<Item = (AgentId, &'a mut ControlState)> {
+    guards
         .iter_mut()
-        .map(|cell| (cell.shared.id, cell))
-        .collect();
-    let mut group = |(id, rows)| {
-        step(
-            id,
-            cells.remove(&id).expect("each line participant is locked"),
-            rows,
-        )
-    };
-    NonEmpty {
-        first: group(line.first),
-        rest: line.rest.into_iter().map(group).collect(),
-    }
+        .map(|cell| (cell.shared.id, &mut cell.control))
 }
 
 fn state<'a>(guards: &'a Guards<'_>, id: AgentId) -> &'a ControlState {
@@ -123,52 +103,39 @@ impl AgentAddress {
         system: String,
         bind: impl FnOnce(ControlState, Commit, Option<(PostId, Input)>),
     ) -> Result<Commit, Unavailable> {
-        let (inherited, inherited_from) =
-            inheritance.map_or((None, None), |(rows, source)| (Some(rows), Some(source)));
+        let (inherited, context) = inheritance.map_or((None, None), |(snapshot, source)| {
+            (Some(snapshot.clone()), Some(source))
+        });
         let commit = self.try_transact(|txn| {
             txn.shared.writable()?;
             let actor = self.id();
-            let NonEmpty {
-                first: (author, rows),
-                mut rest,
-            } = if let Some(task) = &task {
+            let decision = if let Some(task) = &task {
                 assert!(take.is_none(), "a spawn does not take a command");
-                lines::spawn(
-                    actor,
+                Decision::Spawn {
                     child,
                     started,
-                    task.text.clone(),
+                    task: task.text.clone(),
                     inherited,
                     system,
-                    actor_rows,
-                )
+                    rows: actor_rows,
+                }
             } else {
-                let take = take.expect("a hatch takes a command");
-                lent_command(txn.cell, take)?;
-                lines::hatch(actor, child, started, take, inherited, system, actor_rows)
-            };
-            assert_eq!(author, actor, "a live birth has actor rows");
-            let (agent, records) = rest.pop().expect("birth has a newborn slice");
-            let author = if take.is_some() {
-                step(actor, txn.cell, rows)
-            } else {
-                Group::Rows {
-                    agent: actor,
-                    records: rows,
+                let command = take.expect("a hatch takes a command");
+                lent_command(txn.cell, command)?;
+                Decision::Hatch {
+                    child,
+                    started,
+                    command,
+                    inherited,
+                    system,
+                    rows: actor_rows,
                 }
             };
             let mut commits = txn
                 .shared
                 .journal
                 .run()
-                .commit_with(NonEmpty {
-                    first: author,
-                    rest: vec![Group::Born {
-                        agent,
-                        records,
-                        inherited_from,
-                    }],
-                })?
+                .decide(&decision, [(actor, &mut txn.cell.control)], context, None)?
                 .into_iter();
             let (actor, _) = commits.next().expect("the birth includes the actor slice");
             let (birth, state) = commits
@@ -237,28 +204,20 @@ impl AgentAddress {
             from_name: self.name().into(),
             text,
         }));
-        let NonEmpty {
-            first: (agent, records),
-            mut rest,
-        } = lines::message(
-            self.id(),
-            target.id(),
-            item.posted().text,
-            rows(true).into_iter().collect(),
-        );
-        let (id, post) = rest.pop().expect("message includes its target");
-        let destination: &mut Cell = &mut guards[destination];
+        let decision = Decision::Message {
+            actor: self.id(),
+            target: target.id(),
+            text: item.posted().text,
+            rows: rows(true).into_iter().collect(),
+        };
         let mut commits = journal
             .run()
-            .commit_with(NonEmpty {
-                first: Group::Rows { agent, records },
-                rest: vec![step(id, destination, post)],
-            })?
+            .decide(&decision, held(&mut guards), None, None)?
             .into_iter();
         let (commit, _) = commits
             .nth(1)
             .expect("the message includes the target slice");
-        destination.enqueue(PostId::of(&commit), item);
+        guards[destination].enqueue(PostId::of(&commit), item);
         drop(guards);
         #[cfg(any(test, feature = "test-util"))]
         crate::crash::hit(crate::crash::Point::MessageCommitted);
@@ -290,19 +249,16 @@ impl AgentAddress {
         if let Some(parent) = self.parent().filter(|_| notice.is_some()) {
             parent.0.writable()?;
         }
-        let line = lines::payment(
-            self.id(),
-            control,
+        let decision = Decision::Pay {
+            agent: self.id(),
             status,
-            notice
-                .as_ref()
-                .map_or_else(String::new, |notice| notice.posted().text),
-        );
+            report: notice.as_ref().map(|notice| notice.posted().text),
+        };
         let mut commits = self
             .0
             .journal
             .run()
-            .commit_with(steps(&mut guards, line))?
+            .decide(&decision, held(&mut guards), None, None)?
             .into_iter();
         let (commit, _) = commits.next().expect("the payment includes its author");
         guards
@@ -372,20 +328,12 @@ impl AgentAddress {
                 .mail()
                 .owes()
                 .then(|| self.report(Status::Failed(cause.clone())));
-            let run = journal.run();
-            let decision = run.with_forest(|forest| {
-                lines::self_close(
-                    forest,
-                    |id| state(guards, id),
-                    self.id(),
-                    cause,
-                    take,
-                    notice
-                        .as_ref()
-                        .map_or_else(String::new, |notice| notice.posted().text),
-                )
-            })?;
-            let mut commits = run.commit_with(steps(guards, decision))?;
+            let decision = Decision::Close {
+                target: self.id(),
+                taken: take,
+                owed: notice.as_ref().map(|notice| (cause, notice.posted().text)),
+            };
+            let mut commits = journal.run().decide(&decision, held(guards), None, None)?;
             let line = commits[0].0.number();
             if let Some(notice) = notice {
                 let (post, _) = commits.pop().expect("close reports last");
@@ -425,12 +373,12 @@ impl AgentAddress {
                 drop(journal.commit(rows(false))?);
                 return Ok(None);
             }
-            let run = journal.run();
-            let rows = rows(true).into_iter().collect();
-            let decision = run.with_forest(|forest| {
-                lines::dismiss(forest, |id| state(guards, id), self.id(), helper.id(), rows)
-            })?;
-            let commits = run.commit_with(steps(guards, decision))?;
+            let decision = Decision::Dismiss {
+                actor: self.id(),
+                helper: helper.id(),
+                rows: rows(true).into_iter().collect(),
+            };
+            let commits = journal.run().decide(&decision, held(guards), None, None)?;
             guards
                 .iter_mut()
                 .filter(|cell| cell.shared.id != self.id())
@@ -492,12 +440,11 @@ impl AgentAddress {
                     return Ok(None);
                 }
             }
-            let run = shared.journal.run();
-            let decision = run.with_forest(|forest| match take {
-                Some(take) => lines::clear(forest, |id| state(guards, id), self.id(), take),
-                None => lines::rebind(forest, |id| state(guards, id), self.id(), system.expect("rebind has a system prompt")),
-            })?;
-            let mut commits = run.commit_with_context(steps(guards, decision), None, (self.id(), log.context()))?;
+            let decision = match take {
+                Some(command) => Decision::Clear { owner: self.id(), command },
+                None => Decision::Rebind { owner: self.id(), system: system.expect("rebind has a system prompt") },
+            };
+            let mut commits = shared.journal.run().decide(&decision, held(guards), Some(log.context()), None)?;
             let (commit, _) = commits.pop().expect("the epoch publishes its owner last");
             for cell in guards.iter_mut().filter(|cell| ids.contains(&cell.shared.id)) {
                 cell.prune();
@@ -550,7 +497,7 @@ pub(crate) fn stage(
     }))
     .expect("stage has a target");
     let run = first.0.journal.run();
-    let commits = run.commit_with(steps(&mut guards, lines::stage(planned)))?;
+    let commits = run.decide(&Decision::Stage(planned), held(&mut guards), None, None)?;
     let line = commits[0].0.number();
     let posted = guards
         .iter_mut()

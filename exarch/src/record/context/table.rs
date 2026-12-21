@@ -71,7 +71,7 @@ impl Item<'_> {
 ///
 /// The fold never asks: it stamps each item's holder as the item departs.
 /// Only a link asks, since it carries no eviction's location — [`Table::install`]
-/// derives each one, and the judge checks each row's against it.
+/// derives each one, and acceptance checks each row's against it.
 pub(super) fn holder(span: Span, later: impl IntoIterator<Item = Span>) -> Option<Span> {
     later
         .into_iter()
@@ -192,9 +192,9 @@ impl Table {
         turn.bytes = turn.bytes.saturating_add(bytes);
         match &mut turn.body {
             Body::Here { records, .. } => records.push(record),
-            // `judge` refuses a record landing on a departed row.
+            // `check` refuses a record landing on a departed row.
             Body::Evicted { .. } | Body::Withdrawn { .. } => {
-                unreachable!("a judged record lands on a resident turn")
+                unreachable!("a checked record lands on a resident turn")
             }
         }
     }

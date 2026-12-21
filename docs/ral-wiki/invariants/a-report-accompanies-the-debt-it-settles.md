@@ -9,9 +9,9 @@
 
 ## Where
 
-- `Mail::{owes, step}` (`exarch/src/record/mail.rs`), `Rule::{payment, close, opening}` and `report` (`exarch/src/record/judge.rs`); `AgentAddress::deliver_report` (`exarch/src/bus/mailbox/decision.rs`) and `arrival::admit` (`exarch/src/agent/arrival.rs`).
+- `Mail::{owes, step}` (`exarch/src/record/mail.rs`), `Decision::{Pay, Close, Open}` and `owed_report` (`exarch/src/record/decision.rs`); `AgentAddress::deliver_report` (`exarch/src/bus/mailbox/decision.rs`) and `arrival::admit` (`exarch/src/agent/arrival.rs`).
 - Tests: `a_helper_pays_its_parent_in_the_same_line_and_syncs_once` (`exarch/src/bus/mailbox/tests/reports.rs`), `a_queued_report_survives_its_join_and_shares_the_payment_line` (`exarch/src/agent/attend/tests/lifecycle.rs`), `recovery_pays_a_helper_once_and_imports_its_report_in_the_parent` (`exarch/src/record/session/tests/acceptance.rs`).
 
 ## See also
 
-[[one-judge-admits-every-line]], [[every-open-helper-belongs-to-its-parents-current-epoch]], [[restart-is-not-input]].
+[[a-line-is-what-its-decision-writes]], [[every-open-helper-belongs-to-its-parents-current-epoch]], [[restart-is-not-input]].

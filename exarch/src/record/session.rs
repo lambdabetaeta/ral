@@ -171,7 +171,7 @@ impl AgentLog {
 
     #[cfg(test)]
     pub(crate) fn for_test(id: AgentId, model: &str) -> io::Result<(Self, super::ControlState)> {
-        use super::{Control, Group, Lineage, Post, RunLog, Selected, Sender, Verb, judge};
+        use super::{Control, Decision, Lineage, Post, RunLog, Selected, Sender, Verb};
         let dir = OwnDir::for_test("agent-log")?;
         let root = ral_core::process::SessionScope::default();
         let home = root.child();
@@ -200,32 +200,17 @@ impl AgentLog {
                     text: "/new".into(),
                 })),
                 Vec::new(),
-            )?;
-            let line = judge::hatch(
-                owner,
-                id,
-                started.clone(),
-                super::PostId::of(&command),
                 None,
-                String::new(),
-                Vec::new(),
-            );
-            let mut born = run.commit_with(NonEmpty {
-                first: Group::Steps {
-                    agent: owner,
-                    state: &mut state,
-                    records: line.first.1,
-                },
-                rest: line
-                    .rest
-                    .into_iter()
-                    .map(|(agent, records)| Group::Born {
-                        agent,
-                        records,
-                        inherited_from: None,
-                    })
-                    .collect(),
-            })?;
+            )?;
+            let hatch = Decision::Hatch {
+                child: id,
+                started: started.clone(),
+                command: super::PostId::of(&command),
+                inherited: None,
+                system: String::new(),
+                rows: Vec::new(),
+            };
+            let mut born = run.decide(&hatch, [(owner, &mut state)], None, None)?;
             let (child, control) = born.pop().expect("newborn slice");
             state = control.expect("newborn state");
             commit = child;
@@ -297,22 +282,6 @@ impl AgentLog {
         let seeds = read_seeds(self.context.run_dir(), &snapshot.turns)
             .map_err(|cause| self.seam.fail(io::Error::other(cause.describe())))?;
         Ok((snapshot, seeds))
-    }
-
-    /// One harness-authored message imported as a turn of this log's own —
-    /// the resume note, which inherits nothing and links to no one.
-    ///
-    /// # Errors
-    /// Refused as not ready (`Refused`), or the writer failed (`Unavailable`).
-    pub fn import_note(&mut self, message: ChatMessage) -> Result<(), Uncommitted> {
-        if !self.context.is_ready() {
-            return Err(Uncommitted::Refused(
-                self.context.mutation_failure(ContextOperation::Import),
-            ));
-        }
-        let turn = self.context.next_id();
-        self.record_transcript(Transcript::Import { turn, message })
-            .map_err(Uncommitted::from)
     }
 
     // ── Transcript mutations ────────────────────────────────────────────────
@@ -600,14 +569,7 @@ impl AgentLog {
 
     /// Commit a prepared line and advance the context over its transcript.
     pub(crate) fn record_line(&mut self, records: NonEmpty<Record>) -> Result<Commit, Unavailable> {
-        let agent = self.id();
-        let group = super::Group::Rows { agent, records };
-        let mut slices = self.seam.run().commit_with_context(
-            NonEmpty::one(group),
-            None,
-            (agent, &self.context),
-        )?;
-        let (commit, _) = slices.pop().expect("one transcript owner");
+        let commit = self.seam.local(records, None, Some(&self.context), None)?;
         self.advance(&commit);
         Ok(commit)
     }

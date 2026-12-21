@@ -4,7 +4,7 @@
 
 ## Why
 
-- Bytes beyond a certified prefix can be lost. Interior damage, foreign shapes or records, judge refusals, short reads before the measured end, and I/O errors refuse the run instead of shortening it.
+- Bytes beyond a certified prefix can be lost. Interior damage, foreign shapes or records, refused decisions, short reads before the measured end, and I/O errors refuse the run instead of shortening it.
 - A missing `record.jsonl` means the run is unpublished; an empty or torn head in a published record is damage.
 
 ## Where

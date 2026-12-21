@@ -9,9 +9,9 @@
 
 ## Where
 
-- `Forest::subtree` (`exarch/src/record/forest.rs`), `Rule::{birth, closures, epoch_or_dismiss}` (`exarch/src/record/judge.rs`) and `Registry::exit_root` (`exarch/src/agent/fleet.rs`).
-- Tests: `sealed_decisions_cannot_omit_pairings_or_smuggle_other_authority` (`exarch/src/record/session/tests/judgment.rs`), `a_clear_closes_descendants_and_preserves_human_input_and_later_commands` (`exarch/src/bus/mailbox/tests/queue.rs`), `a_poisoned_rebind_cuts_without_an_epoch_and_the_tree_resumes` (`exarch/src/agent/build/tests/resume.rs`).
+- `Forest::subtree` (`exarch/src/record/forest.rs`), `Decision::{Spawn, Hatch, Close, Dismiss, Clear, Rebind}` (`exarch/src/record/decision.rs`) and `Registry::exit_root` (`exarch/src/agent/fleet.rs`).
+- Tests: `sealed_decisions_cannot_omit_pairings_or_smuggle_other_authority` (`exarch/src/record/session/tests/decision.rs`), `a_clear_closes_descendants_and_preserves_human_input_and_later_commands` (`exarch/src/bus/mailbox/tests/queue.rs`), `a_poisoned_rebind_cuts_without_an_epoch_and_the_tree_resumes` (`exarch/src/agent/build/tests/resume.rs`).
 
 ## See also
 
-[[one-judge-admits-every-line]], [[a-failed-append-ends-the-session]], [[internals/agent-lifecycle|agent-lifecycle]].
+[[a-line-is-what-its-decision-writes]], [[a-failed-append-ends-the-session]], [[internals/agent-lifecycle|agent-lifecycle]].
