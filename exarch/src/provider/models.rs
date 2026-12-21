@@ -15,7 +15,7 @@
 use crate::provider::credential::{Credential, CredentialStore, Roster};
 use crate::provider::error::body_detail;
 use crate::provider::identity::{self, Account, AccountId, Login};
-use crate::provider::oauth;
+use crate::provider::{Admission, Submission, admit, oauth};
 use genai::Client;
 use genai::resolver::{AuthData, Endpoint, ProviderConfig};
 use native::Native;
@@ -152,18 +152,36 @@ pub(super) fn blocking_runtime(what: &str) -> Result<tokio::runtime::Runtime, St
 
 impl ModelSource for LiveSource {
     fn list(&self, id: &AccountId) -> Result<Vec<Listed>, ListFailure> {
+        self.list_admitted(id, None)
+    }
+
+    fn endpoints(&self, model: &str) -> Result<Vec<ProviderEndpoint>, String> {
+        self.endpoints_admitted(model, None)
+    }
+}
+
+impl LiveSource {
+    pub(super) fn list_admitted(
+        &self,
+        id: &AccountId,
+        admission: Option<&Admission>,
+    ) -> Result<Vec<Listed>, ListFailure> {
         let account = self.roster.account(id).ok_or(ListFailure::UnknownAccount)?;
         let credential = self
             .roster
             .credential(id)
             .ok_or(ListFailure::NoCredential)?;
         match credential {
-            Credential::ApiKey(key) => self.list_api_key(account, key),
-            Credential::OAuth(cell) => self.list_login(account, cell),
+            Credential::ApiKey(key) => self.list_api_key(account, key, admission),
+            Credential::OAuth(cell) => self.list_login(account, cell, admission),
         }
     }
 
-    fn endpoints(&self, model: &str) -> Result<Vec<ProviderEndpoint>, String> {
+    pub(super) fn endpoints_admitted(
+        &self,
+        model: &str,
+        admission: Option<&Admission>,
+    ) -> Result<Vec<ProviderEndpoint>, String> {
         let url = format!("https://openrouter.ai/api/v1/models/{model}/endpoints");
         let key = self
             .roster
@@ -179,6 +197,7 @@ impl ModelSource for LiveSource {
             if let Some(key) = key {
                 request = request.bearer_auth(key);
             }
+            admit(admission, Submission::Catalog).map_err(|why| why.describe())?;
             let response = request
                 .send()
                 .await
@@ -199,27 +218,37 @@ impl ModelSource for LiveSource {
                 .collect())
         })
     }
-}
 
-impl LiveSource {
-    fn list_api_key(&self, account: &Account, key: &str) -> Result<Vec<Listed>, ListFailure> {
+    fn list_api_key(
+        &self,
+        account: &Account,
+        key: &str,
+        admission: Option<&Admission>,
+    ) -> Result<Vec<Listed>, ListFailure> {
         let runtime = blocking_runtime("listing").map_err(ListFailure::Runtime)?;
         match Native::of(account.service.model_protocol.default_adapter()) {
             Some(native) => runtime
-                .block_on(native.list(account, key))
+                .block_on(native.list(account, key, admission))
                 .map_err(ListFailure::Request),
-            None => runtime.block_on(self.list_genai(account, key)),
+            None => runtime.block_on(self.list_genai(account, key, admission)),
         }
     }
 
     /// Endpoint and key passed explicitly, so a catalog request never leans on
     /// the client's auth resolver. Both come from the account's service, so a
     /// declared endpoint lists exactly as a built-in one does.
-    async fn list_genai(&self, account: &Account, key: &str) -> Result<Vec<Listed>, ListFailure> {
+    async fn list_genai(
+        &self,
+        account: &Account,
+        key: &str,
+        admission: Option<&Admission>,
+    ) -> Result<Vec<Listed>, ListFailure> {
         let provider_config = ProviderConfig {
             endpoint: account.service.endpoint.clone().map(Endpoint::from_owned),
             auth: Some(AuthData::from_single(key.to_owned())),
         };
+        admit(admission, Submission::Catalog)
+            .map_err(|why| ListFailure::Request(why.describe()))?;
         self.client
             .all_model_names(
                 account.service.model_protocol.default_adapter(),
@@ -235,10 +264,11 @@ impl LiveSource {
         &self,
         account: &Account,
         cell: &oauth::CredentialHandle,
+        admission: Option<&Admission>,
     ) -> Result<Vec<Listed>, ListFailure> {
         let runtime = blocking_runtime("subscription model-list").map_err(ListFailure::Runtime)?;
         runtime.block_on(async {
-            cell.prepare()
+            cell.prepare(admission)
                 .await
                 .map_err(|cause| ListFailure::Refresh(cause.describe()))?;
             let token = cell.snapshot();
@@ -248,6 +278,7 @@ impl LiveSource {
                         crate::provider::tls::client()
                             .get(PLAN_MODELS_URL)
                             .bearer_auth(&token.access_token),
+                        admission,
                     )
                     .await
                 }
@@ -256,15 +287,22 @@ impl LiveSource {
                         crate::provider::tls::client().get(oauth::codex::models_url()),
                         |request, (key, value)| request.header(key, value),
                     );
-                    plan_models(request).await
+                    plan_models(request, admission).await
                 }
-                Login::Grok => self.list_genai(account, &token.access_token).await,
+                Login::Grok => {
+                    self.list_genai(account, &token.access_token, admission)
+                        .await
+                }
             }
         })
     }
 }
 
-async fn plan_models(request: reqwest::RequestBuilder) -> Result<Vec<Listed>, ListFailure> {
+async fn plan_models(
+    request: reqwest::RequestBuilder,
+    admission: Option<&Admission>,
+) -> Result<Vec<Listed>, ListFailure> {
+    admit(admission, Submission::Catalog).map_err(|why| ListFailure::Request(why.describe()))?;
     let response = request
         .send()
         .await
@@ -495,6 +533,21 @@ pub fn listing_of<S: ModelSource + Clone>(
     catalog: &Mutex<ModelCatalog<S>>,
     account: &AccountId,
 ) -> Result<Vec<Listed>, ListFailure> {
+    listing_with(catalog, account, ListingCache::Persist, ModelSource::list)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ListingCache {
+    Persist,
+    Memo,
+}
+
+pub(super) fn listing_with<S: ModelSource + Clone>(
+    catalog: &Mutex<ModelCatalog<S>>,
+    account: &AccountId,
+    cache: ListingCache,
+    fetch: impl FnOnce(&S, &AccountId) -> Result<Vec<Listed>, ListFailure>,
+) -> Result<Vec<Listed>, ListFailure> {
     let source = {
         let mut catalog = catalog.lock_ignore_poison();
         if let Some(listed) = catalog.cached_listing(account) {
@@ -502,8 +555,13 @@ pub fn listing_of<S: ModelSource + Clone>(
         }
         catalog.source().clone()
     };
-    let listed = source.list(account)?;
-    catalog.lock_ignore_poison().record(account, listed.clone());
+    let listed = fetch(&source, account)?;
+    let mut catalog = catalog.lock_ignore_poison();
+    match cache {
+        ListingCache::Persist => catalog.record(account, listed.clone()),
+        ListingCache::Memo => drop(catalog.memo.insert(account.clone(), listed.clone())),
+    }
+    drop(catalog);
     Ok(listed)
 }
 
@@ -737,6 +795,26 @@ mod tests {
         );
         let _ = listing_of(&catalog, &anthropic.id);
         assert_eq!(calls.get(), 1, "the memo must prevent a second fetch");
+    }
+
+    #[test]
+    fn a_recovery_listing_fills_only_the_memo() {
+        let account = Account::built_in("anthropic");
+        let models = bare(&["model-a"]);
+        let source = FakeSource::new(Lists::from([(account.id.clone(), Ok(models.clone()))]));
+        let cache = OwnDir::for_test("recovery-catalog").unwrap();
+        let mut catalog = ModelCatalog::memo_only(source);
+        catalog.cache = Some((*cache).clone());
+        let catalog = Mutex::new(catalog);
+        assert_eq!(
+            listing_with(&catalog, &account.id, ListingCache::Memo, ModelSource::list),
+            Ok(models.clone())
+        );
+        assert_eq!(
+            catalog.lock_ignore_poison().cached_listing(&account.id),
+            Some(models)
+        );
+        assert!(cache.try_stat(CACHE_FILE).unwrap().is_none());
     }
 
     #[test]
@@ -988,7 +1066,7 @@ mod tests {
                 |request, (key, value)| request.header(key, value),
             );
             assert_eq!(
-                plan_models(request).await.unwrap(),
+                plan_models(request, None).await.unwrap(),
                 vec![
                     Listed {
                         id: "shown".into(),
@@ -1013,7 +1091,7 @@ mod tests {
     async fn openai_catalog_http_and_parse_failures_keep_their_classification() {
         let (endpoint, server) =
             local_model_server(403, r#"{"error":{"message":"catalog refused"}}"#);
-        let failure = plan_models(local_model_client().get(endpoint))
+        let failure = plan_models(local_model_client().get(endpoint), None)
             .await
             .unwrap_err();
         server.join().unwrap();
@@ -1021,7 +1099,7 @@ mod tests {
             if status == reqwest::StatusCode::FORBIDDEN && detail.contains("catalog refused")));
 
         let (endpoint, server) = local_model_server(200, "not-json");
-        let failure = plan_models(local_model_client().get(endpoint))
+        let failure = plan_models(local_model_client().get(endpoint), None)
             .await
             .unwrap_err();
         server.join().unwrap();
@@ -1049,7 +1127,7 @@ mod tests {
                     .build()
                     .unwrap(),
             };
-            let listing = source.list_login(&account, &cell);
+            let listing = source.list_login(&account, &cell, None);
             if status == 200 {
                 assert_eq!(listing.unwrap(), vec![Listed::bare("grok-model")]);
             } else {

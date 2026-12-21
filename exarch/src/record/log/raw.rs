@@ -1,6 +1,6 @@
 //! The envelope borrows commit syntax; sealing never reconstructs input bytes.
 
-use super::{DecodeFailure, JsonEncodeFailure, NonEmpty, Range, Record, Sum, Unsealed};
+use super::{AgentId, DecodeFailure, JsonEncodeFailure, Range, Record, Sum, Unsealed};
 use crate::record::json::{duplicate, missing, shape};
 use ral_core::data::json::{JsonDocument, JsonFormat, JsonRef, decode_structural};
 use ral_core::fact::{DecodeCause, JsonShape};
@@ -75,9 +75,9 @@ fn envelope<'d, 'a>(value: JsonRef<'d, 'a>) -> Result<(String, JsonRef<'d, 'a>),
 }
 
 /// Body conversion is fallible; its one encoding is both hashed and written.
-pub(super) fn seal(
+pub(super) fn seal<'a>(
     at_unix_ms: u64,
-    records: &NonEmpty<Record>,
+    records: impl IntoIterator<Item = (AgentId, &'a Record)>,
 ) -> Result<(Sum, Vec<u8>), JsonEncodeFailure> {
     let body = crate::record::json::RawBody::from_records(at_unix_ms, records)?;
     let bytes = body.encode(JsonFormat::Compact);

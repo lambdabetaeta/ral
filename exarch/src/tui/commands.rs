@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use super::App;
 use super::app::CommandCtx;
 use super::block::Chrome;
-use super::export::{Format, export_to};
+use super::export::export_to;
 use super::gesture::Toast;
 use super::login;
 use super::model_picker::pick_model;
@@ -359,7 +359,7 @@ pub(super) fn cmd_export(app: &mut App, arg: &str, info: &SessionInfo<'_>) {
         .focused_scrollback()
         .ok_or_else(|| std::io::Error::other("no recorded transcript is available"))
         .and_then(|sb| sb.reader().snapshot())
-        .and_then(|snapshot| export_to(&snapshot, &dest, Format::Plain));
+        .and_then(|snapshot| export_to(&snapshot, &dest));
     match exported {
         Ok(()) => app.push_note(
             id,

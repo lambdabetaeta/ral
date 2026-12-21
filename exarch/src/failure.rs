@@ -13,7 +13,7 @@ mod response;
 mod schedule;
 mod skill;
 
-pub use agent::HelperFailure;
+pub use agent::{Cause, Status};
 pub use context::{ContextFailure, InvertedTurnSpan, TurnSpan};
 pub use credential::{CredentialCause, CredentialFailure, CredentialService};
 pub use engine::{EngineFactoryFailure, FactoryBackend, LocationError, ReapRefusal};
@@ -24,7 +24,7 @@ pub use provider::{
 };
 pub use recording::RecordingFailure;
 
-pub(crate) use agent::{AgentFailure, describe_invalid_agent_name};
+pub(crate) use agent::{AgentFailure, describe_invalid_agent_name, notice};
 pub(crate) use context::{ContextOperation, ContextState, WithdrawalEvidence};
 pub(crate) use credential::{
     CredentialStoreOperation, RefreshFailure, RefreshOutcome, RefreshResponseBody,
@@ -216,11 +216,11 @@ mod agent_schedule_presentation_tests {
                 }),
                 ExarchFailure::Agent(AgentFailure::ReplyFailed {
                     name: "a".into(),
-                    cause: Box::new(HelperFailure::Recording(recording.clone())),
+                    cause: Box::new(Cause::Recording(recording.clone())),
                 }),
                 ExarchFailure::Agent(AgentFailure::ReplyFailed {
                     name: "a".into(),
-                    cause: Box::new(HelperFailure::Provider(ProviderFailure {
+                    cause: Box::new(Cause::Provider(ProviderFailure {
                         context: Vec::new(),
                         leaf: ProviderLeaf::Unavailable(recording.clone()),
                     })),

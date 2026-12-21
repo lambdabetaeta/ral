@@ -29,7 +29,7 @@ Six layers, each with a different relationship to staleness:
 [[internals/capability-enforcement|capability-enforcement]] →
 [[design/sandbox-limits|sandbox-limits]] →
 [[design/exarch-architecture|exarch-architecture]] →
-[[design/agents|agents]] → [[internals/session-record|session-record]].
+[[design/agents|agents]] → [[internals/session-record|session-record]] → [[internals/resume|resume]].
 
 ## design/ — why the design is what it is
 
@@ -68,7 +68,7 @@ Six layers, each with a different relationship to staleness:
 ### Hosts, protocol and synod
 
 - [[design/engine-protocol|engine-protocol]] — A front-end and a ral engine speak one version-gated duplex protocol, a closed envelope with first-order open payloads, with identical meaning in process or across a socket.
-- [[design/residency|residency]] — Every session-lived thing is a resident with identity, capability, lease and probe; each kind keeps its own ledger, and management surfaces are folds, never a fused registry.
+- [[design/residency|residency]] — Residents have kind-specific identities, capabilities, leases and probes; management surfaces are projections, not a fused registry.
 - [[design/guest-machine|guest-machine]] — Synod runs the shell in a guest booted from versioned media, sharing folders while it runs, reaching out only through a host `CONNECT` gate, leaving only bounded files.
 - [[design/egress|egress]] — Guest egress is a destination policy: a TLS-opaque `CONNECT` tunnel to port 443 of the public addresses of exact allowed hostnames, resolved once on the host.
 - [[design/live-page-egress|live-page-egress]] — A live page runs in the host webview, past the guest gate, so it runs only in a sealed subframe with no bridge, network or unvendored library.
@@ -76,7 +76,7 @@ Six layers, each with a different relationship to staleness:
 ### exarch
 
 - [[design/exarch-architecture|exarch-architecture]] — exarch is a provider loop whose only tool evaluates ral in one persistent session under host-installed grant layers, so the language supplies abstraction, confinement and audit.
-- [[design/agents|agents]] — An agent is one joined thread owning one conversation and one shell; a sub-agent is launched, not called, and returns by `reply`; every enduring fact folds from its log.
+- [[design/agents|agents]] — An agent owns a conversation and a shell on one joined thread; agents in a run share a record, not an execution.
 - [[design/agents-md-injection|agents-md-injection]] — `AGENTS.md` files add prompt text, never authority, so an untrusted repository can steer the agent's instructions but not widen its grant.
 - [[design/exarch-config-dir|exarch-config-dir]] — Trusted, user-authored configuration (`config.ral`, `AGENTS.md`, skills) lives in the XDG config home, which no restrictive profile makes writable; state, secrets and caches live elsewhere.
 - [[design/context|context]] — The model's context is a pure function of the session record: an eviction removes one contiguous span, leaves a readable residue, and nothing is summarised.
@@ -124,9 +124,10 @@ Six layers, each with a different relationship to staleness:
 
 ### exarch
 
-- [[internals/session-record|session-record]] — One seam appends sealed commits to `sessions/<id>/record.jsonl`, and every fold reads the same records in commit order.
+- [[internals/session-record|session-record]] — One writer judges and appends sealed run-log lines, then projects ordered slices for their participating agents.
 - [[internals/context-fold|context-fold]] — The context fold tracks call debt and builds the turn table; evictions are laminar spans, and requests are rendered from the frontier.
-- [[internals/agent-lifecycle|agent-lifecycle]] — An agent's joined thread lends items from its mailbox, commits their take-up, runs exchanges, pays reports and joins its children.
+- [[internals/agent-lifecycle|agent-lifecycle]] — An agent's joined thread lends items, commits take-up, runs exchanges, and retires its children and engine after its life ends.
+- [[internals/resume|resume]] — Resume validates without mutation, reconciles surviving decisions, and restores open lives without replaying work.
 - [[internals/binding-leases|binding-leases]] — An exarch agent's top-level names expire after 256 source runs without a textual mention; ral's binding semantics are otherwise untouched.
 - [[internals/provider-fault-recovery|provider-fault-recovery]] — Recovery from a provider failure is read from the error's typed structure, never its text; only a 5xx, a transport failure or a waitable 429 is retried.
 
@@ -214,7 +215,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-shell-never-writes-its-processs-cwd-or-environment|a-shell-never-writes-its-processs-cwd-or-environment]] — No shell changes its process's working directory or environment: `cd` and `within` move or bind the shell's own, and no overlay binds `PWD` or `OLDPWD`.
 - [[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]] — A child that stops is resumed by whoever waits on it, and nobody else learns that it stopped.
 - [[invariants/a-supervisor-never-execs|a-supervisor-never-execs]] — On Linux the trampoline never execs the program: it spawns or forks it, outlives the group's signals, waits, and reports the exact wait status.
-- [[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]] — A teardown kills everything it launched before it joins anything that can block, so no surviving descendant can hold a join open.
+- [[invariants/a-teardown-kills-before-it-joins|a-teardown-kills-before-it-joins]] — Teardown cancels work before blocking on joins; Exarch teardown does not decide a close or report.
 - [[invariants/a-watched-pid-is-reaped-only-by-its-watch|a-watched-pid-is-reaped-only-by-its-watch]] — Once a child is watched only its watch may signal or reap it, so no signal ever reaches a recycled pid.
 - [[invariants/no-program-runs-before-ral-holds-its-group|no-program-runs-before-ral-holds-its-group]] — A kept Linux launch starts no program until ral has received and verified the payload's group pidfd and answered `ACK`.
 - [[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]] — A child is handed the terminal only through the session's lease, minted once at startup iff ral owned the foreground, and only to a group led by its child.
@@ -286,37 +287,43 @@ Six layers, each with a different relationship to staleness:
 
 ### exarch
 
-- [[invariants/a-commit-is-published-under-its-append|a-commit-is-published-under-its-append]] — A record reaches the bus only while its append to `record.jsonl` is held, so no consumer sees a fact the log lacks, and all see log order.
+- [[invariants/a-commit-is-published-under-its-append|a-commit-is-published-under-its-append]] — An append with attached participants publishes their slices as one event under the writer lock, in record order.
 - [[invariants/a-committed-message-is-admissible-to-every-provider|a-committed-message-is-admissible-to-every-provider]] — Every message committed to the model projection is repaired or refused at the commit boundary so that every supported provider accepts the request.
-- [[invariants/a-damaged-line-ends-the-record|a-damaged-line-ends-the-record]] — From the first torn, non-JSON or sum-failing line of `record.jsonl` nothing is read, and no append lands after it.
-- [[invariants/a-failed-append-ends-the-session|a-failed-append-ends-the-session]] — The first recording failure is latched for good, and every later append returns it before writing or publishing.
+- [[invariants/a-damaged-line-ends-the-record|a-damaged-line-ends-the-record]] — Only an unterminated final fragment or a final syntax or sum failure after a valid founding line can be quarantined.
+- [[invariants/a-failed-append-ends-the-session|a-failed-append-ends-the-session]] — The first writer failure is sticky and cuts the entire run without deciding a close or report.
 - [[invariants/a-lease-is-renewed-by-mention-alone|a-lease-is-renewed-by-mention-alone]] — A leased name is renewed only by appearing in a successfully compiled program or by being rebound; evaluation and enumeration renew nothing.
-- [[invariants/a-log-inherits-only-at-its-opening|a-log-inherits-only-at-its-opening]] — An inherited transcript may stand only as the first protocol record of a fork's log, so a log has at most one ancestry.
+- [[invariants/a-log-inherits-only-at-its-opening|a-log-inherits-only-at-its-opening]] — Inheritance is the newborn's first transcript record and must equal the actor's complete linked context and evictions.
 - [[invariants/a-pin-reads-back-as-it-renders|a-pin-reads-back-as-it-renders]] — Reading a pin returns the canonical re-encoding of the stored card, never the authored value.
 - [[invariants/a-provider-key-never-reaches-a-child|a-provider-key-never-reaches-a-child]] — exarch reads each provider key once, while single-threaded, then unsets it and makes the process non-dumpable before any session runs.
 - [[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]] — Host builtins do their file I/O below the redirect frame, so a redirect observation always means model-written ral.
 - [[invariants/a-retry-never-enters-the-transcript|a-retry-never-enters-the-transcript]] — A provider retry is recorded as a forensic boundary drawn nowhere; it never commits a model message.
+- [[invariants/a-report-accompanies-the-debt-it-settles|a-report-accompanies-the-debt-it-settles]] — A helper payment, self-close or recovery opening posts exactly one parent report on its own line iff it owes a reply.
 - [[invariants/a-returning-agent-returns-only-its-reply|a-returning-agent-returns-only-its-reply]] — A returning agent's value is the argument of its `reply`, never scraped prose; a finish without a reply is re-nudged up to a budget, then fails.
-- [[invariants/an-agent-name-is-unique-among-the-living|an-agent-name-is-unique-among-the-living]] — An agent's name is its only model-facing identity, and no two live agents share one.
+- [[invariants/an-agent-name-is-unique-among-the-living|an-agent-name-is-unique-among-the-living]] — A committed birth keeps its exclusive name reservation until both certified close and local teardown.
 - [[invariants/an-edit-batch-is-all-or-nothing|an-edit-batch-is-all-or-nothing]] — `edit-hash` resolves every witness against one read before writing, and writes nothing unless each names exactly one line and no two name the same.
-- [[invariants/an-engine-is-replaced-only-over-a-certified-end|an-engine-is-replaced-only-over-a-certified-end]] — No engine is installed in an agent, after a loss, by `/clear` or by a rebind, until its predecessor and its session are certified stopped.
+- [[invariants/an-engine-is-replaced-only-over-a-certified-end|an-engine-is-replaced-only-over-a-certified-end]] — Replacement, `/clear` and rebind install an engine only after the location certifies its predecessor and its supervised processes stopped.
 - [[invariants/an-exchange-ends-ready|an-exchange-ends-ready]] — An exchange ends with a new turn admissible or with the session latched unavailable; only outstanding tool calls block a prompt.
 - [[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]] — exarch evaluates `config.ral` in a throwaway shell under a deny-all grant, so it can compute a value but perform no effect.
-- [[invariants/control-commits-belong-to-record-and-bus|control-commits-belong-to-record-and-bus]] — Only exarch's `record` and `bus` modules construct a control commit, so a control line is appended and its folds stepped in one place.
+- [[invariants/control-commits-belong-to-record-and-bus|control-commits-belong-to-record-and-bus]] — Only `record` and `bus` may construct and append a control decision.
 - [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]] — Core reports what it did as an observation that carries no mark; only exarch turns an observation into a card.
 - [[invariants/every-accumulator-has-a-probe|every-accumulator-has-a-probe]] — Every session-lived accumulator in exarch has a probe row naming its size, cap and pressure policy in the `/resources` fold.
+- [[invariants/every-open-helper-belongs-to-its-parents-current-epoch|every-open-helper-belongs-to-its-parents-current-epoch]] — Every open helper has an open parent and was born in its parent's current epoch.
 - [[invariants/evictions-nest-or-are-disjoint|evictions-nest-or-are-disjoint]] — Eviction spans are laminar: a run that reaches into an eviction must cover it whole.
 - [[invariants/no-edit-touches-the-unclosed-turn|no-edit-touches-the-unclosed-turn]] — No eviction, cut or read-back may include the turn currently being written.
-- [[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]] — Nothing that acts outside the session's records (provider request, shell dispatch, acknowledgement) happens until the commits it depends on are synced.
+- [[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]] — Model attempts, shell dispatches and durable acknowledgements wait for certification; certification does not admit a new effect.
+- [[invariants/one-judge-admits-every-line|one-judge-admits-every-line]] — One whole-line judgment admits live appends, validates surviving lines and checks simulated recovery decisions.
 - [[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]] — An owned whole-history provider request is built only by the wire manufacturer, inside the retry closure, once per HTTP attempt.
 - [[invariants/only-a-keybinding-holds-the-terminal|only-a-keybinding-holds-the-terminal]] — Of all plugin hook runs, only a keybinding handler holds the terminal; every event hook runs with terminal access denied.
 - [[invariants/provider-recovery-reads-types|provider-recovery-reads-types]] — Whether a provider failure is retried, waited out or surfaced is read from the variant, status, headers and body of the typed error, never its `Display` string.
 - [[invariants/quiesce-synthesises-only-what-is-owed|quiesce-synthesises-only-what-is-owed]] — Quiesce answers only outstanding calls and adds a capstone only after `reply`; it never invents an assistant turn on interruption.
-- [[invariants/replaying-the-log-rebuilds-the-live-state|replaying-the-log-rebuilds-the-live-state]] — Folding an agent's log from its head yields exactly the context, mail, schedules and model that were live at that commit.
+- [[invariants/replaying-the-log-rebuilds-the-live-state|replaying-the-log-rebuilds-the-live-state]] — Folding a validated run prefix reconstructs the durable state of every agent at that prefix.
+- [[invariants/restart-is-not-input|restart-is-not-input]] — Recovery restores idle or interrupted lives without rerunning old work or treating recovered mail as new input.
+- [[invariants/resume-admission-is-read-only|resume-admission-is-read-only]] — Resume scans and admits a run under its existing lock before modifying its log, archive or scratch.
+- [[invariants/retrying-recovery-preserves-its-decisions|retrying-recovery-preserves-its-decisions]] — At equal effective inputs, retrying from any surviving decision prefix converges without duplicating recorded effects.
 - [[invariants/spawn-depth-is-bounded-by-fuel|spawn-depth-is-bounded-by-fuel]] — A fork gives its child one less spawn fuel without debiting the parent, and a zero-fuel spawn is refused, so delegation depth never exceeds the fuel.
 - [[invariants/steering-lands-between-batches|steering-lands-between-batches]] — A queued prompt enters the transcript only after every call of the pending tool batch has its result, and a cancelled batch admits none.
 - [[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]] — Wherever fs access is restricted, restrict files and credential files are denied in a layer of their own; where exec is restricted, exarch's own binary is excluded.
-- [[invariants/the-record-only-grows|the-record-only-grows]] — No line of `record.jsonl` before its first damage is rewritten or removed; a damaged tail is moved whole to `record.jsonl.crash`, synced, before anything is appended.
+- [[invariants/the-record-only-grows|the-record-only-grows]] — The validated prefix is never rewritten or removed; resume archives the complete torn tail before trimming it.
 - [[invariants/the-rc-commits-nothing-until-judged-whole|the-rc-commits-nothing-until-judged-whole]] — The engine judges every rc key and plugin manifest before committing any, so a refused rc commits no setting, binding or plugin.
 - [[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]] — The model's only effectful tool is the shell: spawning, messaging, scheduling, pinning and replying are ral builtins, answered by the host's enquiry handler.
 
@@ -410,13 +417,14 @@ Chronological within a topic.
 
 - [[decisions/260616_tool-boundary-steering|tool-boundary-steering]] — A queued prompt enters the transcript at the first whole tool-result batch boundary, never inside a batch.
 - [[decisions/260625_shared-transport|shared-transport]] — One process-wide transport pool owns the async runtime and clients; a provider is a cheap per-agent selection over it.
-- [[decisions/260814_one-seam-one-log|one-seam-one-log]] — A session is recorded once, at one seam, into one append-only log, and the model context, control state and every view are projections of it.
+- [[decisions/260814_one-seam-one-log|one-seam-one-log]] — A run is recorded at one append seam; context, control state, operational trace and views project the same log.
 - [[decisions/261006_a-file-change-is-one-fact|a-file-change-is-one-fact]] — What a write or edit did to a file is one fact, a `Change` of path, outcome and diff; a run of changes draws as one patch.
 - [[decisions/261008_sign-in-with-chatgpt-token-sharing|sign-in-with-chatgpt-token-sharing]] — `openai-chatgpt` speaks OpenAI's published token-sharing route for open-source apps, and `openai-codex` and `xai-grok` are separate, explicit sign-ins outside that policy and protocol.
 - [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]] — A frontend addresses agents only through a port; a host owns their launch, feed and joined end.
-- [[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]] — One line of `record.jsonl` is one commit, appended whole or not at all and sealed by a sum; a damaged line and all after it are never read.
+- [[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]] — One line is one sealed commit; agent projections preserve every record's identity.
 - [[decisions/261029_an-agent-is-a-thread|an-agent-is-a-thread]] — An agent owns its conversation and shell on one joined thread; everything else is its state or a message to it.
 - [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]] — An agent's engine lives at a location that makes and reaps engines; a lost engine is replaced in place under the current ceiling and recorded narrowings once certified stopped.
+- [[decisions/261221_one-log-per-run|one-log-per-run]] — One log and judge preserve cross-agent decisions at every surviving prefix and permit recovery without replaying work.
 
 ## map/ — where things live
 
@@ -454,15 +462,15 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 
 ### exarch
 
-- [[map/exarch|exarch]] — exarch's entry point settles the model, composes policy, assembles the prompt and hands the founded host to one frontend; the page maps those files and the public boundary.
+- [[map/exarch|exarch]] — The entry point selects the frontend and model, composes policy and opens a run through `Host`; frontends address agents through `Port`.
 - [[map/exarch/agent|exarch/agent]] — Every exarch agent attends on its own joined thread; these files hold the owner, address, mailbox, children, engine, fleet and host.
 - [[map/exarch/frontend|exarch/frontend]] — A frontend addresses agents through a port and observes the host's feed; these files are the bus, the record seam and the headless frontend.
-- [[map/exarch/tools|exarch/tools]] — `ral` is exarch's one provider tool, with `thinking` beside it under a hidden flag; `provider/tools.rs` advertises, `agent/tools.rs` dispatches and `agent/spawn.rs` launches.
+- [[map/exarch/tools|exarch/tools]] — `agent/tools.rs` dispatches the `ral` tool; the shell's enquiry handler answers harness builtins, including helper launches.
 - [[map/exarch/shell-eval|exarch/shell-eval]] — `run_shell` turns one tool call into one engine run; `report.rs` renders its report for the model and `surface.rs` decodes what the run surfaces.
 - [[map/exarch/builtins|exarch/builtins]] — exarch's builtins are one host surface: Rust atoms and harness verbs answered by the enquiry handler; the page names where each family lives.
 - [[map/exarch/policy|exarch/policy]] — exarch's sandbox is ral's grant: `policy.rs` composes ceiling, restricts, deny and self layers into a `GrantStack`, and `policy/profile.rs` declares the built-in profiles.
 - [[map/exarch/provider|exarch/provider]] — `provider.rs` is the LLM facade over genai; this page maps identity, credentials, bureau, catalogs, streaming, retry and usage modules.
-- [[map/exarch/tui|exarch/tui]] — The TUI is a fold of the host's feed drawn on one UI thread; the page points at its loop, state, renderer, rail, palette and input files.
+- [[map/exarch/tui|exarch/tui]] — The TUI draws the run feed on one UI thread using one `Scrollback` per agent.
 - [[map/exarch/cards|exarch/cards]] — A card is a closed set of marks decoded once and drawn by one interpreter; the page names the decoder, encoder, renderer and block files.
 
 ### Desktop, synod and the VM stack
@@ -498,3 +506,4 @@ Each page sets one published system or tight cluster beside ral's own pages: wha
 ### exarch tooling
 
 - [[related/anchor-edit-harnesses|anchor-edit-harnesses]] — Anchor-based edit harnesses address a line by hash or tag instead of quoting it; exarch shares the stateless digest but widens the window until it is unique.
+- [[related/pi-durable|pi-durable]] — pi-durable resumes checkpointed execution; exarch reconciles a causal record and requires input to continue.

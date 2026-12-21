@@ -1,5 +1,5 @@
 //! Where the protocol rests and what may follow: the sequencing automaton
-//! [`Context::step`](crate::record::Fold::step) runs, and the readings of it the agent asks for.
+//! [`Context::step_transcript`](super::Context::step_transcript) runs, and the readings of it the agent asks for.
 
 use super::{Context, Role, checked_call_ids, turn_identity};
 use crate::failure::{ContextFailure, ContextOperation, ContextState};

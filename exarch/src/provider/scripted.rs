@@ -1,7 +1,6 @@
 //! Canned replies for the `Backend::Scripted` arm, so tests never dial out.
 
 use super::{CutShort, Delta, ProviderError, Served, StepOut, Usage};
-use crate::failure::RecordingFailure;
 use genai::chat::{ChatMessage, StopReason, ToolCall};
 use ral_core::sync::LockExt;
 use std::collections::VecDeque;
@@ -33,17 +32,6 @@ impl Reply {
                 served: Served::default(),
             }),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn stopped(reason: &str) -> Self {
-        let mut reply = Self::text("stopped before replying");
-        reply
-            .outcome
-            .as_mut()
-            .expect("a text completion")
-            .stop_reason = Some(StopReason::Other(reason.into()));
-        reply
     }
 
     /// A turn whose stream broke after `text` reached the caller, on a cause
@@ -174,18 +162,15 @@ impl Script {
         self
     }
 
-    /// The scripted counterpart to `Pool::complete`: no stream, so the
+    /// A scripted completion has no stream, so the
     /// reply's reasoning fires as one [`Delta::Think`] and its text as one
     /// [`Delta::Say`], in that order — the order a thinking model sends. Panics
     /// once the queue runs dry — a test drove more turns than it scripted —
     /// and on a [`Reply::panicking`] turn, by construction.
-    pub(super) fn complete<F: FnMut(Delta<'_>)>(
+    pub(super) fn complete(
         &self,
-        _model: &str,
-        on_delta: &mut F,
-        before_attempt: &mut dyn FnMut() -> Result<(), RecordingFailure>,
+        on_delta: &mut impl FnMut(Delta<'_>),
     ) -> Result<StepOut, ProviderError> {
-        before_attempt().map_err(ProviderError::Unavailable)?;
         let reply = self
             .completes
             .lock_ignore_poison()
@@ -211,37 +196,44 @@ impl Default for Script {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::failure::RecordingFailure;
+    use crate::provider::{Admission, Provider, Request, Submission, Toolset};
+    use ral_core::process::SessionScope;
+    use std::sync::Arc;
 
     #[test]
     fn an_uncertified_attempt_never_consumes_its_scripted_reply() {
-        let script = Script::new().then(Reply::text("retained"));
-        let refused = script.complete(
-            "m",
+        let provider = Provider::scripted("m", Script::new().then(Reply::text("retained")));
+        let cancel = SessionScope::default().child();
+        let request = Request {
+            system: "",
+            transcript: &[],
+            tools: Toolset::default(),
+            search: false,
+        };
+        let refuse: Admission = Arc::new(|submission| {
+            assert!(matches!(submission, Submission::Model));
+            Err(RecordingFailure::CellPoisoned(1u64.into()))
+        });
+        let refused = provider.complete(
+            request,
             &mut |_| panic!("no deltas before certification"),
-            &mut || Err(RecordingFailure::CellPoisoned(1u64.into())),
+            &refuse,
+            &cancel,
         );
         assert!(matches!(refused, Err(ProviderError::Unavailable(_))));
-        let recorder = crate::record::Emitter::none();
-        let commit = recorder
-            .emit(crate::record::Forensic::Cancelled)
-            .unwrap()
-            .locus()
-            .seq()
-            .commit();
         let mut heard = String::new();
-        script
+        let admit: Admission = Arc::new(|_| Ok(()));
+        provider
             .complete(
-                "m",
+                request,
                 &mut |delta| {
-                    recorder.assert_synced_through(commit);
                     if let Delta::Say(text) = delta {
                         heard.push_str(text);
                     }
                 },
-                &mut || {
-                    recorder.sync().unwrap();
-                    Ok(())
-                },
+                &admit,
+                &cancel,
             )
             .unwrap();
         assert_eq!(heard, "retained");

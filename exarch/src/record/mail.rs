@@ -1,101 +1,152 @@
-//! The mail and the obligations derived from it.
+//! Pending input and its reply obligations.
 
-use super::{
-    AgentId, ChildStatus, Control, JobId, NonEmpty, Post, PostId, Recorded, Started, Voice,
-};
+use super::{AgentId, Control, JobId, Life, Lineage, Post, PostId, Sender, Status};
+use ral_core::data::FOValue;
 use std::collections::BTreeMap;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Mail {
     parent: Option<AgentId>,
-    returns: bool,
+    life: Life,
     pending: BTreeMap<PostId, Post>,
-    /// A post by the parent was taken up since the last `Status`.
     answering: bool,
-    status: Option<ChildStatus>,
-    job: Option<JobId>,
-    /// The commit that last named a post or job; a commit names at most one, ids only grow.
+    status: Option<(u64, Status<FOValue>)>,
+    epoch: Option<u64>,
     named: u64,
+    opening_due: bool,
 }
 
 impl Mail {
-    pub(super) fn new(started: &Started) -> Self {
+    pub(super) fn new(lineage: Lineage) -> Self {
         Self {
-            parent: started.parent,
-            returns: started.returns,
+            parent: match lineage {
+                Lineage::Helper { parent } => Some(parent),
+                Lineage::Found { .. } | Lineage::New { .. } | Lineage::Branch { .. } => None,
+            },
+            life: Life::Idle,
             pending: BTreeMap::new(),
             answering: false,
             status: None,
-            job: None,
+            epoch: None,
             named: 0,
+            opening_due: true,
         }
     }
 
     pub fn parent(&self) -> Option<AgentId> {
         self.parent
     }
-    pub fn returns(&self) -> bool {
-        self.returns
+
+    pub fn life(&self) -> Life {
+        self.life
     }
+
     pub fn pending(&self) -> impl Iterator<Item = (PostId, &Post)> {
         self.pending.iter().map(|(&id, post)| (id, post))
     }
+
     pub fn post(&self, id: PostId) -> Option<&Post> {
         self.pending.get(&id)
     }
+
     pub fn by_parent(&self, post: &Post) -> bool {
-        match self.parent {
-            Some(parent) => post.from == Some(parent),
-            None => post.voice == Some(Voice::Human) && post.from.is_none(),
-        }
-    }
-    pub fn owes(&self) -> bool {
-        self.returns && (self.answering || self.pending.values().any(|post| self.by_parent(post)))
-    }
-    pub fn status(&self) -> Option<&ChildStatus> {
-        self.status.as_ref()
-    }
-    pub fn job(&self) -> Option<JobId> {
-        self.job
+        matches!(post.sender, Sender::Agent { from } if Some(from) == self.parent)
     }
 
-    pub(super) fn step(&mut self, record: &Recorded<&Control>) -> Result<(), String> {
-        let commit = record.locus().seq().commit();
-        match record.value() {
-            Control::SessionResumed { returns, .. } => {
-                self.returns = *returns;
-                self.answering &= *returns;
+    pub fn owes(&self) -> bool {
+        self.parent.is_some()
+            && (self.answering || self.pending.values().any(|p| self.by_parent(p)))
+    }
+
+    pub fn answering(&self) -> bool {
+        self.answering
+    }
+
+    pub fn status(&self) -> Option<&(u64, Status<FOValue>)> {
+        self.status.as_ref()
+    }
+
+    pub fn job(&self) -> Option<JobId> {
+        match self.life {
+            Life::Working(job) => Some(job),
+            Life::Idle | Life::Interrupted | Life::Closed => None,
+        }
+    }
+
+    pub fn epoch(&self) -> Option<u64> {
+        self.epoch
+    }
+
+    pub fn opening_due(&self) -> bool {
+        self.opening_due
+    }
+
+    pub(super) fn step(&mut self, line: u64, control: &Control) -> Result<(), String> {
+        if self.life == Life::Closed {
+            return Err("the session is closed".into());
+        }
+        match control {
+            Control::SessionResumed {
+                interrupted,
+                imported,
+            } => {
+                self.rest("SessionResumed")?;
+                self.remove(imported, false)?;
+                self.answering = false;
+                self.life = if *interrupted {
+                    Life::Interrupted
+                } else {
+                    Life::Idle
+                };
+                self.opening_due = false;
             }
             Control::JobOpened => {
-                if self.job.is_some() || commit <= self.named {
-                    return Err("JobOpened needs no open job and a fresh commit number".into());
+                if !matches!(self.life, Life::Idle | Life::Interrupted) {
+                    return Err("JobOpened needs an idle or interrupted session".into());
                 }
-                self.job = Some(JobId::from(commit));
-                self.named = commit;
+                self.name(line)?;
+                self.life = Life::Working(JobId::from(line));
+                self.opening_due = true;
             }
             Control::JobSettled { job, .. } => {
-                if self.job != Some(*job) {
+                if self.job() != Some(*job) {
                     return Err(format!(
                         "JobSettled names {job:?}, but the open job is {:?}",
-                        self.job
+                        self.job()
                     ));
                 }
-                self.job = None;
+                self.life = Life::Idle;
             }
             Control::Status { status } => {
-                self.status = Some(status.clone());
+                self.status = Some((line, status.clone()));
                 self.answering = false;
             }
             Control::Posted(post) => {
-                if commit <= self.named {
-                    return Err("Posted needs a fresh commit number: a commit names at most one post or job".into());
-                }
-                drop(self.pending.insert(PostId(commit), post.clone()));
-                self.named = commit;
+                self.name(line)?;
+                drop(self.pending.insert(PostId(line), post.clone()));
             }
             Control::Taken { posts } => self.remove(posts, true)?,
             Control::Withdrawn { posts } => self.remove(posts, false)?,
+            Control::Cleared => {
+                self.rest("Cleared")?;
+                self.answering = false;
+                self.life = Life::Idle;
+                self.opening_due = true;
+                self.epoch = Some(line);
+            }
+            Control::Rebound => self.epoch = Some(line),
+            Control::SessionClosed => {
+                if self.job().is_some() || self.owes() || !self.pending.is_empty() {
+                    return Err(
+                        "SessionClosed requires no open job, reply debt or pending input".into(),
+                    );
+                }
+                self.life = Life::Closed;
+                self.epoch = Some(line);
+            }
             Control::SessionStarted(_)
+            | Control::Dismissed { .. }
+            | Control::Fired { .. }
             | Control::Scheduled { .. }
             | Control::Unscheduled { .. }
             | Control::ModelChanged { .. }
@@ -104,13 +155,36 @@ impl Mail {
         Ok(())
     }
 
-    fn remove(&mut self, posts: &NonEmpty<PostId>, taken: bool) -> Result<(), String> {
+    fn name(&mut self, line: u64) -> Result<(), String> {
+        if line <= self.named {
+            return Err("a line names at most one new post or job per agent".into());
+        }
+        self.named = line;
+        Ok(())
+    }
+
+    fn rest(&self, action: &str) -> Result<(), String> {
+        if self.job().is_some() || (self.parent.is_some() && self.answering) {
+            return Err(format!(
+                "{action} requires no open job or taken parent debt"
+            ));
+        }
+        Ok(())
+    }
+
+    fn remove<'a>(
+        &mut self,
+        posts: impl IntoIterator<Item = &'a PostId>,
+        taken: bool,
+    ) -> Result<(), String> {
         for id in posts {
             let post = self
                 .pending
                 .remove(id)
                 .ok_or_else(|| format!("post {id:?} is not pending"))?;
-            self.answering |= taken && self.returns && self.by_parent(&post);
+            self.answering |= taken
+                && (self.by_parent(&post)
+                    || (self.parent.is_none() && matches!(post.sender, Sender::Seed(_))));
         }
         Ok(())
     }

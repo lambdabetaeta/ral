@@ -55,11 +55,25 @@ pub use via::Via;
 
 pub use genai::chat::{ReasoningEffort, StopReason, ToolCall};
 
+use crate::failure::RecordingFailure;
 use allowance::{Allowance, LiveMeters};
-use ral_core::process::Scope;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use transport::Transport;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Submission {
+    Model,
+    Refresh,
+    Catalog,
+    Meter,
+}
+
+pub(crate) type Admission = Arc<dyn Fn(Submission) -> Result<(), RecordingFailure> + Send + Sync>;
+
+fn admit(admission: Option<&Admission>, request: Submission) -> Result<(), RecordingFailure> {
+    admission.map_or(Ok(()), |admit| admit(request))
+}
 
 /// Every file on this computer holding one of our own credentials, as
 /// spellings: each product's keychain fallback ([`keychain`]) and the
@@ -214,39 +228,6 @@ impl Provider {
         match &self.backend {
             Backend::Live { rations, .. } => rations.climb(&self.account.id, ladder),
             Backend::Scripted(_) => Vec::new(),
-        }
-    }
-
-    /// Stream one assistant turn; `on_delta` fires per chunk, prose and
-    /// reasoning in arrival order. Raced against `cancel`, so an interrupt
-    /// need not wait on the next network chunk.
-    pub(crate) fn complete<F: FnMut(Delta<'_>)>(
-        &self,
-        request: Request<'_>,
-        on_delta: &mut F,
-        before_attempt: &mut dyn FnMut() -> Result<(), crate::failure::RecordingFailure>,
-        cancel: &Scope,
-    ) -> Result<StepOut, ProviderError> {
-        match &self.backend {
-            Backend::Live {
-                engine,
-                transport,
-                meters,
-                rations,
-            } => {
-                rations.admit(&self.account, self.model(), meters)?;
-                let outcome = engine.complete(
-                    transport,
-                    &self.selected,
-                    request,
-                    on_delta,
-                    before_attempt,
-                    cancel,
-                );
-                rations.settle(&self.account.id, self.model(), &outcome);
-                outcome
-            }
-            Backend::Scripted(script) => script.complete(self.model(), on_delta, before_attempt),
         }
     }
 }

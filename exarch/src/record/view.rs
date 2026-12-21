@@ -17,7 +17,7 @@
 
 use super::{
     BlockId, Control, Display, EditAuthority, Eviction, Forensic, ItemKind, Model, Record,
-    Recorded, Refusal, Role, Seq, Settlement, SpanRow, Transcript, Voice,
+    Recorded, Refusal, Role, Seq, SpanRow, Status, Transcript, Voice,
 };
 use crate::card::{Card, Change, Effect, Field, FieldVal, Landed, Mark, Role as Ink, Span};
 use crate::provider::{ProviderError, Usage};
@@ -53,7 +53,7 @@ pub enum BlockKind {
     },
     SubagentDone {
         name: String,
-        outcome: Settlement,
+        outcome: Status<()>,
         elapsed_ms: u64,
     },
     /// An observation read on its own: a denial, a worker's birth, or an
@@ -427,13 +427,9 @@ impl<S: Default> Blocks<S> {
         }
         let delta = match record.value() {
             Record::Transcript(p) => self.step_transcript(p),
-            Record::Control(control) => {
-                self.step_control(&record.with_value(control))
-                    .map_err(|reason| Refusal::Foreign {
-                        record: Box::new(record.value().clone()),
-                        reason,
-                    })?
-            }
+            Record::Control(control) => self
+                .step_control(&record.with_value(control))
+                .map_err(|reason| Refusal::at(seq, reason))?,
             Record::Display(d) => self.step_display(seq, d.clone()),
             Record::Forensic(f) => self.step_forensic(f),
         };
@@ -578,23 +574,7 @@ impl<S: Default> Blocks<S> {
                 return self.open(BlockKind::Observation { landed });
             }
         };
-        let owner = self
-            .blocks
-            .iter_mut()
-            .enumerate()
-            .rev()
-            .find_map(|(at, b)| {
-                if matches!(b.kind, BlockKind::Tool { .. }) {
-                    return Some(None);
-                }
-                let BlockKind::Burst(burst) = &mut b.kind else {
-                    return None;
-                };
-                burst
-                    .last_call_mut()
-                    .map(|c| c.verdict.is_none().then_some((at, c, &mut b.rev)))
-            });
-        match owner.flatten() {
+        match self.foreground_call() {
             Some((at, call, rev)) => {
                 if call.absorb(effect) {
                     *rev += 1;
@@ -607,6 +587,25 @@ impl<S: Default> Blocks<S> {
                 landed: Landed::Effect(effect),
             }),
         }
+    }
+
+    fn foreground_call(&mut self) -> Option<(usize, &mut Call, &mut u64)> {
+        self.blocks
+            .iter_mut()
+            .enumerate()
+            .rev()
+            .find_map(|(at, block)| {
+                if matches!(block.kind, BlockKind::Tool { .. }) {
+                    return Some(None);
+                }
+                let BlockKind::Burst(burst) = &mut block.kind else {
+                    return None;
+                };
+                burst
+                    .last_call_mut()
+                    .map(|call| call.verdict.is_none().then_some((at, call, &mut block.rev)))
+            })
+            .flatten()
     }
 
     fn step_transcript(&mut self, p: &Transcript) -> Delta {
@@ -690,7 +689,7 @@ impl<S: Default> Blocks<S> {
                 payload,
                 failed,
             } => self.open(BlockKind::HarnessCall {
-                verb,
+                verb: verb.verb().into(),
                 subject,
                 payload,
                 failed,
@@ -724,10 +723,20 @@ impl<S: Default> Blocks<S> {
     }
 
     fn step_control(&mut self, record: &Recorded<&Control>) -> Result<Delta, String> {
+        if matches!(record.value(), Control::SessionClosed) {
+            return Ok(match self.foreground_call() {
+                Some((at, call, rev)) => {
+                    call.verdict = Some(Verdict::of("", true));
+                    *rev += 1;
+                    Delta::Patched(at)
+                }
+                None => Delta::Quiet,
+            });
+        }
         if let Control::SessionStarted(started) = record.value() {
             self.model = Some(Model::new(started.selected.clone()));
         } else if let Some(model) = &mut self.model {
-            model.step(record)?;
+            model.step(record.value())?;
         }
         Ok(Delta::Quiet)
     }
@@ -778,8 +787,6 @@ impl<S: Default> Blocks<S> {
             | Forensic::Reap { .. }
             | Forensic::Prune { .. }
             | Forensic::Unpin { .. }
-            | Forensic::SessionEnded
-            | Forensic::SessionClosed
             | Forensic::Retried { .. } => Delta::Quiet,
         }
     }
@@ -837,20 +844,6 @@ impl<S> Blocks<S> {
             )
             .then_some((at, 0))
         })
-    }
-}
-
-/// The view fold as a [`super::Fold`], to replay a log through.
-#[cfg(test)]
-pub struct View;
-
-#[cfg(test)]
-impl super::Fold for View {
-    type Memo = Blocks;
-
-    fn step(memo: &mut Blocks, record: Recorded<Record>) -> Result<(), Refusal> {
-        let _ = memo.try_step(&record)?;
-        Ok(())
     }
 }
 

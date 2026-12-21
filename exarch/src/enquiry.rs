@@ -18,7 +18,6 @@ use ral_core::protocol::Marshalled;
 use ral_core::ty::{Ty, Typed, closed_record};
 use ral_core::{label, memoized_ty, record, variant};
 use regex::Regex;
-use std::path::PathBuf;
 use std::time::Duration;
 use strum::{IntoStaticStr, VariantArray};
 
@@ -325,7 +324,6 @@ impl Datum for Summary {
 pub struct AgentInfo {
     pub name: String,
     pub spawner: Spawner,
-    pub log_dir: PathBuf,
     pub elapsed: Duration,
     pub state: RosterState,
     /// How long it has been parked; zero while busy.
@@ -344,27 +342,19 @@ impl Datum for AgentInfo {
                     "elapsed-s".into(),
                     UnsignedInt(self.elapsed.as_secs()).encode(),
                 ),
-                (
-                    "log-dir".into(),
-                    ral_core::path::shown(&self.log_dir).encode(),
-                ),
             ]
             .into(),
         }
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(
-            v,
-            &["name", "spawner", "state", "idle-s", "elapsed-s", "log-dir"],
-        )?;
+        exact_keys(v, &["name", "spawner", "state", "idle-s", "elapsed-s"])?;
         Ok(Self {
             name: field(v, "name")?,
             spawner: field(v, "spawner")?,
             state: field(v, "state")?,
             idle: Duration::from_secs(field::<UnsignedInt<_>>(v, "idle-s")?.0),
             elapsed: Duration::from_secs(field::<UnsignedInt<_>>(v, "elapsed-s")?.0),
-            log_dir: field::<String>(v, "log-dir")?.into(),
         })
     }
 }
@@ -1253,7 +1243,6 @@ mod tests {
         let agent = AgentInfo {
             name: text("scout"),
             spawner: Spawner::Human,
-            log_dir: PathBuf::from("/log"),
             elapsed: Duration::from_secs(3),
             state: RosterState::Busy,
             idle: Duration::ZERO,

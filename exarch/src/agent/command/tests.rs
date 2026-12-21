@@ -1,62 +1,60 @@
+use crate::agent::spawn::attend_test;
+use crate::agent::testkit::{self, ral_call, scripted, set_provider};
 use crate::agent::{Admission, Agent, TestLaunch};
 use crate::bus::{Command, Next, Read, Rewrite};
-use crate::record::{Commit, Control, Cursor, Forensic, PostId, Record, Transcript};
-
-use crate::agent::testkit::{self, ral_call, scripted, set_provider};
 use crate::host::Host;
 use crate::port::{Port, Signal};
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Account, Bureau, Choice, Login, Pick, Tuning, Via};
-use crate::record::{AgentId, ChildStatus};
+use crate::record::{
+    AgentId, Commit, Control, Cursor, Forensic, PostId, RECORD, Record, Status, Transcript,
+    commits_after,
+};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[test]
 fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     let session = Agent::for_test("system").unwrap();
+    let feed = testkit::observe(&session);
+    let rx = feed.rx();
+    assert!(matches!(rx.try_recv().unwrap(), Signal::Born(..)));
+    let dir = session.run_dir();
+    let before = dir.read(RECORD).unwrap();
     let recorder = session.seam();
-    recorder.fail_after(3);
+    recorder.fail_after(0);
     recorder
         .emit(crate::record::Display::Answer {
             text: "failed display".into(),
         })
         .unwrap_err();
-    let dir = session.log_dir().clone();
-    let _fleet = session.fleet.clone();
-    let sessions = session.fleet.launch.sessions_root.clone();
-    let id = session.id();
-    let handle = session.address().clone();
-    let before = dir.read("record.jsonl").unwrap();
-    let _posted = handle.command(Command::Read(Read::Hatch {
-        memory: crate::record::Memory::Amnemon,
-        name: Some("must-not-open".into()),
-    }));
-    let _posted = handle.command(Command::Rewrite(Rewrite::Clear));
-    let feed = testkit::observe(&session);
-    let rx = feed.rx();
-    let _teardown = session.run();
-    assert!(!handle.is_live());
-    assert_eq!(dir.read("record.jsonl").unwrap(), before);
+    let handle = session.address();
     assert!(
-        !rx.drain_pending()
-            .into_iter()
-            .any(|signal| matches!(signal, crate::bus::Signal::Born(..)))
+        handle
+            .command(Command::Read(Read::Hatch {
+                memory: crate::record::Memory::Amnemon,
+                name: Some("must-not-open".into()),
+            }))
+            .is_err()
     );
-    assert_eq!(
-        crate::record::AgentLog::session_ids(&sessions).unwrap(),
-        vec![id]
-    );
+    assert!(handle.command(Command::Rewrite(Rewrite::Clear)).is_err());
+    assert!(!handle.is_live());
+    assert_eq!(dir.read(RECORD).unwrap(), before);
+    assert!(rx.try_recv().is_err());
 }
 
 fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
-    let handle = session.address();
-    let post = handle.command(command).unwrap();
+    let post = session.address().command(command).unwrap();
     let recorder = session.seam();
     let reader = recorder.reader();
-    let posted = reader.since(None).unwrap().2.last().unwrap().unwrap();
-    assert_eq!(PostId::of(&posted), post);
+    let posted = recorder.run().written().unwrap();
+    assert_eq!(posted.commit, post.get());
     let before = recorder.sync_count();
-    let Next::Hand(mut hand) = session.mailbox.next(session.owing()) else {
+    let owing = session.owing();
+    let Next::Hand(mut hand) = session
+        .mailbox
+        .next_with(owing, |id| session.fleet.registry.get(id))
+    else {
         panic!("a queued command lends a hand");
     };
     assert!(
@@ -65,69 +63,87 @@ fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
             .is_none()
     );
     drop(hand);
-    let (_, _, tail) = reader.since(Some(Cursor::start().past(&posted))).unwrap();
+    let (_, tail) = reader.since(Some(posted), post.get(), None).unwrap();
     (
         post,
         session.seam().sync_count() - before,
-        tail.collect::<Result<_, _>>().unwrap(),
+        tail.filter_map(|step| step.map(|(_, slice)| slice).transpose())
+            .collect::<std::io::Result<_>>()
+            .unwrap(),
     )
 }
 
-/// Runs `session` out after queueing /clear then /close. Checks both takes
-/// and the close line; returns the clear's effect line, the syncs paid, and
-/// the teardown failures.
-fn clear_then_close(session: Agent) -> (Commit, u64, Vec<String>) {
+/// Checks the two successive command lines and returns the clear outcome and watermarks.
+fn clear_then_close(session: Agent) -> (Commit, Vec<u64>) {
     let handle = session.address();
     let clear = handle.command(Command::Rewrite(Rewrite::Clear)).unwrap();
     let close = handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
+    let id = handle.id();
+    let _fleet = session.fleet.clone();
     let recorder = session.seam().clone();
     let before = recorder.sync_count();
     let feed = testkit::observe(&session);
     let rx = feed.rx();
-    let failures = session.run().failures;
-    let commits: Vec<_> = rx
-        .drain_pending()
-        .into_iter()
+    drop(rx.drain_pending());
+    assert_eq!(
+        attend_test(session).unwrap().join().unwrap().failures,
+        [] as [std::string::String; 0]
+    );
+    let signals = rx.drain_pending();
+    let lines: Vec<_> = signals
+        .iter()
         .filter_map(|signal| match signal {
-            crate::bus::Signal::Commit(_, commit) => Some(commit),
+            Signal::Commit(slices) => Some(slices),
             _ => None,
         })
         .collect();
-    let Ok([take_clear, effect, take_close, closed, ended]) = <[Commit; 5]>::try_from(commits)
-    else {
-        panic!("one take and one effect per command, then session end");
+    let [clear_line, close_line] = lines.as_slice() else {
+        panic!("one decision per command, with no terminal line");
     };
-    for (take, expected) in [(&take_clear, clear), (&take_close, close)] {
-        assert!(
-            matches!(take.values().as_slice(), [Record::Control(Control::Taken { posts })]
-            if posts.iter().copied().eq([expected]))
-        );
-    }
-    assert!(matches!(
-        closed.values().as_slice(),
-        [Record::Forensic(Forensic::SessionClosed)]
-    ));
-    assert!(matches!(
-        ended.values().as_slice(),
-        [Record::Forensic(Forensic::SessionEnded)]
-    ));
-    (effect, recorder.sync_count() - before, failures)
+    assert!(clear_line.rest.is_empty() && close_line.rest.is_empty());
+    let (cleared, closed) = (&clear_line.first, &close_line.first);
+    assert_eq!((cleared.agent(), closed.agent()), (id, id));
+    assert_eq!(cleared.prev(), close.get());
+    assert_eq!(closed.prev(), cleared.number());
+    assert!(
+        matches!(cleared.records().first.value(), Record::Control(Control::Taken { posts })
+        if posts.iter().copied().eq([clear]))
+    );
+    assert!(matches!(closed.values().as_slice(), [
+        Record::Control(Control::Taken { posts }), Record::Control(Control::SessionClosed),
+    ] if posts.iter().copied().eq([close])));
+    let watermarks: Vec<_> = signals
+        .iter()
+        .filter_map(|signal| match signal {
+            Signal::Synced { through } => Some(*through),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(watermarks.last(), Some(&closed.number()));
+    assert_eq!(recorder.sync_count() - before, watermarks.len() as u64);
+    assert_eq!(
+        recorder.run().written().unwrap(),
+        Cursor::start().past(closed)
+    );
+    assert!(recorder.reader().snapshot().is_ok());
+    (cleared.clone(), watermarks)
 }
 
 #[test]
-fn clear_and_close_take_before_their_separate_effects() {
-    let session = Agent::for_test("system").unwrap();
-    let _fleet = session.fleet.clone();
-    let reader = session.seam().reader();
-    let (cleared, syncs, failures) = clear_then_close(session);
-    assert_eq!(failures, [] as [String; 0]);
-    assert_eq!(syncs, 1, "only clear's S7");
+fn clear_and_close_commit_each_take_with_its_effect() {
+    let (cleared, watermarks) = clear_then_close(Agent::for_test("system").unwrap());
     assert!(matches!(
-        cleared.values().as_slice(),
-        [Record::Transcript(Transcript::Cleared)]
+        &cleared.values()[1..],
+        [
+            Record::Control(Control::Cleared),
+            Record::Transcript(Transcript::Cleared)
+        ]
     ));
-    let (_, through, _) = reader.since(None).unwrap();
-    assert_eq!(through, cleared.number());
+    assert_eq!(
+        watermarks,
+        [cleared.number(), cleared.number() + 1],
+        "S7 and S6"
+    );
 }
 
 #[test]
@@ -147,18 +163,23 @@ fn resources_command_runs_at_gated_rest_once_without_opening_a_job() {
     let before = recorder.sync_count();
     let feed = testkit::observe(&session);
     let rx = feed.rx();
-    assert_eq!(session.run().failures, [] as [String; 0]);
+    drop(rx.drain_pending());
+    assert_eq!(
+        attend_test(session).unwrap().join().unwrap().failures,
+        [] as [std::string::String; 0]
+    );
     let signals = rx.drain_pending();
     let (at, taken) = signals
         .iter()
         .enumerate()
         .find_map(|(i, signal)| match signal {
-            Signal::Commit(_, commit)
-                if matches!(commit.records().first.value(),
-            Record::Control(Control::Taken { posts }) if posts.iter().copied().eq([post])) =>
-            {
-                Some((i, commit))
-            }
+            Signal::Commit(slices) => slices
+                .iter()
+                .find(|commit| {
+                    matches!(commit.records().first.value(),
+                Record::Control(Control::Taken { posts }) if posts.iter().copied().eq([post]))
+                })
+                .map(|commit| (i, commit)),
             _ => None,
         })
         .expect("the read is taken");
@@ -175,15 +196,15 @@ fn resources_command_runs_at_gated_rest_once_without_opening_a_job() {
         panic!("one resource transient");
     };
     assert!(at < *published, "the command takes before publishing");
-    assert_eq!(recorder.sync_count(), before);
+    assert_eq!(recorder.sync_count() - before, 1, "only the close pays S6");
     assert_eq!(card.marks().len(), 2);
     let crate::card::Mark::Fields { rows } = &card.marks()[1] else {
         panic!("the agent's resource matrix")
     };
     assert!(rows.iter().any(|row| row.label == "workers.running"));
-    assert!(!signals.iter().any(|signal| matches!(signal, Signal::Commit(_, commit) if
-        commit.records().iter().any(|record| matches!(record.value(), Record::Control(Control::JobOpened)
-            | Record::Forensic(Forensic::TurnStarted { .. }))))));
+    assert!(!signals.iter().any(|signal| matches!(signal, Signal::Commit(slices) if
+        slices.iter().flat_map(|commit| commit.records().iter()).any(|record| matches!(record.value(),
+            Record::Control(Control::JobOpened) | Record::Forensic(Forensic::TurnStarted { .. }))))));
 }
 
 #[test]
@@ -243,18 +264,18 @@ fn until_record(host: &Host, id: AgentId, mut done: impl FnMut(&Record) -> bool)
             .feed()
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("the agent publishes the expected record");
-        if let Signal::Commit(agent, commit) = signal
-            && agent == id
-        {
-            let finished = commit.records().iter().any(|record| done(record.value()));
-            records.extend(
-                commit
-                    .into_records()
-                    .into_iter()
-                    .map(crate::record::Recorded::into_value),
-            );
-            if finished {
-                return records;
+        if let Signal::Commit(slices) = signal {
+            for commit in slices.into_iter().filter(|commit| commit.agent() == id) {
+                let finished = commit.records().iter().any(|record| done(record.value()));
+                records.extend(
+                    commit
+                        .into_records()
+                        .into_iter()
+                        .map(crate::record::Recorded::into_value),
+                );
+                if finished {
+                    return records;
+                }
             }
         }
     }
@@ -277,6 +298,13 @@ fn is_pick(selected: &crate::provider::Selected, pick: &Pick) -> bool {
         && selected.via == pick.choice.via
         && selected.tuning == pick.tuning
 }
+fn changed_to(pick: &Pick) -> impl Fn(&Record) -> bool + '_ {
+    move |record| {
+        matches!(record,
+            Record::Control(crate::record::Control::ModelChanged { selected }) if is_pick(selected, pick))
+    }
+}
+
 fn wait_for_pick(port: &Port, id: AgentId, pick: &Pick) {
     wait_until(|| port.row(id).is_some_and(|row| is_pick(&row.selected, pick)));
 }
@@ -297,7 +325,10 @@ fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success()
         );
         let feed = testkit::observe(&session);
         let rx = feed.rx();
-        assert!(matches!(rx.try_recv().unwrap(), Signal::Synced { .. }));
+        let founded = session.seam().run().written().unwrap();
+        assert!(matches!(rx.try_recv().unwrap(), Signal::Born(id, born)
+            if id == session.id() && born.cursor == founded && born.through == founded.commit));
+        assert!(rx.try_recv().is_err(), "no initial Synced beside Born");
         let pick = routed_pick();
         let old = session.body.client.selected().clone();
         let (post, syncs, commits) = take(&mut session, Command::Model(pick.clone()));
@@ -339,7 +370,7 @@ fn a_model_command_records_its_outcome_on_the_take_line_and_syncs_only_success()
 }
 
 #[test]
-fn model_at_rest_records_its_built_selection_in_its_own_log_then_runs_on_the_published_pick() {
+fn model_at_rest_records_its_selection_before_running_on_the_published_pick() {
     let routed = routed_pick();
     let plan = Pick {
         choice: Choice {
@@ -363,7 +394,7 @@ fn model_at_rest_records_its_built_selection_in_its_own_log_then_runs_on_the_pub
             testkit::trunk(false),
             vec![Script::new().then(Reply::text("minted answer"))],
         );
-        let dir = session.log_dir().clone();
+        let recorder = session.seam().clone();
         let host = testkit::host(session);
         let id = host.children()[0];
         let port = host.port();
@@ -391,7 +422,8 @@ fn model_at_rest_records_its_built_selection_in_its_own_log_then_runs_on_the_pub
         assert!(records.iter().any(|record| matches!(record,
             Record::Forensic(Forensic::TurnStarted { tuning, via, .. }) if tuning == &expected.tuning && via == &expected.choice.via
         )));
-        let own_log = crate::record::read_records(&dir.path().join(crate::record::RECORD)).unwrap();
+        let commits = commits_after(&recorder, None);
+        let own_log: Vec<_> = commits.iter().flat_map(Commit::values).collect();
         assert_eq!(own_log.iter().filter(|record| matches!(record, Record::Control(crate::record::Control::ModelChanged { selected }) if is_pick(selected, &expected))).count(), 1);
         let switched = own_log
             .iter()
@@ -422,10 +454,10 @@ fn a_refused_model_build_records_an_error_and_keeps_the_provider_and_published_p
         ),
     );
     let before = session.body.client.selected().clone();
-    let dir = session.log_dir().clone();
-    let setup_switches = crate::record::read_records(&dir.path().join(crate::record::RECORD))
-        .unwrap()
-        .into_iter()
+    let recorder = session.seam().clone();
+    let setup_switches = commits_after(&recorder, None)
+        .iter()
+        .flat_map(Commit::values)
         .filter(|record| {
             matches!(
                 record,
@@ -450,10 +482,10 @@ fn a_refused_model_build_records_an_error_and_keeps_the_provider_and_published_p
         Record::Display(crate::record::Display::Answer { text }) if text == "old provider still runs"
     )));
     assert_eq!(port.row(id).unwrap().selected, before);
-    let own_log = crate::record::read_records(&dir.path().join(crate::record::RECORD)).unwrap();
     assert_eq!(
-        own_log
+        commits_after(&recorder, None)
             .iter()
+            .flat_map(Commit::values)
             .filter(|record| matches!(
                 record,
                 Record::Control(crate::record::Control::ModelChanged { .. })
@@ -521,12 +553,11 @@ fn model_posted_during_a_tool_applies_to_the_next_request() {
     );
     let old_pick = old.selected().clone();
     set_provider(&mut session, old);
+    session.seed("begin on the old provider".into());
     let host = testkit::host(session);
     let release = ReleaseModelTool;
     let id = host.children()[0];
     let port = host.port();
-    port.submit(id, "begin on the old provider".into(), None)
-        .unwrap();
     wait_until(|| MODEL_TOOL_ENTERED.load(std::sync::atomic::Ordering::Acquire));
     let new_pick = routed_pick();
     port.command(id, Command::Model(new_pick.clone())).unwrap();
@@ -549,15 +580,7 @@ fn model_posted_during_a_tool_applies_to_the_next_request() {
             (&new_pick.tuning, &new_pick.choice.via)
         ]
     );
-    let switched = records
-        .iter()
-        .position(|record| {
-            matches!(
-                record,
-                Record::Control(crate::record::Control::ModelChanged { .. })
-            )
-        })
-        .unwrap();
+    let switched = records.iter().position(changed_to(&new_pick)).unwrap();
     let turn_positions: Vec<_> = records
         .iter()
         .enumerate()
@@ -567,7 +590,7 @@ fn model_posted_during_a_tool_applies_to_the_next_request() {
         .collect();
     assert!(turn_positions[0] < switched && switched < turn_positions[1]);
     assert!(records.iter().any(|record| matches!(record,
-        Record::Control(crate::record::Control::Status { status: ChildStatus::Replied(value) }) if value.as_str() == Some("new attempt")
+        Record::Control(crate::record::Control::Status { status: Status::Replied(value) }) if value.as_str() == Some("new attempt")
     )));
     assert_eq!(host.end(), [] as [String; 0]);
 }
@@ -601,12 +624,7 @@ fn switching_from_a_shared_plan_records_the_launch_cap_not_the_old_clients_cap()
     let port = host.port();
     let pick = routed_pick();
     port.command(id, Command::Model(pick.clone())).unwrap();
-    let records = until_record(&host, id, |record| {
-        matches!(
-            record,
-            Record::Control(crate::record::Control::ModelChanged { .. })
-        )
-    });
+    let records = until_record(&host, id, changed_to(&pick));
     wait_for_pick(&port, id, &pick);
     let selected = port.row(id).unwrap().selected;
     assert_eq!(selected.max_tokens, Some(731));

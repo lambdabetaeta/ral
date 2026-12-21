@@ -1,20 +1,17 @@
 use super::*;
-use crate::agent::fleet::HELPER_IDLE;
+use crate::agent::SPAWN_FUEL;
 use crate::agent::testkit::*;
 use crate::provider::scripted::Script;
-use crate::record::{AgentId, AgentLog, Memory, RECORD, Selected, Voice};
-#[cfg(unix)]
-use crate::record::{Forensic, Record, read_records};
+use crate::record::{AgentId, Cause, Forensic, Lineage, Memory, RECORD, Record, Unavailable};
 #[cfg(unix)]
 use crate::test_helper::{FakeFactory, Guest};
-use genai::chat::ChatMessage;
+#[cfg(unix)]
+use ral_core::carrier::Disconnect;
 use ral_core::process::SessionScope;
 use ral_core::protocol::probe::Grants;
 use ral_core::test_access::worker_is_cancelled;
 use ral_core::test_helper::absolute;
 use std::fs;
-#[cfg(unix)]
-use std::path::Path;
 use std::path::PathBuf;
 
 mod clear;
@@ -24,19 +21,11 @@ mod startup;
 
 fn launch_config(run_dir: &OwnDir, fuel: u32) -> LaunchConfig {
     LaunchConfig {
-        run_dir: run_dir.clone(),
-        returns: false,
         admission: Admission::Free,
-        helper_idle: HELPER_IDLE,
-        max_tokens: None,
         tools: Toolset::offered(false),
-        allow_schedule: false,
-        resume_on_reset: false,
-        disk_warn_bytes: None,
         fuel,
         search: true,
-        bureau: Arc::new(crate::provider::Bureau::scripted([])),
-        roles: crate::provider::roles::Roles::default(),
+        ..LaunchConfig::for_test(run_dir)
     }
 }
 
@@ -67,10 +56,12 @@ fn fork_inherits_host_builtins() {
 fn fork_fans_out_without_spending_the_parents_fuel() {
     let parent = Agent::for_test("system").unwrap();
     assert_eq!(parent.address().fuel(), SPAWN_FUEL);
-    for _ in 0..3 {
-        let child = parent.fresh_child().unwrap();
-        assert_eq!(child.address().fuel(), SPAWN_FUEL - 1);
-    }
+    let siblings: [_; 3] = std::array::from_fn(|_| parent.fresh_child().unwrap());
+    assert!(
+        siblings
+            .iter()
+            .all(|child| child.address().fuel() == SPAWN_FUEL - 1)
+    );
     assert_eq!(parent.address().fuel(), SPAWN_FUEL);
     let mut chain = vec![parent];
     for expected in (0..SPAWN_FUEL).rev() {
@@ -111,67 +102,73 @@ fn fork_inherits_its_provider_independently_of_later_parent_changes() {
 }
 
 #[test]
-fn mnemon_root_imports_context_withholds_reply_and_resumes() {
-    let mut parent = trunk(false);
-    {
-        let log = &mut parent.body.log;
-        log.append_user("what did we learn?".into(), None, Voice::Human, None)
-            .unwrap();
-        log.append_assistant(ChatMessage::assistant("the invariant matters"), None)
-            .unwrap();
-    }
-    let child =
-        crate::agent::testkit::human_child(&parent, Memory::Mnemon, Some("fork".into())).unwrap();
-    let view = serde_json::to_string(&child.rendered_messages()).unwrap();
+fn branch_is_an_independent_root_whose_inherited_context_survives_resume() {
+    let dir = tmp("resume-branch");
+    let mut parent = resume::founded(&dir, "resume-branch");
+    close_exchange(&mut parent, "what did we learn?", "the invariant matters");
+    let branch = human_child(&mut parent, Memory::Mnemon, Some("fork".into())).unwrap();
+    let before = branch.rendered_messages();
+    let view = serde_json::to_string(&before).unwrap();
     assert!(view.contains("what did we learn?"));
     assert!(view.contains("the invariant matters"));
     assert!(view.rfind("the invariant matters") > view.rfind("what did we learn?"));
-    assert!(
-        !child
-            .address()
-            .transact(|txn| txn.mail().returns())
-            .unwrap()
-    );
-    assert!(child.address().parent().is_none());
+    assert!(branch.address().parent().is_none());
+    let written = branch.fleet.log.written().unwrap();
+    branch
+        .address()
+        .deliver_report(crate::record::Status::Replied(
+            ral_core::data::FOValue::Unit,
+        ))
+        .unwrap();
     assert_eq!(
-        child.engine().read(|t| t.grants()).unwrap(),
+        branch.fleet.log.written().unwrap(),
+        written,
+        "an unstaged root cannot publish a reply"
+    );
+    assert_eq!(
+        branch.engine().read(|t| t.grants()).unwrap(),
         parent.engine().read(|t| t.grants()).unwrap()
     );
-    assert_eq!(child.address().fuel(), parent.address().fuel());
-    let sessions = parent.fleet.launch.sessions_root.clone();
-    let live = AgentLog::human_children(&sessions).unwrap();
-    let names: Vec<_> = live.iter().map(|(_, name, _)| name.as_str()).collect();
-    assert_eq!(names, ["main", "fork"]);
-    let id = child.id();
-    let before = child.rendered_messages();
-    drop(child);
-    let (resumed, _) = AgentLog::reopen(
-        &sessions,
-        id,
-        parent.body.client.selected(),
-        false,
-        parent.body.log.context().system(),
-        crate::app::now_unix_ms(),
-    )
-    .unwrap();
+    assert_eq!(branch.address().fuel(), parent.address().fuel());
+    let (actor, id) = (parent.id(), branch.id());
+    assert_eq!(actor, FIRST_ID);
+    drop((branch, parent));
+
+    let host = resume::resume(&dir, "resume-branch");
+    assert_eq!(host.end(), [] as [String; 0]);
+    let tree = resume::scan_run(&dir);
+    let node = tree.forest.get(id).unwrap();
+    assert_eq!(node.lineage, Lineage::Branch { actor });
+    assert_eq!(node.root, id);
+    assert!(node.is_open());
+    let after = tree.agents[&id].context.as_ref().unwrap().rendered();
     assert_eq!(
-        serde_json::to_vec(&resumed.context().rendered()).unwrap(),
+        serde_json::to_vec(&after[..before.len()]).unwrap(),
         serde_json::to_vec(&before).unwrap()
     );
 }
 
 #[test]
-fn a_closed_root_is_not_resumable() {
-    let session = Agent::for_test("system").unwrap();
-    let fleet = session.fleet.clone();
-    let sessions = &fleet.launch.sessions_root;
-    assert_eq!(AgentLog::human_children(sessions).unwrap().len(), 1);
-    session
+fn close_command_durably_closes_the_root_before_it_retires() {
+    use crate::record::Control;
+
+    let mut session = Agent::for_test("system").unwrap();
+    let id = session.id();
+    let command = session
         .address()
         .command(crate::bus::Command::Rewrite(crate::bus::Rewrite::Close))
         .unwrap();
-    assert_eq!(session.run().failures, [] as [String; 0]);
-    assert_eq!(AgentLog::human_children(sessions).unwrap(), vec![]);
+    assert_eq!(session.run(), Cause::Ended);
+    assert!(session.seam().is_synced());
+    let close = crate::record::commits(session.seam()).pop().unwrap();
+    assert!(matches!(close.values().as_slice(), [
+        Record::Control(Control::Taken { posts }),
+        Record::Control(Control::SessionClosed),
+    ] if posts.iter().copied().eq([command])));
+    let tree = resume::scan_run(session.run_dir());
+    assert!(!tree.forest.get(id).unwrap().is_open());
+    assert!(tree.agents[&id].context.is_none());
+    assert_eq!(session.teardown().failures, [] as [String; 0]);
 }
 
 #[test]
@@ -259,9 +256,7 @@ fn a_root_runs_under_its_launch_grants() {
     check(&mut session);
     session.clear().unwrap();
     check(&mut session);
-    let mut root =
-        crate::agent::testkit::human_child(&session, Memory::Amnemon, Some("new-root".into()))
-            .unwrap();
+    let mut root = human_child(&mut session, Memory::Amnemon, Some("new-root".into())).unwrap();
     check(&mut root);
 }
 
@@ -380,97 +375,53 @@ fn unwind_ends_non_owing_agents_with_schedules() {
 }
 
 #[test]
-fn failed_inherited_opening_never_assembles_or_binds_a_child() {
-    use crate::record::Record;
-    use ral_core::fact::Reason;
+fn unreadable_inheritance_cuts_the_run_without_writing_a_birth() {
+    use crate::bus::{Command, Read};
 
     let mut parent = trunk(false);
-    parent
-        .body
-        .log
-        .append_user("ancestor".into(), None, Voice::Human, None)
-        .unwrap();
-    parent
-        .body
-        .log
-        .append_assistant(ChatMessage::assistant("answer"), None)
-        .unwrap();
-    let inherited = parent.body.log.inherited_context();
-    let source = parent.log_dir().path().join(RECORD);
-    let moved = parent.log_dir().path().join("ancestor-unavailable");
-    fs::rename(&source, &moved).unwrap();
-    let fleet = &parent.fleet;
-    let name = fleet.registry.name("unopened").unwrap();
-    let recipe = fleet.launch.recipe();
-    let engine = fleet
-        .launch
-        .location
-        .make(Origin::Fresh(ral_core::protocol::FreshSession {
-            console: false,
-            ..recipe.engine
+    close_exchange(&mut parent, "ancestor", "answer");
+    let post = parent
+        .address()
+        .command(Command::Read(Read::Hatch {
+            memory: Memory::Mnemon,
+            name: Some("unopened".into()),
         }))
         .unwrap();
-    let error = Agent::born(
-        fleet,
-        Parent::Agent(parent.address()),
-        name,
-        engine,
-        &recipe.template,
-        parent.body.client.clone(),
-        Some(inherited),
-    )
-    .err()
-    .expect("the inherited ancestor cannot be opened");
-    fs::rename(&moved, &source).unwrap();
-
-    let Reason::Host(host) = &error.reason else {
-        panic!("expected host refusal, got {:?}", error.reason);
+    let run = parent.run_dir().clone();
+    let before = run.read(RECORD).unwrap();
+    let source = run.path().join(RECORD);
+    let moved = run.path().join("ancestor-unavailable");
+    let result = {
+        let mut hand = parent.mailbox.drain();
+        fs::rename(&source, &moved).unwrap();
+        let result = crate::agent::command::take_command(
+            &mut hand,
+            &mut parent.body,
+            &parent.state,
+            &parent.fleet,
+        );
+        fs::rename(&moved, &source).unwrap();
+        result
     };
-    assert_eq!(host.host(), "exarch");
-    let expected_prefix = format!(
-        "context: turn 1 could not be read back from {} (source agent {}): ",
-        ral_core::text::quote_native(source.as_os_str()),
-        parent.id().get(),
-    );
+    let Err(Unavailable::Failed(failure)) = result else {
+        panic!("missing inheritance must fault the writer");
+    };
+    let text = failure.to_string();
+    assert!(text.contains("turn 1 could not be read back"), "{text}");
+    assert!(text.contains("source agent 0"), "{text}");
+    assert!(!parent.address().is_live());
+    assert!(parent.fleet.registry.resolve("unopened").is_none());
+    assert!(parent.fleet.registry.name("unopened").is_ok());
+    assert_eq!(run.read(RECORD).unwrap(), before);
+    let tree = resume::scan_run(&run);
+    assert_eq!(tree.agents.len(), 1);
     assert!(
-        host.message().starts_with(&expected_prefix)
-            && host.message().ends_with("no such file or directory"),
-        "got: {}",
-        host.message(),
+        tree.agents[&parent.id()]
+            .control
+            .mail()
+            .post(post)
+            .is_some()
     );
-    assert_eq!(
-        host.advice(),
-        [
-            "check that the recorded session file is present, readable, and unchanged; was its directory moved, copied or edited?"
-        ]
-    );
-    assert!(error.context().unwrap().contains("unopened"));
-    assert_eq!(error.hints(), []);
-    assert!(fleet.registry.resolve("unopened").is_none());
-    assert!(
-        fleet.registry.name("unopened").is_ok(),
-        "failed construction releases its reservation"
-    );
-    assert!(parent.body.nursery.named("unopened").is_none());
-    let orphan = AgentLog::session_ids(&fleet.launch.sessions_root)
-        .unwrap()
-        .into_iter()
-        .find(|id| *id != parent.id())
-        .unwrap();
-    let prefix = crate::record::read_records(
-        &fleet
-            .launch
-            .sessions_root
-            .path()
-            .join(orphan.to_string())
-            .join(RECORD),
-    )
-    .unwrap();
-    assert!(matches!(prefix.as_slice(), [
-        Record::Control(crate::record::Control::SessionStarted(started)),
-        Record::Transcript(crate::record::Transcript::Inherited { .. }),
-        Record::Transcript(crate::record::Transcript::System { .. }),
-    ] if started.name == "unopened"));
 }
 
 /// Two dirs holding `a.txt` ("alpha") and `b.txt` ("beta").
@@ -500,13 +451,11 @@ fn narrowed_helper(parent: &mut Agent, files: &[PathBuf; 2]) -> Agent {
     marshalled_child(parent, "helper", &grant)
 }
 
-/// How many forensics in the record at `path` pass `test`.
-#[cfg(unix)]
-fn forensics(path: &Path, test: impl Fn(&Forensic) -> bool) -> usize {
-    read_records(path)
-        .unwrap()
+fn forensics(seam: &crate::record::Emitter, test: impl Fn(&Forensic) -> bool) -> usize {
+    crate::record::commits(seam)
         .iter()
-        .filter(|record| matches!(record, Record::Forensic(forensic) if test(forensic)))
+        .flat_map(|commit| commit.records().iter())
+        .filter(|row| matches!(row.value(), Record::Forensic(forensic) if test(forensic)))
         .count()
 }
 
@@ -546,10 +495,11 @@ fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_gra
         "ping".into(),
         "ping".into(),
     );
-    let record = helper.log_dir().path().join(RECORD);
+    let seam = helper.seam().clone();
     factory.before_reap(move || {
+        assert!(seam.is_synced());
         assert_eq!(
-            forensics(&record, |f| matches!(f, Forensic::EngineReplacing { .. })),
+            forensics(&seam, |f| matches!(f, Forensic::EngineReplacing { .. })),
             1,
             "EngineReplacing is synced before the outgoing engine is reaped"
         );
@@ -578,7 +528,7 @@ fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
     launch.policy.fuel = 0;
     let (mut root, _scratch) =
         Agent::wire_for_test(launch, outgoing.engine().unwrap(), factory.clone());
-    let record = root.log_dir().path().join(RECORD);
+    let seam = root.seam().clone();
 
     let _ = root
         .replace_engine(disconnect(&root))
@@ -592,10 +542,13 @@ fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
         ),
         "and never installed"
     );
-    drop(root);
-    let teardown = forensics(&record, |f| matches!(f, Forensic::TeardownFailed { .. }));
-    let disconnected = forensics(&record, |f| {
-        matches!(f, Forensic::EngineDisconnected { .. })
-    });
+    assert_eq!(root.generation(), 1, "the old generation remains fenced");
+    root.end_after_work(Cause::Ended);
+    assert!(!root.address().is_live());
+    assert!(seam.closed_at().is_none(), "terminal loss cuts the root");
+    assert_eq!(root.teardown().failures.len(), 1);
+    assert_eq!(outgoing.reaped(), 1);
+    let teardown = forensics(&seam, |f| matches!(f, Forensic::TeardownFailed { .. }));
+    let disconnected = forensics(&seam, |f| matches!(f, Forensic::EngineDisconnected { .. }));
     assert_eq!((teardown, disconnected), (1, 1));
 }

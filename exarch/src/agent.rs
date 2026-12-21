@@ -19,6 +19,7 @@ pub(crate) mod location;
 pub mod nudge;
 pub(crate) mod nursery;
 pub mod outcome;
+pub(crate) mod recover;
 pub mod resources;
 pub mod roster;
 mod shell;
@@ -34,9 +35,6 @@ pub use crate::failure::{LocationError, ReapRefusal};
 pub(crate) use arrival::Prompt;
 #[cfg(test)]
 pub(crate) use build::TestLaunch;
-#[cfg(test)]
-pub(crate) use build::fresh_id;
-pub(crate) use build::{FIRST_NAME, Parent};
 pub use build::{LaunchConfig, LaunchEngine, WireLaunch};
 pub use engine_lost::EngineLost;
 pub use factory::{Dialled, Factory, Reaper};
@@ -48,8 +46,6 @@ use crate::agent::nursery::Nursery;
 use crate::bus::{AgentAddress, AgentMailbox};
 use crate::card::Card;
 use crate::provider::Provider;
-#[cfg(test)]
-use crate::record::Unavailable;
 use crate::record::{AgentId, AgentLog};
 use crate::schedule::ScheduleRegistry;
 use ral_core::carrier::Disconnect;
@@ -98,7 +94,6 @@ impl EngineState {
 
 /// An agent, owned by the one thread that attends it.
 pub struct Agent {
-    // Drop order: end home, join helpers, drop engine, release name.
     pub(crate) mailbox: AgentMailbox,
     pub(crate) body: Body,
     pub(crate) state: EngineState,
@@ -131,9 +126,6 @@ impl Agent {
     pub fn id(&self) -> AgentId {
         self.address().id()
     }
-    pub fn log_dir(&self) -> &OwnDir {
-        self.address().log_dir()
-    }
     pub fn run_dir(&self) -> &OwnDir {
         self.fleet.launch.run_dir()
     }
@@ -155,9 +147,13 @@ impl Agent {
         self.live_engine().expect("expected a live engine")
     }
     #[cfg(test)]
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "View::generation is not higher-ranked over the view lifetime"
+    )]
     pub(crate) fn generation(&self) -> u64 {
         self.address()
-            .inspect(crate::bus::View::generation)
+            .inspect(|view| view.generation())
             .expect("expected a readable mailbox")
     }
     /// A root owns the console; a helper never does.
@@ -169,13 +165,7 @@ impl Agent {
     }
     #[cfg(test)]
     pub(crate) fn is_ready(&self) -> bool {
-        self.check_available().is_ok() && self.body.log.context().is_ready()
-    }
-    /// # Errors
-    /// Recording failed: this session has ended; resuming the run reconstructs what was recorded.
-    #[cfg(test)]
-    pub(crate) fn check_available(&self) -> Result<(), Unavailable> {
-        self.seam().check_available()
+        self.address().is_live() && self.body.log.context().is_ready()
     }
     #[cfg(test)]
     pub(crate) fn rendered_messages(&self) -> Vec<genai::chat::ChatMessage> {

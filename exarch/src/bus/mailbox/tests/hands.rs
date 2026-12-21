@@ -1,14 +1,28 @@
 use super::*;
-use crate::record::Transcript;
+use crate::record::{AgentLog, Transcript, Voice};
+
+fn owner_log(dir: &OwnDir, journal: &Recorder) -> AgentLog {
+    let slices = commits(journal);
+    AgentLog::born(
+        journal.clone(),
+        dir,
+        &started("root", Lineage::Found { resumable: false }),
+        &slices[0],
+        None,
+    )
+}
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[test]
 fn recall_during_steering_preparation_leaves_only_the_peers_line() {
-    let (_dir, journal, mut mailbox) = journaled(Admission::Free, "recall-lent-steering");
+    let (dir, journal, mut mailbox) = journaled(Admission::Free, "recall-lent-steering");
+    let mut log = owner_log(&dir, &journal);
     let address = mailbox.address().clone();
     let exchange = start(&mut mailbox);
+    log.append_user("start".into(), None, Voice::Human, None)
+        .unwrap();
     address.steer("A".into(), None).unwrap();
-    address.post(message("B", false)).unwrap();
+    peer_message(&address, "B");
     address.steer("C".into(), None).unwrap();
     let [a, b, c]: [_; 3] = address.queued_posts().try_into().unwrap();
     let before = commits(&journal).len();
@@ -17,7 +31,7 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
     let mut hand = mailbox.drain();
     let mut prepared = Vec::new();
     let steering = hand
-        .take_steering(|unit| {
+        .take_steering(log.context(), |unit| {
             let Unit::Input(inputs) = unit else {
                 panic!("expected a steering input");
             };
@@ -68,18 +82,21 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
 
 #[test]
 fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
-    let (_dir, journal, mut mailbox) = journaled(Admission::Free, "stop-lent-steering");
+    let (dir, journal, mut mailbox) = journaled(Admission::Free, "stop-lent-steering");
+    let mut log = owner_log(&dir, &journal);
     let address = mailbox.address().clone();
     let exchange = start(&mut mailbox);
+    log.append_user("start".into(), None, Voice::Human, None)
+        .unwrap();
     let job = address.inspect(|view| view.mail().job()).unwrap().unwrap();
-    address.post(message("peer", false)).unwrap();
+    peer_message(&address, "peer");
     let pending = address.queued_posts();
     let before = commits(&journal).len();
     let syncs = journal.sync_count();
 
     let mut hand = mailbox.drain();
     let steering = hand
-        .take_steering(|unit| {
+        .take_steering(log.context(), |unit| {
             let Unit::Input(inputs) = unit else {
                 panic!("expected a steering input");
             };
@@ -87,7 +104,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
                 panic!("expected peer steering");
             };
             assert_eq!(address.stop(job).unwrap(), Some(Vec::new()));
-            assert_eq!(journal.sync_count() - syncs, 1, "Stop syncs once");
+            assert_eq!(journal.sync_count(), syncs, "an empty Stop does not sync");
             vec![
                 Transcript::Steering {
                     text: peer.text.clone(),
@@ -104,7 +121,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     assert_eq!(exchange.cause(), Some(CancelCause::Interrupted));
     assert_eq!(address.queued_posts(), pending);
     assert_eq!(commits(&journal).len(), before);
-    assert_eq!(journal.sync_count() - syncs, 1, "only Stop syncs");
+    assert_eq!(journal.sync_count(), syncs);
 
     let (input, resumed) = take(&mut mailbox);
     assert!(matches!(input, Input::Message(peer) if peer.text == "peer"));
@@ -123,7 +140,7 @@ fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place(
         address.queue_join(join);
         let command = address.command(Command::Read(Read::Context)).unwrap();
         address.steer("withdrawn".into(), None).unwrap();
-        address.post(message("keep", false)).unwrap();
+        peer_message(&address, "keep");
         let rewrite = address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
         let [taken, _, withdrawn, kept, _]: [_; 5] = address.queued_posts().try_into().unwrap();
         let before = commits(&journal).len();

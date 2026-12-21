@@ -1,9 +1,8 @@
 use super::*;
 use crate::agent::Admission;
 use crate::agent::nursery::{Joined, Teardown};
-use crate::bus::AgentAddress;
-use crate::bus::{Input, Signal, WORKER_PANIC_PREFIX};
-use crate::record::{Born, Control, Record, Transient};
+use crate::bus::{AgentAddress, Command, Rewrite, Signal, WORKER_PANIC_PREFIX};
+use crate::record::{AgentId, Cause, Control, PostId, Record, Transient, Unavailable};
 use ral_core::process::{CancelCause, RootCause};
 use ral_core::sync::LockExt;
 use ral_core::test_helper::eventually;
@@ -12,25 +11,26 @@ use std::sync::mpsc;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[test]
-fn fleet_end_ends_every_agent_and_future_roots_are_born_cancelled() {
+fn a_run_cut_ends_every_tree_and_refuses_new_roots_without_writing() {
     let fleet = Fleet::for_test();
     let root = agent(&fleet, "root", None);
     let child = agent(&fleet, "child", Some(&root));
     let other = agent(&fleet, "other", None);
-    fleet.registry.end(RootCause::Terminated);
+    let before = fleet.log.written().unwrap();
+    fleet.registry.exit_run(RootCause::Terminated);
     for owner in [&root, &child, &other] {
         assert!(!owner.is_live());
         assert_eq!(owner.mailbox.home().cause(), Some(CancelCause::Terminated));
     }
-    let late = agent(&fleet, "late", None);
-    assert!(!late.is_live());
-    assert_eq!(late.mailbox.home().cause(), Some(CancelCause::Terminated));
+    assert!(matches!(fleet.log.allocate(), Err(Unavailable::Ended)));
     assert!(fleet.registry.live().is_empty());
     assert!(fleet.registry.human_children().is_empty());
-    assert!(fleet.registry.resolve("late").is_none());
-    assert!(!fleet.registry.is_empty(), "ending is not teardown");
-    drop((root, child, other, late));
-    assert!(fleet.registry.is_empty());
+    drop((root, child, other));
+    assert_eq!(fleet.log.written().unwrap(), before);
+    assert!(
+        !fleet.registry.is_empty(),
+        "teardown cannot reclaim cut names"
+    );
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn joining_roots_collects_each_failure_and_drains_only_once() {
             panic!("root panic");
         })),
     );
-    fleet.registry.end(RootCause::Cancelled);
+    fleet.registry.exit_run(RootCause::Cancelled);
     assert_eq!(
         fleet.join_children(),
         [
@@ -74,6 +74,9 @@ fn joining_waits_for_a_root_after_its_last_name_leaves() {
     let fleet = Fleet::for_test();
     let owner = agent(&fleet, "departing", None);
     let retained = AgentAddress::clone(&owner);
+    owner
+        .close(Cause::Ended, None, |id| fleet.registry.get(id))
+        .unwrap();
     let (left, departed) = mpsc::channel();
     let (release, resume) = mpsc::channel();
     fleet.adopt(
@@ -90,7 +93,7 @@ fn joining_waits_for_a_root_after_its_last_name_leaves() {
     departed.recv_timeout(TIMEOUT).unwrap();
     assert!(fleet.registry.is_empty());
     assert!(!retained.is_live());
-    fleet.registry.end(RootCause::Cancelled);
+    fleet.registry.exit_run(RootCause::Cancelled);
     let (done, finished) = mpsc::channel();
     std::thread::scope(|scope| {
         let joining = scope.spawn(|| {
@@ -124,12 +127,12 @@ fn joining_roots_also_joins_a_root_adopted_during_the_join() {
     let (release, resume) = mpsc::channel();
     let launching = fleet.clone();
     let initial = agent(&fleet, "initial", None);
+    let racing = agent(&fleet, "racing", None);
     fleet.adopt(
         (*initial).clone(),
         Joined::new(std::thread::spawn(move || {
             drop(initial);
             resume.recv_timeout(TIMEOUT).unwrap();
-            let racing = agent(&launching, "racing", None);
             launching.adopt(
                 (*racing).clone(),
                 Joined::new(std::thread::spawn(move || {
@@ -144,7 +147,7 @@ fn joining_roots_also_joins_a_root_adopted_during_the_join() {
             }
         })),
     );
-    fleet.registry.end(RootCause::Cancelled);
+    fleet.registry.exit_run(RootCause::Cancelled);
     std::thread::scope(|scope| {
         let joining = scope.spawn(|| fleet.join_children());
         assert!(
@@ -172,47 +175,57 @@ fn a_launched_root_announces_birth_input_and_death_on_the_original_feed() {
     let root = Agent::for_test_with(launch).unwrap();
     let handle = root.address().clone();
     let fleet = root.fleet.clone();
-    let born = Born {
-        log_dir: root.log_dir().clone(),
-        name: handle.name().to_owned(),
-        parent: None,
-        resumed: None,
-        reader: root.seam().reader(),
-    };
-    let through = born.reader.since(None).unwrap().1;
+    let cursor = fleet.log.written().unwrap();
     let feed = fleet.take_feed().expect("the fleet's first feed claim");
     assert!(fleet.take_feed().is_none());
     let rx = feed.rx();
-    let first = Input::Human {
-        text: "first input".into(),
-        preface: None,
-    };
-    let thread = root.launch(born, Some(first)).expect("a root thread");
-    fleet.adopt(handle.clone(), thread);
     let id = handle.id();
-    assert!(
-        matches!(rx.try_recv().unwrap(), Signal::Born(agent, born) if agent == id && born.parent.is_none())
-    );
-    assert!(
-        matches!(rx.try_recv().unwrap(), Signal::Synced { agent, through: synced } if agent == id && synced == through)
-    );
-    let Signal::Commit(agent, posted) = rx.try_recv().unwrap() else {
-        panic!("the first input is posted after the initial watermark");
+    assert_eq!(id, AgentId::new(0));
+    let Signal::Born(agent, born) = rx.try_recv().unwrap() else {
+        panic!("the founding root attaches before any other signal");
     };
     assert_eq!(agent, id);
+    assert_eq!(born.parent, None);
+    assert_eq!(born.cursor, cursor);
+    assert_eq!(born.through, cursor.commit);
+    assert!(
+        rx.drain_pending().is_empty(),
+        "Born carries the initial watermark"
+    );
+    let post = handle.steer("first input".into(), None).unwrap();
+    let Signal::Commit(slices) = rx.try_recv().unwrap() else {
+        panic!("the first input is posted after birth");
+    };
+    assert!(slices.rest.is_empty());
+    let posted = &slices.first;
+    assert_eq!(posted.agent(), id);
+    assert_eq!(posted.prev(), cursor.commit);
+    assert_eq!(PostId::of(posted), post);
     assert!(matches!(posted.values().as_slice(),
         [Record::Control(Control::Posted(post))] if post.text == "first input"
     ));
-    fleet.registry.end(RootCause::Cancelled);
+    assert!(
+        matches!(rx.try_recv().unwrap(), Signal::Synced { through } if through == posted.number())
+    );
+    crate::agent::spawn::launch_test(root).unwrap();
+    handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
     assert_eq!(fleet.join_children(), Vec::<String>::new());
     assert!(fleet.registry.is_empty());
     assert!(fleet.registry.resolve(handle.name()).is_none());
     assert!(fleet.registry.name(handle.name()).is_ok());
+    let close = fleet.log.closed_at(id).unwrap();
+    let mut certified = false;
     let mut deaths = 0;
     for signal in rx.drain_pending() {
-        assert!(!matches!(signal, Signal::Born(agent, _) if agent == id));
-        if matches!(signal, Signal::Transient(agent, Transient::Died { .. }) if agent == id) {
-            deaths += 1;
+        match signal {
+            Signal::Born(agent, _) if agent == id => panic!("the root attaches only once"),
+            Signal::Synced { through } if through == close => certified = true,
+            Signal::Transient(agent, Transient::Died { failures, .. }) if agent == id => {
+                assert!(certified, "the close certifies before death is announced");
+                assert_eq!(failures, [] as [std::string::String; 0]);
+                deaths += 1;
+            }
+            _ => {}
         }
     }
     assert_eq!(deaths, 1);

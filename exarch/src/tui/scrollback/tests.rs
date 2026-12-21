@@ -1,8 +1,8 @@
 use super::*;
 use crate::card::{Card, Mark};
 use crate::record::{
-    BlockId, Display, Emitter as Recorder, Forensic, Locus, NonEmpty, Record, Recorded, Seq,
-    Transcript, Verdict, Voice,
+    AgentId, BlockId, Display, Emitter as Recorder, Forensic, Locus, NonEmpty, Record, Recorded,
+    Seq, Transcript, Verdict, Voice,
 };
 
 fn scrollback() -> Scrollback {
@@ -21,8 +21,13 @@ impl Stream {
     fn land(&mut self, sb: &mut Scrollback, record: Record) -> Seq {
         self.0 += 1;
         let seq = Seq::new(self.0, 0);
-        sb.absorb(&Recorded::new(Locus::placeholder(seq), 0, record))
-            .unwrap();
+        sb.absorb(&Recorded::new(
+            AgentId::new(0),
+            Locus::placeholder(seq),
+            0,
+            record,
+        ))
+        .unwrap();
         seq
     }
 
@@ -348,47 +353,43 @@ fn prompt(text: &str) -> Transcript {
     }
 }
 
-/// A record log publishing onto a fresh channel, and the facts it has sent.
-fn on_air(recorder: &Recorder) -> crate::bus::FleetBus {
-    let (publisher, feed) = crate::bus::FleetBus::session();
-    recorder.attach(publisher.sink(crate::record::AgentId::new(0)));
-    feed
+/// A presentation row: the writer admits it on any open agent, with no
+/// transcript pre-state.
+fn answer(text: &str) -> Record {
+    Display::Answer {
+        text: format!("{text}\n"),
+    }
+    .into()
 }
 
-fn heard(feed: &crate::bus::FleetBus) -> Vec<Commit> {
-    feed.rx()
-        .drain_pending()
-        .into_iter()
-        .filter_map(|sig| match sig {
-            crate::bus::Signal::Commit(_, rec) => Some(rec),
-            crate::bus::Signal::Born(..)
-            | crate::bus::Signal::Transient(..)
-            | crate::bus::Signal::Synced { .. } => None,
-        })
-        .collect()
+fn at(commit: &Commit) -> Cursor {
+    Cursor::start().past(commit)
 }
 
 /// A mirror born after its log began reads what it missed, folds what it
 /// then hears again only once, and reads past a gap rather than skip it.
 #[test]
 fn a_late_mirror_catches_up_hears_nothing_twice_and_reads_past_a_gap() {
-    let dir = ral_core::own::OwnDir::for_test("scrollback").expect("a test directory");
-    let recorder = Recorder::create(&dir).expect("a record log");
-    let emit = |text| {
-        let _recorded = recorder.emit(prompt(text)).expect("the log appends");
-    };
-    emit("alpha");
-    let feed = on_air(&recorder);
-    emit("bravo");
+    let recorder = Recorder::none();
+    let emit = |text| recorder.commit(NonEmpty::one(answer(text))).unwrap();
+    let _alpha = emit("alpha");
+    let bravo = emit("bravo");
+    let _charlie = emit("charlie");
+    let delta = emit("delta");
+    let later = emit("later");
     let mut sb = Scrollback::new(AgentSlot(0), Detail::Full, recorder.reader(), None);
-    sb.catch_up();
-    for rec in heard(&feed) {
-        sb.commit(&rec);
-    }
-    emit("charlie");
-    emit("delta");
-    let delta = heard(&feed).pop().expect("delta is heard");
+    sb.catch_up(at(&bravo));
+    assert!(
+        !text(&mut sb).contains("charlie"),
+        "welcome stops at attachment"
+    );
+    sb.commit(&bravo);
     sb.commit(&delta);
+    assert!(
+        !text(&mut sb).contains("later"),
+        "gap repair stops at its trigger"
+    );
+    sb.commit(&later);
 
     let all = text(&mut sb);
     for word in ["alpha", "bravo", "charlie", "delta"] {
@@ -398,21 +399,19 @@ fn a_late_mirror_catches_up_hears_nothing_twice_and_reads_past_a_gap() {
 
 #[test]
 fn a_late_mirror_catches_up_across_multi_record_commits() {
-    let dir = ral_core::own::OwnDir::for_test("scrollback-multi-record").expect("a test directory");
-    let recorder = Recorder::create(&dir).expect("a record log");
+    let recorder = Recorder::none();
     let emit = |first, rest: &[&str]| {
         recorder
             .commit(NonEmpty {
-                first: prompt(first).into(),
-                rest: rest.iter().map(|text| prompt(text).into()).collect(),
+                first: answer(first),
+                rest: rest.iter().map(|text| answer(text)).collect(),
             })
             .expect("the log appends")
     };
     let first = emit("alpha", &["bravo"]);
-    let feed = on_air(&recorder);
     let second = emit("charlie", &["delta", "echo"]);
     let mut sb = Scrollback::new(AgentSlot(0), Detail::Full, recorder.reader(), None);
-    sb.catch_up();
+    sb.catch_up(at(&second));
     sb.commit(&first);
     sb.commit(&second);
     let _third = emit("foxtrot", &["golf"]);
@@ -431,8 +430,7 @@ fn a_late_mirror_catches_up_across_multi_record_commits() {
         positions.windows(2).all(|pair| pair[0] < pair[1]),
         "{all:?}"
     );
-    assert_eq!(sb.cursor.map(Cursor::next), Some(5));
-    assert_eq!(heard(&feed).len(), 3);
+    assert_eq!(sb.cursor, at(&fourth));
 
     let mut recalled = Scrollback::new(AgentSlot(0), Detail::Full, recorder.reader(), None);
     recalled.recall(first.bytes().end);
@@ -444,34 +442,63 @@ fn a_late_mirror_catches_up_across_multi_record_commits() {
     assert!(!prefix.contains("charlie"), "{prefix:?}");
 }
 
+#[test]
+fn recall_crosses_sibling_only_lines_without_waiting_for_their_watermark() {
+    use crate::agent::testkit::{human_child, trunk};
+    use crate::record::Memory;
+
+    let mut root = trunk(false);
+    let sibling = human_child(&mut root, Memory::Amnemon, Some("sibling".into())).unwrap();
+    let root_slice = root.seam().commit(NonEmpty::one(answer("own"))).unwrap();
+    let sibling_tail = sibling
+        .seam()
+        .commit(NonEmpty::one(answer("sibling-only")))
+        .unwrap();
+    let mut sb = Scrollback::new(AgentSlot(0), Detail::Full, root.seam().reader(), None);
+    sb.recall(sibling_tail.bytes().end);
+    assert_eq!(sb.cursor, at(&sibling_tail));
+    assert_eq!(sb.last_agent(), root_slice.number());
+    assert!(!text(&mut sb).contains("sibling-only"));
+    assert!(!sb.copy_ready());
+    sb.synced(root_slice.number());
+    assert!(sb.copy_ready());
+}
+
 /// A `/clear` drops what the mirror held, draws the opening again, and
 /// reads on from where it was.
 #[test]
 fn a_cleared_record_starts_the_mirror_over_and_keeps_the_cursor() {
-    let dir = ral_core::own::OwnDir::for_test("scrollback").expect("a test directory");
-    let recorder = Recorder::create(&dir).expect("a record log");
-    let feed = on_air(&recorder);
-    let _recorded = recorder.emit(prompt("before")).expect("the log appends");
+    let recorder = Recorder::none();
+    let before = recorder.commit(NonEmpty::one(answer("before"))).unwrap();
     let opening = Card(vec![Mark::heading("the session card")]);
     let mut sb = Scrollback::new(AgentSlot(0), Detail::Full, recorder.reader(), Some(opening));
-    sb.catch_up();
+    sb.catch_up(at(&before));
     assert!(text(&mut sb).contains("before"));
-    let _recorded = recorder.emit(Transcript::Cleared).expect("the log appends");
-    let _recorded = recorder.emit(prompt("after")).expect("the log appends");
-    let mut live = heard(&feed);
-    let after = live.pop().expect("the prompt after the clear");
-    let cleared = live.pop().expect("the clear");
+    sb.push_token("provisional");
+    let id = AgentId::new(0);
+    let cleared = Commit::placeholder(
+        id,
+        before.number(),
+        before.number() + 1,
+        NonEmpty {
+            first: Record::Control(Control::Cleared),
+            rest: vec![Transcript::Cleared.into()],
+        },
+    );
+    let after = Commit::placeholder(
+        id,
+        cleared.number(),
+        cleared.number() + 1,
+        NonEmpty::one(prompt("after").into()),
+    );
 
-    assert!(sb.commit(&cleared), "a clear starts the mirror over");
-    assert!(!sb.commit(&after), "a prompt does not");
+    assert_eq!(sb.commit(&cleared), Update::Epoch);
+    assert_eq!(sb.commit(&after), Update::Quiet);
 
     let all = text(&mut sb);
     assert!(all.contains("the session card"), "{all:?}");
     assert!(all.contains("after"), "{all:?}");
     assert!(!all.contains("before"), "{all:?}");
-    assert_eq!(
-        sb.cursor.map(Cursor::next),
-        Some(after.number() + 1),
-        "the cursor stayed on the log"
-    );
+    assert!(!all.contains("provisional"), "{all:?}");
+    assert_eq!(sb.cursor, at(&after), "the cursor stayed on the log");
 }

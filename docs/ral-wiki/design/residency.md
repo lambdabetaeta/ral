@@ -1,6 +1,6 @@
 # Residency: what a session holds
 
-**Every session-lived thing is a resident with an identity, a capability, a lease and a probe; each kind keeps its own ledger, and every management surface is a fold over those ledgers, never a fused registry.**
+**Residents have kind-specific identities, capabilities, leases and probes; management surfaces are projections, not a fused registry.**
 
 - **Identity** is an id with an owner edge into the session's tree: the agent tree, the shell that spawned a worker, the agent that armed a schedule. Cancellation cascades along owner edges.
 - **Capability** is the typed value that reaches and controls the resident. Capabilities differ by kind and are never flattened into one type.
@@ -13,15 +13,16 @@
 |---|---|---|---|
 | workers | a handle value, held by the binding that received it from `spawn` or `watch` | the owner's end; exarch caps live workers and reaps settled results | `workers.running`, `workers.settled` |
 | bindings | a top-level name | lapses after a fixed number of source runs without a mention ([[internals/binding-leases|binding-leases]]) | `bindings.count`, `bindings.leased`, `bindings.largest_bytes` |
-| agents | the agent's name, resolved by the host | a resting helper ends after an idle limit; a root has none | `agents.idle` |
-| schedules | the schedule's label | retired by a report, `/clear`, resume or teardown | none: listed only by `exarch-schedules` |
+| agents | the agent's name, resolved by the host | a resting helper may end at its idle limit; a root has none | `agents.idle` |
+| schedules | the schedule's label | consumed by a one-shot fire, removed explicitly or retired with the owner's control state ([[design/agents|agents]]) | none: listed only by `exarch-schedules` |
 | processes | a collector's watch or group handle; a pid is a label, never a capability ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]) | the run's end, or the session's for a populated domain | `remnants` |
 
 Each kind keeps its own representation, locks and home: workers beside core's handles ([[internals/workers|workers]]), agents and schedules in exarch ([[design/agents|agents]]).
 
 ## Residents and accumulators
 
-- **The ledger is an interface, not a struct.** What the kinds share is a convention: each answers the four facets and appears in the folds below. No type or registry unifies them.
+- **A shared record need not imply a shared registry.** One decision can preserve facts about agents and bookings together without identifying their live capabilities or their leases.
+- **A durable fact is not a resident.** A closed helper's status can remain readable after its thread and engine are gone. Recovering a booking restores a fact and permits a fresh timer, not the timer that ran before the cut ([[internals/resume|resume]]).
 - **An accumulator is not a resident.** A scrollback, the bus or a mailbox can be measured and bounded but not reached by id. Both are probed; only residents are listed and cancelled.
 
 ## Grades of independence

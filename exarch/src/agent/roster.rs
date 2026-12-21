@@ -3,7 +3,7 @@
 use crate::agent::fleet::Fleet;
 use crate::bus::AgentAddress;
 use crate::enquiry::{AgentInfo, RosterState, Spawner, Summary};
-use crate::record::ChildStatus;
+use crate::record::Status;
 use std::time::Duration;
 
 impl AgentInfo {
@@ -19,7 +19,7 @@ impl AgentInfo {
                     } else {
                         RosterState::Busy
                     }
-                } else if matches!(view.report(), Some(ChildStatus::Replied(_))) {
+                } else if matches!(view.report(), Some(Status::Replied(_))) {
                     RosterState::Replied
                 } else {
                     RosterState::Waiting
@@ -36,7 +36,6 @@ impl AgentInfo {
             spawner: agent
                 .parent()
                 .map_or(Spawner::Human, |up| Spawner::Agent(up.name().to_owned())),
-            log_dir: agent.log_dir().path().to_path_buf(),
             elapsed: agent.elapsed(),
             state,
             idle,
@@ -66,7 +65,7 @@ pub(crate) fn summary(reader: &AgentAddress, fleet: &Fleet) -> Summary {
                 view.is_live().then(|| {
                     node.parent().is_some_and(|parent| parent.id() == reader)
                         && !view.working()
-                        && matches!(view.report(), Some(ChildStatus::Replied(_)))
+                        && matches!(view.report(), Some(Status::Replied(_)))
                 })
             })
             .ok()

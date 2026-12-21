@@ -11,8 +11,9 @@ use crate::agent::nursery::{Joined, Teardown};
 use crate::agent::testkit::*;
 use crate::bus::{Command, Input, Next};
 use crate::provider::scripted::{Reply, Script};
-use crate::record::context::Context;
-use crate::record::{ChildStatus, Commit, Display, Publish, Record, Recorded, Transcript, commits};
+use crate::record::{
+    AgentLog, Cause, Commit, Control, Display, EnquiryAction, Record, Status, Transcript, commits,
+};
 use genai::chat::ChatRole;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::process::{CancelCause, SessionScope};
@@ -25,15 +26,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn open_for_drain(session: &mut Agent) -> crate::bus::Lease {
-    session.address().steer("open".into(), None).unwrap();
+    crate::bus::stage(vec![(
+        session.address().clone(),
+        crate::record::SeedKind::Prompt,
+        "open".into(),
+    )])
+    .unwrap();
     let (input, exchange) = take_job(&mut session.mailbox, false).unwrap();
-    assert!(matches!(input, Input::Human { .. }));
+    assert!(matches!(input, Input::Seed { .. }));
     exchange
 }
 
 fn take_posted_command(session: &mut Agent) {
     let rest = session.owing();
-    let Next::Hand(mut hand) = session.mailbox.next(rest) else {
+    let Next::Hand(mut hand) = session
+        .mailbox
+        .next_with(rest, |id| session.fleet.registry.get(id))
+    else {
         panic!("the next item is a command");
     };
     let rewrite =
@@ -88,7 +97,7 @@ fn public_deliberate_refuses_a_display_first_recording_failure_before_any_reques
             text: "display was first".into(),
         })
         .unwrap_err();
-    let bytes = session.log_dir().read("record.jsonl").unwrap();
+    let bytes = session.run_dir().read("record.jsonl").unwrap();
     let result = session.deliberate_with_prompt(
         &SessionScope::default().child(),
         Prompt::human("refused".into()),
@@ -100,7 +109,7 @@ fn public_deliberate_refuses_a_display_first_recording_failure_before_any_reques
         serde_json::to_value(session.rendered_messages()).unwrap(),
         serde_json::to_value(before).unwrap()
     );
-    assert_eq!(session.log_dir().read("record.jsonl").unwrap(), bytes);
+    assert_eq!(session.run_dir().read("record.jsonl").unwrap(), bytes);
 }
 
 #[test]
@@ -148,8 +157,26 @@ fn a_completion_append_failure_stops_the_batch_and_the_next_model_request() {
         "the first call was not completed"
     );
     assert!(!session.address().is_live());
-    let records =
-        crate::record::read_records(&session.log_dir().path().join("record.jsonl")).unwrap();
+    let dir = session.run_dir();
+    let saved =
+        crate::record::recover::scan(dir.open(crate::record::RECORD).unwrap(), dir).unwrap();
+    assert!(
+        saved.tear.is_some(),
+        "the failed completion left a torn tail"
+    );
+    let bytes = dir.read(crate::record::RECORD).unwrap();
+    let end = usize::try_from(saved.written.end).unwrap();
+    let prefix = bytes[..end]
+        .strip_suffix(b"\n")
+        .expect("the surviving prefix ends on a line");
+    let records: Vec<_> = prefix
+        .split(|&byte| byte == b'\n')
+        .flat_map(|line| {
+            crate::record::parse_line(line)
+                .expect("a validated line is sealed")
+                .1
+        })
+        .collect();
     assert_eq!(
         records
             .iter()
@@ -338,12 +365,12 @@ fn sub_agent_returns_through_reply() {
         child
             .address()
             .inspect(|view| view.report()
-                == Some(&ChildStatus::Replied(FOValue::String {
+                == Some(&Status::Replied(FOValue::String {
                     value: "# Report\nline one\nline two".into(),
                 })))
             .unwrap()
     );
-    assert!(!child.address().inspect(crate::bus::View::owes).unwrap());
+    assert!(!child.address().owes());
     let feed = crate::agent::testkit::observe(&parent);
     let rx = feed.rx();
     let provider = scripted(
@@ -417,7 +444,7 @@ fn reply_preserves_live_descendants_and_queued_input() {
         child
             .address()
             .inspect(|view| view.report()
-                == Some(&ChildStatus::Replied(FOValue::String {
+                == Some(&Status::Replied(FOValue::String {
                     value: "done".into()
                 })))
             .unwrap()
@@ -465,25 +492,22 @@ fn steering_typed_during_a_tool_batch_is_committed_between_results_and_reply() {
     assert!(session.is_ready());
 }
 
-/// The context folded from the transcript records of `commits` numbered below `n`.
-fn context_before(session: &Agent, commits: &[Commit], n: u64) -> Context {
-    let mut context = Context::new(session.id(), session.fleet.launch.sessions_root.clone());
-    for record in commits
-        .iter()
-        .take_while(|commit| commit.number() < n)
-        .flat_map(Commit::records)
-    {
-        if let Record::Transcript(transcript) = record.value() {
-            context
-                .step_live(Recorded::new(
-                    record.locus().clone(),
-                    record.at_unix_ms(),
-                    transcript.clone(),
-                ))
-                .unwrap();
-        }
+fn survey_before(session: &Agent, commits: &[Commit], line: u64) -> Vec<crate::record::SpanRow> {
+    let (birth, tail) = commits.split_first().expect("the owner has a head");
+    let Record::Control(Control::SessionStarted(started)) = birth.records().first.value() else {
+        panic!("the first slice starts the owner");
+    };
+    let mut log = AgentLog::born(
+        session.seam().clone(),
+        session.run_dir(),
+        started,
+        birth,
+        None,
+    );
+    for commit in tail.iter().take_while(|commit| commit.number() < line) {
+        log.advance(commit);
     }
-    context
+    log.context().context_survey().rows
 }
 
 #[test]
@@ -524,18 +548,18 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
     let feed = crate::agent::testkit::observe(&session);
     let rx = feed.rx();
     let outcome = session.deliberate(&exchange);
-    session
+    let hatch = session
         .fleet
         .registry
         .resolve("walk-child")
-        .expect("the hatch starts a root")
-        .end_life();
+        .expect("the hatch starts a root");
+    session.fleet.registry.exit_root(hatch.id(), Cause::Ended);
     assert_eq!(session.fleet.join_children(), [] as [String; 0]);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     assert_eq!(
         session.seam().sync_count() - before,
-        9,
-        "two S1s, two S2s, and five ingress syncs"
+        10,
+        "two S1s, two S2s, five ingress syncs, and the birth"
     );
     assert_eq!(session.generation(), generation);
     assert!(!session.mailbox.has_input());
@@ -551,7 +575,7 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
             _ => None,
         })
         .collect();
-    let [first, read, second, hatch, third] = posts.as_slice() else {
+    let [first, read, second, hatch_post, third] = posts.as_slice() else {
         panic!("five posts arrived during the batch: {posts:?}");
     };
     assert_eq!(
@@ -582,17 +606,7 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
             )
         })
         .collect();
-    let [
-        steer1,
-        survey,
-        steer2,
-        take_hatch,
-        call,
-        verdict,
-        note,
-        steer3,
-    ] = walk.as_slice()
-    else {
+    let [steer1, survey, steer2, hatch, steer3] = walk.as_slice() else {
         panic!("unexpected lines in the steering walk: {walk:?}");
     };
     for (commit, post, expected) in [
@@ -616,37 +630,30 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
     assert!(posts.iter().eq([read]));
     assert_eq!(
         rows.as_slice(),
-        context_before(&session, &durable, survey.number())
-            .context_survey()
-            .rows,
+        survey_before(&session, &durable, survey.number()),
         "the read sees only the first steering line"
     );
     assert!(
-        matches!(take_hatch.values().as_slice(), [Record::Control(Control::Taken { posts })]
-        if posts.iter().eq([hatch]))
+        matches!(hatch.records().first.value(), Record::Control(Control::Taken { posts }) if posts.iter().eq([hatch_post]))
     );
-    assert!(
-        matches!(call.values().as_slice(), [Record::Display(Display::ToolCall { tool, .. })] if tool == "/new")
-    );
-    assert!(matches!(
-        verdict.values().as_slice(),
-        [Record::Display(Display::Verdict { .. })]
-    ));
-    assert!(
-        matches!(note.values().as_slice(), [Record::Forensic(Forensic::SystemNote { text })] if text.contains("session walk-child opened"))
-    );
+    assert!(hatch.records().iter().any(|rec| matches!(
+        rec.value(),
+        Record::Display(Display::HarnessCall {
+            verb: EnquiryAction::New,
+            ..
+        })
+    )));
     let signals = rx.drain_pending();
-    let root_commit =
-        |number| {
-            signals.iter().position(|signal| matches!(signal,
-        Signal::Commit(id, commit) if *id == session.id() && commit.number() == number
+    let root_commit = |number| {
+        signals.iter().position(|signal| matches!(signal,
+        Signal::Commit(commits) if commits.iter().any(|commit| commit.agent() == session.id() && commit.number() == number)
     )).unwrap()
-        };
+    };
     let birth = signals
         .iter()
         .position(|signal| matches!(signal, Signal::Born(_, born) if born.name == "walk-child"))
         .unwrap();
-    assert!(root_commit(call.number()) < birth && birth < root_commit(verdict.number()));
+    assert!(root_commit(hatch.number()) < birth && birth < root_commit(steer3.number()));
 }
 
 #[test]
@@ -973,7 +980,7 @@ fn a_read_queued_mid_exchange_runs_at_the_tool_boundary_ahead_of_the_next_step()
         })
         .unwrap();
     let answer = signals.iter().position(|sig| matches!(sig,
-        crate::bus::Signal::Commit(_, commit) if commit.records().iter().any(|rec| matches!(rec.value(), Record::Transcript(Transcript::AssistantMessage { message, .. }) if message.content.first_text() == Some("answered")))
+        crate::bus::Signal::Commit(commits) if commits.iter().flat_map(Commit::records).any(|rec| matches!(rec.value(), Record::Transcript(Transcript::AssistantMessage { message, .. }) if message.content.first_text() == Some("answered")))
     )).unwrap();
     assert!(fold < answer);
     let rendered = session.rendered_messages();
@@ -1018,7 +1025,7 @@ fn a_read_queued_after_a_prompt_runs_after_it_lands() {
     T2_QUEUE.with(|cell| *cell.borrow_mut() = None);
     let signals = rx.drain_pending();
     let prompt = signals.iter().position(|sig| matches!(sig,
-        crate::bus::Signal::Commit(_, commit) if commit.records().iter().any(|rec| matches!(rec.value(), Record::Transcript(Transcript::Steering { text, .. }) if text == "queued prompt"))
+        crate::bus::Signal::Commit(commits) if commits.iter().flat_map(Commit::records).any(|rec| matches!(rec.value(), Record::Transcript(Transcript::Steering { text, .. }) if text == "queued prompt"))
     )).unwrap();
     let fold = signals
         .iter()
@@ -1049,15 +1056,9 @@ fn a_mid_exchange_input_segment_commits_all_steering_on_one_line() {
         if surface {
             address.post_surface(session.generation(), None, vec![]);
         } else {
-            address
-                .post(Input::Child {
-                    id: worker.id(),
-                    name: "worker".into(),
-                    status: ChildStatus::Failed(crate::record::ChildFailure::Cause(
-                        crate::failure::HelperFailure::NoReply,
-                    )),
-                    elapsed: Duration::ZERO,
-                })
+            worker
+                .address()
+                .deliver_report(Status::Failed(Cause::NoReply))
                 .unwrap();
         }
         address.steer("after".into(), None).unwrap();
@@ -1124,36 +1125,17 @@ fn a_mid_exchange_input_segment_commits_all_steering_on_one_line() {
 #[test]
 fn answer_propagates_disconnect_from_arrival_worker_probe() {
     use ral_core::carrier::Disconnect;
+    use ral_core::carrier::Transport as _;
     use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
-    struct SeverOnResult {
-        transport: Arc<ral_core::carrier::IdentityTransport>,
-        cause: Disconnect,
-    }
-    impl Publish for SeverOnResult {
-        fn commit(&self, commit: Commit) {
-            if commit.records().iter().any(|recorded| {
-                matches!(recorded.value(), Record::Transcript(Transcript::ToolResult(r)) if r.id == "c1")
-            }) {
-                use ral_core::carrier::Transport as _;
-                self.transport.disconnect(self.cause.clone());
-            }
-        }
-        fn synced(&self, _through: u64) {}
-        fn transient(&self, _transient: Transient) {}
-    }
     let mut session = dressed_trunk(|runtime| runtime.install_builtins(T2_CANCEL_BUILTINS));
     let exchange = open_for_drain(&mut session);
     let transport = Arc::clone(session.engine().identity());
     let cause = Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(
         ral_core::fact::ConnectionClosed::TransportDropped,
     ));
-    let recorder = session.seam().clone();
     let sever = cause.clone();
-    T2_ARRIVAL.set(Some(Box::new(move || {
-        recorder.attach(Box::new(SeverOnResult {
-            transport,
-            cause: sever,
-        }));
+    AFTER_RESULT.set(Some(Box::new(move || {
+        drop(transport.disconnect(sever));
     })));
     let done = DoneEvent {
         id: WorkerId(1),
@@ -1177,7 +1159,7 @@ fn answer_propagates_disconnect_from_arrival_worker_probe() {
     assert!(session.address().is_live());
     assert_eq!(session.generation(), 1);
     let records =
-        crate::record::read_records(&session.log_dir().path().join("record.jsonl")).unwrap();
+        crate::record::read_records(&session.run_dir().path().join("record.jsonl")).unwrap();
     assert!(records.iter().any(|r| matches!(
         r,
         Record::Forensic(Forensic::EngineReplacing { cause: c }) if *c == cause
@@ -1206,27 +1188,35 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
         );
 
         let recipient = child.address().clone();
-        let id = grandchild.id();
+        let helper = (*grandchild).clone();
         T2_ARRIVAL.set(Some(Box::new(move || match source {
             0 => recipient
-                .message(recipient.parent().unwrap(), "boundary delivery".into())
-                .unwrap(),
-            1 => recipient.steer("boundary delivery".into(), None).unwrap(),
-            2 => recipient
-                .post(Input::Wakeup {
-                    booking: 17,
-                    text: "boundary delivery".into(),
+                .parent()
+                .unwrap()
+                .message(&recipient, "boundary delivery".into(), |_| {
+                    crate::record::NonEmpty::one(
+                        Forensic::SystemNote {
+                            text: "fixture message".into(),
+                        }
+                        .into(),
+                    )
                 })
                 .unwrap(),
-            _ => recipient
-                .post(Input::Child {
-                    id,
-                    name: "grandchild".into(),
-                    status: ChildStatus::Failed(crate::record::ChildFailure::Cause(
-                        crate::failure::HelperFailure::NoReply,
-                    )),
-                    elapsed: Duration::ZERO,
-                })
+            1 => {
+                recipient.steer("boundary delivery".into(), None).unwrap();
+            }
+            2 => assert!(
+                recipient
+                    .try_transact(|txn| {
+                        let label = "follow-up";
+                        let at = txn.schedules().get(label).unwrap().next_unix_ms;
+                        let booking = txn.schedules().booked(label).unwrap();
+                        txn.fire(label, booking, at, None, "boundary delivery".into())
+                    })
+                    .unwrap()
+            ),
+            _ => helper
+                .deliver_report(Status::Failed(Cause::NoReply))
                 .unwrap(),
         })));
         let provider = scripted(
@@ -1244,6 +1234,7 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
         set_provider(&mut child, provider);
         let feed = crate::agent::testkit::observe(&child);
         let rx = feed.rx();
+        take_task(&mut child.mailbox);
         let outcome = child.deliberate_with_prompt(
             &child.mailbox.home().child(),
             Prompt::human("original task".into()),
@@ -1259,7 +1250,7 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
         );
         assert!(
             !rx.drain_pending().into_iter().any(|signal| matches!(signal,
-                crate::bus::Signal::Commit(id, commit) if id == child.id() && commit.records().iter().any(|r| matches!(r.value(), Record::Display(Display::SubagentDone { .. })))
+                crate::bus::Signal::Commit(commits) if commits.iter().filter(|commit| commit.agent() == child.id()).flat_map(Commit::records).any(|r| matches!(r.value(), Record::Display(Display::SubagentDone { .. })))
             ))
         );
         if source == 2 {
@@ -1311,6 +1302,7 @@ fn a_rewrite_queued_before_reply_boundary_input_runs_before_admission() {
             )])),
     );
     set_provider(&mut child, provider);
+    take_task(&mut child.mailbox);
     assert!(matches!(
         child.deliberate_with_prompt(
             &child.mailbox.home().child(),
@@ -1346,10 +1338,9 @@ fn a_returning_roots_reply_leaves_arrivals_queued_without_an_extra_request() {
     set_provider(&mut root, provider);
     let feed = crate::agent::testkit::observe(&root);
     let rx = feed.rx();
-    let outcome = root.deliberate_with_prompt(
-        &root.mailbox.home().child(),
-        Prompt::human("one task".into()),
-    );
+    root.seed("one task".into());
+    let exchange = root.take_exchange().expect("the root takes its seed");
+    let outcome = root.deliberate(&exchange);
     assert!(matches!(outcome, Ok(Outcome::Replied)), "{outcome:?}");
     assert!(root.is_ready());
     assert_eq!(root.address().queued(), ["later task"]);
@@ -1374,13 +1365,13 @@ fn two_new_roots_share_a_client_but_only_the_overflowing_root_learns_its_window(
     );
     set_provider(&mut source, provider.clone());
     let mut first = crate::agent::testkit::human_child(
-        &source,
+        &mut source,
         crate::record::Memory::Amnemon,
         Some("first".into()),
     )
     .unwrap();
     let mut second = crate::agent::testkit::human_child(
-        &source,
+        &mut source,
         crate::record::Memory::Amnemon,
         Some("second".into()),
     )
@@ -1412,10 +1403,8 @@ fn two_new_roots_share_a_client_but_only_the_overflowing_root_learns_its_window(
         None
     );
     for (agent, count) in [(&first, 1), (&second, 0)] {
-        let records =
-            crate::record::read_records(&agent.log_dir().path().join(crate::record::RECORD))
-                .unwrap();
-        assert_eq!(records.iter().filter(|record| matches!(record, Record::Control(crate::record::Control::WindowNarrowed { model, context_window: 250_000 }) if model == "test-model")).count(), count);
+        let slices = commits(agent.seam());
+        assert_eq!(slices.iter().flat_map(Commit::records).filter(|record| matches!(record.value(), Record::Control(Control::WindowNarrowed { model, context_window: 250_000 }) if model == "test-model")).count(), count);
     }
     assert_eq!(provider.selected().context_window, None);
 }
@@ -1440,7 +1429,7 @@ fn an_old_models_late_overflow_after_switch_records_nothing() {
         }))
         .unwrap();
     take_posted_command(&mut session);
-    let before = session.log_dir().read(crate::record::RECORD).unwrap();
+    let before = session.run_dir().read(crate::record::RECORD).unwrap();
     let error = ProviderError::Overflow {
         model: "test-model".into(),
         provider: None,
@@ -1457,7 +1446,7 @@ fn an_old_models_late_overflow_after_switch_records_nothing() {
         Err(Fault::Provider(ProviderError::Overflow { .. }))
     ));
     assert_eq!(
-        session.log_dir().read(crate::record::RECORD).unwrap(),
+        session.run_dir().read(crate::record::RECORD).unwrap(),
         before
     );
     assert_eq!(
@@ -1510,12 +1499,12 @@ fn a_ring_pending_through_a_shell_call_is_answered_once_after_its_results() {
         Ok(Outcome::Complete)
     ));
     let records =
-        crate::record::read_records(&session.log_dir().path().join(crate::record::RECORD)).unwrap();
+        crate::record::read_records(&session.run_dir().path().join(crate::record::RECORD)).unwrap();
     let result = records
         .iter()
         .position(|record| matches!(record, Record::Transcript(Transcript::ToolResult(_))))
         .unwrap();
-    let fires: Vec<_> = records.iter().enumerate().filter(|(_, record)| matches!(record, Record::Control(crate::record::Control::Posted(post)) if post.voice == Some(Voice::Wakeup))).collect();
+    let fires: Vec<_> = records.iter().enumerate().filter(|(_, record)| matches!(record, Record::Control(crate::record::Control::Posted(post)) if matches!(post.sender, crate::record::Sender::Wakeup { .. }))).collect();
     assert_eq!(fires.len(), 1);
     assert!(result < fires[0].0);
     assert_eq!(
@@ -1531,10 +1520,10 @@ fn a_ring_pending_through_a_shell_call_is_answered_once_after_its_results() {
             .count(),
         1
     );
-    let before = session.log_dir().read(crate::record::RECORD).unwrap();
+    let before = session.run_dir().read(crate::record::RECORD).unwrap();
     session.fire_schedules().unwrap();
     assert_eq!(
-        session.log_dir().read(crate::record::RECORD).unwrap(),
+        session.run_dir().read(crate::record::RECORD).unwrap(),
         before
     );
 }

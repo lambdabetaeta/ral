@@ -25,7 +25,7 @@ pub(crate) struct HostRuntime {
 }
 
 pub(crate) enum Runtime {
-    Vm(Guest),
+    Vm(Guest, exarch::app::RunLock),
     Host(HostRuntime),
 }
 
@@ -51,21 +51,21 @@ pub(crate) enum Unmade {
 impl Runtime {
     fn host(&self) -> &Host {
         match self {
-            Self::Vm(g) => g.host(),
+            Self::Vm(g, _) => g.host(),
             Self::Host(h) => &h.host,
         }
     }
 
     pub(crate) fn mode(&self) -> RuntimeMode {
         match self {
-            Self::Vm(_) => RuntimeMode::Vm,
+            Self::Vm(..) => RuntimeMode::Vm,
             Self::Host(_) => RuntimeMode::Host,
         }
     }
 
     pub(crate) fn root(&self) -> AgentId {
         match self {
-            Self::Vm(g) => g.root(),
+            Self::Vm(g, _) => g.root(),
             Self::Host(h) => h.root,
         }
     }
@@ -97,14 +97,14 @@ impl Runtime {
 
     pub(crate) fn folder_path(&self, name: &FolderName, share: &Share) -> String {
         match self {
-            Self::Vm(_) => format!("{}/{}", guest_abi::layout::WORK, name.as_str()),
+            Self::Vm(..) => format!("{}/{}", guest_abi::layout::WORK, name.as_str()),
             Self::Host(_) => shown(&share.folder),
         }
     }
 
     pub(crate) fn take_shell_restarted(&mut self) -> bool {
         match self {
-            Self::Vm(_) => false,
+            Self::Vm(..) => false,
             Self::Host(h) => std::mem::take(&mut h.shell_restarted),
         }
     }
@@ -118,7 +118,7 @@ impl Runtime {
         hold: &mut Hold,
     ) -> Result<(), Unmade> {
         match self {
-            Self::Vm(g) => g.mount(name, share).map_err(|error| match error {
+            Self::Vm(g, _) => g.mount(name, share).map_err(|error| match error {
                 MountError::Refused(error) => {
                     Unmade::Refused(format!("{}.", error.worded(|path| shown(path))))
                 }
@@ -138,7 +138,7 @@ impl Runtime {
         hold: &mut Hold,
     ) -> Result<Proof, Unmade> {
         match self {
-            Self::Vm(g) => g
+            Self::Vm(g, _) => g
                 .unmount(name, survivors.into())
                 .map(Proof::Vm)
                 .map_err(|error| match error {
@@ -163,7 +163,11 @@ impl Runtime {
 
     pub(crate) fn end(self) -> Result<(), String> {
         match self {
-            Self::Vm(g) => g.end(),
+            Self::Vm(guest, lock) => {
+                let result = guest.end();
+                drop(lock);
+                result
+            }
             Self::Host(h) => {
                 let failures = h.host.end();
                 drop(h.scratch);

@@ -1,8 +1,8 @@
 use super::{Fleet, Unborn};
-use crate::agent::testkit::{TestAgent, TestAgentSpec, marshalled_child, take_job, test_agent};
+use crate::agent::testkit::{TestAgent, TestAgentSpec, marshalled_child, single_input, test_agent};
 use crate::agent::{Agent, TestLaunch};
-use crate::bus::Next;
-use crate::record::ChildStatus;
+use crate::bus::{Input, Next, Then};
+use crate::record::Status;
 use ral_core::data::FOValue;
 use ral_core::process::CancelCause;
 use std::sync::Arc;
@@ -26,21 +26,31 @@ fn configured_helper_idle_reaches_the_child_mailbox() {
     let parent = Agent::for_test_with(launch).unwrap();
     assert_eq!(parent.fleet.launch.policy.helper_idle, Duration::ZERO);
     let mut helper = marshalled_child(&parent, "short-lived", "`inherit");
-    let rest = false;
-    helper.address().steer("task".into(), None).unwrap();
-    let (_, exchange) = take_job(&mut helper.mailbox, rest)
-        .expect("admitted input takes precedence over the idle limit");
+    let registry = &parent.fleet.registry;
+    let Next::Take { mut hand, exchange } = helper.mailbox.next_with(false, |id| registry.get(id))
+    else {
+        panic!("the birth task takes precedence over the idle limit");
+    };
+    let (_, unit) = hand.take(Then::Job, vec![]).unwrap().unwrap();
+    assert!(matches!(single_input(unit), Input::Task(_)));
     assert!(!exchange.is_cancelled());
+    drop(hand);
     helper
         .address()
-        .deliver_report(ChildStatus::Replied(FOValue::Unit))
+        .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
-    assert!(matches!(helper.mailbox.next(rest), Next::Settled { .. }));
+    assert!(matches!(
+        helper.mailbox.next_with(false, |id| registry.get(id)),
+        Next::Settled { .. }
+    ));
     assert!(
         helper.address().is_live(),
         "settlement does not end the life"
     );
-    assert!(matches!(helper.mailbox.next(rest), Next::Ended));
+    assert!(matches!(
+        helper.mailbox.next_with(false, |id| registry.get(id)),
+        Next::Ended
+    ));
     assert_eq!(helper.mailbox.home().cause(), Some(CancelCause::TimedOut));
     assert!(parent.address().is_live());
     assert!(parent.fleet.registry.resolve("short-lived").is_none());

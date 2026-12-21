@@ -20,6 +20,8 @@ pub mod card;
 pub(crate) mod cli;
 pub mod clock;
 pub mod config;
+#[cfg(any(test, feature = "test-util"))]
+mod crash;
 pub(crate) mod enquiry;
 pub mod failure;
 pub(crate) mod headless;
@@ -47,12 +49,14 @@ pub mod vm;
 pub mod wallet;
 
 use clap::Parser;
-use host::Host;
+use host::{Host, Stage};
 use provider::state::{Opening, opening};
 use provider::{Bureau, Choice, Holdings, Pool};
 use ral_core::own::OwnDir;
+#[cfg(feature = "vm")]
 use ral_core::path::XdgKind;
-use std::sync::Arc;
+use record::{AgentId, PostId, recover};
+use std::{io, path::Path, sync::Arc};
 
 /// Engine definitions for local and `--engine` sessions.
 pub static ENGINE_DEFINITIONS: [ral_core::engine::EngineDefinition; 1] =
@@ -132,7 +136,7 @@ pub struct SessionInfo<'a> {
 /// frontend fails.
 pub fn run() -> Result<(), String> {
     let mut c = cli::Cli::parse();
-    let headless = c.is_headless();
+    let mode = Frontend::of(&c);
     // Subcommands act and exit before the provider-availability check below,
     // since `login` is how the OpenAI provider becomes available.
     if let Some(command) = c.command.take() {
@@ -156,44 +160,90 @@ pub fn run() -> Result<(), String> {
                 }
                 Ok(())
             }
-            cli::Command::Export { session, out } => {
-                let (snapshot, _lock) = tui::inactive_snapshot(&session).map_err(|e| {
-                    format!("could not export {}: {e}", ral_core::path::shown(&session))
-                })?;
-                match &out {
-                    Some(dest) => tui::export_to(&snapshot, dest, tui::Format::Plain),
-                    None => {
-                        tui::export(&snapshot, &mut std::io::stdout().lock(), tui::Format::Plain)
-                    }
-                }
-                .map_err(|e| format!("could not export {}: {e}", ral_core::path::shown(&session)))
+            cli::Command::Export { run, agent, out } => {
+                export(&run, agent.as_deref(), out.as_deref())
             }
         };
     }
-    let seed = cli::load_seed(c.prompt.take(), c.file.take())?;
+    let stage = if c.carry_on {
+        Some(Stage::Continue)
+    } else {
+        cli::load_seed(c.prompt.take(), c.file.take())?.map(Stage::Prompt)
+    };
+    if mode.is_headless() && stage.is_none() {
+        return Err("headless mode needs a nonblank --prompt or --file, or --resume --continue on an interrupted root".into());
+    }
     if c.vm {
         #[cfg(feature = "vm")]
-        {
-            return run_vm(&c, seed);
-        }
+        return run_vm(&c, mode, stage);
         #[cfg(not(feature = "vm"))]
-        {
-            return Err(
-                "--vm is unavailable: this exarch binary was built without the `vm` feature".into(),
-            );
+        return Err(
+            "--vm is unavailable: this exarch binary was built without the `vm` feature".into(),
+        );
+    }
+    run_local(c, mode, stage)
+}
+
+#[derive(Clone, Copy)]
+enum Frontend {
+    Headless(headless::OutputFormat),
+    Terminal { vi: bool },
+}
+
+impl Frontend {
+    fn of(c: &cli::Cli) -> Self {
+        if c.is_headless() {
+            Self::Headless(c.output_format)
+        } else {
+            Self::Terminal { vi: c.vi }
         }
     }
 
-    let launch_cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-    let state_dir = app::EXARCH
-        .project(launch_cwd.as_path())
-        .map_err(|error| error.to_string())?;
-    let prepared = prepare_provider(&c, &state_dir)?;
-    let disk_warn_bytes = config::disk_warn_bytes()?;
+    fn is_headless(self) -> bool {
+        matches!(self, Self::Headless(_))
+    }
+}
 
-    // Profile resolution needs the session's scratch path.
-    let scratch =
-        Arc::new(app::Scratch::new(app::EXARCH).map_err(|e| format!("scratch dir: {e}"))?);
+fn run_local(mut c: cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<(), String> {
+    let launch_cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
+    let resume = c
+        .resume
+        .take()
+        .map(|target| {
+            select_resume(
+                launch_cwd.as_path(),
+                target.as_deref(),
+                mode,
+                &c,
+                stage.as_ref(),
+            )
+        })
+        .transpose()?;
+    let disk_warn_bytes = config::disk_warn_bytes()?;
+    let search = net_policy::load()?.search;
+    let state = app::EXARCH.existing_project(launch_cwd.as_path())?;
+    let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
+    boot::face_process_signals(&terminal);
+    let prepared = prepare_provider(&c, state.as_ref())?;
+    let (mut opened, roles) = prepared.open(mode, c.max_tokens)?;
+    let (run, scratch, admitted) = if let Some(Resume {
+        app,
+        run,
+        lock,
+        tree,
+        plan,
+    }) = resume
+    {
+        let scratch = app::Scratch::resumed(app, &run, lock)
+            .map_err(|e| format!("scratch for {run}: {e}"))?;
+        (run, scratch, Some((tree, plan)))
+    } else {
+        let (run, lock) = new_run(launch_cwd.as_path())?;
+        let scratch = app::Scratch::found(app::EXARCH, &run, lock)
+            .map_err(|e| format!("scratch for {run}: {e}"))?;
+        (run, scratch, None)
+    };
+    let scratch = Arc::new(scratch);
     let invocation = policy::for_invocation(
         &launch_cwd,
         scratch.spelling(),
@@ -203,24 +253,6 @@ pub fn run() -> Result<(), String> {
         ral_core::authority::sandbox::pinned_arg0(),
     )
     .map_err(|e| e.plain())?;
-    let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
-    boot::face_process_signals(&terminal);
-    // Held for the whole run: the lock is the launcher's, not the node's.
-    let (run, _run_lock, resumes) = resolve_run(launch_cwd.as_path(), c.resume.take())?;
-    if headless && resumes {
-        let open = record::AgentLog::human_children(
-            &run.dir("sessions").map_err(|error| error.to_string())?,
-        )
-        .map_err(|e| format!("could not inspect {run}: {e}"))?
-        .len();
-        if open != 1 {
-            return Err(format!(
-                "a headless run reopens exactly one session; this run has {open} open: resume it in the TUI, which reopens all of them"
-            ));
-        }
-    }
-    // The boot's own reads are judged under the baseline of a runtime built here,
-    // before any is made; a host that cannot resolve its baseline boots nothing.
     let boot_floor = ral_core::Runtime::bare(terminal)
         .map_err(|e| e.with_context("exarch cannot start").plain())?;
     // Chat registers no tools, so there is nothing for a system prompt to say.
@@ -232,32 +264,40 @@ pub fn run() -> Result<(), String> {
             &invocation.stack,
             boot_floor.baseline(),
             &launch_cwd,
-            !headless,
+            !mode.is_headless(),
             c.edit,
         )?
     };
     let system_size = system.len();
-    let search = net_policy::load()?.search;
-    let (opened, roles) = prepared.open(&c, (!headless).then_some(&run))?;
-    let config = launch_config(&c, run, disk_warn_bytes, search, &opened.bureau, roles);
+    let config = launch_config(
+        &c,
+        mode,
+        run.clone(),
+        disk_warn_bytes,
+        search,
+        &opened.bureau,
+        roles,
+    );
     let engine = agent::LaunchEngine::Identity {
-        scratch,
+        scratch: Arc::clone(&scratch),
         cwd: launch_cwd.clone(),
         grants: invocation.stack,
         terminal,
     };
-    let host = if resumes {
-        Host::resume(config, system, engine, &opened.provider)
-    } else {
-        Host::start(
+    opened.enter(mode, &run)?;
+    let (host, staged) = match admitted {
+        Some((tree, plan)) => Host::resume(config, system, engine, &opened.provider, tree, plan),
+        None => Host::start(
             config,
             system,
             engine,
             Arc::clone(&opened.provider),
             ral_core::protocol::RecordedGrants::default(),
-        )
+            stage,
+        ),
     }
-    .map_err(|e| format!("session init: {e}"))?;
+    .map_err(|e| format!("run initialization: {e}"))?;
+    opened.remember(launch_cwd.as_path());
 
     let info = SessionInfo {
         system_size,
@@ -267,17 +307,17 @@ pub fn run() -> Result<(), String> {
         restrict_files: &invocation.restricts,
         cwd: &launch_cwd,
     };
-    let result = attend(&c, &host, &info, opened, seed);
+    let result = attend(mode, &host, &run, &info, opened, &staged);
     let port = host.port();
     let failures = host.end();
-    report_and_combine(result, &port, &failures)
+    drop(scratch);
+    report_and_combine(mode, &run, result, &port, &failures)
 }
 
 /// A launch's provider, judged before anything is set up and opened once the run exists.
 struct PreparedProvider {
     holdings: Holdings,
     available: Vec<provider::Account>,
-    state_dir: OwnDir,
     tuning: provider::Tuning,
     opening: Opening,
     roles: Vec<(String, Choice)>,
@@ -287,11 +327,31 @@ struct PreparedProvider {
 struct OpenedProvider {
     bureau: Arc<Bureau>,
     provider: Arc<provider::Provider>,
-    /// The terminal a model picker already took, which the TUI keeps.
+    selection: provider::state::State,
     screen: Option<tui::TerminalGuard>,
 }
 
-fn prepare_provider(c: &cli::Cli, state_dir: &OwnDir) -> Result<PreparedProvider, String> {
+impl OpenedProvider {
+    fn enter(&mut self, mode: Frontend, run: &OwnDir) -> Result<(), String> {
+        if let Frontend::Terminal { .. } = mode {
+            match &mut self.screen {
+                Some(screen) => screen
+                    .redirect(run)
+                    .map_err(|e| format!("could not redirect stderr for {run}: {e}"))?,
+                None => self.screen = Some(tui::enter(run)?),
+            }
+        }
+        Ok(())
+    }
+
+    fn remember(&self, cwd: &Path) {
+        if let Ok(project) = app::EXARCH.project(cwd) {
+            let _ = provider::state::save(&project, &self.selection);
+        }
+    }
+}
+
+fn prepare_provider(c: &cli::Cli, state_dir: Option<&OwnDir>) -> Result<PreparedProvider, String> {
     let store = wallet::Wallet::of(app::EXARCH, config::CONFIG_FILE, config::LABEL)
         .map_err(|error| error.to_string())?
         .prepare()?;
@@ -304,7 +364,7 @@ fn prepare_provider(c: &cli::Cli, state_dir: &OwnDir) -> Result<PreparedProvider
         );
     }
     let holdings = Holdings::new(store, app::EXARCH);
-    let saved = provider::state::load(state_dir);
+    let saved = state_dir.and_then(provider::state::load);
     let mut tuning = provider::Tuning::initial();
     if let Some(rung) = c.effort.as_deref() {
         tuning.effort = provider::effort_by_label(rung)?;
@@ -327,7 +387,6 @@ fn prepare_provider(c: &cli::Cli, state_dir: &OwnDir) -> Result<PreparedProvider
     Ok(PreparedProvider {
         holdings,
         available,
-        state_dir: state_dir.clone(),
         tuning,
         opening,
         roles,
@@ -338,23 +397,21 @@ impl PreparedProvider {
     /// The opened provider, and the roles minted on its bureau for the launch.
     fn open(
         self,
-        c: &cli::Cli,
-        attended: Option<&OwnDir>,
+        mode: Frontend,
+        max_tokens: Option<u32>,
     ) -> Result<(OpenedProvider, provider::roles::Roles), String> {
         let bureau = Arc::new(Bureau::Live {
             engine: Pool::new(),
             holdings: self.holdings,
         });
-        let roles = provider::roles::Roles::mint(self.roles, &bureau, &self.tuning, c.max_tokens)?;
-        let (provider, screen) = open(self.opening, &self.tuning, attended, &bureau, c.max_tokens)?;
-        let _ = provider::state::save(
-            &self.state_dir,
-            &provider::state::State::of(&provider, &self.available),
-        );
+        let roles = provider::roles::Roles::mint(self.roles, &bureau, &self.tuning, max_tokens)?;
+        let (provider, screen) = open(self.opening, &self.tuning, mode, &bureau, max_tokens)?;
+        let selection = provider::state::State::of(&provider, &self.available);
         Ok((
             OpenedProvider {
                 bureau,
                 provider,
+                selection,
                 screen,
             },
             roles,
@@ -362,55 +419,59 @@ impl PreparedProvider {
     }
 }
 
-/// Drive `host`'s session through the frontend the command line chose.
 fn attend(
-    c: &cli::Cli,
+    mode: Frontend,
     host: &Host,
+    run: &OwnDir,
     info: &SessionInfo<'_>,
     opened: OpenedProvider,
-    seed: Option<String>,
-) -> Result<Option<tui::Leaving>, String> {
+    staged: &[(AgentId, PostId)],
+) -> Result<(), String> {
     let OpenedProvider {
         bureau,
         provider,
         screen,
+        ..
     } = opened;
-    if c.is_headless() {
-        let children = host.children();
-        let [root] = children[..] else {
-            return Err("a headless run holds exactly one session".into());
-        };
-        let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
-        return headless::Headless::new(root, &mut out, &mut err)
-            .run(
+    match mode {
+        Frontend::Headless(format) => {
+            let &[(root, seed)] = staged else {
+                return Err("headless launch did not stage exactly one root submission".into());
+            };
+            let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+            headless::Headless::new(root, &mut out, &mut err).run(
                 &host.port(),
                 host.feed(),
                 info,
                 &provider,
+                run,
                 seed,
-                c.output_format,
+                format,
             )
-            .map(|()| None);
+        }
+        Frontend::Terminal { vi } => {
+            let screen = screen.ok_or("the terminal frontend was not opened")?;
+            tui::run(screen, host.port(), host.feed(), info, &bureau, vi)
+        }
     }
-    let screen = screen.map_or_else(|| tui::enter(host.run_dir()), Ok)?;
-    tui::run(screen, host.port(), host.feed(), info, &bureau, seed, c.vi).map(Some)
 }
 
 fn report_and_combine(
-    result: Result<Option<tui::Leaving>, String>,
+    mode: Frontend,
+    run: &OwnDir,
+    result: Result<(), String>,
     port: &port::Port,
     failures: &[String],
 ) -> Result<(), String> {
-    if let Ok(Some(leaving)) = &result {
-        leaving.report(port.usage());
+    if let Frontend::Terminal { .. } = mode {
+        tui::report(run, port.usage());
     }
-    combine_failures(result.map(drop), failures)
+    combine_failures(result, failures)
 }
 
 #[cfg(feature = "vm")]
-fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
+fn run_vm(c: &cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<(), String> {
     let shown: vm_manager::Spelling = |path| ral_core::path::shown(path);
-    let headless = c.is_headless();
     let profile = policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
     let flavor = vm_manager::RootfsFlavor::Dev;
     // First, so a host that cannot run a machine refuses before anything is set up.
@@ -419,10 +480,8 @@ fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
     let folders = opening_shares(&c.folders, launch_cwd.as_path(), profile)?;
     let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
     let net_policy = net_policy::for_profile(profile)?;
-    let state_dir = app::EXARCH
-        .project(launch_cwd.as_path())
-        .map_err(|error| error.to_string())?;
-    let prepared = prepare_provider(c, &state_dir)?;
+    let state = app::EXARCH.existing_project(launch_cwd.as_path())?;
+    let (mut opened, roles) = prepare_provider(c, state.as_ref())?.open(mode, c.max_tokens)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let audit = app::EXARCH
         .own(XdgKind::State)
@@ -434,16 +493,22 @@ fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
     let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
     // `--vm` conflicts with `--resume`, so the run is a new one.
-    let (run, _run_lock, _) = resolve_run(launch_cwd.as_path(), None)?;
+    let (run, run_lock) = new_run(launch_cwd.as_path())?;
     let host_folders: Vec<std::path::PathBuf> =
         folders.values().map(|share| share.folder.clone()).collect();
-    let system =
-        prompt::assemble_guest(&c.system_files, &host_folders, !headless, c.edit, profile)?;
+    let system = prompt::assemble_guest(
+        &c.system_files,
+        &host_folders,
+        !mode.is_headless(),
+        c.edit,
+        profile,
+    )?;
     let system_size = system.len();
-    let (opened, roles) = prepared.open(c, (!headless).then_some(&run))?;
+    opened.enter(mode, &run)?;
     let config = launch_config(
         c,
-        run,
+        mode,
+        run.clone(),
         disk_warn_bytes,
         net_policy.search,
         &opened.bureau,
@@ -452,7 +517,7 @@ fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
     let booted = hypervisor
         .boot()
         .map_err(|e| format!("could not start a machine: {}", e.worded(shown)))?;
-    let guest = vm::Guest::start(
+    let (guest, staged) = vm::Guest::start(
         booted,
         config,
         system,
@@ -464,7 +529,9 @@ fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
             dialer: Arc::new(netgate::System),
         },
         &folders,
+        stage,
     )?;
+    opened.remember(launch_cwd.as_path());
 
     let info = SessionInfo {
         system_size,
@@ -474,9 +541,11 @@ fn run_vm(c: &cli::Cli, seed: Option<String>) -> Result<(), String> {
         restrict_files: &[],
         cwd: &launch_cwd,
     };
-    let result = attend(c, guest.host(), &info, opened, seed);
+    let result = attend(mode, guest.host(), &run, &info, opened, &staged);
     let port = guest.host().port();
-    report_and_combine(result, &port, guest.end().err().as_slice())
+    let failures = guest.end().err();
+    drop(run_lock);
+    report_and_combine(mode, &run, result, &port, failures.as_slice())
 }
 
 /// The folders a `--vm` launch opens with: each of `chosen`, else the launch directory, as
@@ -514,16 +583,16 @@ fn opening_shares(
 /// The launch's configuration under the parsed command line.
 fn launch_config(
     c: &cli::Cli,
+    mode: Frontend,
     run_dir: OwnDir,
     disk_warn_bytes: Option<u64>,
     search: bool,
     bureau: &Arc<Bureau>,
     roles: provider::roles::Roles,
 ) -> agent::LaunchConfig {
-    let headless = c.is_headless();
     agent::LaunchConfig {
         run_dir,
-        returns: headless,
+        returns: mode.is_headless(),
         admission: agent::Admission::Free,
         helper_idle: c.helper_idle,
         max_tokens: c.max_tokens,
@@ -533,7 +602,7 @@ fn launch_config(
             provider::Toolset::offered(c.thinking_tool)
         },
         allow_schedule: c.allow_schedule,
-        resume_on_reset: !headless,
+        resume_on_reset: !mode.is_headless(),
         disk_warn_bytes,
         fuel: agent::SPAWN_FUEL,
         search,
@@ -550,94 +619,195 @@ fn combine_failures(result: Result<(), String>, failures: &[String]) -> Result<(
     }
 }
 
-/// Resolve a fresh or resumable run directory, retaining the lock for the
-/// process that owns it; the flag says whether its open sessions are to be
-/// resumed.
-///
-/// A named run is reopened from the held state directory ([`OwnDir::within`]),
-/// so only a run exarch keeps is accepted.
-#[allow(
-    clippy::option_option,
-    reason = "the CLI distinguishes absent, bare, and named resume"
-)]
-fn resolve_run(
-    cwd: &std::path::Path,
-    resume: Option<Option<std::path::PathBuf>>,
-) -> Result<(OwnDir, app::RunLock, bool), String> {
-    if let Some(target) = resume {
-        if let Some(target) = target {
-            let run = app::EXARCH
-                .own(XdgKind::State)
-                .map_err(|error| error.to_string())?
-                .within(&app::normalize_resume_target(&target)?)
-                .map_err(|error| error.to_string())?;
-            return match lock_resumable(&run)? {
-                Ok(lock) => Ok((run, lock, true)),
-                Err(Declined::NoOpenSession) => Err(format!(
-                    "--resume target {run} has no open session; pass a run directory with a sessions/<n>/{} that was not closed with /close",
-                    record::RECORD
-                )),
-                Err(Declined::InUse) => Err(format!(
-                    "--resume target {run} is already running; its lock is held by another exarch"
-                )),
-            };
-        }
-        let project = app::EXARCH
-            .project(cwd)
-            .map_err(|error| error.to_string())?;
-        let candidates = app::resume_candidates(&project)
-            .map_err(|error| format!("could not inspect resumable runs: {error}"))?;
-        for name in candidates {
-            let run = project.dir(&name).map_err(|error| error.to_string())?;
-            if let Ok(lock) = lock_resumable(&run)? {
-                return Ok((run, lock, true));
-            }
-        }
-        return Err(format!(
-            "--resume found no unlocked run with an open session under {project}"
-        ));
-    }
-
+fn new_run(cwd: &Path) -> Result<(OwnDir, app::RunLock), String> {
     let run = app::EXARCH
         .new_run(cwd)
-        .map_err(|error| format!("log dir: {error}"))?;
+        .map_err(|error| format!("could not make run: {error}"))?;
     let lock = app::RunLock::try_acquire(&run)
         .map_err(|error| format!("could not lock {run}: {error}"))?;
-    Ok((run, lock, false))
+    Ok((run, lock))
 }
 
-/// Why a run is not to be resumed.
-enum Declined {
-    /// Every session of it was closed, or none recorded.
-    NoOpenSession,
-    /// Another exarch holds its lock.
-    InUse,
+struct Resume {
+    app: app::App,
+    run: OwnDir,
+    lock: app::RunLock,
+    tree: recover::ValidatedTree,
+    plan: recover::ResumePlan,
 }
 
-/// `run`'s lock, taken to resume it: the lock, or why the run is declined.
-///
-/// # Errors
-/// A run that cannot be inspected or locked.
-fn lock_resumable(run: &OwnDir) -> Result<Result<app::RunLock, Declined>, String> {
-    let open = run
-        .dir("sessions")
-        .map_err(std::io::Error::from)
-        .and_then(|sessions| record::AgentLog::human_children(&sessions))
-        .map_err(|error| format!("cannot inspect {run}: {error}"))?;
-    if open.is_empty() {
-        return Ok(Err(Declined::NoOpenSession));
+fn select_resume(
+    cwd: &Path,
+    target: Option<&Path>,
+    mode: Frontend,
+    c: &cli::Cli,
+    stage: Option<&Stage>,
+) -> Result<Resume, String> {
+    let admit = |app, run: OwnDir, (lock, mut tree)| {
+        policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
+        let plan = recover::admit_resume(
+            &mut tree,
+            recover::ResumeOptions {
+                now: app::now_unix_ms(),
+                headless: mode.is_headless(),
+                seed: stage.map(|s| {
+                    let (kind, text) = s.seed();
+                    (kind, text.to_owned())
+                }),
+                allow_schedule: c.allow_schedule,
+                resume_on_reset: !mode.is_headless(),
+            },
+            check_eligibility,
+            agent::recover::timer_successor,
+        )
+        .map_err(|e| format!("cannot resume {run}: {e}"))?;
+        app::Scratch::check_resume(app, &run).map_err(|e| format!("scratch for {run}: {e}"))?;
+        Ok(Resume {
+            app,
+            run,
+            lock,
+            tree,
+            plan,
+        })
+    };
+    if let Some(target) = target {
+        let managed = app::ManagedRun::named(target)?;
+        let scanned = resumable(&managed.run)?
+            .map_err(|why| format!("cannot resume {}: {why}", managed.run))?;
+        return admit(managed.app, managed.run, scanned);
     }
-    match app::RunLock::try_acquire(run) {
-        Ok(lock) => Ok(Ok(lock)),
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(Err(Declined::InUse)),
-        Err(error) => Err(format!("cannot resume {run}: {error}")),
+    let project = app::EXARCH
+        .existing_project(cwd)?
+        .ok_or("--resume found no state directory for this project")?;
+    for name in app::resume_candidates(&project)? {
+        let run = match project.dir(&name) {
+            Ok(run) => run,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if let Ok(scanned) = resumable(&run)? {
+            return admit(app::EXARCH, run, scanned);
+        }
     }
+    Err(format!(
+        "--resume found no published, unlocked, resumable run with an open root under {project}"
+    ))
+}
+
+fn check_eligibility(id: AgentId, agent: &recover::SavedAgent) -> io::Result<()> {
+    let name = &agent.started.name;
+    agent.started.grants.open().map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "agent {id} ({name}) has unusable recorded grants: {}",
+                error.plain()
+            ),
+        )
+    })?;
+    let selected = agent.control.model().selected();
+    if [&selected.account, &selected.service, &selected.model]
+        .into_iter()
+        .any(|field| field.trim().is_empty())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "agent {id} ({name}) has a recorded selection without an account, service or model"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+enum RunDeclined {
+    Unpublished,
+    Held,
+    NonResumable,
+    NoOpenRoot,
+}
+
+impl std::fmt::Display for RunDeclined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unpublished => "the run never published a record",
+            Self::Held => "another exarch holds this run's lock",
+            Self::NonResumable => {
+                "this run was not founded as resumable (only local runs with tools can resume)"
+            }
+            Self::NoOpenRoot => "this run has no open human root",
+        })
+    }
+}
+
+type ScanSelection = Result<(app::RunLock, recover::ValidatedTree), RunDeclined>;
+
+fn resumable(run: &OwnDir) -> Result<ScanSelection, String> {
+    let scanned = match locked_scan(run)? {
+        Ok(scanned) => scanned,
+        Err(why) => return Ok(Err(why)),
+    };
+    let tree = &scanned.1;
+    if !matches!(
+        tree.forest.get(AgentId::new(0)).map(|node| node.lineage),
+        Some(record::Lineage::Found { resumable: true })
+    ) {
+        return Ok(Err(RunDeclined::NonResumable));
+    }
+    if !tree
+        .forest
+        .iter()
+        .any(|(_, node)| node.is_open() && node.lineage.parent().is_none())
+    {
+        return Ok(Err(RunDeclined::NoOpenRoot));
+    }
+    Ok(Ok(scanned))
+}
+
+fn locked_scan(run: &OwnDir) -> Result<ScanSelection, String> {
+    let lock = match app::RunLock::try_existing(run) {
+        Ok(lock) => lock,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            return Ok(Err(RunDeclined::Held));
+        }
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                && run.try_stat(record::RECORD)?.is_none() =>
+        {
+            return Ok(Err(RunDeclined::Unpublished));
+        }
+        Err(error) => return Err(format!("could not lock {run}: {error}")),
+    };
+    if run.try_stat(record::RECORD)?.is_none() {
+        return Ok(Err(RunDeclined::Unpublished));
+    }
+    let file = run.open_update(record::RECORD).map_err(|e| e.to_string())?;
+    let tree = recover::scan(file, run)
+        .map_err(|e| format!("could not validate {run}/{}: {e}", record::RECORD))?;
+    Ok(Ok((lock, tree)))
+}
+
+fn export(target: &Path, agent: Option<&str>, out: Option<&Path>) -> Result<(), String> {
+    let failed = |why| {
+        format!(
+            "could not open {} for export: {why}",
+            ral_core::path::shown(target)
+        )
+    };
+    let managed = app::ManagedRun::named(target).map_err(failed)?;
+    let (_lock, tree) = locked_scan(&managed.run)
+        .map_err(failed)?
+        .map_err(|why| match why {
+            RunDeclined::Held => format!("{why}; use /export in its TUI, or end the run and retry"),
+            _ => why.to_string(),
+        })?;
+    tui::export_run(&managed, tree, agent, out)
 }
 
 /// The provider a launch opens with: `opening` built, or — when it names no
-/// choice, or a remembered one no longer stands — one chosen on a screen taken
-/// in `attended`, the run directory of a launch with a human at it. That
-/// screen is handed back for the session to keep.
+/// choice, or a remembered one no longer stands — chosen by the terminal user.
+/// The picker takes no run directory; its terminal is handed back for attendance.
 ///
 /// # Errors
 /// If a named choice does not build, if a choice is needed with no human to
@@ -645,19 +815,20 @@ fn lock_resumable(run: &OwnDir) -> Result<Result<app::RunLock, Declined>, String
 fn open(
     opening: Opening,
     tuning: &provider::Tuning,
-    attended: Option<&OwnDir>,
+    mode: Frontend,
     bureau: &Bureau,
     max_tokens: Option<u32>,
 ) -> Result<(Arc<provider::Provider>, Option<tui::TerminalGuard>), String> {
     let build = |choice: Choice| bureau.build(choice, tuning, max_tokens);
     let choose = |among, why: Option<String>| {
-        let Some(run) = attended else {
+        if mode.is_headless() {
             return Err(format!(
                 "{}: pass --model NAME for a headless run",
                 why.as_deref().unwrap_or("no model chosen")
             ));
-        };
-        let mut screen = tui::enter(run)?;
+        }
+        let mut screen = tui::TerminalGuard::picker()
+            .map_err(|e| format!("could not open model picker: {e}"))?;
         let pick = tui::choose(&mut screen, bureau, among, tuning, why)?;
         let provider = bureau.build(pick.choice, &pick.tuning, max_tokens)?;
         Ok((provider, Some(screen)))
@@ -678,36 +849,102 @@ fn open(
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use super::{Declined, Host, launch_config, lock_resumable};
+    use super::{Frontend, Host, RunDeclined, Stage, launch_config, locked_scan, select_resume};
     use crate::agent::LaunchEngine;
     use crate::app::{self, Scratch};
     use crate::provider::roles::Roles;
     use crate::provider::scripted::Script;
     use crate::provider::{Bureau, Provider};
-    use crate::record::{AgentId, AgentLog, Opening, Selected};
+    use crate::record::{
+        Control, Lineage, Post, Record, SeedKind, Selected, Sender, Started, Transcript,
+        commit_line,
+    };
     use clap::Parser;
     use ral_core::own::OwnDir;
+    use ral_core::path::{Visibility, XdgKind};
+    use std::io::Write as _;
+    use std::path::Path;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    pub(crate) fn with_xdg_home(test: &str, body: impl FnOnce(&Path)) {
+        const CHILD: &str = "EXARCH_XDG_TEST_HOME";
+        if let Some(home) = std::env::var_os(CHILD) {
+            let home = Path::new(&home);
+            body(home);
+            std::fs::write(home.join("finished"), b"").unwrap();
+            return;
+        }
+        let home = OwnDir::for_test("xdg-home").unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, home.path())
+            .env("XDG_STATE_HOME", home.path().join("state"))
+            .env("XDG_CACHE_HOME", home.path().join("cache"))
+            .current_dir(home.path())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "{test}: {status}");
+                assert!(
+                    home.try_stat("finished").unwrap().is_some(),
+                    "{test} did not run"
+                );
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let killed = child.kill();
+        let exited = child.wait();
+        panic!("{test} exceeded its deadline; kill: {killed:?}; exit: {exited:?}");
+    }
+
+    fn append_line(run: &OwnDir, rows: &[Record]) {
+        let mut bytes = commit_line(rows);
+        bytes.push(b'\n');
+        run.append(app::RECORD).unwrap().write_all(&bytes).unwrap();
+    }
+
+    fn found(run: &OwnDir, resumable: bool) {
+        drop(app::RunLock::try_acquire(run).unwrap());
+        append_line(
+            run,
+            &[
+                Record::Control(Control::SessionStarted(Started {
+                    lineage: Lineage::Found { resumable },
+                    name: "main".into(),
+                    selected: Selected::for_test("test-model"),
+                    grants: ral_core::protocol::RecordedGrants::default(),
+                })),
+                Transcript::System {
+                    text: "system".into(),
+                }
+                .into(),
+            ],
+        );
+    }
 
     #[test]
     fn the_fleet_starts_with_the_parsed_helper_idle() {
-        let dir = ral_core::own::OwnDir::for_test("launch-config").unwrap();
         let found = |args: &[&str]| {
+            let scratch = Arc::new(Scratch::for_test(app::EXARCH, "launch-config").unwrap());
             let c = crate::cli::Cli::try_parse_from(
                 std::iter::once("exarch").chain(args.iter().copied()),
             )
             .unwrap();
             let cfg = launch_config(
                 &c,
-                (*dir).clone(),
+                Frontend::of(&c),
+                scratch.test_sibling("run").unwrap(),
                 None,
                 false,
                 &Arc::new(Bureau::scripted([])),
                 Roles::default(),
             );
             let engine = LaunchEngine::Identity {
-                scratch: Arc::new(Scratch::for_test(app::EXARCH, "launch-config").unwrap()),
+                scratch,
                 cwd: ral_core::host::cwd().unwrap(),
                 grants: ral_core::authority::policy::GrantStack::default(),
                 terminal: ral_core::io::terminal::TerminalState::default(),
@@ -719,8 +956,10 @@ mod tests {
                 engine,
                 provider,
                 ral_core::protocol::RecordedGrants::default(),
+                None,
             )
             .unwrap()
+            .0
         };
         for (args, idle) in [
             (&[][..], crate::agent::fleet::HELPER_IDLE),
@@ -774,43 +1013,196 @@ mod tests {
         assert!(why.starts_with("Nothing was shared"), "{why}");
     }
 
-    fn is_locked(run: &OwnDir) -> bool {
-        app::RunLock::try_acquire(run).is_err()
+    #[test]
+    fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
+        with_xdg_home(
+            "tests::resume_selection_skips_only_ineligible_candidates_and_never_repairs",
+            |cwd| {
+                let project = app::EXARCH.project(cwd).unwrap();
+                let new = |second| {
+                    project
+                        .create_dir(&format!("2026-08-13-1200{second:02}-42"))
+                        .unwrap()
+                };
+                let older = new(0);
+                found(&older, true);
+                let scratch = Scratch::found(
+                    app::EXARCH,
+                    &older,
+                    app::RunLock::try_existing(&older).unwrap(),
+                )
+                .unwrap();
+                let scratch_path = scratch.path().to_owned();
+                drop(scratch);
+                let closed = new(1);
+                found(&closed, true);
+                append_line(&closed, &[Record::Control(Control::SessionClosed)]);
+                let nonresumable = new(2);
+                found(&nonresumable, false);
+                let unpublished = new(3);
+                let held = new(4);
+                let lock = app::RunLock::try_acquire(&held).unwrap();
+                held.publish(app::RECORD, b"torn head", Visibility::Private)
+                    .unwrap();
+
+                let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
+                let select =
+                    |target: Option<&Path>| select_resume(cwd, target, Frontend::of(&c), &c, None);
+                for (run, message) in [
+                    (&closed, "no open human root"),
+                    (&nonresumable, "not founded as resumable"),
+                    (&unpublished, "never published"),
+                    (&held, "holds this run's lock"),
+                ] {
+                    let before = run
+                        .list()
+                        .unwrap()
+                        .into_iter()
+                        .map(|entry| entry.name)
+                        .collect::<Vec<_>>();
+                    let reason = select(Some(&run.path().join(app::RECORD))).err().unwrap();
+                    assert!(reason.contains(message), "{reason}");
+                    assert_eq!(
+                        run.list()
+                            .unwrap()
+                            .into_iter()
+                            .map(|entry| entry.name)
+                            .collect::<Vec<_>>(),
+                        before
+                    );
+                }
+                let chosen = select(None).unwrap();
+                assert!(chosen.run.same_directory(&older));
+                assert!(!scratch_path.exists(), "selection must not make scratch");
+                drop(chosen);
+
+                drop(lock);
+                let reason = select(None).err().expect("damage must stop discovery");
+                assert!(
+                    reason.contains("could not validate") && reason.contains("120004-42"),
+                    "{reason}"
+                );
+                assert_eq!(held.read(app::RECORD).unwrap(), b"torn head");
+                assert!(held.try_stat("record.jsonl.crash").unwrap().is_none());
+                assert!(app::RunLock::try_existing(&held).is_ok());
+            },
+        );
     }
 
     #[test]
-    fn a_run_is_resumable_only_when_it_has_an_open_session_and_a_free_lock() {
-        let project = OwnDir::for_test("lock-resumable").expect("a project directory");
-        let closed = project.make_dir("closed").unwrap();
-        closed.make_dir("sessions").unwrap();
-        assert!(matches!(
-            lock_resumable(&closed),
-            Ok(Err(Declined::NoOpenSession))
-        ));
-        assert!(!is_locked(&closed), "a declined run's lock is not taken");
+    fn headless_admission_refusals_leave_the_run_archive_and_scratch_alone() {
+        with_xdg_home(
+            "tests::headless_admission_refusals_leave_the_run_archive_and_scratch_alone",
+            |cwd| {
+                let project = app::EXARCH.project(cwd).unwrap();
+                let older = project.create_dir("2026-08-13-120000-42").unwrap();
+                found(&older, true);
+                append_line(
+                    &older,
+                    &[Record::Control(Control::Posted(Post {
+                        sender: Sender::Human { preface: None },
+                        text: "an older interrupted run".into(),
+                    }))],
+                );
+                drop(
+                    Scratch::found(
+                        app::EXARCH,
+                        &older,
+                        app::RunLock::try_existing(&older).unwrap(),
+                    )
+                    .unwrap(),
+                );
+                let run = project.create_dir("2026-08-13-120001-42").unwrap();
+                found(&run, true);
+                let scratch =
+                    Scratch::found(app::EXARCH, &run, app::RunLock::try_existing(&run).unwrap())
+                        .unwrap();
+                let scratch_path = scratch.path().to_owned();
+                drop(scratch);
+                let cache = app::EXARCH
+                    .own(XdgKind::Cache)
+                    .unwrap()
+                    .dir("scratch")
+                    .unwrap();
+                let item = scratch_path.file_name().unwrap().to_str().unwrap();
+                let stale = cache.create_dir(item).unwrap();
+                stale
+                    .publish("proof", b"old scratch", Visibility::Private)
+                    .unwrap();
+                let archive = run.create_dir("record.jsonl.crash").unwrap();
+                archive
+                    .publish("previous", b"previous tear", Visibility::Private)
+                    .unwrap();
+                let binding = run.read("scratch").unwrap();
 
-        let run = project.make_dir("open").unwrap();
-        let _ = AgentLog::create(
-            &run.make_dir("sessions").unwrap(),
-            AgentId::new(0),
-            Opening {
-                parent: None,
-                name: "main",
-                returns: false,
-                selected: &Selected::for_test("test-model"),
-                system: "system",
-                inherited: None,
-                grants: ral_core::protocol::RecordedGrants::default(),
+                let refuse = |args: &[&str], stage, message| {
+                    let c = crate::cli::Cli::try_parse_from(
+                        ["exarch", "--headless", "--resume"]
+                            .into_iter()
+                            .chain(args.iter().copied()),
+                    )
+                    .unwrap();
+                    let bytes = run.read(app::RECORD).unwrap();
+                    for target in [None, Some(run.path())] {
+                        let reason = select_resume(cwd, target, Frontend::of(&c), &c, stage)
+                            .err()
+                            .unwrap();
+                        assert!(
+                            reason.contains(message) && reason.contains("120001-42"),
+                            "{reason}"
+                        );
+                        assert_eq!(run.read(app::RECORD).unwrap(), bytes);
+                        assert_eq!(run.read("scratch").unwrap(), binding);
+                        assert_eq!(archive.read("previous").unwrap(), b"previous tear");
+                        assert_eq!(archive.list().unwrap().len(), 1);
+                        let current = cache.dir(item).unwrap();
+                        assert!(current.same_directory(&stale));
+                        assert_eq!(current.read("proof").unwrap(), b"old scratch");
+                        assert!(app::RunLock::try_existing(&run).is_ok());
+                    }
+                };
+                refuse(
+                    &["--continue"],
+                    Some(&Stage::Continue),
+                    "agent \"main\" is not interrupted",
+                );
+                append_line(
+                    &run,
+                    &[Record::Control(Control::Posted(Post {
+                        sender: Sender::Seed(SeedKind::Prompt),
+                        text: "pending prompt".into(),
+                    }))],
+                );
+                run.append(app::RECORD).unwrap().write_all(b"{").unwrap();
+                refuse(
+                    &[],
+                    None,
+                    "headless resume requires --prompt, --file, or an eligible --continue",
+                );
             },
+        );
+    }
+
+    #[test]
+    fn selection_skips_unpublished_runs_but_does_not_read_a_locked_record() {
+        let run = OwnDir::for_test("lock-resumable").unwrap();
+        assert!(matches!(
+            locked_scan(&run),
+            Ok(Err(RunDeclined::Unpublished))
+        ));
+        assert!(run.list().unwrap().is_empty());
+        let lock = app::RunLock::try_acquire(&run).unwrap();
+        run.publish(
+            app::RECORD,
+            b"torn head",
+            ral_core::path::Visibility::Private,
         )
-        .expect("an open session");
-        let Ok(Ok(lock)) = lock_resumable(&run) else {
-            panic!("an open, unlocked run is resumable")
-        };
-        assert!(is_locked(&run));
-        assert!(matches!(lock_resumable(&run), Ok(Err(Declined::InUse))));
+        .unwrap();
+        assert!(matches!(locked_scan(&run), Ok(Err(RunDeclined::Held))));
         drop(lock);
-        assert!(!is_locked(&run));
-        assert!(matches!(lock_resumable(&run), Ok(Ok(_))));
+        assert!(
+            locked_scan(&run).is_err(),
+            "a torn published head is damage"
+        );
     }
 }

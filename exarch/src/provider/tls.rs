@@ -49,12 +49,14 @@ const H2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(15);
 const TCP_KEEP_ALIVE: Duration = Duration::from_secs(30);
 
 /// A `reqwest::Client` bound to [`config`], handed to the genai transport and
-/// the model listing so neither builds its own against the host trust store.
+/// the model listing. It neither follows redirects nor retries a request.
 /// It sets no *total* request timeout: [`READ_TIMEOUT`] and the keep-alives
 /// are what bound a hung request, so a slow one is never cut off.
 pub(crate) fn client() -> reqwest::Client {
     site!(Silent::ProviderClient, reqwest::Client::builder())
         .use_preconfigured_tls(config())
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .read_timeout(READ_TIMEOUT)
         .tcp_keepalive(TCP_KEEP_ALIVE)
         .http2_keep_alive_interval(H2_KEEP_ALIVE_INTERVAL)

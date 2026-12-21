@@ -4,7 +4,7 @@
 //! one model for a rate. Fed on the one road every request
 //! travels, `Provider::complete`; read by the ration gauge and by `/limits`.
 
-use super::allowance::{Allowance, MeterSource, Scope};
+use super::allowance::{Allowance, Scope};
 use super::retry::Recovery;
 use super::{Account, AccountId, Limit, Meter, ProviderError, Refusal, StepOut};
 use crate::latch::Latch;
@@ -59,35 +59,37 @@ impl Standing {
 }
 
 impl Rations {
-    /// The gate before a request: refused by a [`Standing::hold`], nothing
-    /// sent — else a read of the account's meter spawned when one is due, its
-    /// reading landing in the record when it does.
-    pub(crate) fn admit<S: MeterSource>(
+    /// A deferred hold refuses the model without submitting an attempt.
+    pub(super) fn check(&self, account: &Account, model: &str) -> Result<(), ProviderError> {
+        self.with(&account.id, |standing| {
+            standing
+                .hold(account, model, jiff::Timestamp::now())
+                .map_or(Ok(()), |refusal| Err(ProviderError::Refused(refusal)))
+        })
+    }
+
+    /// After the first admitted attempt, read the account's meter if due.
+    pub(super) fn meter(
         self: &Arc<Self>,
         account: &Account,
-        model: &str,
-        source: &S,
-    ) -> Result<(), ProviderError> {
+        read: impl FnOnce() -> Result<Vec<Allowance>, String> + Send + 'static,
+    ) {
         let due = self.with(&account.id, |standing| {
-            if let Some(refusal) = standing.hold(account, model, jiff::Timestamp::now()) {
-                return Err(ProviderError::Refused(refusal));
-            }
             let due = !matches!(account.service.meter, Meter::Unpublished)
                 && standing.asked.is_none_or(|at| at.elapsed() >= INTERVAL);
             if due {
                 standing.asked = Some(Instant::now());
             }
-            Ok(due)
-        })?;
+            due
+        });
         if due {
-            let (rations, source, account) = (Arc::clone(self), source.clone(), account.clone());
+            let (rations, id) = (Arc::clone(self), account.id.clone());
             std::thread::spawn(move || {
-                if let Ok(reading) = source.read(&account) {
-                    rations.land(&account.id, reading);
+                if let Ok(reading) = read() {
+                    rations.land(&id, reading);
                 }
             });
         }
-        Ok(())
     }
 
     /// After a request: a refusal's reset is kept, the later of old and new,
@@ -190,10 +192,10 @@ mod tests {
         }
     }
 
-    impl MeterSource for FakeSource {
-        fn read(&self, _: &Account) -> Result<Vec<Allowance>, String> {
+    impl FakeSource {
+        fn read(self) -> Result<Vec<Allowance>, String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            self.answer.clone()
+            self.answer
         }
     }
 
@@ -219,11 +221,10 @@ mod tests {
     #[test]
     fn a_hold_refuses_what_ran_out_while_its_reset_is_deferred() {
         let account = Account::built_in("anthropic");
-        let source = FakeSource::answering(Ok(Vec::new()));
         let admit = |limit, resets_at, model: &str| {
-            let rations = Arc::new(Rations::default());
+            let rations = Rations::default();
             rations.settle(&account.id, "a", &refused(limit, resets_at));
-            rations.admit(&account, model, &source)
+            rations.check(&account, model)
         };
         let now = jiff::Timestamp::now();
         let hour = now + Duration::from_hours(1);
@@ -275,15 +276,21 @@ mod tests {
         let rations = Arc::new(Rations::default());
         let account = Account::built_in("openrouter");
         let source = FakeSource::answering(Ok(reading(0.5)));
-        rations.admit(&account, "m", &source).unwrap();
+        rations.meter(&account, {
+            let source = source.clone();
+            move || source.read()
+        });
         // A read lands on a thread of its own.
         eventually(Duration::from_secs(5), || {
             (!rations.reading(&account.id).is_empty()).then_some(())
         })
         .expect("the read landed");
         assert_eq!(rations.reading(&account.id), reading(0.5));
-        rations.admit(&account, "m", &source).unwrap();
-        assert_eq!(source.calls(), 1, "the second admit is inside INTERVAL");
+        rations.meter(&account, {
+            let source = source.clone();
+            move || source.read()
+        });
+        assert_eq!(source.calls(), 1, "the second read is inside INTERVAL");
     }
 
     #[test]
@@ -292,7 +299,10 @@ mod tests {
         let account = Account::built_in("openrouter");
         rations.land(&account.id, reading(0.5));
         let source = FakeSource::answering(Err("network is down".into()));
-        rations.admit(&account, "m", &source).unwrap();
+        rations.meter(&account, {
+            let source = source.clone();
+            move || source.read()
+        });
         eventually(Duration::from_secs(5), || {
             (source.calls() == 1).then_some(())
         })

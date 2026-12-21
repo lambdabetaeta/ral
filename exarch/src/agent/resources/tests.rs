@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::Agent;
 use crate::agent::testkit::*;
-use crate::bus::{Command, Input, Read, Rewrite};
+use crate::bus::{Command, Read, Rewrite};
 use crate::record::Voice;
 use ral_core::process::SessionScope;
 use ral_core::test_access::cancel_worker_for_cleanup;
@@ -41,15 +41,19 @@ fn context_survey_records_a_display_commit() {
     handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
     let feed = crate::agent::testkit::observe(&session);
     let rx = feed.rx();
-    assert_eq!(session.run().failures, [] as [String; 0]);
+    assert_eq!(session.run(), crate::record::Cause::Ended);
+    assert_eq!(session.teardown().failures, [] as [std::string::String; 0]);
 
     let fact = rx
         .drain_pending()
         .into_iter()
-        .find_map(|signal| {
-            let crate::bus::Signal::Commit(_, commit) = signal else {
-                return None;
-            };
+        .filter_map(|signal| match signal {
+            crate::bus::Signal::Commit(commits) => Some(commits),
+            _ => None,
+        })
+        .flatten()
+        .filter(|commit| commit.agent() == session.id())
+        .find_map(|commit| {
             let NonEmpty { first, rest } = commit.records();
             let [survey] = rest.as_slice() else {
                 return None;
@@ -157,16 +161,14 @@ fn resource_rows_survey_the_agents_accumulators() {
         "shell-only work has not entered the model view"
     );
     let record_bytes = session
-        .body
-        .log
-        .dir()
+        .run_dir()
         .open(crate::record::RECORD)
         .expect("the session record exists")
         .metadata()
         .expect("the open record has metadata")
         .len();
     assert_eq!(
-        row(&rows, "disk.log_dir").current,
+        row(&rows, "disk.run_dir").current,
         record_bytes,
         "the disk probe counts committed bytes while the record writer stays open"
     );
@@ -181,15 +183,20 @@ fn resource_rows_survey_the_agents_accumulators() {
     // a legitimate arrival, not the probe's doing — so stability
     // compares snapshots rather than pinning the whole vector.
     session.address().steer("hold".into(), None).unwrap();
-    session
-        .mailbox
-        .address()
-        .post(Input::Message(crate::bus::AgentMessage {
-            from: crate::record::AgentId::new(90),
-            from_name: "peer".into(),
-            text: "go on".into(),
-        }))
-        .unwrap();
+    let peer = test_agent(
+        &session.fleet,
+        TestAgentSpec::child("peer", session.address(), session.mailbox.home().child()),
+    )
+    .unwrap();
+    peer.message(session.address(), "go on".into(), |_| {
+        crate::record::NonEmpty::one(
+            crate::record::Forensic::SystemNote {
+                text: "fixture message".into(),
+            }
+            .into(),
+        )
+    })
+    .unwrap();
     let address = session.mailbox.address();
     let depths_before = address.source_depths();
     let rows = probe_rows(&session);

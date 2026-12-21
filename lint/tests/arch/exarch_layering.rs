@@ -1,14 +1,15 @@
 //! The module graph of exarch: a layered DAG, whose frontends reach agents through the port.
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use proc_macro2::{TokenStream, TokenTree};
 use ral_lint::{
     Graph, assert_layered, crate_graph, parse_production, production_files, production_tokens,
     workspace_root,
 };
 
-const LAYERED: [(&str, &str); 18] = [
+const LAYERED: [(&str, &str); 19] = [
     ("provider", "record"),
     ("record", "bus"),
+    ("record", "schedule"),
     ("bus", "agent"),
     ("bus", "schedule"),
     ("schedule", "agent"),
@@ -61,28 +62,86 @@ fn frontends_reach_agents_through_the_port() {
     }
 }
 
-fn commit_hits(tokens: TokenStream) -> Vec<(usize, &'static str)> {
-    fn go(tokens: TokenStream, out: &mut Vec<(usize, &'static str)>) {
-        let tts: Vec<TokenTree> = tokens.into_iter().collect();
-        for (i, tt) in tts.iter().enumerate() {
-            match tt {
-                TokenTree::Ident(id)
-                    if id == "commit_to"
-                        && matches!(
-                            tts.get(i + 1),
-                            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
-                        ) =>
-                {
-                    out.push((id.span().start().line, "commit_to("));
+fn commit_hits(tokens: TokenStream) -> Vec<(usize, String)> {
+    const ENTRY: &[&str] = &[
+        "commit_to",
+        "commit_with",
+        "commit_with_at",
+        "commit_with_context",
+        "begin",
+        "close_line",
+    ];
+    const CONSTRUCTOR: &[&str] = &[
+        "decision",
+        "judge",
+        "lines",
+        "found",
+        "spawn",
+        "hatch",
+        "message",
+        "payment",
+        "self_close",
+        "dismiss",
+        "clear",
+        "rebind",
+        "fire",
+        "stage",
+    ];
+
+    fn go(tokens: TokenStream, record_path: bool, out: &mut Vec<(usize, String)>) {
+        let tokens: Vec<_> = tokens.into_iter().collect();
+        for (index, token) in tokens.iter().enumerate() {
+            match token {
+                TokenTree::Ident(id) => {
+                    let name = id.to_string();
+                    if ENTRY.contains(&name.as_str())
+                        || record_path && CONSTRUCTOR.contains(&name.as_str())
+                    {
+                        out.push((id.span().start().line, name));
+                    }
+                    if id == "record"
+                        && let Some([TokenTree::Punct(a), TokenTree::Punct(b), member]) =
+                            tokens.get(index + 1..index + 4)
+                        && a.as_char() == ':'
+                        && b.as_char() == ':'
+                    {
+                        go(std::iter::once(member.clone()).collect(), true, out);
+                    }
                 }
-                TokenTree::Group(g) => go(g.stream(), out),
+                TokenTree::Group(group) => go(group.stream(), record_path, out),
                 _ => {}
             }
         }
     }
+
     let mut out = Vec::new();
-    go(tokens, &mut out);
+    go(tokens, false, &mut out);
+    out.sort_unstable();
+    out.dedup();
     out
+}
+
+#[test]
+fn control_entry_points_are_matched_as_items_and_imports_too() {
+    let sample = "use crate::record::{spawn as birth, lines};
+        let f = Emitter::commit_to;
+        let g = RunLog::commit_with_context;
+        let h = crate::record::self_close;
+        emitter.commit(rows);";
+    let hits: Vec<_> = commit_hits(sample.parse().unwrap())
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect();
+    assert_eq!(
+        hits,
+        [
+            "lines",
+            "spawn",
+            "commit_to",
+            "commit_with_context",
+            "self_close"
+        ]
+    );
 }
 
 #[test]

@@ -26,7 +26,7 @@ use super::select::{Cell, plain_slice};
 use crate::card::Card;
 use crate::provider::Usage;
 use crate::record::{
-    self, Block, BlockKind, Commit, Cursor, Delta, Member, Reader, Record, Recorded,
+    self, Block, BlockKind, Commit, Control, Cursor, Delta, JobId, Member, Reader, Record, Recorded,
 };
 use std::collections::VecDeque;
 
@@ -67,9 +67,11 @@ pub(super) struct Scrollback {
     /// The log this mirrors, read back whenever the channel cannot vouch for
     /// the next record.
     log: Reader,
-    /// How far the mirror has read its log; `None` until it first does.
-    cursor: Option<Cursor>,
+    /// Physical position and last slice applied are different across sibling lines.
+    cursor: Cursor,
+    last_agent: u64,
     synced: u64,
+    job: Option<JobId>,
     /// The chrome a clear, and the first read, open under: a root's session card.
     opening: Option<Card>,
     /// Top visible absolute row, per-scrollback so each tab keeps its place.
@@ -121,6 +123,13 @@ struct Tail {
     redraws: Option<(usize, usize)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Update {
+    Quiet,
+    Epoch,
+    Closed,
+}
+
 impl Scrollback {
     /// `thinking` is the standing rung a view is born at — owned by the caller
     /// ([`super::tabs::Tabs`]'s own), so a new view is never told twice, nor
@@ -131,13 +140,15 @@ impl Scrollback {
         log: Reader,
         opening: Option<Card>,
     ) -> Self {
-        Self {
+        let mut view = Self {
             mirror: Mirror::new(agent, thinking),
             answer: String::new(),
             thinking_line: String::new(),
             log,
-            cursor: None,
+            cursor: Cursor::start(),
+            last_agent: 0,
             synced: 0,
+            job: None,
             opening,
             offset: 0,
             laid: VecDeque::new(),
@@ -147,42 +158,45 @@ impl Scrollback {
             head_blank: false,
             tail: Tail::default(),
             sticky: true,
+        };
+        if let Some(card) = view.opening.clone() {
+            view.push_chrome(Chrome::Opening(card));
         }
+        view
     }
 
-    /// Mirror a resumed session's history: the records in the log's first
-    /// `bytes`.
+    /// Mirror history up to its physical cutoff, including sibling-only tails.
     pub(super) fn recall(&mut self, bytes: u64) {
-        self.read_log(|commit| commit.bytes().start < bytes);
+        self.read_log(None, bytes);
     }
 
-    /// Read the log past this mirror's cursor — all of it when the mirror has
-    /// none — exactly as if it had arrived live.  Reports whether a clear
-    /// went by.
-    pub(super) fn catch_up(&mut self) -> bool {
-        self.read_log(|_| true)
+    /// Catch up only to the attachment or triggering slice.
+    pub(super) fn catch_up(&mut self, until: Cursor) -> Update {
+        self.read_log(Some(until.commit), until.end)
     }
 
-    /// [`Self::catch_up`], stopping at the first commit `keep` refuses.
-    fn read_log(&mut self, keep: impl Fn(&Commit) -> bool) -> bool {
-        let mut cleared = false;
+    fn read_log(&mut self, until: Option<u64>, end: u64) -> Update {
+        if self.cursor.end >= end {
+            return Update::Quiet;
+        }
+        let mut update = Update::Quiet;
         let read = self
             .log
-            .since(self.cursor)
-            .and_then(|(from, synced, commits)| {
-                self.synced(synced);
-                if self.cursor.is_none() {
-                    self.cursor = Some(from);
-                    if let Some(card) = self.opening.clone() {
-                        self.push_chrome(Chrome::Opening(card));
+            .since(Some(self.cursor), self.last_agent, until)
+            .and_then(|(_, mut lines)| {
+                while self.cursor.end < end {
+                    let (cursor, slice) = lines.next().ok_or_else(|| {
+                        std::io::Error::other("the record ended before the view's cutoff")
+                    })??;
+                    if cursor.end > end {
+                        return Err(std::io::Error::other(
+                            "the view's cutoff is not a record line boundary",
+                        ));
                     }
-                }
-                for commit in commits {
-                    let commit = commit?;
-                    if !keep(&commit) {
-                        break;
+                    if let Some(commit) = slice {
+                        update = update.max(self.try_step(&commit).map_err(std::io::Error::other)?);
                     }
-                    cleared |= self.try_step(&commit).map_err(std::io::Error::other)?;
+                    self.cursor = cursor;
                 }
                 Ok(())
             });
@@ -191,23 +205,23 @@ impl Scrollback {
                 "record.jsonl did not read back: {e}; this view may be missing some of it"
             )));
         }
-        cleared
+        update
     }
 
     pub(super) fn synced(&mut self, through: u64) {
         self.synced = self.synced.max(through);
     }
 
-    pub(super) fn covers(&self, commit: u64) -> bool {
-        self.synced >= commit
+    pub(super) fn last_agent(&self) -> u64 {
+        self.last_agent
+    }
+
+    pub(super) fn job(&self) -> Option<JobId> {
+        self.job
     }
 
     pub(super) fn copy_ready(&self) -> bool {
-        self.answer.is_empty()
-            && self.thinking_line.is_empty()
-            && self
-                .cursor
-                .is_some_and(|cursor| cursor.next().saturating_sub(1) <= self.synced)
+        self.answer.is_empty() && self.thinking_line.is_empty() && self.last_agent <= self.synced
     }
 
     pub(super) fn reader(&self) -> &Reader {
@@ -711,53 +725,63 @@ impl Scrollback {
         self.thinking_line.clear();
     }
 
-    /// Mirror one commit heard live, first reading the log when it is not the
-    /// next one this mirror holds: none yet, or a gap.  A commit heard twice
-    /// folds once.  Reports whether the mirror started over — a `/clear`.
-    pub(super) fn commit(&mut self, commit: &Commit) -> bool {
-        match self
-            .cursor
-            .map(|cursor| commit.number().cmp(&cursor.next()))
-        {
-            Some(std::cmp::Ordering::Less) => false,
-            Some(std::cmp::Ordering::Equal) => self.step(commit),
-            _ => self.catch_up(),
+    /// A live slice does not need intervening sibling lines; a gap in its own chain does.
+    pub(super) fn commit(&mut self, commit: &Commit) -> Update {
+        if commit.number() <= self.last_agent {
+            return Update::Quiet;
         }
+        let until = Cursor {
+            commit: commit.number(),
+            end: commit.bytes().end,
+        };
+        if commit.prev() != self.last_agent {
+            return self.catch_up(until);
+        }
+        let update = self
+            .try_step(commit)
+            .unwrap_or_else(|why| panic!("live scrollback refused a record: {why}"));
+        self.cursor = until;
+        update
     }
 
-    /// Mirror `commit` whole and move the cursor past it. Reports whether any
-    /// of its records was a clear.
-    fn step(&mut self, commit: &Commit) -> bool {
-        self.try_step(commit)
-            .unwrap_or_else(|why| panic!("live scrollback refused a record: {why}"))
-    }
-
-    fn try_step(&mut self, commit: &Commit) -> Result<bool, record::Refusal> {
-        let mut cleared = false;
+    fn try_step(&mut self, commit: &Commit) -> Result<Update, record::Refusal> {
+        let mut update = Update::Quiet;
         for rec in commit.records() {
-            cleared |= self.absorb(rec)?;
+            self.absorb(rec)?;
+            match rec.value() {
+                Record::Control(Control::JobOpened) => {
+                    self.job = Some(JobId::from(commit.number()));
+                }
+                Record::Control(Control::JobSettled { .. }) => self.job = None,
+                Record::Control(Control::Cleared | Control::Rebound) => {
+                    self.close_lanes();
+                    update = update.max(Update::Epoch);
+                }
+                Record::Control(Control::SessionClosed) => {
+                    self.close_lanes();
+                    update = Update::Closed;
+                }
+                _ => {}
+            }
         }
-        self.cursor = self.cursor.map(|cursor| cursor.past(commit));
-        Ok(cleared)
+        self.last_agent = commit.number();
+        Ok(update)
     }
 
     /// Step the mirror and account for what left it — and, on a clear, the
-    /// open lines and scroll state, under the opening again.  Reports whether
-    /// the record was a clear.
-    fn absorb(&mut self, rec: &Recorded<Record>) -> Result<bool, record::Refusal> {
+    /// open lines and scroll state, under the opening again.
+    fn absorb(&mut self, rec: &Recorded<Record>) -> Result<(), record::Refusal> {
         let (delta, gone) = self.mirror.try_step(rec)?;
         self.retire(gone.len());
         self.relay();
-        let cleared = delta == Delta::Cleared;
-        if cleared {
-            self.answer.clear();
-            self.thinking_line.clear();
+        if delta == Delta::Cleared {
+            self.close_lanes();
             self.sticky = true;
             if let Some(card) = self.opening.clone() {
                 self.push_chrome(Chrome::Opening(card));
             }
         }
-        Ok(cleared)
+        Ok(())
     }
 
     /// Count `gone` blocks, which just left the fold's head, into the indices

@@ -1,9 +1,10 @@
 //! Unix operations relative to a held directory handle.
 
+use super::write::Rename;
 use super::{Access, EntryName, Kind, ObjectId, ObjectStat, Stat, Visibility, host};
 use crate::path::site::{Silent, Surface};
 use crate::site::site;
-use rustix::fs::{Access as Amode, AtFlags, Mode, OFlags, RawMode};
+use rustix::fs::{Access as Amode, AtFlags, Mode, OFlags, RawMode, RenameFlags};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
@@ -194,18 +195,21 @@ pub(super) fn mkdir(dir: &File, name: &EntryName, visibility: Visibility) -> io:
     )?)
 }
 
-/// `renameat` under `dir`: POSIX publishes by name, so `sibling`, the
-/// object, is not asked.
-pub(super) fn rename_over(
+/// POSIX publishes by name under the held directory, not by file handle.
+pub(super) fn rename_staged(
     dir: &File,
     _sibling: &File,
     from: &EntryName,
     to: &EntryName,
+    rename: Rename,
 ) -> io::Result<()> {
-    Ok(site!(
-        Surface::Publish,
-        rustix::fs::renameat(dir, from.as_os_str(), dir, to.as_os_str())
-    )?)
+    match rename {
+        Rename::Replace => Ok(site!(
+            Surface::Publish,
+            rustix::fs::renameat(dir, from.as_os_str(), dir, to.as_os_str())
+        )?),
+        Rename::Vacant => rename_vacant(dir, from, to),
+    }
 }
 
 /// `unlinkat` under `dir`: POSIX discards by name, so `sibling`, the object, is
@@ -242,17 +246,31 @@ pub(super) fn remove_empty_dir(dir: &File, name: &EntryName) -> io::Result<()> {
     remove(dir, None, name, Kind::Dir)
 }
 
-/// `renameat` under `dir`, over whatever `to` is: POSIX renames by name, so
-/// `leaf`, the object the walk holds, is not asked.
+/// POSIX renames by name under the held directory, not by leaf handle.
 pub(super) fn rename(
     dir: &File,
     _leaf: Option<&File>,
     from: &EntryName,
     to: &EntryName,
+    rename: Rename,
 ) -> io::Result<()> {
-    Ok(site!(
-        Silent::WalkRename,
-        rustix::fs::renameat(dir, from.as_os_str(), dir, to.as_os_str())
+    match rename {
+        Rename::Replace => Ok(site!(
+            Silent::WalkRename,
+            rustix::fs::renameat(dir, from.as_os_str(), dir, to.as_os_str())
+        )?),
+        Rename::Vacant => rename_vacant(dir, from, to),
+    }
+}
+
+/// `renameat2` on Linux, `renameatx_np` on macOS; never falls back to replacement.
+fn rename_vacant(dir: &File, from: &EntryName, to: &EntryName) -> io::Result<()> {
+    Ok(rustix::fs::renameat_with(
+        dir,
+        from.as_os_str(),
+        dir,
+        to.as_os_str(),
+        RenameFlags::NOREPLACE,
     )?)
 }
 

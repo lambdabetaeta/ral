@@ -54,25 +54,33 @@ pub(crate) fn scripted_host(
     run_dir: &ral_core::own::OwnDir,
     script: exarch::provider::scripted::Script,
 ) -> exarch::host::Host {
-    use exarch::app::{SYNOD, Scratch};
+    use exarch::app::{RunLock, SYNOD, Scratch};
     use exarch::host::{LaunchConfig, LaunchEngine};
     use exarch::provider::Provider;
     use std::sync::Arc;
 
     let config = LaunchConfig::for_test(run_dir);
+    let lock = RunLock::try_acquire(run_dir).expect("run lock");
+    let scratch = Arc::new(Scratch::found(SYNOD, run_dir, lock).expect("bound engine scratch"));
     let engine = LaunchEngine::Identity {
-        scratch: Arc::new(Scratch::for_test(SYNOD, "synod-host").expect("engine scratch")),
+        scratch,
         cwd: ral_core::host::cwd().expect("test cwd"),
         grants: ral_core::authority::policy::GrantStack::default(),
         terminal: ral_core::io::terminal::TerminalState::default(),
     };
     let provider = Arc::new(Provider::scripted("test-model", script));
-    exarch::host::Host::start(
+    let (host, staged) = exarch::host::Host::start(
         config,
         "system".into(),
         engine,
         provider,
         ral_core::protocol::RecordedGrants::default(),
+        None,
     )
-    .expect("host launches its root")
+    .expect("host launches its root");
+    assert!(
+        staged.is_empty(),
+        "desktop gates only interactive submissions"
+    );
+    host
 }

@@ -1,150 +1,62 @@
 use super::*;
 
-#[derive(Debug)]
-enum Park {
-    Clean,
-    Dirty,
-    Settled,
-    Reported,
+#[test]
+fn parking_certifies_the_dirty_local_prefix_but_not_a_clean_siblings_stream() {
+    let (_dir, journal, mut root) = journaled(Admission::Free, "park-prefix");
+    let address = root.address().clone();
+    let child = helper_of(&address, "sibling", WAIT);
+    let local = journal
+        .emit(Forensic::SystemNote {
+            text: "last local row".into(),
+        })
+        .unwrap();
+    let local_line = local.locus().seq().commit();
+    let before = journal.sync_count();
+    let worker = std::thread::spawn(move || matches!(next(&mut root, false), Next::Ended));
+    assert!(wait_until(|| journal.is_synced()));
+    assert_eq!(journal.sync_count(), before + 1);
+    journal.assert_synced_through(local_line);
+    let _ = child
+        .address()
+        .0
+        .journal
+        .emit(Forensic::SystemNote {
+            text: "only the sibling is dirty".into(),
+        })
+        .unwrap();
+    assert!(journal.is_synced());
+    cut(&address);
+    assert!(worker.join().unwrap());
+    assert_eq!(journal.sync_count(), before + 1);
 }
 
 #[test]
-fn parking_syncs_only_a_dirty_prefix_including_a_settlement() {
-    for park in [Park::Clean, Park::Dirty, Park::Settled, Park::Reported] {
-        let (_dir, journal, mut mailbox) = journaled(Admission::Free, "mailbox-park");
-        let address = mailbox.address().clone();
-        let _exchange = match park {
-            Park::Settled | Park::Reported => Some(start(&mut mailbox)),
-            Park::Clean | Park::Dirty => {
-                address.command(Command::Read(Read::Context)).unwrap();
-                assert!(matches!(
-                    next_command(&mut mailbox),
-                    Command::Read(Read::Context)
-                ));
-                None
-            }
-        };
-        journal.sync().unwrap();
-        let before = commits(&journal).len();
-        let syncs = journal.sync_count();
-        let (lines, budget) = match park {
-            Park::Clean => (0, 0),
-            Park::Dirty => {
-                let _note = journal
-                    .emit(Forensic::SystemNote {
-                        text: "dirty".into(),
-                    })
-                    .unwrap();
-                (1, 1)
-            }
-            Park::Settled | Park::Reported => {
-                settled(&mut mailbox, false);
-                assert_eq!(journal.sync_count(), syncs, "settlement does not park yet");
-                if matches!(park, Park::Reported) {
-                    publish(&address, ChildStatus::Stopped);
-                    assert_eq!(
-                        journal.sync_count() - syncs,
-                        1,
-                        "the report synced both lines"
-                    );
-                    (2, 1)
-                } else {
-                    (1, 1)
-                }
-            }
-        };
-
-        assert!(!address.inspect(View::waiting_for_input).unwrap());
-        let (send, done) = mpsc::channel();
-        let owner = std::thread::spawn(move || {
-            send.send(matches!(mailbox.next(QUIET), Next::Ended))
-                .unwrap();
-        });
-        let parked = wait_until(|| address.inspect(View::waiting_for_input).unwrap());
-        let early = done.recv_timeout(PARK_POLL * 3);
-        address.end_life();
-        assert!(parked, "{park:?}: the owner did not reach its wait");
-        assert_eq!(
-            early,
-            Err(mpsc::RecvTimeoutError::Timeout),
-            "{park:?}: the owner left its wait"
-        );
-        assert!(done.recv_timeout(WAIT).unwrap());
-        owner.join().unwrap();
-        let log = commits(&journal);
-        assert_eq!(log.len() - before, lines, "{park:?}");
-        assert_eq!(journal.sync_count() - syncs, budget, "{park:?}");
-        journal.assert_synced_through(log.last().unwrap().number());
-    }
-}
-
-#[test]
-#[allow(
-    clippy::redundant_closure_for_method_calls,
-    reason = "the method item is not general enough for transact's higher-ranked lifetime"
-)]
-fn dirty_immediate_work_does_not_sync_before_a_ring_input_command_or_join() {
-    let (_dir, journal, mut mailbox) = journaled(Admission::Free, "mailbox-immediate-work");
-    let address = mailbox.address().clone();
-    address.steer("ready".into(), None).unwrap();
-    address.command(Command::Read(Read::Context)).unwrap();
-    let join = AgentId::new(8);
-    address.queue_join(join);
-    address.ring("timer".into(), ScheduleId::new(0));
-    let before = commits(&journal).len();
-    let syncs = journal.sync_count();
-    let _note = journal
+fn pending_immediate_work_does_not_pay_a_park_boundary() {
+    let (_dir, journal, mut root) = journaled(Admission::Free, "dirty-immediate");
+    let address = root.address().clone();
+    let _ = journal
         .emit(Forensic::SystemNote {
             text: "dirty".into(),
         })
         .unwrap();
-    journal.before_sync(|| Err(std::io::Error::other("immediate work must not sync")));
-
-    assert!(matches!(mailbox.next(QUIET), Next::Rung));
-    assert_eq!(address.transact(|txn| txn.rung()).unwrap().len(), 1);
-    assert!(
-        matches!(take_with(&mut mailbox, Then::Job).0, Input::Human { text, .. } if text == "ready")
-    );
-    assert!(matches!(
-        next_command(&mut mailbox),
-        Command::Read(Read::Context)
-    ));
-    assert_eq!(next_join(&mut mailbox), join);
-    assert_eq!(
-        commits(&journal).len() - before,
-        3,
-        "only the note and two take lines"
-    );
-    assert_eq!(journal.sync_count(), syncs);
-    assert!(!journal.is_synced());
+    let before = journal.sync_count();
+    address.ring("ready".into(), ScheduleId::new(0));
+    assert!(matches!(next(&mut root, false), Next::Rung));
+    assert_eq!(journal.sync_count(), before);
 }
 
 #[test]
 fn a_failed_park_sync_ends_without_another_line_or_retry() {
-    let (_dir, journal, mut mailbox) = journaled(Admission::Free, "mailbox-failed-park");
-    let address = mailbox.address().clone();
-    let before = commits(&journal).len();
+    let (dir, journal, mut root) = journaled(Admission::Free, "park-sync-failed");
+    let _ = journal
+        .emit(Forensic::SystemNote {
+            text: "dirty".into(),
+        })
+        .unwrap();
+    let before = dir.read(crate::record::RECORD).unwrap();
     let syncs = journal.sync_count();
-    journal.before_sync(|| Err(std::io::Error::other("cannot sync at park")));
-    let (send, done) = mpsc::channel();
-    let owner = std::thread::spawn(move || {
-        send.send(matches!(mailbox.next(QUIET), Next::Ended))
-            .unwrap();
-    });
-    let ended = done.recv_timeout(WAIT);
-    if ended.is_err() {
-        address.end_life();
-    }
-    assert!(ended.unwrap());
-    owner.join().unwrap();
-    assert!(!address.is_live());
-    assert_eq!(commits(&journal).len(), before);
-    assert_eq!(journal.sync_count() - syncs, 1);
-    assert!(matches!(
-        journal.check_available().unwrap_err().failure(),
-        crate::failure::RecordingFailure::Recording {
-            stage: crate::failure::RecordingStage::Sync,
-            ..
-        }
-    ));
+    journal.before_sync(|| Err(std::io::Error::other("injected park sync failure")));
+    assert!(matches!(next(&mut root, false), Next::Ended));
+    assert_eq!(journal.sync_count(), syncs + 1);
+    assert_eq!(dir.read(crate::record::RECORD).unwrap(), before);
 }

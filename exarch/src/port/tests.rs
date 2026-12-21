@@ -29,7 +29,7 @@ fn ended_agents_refuse_every_port_operation_even_while_their_names_remain() {
         port.command(id, Command::Read(Read::Context)),
         Err(Refused::Ended)
     ));
-    assert_eq!(port.end(id), Err(Ended(id)));
+    assert_eq!(port.end(id), Err(EndRefused::Ended(Ended(id))));
     assert!(port.row(id).is_none());
     assert!(!port.is_live(id));
     assert!(port.roster().is_empty());
@@ -44,7 +44,6 @@ fn submit_and_command_preserve_post_commit_sync_failures_through_address_and_por
         recorder.before_sync(|| Err(std::io::Error::other("port sync failure")));
         let result = if command {
             port.command(agent.id(), Command::Read(Read::Context))
-                .map(drop)
         } else {
             port.submit(agent.id(), "queued".into(), None)
         };
@@ -64,7 +63,7 @@ fn roster_orders_live_mailbox_rows_by_id_with_their_recorded_selection_and_waiti
     let first = test_agent(&fleet, TestAgentSpec::new("z-first")).unwrap();
     let mut second = test_agent(&fleet, TestAgentSpec::new("a-second")).unwrap();
     let ended = test_agent(&fleet, TestAgentSpec::new("ended")).unwrap();
-    ended.end_life();
+    fleet.registry.exit_root(ended.id(), Cause::Cancelled);
     let selected = Selected::for_test("published-model");
     second
         .mailbox
@@ -120,9 +119,9 @@ fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
             .feed()
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("the exchange settles after recovering from a stalled turn");
-        if let Signal::Commit(_, commit) = signal {
+        if let Signal::Commit(commits) = signal {
             let mut settled = false;
-            for record in commit.records() {
+            for record in commits.iter().flat_map(crate::record::Commit::records) {
                 match record.value() {
                     Record::Forensic(Forensic::UsageDelta { usage, .. }) => expected += *usage,
                     Record::Control(Control::JobSettled { .. }) => settled = true,

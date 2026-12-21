@@ -1,17 +1,33 @@
 use super::*;
 use crate::bus::FleetBus;
-use crate::provider::ProviderError;
-use crate::record::AgentId;
-use crate::record::Record;
+use crate::provider::{ProviderError, Selected};
+use crate::record::{AgentId, Lineage, Record, RunLog, Started};
 use ral_core::own::{OwnDir, TestDir};
+use ral_core::process::SessionScope;
+use ral_core::protocol::RecordedGrants;
 
 /// The emitter over a log in a directory of its own, which comes back with it
 /// and must be held: dropping it deletes the log.
 fn emitter() -> (TestDir, Emitter, FleetBus) {
     let dir = OwnDir::for_test("stream").expect("a test directory");
-    let emit = Emitter::create(&dir).expect("temp record log");
+    let scope = SessionScope::default();
     let (publisher, feed) = FleetBus::session();
-    emit.attach(publisher.sink(AgentId::new(0)));
+    let (run, _, _) = RunLog::found(
+        &dir,
+        &scope,
+        publisher.sink(),
+        Started {
+            lineage: Lineage::Found { resumable: false },
+            name: "root".into(),
+            selected: Selected::for_test("model"),
+            grants: RecordedGrants::default(),
+        },
+        String::new(),
+    )
+    .expect("temp record log");
+    let emit = run.emitter(AgentId::new(0));
+    emit.attach("root".into(), None, None, &scope.child())
+        .unwrap();
     (dir, emit, feed)
 }
 

@@ -26,7 +26,7 @@ use super::text::{self, is_blank};
 use crate::card::{self, Card, Change, Landed, Span as CardSpan};
 use crate::provider::ProviderError;
 use crate::record::fault::Readout;
-use crate::record::{BlockId, BlockKind, Burst, INVALID_INPUT, Settlement};
+use crate::record::{BlockId, BlockKind, Burst, INVALID_INPUT, Status};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::borrow::Cow;
@@ -57,7 +57,7 @@ pub(super) enum Chrome {
     /// the header.
     Subagent {
         name: String,
-        outcome: Settlement,
+        outcome: Status<()>,
         elapsed: Duration,
     },
     /// A settled worker's block: the `` `done `` it flushes at completion. It wears the `↘` of [`RailKind::Subagent`]: background
@@ -158,7 +158,7 @@ enum Shape<'a> {
         answer_chars: u32,
         floors: Option<&'a HashMap<BlockId, u8>>,
     },
-    /// A harness act, one [`EnquiryAction`](crate::agent::enquiry::EnquiryAction)'s verb.
+    /// A harness act, one [`EnquiryAction`](crate::record::EnquiryAction)'s verb.
     /// It changes the world outside the turn, so it is no
     /// observation: never folded into a run, and carrying no magnitude.
     Act {

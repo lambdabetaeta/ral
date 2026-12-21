@@ -1,16 +1,17 @@
 # Control commits belong to record and bus
 
-**Only exarch's `record` and `bus` modules construct a control commit, so a control line is appended and its folds stepped in one place.**
+**Only `record` and `bus` may construct and append a control decision.**
 
 ## Why
 
-A control commit is one log line that steps an agent's `Mail`, `Schedules` and `Model` folds. If any other module could build one, a fact could be appended without stepping its fold, or the fold stepped without an append, and replaying the log would no longer reproduce the live state ([[invariants/replaying-the-log-rebuilds-the-live-state|replaying-the-log-rebuilds-the-live-state]]).
+- The authority to update durable folds belongs to `record`; `bus` owns the cells and updates their queues and lent inputs in the same decision. Other layers supply requests or data, not control lines.
+- A decision leaves each attached queue in the order of its folded pending IDs, including loans. Holding participant cells in ascending agent ID order avoids cyclic waits.
 
 ## Where
 
-- `ControlState` has private fields and exposes only shared borrows of its components outside `record`; `ControlState::{open, step}` stay inside `record` (`exarch/src/record/control.rs`).
-- `control_commits_belong_to_record_and_bus` (`lint/tests/arch/exarch_layering.rs`) rejects production calls to `commit_to` outside `record` and `bus`. In `bus`, `Txn::{commit, post_with}` supply the mutable cell state to the seam (`exarch/src/bus/mailbox.rs`).
+- `ControlState::{open, step}` (`exarch/src/record/control.rs`), `RunLog::commit_with` (`exarch/src/record/seam.rs`), `Guards::lock` (`exarch/src/bus/mailbox/guard.rs`) and the control operations on `AgentAddress` (`exarch/src/bus/mailbox/decision.rs`).
+- Architectural checks: `control_commits_belong_to_record_and_bus`, `control_entry_points_are_matched_as_items_and_imports_too` (`lint/tests/arch/exarch_layering.rs`).
 
 ## See also
 
-[[design/agents|agents]], [[invariants/exarch-is-a-dag|exarch-is-a-dag]], [[internals/session-record|session-record]].
+[[one-judge-admits-every-line]], [[exarch-is-a-dag]], [[internals/session-record|session-record]].

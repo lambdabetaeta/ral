@@ -2,24 +2,37 @@
 
 use crate::agent::fleet::Fleet;
 pub use crate::agent::fleet::HELPER_IDLE;
-use crate::agent::spawn::LaunchError;
+use crate::agent::recover::{self as owners, AssembledRun};
 pub use crate::agent::{
     Admission, Dialled, EngineLost, Factory, LaunchConfig, LaunchEngine, LocationError,
     ReapRefusal, Reaper, RebindMode, RebindOutcome, SPAWN_FUEL, WireLaunch,
 };
-use crate::agent::{FIRST_NAME, Parent};
-use ral_core::sync::LockExt;
-
-use crate::agent::Agent;
 use crate::bus::{AgentAddress, BusReceiver, Ended, FleetBus};
 pub use crate::bus::{Gate, Hold};
 use crate::port::Port;
 use crate::provider::Provider;
-use crate::record::{AgentId, Born, Resumed};
+use crate::record::{AgentId, AgentLog, PostId, RunLog, SeedKind, recover};
 use ral_core::own::OwnDir;
 use ral_core::process::{AmbientForward, RootCause};
 use ral_core::protocol::RecordedGrants;
+use ral_core::sync::LockExt;
 use std::{io, sync::Arc};
+
+/// Input to stage durably before any owner attends.
+#[derive(Debug)]
+pub enum Stage {
+    Continue,
+    Prompt(String),
+}
+
+impl Stage {
+    pub(crate) fn seed(&self) -> (SeedKind, &str) {
+        match self {
+            Self::Continue => (SeedKind::Continue, "Carry on where you left off."),
+            Self::Prompt(text) => (SeedKind::Prompt, text),
+        }
+    }
+}
 
 /// Owns a fleet and joins the human's children.
 pub struct Host {
@@ -33,115 +46,202 @@ impl Host {
     ///
     /// # Errors
     /// The agent's engine, log, or thread could not be started.
+    ///
+    /// # Panics
+    /// If the founding assembly asks for more than one root's state.
     pub fn start(
         cfg: LaunchConfig,
         system: String,
         engine: LaunchEngine,
         provider: Arc<Provider>,
         recorded: RecordedGrants,
-    ) -> io::Result<Self> {
-        let (fleet, engine) =
-            Fleet::start(cfg, system, engine, &crate::ENGINE_DEFINITIONS, recorded)?;
-        let name = fleet
-            .registry
-            .name(FIRST_NAME)
-            .map_err(|why| io::Error::other(why.to_string()))?;
-        let template = fleet.launch.recipe().template;
-        Self::adopt(vec![(
-            Agent::born(
-                &fleet,
-                Parent::Human,
-                name,
-                engine,
-                &template,
-                provider,
-                None,
+        stage: Option<Stage>,
+    ) -> io::Result<(Self, Vec<(AgentId, PostId)>)> {
+        let founder = AgentId::new(0);
+        let seeds = match stage {
+            Some(Stage::Continue) => {
+                return Err(io::Error::other(
+                    "submission not staged: --continue requires a recorded run",
+                ));
+            }
+            Some(Stage::Prompt(text)) if text.trim().is_empty() => {
+                return Err(io::Error::other(
+                    "submission not staged: the opening prompt is blank",
+                ));
+            }
+            Some(Stage::Prompt(text)) => vec![(founder, SeedKind::Prompt, text)],
+            None => Vec::new(),
+        };
+        let dir = cfg.run_dir.clone();
+        let assemble = || {
+            let (fleet, engine) =
+                Fleet::prepare(cfg, system, engine, &crate::ENGINE_DEFINITIONS, recorded)?;
+            let prepared = fleet.found(engine, provider)?;
+            check_startup_stop()?;
+            let (started, system) = prepared.founding();
+            let (log, state, commit) = RunLog::found(
+                &dir,
+                prepared.root_scope(),
+                prepared.publisher().sink(),
+                started.clone(),
+                system.to_owned(),
             )
-            .map_err(io::Error::other)?,
-            None,
-        )])
+            .map_err(io::Error::from)?;
+            let context = AgentLog::born(log.emitter(founder), &dir, started, &commit, None)
+                .context()
+                .clone();
+            let mut folded = Some((state, Some(context)));
+            Ok(prepared.assemble(log, |_| folded.take().expect("founding assembles one root")))
+        };
+        let assembled = assemble().map_err(|error| {
+            launch_error(
+                error,
+                (!seeds.is_empty()).then_some(Fate::NotStaged),
+                Vec::new(),
+            )
+        })?;
+        Self::activate(assembled, seeds, Vec::new())
     }
 
     /// Reopen and launch the human's open children in a recorded run.
     ///
     /// # Errors
     /// An agent could not be reopened or its thread could not be started.
-    pub fn resume(
+    pub(crate) fn resume(
         cfg: LaunchConfig,
         system: String,
         engine: LaunchEngine,
         provider: &Arc<Provider>,
-    ) -> io::Result<Self> {
-        Self::adopt(
-            Agent::resume(cfg, system, engine, provider)?
-                .into_iter()
-                .map(|(root, resumed)| (root, Some(resumed)))
-                .collect(),
-        )
+        mut tree: recover::ValidatedTree,
+        plan: recover::ResumePlan,
+    ) -> io::Result<(Self, Vec<(AgentId, PostId)>)> {
+        let dir = cfg.run_dir.clone();
+        let mut fate = if plan.reserved.is_empty() {
+            (!plan.stage.is_empty()).then_some(Fate::NotStaged)
+        } else {
+            Some(Fate::Uncertain)
+        };
+        let prepare = || {
+            let prepared = owners::preflight(cfg, system, engine, provider, &tree)?;
+            check_startup_stop()?;
+            tree.quarantine(&dir)?;
+            prepared.publisher().meter().add(tree.usage);
+            let log = RunLog::reopen(
+                &dir,
+                tree.file,
+                tree.written,
+                tree.forest,
+                prepared.root_scope(),
+                prepared.publisher().sink(),
+            )?;
+            log.sync_through(tree.written.commit)?;
+            if !plan.reserved.is_empty() {
+                fate = Some(Fate::NotActivated);
+            }
+            recover::reconcile(&log, &mut tree.agents, &plan, &prepared.configure(), || {
+                prepared.root_scope().is_cancelled() || ral_core::process::escalation_pending()
+            })?;
+            log.sync_through(log.written()?.commit)?;
+            Ok(prepared.assemble(log, |id| {
+                let agent = tree
+                    .agents
+                    .remove(&id)
+                    .expect("every assembled life was validated");
+                (agent.control, agent.context)
+            }))
+        };
+        let assembled = prepare().map_err(|error| launch_error(error, fate, Vec::new()))?;
+        Self::activate(assembled, plan.stage, plan.reserved.into_iter().collect())
     }
 
-    pub(crate) fn adopt(roots: Vec<(Agent, Option<Resumed>)>) -> io::Result<Self> {
-        Self::adopt_with(roots, |_| {})
+    fn activate(
+        mut assembled: AssembledRun,
+        seeds: Vec<(AgentId, SeedKind, String)>,
+        mut staged: Vec<(AgentId, PostId)>,
+    ) -> io::Result<(Self, Vec<(AgentId, PostId)>)> {
+        let fleet = Arc::clone(assembled.fleet());
+        let before = if staged.is_empty() {
+            (!seeds.is_empty()).then_some(Fate::NotStaged)
+        } else {
+            Some(Fate::NotActivated)
+        };
+        check_startup_stop().map_err(|error| launch_error(error, before, assembled.abort()))?;
+        #[cfg(any(test, feature = "test-util"))]
+        let resume_stage = assembled.was_resumed() && !seeds.is_empty();
+        let submissions = seeds
+            .into_iter()
+            .map(|(id, kind, text)| {
+                (
+                    fleet
+                        .registry
+                        .get(id)
+                        .expect("a staging target is assembled"),
+                    kind,
+                    text,
+                )
+            })
+            .collect();
+        match crate::bus::stage(submissions) {
+            Ok(posts) => staged.extend(posts),
+            Err(error) => {
+                let fate = match &error {
+                    crate::bus::Refused::Unsynced(_) => Some(Fate::Uncertain),
+                    crate::bus::Refused::Failed(fault)
+                        if matches!(
+                            fault.failure(),
+                            crate::failure::RecordingFailure::Recording {
+                                stage: crate::failure::RecordingStage::Append,
+                                ..
+                            }
+                        ) =>
+                    {
+                        Some(Fate::Uncertain)
+                    }
+                    _ => before,
+                };
+                return Err(launch_error(
+                    io::Error::other(error),
+                    fate,
+                    assembled.abort(),
+                ));
+            }
+        }
+        #[cfg(any(test, feature = "test-util"))]
+        if resume_stage {
+            crate::crash::hit(crate::crash::Point::ResumeStaged);
+        }
+        let fate = (!staged.is_empty()).then_some(Fate::NotActivated);
+        assembled
+            .restore_timers()
+            .map_err(|error| launch_error(error, fate, assembled.abort()))?;
+        check_startup_stop().map_err(|error| launch_error(error, fate, assembled.abort()))?;
+        let (bus, signals) =
+            claim_feed(&fleet).map_err(|error| launch_error(error, fate, assembled.abort()))?;
+        // Born carries the watermark covering startup, before any owner can write.
+        drop(bus.rx().drain_pending());
+        if let Err(error) = assembled.activate() {
+            let failures = assembled.abort();
+            return Err(launch_error(error.into(), fate, failures));
+        }
+        staged.sort_unstable();
+        Ok((
+            Self {
+                bus,
+                signals: Some(signals),
+                fleet,
+            },
+            staged,
+        ))
     }
 
     #[cfg(test)]
-    pub(crate) fn adopt_staged(
-        roots: Vec<(Agent, Option<Resumed>)>,
-        stage: impl FnMut(&mut Agent),
-    ) -> io::Result<Self> {
-        Self::adopt_with(roots, stage)
-    }
-
-    fn adopt_with(
-        roots: Vec<(Agent, Option<Resumed>)>,
-        mut stage: impl FnMut(&mut Agent),
-    ) -> io::Result<Self> {
-        let fleet = Arc::clone(
-            &roots
-                .first()
-                .ok_or_else(|| io::Error::other("there is no session to open"))?
-                .0
-                .fleet,
-        );
-        if roots
-            .iter()
-            .any(|(root, _)| !Arc::ptr_eq(&root.fleet, &fleet))
-        {
-            return Err(io::Error::other("all roots must belong to the same fleet"));
-        }
-        let bus = fleet
-            .take_feed()
-            .ok_or_else(|| io::Error::other("this fleet's feed has already been claimed"))?;
-        let mut host = Self {
+    pub(crate) fn claim(fleet: Arc<Fleet>) -> io::Result<Self> {
+        let (bus, signals) = claim_feed(&fleet)?;
+        Ok(Self {
             bus,
-            signals: Some(crate::signals::face(&fleet.registry)),
+            signals: Some(signals),
             fleet,
-        };
-        let mut roots = roots.into_iter();
-        while let Some((root, resumed)) = roots.next() {
-            let id = root.id();
-            let born = Born {
-                log_dir: root.log_dir().clone(),
-                name: root.address().name().to_owned(),
-                parent: None,
-                resumed,
-                reader: root.seam().reader(),
-            };
-            let address = root.address().clone();
-            match root.launch_with(born, None, &mut stage) {
-                Ok(thread) => host.fleet.adopt(address, thread),
-                Err(LaunchError { cause, failures }) => {
-                    let failures: Vec<_> =
-                        std::iter::once(format!("could not start root agent {id}: {cause}"))
-                            .chain(failures)
-                            .chain(host.finish())
-                            .chain(roots.flat_map(|(root, _)| root.discard()))
-                            .collect();
-                    return Err(io::Error::new(cause.kind(), failures.join("\n")));
-                }
-            }
-        }
-        Ok(host)
+        })
     }
 
     /// Every child the human adopted, in birth order, joined or not.
@@ -205,7 +305,12 @@ impl Host {
             hold.belongs_to(&self.fleet.barrier),
             "rebind_engine requires a Hold taken from this Host's fleet barrier"
         );
-        let address = self.fleet.registry.get(root).ok_or(Ended(root))?;
+        let address = self
+            .fleet
+            .registry
+            .get(root)
+            .filter(AgentAddress::is_live)
+            .ok_or(Ended(root))?;
         if address.parent().is_some() {
             return Ok(RebindOutcome::Failed(format!(
                 "agent '{}' is a helper, not a root: only a root's engine can be rebound",
@@ -245,7 +350,7 @@ impl Host {
     }
 
     fn finish(&mut self) -> Vec<String> {
-        self.fleet.registry.end(RootCause::Cancelled);
+        self.fleet.registry.exit_run(RootCause::Cancelled);
         drop(self.signals.take());
         self.fleet.join_children()
     }
@@ -255,6 +360,78 @@ impl Drop for Host {
     fn drop(&mut self) {
         let _ = self.finish();
     }
+}
+
+fn claim_feed(fleet: &Fleet) -> io::Result<(FleetBus, AmbientForward)> {
+    let bus = fleet
+        .take_feed()
+        .ok_or_else(|| io::Error::other("this fleet's feed has already been claimed"))?;
+    Ok((bus, crate::signals::face(&fleet.registry)))
+}
+
+fn check_startup_stop() -> io::Result<()> {
+    if ral_core::process::escalation_pending() {
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "a shutdown signal stopped the launch",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Fate {
+    NotStaged,
+    Uncertain,
+    NotActivated,
+}
+
+#[derive(Debug)]
+struct LaunchFailure {
+    error: io::Error,
+    fate: Option<Fate>,
+    teardown: Vec<String>,
+}
+
+impl std::fmt::Display for LaunchFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)?;
+        if let Some(fate) = self.fate {
+            let message = match fate {
+                Fate::NotStaged => "submission not staged",
+                Fate::Uncertain => "submission written but uncertain; do not resend",
+                Fate::NotActivated => {
+                    "submission certified but not activated; accepted, do not resend"
+                }
+            };
+            write!(f, "; {message}")?;
+        }
+        for failure in &self.teardown {
+            write!(f, "\n{failure}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for LaunchFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+fn launch_error(error: io::Error, fate: Option<Fate>, teardown: Vec<String>) -> io::Error {
+    if fate.is_none() && teardown.is_empty() {
+        return error;
+    }
+    io::Error::new(
+        error.kind(),
+        LaunchFailure {
+            error,
+            fate,
+            teardown,
+        },
+    )
 }
 
 #[cfg(test)]

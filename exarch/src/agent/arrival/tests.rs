@@ -5,7 +5,7 @@ use crate::agent::testkit::{
 };
 use crate::bus::FleetBus;
 use crate::card::testkit::card_value;
-use crate::record::{ChildStatus, Commit, Control, JobId, Record, Settlement, Transcript};
+use crate::record::{Cause, Commit, Control, JobId, Record, Status, Transcript};
 use ral_core::carrier::Disconnect;
 use ral_core::fact::WorkerState;
 use ral_core::process::SessionScope;
@@ -17,7 +17,7 @@ fn attach_sink(session: &Agent) -> FleetBus {
     let feed = observe(session);
     assert!(matches!(
         feed.rx().try_recv().unwrap(),
-        crate::bus::Signal::Synced { .. }
+        crate::bus::Signal::Born(..)
     ));
     feed
 }
@@ -37,11 +37,12 @@ fn take_line(session: &mut Agent, rx: &crate::bus::BusReceiver, accepted: bool) 
     let before = session.seam().sync_count();
     assert_eq!(session.take_exchange().is_some(), accepted);
     assert_eq!(session.seam().sync_count(), before, "take-up does not sync");
-    let crate::bus::Signal::Commit(_, commit) = rx.try_recv().unwrap() else {
+    let crate::bus::Signal::Commit(commits) = rx.try_recv().unwrap() else {
         panic!("one take-up commit");
     };
+    assert!(commits.rest.is_empty());
     assert!(rx.try_recv().is_err(), "take-up emits only one line");
-    commit
+    commits.first
 }
 
 #[test]
@@ -50,15 +51,14 @@ fn a_child_report_is_taken_alone_or_with_its_display_and_prompt() {
     let feed = attach_sink(&session);
     let rx = feed.rx();
     let helper = session.fresh_child_named("helper").unwrap();
-    let reason = crate::record::ChildFailure::Cause(crate::failure::HelperFailure::NoReply);
-    let report = || Input::Child {
-        id: helper.id(),
-        name: "helper".into(),
-        status: ChildStatus::Failed(reason.clone()),
-        elapsed: Duration::from_millis(1500),
+    let report = || {
+        helper
+            .address()
+            .deliver_report(Status::Failed(Cause::NoReply))
+            .unwrap();
     };
     let address = session.mailbox.address().clone();
-    address.post(report()).unwrap();
+    report();
     let declined = address.queued_posts();
     drop(rx.drain_pending());
     let take = take_line(&mut session, rx, false);
@@ -72,14 +72,8 @@ fn a_child_report_is_taken_alone_or_with_its_display_and_prompt() {
             .unwrap()
             .is_none()
     );
-    session.body.nursery.adopt(
-        helper.address().clone(),
-        crate::agent::nursery::Joined::new(std::thread::spawn(|| {
-            crate::agent::nursery::Teardown { failures: vec![] }
-        })),
-    );
-
-    address.post(report()).unwrap();
+    session.body.nursery.retain(helper.address().clone());
+    report();
     let accepted = address.queued_posts();
     drop(rx.drain_pending());
     let take = take_line(&mut session, rx, true);
@@ -88,10 +82,10 @@ fn a_child_report_is_taken_alone_or_with_its_display_and_prompt() {
         matches!(records.as_slice(), [
         Record::Control(Control::JobOpened),
         Record::Control(Control::Taken { posts }),
-        Record::Display(Display::SubagentDone { name, outcome, elapsed_ms: 1500 }),
+        Record::Display(Display::SubagentDone { name, outcome, .. }),
         Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Harness, .. }),
     ] if posts.iter().copied().eq(accepted) && name == "helper"
-        && *outcome == (Settlement::Failed { reason }) && text.contains("helper")),
+        && *outcome == Status::Failed(Cause::NoReply) && text.contains("helper")),
         "{records:?}"
     );
 }
@@ -108,9 +102,11 @@ fn surface_batch_without_done_event_records_cards_and_wakes_model() {
         .mailbox
         .address()
         .post_surface(session.generation(), done, tail);
-    let crate::bus::Signal::Commit(_, delivery) = rx.try_recv().unwrap() else {
+    let crate::bus::Signal::Commit(delivery) = rx.try_recv().unwrap() else {
         panic!("one delivery line");
     };
+    assert!(delivery.rest.is_empty());
+    let delivery = delivery.first;
     assert!(matches!(
         delivery.values().as_slice(),
         [
@@ -133,13 +129,7 @@ fn an_unclaimed_worker_completion_is_taken_with_its_display_and_prompt() {
     for job_already_open in [false, true] {
         let mut session = Agent::for_test("system").unwrap();
         if job_already_open {
-            session
-                .address()
-                .post(Input::Wakeup {
-                    booking: 1,
-                    text: "start job".into(),
-                })
-                .unwrap();
+            session.address().steer("start job".into(), None).unwrap();
             let _ = take_job(&mut session.mailbox, false).unwrap();
         }
         let prior_job = session.address().inspect(|view| view.mail().job()).unwrap();
@@ -373,11 +363,10 @@ fn join_collects_failures_without_a_model_prompt() {
         failures: vec!["helper teardown".into()],
     }));
     session.body.nursery.adopt(handle, joined);
-    helper.end_life();
-    assert!(
-        session.owing(),
-        "taken task debt remains pending after the helper ends"
-    );
+    assert!(session.owing(), "the admitted task still owes an answer");
+    helper
+        .close(Cause::Ended, None, |id| session.fleet.registry.get(id))
+        .unwrap();
     join(&mut session.body, helper.id());
     assert!(!session.body.nursery.holds(helper.id()));
     assert!(!session.owing());
@@ -393,11 +382,11 @@ fn join_collects_failures_without_a_model_prompt() {
             .prompt_for_input(&Input::Child {
                 id: helper.id(),
                 name: "helper".into(),
-                status: ChildStatus::Stopped,
+                status: Status::Stopped,
                 elapsed: Duration::ZERO,
             })
-            .is_none(),
-        "joined helpers' late reports stay quiet"
+            .is_some(),
+        "a report from this epoch survives its helper's join"
     );
     session.body.failures.clear();
 }

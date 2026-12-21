@@ -1,7 +1,7 @@
 //! The pins family of the enquiries.
 
 use crate::card::{Card, encode_card};
-use crate::record::{Forensic, Transient};
+use crate::record::{Forensic, Transient, act_line};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
@@ -21,7 +21,7 @@ impl Dispatch<'_> {
             act,
             subject,
             String::new(),
-            act.done(subject),
+            act_line(act, subject, None, false),
         )?;
         let transient = if let Some(card) = card {
             self.body.pins.insert(key.clone(), card.clone());

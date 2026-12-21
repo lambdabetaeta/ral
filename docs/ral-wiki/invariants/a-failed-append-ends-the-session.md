@@ -1,18 +1,17 @@
-# A failed append ends the session
+# A writer failure cuts the run
 
-**The first recording failure is latched for good, and every later append returns it before writing or publishing.**
+**The first writer failure is sticky and cuts the entire run without deciding a close or report.**
 
 ## Why
 
-- After a failed write the file may end in a partial line, and the in-memory commit count and byte cursor stop naming the file. Appending again could bury the tail or mint loci that point at the wrong bytes.
-- The latch also ends the life bound to the writer, from whichever thread latched, so no agent keeps acting on facts it could not record. The record keeps everything before the failure and can be resumed.
-- An encoding failure, a failed sync and a poisoned append lock latch the same way; a failed append advances neither the commit count nor the cursor.
+- After an encoding, append, sync, writer-lock or live evidence-read failure, no participant can rely on further recording or certification, including births racing the failure.
+- `Unavailable::Ended` is not a writer fault, and a live judge refusal cuts only the implicated roots.
 
 ## Where
 
-- `Log::fail`, `Log::sync_failed` and `Log::check_available` latch into one `FirstFailure<Unavailable>`; `Log::append` returns the standing cause before it seals the line (`exarch/src/record/log.rs`). `FirstFailure::latch` keeps the first cause and cancels the bound life (`core/src/process/first_failure.rs`).
-- Tests: `log_encoding_failure_is_typed_latched_and_never_appended_or_published`, `poison_is_latched_unless_a_failure_came_first` (`exarch/src/record/log/tests.rs`); `a_failed_writer_preserves_its_commits_until_explicit_resume`, `a_failure_ends_the_life_bound_to_its_writer` (`exarch/src/record/seam/tests.rs`).
+- `Log::{latch, fail, health}` (`exarch/src/record/log.rs`) and `FirstFailure::{bind_root, latch}` (`core/src/process/first_failure.rs`).
+- Tests: `a_partial_write_sets_the_run_fault_and_poison_does_not_replace_it`, `a_failed_sync_is_sticky_even_for_a_covered_line_and_never_publishes_a_watermark` (`exarch/src/record/seam/tests.rs`); `a_writer_failure_cuts_even_independent_roots_and_freezes_the_view` (`exarch/src/tui/app/tests.rs`); `a_live_evidence_read_failure_latches_the_writer_without_appending_repair` (`exarch/src/record/session/tests/dispatch.rs`).
 
 ## See also
 
-[[internals/session-record|session-record]], [[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]], [[invariants/a-commit-is-published-under-its-append|a-commit-is-published-under-its-append]].
+[[every-open-helper-belongs-to-its-parents-current-epoch]], [[no-outside-action-outruns-its-sync]], [[internals/session-record|session-record]].

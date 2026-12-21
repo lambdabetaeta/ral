@@ -3,8 +3,9 @@ use super::table::holder;
 use super::*;
 use crate::failure::{ContextFailure, WithdrawalEvidence};
 use crate::record::{
-    AgentId, AgentLog, Forensic, GrepHit, Inherited, Opening, RECORD, Selected, Seq, Sum,
-    ToolResult, Uncommitted, Voice, fixture_dir,
+    AgentId, AgentLog, Forensic, GrepHit, Group, Lineage, NonEmpty, RECORD, Record, Refusal,
+    Selected, Seq, Started, ToolResult, Uncommitted, Voice, commit_line, commits, fixture_dir,
+    judge, recover::scan, tests::assert_sealed_refusal,
 };
 use regex::Regex;
 use std::io::Write as _;
@@ -42,6 +43,7 @@ fn material_here(id: u64, role: Role, bytes: usize) -> Turn {
     Turn {
         body: Body::Here {
             records: vec![Recorded::new(
+                AgentId::new(0),
                 Locus::placeholder(Seq::new(id, 0)),
                 0,
                 record,
@@ -103,8 +105,11 @@ fn under(from: u64, to: u64) -> Location {
 fn step(context: &mut Context, protocol: Transcript) -> Result<(), Refusal> {
     let seq = Seq::new(context.log_len() as u64 + 1, 0);
     context
-        .step_transcript(Recorded::new(Locus::placeholder(seq), 0, protocol))
-        .map_err(Refusal::from)
+        .step_transcript(
+            Recorded::new(AgentId::new(0), Locus::placeholder(seq), 0, protocol),
+            None,
+        )
+        .map_err(|reason| Refusal::at(seq, reason))
 }
 
 /// Evict through the fold, as a recorded cut does.
@@ -296,6 +301,13 @@ fn dispatched(id: &str) -> Transcript {
     Transcript::ToolDispatched { id: id.into() }
 }
 
+fn dispatch(log: &mut AgentLog, id: &str) {
+    drop(
+        log.record_line(NonEmpty::one(dispatched(id).into()))
+            .unwrap(),
+    );
+}
+
 fn result(id: &str) -> ToolResult {
     ToolResult {
         id: id.into(),
@@ -310,10 +322,10 @@ fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
         .unwrap();
     let turn = log.context().next_id();
     log.append_assistant(batch(&BATCH), None).unwrap();
-    let sessions = log.sessions_root().clone();
+    let dir = log.context().run_dir().clone();
     let id = log.id();
     let assert_replay = |live: &Context| {
-        let (back, _) = resume(&sessions, id).unwrap();
+        let back = scanned(&dir, id);
         assert_eq!(back.state, live.state);
         assert_eq!(wire(&back), wire(live));
         assert_eq!(back.transcript_index(), live.transcript_index());
@@ -323,17 +335,8 @@ fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
     assert_eq!(log.context().pending_calls().collect::<Vec<_>>(), BATCH);
     assert_eq!(log.context().in_flight(), None);
 
-    log.begin_tool_call("a".into(), "pwd".into(), "locate".into())
-        .unwrap();
-    let commit = log
-        .seam()
-        .reader()
-        .since(None)
-        .unwrap()
-        .2
-        .last()
-        .unwrap()
-        .unwrap();
+    dispatch(&mut log, "a");
+    let commit = commits(log.seam()).pop().unwrap();
     assert!(
         matches!(commit.records().first.value(), Record::Transcript(Transcript::ToolDispatched { id }) if id == "a")
     );
@@ -446,25 +449,22 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
         let mut log = log();
         log.append_user("where?".into(), None, Voice::Human, None)
             .unwrap();
-        let refused = log.context().log_len() + records.len();
-        let emitter = log.seam();
+        let dir = log.context().run_dir();
         for record in records {
-            drop(emitter.emit(record).unwrap());
+            let mut file = dir.append(RECORD).unwrap();
+            file.write_all(&commit_line(&[record.into()])).unwrap();
+            file.write_all(b"\n").unwrap();
         }
-        let dir = log.dir();
         let mut bytes = dir.read(RECORD).unwrap();
         let torn = b"{torn";
         dir.append(RECORD).unwrap().write_all(torn).unwrap();
         bytes.extend_from_slice(torn);
 
-        let error = resume(log.sessions_root(), log.id())
+        let error = scan(dir.open_update(RECORD).unwrap(), dir)
             .err()
             .expect(case)
             .to_string();
-        assert!(
-            error.contains(&format!("refused a foreign record: record {refused} ")),
-            "{case}: {error}"
-        );
+        assert!(error.contains("refused line"), "{case}: {error}");
         assert!(error.contains(reason), "{case}: {error}");
         assert_eq!(dir.read(RECORD).unwrap(), bytes, "{case}");
         assert!(dir.stat("record.jsonl.crash").is_none(), "{case}");
@@ -479,87 +479,46 @@ fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order_with_their_t
         .unwrap();
     let expected_prompt = wire(source.context());
     let prompt_bytes = source.context().history_bytes();
-    let append = |records: &[(u64, Transcript)]| {
-        let mut file = source.dir().append(RECORD).unwrap();
-        for (at, record) in records {
-            let records = [Record::Transcript(record.clone())];
-            let body = serde_json::json!({"at_unix_ms": at, "records": records}).to_string();
-            writeln!(
-                file,
-                r#"{{"sum":"{}","commit":{body}}}"#,
-                Sum::of(body.as_bytes())
-            )
-            .unwrap();
-        }
-    };
-    let fork = |id, parent_id, parent: &Context| {
-        AgentLog::create(
-            source.sessions_root(),
-            AgentId::new(id),
-            Opening {
-                parent: Some(parent_id),
-                name: "fork",
-                returns: false,
-                selected: &Selected::for_test("model"),
-                system: "",
-                inherited: Some(Inherited {
-                    turns: parent.linked(),
-                    evictions: parent.evictions(),
-                }),
-                grants: source.grants().clone(),
-            },
-        )
-        .unwrap()
-        .0
-    };
-
-    append(&[
-        (90, batch_turn(&BATCH)),
-        (70, dispatched("a")),
-        (40, Transcript::ToolResult(result("a"))),
-    ]);
-    let (partial, _) = resume(source.sessions_root(), source.id()).unwrap();
-    assert_eq!(partial.pending_calls().collect::<Vec<_>>(), BATCH[1..]);
-    assert!(partial.history_bytes() > prompt_bytes);
-    let child = fork(1, source.id(), &partial);
-    let grandchild = fork(3, child.id(), child.context());
-    let original = &partial.linked()[1].at;
+    source.append_assistant(batch(&BATCH), None).unwrap();
+    dispatch(&mut source, "a");
+    source.complete_tool_call(result("a"), false).unwrap();
+    let child = fork(&source, 1);
+    let grandchild = fork(&child, 3);
+    let original = &source.context().linked()[1].at;
     for fork in [&child, &grandchild] {
         let context = fork.context();
         assert_eq!(wire(context), expected_prompt);
         assert_eq!(context.history_bytes(), prompt_bytes);
         assert_eq!(context.turn(2).unwrap().bytes, 0);
         assert_eq!(context.pending_calls().next(), None);
-        let inherited = &context.linked()[1].at;
-        assert_eq!(inherited.source, original.source);
-        assert_eq!(inherited.loci, original.loci);
+        assert_eq!(&context.linked()[1].at, original);
     }
 
-    append(&[
-        (80, Transcript::ToolResult(result("c"))),
-        (30, Transcript::ToolResult(result("b"))),
-    ]);
-    let (complete, _) = resume(source.sessions_root(), source.id()).unwrap();
-    let child = fork(2, source.id(), &complete);
-    let mut expected = vec![ChatMessage::user("where?"), batch(&BATCH)];
-    expected.extend(BATCH.map(|id| ChatMessage::from(ToolResponse::new(id, result(id).content))));
-    assert_eq!(
-        wire(child.context()),
-        serde_json::to_vec(&expected).unwrap()
-    );
-    assert_eq!(child.context().history_bytes(), message_bytes(&expected));
-    let seeded = child.context().turn(2).unwrap().records();
-    assert_eq!(
-        seeded.iter().map(Recorded::at_unix_ms).collect::<Vec<_>>(),
-        [90, 40, 80, 30]
-    );
+    for id in &BATCH[1..] {
+        source
+            .answer_call(Forensic::Cancelled.into(), result(id))
+            .unwrap();
+    }
+    let complete = source.context();
+    let child = fork(&source, 2);
+    assert_eq!(wire(child.context()), wire(complete));
+    assert_eq!(child.context().history_bytes(), complete.history_bytes());
+    let times = |ctx: &Context| {
+        ctx.turn(2)
+            .unwrap()
+            .records()
+            .iter()
+            .map(Recorded::at_unix_ms)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(times(child.context()), times(complete));
 
     let mut turns = complete.linked();
     turns[1].at.loci.swap(2, 3);
     let offending = turns[1].at.loci[2].seq();
-    let path = source.dir().path().join(RECORD);
+    let path = source.context().run_dir().path().join(RECORD);
     assert_eq!(
-        refused_seed(&source, turns),
+        refused_seed(&source, &turns),
         ContextFailure::InadmissibleInheritedRecord {
             turn: 2u64.into(),
             source: source.id().get().into(),
@@ -570,22 +529,72 @@ fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order_with_their_t
     );
 }
 
-fn refused_seed(source: &AgentLog, turns: Vec<Linked>) -> ContextFailure {
-    let mut child = Context::new(AgentId::new(4), source.sessions_root().clone());
-    let refusal = step(
-        &mut child,
-        Transcript::Inherited {
-            turns,
-            evictions: vec![],
+fn fork(parent: &AgentLog, child: u64) -> AgentLog {
+    let id = AgentId::new(child);
+    let started = Started {
+        lineage: Lineage::Helper {
+            parent: parent.id(),
         },
-    )
-    .unwrap_err();
-    assert_eq!(child.log_len(), 0);
-    assert_eq!(child.transcript_index(), []);
-    let Refusal::ReadBack(cause) = refusal else {
-        panic!("expected a seed read-back refusal, got {refusal}");
+        name: format!("child-{child}"),
+        selected: Selected::for_test("model"),
+        grants: parent.grants().clone(),
     };
-    cause
+    let (link, seeds) = parent.prepare_inheritance().unwrap();
+    let decision = judge::spawn(
+        parent.id(),
+        id,
+        started.clone(),
+        "task".into(),
+        Some(&link),
+        String::new(),
+        vec![
+            Forensic::HarnessResult {
+                text: "spawned in test".into(),
+            }
+            .into(),
+        ],
+    );
+    let run = parent.seam().run();
+    let (birth, _) = run
+        .commit_with(NonEmpty {
+            first: Group::Rows {
+                agent: parent.id(),
+                records: decision.first.1,
+            },
+            rest: decision
+                .rest
+                .into_iter()
+                .map(|(agent, records)| Group::Born {
+                    agent,
+                    records,
+                    inherited_from: Some(parent.context()),
+                })
+                .collect(),
+        })
+        .unwrap()
+        .pop()
+        .unwrap();
+    AgentLog::born(
+        run.emitter(id),
+        parent.context().run_dir(),
+        &started,
+        &birth,
+        Some(seeds),
+    )
+}
+
+fn refused_seed(source: &AgentLog, turns: &[Linked]) -> ContextFailure {
+    read_seeds(source.context().run_dir(), turns).unwrap_err()
+}
+
+fn scanned(dir: &OwnDir, id: AgentId) -> Context {
+    scan(dir.open_update(RECORD).unwrap(), dir)
+        .unwrap()
+        .agents
+        .remove(&id)
+        .unwrap()
+        .context
+        .unwrap()
 }
 
 #[test]
@@ -621,7 +630,7 @@ fn an_inherited_resident_pointer_must_open_as_its_row() {
         ("another turn's opener", wrong_id),
         ("another role's opener", wrong_role),
     ] {
-        let cause = refused_seed(&source, turns);
+        let cause = refused_seed(&source, &turns);
         assert!(
             matches!(cause, ContextFailure::InadmissibleInheritedRecord { .. }),
             "{case}: {cause:?}"
@@ -634,11 +643,18 @@ fn an_inherited_resident_pointer_must_open_as_its_row() {
         assert!(message.contains("source agent 0"), "{case}: {message}");
     }
 
-    let cause = refused_seed(&source, pointless);
+    let cause = refused_seed(&source, &pointless);
     assert!(
         matches!(cause, ContextFailure::EmptyInheritedPointer { .. }),
         "no records: {cause:?}"
     );
+
+    let mut wrong_source = source.context().linked();
+    wrong_source[0].at.source = AgentId::new(42);
+    let refusal = refused_seed(&source, &wrong_source);
+    assert!(matches!(refusal, ContextFailure::ReadBack {
+        cause: crate::failure::RecordReadFailure::LocusAgentMismatch { expected, found }, ..
+    } if expected == 42u64.into() && found == source.id().get().into()));
 }
 
 /// A span is never inverted: neither constructed nor read back so.
@@ -880,7 +896,7 @@ fn rewind_withdraws_by_id_and_refuses_an_anchor_inside_an_eviction() {
     );
     assert!(matches!(
         step(&mut context, Transcript::Rewound { anchor: 2 }),
-        Err(Refusal::Foreign { reason, .. }) if reason.contains("inside the eviction over turns 1–2")
+        Err(Refusal { reason, .. }) if reason.contains("inside the eviction over turns 1–2")
     ));
     step(&mut context, Transcript::Rewound { anchor: 5 }).expect("an eviction's first turn");
     assert_eq!(
@@ -931,7 +947,7 @@ fn rewind_withdraws_by_id_and_refuses_an_anchor_inside_an_eviction() {
         assert!(
             matches!(
                 step(&mut context, Transcript::Rewound { anchor }),
-                Err(Refusal::Foreign { reason, .. }) if reason.contains(said)
+                Err(Refusal { reason, .. }) if reason.contains(said)
             ),
             "a rewind to turn {anchor} is foreign"
         );
@@ -960,27 +976,8 @@ fn an_inherited_table_keeps_evictions() {
     rounds(&mut parent, 3);
     cut(&mut parent, 3, 4, Some("inner"));
     cut(&mut parent, 2, 5, Some("outer"));
-    let Inherited { turns, evictions } = parent.inherited_context();
-    assert_eq!(
-        turns
-            .iter()
-            .map(|linked| (linked.row.id, linked.row.location))
-            .collect::<Vec<_>>(),
-        [
-            (1, Location::Resident),
-            (2, under(2, 5)),
-            (3, under(3, 4)),
-            (4, under(3, 4)),
-            (5, under(2, 5)),
-            (6, Location::Resident),
-        ]
-    );
-    let link = |turns, evictions| Transcript::Inherited { turns, evictions };
-    let child = || Context::new(AgentId::new(1), parent.sessions_root().clone());
-
-    let mut inherited = child();
-    step(&mut inherited, link(turns.clone(), evictions.clone())).expect("the parent's own link");
-    assert_eq!(wire(&inherited), wire(parent.context()));
+    let inherited = fork(&parent, 1);
+    assert_eq!(wire(inherited.context()), wire(parent.context()));
     let located = |context: &Context| {
         context
             .transcript_index()
@@ -988,23 +985,84 @@ fn an_inherited_table_keeps_evictions() {
             .map(|row| (row.span, row.location))
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        located(&inherited),
-        located(parent.context()),
-        "every eviction keeps its residency across the link"
-    );
+    assert_eq!(located(inherited.context()), located(parent.context()));
+    let back = scanned(parent.context().run_dir(), inherited.id());
+    assert_eq!(back.linked(), inherited.context().linked());
+    assert_eq!(back.evictions(), inherited.context().evictions());
+}
 
-    let crossed = [evictions.clone(), vec![eviction(4, 6, Some("across"))]].concat();
-    assert!(matches!(
-        step(&mut child(), link(turns.clone(), crossed)),
-        Err(Refusal::Foreign { reason, .. }) if reason.contains("no sequence of evictions leaves")
-    ));
-    let mut contradicted = turns;
-    contradicted[2].row.location = under(2, 5);
-    assert!(matches!(
-        step(&mut child(), link(contradicted, evictions)),
-        Err(Refusal::Foreign { reason, .. }) if reason.contains("its evictions contradict")
-    ));
+#[test]
+fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
+    let forgeries: [fn(&mut crate::record::Inherited); 3] = [
+        |link| link.evictions.push(eviction(4, 6, Some("forged eviction"))),
+        |link| link.turns[2].row.location = under(2, 5),
+        |link| {
+            link.turns
+                .retain(|row| row.row.location != Location::Withdrawn);
+        },
+    ];
+    for forge in forgeries {
+        let mut parent = log();
+        rounds(&mut parent, 4);
+        cut(&mut parent, 3, 4, Some("inner"));
+        cut(&mut parent, 2, 5, Some("outer"));
+        parent.rewind(7).unwrap();
+        let (actor, _) = parent.prepare_inheritance().unwrap();
+        assert_eq!(actor.turns[2].row.location, under(3, 4));
+        assert_eq!(actor.turns[6].row.location, Location::Withdrawn);
+        let mut forged = actor.clone();
+        forge(&mut forged);
+        assert_ne!(actor, forged);
+        let id = AgentId::new(1);
+        let started = Started {
+            lineage: Lineage::Helper {
+                parent: parent.id(),
+            },
+            name: "invalid".into(),
+            selected: Selected::for_test("model"),
+            grants: parent.grants().clone(),
+        };
+        let decision = judge::spawn(
+            parent.id(),
+            id,
+            started,
+            "task".into(),
+            Some(&forged),
+            String::new(),
+            vec![
+                Forensic::HarnessResult {
+                    text: "attempted spawn".into(),
+                }
+                .into(),
+            ],
+        );
+        let dir = parent.context().run_dir();
+        let before = dir.read(RECORD).unwrap();
+        let run = parent.seam().run();
+        let result = run.commit_with(NonEmpty {
+            first: Group::Rows {
+                agent: parent.id(),
+                records: decision.first.1.clone(),
+            },
+            rest: decision
+                .rest
+                .iter()
+                .map(|(agent, records)| Group::Born {
+                    agent: *agent,
+                    records: records.clone(),
+                    inherited_from: Some(parent.context()),
+                })
+                .collect(),
+        });
+        assert!(matches!(result, Err(crate::record::Unavailable::Ended)));
+        assert_eq!(dir.read(RECORD).unwrap(), before);
+        assert!(!run.has_head(id));
+        assert!(matches!(
+            parent.seam().fault().unwrap().cause(),
+            crate::record::Cause::Refused(_)
+        ));
+        assert_sealed_refusal(dir, 0, &decision, "actor's exact inheritance");
+    }
 }
 
 #[test]
@@ -1015,7 +1073,7 @@ fn fold_equals_memo_across_nested_evictions() {
     cut(&mut live, 2, 5, Some("outer"));
     cut(&mut live, 1, 6, None);
     rounds(&mut live, 1);
-    let (memo, _) = resume(live.sessions_root(), live.id()).expect("replay");
+    let memo = scanned(live.context().run_dir(), live.id());
     assert_eq!(wire(&memo), wire(live.context()));
     assert_eq!(memo.history_bytes(), live.context().history_bytes());
     assert_eq!(memo.transcript_index(), live.context().transcript_index());
@@ -1246,10 +1304,7 @@ fn a_clear_withdraws_every_turn_and_keeps_the_system_prompt() {
         dispatched: None,
     };
     assert!(
-        matches!(
-            step(&mut context, Transcript::Cleared),
-            Err(Refusal::Foreign { .. })
-        ),
+        matches!(step(&mut context, Transcript::Cleared), Err(Refusal { .. })),
         "a clear is refused mid-batch"
     );
     context.state = State::default();
@@ -1316,7 +1371,7 @@ fn an_import_must_be_fresh() {
     );
     assert!(matches!(
         step(&mut context, Transcript::Import { turn: 2, message: ChatMessage::user("again") }),
-        Err(Refusal::Foreign { reason, .. }) if reason.contains("moved past")
+        Err(Refusal { reason, .. }) if reason.contains("moved past")
     ));
     step(
         &mut context,
@@ -1334,52 +1389,27 @@ fn an_import_must_be_fresh() {
 #[test]
 fn an_unreadable_parent_refuses_the_link_and_changes_nothing() {
     let source = AgentId::new(7);
-    let sessions = OwnDir::for_test("unreadable-parent").expect("a test directory");
-    let mut context = Context::new(AgentId::new(0), sessions.clone());
-    let link = Transcript::Inherited {
-        turns: vec![Linked {
-            row: TurnRow {
-                id: 1,
-                role: Role::User,
-                kind: TurnKind::Inherited,
-                label: "one".into(),
-                bytes: 10,
-                location: Location::Resident,
-            },
-            at: Pointer {
-                source,
-                loci: vec![Locus::placeholder(Seq::new(1, 0))],
-            },
-        }],
-        evictions: Vec::new(),
-    };
-    let Err(Refusal::ReadBack(error)) = Context::step(
-        &mut context,
-        Recorded::new(
-            Locus::placeholder(Seq::new(1, 0)),
-            0,
-            Record::Transcript(link),
-        ),
-    ) else {
-        panic!("a missing parent file is unreadable")
-    };
-    let named = sessions.path().join(source.to_string()).join(RECORD);
-    assert!(
-        matches!(
-            &error,
-            ContextFailure::ReadBack {
-                turn,
-                source: actual_source,
-                record,
-                cause: crate::failure::RecordReadFailure::Io(_),
-            } if *turn == 1u64.into()
-                && *actual_source == source.get().into()
-                && *record == ral_core::text::quote_native(named.as_os_str())
-        ),
-        "{error:?}"
-    );
-    assert_eq!(context.log_len(), 0);
-    assert_eq!(context.transcript_index(), Vec::<SpanRow>::new());
+    let run = OwnDir::for_test("unreadable-parent").expect("a test directory");
+    let turns = vec![Linked {
+        row: TurnRow {
+            id: 1,
+            role: Role::User,
+            kind: TurnKind::Inherited,
+            label: "one".into(),
+            bytes: 10,
+            location: Location::Resident,
+        },
+        at: Pointer {
+            source,
+            loci: vec![Locus::placeholder(Seq::new(1, 0))],
+        },
+    }];
+    let error = read_seeds(&run, &turns).unwrap_err();
+    let named = run.path().join(RECORD);
+    assert!(matches!(error,
+        ContextFailure::ReadBack { turn, source: actual_source, record, cause: crate::failure::RecordReadFailure::Io(_) }
+        if turn == 1u64.into() && actual_source == source.get().into()
+            && record == ral_core::text::quote_native(named.as_os_str())));
 }
 
 #[test]
@@ -1402,17 +1432,8 @@ fn the_read_free_live_fold_rejects_inheritance_without_touching_an_ancestor() {
         }],
         evictions: Vec::new(),
     };
-    let failure = context
-        .step_live(Recorded::new(
-            Locus::placeholder(Seq::new(1, 0)),
-            0,
-            protocol,
-        ))
-        .unwrap_err();
-    assert!(matches!(
-        *failure.record,
-        Record::Transcript(Transcript::Inherited { .. })
-    ));
+    let failure = step(&mut context, protocol).unwrap_err();
+    assert!(failure.reason.contains("witnessed birth"));
     assert_eq!(context.log_len(), 0);
     assert_eq!(context.transcript_index(), Vec::<SpanRow>::new());
     assert_eq!(context.state, State::ReadyForUser);

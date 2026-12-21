@@ -1,80 +1,105 @@
 use super::*;
-use crate::failure::HelperFailure;
-use ral_core::data::datum::Datum;
+use ral_core::carrier::Disconnect;
+use ral_core::data::json::JsonFormat;
 use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolFailure, Reason};
-use serde_json::json;
+use ral_core::own::OwnDir;
+use ral_core::protocol::WireError;
+use std::io::{self, Write as _};
+
+pub(super) fn assert_sealed_refusal(
+    dir: &OwnDir,
+    stamp: u64,
+    line: &judge::DecisionLine,
+    reason: &str,
+) {
+    let body = json::RawBody::from_records(
+        stamp,
+        line.iter()
+            .flat_map(|(agent, rows)| rows.iter().map(|row| (*agent, row))),
+    )
+    .unwrap()
+    .encode(JsonFormat::Compact);
+    let body = std::str::from_utf8(&body).unwrap();
+    let mut image = dir.read(RECORD).unwrap();
+    let number = image.split_inclusive(|b| *b == b'\n').count() as u64 + 1;
+    let sealed = format!(
+        "{{\"sum\":\"{}\",\"commit\":{body}}}\n",
+        Sum::of(body.as_bytes())
+    );
+    dir.append(RECORD)
+        .unwrap()
+        .write_all(sealed.as_bytes())
+        .unwrap();
+    image.extend_from_slice(sealed.as_bytes());
+    let error = recover::scan(dir.open_update(RECORD).unwrap(), dir)
+        .err()
+        .expect("a sealed non-decision must refuse");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    let refusal = error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<Refusal>())
+        .unwrap_or_else(|| panic!("expected a judgment refusal: {error}"));
+    assert_eq!(refusal.line, number);
+    assert!(
+        refusal.reason.contains(reason),
+        "wanted {reason:?}: {refusal}"
+    );
+    assert_eq!(dir.read(RECORD).unwrap(), image);
+    assert!(dir.try_stat("record.jsonl.crash").unwrap().is_none());
+}
 
 #[test]
-fn child_failures_keep_original_refusals_separate_from_portable_causes_and_panics() {
+fn status_preserves_refusals_panics_and_provider_stops_without_the_reply_value() {
     let error = ral_core::error::Error::new(Reason::Protocol(Box::new(
         ProtocolFailure::VersionMismatch {
             front: 43,
             engine: 44,
         },
     )))
-    .with_context("helper attachment");
-    assert_eq!(WireError::from(error.clone()).hints, Vec::<String>::new());
-    let error = error.with_hint("first").with_hint("second");
+    .with_context("helper attachment")
+    .with_hint("first")
+    .with_hint("second");
     let wire = WireError::from(error.clone());
-    let failure = ChildFailure::disconnected(&Disconnect::Refused(wire.clone()));
-    assert_eq!(failure, ChildFailure::Refused(wire));
-    let ChildFailure::Refused(refusal) = &failure else {
-        panic!("original refusal")
-    };
-    let restored = refusal.clone().into_error();
-    assert_eq!(restored.reason, error.reason);
-    assert_eq!(restored.context(), error.context());
-    assert_eq!(restored.hints(), error.hints());
-    for failure in [
-        failure,
-        ChildFailure::Cause(HelperFailure::Panicked),
-        ChildFailure::Panicked("host panic evidence".into()),
-        ChildFailure::Cause(HelperFailure::NoReply),
+    assert_eq!(
+        Cause::disconnected(&Disconnect::Refused(wire.clone())),
+        Cause::Refused(wire.clone())
+    );
+    for cause in [
+        Cause::Refused(wire),
+        Cause::Panicked("host panic evidence".into()),
+        Cause::NoReply,
+        Cause::ProviderStopped(crate::failure::ProviderStop::ContentFilter(
+            "policy stop".into(),
+        )),
     ] {
-        let expected = match &failure {
-            ChildFailure::Cause(cause) => json!({ "cause": cause.clone().encode() }),
-            ChildFailure::Refused(wire) => json!({
-                "refused": serde_json::from_slice::<serde_json::Value>(
-                    &ral_core::data::json::to_datum_vec(wire.clone()),
-                )
-                .unwrap()
-            }),
-            ChildFailure::Panicked(evidence) => json!({ "panicked": evidence }),
-        };
-        let status = ChildStatus::Failed(failure.clone());
-        assert_eq!(status.settlement(), Settlement::Failed { reason: failure });
+        let status: Status<FOValue> = Status::Failed(cause.clone());
+        assert_eq!(status.as_ref().map(drop), Status::Failed(cause));
         let line = commit_line(&[Record::Control(Control::Status {
             status: status.clone(),
         })]);
         let stored: serde_json::Value = serde_json::from_slice(&line).unwrap();
-        assert_eq!(
-            stored["commit"]["records"][0]["Control"]["status"]["status"],
-            json!({ "failed": expected })
+        assert_eq!(stored["commit"]["records"][0]["agent"], 0);
+        assert!(
+            stored["commit"]["records"][0]["record"]["Control"]["status"]["status"]["failed"]
+                .is_object()
         );
-        let (_, records) = parse_line(&line).expect("stored child status must unseal");
+        let (_, records) = parse_line(&line).expect("stored status must unseal");
         let [Record::Control(Control::Status { status: back })] = records.as_slice() else {
-            panic!("stored child status must remain a status");
+            panic!("stored status");
         };
         assert_eq!(back, &status);
-        if let ChildStatus::Failed(ChildFailure::Refused(wire)) = back {
+        if let Status::Failed(Cause::Refused(wire)) = back {
             let restored = wire.clone().into_error();
             assert_eq!(restored.reason, error.reason);
             assert_eq!(restored.context(), error.context());
             assert_eq!(restored.hints(), error.hints());
         }
-        let bytes = ral_core::data::json::to_vec(&status).unwrap();
-        assert_eq!(
-            ral_core::data::json::from_slice::<ChildStatus>(&bytes).unwrap(),
-            status
-        );
     }
-    let failure = ChildFailure::disconnected(&Disconnect::Lost(ConnectionFailure::Closed(
-        ConnectionClosed::TransportDropped,
-    )));
-    assert!(matches!(
-        failure,
-        ChildFailure::Cause(HelperFailure::Connection(ConnectionFailure::Closed(
-            ConnectionClosed::TransportDropped
-        )))
-    ));
+    let disconnected = ConnectionFailure::Closed(ConnectionClosed::TransportDropped);
+    assert_eq!(
+        Cause::disconnected(&Disconnect::Lost(disconnected.clone())),
+        Cause::Connection(disconnected)
+    );
+    assert_eq!(Status::Replied(5).as_ref().map(drop), Status::Replied(()));
+    assert_eq!(Status::<FOValue>::Stopped.map(drop), Status::Stopped);
 }

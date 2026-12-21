@@ -351,7 +351,7 @@ fn pending_helpers_suppress_repairs_without_spending_or_consuming_pin_edges() {
 fn a_self_nudge_continues_one_prompt_inside_one_job() {
     use crate::agent::testkit::{host, ral_call, scripted, set_provider, trunk};
     use crate::provider::scripted::{Reply, Script};
-    use crate::record::{ChildStatus, Record, Transcript, Voice};
+    use crate::record::{Record, Status, Transcript, Voice};
     use std::time::{Duration, Instant};
 
     let mut root = trunk(true);
@@ -367,7 +367,12 @@ fn a_self_nudge_continues_one_prompt_inside_one_job() {
                 )])),
         ),
     );
-    root.address().steer("one prompt".into(), None).unwrap();
+    crate::bus::stage(vec![(
+        root.address().clone(),
+        crate::record::SeedKind::Prompt,
+        "one prompt".into(),
+    )])
+    .unwrap();
     let host = host(root);
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut records = Vec::new();
@@ -377,8 +382,8 @@ fn a_self_nudge_continues_one_prompt_inside_one_job() {
             .feed()
             .recv_timeout(remaining)
             .expect("the nudged job settles within five seconds");
-        if let crate::bus::Signal::Commit(_, commit) = signal {
-            records.extend(commit.values().into_iter().cloned());
+        if let crate::bus::Signal::Commit(commits) = signal {
+            records.extend(commits.iter().flat_map(|commit| commit.values()).cloned());
             if records.iter().any(|r| {
                 matches!(
                     r,
@@ -449,7 +454,7 @@ fn a_self_nudge_continues_one_prompt_inside_one_job() {
         count(|r| matches!(
             r,
             Record::Control(crate::record::Control::Status {
-                status: ChildStatus::Replied(_)
+                status: Status::Replied(_)
             })
         )),
         1

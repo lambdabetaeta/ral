@@ -49,9 +49,12 @@ fn drive_deliberate(session: &mut Agent, rx: &BusReceiver, prompt: &str) -> Driv
     let mut transients = Vec::new();
     for signal in rx.drain_pending() {
         match signal {
-            Signal::Commit(agent, commit) if agent == id => {
-                facts.extend(commit.into_records().into_iter().map(Recorded::into_value));
-            }
+            Signal::Commit(commits) => facts.extend(
+                commits
+                    .into_iter()
+                    .filter(|commit| commit.agent() == id)
+                    .flat_map(|commit| commit.into_records().into_iter().map(Recorded::into_value)),
+            ),
             Signal::Transient(agent, transient) if agent == id => transients.push(transient),
             _ => {}
         }
@@ -387,22 +390,10 @@ fn eviction_fires_at_the_turn_boundary_and_keeps_the_recent_exchange() {
     assert!(session.is_ready());
 
     // Reclamation is heap-only: the one seam's log keeps every byte.
-    #[derive(serde::Deserialize)]
-    struct Line {
-        commit: Commit,
-    }
-    #[derive(serde::Deserialize)]
-    struct Commit {
-        records: Vec<Record>,
-    }
-    let records: Vec<Record> = serde_json::Deserializer::from_reader(std::io::BufReader::new(
-        std::fs::File::open(session.log_dir().path().join("record.jsonl")).unwrap(),
-    ))
-    .into_iter::<Line>()
-    .map(|line| line.map(|line| line.commit.records))
-    .collect::<Result<Vec<_>, _>>()
-    .unwrap()
-    .concat();
+    let records: Vec<Record> = crate::record::commits(session.seam())
+        .into_iter()
+        .flat_map(|commit| commit.into_records().into_iter().map(Recorded::into_value))
+        .collect();
     assert!(
         records.iter().any(|record| matches!(
             record,

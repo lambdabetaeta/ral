@@ -1,68 +1,45 @@
 //! Complete serialization mirrors; domain checks precede semantic hydration.
 use super::{
-    AgentId, BlockId, ChildFailure, ChildStatus, Control, Count, CountRule, DecodeCause,
-    DecodeFailure, Disconnect, Display, Done, Fields, Forensic, HelperFailure, JobId,
-    JsonEncodeFailure, JsonRef, Mirror, Post, PostId, RawCard, RawChange, RawChatMessage, RawDatum,
-    RawEviction, RawFOValue, RawLinked, RawNonEmpty, RawPath, RawProviderError, RawSelected,
-    RawSettlement, RawSpanRow, RawVia, Record, RecordedGrants, Schedule, Serialize, Spent, Started,
-    ToolResult, Transcript, Tuning, Usage, Verdict, Voice, WireError, duplicate, external, length,
-    missing, on_json_stack, required_payload, unit,
+    AgentId, BlockId, Cause, Control, Count, CountRule, DecodeCause, DecodeFailure, Disconnect,
+    Display, Done, EnquiryAction, Fields, Forensic, JobId, JsonEncodeFailure, JsonRef, Lineage,
+    Mirror, Post, PostId, RawCard, RawChange, RawChatMessage, RawDatum, RawEviction, RawFOValue,
+    RawLinked, RawNonEmpty, RawProviderError, RawSelected, RawSpanRow, RawVia, Record,
+    RecordedGrants, Schedule, Serialize, Spent, Started, Status, ToolResult, Transcript, Tuning,
+    Usage, Verdict, Voice, duplicate, external, length, missing, on_json_stack, required_payload,
+    unit,
 };
 #[derive(Debug, Serialize)]
 pub(crate) struct RawStarted {
-    session_id: AgentId,
+    lineage: Lineage,
     name: String,
-    parent: Option<AgentId>,
-    returns: bool,
     selected: RawSelected,
-    log_dir: RawPath,
-    at_unix_ms: u64,
     grants: RawDatum<RecordedGrants>,
 }
 impl Mirror for RawStarted {
     type Value = Started;
     fn read(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
         let fields = Fields::product(value)?;
-        read_fields!(fields, true, Self, { session_id: AgentId => required, name: String => required, parent: Option<AgentId> => optional, returns: bool => required, selected: RawSelected => required, log_dir: RawPath => required, at_unix_ms: u64 => required, grants: RawDatum<RecordedGrants> => required })
+        read_fields!(fields, true, Self, { lineage: Lineage => required, name: String => required, selected: RawSelected => required, grants: RawDatum<RecordedGrants> => required })
     }
     fn check(&self) -> Result<(), DecodeFailure> {
-        self.session_id.check().map_err(|e| e.field("session_id"))?;
-        self.name.check().map_err(|e| e.field("name"))?;
-        self.parent.check().map_err(|e| e.field("parent"))?;
-        self.returns.check().map_err(|e| e.field("returns"))?;
         self.selected.check().map_err(|e| e.field("selected"))?;
-        self.log_dir.check().map_err(|e| e.field("log_dir"))?;
-        self.at_unix_ms.check().map_err(|e| e.field("at_unix_ms"))?;
         self.grants.check().map_err(|e| e.field("grants"))?;
         Ok(())
     }
     fn hydrate(&self) -> Self::Value {
         Started {
-            session_id: self.session_id.hydrate(),
-            name: self.name.hydrate(),
-            parent: self.parent.hydrate(),
-            returns: self.returns.hydrate(),
+            lineage: self.lineage,
+            name: self.name.clone(),
             selected: self.selected.hydrate(),
-            log_dir: self.log_dir.hydrate(),
-            at_unix_ms: self.at_unix_ms.hydrate(),
             grants: self.grants.hydrate(),
         }
     }
     fn from_value(value: &Self::Value) -> Result<Self, JsonEncodeFailure> {
         Ok(Self {
-            session_id: <AgentId as Mirror>::from_value(&value.session_id)
-                .map_err(|e| e.field("session_id"))?,
-            name: <String as Mirror>::from_value(&value.name).map_err(|e| e.field("name"))?,
-            parent: <Option<AgentId> as Mirror>::from_value(&value.parent)
-                .map_err(|e| e.field("parent"))?,
-            returns: <bool as Mirror>::from_value(&value.returns)
-                .map_err(|e| e.field("returns"))?,
+            lineage: value.lineage,
+            name: value.name.clone(),
             selected: <RawSelected as Mirror>::from_value(&value.selected)
                 .map_err(|e| e.field("selected"))?,
-            log_dir: <RawPath as Mirror>::from_value(&value.log_dir)
-                .map_err(|e| e.field("log_dir"))?,
-            at_unix_ms: <u64 as Mirror>::from_value(&value.at_unix_ms)
-                .map_err(|e| e.field("at_unix_ms"))?,
             grants: <RawDatum<RecordedGrants> as Mirror>::from_value(&value.grants)
                 .map_err(|e| e.field("grants"))?,
         })
@@ -138,9 +115,19 @@ impl Mirror for RawRecord {
 pub(crate) enum RawControl {
     SessionStarted(RawStarted),
     SessionResumed {
-        selected: RawSelected,
-        returns: bool,
-        at_unix_ms: u64,
+        interrupted: bool,
+        imported: Vec<PostId>,
+    },
+    SessionClosed,
+    Cleared,
+    Rebound,
+    Dismissed {
+        helper: AgentId,
+    },
+    Fired {
+        label: String,
+        booking: u64,
+        next_unix_ms: Option<u64>,
     },
     JobOpened,
     JobSettled {
@@ -148,7 +135,7 @@ pub(crate) enum RawControl {
         stopped: bool,
     },
     Status {
-        status: RawChildStatus,
+        status: RawStatus<RawFOValue>,
     },
     Posted(Post),
     Taken {
@@ -181,6 +168,11 @@ impl Mirror for RawControl {
                 &[
                     "session_started",
                     "session_resumed",
+                    "session_closed",
+                    "cleared",
+                    "rebound",
+                    "dismissed",
+                    "fired",
                     "job_opened",
                     "job_settled",
                     "status",
@@ -200,7 +192,20 @@ impl Mirror for RawControl {
                 "session_resumed" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
-                    (|| read_fields!(fields, true, Self::SessionResumed, { selected: RawSelected => required, returns: bool => required, at_unix_ms: u64 => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                    (|| read_fields!(fields, true, Self::SessionResumed, { interrupted: bool => required, imported: Vec<PostId> => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                }
+                "session_closed" => unit(payload, tag).map(|()| Self::SessionClosed),
+                "cleared" => unit(payload, tag).map(|()| Self::Cleared),
+                "rebound" => unit(payload, tag).map(|()| Self::Rebound),
+                "dismissed" => {
+                    let fields = Fields::product(required_payload(payload, tag)?)
+                        .map_err(|e| e.payload(tag))?;
+                    (|| read_fields!(fields, true, Self::Dismissed, { helper: AgentId => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                }
+                "fired" => {
+                    let fields = Fields::product(required_payload(payload, tag)?)
+                        .map_err(|e| e.payload(tag))?;
+                    (|| read_fields!(fields, true, Self::Fired, { label: String => required, booking: u64 => required, next_unix_ms: Option<u64> => optional }))().map_err(|e: DecodeFailure| e.payload(tag))
                 }
                 "job_opened" => unit(payload, tag).map(|()| Self::JobOpened),
                 "job_settled" => {
@@ -211,7 +216,7 @@ impl Mirror for RawControl {
                 "status" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
-                    (|| read_fields!(fields, true, Self::Status, { status: RawChildStatus => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                    (|| read_fields!(fields, true, Self::Status, { status: RawStatus<RawFOValue> => required }))().map_err(|e: DecodeFailure| e.payload(tag))
                 }
                 "posted" => <Post>::read(required_payload(payload, tag)?)
                     .map(Self::Posted)
@@ -253,18 +258,13 @@ impl Mirror for RawControl {
     fn check(&self) -> Result<(), DecodeFailure> {
         on_json_stack(|| match self {
             Self::SessionStarted(value) => value.check().map_err(|e| e.payload("session_started")),
-            Self::SessionResumed {
-                selected,
-                returns,
-                at_unix_ms,
-            } => (|| {
-                selected.check().map_err(|e| e.field("selected"))?;
-                returns.check().map_err(|e| e.field("returns"))?;
-                at_unix_ms.check().map_err(|e| e.field("at_unix_ms"))?;
-                Ok(())
-            })()
-            .map_err(|e: DecodeFailure| e.payload("session_resumed")),
-            Self::JobOpened => Ok(()),
+            Self::SessionResumed { .. }
+            | Self::SessionClosed
+            | Self::Cleared
+            | Self::Rebound
+            | Self::Dismissed { .. }
+            | Self::Fired { .. }
+            | Self::JobOpened => Ok(()),
             Self::JobSettled { job, stopped } => (|| {
                 job.check().map_err(|e| e.field("job"))?;
                 stopped.check().map_err(|e| e.field("stopped"))?;
@@ -320,13 +320,24 @@ impl Mirror for RawControl {
         on_json_stack(|| match self {
             Self::SessionStarted(value) => Control::SessionStarted(value.hydrate()),
             Self::SessionResumed {
-                selected,
-                returns,
-                at_unix_ms,
+                interrupted,
+                imported,
             } => Control::SessionResumed {
-                selected: selected.hydrate(),
-                returns: returns.hydrate(),
-                at_unix_ms: at_unix_ms.hydrate(),
+                interrupted: *interrupted,
+                imported: imported.clone(),
+            },
+            Self::SessionClosed => Control::SessionClosed,
+            Self::Cleared => Control::Cleared,
+            Self::Rebound => Control::Rebound,
+            Self::Dismissed { helper } => Control::Dismissed { helper: *helper },
+            Self::Fired {
+                label,
+                booking,
+                next_unix_ms,
+            } => Control::Fired {
+                label: label.clone(),
+                booking: *booking,
+                next_unix_ms: *next_unix_ms,
             },
             Self::JobOpened => Control::JobOpened,
             Self::JobSettled { job, stopped } => Control::JobSettled {
@@ -368,20 +379,25 @@ impl Mirror for RawControl {
                 .map(Self::SessionStarted)
                 .map_err(|e| e.payload("session_started")),
             Control::SessionResumed {
-                selected,
-                returns,
-                at_unix_ms,
-            } => (|| {
-                Ok(Self::SessionResumed {
-                    selected: <RawSelected as Mirror>::from_value(selected)
-                        .map_err(|e| e.field("selected"))?,
-                    returns: <bool as Mirror>::from_value(returns)
-                        .map_err(|e| e.field("returns"))?,
-                    at_unix_ms: <u64 as Mirror>::from_value(at_unix_ms)
-                        .map_err(|e| e.field("at_unix_ms"))?,
-                })
-            })()
-            .map_err(|e: JsonEncodeFailure| e.payload("session_resumed")),
+                interrupted,
+                imported,
+            } => Ok(Self::SessionResumed {
+                interrupted: *interrupted,
+                imported: imported.clone(),
+            }),
+            Control::SessionClosed => Ok(Self::SessionClosed),
+            Control::Cleared => Ok(Self::Cleared),
+            Control::Rebound => Ok(Self::Rebound),
+            Control::Dismissed { helper } => Ok(Self::Dismissed { helper: *helper }),
+            Control::Fired {
+                label,
+                booking,
+                next_unix_ms,
+            } => Ok(Self::Fired {
+                label: label.clone(),
+                booking: *booking,
+                next_unix_ms: *next_unix_ms,
+            }),
             Control::JobOpened => Ok(Self::JobOpened),
             Control::JobSettled { job, stopped } => (|| {
                 Ok(Self::JobSettled {
@@ -393,7 +409,7 @@ impl Mirror for RawControl {
             .map_err(|e: JsonEncodeFailure| e.payload("job_settled")),
             Control::Status { status } => (|| {
                 Ok(Self::Status {
-                    status: <RawChildStatus as Mirror>::from_value(status)
+                    status: <RawStatus<RawFOValue> as Mirror>::from_value(status)
                         .map_err(|e| e.field("status"))?,
                 })
             })()
@@ -775,76 +791,21 @@ impl Mirror for RawTranscript {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum RawChildFailure {
-    Cause(RawDatum<HelperFailure>),
-    Refused(RawDatum<WireError>),
-    Panicked(String),
-}
-impl Mirror for RawChildFailure {
-    type Value = ChildFailure;
-    fn read(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
-        on_json_stack(|| {
-            let (tag, payload) = external(value, &["cause", "refused", "panicked"])?;
-            match tag {
-                "cause" => <RawDatum<HelperFailure>>::read(required_payload(payload, tag)?)
-                    .map(Self::Cause)
-                    .map_err(|e| e.payload(tag)),
-                "refused" => <RawDatum<WireError>>::read(required_payload(payload, tag)?)
-                    .map(Self::Refused)
-                    .map_err(|e| e.payload(tag)),
-                "panicked" => <String>::read(required_payload(payload, tag)?)
-                    .map(Self::Panicked)
-                    .map_err(|e| e.payload(tag)),
-                _ => unreachable!("external checked tag"),
-            }
-        })
-    }
-    fn check(&self) -> Result<(), DecodeFailure> {
-        on_json_stack(|| match self {
-            Self::Cause(value) => value.check().map_err(|e| e.payload("cause")),
-            Self::Refused(value) => value.check().map_err(|e| e.payload("refused")),
-            Self::Panicked(value) => value.check().map_err(|e| e.payload("panicked")),
-        })
-    }
-    fn hydrate(&self) -> Self::Value {
-        on_json_stack(|| match self {
-            Self::Cause(value) => ChildFailure::Cause(value.hydrate()),
-            Self::Refused(value) => ChildFailure::Refused(value.hydrate()),
-            Self::Panicked(value) => ChildFailure::Panicked(value.hydrate()),
-        })
-    }
-    fn from_value(value: &Self::Value) -> Result<Self, JsonEncodeFailure> {
-        on_json_stack(|| match value {
-            ChildFailure::Cause(value) => <RawDatum<HelperFailure> as Mirror>::from_value(value)
-                .map(Self::Cause)
-                .map_err(|e| e.payload("cause")),
-            ChildFailure::Refused(value) => <RawDatum<WireError> as Mirror>::from_value(value)
-                .map(Self::Refused)
-                .map_err(|e| e.payload("refused")),
-            ChildFailure::Panicked(value) => <String as Mirror>::from_value(value)
-                .map(Self::Panicked)
-                .map_err(|e| e.payload("panicked")),
-        })
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum RawChildStatus {
-    Replied(RawFOValue),
-    Failed(RawChildFailure),
+pub(crate) enum RawStatus<R> {
+    Replied(R),
+    Failed(RawDatum<Cause>),
     Stopped,
 }
-impl Mirror for RawChildStatus {
-    type Value = ChildStatus;
+impl<R: Mirror> Mirror for RawStatus<R> {
+    type Value = Status<R::Value>;
     fn read(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
         on_json_stack(|| {
             let (tag, payload) = external(value, &["replied", "failed", "stopped"])?;
             match tag {
-                "replied" => <RawFOValue>::read(required_payload(payload, tag)?)
+                "replied" => R::read(required_payload(payload, tag)?)
                     .map(Self::Replied)
                     .map_err(|e| e.payload(tag)),
-                "failed" => <RawChildFailure>::read(required_payload(payload, tag)?)
+                "failed" => <RawDatum<Cause>>::read(required_payload(payload, tag)?)
                     .map(Self::Failed)
                     .map_err(|e| e.payload(tag)),
                 "stopped" => unit(payload, tag).map(|()| Self::Stopped),
@@ -861,20 +822,20 @@ impl Mirror for RawChildStatus {
     }
     fn hydrate(&self) -> Self::Value {
         on_json_stack(|| match self {
-            Self::Replied(value) => ChildStatus::Replied(value.hydrate()),
-            Self::Failed(value) => ChildStatus::Failed(value.hydrate()),
-            Self::Stopped => ChildStatus::Stopped,
+            Self::Replied(value) => Status::Replied(value.hydrate()),
+            Self::Failed(value) => Status::Failed(value.hydrate()),
+            Self::Stopped => Status::Stopped,
         })
     }
     fn from_value(value: &Self::Value) -> Result<Self, JsonEncodeFailure> {
         on_json_stack(|| match value {
-            ChildStatus::Replied(value) => <RawFOValue as Mirror>::from_value(value)
+            Status::Replied(value) => R::from_value(value)
                 .map(Self::Replied)
                 .map_err(|e| e.payload("replied")),
-            ChildStatus::Failed(value) => <RawChildFailure as Mirror>::from_value(value)
+            Status::Failed(value) => <RawDatum<Cause> as Mirror>::from_value(value)
                 .map(Self::Failed)
                 .map_err(|e| e.payload("failed")),
-            ChildStatus::Stopped => Ok(Self::Stopped),
+            Status::Stopped => Ok(Self::Stopped),
         })
     }
 }
@@ -894,7 +855,7 @@ pub(crate) enum RawDisplay {
         summary: Option<String>,
     },
     HarnessCall {
-        verb: String,
+        verb: EnquiryAction,
         subject: Option<String>,
         payload: String,
         failed: bool,
@@ -905,7 +866,7 @@ pub(crate) enum RawDisplay {
     },
     SubagentDone {
         name: String,
-        outcome: RawSettlement,
+        outcome: RawStatus<()>,
         elapsed_ms: u64,
     },
     Observation {
@@ -970,7 +931,7 @@ impl Mirror for RawDisplay {
                 "harness_call" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
-                    (|| read_fields!(fields, true, Self::HarnessCall, { verb: String => required, subject: Option<String> => optional, payload: String => required, failed: bool => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                    (|| read_fields!(fields, true, Self::HarnessCall, { verb: EnquiryAction => required, subject: Option<String> => optional, payload: String => required, failed: bool => required }))().map_err(|e: DecodeFailure| e.payload(tag))
                 }
                 "verdict" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
@@ -980,7 +941,7 @@ impl Mirror for RawDisplay {
                 "subagent_done" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
-                    (|| read_fields!(fields, true, Self::SubagentDone, { name: String => required, outcome: RawSettlement => required, elapsed_ms: u64 => required }))().map_err(|e: DecodeFailure| e.payload(tag))
+                    (|| read_fields!(fields, true, Self::SubagentDone, { name: String => required, outcome: RawStatus<()> => required, elapsed_ms: u64 => required }))().map_err(|e: DecodeFailure| e.payload(tag))
                 }
                 "observation" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
@@ -1186,7 +1147,8 @@ impl Mirror for RawDisplay {
                 failed,
             } => (|| {
                 Ok(Self::HarnessCall {
-                    verb: <String as Mirror>::from_value(verb).map_err(|e| e.field("verb"))?,
+                    verb: <EnquiryAction as Mirror>::from_value(verb)
+                        .map_err(|e| e.field("verb"))?,
                     subject: <Option<String> as Mirror>::from_value(subject)
                         .map_err(|e| e.field("subject"))?,
                     payload: <String as Mirror>::from_value(payload)
@@ -1210,7 +1172,7 @@ impl Mirror for RawDisplay {
             } => (|| {
                 Ok(Self::SubagentDone {
                     name: <String as Mirror>::from_value(name).map_err(|e| e.field("name"))?,
-                    outcome: <RawSettlement as Mirror>::from_value(outcome)
+                    outcome: <RawStatus<()> as Mirror>::from_value(outcome)
                         .map_err(|e| e.field("outcome"))?,
                     elapsed_ms: <u64 as Mirror>::from_value(elapsed_ms)
                         .map_err(|e| e.field("elapsed_ms"))?,
@@ -1263,8 +1225,6 @@ impl Mirror for RawDisplay {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RawForensic {
-    SessionEnded,
-    SessionClosed,
     EngineDisconnected {
         cause: RawDatum<Disconnect>,
     },
@@ -1330,8 +1290,6 @@ impl Mirror for RawForensic {
             let (tag, payload) = external(
                 value,
                 &[
-                    "session_ended",
-                    "session_closed",
                     "engine_disconnected",
                     "engine_replacing",
                     "teardown_failed",
@@ -1351,8 +1309,6 @@ impl Mirror for RawForensic {
                 ],
             )?;
             match tag {
-                "session_ended" => unit(payload, tag).map(|()| Self::SessionEnded),
-                "session_closed" => unit(payload, tag).map(|()| Self::SessionClosed),
                 "engine_disconnected" => {
                     let fields = Fields::product(required_payload(payload, tag)?)
                         .map_err(|e| e.payload(tag))?;
@@ -1440,7 +1396,7 @@ impl Mirror for RawForensic {
     }
     fn check(&self) -> Result<(), DecodeFailure> {
         on_json_stack(|| match self {
-            Self::SessionEnded | Self::SessionClosed | Self::Cancelled => Ok(()),
+            Self::Cancelled => Ok(()),
             Self::EngineDisconnected { cause } => (|| {
                 cause.check().map_err(|e| e.field("cause"))?;
                 Ok(())
@@ -1531,8 +1487,6 @@ impl Mirror for RawForensic {
     }
     fn hydrate(&self) -> Self::Value {
         on_json_stack(|| match self {
-            Self::SessionEnded => Forensic::SessionEnded,
-            Self::SessionClosed => Forensic::SessionClosed,
             Self::EngineDisconnected { cause } => Forensic::EngineDisconnected {
                 cause: cause.hydrate(),
             },
@@ -1590,8 +1544,6 @@ impl Mirror for RawForensic {
     }
     fn from_value(value: &Self::Value) -> Result<Self, JsonEncodeFailure> {
         on_json_stack(|| match value {
-            Forensic::SessionEnded => Ok(Self::SessionEnded),
-            Forensic::SessionClosed => Ok(Self::SessionClosed),
             Forensic::EngineDisconnected { cause } => (|| {
                 Ok(Self::EngineDisconnected {
                     cause: <RawDatum<Disconnect> as Mirror>::from_value(cause)

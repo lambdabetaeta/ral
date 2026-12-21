@@ -7,10 +7,10 @@
 mod meters;
 
 use crate::clock::{self, hms};
-use crate::provider::Rations;
 use crate::provider::credential::Roster;
 use crate::provider::identity::{Account, AccountId, Meter};
 use crate::provider::listing::Fetches;
+use crate::provider::{Admission, Rations};
 use jiff::Timestamp;
 use ral_core::text::plural;
 use std::collections::BTreeMap;
@@ -280,6 +280,16 @@ impl LiveMeters {
 
 impl MeterSource for LiveMeters {
     fn read(&self, account: &Account) -> Result<Vec<Allowance>, String> {
+        self.read_admitted(account, None)
+    }
+}
+
+impl LiveMeters {
+    pub(super) fn read_admitted(
+        &self,
+        account: &Account,
+        admission: Option<&Admission>,
+    ) -> Result<Vec<Allowance>, String> {
         let read = match account.service.meter {
             Meter::Unpublished => return Ok(Vec::new()),
             Meter::Codex => meters::codex::read,
@@ -289,7 +299,7 @@ impl MeterSource for LiveMeters {
             .roster
             .credential(&account.id)
             .ok_or_else(|| format!("{} has no resolved credential", self.roster.label(account)))?;
-        read(account, credential, &self.roster)
+        read(account, credential, &self.roster, admission)
     }
 }
 

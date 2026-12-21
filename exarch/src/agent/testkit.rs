@@ -1,10 +1,10 @@
 //! Fixtures shared by two or more `mod tests` across the crate; a helper only
 //! one of them needs belongs in that file instead.
 
-use crate::agent::build::Parent;
+use crate::agent::build::{Parent, PreparedAgent};
 use crate::agent::fleet::{Fleet, Name, Unborn};
 use crate::agent::outcome::{Fault, Outcome};
-use crate::agent::{Admission, Agent, Prompt, TestLaunch};
+use crate::agent::{Admission, Agent, LaunchConfig, LaunchEngine, Prompt, TestLaunch, WireLaunch};
 use crate::bus::{
     AgentAddress, AgentIdentity, AgentMailbox, FleetBus, Input, Lease, Next, Then, Unit,
 };
@@ -12,7 +12,9 @@ use crate::host::Host;
 use crate::provider::Toolset;
 use crate::provider::scripted::Script;
 use crate::provider::{Provider, ToolCall};
-use crate::record::{Born, Control, NonEmpty, Voice};
+use crate::record::{
+    AgentLog, Cause, Control, Forensic, Lineage, Memory, NonEmpty, PostId, Started, Voice,
+};
 use ral_core::Runtime;
 use ral_core::Shell;
 use ral_core::Value;
@@ -20,13 +22,15 @@ use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::engine::EngineDefinition;
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::process::{Scope, ScopeNode};
+use ral_core::protocol::RecordedGrants;
 use ral_core::shell::runtime::{Mooring, Settled};
+use ral_core::sync::LockExt;
 use ral_core::ty::{Binders, Ty};
 use ral_core::typecheck::builtins::{pure, thunk};
-use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use std::{borrow::Cow, io};
 
 type Dress = Box<dyn FnOnce(&mut Shell)>;
 type RuntimeDress = Box<dyn FnOnce(&mut Runtime)>;
@@ -157,10 +161,20 @@ impl TestAgentSpec {
     }
 }
 
-/// The mailbox ends the home before the name is released.
 pub(crate) struct TestAgent {
     pub(crate) mailbox: AgentMailbox,
+    fleet: Arc<Fleet>,
     _name: Name,
+}
+
+impl Drop for TestAgent {
+    fn drop(&mut self) {
+        if self.fleet.log.closed_at(self.id()).is_none() {
+            self.fleet
+                .registry
+                .exit_root(self.root().id(), Cause::Ended);
+        }
+    }
 }
 
 impl std::ops::Deref for TestAgent {
@@ -183,47 +197,128 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
         fuel,
     } = spec;
     let reserved = fleet.registry.name(&name)?;
-    let id = crate::agent::fresh_id();
+    let id = fleet.log.allocate().expect("test ID space");
     let started = Instant::now()
         .checked_sub(elapsed)
         .expect("test birth fits the clock");
-    let home = home.unwrap_or_else(|| fleet.registry.root.child());
-    let recorder = crate::record::Emitter::none();
-    recorder.bind(home.clone());
-    let (control, _) = recorder
-        .begin(
-            crate::record::Started {
-                session_id: id,
-                name,
-                parent: parent.as_ref().map(AgentAddress::id),
-                returns,
-                selected: crate::provider::Selected::for_test("test-model"),
-                log_dir: fleet.launch.run_dir().path().to_path_buf(),
-                at_unix_ms: 0,
-                grants: ral_core::protocol::RecordedGrants::default(),
-            },
-            vec![],
-            vec![],
+    let default_home = || {
+        parent.as_ref().map_or_else(
+            || fleet.registry.root.child(),
+            |parent| parent.home().child(),
         )
-        .expect("a synthetic agent's head");
-    let mailbox = AgentMailbox::new(
-        AgentIdentity {
+    };
+    let home = home.unwrap_or_else(default_home);
+    let mut fixture = parent.is_none().then(|| {
+        fleet
+            .fixture
+            .get()
+            .expect("a synthetic fleet has a fixture actor")
+            .lock_ignore_poison()
+    });
+    let actor = parent
+        .clone()
+        .or_else(|| fixture.as_ref().map(|mailbox| mailbox.address().clone()))
+        .expect("a fixture has a birth actor");
+    let (take, task, lineage) = if parent.is_some() {
+        (
+            None,
+            Some(crate::bus::AgentMessage {
+                from: actor.id(),
+                from_name: actor.name().to_owned(),
+                text: "task".into(),
+            }),
+            Lineage::Helper { parent: actor.id() },
+        )
+    } else {
+        let post = actor
+            .command(crate::bus::Command::Read(crate::bus::Read::Hatch {
+                memory: Memory::Amnemon,
+                name: Some(name.clone()),
+            }))
+            .expect("fixture hatch posts");
+        (Some(post), None, Lineage::New { actor: actor.id() })
+    };
+    reserved.attempt(id);
+    let mut mailbox = None;
+    let mut bind = |control, _, slot| {
+        let owner = AgentMailbox::new(
+            AgentIdentity {
+                id,
+                name: Arc::clone(reserved.as_arc()),
+                started,
+                parent: parent.clone(),
+                fuel,
+                home: home.clone(),
+                admission,
+                returns,
+                journal: fleet.log.emitter(id),
+                barrier: fleet.barrier.clone(),
+            },
+            control,
+            slot,
+        );
+        fleet.registry.bind(&reserved, owner.address());
+        mailbox = Some(owner);
+    };
+    let head = Started {
+        lineage,
+        name,
+        selected: crate::provider::Selected::for_test("test-model"),
+        grants: RecordedGrants::default(),
+    };
+    let rows = vec![
+        Forensic::SystemNote {
+            text: "synthetic fixture".into(),
+        }
+        .into(),
+    ];
+    let commit = if let Some(post) = take {
+        let hand = fixture
+            .as_mut()
+            .expect("a synthetic root has a fixture actor")
+            .drain();
+        assert!(matches!(hand.front(), Some(Unit::Command(id, _)) if *id == post));
+        hand.address().birth(
+            head,
             id,
-            name: Arc::clone(reserved.as_arc()),
-            log_dir: fleet.launch.run_dir().clone(),
-            started,
-            parent,
-            fuel,
-            home,
-            admission,
-            journal: recorder,
-            barrier: Arc::clone(&fleet.barrier),
-        },
-        control,
-    );
-    fleet.registry.bind(&reserved, mailbox.address());
+            task,
+            Some(post),
+            None,
+            rows,
+            String::new(),
+            &mut bind,
+        )
+    } else {
+        actor.birth(head, id, task, None, None, rows, String::new(), &mut bind)
+    }
+    .expect("a synthetic agent's head records");
+    fleet
+        .log
+        .sync_through(commit.number())
+        .expect("fixture head certifies");
+    let mailbox = mailbox.expect("fixture was bound");
+    let address = mailbox.address();
+    fleet
+        .log
+        .emitter(id)
+        .attach(
+            address.name().to_owned(),
+            parent.as_ref().map(AgentAddress::id),
+            None,
+            address.scope_node(),
+        )
+        .expect("fixture attaches");
+    if returns && parent.is_none() {
+        crate::bus::stage(vec![(
+            address.clone(),
+            crate::record::SeedKind::Prompt,
+            "fixture".into(),
+        )])
+        .expect("fixture seed stages");
+    }
     Ok(TestAgent {
         mailbox,
+        fleet: fleet.clone(),
         _name: reserved,
     })
 }
@@ -327,20 +422,17 @@ pub(crate) fn schedule(
     prompt: String,
     label: String,
 ) {
-    let body = &mut session.body;
     session
-        .mailbox
-        .transact(|txn| {
-            body.schedules.schedule(
-                txn,
-                trigger,
-                prompt,
-                label,
-                crate::record::ScheduleOrigin::Agent,
-                Vec::new(),
-            )
-        })
-        .expect("the fixture mailbox is intact")
+        .body
+        .schedules
+        .schedule(
+            session.mailbox.address(),
+            trigger,
+            prompt,
+            label,
+            crate::record::ScheduleOrigin::Agent,
+            Vec::new(),
+        )
         .expect("a fixture's schedule records");
 }
 
@@ -378,22 +470,33 @@ pub(crate) fn trunk(returns: bool) -> Agent {
 }
 
 pub(crate) fn host(root: Agent) -> Host {
-    Host::adopt(vec![(root, None)]).expect("test host launches its root")
+    let host = Host::claim(root.fleet.clone()).expect("test host claims its feed");
+    super::spawn::launch_test(root).expect("test host launches its root");
+    host
 }
 
-/// Claim the fleet feed and attach a directly driven agent's log.
+/// Claim the fleet feed of a directly driven owner.
 pub(crate) fn observe(agent: &Agent) -> FleetBus {
-    let feed = agent
+    agent
         .fleet
         .take_feed()
-        .expect("a test fleet's unclaimed feed");
-    attach(agent);
-    feed
+        .expect("a test fleet's unclaimed feed")
 }
 
 /// Attach another directly driven log to its fleet.
 pub(crate) fn attach(agent: &Agent) {
-    agent.seam().attach(agent.fleet.bus.sink(agent.id()));
+    let address = agent.address();
+    if agent.seam().admit(address.scope_node()).is_err() {
+        agent
+            .seam()
+            .attach(
+                address.name().to_owned(),
+                address.parent().map(AgentAddress::id),
+                None,
+                address.scope_node(),
+            )
+            .expect("test owner attaches");
+    }
 }
 
 /// The toolless, conversing `--chat` root.
@@ -458,53 +561,313 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
     let (engine, memory) = host
         .child
         .unwrap_or_else(|| panic!("the run never marshalled a child: {report:?}"));
-    Agent::born(
-        &parent.fleet,
-        Parent::Agent(parent.address()),
-        reserved,
-        engine,
-        &parent.fleet.launch.recipe().template,
-        parent.body.client.clone(),
-        (memory == Memory::Mnemon).then(|| parent.body.log.inherited_context()),
-    )
-    .expect("a marshalled child is born")
+    drive_birth(parent, reserved, engine, memory).expect("a marshalled fixture is born")
 }
 
-/// An unlaunched child of the human, with a fresh engine.
+/// An unlaunched child of the human, born by taking a real hatch command.
 pub(crate) fn human_child(
-    session: &Agent,
-    memory: crate::record::Memory,
-    name: Option<String>,
+    session: &mut Agent,
+    memory: Memory,
+    requested: Option<String>,
 ) -> Result<Agent, String> {
-    let registry = &session.fleet.registry;
-    let name = name
-        .map_or_else(|| Ok(registry.unnamed()), |name| registry.name(&name))
-        .map_err(|error| error.to_string())?;
-    let recipe = session.fleet.launch.recipe();
-    let engine = session
-        .fleet
+    let fleet = session.fleet.clone();
+    let name = requested
+        .as_ref()
+        .map_or_else(
+            || Ok(fleet.registry.unnamed()),
+            |name| fleet.registry.name(name),
+        )
+        .map_err(|why| why.to_string())?;
+    let recipe = fleet.launch.recipe();
+    let engine = fleet
         .launch
         .location
-        .make(ral_core::protocol::Origin::Fresh(
-            ral_core::protocol::FreshSession {
-                console: true,
-                ..recipe.engine
-            },
-        ))
-        .map_err(|unbooted| ral_core::error::Error::from(unbooted).to_string())?;
-    Agent::born(
-        &session.fleet,
-        Parent::Human,
+        .make(recipe.fresh(RecordedGrants::default(), true))
+        .map_err(|why| ral_core::error::Error::from(why).plain())?;
+    let actor = session.address().clone();
+    let lineage = match memory {
+        Memory::Amnemon => Lineage::New { actor: actor.id() },
+        Memory::Mnemon => Lineage::Branch { actor: actor.id() },
+    };
+    let inheritance = (memory == Memory::Mnemon)
+        .then(|| session.body.log.prepare_inheritance())
+        .transpose()
+        .map_err(|why| why.to_string())?;
+    let post = actor
+        .command(crate::bus::Command::Read(crate::bus::Read::Hatch {
+            memory,
+            name: requested,
+        }))
+        .map_err(|why| why.to_string())?;
+    let hand = session.mailbox.drain();
+    assert!(matches!(hand.front(), Some(Unit::Command(id, _)) if *id == post));
+    let owner = prepare_fixture(
+        &fleet,
         name,
         engine,
-        &recipe.template,
+        lineage,
+        Parent::Human,
         session.body.client.clone(),
-        (memory == crate::record::Memory::Mnemon).then(|| session.body.log.inherited_context()),
+    )?;
+    bind_fixture(
+        &fleet,
+        (hand.address(), session.body.log.context()),
+        owner,
+        inheritance,
+        None,
+        Some(post),
     )
-    .map_err(|error| error.to_string())
+    .map_err(|why| why.to_string())
+}
+
+fn prepare_fixture(
+    fleet: &Arc<Fleet>,
+    name: Name,
+    engine: super::engine::Engine,
+    lineage: Lineage,
+    parent: Parent<'_>,
+    provider: Arc<Provider>,
+) -> Result<PreparedAgent, String> {
+    let id = fleet.log.allocate().map_err(|why| why.to_string())?;
+    let grants = engine
+        .read(|transport| transport.recorded_grants())
+        .map_err(|why| why.to_string())?;
+    let terms = parent.terms(&fleet.launch.policy, &fleet.registry.root);
+    PreparedAgent::new(
+        &fleet.launch,
+        &fleet.launch.recipe(),
+        name,
+        id,
+        lineage,
+        terms,
+        engine,
+        provider,
+        grants,
+    )
+    .map_err(|why| why.plain())
+}
+
+fn drive_birth(
+    parent: &Agent,
+    name: Name,
+    engine: super::engine::Engine,
+    memory: Memory,
+) -> Result<Agent, String> {
+    let actor = parent.address();
+    let child = prepare_fixture(
+        &parent.fleet,
+        name,
+        engine,
+        Lineage::Helper { parent: actor.id() },
+        Parent::of(actor),
+        parent.body.client.clone(),
+    )?;
+    let inheritance = (memory == Memory::Mnemon)
+        .then(|| parent.body.log.prepare_inheritance())
+        .transpose()
+        .map_err(|why| why.to_string())?;
+    let task = crate::bus::AgentMessage {
+        from: actor.id(),
+        from_name: actor.name().to_owned(),
+        text: "task".into(),
+    };
+    bind_fixture(
+        &parent.fleet,
+        (actor, parent.body.log.context()),
+        child,
+        inheritance,
+        Some(task),
+        None,
+    )
+    .map_err(|why| why.to_string())
+}
+
+fn bind_fixture(
+    fleet: &Arc<Fleet>,
+    (actor, context): (&AgentAddress, &crate::record::context::Context),
+    mut prepared: PreparedAgent,
+    inheritance: Option<(crate::record::Inherited, crate::record::InheritanceSeeds)>,
+    task: Option<crate::bus::AgentMessage>,
+    take: Option<PostId>,
+) -> Result<Agent, crate::record::Unavailable> {
+    let id = prepared.id;
+    let parent = task.as_ref().map(|_| actor.clone());
+    let (witness, seeds) = inheritance.map_or((None, None), |(witness, seeds)| {
+        (Some(witness), Some(seeds))
+    });
+    prepared.attempt();
+    let mut owner = None;
+    let commit = actor.birth(
+        prepared.started.clone(),
+        id,
+        task,
+        take,
+        witness.as_ref().map(|rows| (rows, context)),
+        vec![
+            Forensic::SystemNote {
+                text: "test fixture birth".into(),
+            }
+            .into(),
+        ],
+        prepared.system.clone(),
+        |state, born, initial| {
+            let log = AgentLog::born(
+                fleet.log.emitter(id),
+                fleet.launch.run_dir(),
+                &prepared.started,
+                &born,
+                seeds,
+            );
+            owner = Some(prepared.assemble(fleet.clone(), parent, log, state, initial));
+        },
+    )?;
+    fleet.log.sync_through(commit.number())?;
+    let mut owner = owner.expect("test fixture binds");
+    attach(&owner);
+    prepared.engine.install(owner.address(), 0);
+    owner.state = super::EngineState::Live {
+        engine: prepared.engine,
+    };
+    Ok(owner)
 }
 
 impl Agent {
+    pub(crate) fn for_test(system: &str) -> io::Result<Self> {
+        Self::for_test_with(TestLaunch::try_new(system)?)
+    }
+
+    pub(crate) fn for_test_with(cfg: TestLaunch) -> io::Result<Self> {
+        Self::launched_for_test(cfg, None).map(|(agent, _)| agent)
+    }
+
+    pub(crate) fn born_for_test(
+        cfg: LaunchConfig,
+        system: String,
+        engine: LaunchEngine,
+        provider: Arc<Provider>,
+    ) -> io::Result<Self> {
+        let (fleet, engine) = Fleet::prepare(
+            cfg,
+            system,
+            engine,
+            &crate::ENGINE_DEFINITIONS,
+            RecordedGrants::default(),
+        )?;
+        fleet.found(engine, provider)?.drive_found()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn wire_for_test(
+        cfg: TestLaunch,
+        first: super::Dialled,
+        factory: Arc<dyn super::Factory>,
+    ) -> (Self, Arc<crate::app::Scratch>) {
+        Self::launched_for_test(cfg, Some((first, factory))).expect("a wire test owner")
+    }
+
+    fn launched_for_test(
+        cfg: TestLaunch,
+        wire: Option<(super::Dialled, Arc<dyn super::Factory>)>,
+    ) -> io::Result<(Self, Arc<crate::app::Scratch>)> {
+        use ral_core::path::EnginePath;
+        use ral_core::protocol::{EngineSpec, FreshSession};
+        let TestLaunch {
+            policy,
+            system,
+            grants,
+            definitions,
+            scratch,
+        } = cfg;
+        let cwd = ral_core::host::cwd().expect("a test cwd");
+        let engine = match wire {
+            None => LaunchEngine::Identity {
+                scratch: scratch.clone(),
+                cwd,
+                grants,
+                terminal: ral_core::io::terminal::TerminalState::default(),
+            },
+            Some((first, factory)) => LaunchEngine::Wire(Box::new(WireLaunch {
+                first,
+                factory,
+                spec: EngineSpec::new(definitions[0].tag, EnginePath::Host(cwd.as_path().into())),
+                session: FreshSession {
+                    env: scratch.env().clone(),
+                    ceiling: grants,
+                    ..FreshSession::new(EnginePath::Host(cwd.into_inner()))
+                },
+            })),
+        };
+        let (fleet, engine) = Fleet::prepare(
+            policy,
+            system,
+            engine,
+            definitions,
+            RecordedGrants::default(),
+        )?;
+        let agent = fleet
+            .found(engine, scripted("test-model", Script::new()))?
+            .drive_found()?;
+        Ok((agent, scratch))
+    }
+
+    pub(crate) fn seed(&self, text: String) {
+        crate::bus::stage(vec![(
+            self.address().clone(),
+            crate::record::SeedKind::Prompt,
+            text,
+        )])
+        .expect("test seed stages");
+    }
+
+    pub(crate) fn fresh_child(&self) -> Result<Self, String> {
+        let name = self.fleet.registry.unnamed();
+        self.fresh_named(name)
+    }
+
+    pub(crate) fn fresh_child_named(&self, name: &str) -> Result<Self, String> {
+        let name = self
+            .fleet
+            .registry
+            .name(name)
+            .map_err(|why| why.to_string())?;
+        self.fresh_named(name)
+    }
+
+    fn fresh_named(&self, name: Name) -> Result<Self, String> {
+        let recipe = self.fleet.launch.recipe();
+        let engine = self
+            .fleet
+            .launch
+            .location
+            .make(recipe.fresh(RecordedGrants::default(), false))
+            .map_err(|why| ral_core::error::Error::from(why).plain())?;
+        drive_birth(self, name, engine, Memory::Amnemon)
+    }
+
+    pub(crate) fn clear(&mut self) -> Result<(), String> {
+        let command = crate::bus::Command::Rewrite(crate::bus::Rewrite::Clear);
+        self.address()
+            .command(command)
+            .map_err(|why| why.to_string())?;
+        let decision = {
+            let owing = self.owing();
+            let Next::Hand(mut hand) = self
+                .mailbox
+                .next_with(owing, |id| self.fleet.registry.get(id))
+            else {
+                return Err("the fixture did not lend the clear command".into());
+            };
+            super::command::take_command(&mut hand, &mut self.body, &self.state, &self.fleet)
+                .map_err(|why| why.to_string())?
+        };
+        match decision {
+            Some(super::command::Decision::Clear { fresh, generation }) => {
+                self.apply_clear(fresh, generation)
+            }
+            _ => Err("the fixture's clear command did not commit".into()),
+        }
+    }
+
     /// Drive a synthetic prompt not originating in the mailbox.
     pub(crate) fn deliberate_with_prompt(
         &mut self,
@@ -527,7 +890,10 @@ impl Agent {
     /// Admit and commit a queued exchange's prompt without deliberating.
     pub(crate) fn take_exchange(&mut self) -> Option<Lease> {
         let owing = self.owing();
-        let Next::Take { mut hand, exchange } = self.mailbox.next(owing) else {
+        let Next::Take { mut hand, exchange } = self
+            .mailbox
+            .next_with(owing, |id| self.fleet.registry.get(id))
+        else {
             return None;
         };
         super::attend::take_input(&mut hand, &mut self.body, &self.state)
@@ -547,7 +913,7 @@ pub(crate) fn take_input_without_job(mailbox: &mut AgentMailbox, owing: bool) ->
 }
 
 fn take_single(mailbox: &mut AgentMailbox, owing: bool, then: Then) -> Option<(Input, Lease)> {
-    let Next::Take { mut hand, exchange } = mailbox.next(owing) else {
+    let Next::Take { mut hand, exchange } = mailbox.next_with(owing, |_| None) else {
         return None;
     };
     let (_, unit) = hand.take(then, vec![]).expect("fixture take-up records")?;
@@ -580,17 +946,6 @@ pub(crate) fn drain_one(mailbox: &mut AgentMailbox) -> Input {
 
 /// Take up the parent's opening task without opening a job.
 pub(crate) fn take_task(mailbox: &mut AgentMailbox) {
-    let address = mailbox.address();
-    let parent = address
-        .parent()
-        .expect("a task's sender is the agent's parent");
-    address
-        .post(Input::Task(crate::bus::AgentMessage {
-            from: parent.id(),
-            from_name: parent.name().to_owned(),
-            text: "task".into(),
-        }))
-        .unwrap();
     let mut hand = mailbox.drain();
     let (_, unit) = hand
         .take(Then::Nothing, vec![])
@@ -614,28 +969,10 @@ pub(crate) fn launch_child(
         "a child is launched by its own parent"
     );
     let address = child.address().clone();
-    let born = Born {
-        log_dir: child.log_dir().clone(),
-        name: address.name().to_owned(),
-        parent: Some(parent.id()),
-        resumed: None,
-        reader: child.seam().reader(),
-    };
-    let first = first.map(|text| {
-        crate::bus::Input::Task(crate::bus::AgentMessage {
-            from: parent.id(),
-            from_name: parent.address().name().to_owned(),
-            text,
-        })
-    });
-    let thread = child.launch(born, first).unwrap_or_else(|error| {
-        parent.body.failures.extend(error.failures);
-        panic!(
-            "could not launch test child {}: {}",
-            address.id(),
-            error.cause
-        )
-    });
+    if let Some(text) = first {
+        address.steer(text, None).expect("test input posts");
+    }
+    let thread = super::spawn::attend_test(child).expect("test child launches");
     parent.body.nursery.adopt(address.clone(), thread);
     address
 }

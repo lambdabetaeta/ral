@@ -13,6 +13,7 @@ mod loopback;
 mod refresh_tests;
 mod session;
 pub use session::CredentialHandle;
+pub(super) use session::PrepareError;
 
 use crate::failure::{
     RefreshFailure, RefreshResponseBody, RefreshResponseDetail, RefreshServiceResponse,
@@ -991,6 +992,8 @@ pub(super) fn http_client() -> Result<reqwest::Client, String> {
 fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
     site!(Silent::OauthClient, reqwest::Client::builder())
         .use_preconfigured_tls(crate::provider::tls::config())
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(30))
         .build()
 }

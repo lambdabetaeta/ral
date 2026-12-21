@@ -8,19 +8,16 @@ use crate::agent::nursery::{Joined, Nursery, Teardown};
 use crate::bus::{AgentAddress, Barrier, FleetBus, Publisher};
 use crate::enquiry::check_name;
 use crate::failure::{AgentFailure, describe_invalid_agent_name};
-use crate::record::AgentId;
-#[cfg(test)]
-use crate::{agent::Admission, provider::Toolset};
+use crate::record::{AgentId, Cause, RunLog};
 use ral_core::carrier::Disconnect;
 use ral_core::own::OwnDir;
-#[cfg(test)]
-use ral_core::own::TestDir;
-use ral_core::process::{RootCause, SessionScope};
+use ral_core::process::{CancelCause, RootCause, SessionScope};
+use ral_core::protocol::{FreshSession, Origin, RecordedGrants};
 use ral_core::sync::LockExt;
 use std::{
     collections::{BTreeMap, HashMap},
     fmt, mem,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 
@@ -30,21 +27,28 @@ pub const HELPER_IDLE: Duration = Duration::from_hours(5);
 pub(crate) struct Launch {
     pub(crate) policy: LaunchConfig,
     pub(crate) location: Location,
-    /// The scratch dir every rendered prompt names.
     pub(crate) scratch: Arc<str>,
     pub(crate) recipe: Mutex<Recipe>,
     pub(crate) index: Arc<BuiltinIndex>,
-    pub(crate) sessions_root: OwnDir,
     #[cfg(test)]
-    pub(crate) _scratch: Option<TestDir>,
+    pub(crate) _scratch: Option<ral_core::own::TestDir>,
 }
 
-/// What the launch renders prompts and boots engines from; a rebind replaces both at once.
+/// The engine specification and prompt template are replaced together on rebind.
 #[derive(Clone)]
 pub(crate) struct Recipe {
-    /// The system prompt, its scratch and grant placeholders unfilled.
-    pub template: Arc<str>,
-    pub(crate) engine: ral_core::protocol::FreshSession,
+    pub(crate) template: Arc<str>,
+    pub(crate) engine: FreshSession,
+}
+
+impl Recipe {
+    pub(crate) fn fresh(&self, recorded: RecordedGrants, console: bool) -> Origin {
+        Origin::Fresh(FreshSession {
+            recorded,
+            console,
+            ..self.engine.clone()
+        })
+    }
 }
 
 impl Launch {
@@ -52,19 +56,16 @@ impl Launch {
         &self.policy.run_dir
     }
 
-    /// One reading of the recipe, so a session never boots from one rebind and renders another's.
     pub(crate) fn recipe(&self) -> Recipe {
         self.recipe.lock_ignore_poison().clone()
     }
 
-    /// `template` rendered for the agent `name` with `engine`'s grant; its
-    /// `parent`, `returns` and `fuel` select the verbs and sections it is taught.
     pub(crate) fn prompt_for(
         &self,
         template: &str,
         engine: &Engine,
         name: &str,
-        parent: Option<&AgentAddress>,
+        spawned: bool,
         returns: bool,
         fuel: u32,
     ) -> Result<String, Disconnect> {
@@ -78,7 +79,7 @@ impl Launch {
             self.index.apply(
                 &own,
                 &Grants {
-                    spawned: parent.is_some(),
+                    spawned,
                     returns,
                     allow_schedule: self.policy.allow_schedule,
                     spawns: fuel > 0,
@@ -90,115 +91,203 @@ impl Launch {
     }
 }
 
-#[cfg(test)]
-impl Launch {
-    pub(crate) fn for_test() -> Self {
-        let scratch = OwnDir::for_test("launch").expect("a test run directory");
-        let cwd = ral_core::host::cwd().expect("a test cwd");
+/// The names and scopes exist before there is a writer; the fleet is not yet live.
+pub(crate) struct PreparedFleet {
+    pub(crate) launch: Launch,
+    pub(super) registry: Arc<Registry>,
+    pub(super) bus: Arc<Publisher>,
+    feed: FleetBus,
+}
+
+impl PreparedFleet {
+    pub(super) fn new(launch: Launch) -> Self {
+        let (bus, feed) = FleetBus::session();
         Self {
-            policy: LaunchConfig {
-                returns: true,
-                admission: Admission::Free,
-                tools: Toolset::offered(false),
-                ..LaunchConfig::for_test(&scratch)
-            },
-            location: Location::for_test(),
-            scratch: Arc::from(""),
-            recipe: Mutex::new(Recipe {
-                template: Arc::from(""),
-                engine: ral_core::protocol::FreshSession::new(ral_core::path::EnginePath::Host(
-                    cwd.into_inner(),
-                )),
+            registry: Arc::new(Registry {
+                root: SessionScope::default(),
+                directory: Mutex::default(),
+                log: OnceLock::new(),
             }),
-            index: BuiltinIndex::resolve(
-                ral_core::test_helper::core_shell()
-                    .builtin_names()
-                    .map(str::to_string)
-                    .collect(),
-            ),
-            sessions_root: scratch.make_dir("sessions").expect("a test sessions root"),
-            _scratch: Some(scratch),
+            launch,
+            bus,
+            feed,
         }
+    }
+
+    pub(super) fn install(self, log: RunLog) -> Arc<Fleet> {
+        let registry = Arc::downgrade(&self.registry);
+        log.bind_cut_wake(move |root| {
+            if let Some(registry) = registry.upgrade() {
+                registry.wake_cut(root);
+            }
+        });
+        assert!(self.registry.log.set(log.clone()).is_ok());
+        Arc::new(Fleet {
+            registry: self.registry,
+            launch: self.launch,
+            log,
+            human: Mutex::default(),
+            barrier: Arc::default(),
+            bus: self.bus,
+            feed: Mutex::new(Some(self.feed)),
+            #[cfg(test)]
+            panic_on_run: Mutex::default(),
+            #[cfg(test)]
+            fixture: OnceLock::new(),
+        })
     }
 }
 
-/// The fleet's root scope and its named agents: all a port may reach.
+/// The fleet's root scope, seals and directory: all a port may reach.
 pub(crate) struct Registry {
     pub(crate) root: SessionScope,
     directory: Mutex<Directory>,
+    log: OnceLock<RunLog>,
 }
 
-/// Reserved names, each bound to its agent's id once born; agents by id.
 #[derive(Default)]
 struct Directory {
-    names: HashMap<Arc<str>, Option<AgentId>>,
+    names: HashMap<Arc<str>, Reservation>,
     agents: BTreeMap<AgentId, AgentAddress>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Reservation {
+    id: Option<AgentId>,
+    retired: bool,
 }
 
 pub(crate) struct Fleet {
     pub(crate) registry: Arc<Registry>,
     pub(crate) launch: Launch,
+    pub(crate) log: RunLog,
     pub(crate) human: Mutex<Nursery>,
-    /// Every agent takes up its items through it.
     pub(crate) barrier: Arc<Barrier>,
     pub(crate) bus: Arc<Publisher>,
     feed: Mutex<Option<FleetBus>>,
+    #[cfg(test)]
+    pub(super) panic_on_run: Mutex<Vec<AgentId>>,
+    #[cfg(test)]
+    pub(super) fixture: OnceLock<Mutex<crate::bus::AgentMailbox>>,
 }
 
-/// A reserved directory name, removed when its owner drops.
 #[must_use = "a name is reserved only until it is dropped"]
 pub(crate) struct Name {
     registry: Weak<Registry>,
     name: Arc<str>,
 }
+
 impl Name {
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
+
     pub(crate) fn as_arc(&self) -> &Arc<str> {
         &self.name
     }
+
+    pub(super) fn attempt(&self, id: AgentId) {
+        let registry = self.registry.upgrade().expect("a birth belongs to a fleet");
+        let previous = registry
+            .directory
+            .lock_ignore_poison()
+            .names
+            .get_mut(&self.name)
+            .expect("reserved name")
+            .id
+            .replace(id);
+        assert!(previous.is_none());
+    }
 }
+
 impl Drop for Name {
     fn drop(&mut self) {
-        if let Some(registry) = self.registry.upgrade() {
-            let address = {
-                let mut directory = registry.directory.lock_ignore_poison();
-                directory
-                    .names
-                    .remove(&self.name)
-                    .flatten()
-                    .and_then(|id| directory.agents.remove(&id))
-            };
-            drop(address);
+        let Some(registry) = self.registry.upgrade() else {
+            return;
+        };
+        let id = {
+            let mut directory = registry.directory.lock_ignore_poison();
+            let reservation = directory.names.get_mut(&self.name).expect("reserved name");
+            reservation.retired = true;
+            let id = reservation.id;
+            if id.is_none() {
+                directory.names.remove(&self.name);
+            }
+            id
+        };
+        if let Some(id) = id {
+            registry.reclaim(&self.name, id);
         }
     }
 }
+
 impl Fleet {
-    pub(crate) fn new(launch: Launch) -> Arc<Self> {
-        let (bus, feed) = FleetBus::session();
-        Arc::new(Self {
-            registry: Arc::new(Registry {
-                root: SessionScope::default(),
-                directory: Mutex::default(),
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Arc<Self> {
+        use crate::bus::{AgentIdentity, AgentMailbox};
+        use crate::record::{Lineage, Selected, Started};
+        let scratch = OwnDir::for_test("fixture-fleet").expect("fixture run directory");
+        let cwd = ral_core::host::cwd().expect("fixture cwd");
+        let prepared = PreparedFleet::new(Launch {
+            policy: LaunchConfig::for_test(&scratch),
+            location: Location::for_test(),
+            scratch: Arc::from(""),
+            recipe: Mutex::new(Recipe {
+                template: Arc::from(""),
+                engine: FreshSession::new(ral_core::path::EnginePath::Host(cwd.into_inner())),
             }),
-            launch,
-            human: Mutex::default(),
-            barrier: Arc::default(),
-            bus,
-            feed: Mutex::new(Some(feed)),
-        })
+            index: BuiltinIndex::resolve(Vec::new()),
+            _scratch: Some(scratch),
+        });
+        let founder = super::build::FIRST_ID;
+        let name = "fixture".to_owned();
+        let (log, control, _) = RunLog::found(
+            prepared.launch.run_dir(),
+            &prepared.registry.root,
+            prepared.bus.sink(),
+            Started {
+                lineage: Lineage::Found { resumable: false },
+                name: name.clone(),
+                selected: Selected::for_test("test-model"),
+                grants: RecordedGrants::default(),
+            },
+            String::new(),
+        )
+        .expect("fixture founding line");
+        let fleet = prepared.install(log);
+        let mailbox = AgentMailbox::new(
+            AgentIdentity {
+                id: founder,
+                name: name.clone().into(),
+                started: std::time::Instant::now(),
+                parent: None,
+                fuel: 0,
+                home: fleet.registry.root.child(),
+                admission: crate::bus::Admission::Free,
+                returns: false,
+                journal: fleet.log.emitter(founder),
+                barrier: fleet.barrier.clone(),
+            },
+            control,
+            None,
+        );
+        fleet
+            .log
+            .emitter(founder)
+            .attach(name, None, None, mailbox.address().scope_node())
+            .expect("fixture founder attaches");
+        assert!(fleet.fixture.set(Mutex::new(mailbox)).is_ok());
+        fleet
     }
+
     pub(crate) fn take_feed(&self) -> Option<FleetBus> {
         self.feed.lock_ignore_poison().take()
     }
-    #[cfg(test)]
-    pub(crate) fn for_test() -> Arc<Self> {
-        Self::new(Launch::for_test())
-    }
+
     pub(crate) fn adopt(&self, address: AgentAddress, thread: Joined<Teardown>) {
         self.human.lock_ignore_poison().adopt(address, thread);
     }
+
     pub(crate) fn join_children(&self) -> Vec<String> {
         let mut failures = Vec::new();
         loop {
@@ -206,67 +295,107 @@ impl Fleet {
             if children.children().next().is_none() {
                 return failures;
             }
-            failures.extend(children.dismiss_all());
+            failures.extend(children.join_all());
         }
     }
 }
+
 impl Registry {
+    fn reclaim(&self, name: &str, id: AgentId) {
+        if !self.log.get().is_some_and(|log| {
+            log.name_releasable(id) || (!log.has_head(id) && log.check_available().is_ok())
+        }) {
+            return;
+        }
+        let address = {
+            let mut directory = self.directory.lock_ignore_poison();
+            if directory
+                .names
+                .get(name)
+                .is_some_and(|r| r.retired && r.id == Some(id))
+            {
+                directory.names.remove(name);
+                directory.agents.remove(&id)
+            } else {
+                None
+            }
+        };
+        drop(address);
+    }
+
+    fn reclaim_retired(&self) {
+        let retired: Vec<_> = self
+            .directory
+            .lock_ignore_poison()
+            .names
+            .iter()
+            .filter_map(|(name, r)| r.id.filter(|_| r.retired).map(|id| (name.clone(), id)))
+            .collect();
+        for (name, id) in retired {
+            self.reclaim(&name, id);
+        }
+    }
+
     pub(crate) fn unnamed(self: &Arc<Self>) -> Name {
+        self.reclaim_retired();
         let mut directory = self.directory.lock_ignore_poison();
         let name: Arc<str> = (1..=directory.names.len() + 1)
             .map(|n| format!("agent-{n}"))
             .find(|name| !directory.names.contains_key(name.as_str()))
             .expect("a finite directory leaves an unused name")
             .into();
-        directory.names.insert(name.clone(), None);
+        directory.names.insert(name.clone(), Reservation::default());
         drop(directory);
         Name {
             registry: Arc::downgrade(self),
             name,
         }
     }
+
     pub(crate) fn name(self: &Arc<Self>, name: &str) -> Result<Name, Unborn> {
         check_name(name).map_err(Unborn::NameMalformed)?;
+        self.reclaim_retired();
         let mut directory = self.directory.lock_ignore_poison();
         if directory.names.contains_key(name) {
-            return Err(Unborn::NameTaken(name.to_string()));
+            return Err(Unborn::NameTaken(name.to_owned()));
         }
         let name: Arc<str> = name.into();
-        directory.names.insert(name.clone(), None);
+        directory.names.insert(name.clone(), Reservation::default());
         drop(directory);
         Ok(Name {
             registry: Arc::downgrade(self),
             name,
         })
     }
-    pub(crate) fn bind(&self, name: &Name, address: &AgentAddress) {
+
+    pub(super) fn bind(&self, name: &Name, address: &AgentAddress) {
         let mut directory = self.directory.lock_ignore_poison();
-        let reserved = directory
-            .names
-            .get_mut(&name.name)
-            .expect("a name is reserved before binding");
-        assert!(reserved.is_none(), "a reserved name is bound once");
-        *reserved = Some(address.id());
-        directory.agents.insert(address.id(), address.clone());
+        assert_eq!(directory.names[&name.name].id, Some(address.id()));
+        let previous = directory.agents.insert(address.id(), address.clone());
+        drop(directory);
+        assert!(previous.is_none());
     }
+
     pub(crate) fn resolve(&self, name: &str) -> Option<AgentAddress> {
         let address = {
             let directory = self.directory.lock_ignore_poison();
-            let id = (*directory.names.get(name)?)?;
+            let id = directory.names.get(name)?.id?;
             directory.agents.get(&id).cloned()
         };
         address.filter(AgentAddress::is_live)
     }
+
     pub(crate) fn get(&self, id: AgentId) -> Option<AgentAddress> {
-        let address = self.directory.lock_ignore_poison().agents.get(&id).cloned();
-        address.filter(AgentAddress::is_live)
+        self.directory.lock_ignore_poison().agents.get(&id).cloned()
     }
-    /// The live agents, in id order.
+
     pub(crate) fn live(&self) -> Vec<AgentAddress> {
-        let mut addresses = self.addresses();
-        addresses.retain(AgentAddress::is_live);
-        addresses
+        self.addresses()
+            .into_iter()
+            .filter(AgentAddress::is_live)
+            .collect()
     }
+
     pub(super) fn addresses(&self) -> Vec<AgentAddress> {
         self.directory
             .lock_ignore_poison()
@@ -275,28 +404,55 @@ impl Registry {
             .cloned()
             .collect()
     }
+
     pub(crate) fn human_children(&self) -> Vec<AgentAddress> {
         self.live()
             .into_iter()
-            .filter(|handle| handle.parent().is_none())
+            .filter(|address| address.parent().is_none())
             .collect()
     }
-    pub(crate) fn end(&self, cause: RootCause) {
+
+    pub(crate) fn exit_root(&self, root: AgentId, cause: Cause) {
+        if let Some(log) = self.log.get() {
+            log.seal_root(root, cause);
+        }
+        if let Some(address) = self.get(root) {
+            address.scope_node().cancel(CancelCause::Cancelled);
+        }
+        self.wake_cut(Some(root));
+        #[cfg(any(test, feature = "test-util"))]
+        crate::crash::hit(crate::crash::Point::RootCut);
+    }
+
+    pub(crate) fn exit_run(&self, cause: RootCause) {
+        if let Some(log) = self.log.get() {
+            log.seal_run();
+        }
         self.root.cancel(cause);
+        self.wake_cut(None);
+    }
+
+    fn wake_cut(&self, root: Option<AgentId>) {
         for address in self.addresses() {
-            address.end(cause.into());
+            if root.is_none_or(|root| address.root().id() == root) {
+                address.wake();
+            }
         }
     }
+
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
+        self.reclaim_retired();
         self.directory.lock_ignore_poison().names.is_empty()
     }
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unborn {
     NameTaken(String),
     NameMalformed(String),
 }
+
 impl Unborn {
     pub(crate) fn failure(self) -> AgentFailure {
         match self {
@@ -305,16 +461,18 @@ impl Unborn {
         }
     }
 }
+
 impl fmt::Display for Unborn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NameTaken(name) => write!(
                 f,
-                "an agent already bears the name '{name}': pick another, or wait for it to end. Names stay reserved through teardown; agents lists yours."
+                "an agent already bears the name '{name}': pick another, or wait for its certified close and teardown."
             ),
             Self::NameMalformed(name) => f.write_str(&describe_invalid_agent_name(name)),
         }
     }
 }
+
 #[cfg(test)]
 mod tests;

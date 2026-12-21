@@ -1,8 +1,8 @@
 ---
 status: active
-verified_at_commit: 9d8a10b1e
-verified_at_date: 2026-12-19
-anchors: [OwnDir, UserFile, OwnError, Ungoverned, read_named, create_named, walk_dir_made, lock_strict, AccountHome, ProfileResolver, GrantResolver::with_scratch, exit_if_served]
+verified_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
+verified_at_date: 2026-12-21
+anchors: [OwnDir, OwnDir::xdg_existing, OwnDir::create_dir, OwnDir::try_stat, OwnDir::publish, UserFile, OwnError, Ungoverned, walk_dir_made, AccountHome, ProfileResolver, GrantResolver::with_scratch]
 ---
 
 # Own files
@@ -26,7 +26,8 @@ anchors: [OwnDir, UserFile, OwnError, Ungoverned, read_named, create_named, walk
 - **No constructor from a path.** Roots and names are static constants and an `XdgKind`. `OwnDir::within(path)` is positional: it walks `path`, takes its real position relative to the root's, and descends from the root's held handle, so it returns only a descendant of that root, whatever the spelling. Types restrict where, not who asks: code feeding a model's string to `make_dir` would still write ungoverned, and only review stops that.
 - **No syscall sites in `own.rs`.** Every operation is a primitive of the `crate::path` walk: `walk_dir_made` (makes each absent name owner-only, refuses a name a link spliced in), `Dir::target`, `Located::{stage, open_data}` with a `Visibility` (`Secret` is owner-only on every host: `0600`, or a protected DACL naming the owner alone), and `Located::{remove, rename}`. A tree is removed by descending without following links.
 - **The layout rule.** The config home holds only hand-authored files; everything a program keeps lives in state, cache or data ([[design/exarch-config-dir|exarch-config-dir]]), so a linked config folder is safe to commit. `keys.json` and ral's history live in the state home.
-- **Roots are resolved once per process** per spelling, so a caller asks for a root where it needs one and threads none through its API.
+- **Ordinary roots are cached by spelling.** Read-only discovery walks an existing root afresh without creating or syncing it.
+- **Absence, exclusivity and publication are distinct.** A strict lookup reports absence separately from a failed walk. Exclusive directory creation refuses an occupied name. Publishing a new file syncs its staged contents, installs it without replacing an entry, then syncs the containing directory where supported; it returns the installed file's held read-write handle.
 - **Errors say what to do.** `OwnError` (`NoXdgBaseDir`, `NoCwd`, `Linked`, `Dangling`, `Outside`, `Io`, `Json`) names the place and, where the user can act, the remedy.
 - **The environment has one reader:** `ral_core::host::{var, var_os, vars_os, temp_dir}`, which every `std::env` ban names. Locks restating outside state keep poison ([[invariants/poison-is-ignored-unless-the-lock-restates-the-outside|poison-is-ignored-unless-the-lock-restates-the-outside]]).
 
@@ -40,7 +41,7 @@ anchors: [OwnDir, UserFile, OwnError, Ungoverned, read_named, create_named, walk
 
 ## Consequences
 
-- **Scratch lives in `$XDG_CACHE_HOME/<app>/scratch/`**, on disk and owned by type, not by name. The grant vocabulary has a `scratch` place, and the restrictive profiles use it alone for session temp, with `$TMPDIR` under it and no `tempdir` or `/tmp` grant ([[decisions/261027_unix-sockets-follow-writes|unix-sockets-follow-writes]]). A crashed session's scratch is cleared by the next launch's sweep, not by reboot.
+- **Scratch lives in `$XDG_CACHE_HOME/<app>/scratch/`**, on disk and owned by type, not by name. The grant vocabulary has a `scratch` place, and the restrictive profiles use it alone for session temp, with `$TMPDIR` under it and no `tempdir` or `/tmp` grant ([[decisions/261027_unix-sockets-follow-writes|unix-sockets-follow-writes]]).
 - **The scratch is carried as a spelling**, like `home` and `cwd`: `GrantResolver::with_scratch` takes it, the engine root sets it from the host-authored root attach's `$EXARCH_SCRATCH` (never from the overlay, so `within [env: …]` cannot redirect it), and a spawned child restores it, so `ProfileResolver` takes a `GrantResolver`. A held directory would have needed a process-wide registry and left synod's guest without scratch. Plain ral sets none and refuses `scratch` by name.
 - **No temp directory stands in for a missing home.** Where no `HOME` is bound, ral's own bases take the account's home from the user database (`AccountHome`), so `env -i`, cron and systemd units work; past that, `NoXdgBaseDir` says what to set. Bases, held roots and credential denies agree by construction.
 - **`OwnDir::load` and `store` are one typed JSON pair**, over `JsonDecode` and `JsonEncode`, so a refusal is a typed syntax, decode or encode cause naming the file. A plain serde representation crosses as `Structural<T>`, which names the caller's audit that no validator lies beneath it and its encoding is total.
@@ -48,7 +49,7 @@ anchors: [OwnDir, UserFile, OwnError, Ungoverned, read_named, create_named, walk
 - **Production code cannot open own state at a test-supplied path.** Test doubles sit behind `cfg(any(test, feature = "test-util"))`, built on `OwnDir::for_test` and `OwnDir::temp_for_test`.
 - **Old files are neither read nor denied:** a stale `~/.config/<app>/keys.json` stays readable to an agent granted `xdg-config` until the user deletes it.
 - **Limits:**
-  - POSIX has no unlink, rename or publish by handle, so on Unix these act by name under the held directory: anyone who can write that directory can swap the entry between step and call, though the call never leaves it. Own directories are `0700`. Windows acts by handle.
+  - On Unix, unlink and rename address names under the held directory: a writer to that directory can swap an entry between walk and call. Own directories are `0700`. Windows renames by handle; it cannot certify the ordering of directory entries across power loss.
   - A replace through a link is atomic in the target's directory; a link retargeted meanwhile gets the change where it pointed when walked.
   - Names leave the handle where a consumer needs one (reedline's history file, vm-manager's targets, the editor's argv, `$EXARCH_SCRATCH`); `OwnDir::path` is that boundary, a spelling, not the walked position.
   - On Windows a held directory and its ancestors are pinned against deletion while held, for a root the life of the process.
@@ -56,9 +57,9 @@ anchors: [OwnDir, UserFile, OwnError, Ungoverned, read_named, create_named, walk
 
 ## Where
 
-- `core/src/own.rs`: `OwnDir`, `UserFile`, the user-named functions, `OwnError`, `reading`, `writing`. `Structural`: `core/src/data/json.rs`.
-- `core/src/path/handle/`: `walk_dir_made` and `Dir::target` (`resolve.rs`), `Visibility` and `Located::{stage, open_data, remove, rename}` (`object/write.rs`).
+- `core/src/own.rs`: `OwnDir::{xdg_existing, create_dir, try_stat, publish}`, `UserFile`, the user-named functions, `OwnError`, `reading`, `writing`. `Structural`: `core/src/data/json.rs`.
+- `core/src/path/handle/`: `walk_dir_made` and `Dir::target` (`resolve.rs`), `Visibility` and `Located::{stage, stage_vacant, open_data, remove, rename}` and `StagedWrite::publish_vacant` (`object/write.rs`).
 - `Ungoverned`: `core/src/authority/policy/fs.rs`. The bans and their replacements: `clippy.toml`. The typed-site scan: `lint/tests/arch/sites.rs`.
 - `ral_core::host` (`core/src/host.rs`): the environment reader and the account-home fallback.
-- `GrantResolver::with_scratch`: `core/src/authority/grant/freeze.rs`; `ProfileResolver`: `core/src/shell/grant/spawn.rs`; exarch's roots and scratch: `exarch/src/app.rs`.
+- `GrantResolver::with_scratch`: `core/src/authority/grant/freeze.rs`; `ProfileResolver`: `core/src/shell/grant/spawn.rs`; exarch's roots and scratch: `exarch/src/{app,app/scratch}.rs`.
 - See also [[internals/session-record|session-record]].

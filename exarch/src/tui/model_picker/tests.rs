@@ -24,15 +24,17 @@ fn host(scripts: Vec<Script>) -> Host {
 fn switch_commit(host: &Host, id: AgentId, mut matches: impl FnMut(&Record) -> bool) -> Commit {
     let deadline = Instant::now() + WAIT;
     loop {
-        if let Signal::Commit(agent, commit) = host
+        if let Signal::Commit(commits) = host
             .feed()
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("the model command publishes its result")
-            && agent == id
-            && commit
-                .records()
-                .iter()
-                .any(|record| matches(record.value()))
+            && let Some(commit) = commits.into_iter().find(|commit| {
+                commit.agent() == id
+                    && commit
+                        .records()
+                        .iter()
+                        .any(|record| matches(record.value()))
+            })
         {
             return commit;
         }
@@ -98,8 +100,8 @@ fn persistence_tracks_each_delivered_record_including_via() {
     wait_for_pick(&host, id, &second);
     assert!(!project.path().join("state.json").exists());
 
-    app.commit(id, &first_commit);
-    app.synced(id, first_commit.number());
+    app.commit(&first_commit);
+    app.synced(first_commit.number());
     assert_eq!(
         state::load(&project),
         Some(state::State {
@@ -111,8 +113,8 @@ fn persistence_tracks_each_delivered_record_including_via() {
         "the delivered record, not the newer live pick, decides every persisted field"
     );
 
-    app.commit(id, &second_commit);
-    app.synced(id, second_commit.number());
+    app.commit(&second_commit);
+    app.synced(second_commit.number());
     assert_eq!(
         state::load(&project),
         Some(state::State {
@@ -131,85 +133,66 @@ fn live_model_persistence_waits_for_the_exact_record_watermark() {
     let project = OwnDir::for_test("model-watermark").unwrap();
     app.project = Ok((*project).clone());
     let id = app.tabs.focused();
-    let head = crate::record::Started {
-        session_id: id,
-        name: "main".into(),
-        parent: None,
-        returns: false,
-        selected: crate::provider::Selected::for_test("initial"),
-        log_dir: project.path().to_path_buf(),
-        at_unix_ms: 0,
-        grants: ral_core::protocol::RecordedGrants::default(),
-    };
-    app.commit(
-        id,
-        &Commit::placeholder(
-            1,
-            crate::record::NonEmpty::one(Record::Control(Control::SessionStarted(head))),
-        ),
-    );
     let selected = crate::provider::Selected::for_test("exact-live-selection");
     let commit = Commit::placeholder(
+        id,
+        0,
         2,
         crate::record::NonEmpty::one(Record::Control(Control::ModelChanged { selected })),
     );
-    app.commit(id, &commit);
-    app.synced(id, 1);
+    app.commit(&commit);
+    app.synced(1);
     assert_eq!(state::load(&project), None);
-    app.synced(id, 2);
+    app.synced(2);
     assert_eq!(state::load(&project).unwrap().model, "exact-live-selection");
 }
 
 #[test]
 fn catching_up_a_synced_model_change_never_persists_it_as_a_live_choice() {
-    use crate::record::{AgentLog, Born, NonEmpty};
+    use crate::record::{Born, Cursor, Resumed};
     let project = OwnDir::for_test("model-catchup-no-save").unwrap();
-    let (mut app, _, _) = crate::tui::app::tests::app();
-    app.project = Ok((*project).clone());
-    let id = app.tabs.focused();
-    let sessions = OwnDir::for_test("model-catchup-sessions").unwrap();
-    let selected = crate::provider::Selected::for_test("initial");
-    let (log, mut control) = AgentLog::create(
-        &sessions,
-        id,
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &selected,
-            system: "system",
-            inherited: None,
-            grants: ral_core::protocol::RecordedGrants::default(),
+    let host = host(vec![Script::new()]);
+    let Signal::Born(id, born) = host.feed().recv().unwrap() else {
+        panic!("root birth")
+    };
+    let pick = Pick {
+        choice: Choice {
+            account: Account::built_in("openrouter"),
+            model: "replayed".into(),
+            via: None,
         },
-    )
-    .unwrap();
-    let recorder = log.seam();
-    let changed = recorder
-        .commit_to(
-            &mut control,
-            NonEmpty::one(Control::ModelChanged {
-                selected: crate::provider::Selected::for_test("replayed"),
-            }),
-            Vec::new(),
-        )
+        tuning: Tuning::default(),
+    };
+    host.port()
+        .command(id, crate::port::Command::Model(pick))
         .unwrap();
-    recorder.sync().unwrap();
-    app.born(
-        id,
-        &Born {
-            reader: recorder.reader(),
-            log_dir: log.dir().clone(),
-            name: "main".into(),
-            parent: None,
-            resumed: None,
-        },
-    );
-    app.synced(id, changed.number());
-    assert_eq!(
-        state::load(&project),
+    let changed = switch_commit(&host, id, |record| {
+        matches!(record, Record::Control(Control::ModelChanged { .. }))
+    });
+    let cursor = Cursor::start().past(&changed);
+    for resumed in [
         None,
-        "replay and its watermark are not a live choice"
-    );
+        Some(Resumed {
+            turn: 0,
+            bytes: born.cursor.end,
+        }),
+    ] {
+        let later = Born {
+            cursor,
+            resumed,
+            through: cursor.commit,
+            ..born.clone()
+        };
+        let (mut view, _, _) = crate::tui::app::tests::app_born(&later);
+        view.project = Ok((*project).clone());
+        view.commit(&changed);
+        assert_eq!(
+            state::load(&project),
+            None,
+            "attachment and redelivery are not live choices"
+        );
+    }
+    assert_eq!(host.end(), [] as [String; 0]);
 }
 
 #[test]
@@ -236,86 +219,7 @@ fn a_failed_switch_saves_nothing_even_when_its_live_error_commit_is_delivered() 
             Record::Forensic(Forensic::Error { text }) if text.contains("could not switch to unbuildable")
         )
     });
-    app.commit(id, &commit);
+    app.commit(&commit);
     assert!(!project.path().join("state.json").exists());
-    assert_eq!(host.end(), [] as [String; 0]);
-}
-
-#[test]
-fn births_and_reopens_do_not_persist_a_next_launch_selection() {
-    use crate::record::{AgentLog, Born};
-    let project = OwnDir::for_test("tui-birth-resume-selection").unwrap();
-    let host = host(vec![]);
-    let mut app = app_for_host(&host);
-    app.project = Ok((*project).clone());
-    let id = app.tabs.focused();
-    let sessions = OwnDir::for_test("tui-selection-sessions").unwrap();
-    let selected = crate::provider::Selected::for_test("born-model");
-    let (log, _) = AgentLog::create(
-        &sessions,
-        id,
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &selected,
-            system: "system",
-            inherited: None,
-            grants: ral_core::protocol::RecordedGrants::default(),
-        },
-    )
-    .unwrap();
-    let born = Born {
-        log_dir: log.dir().clone(),
-        name: "main".into(),
-        parent: None,
-        resumed: None,
-        reader: log.seam().reader(),
-    };
-    app.born(id, &born);
-    for commit in born.reader.since(None).unwrap().2 {
-        app.commit(id, &commit.unwrap());
-    }
-    assert!(
-        !project.path().join("state.json").exists(),
-        "birth cannot pick the next launch's model"
-    );
-    let saved = state::State {
-        provider: "openai".into(),
-        provider_name: "existing choice".into(),
-        model: "next-launch".into(),
-        via: None,
-    };
-    state::save(&project, &saved).unwrap();
-    let saved_bytes = project.read("state.json").unwrap();
-    drop(log);
-    let resumed_selected = crate::provider::Selected::for_test("reopened-model");
-    let (log, _) = AgentLog::reopen(
-        &sessions,
-        id,
-        &resumed_selected,
-        false,
-        "system",
-        crate::app::now_unix_ms(),
-    )
-    .unwrap();
-    let commits = crate::record::commits(log.seam());
-    assert!(commits.iter().any(|commit| commit.records().iter().any(|record| matches!(record.value(), Record::Control(Control::SessionResumed { selected, .. }) if selected.model == "reopened-model"))));
-    let reopened = Born {
-        reader: log.seam().reader(),
-        log_dir: log.dir().clone(),
-        resumed: Some(log.resumed_summary()),
-        ..born
-    };
-    app.born(id, &reopened);
-    for commit in &commits {
-        app.commit(id, commit);
-    }
-    assert_eq!(
-        project.read("state.json").unwrap(),
-        saved_bytes,
-        "reopen cannot overwrite the next launch's choice"
-    );
-    assert_eq!(state::load(&project), Some(saved));
     assert_eq!(host.end(), [] as [String; 0]);
 }

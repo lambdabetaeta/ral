@@ -32,12 +32,10 @@ pub(crate) use channel::MERGE_TEXT_CAP;
 pub(crate) use emitter::{FleetBus, Publisher, UsageMeter};
 pub(crate) use lease::Lease;
 pub(crate) use mailbox::{
-    AgentIdentity, AgentMailbox, Hand, Input, Next, RebindRequest, Then, Txn, Unit, View,
-    WeakAgentAddress,
+    AgentIdentity, AgentMailbox, Hand, Input, Next, RebindRequest, Then, Unit, WeakAgentAddress,
+    stage,
 };
-#[cfg(test)]
-pub(crate) use post::Source;
-pub(crate) use post::{AgentMessage, notice, surface_notice};
+pub(crate) use post::{AgentMessage, surface_notice};
 pub(crate) use signal::WORKER_PANIC_PREFIX;
 #[cfg(test)]
 pub(crate) use sink::drain_records;

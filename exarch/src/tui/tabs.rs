@@ -8,8 +8,7 @@ use super::palette::{AGENT_HUES, AgentSlot};
 use super::resources::ViewFigures;
 use crate::card::Card;
 use crate::port::{AgentRow, Port};
-use crate::record::{AgentId, AgentState, Born, Commit, Control, JobId, Record};
-use ral_core::own::OwnDir;
+use crate::record::{AgentId, AgentState, Born, JobId};
 
 use super::dial::Detail;
 use super::scrollback::Scrollback;
@@ -69,7 +68,7 @@ enum Life {
     Live(Scrollback),
     /// Resolved since the instant: still drawn, but no further event belongs in it.
     Lingering(Scrollback, Instant),
-    /// Out of the bar: only its record remains, under [`Tab::log_dir`].
+    /// Out of the bar: only its record remains.
     Gone,
 }
 
@@ -85,10 +84,7 @@ pub(super) struct Tab {
     /// ends.  `None` for a root.
     parent: Option<AgentId>,
     status: Status,
-    job: Option<JobId>,
-    /// The session's directory, kept past death and bar expiry so
-    /// [`Tabs::log_dirs`] can still name it.
-    log_dir: OwnDir,
+    ended: bool,
     life: Life,
 }
 
@@ -106,8 +102,7 @@ impl Tab {
             name: born.name.clone(),
             parent: born.parent,
             status: Status::new(),
-            job: None,
-            log_dir: born.log_dir.clone(),
+            ended: false,
             life: Life::Live(Scrollback::new(
                 slot,
                 thinking,
@@ -150,7 +145,8 @@ impl Tab {
     /// Freeze a live tab as of `at`; a tab already frozen or gone keeps its life.
     fn retire(&mut self, at: Instant) {
         self.life = match std::mem::replace(&mut self.life, Life::Gone) {
-            Life::Live(sb) => {
+            Life::Live(mut sb) => {
+                sb.close_lanes();
                 self.status.state = StateSpan::Ended;
                 Life::Lingering(sb, at)
             }
@@ -188,8 +184,7 @@ pub(super) struct TabRow<'a> {
 /// a tab that aged out — to the first tab in the bar.
 #[allow(clippy::struct_field_names)] // `tabs` is the natural name for the tab list.
 pub(super) struct Tabs {
-    /// Id order: the one order [`Self::log_dirs`] lists paths in, and the
-    /// matrix's row order, across runs.
+    /// The matrix's row order, across runs.
     tabs: Vec<Tab>,
     focus: AgentId,
     /// The rung a group's deliberation reads at across every view —
@@ -268,26 +263,11 @@ impl Tabs {
     }
 
     pub(super) fn settled(&self) -> bool {
-        !self.tabs.iter().any(|t| t.parent.is_none() && t.attended())
+        self.tabs.iter().all(|t| t.parent.is_some() || t.ended)
     }
 
     pub(super) fn focused_job(&self) -> Option<JobId> {
-        self.focused_tab().job
-    }
-
-    pub(super) fn commit_job(&mut self, id: AgentId, commit: &Commit) {
-        let Some(tab) = self.tab_mut(id) else {
-            return;
-        };
-        for record in commit.records() {
-            match record.value() {
-                Record::Control(Control::JobOpened) => {
-                    tab.job = Some(JobId::from(commit.number()));
-                }
-                Record::Control(Control::JobSettled { .. }) => tab.job = None,
-                _ => {}
-            }
-        }
+        self.focused_scrollback()?.job()
     }
 
     /// The live tab named `name`, excluding lingering namesakes.
@@ -309,7 +289,7 @@ impl Tabs {
 
     /// Age lingering tabs out past [`LINGER`], once per frame.  An expired view
     /// is dropped but its tab is not: the tab must survive for the
-    /// `/resources` dead-view count and [`Self::log_dirs`]'s listing.
+    /// `/resources` dead-view count.
     /// Returns whether a tab went — the cue to repaint.
     pub fn tick(&mut self) -> bool {
         let now = Instant::now();
@@ -353,12 +333,17 @@ impl Tabs {
         self.thinking
     }
 
-    /// Start the linger clock at this `Died`'s position in the stream.  A tab
-    /// already retired keeps its earlier stamp.
     pub(super) fn died(&mut self, id: AgentId) {
-        let now = Instant::now();
         if let Some(tab) = self.tab_mut(id) {
-            tab.retire(now);
+            tab.ended = true;
+        }
+        self.freeze(id);
+    }
+
+    /// Freeze the view without mistaking a committed close for finished teardown.
+    pub(super) fn freeze(&mut self, id: AgentId) {
+        if let Some(tab) = self.tab_mut(id) {
+            tab.retire(Instant::now());
         }
         if self.focus == id {
             self.focus = self.parent_focus(id);
@@ -423,9 +408,10 @@ impl Tabs {
         self.scrollback(self.focused())
     }
 
-    /// Every session's directory, in id order, stable across runs.
-    pub(super) fn log_dirs(&self) -> Vec<OwnDir> {
-        self.tabs.iter().map(|t| t.log_dir.clone()).collect()
+    pub(super) fn synced(&mut self, through: u64) {
+        for sb in self.tabs.iter_mut().filter_map(Tab::scrollback_mut) {
+            sb.synced(through);
+        }
     }
 
     /// Rows in the bar — not the tab count, which outlives them.

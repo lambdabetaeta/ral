@@ -48,10 +48,8 @@ pub(crate) enum Silent {
     /// carrying credentials and no session data, silent on the same ground as
     /// [`Self::CallbackListener`].
     OauthClient,
-    /// A path the user gave as a command-line argument: the session `exarch
-    /// export` renders, and the file `--file` reads the prompt from.  It raises
-    /// no card: no model named it, and the user's own argument is nothing a
-    /// grant judges.
+    /// The user's `--file` prompt path. It raises no card: the model neither
+    /// names nor reads the file.
     CliArgument,
     /// A folder the user chose to share, read under the user's own authority
     /// to admit it before any grant exists.  It raises no card: no model named it.

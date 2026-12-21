@@ -1,18 +1,17 @@
 # An agent name is unique among the living
 
-**An agent's name is its only model-facing identity, and no two live agents share one.**
+**A run reserves each live agent's name exclusively, and a committed birth keeps its reservation until both certified close and local teardown.**
 
 ## Why
 
-- The model addresses an agent by the name it chose: `message`, `stop`, `dismiss` and `read` take a name, never an id, so a shared name would misdirect a message or a stop.
-- A name is reserved before the child is built and stays reserved through teardown, so a racing second spawn cannot take it.
-- Schedule labels are a separate namespace, so a call aimed at the wrong family fails to resolve instead of acting.
+- Name-based delivery must resolve to one live agent; a torn or uncertain birth cannot release its name while the writer is failed.
+- A reservation is tied to its intended ID before append, independently of address binding. A retained closed helper can still be read by its parent but holds no reservation.
 
 ## Where
 
-- `Registry::name` reserves a name under the directory lock and answers `Unborn::NameTaken` for a held one; dropping `Name` releases it, after teardown (`exarch/src/agent/fleet.rs`). `check_name` bounds the form (`exarch/src/enquiry.rs`).
-- Tests: `racing_reservations_have_exactly_one_owner`, `ended_agents_leave_the_directory_views_but_reserve_their_names_until_drop` (`exarch/src/agent/fleet/tests/directory.rs`); `agent_start_refuses_a_name_already_borne_by_a_live_agent` (`exarch/src/agent/enquiry/tests/agents.rs`).
+- `Name::attempt`, `Drop for Name` and `Registry::{name, reclaim}` (`exarch/src/agent/fleet.rs`); `Log::name_releasable` (`exarch/src/record/log.rs`); `recover::admit_resume` rejects duplicate open names (`exarch/src/record/recover.rs`).
+- Tests: `a_certified_close_hides_the_agent_but_reserves_its_name_until_teardown`, `retained_handles_do_not_reserve_a_closed_and_retired_owners_name` (`exarch/src/agent/fleet/tests/directory.rs`).
 
 ## See also
 
-[[design/agents|agents]], [[internals/agent-lifecycle|agent-lifecycle]].
+[[design/agents|agents]], [[internals/agent-lifecycle|agent-lifecycle]], [[a-teardown-kills-before-it-joins]].

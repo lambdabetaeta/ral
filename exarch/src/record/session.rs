@@ -1,33 +1,21 @@
-//! `AgentLog`: one session's handle onto `sessions/<n>/record.jsonl`.
-//!
-//! It sits over [`Context`], the model fold's authoritative in-memory
-//! structure.  Mutations are this log's — each appends the record and
-//! advances the fold on what was witnessed; queries are the [`Context`]'s
-//! own, reached through [`AgentLog::context`].
-//!
-//! `tui::scrollback` folds the same log's `Display`/`Forensic` classes into the
-//! scrollback.
+//! One agent's authoring handle and its owner-local transcript fold.
 
 use super::context::{
-    Context, ContextStepFailure, Eviction, ItemKind, Linked, Span, checked_call_ids,
+    Context, Eviction, ItemKind, Linked, Seeds, Span, checked_call_ids, read_seeds,
 };
-use super::inflight::{UNRUN_TOOL_CALL, in_flight_answer};
+use super::inflight::{UNRUN_TOOL_CALL, evidence};
 use super::{
-    AgentId, BlockId, Commit, Control, ControlState, Cursor, Display, EditAuthority, Forensic,
-    Locus, NonEmpty, Post, QuiesceReason, RECORD, Record, Recorded, Role, Selected, Seq, Started,
-    ToolResult, Transcript, Unavailable, Verdict, Voice,
+    AgentId, BlockId, Commit, Display, EditAuthority, Emitter, Forensic, Locus, NonEmpty,
+    QuiesceReason, RECORD, Record, Recorded, Role, Seq, Started, ToolResult, Transcript,
+    Unavailable, Verdict, Voice,
 };
-use crate::failure::{ContextFailure, ContextOperation, ExarchFailure, ProviderMessageRole};
+use crate::failure::{ContextFailure, ContextOperation, ProviderMessageRole};
 use crate::provider::tools::RAL_TOOL;
 use genai::chat::{ChatMessage, ChatRole};
-use ral_core::error::Error;
-use ral_core::fact::{IoOperation, IoSubject, Reason};
-#[cfg(test)]
-use ral_core::own::TestDir;
-use ral_core::own::{Entry, OwnDir};
-use ral_core::path::Kind;
+use ral_core::own::OwnDir;
+use ral_core::process::ScopeNode;
 use ral_core::protocol::RecordedGrants;
-use std::path::Path;
+use std::collections::BTreeMap;
 use std::{fmt, io};
 
 /// One line of one message that matched `` exarch-transcript `grep ``'s pattern.
@@ -107,26 +95,12 @@ pub struct Resumed {
     pub bytes: u64,
 }
 
-/// One session's handle onto `sessions/<n>/record.jsonl`.
-///
-/// Carries the seam every fact authors through, and the model fold's
-/// [`Context`] — the one authoritative in-memory structure, per
-/// `dev/docs/plans/260814_one_seam_one_log.md`.
 pub struct AgentLog {
-    id: AgentId,
-    dir: OwnDir,
     grants: RecordedGrants,
-    #[cfg(test)]
-    sessions_root: OwnDir,
-    /// The directory a test's log has to itself, dropped with the log.
-    #[cfg(test)]
-    _scratch: Option<TestDir>,
-    /// The model fold's own structure over `record.jsonl` — the type every
-    /// query in this file answers from; advanced through [`Self::advance`]
-    /// after opening.
     context: Context,
-    /// Appends facts and publishes them to the fleet sink attached at launch.
-    seam: crate::record::Emitter,
+    seam: Emitter,
+    #[cfg(test)]
+    fixture: Option<(ral_core::own::TestDir, ScopeNode)>,
 }
 
 /// Why a protocol mutation did not commit.
@@ -159,6 +133,7 @@ impl From<Unavailable> for Uncommitted {
 ///
 /// The table is turn by turn under the parent's own ids, each row carrying
 /// the address that makes it readable whoever recorded it first.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inherited {
     /// The parent's table at the fork, each row beside the address its
     /// transcript copy lies at.
@@ -168,176 +143,118 @@ pub struct Inherited {
     pub evictions: Vec<Eviction>,
 }
 
-pub(crate) struct Opening<'a> {
-    pub parent: Option<AgentId>,
-    pub name: &'a str,
-    pub returns: bool,
-    pub selected: &'a Selected,
-    pub system: &'a str,
-    pub inherited: Option<Inherited>,
-    pub grants: RecordedGrants,
-}
+pub(crate) type InheritanceSeeds = Seeds;
 
 impl AgentLog {
-    /// Create a fresh session log with its opening records.
-    pub(crate) fn create(
-        sessions_root: &OwnDir,
-        id: AgentId,
-        opening: Opening<'_>,
-    ) -> Result<(Self, ControlState), Error> {
-        let mut log = Self::open_fresh(sessions_root, id)?;
-        let control = log.open(opening)?;
-        Ok((log, control))
+    pub(crate) fn born(
+        seam: Emitter,
+        run_dir: &OwnDir,
+        started: &Started,
+        commit: &Commit,
+        seeds: Option<InheritanceSeeds>,
+    ) -> Self {
+        let context = Context::new(commit.agent(), run_dir.clone());
+        let mut log = Self::recovered(seam, started, context);
+        log.advance_with(commit, seeds);
+        log
     }
 
-    /// A root log in a directory of its own, deleted when the log is.
-    ///
-    /// A forked child lives inside that directory without owning it, so a test
-    /// keeping a child must keep its root alive too.
-    ///
-    /// # Errors
-    /// Returns `Err` if the directory or the session log cannot be created.
-    #[cfg(test)]
-    pub(crate) fn for_test(
-        session_id: AgentId,
-        model: &str,
-    ) -> Result<(Self, ControlState), Error> {
-        let scratch = OwnDir::for_test("agent-log").map_err(|error| {
-            Error::io(
-                IoOperation::CreateDirectory,
-                IoSubject::Unspecified,
-                &error.into(),
-            )
-        })?;
-        let selected = Selected::for_test(model);
-        let (log, control) = Self::create(
-            &scratch,
-            session_id,
-            Opening {
-                parent: None,
-                name: "test",
-                returns: false,
-                selected: &selected,
-                system: "",
-                inherited: None,
-                grants: RecordedGrants::default(),
-            },
-        )?;
-        Ok((
-            Self {
-                _scratch: Some(scratch),
-                ..log
-            },
-            control,
-        ))
-    }
-
-    /// Recover the context and control state from `record.jsonl`,
-    /// quiesce an unready context, and commit the resume line reconciling
-    /// them, then `System` if it changed.
-    ///
-    /// A session recorded before `record.jsonl` existed cannot be resumed —
-    /// an accepted loss named in
-    /// `dev/docs/plans/260814_one_seam_one_log.md` — so a directory with no
-    /// `record.jsonl` refuses cleanly rather than silently starting an empty
-    /// session.
-    ///
-    /// # Errors
-    /// Returns an error when the log is missing, malformed, foreign, or
-    /// cannot be reopened after validation.
-    pub(crate) fn reopen(
-        sessions_root: &OwnDir,
-        session_id: AgentId,
-        selected: &Selected,
-        returns: bool,
-        system: &str,
-        at_unix_ms: u64,
-    ) -> io::Result<(Self, ControlState)> {
-        let dir = sessions_root.dir(&session_id.to_string())?;
-        let record_path = dir.path().join(RECORD);
-        if dir.stat(RECORD).is_none() {
-            return Err(io::Error::other(format!(
-                "cannot resume {}: no record.jsonl was found here; was this session started with an older exarch, or is {} the right directory to resume?",
-                ral_core::path::shown(&record_path),
-                dir
-            )));
-        }
-        let (context, mut control) = crate::record::context::resume(sessions_root, session_id)
-            .map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!(
-                        "cannot resume {}: {error}",
-                        ral_core::path::shown(&record_path)
-                    ),
-                )
-            })?;
-        let grants = started_grants(&dir, &record_path)?;
-        let seam = crate::record::Emitter::append_to(&dir)?;
-        let mut resumed = Self {
-            id: session_id,
-            dir,
-            grants,
-            #[cfg(test)]
-            sessions_root: sessions_root.clone(),
-            #[cfg(test)]
-            _scratch: None,
+    pub(crate) fn recovered(seam: Emitter, started: &Started, context: Context) -> Self {
+        Self {
+            grants: started.grants.clone(),
             context,
             seam,
-        };
-        if !resumed.context.is_ready() {
-            resumed.quiesce(QuiesceReason::Restarted)?;
+            #[cfg(test)]
+            fixture: None,
         }
-        let pending: Vec<_> = control.mail().pending().collect();
-        let mut line = NonEmpty::one(Control::SessionResumed {
-            selected: selected.clone(),
-            returns,
-            at_unix_ms,
-        });
-        let withdrawn = if let Some(posts) = NonEmpty::collect(pending.iter().map(|&(id, _)| id)) {
-            line.rest.push(Control::Withdrawn { posts });
-            Some(withdrawn_note(
-                &pending.iter().map(|&(_, post)| post).collect::<Vec<_>>(),
-            ))
-        } else {
-            None
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(id: AgentId, model: &str) -> io::Result<(Self, super::ControlState)> {
+        use super::{Control, Group, Lineage, Post, RunLog, Selected, Sender, Verb, judge};
+        let dir = OwnDir::for_test("agent-log")?;
+        let root = ral_core::process::SessionScope::default();
+        let home = root.child();
+        let mut started = Started {
+            lineage: Lineage::Found { resumable: true },
+            name: "test".into(),
+            selected: Selected::for_test(model),
+            grants: RecordedGrants::default(),
         };
-        if let Some(job) = control.mail().job() {
-            line.rest.push(Control::JobSettled {
-                job,
-                stopped: false,
-            });
-        }
-        line.rest.extend(
-            control
-                .schedules()
-                .iter()
-                .map(|(label, _)| Control::Unscheduled {
-                    label: label.to_string(),
-                }),
-        );
-        drop(
-            resumed
-                .seam()
-                .commit_to(&mut control, line, withdrawn.into_iter().collect())?,
-        );
-        if *system != **resumed.context.system() {
-            resumed.record_transcript(Transcript::System {
-                text: system.to_string(),
+        let (run, mut state, mut commit) = RunLog::found(
+            &dir,
+            &root,
+            Box::new(TestSink),
+            started.clone(),
+            String::new(),
+        )?;
+        let owner = AgentId::new(0);
+        if id != owner {
+            started.lineage = Lineage::New { actor: owner };
+            started.name = format!("test-{id}");
+            let actor = run.emitter(owner);
+            let command = actor.commit_to(
+                &mut state,
+                NonEmpty::one(Control::Posted(Post {
+                    sender: Sender::Command(Verb::New { name: None }),
+                    text: "/new".into(),
+                })),
+                Vec::new(),
+            )?;
+            let line = judge::hatch(
+                owner,
+                id,
+                started.clone(),
+                super::PostId::of(&command),
+                None,
+                String::new(),
+                Vec::new(),
+            );
+            let mut born = run.commit_with(NonEmpty {
+                first: Group::Steps {
+                    agent: owner,
+                    state: &mut state,
+                    records: line.first.1,
+                },
+                rest: line
+                    .rest
+                    .into_iter()
+                    .map(|(agent, records)| Group::Born {
+                        agent,
+                        records,
+                        inherited_from: None,
+                    })
+                    .collect(),
             })?;
+            let (child, control) = born.pop().expect("newborn slice");
+            state = control.expect("newborn state");
+            commit = child;
+            run.sync_through(commit.number())?;
         }
-        Ok((resumed, control))
+        let seam = run.emitter(id);
+        seam.attach(started.name.clone(), None, None, &home)?;
+        let mut log = Self::born(seam, &dir, &started, &commit, None);
+        log.fixture = Some((dir, home));
+        Ok((log, state))
     }
 
-    pub fn resumed_summary(&self) -> Resumed {
-        let bytes = self.dir.stat(RECORD).map_or(0, |stat| stat.len);
-        Resumed {
-            turn: self.context.current_turn().unwrap_or(0),
-            bytes,
-        }
+    #[cfg(test)]
+    fn begin_for_test(
+        &mut self,
+        id: String,
+        cmd: String,
+        intent: String,
+    ) -> Result<(), Uncommitted> {
+        let home = self
+            .fixture
+            .as_ref()
+            .expect("fixture owns its attached home")
+            .1
+            .clone();
+        self.begin_tool_call(id, cmd, intent, &home)
     }
 
-    pub(crate) fn seam(&self) -> &crate::record::Emitter {
+    pub(crate) fn seam(&self) -> &Emitter {
         &self.seam
     }
 
@@ -346,68 +263,11 @@ impl AgentLog {
     }
 
     pub fn id(&self) -> AgentId {
-        self.id
+        self.seam.reader().agent()
     }
 
     pub fn grants(&self) -> &RecordedGrants {
         &self.grants
-    }
-
-    /// Every session directory under `sessions_root`, in id order.
-    ///
-    /// # Errors
-    /// The directory cannot be read.
-    pub(crate) fn session_ids(sessions_root: &OwnDir) -> io::Result<Vec<AgentId>> {
-        let mut ids: Vec<AgentId> = sessions_root
-            .list()?
-            .into_iter()
-            .filter_map(|Entry { name, stat }| {
-                let id = name.parse().ok()?;
-                (stat.kind == Kind::Dir).then_some(AgentId::new(id))
-            })
-            .collect();
-        ids.sort_unstable();
-        Ok(ids)
-    }
-
-    /// The human's children a resume reopens: sessions with no recorded parent
-    /// and no `SessionClosed`, in id order, with their recorded names and grants.
-    ///
-    /// # Errors
-    /// `sessions_root` exists but cannot be read, or a session's record
-    /// cannot: one unreadable record is named rather than skipped, since
-    /// skipping it would resume the others as if it had never been open.
-    pub fn human_children(
-        sessions_root: &OwnDir,
-    ) -> io::Result<Vec<(AgentId, String, RecordedGrants)>> {
-        Self::session_ids(sessions_root)?
-            .into_iter()
-            .filter_map(|id| {
-                human_child(sessions_root, id)
-                    .map_err(|error| {
-                        io::Error::new(
-                            error.kind(),
-                            format!(
-                                "cannot read sessions/{id}/record.jsonl: {error}; move that session aside to resume the others?"
-                            ),
-                        )
-                    })
-                    .transpose()
-                    .map(|found| found.map(|(name, grants)| (id, name, grants)))
-            })
-            .collect()
-    }
-
-    /// The per-session directory `<sessions_root>/<id>/`.
-    pub fn dir(&self) -> &OwnDir {
-        &self.dir
-    }
-
-    /// The run's `sessions/` directory this log's session is in, for a test that
-    /// folds a child of it.
-    #[cfg(test)]
-    pub(crate) fn sessions_root(&self) -> &OwnDir {
-        &self.sessions_root
     }
 
     /// The model fold this log advances: every query about the context is
@@ -429,13 +289,14 @@ impl AgentLog {
         Ok(self.context.rendered())
     }
 
-    /// The parent half of a `mnemon` fork: the link, which the child's fold
-    /// reads back through its pointers.
-    pub fn inherited_context(&self) -> Inherited {
-        Inherited {
+    pub(crate) fn prepare_inheritance(&self) -> Result<(Inherited, InheritanceSeeds), Unavailable> {
+        let snapshot = Inherited {
             turns: self.context.linked(),
             evictions: self.context.evictions(),
-        }
+        };
+        let seeds = read_seeds(self.context.run_dir(), &snapshot.turns)
+            .map_err(|cause| self.seam.fail(io::Error::other(cause.describe())))?;
+        Ok((snapshot, seeds))
     }
 
     /// One harness-authored message imported as a turn of this log's own —
@@ -567,18 +428,24 @@ impl AgentLog {
         id: String,
         cmd: String,
         intent: String,
+        scope: &ScopeNode,
     ) -> Result<(), Uncommitted> {
         self.expect_call(&id, ContextOperation::DispatchCall, false)?;
-        drop(self.record_line(NonEmpty {
+        let line = self.record_line(NonEmpty {
             first: Transcript::ToolDispatched { id }.into(),
-            rest: vec![Display::ToolCall {
-                tool: RAL_TOOL.into(),
-                cmd,
-                summary: Some(intent),
-            }
-            .into()],
-        })?);
-        self.seam.sync().map_err(Uncommitted::from)
+            rest: vec![
+                Display::ToolCall {
+                    tool: RAL_TOOL.into(),
+                    cmd,
+                    summary: Some(intent),
+                }
+                .into(),
+            ],
+        })?;
+        self.seam.run().sync_through(line.number())?;
+        #[cfg(any(test, feature = "test-util"))]
+        crate::crash::hit(crate::crash::Point::DispatchSynced);
+        self.seam.admit(scope).map_err(Uncommitted::from)
     }
 
     /// Commit the shell call's result and its verdict together.
@@ -624,52 +491,14 @@ impl AgentLog {
     /// The context reports a dispatch with no pending call.
     pub fn quiesce(&mut self, reason: QuiesceReason) -> Result<(), Unavailable> {
         self.check_available()?;
-        let mut pending = self.context.pending_calls();
-        let mut records = Vec::new();
-        if let Some(dispatch) = self.context.in_flight() {
-            let id = pending
-                .next()
-                .expect("a dispatch belongs to the front call");
-            let content =
-                self.interrupted_answer(dispatch, matches!(reason, QuiesceReason::Restarted))?;
-            records.extend(completion(
-                dispatch,
-                ToolResult {
-                    id: id.into(),
-                    content,
-                },
-                true,
-            ));
-        }
-        let (engine, marker) = match reason {
-            QuiesceReason::Cancelled => (None, Some(Forensic::Cancelled.into())),
-            QuiesceReason::Replied if self.context.is_mid_turn() => {
-                let reply = Transcript::AssistantMessage {
-                    turn: self.context.next_id(),
-                    message: ChatMessage::assistant(
-                        "[EXARCH // Deliberation ended: replied to parent.]",
-                    ),
-                    stop_reason: Some("replied".into()),
-                };
-                (None, Some(reply.into()))
-            }
-            QuiesceReason::Engine(text) => (Some(text), None),
-            QuiesceReason::Aborted | QuiesceReason::Replied | QuiesceReason::Restarted => {
-                (None, None)
-            }
-        };
-        let unrun = engine.as_deref().unwrap_or(UNRUN_TOOL_CALL);
-        records.extend(
-            pending
-                .map(|id| {
-                    Record::from(Transcript::ToolResult(ToolResult {
-                        id: id.into(),
-                        content: unrun.into(),
-                    }))
-                })
-                .chain(marker),
-        );
-        if let Some(line) = NonEmpty::collect(records) {
+        let answer = self
+            .context
+            .in_flight()
+            .map(|dispatch| {
+                self.interrupted_answer(dispatch, matches!(reason, QuiesceReason::Restarted))
+            })
+            .transpose()?;
+        if let Some(line) = quiesce_rows(&self.context, reason, answer) {
             drop(self.record_line(line)?);
         }
         Ok(())
@@ -746,109 +575,23 @@ impl AgentLog {
     }
 
     fn interrupted_answer(&self, dispatch: &Locus, restarted: bool) -> Result<String, Unavailable> {
+        let end = self.seam.run().written()?;
+        let dir = self.context.run_dir();
+        let path = dir.path().join(RECORD);
         let read = || {
-            let (_, _, commits) = self.seam.reader().since(Some(Cursor::before(dispatch)))?;
-            in_flight_answer(commits, restarted)
+            let mut file = dir.open(RECORD)?;
+            let mut answers = evidence(
+                &mut file,
+                &path,
+                end,
+                &BTreeMap::from([(self.id(), dispatch.clone())]),
+                restarted,
+            )?;
+            answers
+                .remove(&self.id())
+                .ok_or_else(|| io::Error::other("no evidence answer for the dispatched call"))
         };
         read().map_err(|error| self.seam.fail(error))
-    }
-
-    fn open_fresh(sessions_root: &OwnDir, session_id: AgentId) -> Result<Self, Error> {
-        let name = session_id.to_string();
-        let path = sessions_root.path().join(&name);
-        sessions_root.remove(&name).map_err(|error| {
-            Error::io(
-                IoOperation::Write,
-                IoSubject::Path(ral_core::text::quote_native(path.as_os_str())),
-                &error.into(),
-            )
-        })?;
-        let dir = sessions_root.make_dir(&name).map_err(|error| {
-            Error::io(
-                IoOperation::CreateDirectory,
-                IoSubject::Path(ral_core::text::quote_native(path.as_os_str())),
-                &error.into(),
-            )
-        })?;
-        sessions_root.sync().map_err(|error| {
-            Error::io(
-                IoOperation::Sync,
-                IoSubject::Path(ral_core::text::quote_native(
-                    sessions_root.path().as_os_str(),
-                )),
-                &error.into(),
-            )
-        })?;
-        let seam = crate::record::Emitter::create(&dir).map_err(|error| {
-            Error::io(
-                IoOperation::CreateFile,
-                IoSubject::HostFile(ral_core::path::shown(dir.path().join(RECORD))),
-                &error,
-            )
-        })?;
-        Ok(Self {
-            id: session_id,
-            dir,
-            grants: RecordedGrants::default(),
-            context: Context::new(session_id, sessions_root.clone()),
-            #[cfg(test)]
-            sessions_root: sessions_root.clone(),
-            #[cfg(test)]
-            _scratch: None,
-            seam,
-        })
-    }
-
-    /// A log's opening, in one fixed order: `SessionStarted`, the link where
-    /// there is one, then the system prompt.
-    fn open(
-        &mut self,
-        Opening {
-            parent,
-            name,
-            returns,
-            selected,
-            system,
-            inherited,
-            grants,
-        }: Opening<'_>,
-    ) -> Result<ControlState, Error> {
-        let started = Started {
-            session_id: self.id,
-            name: name.to_string(),
-            parent,
-            returns,
-            selected: selected.clone(),
-            log_dir: self.dir.path().to_path_buf(),
-            at_unix_ms: crate::app::now_unix_ms(),
-            grants: grants.clone(),
-        };
-        let tail = inherited
-            .map(|Inherited { turns, evictions }| Transcript::Inherited { turns, evictions }.into())
-            .into_iter()
-            .chain([Transcript::System {
-                text: system.into(),
-            }
-            .into()])
-            .collect();
-        let (control, commit) = self
-            .seam
-            .begin(started, Vec::new(), tail)
-            .map_err(|failure| recording_error(&failure))?;
-        for witness in commit.records().iter().filter_map(transcript_witness) {
-            self.context
-                .step_transcript(witness)
-                .map_err(|failure| match failure {
-                    ContextStepFailure::ReadBack(cause) => {
-                        Error::new(Reason::host(&ExarchFailure::Context(cause)))
-                    }
-                    ContextStepFailure::Foreign(foreign) => {
-                        panic!("model fold refused a live opening: {}", foreign.reason)
-                    }
-                })?;
-        }
-        self.grants = grants;
-        Ok(control)
     }
 
     fn record_transcript(&mut self, record: Transcript) -> Result<(), Unavailable> {
@@ -857,19 +600,49 @@ impl AgentLog {
 
     /// Commit a prepared line and advance the context over its transcript.
     pub(crate) fn record_line(&mut self, records: NonEmpty<Record>) -> Result<Commit, Unavailable> {
-        let commit = self.seam.commit(records)?;
+        let agent = self.id();
+        let group = super::Group::Rows { agent, records };
+        let mut slices = self.seam.run().commit_with_context(
+            NonEmpty::one(group),
+            None,
+            (agent, &self.context),
+        )?;
+        let (commit, _) = slices.pop().expect("one transcript owner");
         self.advance(&commit);
         Ok(commit)
     }
 
     /// Advance over a committed line whose transcript was checked before append.
     pub(crate) fn advance(&mut self, commit: &Commit) {
-        for witness in commit.records().iter().filter_map(transcript_witness) {
-            self.context.step_live(witness).unwrap_or_else(|foreign| {
-                panic!("model fold refused a live record: {}", foreign.reason)
-            });
-        }
+        self.advance_with(commit, None);
     }
+
+    fn advance_with(&mut self, commit: &Commit, seeds: Option<InheritanceSeeds>) {
+        assert_eq!(
+            commit.agent(),
+            self.id(),
+            "only the owning agent's slice advances its context"
+        );
+        fold_transcripts(&mut self.context, commit.records(), seeds)
+            .unwrap_or_else(|why| panic!("model fold refused a live record: {why}"));
+    }
+}
+
+pub(super) fn fold_transcripts<'a>(
+    context: &mut Context,
+    records: impl IntoIterator<Item = &'a Recorded<Record>>,
+    mut seeds: Option<InheritanceSeeds>,
+) -> Result<(), super::Refusal> {
+    for record in records.into_iter().filter_map(transcript_witness) {
+        let seq = record.locus().seq();
+        let seeds = matches!(record.value(), Transcript::Inherited { .. })
+            .then(|| seeds.take())
+            .flatten();
+        context
+            .step_transcript(record, seeds)
+            .map_err(|reason| super::Refusal::at(seq, reason))?;
+    }
+    Ok(())
 }
 
 fn transcript_witness(record: &Recorded<Record>) -> Option<Recorded<Transcript>> {
@@ -880,7 +653,8 @@ fn transcript_witness(record: &Recorded<Record>) -> Option<Recorded<Transcript>>
 }
 
 fn completion(dispatch: &Locus, result: ToolResult, failed: bool) -> NonEmpty<Record> {
-    let call = BlockId::new(Seq::new(dispatch.seq().commit(), 1));
+    let seq = dispatch.seq();
+    let call = BlockId::new(Seq::new(seq.commit(), seq.index() + 1));
     let verdict = Verdict::of(&result.content, failed);
     NonEmpty {
         first: Transcript::ToolResult(result).into(),
@@ -888,93 +662,52 @@ fn completion(dispatch: &Locus, result: ToolResult, failed: bool) -> NonEmpty<Re
     }
 }
 
-fn recording_error(failure: &Unavailable) -> Error {
-    Error::new(Reason::host(&ExarchFailure::Recording(failure.failure())))
-}
-
-/// What a restart tells the log about the inputs it withdrew unread.
-fn withdrawn_note(pending: &[&Post]) -> Record {
-    let descriptions = pending
-        .iter()
-        .map(|post| {
-            let line: String = post
-                .text
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .take(80)
-                .collect();
-            format!("{}: {line}", post.voice_word())
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    Forensic::SystemNote {
-        text: format!(
-            "the restart withdrew {} queued input(s) no one had read: {descriptions}",
-            pending.len()
+pub(super) fn quiesce_rows(
+    context: &Context,
+    reason: QuiesceReason,
+    answer: Option<String>,
+) -> Option<NonEmpty<Record>> {
+    let mut pending = context.pending_calls();
+    let dispatched = context.in_flight().map(|dispatch| {
+        let id = pending
+            .next()
+            .expect("the front call was dispatched")
+            .into();
+        let content = answer.expect("a dispatched call has an evidence answer");
+        completion(dispatch, ToolResult { id, content }, true)
+    });
+    let (unrun, marker) = match reason {
+        QuiesceReason::Cancelled => (None, Some(Forensic::Cancelled.into())),
+        QuiesceReason::Replied if context.is_mid_turn() => (
+            None,
+            Some(
+                Transcript::AssistantMessage {
+                    turn: context.next_id(),
+                    message: ChatMessage::assistant(
+                        "[EXARCH // Deliberation ended: replied to parent.]",
+                    ),
+                    stop_reason: Some("replied".into()),
+                }
+                .into(),
+            ),
         ),
-    }
-    .into()
-}
-
-fn started_grants(dir: &OwnDir, record_path: &Path) -> io::Result<RecordedGrants> {
-    let mut records = super::log::Log::read(dir.open(RECORD)?, record_path)?;
-    let Some(head) = records.next().transpose()? else {
-        return Err(io::Error::other(format!(
-            "cannot resume {}: no complete session records were found; is the file truncated?",
-            ral_core::path::shown(record_path)
-        )));
+        QuiesceReason::Engine(text) => (Some(text), None),
+        QuiesceReason::Aborted | QuiesceReason::Replied | QuiesceReason::Restarted => (None, None),
     };
-    let Record::Control(Control::SessionStarted(started)) = head.value() else {
-        return Err(io::Error::other(format!(
-            "cannot resume {}: the first record is not SessionStarted",
-            ral_core::path::shown(record_path)
-        )));
-    };
-    Ok(started.grants.clone())
-}
-
-/// The name session `id`'s record was opened under if it heads a root and was
-/// never closed.  A directory with no record is no session, hence not live.
-///
-/// # Errors
-/// The record exists but cannot be opened, or holds a line that is not a
-/// record.
-fn human_child(sessions: &OwnDir, id: AgentId) -> io::Result<Option<(String, RecordedGrants)>> {
-    let opened = sessions
-        .dir(&id.to_string())
-        .and_then(|session| session.open(RECORD).map(|file| (session, file)));
-    let (session, file) = match opened {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        opened => opened?,
-    };
-    let len = file.metadata()?.len();
-    let mut records = super::log::Log::read(file, &session.path().join(RECORD))?;
-    let Some(head) = records.next().transpose()? else {
-        return if len == 0 {
-            Ok(None)
-        } else {
-            Err(io::Error::other(
-                "no complete session head was found; the record is damaged or truncated",
-            ))
-        };
-    };
-    let Record::Control(Control::SessionStarted(Started {
-        parent: None,
-        name,
-        grants,
-        ..
-    })) = head.value()
-    else {
-        return Ok(None);
-    };
-    for r in records {
-        if matches!(r?.value(), Record::Forensic(Forensic::SessionClosed)) {
-            return Ok(None);
-        }
-    }
-    Ok(Some((name.clone(), grants.clone())))
+    let unrun = unrun.as_deref().unwrap_or(UNRUN_TOOL_CALL);
+    NonEmpty::collect(
+        dispatched
+            .into_iter()
+            .flatten()
+            .chain(pending.map(|id| {
+                Transcript::ToolResult(ToolResult {
+                    id: id.into(),
+                    content: unrun.into(),
+                })
+                .into()
+            }))
+            .chain(marker),
+    )
 }
 
 /// The four spellings a role crosses under, whether as a message's tag, a
@@ -986,6 +719,18 @@ pub(crate) fn role_label(role: &ChatRole) -> &'static str {
         ChatRole::Assistant => "assistant",
         ChatRole::Tool => "tool",
     }
+}
+
+#[cfg(test)]
+pub(super) struct TestSink;
+
+#[cfg(test)]
+impl super::Publish for TestSink {
+    fn usage(&self, _: crate::provider::Usage) {}
+    fn born(&self, _: AgentId, _: super::Born) {}
+    fn commit(&self, _: NonEmpty<Commit>) {}
+    fn synced(&self, _: u64) {}
+    fn transient(&self, _: AgentId, _: super::Transient) {}
 }
 
 #[cfg(test)]

@@ -8,7 +8,9 @@ use crate::enquiry::{
     Agents, Context, Hits, Indexed, Material, Pins, Request, Schedules, Transcript,
 };
 use crate::failure::ExarchFailure;
-use crate::record::{AgentLog, Display, Forensic, NonEmpty, Record, Unavailable};
+use crate::record::{
+    AgentId, AgentLog, Display, EnquiryAction, Forensic, NonEmpty, Record, Unavailable, act_line,
+};
 use crate::shell_eval::surface::SurfaceApplier;
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
@@ -17,65 +19,12 @@ use ral_core::error::Error;
 use ral_core::fact::{ProtocolData, ProtocolFailure, Reason};
 use std::{collections::HashSet, sync::Arc};
 
-/// Agent operations recorded in the transcript and audit.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub(crate) enum EnquiryAction {
-    Spawn,
-    Stop,
-    Dismiss,
-    Message,
-    Schedule,
-    Unschedule,
-    Reply,
-    ContextEvict,
-    Pin,
-    Unpin,
-}
-
-impl EnquiryAction {
-    /// The name the rail draws in its verb column.
-    pub(crate) fn verb(self) -> &'static str {
-        match self {
-            Self::Spawn => "spawn",
-            Self::Stop => "stop",
-            Self::Dismiss => "dismiss",
-            Self::Message => "message",
-            Self::Schedule => "schedule",
-            Self::Unschedule => "unschedule",
-            Self::Reply => "reply",
-            Self::ContextEvict => "evict",
-            Self::Pin => "pin",
-            Self::Unpin => "unpin",
-        }
-    }
-
-    /// What the act did, past tense, for an audit read after the fact.
-    fn done(self, subject: Option<&str>) -> String {
-        let named = |what: &str| match subject {
-            Some(s) => format!("{what} '{s}'"),
-            None => what.to_string(),
-        };
-        match self {
-            Self::Spawn => named("started agent"),
-            Self::Stop => named("stopped agent"),
-            Self::Dismiss => named("dismissed agent"),
-            Self::Message => named("queued a message for agent"),
-            Self::Schedule => named("armed the wakeup"),
-            Self::Unschedule => named("removed the wakeup"),
-            Self::Reply => "staged your reply".to_string(),
-            Self::ContextEvict => named("evicted context"),
-            Self::Pin => named("set pin"),
-            Self::Unpin => named("cleared pin"),
-        }
-    }
-}
-
 /// Handles enquiries and renders surface events for one shell run.
 pub(crate) struct Dispatch<'a> {
     pub(crate) body: &'a mut Body,
     pub(crate) address: &'a AgentAddress,
     pub(crate) fleet: &'a Arc<Fleet>,
-    acts: Vec<(EnquiryAction, Option<String>)>,
+    acts: Vec<(EnquiryAction, Option<String>, Option<AgentId>)>,
     surface: SurfaceApplier,
 }
 
@@ -107,7 +56,7 @@ impl<'a> Dispatch<'a> {
         let done = self
             .acts
             .iter()
-            .map(|(act, subject)| act.done(subject.as_deref()))
+            .map(|(act, subject, newborn)| act_line(*act, subject.as_deref(), *newborn, false))
             .collect::<Vec<_>>()
             .join("; ");
         Some(format!(
@@ -121,21 +70,21 @@ impl<'a> Dispatch<'a> {
         payload: String,
         failed: bool,
         text: String,
-    ) -> [Record; 2] {
-        [
-            Display::HarnessCall {
-                verb: act.verb().to_string(),
+    ) -> NonEmpty<Record> {
+        NonEmpty {
+            first: Display::HarnessCall {
+                verb: act,
                 subject: subject.map(str::to_string),
                 payload,
                 failed,
             }
             .into(),
-            Forensic::HarnessResult { text }.into(),
-        ]
+            rest: vec![Forensic::HarnessResult { text }.into()],
+        }
     }
 
-    fn stood(&mut self, act: EnquiryAction, subject: Option<&str>) {
-        self.acts.push((act, subject.map(str::to_string)));
+    fn stood(&mut self, act: EnquiryAction, subject: Option<&str>, newborn: Option<AgentId>) {
+        self.acts.push((act, subject.map(str::to_string), newborn));
     }
 
     /// Commit `effect` with the act's row, then count the act as done.
@@ -147,16 +96,13 @@ impl<'a> Dispatch<'a> {
         payload: String,
         text: String,
     ) -> Result<(), Error> {
-        let [call, result] = Self::row(act, subject, payload, false, text);
+        let rows = Self::row(act, subject, payload, false, text);
         let line = match effect {
-            Some(effect) => NonEmpty {
-                first: effect,
-                rest: vec![call, result],
+            Some(first) => NonEmpty {
+                first,
+                rest: rows.into_iter().collect(),
             },
-            None => NonEmpty {
-                first: call,
-                rest: vec![result],
-            },
+            None => rows,
         };
         drop(
             self.body
@@ -164,7 +110,7 @@ impl<'a> Dispatch<'a> {
                 .record_line(line)
                 .map_err(|why| recording(&why))?,
         );
-        self.stood(act, subject);
+        self.stood(act, subject, None);
         Ok(())
     }
 
@@ -176,13 +122,9 @@ impl<'a> Dispatch<'a> {
         payload: String,
         text: String,
     ) -> Result<(), Error> {
-        let [call, result] = Self::row(act, subject, payload, true, text);
-        log.record_line(NonEmpty {
-            first: call,
-            rest: vec![result],
-        })
-        .map(drop)
-        .map_err(|why| recording(&why))
+        log.record_line(Self::row(act, subject, payload, true, text))
+            .map(drop)
+            .map_err(|why| recording(&why))
     }
 }
 

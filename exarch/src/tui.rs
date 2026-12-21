@@ -49,10 +49,28 @@ use ral_core::own::OwnDir;
 use std::time::Duration;
 
 pub(super) use app::App;
-pub(crate) use export::{Format, export, export_to, inactive_snapshot};
+pub(crate) use export::export_run;
 pub use model_picker::choose;
 pub use terminal::TerminalGuard;
-pub(crate) use tui_loop::{Leaving, run};
+pub(crate) use tui_loop::{report, run};
+
+#[cfg(test)]
+fn test_born(
+    emitter: &crate::record::Emitter,
+    name: &str,
+    parent: Option<crate::record::AgentId>,
+    resumed: Option<crate::record::Resumed>,
+) -> crate::record::Born {
+    let reader = emitter.reader();
+    crate::record::Born {
+        name: name.into(),
+        parent,
+        resumed,
+        through: reader.since(None, 0, Some(0)).unwrap().0,
+        cursor: emitter.run().written().unwrap(),
+        reader,
+    }
+}
 
 /// Take the terminal for the TUI — raw mode, the alternate screen, and fd 2
 /// redirected to `run`'s `stderr.log` — before the first thing it shows.

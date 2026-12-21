@@ -11,7 +11,7 @@ use crate::agent::engine::Engine;
 use crate::agent::fleet::Fleet;
 use crate::agent::gauge::{EVICT_THRESHOLD, eviction_trigger, scratch_bytes};
 use crate::agent::{Body, EngineState};
-use crate::bus::{AgentAddress, View};
+use crate::bus::AgentAddress;
 use crate::card::resources::{Policy, ProbeRow, rows_mark};
 use crate::card::{Card, Mark};
 use crate::shell_eval;
@@ -198,13 +198,13 @@ fn resource_rows(
         Some("shallow estimate; a closure's captures are never chased".to_string()),
     ));
 
-    let log_dir = body.log.dir().path();
+    let run_dir = fleet.launch.run_dir().path();
     rows.push(ProbeRow::new(
-        "disk.log_dir",
-        ral_core::path::tree::bytes(log_dir),
+        "disk.run_dir",
+        ral_core::path::tree::bytes(run_dir),
         None,
         Policy::Warn,
-        Some(ral_core::path::shown(log_dir)),
+        Some(ral_core::path::shown(run_dir)),
     ));
     if let Some((scratch, bytes)) = scratch_bytes(engine)? {
         rows.push(ProbeRow::new(
@@ -222,8 +222,15 @@ fn resource_rows(
         .live()
         .iter()
         .filter(|agent| agent.parent().is_some())
-        .filter_map(|agent| agent.inspect(View::rest_since).ok().flatten())
-        .map(|rest| idle.saturating_sub(rest.elapsed()))
+        .filter_map(|agent| {
+            agent
+                .inspect(|view| {
+                    view.rest_since()
+                        .map(|rest| idle.saturating_sub(rest.elapsed()))
+                })
+                .ok()
+                .flatten()
+        })
         .min();
     rows.push(ProbeRow::new(
         "agents.idle",

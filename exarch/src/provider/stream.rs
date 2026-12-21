@@ -3,11 +3,9 @@
 use super::error::{CancelSite, CutShort};
 use super::request::{Request, complete_options};
 use super::retry::{Attempt, retry_with_backoff, wait_for_cancel};
-use super::transport::{Pool, Transport};
 use super::usage::{Usage, usage_from};
 use super::wire::{manufacture, tool_defs};
-use super::{ProviderError, Selected};
-use crate::failure::RecordingFailure;
+use super::{Admission, Backend, Provider, ProviderError, Submission};
 use futures_util::StreamExt;
 use genai::adapter::AdapterKind;
 use genai::chat::{
@@ -80,36 +78,51 @@ pub enum Delta<'a> {
     },
 }
 
-impl Pool {
-    pub(super) fn complete<F: FnMut(Delta<'_>)>(
+impl Provider {
+    /// Stream one assistant turn, admitting each attempt at submission.
+    pub(crate) fn complete(
         &self,
-        transport: &Transport,
-        selected: &Selected,
         request: Request<'_>,
-        on_delta: &mut F,
-        before_attempt: &mut dyn FnMut() -> Result<(), RecordingFailure>,
+        on_delta: &mut impl FnMut(Delta<'_>),
+        admit: &Admission,
         cancel: &Scope,
     ) -> Result<StepOut, ProviderError> {
-        let model = selected.model.as_str();
+        let (engine, transport, meters, rations) = match &self.backend {
+            Backend::Live {
+                engine,
+                transport,
+                meters,
+                rations,
+            } => (engine, transport, meters, rations),
+            Backend::Scripted(script) => {
+                if cancel.is_cancelled() {
+                    return Err(ProviderError::Cancelled(CancelSite::BeforeRequest));
+                }
+                admit(Submission::Model).map_err(ProviderError::Unavailable)?;
+                return script.complete(on_delta);
+            }
+        };
+        let selected = &self.selected;
+        let model = self.model();
+        rations.check(&self.account, model)?;
         let adapter = transport.adapter();
         let tools = tool_defs(adapter, transport.hosted_search(), request);
-        let options = complete_options(self.cache_key(), selected);
+        let options = complete_options(engine.cache_key(), selected);
 
         let mut heard = false;
-        self.block_on(retry_with_backoff(
+        let mut first = true;
+        let outcome = engine.block_on(retry_with_backoff(
             CancelSite::BeforeRequest,
             cancel,
             async |retrying| {
-                if let Err(error) = before_request(
-                    retrying,
-                    heard.then(|| Usage::unreported(transport.metered())),
-                    on_delta,
-                    before_attempt,
-                ) {
-                    return Attempt::Failed(error);
+                if let Some(cause) = retrying {
+                    on_delta(Delta::Retry {
+                        cause,
+                        lost: heard.then(|| Usage::unreported(transport.metered())),
+                    });
                 }
                 heard = false;
-                if let Err(error) = transport.prepare(cancel).await {
+                if let Err(error) = transport.prepare(cancel, admit).await {
                     return Attempt::Failed(error);
                 }
                 let wire =
@@ -120,6 +133,15 @@ impl Pool {
                 let mut streamed = String::new();
                 let mut streamed_reasoning = String::new();
                 let attempt_result: Result<StreamEnd, ProviderError> = async {
+                    admit(Submission::Model).map_err(ProviderError::Unavailable)?;
+                    if std::mem::take(&mut first) {
+                        let source = meters.clone();
+                        let account = self.account.clone();
+                        let admit = Arc::clone(admit);
+                        rations.meter(&self.account, move || {
+                            source.read_admitted(&account, Some(&admit))
+                        });
+                    }
                     let mut response = tokio::select! {
                         biased;
                         () = wait_for_cancel(cancel) => {
@@ -191,20 +213,10 @@ impl Pool {
                     Err(error) => Attempt::Failed(error),
                 }
             },
-        ))
+        ));
+        rations.settle(&self.account.id, model, &outcome);
+        outcome
     }
-}
-
-fn before_request(
-    retrying: Option<&ProviderError>,
-    lost: Option<Usage>,
-    on_delta: &mut impl FnMut(Delta<'_>),
-    before_attempt: &mut dyn FnMut() -> Result<(), RecordingFailure>,
-) -> Result<(), ProviderError> {
-    if let Some(cause) = retrying {
-        on_delta(Delta::Retry { cause, lost });
-    }
-    before_attempt().map_err(ProviderError::Unavailable)
 }
 
 fn step_out_from_end(
@@ -267,52 +279,6 @@ mod tests {
     use genai::chat::{ContentPart, MessageContent, ToolCall};
     use reqwest::StatusCode;
     use reqwest::header::HeaderMap;
-
-    #[test]
-    fn every_request_certifies_after_recording_the_previous_attempt() {
-        let recorder = crate::record::Emitter::none();
-        let first = recorder
-            .emit(crate::record::Forensic::TurnStarted {
-                turn: 1,
-                tuning: super::super::Tuning::default(),
-                via: None,
-            })
-            .unwrap()
-            .locus()
-            .seq()
-            .commit();
-        let through = std::cell::Cell::new(first);
-        let mut delta = |delta: Delta<'_>| {
-            if let Delta::Retry { cause, .. } = delta {
-                through.set(
-                    recorder
-                        .emit(crate::record::Forensic::Retried {
-                            error: cause.clone(),
-                        })
-                        .unwrap()
-                        .locus()
-                        .seq()
-                        .commit(),
-                );
-            }
-        };
-        let mut certify = || {
-            recorder.sync().unwrap();
-            recorder.assert_synced_through(through.get());
-            Ok(())
-        };
-        before_request(None, None, &mut delta, &mut certify).unwrap();
-        let error = ProviderError::stream_ended_without_end("fixture", "m");
-        before_request(Some(&error), None, &mut delta, &mut certify).unwrap();
-        assert!(through.get() > first);
-        recorder.assert_synced_through(through.get());
-        let failure = before_request(None, None, &mut delta, &mut || {
-            Err(RecordingFailure::CellPoisoned(1u64.into()))
-        })
-        .unwrap_err();
-        assert!(matches!(failure, ProviderError::Unavailable(_)));
-        assert!(!failure.retryable());
-    }
 
     fn web_stream_http(status: StatusCode) -> genai::Error {
         genai::Error::WebStream {

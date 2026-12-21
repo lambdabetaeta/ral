@@ -2,7 +2,7 @@
 
 use std::sync::Mutex;
 
-use super::{CancelCause, ScopeNode};
+use super::{CancelCause, RootCause, ScopeNode, SessionScope};
 use crate::sync::LockExt as _;
 
 /// Failure publication cancels any previously bound scope under the same lock.
@@ -10,7 +10,21 @@ pub struct FirstFailure<T>(Mutex<Latched<T>>);
 
 struct Latched<T> {
     cause: Option<T>,
-    life: Option<ScopeNode>,
+    life: Option<BoundLife>,
+}
+
+enum BoundLife {
+    Node(ScopeNode),
+    Root(SessionScope),
+}
+
+impl BoundLife {
+    fn cancel(self) {
+        match self {
+            Self::Node(life) => life.cancel(CancelCause::Cancelled),
+            Self::Root(root) => root.cancel(RootCause::Cancelled),
+        }
+    }
 }
 
 impl<T> Default for FirstFailure<T> {
@@ -25,10 +39,19 @@ impl<T> Default for FirstFailure<T> {
 impl<T> FirstFailure<T> {
     /// End `life` when this latches, at once if it has.
     pub fn bind(&self, life: ScopeNode) {
+        self.bind_life(BoundLife::Node(life));
+    }
+
+    /// End the session at its root when this latches, at once if it has.
+    pub fn bind_root(&self, root: &SessionScope) {
+        self.bind_life(BoundLife::Root(root.clone()));
+    }
+
+    fn bind_life(&self, life: BoundLife) {
         let mut latched = self.0.lock_ignore_poison();
         debug_assert!(latched.life.is_none(), "one failure, one life");
         if latched.cause.is_some() {
-            life.cancel(CancelCause::Cancelled);
+            life.cancel();
         } else {
             latched.life = Some(life);
         }
@@ -45,7 +68,7 @@ impl<T: Clone> FirstFailure<T> {
     pub fn latch(&self, cause: T) -> T {
         let mut latched = self.0.lock_ignore_poison();
         if let Some(life) = latched.life.take() {
-            life.cancel(CancelCause::Cancelled);
+            life.cancel();
         }
         latched.cause.get_or_insert(cause).clone()
     }
@@ -55,7 +78,6 @@ impl<T: Clone> FirstFailure<T> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::process::SessionScope;
 
     #[test]
     fn the_first_cause_stands() {
@@ -83,5 +105,28 @@ mod tests {
         let life = SessionScope::default().child();
         failure.bind(life.clone());
         assert_eq!(life.cause(), Some(CancelCause::Cancelled));
+    }
+
+    #[test]
+    fn latching_ends_the_bound_root_and_its_descendants() {
+        let failure = FirstFailure::default();
+        let root = SessionScope::default();
+        let child = root.child();
+        failure.bind_root(&root);
+        assert!(!root.is_cancelled());
+
+        failure.latch(());
+        assert_eq!(root.cause(), Some(CancelCause::Cancelled));
+        assert_eq!(child.cause(), Some(CancelCause::Cancelled));
+        assert_eq!(root.child().cause(), Some(CancelCause::Cancelled));
+    }
+
+    #[test]
+    fn a_root_bound_after_the_latch_ends_at_once() {
+        let failure = FirstFailure::default();
+        failure.latch(());
+        let root = SessionScope::default();
+        failure.bind_root(&root);
+        assert_eq!(root.cause(), Some(CancelCause::Cancelled));
     }
 }

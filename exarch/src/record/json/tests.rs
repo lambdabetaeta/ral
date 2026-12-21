@@ -6,15 +6,26 @@ use crate::failure::{
     CredentialCause, CredentialService, InvertedTurnSpan, ProviderStop, ServiceCause,
     ServiceOperation, StreamTimeoutKind, ViaFailure,
 };
-use crate::record::ScheduleOrigin;
+use crate::record::{ScheduleOrigin, SeedKind, Sender, Verb};
 use ral_core::data::datum::tag;
 use ral_core::data::json::{self, JsonDocument};
 use ral_core::fact::{
     ConnectionClosed, ConnectionFailure, ConnectionFault, ErrorFact, JsonInputFailure, Projection,
     ProtocolPeer, Reason, StateFailure,
 };
+use ral_core::protocol::WireError;
 use ral_core::test_helper::deep::{DEPTH, on_a_small_stack};
 use std::time::Duration;
+
+fn body(records: &[&str]) -> String {
+    let entries = records
+        .iter()
+        .enumerate()
+        .map(|(i, record)| format!(r#"{{"agent":{i},"record":{record}}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(r#"{{"at_unix_ms":0,"records":[{entries}]}}"#)
+}
 
 fn failure<T: JsonDecode>(text: &str) -> DecodeFailure {
     match json::from_slice::<T>(text.as_bytes()) {
@@ -60,30 +71,19 @@ fn selected() -> Selected {
 }
 
 #[test]
-fn record_json_child_failures_keep_canonical_helper_and_original_refusal() {
-    for child in [
-        ChildFailure::Cause(HelperFailure::ProviderStopped(ProviderStop::ContentFilter(
-            "blocked".into(),
-        ))),
-        ChildFailure::Cause(HelperFailure::Panicked),
-        ChildFailure::Refused(wire()),
-        ChildFailure::Panicked("lifecycle evidence".into()),
+fn record_json_status_uses_one_datum_cause_and_keeps_the_original_refusal() {
+    for cause in [
+        Cause::ProviderStopped(ProviderStop::ContentFilter("blocked".into())),
+        Cause::Restarted,
+        Cause::Refused(wire()),
+        Cause::Panicked("lifecycle evidence".into()),
     ] {
-        round_trip(&child);
-        round_trip(&ChildStatus::Failed(child.clone()));
-        round_trip(&Settlement::Failed {
-            reason: child.clone(),
-        });
-        let back: ChildFailure = json::from_slice(&json::to_vec(&child).unwrap()).unwrap();
-        assert_eq!(back, child);
+        round_trip(&Status::<FOValue>::Failed(cause.clone()));
+        round_trip(&Status::<()>::Failed(cause.clone()));
+        let back: Cause = json::from_slice(&json::to_vec(&cause).unwrap()).unwrap();
+        assert_eq!(back, cause);
     }
-    let back: ChildFailure =
-        json::from_slice(&json::to_vec(&ChildFailure::Refused(wire())).unwrap()).unwrap();
-    assert!(matches!(back, ChildFailure::Refused(found) if found == wire()));
-    assert!(matches!(
-        *failure::<ChildStatus>(r#"{"failed":"old sentence"}"#).cause,
-        DecodeCause::UnknownTag { .. }
-    ));
+    assert!(json::from_slice::<Status<FOValue>>(br#"{"failed":"old sentence"}"#).is_err());
 }
 
 #[test]
@@ -205,6 +205,10 @@ fn record_json_body_is_object_only_and_strict() {
         r"[0,[]]",
         r#"{"at_unix_ms":0,"records":[],"other":0}"#,
         r#"{"at_unix_ms":0,"at_unix_ms":1,"records":[]}"#,
+        r#"{"at_unix_ms":0,"records":[{"Control":"job_opened"}]}"#,
+        r#"{"at_unix_ms":0,"records":[[0,{"Control":"job_opened"}]]}"#,
+        r#"{"at_unix_ms":0,"records":[{"agent":0,"agent":1,"record":{"Control":"job_opened"}}]}"#,
+        r#"{"at_unix_ms":0,"records":[{"agent":0,"record":{"Control":"job_opened"},"extra":0}]}"#,
     ] {
         let doc = JsonDocument::parse(text.as_bytes()).unwrap();
         assert!(RawBody::read(doc.root()).is_err());
@@ -284,32 +288,15 @@ fn record_json_context_links_round_trip_all_affected_ancestors() {
 }
 
 #[test]
-fn record_json_settlement_internal_tags_keep_order_duplicates_units_and_sequences() {
-    for text in [
-        r#"{"reason":{"panicked":"evidence"},"outcome":"failed"}"#,
-        r#"["failed",{"panicked":"evidence"}]"#,
-    ] {
-        let result: Settlement = json::from_slice(text.as_bytes()).unwrap();
-        assert_eq!(
-            result,
-            Settlement::Failed {
-                reason: ChildFailure::Panicked("evidence".into())
-            }
-        );
-    }
-    let _: Settlement = json::from_slice(br#"{"outcome":"replied","ignored":1}"#).unwrap();
-    let _: Settlement = json::from_slice(br#"["stopped"]"#).unwrap();
-    assert!(
-        matches!(*failure::<Settlement>(r#"{"outcome":"failed","outcome":"failed"}"#).cause, DecodeCause::DuplicateField(f) if f == "outcome")
+fn record_json_display_status_has_no_reply_value() {
+    round_trip(&Status::Replied(()));
+    assert_eq!(
+        json::from_slice::<Status<()>>(br#"{"replied":null}"#).unwrap(),
+        Status::Replied(())
     );
-    assert!(matches!(
-        *failure::<Settlement>(r#"{"outcome":"failed","reason":{"panicked":"x"},"extra":1}"#).cause,
-        DecodeCause::UnknownField { .. }
-    ));
-    assert!(matches!(
-        *failure::<Settlement>(r#"["stopped",1]"#).cause,
-        DecodeCause::Length { .. }
-    ));
+    assert!(json::from_slice::<Status<()>>(br#"{"replied":"unit"}"#).is_err());
+    assert!(json::from_slice::<Status<()>>(br#"{"outcome":"replied"}"#).is_err());
+    assert!(json::from_slice::<Status<()>>(br#"{"replied":null,"stopped":null}"#).is_err());
 }
 
 fn card() -> Card {
@@ -453,9 +440,12 @@ fn record_json_deep_data_prefixes_are_not_hydrated_before_later_refusal() {
             r#"{"list":{"items":["#.repeat(DEPTH),
             "]}}".repeat(DEPTH)
         );
-        let text = format!(
-            r#"{{"at_unix_ms":0,"records":[{{"Display":{{"observation":{{"value":{deep},"deferred":false}}}}}},{{"Transcript":{{"evicted":{{"span":{{"from":2,"to":1}},"by":"model"}}}}}}]}}"#
-        );
+        let first =
+            format!(r#"{{"Display":{{"observation":{{"value":{deep},"deferred":false}}}}}}"#);
+        let text = body(&[
+            &first,
+            r#"{"Transcript":{"evicted":{"span":{"from":2,"to":1},"by":"model"}}}"#,
+        ]);
         let doc = JsonDocument::parse(text.as_bytes()).unwrap();
         let raw = RawBody::read(doc.root()).unwrap();
         assert_eq!(
@@ -466,9 +456,7 @@ fn record_json_deep_data_prefixes_are_not_hydrated_before_later_refusal() {
             }))
         );
         drop(raw);
-        let structural = format!(
-            r#"{{"at_unix_ms":0,"records":[{{"Display":{{"observation":{{"value":{deep},"deferred":false}}}}}},{{"Transcript":{{"system":{{"text":false}}}}}}]}}"#
-        );
+        let structural = body(&[&first, r#"{"Transcript":{"system":{"text":false}}}"#]);
         let doc = JsonDocument::parse(structural.as_bytes()).unwrap();
         assert!(RawBody::read(doc.root()).is_err());
     });
@@ -486,9 +474,8 @@ fn record_json_raw_recursive_provider_drop_survives_a_later_field_refusal() {
         *failure::<Record>(&text).cause,
         DecodeCause::UnknownField { .. }
     ));
-    let text = format!(
-        r#"{{"at_unix_ms":0,"records":[{{"Forensic":{{"retried":{{"error":{deep}}}}}}},{{"Control":{{"taken":{{"posts":[]}}}}}}]}}"#
-    );
+    let first = format!(r#"{{"Forensic":{{"retried":{{"error":{deep}}}}}}}"#);
+    let text = body(&[&first, r#"{"Control":{"taken":{"posts":[]}}}"#]);
     let doc = JsonDocument::parse(text.as_bytes()).unwrap();
     assert!(matches!(
         *RawBody::read(doc.root())
@@ -547,7 +534,7 @@ fn record_json_nonfinite_bits_and_base64_use_existing_pure_validators() {
         r#"{"replied":{"float":{"value":9218868437227405312}}}"#,
         r#"{"replied":{"bytes":{"value":"!"}}}"#,
     ] {
-        let error = failure::<ChildStatus>(text);
+        let error = failure::<Status<FOValue>>(text);
         assert!(matches!(
             *error.cause,
             DecodeCause::FiniteBits(_) | DecodeCause::Base64(_)
@@ -584,10 +571,10 @@ fn record_json_disconnects_use_repeated_validation_and_later_checks() {
         }),
         JsonFormat::Compact,
     );
-    let text = format!(
-        r#"{{"at_unix_ms":0,"records":[{},{{"Control":{{"taken":{{"posts":[]}}}}}}]}}"#,
-        std::str::from_utf8(&first).unwrap()
-    );
+    let text = body(&[
+        std::str::from_utf8(&first).unwrap(),
+        r#"{"Control":{"taken":{"posts":[]}}}"#,
+    ]);
     let doc = JsonDocument::parse(text.as_bytes()).unwrap();
     assert!(matches!(
         *RawBody::read(doc.root())
@@ -655,31 +642,21 @@ fn record_json_done_carries_the_small_error_record() {
     assert!(raw.validate().is_err());
 }
 
-#[cfg(unix)]
 #[test]
-fn record_json_non_unicode_started_path_is_refused_before_any_body_encoding() {
-    use std::os::unix::ffi::OsStringExt;
+fn record_json_started_refuses_per_session_fields() {
     let started = Started {
-        session_id: AgentId::new(1),
+        lineage: Lineage::Found { resumable: true },
         name: "agent".into(),
-        parent: None,
-        returns: false,
         selected: selected(),
-        log_dir: std::ffi::OsString::from_vec(vec![b'/', 0xff]).into(),
-        at_unix_ms: 0,
         grants: RecordedGrants::default(),
     };
-    let record = Record::Control(Control::SessionStarted(started));
-    let error = json::to_vec(&record).unwrap_err();
-    assert_eq!(
-        error.path,
-        vec![
-            Projection::Payload("Control".into()),
-            Projection::Payload("session_started".into()),
-            Projection::Field("log_dir".into())
-        ]
-    );
-    assert!(matches!(error.cause, JsonEncodeCause::NonUnicodePath(_)));
+    let encoded = serialize_structural(&started, JsonFormat::Compact);
+    let mut tree: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    tree["log_dir"] = serde_json::Value::String("old directory".into());
+    assert!(matches!(
+        *failure::<Started>(&tree.to_string()).cause,
+        DecodeCause::UnknownField { .. }
+    ));
 }
 
 #[test]
@@ -809,19 +786,27 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
     ];
     let controls = vec![
         Control::SessionStarted(Started {
-            session_id: AgentId::new(1),
+            lineage: Lineage::Branch {
+                actor: AgentId::new(0),
+            },
             name: "agent".into(),
-            parent: None,
-            returns: true,
             selected: selected.clone(),
-            log_dir: "session".into(),
-            at_unix_ms: u64::MAX,
             grants: RecordedGrants::seal(ral_core::authority::policy::GrantStack::root()),
         }),
         Control::SessionResumed {
-            selected: selected.clone(),
-            returns: false,
-            at_unix_ms: 0,
+            interrupted: true,
+            imported: vec![PostId(2)],
+        },
+        Control::SessionClosed,
+        Control::Cleared,
+        Control::Rebound,
+        Control::Dismissed {
+            helper: AgentId::new(2),
+        },
+        Control::Fired {
+            label: "wake".into(),
+            booking: 1,
+            next_unix_ms: None,
         },
         Control::JobOpened,
         Control::JobSettled {
@@ -829,19 +814,23 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
             stopped: true,
         },
         Control::Status {
-            status: ChildStatus::Stopped,
+            status: Status::Stopped,
         },
         Control::Posted(Post {
-            voice: None,
+            sender: Sender::Command(Verb::New {
+                name: Some("other".into()),
+            }),
             text: "cmd".into(),
-            from: Some(AgentId::new(2)),
-            preface: None,
         }),
         Control::Posted(Post {
-            voice: Some(Voice::Human),
+            sender: Sender::Human {
+                preface: Some("the folders changed".into()),
+            },
             text: "hello".into(),
-            from: None,
-            preface: Some("the folders changed".into()),
+        }),
+        Control::Posted(Post {
+            sender: Sender::Seed(SeedKind::Continue),
+            text: "continue".into(),
         }),
         Control::Taken {
             posts: NonEmpty::one(PostId(1)),
@@ -882,7 +871,7 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
             summary: None,
         },
         Display::HarnessCall {
-            verb: "read".into(),
+            verb: EnquiryAction::Message,
             subject: None,
             payload: "payload".into(),
             failed: true,
@@ -896,7 +885,7 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
         },
         Display::SubagentDone {
             name: "child".into(),
-            outcome: Settlement::Stopped,
+            outcome: Status::Stopped,
             elapsed_ms: u64::MAX,
         },
         Display::Observation {
@@ -923,8 +912,6 @@ fn record_json_every_record_arm_matches_successful_compact_and_pretty_serde() {
         Display::Context { rows: vec![] },
     ];
     let forensics = vec![
-        Forensic::SessionEnded,
-        Forensic::SessionClosed,
         Forensic::EngineDisconnected {
             cause: Disconnect::Refused(wire()),
         },
@@ -1065,12 +1052,7 @@ fn record_json_internal_numeric_buffering_keeps_streaming_tag_precedence() {
     assert!(
         matches!(*failure::<Mark>(r#"{"mark":"text","mark":1e400,"ignored":1e400}"#).cause, DecodeCause::DuplicateField(f) if f == "mark")
     );
-    assert!(
-        matches!(*failure::<Settlement>(r#"{"outcome":"replied","ignored":{"nested":[1e400]}}"#).cause, DecodeCause::JsonNumber { ref text, .. } if text == "1e400")
-    );
     let _: Mark = json::from_slice(br#"{"mark":"text","spans":[],"ignored":1e300}"#).unwrap();
-    let _: Settlement =
-        json::from_slice(br#"{"outcome":"replied","ignored":18446744073709551615}"#).unwrap();
 }
 
 #[test]

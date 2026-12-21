@@ -12,10 +12,10 @@ use crate::app::App;
 use crate::failure::{EngineFactoryFailure, FactoryBackend};
 use crate::host::{
     Dialled, EngineLost, Factory, Host, LaunchConfig, LaunchEngine, LocationError, ReapRefusal,
-    Reaper,
+    Reaper, Stage,
 };
 use crate::provider::Provider;
-use crate::record::AgentId;
+use crate::record::{AgentId, PostId};
 use crate::site::{Silent, site};
 use guest_abi::init::{
     Answer, HOST_REAP_TIMEOUT, NotReaped, ReadError, Request, Serial, read_answer, write_request,
@@ -283,7 +283,7 @@ impl MachineFactory {
     fn capture_once(&self, lost: &EngineLost) {
         self.console.call_once(|| {
             let console = self.machine.lock_ignore_poison().console();
-            capture(lost.log_dir(), &lost.logged(), &console);
+            capture(lost.run_dir(), &lost.logged(), &console);
         });
     }
 }
@@ -396,13 +396,15 @@ pub struct Guest {
 }
 
 impl Guest {
-    /// Start a guest machine session, adopt its root agent and `netgate` proxy, and share each
-    /// of `folders` under its name.
+    /// Make the guest ready, then launch its root and stage any opening prompt.
     ///
     /// # Errors
-    /// Fails if reading the control prologue, adopting the control wire, starting the host,
-    /// starting `netgate`, or sharing a folder fails. The machine is then ended, and any failure
-    /// to end it follows the cause.
+    /// Fails if the control prologue, network proxy, shares or root cannot be
+    /// set up. Also reports any failures while shutting the machine down.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "guest boot and host launch supply distinct resources"
+    )]
     pub fn start<'a>(
         booted: Booted,
         config: LaunchConfig,
@@ -411,58 +413,58 @@ impl Guest {
         provider: Arc<Provider>,
         net: netgate::Config,
         folders: impl IntoIterator<Item = (&'a FolderName, &'a Share)>,
-    ) -> Result<Self, String> {
+        stage: Option<Stage>,
+    ) -> Result<(Self, Vec<(AgentId, PostId)>), String> {
         let Booted { machine, wires } = booted;
         let (control, first_serial) = match read_prologue(WireStream::from(wires.control)) {
             Ok(pair) => pair,
-            Err(why) => return Err(amid(why.to_string(), halt(machine).err())),
+            Err(why) => return Err(amid(not_staged(why, stage.as_ref()), halt(machine).err())),
+        };
+        let net = match netgate::run(wires.net.into(), net) {
+            Ok(net) => net,
+            Err(why) => {
+                drop(control);
+                return Err(amid(
+                    not_staged(
+                        format!("could not start guest networking: {why}"),
+                        stage.as_ref(),
+                    ),
+                    halt(machine).err(),
+                ));
+            }
         };
         let factory = MachineFactory::new(machine);
-        let first = Dialled {
-            stream: control,
-            reaper: factory.reaper(first_serial),
-        };
+        for (name, share) in folders {
+            let mounted = factory.machine.lock_ignore_poison().mount(name, share);
+            if let Err(error) = mounted {
+                drop(control);
+                let why = not_staged(unshared(name, share, error), stage.as_ref());
+                return Err(amid(why, finish_guest(factory, net)));
+            }
+        }
         let launch_engine = LaunchEngine::guest(
-            first,
+            Dialled {
+                stream: control,
+                reaper: factory.reaper(first_serial),
+            },
             Arc::clone(&factory) as Arc<dyn Factory>,
             GuestPath::from_static(guest_abi::layout::WORK),
             &GuestPath::from_static(guest_abi::layout::SCRATCH),
             ceiling,
         );
-        let host = match Host::start(
+        match Host::start(
             config,
             system,
             launch_engine,
             provider,
             ral_core::protocol::RecordedGrants::default(),
+            stage,
         ) {
-            Ok(host) => host,
+            Ok((host, staged)) => Ok((Self { factory, host, net }, staged)),
             Err(why) => {
                 let why = start_failed(&factory, &why);
-                // `Host::start` dropped `first`; guest PID 1 buries it at its wire's EOF.
-                let unrecovered = recover(factory).and_then(|machine| halt(machine).err());
-                return Err(amid(why, unrecovered));
+                Err(amid(why, finish_guest(factory, net)))
             }
-        };
-        let net = match netgate::run(wires.net.into(), net) {
-            Ok(net) => net,
-            Err(why) => {
-                let mut failures = host.end();
-                failures.extend(recover(factory).and_then(|machine| halt(machine).err()));
-                return Err(amid(
-                    format!("could not start guest networking: {why}"),
-                    failures,
-                ));
-            }
-        };
-        let guest = Self { factory, host, net };
-        match folders.into_iter().try_for_each(|(name, share)| {
-            guest
-                .mount(name, share)
-                .map_err(|e| unshared(name, share, e))
-        }) {
-            Ok(()) => Ok(guest),
-            Err(why) => Err(amid(why, guest.end().err())),
         }
     }
 
@@ -510,17 +512,32 @@ impl Guest {
         let Self { factory, host, net } = self;
         // Agent joins precede machine recovery, net join, and shutdown.
         let mut failures = host.end();
-        let machine =
-            recover(factory).expect("host teardown must release every guest factory and reaper");
-        net.stop();
-        failures.extend(net.join().err());
-        failures.extend(halt(machine).err());
+        failures.extend(finish_guest(factory, net));
         if failures.is_empty() {
             Ok(())
         } else {
             Err(failures.join("\n"))
         }
     }
+}
+
+fn not_staged(why: impl std::fmt::Display, stage: Option<&Stage>) -> String {
+    if stage.is_some() {
+        format!("{why}; submission not staged")
+    } else {
+        why.to_string()
+    }
+}
+
+fn finish_guest(factory: Arc<MachineFactory>, net: netgate::Session) -> Vec<String> {
+    let machine =
+        recover(factory).expect("agent teardown must release every guest factory and reaper");
+    net.stop();
+    net.join()
+        .err()
+        .into_iter()
+        .chain(halt(machine).err())
+        .collect()
 }
 
 /// The machine, once the host has joined every agent that could dial or reap through `factory`;
@@ -561,14 +578,20 @@ fn unshared(name: &FolderName, share: &Share, error: MountError) -> String {
 }
 
 fn start_failed(factory: &MachineFactory, why: &std::io::Error) -> String {
-    let Some(lost) = why
-        .get_ref()
-        .and_then(|source| source.downcast_ref::<EngineLost>())
-    else {
-        return format!("the assistant could not be set up: {why}");
-    };
-    factory.capture_once(lost);
-    lost.to_string()
+    let mut error: &(dyn std::error::Error + 'static) = why;
+    loop {
+        if let Some(lost) = error.downcast_ref::<EngineLost>() {
+            factory.capture_once(lost);
+            break;
+        }
+        let next = error
+            .downcast_ref::<std::io::Error>()
+            .and_then(|io| io.get_ref().map(|source| source as &dyn std::error::Error))
+            .or_else(|| error.source());
+        let Some(source) = next else { break };
+        error = source;
+    }
+    format!("the assistant could not be set up: {why}")
 }
 
 const FILE: &str = "engine.log";
@@ -700,12 +723,13 @@ mod tests {
             "test-model",
             Script::new().then(Reply::text("done")),
         ));
-        let host = Host::start(
+        let (host, _) = Host::start(
             LaunchConfig::for_test(run_dir),
             "system".into(),
             engine,
             provider,
             ral_core::protocol::RecordedGrants::default(),
+            None,
         )
         .expect("host launches its root");
         (host, scratch, child)
@@ -796,7 +820,19 @@ mod tests {
         };
         let config = LaunchConfig::for_test(&run_dir);
         let unused = Grant::default();
-        assert!(Guest::start(booted, config, "system".into(), unused, provider, net, []).is_err());
+        assert!(
+            Guest::start(
+                booted,
+                config,
+                "system".into(),
+                unused,
+                provider,
+                net,
+                [],
+                None
+            )
+            .is_err()
+        );
         assert!(machine.shutdown.load(Ordering::SeqCst));
     }
 

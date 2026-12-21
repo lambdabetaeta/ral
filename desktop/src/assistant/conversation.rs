@@ -131,7 +131,6 @@ pub(crate) struct Conversation {
     product: &'static Product,
     options: StartOptions,
     runtime: Runtime,
-    _run_lock: exarch::app::RunLock,
     /// Append-only: a tenure's index is its id.
     tenures: Vec<Tenure>,
     /// Stops every walk once the window moves on.
@@ -262,12 +261,12 @@ impl Conversation {
             let settle = || settle_initial(product, pending, stop);
             let (guest, tenures) =
                 start_vm(product, options, settle, policy, booted, config, provider)?;
-            (Runtime::Vm(guest), tenures)
+            (Runtime::Vm(guest, run_lock), tenures)
         } else {
             let tenures = settle_initial(product, pending, stop)?;
             let shared = shared_of(&tenures);
             let scratch = Arc::new(
-                exarch::app::Scratch::new(product.app)
+                exarch::app::Scratch::found(product.app, &config.run_dir, run_lock)
                     .map_err(|e| format!("could not make scratch space: {e}"))?,
             );
             let baseline = ral_core::Runtime::bare(TerminalState::default())
@@ -285,12 +284,13 @@ impl Conversation {
                 grants,
                 terminal: TerminalState::default(),
             };
-            let host = Host::start(
+            let (host, _) = Host::start(
                 config,
                 system,
                 engine,
                 provider,
                 ral_core::protocol::RecordedGrants::default(),
+                None,
             )
             .map_err(|e| e.to_string())?;
             let root = host.children()[0];
@@ -313,7 +313,6 @@ impl Conversation {
                 product,
                 options,
                 runtime,
-                _run_lock: run_lock,
                 tenures,
                 stop: stop.clone(),
                 ended: None,
@@ -511,7 +510,7 @@ fn start_vm(
         }
     };
     let shared = shared_of(&tenures);
-    let guest = Guest::start(
+    let (guest, _) = Guest::start(
         booted,
         config,
         system,
@@ -523,6 +522,7 @@ fn start_vm(
             dialer: Arc::new(netgate::System),
         },
         &shared,
+        None,
     )?;
     Ok((guest, tenures))
 }

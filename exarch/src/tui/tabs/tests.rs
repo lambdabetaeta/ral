@@ -61,7 +61,7 @@ fn tick_retires_only_the_expired_view_leaving_a_live_sibling_untouched() {
 
 #[test]
 fn job_opened_and_settled_update_only_the_named_tab() {
-    use crate::record::NonEmpty;
+    use crate::record::{Commit, Control, NonEmpty, Record};
 
     let (fleet, root) = root();
     let mut tabs = Tabs::new(
@@ -72,35 +72,43 @@ fn job_opened_and_settled_update_only_the_named_tab() {
     );
     let child = AgentId::new(root.id().get() + 1);
     born(&mut tabs, child, "child", Some(root.id()));
-    let fact =
-        |number, control| Commit::placeholder(number, NonEmpty::one(Record::Control(control)));
+    let land = |tabs: &mut Tabs, id, prev, number, control| {
+        tabs.scrollback_mut(id)
+            .unwrap()
+            .commit(&Commit::placeholder(
+                id,
+                prev,
+                number,
+                NonEmpty::one(Record::Control(control)),
+            ));
+    };
     assert_eq!(tabs.focused_job(), None);
-    tabs.commit_job(root.id(), &fact(7, Control::JobOpened));
+    land(&mut tabs, root.id(), 0, 7, Control::JobOpened);
     assert_eq!(tabs.focused_job(), Some(JobId::from(7)));
-    tabs.commit_job(child, &fact(11, Control::JobOpened));
+    land(&mut tabs, child, 0, 11, Control::JobOpened);
     assert_eq!(tabs.focused_job(), Some(JobId::from(7)));
     tabs.set_focus(child);
     assert_eq!(tabs.focused_job(), Some(JobId::from(11)));
-    tabs.commit_job(
+    land(
+        &mut tabs,
         root.id(),
-        &fact(
-            8,
-            Control::JobSettled {
-                job: JobId::from(7),
-                stopped: true,
-            },
-        ),
+        7,
+        12,
+        Control::JobSettled {
+            job: JobId::from(7),
+            stopped: true,
+        },
     );
     assert_eq!(tabs.focused_job(), Some(JobId::from(11)));
-    tabs.commit_job(
+    land(
+        &mut tabs,
         child,
-        &fact(
-            12,
-            Control::JobSettled {
-                job: JobId::from(11),
-                stopped: false,
-            },
-        ),
+        11,
+        13,
+        Control::JobSettled {
+            job: JobId::from(11),
+            stopped: false,
+        },
     );
     assert_eq!(tabs.focused_job(), None);
     tabs.set_focus(root.id());

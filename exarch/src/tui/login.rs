@@ -665,14 +665,8 @@ mod tests {
         let label = identity::label(&admitted, &[]);
         let host = testkit::host(testkit::trunk(false));
         let mut app = app_for_host(&host);
-        let id = app.tabs.focused();
-        let log = host
-            .run_dir()
-            .dir("sessions")
-            .unwrap()
-            .dir(&id.to_string())
-            .unwrap();
-        let before = log.read(RECORD).unwrap();
+        let run = host.run_dir();
+        let before = run.read(RECORD).unwrap();
         app.prompt_state.set_prompt("/login");
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &ctx());
         assert!(matches!(app.overlay.take(), Some(Overlay::Login(_))));
@@ -680,7 +674,7 @@ mod tests {
         note_login(&mut app, &admitted.id, &label, false);
 
         assert_eq!(
-            log.read(RECORD).unwrap(),
+            run.read(RECORD).unwrap(),
             before,
             "login notes are not agent-authored history"
         );

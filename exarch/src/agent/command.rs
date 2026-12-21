@@ -1,19 +1,20 @@
 //! Commands are prepared before take-up and applied only after it commits.
 
 use crate::agent::arrival::join;
+use crate::agent::engine::Engine;
 use crate::agent::fleet::Fleet;
 use crate::agent::{Body, EngineState, resources, spawn};
 use crate::bus::{Command, Hand, Read, Rewrite, Then, Unit};
 use crate::provider::Pick;
 use crate::record::{
-    AgentLog, AgentState, Display, EditAuthority, Eviction, Forensic, Record, Transcript,
+    AgentLog, AgentState, Cause, Display, EditAuthority, Eviction, Forensic, Record, Transcript,
     Transient, Unavailable,
 };
 use std::sync::Arc;
 
-/// Commands whose effects need the mailbox after the hand has been dropped.
-pub(super) enum AfterTake {
-    Clear,
+/// A committed decision whose resources are applied outside the hand.
+pub(super) enum Decision {
+    Clear { fresh: Engine, generation: u64 },
     Close,
 }
 
@@ -23,7 +24,7 @@ pub(super) fn take_front(
     body: &mut Body,
     state: &EngineState,
     fleet: &Arc<Fleet>,
-) -> Result<Option<AfterTake>, Unavailable> {
+) -> Result<Option<Decision>, Unavailable> {
     match hand.front() {
         Some(Unit::Command(..)) => take_command(hand, body, state, fleet),
         Some(Unit::Join(_)) => {
@@ -42,16 +43,24 @@ pub(super) fn take_command(
     body: &mut Body,
     state: &EngineState,
     fleet: &Arc<Fleet>,
-) -> Result<Option<AfterTake>, Unavailable> {
-    let Some(Unit::Command(_, command)) = hand.front() else {
+) -> Result<Option<Decision>, Unavailable> {
+    let Some(Unit::Command(post, command)) = hand.front() else {
         unreachable!("take_command requires a command at the front of the hand");
     };
+    let post = *post;
     match command {
         Command::Model(pick) => {
             let Pick { choice, tuning } = pick.clone();
             let model = choice.model.clone();
             let policy = &fleet.launch.policy;
-            match policy.bureau.build(choice, &tuning, policy.max_tokens) {
+            let home = hand.address().scope_node().clone();
+            let writer = body.log.seam().clone();
+            let admit: crate::provider::Admission =
+                Arc::new(move |_| writer.admit(&home).map_err(|why| why.failure()));
+            match policy
+                .bureau
+                .build_admitted(choice, &tuning, policy.max_tokens, &admit)
+            {
                 Ok(client) => {
                     let then = Then::Model(client.selected().clone());
                     if take(hand, &mut body.log, then, Vec::new())? {
@@ -137,24 +146,40 @@ pub(super) fn take_command(
         }
         Command::Read(Read::Hatch { memory, name }) => {
             let (memory, name) = (*memory, name.clone());
-            if take(hand, &mut body.log, Then::Nothing, Vec::new())? {
-                let note = match spawn::human_child(fleet, body, memory, name) {
-                    Ok(root) => Forensic::SystemNote {
-                        text: format!("session {} opened (agent {})", root.name(), root.id()),
-                    },
-                    Err(error) => Forensic::Error {
-                        text: format!("could not open a session: {error}"),
-                    },
-                };
-                drop(body.log.seam().emit(note)?);
+            spawn::human_child(fleet, hand, post, body, memory, name)?;
+        }
+        Command::Rewrite(Rewrite::Clear) => {
+            let launch = &fleet.launch;
+            let prepared = body
+                .log
+                .prepare_clear()
+                .map_err(|why| why.to_string())
+                .and_then(|()| {
+                    if !matches!(state, EngineState::Live { .. }) {
+                        return Err(super::ENGINE_ENDED.into());
+                    }
+                    let origin = launch
+                        .recipe()
+                        .fresh(body.log.grants().clone(), hand.address().parent().is_none());
+                    launch
+                        .location
+                        .make(origin)
+                        .map_err(|why| ral_core::error::Error::from(why).plain())
+                });
+            match prepared {
+                Ok(fresh) => {
+                    let address = hand.address();
+                    let generation =
+                        address.clear(post, |id| fleet.registry.get(id), &mut body.log)?;
+                    return Ok(generation.map(|generation| Decision::Clear { fresh, generation }));
+                }
+                Err(text) => refuse(hand, &mut body.log, format!("cannot clear: {text}"))?,
             }
         }
-        Command::Rewrite(rewrite @ (Rewrite::Clear | Rewrite::Close)) => {
-            let after = match rewrite {
-                Rewrite::Clear => AfterTake::Clear,
-                _ => AfterTake::Close,
-            };
-            return Ok(take(hand, &mut body.log, Then::Nothing, Vec::new())?.then_some(after));
+        Command::Rewrite(Rewrite::Close) => {
+            hand.address()
+                .close(Cause::Ended, Some(post), |id| fleet.registry.get(id))?;
+            return Ok(Some(Decision::Close));
         }
     }
     Ok(None)
@@ -167,7 +192,7 @@ fn take(
     then: Then,
     tail: Vec<Record>,
 ) -> Result<bool, Unavailable> {
-    let Some((commit, _)) = hand.take(then, tail)? else {
+    let Some((commit, _)) = hand.take_with_context(log.context(), then, tail)? else {
         return Ok(false);
     };
     log.advance(&commit);

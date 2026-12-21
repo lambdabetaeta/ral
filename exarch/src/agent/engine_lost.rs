@@ -19,41 +19,40 @@ pub enum EnginePhase {
 /// A short fixed sentence for the window, plus the run directory to read.
 ///
 /// The engine's own words and [`Disconnect::code`] go to the log through
-/// [`Self::logged`].  An [`Error`](std::error::Error), so `Fleet::start` can
+/// [`Self::logged`]. An [`Error`](std::error::Error), so `Fleet::prepare` can
 /// carry it whole inside an [`io::Error`](std::io::Error) for a front-end to
 /// downcast.
 #[derive(Debug)]
 pub struct EngineLost {
     phase: EnginePhase,
     cause: Disconnect,
-    /// The run's directory, not the session's: a start failure has no session.
-    log_dir: OwnDir,
+    run_dir: OwnDir,
 }
 
 impl EngineLost {
-    pub fn starting(cause: &Disconnect, log_dir: &OwnDir) -> Self {
-        Self::new(EnginePhase::Starting, cause, log_dir)
+    pub fn starting(cause: &Disconnect, run_dir: &OwnDir) -> Self {
+        Self::new(EnginePhase::Starting, cause, run_dir)
     }
 
-    pub fn replacing(cause: &Disconnect, log_dir: &OwnDir) -> Self {
-        Self::new(EnginePhase::Replacing, cause, log_dir)
+    pub fn replacing(cause: &Disconnect, run_dir: &OwnDir) -> Self {
+        Self::new(EnginePhase::Replacing, cause, run_dir)
     }
 
-    pub fn running(cause: &Disconnect, log_dir: &OwnDir) -> Self {
-        Self::new(EnginePhase::Running, cause, log_dir)
+    pub fn running(cause: &Disconnect, run_dir: &OwnDir) -> Self {
+        Self::new(EnginePhase::Running, cause, run_dir)
     }
 
-    fn new(phase: EnginePhase, cause: &Disconnect, log_dir: &OwnDir) -> Self {
+    fn new(phase: EnginePhase, cause: &Disconnect, run_dir: &OwnDir) -> Self {
         Self {
             phase,
             cause: cause.clone(),
-            log_dir: log_dir.clone(),
+            run_dir: run_dir.clone(),
         }
     }
 
     #[must_use]
-    pub fn log_dir(&self) -> &OwnDir {
-        &self.log_dir
+    pub fn run_dir(&self) -> &OwnDir {
+        &self.run_dir
     }
 
     #[must_use]
@@ -125,7 +124,7 @@ impl std::fmt::Display for EngineLost {
             }
         };
         f.write_str(sentence)?;
-        write!(f, " (details in {})", self.log_dir)
+        write!(f, " (details in {})", self.run_dir)
     }
 }
 

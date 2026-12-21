@@ -19,9 +19,15 @@ use ral_core::sync::LockExt;
 
 use super::allowance::{LiveMeters, Survey};
 use super::credential::CredentialStore;
-use super::models::{Listed, LiveSource, ModelCatalog, ModelSource, ProviderEndpoint, listing_of};
-use super::{Account, Backend, Pool, Provider, Rations, Selected, Tuning, Via, oauth, pricing};
+use super::models::{
+    Listed, ListingCache, LiveSource, ModelCatalog, ProviderEndpoint, listing_with,
+};
+use super::{
+    Account, Admission, Backend, Pool, Provider, Rations, Selected, Submission, Tuning, Via, oauth,
+    pricing,
+};
 use crate::app::App;
+use crate::failure::RecordingFailure;
 
 /// The credentials, model catalog, and allowance record an application shares.
 ///
@@ -58,7 +64,11 @@ impl Holdings {
 
     /// `model`'s serving endpoints: the catalog's, else fetched and recorded;
     /// the fetch's own error when it fails.
-    fn endpoints_of(&self, model: &str) -> Result<Vec<ProviderEndpoint>, String> {
+    fn endpoints_of(
+        &self,
+        model: &str,
+        admission: Option<&Admission>,
+    ) -> Result<Vec<ProviderEndpoint>, String> {
         let source = {
             let catalog = self.catalog.lock_ignore_poison();
             if let Some(cached) = catalog.cached_endpoints(model) {
@@ -66,7 +76,7 @@ impl Holdings {
             }
             catalog.source().clone()
         };
-        let fetched = source.endpoints(model)?;
+        let fetched = source.endpoints_admitted(model, admission)?;
         self.catalog
             .lock_ignore_poison()
             .record_endpoints(model, fetched.clone());
@@ -142,6 +152,12 @@ pub enum Bureau {
     /// A scripted session: each mint takes the next script, and none is left
     /// unless given.
     Scripted(Mutex<VecDeque<Script>>),
+}
+
+#[derive(Clone, Copy)]
+enum CatalogAccess<'a> {
+    Recovery,
+    Live(Option<&'a Admission>),
 }
 
 /// `model`'s context window, refusing it unless `listed`, the serving
@@ -244,6 +260,36 @@ impl Bureau {
         tuning: &Tuning,
         max_tokens: Option<u32>,
     ) -> Result<Arc<Provider>, String> {
+        self.build_with(choice, tuning, max_tokens, CatalogAccess::Live(None))
+    }
+
+    pub(crate) fn build_admitted(
+        &self,
+        choice: Choice,
+        tuning: &Tuning,
+        max_tokens: Option<u32>,
+        admit: &Admission,
+    ) -> Result<Arc<Provider>, String> {
+        self.build_with(choice, tuning, max_tokens, CatalogAccess::Live(Some(admit)))
+    }
+
+    /// Recovery may read the catalog but neither persist it nor rotate credentials.
+    pub(crate) fn build_for_recovery(
+        &self,
+        choice: Choice,
+        tuning: &Tuning,
+        max_tokens: Option<u32>,
+    ) -> Result<Arc<Provider>, String> {
+        self.build_with(choice, tuning, max_tokens, CatalogAccess::Recovery)
+    }
+
+    fn build_with(
+        &self,
+        choice: Choice,
+        tuning: &Tuning,
+        max_tokens: Option<u32>,
+        access: CatalogAccess<'_>,
+    ) -> Result<Arc<Provider>, String> {
         let Choice {
             account,
             model,
@@ -277,13 +323,30 @@ impl Bureau {
         let credential = roster
             .credential(&account.id)
             .ok_or_else(|| format!("{label} has no resolved credential"))?;
-        let listing = listing_of(&holdings.catalog, &account.id)
-            .map_err(|why| format!("{label} could not list its models: {why}"))?;
+        let restriction: Admission;
+        let (cache, admission) = match access {
+            CatalogAccess::Live(admission) => (ListingCache::Persist, admission),
+            CatalogAccess::Recovery => {
+                restriction = Arc::new(|request| {
+                    match request {
+                    Submission::Catalog => Ok(()),
+                    Submission::Refresh | Submission::Model | Submission::Meter => Err(RecordingFailure::Refused(
+                        "recovery preflight permits only read-only catalog requests, without credential refresh".into(),
+                    )),
+                }
+                });
+                (ListingCache::Memo, Some(&restriction))
+            }
+        };
+        let listing = listing_with(&holdings.catalog, &account.id, cache, |source, id| {
+            source.list_admitted(id, admission)
+        })
+        .map_err(|why| format!("{label} could not list its models: {why}"))?;
         let listed = window_of(&listing, &model, &label, pricing::context_window)?;
         let context_window = match &via {
             None => listed,
             Some(via) => window_via(&account, &label, &model, via, listed, || {
-                holdings.endpoints_of(&model)
+                holdings.endpoints_of(&model, admission)
             })?,
         };
         let transport = engine.transport_for(&account, &model, credential);

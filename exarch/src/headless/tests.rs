@@ -20,7 +20,7 @@ fn frontend_root(script: Script, returns: bool) -> Agent {
 }
 
 fn frontend_host(script: Script, returns: bool) -> Host {
-    Host::adopt(vec![(frontend_root(script, returns), None)]).expect("frontend host")
+    testkit::host(frontend_root(script, returns))
 }
 
 fn reply_script(value: &str) -> Script {
@@ -36,7 +36,18 @@ fn no_reply_script() -> Script {
     })
 }
 
-fn run_frontend(host: &Host, format: OutputFormat) -> Result<(), String> {
+fn stage(root: &Agent, prompt: &str) -> PostId {
+    let staged = crate::bus::stage(vec![(
+        root.address().clone(),
+        crate::record::SeedKind::Prompt,
+        prompt.into(),
+    )])
+    .unwrap();
+    assert_eq!(staged.len(), 1);
+    staged[0].1
+}
+
+fn run_frontend(host: &Host, seed: PostId, format: OutputFormat) -> Result<(), String> {
     Headless::new(host.children()[0], &mut io::stdout(), &mut io::stderr()).run(
         &host.port(),
         host.feed(),
@@ -49,7 +60,8 @@ fn run_frontend(host: &Host, format: OutputFormat) -> Result<(), String> {
             cwd: &ral_core::host::cwd().expect("test process has a cwd"),
         },
         &Provider::scripted("test-model", Script::new()),
-        Some("please work".into()),
+        host.run_dir(),
+        seed,
         format,
     )
 }
@@ -71,8 +83,8 @@ fn receive_until(host: &Host, mut done: impl FnMut(&Signal) -> bool) -> Vec<Sign
 }
 
 fn has_fact(signal: &Signal, id: AgentId, predicate: impl Fn(&Record) -> bool) -> bool {
-    matches!(signal, Signal::Commit(agent, commit) if *agent == id
-        && commit.records().iter().any(|rec| predicate(rec.value())))
+    matches!(signal, Signal::Commit(commits) if commits.iter().any(|commit|
+        commit.agent() == id && commit.records().iter().any(|rec| predicate(rec.value()))))
 }
 
 fn wait_settled(host: &Host) -> Vec<Signal> {
@@ -84,41 +96,56 @@ fn wait_settled(host: &Host) -> Vec<Signal> {
     })
 }
 
-fn wait_ready(host: &Host) {
-    let deadline = Instant::now() + WAIT;
-    // Leave both Born and Ready for the frontend.
-    while host.feed().depth() < 2 {
-        assert!(Instant::now() < deadline, "root did not announce readiness");
-        std::thread::yield_now();
-    }
+fn fact_signal(id: AgentId, number: u64, record: Record) -> Signal {
+    Signal::Commit(NonEmpty::one(Commit::placeholder(
+        id,
+        number - 1,
+        number,
+        NonEmpty::one(record),
+    )))
 }
 
-fn status_signal(id: AgentId, status: ChildStatus) -> Signal {
-    Signal::Commit(
-        id,
-        Commit::placeholder(
-            1,
-            NonEmpty::one(Record::Control(Control::Status { status })),
-        ),
-    )
+fn status_signal(id: AgentId, number: u64, status: Status<FOValue>) -> Signal {
+    fact_signal(id, number, Record::Control(Control::Status { status }))
+}
+
+fn track_seed(h: &mut Headless<'_>) -> PostId {
+    let seed = PostId::of(&Commit::placeholder(
+        h.root_id,
+        1,
+        2,
+        NonEmpty::one(Record::Control(Control::Posted(crate::record::Post {
+            sender: crate::record::Sender::Seed(crate::record::SeedKind::Prompt),
+            text: "work".into(),
+        }))),
+    ));
+    h.seed = Some(Seed::Pending(seed));
+    seed
+}
+
+fn take_seed(h: &mut Headless<'_>, seed: PostId) {
+    h.accept(fact_signal(
+        h.root_id,
+        4,
+        Record::Control(Control::Taken {
+            posts: NonEmpty::one(seed),
+        }),
+    ));
 }
 
 /// A recovered worker panic remains an error in the JSON projection.
 #[test]
 fn recovered_worker_panic_reports_error_not_success() {
-    use crate::record::{Commit, Forensic, NonEmpty, Record};
-    let root: AgentId = AgentId::new(1);
+    let root = AgentId::new(1);
     let mut sink_out = Vec::new();
     let mut sink_err = Vec::new();
     let mut h = Headless::new(root, &mut sink_out, &mut sink_err);
-    h.accept(Signal::Commit(
+    h.accept(fact_signal(
         root,
-        Commit::placeholder(
-            1,
-            NonEmpty::one(Record::Forensic(Forensic::Error {
-                text: format!("{WORKER_PANIC_PREFIX}boom"),
-            })),
-        ),
+        1,
+        Record::Forensic(Forensic::Error {
+            text: format!("{WORKER_PANIC_PREFIX}boom"),
+        }),
     ));
     let out = result_json(&h, &Ok(()), std::time::Duration::ZERO);
     let v: serde_json::Value = serde_json::from_str(&out).expect("result is JSON");
@@ -131,7 +158,6 @@ fn recovered_worker_panic_reports_error_not_success() {
 /// there.  A child's own turns never count toward root's.
 #[test]
 fn num_turns_counts_root_turns() {
-    use crate::record::{Commit, Forensic, NonEmpty, Record};
     let root: AgentId = AgentId::new(1);
     let sub: AgentId = AgentId::new(2);
     let mut sink_out = Vec::new();
@@ -140,16 +166,14 @@ fn num_turns_counts_root_turns() {
     let mut seq = 0u64;
     let mut turn_started = |id: AgentId, turn: u64| {
         seq += 1;
-        Signal::Commit(
+        fact_signal(
             id,
-            Commit::placeholder(
-                seq,
-                NonEmpty::one(Record::Forensic(Forensic::TurnStarted {
-                    turn,
-                    tuning: crate::provider::Tuning::initial(),
-                    via: None,
-                })),
-            ),
+            seq,
+            Record::Forensic(Forensic::TurnStarted {
+                turn,
+                tuning: crate::provider::Tuning::initial(),
+                via: None,
+            }),
         )
     };
     for turn in [1, 2, 3, 4, 5] {
@@ -165,7 +189,6 @@ fn num_turns_counts_root_turns() {
 /// `Sink::accept` drives.
 #[test]
 fn a_card_fact_reaches_stderr_through_the_view_fold() {
-    use crate::record::{Commit, Display, NonEmpty, Record};
     let root: AgentId = AgentId::new(1);
     let mut sink_out = Vec::new();
     let mut sink_err = Vec::new();
@@ -173,9 +196,10 @@ fn a_card_fact_reaches_stderr_through_the_view_fold() {
     let card = Card(vec![Mark::Raw {
         bytes: b"a rendered surface".to_vec(),
     }]);
-    h.accept(Signal::Commit(
+    h.accept(fact_signal(
         root,
-        Commit::placeholder(1, NonEmpty::one(Record::Display(Display::Card { card }))),
+        1,
+        Record::Display(Display::Card { card }),
     ));
     let err = String::from_utf8_lossy(&sink_err);
     assert!(
@@ -308,133 +332,64 @@ fn a_structured_reply_is_embedded_verbatim_in_the_lines_key_order() {
     );
 }
 
-/// A seed of whitespace is no seed: [`crate::cli::load_seed`] collapses it,
-/// and [`Headless::run`] refuses before the provider is touched.
 #[test]
-fn a_blank_seed_is_no_seed() {
-    use clap::Parser;
-    let cli = crate::cli::Cli::try_parse_from(["exarch", "--headless", "--prompt", "   \n\t"])
-        .expect("whitespace is a value, not a parse error");
-    let seed = crate::cli::load_seed(cli.prompt, cli.file).expect("no --file to read");
-    assert_eq!(seed, None, "a blank seed must never reach the model");
-
-    let host = frontend_host(Script::new(), true);
-    Headless::new(host.children()[0], &mut io::stdout(), &mut io::stderr())
-        .run(
-            &host.port(),
-            host.feed(),
-            &SessionInfo {
-                system_size: 0,
-                system_files: &[],
-                profile: "dangerous",
-                extend: None,
-                restrict_files: &[],
-                cwd: &ral_core::host::cwd().expect("test process has a cwd"),
-            },
-            &Provider::scripted("test-model", Script::new()),
-            seed,
-            OutputFormat::Text,
-        )
-        .expect_err("a headless run with no seed has nothing to do");
-
-    // The filter trims only to judge: real content keeps its own spacing.
-    assert_eq!(
-        crate::cli::load_seed(Some(" x ".into()), None)
-            .expect("no --file to read")
-            .as_deref(),
-        Some(" x ")
-    );
-}
-
-/// A helper's facts never step root's fold nor finish the frontend; only its
-/// faults and terminal panics are remembered.
-#[test]
-fn helper_signals_never_finish_the_frontend() {
+fn only_the_first_root_status_after_the_exact_take_can_finish_the_frontend() {
     let root = AgentId::new(1);
     let helper = AgentId::new(2);
-    let fact = |record| Signal::Commit(helper, Commit::placeholder(1, NonEmpty::one(record)));
-    let panic_text = format!("{WORKER_PANIC_PREFIX}helper panic");
-    let cases = [
-        (
-            fact(Record::Display(Display::Card {
-                card: Card(vec![Mark::Raw {
-                    bytes: b"helper-only card".to_vec(),
-                }]),
-            })),
-            false,
-            None,
-        ),
-        (
-            fact(Record::Forensic(Forensic::Error {
-                text: panic_text.clone(),
-            })),
-            false,
-            None,
-        ),
-        (
-            status_signal(helper, ChildStatus::Replied(FOValue::Unit)),
-            false,
-            None,
-        ),
-        (
-            Signal::Transient(helper, Transient::Died { failures: vec![] }),
-            false,
-            None,
-        ),
-        (
-            Signal::Transient(helper, Transient::StopReason("helper-stop".into())),
-            false,
-            None,
-        ),
-        (
-            Signal::Transient(
-                helper,
-                Transient::Fault {
-                    text: "helper recording failed".into(),
-                },
-            ),
-            false,
-            Some("helper recording failed"),
-        ),
-        (
-            Signal::Transient(
-                helper,
-                Transient::Died {
-                    failures: vec![panic_text],
-                },
-            ),
-            true,
-            None,
-        ),
-    ];
-    for (signal, panicked, fault) in cases {
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let mut headless = Headless::new(root, &mut out, &mut err);
-        headless.accept(signal);
-        assert_eq!(headless.panicked, panicked);
-        assert_eq!(headless.fault.as_deref(), fault);
-        assert!(!headless.finished());
-        assert_eq!(headless.last_stop, None);
-        assert!(headless.fold.blocks().is_empty());
-        headless.accept(status_signal(root, ChildStatus::Replied(FOValue::Unit)));
-        assert!(!headless.finished());
-        headless.accept(Signal::Synced {
-            agent: root,
-            through: 1,
-        });
-        assert!(headless.finished());
-        assert_eq!(
-            headless.status,
-            Some((1, ChildStatus::Replied(FOValue::Unit)))
-        );
-        if !panicked && fault.is_none() {
-            assert!(
-                err.is_empty(),
-                "helper facts never render into root's stderr"
-            );
-        }
-    }
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut h = Headless::new(root, &mut out, &mut err);
+    let seed = track_seed(&mut h);
+    h.accept(status_signal(root, 3, Status::Failed(Cause::Restarted)));
+    h.accept(Signal::Synced { through: 3 });
+    assert!(!h.finished());
+    h.accept(fact_signal(
+        helper,
+        3,
+        Record::Control(Control::Taken {
+            posts: NonEmpty::one(seed),
+        }),
+    ));
+    h.accept(status_signal(root, 4, Status::Stopped));
+    h.accept(Signal::Synced { through: 4 });
+    assert!(!h.finished());
+    take_seed(&mut h, seed);
+    h.accept(status_signal(helper, 5, Status::Stopped));
+    h.accept(Signal::Transient(
+        helper,
+        Transient::Died {
+            reason: Cause::Panicked("helper".into()),
+            failures: vec![],
+        },
+    ));
+    h.accept(Signal::Transient(
+        root,
+        Transient::Fault {
+            text: "nonterminal".into(),
+        },
+    ));
+    assert!(!h.finished());
+    h.accept(status_signal(root, 6, Status::Replied(FOValue::Unit)));
+    h.accept(status_signal(root, 7, Status::Stopped));
+    h.accept(Signal::Synced { through: 6 });
+    assert!(h.finished());
+    assert_eq!(h.verdict(), Ok(()));
+    assert_eq!(h.reply, Some(FOValue::Unit));
+}
+
+#[test]
+fn withdrawal_of_the_staged_seed_ends_the_wait() {
+    let (mut out, mut err) = (io::sink(), io::sink());
+    let mut h = Headless::new(AgentId::new(1), &mut out, &mut err);
+    let seed = track_seed(&mut h);
+    h.accept(fact_signal(
+        h.root_id,
+        3,
+        Record::Control(Control::Withdrawn {
+            posts: NonEmpty::one(seed),
+        }),
+    ));
+    assert!(h.finished());
+    assert!(h.verdict().unwrap_err().contains("withdrawn"));
 }
 
 #[test]
@@ -443,21 +398,22 @@ fn a_status_waits_for_its_watermark_and_death_never_promotes_buffered_success() 
     for died in [false, true] {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let mut headless = Headless::new(root, &mut out, &mut err);
+        let seed = track_seed(&mut headless);
+        take_seed(&mut headless, seed);
         headless.accept(status_signal(
             root,
-            ChildStatus::Replied(FOValue::String {
+            5,
+            Status::Replied(FOValue::String {
                 value: "not durable".into(),
             }),
         ));
-        headless.accept(Signal::Synced {
-            agent: AgentId::new(2),
-            through: 100,
-        });
+        headless.accept(Signal::Synced { through: 4 });
         assert!(!headless.finished());
         if died {
             headless.accept(Signal::Transient(
                 root,
                 Transient::Died {
+                    reason: Cause::Ended,
                     failures: vec!["sync failed".into()],
                 },
             ));
@@ -470,11 +426,10 @@ fn a_status_waits_for_its_watermark_and_death_never_promotes_buffered_success() 
     }
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut late = Headless::new(root, &mut out, &mut err);
-    late.accept(Signal::Synced {
-        agent: root,
-        through: 1,
-    });
-    late.accept(status_signal(root, ChildStatus::Replied(FOValue::Unit)));
+    let seed = track_seed(&mut late);
+    take_seed(&mut late, seed);
+    late.accept(Signal::Synced { through: 5 });
+    late.accept(status_signal(root, 5, Status::Replied(FOValue::Unit)));
     assert!(late.finished(), "a late attach's watermark suffices");
     assert_eq!(late.verdict(), Ok(()));
 }
@@ -485,11 +440,13 @@ fn root_terminal_panic_is_the_verdict_and_json_panic_reason() {
     let mut out = Vec::new();
     let mut err = Vec::new();
     let mut headless = Headless::new(root, &mut out, &mut err);
-    let failure = format!("{WORKER_PANIC_PREFIX}whole owner");
+    let cause = Cause::Panicked("whole owner".into());
+    let failure = cause.to_string();
     headless.accept(Signal::Transient(
         root,
         Transient::Died {
-            failures: vec![failure.clone()],
+            reason: cause,
+            failures: vec![],
         },
     ));
     let verdict = headless.verdict();
@@ -512,11 +469,10 @@ fn bus_elision_is_visible_but_never_a_headless_failure() {
             text: "elided".into(),
         },
     ));
-    headless.accept(status_signal(root, ChildStatus::Replied(FOValue::Unit)));
-    headless.accept(Signal::Synced {
-        agent: root,
-        through: 1,
-    });
+    let seed = track_seed(&mut headless);
+    take_seed(&mut headless, seed);
+    headless.accept(status_signal(root, 5, Status::Replied(FOValue::Unit)));
+    headless.accept(Signal::Synced { through: 5 });
     assert_eq!(headless.verdict(), Ok(()));
     assert!(!headless.panicked);
     drop(headless);

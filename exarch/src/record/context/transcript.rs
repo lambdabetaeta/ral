@@ -22,26 +22,23 @@ use regex::Regex;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-/// One reader of session `source`'s record log under `sessions`: the model
-/// fold's one open of it.
-fn open_log(sessions: &OwnDir, source: AgentId) -> Result<LocusReader, RecordReadFailure> {
-    sessions
-        .dir(&source.to_string())
-        .and_then(|dir| dir.open(RECORD))
+fn open_log(run_dir: &OwnDir) -> Result<LocusReader, RecordReadFailure> {
+    run_dir
+        .open(RECORD)
         .map(LocusReader::new)
         .map_err(|error| RecordReadFailure::Io(ral_core::io::failure(&error.into())))
 }
 
-/// Session `source`'s record log, as messages name it.
-fn record_name(sessions: &OwnDir, source: AgentId) -> PathBuf {
-    sessions.path().join(source.to_string()).join(RECORD)
+fn record_name(run_dir: &OwnDir) -> PathBuf {
+    run_dir.path().join(RECORD)
 }
 
 fn read_at(
     reader: &mut LocusReader,
+    source: AgentId,
     locus: &Locus,
 ) -> Result<Recorded<Transcript>, RecordReadFailure> {
-    let record = reader.record(locus)?;
+    let record = reader.record(source, locus)?;
     match record.value() {
         Record::Transcript(p) => Ok(record.with_value(p.clone())),
         Record::Control(_) | Record::Display(_) | Record::Forensic(_) => {
@@ -104,44 +101,28 @@ fn turn_messages(records: &[Transcript]) -> Vec<ChatMessage> {
     records.iter().flat_map(chat_messages).collect()
 }
 
-/// A placed turn's material, read back through `open` from `sessions`:
-/// consecutive turns naming one log share the one reader, so each file is
-/// read in a single pass in locus order.
-///
-/// # Errors
-/// Names the turn and the file that will not read back.
 fn material(
-    open: &mut Option<(AgentId, LocusReader)>,
-    sessions: &OwnDir,
+    open: &mut Option<LocusReader>,
+    run_dir: &OwnDir,
     turn: &Placed,
 ) -> Result<Vec<ChatMessage>, ContextFailure> {
     match &turn.source {
         Source::Held(records) => Ok(turn_messages(records)),
-        Source::Located(Pointer { source, loci }) => read_pointer(open, sessions, *source, loci)
+        Source::Located(pointer) => read_pointer(open, run_dir, pointer)
             .map(|records| resident_messages(&records))
             .map_err(|error| {
-                read_back_refusal(turn.id, *source, &record_name(sessions, *source), error)
+                read_back_refusal(turn.id, pointer.source, &record_name(run_dir), error)
             }),
     }
-}
-
-/// What a search does where a turn's file will not read back: refuse by
-/// path, or pass over the turn. A narrowing answers for what it named; a
-/// search of the whole transcript passes over what it cannot reach.
-#[derive(Clone, Copy)]
-enum Unreadable {
-    Skip,
-    Refuse,
 }
 
 /// Where every turn a read names lies, owned outright: the read borrows
 /// nothing from the structure, so the enquiries can drop the session lock before
 /// it touches a file.
 ///
-/// A fork can leave consecutive turns in two files, so placement is per turn.
 pub(crate) struct TranscriptRead {
     turns: Vec<Placed>,
-    sessions: OwnDir,
+    run_dir: OwnDir,
 }
 
 impl TranscriptRead {
@@ -151,7 +132,7 @@ impl TranscriptRead {
     /// # Errors
     /// Refuses a turn whose file will not read back.
     pub(crate) fn turns(self) -> Result<Vec<TranscriptTurn>, ContextFailure> {
-        let Self { turns, sessions } = self;
+        let Self { turns, run_dir } = self;
         let mut open = None;
         turns
             .into_iter()
@@ -159,7 +140,7 @@ impl TranscriptRead {
                 Ok(TranscriptTurn {
                     turn: turn.id,
                     role: turn.role,
-                    messages: material(&mut open, &sessions, &turn)?
+                    messages: material(&mut open, &run_dir, &turn)?
                         .iter()
                         .map(transcript_message)
                         .collect(),
@@ -173,8 +154,7 @@ impl TranscriptRead {
 /// [`TranscriptRead`] is.
 pub(crate) struct TranscriptSearch {
     items: Vec<Searchable>,
-    unreadable: Unreadable,
-    sessions: OwnDir,
+    run_dir: OwnDir,
 }
 
 impl TranscriptSearch {
@@ -183,13 +163,9 @@ impl TranscriptSearch {
     /// so every hit names the item it lies in.
     ///
     /// # Errors
-    /// Refuses a file that will not read back, where a narrowing named it.
+    /// Refuses any named evidence that will not read back.
     pub(crate) fn grep(self, pattern: &Regex) -> Result<GrepAnswer, ContextFailure> {
-        let Self {
-            items,
-            unreadable,
-            sessions,
-        } = self;
+        let Self { items, run_dir } = self;
         let mut open = None;
         let mut tally = Tally::default();
         for item in items {
@@ -197,13 +173,11 @@ impl TranscriptSearch {
                 Searchable::Note(span, note) => {
                     (span, ItemKind::Eviction, vec![ChatMessage::user(note)])
                 }
-                Searchable::Turn(kind, turn) => match material(&mut open, &sessions, &turn) {
-                    Ok(messages) => (Span::single(turn.id), ItemKind::Turn(kind), messages),
-                    Err(refusal) => match unreadable {
-                        Unreadable::Refuse => return Err(refusal),
-                        Unreadable::Skip => continue,
-                    },
-                },
+                Searchable::Turn(kind, turn) => (
+                    Span::single(turn.id),
+                    ItemKind::Turn(kind),
+                    material(&mut open, &run_dir, &turn)?,
+                ),
             };
             grep_messages(pattern, span, kind, &messages, &mut tally);
         }
@@ -211,40 +185,36 @@ impl TranscriptSearch {
     }
 }
 
-/// Read one turn's records off session `source`'s log under `sessions`,
-/// reusing the reader already open when consecutive turns name one
-/// session — so a lineage of many files costs one descriptor, never two.
 fn read_pointer(
-    open: &mut Option<(AgentId, LocusReader)>,
-    sessions: &OwnDir,
-    source: AgentId,
-    loci: &[Locus],
+    open: &mut Option<LocusReader>,
+    run_dir: &OwnDir,
+    pointer: &Pointer,
 ) -> Result<Vec<Recorded<Transcript>>, RecordReadFailure> {
-    if open.as_ref().is_none_or(|(id, _)| *id != source) {
-        // Closed before the next is opened.
-        drop(open.take());
-        *open = Some((source, open_log(sessions, source)?));
+    if open.is_none() {
+        *open = Some(open_log(run_dir)?);
     }
-    let (_, reader) = open.as_mut().expect("just opened, or already open");
-    loci.iter().map(|locus| read_at(reader, locus)).collect()
+    let reader = open.as_mut().expect("the pass owns an open reader");
+    pointer
+        .loci
+        .iter()
+        .map(|locus| read_at(reader, pointer.source, locus))
+        .collect()
 }
 
 /// Validate each resident turn before cutting it to the prefix that owes no results.
-pub(super) fn read_seeds(
-    sessions: &OwnDir,
+pub(in crate::record) fn read_seeds(
+    run_dir: &OwnDir,
     turns: &[Linked],
-) -> Result<Vec<Vec<Recorded<Transcript>>>, ContextFailure> {
+) -> Result<super::Seeds, ContextFailure> {
     let mut open = None;
     turns
         .iter()
         .filter(|linked| linked.row.location == Location::Resident)
         .map(|Linked { row, at }| {
-            let mut records =
-                read_pointer(&mut open, sessions, at.source, &at.loci).map_err(|cause| {
-                    read_back_refusal(row.id, at.source, &record_name(sessions, at.source), cause)
-                })?;
-            let record =
-                || ral_core::text::quote_native(record_name(sessions, at.source).as_os_str());
+            let mut records = read_pointer(&mut open, run_dir, at).map_err(|cause| {
+                read_back_refusal(row.id, at.source, &record_name(run_dir), cause)
+            })?;
+            let record = || ral_core::text::quote_native(record_name(run_dir).as_os_str());
             if records.is_empty() {
                 return Err(ContextFailure::EmptyInheritedPointer {
                     turn: row.id.into(),
@@ -305,7 +275,7 @@ impl Context {
                 .into_iter()
                 .filter_map(|id| self.turn(id).map(Placed::of))
                 .collect(),
-            sessions: self.table.sessions().clone(),
+            run_dir: self.table.run_dir().clone(),
         })
     }
 
@@ -331,12 +301,7 @@ impl Context {
         Ok(named.into_iter().collect())
     }
 
-    /// Search the closed turns' text and the evictions' notes: the ones a
-    /// narrowing names, or the whole transcript. Each file is read in one
-    /// pass in locus order, and every hit names the item it lies in.
-    ///
-    /// An unreadable turn is refused when a narrowing named it and passed
-    /// over when the whole transcript was searched.
+    /// Search closed turns and eviction notes; refuse unreadable evidence.
     ///
     /// Both halves in one call — [`Self::locate_grep`] then
     /// [`TranscriptSearch::grep`] — for a test; the enquiries keeps them apart so
@@ -366,23 +331,12 @@ impl Context {
         &self,
         turns: Option<&[u64]>,
     ) -> Result<TranscriptSearch, ContextFailure> {
-        let (named, unreadable) = match turns {
-            None => (None, Unreadable::Skip),
-            Some([]) => {
-                return Err(ContextFailure::EmptySelection);
-            }
-            Some(narrowing) => (
-                Some(
-                    self.readable(narrowing)?
-                        .into_iter()
-                        .collect::<BTreeSet<u64>>(),
-                ),
-                Unreadable::Refuse,
-            ),
-        };
+        let named = turns
+            .map(|narrowing| self.readable(narrowing))
+            .transpose()?;
         let unclosed = self.unclosed_turn();
         let searched = |id: u64| match &named {
-            Some(named) => named.contains(&id),
+            Some(named) => named.binary_search(&id).is_ok(),
             None => Some(id) != unclosed,
         };
         let items = self
@@ -408,8 +362,7 @@ impl Context {
             .collect();
         Ok(TranscriptSearch {
             items,
-            unreadable,
-            sessions: self.table.sessions().clone(),
+            run_dir: self.table.run_dir().clone(),
         })
     }
 }

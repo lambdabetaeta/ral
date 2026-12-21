@@ -1,18 +1,17 @@
-# A teardown kills before it joins
+# A teardown cancels before it joins
 
-**A teardown kills everything it launched before it joins anything that can block, so no surviving descendant can hold a join open.**
+**Before a blocking join, a teardown cancels the work it owns; an Exarch teardown retires resources without deciding a close or report.**
 
 ## Why
 
-- A descendant that outlives its stage keeps the stage's output pipe open, and no join on the pump that reads it returns while it does.
-- So filing a stage's end joins nothing; pumps are joined at settlement, after the kill. A collector dropped mid-flight kills and joins no pump at all.
-- The only waits before the kill are bounded waits for events (the grace after the grace signal, a shielded cleanup's grace), never a join of a pump or a child.
+- A surviving descendant can keep a pump or a join open; the pipeline collector kills the owned groups before joining pumps.
+- An agent's orderly close seals on append and is certified before cancellation and joins; a cut seals in memory and needs no certification. Retirement failures are terminal evidence, not durable replies.
 
 ## Where
 
-- `CollectState::cancel_all` and `Drop for CollectState` run `kill_live` before any pump join (`core/src/shell/exec/pipeline/collect.rs`); `Drains::join_under` kills the owned group once when a cause ends the join (`core/src/io/child.rs`).
-- Pinned in `core/src/shell/exec/pipeline/collect/tests.rs` by `a_descendant_holding_the_pipe_does_not_hold_the_run`, `a_pipelines_pump_survivor_does_not_hold_the_run` and `a_collector_dropped_short_of_observation_kills_the_group`. No test fixes the order itself, only that a survivor holding a pump's pipe cannot hold the run.
+- `CollectState::cancel_all` and `Drop for CollectState` (`core/src/shell/exec/pipeline/collect.rs`); `finish` (`exarch/src/agent/spawn.rs`), `Agent::teardown` (`exarch/src/agent/attend.rs`) and `Drop for Agent` (`exarch/src/agent/build/lifecycle.rs`).
+- Tests: `a_descendant_holding_the_pipe_does_not_hold_the_run` (`core/src/shell/exec/pipeline/collect/tests.rs`), `the_root_cut_cancels_both_helpers_before_the_first_join` (`exarch/src/agent/nursery/tests.rs`), `a_post_close_engine_failure_is_unrecorded_but_reaches_died_and_the_join` (`exarch/src/agent/attend/tests/lifecycle.rs`).
 
 ## See also
 
-[[internals/pipeline-collector|pipeline-collector]] (the teardown order), [[invariants/the-terminal-returns-before-the-pumps|the-terminal-returns-before-the-pumps]], [[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]], [[internals/cancellation|cancellation]].
+[[internals/pipeline-collector|pipeline-collector]], [[internals/cancellation|cancellation]], [[an-engine-is-replaced-only-over-a-certified-end]], [[a-report-accompanies-the-debt-it-settles]].

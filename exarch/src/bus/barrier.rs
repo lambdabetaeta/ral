@@ -39,6 +39,7 @@ impl Barrier {
             .map(|_| Hold(Arc::clone(self)))
     }
 
+    #[cfg(test)]
     pub(crate) fn is_held(&self) -> bool {
         self.0.load(Ordering::Acquire) == HELD
     }

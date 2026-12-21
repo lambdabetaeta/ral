@@ -17,7 +17,7 @@ use crate::card::{
     Card, Field as CardField, FieldVal, Mark, Measure, Readout as CardReadout, Span as CardSpan,
 };
 use crate::provider;
-use crate::record::Settlement;
+use crate::record::Status;
 use crate::record::fault::{Datum, Field as FaultField, Readout, Remedy};
 use ratatui::{
     style::{Color, Modifier, Style},
@@ -210,13 +210,13 @@ fn agent_name(name: &str, hue: Color) -> Span<'static> {
 /// `↘` is the rail's, not this line's.
 pub(super) fn subagent_header(
     name: &str,
-    outcome: &Settlement,
+    outcome: &Status<()>,
     elapsed: Duration,
 ) -> Vec<Line<'static>> {
     let (verb, ink) = match outcome {
-        Settlement::Replied => ("replied", LIME),
-        Settlement::Failed { .. } => ("failed", ORANGE),
-        Settlement::Stopped => ("stopped", SLATE),
+        Status::Replied(()) => ("replied", LIME),
+        Status::Failed(_) => ("failed", ORANGE),
+        Status::Stopped => ("stopped", SLATE),
     };
     let dim = Style::default().fg(SLATE).add_modifier(Modifier::DIM);
     let mut spans = vec![
@@ -227,7 +227,7 @@ pub(super) fn subagent_header(
             dim,
         ),
     ];
-    if let Settlement::Failed { reason } = outcome {
+    if let Status::Failed(reason) = outcome {
         spans.push(Span::styled(
             format!("  — {reason}"),
             Style::default().fg(ORANGE).add_modifier(Modifier::DIM),

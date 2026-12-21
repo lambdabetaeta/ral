@@ -12,10 +12,14 @@ pub enum RecordingFailure {
         cause: IoCause,
     },
     CellPoisoned(Count),
+    Refused(String),
+    Ended,
 }
 variant!(RecordingFailure {
     Recording { record: "record", stage: "stage", cause: "cause" }: "recording",
     CellPoisoned(Count): "cell-poisoned",
+    Refused(String): "refused",
+    Ended: "ended",
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
@@ -40,14 +44,16 @@ impl RecordingFailure {
                     None => "recording".into(),
                 };
                 format!(
-                    "session ended because {subject} {} failed: {}",
+                    "run ended because {subject} {} failed: {}",
                     <&str>::from(*stage),
                     cause.describe()
                 )
             }
             Self::CellPoisoned(agent) => {
-                format!("session ended because agent {agent}'s state cell is poisoned")
+                format!("agent tree ended because agent {agent}'s state cell is poisoned")
             }
+            Self::Refused(reason) => reason.clone(),
+            Self::Ended => "the agent has ended; recording is no longer permitted".into(),
         }
     }
 
@@ -56,6 +62,8 @@ impl RecordingFailure {
             Self::Recording { .. } => vec![
                 "this session can record nothing more; its record keeps everything before the failure, so the run can be resumed once the cause is fixed".into(),
             ],
+            Self::Ended => Vec::new(),
+            Self::Refused(_) => vec!["this is a bug in the live decision; no line was appended".into()],
             Self::CellPoisoned(_) => vec![
                 "a thread panicked inside the agent's transaction, so its state may no longer match its log".into(),
                 "resuming the run rebuilds its state from the log".into(),

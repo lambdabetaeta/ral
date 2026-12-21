@@ -333,6 +333,31 @@ impl OwnDir {
         Self::xdg_with(app, kind, true)
     }
 
+    /// Resolve the XDG directory afresh, creating absent components. Does not
+    /// consult or fill the cache, so a disposable root may be recreated.
+    ///
+    /// # Errors
+    /// An unavailable XDG base, or the walk's or make's error.
+    pub fn xdg_fresh(app: &'static str, kind: XdgKind) -> Result<Self, OwnError> {
+        let path = app_dir(kind, app).ok_or(OwnError::NoXdgBaseDir(kind))?;
+        root(&path)
+    }
+
+    /// Resolve the existing XDG directory afresh, following links as in [`Self::xdg`].
+    /// Does not consult or fill the cache, create any entries, or sync.
+    ///
+    /// # Errors
+    /// An unavailable XDG base or the walk's error. Only absence is `Ok(None)`.
+    pub fn xdg_existing(app: &'static str, kind: XdgKind) -> Result<Option<Self>, OwnError> {
+        let path = app_dir(kind, app).ok_or(OwnError::NoXdgBaseDir(kind))?;
+        let spelling = anchored(&path)?;
+        match walk_dir(&spelling).map_err(|error| walked(OwnAct::Open, &path, error)) {
+            Ok(dir) => Ok(Some(Self::new(writing(dir), spelling))),
+            Err(error) if error.is_absent() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     fn xdg_with(app: &'static str, kind: XdgKind, synced: bool) -> Result<Self, OwnError> {
         let path = app_dir(kind, app).ok_or(OwnError::NoXdgBaseDir(kind))?;
         let known = ROOTS.lock_ignore_poison().get(&path).cloned();
@@ -362,19 +387,24 @@ impl OwnDir {
         Ok(resolved)
     }
 
-    /// Persist entries in this held directory; a no-op on Windows.
+    /// Persist entries in this held directory. On Windows this is a no-op
+    /// and does not order namespace changes across power loss.
     ///
     /// # Errors
     /// [`OwnError::Io`] with [`OwnAct::Sync`] at the held directory's position.
     pub fn sync(&self) -> Result<(), OwnError> {
-        sync_dir(&self.0.dir)
-            .map_err(|error| io_at(OwnAct::Sync, self.0.dir.real().as_path(), error))
+        sync_dir(&self.0.dir).map_err(|error| io_at(OwnAct::Sync, self.position().as_path(), error))
     }
 
     /// The spelling walked to obtain this handle. A consumer of that name
     /// resolves it again and may reach a different object.
     pub fn path(&self) -> &Path {
         self.0.path.as_path()
+    }
+
+    /// The resolved position when this handle was obtained, not a fresh lookup.
+    pub fn position(&self) -> &RealPath {
+        self.0.dir.real()
     }
 
     /// Whether both handles hold the same directory, independently of spelling.
@@ -395,7 +425,7 @@ impl OwnDir {
             root: self.path().to_path_buf(),
         };
         let at = walk_dir(&anchored(path)?).map_err(|e| walked(OwnAct::Open, path, e))?;
-        let names = (at.real().relative_to(self.0.dir.real())).ok_or_else(outside)?;
+        let names = at.real().relative_to(self.position()).ok_or_else(outside)?;
         #[cfg(test)]
         BEFORE_WITHIN_DESCENT.with(|hook| {
             if let Some(hook) = hook.take() {
@@ -431,6 +461,14 @@ impl OwnDir {
         self.make_entry(&self.entry(OwnAct::Make, name)?)
     }
 
+    /// Create the directory `name` exclusively with private visibility. Does not sync.
+    ///
+    /// # Errors
+    /// `AlreadyExists` if anything is at `name`; the make's or the open's.
+    pub fn create_dir(&self, name: &str) -> Result<Self, OwnError> {
+        self.create_entry(&self.entry(OwnAct::Make, name)?)
+    }
+
     /// List entries in name order, skipping non-Unicode names and vanished entries.
     ///
     /// # Errors
@@ -462,8 +500,82 @@ impl OwnDir {
     /// What is at `name`, not followed; `None` where nothing is, or nothing
     /// can be said.
     pub fn stat(&self, name: &str) -> Option<Stat> {
-        let name = self.entry(OwnAct::Open, name).ok()?;
-        self.find(OwnAct::Open, &name).ok()?.stat().cloned()
+        self.try_stat(name).ok().flatten()
+    }
+
+    /// What is at `name`, not followed; `Ok(None)` only for an absent entry.
+    ///
+    /// # Errors
+    /// An invalid entry name or the lookup's error.
+    pub fn try_stat(&self, name: &str) -> Result<Option<Stat>, OwnError> {
+        let name = self.entry(OwnAct::Open, name)?;
+        Ok(self.find(OwnAct::Open, &name)?.stat().cloned())
+    }
+
+    /// Install `bytes` at a vacant `name`, returning the staged read-write handle
+    /// positioned after the bytes. Sync the file before renaming, then sync this
+    /// directory. Windows does not certify namespace changes across power loss.
+    ///
+    /// # Errors
+    /// `AlreadyExists` for a taken name, including a link; the stage's, write's,
+    /// rename's or sync's. A directory sync failure leaves the file installed.
+    pub fn publish(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        visibility: Visibility,
+    ) -> Result<File, OwnError> {
+        self.publish_with(name, bytes, visibility, || {}, || {})
+    }
+
+    /// Test rendezvous immediately before rename and immediately before directory sync.
+    ///
+    /// # Errors
+    /// As for [`Self::publish`].
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn publish_with_hooks(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        visibility: Visibility,
+        before_rename: impl FnOnce(),
+        before_directory_sync: impl FnOnce(),
+    ) -> Result<File, OwnError> {
+        self.publish_with(
+            name,
+            bytes,
+            visibility,
+            before_rename,
+            before_directory_sync,
+        )
+    }
+
+    fn publish_with(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        visibility: Visibility,
+        before_rename: impl FnOnce(),
+        before_directory_sync: impl FnOnce(),
+    ) -> Result<File, OwnError> {
+        let name = self.entry(OwnAct::Make, name)?;
+        let mut staged = self
+            .find(OwnAct::Make, &name)?
+            .stage_vacant(visibility)
+            .map_err(|error| self.failed(OwnAct::Make, &name, error))?;
+        let failed = |error| self.failed(OwnAct::Write, &name, error);
+        staged.file().write_all(bytes).map_err(failed)?;
+        let file = staged.publish_vacant(before_rename).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                self.failed(OwnAct::Make, &name, error)
+            } else {
+                failed(error)
+            }
+        })?;
+        before_directory_sync();
+        self.sync()?;
+        Ok(file)
     }
 
     /// Read JSON from `name`. Return `Ok(None)` for an absent entry; invalid
@@ -605,6 +717,29 @@ impl OwnDir {
             .map_err(|e| self.failed(OwnAct::Rename, &from, e))
     }
 
+    /// Rename the directory `from` to a vacant `to` in this held directory.
+    /// Does not follow links or sync. On Windows no handle may deny delete sharing.
+    ///
+    /// # Errors
+    /// `NotFound` for a missing source, `NotADirectory` for a nondirectory source,
+    /// `AlreadyExists` for a taken destination; the lookup's or the rename's.
+    pub fn rename_dir_vacant(&self, from: &str, to: &str) -> Result<(), OwnError> {
+        let from = self.entry(OwnAct::Rename, from)?;
+        let to = self.entry(OwnAct::Rename, to)?;
+        let source = self.find(OwnAct::Rename, &from)?;
+        // Some hosts accept a self-rename even with replacement disabled.
+        if self.find(OwnAct::Rename, &to)?.stat().is_some() {
+            return Err(self.failed(OwnAct::Make, &to, io::ErrorKind::AlreadyExists.into()));
+        }
+        source.rename_dir_vacant(&to).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                self.failed(OwnAct::Make, &to, error)
+            } else {
+                self.failed(OwnAct::Rename, &from, error)
+            }
+        })
+    }
+
     /// Remove `name`, whatever it is: a directory with everything beneath it,
     /// a link as the link.  Nothing is followed; nothing there is no error.
     ///
@@ -649,15 +784,12 @@ impl OwnDir {
         loop {
             let name = EntryName::fresh(prefix)
                 .map_err(|e| io_at(OwnAct::Make, &self.path().join(prefix), e.into()))?;
-            match writing(self.0.dir.absent(name.clone())).create_dir(Visibility::Private) {
-                Ok(dir) => {
-                    let dir = Self::new(writing(dir), self.0.path.join(&name));
-                    return Ok((name, dir));
-                }
+            match self.create_entry(&name) {
+                Ok(dir) => return Ok((name, dir)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries + 1 < MAKE_TRIES => {
                     tries += 1;
                 }
-                Err(e) => return Err(self.failed(OwnAct::Make, &name, e)),
+                Err(e) => return Err(e),
             }
         }
     }
@@ -698,12 +830,18 @@ impl OwnDir {
             Err(OwnError::Io { error, .. }) if error.kind() == io::ErrorKind::NotFound => {}
             found => return found,
         }
-        match writing(self.0.dir.absent(name.clone())).create_dir(Visibility::Private) {
-            Ok(dir) => Ok(Self::new(writing(dir), self.0.path.join(name))),
+        match self.create_entry(name) {
             // Another process made it first: it is there now.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => self.descend(name),
-            Err(e) => Err(self.failed(OwnAct::Make, name, e)),
+            made => made,
         }
+    }
+
+    fn create_entry(&self, name: &EntryName) -> Result<Self, OwnError> {
+        writing(self.0.dir.absent(name.clone()))
+            .create_dir(Visibility::Private)
+            .map(|dir| Self::new(writing(dir), self.0.path.join(name)))
+            .map_err(|error| self.failed(OwnAct::Make, name, error))
     }
 
     /// The entry `name` as the walk finds it, nothing followed: the object it

@@ -47,31 +47,23 @@ impl Dispatch<'_> {
         let row = Self::row(
             act,
             subject,
-            described.clone(),
+            described,
             false,
             format!("scheduled '{label}'"),
         );
-        let result = self
-            .address
-            .transact(|txn| {
-                self.body
-                    .schedules
-                    .schedule(
-                        txn,
-                        trigger,
-                        prompt,
-                        label.clone(),
-                        ScheduleOrigin::Agent,
-                        row.into(),
-                    )
-                    .map(|()| live_table(txn.schedules()))
-            })
-            .map_err(|why| recording_failed(subject, Some(&described), &why))?;
+        let result = self.body.schedules.schedule(
+            self.address,
+            trigger,
+            prompt,
+            label.clone(),
+            ScheduleOrigin::Agent,
+            row.into_iter().collect(),
+        );
         match result {
-            Ok(table) => {
-                self.stood(act, subject);
+            Ok(()) => {
+                self.stood(act, subject, None);
                 sync_answer(&self.body.log)?;
-                Ok(table)
+                self.schedule_table()
             }
             Err(cause @ ScheduleFailure::Recording { .. }) => Err(failure(cause)),
             Err(cause) => Err(refuse(&mut self.body.log, act, subject, failure(cause))),
@@ -92,32 +84,36 @@ impl Dispatch<'_> {
         let subject = Some(label);
         self.require_schedule_grant("exarch-schedules `remove")
             .map_err(|error| refuse(&mut self.body.log, act, subject, error))?;
-        let result = self
+        let reset = self
             .address
-            .try_transact(|txn| {
-                let removed = match txn.schedules().get(label).map(|schedule| schedule.origin) {
-                    Some(ScheduleOrigin::ProviderReset) => {
-                        return Ok(Err(ScheduleFailure::Reserved(label.into())));
-                    }
-                    Some(ScheduleOrigin::Agent) => {
-                        let row = Self::row(
-                            act,
-                            subject,
-                            String::new(),
-                            false,
-                            format!("unscheduled '{label}'"),
-                        );
-                        self.body.schedules.unschedule(txn, label, row.into())?
-                    }
-                    None => false,
-                };
-                Ok(Ok((removed, live_table(txn.schedules()))))
+            .inspect(|view| {
+                view.schedules()
+                    .get(label)
+                    .is_some_and(|schedule| schedule.origin == ScheduleOrigin::ProviderReset)
             })
             .map_err(|why| recording_failed(subject, None, &why))?;
-        let (removed, table) =
-            result.map_err(|cause| refuse(&mut self.body.log, act, subject, failure(cause)))?;
+        if reset {
+            return Err(refuse(
+                &mut self.body.log,
+                act,
+                subject,
+                failure(ScheduleFailure::Reserved(label.into())),
+            ));
+        }
+        let row = Self::row(
+            act,
+            subject,
+            String::new(),
+            false,
+            format!("unscheduled '{label}'"),
+        );
+        let removed = self
+            .body
+            .schedules
+            .unschedule(self.address, label, row.into_iter().collect())
+            .map_err(|why| recording_failed(subject, None, &why))?;
         if removed {
-            self.stood(act, subject);
+            self.stood(act, subject, None);
             sync_answer(&self.body.log)?;
         } else {
             Self::decline(
@@ -128,7 +124,7 @@ impl Dispatch<'_> {
                 format!("no live schedule labelled '{label}'"),
             )?;
         }
-        Ok(table)
+        self.schedule_table()
     }
 }
 

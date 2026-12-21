@@ -23,9 +23,10 @@ fn call(session: &mut Agent, input: &Value) -> Result<(), Uncommitted> {
 fn a_malformed_call_is_recorded_and_answered_without_dispatch() {
     let mut session = Agent::for_test("system").unwrap();
     let input = json!({ "description": "no command" });
-    owe_call(&mut session, &input);
     let feed = crate::agent::testkit::observe(&session);
     let rx = feed.rx();
+    owe_call(&mut session, &input);
+    crate::bus::drain_records(rx);
     call(&mut session, &input).unwrap();
     let records = crate::bus::drain_records(rx);
     assert!(

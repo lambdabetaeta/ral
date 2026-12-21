@@ -1,5 +1,5 @@
 use super::*;
-use crate::record::{Blocks, Display, Locus, Record, Recorded, Seq};
+use crate::record::{AgentId, Blocks, Cause, Display, EnquiryAction, Locus, Record, Recorded, Seq};
 
 #[test]
 fn notification_text_shares_one_wrap_boundary() {
@@ -22,17 +22,17 @@ fn notification_text_shares_one_wrap_boundary() {
 fn subagent_failure_wraps_at_each_width_without_losing_its_reason() {
     let detail = "The ChatGPT user has reached their Subscription Sharing usage limit. \
                   Try again after the limit resets or use an API key instead.";
-    let failure = crate::record::ChildFailure::Cause(crate::failure::HelperFailure::Provider(
+    let failure = Cause::Provider(
         crate::provider::ProviderError::Api {
             model: "test-model".into(),
             cause: crate::agent::testkit::service_response(429, detail),
         }
         .failure(),
-    ));
+    );
     let reason = failure.to_string();
     let face = Face::aside(Chrome::Subagent {
         name: "credential-diagnostics".into(),
-        outcome: Settlement::Failed { reason: failure },
+        outcome: Status::Failed(failure),
         elapsed: std::time::Duration::from_secs(161),
     });
     for width in [24, 48, 100, 160] {
@@ -55,6 +55,7 @@ impl Shown {
         let mut fold = Blocks::new();
         for (i, record) in (1..).zip(records) {
             let _ = fold.step(&Recorded::new(
+                AgentId::new(0),
                 Locus::placeholder(Seq::new(i, 0)),
                 0,
                 Record::from(record),
@@ -94,7 +95,7 @@ fn a_long_payload_returns_whole_on_the_dial() {
         actually fire, with the file and line and a one-sentence argument for each";
     let block = Shown::of(
         vec![Display::HarnessCall {
-            verb: "spawn".into(),
+            verb: EnquiryAction::Spawn,
             subject: Some("hunter".into()),
             payload: payload.into(),
             failed: false,

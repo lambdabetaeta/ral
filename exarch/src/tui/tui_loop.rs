@@ -33,8 +33,7 @@ struct Tui {
     app: App,
 }
 
-/// Show the host's agents until the last ends or the user quits, steering the
-/// first with `seed`.
+/// Show the run's agents until the last root ends or the user quits.
 ///
 /// # Errors
 /// Returns `Err` if there is no root or the terminal input/render loop fails.
@@ -44,9 +43,8 @@ pub(crate) fn run(
     rx: &BusReceiver,
     info: &SessionInfo<'_>,
     bureau: &Bureau,
-    seed: Option<String>,
     vi: bool,
-) -> Result<super::Leaving, String> {
+) -> Result<(), String> {
     let Signal::Born(id, born) = rx.recv().map_err(|e| e.to_string())? else {
         return Err(
             "the first signal of a run was not a root's birth: there is no tab to open".into(),
@@ -71,11 +69,6 @@ pub(crate) fn run(
             jobs,
         ),
     };
-    if let Some(seed) = seed
-        && let Err(error) = tui.app.tabs.port().submit(id, seed, None)
-    {
-        tui.app.push_error(id, &error.to_string());
-    }
     if let Some(e) = unshared {
         tui.app.push_error(
             id,
@@ -88,36 +81,25 @@ pub(crate) fn run(
         Ok(()) | Err(Exit::Quit) => {}
         Err(Exit::Io(e)) => return Err(e.to_string()),
     }
-    let leaving = Leaving {
-        logs: tui.app.tabs.log_dirs(),
-        recalled: tui.app.recalled(),
-    };
-    drop(tui);
-    Ok(leaving)
+    Ok(())
 }
 
-/// What the TUI saw, for the report `lib` prints once the host has joined.
-pub(crate) struct Leaving {
-    logs: Vec<ral_core::own::OwnDir>,
-    recalled: Usage,
-}
-
-impl Leaving {
-    /// Report the logs and the total spend after the join.
-    pub(crate) fn report(&self, spent: Usage) {
-        for dir in &self.logs {
-            ral_core::outln!("Session log: {}/{RECORD}", dir);
-        }
-        ral_core::outln!("render one with `exarch export <dir>`");
-        ral_core::outln!("{}", self.recalled + spent);
-    }
+/// Report the log and total spend after the join.
+pub(crate) fn report(run_dir: &ral_core::own::OwnDir, spent: Usage) {
+    ral_core::outln!("Run log: {run_dir}/{RECORD}");
+    ral_core::outln!("Render with `exarch export <run>`.");
+    ral_core::outln!("{spent}");
 }
 
 /// Route one `Signal` to its `App` entry point.
 fn dispatch(tui: &mut Tui, rx: &BusReceiver, sig: Signal) {
     match sig {
-        Signal::Synced { agent, through } => tui.app.synced(agent, through),
-        Signal::Commit(id, commit) => tui.app.commit(id, &commit),
+        Signal::Synced { through } => tui.app.synced(through),
+        Signal::Commit(commits) => {
+            for commit in &commits {
+                tui.app.commit(commit);
+            }
+        }
         Signal::Born(id, born) => tui.app.born(id, &born),
         Signal::Transient(id, t) => tui.app.transient(id, t, rx),
     }

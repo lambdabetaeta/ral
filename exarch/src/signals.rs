@@ -43,7 +43,7 @@ pub(crate) fn face(registry: &Arc<Registry>) -> AmbientForward {
                 let _ = root.stop_current();
             }
         }
-        Ambient::Root(cause) => registry.end(cause),
+        Ambient::Root(cause) => registry.exit_run(cause),
     })
 }
 

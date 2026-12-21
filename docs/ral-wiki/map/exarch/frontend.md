@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
-generated_at_date: 2026-12-20
+generated_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
+generated_at_date: 2026-12-21
 covers_paths: [exarch/src/bus.rs, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
 
@@ -11,28 +11,30 @@ covers_paths: [exarch/src/bus.rs, exarch/src/bus/channel.rs, exarch/src/bus/chan
 ## Bus
 
 - `bus.rs`: the agent/frontend boundary, inbound posts and outbound signals.
-- `bus/signal.rs`: `Signal` (`Commit`, `Synced`, `Born`, `Transient`), tagged by `AgentId`.
-- `bus/sink.rs`: `Sink`, a frontend's fold over the feed: `accept` routes a whole `commit`, whose default walks `fact` in order; `born`, `transient`, `synced`.
-- `bus/channel.rs`: `BusSender`, `BusReceiver`, `WeakSender`; the queue coalesces adjacent same-agent text up to `MERGE_TEXT_CAP` (256 KiB) and replaces adjacent `State`; `depth` and `bytes` feed resource probes.
-- `bus/emitter.rs`: `FleetBus::session` pairs the owned `FleetBus` with a `Publisher` holding a weak sender and a `UsageMeter`. `Publisher::{born, transient, sink}` supplies delivery; the per-agent `FleetSink` implements `Publish` and meters appends.
+- `bus/signal.rs`: `Signal::Commit` carries a line's attached agent slices; `Synced` is the run watermark; `Born` and `Transient` address one agent.
+- `bus/sink.rs`: `Sink::accept` routes the feed to `commit` (one agent slice), `born`, `transient` and `synced`.
+- `bus/channel.rs`: `BusSender`, `BusReceiver`, `WeakSender`, `MERGE_TEXT_CAP` (256 KiB), and the `depth` and `bytes` probes.
+- `bus/emitter.rs`: `FleetBus::session` pairs the feed with one `Publisher`, which implements `Publish` and holds the run's `UsageMeter`.
 - `bus/post.rs`: inbound vocabulary: `Read`, `Rewrite`, `AgentMessage`, `AgentOutcome`, `Source`, worker notices.
 
 ## Record seam
 
 The flow is [[internals/session-record|session-record]]; the decisions are [[decisions/260814_one-seam-one-log|one-seam-one-log]] and [[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]].
 
-- `record.rs`: `Record` and its classes, `Transient`, `Seq`, `Locus`, `Sum`, `Cursor`, `Commit`, `Recorded`, `BlockId`, the `Publish` and `Fold` traits.
-- `record/seam.rs`: `Emitter` (`begin`, `commit`, `commit_to`, `attach_with`, `is_synced`), `Reader` (`since` for catch-up, `snapshot`). `record/log.rs`, `record/log/`: `Log`, `LocusReader`, `Snapshot`, `Unavailable`, the seal. `record/non_empty.rs`: `NonEmpty`.
-- `record/json.rs`, `record/json/`: the typed JSON encoding of log records.
-- `record/control.rs`: `ControlState` (`open`, `step`) groups the `Mail`, `Schedules` and `Model` folds in `record/{mail,schedules,model}.rs`.
-- `record/context.rs`, `record/context/`: the context fold, its `transition`, `pending_calls` and `in_flight` ([[internals/context-fold|context-fold]]).
-- `record/session.rs`: `AgentLog`, the owner's context and borrowed `seam()` accessor: `advance`, `record_line`, `begin_tool_call`, `complete_tool_call`, `answer_call`, `quiesce`, the recorded `grants` and `human_children`.
-- `record/inflight.rs`: `in_flight_answer` words the interrupted answer from surviving records. `record/replay.rs`: `replay`, `Refusal`.
-- `record/view.rs`: `Blocks`, `BlockKind`, `Delta`, `BLOCKS_WINDOW`, the view fold every frontend steps. `record/stream.rs`: `Stream`, which cuts prose and reasoning into `Display` records before the seam. `record/fault.rs`: a provider failure's presentation-neutral readout over `crate::failure` ([[map/exarch|exarch]]).
+- `record.rs`: `Record` (`Control`, `Transcript`, `Display`, `Forensic`), `Lineage`, `Life`, `Sender`, `EnquiryAction`, `Born` and `Transient`; `Recorded` with `Seq` and `Locus`, `Cursor`, projected `Commit` and `Publish`.
+- `record/seam.rs`: `RunLog::{commit_with, ensure_synced, sync_through}`, `Group`, agent-bound `Emitter::{attach, commit, commit_to}` and `Reader::{since, snapshot}`.
+- `record/log.rs`: `Log`, physical `Line`, `Line::project`, `Snapshot`, `LocusReader` and `Unavailable`; `record/log/raw.rs` seals and opens lines. `record/json.rs` and `record/json/` define the typed JSON codec, including `RawEntry`.
+- `record/forest.rs`: `Forest`, `Node` and `Forest::subtree`, the run's lineage and ID allocation.
+- `record/judge.rs` and `record/judge/lines.rs`: `judge_rows`, `Refusal` and the decision constructors.
+- `record/control.rs`: `ControlState::{open, step}` and `close_line`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model`.
+- `record/recover.rs`: `scan`, `ValidatedTree::quarantine`, `admit_resume` and `reconcile` ([[internals/resume|resume]]).
+- `record/context.rs` and `record/context/`: `Context`, transcript stepping and read-back through `Pointer` ([[internals/context-fold|context-fold]]).
+- `record/session.rs`: `AgentLog::{advance, prepare_inheritance, begin_tool_call, complete_tool_call, quiesce}`; `record/inflight.rs`: `evidence`, `act_line` and `WITNESS_LIMIT` (40 observation or change rows).
+- `record/view.rs`: `Blocks`, `BlockKind`, `Delta` and `BLOCKS_WINDOW` (10,000 blocks). `record/stream.rs`: `Stream`, the prose and reasoning projection. `record/fault.rs`: provider failure readouts. `record/non_empty.rs`: `NonEmpty`.
 
 ## Headless
 
-- `headless.rs`: `Headless`, a `Sink` over one root that folds its records into one `Blocks` memo and finishes on the root's synced `Status` or `Died`; `OutputFormat` picks ral text or JSON for the reply on stdout, progress on stderr.
+- `headless.rs`: `Headless::run`, the staged-post `Seed` tracker, `Sink` projection and `OutputFormat` for ral text or JSON.
 
 ## See also
 

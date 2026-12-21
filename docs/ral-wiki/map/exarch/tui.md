@@ -1,18 +1,18 @@
 ---
-generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
-generated_at_date: 2026-12-20
+generated_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
+generated_at_date: 2026-12-21
 covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 ---
 
 # Map: exarch / tui
 
-**The TUI is a fold of the host's feed drawn on one UI thread; this page points at its loop, app state, renderer, rail, palette and input files.** It is not a `bus::Sink`: it drains the feed on its render cadence and steps one `Scrollback` per agent from each commit ([[internals/session-record|session-record]]). It owns presentation, never agent liveness, and addresses agents only through `Port` ([[map/exarch/frontend|frontend]]).
+**The TUI draws the run feed on one UI thread using one `Scrollback` per agent.** The feed and port are on [[map/exarch/frontend|frontend]]; see [[internals/session-record|session-record]] for projection and catch-up.
 
-- `tui.rs`: `enter` (the terminal guard), re-exports `choose` (the model picker before a session) and `run`; the constants `LINGER`, `DEMOTE_IDLE`.
-- `tui/tui_loop.rs`: `run` and `ui_loop`, which drain the feed and UI jobs, poll overlays, route input through `App`, and return `Leaving`. `tui/terminal.rs`: `TerminalGuard`, raw mode, alternate screen, paste and mouse modes, Unix stderr redirection (`rustix::stdio::dup2_stderr`), panic restore, and the external-editor hand-off, whose command `core/src/external_editor.rs` splits with `shlex` on Unix and `CommandLineToArgvW` on Windows ([[map/repl/frontend|repl frontend]]).
-- `tui/app.rs`: `App`, the one state value: tabs, scrollbacks, prompt, overlays and gesture state. It folds `Signal`s through `App::commit`, `born` and `transient`, and routes keys through `App::key` into `KeyAction` and `Handoff`. `tui/commands.rs`: the slash-command registry and `route_submit`.
-- `tui/tabs.rs`: `Tabs::born` opens a `Tab` for a fleet announcement; `Tab` holds the TUI's `Status` and `Life`. `tui/matrix.rs`: the multi-agent strip, a projection of tabs and scrollbacks keyed by agent identity.
-- `tui/scrollback.rs`: `Scrollback`, the per-agent view: a cursor over the log (`Scrollback::commit`, `catch_up`), incremental layout, live tails and the synced watermark. `tui/mirror.rs`: `Mirror`, which steps the view fold's `Blocks<Face>` and glosses what a step touched. `tui/export.rs`: `export_to` and `inactive_snapshot`, the plain-text render of a `Snapshot` through `Mirror`.
+- `tui.rs`: `enter` and re-exports `choose`, `run` and `report`; `LINGER` (90 s), `DEMOTE_IDLE` (5 min).
+- `tui/tui_loop.rs`: `run`, `ui_loop`, `dispatch` and `report`; `tui/terminal.rs`: `TerminalGuard`, terminal modes, stderr capture and external-editor handoff ([[map/repl/frontend|repl frontend]]).
+- `tui/app.rs`: `App::{commit, born, synced, transient}` folds feed events; `key`, `KeyAction` and `Handoff` route input. `tui/commands.rs`: slash-command registry and `route_submit`.
+- `tui/tabs.rs`: `Tabs`, `Tab`, presentation `Status` and `Life`; `tui/matrix.rs`: the multi-agent strip.
+- `tui/scrollback.rs`: `Scrollback::{commit, catch_up, recall, copy_ready}`, the per-agent view over a run cursor and watermark. `tui/mirror.rs`: `Mirror` steps `Blocks<Face>`. `tui/export.rs`: `export_to` renders a live snapshot; `export_run` selects and renders an agent from a validated inactive run.
 - `tui/block.rs`: `Face`, the per-block slot holding gloss, dials and render memo; `Chrome`, the unrecorded rows. `tui/group.rs`, `tui/dial.rs`, `tui/diff.rs`: a burst's call group, the `Detail` dial and a patch block.
 - `tui/render.rs`: `draw`, frame layout as a value and painting. `tui/row.rs`: `Row`, gutter apart from content. `tui/text.rs`, `tui/md.rs`, `tui/highlight.rs`: spans, markdown and ral highlighting. `tui/line.rs`: line builders that turn a `Card` into rows ([[map/exarch/cards|cards]]).
 - `tui/rail.rs`: `RailKind`, the margin mark. `tui/palette.rs`: colour and width constants, `AgentSlot`, `AGENT_HUES`. `tui/gauge.rs`, `tui/fidelity.rs`, `tui/status.rs`: magnitude glyphs, context-pressure and echo grading, the status rule. The visual rules are [[design/transcript-graphic|transcript-graphic]].

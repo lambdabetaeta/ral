@@ -1,116 +1,102 @@
-//! `Agent::resume`'s refusals, and the rollback of a reopening that fails midway.
+//! Engine preflight must not alter the admitted crash prefix.
 
+use super::resume::{founded, planned, scan_run};
 use super::*;
-use crate::record::{Control, Forensic, Opening, Record, read_records};
-
-fn seed_session(sessions: &OwnDir, id: u64, name: &str) {
-    drop(
-        AgentLog::create(
-            sessions,
-            AgentId::new(id),
-            Opening {
-                parent: None,
-                name,
-                returns: false,
-                selected: &Selected::for_test("old-model"),
-                system: "system",
-                inherited: None,
-                grants: ral_core::protocol::RecordedGrants::default(),
-            },
-        )
-        .unwrap(),
-    );
-}
-
-fn records_of(sessions: &OwnDir, id: u64) -> Vec<Record> {
-    read_records(&sessions.path().join(id.to_string()).join(RECORD)).unwrap()
-}
-
-fn resume(
-    dir: &OwnDir,
-    cfg: impl FnOnce(LaunchConfig) -> LaunchConfig,
-    engine: LaunchEngine,
-) -> io::Result<Vec<(Agent, Resumed)>> {
-    Agent::resume(
-        cfg(launch_config(dir, 0)),
-        "system".into(),
-        engine,
-        &scripted("new-model", Script::new()),
-    )
-}
+#[cfg(unix)]
+use crate::agent::recover::preflight;
+use crate::record::recover::{ResumeOptions, admit_resume};
 
 #[test]
-fn chat_is_refused_and_the_open_session_is_left_as_it_was() {
+fn chat_preflight_refuses_before_quarantining_the_torn_tail() {
+    use std::io::{Seek, SeekFrom, Write};
+
     let dir = tmp("resume-chat");
-    let sessions = dir.make_dir("sessions").unwrap();
-    seed_session(&sessions, 0, "main");
-    let before = records_of(&sessions, 0).len();
-    let refused = resume(
-        &dir,
-        |cfg| LaunchConfig {
-            tools: Toolset::default(),
-            ..cfg
-        },
+    drop(founded(&dir, "resume-chat"));
+    {
+        let mut file = dir.open_update(RECORD).unwrap();
+        file.seek(SeekFrom::End(0)).unwrap();
+        file.write_all(b"{").unwrap();
+    }
+    let before = dir.read(RECORD).unwrap();
+    let (tree, plan) = planned(&dir);
+    assert!(tree.tear.is_some());
+    let cfg = LaunchConfig {
+        tools: Toolset::default(),
+        ..launch_config(&dir, 0)
+    };
+    let refused = crate::host::Host::resume(
+        cfg,
+        "system".into(),
         identity_engine("resume-chat"),
+        &scripted("new-model", Script::new()),
+        tree,
+        plan,
+    )
+    .err()
+    .expect("chat lacks the tools needed to resume");
+    assert!(
+        refused.to_string().contains("with harness tools"),
+        "{refused}"
     );
-    assert!(refused.is_err());
-    assert_eq!(records_of(&sessions, 0).len(), before);
+    assert_eq!(dir.read(RECORD).unwrap(), before);
+    assert!(dir.try_stat("record.jsonl.crash").unwrap().is_none());
 }
 
 #[cfg(unix)]
 #[test]
-fn a_wire_engine_is_refused_and_the_open_session_is_left_as_it_was() {
+fn wire_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
     let dir = tmp("resume-wire");
-    let sessions = dir.make_dir("sessions").unwrap();
-    seed_session(&sessions, 0, "main");
-    let before = records_of(&sessions, 0).len();
+    drop(founded(&dir, "resume-wire"));
+    let before = dir.read(RECORD).unwrap();
     let (spec, session) = crate::boot::test_attach();
     let factory = FakeFactory::new(Guest::Closes);
-    let refused = resume(
-        &dir,
-        |cfg| cfg,
-        LaunchEngine::Wire(Box::new(WireLaunch {
-            first: factory.engine().unwrap(),
-            factory: factory.clone(),
-            spec,
-            session,
-        })),
+    let launch = LaunchEngine::Wire(Box::new(WireLaunch {
+        first: factory.engine().unwrap(),
+        factory: factory.clone(),
+        spec,
+        session,
+    }));
+    let refused = preflight(
+        launch_config(&dir, 0),
+        "system".into(),
+        launch,
+        &scripted("new-model", Script::new()),
+        &scan_run(&dir),
+    )
+    .err()
+    .expect("resume needs an in-process engine");
+    assert!(
+        refused.to_string().contains("in-process launch"),
+        "{refused}"
     );
-    assert!(refused.is_err());
-    assert_eq!(factory.dialled(), 1, "refused before dialling");
-    assert_eq!(records_of(&sessions, 0).len(), before);
+    assert_eq!(factory.dialled(), 1);
+    assert_eq!(dir.read(RECORD).unwrap(), before);
 }
 
-/// The second root's name is taken by the first: the first is torn down,
-/// never closed, so it stays resumable, and the second is never opened.
 #[test]
-fn a_name_collision_discards_the_roots_already_reopened() {
-    let dir = tmp("resume-collision");
-    let sessions = dir.make_dir("sessions").unwrap();
-    seed_session(&sessions, 0, "main");
-    seed_session(&sessions, 1, "main");
-    let refused = resume(&dir, |cfg| cfg, identity_engine("resume-collision"));
-    assert!(refused.is_err());
-    let first = records_of(&sessions, 0);
-    assert!(
-        first
-            .iter()
-            .any(|record| matches!(record, Record::Control(Control::SessionResumed { .. })))
-    );
-    assert!(
-        first
-            .iter()
-            .any(|record| matches!(record, Record::Forensic(Forensic::SessionEnded)))
-    );
-    assert!(
-        !first
-            .iter()
-            .any(|record| matches!(record, Record::Forensic(Forensic::SessionClosed)))
-    );
-    assert!(
-        !records_of(&sessions, 1)
-            .iter()
-            .any(|record| matches!(record, Record::Control(Control::SessionResumed { .. })))
-    );
-    assert_eq!(AgentLog::human_children(&sessions).unwrap().len(), 2);
+fn admission_refuses_an_orderly_closed_forest_without_appending() {
+    let dir = tmp("resume-closed");
+    let root = founded(&dir, "resume-closed");
+    root.address()
+        .close(Cause::Ended, None, |id| root.fleet.registry.get(id))
+        .unwrap();
+    drop(root);
+    let before = dir.read(RECORD).unwrap();
+    let mut tree = scan_run(&dir);
+    let refused = admit_resume(
+        &mut tree,
+        ResumeOptions {
+            now: crate::app::now_unix_ms(),
+            headless: false,
+            seed: None,
+            allow_schedule: false,
+            resume_on_reset: false,
+        },
+        |_, _| Ok(()),
+        crate::agent::recover::timer_successor,
+    )
+    .err()
+    .expect("there is no live root to reopen");
+    assert_eq!(refused.kind(), io::ErrorKind::NotFound);
+    assert_eq!(dir.read(RECORD).unwrap(), before);
 }

@@ -1,8 +1,7 @@
 //! Message payloads, commands and model notices.
 
-use crate::card::elapsed_phrase;
-use crate::failure::{HelperFailure, ProviderStop};
-use crate::record::{AgentId, ChildFailure, Memory, Settlement};
+use crate::failure::ProviderStop;
+use crate::record::{AgentId, Cause, Memory};
 use ral_core::shell::runtime::DoneEvent;
 use std::{fmt, time::Duration};
 
@@ -69,30 +68,16 @@ pub enum AgentOutcome {
     Replied,
     Stopped(ProviderStop),
     Cancelled,
-    Failed(ChildFailure),
+    Failed(Cause),
 }
 impl AgentOutcome {
     /// Why a child still working ends with this outcome.
-    pub(crate) fn reason(self) -> ChildFailure {
+    pub(crate) fn reason(self) -> Cause {
         match self {
-            Self::Replied => ChildFailure::Cause(HelperFailure::EndedBeforeReporting),
-            Self::Cancelled => ChildFailure::Cause(HelperFailure::Cancelled),
-            Self::Stopped(reason) => ChildFailure::Cause(HelperFailure::ProviderStopped(reason)),
+            Self::Replied => Cause::Ended,
+            Self::Cancelled => Cause::Cancelled,
+            Self::Stopped(reason) => Cause::ProviderStopped(reason),
             Self::Failed(reason) => reason,
-        }
-    }
-}
-pub(crate) fn notice(name: &str, settled: &Settlement, elapsed: Duration) -> String {
-    let took = elapsed_phrase(elapsed);
-    match settled {
-        Settlement::Replied => format!(
-            "[agent '{name}' replied after {took}: run `` exarch-agents `read '{name}' `` to read it]"
-        ),
-        Settlement::Failed { reason } => {
-            format!("[agent '{name}' failed after {took}: {reason}]")
-        }
-        Settlement::Stopped => {
-            format!("[agent '{name}' stopped after {took}: message it to continue]")
         }
     }
 }

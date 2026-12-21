@@ -4,6 +4,7 @@
 use super::Listed;
 use crate::provider::error::body_detail;
 use crate::provider::identity::Account;
+use crate::provider::{Admission, Submission, admit};
 use futures_util::{TryStreamExt, stream};
 use genai::adapter::AdapterKind;
 use reqwest::{Client, RequestBuilder};
@@ -63,7 +64,12 @@ impl Native {
     }
 
     /// Every page of `account`'s listing, followed to the last.
-    pub(super) async fn list(&self, account: &Account, key: &str) -> Result<Vec<Listed>, String> {
+    pub(super) async fn list(
+        &self,
+        account: &Account,
+        key: &str,
+        admission: Option<&Admission>,
+    ) -> Result<Vec<Listed>, String> {
         let client = &crate::provider::tls::client();
         // The cursor still to fetch (`None` before the first page); `None` once the last is in.
         stream::try_unfold(
@@ -72,7 +78,9 @@ impl Native {
                 let Some(cursor) = pending else {
                     return Ok(None);
                 };
-                let (models, next) = self.fetch(client, account, key, cursor.as_deref()).await?;
+                let (models, next) = self
+                    .fetch(client, account, key, cursor.as_deref(), admission)
+                    .await?;
                 record_cursor(next.as_deref(), &mut seen)?;
                 Ok(Some((models, (next.map(Some), seen))))
             },
@@ -88,6 +96,7 @@ impl Native {
         account: &Account,
         key: &str,
         cursor: Option<&str>,
+        admission: Option<&Admission>,
     ) -> Result<Page, String> {
         let params: Vec<_> = self
             .paging
@@ -97,6 +106,7 @@ impl Native {
             })
             .collect();
         let request = (self.authorise)(client.get(self.url(account, &params)?), key);
+        admit(admission, Submission::Catalog).map_err(|why| why.describe())?;
         let response = request.send().await.map_err(|e| e.to_string())?;
         let status = response.status();
         if !status.is_success() {

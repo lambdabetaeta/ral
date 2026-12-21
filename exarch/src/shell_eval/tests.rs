@@ -12,7 +12,7 @@ use super::*;
 use crate::bus::{FleetBus, Input, Then, Unit};
 use crate::card::Change;
 use crate::card::Row;
-use crate::record::AgentId;
+use crate::record::{AgentId, Emitter, Lineage, RunLog, Started};
 use ral_core::authority::grant::value::{FsTable, Grant};
 use ral_core::carrier::IdentityTransport;
 use ral_core::data::datum::Datum as _;
@@ -1609,11 +1609,28 @@ fn run_capturing(
     engine: &IdentityTransport,
     cmd: &str,
 ) -> (ToolResult, Vec<crate::record::Record>) {
+    with_surface_feed(|recorder, feed| {
+        let result = run_shell_direct(engine, cmd, 30, &recorder);
+        (result, crate::bus::drain_records(feed.rx()))
+    })
+}
+
+fn with_surface_feed<T>(observe: impl FnOnce(Emitter, &FleetBus) -> T) -> T {
+    let dir = ral_core::own::OwnDir::for_test("surface-feed").unwrap();
+    let root = SessionScope::default();
     let (publisher, feed) = FleetBus::session();
-    let recorder = crate::record::Emitter::none();
-    recorder.attach(publisher.sink(AgentId::new(0)));
-    let result = run_shell_direct(engine, cmd, 30, &recorder);
-    (result, crate::bus::drain_records(feed.rx()))
+    let started = Started {
+        lineage: Lineage::Found { resumable: false },
+        name: "surface".into(),
+        selected: crate::record::Selected::for_test("surface"),
+        grants: ral_core::protocol::RecordedGrants::default(),
+    };
+    let (run, _, _) = RunLog::found(&dir, &root, publisher.sink(), started, String::new()).unwrap();
+    let recorder = run.emitter(AgentId::new(0));
+    recorder
+        .attach("surface".into(), None, None, &root.child())
+        .unwrap();
+    observe(recorder, &feed)
 }
 
 /// The [`Observed`] facts carried by a foreground run, in order.
@@ -1926,48 +1943,47 @@ fn a_static_module_refusal_reaches_the_record_at_its_use_site() {
         ..Grant::default()
     })]);
     let engine = crate::boot::test_transport_under(stack);
-    let (publisher, feed) = FleetBus::session();
-    let recorder = crate::record::Emitter::none();
-    recorder.attach(publisher.sink(AgentId::new(0)));
-    let mut applier = super::surface::SurfaceApplier::new(recorder);
-    let outcome = run_shell(
-        &engine,
-        "turn 1",
-        &format!("let never_bound = 1\nuse '{path}'"),
-        30,
-        &mut applier,
-        Some(&SessionScope::default().child()),
-    )
-    .expect("an identity engine never disconnects");
-    let ral_core::protocol::Report::Static {
-        rendered, trail, ..
-    } = outcome
-    else {
-        panic!("a denied module read must reject the source before evaluation")
-    };
-    assert_eq!(trail.len(), 1, "the check records its one refused read");
-    let event = Observation::decode(&trail[0]).expect("an encoded observation");
-    assert_eq!(event.site.script.as_ref(), "turn 1");
-    assert_eq!(event.site.line, 2);
-    let Observed::Check(check) = &event.what else {
-        panic!("a refused read records a capability check")
-    };
-    assert_eq!(check.resource, ral_core::fact::Resource::Fs);
-    assert_eq!(check.fields.get("op").map(String::as_str), Some("read"));
-    assert_eq!(check.fields.get("path"), Some(&path));
-    report::record_trail(&trail, &mut applier);
-    assert_eq!(
-        observations(&crate::bus::drain_records(feed.rx())),
-        [event.what]
-    );
-    assert!(report::rejection(&rendered).contains("no command ran"));
-    assert!(
-        !ral_core::carrier::Transport::completion_names(&engine)
-            .expect("an identity engine answers")
-            .bindings
-            .iter()
-            .any(|bound| bound == "never_bound")
-    );
+    with_surface_feed(|recorder, feed| {
+        let mut applier = super::surface::SurfaceApplier::new(recorder);
+        let outcome = run_shell(
+            &engine,
+            "turn 1",
+            &format!("let never_bound = 1\nuse '{path}'"),
+            30,
+            &mut applier,
+            Some(&SessionScope::default().child()),
+        )
+        .expect("an identity engine never disconnects");
+        let ral_core::protocol::Report::Static {
+            rendered, trail, ..
+        } = outcome
+        else {
+            panic!("a denied module read must reject the source before evaluation")
+        };
+        assert_eq!(trail.len(), 1, "the check records its one refused read");
+        let event = Observation::decode(&trail[0]).expect("an encoded observation");
+        assert_eq!(event.site.script.as_ref(), "turn 1");
+        assert_eq!(event.site.line, 2);
+        let Observed::Check(check) = &event.what else {
+            panic!("a refused read records a capability check")
+        };
+        assert_eq!(check.resource, ral_core::fact::Resource::Fs);
+        assert_eq!(check.fields.get("op").map(String::as_str), Some("read"));
+        assert_eq!(check.fields.get("path"), Some(&path));
+        report::record_trail(&trail, &mut applier);
+        assert_eq!(
+            observations(&crate::bus::drain_records(feed.rx())),
+            [event.what]
+        );
+        assert!(report::rejection(&rendered).contains("no command ran"));
+        assert!(
+            !ral_core::carrier::Transport::completion_names(&engine)
+                .expect("an identity engine answers")
+                .bindings
+                .iter()
+                .any(|bound| bound == "never_bound")
+        );
+    });
 }
 
 // ── `user_json` ──────────────────────────────────────────────────────

@@ -7,6 +7,7 @@ use crate::provider::credential::{Credential, Roster};
 use crate::provider::error::body_detail;
 use crate::provider::identity::Account;
 use crate::provider::models::blocking_runtime;
+use crate::provider::{Admission, Submission, admit};
 use jiff::Timestamp;
 use serde::Deserialize;
 use std::time::Duration;
@@ -17,6 +18,7 @@ pub(in crate::provider::allowance) fn read(
     account: &Account,
     credential: &Credential,
     roster: &Roster,
+    admission: Option<&Admission>,
 ) -> Result<Vec<Allowance>, String> {
     let Credential::OAuth(cell) = credential else {
         return Err(format!(
@@ -27,7 +29,7 @@ pub(in crate::provider::allowance) fn read(
     };
     let runtime = blocking_runtime("codex usage")?;
     runtime.block_on(async {
-        cell.prepare().await.map_err(|e| {
+        cell.prepare(admission).await.map_err(|e| {
             format!(
                 "refresh login for {}: {}",
                 roster.label(account),
@@ -39,6 +41,7 @@ pub(in crate::provider::allowance) fn read(
             crate::provider::tls::client().get(USAGE_URL),
             |r, (k, v)| r.header(k, v),
         );
+        admit(admission, Submission::Meter).map_err(|why| why.describe())?;
         let response = request
             .send()
             .await

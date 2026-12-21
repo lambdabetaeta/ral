@@ -47,15 +47,16 @@ fn malformed_arguments_are_rejected() {
 
 #[test]
 fn dispatch_stages_a_reply_through_the_loan_and_returns_the_body() {
-    use crate::agent::Agent;
-    use crate::agent::testkit::{observe, open_tool_batch, ral_call};
+    use crate::agent::testkit::{observe, open_tool_batch, ral_call, trunk};
     use crate::record::{Record, Transcript};
     use ral_core::data::FOValue;
 
-    let mut session = Agent::for_test("system").unwrap();
+    let mut session = trunk(true);
+    session.seed("answer me".into());
+    let _exchange = session.take_exchange().expect("the root takes its seed");
     let call = ral_call("reply", "exarch-agents `reply 'loaned'");
-    open_tool_batch(&mut session, vec![call.clone()]);
     let feed = observe(&session);
+    open_tool_batch(&mut session, vec![call.clone()]);
     dispatch(
         call.call_id,
         &call.fn_arguments,

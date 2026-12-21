@@ -324,7 +324,7 @@ impl Agent {
         if !self.body.gauges.disk_due() {
             return Ok(None);
         }
-        let mut total = ral_core::path::tree::bytes(self.body.log.dir().path());
+        let mut total = ral_core::path::tree::bytes(self.run_dir().path());
         if let Some(engine) = self.live_engine()
             && let Some((_, bytes)) = scratch_bytes(engine)?
         {

@@ -1,8 +1,6 @@
 use super::*;
 use crate::agent::fleet::Fleet;
-use crate::agent::testkit::{
-    TestAgent, TestAgentSpec, single_input, take_input_without_job, take_job, test_agent,
-};
+use crate::agent::testkit::{TestAgent, TestAgentSpec, single_input, take_job, test_agent};
 use crate::bus::{FleetBus, Next, Signal, Then, Unit, UsageMeter};
 use crate::record::AgentState;
 use crate::record::Control;
@@ -67,13 +65,17 @@ pub(in crate::tui) fn app_for_host(host: &crate::host::Host) -> App {
 const REST: bool = false;
 
 fn job_commit(app: &mut App, id: AgentId, number: u64, fact: crate::record::Control) {
-    app.commit(
+    let prev = app
+        .tabs
+        .scrollback(id)
+        .expect("the tab is open")
+        .last_agent();
+    app.commit(&Commit::placeholder(
         id,
-        &Commit::placeholder(
-            number,
-            crate::record::NonEmpty::one(crate::record::Record::Control(fact)),
-        ),
-    );
+        prev,
+        number,
+        crate::record::NonEmpty::one(Record::Control(fact)),
+    ));
 }
 
 /// Keep the exchange lease alive while the UI addresses its recorded job.
@@ -90,9 +92,13 @@ fn open_exchange(app: &mut App, root: &mut TestAgent) -> crate::bus::Lease {
 
 pub(in crate::tui) fn apply_signal(app: &mut App, rx: &BusReceiver, signal: Signal) {
     match signal {
-        Signal::Synced { agent, through } => app.synced(agent, through),
+        Signal::Synced { through } => app.synced(through),
         Signal::Born(id, born) => app.born(id, &born),
-        Signal::Commit(id, commit) => app.commit(id, &commit),
+        Signal::Commit(commits) => {
+            for commit in &commits {
+                app.commit(commit);
+            }
+        }
         Signal::Transient(id, transient) => app.transient(id, transient, rx),
     }
 }
@@ -136,163 +142,241 @@ fn text(app: &mut App, id: AgentId) -> String {
 }
 
 #[test]
-fn recording_failure_ends_only_its_tab_and_leaves_an_independent_root_usable() {
+fn catch_up_does_not_apply_a_future_epoch_ahead_of_the_helpers_close() {
+    for clear in [false, true] {
+        catch_up_before_epoch(clear);
+    }
+}
+
+fn catch_up_before_epoch(clear: bool) {
+    use crate::agent::testkit::trunk;
+    use crate::host::{RebindMode, RebindOutcome};
+    use crate::record::{Blocks, Delta, Display, NonEmpty};
+
+    let mut root = trunk(false);
+    let id = root.id();
+    let feed = crate::agent::testkit::observe(&root);
+    let rx = feed.rx();
+    let born = rx
+        .drain_pending()
+        .into_iter()
+        .find_map(|signal| match signal {
+            Signal::Born(agent, born) if agent == id => Some(born),
+            _ => None,
+        })
+        .unwrap();
+    let mut app = App::new(
+        id,
+        &born,
+        Port::new(root.fleet.registry.clone(), UsageMeter::default()),
+        Err("no project in this fixture".into()),
+        prompt(false),
+        Card(Vec::new()),
+        mpsc::channel().0,
+    );
+    let helper = root.fresh_child_named("helper").unwrap();
+    let child = helper.id();
+    let call = helper
+        .seam()
+        .emit(Display::ToolCall {
+            tool: "ral".into(),
+            cmd: "echo work".into(),
+            summary: Some("unfinished helper call".into()),
+        })
+        .unwrap();
+    for signal in rx.drain_pending() {
+        apply_signal(&mut app, rx, signal);
+    }
+    let mut fold = Blocks::<()>::default();
+    let _ = fold.step(&call);
+    app.tabs.set_focus(child);
+    app.transient(child, Transient::Token("unfinished helper text".into()), rx);
+    assert!(text(&mut app, child).contains("unfinished helper text"));
+
+    let say = |text: &str| NonEmpty::one(Record::Display(Display::Answer { text: text.into() }));
+    let omitted = root.seam().commit(say("omitted prose\n")).unwrap();
+    let trigger = root.seam().commit(say("trigger prose\n")).unwrap();
+    if clear {
+        root.clear().unwrap();
+    } else {
+        assert!(matches!(
+            root.rebind(
+                ral_core::authority::policy::GrantStack::default(),
+                None,
+                None,
+                RebindMode::SpareBusy
+            ),
+            RebindOutcome::Rebound
+        ));
+    }
+    assert_eq!(trigger.prev(), omitted.number());
+    let decision = rx
+        .drain_pending()
+        .into_iter()
+        .find_map(|signal| match signal {
+            Signal::Commit(commits)
+                if commits.iter().any(|commit| {
+                    commit.records().iter().any(|row| {
+                        matches!(
+                            row.value(),
+                            Record::Control(Control::Cleared | Control::Rebound)
+                        )
+                    })
+                }) =>
+            {
+                Some(commits)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let [root_epoch] = decision.rest.as_slice() else {
+        panic!("the epoch must publish the helper's close and the root's epoch together");
+    };
+    let helper_close = &decision.first;
+    assert_eq!((helper_close.agent(), root_epoch.agent()), (child, id));
+    assert!(root_epoch.number() > trigger.number());
+
+    app.commit(&trigger);
+    assert_eq!(
+        app.tabs.scrollback(id).unwrap().last_agent(),
+        trigger.number()
+    );
+    let before_epoch = text(&mut app, id);
+    assert!(before_epoch.contains("omitted prose") && before_epoch.contains("trigger prose"));
+    assert!(!app.tabs.lingering(child));
+    assert_eq!(app.tabs.focused(), child);
+
+    let close = helper_close
+        .records()
+        .iter()
+        .find(|row| matches!(row.value(), Record::Control(Control::SessionClosed)))
+        .unwrap();
+    assert_eq!(fold.step(close).0, Delta::Patched(0));
+    app.commit(helper_close);
+    assert!(app.tabs.lingering(child));
+    assert!(!text(&mut app, child).contains("unfinished helper text"));
+    assert!(text(&mut app, id).contains("trigger prose"));
+    app.commit(root_epoch);
+    assert_eq!(text(&mut app, id).contains("trigger prose"), !clear);
+}
+
+#[test]
+fn a_writer_failure_cuts_even_independent_roots_and_freezes_the_view() {
     for poison in [false, true] {
         recording_failure_with_independent_root(poison);
     }
 }
 
 fn recording_failure_with_independent_root(poison: bool) {
-    use crate::agent::Prompt;
-    use crate::agent::outcome::Outcome;
-    use crate::agent::testkit::human_child;
-    use crate::agent::testkit::{attach, scripted, set_provider, trunk};
-    use crate::provider::scripted::{Reply, Script};
-    use crate::record::Memory;
-    use ral_core::process::SessionScope;
+    use crate::agent::testkit::{host, trunk};
+    use crate::record::{Display, Memory};
+    use std::collections::BTreeSet;
 
     let root = trunk(false);
     let id = root.id();
-    let fleet = root.fleet.clone();
-    let mut other = human_child(&root, Memory::Amnemon, Some("independent".into()))
-        .expect("an independent root");
-    let feed = fleet.take_feed().expect("the fleet's unclaimed feed");
-    let born = Born {
-        log_dir: root.log_dir().clone(),
-        name: "main".into(),
-        parent: None,
-        resumed: None,
-        reader: root.seam().reader(),
-    };
-    let other_born = Born {
-        log_dir: other.log_dir().clone(),
-        name: other.address().name().to_owned(),
-        parent: None,
-        resumed: None,
-        reader: other.seam().reader(),
-    };
-    if poison {
-        root.seam().poison_append();
-    } else {
-        root.seam().fail_after(7);
-    }
     let recorder = root.seam().clone();
-    let thread = root
-        .launch(
-            born,
-            Some(crate::bus::Input::Human {
-                text: "must be recorded before sending".into(),
-                preface: None,
+    let host = host(root);
+    let mut app = app_for_host(&host);
+    let rx = host.feed();
+    host.port()
+        .command(
+            id,
+            Command::Read(Read::Hatch {
+                memory: Memory::Amnemon,
+                name: Some("independent".into()),
             }),
         )
-        .expect("the owner thread starts");
-    let rx = feed.rx();
-    let Signal::Born(born_id, born) = rx.recv_timeout(Duration::from_secs(5)).unwrap() else {
-        panic!("birth precedes the owner's output");
-    };
-    assert_eq!(born_id, id);
-    let mut app = App::new(
-        id,
-        &born,
-        Port::new(fleet.registry.clone(), fleet.bus.meter()),
-        Err("no project in this fixture".into()),
-        prompt(false),
-        Card(Vec::new()),
-        mpsc::channel().0,
-    );
-    app.born(other.id(), &other_born);
-    if !poison {
-        let initial = rx.try_recv().expect("birth installs the initial watermark");
-        assert!(matches!(initial, Signal::Synced { agent, .. } if agent == id));
-        apply_signal(&mut app, rx, initial);
-    }
-    let mut faults = 0;
-    loop {
+        .unwrap();
+    let other = loop {
         let signal = rx
             .recv_timeout(Duration::from_secs(5))
-            .expect("the failed owner ends");
-        assert!(!matches!(&signal, Signal::Born(agent, _) if *agent == id));
-        if poison {
-            assert!(!matches!(
-                &signal,
-                Signal::Commit(..) | Signal::Synced { .. }
-            ));
+            .expect("the hatch publishes a birth");
+        let newborn = match &signal {
+            Signal::Born(id, born) if born.name == "independent" => Some(*id),
+            _ => None,
+        };
+        apply_signal(&mut app, rx, signal);
+        if let Some(newborn) = newborn {
+            break newborn;
         }
-        let died = match &signal {
-            Signal::Transient(agent, Transient::Fault { .. }) if *agent == id => {
-                faults += 1;
-                false
+    };
+    assert!(host.port().is_live(other));
+    if poison {
+        recorder.poison_append();
+        assert!(recorder.check_available().is_err());
+    } else {
+        recorder.fail_after(7);
+        assert!(
+            recorder
+                .emit(Display::Answer {
+                    text: "failed".into()
+                })
+                .is_err()
+        );
+    }
+    let cause = recorder.check_available().unwrap_err().to_string();
+    let mut faults = BTreeSet::new();
+    let mut died = BTreeSet::new();
+    while died.len() < 2 {
+        let signal = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("both owners end");
+        match &signal {
+            Signal::Transient(agent, Transient::Fault { text }) => {
+                assert_eq!(text, &cause);
+                assert!(faults.insert(*agent), "a single fault per owner");
             }
-            Signal::Transient(agent, Transient::Died { failures }) if *agent == id => {
-                let cause = recorder.check_available().unwrap_err().to_string();
+            Signal::Transient(agent, Transient::Died { failures, .. }) => {
                 assert!(
                     failures.contains(&cause),
                     "Died carries the recording failure"
                 );
-                assert!(
-                    fleet.registry.resolve("main").is_none(),
-                    "the name leaves before Died"
-                );
-                assert_eq!(faults, 1, "the fault precedes Died");
-                true
+                assert!(faults.contains(agent), "the fault precedes Died");
+                assert!(died.insert(*agent));
             }
-            _ => false,
-        };
-        apply_signal(&mut app, rx, signal);
-        if died {
-            break;
+            Signal::Commit(_) | Signal::Synced { .. } | Signal::Born(..) => {
+                panic!("the failed writer published another durable event");
+            }
+            Signal::Transient(..) => {}
         }
+        apply_signal(&mut app, rx, signal);
     }
-    thread.join().unwrap();
-    assert!(rx.drain_pending().is_empty(), "Died is the final signal");
-    assert!(matches!(
-        app.tabs.status(id).unwrap().state,
-        StateSpan::Ended
-    ));
-    assert!(app.tabs.lingering(id));
-    assert_eq!(app.tabs.focused(), other.id());
-    assert!(other.address().is_live() && app.is_steerable());
-
-    let provider = scripted(
-        "test-model",
-        Script::new().then(Reply::text("still usable")),
-    );
-    set_provider(&mut other, provider);
-    attach(&other);
-    assert!(matches!(
-        other.deliberate_with_prompt(
-            &SessionScope::default().child(),
-            Prompt::human("independent work".into()),
-        ),
-        Ok(Outcome::Complete)
-    ));
-    other
-        .check_available()
-        .expect("the independent writer remains usable");
-    assert!(format!("{:?}", other.rendered_messages()).contains("still usable"));
-    drop(other);
-    assert!(fleet.registry.is_empty());
+    assert_eq!(died, BTreeSet::from([id, other]));
+    assert!(app.tabs.settled());
+    for id in [id, other] {
+        assert!(matches!(
+            app.tabs.status(id).unwrap().state,
+            StateSpan::Ended
+        ));
+        assert!(app.tabs.lingering(id));
+        assert!(!host.port().is_live(id));
+    }
+    let failures = host.end();
+    assert!(!failures.is_empty() && failures.iter().all(|failure| failure == &cause));
 }
 
 #[test]
 fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
-    use crate::agent::Prompt;
-    use crate::agent::outcome::Outcome;
-    use crate::agent::testkit::{attach, ral_call, scripted, set_provider, trunk};
-    use crate::bus::Input;
+    use crate::agent::testkit::{self, ral_call, scripted, set_provider, trunk};
     use crate::provider::scripted::{Reply, Script};
-    use crate::record::{ChildStatus, Display};
-    use ral_core::process::SessionScope;
+    use crate::record::{Display, Status as ReplyStatus};
     use ral_core::test_helper::eventually;
 
     for poison in [false, true] {
         let mut parent = trunk(false);
-        let fleet = parent.fleet.clone();
-        let mut child = parent.fresh_child_named("failing").unwrap();
+        set_provider(
+            &mut parent,
+            scripted(
+                "test-model",
+                Script::new().then(Reply::text("the helper's report is noted")),
+            ),
+        );
+        let parent_id = parent.id();
+        let mut child = testkit::marshalled_child(&parent, "failing", "`inherit");
         let id = child.id();
         let recorder = child.seam().clone();
         let handle = child.address().clone();
-        let path = child.log_dir().path().join("record.jsonl");
+        let path = child.run_dir().path().join(crate::record::RECORD);
         set_provider(
             &mut child,
             scripted(
@@ -303,54 +387,21 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
                 )])),
             ),
         );
-        let feed = fleet.take_feed().expect("the fleet's unclaimed feed");
-        let parent_born = Born {
-            log_dir: parent.log_dir().clone(),
-            name: parent.address().name().to_owned(),
-            parent: None,
-            resumed: None,
-            reader: parent.seam().reader(),
-        };
-        let mut app = App::new(
-            parent.id(),
-            &parent_born,
-            Port::new(fleet.registry.clone(), fleet.bus.meter()),
-            Err("no project in this fixture".into()),
-            prompt(false),
-            Card(Vec::new()),
-            mpsc::channel().0,
-        );
-        let born = Born {
-            log_dir: child.log_dir().clone(),
-            name: "failing".into(),
-            parent: Some(parent.id()),
-            resumed: None,
-            reader: recorder.reader(),
-        };
-        let thread = child
-            .launch(
-                born,
-                Some(Input::Task(crate::bus::AgentMessage {
-                    from: parent.id(),
-                    from_name: parent.address().name().to_owned(),
-                    text: "reply then rest".into(),
-                })),
-            )
-            .unwrap();
-        assert!(
-            eventually(Duration::from_secs(5), || {
-                handle
-                    .inspect(|view| {
-                        (view.mail().job().is_none()
-                            && matches!(view.report(), Some(ChildStatus::Replied(_))))
-                        .then_some(())
+        testkit::launch_child(&mut parent, child, None);
+        let host = testkit::host(parent);
+        let mut app = app_for_host(&host);
+        let payment = eventually(Duration::from_secs(5), || {
+            handle
+                .inspect(|view| {
+                    view.status_at().and_then(|(line, status)| {
+                        (view.mail().job().is_none() && matches!(status, ReplyStatus::Replied(_)))
+                            .then_some(line)
                     })
-                    .expect("the cell is available")
-            })
-            .is_some(),
-            "the helper replies and rests before its writer fails"
-        );
-        recorder.check_available().unwrap();
+                })
+                .expect("the cell is available")
+        })
+        .expect("the helper replies and rests before its writer fails");
+        handle.ensure_synced(payment).unwrap();
         if poison {
             recorder.poison_append();
         } else {
@@ -365,7 +416,7 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
         }
         let cause = recorder.check_available().unwrap_err().to_string();
         let bytes = std::fs::read(&path).unwrap();
-        let rx = feed.rx();
+        let rx = host.feed();
         let mut faults = 0;
         loop {
             let signal = rx
@@ -389,21 +440,18 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
             if died {
                 assert_eq!(faults, 1, "the fault precedes Died");
                 assert!(!handle.is_live());
-                let reply = take_input_without_job(&mut parent.mailbox, REST)
-                    .expect("the already-owed reply precedes retirement");
-                assert!(matches!(reply, Input::Child {
-                    id: child_id, status: ChildStatus::Replied(_), ..
-                } if child_id == id));
+                assert!(
+                    !host.port().is_live(parent_id),
+                    "the shared writer fault cuts the run"
+                );
             }
             apply_signal(&mut app, rx, signal);
             if died {
                 break;
             }
         }
-        thread.join().unwrap();
         assert_eq!(faults, 1);
         assert!(app.tabs.lingering(id));
-        assert_eq!(app.tabs.focused(), parent.id());
         let frozen = text(&mut app, id);
         app.transient(id, Transient::State(AgentState::Ready), rx);
         app.transient(id, Transient::Token("must not revive".into()), rx);
@@ -422,24 +470,7 @@ fn resting_helper_delivers_late_write_failure_and_poison_before_death() {
             cause
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert!(app.is_steerable() && parent.address().is_live());
-        let provider = scripted(
-            "test-model",
-            Script::new().then(Reply::text("still usable")),
-        );
-        set_provider(&mut parent, provider);
-        attach(&parent);
-        assert!(matches!(
-            parent.deliberate_with_prompt(
-                &SessionScope::default().child(),
-                Prompt::human("independent work".into()),
-            ),
-            Ok(Outcome::Complete)
-        ));
-        assert!(parent.check_available().is_ok());
-        assert!(format!("{:?}", parent.rendered_messages()).contains("still usable"));
-        drop(parent);
-        assert!(fleet.registry.is_empty());
+        assert!(host.end().iter().any(|failure| failure == &cause));
     }
 }
 
@@ -516,7 +547,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                     panic!("queued prompts and draft are all recalled: {recalled:?}")
                 });
             assert_eq!(app.tabs.focused_job(), Some(job), "Stop is not settlement");
-            let Next::Hand(mut hand) = mailbox.next(REST) else {
+            let Next::Hand(mut hand) = mailbox.next_with(REST, |_| None) else {
                 panic!("the unrecalled command is lent");
             };
             assert!(matches!(
@@ -525,7 +556,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             ));
             drop(hand);
             assert!(matches!(
-                mailbox.next(REST),
+                mailbox.next_with(REST, |_| None),
                 Next::Settled { stopped: true, .. }
             ));
             job_commit(
@@ -542,7 +573,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             let Next::Take {
                 mut hand,
                 exchange: next,
-            } = mailbox.next(REST)
+            } = mailbox.next_with(REST, |_| None)
             else {
                 panic!("a new exchange takes the next prompt");
             };
@@ -558,7 +589,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
 #[test]
 fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_continues_the_job() {
     use crate::bus::Input;
-    use crate::record::ChildStatus;
+    use crate::record::Status as ReplyStatus;
     use ral_core::process::CancelCause;
 
     let (mut app, _rx, mut root, fleet) = app_in_fleet(&Born::for_test("main", None));
@@ -581,7 +612,7 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
     assert!(helper.is_live(), "Stop preserves helpers");
     assert!(!helper.mailbox.home().is_cancelled());
     helper
-        .deliver_report(ChildStatus::Stopped)
+        .deliver_report(ReplyStatus::Stopped)
         .expect("the helper reports");
     let Some((Input::Child { id, .. }, exchange)) = take_job(&mut root.mailbox, REST) else {
         panic!("the helper's report wakes the stopped root");
@@ -595,7 +626,7 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
         "the same job continues"
     );
     assert!(matches!(
-        root.mailbox.next(REST),
+        root.mailbox.next_with(REST, |_| None),
         Next::Settled { stopped: true, .. }
     ));
     job_commit(
@@ -629,7 +660,7 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
     app.key(esc, &ctx());
     assert!(exchange.is_cancelled());
     assert!(matches!(
-        root.mailbox.next(REST),
+        root.mailbox.next_with(REST, |_| None),
         Next::Settled { stopped: true, .. }
     ));
     job_commit(
@@ -646,16 +677,10 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
 
 #[test]
 fn popup_and_overlay_own_escape_before_stop() {
-    use crate::record::{NonEmpty, Record, Transcript, Voice};
+    use crate::record::{Commit, NonEmpty, Record, Transcript, Voice};
 
     let mut root = crate::agent::Agent::for_test("system").unwrap();
-    let born = Born {
-        log_dir: root.log_dir().clone(),
-        name: "main".into(),
-        parent: None,
-        resumed: None,
-        reader: root.seam().reader(),
-    };
+    let born = crate::tui::test_born(root.seam(), "main", None, None);
     let mut app = App::new(
         root.id(),
         &born,
@@ -681,16 +706,22 @@ fn popup_and_overlay_own_escape_before_stop() {
     assert_eq!(handle.queued(), ["queued"]);
     assert_eq!(app.prompt_state.prompt_text(), "/th");
 
-    let commit = root
-        .seam()
-        .commit(NonEmpty::one(Record::Transcript(Transcript::UserPrompt {
+    let prev = app
+        .tabs
+        .scrollback(root.id())
+        .expect("the tab is open")
+        .last_agent();
+    app.commit(&Commit::placeholder(
+        root.id(),
+        prev,
+        prev + 1,
+        NonEmpty::one(Record::Transcript(Transcript::UserPrompt {
             turn: 1,
             text: "hello".into(),
             voice: Voice::Human,
             preface: None,
-        })))
-        .unwrap();
-    app.commit(root.id(), &commit);
+        })),
+    ));
     for cancel in [
         KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
         KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
@@ -805,17 +836,16 @@ fn external_editor_chords_return_to_the_loop_without_submitting() {
 fn transcript_clipboard_refuses_provisional_records_and_unrecorded_streams() {
     let (mut app, _, _root) = app();
     let id = app.tabs.focused();
-    app.commit(
+    app.commit(&Commit::placeholder(
         id,
-        &Commit::placeholder(
-            1,
-            crate::record::NonEmpty::one(crate::record::Record::Display(
-                crate::record::Display::Answer {
-                    text: "recorded\\n".into(),
-                },
-            )),
-        ),
-    );
+        0,
+        1,
+        crate::record::NonEmpty::one(crate::record::Record::Display(
+            crate::record::Display::Answer {
+                text: "recorded\\n".into(),
+            },
+        )),
+    ));
     let copied = Arc::new(std::sync::Mutex::new(Vec::new()));
     let output = copied.clone();
     app.copy_sink = Some(Box::new(move |text| {
@@ -824,7 +854,7 @@ fn transcript_clipboard_refuses_provisional_records_and_unrecorded_streams() {
     }));
     app.apply(Effect::Copy("recorded".into()));
     assert!(copied.lock().unwrap().is_empty());
-    app.synced(id, 1);
+    app.synced(1);
     app.apply(Effect::Copy("recorded".into()));
     assert_eq!(*copied.lock().unwrap(), ["recorded"]);
     app.with_scrollback(id, |sb| sb.push_token("unrecorded"));
@@ -1088,28 +1118,35 @@ fn a_dying_tab_admits_no_straggler() {
     let helper = AgentId::new(root.id().get() + 1);
     born(&mut app, helper, "helper", root.id());
     let number = 1;
-    app.commit(
+    app.commit(&Commit::placeholder(
         helper,
-        &Commit::placeholder(
-            number,
-            NonEmpty::one(Record::Display(Display::Answer {
-                text: "alive".into(),
-            })),
-        ),
+        0,
+        number,
+        NonEmpty::one(Record::Display(Display::Answer {
+            text: "alive".into(),
+        })),
+    ));
+    app.transient(helper, Transient::Token("unfinished".into()), feed.rx());
+    app.transient(
+        helper,
+        Transient::Died {
+            reason: crate::record::Cause::Ended,
+            failures: vec![],
+        },
+        feed.rx(),
     );
-    app.transient(helper, Transient::Died { failures: vec![] }, feed.rx());
     let frozen = text(&mut app, helper);
 
     let number = 2;
-    app.commit(
+    assert!(!frozen.contains("unfinished"));
+    app.commit(&Commit::placeholder(
         helper,
-        &Commit::placeholder(
-            number,
-            NonEmpty::one(Record::Display(Display::Answer {
-                text: "straggler".into(),
-            })),
-        ),
-    );
+        1,
+        number,
+        NonEmpty::one(Record::Display(Display::Answer {
+            text: "straggler".into(),
+        })),
+    ));
 
     assert_eq!(
         text(&mut app, helper),
@@ -1121,47 +1158,10 @@ fn a_dying_tab_admits_no_straggler() {
 /// A `/clear` starts the mirror over, and the agent's pins and state with it.
 #[test]
 fn a_clear_wipes_the_pins_and_the_state() {
-    use crate::bus::Signal;
-    use crate::record::{Emitter as Recorder, Transcript, Voice};
+    use crate::record::{NonEmpty, Transcript};
 
-    let dir = ral_core::own::OwnDir::for_test("clear").expect("a test directory");
-    let recorder = Recorder::create(&dir).expect("a record log");
-    let fleet = Fleet::for_test();
-    let root = test_agent(&fleet, TestAgentSpec::new("main")).expect("a fresh root");
-    let feed = fleet.take_feed().expect("the fixture's unclaimed feed");
-    recorder.attach(fleet.bus.sink(root.id()));
+    let (mut app, feed, root) = app();
     let rx = feed.rx();
-    let born = Born {
-        log_dir: ral_core::own::OwnDir::clone(&dir),
-        reader: recorder.reader(),
-        ..Born::for_test("main", None)
-    };
-    let mut app = App::new(
-        root.id(),
-        &born,
-        Port::new(fleet.registry.clone(), UsageMeter::default()),
-        Err("no project in this fixture".into()),
-        prompt(false),
-        Card(Vec::new()),
-        mpsc::channel().0,
-    );
-    let hear = |app: &mut App| {
-        for signal in rx.drain_pending() {
-            if let Signal::Commit(id, commit) = signal {
-                app.commit(id, &commit);
-            }
-        }
-    };
-
-    let _recorded = recorder
-        .emit(Transcript::UserPrompt {
-            turn: 1,
-            text: "before".into(),
-            voice: Voice::Human,
-            preface: None,
-        })
-        .expect("the log appends");
-    hear(&mut app);
     app.transient(root.id(), Transient::State(AgentState::Evaluating), rx);
     app.transient(
         root.id(),
@@ -1182,8 +1182,15 @@ fn a_clear_wipes_the_pins_and_the_state() {
         ) && !status.pins().is_empty()
     );
 
-    let _recorded = recorder.emit(Transcript::Cleared).expect("the log appends");
-    hear(&mut app);
+    app.commit(&Commit::placeholder(
+        root.id(),
+        0,
+        1,
+        NonEmpty {
+            first: Record::Control(Control::Cleared),
+            rest: vec![Transcript::Cleared.into()],
+        },
+    ));
 
     let status = app.tabs.status(root.id()).expect("root has a status");
     assert!(
@@ -1217,25 +1224,24 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
     );
     let child = AgentId::new(root.id().get() + 1);
     born(&mut app, child, "child", root.id());
-    app.commit(
+    app.commit(&Commit::placeholder(
         root.id(),
-        &Commit::placeholder(
-            1,
-            NonEmpty::one(Record::Transcript(Transcript::UserPrompt {
-                turn: 1,
-                text: "hello".into(),
-                voice: Voice::Human,
-                preface: None,
-            })),
-        ),
-    );
+        0,
+        1,
+        NonEmpty::one(Record::Transcript(Transcript::UserPrompt {
+            turn: 1,
+            text: "hello".into(),
+            voice: Voice::Human,
+            preface: None,
+        })),
+    ));
 
     rewind::rewind(&mut app);
     app.tabs.set_focus(child);
     app.overlay_input(&Input::Key(KeyCode::Enter), &ctx());
 
     assert!(app.overlay.is_none(), "Enter closes the overlay");
-    let Next::Hand(mut hand) = root.mailbox.next(REST) else {
+    let Next::Hand(mut hand) = root.mailbox.next_with(REST, |_| None) else {
         panic!("the rewind went to the tab it was opened on");
     };
     assert!(matches!(

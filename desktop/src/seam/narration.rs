@@ -7,8 +7,8 @@ use exarch::port::Sink;
 use exarch::provider::ProviderError;
 use exarch::record::fault::Readout;
 use exarch::record::{
-    AgentId, Born, Commit, Display, Forensic, Record, Settlement, Transcript, Transient, Voice,
-    context_rows_card,
+    AgentId, Born, Commit, Control, Display, Forensic, Record, Status, Transcript, Transient,
+    Voice, context_rows_card,
 };
 use std::collections::BTreeSet;
 
@@ -108,7 +108,7 @@ fn display(role: Role, display: &Display) -> Option<DesktopEvent> {
             payload,
             failed,
         } => Some(DesktopEvent::HarnessCall {
-            verb: verb.clone(),
+            verb: verb.verb().into(),
             subject: subject.clone(),
             payload: payload.clone(),
             failed: *failed,
@@ -170,8 +170,6 @@ fn forensic(role: Role, forensic: &Forensic) -> Option<DesktopEvent> {
         | Forensic::Reap { .. }
         | Forensic::Prune { .. }
         | Forensic::Unpin { .. }
-        | Forensic::SessionEnded
-        | Forensic::SessionClosed
         | Forensic::EngineDisconnected { .. }
         | Forensic::TeardownFailed { .. }
         | Forensic::Retried { .. }
@@ -238,6 +236,10 @@ impl Router {
 
     fn route_fact(&mut self, id: AgentId, fact: &Record) -> Option<DesktopEvent> {
         match fact {
+            Record::Control(Control::SessionClosed) => match self.role(id) {
+                Role::Trunk => Some(DesktopEvent::Boundary),
+                Role::Helper => self.set_busy(id, false),
+            },
             Record::Display(Display::SubagentDone {
                 name,
                 outcome,
@@ -250,7 +252,7 @@ impl Router {
                 let elapsed_secs = *elapsed_ms as f64 / 1000.0;
                 Some(DesktopEvent::HelperDone {
                     name: name.clone(),
-                    ok: *outcome == Settlement::Replied,
+                    ok: matches!(outcome, Status::Replied(())),
                     elapsed_secs,
                 })
             }
@@ -262,10 +264,9 @@ impl Router {
     }
 
     fn route_born(&mut self, id: AgentId) -> Option<DesktopEvent> {
-        if self.root == Some(id) {
-            None
-        } else {
-            self.set_busy(id, true)
+        match self.role(id) {
+            Role::Trunk => None,
+            Role::Helper => self.set_busy(id, true),
         }
     }
 
@@ -352,10 +353,18 @@ mod tests {
     use exarch::card::Mark;
     use exarch::port::Signal;
     use exarch::record::{AgentState, NonEmpty};
+    use exarch::record::{Cause, EnquiryAction};
     use ral_core::data::datum::Datum as _;
     use ral_core::fact::Done;
     use ral_core::fact::{Read, Worker};
     use ral_core::shell::runtime::{Observation, Observed};
+
+    fn ended() -> Transient {
+        Transient::Died {
+            reason: Cause::Ended,
+            failures: vec![],
+        }
+    }
 
     fn observation_wire(what: Observed) -> ral_core::data::FOValue {
         Observation::instant(ral_core::test_helper::site(), None, what).encode()
@@ -730,7 +739,7 @@ mod tests {
             summary: None,
         });
         let harness = Record::Display(Display::HarnessCall {
-            verb: "v".into(),
+            verb: EnquiryAction::Message,
             subject: None,
             payload: "p".into(),
             failed: false,
@@ -824,24 +833,32 @@ mod tests {
         assert_eq!(busy_count(router.route_born(first)), Some(1));
         assert!(router.route_born(first).is_none());
         assert_eq!(busy_count(router.route_born(second)), Some(2));
+        assert_eq!(busy_count(router.route_transient(first, &ended())), Some(1));
+        assert!(router.route_transient(first, &ended()).is_none());
         assert_eq!(
-            busy_count(router.route_transient(first, &Transient::Died { failures: vec![] })),
-            Some(1)
-        );
-        assert!(
-            router
-                .route_transient(first, &Transient::Died { failures: vec![] })
-                .is_none()
-        );
-        assert_eq!(
-            busy_count(router.route_transient(second, &Transient::Died { failures: vec![] })),
+            busy_count(router.route_transient(second, &ended())),
             Some(0)
         );
-        assert!(
-            router
-                .route_transient(AgentId::new(7), &Transient::Died { failures: vec![] })
-                .is_none()
-        );
+        assert!(router.route_transient(AgentId::new(7), &ended()).is_none());
+    }
+
+    #[test]
+    fn committed_close_clears_helper_activity_and_the_roots_stream_without_waiting_for_death() {
+        let mut router = ready_router();
+        let root = AgentId::new(7);
+        let helper = AgentId::new(8);
+        let sibling = AgentId::new(9);
+        let close = Record::Control(Control::SessionClosed);
+        assert_eq!(busy_count(router.route_born(helper)), Some(1));
+        assert_eq!(busy_count(router.route_born(sibling)), Some(2));
+        assert_eq!(busy_count(router.route_fact(helper, &close)), Some(1));
+        assert!(router.route_transient(helper, &ended()).is_none());
+        assert!(matches!(
+            router.route_fact(root, &close),
+            Some(DesktopEvent::Boundary)
+        ));
+        assert!(router.route_transient(root, &ended()).is_none());
+        assert_eq!(busy_count(router.route_fact(sibling, &close)), Some(0));
     }
 
     #[test]
@@ -853,11 +870,7 @@ mod tests {
             busy_count(router.route_transient(helper, &Transient::State(AgentState::Ready))),
             Some(0)
         );
-        assert!(
-            router
-                .route_transient(helper, &Transient::Died { failures: vec![] })
-                .is_none()
-        );
+        assert!(router.route_transient(helper, &ended()).is_none());
     }
 
     #[test]
@@ -910,11 +923,7 @@ mod tests {
                     ),
                     Some(expected)
                 );
-                assert!(
-                    router
-                        .route_transient(AgentId::new(id), &Transient::Died { failures: vec![] })
-                        .is_none()
-                );
+                assert!(router.route_transient(AgentId::new(id), &ended()).is_none());
             }
         }
     }
@@ -948,7 +957,14 @@ mod tests {
             })
         };
         let root = AgentId::new(0);
-        let line = |number, records| Signal::Commit(root, Commit::placeholder(number, records));
+        let line = |number, records| {
+            Signal::Commit(NonEmpty::one(Commit::placeholder(
+                root,
+                number - 1,
+                number,
+                records,
+            )))
+        };
         let mut batches = Vec::new();
         let mut narrator = Narrator::new(|events| batches.push(events));
         narrator.accept(line(
@@ -1032,7 +1048,7 @@ mod tests {
             name,
             ok,
             elapsed_secs,
-        }) = router.route_fact(AgentId::new(0), &done(Settlement::Replied))
+        }) = router.route_fact(AgentId::new(0), &done(Status::Replied(())))
         else {
             panic!("expected a HelperDone event");
         };
@@ -1042,9 +1058,7 @@ mod tests {
 
         let Some(DesktopEvent::HelperDone { ok, .. }) = router.route_fact(
             AgentId::new(0),
-            &done(Settlement::Failed {
-                reason: exarch::record::ChildFailure::Panicked("boom".into()),
-            }),
+            &done(Status::Failed(Cause::Panicked("boom".into()))),
         ) else {
             panic!("expected a HelperDone event");
         };
@@ -1053,76 +1067,37 @@ mod tests {
 
     #[test]
     fn report_fire_clear_and_resume_lines_project_no_event() {
-        use exarch::record::{Control, Record};
-        use serde_json::json;
+        use exarch::record::{Post, Sender};
 
-        let selected = exarch::provider::Selected::for_test("m");
-        let post = json!({"voice": "wakeup", "text": "wake"});
-        let schedule = json!({
-            "prompt": "wake", "trigger": "after 1s", "next_unix_ms": 1000, "fires": 1,
-            "origin": "agent"
-        });
-        let lines = [
-            (
-                "report",
-                vec![
-                    json!({"status": {"status": {"failed": {"panicked": "ended"}}}}),
-                    json!({"unscheduled": {"label": "wake"}}),
-                    json!({"withdrawn": {"posts": [2, 3]}}),
-                ],
-            ),
-            (
-                "recurring fire",
-                vec![
-                    json!({"posted": post}),
-                    json!({"scheduled": {"label": "wake", "schedule": schedule}}),
-                ],
-            ),
-            (
-                "terminal fire",
-                vec![
-                    json!({"posted": post}),
-                    json!({"unscheduled": {"label": "wake"}}),
-                ],
-            ),
-            (
-                "clear",
-                vec![
-                    json!({"withdrawn": {"posts": [2, 3]}}),
-                    json!({"unscheduled": {"label": "one"}}),
-                    json!({"unscheduled": {"label": "two"}}),
-                ],
-            ),
-            (
-                "resume",
-                vec![
-                    json!({"session_resumed": {"selected": selected, "returns": true, "at_unix_ms": 1}}),
-                    json!({"withdrawn": {"posts": [2, 3]}}),
-                    json!({"job_settled": {"job": 1, "stopped": false}}),
-                    json!({"unscheduled": {"label": "wake"}}),
-                ],
-            ),
+        let controls = [
+            Control::Status {
+                status: Status::Failed(Cause::Ended),
+            },
+            Control::Posted(Post {
+                sender: Sender::Wakeup { booking: 2 },
+                text: "wake".into(),
+            }),
+            Control::Fired {
+                label: "wake".into(),
+                booking: 2,
+                next_unix_ms: Some(3),
+            },
+            Control::Fired {
+                label: "wake".into(),
+                booking: 2,
+                next_unix_ms: None,
+            },
+            Control::Cleared,
+            Control::Rebound,
+            Control::SessionResumed {
+                interrupted: true,
+                imported: vec![],
+            },
         ];
-        for (name, controls) in lines {
-            let mut records: Vec<Record> = controls
-                .into_iter()
-                .map(|value| {
-                    Record::Control(
-                        serde_json::from_value::<Control>(value).expect("production control shape"),
-                    )
-                })
-                .collect();
-            if name == "resume" {
-                records.push(Record::Forensic(Forensic::SystemNote {
-                    text: "the restart withdrew two queued inputs".into(),
-                }));
-            }
+        for control in controls {
+            let record = Record::Control(control);
             for role in [Role::Trunk, Role::Helper] {
-                let events = records
-                    .iter()
-                    .filter_map(|record| project(role, record))
-                    .count();
-                assert_eq!(events, 0, "{name}");
+                assert!(project(role, &record).is_none(), "{record:?}");
             }
         }
     }

@@ -13,20 +13,20 @@ use super::prompt::{Grip, PromptState};
 use super::providers::{self, ProvidersOverlay};
 use super::resources::{BusFigures, ScrollbackFigures, frontend_rows};
 use super::rewind::{self, RewindOverlay};
-use super::scrollback::Scrollback;
+use super::scrollback::{Scrollback, Update};
 use super::tabs::{Status, TabRow, Tabs};
 use crate::SessionInfo;
 use crate::card::Card;
 use crate::port::{BusReceiver, Command, Port, Read, Rewrite};
 use crate::provider::{Bureau, Usage};
-use crate::record::{AgentId, Born, Commit, Resumed, Transient};
+use crate::record::{AgentId, Born, Commit, Control, Record, Resumed, Transient};
 use clipboard::Clipboard;
 use ral_core::own::OwnDir;
 
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use std::{sync::mpsc, time::Duration};
+use std::{collections::VecDeque, sync::mpsc, time::Duration};
 
 /// Rows one wheel notch, or one edge-drag step, scrolls; paging keys instead
 /// move a frame height, measured per-keystroke off the last drawn content.
@@ -155,9 +155,8 @@ pub(crate) struct App {
     opening: Card,
     /// Where a landed model switch is saved.
     pub(super) project: Result<OwnDir, String>,
-    /// What the resumed sessions' histories had spent.
-    recalled: Usage,
-    pending_models: Vec<(AgentId, Commit)>,
+    synced: u64,
+    pending_models: VecDeque<Commit>,
     /// Modal in behaviour — [`Self::key`] hands it every key — and in
     /// rendering: drawn last, over the dimmed session.
     pub(super) overlay: Option<Overlay>,
@@ -202,8 +201,8 @@ impl App {
         let mut app = Self {
             tabs: Tabs::new(first, born, port, Some(opening.clone())),
             project,
-            recalled: Usage::default(),
-            pending_models: Vec::new(),
+            synced: born.through,
+            pending_models: VecDeque::new(),
             prompt_state: prompt,
             opening,
             overlay: None,
@@ -220,16 +219,12 @@ impl App {
             cwd_basename,
             last_title: String::new(),
         };
-        app.welcome(first, born.resumed);
+        app.welcome(first, born);
         app
     }
 
     pub fn total_usage(&self) -> Usage {
-        self.recalled + self.tabs.port().usage()
-    }
-
-    pub(super) fn recalled(&self) -> Usage {
-        self.recalled
+        self.tabs.port().usage()
     }
 
     /// Whether the focused tab still has a live mailbox.
@@ -331,51 +326,66 @@ impl App {
             || self.overlay.is_some()
     }
 
-    /// Fold one whole commit into the screen through the scrollback that
-    /// mirrors its log ([`Scrollback::commit`]). A commit that starts the mirror
-    /// over is a `/clear`, which retires the agent's descendants' tabs.  A
-    /// tab in the linger window is frozen: it still renders its final frame
-    /// and ages out, but no further event belongs in it.
-    pub fn commit(&mut self, id: AgentId, commit: &Commit) {
-        if commit.records().iter().any(|record| {
-            matches!(
-                record.value(),
-                crate::record::Record::Control(crate::record::Control::ModelChanged { .. })
-            )
-        }) {
-            self.pending_models.push((id, commit.clone()));
-        }
+    /// Apply one attached agent's slice in publication order.
+    pub fn commit(&mut self, commit: &Commit) {
+        let id = commit.agent();
         if self.tabs.lingering(id) {
             return;
         }
-        self.tabs.commit_job(id, commit);
-        if self.with_scrollback(id, |sb| sb.commit(commit)) == Some(true) {
-            if let Some(status) = self.tabs.status_mut(id) {
-                *status = Status::new();
+        let Some((update, landed)) = self.with_scrollback(id, |sb| {
+            let before = sb.last_agent();
+            let update = sb.commit(commit);
+            (
+                update,
+                before < commit.number() && sb.last_agent() == commit.number(),
+            )
+        }) else {
+            return;
+        };
+        match update {
+            Update::Quiet => {}
+            Update::Epoch => {
+                if let Some(status) = self.tabs.status_mut(id) {
+                    *status = Status::new();
+                }
+                self.tabs.retire_subtree(id);
+                self.gesture.clear();
             }
-            self.tabs.retire_subtree(id);
-            self.gesture.clear();
+            Update::Closed => {
+                self.tabs.freeze(id);
+                self.gesture.clear();
+            }
+        }
+        if landed
+            && commit.records().iter().any(|record| {
+                matches!(
+                    record.value(),
+                    Record::Control(Control::ModelChanged { .. })
+                )
+            })
+        {
+            self.pending_models.push_back(commit.clone());
         }
         self.persist_synced_models();
     }
 
-    pub(super) fn synced(&mut self, id: AgentId, through: u64) {
-        self.with_scrollback(id, |sb| sb.synced(through));
+    pub(super) fn synced(&mut self, through: u64) {
+        self.synced = self.synced.max(through);
+        self.tabs.synced(self.synced);
         self.persist_synced_models();
     }
 
     fn persist_synced_models(&mut self) {
-        let pending = std::mem::take(&mut self.pending_models);
-        for (id, commit) in pending {
-            if self
-                .tabs
-                .scrollback(id)
-                .is_some_and(|sb| sb.covers(commit.number()))
-            {
-                model_picker::persist_landed(self, &commit);
-            } else {
-                self.pending_models.push((id, commit));
-            }
+        while self
+            .pending_models
+            .front()
+            .is_some_and(|commit| commit.number() <= self.synced)
+        {
+            let commit = self
+                .pending_models
+                .pop_front()
+                .expect("the front was covered");
+            model_picker::persist_landed(self, &commit);
         }
     }
 
@@ -391,25 +401,19 @@ impl App {
     pub fn born(&mut self, id: AgentId, born: &Born) {
         let opening = born.parent.is_none().then(|| self.opening.clone());
         self.tabs.born(id, born, opening);
-        self.welcome(id, born.resumed);
+        self.welcome(id, born);
     }
 
-    fn welcome(&mut self, id: AgentId, resumed: Option<Resumed>) {
-        let Some(Resumed { turn, bytes }) = resumed else {
-            self.with_scrollback(id, Scrollback::catch_up);
-            return;
-        };
-        if let Some(spent) = self.with_scrollback(id, |sb| {
-            sb.recall(bytes);
-            sb.usage()
-        }) {
-            self.recalled += spent;
+    fn welcome(&mut self, id: AgentId, born: &Born) {
+        self.synced(born.through);
+        if let Some(Resumed { turn, bytes }) = born.resumed {
+            self.with_scrollback(id, |sb| sb.recall(bytes));
+            self.push_note(
+                id,
+                &format!("resumed: {turn} turns, {} KB", bytes.div_ceil(1024)),
+            );
         }
-        self.push_note(
-            id,
-            &format!("resumed: {turn} turns, {} KB", bytes.div_ceil(1024)),
-        );
-        self.with_scrollback(id, Scrollback::catch_up);
+        self.with_scrollback(id, |sb| sb.catch_up(born.cursor));
     }
 
     /// Draw one live-only transient directly, with no log-backed fold: the
@@ -417,7 +421,7 @@ impl App {
     /// Every variant is routed here: to the tabs, the tab's [`Status`], or its
     /// scrollback.
     pub fn transient(&mut self, id: AgentId, t: Transient, bus: &BusReceiver) {
-        if self.tabs.lingering(id) {
+        if self.tabs.lingering(id) && !matches!(t, Transient::Died { .. }) {
             return;
         }
         match t {

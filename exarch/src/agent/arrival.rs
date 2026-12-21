@@ -2,8 +2,10 @@
 
 use crate::agent::nursery::Nursery;
 use crate::agent::{Body, EngineState};
-use crate::bus::{Input, notice, surface_notice};
-use crate::record::{AgentId, Display, NonEmpty, PostId, Record, Transcript, Voice};
+use crate::bus::{Input, surface_notice};
+use crate::record::{
+    AgentId, Display, NonEmpty, PostId, Record, SeedKind, Transcript, Voice, notice,
+};
 use crate::shell_eval::surface::completion_display;
 
 pub(crate) struct Prompt {
@@ -81,6 +83,15 @@ pub(super) fn admit(
             }
             (None, text, Voice::Human, preface.clone())
         }
+        Input::Seed { kind, text } => (
+            None,
+            text.clone(),
+            match kind {
+                SeedKind::Prompt => Voice::Human,
+                SeedKind::Continue => Voice::Harness,
+            },
+            None,
+        ),
         Input::Task(message) => (None, message.text.clone(), Voice::Peer, None),
         Input::Message(message) => (None, message.render(), Voice::Peer, None),
         Input::Child {
@@ -89,14 +100,13 @@ pub(super) fn admit(
             status,
             elapsed,
         } => {
-            if !nursery.holds(*id) {
+            if !nursery.contains(*id) {
                 return None;
             }
-            let outcome = status.settlement();
-            let text = notice(name, &outcome, *elapsed);
+            let text = notice(name, status, *elapsed);
             let display = Display::SubagentDone {
                 name: name.to_string(),
-                outcome,
+                outcome: status.as_ref().map(|_| ()),
                 elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
             };
             (Some(display), text, Voice::Harness, None)

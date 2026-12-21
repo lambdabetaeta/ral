@@ -8,7 +8,7 @@ pub(crate) use crate::bus::{MERGE_TEXT_CAP, WORKER_PANIC_PREFIX};
 use crate::agent::fleet::Registry;
 use crate::bus::{AgentAddress, UsageMeter};
 use crate::provider::{Selected, Usage};
-use crate::record::{AgentId, JobId, PostId, Unavailable};
+use crate::record::{AgentId, Cause, JobId, PostId, Unavailable};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,6 +50,23 @@ impl std::fmt::Display for WithdrawalFailed {
 }
 impl std::error::Error for WithdrawalFailed {}
 
+/// Why a frontend cannot cut a root.
+#[derive(Debug, PartialEq, Eq)]
+pub enum EndRefused {
+    Ended(Ended),
+    Helper(AgentId),
+}
+
+impl std::fmt::Display for EndRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ended(ended) => ended.fmt(f),
+            Self::Helper(id) => write!(f, "agent {id} is a helper; only its owner can dismiss it"),
+        }
+    }
+}
+impl std::error::Error for EndRefused {}
+
 impl Port {
     pub(crate) fn new(registry: Arc<Registry>, meter: UsageMeter) -> Self {
         Self { registry, meter }
@@ -67,21 +84,22 @@ impl Port {
 
     /// Whether `agent` still lives, without reading its status.
     pub fn is_live(&self, agent: AgentId) -> bool {
-        self.registry.get(agent).is_some()
+        self.live(agent).is_ok()
     }
 
-    /// Queue the human's `text`; the model alone reads `preface`, the harness's, before it.
+    /// Queue the human's `text` and return the post it became. Only the model reads `preface`.
     ///
     /// # Errors
-    /// Returns `Ended` once the agent has ended.
+    /// The agent cannot accept the post, or its append or certification failed.
     pub fn submit(
         &self,
         agent: AgentId,
         text: String,
         preface: Option<String>,
-    ) -> Result<(), Refused> {
-        self.live(agent)
-            .map_err(|_| Refused::Ended)?
+    ) -> Result<PostId, Refused> {
+        self.registry
+            .get(agent)
+            .ok_or(Refused::Ended)?
             .steer(text, preface)
     }
 
@@ -107,7 +125,7 @@ impl Port {
         self.live(agent)
             .map_err(WithdrawalFailed::Ended)?
             .recall()
-            .map_err(WithdrawalFailed::Unavailable)
+            .map_err(|error| withdrawal_error(agent, error))
     }
 
     /// Stop `job` if it is open, taking back its queued human prompts.
@@ -122,7 +140,7 @@ impl Port {
         self.live(agent)
             .map_err(WithdrawalFailed::Ended)?
             .stop(job)
-            .map_err(WithdrawalFailed::Unavailable)
+            .map_err(|error| withdrawal_error(agent, error))
     }
 
     /// The post `command` became, whose `Control::Taken` says the agent took it up.
@@ -130,17 +148,22 @@ impl Port {
     /// # Errors
     /// Returns `Ended` once the agent has ended.
     pub fn command(&self, agent: AgentId, command: Command) -> Result<PostId, Refused> {
-        self.live(agent)
-            .map_err(|_| Refused::Ended)?
+        self.registry
+            .get(agent)
+            .ok_or(Refused::Ended)?
             .command(command)
     }
 
-    /// End `agent` and its descendants; their owners still join them.
+    /// Cut a human root and its descendants without writing a close. Their owners join them.
     ///
     /// # Errors
-    /// Returns `Ended` once the agent has ended.
-    pub fn end(&self, agent: AgentId) -> Result<(), Ended> {
-        self.live(agent)?.end_life();
+    /// The root has ended, or `agent` is a helper.
+    pub fn end(&self, agent: AgentId) -> Result<(), EndRefused> {
+        let address = self.live(agent).map_err(EndRefused::Ended)?;
+        if address.parent().is_some() {
+            return Err(EndRefused::Helper(agent));
+        }
+        self.registry.exit_root(agent, Cause::Cancelled);
         Ok(())
     }
 
@@ -150,7 +173,17 @@ impl Port {
     }
 
     fn live(&self, agent: AgentId) -> Result<AgentAddress, Ended> {
-        self.registry.get(agent).ok_or(Ended(agent))
+        self.registry
+            .get(agent)
+            .filter(AgentAddress::is_live)
+            .ok_or(Ended(agent))
+    }
+}
+
+fn withdrawal_error(agent: AgentId, error: Unavailable) -> WithdrawalFailed {
+    match error {
+        Unavailable::Ended => WithdrawalFailed::Ended(Ended(agent)),
+        failed @ Unavailable::Failed(_) => WithdrawalFailed::Unavailable(failed),
     }
 }
 

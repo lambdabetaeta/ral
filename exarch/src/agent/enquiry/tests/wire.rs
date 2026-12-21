@@ -8,16 +8,15 @@ use crate::test_helper::{FakeFactory, Guest};
 
 fn with_wire_enquiries<R>(
     factory: Arc<FakeFactory>,
-    f: impl FnOnce(&mut Dispatch<'_>, Arc<Fleet>, TestAgent) -> R,
+    f: impl FnOnce(&mut Dispatch<'_>, Arc<Fleet>, &mut AgentMailbox) -> R,
 ) -> R {
     with_fleet_enquiries(
         3,
-        crate::agent::fleet::Launch {
-            location: crate::agent::location::Location::Wire {
+        |launch| {
+            launch.location = crate::agent::location::Location::Wire {
                 spec: crate::boot::test_attach().0,
                 factory,
-            },
-            ..crate::agent::fleet::Launch::for_test()
+            };
         },
         f,
     )

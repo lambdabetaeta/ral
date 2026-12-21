@@ -32,77 +32,112 @@ fn blocking_root() -> Agent {
 }
 
 #[test]
-fn headless_reply_runs_through_the_host_feed_in_both_formats() {
-    const CHILD: &str = "EXARCH_HEADLESS_REPLY_CHILD";
-    const EXPECTED_LOG: &str = "Expected root log: ";
-    if std::env::var_os(CHILD).is_none() {
-        // Capture process stdio without redirecting parallel tests' writers.
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "headless::tests::host::headless_reply_runs_through_the_host_feed_in_both_formats",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .expect("run the headless reply test in isolation");
-        let stdout = String::from_utf8(output.stdout).expect("test stdout is UTF-8");
-        let stderr = String::from_utf8(output.stderr).expect("headless stderr is UTF-8");
-        assert!(output.status.success(), "{stdout}\n{stderr}");
-        let expected: Vec<_> = stdout
-            .lines()
-            .filter_map(|line| line.strip_prefix(EXPECTED_LOG))
-            .collect();
-        let actual: Vec<_> = stderr
-            .lines()
-            .filter_map(|line| line.strip_prefix("Agent log: "))
-            .collect();
-        assert_eq!(expected.len(), 2, "one root directory per format: {stdout}");
-        assert_eq!(actual, expected, "{stderr}");
-        return;
-    }
+fn headless_attends_the_hosts_exact_staged_prompt_in_both_formats() {
+    use crate::host::{LaunchEngine, Stage};
+    use crate::record::{SeedKind, Sender, Voice};
+
+    let prompt = "  please work\n";
     for format in [OutputFormat::Text, OutputFormat::Json] {
-        let host = frontend_host(reply_script("[answer: 42]"), true);
-        let root_handle = host
-            .fleet()
-            .registry
-            .get(host.children()[0])
-            .expect("a live root");
-        println!("\n{EXPECTED_LOG}{}", root_handle.log_dir());
-        run_frontend(&host, format).expect("a deliberate reply succeeds");
+        let launch = TestLaunch::new("system");
+        let cwd = ral_core::host::cwd().unwrap();
+        let engine = LaunchEngine::Identity {
+            scratch: launch.scratch.clone(),
+            cwd: cwd.clone(),
+            grants: launch.grants,
+            terminal: ral_core::io::terminal::TerminalState::default(),
+        };
+        let provider = scripted("test-model", reply_script("[answer: 42]"));
+        let (host, staged) = Host::start(
+            launch.policy,
+            launch.system,
+            engine,
+            provider.clone(),
+            ral_core::protocol::RecordedGrants::default(),
+            Some(Stage::Prompt(prompt.into())),
+        )
+        .unwrap();
+        let [(root, seed)] = staged[..] else {
+            panic!("the host stages a single root seed");
+        };
+        let port = host.port();
+        let watchdog = ral_core::process::arm_callback(WAIT, {
+            let port = port.clone();
+            move || {
+                let _ended = port.end(root);
+            }
+        });
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        Headless::new(root, &mut out, &mut err)
+            .run(
+                &port,
+                host.feed(),
+                &SessionInfo {
+                    system_size: 0,
+                    system_files: &[],
+                    profile: "dangerous",
+                    extend: None,
+                    restrict_files: &[],
+                    cwd: &cwd,
+                },
+                &provider,
+                host.run_dir(),
+                seed,
+                format,
+            )
+            .expect("a deliberate reply to the exact seed is certified");
+        drop(watchdog);
+        let out = String::from_utf8(out).unwrap();
+        match format {
+            OutputFormat::Text => assert!(out.contains("answer") && out.contains("42"), "{out}"),
+            OutputFormat::Json => {
+                let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+                assert_eq!(json["result"], serde_json::json!({"answer": 42}));
+                assert_eq!(json["is_error"], false);
+            }
+        }
+        let expected_log = format!("Run log: {}/{}", host.run_dir(), record::RECORD);
         assert!(
-            root_handle
-                .inspect(|view| {
-                    matches!(
-                        view.report(),
-                        Some(ChildStatus::Replied(FOValue::Map { .. }))
-                    )
-                })
-                .expect("the cell is available")
+            String::from_utf8(err)
+                .unwrap()
+                .lines()
+                .any(|line| line == expected_log)
         );
+        let log = host.run_dir().path().join(record::RECORD);
         assert_eq!(host.end(), [] as [String; 0]);
+        let records = record::read_records(&log).unwrap();
+        let posts: Vec<_> = records
+            .iter()
+            .filter_map(|row| match row {
+                Record::Control(Control::Posted(post))
+                    if matches!(post.sender, Sender::Seed(_) | Sender::Human { .. }) =>
+                {
+                    Some((&post.sender, post.text.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(posts, [(&Sender::Seed(SeedKind::Prompt), prompt)]);
+        assert!(records.iter().any(|row| matches!(row,
+            Record::Control(Control::Taken { posts }) if posts.first == seed && posts.rest.is_empty())));
+        assert!(records.iter().any(|row| matches!(row,
+            Record::Transcript(Transcript::UserPrompt { voice: Voice::Human, text, .. }) if text == prompt)));
     }
 }
 
 #[test]
 fn headless_no_reply_runs_through_the_host_feed_in_both_formats() {
     for format in [OutputFormat::Text, OutputFormat::Json] {
-        let host = frontend_host(no_reply_script(), true);
-        let root_handle = host
-            .fleet()
-            .registry
-            .get(host.children()[0])
-            .expect("a live root");
+        let root = frontend_root(no_reply_script(), true);
+        let seed = stage(&root, "please work");
+        let root_handle = root.address().clone();
+        let host = testkit::host(root);
         assert_eq!(
-            run_frontend(&host, format),
+            run_frontend(&host, seed, format),
             Err("ended without calling `reply`".into())
         );
         assert!(
             root_handle
-                .inspect(|view| view.report()
-                    == Some(&ChildStatus::Failed(crate::record::ChildFailure::Cause(
-                        crate::failure::HelperFailure::NoReply
-                    ))))
+                .inspect(|view| view.report() == Some(&Status::Failed(Cause::NoReply)))
                 .expect("the cell is available")
         );
         assert_eq!(host.end(), [] as [String; 0]);
@@ -112,16 +147,16 @@ fn headless_no_reply_runs_through_the_host_feed_in_both_formats() {
 #[test]
 fn headless_stopped_runs_through_the_host_feed_in_both_formats() {
     for format in [OutputFormat::Text, OutputFormat::Json] {
-        let host = testkit::host(blocking_root());
-        let root_handle = host
-            .fleet()
-            .registry
-            .get(host.children()[0])
-            .expect("a live root");
+        let root = blocking_root();
+        let seed = stage(&root, "please work");
+        let root_handle = root.address().clone();
+        let host = testkit::host(root);
         let handle = root_handle.clone();
         let watchdog = ral_core::process::arm_callback(WAIT, {
-            let handle = handle.clone();
-            move || handle.end_life()
+            let (port, id) = (host.port(), handle.id());
+            move || {
+                let _ended = port.end(id);
+            }
         });
         let stopper = std::thread::spawn(move || {
             until(|| {
@@ -137,14 +172,14 @@ fn headless_stopped_runs_through_the_host_feed_in_both_formats() {
             assert_eq!(handle.stop(job).unwrap(), Some(Vec::new()));
         });
         assert_eq!(
-            run_frontend(&host, format),
+            run_frontend(&host, seed, format),
             Err("the agent was stopped".into())
         );
         stopper.join().unwrap();
         drop(watchdog);
         assert!(
             root_handle
-                .inspect(|view| view.report() == Some(&ChildStatus::Stopped))
+                .inspect(|view| view.report() == Some(&Status::Stopped))
                 .expect("the cell is available")
         );
         assert!(root_handle.is_live(), "Stop does not end the root's life");
@@ -157,27 +192,25 @@ fn headless_stopped_runs_through_the_host_feed_in_both_formats() {
 fn verdict_after_fault(
     root: Agent,
     fault: Option<&str>,
-    interfere: impl FnOnce(AgentAddress) + Send + 'static,
+    interfere: impl FnOnce(AgentAddress, Port) + Send + 'static,
 ) -> Result<(), String> {
     let publisher = root.fleet.bus.clone();
     let id = root.id();
-    let host = testkit::host(root);
-    let root_handle = host
-        .fleet()
-        .registry
-        .get(host.children()[0])
-        .expect("a live root");
-    wait_ready(&host);
+    let seed = stage(&root, "please work");
+    let root_handle = root.address().clone();
     if let Some(text) = fault {
         publisher.transient(id, Transient::Fault { text: text.into() });
     }
-    let handle = root_handle;
+    let host = testkit::host(root);
+    let port = host.port();
     let watchdog = ral_core::process::arm_callback(WAIT, {
-        let handle = handle.clone();
-        move || handle.end_life()
+        let port = port.clone();
+        move || {
+            let _ended = port.end(id);
+        }
     });
-    let outside = std::thread::spawn(move || interfere(handle));
-    let verdict = run_frontend(&host, OutputFormat::Json);
+    let outside = std::thread::spawn(move || interfere(root_handle, port));
+    let verdict = run_frontend(&host, seed, OutputFormat::Json);
     outside.join().unwrap();
     drop(watchdog);
     assert_eq!(host.end(), [] as [String; 0]);
@@ -185,19 +218,19 @@ fn verdict_after_fault(
 }
 
 #[test]
-fn a_report_takes_precedence_over_a_fault_and_a_fault_over_the_missing_reply() {
+fn a_nonterminal_fault_does_not_replace_the_seed_status_or_terminal_cause() {
     let fault = Some("earlier channel fault");
     let refused = Script::new().then(Reply::error(crate::provider::ProviderError::Api {
         model: "test-model".into(),
         cause: crate::agent::testkit::service_response(400, "request refused"),
     }));
     assert_eq!(
-        verdict_after_fault(frontend_root(reply_script("42"), true), fault, |_| {}),
+        verdict_after_fault(frontend_root(reply_script("42"), true), fault, |_, _| {}),
         Ok(())
     );
     assert_eq!(
-        verdict_after_fault(frontend_root(refused, true), fault, |_| {}),
-        Err(crate::failure::HelperFailure::Provider(
+        verdict_after_fault(frontend_root(refused, true), fault, |_, _| {}),
+        Err(Cause::Provider(
             crate::provider::ProviderError::Api {
                 model: "test-model".into(),
                 cause: crate::agent::testkit::service_response(400, "request refused")
@@ -207,7 +240,7 @@ fn a_report_takes_precedence_over_a_fault_and_a_fault_over_the_missing_reply() {
         .describe())
     );
     assert_eq!(
-        verdict_after_fault(blocking_root(), fault, |handle| {
+        verdict_after_fault(blocking_root(), fault, |handle, _| {
             until(|| {
                 handle
                     .inspect(|view| view.mail().job())
@@ -218,26 +251,14 @@ fn a_report_takes_precedence_over_a_fault_and_a_fault_over_the_missing_reply() {
         }),
         Err("the agent was stopped".to_string())
     );
-    for returns in [true, false] {
-        for fault in [None, Some("channel lost its facts")] {
-            let mut launch = TestLaunch::new("system");
-            launch.policy.returns = returns;
-            launch.policy.admission = Admission::Gated;
-            let gated = Agent::for_test_with(launch).unwrap();
-            assert_eq!(
-                verdict_after_fault(gated, fault, |handle| {
-                    until(|| !handle.queued().is_empty());
-                    handle.end_life();
-                }),
-                Err(if returns {
-                    "ended before reporting"
-                } else {
-                    fault.unwrap_or("the agent ended without a reply")
-                }
-                .to_string())
-            );
-        }
-    }
+    let mut launch = TestLaunch::new("system");
+    launch.policy.returns = true;
+    launch.policy.admission = Admission::Gated;
+    let gated = Agent::for_test_with(launch).unwrap();
+    assert_eq!(
+        verdict_after_fault(gated, fault, |handle, port| port.end(handle.id()).unwrap()),
+        Err(Cause::Cancelled.to_string())
+    );
 }
 
 #[test]
@@ -285,10 +306,12 @@ fn converse_carries_context_from_one_job_into_the_next() {
     let context = second
         .iter()
         .filter_map(|signal| match signal {
-            Signal::Commit(_, commit) => Some(commit.records()),
+            Signal::Commit(commits) => Some(commits.iter()),
             _ => None,
         })
         .flatten()
+        .filter(|commit| commit.agent() == root_handle.id())
+        .flat_map(Commit::records)
         .filter_map(|rec| match rec.value() {
             Record::Transcript(Transcript::ToolResult(result)) => Some(result.content.as_str()),
             _ => None,
@@ -330,24 +353,25 @@ fn ordinary_failed_conversation_remains_usable_for_the_next_job() {
 }
 
 #[test]
-fn an_ended_root_refuses_the_headless_prompt() {
-    let host = frontend_host(Script::new(), true);
-    let root_handle = host
-        .fleet()
-        .registry
-        .get(host.children()[0])
-        .expect("a live root");
-    root_handle.end_life();
+fn an_ended_root_does_not_resubmit_the_headless_prompt() {
+    let mut launch = TestLaunch::new("system");
+    launch.policy.returns = true;
+    launch.policy.admission = Admission::Gated;
+    let root = Agent::for_test_with(launch).unwrap();
+    let id = root.id();
+    let seed = stage(&root, "please work");
+    let host = testkit::host(root);
+    host.port().end(id).unwrap();
     assert_eq!(
-        run_frontend(&host, OutputFormat::Text),
-        Err(crate::bus::Refused::Ended.to_string())
+        run_frontend(&host, seed, OutputFormat::Text),
+        Err(Cause::Cancelled.to_string())
     );
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
 #[test]
 fn a_helper_without_a_reply_reports_failure_before_the_parent_settles() {
-    let root = frontend_root(
+    let mut root = frontend_root(
         Script::new()
             .then(Reply::text("waiting for help"))
             .then(Reply::text("thanks for the update")),
@@ -357,11 +381,8 @@ fn a_helper_without_a_reply_reports_failure_before_the_parent_settles() {
     set_provider(&mut child, scripted("test-model", no_reply_script()));
     testkit::take_task(&mut child.mailbox);
     let helper = child.address().clone();
-    let mut child = Some(child);
-    let host = Host::adopt_staged(vec![(root, None)], |root| {
-        testkit::launch_child(root, child.take().unwrap(), None);
-    })
-    .unwrap();
+    testkit::launch_child(&mut root, child, None);
+    let host = testkit::host(root);
     let root_handle = host
         .fleet()
         .registry
@@ -383,8 +404,8 @@ fn a_helper_without_a_reply_reports_failure_before_the_parent_settles() {
     assert!(signals.iter().any(|signal| {
         has_fact(signal, root_id, |record| {
             matches!(record, Record::Display(Display::SubagentDone {
-                name, outcome: Settlement::Failed { reason }, ..
-            }) if name == "flaky" && reason == &crate::record::ChildFailure::Cause(crate::failure::HelperFailure::NoReply))
+                name, outcome: Status::Failed(Cause::NoReply), ..
+            }) if name == "flaky")
         })
     }));
     assert!(
@@ -397,7 +418,7 @@ fn a_helper_without_a_reply_reports_failure_before_the_parent_settles() {
 
 #[test]
 fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
-    let root = frontend_root(
+    let mut root = frontend_root(
         Script::new()
             .then(Reply::text("waiting for help"))
             .then(Reply::text("thanks for the update")),
@@ -407,11 +428,8 @@ fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
     set_provider(&mut child, scripted("test-model", reply_script("42")));
     testkit::take_task(&mut child.mailbox);
     let helper = child.address().clone();
-    let mut child = Some(child);
-    let host = Host::adopt_staged(vec![(root, None)], |root| {
-        testkit::launch_child(root, child.take().unwrap(), None);
-    })
-    .unwrap();
+    testkit::launch_child(&mut root, child, None);
+    let host = testkit::host(root);
     let root_handle = host
         .fleet()
         .registry
@@ -439,7 +457,7 @@ fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
     assert!(tail.iter().any(|signal| {
         has_fact(signal, root.id(), |record| {
             matches!(record, Record::Display(Display::SubagentDone {
-                name, outcome: Settlement::Replied, ..
+                name, outcome: Status::Replied(()), ..
             }) if name == "helper")
         })
     }));
@@ -461,7 +479,11 @@ fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
             .count(),
         1
     );
-    assert!(helper.inspect(|view| view.report() == Some(&ChildStatus::Replied(FOValue::Int { value: 42 }))).expect("the cell is available"));
+    assert!(
+        helper
+            .inspect(|view| view.report() == Some(&Status::Replied(FOValue::Int { value: 42 })))
+            .expect("the cell is available")
+    );
     assert_eq!(
         root.stop(job).unwrap(),
         None,
@@ -471,34 +493,36 @@ fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
 }
 
 #[test]
-fn host_end_joins_other_roots_and_helpers_and_releases_their_names() {
-    let root = frontend_root(Script::new(), false);
-    let other = crate::agent::testkit::human_child(
-        &root,
-        crate::record::Memory::Amnemon,
-        Some("other-root".into()),
-    )
-    .unwrap();
+fn host_end_joins_other_roots_and_helpers_without_certifying_closes() {
+    let mut root = frontend_root(Script::new(), false);
     let child = testkit::marshalled_child(&root, "helper", "`inherit");
     let fleet = root.fleet.clone();
+    let root_handle = root.address().clone();
+    let child = testkit::launch_child(&mut root, child, None);
+    let host = testkit::host(root);
+    host.port()
+        .command(
+            root_handle.id(),
+            crate::port::Command::Read(crate::port::Read::Hatch {
+                memory: crate::record::Memory::Amnemon,
+                name: Some("other-root".into()),
+            }),
+        )
+        .unwrap();
+    receive_until(
+        &host,
+        |signal| matches!(signal, Signal::Born(_, born) if born.name == "other-root"),
+    );
     let handles = [
-        root.address().clone(),
-        other.address().clone(),
-        child.address().clone(),
+        root_handle,
+        fleet.registry.resolve("other-root").unwrap(),
+        child,
     ];
-    let root_id = root.id();
-    let mut child = Some(child);
-    let host = Host::adopt_staged(vec![(root, None), (other, None)], |root| {
-        if root.id() == root_id {
-            testkit::launch_child(root, child.take().unwrap(), None);
-        }
-    })
-    .unwrap();
     assert_eq!(host.end(), [] as [String; 0]);
     assert!(handles.iter().all(|handle| !handle.is_live()));
     assert!(
-        fleet.registry.is_empty(),
-        "end returns only after every name leaves"
+        !fleet.registry.is_empty(),
+        "a cut does not certify the agents' closes"
     );
     for handle in handles {
         assert!(handle.steer("too late".into(), None).is_err());
@@ -539,7 +563,10 @@ fn a_stale_stop_leaves_the_next_jobs_queue_untouched() {
     let job = first
         .iter()
         .filter_map(|signal| match signal {
-            Signal::Commit(id, commit) if *id == handle.id() => Some(commit.records()),
+            Signal::Commit(commits) => commits
+                .iter()
+                .find(|commit| commit.agent() == handle.id())
+                .map(Commit::records),
             _ => None,
         })
         .flatten()
@@ -571,7 +598,7 @@ fn a_reused_helper_keeps_its_thread_and_live_feed() {
     for _ in 0..3 {
         parent_script = parent_script.then(Reply::text("thanks for the second reply"));
     }
-    let root = frontend_root(parent_script, false);
+    let mut root = frontend_root(parent_script, false);
     let mut child = testkit::marshalled_child(&root, "helper", "`inherit");
     set_provider(
         &mut child,
@@ -590,11 +617,8 @@ fn a_reused_helper_keeps_its_thread_and_live_feed() {
     );
     testkit::take_task(&mut child.mailbox);
     let helper = child.address().clone();
-    let mut child = Some(child);
-    let host = Host::adopt_staged(vec![(root, None)], |root| {
-        testkit::launch_child(root, child.take().unwrap(), None);
-    })
-    .unwrap();
+    testkit::launch_child(&mut root, child, None);
+    let host = testkit::host(root);
     let root_handle = host
         .fleet()
         .registry
@@ -616,14 +640,14 @@ fn a_reused_helper_keeps_its_thread_and_live_feed() {
     signals.extend(wait_settled(&host));
     assert!(
         helper
-            .inspect(|view| view.report() == Some(&ChildStatus::Replied(FOValue::Int { value: 1 })))
+            .inspect(|view| view.report() == Some(&Status::Replied(FOValue::Int { value: 1 })))
             .expect("the cell is available")
     );
     root_handle.steer("follow up".into(), None).unwrap();
     signals.extend(wait_settled(&host));
     assert!(
         helper
-            .inspect(|view| view.report() == Some(&ChildStatus::Replied(FOValue::Int { value: 2 })))
+            .inspect(|view| view.report() == Some(&Status::Replied(FOValue::Int { value: 2 })))
             .expect("the cell is available")
     );
     assert!(helper.is_live());

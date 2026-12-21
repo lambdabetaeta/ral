@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
-generated_at_date: 2026-12-20
+generated_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
+generated_at_date: 2026-12-21
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
 ---
 
@@ -10,8 +10,8 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 ## Facade
 
-- `provider.rs`: `Provider` (a `Backend` of `Live` or `Scripted`, an `Account`, an immutable `Selected`), `Provider::complete` (admits through `Rations`, streams, settles), `admit_login`, `credential_files` (every file holding one of our credentials, denied by `policy::for_invocation`).
-- `bureau.rs`: `Bureau` (`Live { engine, holdings }` or `Scripted`) is the only place a live `Provider` is minted (`Bureau::build`, taking a `Choice`); `Holdings` bundles the credential store, model catalog and `Rations` behind two mutexes (store first), with `Holdings::change` as the one route for store changes.
+- `provider.rs`: `Provider`, `Backend`, `Selected`, `Admission` and `Submission`, shared by the attempt loop, credential refresh, catalog and meters; `admit_login` and `credential_files`.
+- `bureau.rs`: `Bureau::{build, build_admitted, build_for_recovery}` mint providers from a `Choice`; `Holdings` bundles the credential store, model catalog and `Rations`, and `Holdings::change` edits the store.
 - `scripted.rs`: `Script`, canned replies for `Backend::Scripted`.
 
 ## Identity and credentials
@@ -30,23 +30,23 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 - `state.rs`: `State` (account, model, via; tuning never persisted), `Opening` (`Named`, `Restored`, `Choose`), `named`.
 - `roles.rs`: `Roles`, models bound to names by `--role` for spawned agents, minted once at launch through `Bureau::build`.
 - `via.rs`: `Via`, the ordered upstream tags sent as `provider.order` with fallbacks off. `Via::new` is its one constructor, so the flag, the saved state, a record and the picker all meet `check`.
-- `request.rs`: `Request<'a>` borrows its inputs, including the system prompt; `Tuning`, `EFFORT_LADDER` and per-request `ChatOptions`; `tools.rs`: `ToolSpec` and `Toolset`, wire definitions only (dispatch is `agent::tools`).
+- `request.rs`: `Request<'a>` borrows its inputs, including the system prompt; `Tuning`, `EFFORT_LADDER` and per-request `ChatOptions`; `tools.rs`: `ToolSpec`, `Toolset`, `RAL`, `THINKING`, `CALL_TIMEOUT_SECS` (60 s default) and `DESCRIPTION_MAX` (60 characters); dispatch is on [[map/exarch/tools|tools]].
 
 ## Allowances and cost
 
 - `allowance.rs`: `Allowance`, `Scope`, `Consumption`, the `MeterSource` seam, `LiveMeters`, `Survey`; `allowance/meters/`: `codex.rs` and `openrouter.rs`, one module per `Meter` variant.
-- `rations.rs`: `Rations`, the per-account record of the last meter reading, the user's rung latches and the instants refusals hold a model or account until; `admit` before a send and `settle` after.
+- `rations.rs`: `Rations::{check, meter, settle}` for deferred holds, meter reads and accounting.
 - `pricing.rs`: the OpenRouter catalog fetched once per process, `ModelPricing::dollars`, `ModelCaps`, and the native DeepSeek rate table.
 - `usage.rs`: `Usage` (with `unreported`, `measured_input`), `UsageParts` and `humanize_tokens`, the one token formatter.
 
 ## Streaming, retry and errors
 
 - `transport.rs`: `Pool` (the process-wide tokio runtime, the prompt-cache key and the transport cache), `Transport` (a genai client bound to one credential and adapter; `metered`, `prepare`), `TransportKey`, `build_client`.
-- `stream.rs`: `Pool::complete`, the streaming attempt loop; `Delta` (`Say`, `Think`, `Retry`), `StepOut` (the captured assistant message with its calls in its parts), `Served`, `step_out_from_end`, `stalled_step_out`.
+- `stream.rs`: `Provider::complete`, the admitted streaming attempt loop; `Delta`, `StepOut`, `Served`, `step_out_from_end` and `stalled_step_out`.
 - `wire.rs`: `manufacture` and `Sealed`, the one builder of an owned `genai::ChatRequest`; `tool_defs`.
 - `retry.rs`: `retry_with_backoff`, `Attempt`, `budget`, `Wait`, `Recovery`, the attempt and delay constants.
 - `error.rs` and `error/projection.rs`: `ProviderError`, `Refusal`, `Limit`, `CutShort`, `CancelSite`, `Fault`, `from_genai`, projecting into `crate::failure` (`ServiceFailure`, `ProviderFailure`, `GenaiFailure`, `ReqwestFailure`, `WebcFailure`, `CredentialFailure`, `ProviderRefusalCause`, `RetryableProviderCause`, with OpenRouter JSON unwrapping in `failure/response.rs`, [[map/exarch|exarch]]); `reset.rs`: `at`, `unwaitable`, `limit`, `BODY_KEYS`.
-- `tls.rs`: the bundled-root TLS client, `STREAM_HEADER_TIMEOUT`, `STREAM_READ_TIMEOUT` and the keepalive bounds.
+- `tls.rs`: bundled-root `client` with redirects and transport retries disabled; `STREAM_HEADER_TIMEOUT`, `STREAM_READ_TIMEOUT` and the keepalive bounds.
 
 ## See also
 

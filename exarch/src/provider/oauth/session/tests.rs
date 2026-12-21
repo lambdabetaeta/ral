@@ -140,6 +140,25 @@ async fn fixture() -> (TestDir, CredentialHandle) {
     .unwrap()
 }
 
+impl CredentialHandle {
+    async fn prepare_until<F, Fut>(
+        &self,
+        deadline: Instant,
+        exchange: F,
+    ) -> Result<(), CredentialFailure>
+    where
+        F: FnOnce(OAuthToken) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<OAuthToken, RefreshError>> + Send,
+    {
+        self.prepare_admitted(deadline, None, exchange)
+            .await
+            .map_err(|why| match why {
+                PrepareError::Credential(why) => why,
+                PrepareError::Unavailable(_) => unreachable!("frontend preparation is not gated"),
+            })
+    }
+}
+
 async fn prepare(handle: &CredentialHandle, url: String) -> Result<(), CredentialFailure> {
     handle
         .prepare_until(

@@ -1,53 +1,96 @@
-use super::{Commit, Display, Record};
+use super::log::read_lines;
+use super::{AgentId, Control, Cursor, Display, EnquiryAction, Lineage, Locus, Record, Transcript};
 use crate::card::{self, Change};
 use ral_core::fact::WriteOutcome;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::fs::File;
 use std::io;
+use std::path::Path;
 
 pub(crate) const UNRUN_TOOL_CALL: &str =
     "[EXARCH // No result: the deliberation ended before this call ran.]";
 
 const WITNESS_LIMIT: usize = 40;
 
-pub(super) fn in_flight_answer(
-    commits: impl Iterator<Item = io::Result<Commit>>,
+pub(super) fn evidence(
+    file: &mut File,
+    path: &Path,
+    end: Cursor,
+    dispatches: &BTreeMap<AgentId, Locus>,
     restarted: bool,
-) -> io::Result<String> {
-    let mut lines = String::new();
-    let mut witnesses = 0;
-    let mut witness = || {
-        witnesses += 1;
-        witnesses <= WITNESS_LIMIT
+) -> io::Result<BTreeMap<AgentId, String>> {
+    let Some(earliest) = dispatches.values().min_by_key(|locus| locus.seq()) else {
+        return Ok(BTreeMap::new());
     };
-    for commit in commits {
-        for record in commit?.records() {
-            let Record::Display(shown) = record.value() else {
+    let mut answers: BTreeMap<_, _> = dispatches
+        .keys()
+        .map(|&id| (id, Evidence::default()))
+        .collect();
+    let mut reached = Cursor::before(earliest);
+    for line in read_lines(file, path, reached, end.end)? {
+        let line = line?;
+        reached = line.cursor();
+        let birth = line.records().iter().find_map(|r| {
+            if let Record::Control(Control::SessionStarted(started)) = r.value() {
+                Some((r.agent(), started.lineage))
+            } else {
+                None
+            }
+        });
+        for row in line.records() {
+            let id = row.agent();
+            let Some(dispatch) = dispatches.get(&id) else {
                 continue;
             };
-            let line = match shown {
+            let answer = answers.get_mut(&id).expect("one answer for each dispatch");
+            if row.locus().seq() <= dispatch.seq() {
+                answer.dispatched |= row.locus() == dispatch
+                    && matches!(
+                        row.value(),
+                        Record::Transcript(Transcript::ToolDispatched { .. })
+                    );
+                continue;
+            }
+            let Record::Display(display) = row.value() else {
+                continue;
+            };
+            match display {
                 Display::Observation {
                     value,
                     deferred: false,
-                } => match card::observation_display_card(value) {
-                    Some(card) if witness() => card::summary_line(&card),
-                    None | Some(_) => continue,
-                },
+                } => {
+                    if let Some(card) = card::observation_display_card(value) {
+                        answer.effect(|| card::summary_line(&card));
+                    }
+                }
                 Display::Change {
                     change,
                     deferred: false,
-                } if witness() => change_line(change),
+                } => answer.effect(|| change_line(change)),
                 Display::HarnessCall {
                     verb,
                     subject,
                     failed,
                     ..
                 } => {
-                    let action = match subject {
-                        Some(subject) => format!("{verb} '{}'", escape_line_breaks(subject)),
-                        None => verb.clone(),
+                    let born = birth
+                        .filter(|(_, lineage)| {
+                            lineage.actor() == Some(id)
+                                && match lineage {
+                                    Lineage::Helper { .. } => *verb == EnquiryAction::Spawn,
+                                    Lineage::New { .. } => *verb == EnquiryAction::New,
+                                    Lineage::Branch { .. } => *verb == EnquiryAction::Branch,
+                                    Lineage::Found { .. } => false,
+                                }
+                        })
+                        .map(|(id, _)| id);
+                    let text = if *failed {
+                        format!("refused `{}`{}", verb.verb(), named(subject.as_deref()))
+                    } else {
+                        act_line(*verb, subject.as_deref(), born, restarted)
                     };
-                    let testimony = if *failed { "refused" } else { "requested" };
-                    format!("`{action}`: {testimony}")
+                    answer.line(&text);
                 }
                 Display::Thinking { .. }
                 | Display::Answer { .. }
@@ -55,37 +98,129 @@ pub(super) fn in_flight_answer(
                 | Display::Verdict { .. }
                 | Display::SubagentDone { .. }
                 | Display::Observation { deferred: true, .. }
-                | Display::Change { .. }
+                | Display::Change { deferred: true, .. }
                 | Display::Card { .. }
                 | Display::Done { .. }
-                | Display::Context { .. } => continue,
-            };
-            lines.push_str("- ");
-            lines.push_str(&line);
-            lines.push('\n');
+                | Display::Context { .. } => {}
+            }
+        }
+    }
+    if reached != end {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!(
+                "{}: evidence reached line {} at byte {}, expected line {} at byte {}",
+                ral_core::path::shown(path),
+                reached.commit,
+                reached.end,
+                end.commit,
+                end.end,
+            ),
+        ));
+    }
+    answers
+        .into_iter()
+        .map(|(id, answer)| {
+            if !answer.dispatched {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "{}: the dispatch at {:?} does not name agent {id}'s call",
+                        ral_core::path::shown(path),
+                        dispatches[&id].seq()
+                    ),
+                ));
+            }
+            Ok((id, answer.answer(restarted)))
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Evidence {
+    lines: String,
+    effects: usize,
+    dispatched: bool,
+}
+
+impl Evidence {
+    fn effect(&mut self, line: impl FnOnce() -> String) {
+        self.effects += 1;
+        if self.effects <= WITNESS_LIMIT {
+            self.line(&line());
         }
     }
 
-    let stop = if restarted {
-        "exarch stopped"
+    fn line(&mut self, line: &str) {
+        self.lines.push_str("- ");
+        self.lines.push_str(line);
+        self.lines.push('\n');
+    }
+
+    fn answer(mut self, restarted: bool) -> String {
+        let stop = if restarted {
+            "exarch stopped"
+        } else {
+            "the deliberation faulted"
+        };
+        let header = format!(
+            "[EXARCH // {stop} after this call was dispatched: it may have run in part, and processes it started may still be running."
+        );
+        if self.lines.is_empty() {
+            return format!("{header}]\n[EXARCH // it recorded no effect before the stop.]");
+        }
+        if self.effects > WITNESS_LIMIT {
+            writeln!(self.lines, "… and {} more", self.effects - WITNESS_LIMIT)
+                .expect("writing to a String cannot fail");
+        }
+        format!(
+            "{header} Witnessed before the stop:]\n{}[EXARCH // nothing else of this call was recorded.]",
+            self.lines
+        )
+    }
+}
+
+pub(crate) fn act_line(
+    act: EnquiryAction,
+    subject: Option<&str>,
+    born: Option<AgentId>,
+    restarted: bool,
+) -> String {
+    let ephemeral = if restarted {
+        " (not restored after restart)"
     } else {
-        "the deliberation faulted"
+        ""
     };
-    let header = format!(
-        "[EXARCH // {stop} after this call was dispatched: it may have run in part, and processes it started may still be running."
-    );
-    if lines.is_empty() {
-        return Ok(format!(
-            "{header}]\n[EXARCH // it recorded no effect before the stop.]"
-        ));
-    }
-    if witnesses > WITNESS_LIMIT {
-        writeln!(lines, "… and {} more", witnesses - WITNESS_LIMIT)
-            .expect("writing to a String cannot fail");
-    }
-    Ok(format!(
-        "{header} Witnessed before the stop:]\n{lines}[EXARCH // nothing else of this call was recorded.]"
-    ))
+    let what = match act {
+        EnquiryAction::Spawn => "started agent",
+        EnquiryAction::New | EnquiryAction::Branch => "opened agent",
+        EnquiryAction::Stop => "requested a stop for agent",
+        EnquiryAction::Dismiss => "dismissed agent",
+        EnquiryAction::Message => "posted a message for agent",
+        EnquiryAction::Schedule => "armed the wakeup",
+        EnquiryAction::Unschedule => "removed the wakeup",
+        EnquiryAction::Reply => return format!("staged your reply{ephemeral}"),
+        EnquiryAction::ContextEvict => "evicted context",
+        EnquiryAction::Pin => "set pin",
+        EnquiryAction::Unpin => "cleared pin",
+    };
+    let subject = named(subject);
+    let agent = born.map_or_else(String::new, |id| format!(" (agent {id})"));
+    let suffix = if matches!(
+        act,
+        EnquiryAction::Stop | EnquiryAction::Pin | EnquiryAction::Unpin
+    ) {
+        ephemeral
+    } else {
+        ""
+    };
+    format!("{what}{subject}{agent}{suffix}")
+}
+
+fn named(subject: Option<&str>) -> String {
+    subject.map_or_else(String::new, |subject| {
+        format!(" '{}'", escape_line_breaks(subject))
+    })
 }
 
 fn change_line(change: &Change) -> String {

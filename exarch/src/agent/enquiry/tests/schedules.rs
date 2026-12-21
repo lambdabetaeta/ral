@@ -94,11 +94,11 @@ fn a_duplicate_schedule_is_refused_and_tiers_its_act_row() {
             .into_iter()
             .filter_map(|rec| match rec {
                 Record::Display(Display::HarnessCall {
-                    verb,
+                    verb: EnquiryAction::Schedule,
                     subject,
                     payload,
                     failed,
-                }) if verb == "schedule" => {
+                }) => {
                     assert_eq!(subject.as_deref(), Some("nightly"));
                     Some((payload, failed))
                 }
@@ -118,10 +118,6 @@ fn a_duplicate_schedule_is_refused_and_tiers_its_act_row() {
 }
 
 #[test]
-#[allow(
-    clippy::redundant_closure_for_method_calls,
-    reason = "method items do not satisfy try_transact's higher-ranked lifetime"
-)]
 fn schedules_list_reads_the_cell_even_when_the_timer_resource_is_empty() {
     with_granted_enquiries(|enquiries, mailbox| {
         enquiries.ask(add_req("2h", "fold-backed", "wake")).unwrap();
@@ -131,7 +127,13 @@ fn schedules_list_reads_the_cell_even_when_the_timer_resource_is_empty() {
         assert_eq!(rows.len(), 1);
         assert_eq!(str_field(&rows[0], "label"), Some("fold-backed"));
         assert_eq!(str_field(&rows[0], "trigger"), Some("after 2h"));
-        mailbox.try_transact(|txn| txn.clear()).unwrap();
+        assert!(
+            enquiries
+                .body
+                .schedules
+                .unschedule(mailbox.address(), "fold-backed", vec![])
+                .unwrap()
+        );
         assert_eq!(
             table(enquiries.ask(Request::Schedules(Schedules::List)).unwrap()),
             Vec::<FOValue>::new()
@@ -167,7 +169,7 @@ fn schedule_logical_refusal_is_not_a_recording_transaction_failure() {
         assert!(matches!(row.values().as_slice(), [
             Record::Display(Display::HarnessCall { verb, failed: true, .. }),
             Record::Forensic(crate::record::Forensic::HarnessResult { .. }),
-        ] if verb == "unschedule"));
+        ] if *verb == EnquiryAction::Unschedule));
     });
 }
 
@@ -199,14 +201,14 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
             assert!(matches!(row.values().as_slice(), [
                 Record::Display(Display::HarnessCall { verb, subject: Some(label), failed: true, .. }),
                 Record::Forensic(Forensic::HarnessResult { .. }),
-            ] if verb == expected_verb && label == expected_label));
+            ] if *verb == expected_verb && label == expected_label));
             assert_eq!(recorder.sync_count(), syncs);
             assert!(enquiries.audit().is_none());
         };
         assert_refused(
             enquiries,
             add_req("2h", RESUME_LABEL, "fake reset"),
-            "schedule",
+            EnquiryAction::Schedule,
             RESUME_LABEL,
         );
         let booking = mailbox
@@ -218,21 +220,18 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
             .checked_add(Duration::from_hours(2))
             .unwrap();
         let label = "harness-booking";
-        {
-            mailbox
-                .transact(|txn| {
-                    enquiries.body.schedules.schedule(
-                        txn,
-                        Trigger::At(at),
-                        "real reset".into(),
-                        label.into(),
-                        ScheduleOrigin::ProviderReset,
-                        vec![],
-                    )
-                })
-                .unwrap()
-                .unwrap();
-        }
+        enquiries
+            .body
+            .schedules
+            .schedule(
+                mailbox.address(),
+                Trigger::At(at),
+                "real reset".into(),
+                label.into(),
+                ScheduleOrigin::ProviderReset,
+                vec![],
+            )
+            .unwrap();
         let booking = || {
             mailbox
                 .transact(|txn| {
@@ -248,7 +247,12 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
             before,
             (Some(_), Some(ScheduleOrigin::ProviderReset))
         ));
-        assert_refused(enquiries, remove_req(label), "unschedule", label);
+        assert_refused(
+            enquiries,
+            remove_req(label),
+            EnquiryAction::Unschedule,
+            label,
+        );
         assert_eq!(booking(), before);
     });
 }
@@ -267,8 +271,9 @@ fn a_failed_schedule_sync_keeps_the_effect_and_its_single_row() {
             } else {
                 add_req("2h", label, "wake")
             };
+            let dir = enquiries.fleet.launch.run_dir().clone();
+            let before = dir.read(crate::record::RECORD).unwrap();
             let recorder = enquiries.body.log.seam();
-            let before = commits(recorder).len();
             let syncs = recorder.sync_count();
             recorder.before_sync(|| Err(std::io::Error::other("schedule S3 failure")));
 
@@ -281,11 +286,8 @@ fn a_failed_schedule_sync_keeps_the_effect_and_its_single_row() {
                 ))
             );
             assert_eq!(recorder.sync_count(), syncs + 1);
-            let after = commits(recorder);
-            let [commit] = &after[before..] else {
-                panic!("a failed sync must not add a refusal row");
-            };
-            assert!(matches!(commit.values().as_slice(), [
+            let line = one_appended_line(&dir, &before);
+            assert!(matches!(line.as_slice(), [
                 Record::Control(effect),
                 Record::Display(Display::HarnessCall { failed: false, .. }),
                 Record::Forensic(Forensic::HarnessResult { .. }),
@@ -296,7 +298,8 @@ fn a_failed_schedule_sync_keeps_the_effect_and_its_single_row() {
             }));
             assert_eq!(
                 mailbox
-                    .transact(|txn| txn.schedules().get(label).is_some())
+                    .address()
+                    .inspect(|view| view.schedules().get(label).is_some())
                     .unwrap(),
                 !remove,
             );

@@ -1,5 +1,4 @@
-//! The tools a request may advertise: their wire definitions alone; dispatch
-//! is `agent::tools`'.
+//! The wire definitions of the tools a request may advertise.
 
 use serde_json::{Value, json};
 

@@ -4,22 +4,20 @@ use crate::agent::engine::Engine;
 use crate::agent::fleet::Recipe;
 use crate::agent::location::Location;
 use crate::agent::{
-    Agent, ENGINE_ENDED, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindMode,
-    RebindOutcome, gauge,
+    Agent, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindMode, RebindOutcome, gauge,
 };
-use crate::record::{Forensic, NonEmpty, Record, Transcript, Unavailable};
+use crate::record::{Cause, Forensic, NonEmpty, Record, Unavailable};
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::Disconnect;
 use ral_core::error::Error;
 use ral_core::path::{CwdPath, EnginePath};
-use ral_core::protocol::{FreshSession, Origin};
+use ral_core::protocol::Origin;
 use ral_core::sync::LockExt;
 use std::mem;
 use std::sync::Arc;
 
 impl Agent {
-    /// The one terminal exit: retire a still-live engine, record `loss`, and
-    /// end the agent.
+    /// Lose the engine without foreclosing repair of an in-flight batch.
     pub(in crate::agent) fn lose(&mut self, loss: Loss) {
         let displaced = mem::replace(&mut self.state, EngineState::Replacing);
         self.retire(displaced);
@@ -27,7 +25,6 @@ impl Agent {
             self.record_disconnect(cause);
         }
         self.state = EngineState::Lost(loss);
-        self.address().end_life();
     }
 
     /// Record the engine's death, and tell its location.
@@ -52,9 +49,11 @@ impl Agent {
             "agent '{}' ended without certified engine teardown: {why}",
             self.address().name()
         );
-        self.seam().emit_or_end(Forensic::TeardownFailed {
-            failure: failure.clone(),
-        });
+        if self.address().is_live() {
+            self.seam().emit_or_end(Forensic::TeardownFailed {
+                failure: failure.clone(),
+            });
+        }
         self.body.failures.push(failure.clone());
         Some(failure)
     }
@@ -65,7 +64,7 @@ impl Agent {
             return Ok(None);
         };
         self.body.log.advance(&commit);
-        self.seam().sync()?;
+        self.fleet.log.sync_through(commit.number())?;
         Ok(Some(generation))
     }
 
@@ -78,17 +77,19 @@ impl Agent {
             self.lose(loss);
             return Err(failure);
         }
+        if let Err(why) = self.seam().admit(self.address().scope_node()) {
+            self.state = EngineState::Lost(loss);
+            return Err(why.to_string());
+        }
         fresh.install(self.address(), generation);
         self.body.gauges.reset_engine_local();
         self.state = EngineState::Live { engine: fresh };
         Ok(())
     }
 
-    /// End and join every helper, keeping each uncertified teardown.
-    pub(in crate::agent) fn dismiss_helpers(&mut self) {
-        let failures = mem::take(&mut self.body.nursery).dismiss_all();
+    pub(in crate::agent) fn join_helpers(&mut self) {
+        let failures = mem::take(&mut self.body.nursery).join_all();
         self.body.failures.extend(failures);
-        self.mailbox.clear_joins();
     }
 
     /// Replace a disconnected engine in place; transcript, helpers, pins and
@@ -124,6 +125,7 @@ impl Agent {
             .launch
             .location
             .lost(&EngineLost::replacing(cause, self.run_dir()));
+        let origin = self.replacement();
         let generation = self
             .fence_engine(
                 Forensic::EngineReplacing {
@@ -132,7 +134,7 @@ impl Agent {
                 .into(),
             )
             .ok()??;
-        match self.fleet.launch.location.make(self.replacement()) {
+        match self.fleet.launch.location.make(origin) {
             Ok(fresh) => Some((fresh, generation)),
             Err(unbooted) => {
                 self.note_error(&format!(
@@ -147,11 +149,10 @@ impl Agent {
     /// The launch session under this agent's recorded grants: what replaces
     /// its engine.
     fn replacement(&self) -> Origin {
-        Origin::Fresh(FreshSession {
-            recorded: self.body.log.grants().clone(),
-            console: self.owns_console(),
-            ..self.fleet.launch.recipe().engine
-        })
+        self.fleet
+            .launch
+            .recipe()
+            .fresh(self.body.log.grants().clone(), self.owns_console())
     }
 
     fn ended(&self) -> RebindOutcome {
@@ -202,6 +203,7 @@ impl Agent {
         // No withdrawal can certify that nothing survives an earlier uncertified teardown.
         if !self.body.failures.is_empty() {
             self.lose(Loss::Uncertified);
+            self.end_after_work(Cause::Ended);
             return self.ended();
         }
         let Recipe {
@@ -212,11 +214,14 @@ impl Agent {
         if let Some(cwd) = cwd {
             session.cwd = EnginePath::Host(cwd.into_inner());
         }
-        let template = template.map_or(launched, Arc::from);
-        let fresh = match launch.location.make(Origin::Fresh(FreshSession {
-            console: self.owns_console(),
-            ..session.clone()
-        })) {
+        let recipe = Recipe {
+            template: template.map_or(launched, Arc::from),
+            engine: session,
+        };
+        let fresh = match launch
+            .location
+            .make(recipe.fresh(self.body.log.grants().clone(), self.owns_console()))
+        {
             Ok(fresh) => fresh,
             Err(unbooted) => {
                 return RebindOutcome::Failed(format!(
@@ -227,10 +232,10 @@ impl Agent {
         };
         // Only a root is rebound (`Host::rebind_engine`), and a root returns as its launch says.
         let system = match launch.prompt_for(
-            &template,
+            &recipe.template,
             &fresh,
             self.address().name(),
-            self.address().parent(),
+            false,
             launch.policy.returns,
             self.address().fuel(),
         ) {
@@ -241,58 +246,63 @@ impl Agent {
                 ));
             }
         };
-        let generation = match self.fence_engine(Transcript::System { text: system }.into()) {
-            Ok(Some(generation)) => generation,
-            Ok(None) => return self.ended(),
-            Err(why) => return RebindOutcome::LogRefused(why.to_string()),
-        };
-        self.dismiss_helpers();
+        let address = self.address().clone();
+        let generation =
+            match address.rebound(system, |id| fleet.registry.get(id), &mut self.body.log) {
+                Ok(generation) => generation,
+                Err(Unavailable::Ended) => return self.ended(),
+                Err(why @ Unavailable::Failed(_)) => {
+                    return RebindOutcome::LogRefused(why.to_string());
+                }
+            };
+        self.join_helpers();
         if !self.body.failures.is_empty() {
             self.lose(Loss::Uncertified);
+            self.end_after_work(Cause::Ended);
             return self.ended();
         }
         if self
             .swap_engine(fresh, generation, Loss::Uncertified)
             .is_err()
         {
+            self.end_after_work(Cause::Ended);
             return self.ended();
         }
-        *launch.recipe.lock_ignore_poison() = Recipe {
-            template,
-            engine: session,
-        };
+        *launch.recipe.lock_ignore_poison() = recipe;
         RebindOutcome::Rebound
     }
 
-    pub(crate) fn clear(&mut self) -> Result<(), String> {
-        let EngineState::Live { .. } = self.state else {
-            return Err(ENGINE_ENDED.into());
-        };
-        self.body
-            .log
-            .prepare_clear()
-            .map_err(|why| why.to_string())?;
-        let fresh = self
-            .fleet
-            .launch
-            .location
-            .make(self.replacement())
-            .map_err(|unbooted| Error::from(unbooted).plain())?;
-        let generation = self
-            .fence_engine(Transcript::Cleared.into())
-            .map_err(|why| why.to_string())?
-            .ok_or_else(|| "cannot clear: the agent has ended".to_string())?;
-        self.dismiss_helpers();
+    pub(in crate::agent) fn apply_clear(
+        &mut self,
+        fresh: Engine,
+        generation: u64,
+    ) -> Result<(), String> {
+        self.join_helpers();
         self.swap_engine(fresh, generation, Loss::Uncertified)?;
         self.body.pins.clear();
-        #[allow(
-            clippy::redundant_closure_for_method_calls,
-            reason = "the method item is not general enough for try_transact's higher-ranked lifetime"
-        )]
-        let cleared = self.mailbox.try_transact(|txn| txn.clear());
         self.body.schedules.clear();
         self.body.gauges = gauge::Gauges::default();
         self.body.nudges = self.body.nudges.reborn();
-        cleared.map_err(|why| why.to_string())
+        Ok(())
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        if matches!(self.state, EngineState::Retired) {
+            return;
+        }
+        if let Some(close) = self.fleet.log.closed_at(self.id()) {
+            let _certified = self.fleet.log.ensure_synced(close);
+            self.address()
+                .scope_node()
+                .cancel(ral_core::process::CancelCause::Cancelled);
+            self.address().wake();
+        } else {
+            self.fleet
+                .registry
+                .exit_root(self.address().root().id(), Cause::Ended);
+        }
+        let _teardown = self.teardown();
     }
 }

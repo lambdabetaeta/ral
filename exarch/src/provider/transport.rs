@@ -83,6 +83,7 @@ impl Transport {
     pub(super) async fn prepare(
         &self,
         cancel: &ral_core::process::Scope,
+        admission: &super::Admission,
     ) -> Result<(), super::ProviderError> {
         use super::error::CancelSite;
         let cancelled = || super::ProviderError::Cancelled(CancelSite::BeforeRequest);
@@ -95,7 +96,10 @@ impl Transport {
         tokio::select! {
             biased;
             () = super::retry::wait_for_cancel(cancel) => Err(cancelled()),
-            result = credential.prepare() => result.map_err(super::ProviderError::Credential),
+            result = credential.prepare(Some(admission)) => result.map_err(|why| match why {
+                oauth::PrepareError::Credential(why) => super::ProviderError::Credential(why),
+                oauth::PrepareError::Unavailable(why) => super::ProviderError::Unavailable(why),
+            }),
         }
     }
 
@@ -269,6 +273,8 @@ mod loopback {
                 .with_reqwest(
                     reqwest::Client::builder()
                         .no_proxy()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .retry(reqwest::retry::never())
                         .timeout(Duration::from_secs(10))
                         .build()
                         .unwrap(),
@@ -447,7 +453,8 @@ mod tests {
         let lock = state.open_write("oauth.lock").unwrap();
         lock.try_lock().unwrap();
         let cancel = SessionScope::default().child();
-        let preparation = transport.prepare(&cancel);
+        let admit: super::super::Admission = Arc::new(|_| Ok(()));
+        let preparation = transport.prepare(&cancel, &admit);
         tokio::pin!(preparation);
         assert!(futures_util::poll!(&mut preparation).is_pending());
         cancel.cancel(CancelCause::Interrupted);
@@ -461,13 +468,13 @@ mod tests {
             ))
         ));
         assert!(matches!(
-            transport.prepare(&cancel).await,
+            transport.prepare(&cancel, &admit).await,
             Err(super::super::ProviderError::Cancelled(
                 CancelSite::BeforeRequest
             ))
         ));
         drop(lock);
-        tokio::time::timeout(Duration::from_secs(5), handle.prepare())
+        tokio::time::timeout(Duration::from_secs(5), handle.prepare(None))
             .await
             .unwrap()
             .unwrap();
@@ -492,8 +499,9 @@ mod tests {
             file.write_all(b"{").unwrap();
         }
         let cancel = ral_core::process::SessionScope::default().child();
+        let admit: super::super::Admission = Arc::new(|_| Ok(()));
         assert!(matches!(
-            transport.prepare(&cancel).await,
+            transport.prepare(&cancel, &admit).await,
             Err(super::super::ProviderError::Credential(ref failure))
                 if matches!(failure.cause, CredentialCause::Store { operation, .. } if operation == CredentialStoreOperation::Read)
         ));

@@ -1,7 +1,8 @@
 use super::super::*;
 use crate::agent::enquiry::Dispatch;
 use crate::agent::{Agent, Factory as _};
-use crate::bus::{Admission, AgentIdentity, AgentMailbox, Input, Unit};
+use crate::bus::{Input, Then, Unit};
+use crate::record::{Control, PostId, Record, Sender};
 use crate::test_helper::{FakeFactory, Guest};
 use ral_core::carrier::Host;
 use ral_core::error::Error;
@@ -103,24 +104,8 @@ fn wire_engine_enquiry_is_answered_through_the_drain_loop() {
 #[test]
 fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
     let engine = wire_engine();
-    let id = crate::record::AgentId::new(0);
-    let (log, control) = crate::record::AgentLog::for_test(id, "test-model").unwrap();
-    let mut mailbox = AgentMailbox::new(
-        AgentIdentity {
-            id,
-            name: "wire".into(),
-            log_dir: log.dir().clone(),
-            started: Instant::now(),
-            parent: None,
-            fuel: 0,
-            home: SessionScope::default().child(),
-            admission: Admission::Free,
-            journal: log.seam().clone(),
-            barrier: std::sync::Arc::default(),
-        },
-        control,
-    );
-    engine.install(mailbox.address(), 0);
+    let mut owner = Agent::for_test("system").unwrap();
+    engine.install(owner.address(), owner.generation());
     let report = ral_core::carrier::dispatch_to_report(
         engine.transport(),
         ral_core::protocol::Run::captured(
@@ -143,17 +128,15 @@ fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
     );
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let hand = mailbox.drain();
-        if let Some(unit) = hand.front() {
-            assert!(
-                matches!(
-                    unit,
-                    Unit::Input(posts) if matches!(&posts.first.1, Input::Surface { done: Some(_) })
-                ),
-                "the batch carries the worker's completion marker"
-            );
-            break;
+    let completed = 'waiting: loop {
+        let mut hand = owner.mailbox.drain();
+        while let Some((_, unit)) = hand.take(Then::Nothing, Vec::new()).unwrap() {
+            let Unit::Input(posts) = unit else {
+                panic!("only the wire worker can post here");
+            };
+            if matches!(&posts.first.1, Input::Surface { done: Some(_) }) {
+                break 'waiting posts.first.0;
+            }
         }
         drop(hand);
         assert!(
@@ -161,8 +144,12 @@ fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
             "the settled worker's batch never reached the mailbox"
         );
         std::thread::sleep(Duration::from_millis(20));
-    }
+    };
 
+    assert!(crate::record::commits(owner.seam()).iter().any(|slice| {
+        matches!(slice.records().first.value(), Record::Control(Control::Posted(post))
+            if post.sender == Sender::Surface && PostId::of(slice) == completed)
+    }));
     engine.end().expect("the reaper certifies retirement");
 }
 

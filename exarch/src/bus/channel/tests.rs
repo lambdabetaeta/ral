@@ -1,5 +1,6 @@
 use super::{MERGE_TEXT_CAP, Signal, channel};
 use crate::record::{AgentId, Transient};
+use ral_core::protocol::RecordedGrants;
 use std::sync::mpsc::TryRecvError;
 
 const ONE: AgentId = AgentId::new(1);
@@ -97,7 +98,10 @@ fn bus_queue_lifecycle_events_survive_a_flood_uncrossed() {
     }
     tx.send_signal(Signal::Transient(
         AgentId::new(1),
-        Transient::Died { failures: vec![] },
+        Transient::Died {
+            reason: crate::record::Cause::Ended,
+            failures: vec![],
+        },
     ))
     .unwrap();
 
@@ -238,15 +242,19 @@ fn dropping_the_receiver_releases_pending_signals_and_rejects_both_senders() {
 
 #[test]
 fn closing_the_receiver_drops_pending_births_outside_the_queue_lock() {
-    use crate::record::{Born, Commit, Emitter, Publish};
+    use crate::provider::{Selected, Usage};
+    use crate::record::{Born, Commit, Lineage, NonEmpty, Publish, RunLog, Started};
+    use ral_core::{own::OwnDir, process::SessionScope};
     use std::sync::{Arc, Weak};
 
     struct Probe(Weak<super::BusShared>);
 
     impl Publish for Probe {
-        fn commit(&self, _: Commit) {}
+        fn usage(&self, _: Usage) {}
+        fn commit(&self, _: NonEmpty<Commit>) {}
+        fn born(&self, _: AgentId, _: Born) {}
         fn synced(&self, _: u64) {}
-        fn transient(&self, _: Transient) {}
+        fn transient(&self, _: AgentId, _: Transient) {}
     }
 
     impl Drop for Probe {
@@ -263,17 +271,30 @@ fn closing_the_receiver_drops_pending_births_outside_the_queue_lock() {
     }
 
     let (tx, rx) = channel();
-    let recorder = Emitter::none();
-    recorder.attach(Box::new(Probe(Arc::downgrade(&tx.0))));
+    let dir = OwnDir::for_test("channel-drop").unwrap();
+    let scope = SessionScope::default();
+    let (run, _, _) = RunLog::found(
+        &dir,
+        &scope,
+        Box::new(Probe(Arc::downgrade(&tx.0))),
+        Started {
+            lineage: Lineage::Found { resumable: false },
+            name: "main".into(),
+            selected: Selected::for_test("test"),
+            grants: RecordedGrants::default(),
+        },
+        String::new(),
+    )
+    .unwrap();
     tx.send_signal(Signal::Born(
         ONE,
         Born {
-            reader: recorder.reader(),
+            reader: run.emitter(AgentId::new(0)).reader(),
             ..Born::for_test("main", None)
         },
     ))
     .unwrap();
-    drop(recorder);
+    drop(run);
     drop(rx);
 }
 
@@ -321,10 +342,13 @@ fn drain_pending_includes_generated_overflow_markers_and_leaves_a_finite_snapsho
     assert_eq!(rx.depth(), 0);
     tx.send_signal(Signal::Transient(
         AgentId::new(1),
-        Transient::Died { failures: vec![] },
+        Transient::Died {
+            reason: crate::record::Cause::Ended,
+            failures: vec![],
+        },
     ))
     .unwrap();
     assert!(
-        matches!(rx.try_recv().unwrap(), Signal::Transient(_, Transient::Died { failures }) if failures.is_empty())
+        matches!(rx.try_recv().unwrap(), Signal::Transient(_, Transient::Died { reason: crate::record::Cause::Ended, failures }) if failures.is_empty())
     );
 }

@@ -11,6 +11,7 @@ use crate::record::{Role, TurnKind};
 use ral_core::own::OwnDir;
 use std::cmp::Reverse;
 
+#[derive(Clone)]
 pub(super) struct Table {
     turns: Vec<Turn>,
     /// One per eviction, in creation order. Laminar: any two spans are nested
@@ -23,9 +24,7 @@ pub(super) struct Table {
     /// still appending to is safe: a `Locus` exists only once the seam has
     /// written the whole record under its lock.
     source: AgentId,
-    /// The run's `sessions/` directory, held: what every pointer's session is
-    /// resolved against.
-    sessions: OwnDir,
+    run_dir: OwnDir,
 }
 
 /// One item of the frontier or the index: a turn, or an eviction.
@@ -81,12 +80,12 @@ pub(super) fn holder(span: Span, later: impl IntoIterator<Item = Span>) -> Optio
 }
 
 impl Table {
-    pub(super) fn new(source: AgentId, sessions: OwnDir) -> Self {
+    pub(super) fn new(source: AgentId, run_dir: OwnDir) -> Self {
         Self {
             turns: Vec::new(),
             evictions: Vec::new(),
             source,
-            sessions,
+            run_dir,
         }
     }
 
@@ -97,7 +96,7 @@ impl Table {
     #[cfg(test)]
     pub(super) fn seeded(
         source: AgentId,
-        sessions: OwnDir,
+        run_dir: OwnDir,
         turns: Vec<Turn>,
         evictions: Vec<Eviction>,
     ) -> Self {
@@ -108,7 +107,7 @@ impl Table {
                 .map(|eviction| (eviction, Location::Resident))
                 .collect(),
             source,
-            sessions,
+            run_dir,
         }
     }
 
@@ -126,8 +125,8 @@ impl Table {
         self.source
     }
 
-    pub(super) fn sessions(&self) -> &OwnDir {
-        &self.sessions
+    pub(super) fn run_dir(&self) -> &OwnDir {
+        &self.run_dir
     }
 
     pub(super) fn turn(&self, id: u64) -> Option<&Turn> {

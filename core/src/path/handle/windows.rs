@@ -3,6 +3,7 @@
 //! place; an attribute-only leaf open does not. The child's normalized name
 //! is checked against the held directory's recorded path.
 
+use super::write::Rename;
 use super::{
     Access, Child, EntryName, Kind, ObjectId, ObjectStat, OpenDirectory, RootName, Sharing, Stat,
     Step, Visibility,
@@ -894,13 +895,10 @@ fn class_refused(
 
 /// Rename the object `handle` holds to the entry `to` of `dir`:
 /// `NtSetInformationFile(FileRenameInformationEx)` with `RootDirectory` the
-/// held directory, so the rename lands in it whatever its name now is,
-/// replacing the target and leaving a handle on it open.  The Win32 setter
-/// converts relative names to absolute paths without clearing `RootDirectory`,
-/// which the native call refuses; call it directly to keep the name relative.
-/// `handle` needs `DELETE` access.  A volume or host that refuses the class
-/// fails with that typed class requirement; no rename by name follows.
-fn rename_by_handle(handle: &File, dir: &File, to: &EntryName) -> io::Result<()> {
+/// held directory. `handle` needs `DELETE` access. The Win32 setter converts
+/// relative names to absolute paths without clearing `RootDirectory`; call the
+/// native setter directly. No fallback resolves either object's spelling.
+fn rename_by_handle(handle: &File, dir: &File, to: &EntryName, rename: Rename) -> io::Result<()> {
     let name: Vec<u16> = to.as_os_str().encode_wide().collect();
     let name_bytes = name.len() * size_of::<u16>();
     let mut buf = Buf::new(size_of::<FILE_RENAME_INFORMATION>() + name_bytes);
@@ -908,8 +906,12 @@ fn rename_by_handle(handle: &File, dir: &File, to: &EntryName) -> io::Result<()>
     // SAFETY: `buf` is zeroed, aligned for the struct and as long as it plus
     // the name, which is copied in whole beside the one unit it carries.
     unsafe {
-        (*info).Anonymous.Flags =
-            FILE_RENAME_FLAG_POSIX_SEMANTICS | FILE_RENAME_FLAG_REPLACE_IF_EXISTS;
+        (*info).Anonymous.Flags = match rename {
+            Rename::Replace => {
+                FILE_RENAME_FLAG_POSIX_SEMANTICS | FILE_RENAME_FLAG_REPLACE_IF_EXISTS
+            }
+            Rename::Vacant => 0,
+        };
         (*info).RootDirectory = dir.as_raw_handle();
         (*info).FileNameLength = u32::try_from(name_bytes).map_err(|_| short())?;
         std::ptr::copy_nonoverlapping(
@@ -942,15 +944,15 @@ fn rename_by_handle(handle: &File, dir: &File, to: &EntryName) -> io::Result<()>
     Ok(())
 }
 
-/// Rename `sibling`, the staged object, over the entry `to` of `dir`, by its
-/// handle ([`rename_by_handle`]).  The sibling's name is not asked.
-pub(super) fn rename_over(
+/// Rename the staged sibling by its existing `DELETE`-capable handle.
+pub(super) fn rename_staged(
     dir: &File,
     sibling: &File,
     _from: &EntryName,
     to: &EntryName,
+    rename: Rename,
 ) -> io::Result<()> {
-    rename_by_handle(sibling, dir, to)
+    rename_by_handle(sibling, dir, to, rename)
 }
 
 /// The handle the walk holds on the entry, which Windows acts through.  A
@@ -959,18 +961,16 @@ fn held(leaf: Option<&File>) -> io::Result<&File> {
     leaf.ok_or_else(|| io::Error::other(crate::fact::PathIoLeaf::NotHeld))
 }
 
-/// Rename the entry the walk holds by `leaf` to `to` in `dir`, over whatever
-/// `to` is: `leaf` reopened with `DELETE`, which a held leaf shares, then
-/// renamed as a staged sibling is ([`rename_by_handle`]).  `from` is not
-/// asked: no name is resolved.
+/// Reopen the held leaf with `DELETE` and rename by that handle.
 pub(super) fn rename(
     dir: &File,
     leaf: Option<&File>,
     _from: &EntryName,
     to: &EntryName,
+    rename: Rename,
 ) -> io::Result<()> {
     let renamed = reopen_shared(held(leaf)?, DELETE)?;
-    rename_by_handle(&renamed, dir, to)
+    rename_by_handle(&renamed, dir, to, rename)
 }
 
 /// Remove the entry the walk holds by `leaf`, by its handle: reopened with

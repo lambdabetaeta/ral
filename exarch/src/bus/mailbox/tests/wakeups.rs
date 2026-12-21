@@ -1,90 +1,101 @@
 use super::*;
+use crate::record::{Schedule, ScheduleOrigin};
 
-pub(super) fn book(mailbox: &AgentMailbox, label: &str) {
-    drop(
-        mailbox
-            .try_transact(|txn| {
-                txn.commit(
-                    NonEmpty::one(Control::Scheduled {
-                        label: label.into(),
-                        schedule: Schedule {
-                            prompt: "wake".into(),
-                            trigger: "* * * * *".into(),
-                            cron: Some("* * * * *".into()),
-                            next_unix_ms: 60_000,
-                            fires: 0,
-                            origin: ScheduleOrigin::Agent,
-                        },
-                    }),
-                    Vec::new(),
-                )
-            })
-            .unwrap(),
-    );
-}
-
-#[test]
-fn a_fire_coalesces_per_booking_and_a_cleared_schedule_does_not_fire() {
-    let mut mailbox = mailbox(Admission::Free);
-    book(&mailbox, "one");
-    book(&mailbox, "other");
-    let booking = mailbox
-        .address()
-        .inspect(|view| view.schedules().booked("one").unwrap())
-        .unwrap();
-    for text in ["first", "coalesced"] {
-        assert!(
-            mailbox
-                .transact(|txn| txn.fire("one", Some(120_000), text.into()))
-                .unwrap()
-                .unwrap()
-        );
-    }
-    mailbox
-        .transact(|txn| txn.fire("other", Some(120_000), "other".into()))
+fn book(address: &AgentAddress, label: &str) -> u64 {
+    address
+        .try_transact(|txn| {
+            let schedule = Schedule {
+                prompt: "wake".into(),
+                trigger: "* * * * *".into(),
+                cron: Some("* * * * *".into()),
+                next_unix_ms: 20,
+                fires: 0,
+                origin: ScheduleOrigin::Agent,
+            };
+            let _ = txn.commit(
+                NonEmpty::one(Control::Scheduled {
+                    label: label.into(),
+                    schedule,
+                }),
+                Vec::new(),
+            )?;
+            Ok(txn.schedules().booked(label).unwrap())
+        })
         .unwrap()
-        .unwrap();
-    assert_eq!(depth(&mailbox, Source::Schedule), 2);
-    assert!(
-        matches!(take(&mut mailbox).0, Input::Wakeup { booking: received, text }
-        if received == booking && text == "first")
-    );
-    drop(
-        mailbox
-            .try_transact(|txn| {
-                txn.commit(
-                    NonEmpty::one(Control::Unscheduled {
-                        label: "one".into(),
-                    }),
-                    Vec::new(),
-                )
-            })
-            .unwrap(),
-    );
-    #[allow(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method item is not general enough for transact's higher-ranked lifetime"
-    )]
-    mailbox.transact(|txn| txn.clear()).unwrap().unwrap();
-    assert!(
-        !mailbox
-            .transact(|txn| txn.fire("other", None, "retired".into()))
-            .unwrap()
-            .unwrap()
-    );
-    assert_eq!(depth(&mailbox, Source::Schedule), 0);
 }
 
 #[test]
-fn an_ended_mailbox_drops_a_ring() {
-    let mailbox = mailbox(Admission::Free);
-    let address = mailbox.address();
-    address.end_life();
-    address.ring("one".into(), ScheduleId::new(1));
-    #[allow(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method item is not general enough for transact's higher-ranked lifetime"
-    )]
-    let rung = address.transact(|txn| txn.rung()).unwrap();
-    assert!(rung.is_empty());
+fn a_fire_sees_a_lent_wakeup_and_advances_without_posting_again() {
+    let mut root = mailbox(Admission::Free);
+    let address = root.address().clone();
+    let booking = book(&address, "tick");
+    assert!(
+        address
+            .try_transact(|txn| txn.fire("tick", booking, 20, Some(30), "first".into()))
+            .unwrap()
+    );
+    let posts = address.queued_posts();
+    assert_eq!(posts.len(), 1);
+    let Next::Take {
+        hand,
+        exchange: _exchange,
+    } = next(&mut root, false)
+    else {
+        panic!("expected wakeup")
+    };
+    assert!(
+        address
+            .try_transact(|txn| txn.fire("tick", booking, 30, Some(40), "overlap".into()))
+            .unwrap()
+    );
+    assert_eq!(address.queued_posts(), posts);
+    assert!(
+        matches!(take_input(hand, Then::Nothing), Input::Wakeup { booking: id, text } if id == booking && text == "first")
+    );
+    assert!(
+        address
+            .try_transact(|txn| txn.fire("tick", booking, 40, None, "last".into()))
+            .unwrap()
+    );
+    assert!(matches!(take(&mut root).0, Input::Wakeup { text, .. } if text == "last"));
+    assert!(address.inspect(|view| view.schedules().is_empty()).unwrap());
+}
+
+#[test]
+fn replacing_a_schedule_does_not_make_an_old_booking_current() {
+    let root = mailbox(Admission::Free);
+    let address = root.address();
+    let old = book(address, "tick");
+    let _ = address
+        .try_transact(|txn| {
+            txn.commit(
+                NonEmpty::one(Control::Unscheduled {
+                    label: "tick".into(),
+                }),
+                Vec::new(),
+            )
+        })
+        .unwrap();
+    let new = book(address, "tick");
+    assert_ne!(old, new);
+    assert!(
+        !address
+            .try_transact(|txn| txn.fire("tick", old, 20, None, "old".into()))
+            .unwrap()
+    );
+    assert_eq!(address.queued_posts(), []);
+}
+
+#[test]
+fn a_cut_mailbox_neither_rings_nor_fires() {
+    let root = mailbox(Admission::Free);
+    let address = root.address();
+    let booking = book(address, "tick");
+    cut(address);
+    address.ring("tick".into(), ScheduleId::new(8));
+    assert!(address.transact(|txn| txn.rung().is_empty()).unwrap());
+    assert!(matches!(
+        address.try_transact(|txn| txn.fire("tick", booking, 20, None, "too late".into())),
+        Err(Unavailable::Ended)
+    ));
 }

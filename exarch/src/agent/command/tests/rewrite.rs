@@ -5,7 +5,9 @@ use super::{clear_then_close, take};
 use crate::agent::Agent;
 use crate::agent::testkit::{close_exchange, ral_call};
 use crate::bus::{Command, Read, Rewrite};
-use crate::record::{AgentLog, Commit, Control, Forensic, Memory, Record, Transcript, Voice};
+use crate::record::{
+    Commit, Control, Forensic, Memory, RECORD, Record, Transcript, Voice, recover,
+};
 use genai::chat::{ChatMessage, ContentPart};
 
 fn owe_a_tool_result(session: &mut Agent) {
@@ -20,18 +22,17 @@ fn owe_a_tool_result(session: &mut Agent) {
 }
 
 #[test]
-fn a_refused_clear_reports_after_its_take_without_sync() {
+fn a_refused_clear_reports_on_its_take_line_without_its_own_sync() {
     let mut session = Agent::for_test("system").unwrap();
     owe_a_tool_result(&mut session);
-    let (refusal, syncs, _teardown) = clear_then_close(session);
+    let (refusal, watermarks) = clear_then_close(session);
     assert!(
-        matches!(refusal.values().as_slice(), [Record::Forensic(Forensic::Error { text })] if text.starts_with("clear failed:"))
+        matches!(&refusal.values()[1..], [Record::Forensic(Forensic::Error { text })] if text.starts_with("cannot clear:"))
     );
-    assert_eq!(syncs, 0);
+    assert_eq!(watermarks, [refusal.number() + 1], "only the close pays S6");
 }
 
-/// Takes /evict on `session`: the one line it commits, without sync, after
-/// its take; returns that line.
+/// Returns /evict's single, unsynced take-and-outcome line.
 fn evict_line(session: &mut Agent) -> Commit {
     let (post, syncs, mut commits) = take(session, Command::Rewrite(Rewrite::Evict));
     assert_eq!(syncs, 0);
@@ -115,7 +116,6 @@ fn rewind_takes_and_records_the_rewind_or_refusal_without_sync() {
 #[test]
 fn a_hatch_that_cannot_open_a_session_reports_and_opens_nothing() {
     let mut session = Agent::for_test("system").unwrap();
-    let sessions = session.fleet.launch.sessions_root.clone();
     let name = session.address().name().to_owned();
     let (post, syncs, commits) = take(
         &mut session,
@@ -125,17 +125,14 @@ fn a_hatch_that_cannot_open_a_session_reports_and_opens_nothing() {
         }),
     );
     assert_eq!(syncs, 0);
-    let [taken, refusal] = commits.as_slice() else {
-        panic!("take, then refusal: {commits:?}");
+    let [refusal] = commits.as_slice() else {
+        panic!("one take-and-refusal line: {commits:?}");
     };
-    assert!(
-        matches!(taken.values().as_slice(), [Record::Control(Control::Taken { posts })]
-        if posts.iter().copied().eq([post]))
-    );
-    assert!(
-        matches!(refusal.values().as_slice(), [Record::Forensic(Forensic::Error { text })]
-        if text.contains("could not open a session"))
-    );
-    assert_eq!(AgentLog::human_children(&sessions).unwrap().len(), 1);
+    assert!(matches!(refusal.values().as_slice(), [
+        Record::Control(Control::Taken { posts }), Record::Forensic(Forensic::Error { text }),
+    ] if posts.iter().copied().eq([post]) && text.contains("could not open a session")));
+    let dir = session.run_dir();
+    let saved = recover::scan(dir.open(RECORD).unwrap(), dir).unwrap();
+    assert!(saved.agents.keys().copied().eq([session.id()]));
     assert_eq!(session.fleet.registry.live().len(), 1);
 }

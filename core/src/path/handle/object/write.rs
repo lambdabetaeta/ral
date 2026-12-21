@@ -1,5 +1,6 @@
 //! Creates, replacements and removals through judged handles.
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::sync::Arc;
@@ -33,6 +34,12 @@ pub enum Visibility {
     Public,
     Private,
     Secret,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Rename {
+    Replace,
+    Vacant,
 }
 
 /// How a streaming write opens its target.
@@ -194,32 +201,54 @@ impl Located<Writing> {
             }
             Data::Absent => {}
         }
-        let (file, name) = loop {
-            let name = EntryName::fresh(".ral-write-")?;
+        let staged = self.stage_sibling(visibility)?;
+        #[cfg(unix)]
+        if visibility == Visibility::Public
+            && let Some(stat) = staged.target.stat()
+        {
+            host::copy_mode(staged.pending(), stat)?;
+        }
+        Ok(staged)
+    }
+
+    /// Stage for an exclusive publication; refuse a target already observed present.
+    pub(crate) fn stage_vacant(self, visibility: Visibility) -> io::Result<StagedWrite> {
+        self.absent_name()?;
+        self.stage_sibling(visibility)
+    }
+
+    fn stage_sibling(self, visibility: Visibility) -> io::Result<StagedWrite> {
+        let to = self
+            .leaf_name()
+            .expect("a staged write targets a named leaf");
+        // A different final digit prevents aliasing the target, even by a DOS short name.
+        let last_digit = to
+            .as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .rfind(|b| b.is_ascii_digit());
+        let suffix = if last_digit == Some(&b'0') {
+            ".1"
+        } else {
+            ".0"
+        };
+        loop {
+            let name = EntryName::parse(OsStr::new(&EntryName::fresh_text(".ral-write-", suffix)))?;
             match host::create_sibling(self.dir(), &name, visibility) {
-                Ok(file) => break (file, name),
+                Ok(file) => {
+                    return Ok(StagedWrite {
+                        target: self,
+                        file: Some(file),
+                        name,
+                    });
+                }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                     return Err(directory_error());
                 }
                 Err(e) => return Err(e),
             }
-        };
-        // Latched before the first fallible step, so an early `?` unlinks it.
-        let staged = StagedWrite {
-            target: self,
-            file,
-            name,
-            settled: false,
-        };
-        // A Windows file carries no mode beyond its create's attributes.
-        #[cfg(unix)]
-        if visibility == Visibility::Public
-            && let Some(stat) = staged.target.stat()
-        {
-            host::copy_mode(&staged.file, stat)?;
         }
-        Ok(staged)
     }
 
     /// Opens the held leaf or creates the absent leaf exclusively with
@@ -334,7 +363,16 @@ impl Located<Writing> {
     /// rename's.
     pub(crate) fn rename(self, to: &EntryName) -> io::Result<()> {
         let (_, from) = self.present()?;
-        host::rename(self.dir(), self.handle(), from, to)
+        host::rename(self.dir(), self.handle(), from, to, Rename::Replace)
+    }
+
+    /// Rename a directory leaf without replacing an existing target.
+    pub(crate) fn rename_dir_vacant(self, to: &EntryName) -> io::Result<()> {
+        let (kind, from) = self.present()?;
+        if kind != Kind::Dir {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        host::rename(self.dir(), self.handle(), from, to, Rename::Vacant)
     }
 
     /// Create a private directory at this absent, write-judged target.
@@ -419,7 +457,11 @@ impl Located<Writing> {
 impl StagedWrite {
     /// Written through before [`publish`](Self::publish).
     pub(crate) fn file(&mut self) -> &mut File {
-        &mut self.file
+        self.file.as_mut().expect("the sibling has not landed")
+    }
+
+    fn pending(&self) -> &File {
+        self.file.as_ref().expect("the sibling has not landed")
     }
 
     pub(crate) fn target(&self) -> &Located<Writing> {
@@ -439,30 +481,34 @@ impl StagedWrite {
     /// # Errors
     /// The sync's, or the rename's.
     pub(crate) fn publish(mut self) -> io::Result<()> {
-        // Data blocks before any directory entry, or a crash can commit the
-        // entry with the blocks still unwritten: a renamed zero-length file.
-        self.file.sync_all()?;
-        self.settled = true;
+        let _file = self.land(Rename::Replace, || {})?;
+        let _ = host::sync_dir(self.target.dir());
+        Ok(())
+    }
+
+    /// Sync the staged file and install it without replacing the target.
+    /// Returns the original read-write handle; the caller syncs the directory.
+    pub(crate) fn publish_vacant(mut self, before_rename: impl FnOnce()) -> io::Result<File> {
+        self.land(Rename::Vacant, before_rename)
+    }
+
+    fn land(&mut self, rename: Rename, before_rename: impl FnOnce()) -> io::Result<File> {
+        let file = self.pending();
+        file.sync_all()?;
+        before_rename();
         let to = self
             .target
             .leaf_name()
-            .expect("a staged write targets a leaf with a name");
-        let landed = host::rename_over(self.target.dir(), &self.file, &self.name, to);
-        if landed.is_err() {
-            let _ = host::discard(self.target.dir(), &self.file, &self.name);
-        } else {
-            // Windows has no directory flush.
-            #[cfg(unix)]
-            let _ = host::sync_dir(self.target.dir());
-        }
-        landed
+            .expect("a staged write targets a named leaf");
+        host::rename_staged(self.target.dir(), file, &self.name, to, rename)?;
+        Ok(self.file.take().expect("the sibling just landed"))
     }
 }
 
 impl Drop for StagedWrite {
     fn drop(&mut self) {
-        if !self.settled {
-            let _ = host::discard(self.target.dir(), &self.file, &self.name);
+        if let Some(file) = &self.file {
+            let _ = host::discard(self.target.dir(), file, &self.name);
         }
     }
 }

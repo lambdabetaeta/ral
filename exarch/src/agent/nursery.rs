@@ -15,6 +15,14 @@ impl Nursery {
         self.0.push((address, Some(thread)));
     }
 
+    pub(crate) fn retain(&mut self, address: AgentAddress) {
+        self.0.push((address, None));
+    }
+
+    pub(crate) fn contains(&self, id: AgentId) -> bool {
+        self.0.iter().any(|(address, _)| address.id() == id)
+    }
+
     pub(crate) fn named(&self, name: &str) -> Option<&AgentAddress> {
         self.0
             .iter()
@@ -57,8 +65,7 @@ impl Nursery {
         self.unjoined().any(AgentAddress::owes)
     }
 
-    pub(crate) fn dismiss_all(&mut self) -> Vec<String> {
-        self.unjoined().for_each(AgentAddress::end_life);
+    pub(crate) fn join_all(&mut self) -> Vec<String> {
         self.0
             .iter_mut()
             .filter_map(|(_, thread)| thread.take())

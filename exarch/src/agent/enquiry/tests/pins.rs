@@ -1,6 +1,7 @@
 //! The pins family, and the surfaces it records beside.
 
 use super::*;
+use crate::record::Commit;
 
 /// `` `exarch-pins `set ``: a one-span text card under `key`.
 fn pin_set_req(key: &str, text: &str) -> Request {
@@ -92,12 +93,12 @@ fn pin_set_and_clear_round_trip_through_the_enquiries() {
             Record::Forensic(Forensic::Pin { key }),
             Record::Display(Display::HarnessCall { verb, failed: false, .. }),
             Record::Forensic(Forensic::HarnessResult { .. }),
-        ] if key == "tasks" && verb == "pin"));
+        ] if key == "tasks" && *verb == EnquiryAction::Pin));
         assert!(matches!(clear.values().as_slice(), [
             Record::Forensic(Forensic::Unpin { key }),
             Record::Display(Display::HarnessCall { verb, failed: false, .. }),
             Record::Forensic(Forensic::HarnessResult { .. }),
-        ] if key == "tasks" && verb == "unpin"));
+        ] if key == "tasks" && *verb == EnquiryAction::Unpin));
         assert_eq!(recorder.sync_count(), syncs);
     });
 }
@@ -105,9 +106,14 @@ fn pin_set_and_clear_round_trip_through_the_enquiries() {
 #[test]
 fn a_failed_append_stages_nothing() {
     for pin in [true, false] {
-        with_enquiries(|enquiries, _| {
+        with_enquiries(|enquiries, mailbox| {
+            if !pin {
+                take_seed(mailbox, enquiries.fleet);
+            }
             let recorder = enquiries.body.log.seam();
-            let before = (commits(recorder).len(), recorder.sync_count());
+            let dir = enquiries.fleet.launch.run_dir().clone();
+            let before = dir.read(crate::record::RECORD).unwrap();
+            let syncs = recorder.sync_count();
             recorder.fail_after(0);
             let request = if pin {
                 pin_set_req("draft", "not recorded")
@@ -125,7 +131,8 @@ fn a_failed_append_stages_nothing() {
             assert!(!enquiries.body.pins.contains_key("draft"));
             assert!(enquiries.body.reply.is_none());
             assert!(enquiries.audit().is_none());
-            assert_eq!((commits(recorder).len(), recorder.sync_count()), before);
+            assert_eq!(dir.read(crate::record::RECORD).unwrap(), before);
+            assert_eq!(recorder.sync_count(), syncs);
         });
     }
 }
@@ -186,25 +193,35 @@ fn live_surfaces_record_their_seam_twins() {
         let mut transients: Vec<&'static str> = Vec::new();
         for signal in rx.drain_pending() {
             match signal {
-                Signal::Commit(_, commit) => {
-                    facts.extend(commit.records().iter().filter_map(|fact| {
-                        Some(match fact.value() {
-                            Record::Display(Display::Observation { .. }) => "io",
-                            Record::Display(Display::Card { .. }) => "card",
-                            Record::Display(Display::Done {
-                                outcome: ral_core::fact::Done::Ok(()),
-                                ..
-                            }) => "done",
-                            Record::Forensic(Forensic::Reap { cause, .. })
-                                if cause == "retention" =>
-                            {
-                                "notice"
-                            }
-                            Record::Forensic(Forensic::Pin { key }) if key == "tasks" => "pin",
-                            Record::Forensic(Forensic::Unpin { key }) if key == "tasks" => "unpin",
-                            _ => return None,
-                        })
-                    }));
+                Signal::Commit(commits) => {
+                    facts.extend(
+                        commits
+                            .iter()
+                            .filter(|commit| commit.agent() == d.address.id())
+                            .flat_map(Commit::records)
+                            .filter_map(|fact| {
+                                Some(match fact.value() {
+                                    Record::Display(Display::Observation { .. }) => "io",
+                                    Record::Display(Display::Card { .. }) => "card",
+                                    Record::Display(Display::Done {
+                                        outcome: ral_core::fact::Done::Ok(()),
+                                        ..
+                                    }) => "done",
+                                    Record::Forensic(Forensic::Reap { cause, .. })
+                                        if cause == "retention" =>
+                                    {
+                                        "notice"
+                                    }
+                                    Record::Forensic(Forensic::Pin { key }) if key == "tasks" => {
+                                        "pin"
+                                    }
+                                    Record::Forensic(Forensic::Unpin { key }) if key == "tasks" => {
+                                        "unpin"
+                                    }
+                                    _ => return None,
+                                })
+                            }),
+                    );
                 }
                 Signal::Transient(_, t) => transients.push(match t {
                     Transient::Pin { key, .. } if key == "tasks" => "pin",

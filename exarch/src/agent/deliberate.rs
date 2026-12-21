@@ -13,17 +13,19 @@ use crate::agent::gauge::Warning;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
 use crate::agent::{Agent, EngineLost, EngineState, Loss};
-use crate::bus::{Unit, View};
-use crate::provider::{Delta, ProviderError, StepOut, StopReason, ToolCall};
+use crate::bus::Unit;
+use crate::failure::RecordingFailure;
+use crate::provider::{Admission, Delta, ProviderError, StepOut, StopReason, Submission, ToolCall};
 use crate::record::stream::Stream;
 use crate::record::{
-    AgentState, EditAuthority, Forensic, QuiesceReason, Transcript, Transient, Voice,
+    AgentState, EditAuthority, Forensic, QuiesceReason, Transcript, Transient, Unavailable, Voice,
 };
 use genai::chat::{ChatMessage, ContentPart, MessageContent};
 use ral_core::data::FOValue;
 use ral_core::process::Scope;
 use std::collections::HashSet;
 use std::ops::ControlFlow;
+use std::sync::Arc;
 
 /// What one round-trip leaves the deliberation with.
 enum Turn {
@@ -97,6 +99,24 @@ impl Agent {
         let messages = self.body.log.render_messages().map_err(Fault::Refused)?;
         recorder.transient(Transient::State(AgentState::AwaitingModel));
         let mut stream = Stream::default();
+        let admit: Admission = Arc::new({
+            let recorder = recorder.clone();
+            let home = self.address().scope_node().clone();
+            let exchange = exchange.clone();
+            move |request| {
+                if matches!(request, Submission::Model) {
+                    recorder.sync().map_err(|why| why.failure())?;
+                }
+                let active = recorder
+                    .with_admission(&home, || !exchange.is_cancelled())
+                    .map_err(|why| why.failure())?;
+                if active {
+                    Ok(())
+                } else {
+                    Err(RecordingFailure::Ended)
+                }
+            }
+        });
         let taken = provider.complete(
             crate::provider::Request {
                 system: self.body.log.context().system(),
@@ -125,7 +145,7 @@ impl Agent {
                     });
                 }
             },
-            &mut || recorder.sync().map_err(|failure| failure.failure()),
+            &admit,
             exchange,
         );
         recorder.check_available()?;
@@ -134,6 +154,9 @@ impl Agent {
         stream.close(recorder);
         match taken {
             _ if cancelled => self.halted().map(Turn::Ends),
+            Err(ProviderError::Unavailable(RecordingFailure::Ended)) => {
+                Err(Unavailable::Ended.into())
+            }
             Ok(step) => self.settle_turn(step),
             Err(error) => self.relieve(exchange, error, retried),
         }
@@ -275,7 +298,7 @@ impl Agent {
         let mut hand = self.mailbox.drain();
         while let Some(unit) = hand.front() {
             if let Unit::Input(_) = unit {
-                if let Some(commit) = hand.take_steering(|unit| {
+                if let Some(commit) = hand.take_steering(self.body.log.context(), |unit| {
                     let Unit::Input(inputs) = unit else {
                         unreachable!("only inputs prepare steering");
                     };
@@ -349,14 +372,20 @@ impl Agent {
 
     /// Answer each call before starting the next, on one engine generation.
     fn run_batch(&mut self, exchange: &Scope, tool_calls: Vec<ToolCall>) -> Result<(), Fault> {
-        let generation = self.address().inspect(View::generation)?;
+        #[expect(
+            clippy::redundant_closure_for_method_calls,
+            reason = "View::generation is not higher-ranked over the view lifetime"
+        )]
+        let generation = self.address().inspect(|view| view.generation())?;
+        #[cfg(any(test, feature = "test-util"))]
+        let mut first = true;
         for call in tool_calls {
             let lost = match self.state.live(self.run_dir()) {
                 Err(ended) => Some(ended),
-                Ok(_) if self.address().inspect(View::generation)? != generation => {
-                    Some(EngineLost::UNRUN_AFTER_REPLACEMENT.to_string())
-                }
-                Ok(_) => None,
+                Ok(_) => self
+                    .address()
+                    .inspect(|view| view.generation() != generation)?
+                    .then(|| EngineLost::UNRUN_AFTER_REPLACEMENT.to_string()),
             };
             if let Some(why) = lost {
                 self.body.log.quiesce(QuiesceReason::Engine(why))?;
@@ -366,6 +395,14 @@ impl Agent {
                 break;
             }
             tools::dispatch(self, exchange, call)?;
+            #[cfg(any(test, feature = "test-util"))]
+            if std::mem::take(&mut first) {
+                crate::crash::hit(crate::crash::Point::BatchResult1);
+            }
+            #[cfg(test)]
+            if let Some(hook) = AFTER_RESULT.take() {
+                hook();
+            }
         }
         Ok(())
     }
@@ -373,7 +410,7 @@ impl Agent {
     /// A reply ends this exchange, leaving helpers and queued input intact.
     fn replied(&mut self, payload: FOValue) -> Result<Outcome, Fault> {
         self.body.log.quiesce(QuiesceReason::Replied)?;
-        self.report(crate::record::ChildStatus::Replied(payload));
+        self.report(crate::record::Status::Replied(payload));
         Ok(Outcome::Replied)
     }
 
@@ -449,6 +486,8 @@ fn admit_assistant(msg: &mut ChatMessage) -> Vec<ToolCall> {
 thread_local! {
     /// Runs once, after the next drained line is recorded.
     static AFTER_STEERING: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+    static AFTER_RESULT: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
 }
 

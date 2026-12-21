@@ -7,9 +7,10 @@ mod tests;
 use super::{OAuthToken, RefreshError, account_id, read_at, refresh, write_all_at};
 use crate::failure::{
     CredentialCause, CredentialFailure, CredentialService, CredentialStoreOperation,
-    RefreshFailure, RefreshOutcome,
+    RecordingFailure, RefreshFailure, RefreshOutcome,
 };
 use crate::provider::identity::AccountId;
+use crate::provider::{Admission, Submission, admit};
 use ral_core::own::OwnDir;
 use ral_core::sync::LockExt;
 use std::collections::BTreeMap;
@@ -36,7 +37,28 @@ static GATE: AsyncMutex<()> = AsyncMutex::const_new(());
 type Registry = BTreeMap<(PathBuf, AccountId), Arc<Owned>>;
 // Ambiguous and unsaved outcomes outlive their last consumer.
 static HANDLES: Mutex<Registry> = Mutex::new(BTreeMap::new());
-type Completion = watch::Receiver<Option<Result<(), CredentialFailure>>>;
+type Completion = watch::Receiver<Option<Result<(), PrepareError>>>;
+
+#[derive(Clone, Debug)]
+pub(in crate::provider) enum PrepareError {
+    Credential(CredentialFailure),
+    Unavailable(RecordingFailure),
+}
+
+impl From<CredentialFailure> for PrepareError {
+    fn from(why: CredentialFailure) -> Self {
+        Self::Credential(why)
+    }
+}
+
+impl PrepareError {
+    pub(in crate::provider) fn describe(&self) -> String {
+        match self {
+            Self::Credential(why) => why.describe(),
+            Self::Unavailable(why) => why.describe(),
+        }
+    }
+}
 
 struct Owned {
     store: OwnDir,
@@ -133,57 +155,67 @@ impl CredentialHandle {
     }
 
     /// Dropping a waiter cannot cancel a submitted rotating-token exchange.
-    ///
-    /// # Errors
-    /// Removal, an unresolved rotation, a lease deadline, or an issuer failure.
-    pub async fn prepare(&self) -> Result<(), CredentialFailure> {
-        self.prepare_until(Instant::now() + DEADLINE, async |current| {
+    pub(in crate::provider) async fn prepare(
+        &self,
+        admission: Option<&Admission>,
+    ) -> Result<(), PrepareError> {
+        self.prepare_admitted(Instant::now() + DEADLINE, admission, async |current| {
             refresh(&current).await
         })
         .await
     }
 
     /// `deadline` bounds the lease and the decision to submit, not the exchange.
-    async fn prepare_until<F, Fut>(
+    async fn prepare_admitted<F, Fut>(
         &self,
         deadline: Instant,
+        admission: Option<&Admission>,
         exchange: F,
-    ) -> Result<(), CredentialFailure>
+    ) -> Result<(), PrepareError>
     where
         F: FnOnce(OAuthToken) -> Fut + Send + 'static,
         Fut: Future<Output = Result<OAuthToken, RefreshError>> + Send,
     {
-        let mut result = {
-            let mut state = self.0.state.lock_ignore_poison();
-            if let Some(pending) = &state.pending {
-                pending.clone()
-            } else {
-                let (publish, result) = watch::channel(None);
-                state.pending = Some(result.clone());
-                drop(state);
-                let owner = self.clone();
-                let task = owner.clone();
-                let rotation = EXECUTOR.spawn(async move { task.rotate(deadline, exchange).await });
-                EXECUTOR.spawn(async move {
-                    let settled = rotation
-                        .await
-                        .unwrap_or_else(|_| Err(owner.failure(CredentialCause::OwnerPanicked)));
-                    let mut state = owner.0.state.lock_ignore_poison();
-                    publish.send_replace(Some(settled));
-                    state.pending = None;
-                });
-                result
-            }
-        };
+        let mut exchange = Some(exchange);
         loop {
-            let settled = result.borrow_and_update().clone();
-            if let Some(settled) = settled {
-                return settled;
+            let mut result = {
+                let mut state = self.0.state.lock_ignore_poison();
+                if let Some(pending) = &state.pending {
+                    pending.clone()
+                } else {
+                    let (publish, result) = watch::channel(None);
+                    state.pending = Some(result.clone());
+                    drop(state);
+                    let owner = self.clone();
+                    let task = owner.clone();
+                    let admission = admission.cloned();
+                    let exchange = exchange.take().expect("one preparation per waiter");
+                    let rotation = EXECUTOR.spawn(async move {
+                        task.rotate(deadline, admission.as_ref(), exchange).await
+                    });
+                    EXECUTOR.spawn(async move {
+                        let settled = rotation.await.unwrap_or_else(|_| {
+                            Err(owner.failure(CredentialCause::OwnerPanicked).into())
+                        });
+                        let mut state = owner.0.state.lock_ignore_poison();
+                        publish.send_replace(Some(settled));
+                        state.pending = None;
+                    });
+                    result
+                }
+            };
+            loop {
+                let settled = result.borrow_and_update().clone();
+                match settled {
+                    // A refusal belongs only to the waiter that supplied admission.
+                    Some(Err(PrepareError::Unavailable(_))) if exchange.is_some() => break,
+                    Some(settled) => return settled,
+                    None => result
+                        .changed()
+                        .await
+                        .map_err(|_| self.failure(CredentialCause::OwnerStopped))?,
+                }
             }
-            result
-                .changed()
-                .await
-                .map_err(|_| self.failure(CredentialCause::OwnerStopped))?;
         }
     }
 
@@ -220,7 +252,12 @@ impl CredentialHandle {
         live
     }
 
-    async fn rotate<F, Fut>(&self, deadline: Instant, exchange: F) -> Result<(), CredentialFailure>
+    async fn rotate<F, Fut>(
+        &self,
+        deadline: Instant,
+        admission: Option<&Admission>,
+        exchange: F,
+    ) -> Result<(), PrepareError>
     where
         F: FnOnce(OAuthToken) -> Fut,
         Fut: Future<Output = Result<OAuthToken, RefreshError>>,
@@ -235,11 +272,11 @@ impl CredentialHandle {
             .position(|token| account_id(token) == self.0.id)
         else {
             lease.retire(&self.snapshot());
-            return Err(self.failure(CredentialCause::Removed));
+            return Err(self.failure(CredentialCause::Removed).into());
         };
         let current = match self.reconcile(&tokens[index]) {
             Live::Uncertain(_) => {
-                return Err(self.failure(CredentialCause::UnresolvedRotation));
+                return Err(self.failure(CredentialCause::UnresolvedRotation).into());
             }
             Live::Unsaved { successor, .. } => {
                 tokens[index] = successor.clone();
@@ -255,8 +292,9 @@ impl CredentialHandle {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(self.failure(CredentialCause::PreparationDeadline));
+            return Err(self.failure(CredentialCause::PreparationDeadline).into());
         }
+        admit(admission, Submission::Refresh).map_err(PrepareError::Unavailable)?;
         let fresh = self.submit(current.clone(), exchange).await?;
         self.set(Live::Unsaved {
             predecessor: current,

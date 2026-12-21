@@ -1,7 +1,6 @@
 //! The model fold: the provider-facing projection built off the [`Transcript`]
 //! records of `record.jsonl` — the same `step`, whether it is applied inline
-//! on the attend thread right after [`super::Emitter::emit`] returns, or by
-//! [`resume()`] from disk.
+//! on the attend thread after append, or during scan.
 //!
 //! One structure, one fold, everything else a projection. [`Context`] holds
 //! every turn the lineage has recorded: a turn is either *here* — its records
@@ -18,25 +17,19 @@
 //! measured at, and `read_at` reads them back through it one record at a time.
 //! Rows are never removed, so ids stay monotone down the lineage.
 //!
-//! A link ([`Transcript::Inherited`]) is the one record whose meaning lies in
-//! another file: its step reads the parent's records through sum-checked
-//! pointers, and that file only ever grows.
+//! [`Transcript::Inherited`] links previously witnessed ranges of the run log.
 
 mod fold;
 mod render;
-mod resume;
 mod span;
 mod state;
 mod table;
 mod transcript;
 
-pub(crate) use resume::resume;
 pub use span::Span;
+pub(super) use transcript::read_seeds;
 
-use super::replay::ForeignRecord;
-use super::{
-    AgentId, EditAuthority, Fold, Locus, Record, Recorded, Refusal, Role, Transcript, TurnKind,
-};
+use super::{AgentId, EditAuthority, Locus, Recorded, Role, Transcript, TurnKind};
 use crate::failure::ContextFailure;
 use genai::chat::{ChatMessage, ChatRole, ContentPart, ToolResponse};
 use ral_core::own::OwnDir;
@@ -47,35 +40,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use table::{Item, Table};
 
-#[derive(Debug)]
-pub(crate) enum ContextStepFailure {
-    Foreign(ForeignRecord),
-    ReadBack(ContextFailure),
-}
-
-impl From<ContextStepFailure> for Refusal {
-    fn from(failure: ContextStepFailure) -> Self {
-        match failure {
-            ContextStepFailure::Foreign(ForeignRecord { record, reason }) => {
-                Self::Foreign { record, reason }
-            }
-            ContextStepFailure::ReadBack(cause) => Self::ReadBack(cause),
-        }
-    }
-}
-
-impl Fold for Context {
-    type Memo = Self;
-
-    fn step(memo: &mut Self, record: Recorded<Record>) -> Result<(), Refusal> {
-        match record.into_parts() {
-            (locus, at_unix_ms, Record::Transcript(p)) => memo
-                .step_transcript(Recorded::new(locus, at_unix_ms, p))
-                .map_err(Refusal::from),
-            (_, _, Record::Control(_) | Record::Display(_) | Record::Forensic(_)) => Ok(()),
-        }
-    }
-}
+pub(super) type Seeds = Vec<Vec<Recorded<Transcript>>>;
 
 /// `` exarch-context `survey ``'s answer: one row per frontier item, beside
 /// the truth about what is sent.
@@ -90,6 +55,7 @@ pub struct ContextSurvey {
 ///
 /// The context is the frontier: every item still resident, in id order.
 /// Invariant: the frontier opens with a user-role item.
+#[derive(Clone)]
 pub struct Context {
     table: Table,
     state: State,
@@ -108,6 +74,7 @@ pub struct Context {
 /// A *user turn* is a prompt, or an import's opening. An *assistant turn* is
 /// the assistant message, the tool results it called for, and any steering
 /// before the next request.
+#[derive(Clone)]
 struct Turn {
     id: u64,
     role: Role,
@@ -120,6 +87,7 @@ struct Turn {
 }
 
 /// Where one turn's records are.
+#[derive(Clone)]
 enum Body {
     /// In the context. `origin` is `Some` for a turn first recorded in an
     /// ancestor's file: `records` are the admissible prefix read back from it,
@@ -150,12 +118,8 @@ pub struct Eviction {
     pub by: EditAuthority,
 }
 
-/// Where a turn's records lie: the session whose `record.jsonl` holds them,
-/// and their loci in it.
-///
-/// The session is named by its id and resolved against the run's `sessions/`
-/// directory, so a run can be moved and every pointer in it still reads back.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// The source agent and whole-line loci of a turn's records.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pointer {
     pub source: AgentId,
     pub loci: Vec<Locus>,
@@ -230,7 +194,7 @@ impl Location {
 
 /// One row of the link a fork carries: the row, and where its transcript copy
 /// lies.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Linked {
     pub row: TurnRow,
@@ -284,18 +248,23 @@ fn resident_messages(records: &[Recorded<Transcript>]) -> Vec<ChatMessage> {
 }
 
 impl Context {
-    /// The one constructor: `source` is the session whose `record.jsonl` this
-    /// structure folds, fixed for its life, and `sessions` the run's directory
-    /// that holds it and every ancestor's, which a pointer is read back from.
     #[must_use]
-    pub fn new(source: AgentId, sessions: OwnDir) -> Self {
+    pub fn new(source: AgentId, run_dir: OwnDir) -> Self {
         Self {
-            table: Table::new(source, sessions),
+            table: Table::new(source, run_dir),
             state: State::default(),
             system: Arc::default(),
             len: 0,
             newest_edit: None,
         }
+    }
+
+    pub(super) fn run_dir(&self) -> &OwnDir {
+        self.table.run_dir()
+    }
+
+    pub(super) fn agent(&self) -> AgentId {
+        self.table.source()
     }
 
     /// The prompt every request goes out under.
@@ -394,7 +363,7 @@ impl Context {
             .table
             .turns()
             .last()
-            .filter(|turn| turn.is_resident())?;
+            .filter(|turn| turn.is_resident() && turn.kind != TurnKind::Inherited)?;
         self.prompt_of(last.id)
     }
 

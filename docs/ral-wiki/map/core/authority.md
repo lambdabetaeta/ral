@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
-generated_at_date: 2026-12-20
+generated_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
+generated_at_date: 2026-12-21
 covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/authority/policy/, core/src/authority/grant.rs, core/src/authority/grant/, core/src/authority/guard.rs, core/src/authority/guard/, core/src/authority/remedy.rs, core/src/shell/grant.rs, core/src/shell/grant/decode.rs, core/src/shell/load/profile.rs, core/src/own.rs, core/src/own/]
 ---
 
@@ -45,6 +45,8 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 ## `core/src/own.rs`, `own/`
 
 - `own.rs` — files a program touches on its own account, outside any grant: `OwnDir`, `UserFile`, `read_named`, `read_named_source`, `open_named`, `kind_named`, `create_named`; authority comes from `Ungoverned`, actions use `fact::OwnAct`, and `OwnError` (including `NoXdgBaseDir`) wraps into `io::Error` via `IoCause` so `io` never depends on `own` ([[decisions/261022_own-files|own-files]]).
+- `OwnDir::{xdg_existing, xdg_fresh, position}` — uncached XDG lookup, with creation only in `xdg_fresh`, and the held directory's resolved position.
+- `OwnDir::{create_dir, try_stat, rename_dir_vacant, publish}` — exclusive directory creation, absence-sensitive stat, and no-replace rename or publication. `publish` returns the installed read-write handle; Windows does not sync the directory namespace.
 - `own/site.rs` — `Silent::{Read, Write}` mark the authority mints; `Silent::ListEntryName` marks the Unicode check for listing entries.
 
 ## See also

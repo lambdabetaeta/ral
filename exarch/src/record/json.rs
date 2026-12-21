@@ -1,11 +1,11 @@
 //! Typed record representations, separate from the log's byte envelope.
 
 use super::{
-    AgentId, BlockId, Card, Change, ChatMessage, ChildFailure, ChildStatus, Control, Disconnect,
-    Display, EditAuthority, Eviction, FOValue, Forensic, HelperFailure, ItemKind, JobId, Linked,
-    Location, Locus, NonEmpty, PathBuf, Pointer, Post, PostId, ProviderError, Range, Record, Role,
-    Schedule, Selected, Seq, Settlement, Span, SpanRow, Spent, Started, Sum, ToolResult,
-    Transcript, Tuning, TurnKind, TurnRow, Verdict, Via, Voice, WireError,
+    AgentId, BlockId, Card, Cause, Change, ChatMessage, Control, Display, EditAuthority,
+    EnquiryAction, Eviction, FOValue, Forensic, ItemKind, JobId, Lineage, Linked, Location, Locus,
+    NonEmpty, Pointer, Post, PostId, ProviderError, Range, Record, Role, Schedule, Selected, Seq,
+    Span, SpanRow, Spent, Started, Status, Sum, ToolResult, Transcript, Tuning, TurnKind, TurnRow,
+    Verdict, Via, Voice,
 };
 use crate::card::{Diff, Hunk, Row};
 use crate::failure::{
@@ -16,13 +16,13 @@ use crate::provider::{CancelSite, CutShort, Limit, Refusal, Usage};
 use genai::chat::{
     Binary, ChatRole, ContentPart, CustomPart, MessageOptions, ToolCall, ToolResponse,
 };
+use ral_core::carrier::Disconnect;
 use ral_core::data::json::{
     JsonDecode, JsonEncode, JsonFormat, JsonRef, RawDatum, RawFOValue, decode_structural,
     on_json_stack, serialize_structural,
 };
 use ral_core::fact::{
-    Count, CountRule, DecodeCause, DecodeFailure, Done, JsonEncodeCause, JsonEncodeFailure,
-    JsonShape, WriteOutcome,
+    Count, CountRule, DecodeCause, DecodeFailure, Done, JsonEncodeFailure, JsonShape, WriteOutcome,
 };
 use ral_core::protocol::RecordedGrants;
 use serde::Serialize;
@@ -194,6 +194,7 @@ macro_rules! structural {
 }
 
 structural!(
+    (),
     String,
     bool,
     u8,
@@ -201,6 +202,8 @@ structural!(
     u64,
     usize,
     AgentId,
+    Lineage,
+    EnquiryAction,
     JobId,
     PostId,
     Seq,
@@ -327,7 +330,7 @@ impl Mirror for RawFOValue {
 }
 
 mod leaves;
-use leaves::{RawNonEmpty, RawPath, RawSpan, RawSum, RawTimestamp, RawVia, nonempty};
+use leaves::{RawNonEmpty, RawSpan, RawSum, RawTimestamp, RawVia, nonempty};
 mod context;
 use context::{RawEviction, RawLinked, RawLocation, RawLocus, RawPointer, RawSpanRow, RawTurnRow};
 mod provider;
@@ -338,43 +341,80 @@ mod card;
 use card::{RawChange, RawDiff, RawHunk};
 mod graph;
 pub(crate) use graph::RawRecord;
-use graph::{
-    RawChildFailure, RawChildStatus, RawControl, RawDisplay, RawForensic, RawStarted, RawTranscript,
-};
+use graph::{RawControl, RawDisplay, RawForensic, RawStarted, RawStatus, RawTranscript};
 mod tagged;
-use tagged::{RawCard, RawMark, RawMeasure, RawRow, RawSettlement};
+use tagged::{RawCard, RawMark, RawMeasure, RawRow};
 
 /// An object-only commit body. The caller owns and hashes its original bytes.
 #[derive(Debug, Serialize)]
 pub(crate) struct RawBody {
     at_unix_ms: u64,
-    records: Vec<RawRecord>,
+    records: Vec<RawEntry>,
+}
+
+#[derive(Debug, Serialize)]
+struct RawEntry {
+    agent: AgentId,
+    record: RawRecord,
+}
+
+impl Mirror for RawEntry {
+    type Value = (AgentId, Record);
+
+    fn read(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
+        let fields = Fields::object(value)?;
+        read_fields!(fields, true, Self, { agent: AgentId => required, record: RawRecord => required })
+    }
+
+    fn check(&self) -> Result<(), DecodeFailure> {
+        self.record.check().map_err(|e| e.field("record"))
+    }
+
+    fn hydrate(&self) -> Self::Value {
+        (self.agent, self.record.hydrate())
+    }
+
+    fn from_value((agent, record): &Self::Value) -> Result<Self, JsonEncodeFailure> {
+        Self::encode_record(*agent, record)
+    }
+}
+
+impl RawEntry {
+    fn encode_record(agent: AgentId, record: &Record) -> Result<Self, JsonEncodeFailure> {
+        Ok(Self {
+            agent,
+            record: RawRecord::from_value(record).map_err(|e| e.field("record"))?,
+        })
+    }
 }
 
 impl RawBody {
     pub(crate) fn read(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
         let fields = Fields::object(value)?;
-        read_fields!(fields, true, Self, { at_unix_ms: u64 => required, records: Vec<RawRecord> => required })
+        read_fields!(fields, true, Self, { at_unix_ms: u64 => required, records: Vec<RawEntry> => required })
     }
     pub(crate) fn check(&self) -> Result<(), DecodeFailure> {
         nonempty(self.records.len()).map_err(|e| e.field("records"))?;
         self.records.check().map_err(|e| e.field("records"))
     }
-    pub(crate) fn validate(&self) -> Result<(u64, NonEmpty<Record>), DecodeFailure> {
+    pub(crate) fn validate(&self) -> Result<(u64, NonEmpty<(AgentId, Record)>), DecodeFailure> {
         self.check()?;
         Ok((
             self.at_unix_ms,
             NonEmpty::collect(self.records.hydrate()).expect("nonempty checked"),
         ))
     }
-    pub(crate) fn from_records(
+    pub(crate) fn from_records<'a>(
         at_unix_ms: u64,
-        records: &NonEmpty<Record>,
+        records: impl IntoIterator<Item = (AgentId, &'a Record)>,
     ) -> Result<Self, JsonEncodeFailure> {
         let records = records
-            .iter()
+            .into_iter()
             .enumerate()
-            .map(|(i, v)| RawRecord::from_value(v).map_err(|e| e.index(i.into()).field("records")))
+            .map(|(i, (agent, record))| {
+                RawEntry::encode_record(agent, record)
+                    .map_err(|e| e.index(i.into()).field("records"))
+            })
             .collect::<Result<_, _>>()?;
         Ok(Self {
             at_unix_ms,
@@ -416,7 +456,7 @@ macro_rules! endpoints {
 }
 endpoints!(Record => RawRecord, Transcript => RawTranscript, Control => RawControl,
     Display => RawDisplay, Forensic => RawForensic, Started => RawStarted,
-    ChildFailure => RawChildFailure, ChildStatus => RawChildStatus, Settlement => RawSettlement,
+    Cause => RawDatum<Cause>, Status<FOValue> => RawStatus<RawFOValue>, Status<()> => RawStatus<()>,
     Locus => RawLocus, Span => RawSpan, Eviction => RawEviction, Pointer => RawPointer,
     SpanRow => RawSpanRow, TurnRow => RawTurnRow, Location => RawLocation, Linked => RawLinked,
     Selected => RawSelected, ProviderError => RawProviderError, Refusal => RawRefusal,

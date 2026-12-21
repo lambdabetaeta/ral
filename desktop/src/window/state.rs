@@ -180,6 +180,7 @@ impl Inlet {
             _ if rewinding => Err(REWINDING.into()),
             Root::Running(port, agent) if self.held.is_empty() => port
                 .submit(*agent, text, self.preface.attach())
+                .map(drop)
                 .map_err(refused_message),
             Root::Booting | Root::Running(..) => {
                 self.held.push_back(Ingress::Message(text));
@@ -357,7 +358,7 @@ impl Inlet {
         while let Some(Ingress::Message(text)) = self.held.front() {
             let submitted = port.submit(agent, text.clone(), self.preface.attach());
             // `Unsynced` was queued all the same.
-            if !matches!(submitted, Err(Refused::Ended | Refused::Resting)) {
+            if matches!(submitted, Ok(_) | Err(Refused::Unsynced(_))) {
                 self.held.pop_front();
             }
             submitted.map_err(refused_message)?;
@@ -393,6 +394,8 @@ pub(super) fn refused_message(why: Refused) -> String {
     match why {
         Refused::Ended => "The assistant has finished; this message was not sent.",
         Refused::Resting => "The assistant cannot accept this message now; this message was not sent.",
+        Refused::SelfTarget => "The assistant cannot send a message to itself; this message was not sent.",
+        Refused::Failed(why) => return format!("The assistant could not confirm this message was queued: {why}. Do not resend it automatically; check the run log first."),
         Refused::Unsynced(_) => "This message was queued and may already have been read, but saving the conversation failed. Do not send it again automatically; review what happened before continuing.",
     }
     .to_string()

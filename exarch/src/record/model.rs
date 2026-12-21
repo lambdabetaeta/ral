@@ -1,8 +1,8 @@
 //! The model in force and its own learned context limit.
 
-use super::{Control, Recorded, Selected};
+use super::{Control, Selected};
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Model {
     selected: Selected,
     narrowed: Option<u64>,
@@ -33,14 +33,8 @@ impl Model {
         model == self.name() && self.window().is_none_or(|window| limit < window)
     }
 
-    pub(super) fn step(&mut self, record: &Recorded<&Control>) -> Result<(), String> {
-        match record.value() {
-            Control::SessionResumed { selected, .. } => {
-                if self.name() != selected.model {
-                    self.narrowed = None;
-                }
-                self.selected = selected.clone();
-            }
+    pub(super) fn step(&mut self, control: &Control) -> Result<(), String> {
+        match control {
             Control::ModelChanged { selected } => *self = Self::new(selected.clone()),
             Control::WindowNarrowed {
                 model,
@@ -56,6 +50,12 @@ impl Model {
                 self.narrowed = Some(*context_window);
             }
             Control::SessionStarted(_)
+            | Control::SessionResumed { .. }
+            | Control::SessionClosed
+            | Control::Cleared
+            | Control::Rebound
+            | Control::Dismissed { .. }
+            | Control::Fired { .. }
             | Control::JobOpened
             | Control::JobSettled { .. }
             | Control::Status { .. }

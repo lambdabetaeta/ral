@@ -1,9 +1,10 @@
 use super::*;
 use crate::agent::outcome::Fault;
 use crate::agent::{Admission, LaunchConfig, LaunchEngine, Prompt};
-use crate::app::{EXARCH, Scratch};
+use crate::app::{EXARCH, RunLock, Scratch};
+use crate::host::Stage;
 use crate::provider::{Billing, Bureau, Pool, Toolset};
-use crate::record::{View, context};
+use crate::record::recover;
 use genai::chat::{ChatMessage, ContentPart};
 use ral_core::own::OwnDir;
 use serde_json::{Value, json};
@@ -284,7 +285,7 @@ fn engine(scratch: Arc<Scratch>) -> LaunchEngine {
     }
 }
 
-fn run_json(host: &Host, provider: &Provider) -> Value {
+fn run_json(host: &Host, provider: &Provider, seed: PostId) -> Value {
     let mut out = Vec::new();
     let mut err = Vec::new();
     Headless::new(host.children()[0], &mut out, &mut err)
@@ -300,7 +301,8 @@ fn run_json(host: &Host, provider: &Provider) -> Value {
                 cwd: &ral_core::host::cwd().unwrap(),
             },
             provider,
-            Some("finish safely".into()),
+            host.run_dir(),
+            seed,
             OutputFormat::Json,
         )
         .unwrap();
@@ -310,12 +312,10 @@ fn run_json(host: &Host, provider: &Provider) -> Value {
     result
 }
 
-fn replay_usage(sessions: &OwnDir, id: AgentId) -> Usage {
-    let dir = sessions.dir(&id.to_string()).unwrap();
-    let path = dir.path().join("record.jsonl");
-    record::replay::<View>(dir.open("record.jsonl").unwrap(), &path, Blocks::default())
+fn replay_usage(run: &OwnDir) -> Usage {
+    recover::scan(run.open(record::RECORD).unwrap(), run)
         .unwrap()
-        .usage()
+        .usage
 }
 
 fn assert_usage_eq(left: Usage, right: Usage) {
@@ -382,35 +382,30 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
             reply(true),
         ]);
         let provider = server.provider(Billing::Metered);
-        let scratch = Arc::new(Scratch::for_test(EXARCH, "signed-stream").unwrap());
-        let run_dir = scratch.test_sibling("run").unwrap();
-        let host = Host::start(
-            config(run_dir.clone()),
+        let run_dir = OwnDir::for_test("signed-stream").unwrap();
+        let lock = RunLock::try_acquire(&run_dir).unwrap();
+        let scratch = Arc::new(Scratch::found(EXARCH, &run_dir, lock).unwrap());
+        let (host, staged) = Host::start(
+            config((*run_dir).clone()),
             "system".into(),
             engine(scratch.clone()),
             provider.clone(),
             ral_core::protocol::RecordedGrants::default(),
+            Some(Stage::Prompt("finish safely".into())),
         )
         .unwrap();
-        let id = host.children()[0];
-        let sessions = run_dir.dir("sessions").unwrap();
-        let json = run_json(&host, &provider);
+        let (id, seed) = staged[0];
+        let json = run_json(&host, &provider, seed);
         let live = host.port().usage();
         assert_eq!(json["usage"]["unreported_turns"], 0);
         assert_eq!(live.unreported, 0);
         assert_eq!(live.input, 32);
         assert_eq!(live.output, 6);
-        assert_usage_eq(replay_usage(&sessions, id), live);
+        assert_usage_eq(replay_usage(&run_dir), live);
         assert_eq!(host.end(), [] as [String; 0]);
+        drop(scratch);
 
-        let records = record::read_records(
-            &sessions
-                .dir(&id.to_string())
-                .unwrap()
-                .path()
-                .join("record.jsonl"),
-        )
-        .unwrap();
+        let records = record::read_records(&run_dir.path().join(record::RECORD)).unwrap();
         let canonical = records
             .iter()
             .find_map(|record| match record {
@@ -422,7 +417,8 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
             })
             .unwrap();
         assert_eq!(signed_parts(canonical), pairs);
-        let (resumed, _) = context::resume(&sessions, id).unwrap();
+        let (lock, mut tree) = crate::locked_scan(&run_dir).unwrap().unwrap();
+        let resumed = tree.agents[&id].context.as_ref().unwrap();
         let rendered = resumed.rendered();
         let stored = rendered
             .iter()
@@ -451,9 +447,30 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
                 .sum::<usize>()
         );
 
-        let host =
-            Host::resume(config(run_dir), "system".into(), engine(scratch), &provider).unwrap();
-        run_json(&host, &provider);
+        let plan = recover::admit_resume(
+            &mut tree,
+            recover::ResumeOptions {
+                now: crate::app::now_unix_ms(),
+                headless: true,
+                seed: Some((crate::record::SeedKind::Prompt, "finish safely".into())),
+                allow_schedule: false,
+                resume_on_reset: false,
+            },
+            crate::check_eligibility,
+            crate::agent::recover::timer_successor,
+        )
+        .unwrap();
+        let scratch = Arc::new(Scratch::resumed(EXARCH, &run_dir, lock).unwrap());
+        let (host, staged) = Host::resume(
+            config((*run_dir).clone()),
+            "system".into(),
+            engine(scratch),
+            &provider,
+            tree,
+            plan,
+        )
+        .unwrap();
+        run_json(&host, &provider, staged[0].1);
         assert_eq!(host.end(), [] as [String; 0]);
         let requests = server.finish();
         assert_eq!(requests.len(), 3);
@@ -495,7 +512,7 @@ fn an_s1_failure_prevents_the_initial_or_retried_http_request() {
         assert_eq!(recorder.sync_count() - before, 1 + u64::from(retry));
         assert_eq!(server.finish_available().len(), usize::from(retry));
         assert!(!root.address().is_live());
-        let records = record::read_records(&root.log_dir().path().join(record::RECORD)).unwrap();
+        let records = record::read_records(&root.run_dir().path().join(record::RECORD)).unwrap();
         assert_eq!(
             records
                 .iter()
@@ -535,10 +552,10 @@ fn admitted_call_ids_and_raw_input_diagnostics_reach_the_next_http_request() {
     let provider = server.provider(Billing::Metered);
     let mut root = testkit::trunk(true);
     set_provider(&mut root, provider.clone());
-    let log_dir = root.log_dir().clone();
+    let seed = stage(&root, "finish safely");
     let host = testkit::host(root);
-    run_json(&host, &provider);
-    let records = record::read_records(&log_dir.path().join(record::RECORD)).unwrap();
+    run_json(&host, &provider, seed);
+    let records = record::read_records(&host.run_dir().path().join(record::RECORD)).unwrap();
     assert_eq!(host.end(), [] as [String; 0]);
     let requests = server.finish();
     assert_eq!(requests.len(), 2);
@@ -620,10 +637,9 @@ fn retried_generated_streams_record_one_unknown_attempt_and_meter_it_once() {
         let provider = server.provider(Billing::Metered);
         let mut root = testkit::trunk(true);
         set_provider(&mut root, provider.clone());
-        let id = root.id();
-        let sessions = root.run_dir().dir("sessions").unwrap();
+        let seed = stage(&root, "finish safely");
         let host = testkit::host(root);
-        let result = run_json(&host, &provider);
+        let result = run_json(&host, &provider, seed);
         let live = host.port().usage();
         assert_eq!(live.input, 16);
         assert_eq!(live.output, 3);
@@ -633,13 +649,8 @@ fn retried_generated_streams_record_one_unknown_attempt_and_meter_it_once() {
         assert_eq!(result["usage"]["unreported_turns"], unknown);
         assert_eq!(result["usage"]["input_tokens"], 16);
         assert_eq!(result["total_cost_usd"].is_null(), unknown > 0);
-        assert_usage_eq(replay_usage(&sessions, id), live);
-        let path = sessions
-            .dir(&id.to_string())
-            .unwrap()
-            .path()
-            .join("record.jsonl");
-        let records = record::read_records(&path).unwrap();
+        assert_usage_eq(replay_usage(host.run_dir()), live);
+        let records = record::read_records(&host.run_dir().path().join(record::RECORD)).unwrap();
         let usage: Vec<_> = records
             .iter()
             .filter_map(|record| match record {
@@ -695,25 +706,18 @@ fn successful_signed_tool_streams_account_only_the_end_report_or_its_absence() {
             let provider = server.provider(billing);
             let mut root = testkit::trunk(true);
             set_provider(&mut root, provider.clone());
-            let id = root.id();
-            let sessions = root.run_dir().dir("sessions").unwrap();
+            let seed = stage(&root, "finish safely");
             let host = testkit::host(root);
-            let result = run_json(&host, &provider);
+            let result = run_json(&host, &provider, seed);
             let live = host.port().usage();
             assert_eq!(live.unreported, u32::from(!reported));
             assert_eq!(live.unmetered, billing == Billing::FlatRate);
             assert_eq!(live.input, if reported { 16 } else { 0 });
             assert_eq!(result["usage"]["unreported_turns"], u32::from(!reported));
             assert_eq!(result["total_cost_usd"].is_null(), !reported);
-            assert_usage_eq(replay_usage(&sessions, id), live);
-            let records = record::read_records(
-                &sessions
-                    .dir(&id.to_string())
-                    .unwrap()
-                    .path()
-                    .join("record.jsonl"),
-            )
-            .unwrap();
+            assert_usage_eq(replay_usage(host.run_dir()), live);
+            let records =
+                record::read_records(&host.run_dir().path().join(record::RECORD)).unwrap();
             assert_eq!(
                 records
                     .iter()

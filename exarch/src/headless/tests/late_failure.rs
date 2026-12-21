@@ -9,18 +9,14 @@ use std::sync::{Arc, Mutex, mpsc};
 fn headless_recording_failure_ends_the_run_in_both_formats() {
     for format in [OutputFormat::Text, OutputFormat::Json] {
         let root = frontend_root(Script::new(), true);
+        let root_id = root.id();
         let recorder = root.seam().clone();
-        let host = testkit::host(root);
-        let root_handle = host
-            .fleet()
-            .registry
-            .get(host.children()[0])
-            .expect("a live root");
-        wait_ready(&host);
+        let seed = stage(&root, "please work");
         recorder.fail_after(0);
+        let host = testkit::host(root);
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let why = Headless::new(host.children()[0], &mut out, &mut err)
+        let why = Headless::new(root_id, &mut out, &mut err)
             .run(
                 &host.port(),
                 host.feed(),
@@ -33,7 +29,8 @@ fn headless_recording_failure_ends_the_run_in_both_formats() {
                     cwd: &ral_core::host::cwd().unwrap(),
                 },
                 &Provider::scripted("test-model", Script::new()),
-                Some("please work".into()),
+                host.run_dir(),
+                seed,
                 format,
             )
             .expect_err("a failed writer is not a clean finish");
@@ -47,8 +44,8 @@ fn headless_recording_failure_ends_the_run_in_both_formats() {
             }
             OutputFormat::Text => assert!(out.is_empty(), "there is no reply to print"),
         }
-        assert!(!root_handle.is_live());
-        assert!(root_handle.steer("later".into(), None).is_err());
+        assert!(!host.port().is_live(root_id));
+        assert!(host.port().submit(root_id, "later".into(), None).is_err());
         assert_eq!(
             host.end(),
             [recorder.check_available().unwrap_err().to_string()],
@@ -62,28 +59,14 @@ fn a_late_recording_fault_keeps_the_already_published_report() {
     for script in [reply_script("42"), no_reply_script()] {
         let root = frontend_root(script, true);
         let recorder = root.seam().clone();
-        let mut other = crate::agent::testkit::human_child(
-            &root,
-            crate::record::Memory::Amnemon,
-            Some("independent".into()),
-        )
-        .unwrap();
-        set_provider(
-            &mut other,
-            scripted("test-model", reply_script("'independent work completed'")),
-        );
-        let independent = other.address().clone();
-        let host = Host::adopt(vec![(root, None), (other, None)]).unwrap();
-        let root_handle = host
-            .fleet()
-            .registry
-            .get(host.children()[0])
-            .expect("a live root");
-        let root_id = root_handle.id();
+        let root_handle = root.address().clone();
+        let root_id = root.id();
+        let seed = stage(&root, "finish first");
+        let host = testkit::host(root);
         let mut out = Vec::new();
         let mut err = Vec::new();
         let mut headless = Headless::new(root_id, &mut out, &mut err);
-        root_handle.steer("finish first".into(), None).unwrap();
+        headless.seed = Some(Seed::Pending(seed));
         let signals = receive_until(&host, |signal| {
             has_fact(signal, root_id, |record| {
                 matches!(record, Record::Control(Control::Status { .. }))
@@ -92,11 +75,13 @@ fn a_late_recording_fault_keeps_the_already_published_report() {
         for signal in signals {
             headless.accept(signal);
         }
-        let report = headless.status.clone();
-        let through = report.as_ref().unwrap().0;
+        let Some(Seed::Settled(through, report)) = &headless.seed else {
+            panic!("the taken seed settled")
+        };
+        let (through, report) = (*through, report.clone());
         for signal in receive_until(
             &host,
-            |signal| matches!(signal, Signal::Synced { agent, through: synced } if *agent == root_id && *synced >= through),
+            |signal| matches!(signal, Signal::Synced { through: synced } if *synced >= through),
         ) {
             headless.accept(signal);
         }
@@ -114,27 +99,18 @@ fn a_late_recording_fault_keeps_the_already_published_report() {
         for signal in tail {
             headless.accept(signal);
         }
-        assert_eq!(headless.status, report);
-        assert_eq!(
-            headless.fault.as_deref(),
-            Some(failure.to_string().as_str())
+        assert!(
+            matches!(&headless.seed, Some(Seed::Settled(line, status)) if *line == through && *status == report)
+        );
+        assert!(
+            headless
+                .death
+                .as_ref()
+                .is_some_and(|(_, failures)| failures.contains(&failure.to_string()))
         );
         assert!(recorder.check_available().is_err());
         assert!(root_handle.steer("no next job".into(), None).is_err());
-        assert!(
-            independent.is_live(),
-            "a writer fault ends only its owner's life"
-        );
-        independent
-            .steer("continue independently".into(), None)
-            .unwrap();
-        receive_until(&host, |signal| {
-            has_fact(signal, independent.id(), |record| {
-                matches!(record, Record::Control(Control::Status {
-                    status: ChildStatus::Replied(FOValue::String { value }),
-                }) if value == "independent work completed")
-            })
-        });
+
         assert_eq!(host.end(), [failure.to_string()]);
     }
 }
@@ -190,14 +166,13 @@ fn headless_reply_is_not_clean_when_its_helpers_engine_teardown_fails() {
     working
         .recv_timeout(WAIT)
         .expect("helper worker really started");
+    testkit::take_task(&mut child.mailbox);
     let helper = child.address().clone();
-    let mut child = Some(child);
+    let seed = stage(&root, "please work");
     let fleet = root.fleet.clone();
-    let host = Host::adopt_staged(vec![(root, None)], |root| {
-        testkit::launch_child(root, child.take().unwrap(), None);
-    })
-    .unwrap();
-    run_frontend(&host, OutputFormat::Json).expect("root deliberately replied");
+    testkit::launch_child(&mut root, child, None);
+    let host = testkit::host(root);
+    run_frontend(&host, seed, OutputFormat::Json).expect("root deliberately replied");
     assert!(
         helper.is_live(),
         "the report does not end the helper's life"
@@ -205,18 +180,20 @@ fn headless_reply_is_not_clean_when_its_helpers_engine_teardown_fails() {
     let failures = host.end();
     release.send(()).unwrap();
     assert!(!helper.is_live());
-    assert!(fleet.registry.is_empty(), "end joins both owner and helper");
+    assert!(
+        !fleet.registry.is_empty(),
+        "a cut keeps names reserved without a certified close"
+    );
     assert_eq!(failures.len(), 1, "{failures:?}");
-    let recorded: Vec<_> = crate::record::commits(&child_recorder)
+    let recorded = crate::record::commits(&child_recorder)
         .into_iter()
         .flat_map(Commit::into_records)
-        .filter_map(|record| match record.into_value() {
+        .find_map(|record| match record.into_value() {
             Record::Forensic(Forensic::TeardownFailed { failure }) => Some(failure),
             _ => None,
-        })
-        .collect();
+        });
     assert_eq!(
-        recorded, failures,
-        "the joiner propagates rather than rerecords the failure"
+        recorded, None,
+        "post-seal teardown failures are not recorded"
     );
 }

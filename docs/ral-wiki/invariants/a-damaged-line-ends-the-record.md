@@ -1,18 +1,17 @@
-# A damaged line ends the record
+# Only a final tear permits tail repair
 
-**From the first torn, non-JSON or sum-failing line of `record.jsonl` nothing is read, and no append lands after it.**
+**Only an unterminated final fragment or a final line failing syntax or its sum, after a valid founding line, can be quarantined.**
 
 ## Why
 
-- A crash promises only that a completed sync preserves its prefix; bytes past it have no write order, so a whole-looking line after a damaged one proves nothing.
-- A line is one commit sealed by its sum ([[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]]). Damage is a line the seal cannot vouch for; a well-formed line of another shape, or a sealed commit whose records this exarch does not read, is foreign and refused, never quarantined.
-- Appending behind damage would bury it mid-log, so resume quarantines the tail first ([[invariants/the-record-only-grows|the-record-only-grows]]).
+- Bytes beyond a certified prefix can be lost. Interior damage, foreign shapes or records, judge refusals, short reads before the measured end, and I/O errors refuse the run instead of shortening it.
+- A missing `record.jsonl` means the run is unpublished; an empty or torn head in a published record is damage.
 
 ## Where
 
-- `Log::complete_len` ends at the first line whose `Unsealed::damaged` holds; `Log::read` never parses past it; `Log::extent` refuses an append onto a torn tail. A reader with a fixed extent, such as `Log::since`, refuses an early EOF instead of shortening the prefix (`exarch/src/record/log.rs`).
-- Tests: `every_byte_after_the_first_damage_is_torn`, `a_torn_last_line_is_never_read`, `reopening_for_append_refuses_a_torn_tail`, `a_foreign_line_before_damage_is_still_refused`, `live_catch_up_refuses_a_missing_or_unterminated_commit` (`exarch/src/record/log/tests.rs`); `a_torn_last_commit_is_quarantined_whole` (`exarch/src/record/seam/tests.rs`).
+- `Unsealed::is_tear` (`exarch/src/record/log.rs`), `recover::scan` (`exarch/src/record/recover.rs`) and `locked_scan` (`exarch/src/lib.rs`).
+- Tests in `exarch/src/record/session/tests/acceptance.rs`: `scan_distinguishes_a_final_tear_from_foreign_or_interior_damage`, `an_empty_or_torn_published_head_and_an_old_sealed_body_refuse_read_only`.
 
 ## See also
 
-[[internals/session-record|session-record]], [[invariants/the-record-only-grows|the-record-only-grows]].
+[[the-record-only-grows]], [[resume-admission-is-read-only]], [[internals/session-record|session-record]].

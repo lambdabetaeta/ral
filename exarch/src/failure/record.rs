@@ -12,6 +12,10 @@ pub enum RecordReadFailure {
         index: Count,
     },
     LocusSealMismatch(Count),
+    LocusAgentMismatch {
+        expected: Count,
+        found: Count,
+    },
     Line {
         commit: Count,
         cause: RecordLineFailure,
@@ -22,6 +26,7 @@ variant!(RecordReadFailure {
     NonTranscriptRecord: "non-transcript-record",
     MissingLocusRecord { commit: "commit", index: "index" }: "missing-locus-record",
     LocusSealMismatch(Count): "locus-seal-mismatch",
+    LocusAgentMismatch { expected: "expected", found: "found" }: "locus-agent-mismatch",
     Line { commit: "commit", cause: "cause" }: "line",
 });
 
@@ -50,13 +55,16 @@ impl RecordReadFailure {
             Self::LocusSealMismatch(commit) => format!(
                 "line {commit} did not hash to the locus that named it: the log at this path is no longer the file those byte ranges were measured in; it may be a copied session directory or an edited log"
             ),
+            Self::LocusAgentMismatch { expected, found } => format!(
+                "a transcript pointer for agent {expected} names a record belonging to agent {found}"
+            ),
             Self::Line { commit, cause } => format!("line {commit} {}", cause.describe()),
         }
     }
 }
 
 impl RecordLineFailure {
-    fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         const INTACT: &str = "the lines before it are intact, and nothing from it on can be read.";
         const OLDER: &str = "was this session recorded by an older exarch? Older sessions can be neither resumed nor exported.";
         match self {

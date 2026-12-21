@@ -12,32 +12,34 @@ fn run_commits_job_opened_before_the_first_prompt_record() {
         scripted("test-model", Script::new().then(Reply::text("done"))),
     );
     let address = root.address().clone();
-    let log = address.log_dir().path().join(RECORD);
     let host = host(root);
-    // Keep the test log's scratch alive after joining.
-    let _fleet = host.fleet().clone();
     address.steer("first prompt".into(), None).unwrap();
     let deadline = Instant::now() + WAIT;
     let mut settled = false;
+    let mut records = Vec::new();
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
         let Ok(signal) = host.feed().recv_timeout(left) else {
             break;
         };
-        if let Signal::Commit(id, commit) = signal
-            && id == address.id()
-            && commit
-                .records()
+        if let Signal::Commit(line) = signal {
+            records.extend(
+                line.into_iter()
+                    .filter(|slice| slice.agent() == address.id())
+                    .flat_map(Commit::into_records)
+                    .map(crate::record::Recorded::into_value),
+            );
+            if records
                 .iter()
-                .any(|record| matches!(record.value(), Record::Control(Control::JobSettled { .. })))
-        {
-            settled = true;
-            break;
+                .any(|record| matches!(record, Record::Control(Control::JobSettled { .. })))
+            {
+                settled = true;
+                break;
+            }
         }
     }
     let failures = host.end();
     assert!(settled, "the scripted exchange must settle within {WAIT:?}");
     assert!(failures.is_empty(), "{failures:?}");
-    let records = read_records(&log).unwrap();
     let opened = records
         .iter()
         .position(|record| matches!(record, Record::Control(Control::JobOpened)))

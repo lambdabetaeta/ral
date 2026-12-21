@@ -1,20 +1,20 @@
 //! One life, attending exchanges until teardown joins its helpers.
 
 use crate::agent::arrival::prepare;
-use crate::agent::command::{AfterTake, take_front};
+use crate::agent::command::{Decision, take_front};
 use crate::agent::nursery::Teardown;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
 use crate::bus::{
-    AgentOutcome, Hand, Lease, Next, RebindOutcome, RebindRequest, Then, Unit, View,
-    WORKER_PANIC_PREFIX, panic_msg,
+    AgentOutcome, Hand, Lease, Next, RebindOutcome, RebindRequest, Then, Unit, WORKER_PANIC_PREFIX,
+    panic_msg,
 };
 use crate::clock;
-use crate::failure::{HelperFailure, ScheduleFailure};
+use crate::failure::ScheduleFailure;
 use crate::provider::{Limit, ProviderError, Recovery};
 use crate::record::{
-    AgentState, ChildFailure, ChildStatus, Forensic, QuiesceReason, ScheduleOrigin, Transcript,
-    Transient, Unavailable, Voice,
+    AgentState, Cause, Forensic, QuiesceReason, ScheduleOrigin, Status, Transcript, Transient,
+    Unavailable, Voice,
 };
 use crate::schedule::{RESUME_LABEL, Trigger};
 use ral_core::process::Scope;
@@ -24,7 +24,7 @@ enum Work {
     Fire,
     Settle { stopped: bool, owes: bool },
     Exchange(Lease),
-    After(AfterTake),
+    Command(Decision),
     Rebind(RebindRequest),
 }
 
@@ -50,7 +50,7 @@ pub(super) fn take_input(
         hand.take(Then::Nothing, vec![])?;
         return Ok(false);
     }
-    let Some((commit, _)) = hand.take(Then::Job, tail)? else {
+    let Some((commit, _)) = hand.take_with_context(context, Then::Job, tail)? else {
         return Ok(false);
     };
     body.log.advance(&commit);
@@ -58,9 +58,17 @@ pub(super) fn take_input(
 }
 
 impl Agent {
-    pub(crate) fn run(mut self) -> Teardown {
+    pub(crate) fn run(&mut self) -> Cause {
         #[cfg(test)]
-        hooks::before_run(self.id());
+        {
+            use ral_core::sync::LockExt;
+            let injected = self
+                .fleet
+                .panic_on_run
+                .lock_ignore_poison()
+                .contains(&self.id());
+            assert!(!injected, "injected panic in run");
+        }
         let mut last = None;
         loop {
             let owing = self.owing();
@@ -71,9 +79,12 @@ impl Agent {
                     AgentState::Ready
                 }));
             }
-            let work = match self.mailbox.next(owing) {
+            let registry = &self.fleet.registry;
+            let work = match self.mailbox.next_with(owing, |id| registry.get(id)) {
                 Next::Ended => break,
                 Next::Take { mut hand, exchange } => {
+                    #[cfg(any(test, feature = "test-util"))]
+                    crate::crash::hit(crate::crash::Point::TakeLent);
                     match take_input(&mut hand, &mut self.body, &self.state) {
                         Ok(true) => Work::Exchange(exchange),
                         Ok(false) => continue,
@@ -81,10 +92,12 @@ impl Agent {
                     }
                 }
                 Next::Hand(mut hand) => {
+                    #[cfg(any(test, feature = "test-util"))]
+                    crate::crash::hit(crate::crash::Point::TakeLent);
                     match take_front(&mut hand, &mut self.body, &self.state, &self.fleet) {
-                        Ok(Some(after)) => Work::After(after),
-                        Ok(None) => continue,
-                        Err(_) => break,
+                        Ok(Some(decision)) => Work::Command(decision),
+                        Ok(None) | Err(Unavailable::Ended) => continue,
+                        Err(Unavailable::Failed(_)) => break,
                     }
                 }
                 Next::Rung => Work::Fire,
@@ -96,19 +109,12 @@ impl Agent {
                     last = Some(self.exchange(&exchange));
                     self.seam().transient(Transient::ExchangeEnded);
                 }
-                Work::After(AfterTake::Clear) => {
-                    if let Err(error) = self.clear() {
+                Work::Command(Decision::Clear { fresh, generation }) => {
+                    if let Err(error) = self.apply_clear(fresh, generation) {
                         self.note_error(&format!("clear failed: {error}"));
                     }
-                    if !self.address().is_live() {
-                        break;
-                    }
                 }
-                Work::After(AfterTake::Close) => {
-                    self.seam().emit_or_end(Forensic::SessionClosed);
-                    self.address().end_life();
-                    break;
-                }
+                Work::Command(Decision::Close) => return Cause::Ended,
                 Work::Fire => {
                     if self.fire_schedules().is_err() {
                         break;
@@ -128,13 +134,50 @@ impl Agent {
                         RebindOutcome::LogRefused(_) | RebindOutcome::Ended { .. }
                     );
                     let _ = reply.send(outcome);
-                    if ended {
+                    if ended && !matches!(self.state, EngineState::Lost(_)) {
                         break;
                     }
                 }
             }
+            if let EngineState::Lost(loss) = &self.state {
+                let reason = match loss {
+                    Loss::Disconnected(cause) => Cause::disconnected(cause),
+                    Loss::Uncertified => Cause::Ended,
+                };
+                self.end_after_work(reason.clone());
+                return reason;
+            }
         }
-        self.teardown()
+        if self.fleet.log.closed_at(self.id()).is_some() {
+            Cause::Ended
+        } else if self.address().home().is_cancelled() {
+            Cause::Cancelled
+        } else {
+            self.end_after_work(Cause::Ended);
+            Cause::Ended
+        }
+    }
+
+    pub(super) fn end_after_work(&mut self, reason: Cause) {
+        let id = self.id();
+        if self.fleet.log.closed_at(id).is_some() || self.seam().fault().is_some() {
+            return;
+        }
+        if self.address().parent().is_some()
+            && self.address().is_live()
+            && self.abort_unready().is_ok()
+            && self
+                .address()
+                .close(reason.clone(), None, |id| self.fleet.registry.get(id))
+                .is_ok()
+        {
+            return;
+        }
+        if self.fleet.log.closed_at(id).is_none() {
+            self.fleet
+                .registry
+                .exit_root(self.address().root().id(), reason);
+        }
     }
 
     pub(super) fn owing(&self) -> bool {
@@ -152,27 +195,29 @@ impl Agent {
                     Err(failure) => return unrecorded(&failure),
                 },
                 Err(Fault::Disconnected(cause)) => {
-                    return AgentOutcome::Failed(ChildFailure::disconnected(&cause));
+                    return AgentOutcome::Failed(Cause::disconnected(&cause));
                 }
                 Err(Fault::Unavailable(failure)) => return unrecorded(&failure),
                 Err(Fault::Refused(why)) => {
                     self.note_error(&why.describe());
-                    return AgentOutcome::Failed(ChildFailure::Cause(HelperFailure::Context(why)));
+                    return AgentOutcome::Failed(Cause::Context(why));
                 }
                 Err(Fault::Panicked(why)) => {
                     self.note_error(&why);
-                    return AgentOutcome::Failed(ChildFailure::Panicked(why));
+                    return AgentOutcome::Failed(Cause::Panicked(why));
                 }
             };
             let final_outcome = agent_outcome(&outcome);
+            if matches!(self.state, EngineState::Lost(_)) {
+                return final_outcome;
+            }
             // Read debts before checking the queue.
             let owing = self.owing();
-            let Ok((must_reply, schedules)) = self.address().inspect(|view| {
-                (
-                    view.owes(),
-                    view.mail().returns() && !view.schedules().is_empty(),
-                )
-            }) else {
+            let returns = self.address().parent().is_some() || self.fleet.launch.policy.returns;
+            let Ok((must_reply, schedules)) = self
+                .address()
+                .inspect(|view| (view.owes(), returns && !view.schedules().is_empty()))
+            else {
                 return final_outcome;
             };
             if exchange.is_cancelled() || self.mailbox.has_input() {
@@ -216,57 +261,34 @@ impl Agent {
             })
     }
 
-    pub(super) fn report(&mut self, status: ChildStatus) {
-        let _reported = self.address().deliver_report(status);
-        self.body.schedules.clear();
+    pub(super) fn report(&mut self, status: Status<ral_core::data::FOValue>) {
+        let helper = self.address().parent().is_some();
+        if self.address().deliver_report(status).is_ok() && helper {
+            self.body.schedules.clear();
+        }
     }
 
     fn settled(&mut self, stopped: bool, owes: bool, last: Option<AgentOutcome>) {
-        if owes {
+        let root_seed = self.address().parent().is_none()
+            && self
+                .address()
+                .inspect(|view| view.mail().answering())
+                .unwrap_or(false);
+        if owes || root_seed {
             self.report(if stopped {
-                ChildStatus::Stopped
+                Status::Stopped
             } else {
-                ChildStatus::Failed(last.map_or_else(
-                    || ChildFailure::Cause(HelperFailure::NoReply),
-                    AgentOutcome::reason,
-                ))
+                Status::Failed(last.map_or(Cause::NoReply, AgentOutcome::reason))
             });
         }
     }
 
-    /// Ends the engine once; a later call finds it retired and does nothing.
+    /// Retire resources after the life's seal and cancellation.
     pub(crate) fn teardown(&mut self) -> Teardown {
-        // Read before the engine ends: its detach's EOF disconnects it.
-        let disconnected = match &self.state {
-            EngineState::Retired => {
-                return Teardown {
-                    failures: Vec::new(),
-                };
-            }
-            EngineState::Live { engine } => engine.disconnect_cause(),
-            EngineState::Lost(Loss::Disconnected(cause)) => Some(cause.clone()),
-            EngineState::Lost(Loss::Uncertified) | EngineState::Replacing => None,
-        };
         self.body.schedules.clear();
-        let address = self.address();
-        address.end_life();
-        if address
-            .inspect(View::owes)
-            .unwrap_or_else(|_| address.parent().is_some())
-        {
-            let reason = disconnected.as_ref().map_or_else(
-                || ChildFailure::Cause(HelperFailure::EndedBeforeReporting),
-                ChildFailure::disconnected,
-            );
-            self.report(ChildStatus::Failed(reason));
-        }
-        self.dismiss_helpers();
+        self.mailbox.retire();
+        self.join_helpers();
         let displaced = std::mem::replace(&mut self.state, EngineState::Retired);
-        if matches!(displaced, EngineState::Live { .. })
-            && let Some(cause) = &disconnected
-        {
-            self.record_disconnect(cause);
-        }
         self.retire(displaced);
         Teardown {
             failures: std::mem::take(&mut self.body.failures),
@@ -311,20 +333,20 @@ impl Agent {
                 clock::hms(clock::until(resets_at, now).as_secs())
             ),
         };
-        let body = &mut self.body;
-        let scheduled = self.mailbox.transact(|txn| {
-            body.schedules.schedule(
-                txn,
-                Trigger::At(resets_at),
-                prompt,
-                RESUME_LABEL.into(),
-                ScheduleOrigin::ProviderReset,
-                vec![note.into()],
-            )
-        })?;
+        let scheduled = self.body.schedules.schedule(
+            self.mailbox.address(),
+            Trigger::At(resets_at),
+            prompt,
+            RESUME_LABEL.into(),
+            ScheduleOrigin::ProviderReset,
+            vec![note.into()],
+        );
         match scheduled {
-            // A failed append has latched the log, so `sync` reports it.
-            Ok(()) | Err(ScheduleFailure::Recording { .. }) => self.seam().sync(),
+            Ok(()) => self.seam().sync(),
+            Err(ScheduleFailure::Recording { .. }) => Err(self
+                .seam()
+                .fault()
+                .map_or(Unavailable::Ended, Unavailable::Failed)),
             Err(refusal) => {
                 self.note_error(&format!(
                     "{}: the resume could not be scheduled: {}",
@@ -337,9 +359,9 @@ impl Agent {
     }
 
     pub(crate) fn fire_schedules(&mut self) -> Result<(), Unavailable> {
-        let body = &mut self.body;
-        self.mailbox
-            .try_transact(|txn| body.schedules.fire(txn, jiff::Timestamp::now()))
+        self.body
+            .schedules
+            .fire(self.mailbox.address(), jiff::Timestamp::now())
     }
 
     pub(super) fn abort_unready(&mut self) -> Result<(), Unavailable> {
@@ -354,43 +376,31 @@ impl Agent {
 }
 
 fn unrecorded(failure: &Unavailable) -> AgentOutcome {
-    AgentOutcome::Failed(ChildFailure::Cause(HelperFailure::Recording(
-        failure.failure(),
-    )))
+    AgentOutcome::Failed(match failure {
+        Unavailable::Ended => Cause::Ended,
+        Unavailable::Failed(failure) => failure.cause().clone(),
+    })
 }
 
 fn agent_outcome(result: &Result<Outcome, ProviderError>) -> AgentOutcome {
     match result {
         Ok(Outcome::Replied) => AgentOutcome::Replied,
-        Ok(Outcome::Complete | Outcome::Empty) => {
-            AgentOutcome::Failed(ChildFailure::Cause(HelperFailure::NoReply))
-        }
+        Ok(Outcome::Complete | Outcome::Empty) => AgentOutcome::Failed(Cause::NoReply),
         Ok(Outcome::Stopped { reason }) => AgentOutcome::Stopped(reason.clone()),
         Ok(Outcome::Cancelled) => AgentOutcome::Cancelled,
-        Err(error) => AgentOutcome::Failed(ChildFailure::Cause(HelperFailure::Provider(
-            error.failure(),
-        ))),
+        Err(error) => AgentOutcome::Failed(Cause::Provider(error.failure())),
     }
 }
 
 #[cfg(test)]
 pub(crate) mod hooks {
-    use crate::record::AgentId;
-    use ral_core::sync::LockExt;
-    use std::sync::Mutex;
-
-    static PANICS: Mutex<Vec<AgentId>> = Mutex::new(Vec::new());
-
-    /// `id`'s `run` panics before attending, outside every recovery boundary.
-    pub(crate) fn panic_on_run(id: AgentId) {
-        PANICS.lock_ignore_poison().push(id);
-    }
-
-    pub(super) fn before_run(id: AgentId) {
-        assert!(
-            !PANICS.lock_ignore_poison().contains(&id),
-            "injected panic in run"
-        );
+    pub(crate) fn panic_on_run(agent: &super::Agent) {
+        use ral_core::sync::LockExt;
+        agent
+            .fleet
+            .panic_on_run
+            .lock_ignore_poison()
+            .push(agent.id());
     }
 }
 

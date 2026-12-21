@@ -112,8 +112,8 @@ pub struct Cli {
     /// Read the opening prompt from a file.
     ///
     /// Exarch reads the whole file as text. An empty file or one containing
-    /// only spaces counts as no prompt. A headless run needs a non-blank
-    /// prompt. You cannot use this option with `--prompt`.
+    /// only spaces counts as no prompt. This does not imply `--headless`.
+    /// You cannot use this option with `--prompt`.
     #[arg(long)]
     pub file: Option<std::path::PathBuf>,
     /// Replace Exarch's default persona with text from one or more files.
@@ -171,23 +171,29 @@ pub struct Cli {
     pub effort: Option<String>,
     /// Run one prompted exchange without opening the terminal interface.
     ///
-    /// Give the opening prompt with `--prompt` or `--file`. Exarch writes the
-    /// agent's final reply to standard output, writes progress and other events
-    /// to standard error, and exits when the exchange has finished.
+    /// Give a nonblank opening prompt with `--prompt` or `--file`, or use
+    /// `--resume --continue` on a run with one interrupted root. Exarch writes
+    /// the reply to standard output and progress to standard error.
     #[arg(long)]
     pub headless: bool,
-    /// Continue a recorded run instead of starting a new one.
+    /// Reopen a recorded run without automatically starting work.
     ///
-    /// With no TARGET, Exarch chooses the newest unlocked run for the current
-    /// working directory. You can instead name a run directory or its
-    /// `sessions/0` directory. A headless resume still needs a new opening
-    /// prompt. You cannot resume in chat mode.
+    /// With no TARGET, Exarch chooses the newest eligible unlocked run for the
+    /// current project. You can instead name a run directory or its
+    /// `record.jsonl`. To start work immediately, use `--continue`, `--prompt`
+    /// or `--file`. You cannot resume in chat mode.
     #[arg(long, value_name = "TARGET", num_args = 0..=1, conflicts_with = "chat")]
     #[allow(
         clippy::option_option,
         reason = "clap distinguishes absent, bare, and targeted resume"
     )]
     pub resume: Option<Option<std::path::PathBuf>>,
+    /// Ask the interrupted roots of a resumed run to carry on.
+    ///
+    /// A headless resume must have exactly one open root, and with this option
+    /// that root must be interrupted. This never retries shell calls.
+    #[arg(long = "continue", requires = "resume", conflicts_with_all = ["prompt", "file", "chat", "vm"])]
+    pub carry_on: bool,
     /// Choose the format written to standard output in headless mode.
     ///
     /// `text`, the default, writes the agent's final reply as readable ral
@@ -307,15 +313,17 @@ pub enum Command {
     },
     /// List the accounts signed in to Exarch, across all sign-in services.
     Accounts,
-    /// Render an inactive managed session's transcript as text.
+    /// Render one agent's transcript from an inactive Exarch or Synod run.
     ///
-    /// Give a session directory or its `record.jsonl` under the application's
-    /// state directory. Exarch locks its existing owning run and establishes
-    /// durability before writing to standard output or `--out`. For an active
-    /// run, use /export in its TUI, or end the run and retry.
+    /// Exarch locks and validates the run before writing any output. For an
+    /// active run, use `/export` in its TUI, or end the run and retry.
     Export {
-        /// A session directory, or the `record.jsonl` inside one.
-        session: std::path::PathBuf,
+        /// A managed run directory or its `record.jsonl`.
+        run: std::path::PathBuf,
+        /// Select an agent by ID or name (including closed agents). Defaults to
+        /// the sole human root. Use `id:N` to disambiguate a numeric name.
+        #[arg(long, value_name = "ID|NAME")]
+        agent: Option<String>,
         /// Write the transcript to this file instead of standard output.
         #[arg(long)]
         out: Option<std::path::PathBuf>,
@@ -325,8 +333,7 @@ pub enum Command {
 /// Resolve `--prompt/--file` into an optional initial prompt.
 ///
 /// A blank seed (empty or whitespace-only) collapses to `None` here so the
-/// frontends need not each re-filter: headless rejects a missing seed, the TUI
-/// just opens to a prompt.
+/// launcher can check headless admission before setting up the run.
 ///
 /// # Errors
 /// Returns `Err` if the `--file` seed prompt cannot be read.
@@ -402,6 +409,48 @@ mod tests {
 
         assert!(Cli::try_parse_from(["exarch", "--prompt", "do it", "--vi"]).is_err());
         assert!(Cli::try_parse_from(["exarch", "--prompt", "do it", "--chat"]).is_err());
+    }
+
+    #[test]
+    fn continue_requires_resume_and_never_supplies_a_prompt() {
+        assert!(Cli::try_parse_from(["exarch", "--continue"]).is_err());
+        let cli = Cli::try_parse_from(["exarch", "--resume", "--continue", "--headless"]).unwrap();
+        assert!(cli.carry_on && cli.is_headless());
+        for args in [
+            &["--prompt", "do it"][..],
+            &["--file", "prompt.ral"],
+            &["--chat"],
+            &["--vm"],
+        ] {
+            assert!(
+                Cli::try_parse_from(
+                    ["exarch", "--resume", "--continue"]
+                        .into_iter()
+                        .chain(args.iter().copied())
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn export_names_a_run_and_optional_agent() {
+        let cli = Cli::try_parse_from([
+            "exarch",
+            "export",
+            "run",
+            "--agent",
+            "id:2",
+            "--out",
+            "transcript",
+        ])
+        .unwrap();
+        let Some(Command::Export { run, agent, out }) = cli.command else {
+            panic!("an export command")
+        };
+        assert_eq!(run, std::path::PathBuf::from("run"));
+        assert_eq!(agent.as_deref(), Some("id:2"));
+        assert_eq!(out, Some(std::path::PathBuf::from("transcript")));
     }
 
     #[test]

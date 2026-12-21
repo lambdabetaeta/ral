@@ -1,15 +1,13 @@
 use super::*;
 use crate::agent::fleet::Name;
 use crate::agent::roster;
-use crate::bus::View;
+use crate::agent::testkit::{take_job, take_task};
 use crate::bus::{AgentAddress, Input, Next, Then, Unit};
 use crate::enquiry::RosterState;
-use crate::record::ChildStatus;
+use crate::record::{AgentId, Cause, Status};
 use ral_core::data::FOValue;
 use ral_core::process::CancelCause;
 use std::sync::Barrier;
-
-const REST: bool = false;
 
 #[test]
 fn a_reserved_name_counts_construction_until_it_is_dropped() {
@@ -121,12 +119,15 @@ fn a_name_does_not_retain_its_fleet() {
 }
 
 #[test]
-fn ended_agents_leave_the_directory_views_but_reserve_their_names_until_drop() {
+fn a_certified_close_hides_the_agent_but_reserves_its_name_until_teardown() {
     let fleet = Fleet::for_test();
     let root = agent(&fleet, "root", None);
     let child = agent(&fleet, "child", Some(&root));
     assert_eq!(roster::listing(&root, &fleet).len(), 2);
-    child.end_life();
+    child
+        .close(Cause::Ended, None, |id| fleet.registry.get(id))
+        .unwrap();
+    assert!(fleet.log.name_releasable(child.id()));
     assert!(fleet.registry.resolve("child").is_none());
     assert_eq!(roster::listing(&root, &fleet).len(), 1);
     assert_eq!(fleet.registry.live().len(), 1);
@@ -140,10 +141,13 @@ fn ended_agents_leave_the_directory_views_but_reserve_their_names_until_drop() {
 }
 
 #[test]
-fn retained_handles_do_not_reserve_a_dropped_owners_name() {
+fn retained_handles_do_not_reserve_a_closed_and_retired_owners_name() {
     let fleet = Fleet::for_test();
     let owner = agent(&fleet, "reused", None);
     let retained = AgentAddress::clone(&owner);
+    owner
+        .close(Cause::Ended, None, |id| fleet.registry.get(id))
+        .unwrap();
     drop(owner);
     assert!(!retained.is_live());
     assert!(fleet.registry.is_empty());
@@ -161,34 +165,44 @@ fn retained_handles_do_not_reserve_a_dropped_owners_name() {
 }
 
 #[test]
-fn owner_drop_ends_descendants_and_releases_only_its_own_name() {
-    let fleet = Fleet::for_test();
-    let root = agent(&fleet, "root", None);
-    let child = agent(&fleet, "child", Some(&root));
-    let grandchild = agent(&fleet, "grandchild", Some(&child));
-    let retained = AgentAddress::clone(&root);
-    drop(root);
-    assert!(!retained.is_live());
-    assert!(!child.is_live());
-    assert!(!grandchild.is_live());
-    assert!(fleet.registry.name("root").is_ok());
-    assert!(matches!(
-        fleet.registry.name("child"),
-        Err(Unborn::NameTaken(_))
-    ));
-    assert!(!fleet.registry.is_empty());
-    drop((child, grandchild));
-    assert!(fleet.registry.is_empty());
-}
-
-#[test]
-fn ending_a_subtree_spares_its_parent_and_sibling() {
+fn dropping_an_open_helper_cuts_exactly_its_root_tree_without_reclaiming_names() {
     let fleet = Fleet::for_test();
     let root = agent(&fleet, "root", None);
     let child = agent(&fleet, "child", Some(&root));
     let grandchild = agent(&fleet, "grandchild", Some(&child));
     let sibling = agent(&fleet, "sibling", Some(&root));
-    child.end_life();
+    let other = agent(&fleet, "other", None);
+    let retained = AgentAddress::clone(&child);
+    let before = fleet.log.written().unwrap();
+    drop(child);
+    for address in [&*root, &retained, &*grandchild, &*sibling] {
+        assert!(!address.is_live());
+        assert_eq!(address.home().cause(), Some(CancelCause::Cancelled));
+    }
+    assert!(other.is_live());
+    drop((root, grandchild, sibling));
+    assert_eq!(fleet.log.written().unwrap(), before);
+    for name in ["root", "child", "grandchild", "sibling"] {
+        assert!(fleet.registry.resolve(name).is_none());
+        assert!(matches!(
+            fleet.registry.name(name),
+            Err(Unborn::NameTaken(_))
+        ));
+    }
+}
+
+#[test]
+fn closing_a_subtree_spares_its_parent_and_sibling() {
+    let fleet = Fleet::for_test();
+    let root = agent(&fleet, "root", None);
+    let child = agent(&fleet, "child", Some(&root));
+    let grandchild = agent(&fleet, "grandchild", Some(&child));
+    let sibling = agent(&fleet, "sibling", Some(&root));
+    child
+        .close(Cause::Ended, None, |id| fleet.registry.get(id))
+        .unwrap();
+    let line = fleet.log.closed_at(child.id()).unwrap();
+    assert_eq!(fleet.log.closed_at(grandchild.id()), Some(line));
     assert!(!child.is_live());
     assert!(!grandchild.is_live());
     assert!(root.is_live());
@@ -196,15 +210,14 @@ fn ending_a_subtree_spares_its_parent_and_sibling() {
 }
 
 #[test]
-fn a_child_constructed_beneath_an_ended_parent_is_born_cancelled() {
-    let fleet = Fleet::for_test();
-    let root = agent(&fleet, "root", None);
-    root.end_life();
-    let late = agent(&fleet, "late", Some(&root));
-    assert!(!late.is_live());
+fn a_cut_parent_cannot_commit_a_child_birth() {
+    let root = Agent::for_test("system").unwrap();
+    let fleet = &root.fleet;
+    fleet.registry.exit_root(root.id(), Cause::Cancelled);
+    let before = fleet.log.written().unwrap();
+    assert!(root.fresh_child_named("late").is_err());
+    assert_eq!(fleet.log.written().unwrap(), before);
     assert!(fleet.registry.resolve("late").is_none());
-    assert_eq!(late.mailbox.home().cause(), Some(CancelCause::Cancelled));
-    drop(late);
     assert!(fleet.registry.name("late").is_ok());
 }
 
@@ -214,9 +227,9 @@ fn stopping_an_exchange_spares_the_helper_subtree_and_the_next_exchange() {
     let root = agent(&fleet, "root", None);
     let mut child = agent(&fleet, "child", Some(&root));
     let grandchild = agent(&fleet, "grandchild", Some(&child));
-    child.steer("work".into(), None).unwrap();
-    let (_, exchange) =
-        take_job(&mut child.mailbox, REST).expect("a human prompt starts an exchange");
+    let (input, exchange) =
+        take_job(&mut child.mailbox, false).expect("the birth task starts an exchange");
+    assert!(matches!(input, Input::Task(_)));
     child.steer("queued".into(), None).unwrap();
     assert!(child.stop_current());
     assert_eq!(child.queued(), ["queued"]);
@@ -228,7 +241,7 @@ fn stopping_an_exchange_spares_the_helper_subtree_and_the_next_exchange() {
     let Next::Take {
         mut hand,
         exchange: next,
-    } = child.mailbox.next(REST)
+    } = child.mailbox.next_with(false, |id| fleet.registry.get(id))
     else {
         panic!("the next prompt starts a fresh exchange");
     };
@@ -246,22 +259,26 @@ fn the_summary_counts_only_resting_replies_to_the_reader() {
     let before = roster::summary(&mid, &fleet);
     assert_eq!(before.live, 3);
     assert_eq!(before.replied, 0);
+    take_task(&mut child.mailbox);
     child
-        .deliver_report(ChildStatus::Replied(FOValue::Int { value: 1 }))
+        .deliver_report(Status::Replied(FOValue::Int { value: 1 }))
         .unwrap();
     let answered = roster::summary(&mid, &fleet);
     assert_eq!(answered.live, 3, "a report does not end its owner");
     assert_eq!(answered.replied, 1);
     assert_eq!(roster::summary(&root, &fleet).replied, 0);
     child.steer("a quiet human follow-up".into(), None).unwrap();
-    let (_, _exchange) = take_job(&mut child.mailbox, REST).expect("the follow-up starts a job");
+    let (_, _exchange) = take_job(&mut child.mailbox, false).expect("the follow-up starts a job");
     assert_eq!(roster::summary(&mid, &fleet).replied, 0);
     assert!(matches!(
         roster::listing(&mid, &fleet).last().unwrap().state,
         RosterState::Busy
     ));
-    assert!(matches!(child.mailbox.next(REST), Next::Settled { .. }));
-    child.deliver_report(ChildStatus::Stopped).unwrap();
+    assert!(matches!(
+        child.mailbox.next_with(false, |id| fleet.registry.get(id)),
+        Next::Settled { .. }
+    ));
+    child.deliver_report(Status::Stopped).unwrap();
     assert_eq!(roster::summary(&mid, &fleet).replied, 0);
 }
 
@@ -295,8 +312,26 @@ fn a_second_root_is_outside_the_first_roots_tree_and_roots_are_sorted() {
             .collect::<Vec<_>>(),
         [root.id(), branch.id()]
     );
-    branch.end_life();
+    fleet.registry.exit_root(branch.id(), Cause::Cancelled);
     assert_eq!(fleet.registry.human_children().len(), 1);
+    assert!(root.is_live());
+    assert!(child.is_live());
+}
+
+#[test]
+fn each_run_allocates_its_own_agent_ids() {
+    let left = Fleet::for_test();
+    let right = Fleet::for_test();
+    for fleet in [&left, &right] {
+        let root = agent(fleet, "root", None);
+        let helper = agent(fleet, "helper", Some(&root));
+        assert_eq!(
+            root.id(),
+            AgentId::new(1),
+            "ID 0 belongs to the fixture founder"
+        );
+        assert_eq!(helper.id(), AgentId::new(2));
+    }
 }
 
 #[test]
@@ -304,15 +339,21 @@ fn beginning_an_exchange_stamps_its_clock_without_observation_renewing_rest() {
     let fleet = Fleet::for_test();
     let mut root = agent(&fleet, "root", None);
     let handle = root.mailbox.address();
-    let resting = handle.inspect(View::rest_since).unwrap();
-    assert!(handle.inspect(View::last_exchange).unwrap().is_none());
+    let (resting, last_exchange) = handle
+        .inspect(|view| (view.rest_since(), view.last_exchange()))
+        .unwrap();
+    assert!(last_exchange.is_none());
     handle.steer("hi".into(), None).unwrap();
-    assert!(handle.inspect(View::last_exchange).unwrap().is_none());
-    assert_eq!(handle.inspect(View::rest_since).unwrap(), resting);
+    assert_eq!(
+        handle
+            .inspect(|view| (view.rest_since(), view.last_exchange()))
+            .unwrap(),
+        (resting, None)
+    );
     let Next::Take {
         mut hand,
         exchange: _exchange,
-    } = root.mailbox.next(REST)
+    } = root.mailbox.next_with(false, |id| fleet.registry.get(id))
     else {
         panic!("the human prompt is lent");
     };
@@ -321,14 +362,16 @@ fn beginning_an_exchange_stamps_its_clock_without_observation_renewing_rest() {
             && posts.rest.is_empty()));
     assert!(
         hand.address()
-            .inspect(View::last_exchange)
-            .unwrap()
-            .is_none(),
+            .inspect(|view| view.last_exchange().is_none())
+            .unwrap(),
         "lending alone does not stamp the exchange"
     );
     assert!(hand.take(Then::Job, vec![]).unwrap().is_some());
     drop(hand);
     let handle = root.mailbox.address();
-    assert!(handle.inspect(View::rest_since).unwrap().is_none());
-    assert!(handle.inspect(View::last_exchange).unwrap().is_some());
+    let (resting, last_exchange) = handle
+        .inspect(|view| (view.rest_since(), view.last_exchange()))
+        .unwrap();
+    assert!(resting.is_none());
+    assert!(last_exchange.is_some());
 }

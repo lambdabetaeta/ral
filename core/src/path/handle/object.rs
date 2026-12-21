@@ -692,7 +692,6 @@ pub(crate) struct Streamed {
 #[must_use]
 pub(crate) struct StagedWrite {
     target: Located<Writing>,
-    file: File,
+    file: Option<File>,
     name: EntryName,
-    settled: bool,
 }

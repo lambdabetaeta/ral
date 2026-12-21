@@ -225,7 +225,7 @@ pub fn caps_or_default(model: &str) -> ModelCaps {
 /// The context window for `model`, skipping the [`ModelCaps`] clone [`caps`]
 /// makes.
 ///
-/// `agent::deliberate` reads this one field at every turn boundary to decide
+/// The deliberation loop reads this one field at every turn boundary to decide
 /// whether to evict, and falls back to its byte heuristic on `None`.
 pub fn context_window(model: &str) -> Option<u64> {
     CATALOG.get()?.caps.get(model)?.context_window

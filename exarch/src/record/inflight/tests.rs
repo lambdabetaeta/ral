@@ -1,9 +1,14 @@
 use super::*;
 use crate::card::Diff;
-use crate::record::{Forensic, NonEmpty};
+use crate::record::{Forensic, RECORD, Selected, Seq, Started, Sum, json::RawBody};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
+use ral_core::data::json::JsonFormat;
 use ral_core::fact::{Observation, Observed, Read};
+use ral_core::own::OwnDir;
+use ral_core::path::Visibility;
+use ral_core::protocol::RecordedGrants;
+use std::io::{Seek as _, SeekFrom, Write as _};
 
 fn read(path: &str) -> Record {
     Display::Observation {
@@ -32,9 +37,9 @@ fn change(path: &str, outcome: WriteOutcome, diff: Option<Diff>) -> Record {
     .into()
 }
 
-fn desk(verb: &str, subject: &str, failed: bool) -> Record {
+fn desk(verb: EnquiryAction, subject: &str, failed: bool) -> Record {
     Display::HarnessCall {
-        verb: verb.into(),
+        verb,
         subject: Some(subject.into()),
         payload: "not an outcome".into(),
         failed,
@@ -42,8 +47,55 @@ fn desk(verb: &str, subject: &str, failed: bool) -> Record {
     .into()
 }
 
-fn evidence(number: u64, records: impl IntoIterator<Item = Record>) -> Commit {
-    Commit::placeholder(number, NonEmpty::collect(records).unwrap())
+const ACTOR: AgentId = AgentId::new(0);
+
+fn rows(records: impl IntoIterator<Item = Record>) -> Vec<(AgentId, Record)> {
+    records.into_iter().map(|record| (ACTOR, record)).collect()
+}
+
+fn answer(lines: impl IntoIterator<Item = Vec<(AgentId, Record)>>, restarted: bool) -> String {
+    let dir = OwnDir::for_test("in-flight").unwrap();
+    let dispatch = vec![(
+        ACTOR,
+        Transcript::ToolDispatched { id: "run".into() }.into(),
+    )];
+    let seal = |rows: Vec<(AgentId, Record)>| {
+        let body = RawBody::from_records(0, rows.iter().map(|(agent, record)| (*agent, record)))
+            .unwrap()
+            .encode(JsonFormat::Compact);
+        let body = std::str::from_utf8(&body).unwrap();
+        let sum = Sum::of(body.as_bytes());
+        (sum, format!("{{\"sum\":\"{sum}\",\"commit\":{body}}}\n"))
+    };
+    let (sum, head) = seal(dispatch);
+    let locus = Locus {
+        seq: Seq::new(1, 0),
+        bytes: 0..head.len() as u64,
+        sum,
+    };
+    let mut file = dir
+        .publish(RECORD, head.as_bytes(), Visibility::Private)
+        .unwrap();
+    let mut end = Cursor {
+        commit: 1,
+        end: head.len() as u64,
+    };
+    let _ = file.seek(SeekFrom::End(0)).unwrap();
+    for (_, line) in lines.into_iter().map(seal) {
+        file.write_all(line.as_bytes()).unwrap();
+        end.commit += 1;
+        end.end += line.len() as u64;
+    }
+    evidence(
+        &mut file,
+        &dir.path().join(RECORD),
+        end,
+        &BTreeMap::from([(ACTOR, locus)]),
+        restarted,
+    )
+    .unwrap()
+    .remove(&ACTOR)
+    .unwrap()
 }
 
 #[test]
@@ -59,10 +111,10 @@ fn interrupted_evidence_keeps_repeated_observations_and_names_each_write_outcome
         change("opaque", WriteOutcome::Committed, None),
         change("aborted", WriteOutcome::Aborted, None),
         change("failed", WriteOutcome::Failed, None),
-        desk("write", "paper", false),
-        desk("read", "private", true),
+        desk(EnquiryAction::Schedule, "paper", false),
+        desk(EnquiryAction::Message, "private", true),
     ];
-    let answer = in_flight_answer(std::iter::once(Ok(evidence(1, records))), false).unwrap();
+    let answer = answer([rows(records)], false);
     assert_eq!(
         answer,
         concat!(
@@ -73,8 +125,8 @@ fn interrupted_evidence_keeps_repeated_observations_and_names_each_write_outcome
             "- opaque: written\n",
             "- aborted: write aborted\n",
             "- failed: write failed\n",
-            "- `write 'paper'`: requested\n",
-            "- `read 'private'`: refused\n",
+            "- armed the wakeup 'paper'\n",
+            "- refused `message` 'private'\n",
             "[EXARCH // nothing else of this call was recorded.]"
         )
     );
@@ -82,16 +134,13 @@ fn interrupted_evidence_keeps_repeated_observations_and_names_each_write_outcome
 
 #[test]
 fn interrupted_evidence_caps_observations_and_changes_together_but_not_desk_rows() {
-    let first = evidence(1, (0..39).map(|n| read(&format!("witness-{n}"))));
-    let second = evidence(
-        2,
-        [
-            change("last", WriteOutcome::Committed, None),
-            read("omitted-witness"),
-            desk("write", "paper", false),
-        ],
-    );
-    let answer = in_flight_answer([Ok(first), Ok(second)].into_iter(), true).unwrap();
+    let first = rows((0..39).map(|n| read(&format!("witness-{n}"))));
+    let second = rows([
+        change("last", WriteOutcome::Committed, None),
+        read("omitted-witness"),
+        desk(EnquiryAction::Schedule, "paper", false),
+    ]);
+    let answer = answer([first, second], true);
     let lines: Vec<_> = answer.lines().collect();
     assert_eq!(lines.len(), 44);
     assert!(lines[0].starts_with("[EXARCH // exarch stopped"));
@@ -102,7 +151,7 @@ fn interrupted_evidence_caps_observations_and_changes_together_but_not_desk_rows
         &lines[40..],
         [
             "- last: written",
-            "- `write 'paper'`: requested",
+            "- armed the wakeup 'paper'",
             "… and 1 more",
             "[EXARCH // nothing else of this call was recorded.]",
         ]
@@ -128,7 +177,7 @@ fn interrupted_evidence_without_witnesses_says_no_effect_was_recorded() {
         }
         .into(),
     ];
-    let answer = in_flight_answer(std::iter::once(Ok(evidence(1, records))), true).unwrap();
+    let answer = answer([rows(records)], true);
     assert_eq!(
         answer,
         concat!(
@@ -136,4 +185,35 @@ fn interrupted_evidence_without_witnesses_says_no_effect_was_recorded() {
             "[EXARCH // it recorded no effect before the stop.]"
         )
     );
+}
+
+#[test]
+fn evidence_uses_the_birth_on_its_line_and_ignores_sibling_rows() {
+    let child = AgentId::new(23);
+    let sibling = AgentId::new(9);
+    let birth = Record::Control(Control::SessionStarted(Started {
+        lineage: Lineage::Helper { parent: ACTOR },
+        name: "newborn".into(),
+        selected: Selected::for_test("test"),
+        grants: RecordedGrants::default(),
+    }));
+    let evidence = answer(
+        [
+            vec![
+                (sibling, read("not the actor's observation")),
+                (ACTOR, desk(EnquiryAction::Spawn, "newborn", false)),
+                (child, birth),
+                (sibling, desk(EnquiryAction::Message, "irrelevant", false)),
+            ],
+            rows([
+                desk(EnquiryAction::Pin, "key", false),
+                desk(EnquiryAction::Reply, "", false),
+            ]),
+        ],
+        true,
+    );
+    assert!(evidence.contains("started agent 'newborn' (agent 23)"));
+    assert!(evidence.contains("set pin 'key' (not restored after restart)"));
+    assert!(evidence.contains("staged your reply (not restored after restart)"));
+    assert!(!evidence.contains("observation") && !evidence.contains("irrelevant"));
 }

@@ -395,7 +395,7 @@ Returns your whole tree, including you:
 
     [[name: Str, spawner: `human|`agent Str,
       state: `busy|`waiting-on-agents|`replied|`waiting,
-      idle-s: Int, elapsed-s: Int, log-dir: Str]]
+      idle-s: Int, elapsed-s: Int]]
 
 spawner identifies the parent, or `human. state distinguishes working, waiting
 for descendants, parked with a reply, and parked without one. idle-s counts

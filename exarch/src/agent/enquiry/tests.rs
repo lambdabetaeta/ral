@@ -1,9 +1,8 @@
 use super::*;
-use crate::agent::nursery::Nursery;
 use crate::agent::roster::summary;
 use crate::agent::testkit::{TestAgent, ral_call, single_input};
-use crate::agent::{Body, gauge, nudge};
-use crate::bus::{FleetBus, Input, Next, Signal, Then};
+use crate::agent::{Agent, TestLaunch};
+use crate::bus::{AgentMailbox, FleetBus, Input, Next, Signal, Then};
 use crate::card::Card;
 use crate::enquiry::AgentInfo;
 use crate::enquiry::{
@@ -13,61 +12,81 @@ use crate::provider::{
     Provider,
     scripted::{Reply, Script},
 };
-use crate::record::ChildStatus;
 use crate::record::EditAuthority;
-use crate::record::{AgentId, Memory, Voice};
+use crate::record::Status;
 use crate::record::{AgentLog, commits};
+use crate::record::{Cause, Memory, SeedKind, Voice};
 use crate::record::{Display, Record, Span, Transient};
 use crate::schedule::{Asked, parse_duration};
 use ral_core::data::datum::tag;
 use ral_core::fact::{DecodeCause, DecodeFailure};
 use ral_core::protocol::Marshalled;
 use regex::Regex;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn fresh_log() -> AgentLog {
-    AgentLog::for_test(AgentId::new(0), "test")
-        .expect("session log")
-        .0
-}
-
 fn with_fleet_enquiries<R>(
     fuel: u32,
-    launch: crate::agent::fleet::Launch,
-    f: impl FnOnce(&mut Dispatch<'_>, Arc<Fleet>, TestAgent) -> R,
+    configure: impl FnOnce(&mut crate::agent::fleet::Launch),
+    f: impl FnOnce(&mut Dispatch<'_>, Arc<Fleet>, &mut AgentMailbox) -> R,
 ) -> R {
-    let fleet = Fleet::new(launch);
-    let mut spec = crate::agent::testkit::TestAgentSpec::new("parent");
-    spec.fuel = fuel;
-    spec.returns = true;
-    let agent = crate::agent::testkit::test_agent(&fleet, spec).expect("a fresh fleet's trunk");
-    let mut body = Body {
-        log: fresh_log(),
-        client: Arc::new(Provider::scripted("test-model", Script::new())),
-        nursery: Nursery::default(),
-        reply: None,
-        failures: Vec::new(),
-        pins: BTreeMap::default(),
-        schedules: crate::schedule::ScheduleRegistry::new(),
-        gauges: gauge::Gauges::default(),
-        nudges: nudge::Nudges::new(true),
-    };
-    let address = AgentAddress::clone(&agent);
-    let mut dispatch = Dispatch::new(&mut body, &address, &fleet);
-    let answer = f(&mut dispatch, Arc::clone(&fleet), agent);
-    let failures = body.nursery.dismiss_all();
+    let mut launch = TestLaunch::new("system");
+    launch.policy.fuel = fuel;
+    let mut agent = Agent::for_test_with(launch).unwrap();
+    configure(
+        &mut Arc::get_mut(&mut agent.fleet)
+            .expect("unlaunched root owns its fleet")
+            .launch,
+    );
+    let fleet = Arc::clone(&agent.fleet);
+    let address = agent.address().clone();
+    let mut dispatch = Dispatch::new(&mut agent.body, &address, &fleet);
+    let answer = f(&mut dispatch, Arc::clone(&fleet), &mut agent.mailbox);
+    fleet.registry.exit_root(address.id(), Cause::Ended);
+    let failures = agent.body.nursery.join_all();
     assert!(failures.is_empty(), "helper teardown failed: {failures:?}");
     answer
 }
 
-fn with_enquiries<R>(f: impl FnOnce(&mut Dispatch<'_>, TestAgent) -> R) -> R {
-    with_fleet_enquiries(
-        3,
-        crate::agent::fleet::Launch::for_test(),
-        |enquiries, _, agent| f(enquiries, agent),
-    )
+fn with_enquiries<R>(f: impl FnOnce(&mut Dispatch<'_>, &mut AgentMailbox) -> R) -> R {
+    with_spawnable_enquiries(3, |enquiries, _, mailbox| f(enquiries, mailbox))
+}
+
+fn one_appended_line(dir: &ral_core::own::OwnDir, before: &[u8]) -> Vec<Record> {
+    let bytes = dir.read(crate::record::RECORD).unwrap();
+    let line = bytes
+        .strip_prefix(before)
+        .and_then(|tail| tail.strip_suffix(b"\n"))
+        .expect("the recorded prefix is followed by a terminated append");
+    assert!(!line.contains(&b'\n'), "expected exactly one appended line");
+    crate::record::parse_line(line)
+        .expect("the appended line is sealed")
+        .1
+}
+
+fn agent_records(seam: &crate::record::Emitter) -> Vec<Record> {
+    commits(seam)
+        .into_iter()
+        .flat_map(|commit| {
+            commit
+                .into_records()
+                .into_iter()
+                .map(crate::record::Recorded::into_value)
+        })
+        .collect()
+}
+
+fn post_message(actor: &AgentAddress, target: &AgentAddress, text: &str) {
+    actor
+        .message(target, text.into(), |_| {
+            NonEmpty::one(
+                Forensic::SystemNote {
+                    text: format!("fixture message to {}", target.name()),
+                }
+                .into(),
+            )
+        })
+        .unwrap();
 }
 
 fn append_prompt_and_answer(log: &mut AgentLog, prompt: &str, answer: &str) {
@@ -84,15 +103,10 @@ impl Dispatch<'_> {
         self.enquire(request.encode())
     }
 
-    /// Claim this dispatch's fleet feed and attach its log.
     fn observe(&self) -> FleetBus {
-        let feed = self
-            .fleet
+        self.fleet
             .take_feed()
-            .expect("a test fleet's unclaimed feed");
-        let log = &self.body.log;
-        log.seam().attach(self.fleet.bus.sink(log.id()));
-        feed
+            .expect("a test fleet's unclaimed feed")
     }
 }
 
@@ -182,6 +196,7 @@ fn with_granted_enquiries<R>(
     let mut launch = crate::agent::TestLaunch::new("system");
     launch.policy.allow_schedule = true;
     let mut agent = crate::agent::Agent::for_test_with(launch).unwrap();
+    take_seed(&mut agent.mailbox, &agent.fleet);
     let mailbox = &agent.mailbox;
     let mut dispatch = Dispatch::new(&mut agent.body, mailbox.address(), &agent.fleet);
     f(&mut dispatch, mailbox)
@@ -189,20 +204,21 @@ fn with_granted_enquiries<R>(
 
 fn with_spawnable_enquiries<R>(
     fuel: u32,
-    f: impl FnOnce(&mut Dispatch<'_>, Arc<Fleet>, TestAgent) -> R,
+    f: impl FnOnce(&mut Dispatch<'_>, Arc<Fleet>, &mut AgentMailbox) -> R,
 ) -> R {
-    with_fleet_enquiries(fuel, crate::agent::fleet::Launch::for_test(), f)
+    with_fleet_enquiries(fuel, |_| {}, f)
 }
 
-fn next_input(mailbox: &mut crate::bus::AgentMailbox) -> Input {
-    let address = mailbox.address().clone();
+fn next_input(mailbox: &mut AgentMailbox, fleet: &Fleet) -> Input {
+    let root = mailbox.address().root().id();
+    let registry = fleet.registry.clone();
     let (done, wait) = std::sync::mpsc::channel();
     let watchdog = std::thread::spawn(move || {
         if wait.recv_timeout(Duration::from_secs(10)).is_err() {
-            address.end(ral_core::process::CancelCause::TimedOut);
+            registry.exit_root(root, Cause::Cancelled);
         }
     });
-    let next = mailbox.next(true);
+    let next = mailbox.next_with(true, |id| fleet.registry.get(id));
     let _ = done.send(());
     watchdog.join().expect("the input watchdog joins");
     let Next::Take {
@@ -217,8 +233,14 @@ fn next_input(mailbox: &mut crate::bus::AgentMailbox) -> Input {
 
 fn wait_at_rest(helper: &AgentAddress) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while helper.inspect(crate::bus::View::working).unwrap() {
-        assert!(helper.is_live(), "the helper ended before resting");
+    loop {
+        let (live, working) = helper
+            .inspect(|view| (view.is_live(), view.working()))
+            .unwrap();
+        assert!(live, "the helper ended before resting");
+        if !working {
+            return;
+        }
         assert!(Instant::now() < deadline, "the helper never rested");
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -381,17 +403,17 @@ fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
         assert!(matches!(refusal.values().as_slice(), [
             Record::Display(Display::HarnessCall { verb, failed: true, .. }),
             Record::Forensic(Forensic::HarnessResult { .. }),
-        ] if verb == "message"));
+        ] if *verb == EnquiryAction::Message));
         assert!(matches!(booking.values().as_slice(), [
             Record::Control(Control::Scheduled { label, .. }),
             Record::Display(Display::HarnessCall { verb, failed: false, .. }),
             Record::Forensic(Forensic::HarnessResult { text }),
-        ] if label == "nightly" && verb == "schedule" && text == "scheduled 'nightly'"));
+        ] if label == "nightly" && *verb == EnquiryAction::Schedule && text == "scheduled 'nightly'"));
         assert!(matches!(removal.values().as_slice(), [
             Record::Control(Control::Unscheduled { label }),
             Record::Display(Display::HarnessCall { verb, failed: false, .. }),
             Record::Forensic(Forensic::HarnessResult { .. }),
-        ] if label == "nightly" && verb == "unschedule"));
+        ] if label == "nightly" && *verb == EnquiryAction::Unschedule));
         recorder.assert_synced_through(removal.number());
 
         let audit = enquiries.audit().expect("the bookings landed");
@@ -428,6 +450,7 @@ mod wire;
 #[test]
 fn foreground_enquiries_mutate_the_attending_body() {
     let mut agent = crate::agent::Agent::for_test("system").unwrap();
+    take_seed(&mut agent.mailbox, &agent.fleet);
     let result = agent.ral(
         &ral_core::process::SessionScope::default().child(),
         "exarch-agents `reply 'returned state'",
@@ -435,6 +458,16 @@ fn foreground_enquiries_mutate_the_attending_body() {
     );
     assert!(!result.failed, "{}", result.text);
     assert_eq!(agent.body.reply, Some(text("returned state")));
+}
+
+fn take_seed(mailbox: &mut AgentMailbox, fleet: &Fleet) {
+    crate::bus::stage(vec![(
+        mailbox.address().clone(),
+        SeedKind::Prompt,
+        "test".into(),
+    )])
+    .unwrap();
+    assert!(matches!(next_input(mailbox, fleet), Input::Seed { .. }));
 }
 
 fn request_failure(cause: DecodeFailure) -> Reason {

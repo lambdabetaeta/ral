@@ -1,10 +1,14 @@
-//! Agent lifecycle and helper failure facts.
+//! Agent lifecycle and durable status facts.
 
 use super::context::ContextFailure;
 use super::provider::{ProviderFailure, ProviderStop};
 use super::recording::RecordingFailure;
+use ral_core::carrier::Disconnect;
 use ral_core::fact::ConnectionFailure;
+use ral_core::protocol::WireError;
 use ral_core::variant;
+use serde::{Deserialize, Serialize};
+use std::{fmt, time::Duration};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AgentFailure {
@@ -30,7 +34,7 @@ pub(crate) enum AgentFailure {
     ReplyStopped(String),
     ReplyFailed {
         name: String,
-        cause: Box<HelperFailure>,
+        cause: Box<Cause>,
     },
     ReplyUnavailable {
         name: String,
@@ -42,29 +46,76 @@ pub(crate) enum AgentFailure {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status<V> {
+    Replied(V),
+    Failed(#[serde(with = "ral_core::data::datum::as_datum")] Cause),
+    Stopped,
+}
+
+impl<V> Status<V> {
+    pub fn map<T>(self, f: impl FnOnce(V) -> T) -> Status<T> {
+        match self {
+            Self::Replied(value) => Status::Replied(f(value)),
+            Self::Failed(cause) => Status::Failed(cause),
+            Self::Stopped => Status::Stopped,
+        }
+    }
+
+    pub fn as_ref(&self) -> Status<&V> {
+        match self {
+            Self::Replied(value) => Status::Replied(value),
+            Self::Failed(cause) => Status::Failed(cause.clone()),
+            Self::Stopped => Status::Stopped,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HelperFailure {
+pub enum Cause {
     NoReply,
-    EndedBeforeReporting,
+    Ended,
+    Restarted,
     Cancelled,
     ProviderStopped(ProviderStop),
     Provider(ProviderFailure),
     Connection(ConnectionFailure),
     Context(ContextFailure),
     Recording(RecordingFailure),
-    Panicked,
+    Refused(WireError),
+    Panicked(String),
 }
-variant!(HelperFailure {
+variant!(Cause {
     NoReply: "no-reply",
-    EndedBeforeReporting: "ended-before-reporting",
+    Ended: "ended",
+    Restarted: "restarted",
     Cancelled: "cancelled",
     ProviderStopped(ProviderStop): "provider-stopped",
     Provider(ProviderFailure): "provider",
     Connection(ConnectionFailure): "connection",
     Context(ContextFailure): "context",
     Recording(RecordingFailure): "recording",
-    Panicked: "panicked",
+    Refused(WireError): "refused",
+    Panicked(String): "panicked",
 });
+
+pub(crate) fn notice<V>(name: &str, status: &Status<V>, elapsed: Duration) -> String {
+    let took = crate::card::elapsed_phrase(elapsed);
+    match status {
+        Status::Replied(_) => format!(
+            "[agent '{name}' replied after {took}: run `` exarch-agents `read '{name}' `` to read it]"
+        ),
+        Status::Failed(reason) => format!("[agent '{name}' failed after {took}: {reason}]"),
+        Status::Stopped => format!("[agent '{name}' stopped after {took}: message it to continue]"),
+    }
+}
+
+impl fmt::Display for Cause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.describe())
+    }
+}
 
 pub(crate) fn describe_invalid_agent_name(name: &str) -> String {
     format!("invalid agent name {name:?}: use 1–24 ASCII letters, digits, '-' or '_'")
@@ -195,19 +246,36 @@ impl AgentFailure {
     }
 }
 
-impl HelperFailure {
+impl Cause {
+    pub(crate) fn disconnected(cause: &Disconnect) -> Self {
+        match cause.connection_failure() {
+            Ok(failure) => Self::Connection(failure.clone()),
+            Err(refused) => Self::Refused(refused.clone()),
+        }
+    }
+
     pub(crate) fn describe(&self) -> String {
         match self {
             Self::NoReply => "ended without calling `reply`".to_owned(),
-            Self::EndedBeforeReporting => "ended before reporting".to_owned(),
+            Self::Ended => "ended".to_owned(),
+            Self::Restarted => "interrupted by a restart".to_owned(),
             Self::Cancelled => "cancelled".to_owned(),
             Self::ProviderStopped(value) => format!("provider stopped: {}", value.describe()),
             Self::Provider(value) => format!("provider: {}", value.describe()),
             Self::Connection(value) => format!("engine connection failed: {}", value.describe()),
             Self::Context(value) => format!("context: {}", value.describe()),
             Self::Recording(value) => value.describe(),
-            Self::Panicked => "panicked".to_owned(),
+            Self::Refused(wire) => wire.clone().into_error().plain(),
+            Self::Panicked(text) => format!("panicked: {text}"),
         }
+    }
+
+    /// The cause followed by its advice: what a surface that ends a run on it says.
+    pub(crate) fn explain(&self) -> String {
+        std::iter::once(self.describe())
+            .chain(self.advice())
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 
     fn advice(&self) -> Vec<String> {
@@ -216,11 +284,13 @@ impl HelperFailure {
             Self::Context(value) => value.advice(),
             Self::Recording(value) => value.advice(),
             Self::NoReply
-            | Self::EndedBeforeReporting
+            | Self::Ended
+            | Self::Restarted
             | Self::Cancelled
             | Self::ProviderStopped(_)
             | Self::Connection(_)
-            | Self::Panicked => Vec::new(),
+            | Self::Refused(_)
+            | Self::Panicked(_) => Vec::new(),
         }
     }
 }

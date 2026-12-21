@@ -1,0 +1,17 @@
+# Restart is not input
+
+**Recovery restores an idle or interrupted life without running its old work or treating recovered mail as new input.**
+
+## Why
+
+- Imported mail becomes transcript evidence, not a new prompt or job. An explicitly submitted seed, including `--continue`, or later live input can open work; restarting alone cannot.
+- Dispatch does not establish completion, and neither the record nor the run lock proves that old host processes have stopped.
+
+## Where
+
+- `recover::opening` (`exarch/src/record/recover.rs`), `Host::{resume, activate}` (`exarch/src/host.rs`) and `Mail::step` on `SessionResumed` (`exarch/src/record/mail.rs`).
+- Witnesses: `a_lent_but_untaken_seed_is_imported_not_dispatched_on_unseeded_resume` and `a_mid_batch_cut_keeps_the_complete_call_and_distinguishes_the_dispatched_one` (`exarch/src/host/tests/crash.rs`).
+
+## See also
+
+[[quiesce-synthesises-only-what-is-owed]], [[retrying-recovery-preserves-its-decisions]], [[resume-admission-is-read-only]].

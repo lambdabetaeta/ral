@@ -2,18 +2,154 @@ use super::*;
 use crate::failure::{ContextFailure, RecordReadFailure};
 use crate::provider::Tuning;
 use crate::record::context::{ItemKind, Location};
-use crate::record::{Spent, TurnKind, commits};
+use crate::record::{
+    Cause, Control, ControlState, Group, Life, Lineage, Post, PostId, RunLog, SeedKind, Selected,
+    Sender, Spent, Status, TurnKind, Verb, commit_line, commits, judge,
+    recover::{
+        Prepared, ResumeOptions, ResumePlan, SavedAgent, ValidatedTree, admit_resume, reconcile,
+        scan,
+    },
+};
 use genai::chat::{ContentPart, ToolCall};
 use ral_core::own::TestDir;
+use ral_core::process::SessionScope;
 use regex::Regex;
 use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
 
-/// A sessions root for one test, deleted when the returned guard falls.
-/// Hold the guard: binding only its path deletes the directory on the spot.
-fn sessions_root(tag: &str) -> TestDir {
-    OwnDir::for_test(&format!("event-{tag}")).expect("sessions root")
+fn fixture_dir(tag: &str) -> TestDir {
+    OwnDir::for_test(&format!("record-{tag}")).expect("run directory")
+}
+
+fn scanned(dir: &OwnDir) -> ValidatedTree {
+    scan(dir.open_update(RECORD).unwrap(), dir).unwrap()
+}
+
+fn read_context(log: &AgentLog) -> Context {
+    scanned(log.context().run_dir())
+        .agents
+        .remove(&log.id())
+        .unwrap()
+        .context
+        .unwrap()
+}
+
+fn founding(dir: &OwnDir, system: &str, grants: RecordedGrants) -> (AgentLog, ControlState) {
+    let scope = SessionScope::default();
+    let started = Started {
+        lineage: Lineage::Found { resumable: true },
+        name: "main".into(),
+        selected: Selected::for_test("model"),
+        grants,
+    };
+    let (run, state, birth) = RunLog::found(
+        dir,
+        &scope,
+        Box::new(TestSink),
+        started.clone(),
+        system.into(),
+    )
+    .unwrap();
+    (
+        AgentLog::born(run.emitter(birth.agent()), dir, &started, &birth, None),
+        state,
+    )
+}
+
+fn options(seed: Option<(SeedKind, String)>) -> ResumeOptions {
+    ResumeOptions {
+        now: crate::app::now_unix_ms(),
+        headless: false,
+        seed,
+        allow_schedule: true,
+        resume_on_reset: true,
+    }
+}
+
+fn admit(tree: &mut ValidatedTree, options: ResumeOptions) -> io::Result<ResumePlan> {
+    admit_resume(
+        tree,
+        options,
+        |_, _| Ok(()),
+        |_, _, schedule, now| {
+            Ok(schedule
+                .cron
+                .as_ref()
+                .filter(|_| schedule.next_unix_ms <= now)
+                .map(|_| now + 1))
+        },
+    )
+}
+
+fn reconcile_tree(
+    dir: &OwnDir,
+    mut tree: ValidatedTree,
+    plan: &ResumePlan,
+    prepared: &BTreeMap<AgentId, Prepared>,
+) -> (RunLog, BTreeMap<AgentId, SavedAgent>) {
+    tree.quarantine(dir).unwrap();
+    let run = RunLog::reopen(
+        dir,
+        tree.file,
+        tree.written,
+        tree.forest,
+        &SessionScope::default(),
+        Box::new(TestSink),
+    )
+    .unwrap();
+    run.sync_through(tree.written.commit).unwrap();
+    reconcile(&run, &mut tree.agents, plan, prepared, || false).unwrap();
+    run.sync_through(run.written().unwrap().commit).unwrap();
+    (run, tree.agents)
+}
+
+fn recover_root(log: &AgentLog) -> AgentLog {
+    let dir = log.context().run_dir();
+    let mut tree = scanned(dir);
+    let plan = admit(&mut tree, options(None)).unwrap();
+    let (run, mut agents) = reconcile_tree(dir, tree, &plan, &BTreeMap::new());
+    let root = agents.remove(&log.id()).unwrap();
+    AgentLog::recovered(run.emitter(log.id()), &root.started, root.context.unwrap())
+}
+
+fn clear_root(log: &mut AgentLog) {
+    let id = log.id();
+    let mut scan = scanned(log.context().run_dir());
+    let posted = log
+        .seam()
+        .commit_to(
+            &mut scan.agents.get_mut(&id).unwrap().control,
+            NonEmpty::one(Control::Posted(Post {
+                sender: Sender::Command(Verb::Clear),
+                text: "/clear".into(),
+            })),
+            Vec::new(),
+        )
+        .unwrap();
+    let line = judge::clear(
+        &scan.forest,
+        |id| &scan.agents[&id].control,
+        id,
+        PostId::of(&posted),
+    );
+    let state = &mut scan.agents.get_mut(&id).unwrap().control;
+    let (commit, _) = log
+        .seam()
+        .run()
+        .commit_with_context(
+            NonEmpty::one(Group::Steps {
+                agent: id,
+                state,
+                records: line.first.1,
+            }),
+            None,
+            (id, log.context()),
+        )
+        .unwrap()
+        .pop()
+        .unwrap();
+    log.advance(&commit);
 }
 
 fn fresh_root() -> AgentLog {
@@ -41,7 +177,7 @@ fn complete_round(s: &mut AgentLog, user: &str, answer: &str) {
 }
 
 fn complete_tool(log: &mut AgentLog, id: &str, content: &str) {
-    log.begin_tool_call(id.into(), "pwd".into(), "test call".into())
+    log.begin_for_test(id.into(), "pwd".into(), "test call".into())
         .unwrap();
     log.complete_tool_call(
         ToolResult {
@@ -58,8 +194,8 @@ fn regex(pattern: &str) -> Regex {
 }
 
 /// The context's items by span, oldest first: `(n, n)` for turn `n`.
-fn survey(log: &AgentLog) -> Vec<(u64, u64)> {
-    log.context()
+fn survey(context: &Context) -> Vec<(u64, u64)> {
+    context
         .context_survey()
         .rows
         .iter()
@@ -76,11 +212,17 @@ fn under(from: u64, to: u64) -> Location {
 }
 
 fn record_path(log: &AgentLog) -> PathBuf {
-    log.dir().path().join(RECORD)
+    log.context().run_dir().path().join(RECORD)
 }
 
 fn records(log: &AgentLog) -> Vec<Record> {
-    crate::record::read_records(&record_path(log)).expect("record.jsonl round-trip")
+    scanned(log.context().run_dir())
+        .snapshot(log.id())
+        .unwrap()
+        .records()
+        .unwrap()
+        .map(|row| row.unwrap().into_value())
+        .collect()
 }
 
 /// Every id-bearing record opens a turn; everything else extends the last.
@@ -323,22 +465,7 @@ fn a_transcript_read_answers_one_element_per_turn() {
 /// minted, the withdrawn turns stay readable, and replay rebuilds the lot.
 #[test]
 fn a_rewind_withdraws_the_anchor_on_and_the_next_prompt_takes_the_next_id() {
-    let sessions = sessions_root("rewind");
-    let mut s = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
+    let mut s = fresh_root();
     complete_round(&mut s, "one", "one");
     complete_round(&mut s, "two", "two");
     complete_round(&mut s, "three", "three");
@@ -393,23 +520,13 @@ fn a_rewind_withdraws_the_anchor_on_and_the_next_prompt_takes_the_next_id() {
 
     let expected = serde_json::to_vec(&s.context().rendered().iter().collect::<Vec<_>>()).unwrap();
     let index = s.context().transcript_index();
-    drop(s);
-    let resumed = AgentLog::reopen(
-        &sessions,
-        AgentId::new(0),
-        &Selected::for_test("model"),
-        false,
-        "",
-        0,
-    )
-    .expect("resume after rewinds")
-    .0;
+    let resumed = read_context(&s);
     assert_eq!(
-        serde_json::to_vec(&resumed.context().rendered().iter().collect::<Vec<_>>()).unwrap(),
+        serde_json::to_vec(&resumed.rendered().iter().collect::<Vec<_>>()).unwrap(),
         expected
     );
-    assert_eq!(resumed.context().transcript_index(), index);
-    assert_eq!(resumed.context().current_turn(), Some(10));
+    assert_eq!(resumed.transcript_index(), index);
+    assert_eq!(resumed.current_turn(), Some(10));
 }
 
 /// A clear is a rewind to the start that keeps the system prompt: one file,
@@ -417,30 +534,16 @@ fn a_rewind_withdraws_the_anchor_on_and_the_next_prompt_takes_the_next_id() {
 /// above them all — and it waits for a batch in flight.
 #[test]
 fn a_clear_withdraws_every_turn_in_the_same_file() {
-    let sessions = sessions_root("clear");
-    let mut s = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "be brief",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
+    let sessions = fixture_dir("clear");
+    let mut s = founding(&sessions, "be brief", RecordedGrants::default()).0;
     complete_round(&mut s, "one", "one");
     complete_round(&mut s, "two", "two");
     s.evict(span(3, 4), None, EditAuthority::Model).unwrap();
 
     s.prepare_clear().expect("clear is admissible");
-    s.record_transcript(Transcript::Cleared).expect("clear");
+    clear_root(&mut s);
     assert_eq!(
-        fs::read_dir(s.dir().path())
+        fs::read_dir(s.context().run_dir().path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect::<Vec<_>>(),
@@ -506,27 +609,13 @@ fn the_newest_withdrawn_turn_reads_back() {
 /// Both resumes agree with the live session across a clear and a rewind.
 #[test]
 fn resume_after_a_clear_and_a_rewind_yields_the_live_table() {
-    let sessions = sessions_root("resume-withdrawals");
-    let mut live = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "sys",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
+    let sessions = fixture_dir("resume-withdrawals");
+    let mut live = founding(&sessions, "sys", RecordedGrants::default()).0;
     complete_round(&mut live, "one", "one");
     complete_round(&mut live, "two", "two");
     live.evict(span(1, 2), Some("note".into()), EditAuthority::Model)
         .unwrap();
-    live.record_transcript(Transcript::Cleared).unwrap();
+    clear_root(&mut live);
     complete_round(&mut live, "three", "three");
     complete_round(&mut live, "four", "four");
     live.rewind(7).unwrap();
@@ -534,31 +623,20 @@ fn resume_after_a_clear_and_a_rewind_yields_the_live_table() {
     let evictions = live.context().evictions();
     let expected =
         serde_json::to_vec(&live.context().rendered().iter().collect::<Vec<_>>()).unwrap();
-    drop(live);
-
-    let resumed = AgentLog::reopen(
-        &sessions,
-        AgentId::new(0),
-        &Selected::for_test("model"),
-        false,
-        "sys",
-        0,
-    )
-    .expect("resume")
-    .0;
-    assert_eq!(resumed.context().transcript_index(), rows);
-    assert_eq!(resumed.context().evictions(), evictions);
-    assert_eq!(&**resumed.context().system(), "sys");
+    let resumed = read_context(&live);
+    assert_eq!(resumed.transcript_index(), rows);
+    assert_eq!(resumed.evictions(), evictions);
+    assert_eq!(&**resumed.system(), "sys");
     assert_eq!(
-        serde_json::to_vec(&resumed.context().rendered().iter().collect::<Vec<_>>()).unwrap(),
+        serde_json::to_vec(&resumed.rendered().iter().collect::<Vec<_>>()).unwrap(),
         expected
     );
 }
 
 /// The eviction standing at the head — message 0 — or `None` when the
 /// context does not open with one.
-fn head_eviction(s: &AgentLog) -> Option<String> {
-    s.context()
+fn head_eviction(context: &Context) -> Option<String> {
+    context
         .rendered()
         .first()
         .and_then(|message| message.content.first_text())
@@ -583,8 +661,8 @@ fn evict_of_evict_nests_both_evictions_and_keeps_the_suffix() {
     s.evict(span(1, 4), None, EditAuthority::Harness).unwrap();
 
     assert_eq!(s.context().evictions().len(), 2);
-    assert_eq!(survey(&s), [(1, 4), (5, 5), (6, 6)]);
-    let eviction = head_eviction(&s).expect("the outer eviction stands at the head");
+    assert_eq!(survey(s.context()), [(1, 4), (5, 5), (6, 6)]);
+    let eviction = head_eviction(s.context()).expect("the outer eviction stands at the head");
     assert!(
         eviction.starts_with("[EXARCH // Turns 1–4 have left your context in a forced eviction"),
         "{eviction}"
@@ -597,41 +675,15 @@ fn evict_of_evict_nests_both_evictions_and_keeps_the_suffix() {
 /// rendered, and not on whether the fold was built live or refolded.
 #[test]
 fn head_eviction_is_a_pure_function_of_the_log() {
-    let sessions = sessions_root("head-eviction-purity");
-    let mut live = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
+    let mut live = fresh_root();
     for prompt in ["one", "two", "three"] {
         complete_round(&mut live, prompt, prompt);
     }
     live.evict(span(1, 4), Some("keep going".into()), EditAuthority::Model)
         .unwrap();
-    let first = head_eviction(&live).expect("a cut leaves an eviction");
-    assert_eq!(head_eviction(&live).as_ref(), Some(&first));
-    drop(live);
-
-    let resumed = AgentLog::reopen(
-        &sessions,
-        AgentId::new(0),
-        &Selected::for_test("model"),
-        false,
-        "",
-        0,
-    )
-    .expect("resume")
-    .0;
+    let first = head_eviction(live.context()).expect("a cut leaves an eviction");
+    assert_eq!(head_eviction(live.context()).as_ref(), Some(&first));
+    let resumed = read_context(&live);
     assert_eq!(head_eviction(&resumed), Some(first));
 }
 
@@ -644,9 +696,9 @@ fn a_late_cut_leaves_the_head_eviction_untouched() {
         complete_round(&mut s, prompt, prompt);
     }
     s.evict(span(1, 4), None, EditAuthority::Harness).unwrap();
-    let before = head_eviction(&s).expect("a cut leaves an eviction");
+    let before = head_eviction(s.context()).expect("a cut leaves an eviction");
     s.evict(span(7, 8), None, EditAuthority::Model).unwrap();
-    assert_eq!(head_eviction(&s), Some(before));
+    assert_eq!(head_eviction(s.context()), Some(before));
     assert!(
         s.context()
             .transcript_index()
@@ -889,7 +941,7 @@ fn eviction_plan_walks_back_from_the_turn_in_hand() {
     assert_eq!(s.context().plan_forced_eviction(keep), Some(span(1, 4)));
     s.evict(span(1, 4), None, EditAuthority::Harness).unwrap();
     assert_eq!(
-        survey(&s),
+        survey(s.context()),
         [(1, 4), (5, 5), (6, 6)],
         "the planned turns left the context"
     );
@@ -914,7 +966,7 @@ fn a_plan_never_takes_the_newest_turn() {
     assert_eq!(s.context().plan_forced_eviction(keep), Some(span(1, 3)));
     s.evict(span(1, 3), None, EditAuthority::Harness).unwrap();
     assert_eq!(
-        survey(&s),
+        survey(s.context()),
         [(1, 3), (4, 4)],
         "the work in hand must survive the eviction it could not itself be named by"
     );
@@ -1006,16 +1058,7 @@ fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
                 .is_err()
         );
 
-        let mut resumed = AgentLog::reopen(
-            log.sessions_root(),
-            log.id(),
-            &Selected::for_test("model"),
-            false,
-            "",
-            0,
-        )
-        .unwrap()
-        .0;
+        let mut resumed = recover_root(&log);
         assert!(resumed.context().is_ready());
         assert!(resumed.seam().check_available().is_ok());
         let results: Vec<_> = records(&resumed)
@@ -1063,22 +1106,13 @@ fn a_failed_capstone_keeps_the_committed_result() {
         log.append_user("must refuse".into(), None, Voice::Human, None)
             .is_err()
     );
-    let resumed = AgentLog::reopen(
-        log.sessions_root(),
-        log.id(),
-        &Selected::for_test("model"),
-        false,
-        "",
-        0,
-    )
-    .unwrap()
-    .0;
+    let resumed = recover_root(&log);
     assert!(resumed.seam().check_available().is_ok());
     assert_eq!(
         serde_json::to_value(&records(&resumed)[..committed.len()]).unwrap(),
         serde_json::to_value(committed).unwrap()
     );
-    assert_eq!(resumed.context().next_id(), log.context().next_id());
+    assert_eq!(resumed.context().next_id(), log.context().next_id() + 1);
 }
 
 /// Tool calls that never ran are the one thing a quiesce still owes: the
@@ -1136,91 +1170,20 @@ fn a_reply_keeps_its_capstone_and_stays_visible() {
     );
 }
 
-/// A record naming a turn no live session could have evicted is the
-/// hand-edited file it is.
-#[test]
-fn resume_refuses_an_eviction_of_a_turn_not_in_the_context() {
-    let sessions = sessions_root("resume-foreign-eviction");
-    let mut live = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
-    complete_round(&mut live, "one", "one");
-    let path = sessions.path().join("0/record.jsonl");
-    drop(live);
-    let foreign = Record::Transcript(Transcript::Evicted(Eviction {
-        span: Span::single(9),
-        note: None,
-        by: EditAuthority::Model,
-    }));
-    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
-    file.write_all(&crate::record::commit_line(std::slice::from_ref(&foreign)))
-        .unwrap();
-    file.write_all(b"\n").unwrap();
-    file.flush().unwrap();
-
-    let error = AgentLog::reopen(
-        &sessions,
-        AgentId::new(0),
-        &Selected::for_test("model"),
-        false,
-        "",
-        0,
-    )
-    .err()
-    .expect("an eviction of a turn not in the context is foreign data");
-    let text = error.to_string();
-    assert!(text.contains("turn 9 is not recorded"), "{text}");
-}
-
 /// A child's opening bookend names the selection it was handed, not the
 /// one its parent's file opened with: a spawn may send the child to
 /// another model, and a `/model` since has already moved the parent's own.
 #[test]
 fn a_forked_log_records_the_selection_it_was_handed() {
     let parent = fresh_root();
-    let child = AgentLog::create(
-        parent.sessions_root(),
-        AgentId::new(1),
-        Opening {
-            parent: Some(parent.id()),
-            name: "child",
-            returns: true,
-            selected: &Selected {
-                label: "other-provider".into(),
-                ..Selected::for_test("other-model")
-            },
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .expect("child log")
-    .0;
-    let opened = records(&child)
-        .into_iter()
-        .find_map(|r| match r {
-            Record::Control(Control::SessionStarted(Started { selected, .. })) => {
-                Some((selected.model, selected.label))
-            }
-            _ => None,
-        })
-        .expect("the child's opening bookend");
+    let selection = Selected::for_test("child-model");
+    let child = fork_selected(&parent, AgentId::new(2), selection.clone());
+    let scanned = scanned(parent.context().run_dir());
     assert_eq!(
-        opened,
-        ("other-model".to_string(), "other-provider".to_string())
+        scanned.agents[&child.id()].control.model().selected(),
+        &selection
     );
+    assert_eq!(scanned.agents[&parent.id()].control.model().name(), "model");
 }
 
 #[test]
@@ -1236,390 +1199,9 @@ fn a_departed_turn_keeps_no_resident_state() {
 }
 
 #[test]
-fn resume_quiesces_a_torn_turn_after_reopening_append_mode() {
-    let sessions = sessions_root("resume-mid-turn");
-    let mut live = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
-    live.append_user("run the tool".into(), None, Voice::Human, None)
-        .unwrap();
-    live.append_assistant(assistant_with_tool("call"), None)
-        .unwrap();
-    drop(live);
-
-    let mut resumed = AgentLog::reopen(
-        &sessions,
-        AgentId::new(0),
-        &Selected::for_test("model"),
-        false,
-        "",
-        0,
-    )
-    .expect("resume")
-    .0;
-    assert!(resumed.context().is_ready());
-    let recorded = records(&resumed);
-    assert!(
-        recorded
-            .iter()
-            .any(|record| matches!(record, Record::Transcript(Transcript::ToolResult(_))))
-    );
-    resumed
-        .append_user("continue".into(), None, Voice::Human, None)
-        .unwrap();
-    let recorded = records(&resumed);
-    assert!(matches!(
-        recorded.last(),
-        Some(Record::Transcript(Transcript::UserPrompt { text, .. })) if text == "continue"
-    ));
-}
-
-#[test]
-fn resume_quarantines_every_line_from_the_first_damage_and_discovery_reads_the_prefix() {
-    let sessions = sessions_root("resume-garbage");
-    let live = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
-    let path = sessions.path().join("0/record.jsonl");
-    drop(live);
-    let prefix = fs::read(&path).unwrap();
-    let mut tail = Vec::new();
-    for index in 0..3 {
-        tail.extend(b"garbage\n");
-        tail.extend(crate::record::commit_line(&[Forensic::Error {
-            text: format!("whole unsynced line {index}"),
-        }
-        .into()]));
-        tail.push(b'\n');
-    }
-    tail.extend(b"{\"not\":\"a commit\"}\n");
-    let mut before = prefix.clone();
-    before.extend(&tail);
-    fs::write(&path, &before).unwrap();
-    assert_eq!(
-        AgentLog::human_children(&sessions).unwrap(),
-        vec![(
-            AgentId::new(0),
-            "main".into(),
-            ral_core::protocol::RecordedGrants::default()
-        )]
-    );
-    assert_eq!(fs::read(&path).unwrap(), before, "discovery is read-only");
-    let _resumed = AgentLog::reopen(
-        &sessions,
-        AgentId::new(0),
-        &Selected::for_test("model"),
-        false,
-        "",
-        0,
-    )
-    .expect("the entire unsynced tail is recoverable");
-    assert_eq!(fs::read(path.with_extension("jsonl.crash")).unwrap(), tail);
-    let after = fs::read(&path).unwrap();
-    assert!(after.starts_with(&prefix));
-    assert!(!String::from_utf8(after).unwrap().contains("whole unsynced"));
-}
-
-#[test]
-fn a_damaged_head_refuses_resume_and_discovery_without_quarantine() {
-    let sessions = sessions_root("damaged-head");
-    let dir = sessions.make_dir("0").unwrap();
-    let bytes = b"damage\n";
-    fs::write(dir.path().join(RECORD), bytes).unwrap();
-    assert!(AgentLog::human_children(&sessions).is_err());
-    assert!(
-        AgentLog::reopen(
-            &sessions,
-            AgentId::new(0),
-            &Selected::for_test("model"),
-            false,
-            "",
-            0
-        )
-        .is_err()
-    );
-    assert_eq!(fs::read(dir.path().join(RECORD)).unwrap(), bytes);
-    assert!(!dir.path().join("record.jsonl.crash").exists());
-}
-
-#[test]
-fn resume_refuses_foreign_protocol_data_without_mutating_the_file() {
-    let sessions = sessions_root("resume-foreign");
-    let live = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
-    let path = sessions.path().join("0/record.jsonl");
-    drop(live);
-    let foreign = Record::Transcript(Transcript::AssistantMessage {
-        turn: 1,
-        message: ChatMessage::user("wrong role"),
-        stop_reason: None,
-    });
-    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
-    file.write_all(&crate::record::commit_line(std::slice::from_ref(&foreign)))
-        .unwrap();
-    file.write_all(b"\n").unwrap();
-    file.flush().unwrap();
-    let before = fs::read(&path).unwrap();
-
-    let error = AgentLog::reopen(
-        &sessions,
-        AgentId::new(0),
-        &Selected::for_test("model"),
-        false,
-        "",
-        0,
-    )
-    .err()
-    .expect("foreign data must refuse");
-    let text = error.to_string();
-    assert!(text.contains("foreign protocol data"), "{text}");
-    assert_eq!(fs::read(&path).unwrap(), before);
-}
-
-#[test]
-fn resume_refuses_a_stale_id_as_foreign_data() {
-    let sessions = sessions_root("resume-stale-id");
-    let mut live = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
-    complete_round(&mut live, "one", "one");
-    complete_round(&mut live, "two", "two");
-    let path = sessions.path().join("0/record.jsonl");
-    drop(live);
-    let stale = Record::Transcript(Transcript::UserPrompt {
-        turn: 1,
-        text: "stale".into(),
-        voice: Voice::Human,
-        preface: None,
-    });
-    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
-    file.write_all(&crate::record::commit_line(std::slice::from_ref(&stale)))
-        .unwrap();
-    file.write_all(b"\n").unwrap();
-    file.flush().unwrap();
-    let before = fs::read(&path).unwrap();
-
-    let error = AgentLog::reopen(
-        &sessions,
-        AgentId::new(0),
-        &Selected::for_test("model"),
-        false,
-        "",
-        0,
-    )
-    .err()
-    .expect("a stale id is foreign data");
-    let text = error.to_string();
-    assert!(text.contains("names turn 1"), "{text}");
-    assert!(text.contains("moved past"), "{text}");
-    assert_eq!(fs::read(&path).unwrap(), before);
-}
-
-#[test]
-fn resume_refuses_a_child_log() {
-    let sessions = sessions_root("resume-child");
-    let parent = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
-    let child = AgentLog::create(
-        parent.sessions_root(),
-        AgentId::new(1),
-        Opening {
-            parent: Some(parent.id()),
-            name: "child",
-            returns: true,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
-    drop((parent, child));
-    let error = AgentLog::reopen(
-        &sessions,
-        AgentId::new(1),
-        &Selected::for_test("model"),
-        false,
-        "",
-        0,
-    )
-    .err()
-    .expect("a child log has a parent, so it is no root");
-    assert!(
-        error.to_string().contains("is this a child log?"),
-        "{error}"
-    );
-}
-
-#[test]
-fn resume_refuses_a_pre_plan_session_with_no_record_log() {
-    let sessions = sessions_root("resume-pre-plan");
-    let dir = sessions.path().join("0");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("events.jsonl"), b"").unwrap();
-
-    let error = AgentLog::reopen(
-        &sessions,
-        AgentId::new(0),
-        &Selected::for_test("model"),
-        false,
-        "",
-        0,
-    )
-    .err()
-    .expect("a directory with no record.jsonl must refuse, not start empty");
-    let text = error.to_string();
-    assert!(text.contains("record.jsonl"), "{text}");
-    assert!(!dir.join("record.jsonl").exists());
-}
-
-/// A live lineage quiesces its unready tail before it records anything
-/// else, so an interior gap is never something it wrote: the fold refuses
-/// it as the hand-edited file it is, rather than stubbing it shut.
-#[test]
-fn resume_refuses_an_interior_tool_answer_lost_from_disk() {
-    let sessions = sessions_root("resume-interior-seam");
-    let mut live = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
-    live.append_user("first".into(), None, Voice::Human, None)
-        .unwrap();
-    live.append_assistant(assistant_with_tool("call"), None)
-        .unwrap();
-    live.quiesce(QuiesceReason::Aborted).unwrap();
-    complete_round(&mut live, "second", "answer");
-    let path = sessions.path().join("0/record.jsonl");
-    drop(live);
-
-    let data = fs::read(&path).unwrap();
-    let mut torn = Vec::with_capacity(data.len());
-    for fragment in data.split_inclusive(|byte| *byte == b'\n') {
-        let records = crate::record::parse_line(&fragment[..fragment.len() - 1])
-            .unwrap()
-            .1;
-        if records
-            .iter()
-            .any(|record| matches!(record, Record::Transcript(Transcript::ToolResult(_))))
-        {
-            continue;
-        }
-        torn.extend_from_slice(fragment);
-    }
-    fs::write(&path, &torn).unwrap();
-
-    let error = AgentLog::reopen(
-        &sessions,
-        AgentId::new(0),
-        &Selected::for_test("model"),
-        false,
-        "",
-        0,
-    )
-    .err()
-    .expect("an interior gap is a hand-edited file");
-    let text = error.to_string();
-    assert!(text.contains("foreign protocol data"), "{text}");
-    assert!(
-        text.contains("not a seam that quiesce can repair"),
-        "{text}"
-    );
-    assert_eq!(fs::read(&path).unwrap(), torn);
-}
-
-#[test]
 fn resume_matches_live_after_a_small_edit_sequence_family() {
     for pattern in 0..9 {
-        let sessions = sessions_root(&format!("resume-edits-{pattern}"));
-        let mut live = AgentLog::create(
-            &sessions,
-            AgentId::new(0),
-            crate::record::Opening {
-                parent: None,
-                name: "main",
-                returns: false,
-                selected: &Selected::for_test("model"),
-                system: "",
-                inherited: None,
-                grants: RecordedGrants::default(),
-            },
-        )
-        .unwrap()
-        .0;
+        let mut live = fresh_root();
         complete_round(&mut live, "one", "one");
         complete_round(&mut live, "two", "two");
         complete_round(&mut live, "three", "three");
@@ -1671,20 +1253,10 @@ fn resume_matches_live_after_a_small_edit_sequence_family() {
         }
         let expected =
             serde_json::to_vec(&live.context().rendered().iter().collect::<Vec<_>>()).unwrap();
-        drop(live);
-        let resumed = AgentLog::reopen(
-            &sessions,
-            AgentId::new(0),
-            &Selected::for_test("model"),
-            false,
-            "",
-            0,
-        )
-        .expect("resume edit sequence")
-        .0;
-        assert!(resumed.context().is_ready());
+        let resumed = read_context(&live);
+        assert!(resumed.is_ready());
         assert_eq!(
-            serde_json::to_vec(&resumed.context().rendered().iter().collect::<Vec<_>>()).unwrap(),
+            serde_json::to_vec(&resumed.rendered().iter().collect::<Vec<_>>()).unwrap(),
             expected,
             "pattern {pattern}"
         );
@@ -1696,22 +1268,7 @@ fn resume_matches_live_after_a_small_edit_sequence_family() {
 /// the same bytes back with nothing carried over but the file.
 #[test]
 fn a_departed_turn_reads_back_after_resume() {
-    let sessions = sessions_root("resume-departed-read");
-    let mut live = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
+    let mut live = fresh_root();
     complete_round(&mut live, "one", "answer one");
     complete_round(&mut live, "two", "answer two");
     live.evict(span(1, 2), None, EditAuthority::Harness)
@@ -1720,18 +1277,7 @@ fn a_departed_turn_reads_back_after_resume() {
         "{:?}",
         live.context().read_transcript(&[1, 2]).expect("evicted")
     );
-    drop(live);
-
-    let resumed = AgentLog::reopen(
-        &sessions,
-        AgentId::new(0),
-        &Selected::for_test("model"),
-        false,
-        "",
-        0,
-    )
-    .expect("resume")
-    .0;
+    let resumed = read_context(&live);
     assert_eq!(
         survey(&resumed),
         [(1, 2), (3, 3), (4, 4)],
@@ -1740,31 +1286,68 @@ fn a_departed_turn_reads_back_after_resume() {
     let after = format!(
         "{:?}",
         resumed
-            .context()
             .read_transcript(&[1, 2])
             .expect("the pointer was rebuilt by the fold alone")
     );
     assert_eq!(after, before);
 }
 
-/// A `mnemon` child of `parent`: its own log under the same sessions
-/// root, opened with the table and the link the parent hands over.
+/// A `mnemon` helper in the parent's run, opened with its witnessed link.
 fn mnemon(parent: &AgentLog, child_id: AgentId) -> AgentLog {
-    AgentLog::create(
-        parent.sessions_root(),
-        child_id,
-        Opening {
-            parent: Some(parent.id()),
-            name: "child",
-            returns: true,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: Some(parent.inherited_context()),
-            grants: RecordedGrants::default(),
+    fork_selected(parent, child_id, Selected::for_test("model"))
+}
+
+fn fork_selected(parent: &AgentLog, child: AgentId, selected: Selected) -> AgentLog {
+    let started = Started {
+        lineage: Lineage::Helper {
+            parent: parent.id(),
         },
+        name: format!("child-{child}"),
+        selected,
+        grants: RecordedGrants::default(),
+    };
+    let (link, seeds) = parent.prepare_inheritance().unwrap();
+    let line = judge::spawn(
+        parent.id(),
+        child,
+        started.clone(),
+        "task".into(),
+        Some(&link),
+        String::new(),
+        vec![
+            Forensic::HarnessResult {
+                text: "spawned in test".into(),
+            }
+            .into(),
+        ],
+    );
+    let run = parent.seam().run();
+    let (birth, _) = run
+        .commit_with(NonEmpty {
+            first: Group::Rows {
+                agent: parent.id(),
+                records: line.first.1,
+            },
+            rest: line
+                .rest
+                .into_iter()
+                .map(|(agent, records)| Group::Born {
+                    agent,
+                    records,
+                    inherited_from: Some(parent.context()),
+                })
+                .collect(),
+        })
+        .unwrap()
+        .pop()
+        .unwrap();
+    AgentLog::born(
+        run.emitter(child),
+        parent.context().run_dir(),
+        &started,
+        &birth,
+        Some(seeds),
     )
-    .expect("child log")
-    .0
 }
 
 fn seed_has_a_tool_call(log: &AgentLog) -> bool {
@@ -1843,22 +1426,7 @@ fn a_seed_cut_never_owes_a_tool_result_with_no_edit() {
 /// file, before and after the child evicts the turn.
 #[test]
 fn a_seeded_turn_reads_back_from_its_origin() {
-    let sessions = sessions_root("lineage-origin");
-    let mut parent = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
+    let mut parent = fresh_root();
     complete_round(&mut parent, "one", "one");
     parent
         .append_user("two".into(), None, Voice::Human, None)
@@ -1914,22 +1482,7 @@ fn openings(read: &[TranscriptTurn]) -> Vec<&str> {
 /// it, and the child's own ids start above every one of them.
 #[test]
 fn a_mnemon_child_reads_an_ancestors_evicted_turns_and_mints_ids_above_it() {
-    let sessions = sessions_root("lineage-read");
-    let mut parent = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
+    let mut parent = fresh_root();
     for prompt in ["one", "two", "three", "four"] {
         complete_round(&mut parent, prompt, prompt);
     }
@@ -1942,14 +1495,23 @@ fn a_mnemon_child_reads_an_ancestors_evicted_turns_and_mints_ids_above_it() {
     let [head] = lines.as_slice() else {
         panic!("an inherited opening is one line");
     };
-    let [inherited, system] = head.records().rest.as_slice() else {
+    assert_eq!(head.prev(), 0);
+    assert_eq!(
+        head.records().first.locus().seq().index(),
+        1,
+        "the actor's row retains global slot zero"
+    );
+    let [task, inherited, system] = head.records().rest.as_slice() else {
         panic!("inheritance and system follow the head");
     };
     assert!(matches!(
         head.records().first.value(),
         Record::Control(Control::SessionStarted(started))
-            if started.parent == Some(parent.id()) && started.session_id == child.id()
+            if started.lineage == (Lineage::Helper { parent: parent.id() })
     ));
+    assert!(
+        matches!(task.value(), Record::Control(Control::Posted(Post { sender: Sender::Agent { from }, .. })) if *from == parent.id())
+    );
     assert!(matches!(
         inherited.value(),
         Record::Transcript(Transcript::Inherited { turns, evictions })
@@ -1959,7 +1521,7 @@ fn a_mnemon_child_reads_an_ancestors_evicted_turns_and_mints_ids_above_it() {
         matches!(system.value(), Record::Transcript(Transcript::System { text }) if text.is_empty())
     );
     assert_eq!(
-        survey(&child),
+        survey(child.context()),
         [(1, 6), (7, 7), (8, 8)],
         "the parent's eviction and surviving turns cross under the parent's own ids"
     );
@@ -1990,29 +1552,10 @@ fn a_mnemon_child_reads_an_ancestors_evicted_turns_and_mints_ids_above_it() {
     assert_eq!(grandchild.context().current_prompt(), Some(11));
 }
 
-/// A cut between a prompt and its answer, then a fork, leaves them in
-/// two files: the evicted turn in the ancestor's, the survivors
-/// re-recorded as the child's own. Each turn reads back from wherever its
-/// placement says, so the read answers them all rather than the local half
-/// of them.
+/// A fork reads origin loci regardless of whether the linked turns are resident or evicted.
 #[test]
-fn turns_split_across_a_fork_read_back_out_of_both_files() {
-    let sessions = sessions_root("lineage-split");
-    let mut parent = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
+fn turns_split_across_a_fork_read_back_from_both_agents() {
+    let mut parent = fresh_root();
     parent
         .append_user("work on the parser".into(), None, Voice::Human, None)
         .unwrap();
@@ -2047,7 +1590,7 @@ fn turns_split_across_a_fork_read_back_out_of_both_files() {
             ChatRole::Tool,
             ChatRole::Assistant
         ],
-        "the evicted turn's records come off the ancestor's file, the survivors off the child's"
+        "eviction and inheritance preserve the prompt, call, result and reply order"
     );
 }
 
@@ -2056,22 +1599,7 @@ fn turns_split_across_a_fork_read_back_out_of_both_files() {
 /// so.
 #[test]
 fn an_empty_parent_context_still_floors_the_childs_first_id() {
-    let sessions = sessions_root("lineage-floor");
-    let mut parent = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
+    let mut parent = fresh_root();
     complete_round(&mut parent, "one", "one");
     complete_round(&mut parent, "two", "two");
     parent.rewind(1).unwrap();
@@ -2085,53 +1613,6 @@ fn an_empty_parent_context_still_floors_the_childs_first_id() {
     assert_eq!(child.context().current_prompt(), Some(5));
 }
 
-/// Only a fork's opening may link a log to an ancestry: a link found
-/// after the log has a context of its own is foreign data.
-#[test]
-fn admission_refuses_inherited_after_the_first_turn() {
-    let sessions = sessions_root("lineage-late-link");
-    let mut live = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
-    complete_round(&mut live, "one", "one");
-    let path = sessions.path().join("0/record.jsonl");
-    drop(live);
-    let late = Record::Transcript(Transcript::Inherited {
-        turns: Vec::new(),
-        evictions: Vec::new(),
-    });
-    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
-    file.write_all(&crate::record::commit_line(std::slice::from_ref(&late)))
-        .unwrap();
-    file.write_all(b"\n").unwrap();
-    file.flush().unwrap();
-
-    let error = AgentLog::reopen(
-        &sessions,
-        AgentId::new(0),
-        &Selected::for_test("model"),
-        false,
-        "",
-        0,
-    )
-    .err()
-    .expect("a late link is foreign data");
-    let text = error.to_string();
-    assert!(text.contains("only a fork's opening may do"), "{text}");
-}
-
 /// A pointer whose file will not answer refuses the turn behind it by
 /// path and by the fault the read actually met — a line that will not
 /// read back, or a file that will not open — and never by calling an
@@ -2139,77 +1620,16 @@ fn admission_refuses_inherited_after_the_first_turn() {
 /// break, so the second read tries the file again.
 #[test]
 fn a_broken_ancestry_link_is_refused_by_path_and_fault() {
-    let sessions = sessions_root("lineage-broken");
-    let mut parent = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
-    for prompt in ["one", "two"] {
-        complete_round(&mut parent, prompt, prompt);
-    }
-    parent
-        .evict(span(1, 2), None, EditAuthority::Harness)
-        .unwrap();
-    let source = record_path(&parent);
+    let mut parent = fresh_root();
+    complete_round(&mut parent, "first", "first");
     let child = mnemon(&parent, AgentId::new(1));
-    drop(parent);
-
-    let recorded = fs::read_to_string(&source).expect("record.jsonl is utf-8");
-    let mut torn = String::new();
-    for (line, text) in recorded.lines().enumerate() {
-        if line == 1 {
-            torn.push_str("{\"not\":\"an envelope\"}\n");
-        }
-        torn.push_str(text);
-        torn.push('\n');
-    }
-    fs::write(&source, &torn).expect("rewrite the ancestor's log");
-    let refusal = child
-        .context()
-        .read_transcript(&[1, 2])
-        .expect_err("a line the read cannot follow stops the lineage");
+    let path = record_path(&parent);
+    let bytes = fs::read_to_string(&path).unwrap().replace("first", "other");
+    fs::write(&path, bytes).unwrap();
+    let err = child.context().read_transcript(&[1]).unwrap_err();
     assert!(
-        matches!(
-            &refusal,
-            ContextFailure::ReadBack {
-                turn,
-                record,
-                cause: RecordReadFailure::LocusSealMismatch(_),
-                ..
-            } if *turn == 1u64.into()
-                && *record == ral_core::text::quote_native(source.as_os_str())
-        ),
-        "{refusal:?}"
-    );
-
-    fs::remove_file(&source).expect("delete the ancestor's log");
-    let refusal = child
-        .context()
-        .read_transcript(&[1, 2])
-        .expect_err("a deleted ancestor's log stops the lineage");
-    assert!(
-        matches!(
-            &refusal,
-            ContextFailure::ReadBack {
-                turn,
-                record,
-                cause: RecordReadFailure::Io(_),
-                ..
-            } if *turn == 1u64.into()
-                && *record == ral_core::text::quote_native(source.as_os_str())
-        ),
-        "{refusal:?}"
+        matches!(err, ContextFailure::ReadBack { source, record, cause: RecordReadFailure::LocusSealMismatch(_), .. }
+        if source == parent.id().get().into() && record == ral_core::text::quote_native(path.as_os_str()))
     );
 }
 
@@ -2219,64 +1639,21 @@ fn a_broken_ancestry_link_is_refused_by_path_and_fault() {
 /// makes one: a fork's child is no root, and refuses.
 #[test]
 fn a_moved_run_resumes_and_reads_its_inherited_turns_back() {
-    let root = sessions_root("moved-run");
-    let sessions = root.make_dir("sessions").unwrap();
-    let mut parent = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
-    for prompt in ["one", "two"] {
-        complete_round(&mut parent, prompt, prompt);
-    }
-    parent
-        .evict(span(1, 2), None, EditAuthority::Harness)
-        .unwrap();
-    let branch = AgentLog::create(
-        &sessions,
-        AgentId::new(1),
-        crate::record::Opening {
-            parent: None,
-            name: "branch",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: Some(parent.inherited_context()),
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
-    // Every handle on the run let go first: Windows moves no held directory.
-    drop((branch, parent, sessions));
-    fs::rename(root.path().join("sessions"), root.path().join("moved")).expect("the run moves");
-
-    let moved = root.dir("moved").unwrap();
-    let resumed = AgentLog::reopen(
-        &moved,
-        AgentId::new(1),
-        &Selected::for_test("model"),
-        false,
-        "",
-        0,
-    )
-    .expect("the moved run resumes")
-    .0;
-    let read = resumed
-        .context()
-        .read_transcript(&[1, 2])
-        .expect("the inherited turns read back from the run's new place");
-    assert_eq!(read.len(), 2);
+    let owner = fixture_dir("movable");
+    let run = owner.create_dir("original").unwrap();
+    let (mut parent, _) = founding(&run, "", RecordedGrants::default());
+    complete_round(&mut parent, "one", "answer one");
+    let child = mnemon(&parent, AgentId::new(1));
+    let id = child.id();
+    drop((child, parent, run));
+    fs::rename(owner.path().join("original"), owner.path().join("moved")).unwrap();
+    let moved = owner.dir("moved").unwrap();
+    let back = scanned(&moved);
+    let context = back.agents[&id].context.as_ref().unwrap();
+    assert_eq!(
+        openings(&context.read_transcript(&[1, 2]).unwrap()),
+        ["one", "answer one"]
+    );
 }
 
 /// The link is folded, not just recorded: replaying it rebuilds the
@@ -2285,80 +1662,26 @@ fn a_moved_run_resumes_and_reads_its_inherited_turns_back() {
 /// that same projection, carries the parent's own note. The ancestor is a
 /// session of the same run, since a pointer names its session by id.
 #[test]
-fn resume_rebuilds_the_same_rows_and_evictions_across_a_link() {
-    let sessions = sessions_root("fold-equals-memo-link");
-    let mut ancestor = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
+fn scan_rebuilds_the_same_rows_and_evictions_across_a_link() {
+    let mut parent = fresh_root();
     for prompt in ["one", "two", "three"] {
-        complete_round(&mut ancestor, prompt, prompt);
+        complete_round(&mut parent, prompt, prompt);
     }
-    ancestor
-        .evict(
-            span(1, 4),
-            Some("the parser is fixed".into()),
-            EditAuthority::Model,
-        )
+    parent
+        .evict(span(1, 2), Some("inner".into()), EditAuthority::Model)
         .unwrap();
-
-    let mut live = AgentLog::create(
-        &sessions,
-        AgentId::new(1),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: Some(ancestor.inherited_context()),
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
+    parent
+        .evict(span(1, 4), Some("outer".into()), EditAuthority::Model)
+        .unwrap();
+    let mut child = mnemon(&parent, AgentId::new(1));
+    complete_round(&mut child, "child", "answer");
+    let back = read_context(&child);
+    assert_eq!(back.transcript_index(), child.context().transcript_index());
+    assert_eq!(back.evictions(), child.context().evictions());
     assert_eq!(
-        live.context().evictions(),
-        ancestor.context().evictions(),
-        "the parent's eviction crosses the link"
+        serde_json::to_value(back.rendered()).unwrap(),
+        serde_json::to_value(child.context().rendered()).unwrap()
     );
-    let head =
-        head_eviction(&live).expect("an inherited context that was cut opens with an eviction");
-    assert!(
-        head.contains("the parser is fixed"),
-        "the child's eviction is the same projection of the same fold: {head}"
-    );
-
-    complete_round(&mut live, "own", "own");
-    live.evict(span(1, 6), None, EditAuthority::Harness)
-        .unwrap();
-    let rows = live.context().transcript_index();
-    let evictions = live.context().evictions();
-    drop(live);
-
-    let resumed = AgentLog::reopen(
-        &sessions,
-        AgentId::new(1),
-        &Selected::for_test("model"),
-        false,
-        "",
-        0,
-    )
-    .expect("resume")
-    .0;
-    assert_eq!(resumed.context().transcript_index(), rows);
-    assert_eq!(resumed.context().evictions(), evictions);
 }
 
 /// The index is the whole lineage's table, in id order: a child inherits
@@ -2366,22 +1689,7 @@ fn resume_rebuilds_the_same_rows_and_evictions_across_a_link() {
 /// it, and its own turns land above them.
 #[test]
 fn transcript_index_carries_the_inherited_table() {
-    let sessions = sessions_root("lineage-index");
-    let mut parent = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
+    let mut parent = fresh_root();
     for prompt in ["one", "two", "three"] {
         complete_round(&mut parent, prompt, prompt);
     }
@@ -2420,22 +1728,7 @@ fn transcript_index_carries_the_inherited_table() {
 /// across all three, and never the same turn twice.
 #[test]
 fn grep_walks_resident_then_freed_then_ancestors() {
-    let sessions = sessions_root("lineage-grep");
-    let mut parent = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
+    let mut parent = fresh_root();
     complete_round(&mut parent, "the parser is broken", "I will fix the parser");
     complete_round(&mut parent, "the lexer is fine", "nothing to do");
     parent
@@ -2469,102 +1762,31 @@ fn grep_walks_resident_then_freed_then_ancestors() {
     assert_eq!(answer.hits[0].text, "the parser is broken");
 }
 
-/// A search of the whole transcript answers what it can reach and passes
-/// over what it cannot. A narrowing that names one of them is
-/// refused instead, by the path that would not answer.
+/// Both whole and narrowed searches refuse unreadable evidence.
 #[test]
-fn an_unnarrowed_grep_passes_over_an_unreadable_file() {
-    let sessions = sessions_root("lineage-unreadable");
-    let mut parent = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
+fn an_unnarrowed_grep_refuses_unreadable_inherited_evidence() {
+    let mut parent = fresh_root();
     complete_round(&mut parent, "the parser is broken", "I will fix the parser");
     let source = record_path(&parent);
     let mut child = mnemon(&parent, AgentId::new(1));
-    drop(parent);
     complete_round(&mut child, "the tests pass", "good");
-    fs::remove_file(&source).expect("delete the ancestor's log");
-
-    let answer = child
-        .context()
-        .grep_transcript(&regex(r"\bthe\b"), None)
-        .expect("an unnarrowed search answers what it can reach");
-    assert_eq!(answer.total, 1);
-    assert_eq!(answer.hits[0].text, "the tests pass");
-
-    let refusal = child
-        .context()
-        .read_transcript(&[1, 2])
-        .expect_err("a read that names an unreadable turn is refused");
-    assert!(
-        matches!(
-            &refusal,
-            ContextFailure::ReadBack {
-                turn,
-                record,
-                cause: RecordReadFailure::Io(_),
-                ..
-            } if *turn == 1u64.into()
-                && *record == ral_core::text::quote_native(source.as_os_str())
-        ),
-        "{refusal:?}"
-    );
+    fs::remove_file(&source).unwrap();
+    for scope in [None, Some([1, 2].as_slice())] {
+        let refusal = child
+            .context()
+            .grep_transcript(&regex(r"\bthe\b"), scope)
+            .unwrap_err();
+        assert!(
+            matches!(refusal, ContextFailure::ReadBack { turn, record, cause: RecordReadFailure::Io(_), .. }
+            if turn == 1u64.into() && record == ral_core::text::quote_native(source.as_os_str()))
+        );
+    }
 }
 
 mod acceptance;
 mod dispatch;
-
-/// A resume records the prompt only when it differs from the one held.
-#[test]
-fn reopen_records_the_system_prompt_only_when_it_changed() {
-    let sessions = sessions_root("resume-system");
-    let log = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "same",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap()
-    .0;
-    drop(log);
-    let systems = |log: &AgentLog| {
-        records(log)
-            .into_iter()
-            .filter_map(|record| match record {
-                Record::Transcript(Transcript::System { text }) => Some(text),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    let selected = Selected::for_test("model");
-    let (resumed, ..) =
-        AgentLog::reopen(&sessions, AgentId::new(0), &selected, false, "same", 1).unwrap();
-    assert_eq!(systems(&resumed), ["same"]);
-    drop(resumed);
-    let (resumed, ..) =
-        AgentLog::reopen(&sessions, AgentId::new(0), &selected, false, "changed", 2).unwrap();
-    assert_eq!(systems(&resumed), ["same", "changed"]);
-    assert_eq!(&**resumed.context().system(), "changed");
-}
+mod judgment;
+mod repeat;
 
 /// A fork after a clear or a rewind carries the withdrawn rows as such: no
 /// eviction stands for them, and the child can still read them.
@@ -2601,7 +1823,7 @@ fn a_fork_carries_withdrawn_rows_unmarked_and_readable() {
 
     let mut cleared = fresh_root();
     complete_round(&mut cleared, "one", "one");
-    cleared.record_transcript(Transcript::Cleared).unwrap();
+    clear_root(&mut cleared);
     let child = mnemon(&cleared, AgentId::new(1));
     assert_eq!(child.context().rendered().len(), 0);
     assert_eq!(
@@ -2651,65 +1873,21 @@ fn a_forks_resident_rows_are_read_through_their_pointers() {
     );
 }
 
-/// A parent that no longer reads back refuses the fork by naming its file.
-/// The orphan opens in the parent's run: a pointer names its session by id,
-/// against the run's `sessions/`.
+/// Preflight reads the evidence before authoring a head.
 #[test]
-fn an_unreadable_parent_refuses_the_fork_by_file() {
+fn an_unreadable_parent_refuses_fork_preflight_without_a_birth() {
     let mut parent = fresh_root();
     complete_round(&mut parent, "one", "one");
     let source = record_path(&parent);
-    let inherited = parent.inherited_context();
+    let id = parent.seam().run().allocate().unwrap();
     fs::remove_file(&source).unwrap();
-    let error = AgentLog::create(
-        parent.sessions_root(),
-        AgentId::new(5),
-        crate::record::Opening {
-            parent: None,
-            name: "orphan",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: Some(inherited),
-            grants: RecordedGrants::default(),
-        },
-    )
-    .err()
-    .expect("the parent's file is gone");
-    let Reason::Host(host) = &error.reason else {
-        panic!("expected host error, got {error:?}");
-    };
-    assert_eq!(host.host(), "exarch");
-    let prefix = format!(
-        "context: turn 1 could not be read back from {} (source agent {}): ",
-        ral_core::text::quote_native(source.as_os_str()),
-        parent.id().get(),
-    );
+    let error = parent.prepare_inheritance().unwrap_err();
     assert!(
-        host.message().starts_with(&prefix) && host.message().contains("no such file or directory"),
-        "{:?}",
-        host.message()
+        error.to_string().contains("could not be read back"),
+        "{error}"
     );
-    assert_eq!(
-        host.advice(),
-        [
-            "check that the recorded session file is present, readable, and unchanged; was its directory moved, copied or edited?"
-        ]
-    );
-    let orphan_path = parent.sessions_root().path().join("5").join(RECORD);
-    let records = crate::record::read_records(&orphan_path).unwrap();
-    assert!(
-        matches!(
-            records.as_slice(),
-            [
-                Record::Control(Control::SessionStarted(_)),
-                Record::Transcript(Transcript::Inherited { .. }),
-                Record::Transcript(Transcript::System { text })
-            ] if text.is_empty()
-        ),
-        "the whole head was written before opening read the ancestor: {records:?}"
-    );
-    assert_eq!(fs::read_to_string(&orphan_path).unwrap().lines().count(), 1);
+    assert!(parent.seam().fault().is_some());
+    assert!(!parent.seam().run().has_head(id));
 }
 
 #[test]
@@ -2725,7 +1903,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
     );
     log.append_user("question".into(), None, Voice::Human, None)
         .unwrap();
-    let bytes = log.dir().read(RECORD).unwrap();
+    let bytes = log.context().run_dir().read(RECORD).unwrap();
     let syncs = log.seam().sync_count();
     assert!(matches!(
         log.append_assistant(ChatMessage::user("wrong role"), None),
@@ -2743,7 +1921,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
             matches!(log.append_assistant(reply(ids), None), Err(Uncommitted::Refused(cause)) if cause == expected)
         );
     }
-    assert_eq!(log.dir().read(RECORD).unwrap(), bytes);
+    assert_eq!(log.context().run_dir().read(RECORD).unwrap(), bytes);
     assert_eq!(log.seam().sync_count(), syncs);
     assert_eq!(log.context().pending_calls().count(), 0);
     log.append_assistant(reply(["a", "b"]), None).unwrap();
@@ -2751,7 +1929,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
         id: id.into(),
         content: String::new(),
     };
-    let bytes = log.dir().read(RECORD).unwrap();
+    let bytes = log.context().run_dir().read(RECORD).unwrap();
     let shown = || {
         Forensic::Error {
             text: "not a shell call".into(),
@@ -2765,14 +1943,14 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
     })) if pending.to_u64() == 2)
     );
     for refused in [
-        log.begin_tool_call("b".into(), "pwd".into(), "working".into()),
+        log.begin_for_test("b".into(), "pwd".into(), "working".into()),
         log.answer_call(shown(), result("b")),
     ] {
         assert!(
             matches!(refused, Err(Uncommitted::Refused(ContextFailure::NotNextCall { next, got })) if next == "a" && got == "b")
         );
     }
-    assert_eq!(log.dir().read(RECORD).unwrap(), bytes);
+    assert_eq!(log.context().run_dir().read(RECORD).unwrap(), bytes);
     assert_eq!(log.seam().sync_count(), syncs);
     assert_eq!(
         log.context().pending_calls().collect::<Vec<_>>(),
@@ -2780,14 +1958,14 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
     );
     assert!(log.context().in_flight().is_none());
 
-    log.begin_tool_call("a".into(), "pwd".into(), "working".into())
+    log.begin_for_test("a".into(), "pwd".into(), "working".into())
         .unwrap();
-    let bytes = log.dir().read(RECORD).unwrap();
+    let bytes = log.context().run_dir().read(RECORD).unwrap();
     let dispatch = log.context().in_flight().unwrap().clone();
     for (operation, refused) in [
         (
             ContextOperation::DispatchCall,
-            log.begin_tool_call("a".into(), "pwd".into(), "working".into()),
+            log.begin_for_test("a".into(), "pwd".into(), "working".into()),
         ),
         (
             ContextOperation::AnswerCall,
@@ -2804,7 +1982,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
     assert!(
         matches!(log.complete_tool_call(result("b"), false), Err(Uncommitted::Refused(ContextFailure::NotNextCall { next, got })) if next == "a" && got == "b")
     );
-    assert_eq!(log.dir().read(RECORD).unwrap(), bytes);
+    assert_eq!(log.context().run_dir().read(RECORD).unwrap(), bytes);
     assert_eq!(log.seam().sync_count(), syncs + 1);
     assert_eq!(
         log.context().pending_calls().collect::<Vec<_>>(),
@@ -2814,58 +1992,19 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
 }
 
 #[test]
-fn a_corrupt_inherited_ancestor_fails_opening_as_context_not_recording() {
+fn corrupt_resident_evidence_ends_recording_before_a_birth() {
     let mut parent = fresh_root();
     complete_round(&mut parent, "alpha", "alpha");
     let source = record_path(&parent);
-    let inherited = parent.inherited_context();
-    let commit = inherited.turns[0].at.loci[0].seq().commit();
-    let bytes = fs::read_to_string(&source).unwrap();
-    fs::write(&source, bytes.replace("alpha", "gamma")).unwrap();
-    let error = AgentLog::create(
-        parent.sessions_root(),
-        AgentId::new(5),
-        Opening {
-            parent: Some(parent.id()),
-            name: "orphan",
-            returns: true,
-            selected: &Selected::for_test("model"),
-            system: "system",
-            inherited: Some(inherited),
-            grants: RecordedGrants::default(),
-        },
-    )
-    .err()
-    .expect("the ancestor changed under its loci");
-    assert_eq!(
-        error.reason,
-        Reason::host(&ExarchFailure::Context(ContextFailure::ReadBack {
-            turn: 1u64.into(),
-            source: parent.id().get().into(),
-            record: ral_core::text::quote_native(source.as_os_str()),
-            cause: RecordReadFailure::LocusSealMismatch(commit.into()),
-        }))
-    );
-    let dir = parent.sessions_root().dir("5").unwrap();
-    let emitter = crate::record::Emitter::append_to(&dir).unwrap();
-    let lines = commits(&emitter);
-    let [head] = lines.as_slice() else {
-        panic!("ancestor read failure leaves only the sealed head");
-    };
-    let [inherited, system] = head.records().rest.as_slice() else {
-        panic!("inheritance and system are on the sealed head");
-    };
-    assert!(matches!(
-        head.records().first.value(),
-        Record::Control(Control::SessionStarted(_))
-    ));
-    assert!(matches!(
-        inherited.value(),
-        Record::Transcript(Transcript::Inherited { .. })
-    ));
-    assert!(
-        matches!(system.value(), Record::Transcript(Transcript::System { text }) if text == "system")
-    );
+    let id = parent.seam().run().allocate().unwrap();
+    let bytes = fs::read_to_string(&source)
+        .unwrap()
+        .replace("alpha", "gamma");
+    fs::write(&source, &bytes).unwrap();
+    assert!(parent.prepare_inheritance().is_err());
+    assert!(parent.seam().fault().is_some());
+    assert!(!parent.seam().run().has_head(id));
+    assert_eq!(fs::read_to_string(source).unwrap(), bytes);
 }
 
 #[test]
@@ -2887,42 +2026,21 @@ fn a_live_append_failure_remains_recording_unavailable_before_the_fold_moves() {
 }
 
 #[test]
-fn recorded_grants_persist_across_create_and_reopen() {
-    let sessions = sessions_root("grants-persist");
+fn recorded_grants_persist_across_founding_and_scan() {
+    let run = fixture_dir("grants-persist");
     let grants = RecordedGrants::seal(ral_core::authority::policy::GrantStack::root());
-    let selected = Selected::for_test("model");
-    let (log, ..) = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &selected,
-            system: "sys",
-            inherited: None,
-            grants: grants.clone(),
-        },
-    )
-    .unwrap();
+    let (log, _) = founding(&run, "sys", grants.clone());
     let lines = commits(log.seam());
     let [head] = lines.as_slice() else {
-        panic!("a root opening is one line");
+        panic!("a root opening is one line")
     };
-    let [system] = head.records().rest.as_slice() else {
-        panic!("only the system prompt follows the root head");
-    };
+    assert_eq!(head.agent(), log.id());
     assert!(
-        matches!(head.records().first.value(), Record::Control(Control::SessionStarted(started))
-        if started.session_id == log.id() && started.parent.is_none() && started.grants == grants)
+        matches!(head.values().as_slice(), [Record::Control(Control::SessionStarted(started)), Record::Transcript(Transcript::System { text })]
+        if matches!(started.lineage, Lineage::Found { resumable: true }) && started.grants == grants && text == "sys")
     );
-    assert!(
-        matches!(system.value(), Record::Transcript(Transcript::System { text }) if text == "sys")
-    );
-    assert_eq!(&**log.context().system(), "sys");
-    drop(log);
-    let (resumed, _) =
-        AgentLog::reopen(&sessions, AgentId::new(0), &selected, false, "sys", 1).unwrap();
-    assert_eq!(&**resumed.context().system(), "sys");
-    assert_eq!(resumed.grants(), &grants);
+    let back = scanned(&run);
+    let agent = &back.agents[&log.id()];
+    assert_eq!(agent.started.grants, grants);
+    assert_eq!(&**agent.context.as_ref().unwrap().system(), "sys");
 }

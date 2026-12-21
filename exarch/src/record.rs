@@ -1,12 +1,10 @@
-//! The one seam, one log: every fact a session records crosses here, once,
-//! as a [`Record`]. A record lands in a [`Commit`], one line of the log,
-//! alone or beside the records it must not be seen without.
+//! One run log. Each line decides an entire act; a [`Commit`] is its
+//! projection onto one agent.
 //!
 //! A `Record` is one of four classes: [`Transcript`] (verbatim payloads the
 //! context folds), [`Control`] (the mail, schedules and model), [`Display`]
 //! (presentation), and [`Forensic`] (evidence and diagnostics; it folds nothing). Nothing
-//! outside this module tree may mint a fifth class, invent a variant absent
-//! from the disposition, or read the log back except through [`replay()`].
+//! outside this module tree reads physical lines.
 //!
 //! [`Transient`] is the disjoint, unrecorded half of the channel: deltas, the
 //! provisional open thinking line, and chrome that dies with the process.
@@ -17,17 +15,18 @@
 pub(crate) mod context;
 mod control;
 pub mod fault;
+mod forest;
 mod inflight;
 pub(crate) mod json;
+pub(crate) mod judge;
 mod log;
 mod mail;
 mod model;
 mod non_empty;
-mod replay;
+pub(crate) mod recover;
 mod schedules;
 mod seam;
 mod session;
-pub(crate) use session::Opening;
 pub(crate) mod stream;
 mod view;
 
@@ -35,27 +34,30 @@ mod view;
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests;
 
+pub(crate) use crate::failure::notice;
+pub use crate::failure::{Cause, Status};
 pub use crate::provider::Selected;
 pub use context::{Eviction, ItemKind, Linked, Location, Pointer, Span, SpanRow, TurnRow};
 pub(crate) use control::ControlState;
+pub(crate) use forest::Forest;
+pub(crate) use inflight::act_line;
+pub use judge::Refusal;
 pub(crate) use log::Snapshot;
-pub use log::Unavailable;
+pub use log::{Failure, Unavailable};
 #[cfg(test)]
 pub(crate) use log::{commit_line, parse_line};
 pub use mail::Mail;
 pub use model::Model;
 pub use non_empty::NonEmpty;
-pub use replay::{Refusal, replay};
 pub use schedules::Schedules;
-pub(crate) use seam::Emitter;
+pub use seam::Emitter;
 pub use seam::Reader;
-pub(crate) use session::role_label;
+pub(crate) use seam::{Group, RunLog};
 pub use session::{
     AgentLog, GrepAnswer, GrepHit, Inherited, Resumed, TranscriptMessage, TranscriptPart,
     TranscriptTurn, Uncommitted,
 };
-#[cfg(test)]
-pub(crate) use view::View;
+pub(crate) use session::{InheritanceSeeds, role_label};
 pub(crate) use view::{BLOCKS_WINDOW, Block, BlockKind, Blocks, Burst, Call, Delta, Member};
 pub use view::{Verdict, context_rows_card};
 
@@ -64,17 +66,12 @@ pub use view::{Verdict, context_rows_card};
 pub use crate::app::RECORD;
 
 use crate::card::{Card, Change};
-use crate::failure::HelperFailure;
 use crate::provider::{ProviderError, Tuning, Usage, Via};
 use genai::chat::ChatMessage;
-use ral_core::carrier::Disconnect;
 use ral_core::data::FOValue;
-use ral_core::own::OwnDir;
-use ral_core::protocol::WireError;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::Range;
-use std::path::PathBuf;
 
 /// The `cmd` recorded for an unparseable tool call.
 pub(crate) const INVALID_INPUT: &str = "<invalid input>";
@@ -183,9 +180,11 @@ impl AgentState {
 /// Where the seam publishes a commit it has just appended, whole, and the
 /// transients that ride beside it.
 pub(crate) trait Publish: Send {
-    fn commit(&self, commit: Commit);
+    fn born(&self, agent: AgentId, born: Born);
+    fn commit(&self, commits: NonEmpty<Commit>);
     fn synced(&self, through: u64);
-    fn transient(&self, t: Transient);
+    fn transient(&self, agent: AgentId, t: Transient);
+    fn usage(&self, usage: Usage);
 }
 
 /// One fact a session recorded, in one of four classes.
@@ -245,10 +244,19 @@ pub enum Control {
     /// The head of every log and nowhere else.
     SessionStarted(Started),
     SessionResumed {
-        selected: Selected,
-        /// May change on resume.
-        returns: bool,
-        at_unix_ms: u64,
+        interrupted: bool,
+        imported: Vec<PostId>,
+    },
+    SessionClosed,
+    Cleared,
+    Rebound,
+    Dismissed {
+        helper: AgentId,
+    },
+    Fired {
+        label: String,
+        booking: u64,
+        next_unix_ms: Option<u64>,
     },
     /// Its commit names the job.
     JobOpened,
@@ -257,7 +265,7 @@ pub enum Control {
         stopped: bool,
     },
     Status {
-        status: ChildStatus,
+        status: Status<FOValue>,
     },
     /// Its commit names the post.
     Posted(Post),
@@ -289,16 +297,45 @@ pub enum Control {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Started {
-    pub session_id: AgentId,
+    pub lineage: Lineage,
     pub name: String,
-    /// `None` for every root.
-    pub parent: Option<AgentId>,
-    pub returns: bool,
     pub selected: Selected,
-    pub log_dir: PathBuf,
-    pub at_unix_ms: u64,
     #[serde(with = "ral_core::data::datum::as_datum")]
     pub grants: ral_core::protocol::RecordedGrants,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Lineage {
+    Found { resumable: bool },
+    Helper { parent: AgentId },
+    New { actor: AgentId },
+    Branch { actor: AgentId },
+}
+
+impl Lineage {
+    pub fn parent(self) -> Option<AgentId> {
+        match self {
+            Self::Helper { parent } => Some(parent),
+            Self::Found { .. } | Self::New { .. } | Self::Branch { .. } => None,
+        }
+    }
+
+    pub fn actor(self) -> Option<AgentId> {
+        match self {
+            Self::Found { .. } => None,
+            Self::Helper { parent } => Some(parent),
+            Self::New { actor } | Self::Branch { actor } => Some(actor),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Life {
+    Idle,
+    Working(JobId),
+    Interrupted,
+    Closed,
 }
 
 /// The commit that posted an item.
@@ -306,6 +343,10 @@ pub struct Started {
 pub struct PostId(u64);
 
 impl PostId {
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
     /// The post `commit` names: its commit number.
     pub(crate) fn of(commit: &Commit) -> Self {
         Self(commit.number())
@@ -315,28 +356,41 @@ impl PostId {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Post {
-    /// `None` is a command, never a prompt.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub voice: Option<Voice>,
+    pub sender: Sender,
     pub text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub from: Option<AgentId>,
-    /// The harness's, ahead of a human's `text`; only the model reads it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preface: Option<String>,
 }
 
-impl Post {
-    /// The word a log note uses for this post's voice.
-    pub(crate) fn voice_word(&self) -> &'static str {
-        match self.voice {
-            Some(Voice::Human) => "human",
-            Some(Voice::Peer) => "peer",
-            Some(Voice::Harness) => "harness",
-            Some(Voice::Wakeup) => "wakeup",
-            None => "command",
-        }
-    }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Sender {
+    Human { preface: Option<String> },
+    Agent { from: AgentId },
+    Report { child: AgentId },
+    Wakeup { booking: u64 },
+    Surface,
+    Command(Verb),
+    Seed(SeedKind),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeedKind {
+    Continue,
+    Prompt,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Verb {
+    New { name: Option<String> },
+    Branch { name: Option<String> },
+    Context,
+    Resources,
+    Clear,
+    Evict,
+    Rewind(u64),
+    Close,
+    Model,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,65 +490,43 @@ pub enum Voice {
     Harness,
 }
 
-/// A helper's cause, original refusal, or lifecycle panic evidence.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Agent operations recorded in the display and dispatch audit.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ChildFailure {
-    Cause(#[serde(with = "ral_core::data::datum::as_datum")] HelperFailure),
-    Refused(#[serde(with = "ral_core::data::datum::as_datum")] WireError),
-    Panicked(String),
+pub enum EnquiryAction {
+    Spawn,
+    New,
+    Branch,
+    Stop,
+    Dismiss,
+    Message,
+    Schedule,
+    Unschedule,
+    Reply,
+    #[serde(rename = "evict")]
+    ContextEvict,
+    Pin,
+    Unpin,
 }
 
-impl ChildFailure {
-    pub(crate) fn disconnected(cause: &Disconnect) -> Self {
-        match cause.connection_failure() {
-            Ok(failure) => Self::Cause(HelperFailure::Connection(failure.clone())),
-            Err(refused) => Self::Refused(refused.clone()),
-        }
-    }
-}
-
-impl fmt::Display for ChildFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Cause(cause) => f.write_str(&cause.describe()),
-            Self::Refused(wire) => f.write_str(&wire.clone().into_error().plain()),
-            Self::Panicked(text) => f.write_str(text),
-        }
-    }
-}
-
-/// How a returning agent answered.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChildStatus {
-    /// The value its parent reads with `` exarch-agents `read ``.
-    Replied(FOValue),
-    Failed(ChildFailure),
-    Stopped,
-}
-
-impl ChildStatus {
-    /// What the parent hears, without the reply value.
+impl EnquiryAction {
     #[must_use]
-    pub fn settlement(&self) -> Settlement {
+    pub fn verb(self) -> &'static str {
         match self {
-            Self::Replied(_) => Settlement::Replied,
-            Self::Failed(reason) => Settlement::Failed {
-                reason: reason.clone(),
-            },
-            Self::Stopped => Settlement::Stopped,
+            Self::Spawn => "spawn",
+            Self::New => "new",
+            Self::Branch => "branch",
+            Self::Stop => "stop",
+            Self::Dismiss => "dismiss",
+            Self::Message => "message",
+            Self::Schedule => "schedule",
+            Self::Unschedule => "unschedule",
+            Self::Reply => "reply",
+            Self::ContextEvict => "evict",
+            Self::Pin => "pin",
+            Self::Unpin => "unpin",
         }
     }
-}
-
-/// What a parent hears of a child's status, without its value.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Settlement {
-    Replied,
-    Failed { reason: ChildFailure },
-    Stopped,
 }
 
 /// The records the view fold needs — cut, coalesced, and reduced *before*
@@ -530,7 +562,7 @@ pub enum Display {
         summary: Option<String>,
     },
     HarnessCall {
-        verb: String,
+        verb: EnquiryAction,
         subject: Option<String>,
         payload: String,
         failed: bool,
@@ -545,7 +577,7 @@ pub enum Display {
     /// scrollback.
     SubagentDone {
         name: String,
-        outcome: Settlement,
+        outcome: Status<()>,
         elapsed_ms: u64,
     },
     /// A fact core observed, carried as its total wire form — the
@@ -586,11 +618,6 @@ pub enum Display {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Forensic {
-    /// Tail bookend.
-    SessionEnded,
-    /// `/close`: the session is over for good, and a resume skips it.
-    /// [`Self::SessionEnded`] is written on every drop and says no such thing.
-    SessionClosed,
     EngineDisconnected {
         #[serde(with = "ral_core::data::datum::as_datum")]
         cause: ral_core::carrier::Disconnect,
@@ -674,13 +701,11 @@ pub enum Forensic {
     },
 }
 
-/// An agent's birth facts, announced on the fleet feed before its initial
-/// watermark and subsequent publications.
+/// An agent's attachment to the feed, with its catch-up bounds.
 #[derive(Debug, Clone)]
 pub struct Born {
-    /// What the frontend must still know once the agent has settled: the
-    /// row's label and indentation, the gone agent's log directory.
-    pub log_dir: OwnDir,
+    pub cursor: Cursor,
+    pub through: u64,
     pub name: String,
     /// `None` for a root, which opens a session of its own.
     pub parent: Option<AgentId>,
@@ -707,6 +732,7 @@ pub enum Transient {
     /// whatever line each lane still has open, since no record will cover it.
     Boundary,
     Died {
+        reason: Cause,
         failures: Vec<String>,
     },
     /// The durable copy already rides [`Transcript::AssistantMessage`].
@@ -845,8 +871,8 @@ impl Seq {
 /// its number and the byte its line ends at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cursor {
-    commit: u64,
-    end: u64,
+    pub commit: u64,
+    pub end: u64,
 }
 
 impl Cursor {
@@ -953,68 +979,47 @@ impl Locus {
     }
 }
 
-/// One line of the log: records appended together, each named by its [`Locus`].
+/// One agent's slice of a line, retaining the whole line's loci.
 #[derive(Debug, Clone)]
 #[must_use]
-pub struct Commit(NonEmpty<Recorded<Record>>);
+pub struct Commit {
+    prev: u64,
+    records: NonEmpty<Recorded<Record>>,
+}
 
 impl Commit {
     #[cfg(any(test, feature = "test-util"))]
-    pub fn placeholder(number: u64, records: NonEmpty<Record>) -> Self {
-        Self::new(number, 0..0, Sum::of(&[]), 0, records)
+    pub fn placeholder(agent: AgentId, prev: u64, number: u64, records: NonEmpty<Record>) -> Self {
+        Self {
+            prev,
+            records: log::Line::placeholder(number, records, agent).into_records(),
+        }
     }
 
-    /// The records of line `number`, which spans `bytes` and is sealed by `sum`:
-    /// the one place a [`Locus`] is minted.
-    fn new(
-        number: u64,
-        bytes: Range<u64>,
-        sum: Sum,
-        at_unix_ms: u64,
-        records: NonEmpty<Record>,
-    ) -> Self {
-        let locus = |index| Locus {
-            seq: Seq::new(number, index),
-            bytes: bytes.clone(),
-            sum,
-        };
-        let NonEmpty { first, rest } = records;
-        Self(NonEmpty {
-            first: Recorded::new(locus(0), at_unix_ms, first),
-            rest: (1..)
-                .zip(rest)
-                .map(|(index, record)| Recorded::new(locus(index), at_unix_ms, record))
-                .collect(),
-        })
+    pub fn agent(&self) -> AgentId {
+        self.records.first.agent()
     }
-
-    /// The line it occupies, counted from 1.
+    pub fn prev(&self) -> u64 {
+        self.prev
+    }
     pub fn number(&self) -> u64 {
-        self.0.first.locus().seq().commit()
+        self.records.first.locus().seq().commit()
     }
-    /// Its line's bytes, terminator included.
     pub fn bytes(&self) -> Range<u64> {
-        self.0.first.locus().bytes()
+        self.records.first.locus().bytes()
     }
     pub fn at_unix_ms(&self) -> u64 {
-        self.0.first.at_unix_ms()
+        self.records.first.at_unix_ms()
     }
     pub fn records(&self) -> &NonEmpty<Recorded<Record>> {
-        &self.0
+        &self.records
     }
-    /// The bare records, for tests that match on the line's shape.
     #[cfg(test)]
     pub(crate) fn values(&self) -> Vec<&Record> {
-        self.0.iter().map(Recorded::value).collect()
-    }
-    /// Whether `locus` names this line: its commit, byte range and sum.
-    #[must_use]
-    pub(crate) fn holds(&self, locus: &Locus) -> bool {
-        let own = self.0.first.locus();
-        (own.seq.commit(), &own.bytes, own.sum) == (locus.seq.commit(), &locus.bytes, locus.sum)
+        self.records.iter().map(Recorded::value).collect()
     }
     pub fn into_records(self) -> NonEmpty<Recorded<Record>> {
-        self.0
+        self.records
     }
 }
 
@@ -1022,18 +1027,24 @@ impl Commit {
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct Recorded<R> {
+    agent: AgentId,
     locus: Locus,
     at_unix_ms: u64,
     value: R,
 }
 
 impl<R> Recorded<R> {
-    pub(crate) fn new(locus: Locus, at_unix_ms: u64, value: R) -> Self {
+    pub(crate) fn new(agent: AgentId, locus: Locus, at_unix_ms: u64, value: R) -> Self {
         Self {
+            agent,
             locus,
             at_unix_ms,
             value,
         }
+    }
+
+    pub fn agent(&self) -> AgentId {
+        self.agent
     }
 
     pub fn locus(&self) -> &Locus {
@@ -1045,7 +1056,7 @@ impl<R> Recorded<R> {
     }
 
     fn with_value<T>(&self, value: T) -> Recorded<T> {
-        Recorded::new(self.locus.clone(), self.at_unix_ms, value)
+        Recorded::new(self.agent, self.locus.clone(), self.at_unix_ms, value)
     }
 
     pub fn value(&self) -> &R {
@@ -1056,8 +1067,8 @@ impl<R> Recorded<R> {
         self.value
     }
 
-    pub fn into_parts(self) -> (Locus, u64, R) {
-        (self.locus, self.at_unix_ms, self.value)
+    pub fn into_parts(self) -> (AgentId, Locus, u64, R) {
+        (self.agent, self.locus, self.at_unix_ms, self.value)
     }
 }
 
@@ -1079,24 +1090,6 @@ impl BlockId {
     }
 }
 
-/// One fold over the log, replayed identically whether it is driven live
-/// (from the channel) or from disk (from [`replay()`]) — the same `step`
-/// function, two drivers.
-///
-/// An impl's `step` is one outer-class match over `Record` delegating to
-/// class-typed functions; no arm is a wildcard, and a [`Refusal`] during
-/// replay refuses the whole session.
-pub trait Fold {
-    /// No `Default` bound: a memo the fold cannot build from nothing — the
-    /// model's, which needs its session — seeds [`replay()`] by value.
-    type Memo;
-
-    /// # Errors
-    /// Returns [`Refusal`] when this fold does not recognise the record —
-    /// during replay that refuses the session rather than skip it silently.
-    fn step(memo: &mut Self::Memo, record: Recorded<Record>) -> Result<(), Refusal>;
-}
-
 #[cfg(test)]
 pub(crate) use testkit::{commits, commits_after, fixture_dir, read_records};
 
@@ -1106,6 +1099,7 @@ pub(crate) use testkit::{commits, commits_after, fixture_dir, read_records};
 mod testkit {
     use super::{AgentId, Born, Commit, Cursor, Emitter, Record, Recorded, log};
     use ral_core::own::OwnDir;
+    use std::fs::File;
     use std::path::Path;
 
     /// A directory for the fixtures that name one and make nothing in it: a
@@ -1119,7 +1113,8 @@ mod testkit {
         /// A birth with no log and no replay, for a test's tab.
         pub(crate) fn for_test(name: &str, parent: Option<AgentId>) -> Self {
             Self {
-                log_dir: fixture_dir(),
+                cursor: Cursor::start(),
+                through: 0,
                 name: name.into(),
                 parent,
                 resumed: None,
@@ -1136,24 +1131,21 @@ mod testkit {
     /// The commits of `emit` past `after`.
     pub(crate) fn commits_after(emit: &Emitter, after: Option<Cursor>) -> Vec<Commit> {
         emit.reader()
-            .since(after)
+            .since(after, 0, None)
             .unwrap()
-            .2
+            .1
+            .filter_map(|step| step.map(|(_, slice)| slice).transpose())
             .collect::<std::io::Result<_>>()
             .unwrap()
     }
 
-    /// Read the [`Record`]s of the log file at `path` back, past their `Entry`
-    /// envelope, for tests across the crate that assert on the raw log rather
-    /// than on a fold's memo — the one sanctioned exception to this module's
-    /// own "read the log back only through [`replay()`](super::replay)" rule,
-    /// since what these tests exercise is the wire shape itself.
-    ///
-    /// # Errors
-    /// Returns `Err` under exactly [`log::Log::read`]'s own conditions.
     pub(crate) fn read_records(path: &Path) -> std::io::Result<Vec<Record>> {
-        log::Log::read(std::fs::File::open(path)?, path)?
-            .map(|record| record.map(Recorded::into_value))
-            .collect()
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        let mut records = Vec::new();
+        for line in log::read_lines(file, path, Cursor::start(), len)? {
+            records.extend(line?.into_records().into_iter().map(Recorded::into_value));
+        }
+        Ok(records)
     }
 }

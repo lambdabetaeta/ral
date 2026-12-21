@@ -1,644 +1,571 @@
 use super::*;
-use crate::agent::testkit::{take_input_without_job, take_job};
-use crate::bus::{
-    Admission, AgentIdentity, AgentMailbox, Command, FleetBus, Input, Next, Read, Rewrite, Signal,
-    Then, Unit,
-};
-use crate::record::{Blocks, ScheduleOrigin, View};
-use crate::schedule::{ScheduleRegistry, Trigger};
+use crate::record::{BlockKind, Blocks, Burst, Delta, Schedule, ScheduleOrigin, Sum};
 use genai::chat::Binary;
-use ral_core::process::SessionScope;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-fn cell(log: &AgentLog, control: ControlState) -> AgentMailbox {
-    let home = SessionScope::default().child();
-    let journal = log.seam().clone();
-    journal.bind(home.clone());
-    AgentMailbox::new(
-        AgentIdentity {
-            id: log.id(),
-            name: "main".into(),
-            log_dir: log.dir().clone(),
-            started: Instant::now(),
-            parent: None,
-            fuel: 0,
-            home,
-            admission: Admission::Free,
-            journal,
-            barrier: Arc::default(),
-        },
-        control,
-    )
+fn raw_append(dir: &OwnDir, bytes: &[u8]) {
+    dir.append(RECORD).unwrap().write_all(bytes).unwrap();
 }
 
-fn live_root(tag: &str, returns: bool, selected: &Selected) -> (TestDir, AgentLog, AgentMailbox) {
-    let sessions = sessions_root(tag);
-    let (log, control) = AgentLog::create(
-        &sessions,
-        AgentId::new(0),
-        crate::record::Opening {
-            parent: None,
-            name: "main",
-            returns,
-            selected,
-            system: "sys",
-            inherited: None,
-            grants: ral_core::protocol::RecordedGrants::default(),
-        },
-    )
-    .unwrap();
-    let mailbox = cell(&log, control);
-    (sessions, log, mailbox)
+fn raw_record(dir: &OwnDir, record: Record) {
+    let mut bytes = commit_line(&[record]);
+    bytes.push(b'\n');
+    raw_append(dir, &bytes);
 }
 
-fn open_job(mailbox: &mut AgentMailbox) {
-    mailbox
-        .address()
-        .post(Input::Wakeup {
-            booking: 1,
-            text: "start job".into(),
-        })
+fn post_for(log: &AgentLog, state: &mut ControlState, sender: Sender, text: &str) -> PostId {
+    let line = log
+        .seam()
+        .commit_to(
+            state,
+            NonEmpty::one(Control::Posted(Post {
+                sender,
+                text: text.into(),
+            })),
+            Vec::new(),
+        )
         .unwrap();
-    drop(take_job(mailbox, false).expect("the owner opens the job"));
-    assert!(!mailbox.address().owes());
+    PostId::of(&line)
 }
 
-fn snapshot(mailbox: &AgentMailbox) -> String {
-    mailbox
-        .address()
-        .inspect(|view| {
-            format!(
-                "{:?}",
-                (
-                    view.mail(),
-                    view.schedules(),
-                    view.model(),
-                    view.generation()
-                )
-            )
-        })
-        .unwrap()
+fn stage_prompt(run: &RunLog, id: AgentId, state: &mut ControlState, text: &str) -> PostId {
+    let line = judge::stage(NonEmpty::one((id, SeedKind::Prompt, text.into())));
+    let mut slices = run
+        .commit_with(NonEmpty::one(Group::Steps {
+            agent: id,
+            state,
+            records: line.first.1,
+        }))
+        .unwrap();
+    PostId::of(&slices.pop().unwrap().0)
 }
 
 #[test]
-fn live_folds_match_disk_at_input_steering_and_command_cuts() {
-    let (sessions, mut log, mut mailbox) = live_root("hand-cuts", true, &Selected::for_test("m"));
-    let address = mailbox.address().clone();
-    let emitter = log.seam();
-    let reader = emitter.reader();
-    // Catch up the opening, then drive the live view only from publications.
-    let [opening]: [_; 1] = commits(emitter).try_into().unwrap();
-    let mut blocks = Blocks::default();
-    for record in opening.records() {
-        drop(blocks.step(record));
-    }
-    let mut cursor = Cursor::start().past(&opening);
-    let (publisher, feed) = FleetBus::session();
-    emitter.attach(publisher.sink(log.id()));
-    let path = record_path(&log);
-    let mut advance_and_check = |log: &mut AgentLog, cut: &Commit| {
-        log.advance(cut);
-        let (_, _, mut disk) = reader.since(Some(cursor)).unwrap();
-        for signal in feed.rx().drain_pending() {
-            if let Signal::Commit(id, live) = signal {
-                assert_eq!(id, log.id());
-                let back = disk.next().expect("a published line is on disk").unwrap();
-                assert_eq!(live.records().rest.len(), back.records().rest.len());
-                for (live, back) in live.records().iter().zip(back.records()) {
-                    assert_eq!(live.locus(), back.locus());
-                    assert_eq!(live.at_unix_ms(), back.at_unix_ms());
-                    drop(blocks.step(live));
-                }
-                cursor = cursor.past(&live);
-            }
-        }
-        assert!(disk.next().is_none(), "every appended line was published");
-        assert_eq!(cursor, Cursor::start().past(cut));
-
-        let (context, control) = crate::record::context::resume(&sessions, log.id()).unwrap();
-        address
-            .inspect(|view| {
-                assert_eq!(view.mail(), control.mail());
-                assert_eq!(view.schedules(), control.schedules());
-                assert_eq!(view.model(), control.model());
-            })
-            .unwrap();
-        let live = log.context();
-        assert_eq!(live.log_len(), context.log_len());
-        assert_eq!(live.is_ready(), context.is_ready());
-        assert_eq!(live.transcript_index(), context.transcript_index());
-        assert_eq!(
-            serde_json::to_value(live.rendered()).unwrap(),
-            serde_json::to_value(context.rendered()).unwrap()
-        );
-        let view = crate::record::replay::<View>(
-            log.dir().open(RECORD).unwrap(),
-            &path,
-            Blocks::default(),
-        )
+fn live_slices_and_blocks_match_the_scanned_prefix() {
+    let dir = fixture_dir("scan-parity");
+    let (mut root, mut state) = founding(&dir, "sys", RecordedGrants::default());
+    let id = root.id();
+    let child = mnemon(&root, AgentId::new(1));
+    root.append_user(
+        "question".into(),
+        None,
+        Voice::Human,
+        Some("preface".into()),
+    )
+    .unwrap();
+    let post = post_for(&root, &mut state, Sender::Human { preface: None }, "steer");
+    drop(
+        root.seam()
+            .commit_to(
+                &mut state,
+                NonEmpty::one(Control::Taken {
+                    posts: NonEmpty::one(post),
+                }),
+                Vec::new(),
+            )
+            .unwrap(),
+    );
+    root.append_steering("steer".into(), Voice::Human, None)
         .unwrap();
-        assert_eq!(
-            format!("{:?}", blocks.blocks()),
-            format!("{:?}", view.blocks())
-        );
-        assert_eq!(blocks.context_window(), view.context_window());
-    };
+    root.append_assistant(ChatMessage::assistant("answer"), None)
+        .unwrap();
+    let mut live = Blocks::<()>::new();
+    let live_rows: Vec<_> = commits(root.seam())
+        .into_iter()
+        .flat_map(Commit::into_records)
+        .collect();
+    for row in &live_rows {
+        drop(live.try_step(row).unwrap());
+    }
+    let tree = scanned(&dir);
+    let snapshot = tree.snapshot(id).unwrap();
+    let disk = snapshot
+        .records()
+        .unwrap()
+        .collect::<io::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        disk.iter()
+            .map(|r| (r.agent(), r.locus()))
+            .collect::<Vec<_>>(),
+        live_rows
+            .iter()
+            .map(|r| (r.agent(), r.locus()))
+            .collect::<Vec<_>>()
+    );
+    assert!(disk.iter().all(|r| r.agent() != child.id()));
+    let mut folded = Blocks::<()>::new();
+    for row in &disk {
+        drop(folded.try_step(row).unwrap());
+    }
+    assert_eq!(folded.last_input(), live.last_input());
+    assert_eq!(
+        folded.prompts().collect::<Vec<_>>(),
+        live.prompts().collect::<Vec<_>>()
+    );
+    assert_eq!(tree.agents[&id].control, state);
+    assert_eq!(
+        tree.agents[&id].last_activity,
+        disk.last().unwrap().at_unix_ms()
+    );
+    assert_eq!(
+        tree.agents[&id]
+            .context
+            .as_ref()
+            .unwrap()
+            .transcript_index(),
+        root.context().transcript_index()
+    );
+}
 
-    let mut timers = ScheduleRegistry::new();
-    address
-        .transact(|txn| {
-            timers
-                .schedule(
-                    txn,
-                    Trigger::After(Duration::from_hours(1)),
-                    "wake".into(),
-                    "later".into(),
-                    ScheduleOrigin::Agent,
+#[test]
+fn invalid_transcript_is_refused_before_append_and_as_a_sealed_line_at_scan() {
+    let mut agent = fresh_root();
+    let path = agent.context().run_dir().clone();
+    let before = path.read(RECORD).unwrap();
+    let forbidden = Transcript::ToolDispatched {
+        id: "unsolicited".into(),
+    };
+    assert!(matches!(
+        agent.record_line(NonEmpty::one(forbidden.clone().into())),
+        Err(Unavailable::Ended)
+    ));
+    assert_eq!(path.read(RECORD).unwrap(), before);
+    let refusal = agent
+        .seam()
+        .fault()
+        .expect("the refused line cuts its root");
+    assert!(matches!(refusal.cause(), Cause::Refused(_)));
+
+    raw_record(&path, forbidden.into());
+    let malformed = path.read(RECORD).unwrap();
+    let error = scan(path.open_update(RECORD).unwrap(), &path)
+        .err()
+        .expect("a valid seal is not a valid decision");
+    assert!(error.to_string().contains("refused line 2"), "{error}");
+    assert_eq!(path.read(RECORD).unwrap(), malformed);
+    assert!(path.stat("record.jsonl.crash").is_none());
+}
+
+#[test]
+fn scan_distinguishes_a_final_tear_from_foreign_or_interior_damage() {
+    for (tail, can_quarantine) in [
+        (b"{torn".as_slice(), true),
+        (b"{torn}\n".as_slice(), true),
+        (b"[1]\n".as_slice(), false),
+        (b"{torn}\n[1]\n".as_slice(), false),
+    ] {
+        let log = fresh_root();
+        let dir = log.context().run_dir();
+        let prefix = dir.read(RECORD).unwrap();
+        raw_append(dir, tail);
+        let image = dir.read(RECORD).unwrap();
+        let tree = scan(dir.open_update(RECORD).unwrap(), dir);
+        assert!(dir.stat("record.jsonl.crash").is_none());
+        assert_eq!(dir.read(RECORD).unwrap(), image);
+        if can_quarantine {
+            let mut tree = tree.unwrap();
+            let offset = prefix.len();
+            assert_eq!(tree.tear, Some((offset as u64, image.len() as u64)));
+            tree.quarantine(dir).unwrap();
+            assert_eq!(dir.read(RECORD).unwrap(), prefix);
+            let archive = dir.dir("record.jsonl.crash").unwrap();
+            assert_eq!(archive.read(&offset.to_string()).unwrap(), tail);
+            raw_append(dir, tail);
+            scanned(dir).quarantine(dir).unwrap();
+            assert_eq!(
+                archive.list().unwrap().len(),
+                1,
+                "retry reuses the same artifact"
+            );
+        } else {
+            assert!(
+                tree.is_err(),
+                "foreign data and interior damage are not tears"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_empty_or_torn_published_head_and_an_old_sealed_body_refuse_read_only() {
+    let old = r#"{"at_unix_ms":0,"records":[{"Control":"job_opened"}]}"#;
+    let sealed = format!(
+        "{{\"sum\":\"{}\",\"commit\":{old}}}\n",
+        Sum::of(old.as_bytes())
+    );
+    for bytes in [b"".as_slice(), b"{head".as_slice(), sealed.as_bytes()] {
+        let dir = fixture_dir("damaged-head");
+        drop(
+            dir.publish(RECORD, bytes, ral_core::path::Visibility::Private)
+                .unwrap(),
+        );
+        assert!(scan(dir.open_update(RECORD).unwrap(), &dir).is_err());
+        assert_eq!(dir.read(RECORD).unwrap(), bytes);
+        assert!(dir.stat("record.jsonl.crash").is_none());
+    }
+}
+
+#[test]
+fn recovery_pays_a_helper_once_and_imports_its_report_in_the_parent() {
+    let root = fresh_root();
+    let child = mnemon(&root, AgentId::new(1));
+    let dir = root.context().run_dir();
+    let mut tree = scanned(dir);
+    let control = &mut tree.agents.get_mut(&child.id()).unwrap().control;
+    let task = control.mail().pending().next().unwrap().0;
+    drop(
+        child
+            .seam()
+            .commit_to(
+                control,
+                NonEmpty::one(Control::Taken {
+                    posts: NonEmpty::one(task),
+                }),
+                Vec::new(),
+            )
+            .unwrap(),
+    );
+    let mut tree = scanned(dir);
+    let activity = tree.agents[&child.id()].last_activity;
+    let mut request = options(Some((
+        SeedKind::Continue,
+        "Carry on where you left off.".into(),
+    )));
+    request.headless = true;
+    request.now = activity + 5;
+    let plan = admit(&mut tree, request).unwrap();
+    assert_eq!(plan.stage.len(), 1);
+    assert_eq!(plan.stage[0].0, root.id());
+    let (run, agents) = reconcile_tree(dir, tree, &plan, &BTreeMap::new());
+    assert_eq!(agents[&root.id()].control.mail().life(), Life::Interrupted);
+    assert!(agents[&root.id()].control.mail().pending().next().is_none());
+    assert!(matches!(
+        agents[&child.id()].control.mail().status(),
+        Some((_, Status::Failed(Cause::Restarted)))
+    ));
+    let parent = &agents[&root.id()].context.as_ref().unwrap().rendered();
+    assert!(parent.iter().any(|m| {
+        m.content
+            .first_text()
+            .is_some_and(|t| t.contains("report from agent 1"))
+    }));
+    let written = run.written().unwrap();
+    let mut retry = scanned(dir);
+    assert_eq!(retry.agents[&child.id()].last_activity, activity);
+    let retry_plan = admit(&mut retry, options(None)).unwrap();
+    let (run, _) = reconcile_tree(dir, retry, &retry_plan, &BTreeMap::new());
+    assert_eq!(
+        run.written().unwrap(),
+        written,
+        "a second opening owes no additional line"
+    );
+}
+
+#[test]
+fn a_staged_prompt_is_reused_or_imported_once() {
+    let (root, mut state) = AgentLog::for_test(AgentId::new(0), "model").unwrap();
+    let first = stage_prompt(root.seam().run(), root.id(), &mut state, "old prompt");
+    let dir = root.context().run_dir();
+    let mut tree = scanned(dir);
+    let plan = admit(
+        &mut tree,
+        options(Some((SeedKind::Prompt, "old prompt".into()))),
+    )
+    .unwrap();
+    assert_eq!(plan.reserved.get(&root.id()), Some(&first));
+    assert_eq!(plan.stage, [] as [(AgentId, SeedKind, String); 0]);
+    let (_, mut agents) = reconcile_tree(dir, tree, &plan, &BTreeMap::new());
+    let agent = agents.remove(&root.id()).unwrap();
+    assert!(agent.control.mail().post(first).is_some());
+    assert_eq!(agent.control.mail().life(), Life::Idle);
+
+    let mut tree = scanned(dir);
+    let plan = admit(
+        &mut tree,
+        options(Some((SeedKind::Prompt, "new prompt".into()))),
+    )
+    .unwrap();
+    assert!(plan.reserved.is_empty());
+    assert_eq!(
+        plan.stage,
+        [(root.id(), SeedKind::Prompt, "new prompt".into())]
+    );
+    let (_, agents) = reconcile_tree(dir, tree, &plan, &BTreeMap::new());
+    let agent = &agents[&root.id()];
+    assert_eq!(agent.control.mail().life(), Life::Interrupted);
+    assert!(agent.control.mail().post(first).is_none());
+    let imported = agent.context.as_ref().unwrap().rendered();
+    assert_eq!(
+        imported
+            .iter()
+            .filter(|m| m
+                .content
+                .first_text()
+                .is_some_and(|t| t.contains("old prompt")))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn read_only_admission_leaves_seed_and_unauthorized_booking_intact() {
+    let (log, mut state) = AgentLog::for_test(AgentId::new(0), "model").unwrap();
+    let _ = stage_prompt(log.seam().run(), log.id(), &mut state, "do something");
+    let first = Control::Scheduled {
+        label: "cron".into(),
+        schedule: Schedule {
+            prompt: "check".into(),
+            trigger: "soon".into(),
+            cron: Some("0 0 * * *".into()),
+            next_unix_ms: 5,
+            fires: 0,
+            origin: ScheduleOrigin::Agent,
+        },
+    };
+    drop(
+        log.seam()
+            .commit_to(&mut state, NonEmpty::one(first), Vec::new())
+            .unwrap(),
+    );
+    let dir = log.context().run_dir();
+    let before = dir.read(RECORD).unwrap();
+    let mut tree = scanned(dir);
+    let mut no_seed = options(None);
+    no_seed.headless = true;
+    assert!(admit(&mut tree, no_seed).is_err());
+    let mut no_schedule = options(Some((SeedKind::Prompt, "do something".into())));
+    no_schedule.allow_schedule = false;
+    assert!(admit(&mut tree, no_schedule).is_err());
+    assert_eq!(dir.read(RECORD).unwrap(), before);
+    assert!(dir.stat("record.jsonl.crash").is_none());
+}
+
+#[test]
+fn recovery_discards_a_spent_reset_wakeup_but_imports_one_missed_booking() {
+    let (root, mut state) = AgentLog::for_test(AgentId::new(0), "model").unwrap();
+    let schedule = |origin, prompt: &str| Schedule {
+        prompt: prompt.into(),
+        trigger: "once".into(),
+        cron: None,
+        next_unix_ms: 1,
+        fires: 0,
+        origin,
+    };
+    for (label, booking) in [
+        (
+            "reset",
+            schedule(ScheduleOrigin::ProviderReset, "old reset notice"),
+        ),
+        ("check", schedule(ScheduleOrigin::Agent, "check the meter")),
+    ] {
+        drop(
+            root.seam()
+                .commit_to(
+                    &mut state,
+                    NonEmpty::one(Control::Scheduled {
+                        label: label.into(),
+                        schedule: booking,
+                    }),
                     Vec::new(),
                 )
-                .unwrap();
-            assert!(txn.narrow("m", 100_000).unwrap());
-        })
+                .unwrap(),
+        );
+    }
+    let id = root.id();
+    let reset = judge::fire(id, &state, "reset", None, "old reset notice".into()).unwrap();
+    drop(
+        root.seam()
+            .run()
+            .commit_with_at(
+                NonEmpty::one(Group::Steps {
+                    agent: id,
+                    state: &mut state,
+                    records: reset.first.1,
+                }),
+                2,
+            )
+            .unwrap(),
+    );
+    assert!(state.schedules().booked("reset").is_none());
+    assert_eq!(state.mail().pending().count(), 1);
+    let dir = root.context().run_dir();
+    let mut tree = scanned(dir);
+    let mut request = options(None);
+    request.now = 1000;
+    request.resume_on_reset = false;
+    let plan = admit(&mut tree, request).unwrap();
+    let (run, agents) = reconcile_tree(dir, tree, &plan, &BTreeMap::new());
+    let root = &agents[&id];
+    assert!(root.control.schedules().is_empty());
+    assert!(root.control.mail().pending().next().is_none());
+    assert_eq!(root.control.mail().life(), Life::Idle);
+    let context = root.context.as_ref().unwrap().rendered();
+    let note = context.last().unwrap().content.first_text().unwrap();
+    assert!(!note.contains("old reset notice"));
+    assert_eq!(note.matches("check the meter").count(), 1);
+    assert!(note.contains("missed at"));
+    let cursor = run.written().unwrap();
+    let mut tree = scanned(dir);
+    let plan = admit(&mut tree, options(None)).unwrap();
+    let (retry, _) = reconcile_tree(dir, tree, &plan, &BTreeMap::new());
+    assert_eq!(retry.written().unwrap(), cursor);
+}
+
+#[test]
+fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
+    let root = fresh_root();
+    let mut child = mnemon(&root, AgentId::new(1));
+    child
+        .append_user("do something".into(), None, Voice::Peer, None)
         .unwrap();
-    address.steer("begin".into(), None).unwrap();
-    let input = address.queued_posts()[0];
-    let Next::Take { mut hand, exchange } = mailbox.next(false) else {
-        panic!("expected the opening input");
-    };
-    let (cut, _) = hand
-        .take(
-            Then::Job,
-            vec![
-                Transcript::UserPrompt {
-                    turn: log.context().next_id(),
-                    text: "begin".into(),
-                    voice: Voice::Human,
-                    preface: None,
+    child
+        .append_assistant(assistant_with_tool("in-flight"), None)
+        .unwrap();
+    let dispatch = child
+        .record_line(NonEmpty {
+            first: Transcript::ToolDispatched {
+                id: "in-flight".into(),
+            }
+            .into(),
+            rest: vec![
+                Display::ToolCall {
+                    tool: RAL_TOOL.into(),
+                    cmd: "pwd".into(),
+                    summary: Some("where".into()),
                 }
                 .into(),
             ],
-        )
-        .unwrap()
-        .unwrap();
-    drop(hand);
-    assert!(matches!(cut.values().as_slice(),
-        [Record::Control(Control::JobOpened), Record::Control(Control::Taken { posts }), Record::Transcript(Transcript::UserPrompt { .. })]
-        if posts == &NonEmpty::one(input)));
-    advance_and_check(&mut log, &cut);
-
-    log.append_assistant(assistant_with_tool("call"), None)
-        .unwrap();
-    complete_tool(&mut log, "call", "result");
-    address.steer("adjust".into(), None).unwrap();
-    let steering = address.queued_posts()[0];
-    let command = address.command(Command::Read(Read::Context)).unwrap();
-    let mut hand = mailbox.drain();
-    let cut = hand
-        .take_steering(|unit| {
-            let Unit::Input(NonEmpty {
-                first: (_, Input::Human { text, preface }),
-                ..
-            }) = unit
-            else {
-                panic!("expected human steering");
-            };
-            vec![
-                Transcript::Steering {
-                    text: text.clone(),
-                    voice: Voice::Human,
-                    preface: preface.clone(),
-                }
-                .into(),
-            ]
-        })
-        .unwrap()
-        .unwrap();
-    assert!(matches!(cut.values().as_slice(),
-        [Record::Control(Control::Taken { posts }), Record::Transcript(Transcript::Steering { .. })]
-        if posts == &NonEmpty::one(steering)));
-    advance_and_check(&mut log, &cut);
-
-    let rows = log.context().context_survey().rows;
-    let (cut, _) = hand
-        .take(Then::Nothing, vec![Display::Context { rows }.into()])
-        .unwrap()
-        .unwrap();
-    assert!(matches!(cut.values().as_slice(),
-        [Record::Control(Control::Taken { posts }), Record::Display(Display::Context { .. })]
-        if posts == &NonEmpty::one(command)));
-    advance_and_check(&mut log, &cut);
-    drop((hand, exchange));
-}
-
-#[test]
-fn a_failed_commit_to_preserves_the_callers_cell_and_queue() {
-    for bytes in [0, 17] {
-        let (_sessions, log, mut mailbox) =
-            live_root("failed-cell-append", false, &Selected::for_test("m"));
-        open_job(&mut mailbox);
-        mailbox
-            .address()
-            .steer("retained human".into(), None)
-            .unwrap();
-        mailbox
-            .address()
-            .post(Input::Child {
-                id: AgentId::new(1),
-                name: "helper".into(),
-                status: crate::record::ChildStatus::Stopped,
-                elapsed: Duration::ZERO,
-            })
-            .unwrap();
-        let mut timers = ScheduleRegistry::new();
-        mailbox
-            .transact(|txn| {
-                timers
-                    .schedule(
-                        txn,
-                        Trigger::After(Duration::from_hours(1)),
-                        "wake".into(),
-                        "later".into(),
-                        ScheduleOrigin::Agent,
-                        Vec::new(),
-                    )
-                    .unwrap();
-                assert!(txn.narrow("m", 100_000).unwrap());
-            })
-            .unwrap();
-        let before = snapshot(&mailbox);
-        let queued = mailbox.address().queued_posts();
-        let prefix = fs::read(record_path(&log)).unwrap();
-        log.seam().fail_after(bytes);
-
-        let error = mailbox
-            .transact(|txn| {
-                let result = txn.clear();
-                assert!(!txn.is_live());
-                result
-            })
-            .unwrap()
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("injected record write failure"),
-            "{error}"
-        );
-        assert!(!mailbox.address().is_live());
-        assert_eq!(snapshot(&mailbox), before);
-        assert_eq!(mailbox.address().queued_posts(), queued);
-        assert!(
-            mailbox
-                .try_transact(|txn| txn.commit(
-                    NonEmpty::one(Control::ModelChanged {
-                        selected: Selected::for_test("other")
-                    }),
-                    Vec::new(),
-                ))
-                .is_err()
-        );
-        assert_eq!(snapshot(&mailbox), before);
-        let failed = fs::read(record_path(&log)).unwrap();
-        assert_eq!(&failed[..prefix.len()], prefix);
-        assert_eq!(failed.len(), prefix.len() + bytes);
-    }
-}
-
-#[test]
-fn reopen_refuses_foreign_control_before_quarantining_a_torn_tail() {
-    let (sessions, mut log, mailbox) =
-        live_root("foreign-control-tail", false, &Selected::for_test("m"));
-    complete_round(&mut log, "valid transcript", "valid answer");
-    let path = record_path(&log);
-    drop((mailbox, log));
-    let foreign = Record::Control(Control::WindowNarrowed {
-        model: "not-in-force".into(),
-        context_window: 1,
-    });
-    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
-    file.write_all(&crate::record::commit_line(&[foreign]))
-        .unwrap();
-    file.write_all(b"\n{\"commit\":").unwrap();
-    file.flush().unwrap();
-    drop(file);
-    let before = fs::read(&path).unwrap();
-
-    let error = AgentLog::reopen(
-        &sessions,
-        AgentId::new(0),
-        &Selected::for_test("m"),
-        false,
-        "sys",
-        1,
-    )
-    .err()
-    .expect("foreign control is not a recoverable tail");
-    let text = error.to_string();
-    assert!(
-        text.contains("foreign record")
-            && text.contains("WindowNarrowed")
-            && text.contains("not-in-force"),
-        "{text}"
-    );
-    assert_eq!(fs::read(&path).unwrap(), before);
-    assert!(!path.with_extension("jsonl.crash").exists());
-}
-
-#[test]
-fn reopen_reconciles_one_line_and_its_cell_equals_the_reopened_file() {
-    let selected = Selected::for_test("m");
-    let (sessions, mut log, mut mailbox) = live_root("reconcile-cell", true, &selected);
-    complete_round(&mut log, "transcript", "answer");
-    open_job(&mut mailbox);
-    let job = mailbox
-        .address()
-        .inspect(|view| view.mail().job())
-        .unwrap()
-        .expect("the opened job is still active");
-    let long = "é".repeat(90);
-    mailbox
-        .address()
-        .steer(format!("{long}\nnot the first line"), None)
-        .unwrap();
-    mailbox
-        .address()
-        .command(Command::Rewrite(Rewrite::Clear))
-        .unwrap();
-    let pending = mailbox.address().queued_posts();
-    let mut timers = ScheduleRegistry::new();
-    mailbox
-        .transact(|txn| {
-            for label in ["z", "a"] {
-                timers
-                    .schedule(
-                        txn,
-                        Trigger::After(Duration::from_hours(1)),
-                        "wake".into(),
-                        label.into(),
-                        ScheduleOrigin::Agent,
-                        Vec::new(),
-                    )
-                    .unwrap();
-            }
-            assert!(txn.narrow("m", 100_000).unwrap());
-            assert!(txn.mail().owes());
         })
         .unwrap();
-    let rows = log.context().transcript_index();
-    let before = commits(log.seam()).len();
-    drop((timers, mailbox, log));
-
-    let (log, control) =
-        AgentLog::reopen(&sessions, AgentId::new(0), &selected, true, "new sys", 42).unwrap();
-    let mailbox = cell(&log, control);
-    assert_eq!(mailbox.address().queued(), Vec::<String>::new());
-    mailbox
-        .address()
-        .inspect(|view| {
-            assert_eq!(view.mail().pending().count(), 0);
-            assert_eq!(view.mail().job(), None);
-            assert!(!view.mail().owes());
-            assert!(view.schedules().is_empty());
-            assert_eq!(view.model().window(), Some(100_000));
+    let id = BlockId::new(dispatch.records().rest[0].locus().seq());
+    let dir = root.context().run_dir();
+    let mut tree = scanned(dir);
+    let line = judge::dismiss(
+        &tree.forest,
+        |id| &tree.agents[&id].control,
+        root.id(),
+        child.id(),
+        Vec::new(),
+    );
+    let mut closing = tree.agents.remove(&child.id()).unwrap().control;
+    let actor = &mut tree.agents.get_mut(&root.id()).unwrap().control;
+    let mut tail = line.rest.into_iter();
+    let (_, actor_rows) = tail.next().unwrap();
+    assert!(tail.next().is_none());
+    let slices = root
+        .seam()
+        .run()
+        .commit_with(NonEmpty {
+            first: Group::Steps {
+                agent: child.id(),
+                state: &mut closing,
+                records: line.first.1,
+            },
+            rest: vec![Group::Steps {
+                agent: root.id(),
+                state: actor,
+                records: actor_rows,
+            }],
         })
         .unwrap();
-    assert_eq!(log.context().transcript_index(), rows);
-    let lines = commits(log.seam());
-    assert_eq!(
-        lines.len(),
-        before + 2,
-        "one resume, then the changed system prompt"
-    );
-    let line = lines[before].values();
-    assert!(matches!(line.as_slice(), [
-        Record::Control(Control::SessionResumed { selected: choice, returns: true, at_unix_ms: 42 }),
-        Record::Control(Control::Withdrawn { posts }),
-        Record::Control(Control::JobSettled { job: settled, stopped: false }),
-        Record::Control(Control::Unscheduled { label: a }),
-        Record::Control(Control::Unscheduled { label: z }),
-        Record::Forensic(Forensic::SystemNote { text }),
-    ] if choice == &selected && posts.iter().copied().collect::<Vec<_>>() == pending
-        && settled == &job && a == "a" && z == "z"
-        && text == &format!("the restart withdrew 2 queued input(s) no one had read: human: {}; command: /clear", "é".repeat(80))));
-    assert!(matches!(lines[before + 1].records().first.value(),
-        Record::Transcript(Transcript::System { text }) if text == "new sys"));
-
-    let (again, control) =
-        AgentLog::reopen(&sessions, AgentId::new(0), &selected, true, "new sys", 43).unwrap();
-    mailbox
-        .address()
-        .inspect(|view| {
-            assert_eq!(view.mail(), control.mail());
-            assert_eq!(view.schedules(), control.schedules());
-            assert_eq!(view.model(), control.model());
-        })
-        .unwrap();
-    assert_eq!(
-        again.context().transcript_index(),
-        log.context().transcript_index()
-    );
-    assert_eq!(
-        serde_json::to_value(again.context().rendered()).unwrap(),
-        serde_json::to_value(log.context().rendered()).unwrap()
-    );
-    assert_eq!(
-        commits(again.seam()).len(),
-        lines.len() + 1,
-        "an already reconciled reopen adds only its resume"
-    );
-}
-
-#[test]
-fn reopen_keeps_taken_debt_but_withdraws_unread_debt() {
-    for taken in [false, true] {
-        let selected = Selected::for_test("m");
-        let (sessions, log, mut mailbox) = live_root("returning-debt", true, &selected);
-        mailbox.address().steer("work".into(), None).unwrap();
-        if taken {
-            assert!(matches!(
-                take_input_without_job(&mut mailbox, false),
-                Some(Input::Human { text, .. }) if text == "work"
-            ));
-        }
-        assert!(mailbox.address().owes());
-        drop((mailbox, log));
-        let (log, control) =
-            AgentLog::reopen(&sessions, AgentId::new(0), &selected, true, "sys", 1).unwrap();
-        let mailbox = cell(&log, control);
-        assert_eq!(mailbox.address().owes(), taken);
-        assert_eq!(
-            mailbox.address().queued_posts(),
-            Vec::<crate::record::PostId>::new()
-        );
-        assert_eq!(
-            records(&log)
-                .iter()
-                .any(|record| matches!(record, Record::Control(Control::Withdrawn { .. }))),
-            !taken
-        );
-    }
-}
-
-#[test]
-fn reopen_preserves_the_frontends_narrowed_window_until_a_switch() {
-    let selected = Selected {
-        context_window: Some(200_000),
-        ..Selected::for_test("m")
+    let [(child_slice, _), (root_slice, _)] = slices.as_slice() else {
+        panic!("two slices")
     };
-    let (sessions, log, mailbox) = live_root("reopen-window", false, &selected);
-    assert!(
-        mailbox
-            .transact(|txn| txn.narrow("m", 100_000))
-            .unwrap()
-            .unwrap()
+    assert_eq!(
+        (child_slice.agent(), root_slice.agent()),
+        (child.id(), root.id())
     );
-    drop((mailbox, log));
-    for (name, listed, expected) in [
-        ("m", 300_000, 100_000),
-        ("m", 80_000, 80_000),
-        ("n", 400_000, 400_000),
-    ] {
-        let selected = Selected {
-            context_window: Some(listed),
-            ..Selected::for_test(name)
-        };
-        let (log, control) =
-            AgentLog::reopen(&sessions, AgentId::new(0), &selected, false, "sys", 1).unwrap();
-        let mailbox = cell(&log, control);
-        mailbox
-            .address()
-            .inspect(|view| {
-                assert_eq!(view.model().selected(), &selected);
-                assert_eq!(view.model().window(), Some(expected));
-            })
-            .unwrap();
-        let blocks = crate::record::replay::<crate::record::View>(
-            log.dir().open(RECORD).unwrap(),
-            &record_path(&log),
-            crate::record::Blocks::default(),
-        )
-        .unwrap();
-        assert_eq!(blocks.context_window(), Some(expected));
-        if name == "n" {
-            assert!(
-                mailbox
-                    .transact(|txn| txn.narrow("n", 50_000))
-                    .unwrap()
-                    .unwrap()
-            );
-            drop(
-                mailbox
-                    .try_transact(|txn| {
-                        txn.commit(
-                            NonEmpty::one(Control::ModelChanged {
-                                selected: selected.clone(),
-                            }),
-                            Vec::new(),
-                        )
-                    })
-                    .unwrap(),
-            );
-            assert_eq!(
-                mailbox
-                    .address()
-                    .inspect(|view| view.model().window())
-                    .unwrap(),
-                Some(listed)
-            );
+    assert_eq!(child_slice.prev(), dispatch.number());
+    assert!(
+        child_slice.records().first.locus().seq().index()
+            < root_slice.records().first.locus().seq().index()
+    );
+
+    let prefix = scanned(dir);
+    assert_eq!(
+        prefix.agents[&child.id()].control.mail().life(),
+        Life::Closed
+    );
+    assert!(prefix.agents[&child.id()].context.is_none());
+    let snapshot = prefix.snapshot(child.id()).unwrap();
+    let mut blocks = Blocks::<()>::new();
+    let mut patched = None;
+    for row in snapshot.records().unwrap() {
+        let row = row.unwrap();
+        assert!(!matches!(
+            row.value(),
+            Record::Transcript(Transcript::ToolResult(_))
+        ));
+        let (delta, _) = blocks.try_step(&row).unwrap();
+        if matches!(row.value(), Record::Control(Control::SessionClosed)) {
+            patched = Some(delta);
         }
     }
+    assert!(matches!(patched, Some(Delta::Patched(_))));
+    let call = blocks
+        .blocks()
+        .iter()
+        .filter_map(|block| {
+            if let BlockKind::Burst(burst) = block.kind() {
+                Some(burst)
+            } else {
+                None
+            }
+        })
+        .flat_map(Burst::calls)
+        .find(|call| call.id() == id)
+        .unwrap();
+    assert_eq!(call.verdict(), Some(Verdict::of("", true)));
 }
 
 #[test]
-fn a_fork_preserves_a_noted_eviction_beside_an_empty_inherited_spawning_turn() {
-    let mut parent = fresh_root();
-    complete_round(&mut parent, "earlier", "done");
-    parent
-        .append_user("spawn".into(), None, Voice::Human, None)
-        .unwrap();
-    parent
-        .append_assistant(assistant_with_tool("spawn"), None)
-        .unwrap();
-    parent
-        .evict(
-            span(1, 3),
-            Some("keep the parent's note".into()),
-            EditAuthority::Model,
-        )
-        .unwrap();
-    let original = parent.inherited_context().turns.pop().unwrap().at;
-    let mut child = mnemon(&parent, AgentId::new(1));
-    let inherited = child.context().context_survey().rows;
-    assert_eq!(
-        (inherited[1].span, inherited[1].bytes),
-        (Span::single(4), 0)
+fn recovery_preserves_narrowing_and_only_records_a_changed_system() {
+    let dir = fixture_dir("model-resume");
+    let (log, mut state) = founding(&dir, "same", RecordedGrants::default());
+    drop(
+        log.seam()
+            .commit_to(
+                &mut state,
+                NonEmpty::one(Control::WindowNarrowed {
+                    model: "model".into(),
+                    context_window: 100,
+                }),
+                Vec::new(),
+            )
+            .unwrap(),
     );
-    assert_eq!(
-        child.context().rendered().len(),
-        1,
-        "read_seeds cut the unanswered spawning call to an empty prefix"
-    );
-    child
-        .append_user("launch".repeat(1000), None, Voice::Human, None)
-        .unwrap();
-    let launch_bytes = child.context().context_survey().rows.last().unwrap().bytes;
-    for keep in [0, 1, launch_bytes - 1] {
-        assert_eq!(
-            child.context().plan_forced_eviction(keep),
-            None,
-            "keep {keep}"
-        );
-        assert!(
-            head_eviction(&child)
-                .unwrap()
-                .contains("keep the parent's note")
-        );
-        let linked = child
-            .inherited_context()
-            .turns
-            .into_iter()
-            .find(|turn| turn.row.id == 4)
-            .unwrap()
-            .at;
-        assert_eq!(linked.source, original.source);
-        assert_eq!(linked.loci, original.loci);
-        let read = child.context().read_transcript(&[4]).unwrap();
-        assert!(
-            read.iter()
-                .flat_map(|turn| &turn.messages)
-                .flat_map(|message| &message.parts)
-                .any(
-                    |part| matches!(part, TranscriptPart::Program { source, .. } if source == "pwd")
-                )
-        );
+    for text in ["same", "changed", "changed"] {
+        let mut tree = scanned(&dir);
+        let plan = admit(&mut tree, options(None)).unwrap();
+        let prepared = Prepared {
+            selection: state.model().selected().clone(),
+            system: text.into(),
+            fallback: None,
+        };
+        let (_, agents) =
+            reconcile_tree(&dir, tree, &plan, &BTreeMap::from([(log.id(), prepared)]));
+        assert_eq!(agents[&log.id()].control.model().window(), Some(100));
     }
-}
-
-#[test]
-fn forced_eviction_still_plans_ordinary_material_and_two_evictions() {
-    let mut ordinary = fresh_root();
-    complete_round(&mut ordinary, "ordinary", "answer");
-    ordinary
-        .append_user("launch".repeat(1000), None, Voice::Human, None)
-        .unwrap();
-    assert_eq!(ordinary.context().plan_forced_eviction(0), Some(span(1, 2)));
-
-    let mut two = fresh_root();
-    for text in ["one", "two", "three"] {
-        complete_round(&mut two, text, text);
-    }
-    two.evict(span(1, 2), Some("first".into()), EditAuthority::Model)
-        .unwrap();
-    two.evict(span(3, 6), Some("second".into()), EditAuthority::Model)
-        .unwrap();
-    two.append_user("launch".repeat(1000), None, Voice::Human, None)
-        .unwrap();
-    assert_eq!(two.context().plan_forced_eviction(0), Some(span(1, 6)));
+    let before = scanned(&dir);
+    let snapshot = before.snapshot(log.id()).unwrap();
+    let systems: Vec<_> = snapshot
+        .records()
+        .unwrap()
+        .map(|r| r.unwrap().into_value())
+        .filter_map(|r| {
+            if let Record::Transcript(Transcript::System { text }) = r {
+                Some(text)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(systems, ["same", "changed"]);
 }
 
 #[test]
 fn imported_binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
-    let (sessions, mut log, mailbox) =
-        live_root("binary-metadata", false, &Selected::for_test("m"));
+    let mut log = fresh_root();
     let padding = "=".repeat(4096);
     let fixtures = [
         ("", 0),
@@ -668,8 +595,8 @@ fn imported_binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
     )));
     log.import_note(ChatMessage::user(parts)).unwrap();
     complete_round(&mut log, "next", "done");
-    let check = |log: &AgentLog| {
-        let read = log.context().read_transcript(&[1]).unwrap();
+    let check = |ctx: &Context| {
+        let read = ctx.read_transcript(&[1]).unwrap();
         let parts = &read[0].messages[0].parts;
         assert_eq!(parts.len(), fixtures.len() + 2);
         for (index, (_, expected)) in fixtures.iter().enumerate() {
@@ -682,102 +609,19 @@ fn imported_binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
             matches!(parts.last(), Some(TranscriptPart::Binary { content_type, name, bytes: 0 })
             if content_type == "image/png" && name == "remote.png")
         );
-        let answer = log
-            .context()
-            .grep_transcript(&regex("needle"), Some(&[1]))
-            .unwrap();
+        let answer = ctx.grep_transcript(&regex("needle"), Some(&[1])).unwrap();
         assert_eq!(answer.total, 1);
         assert_eq!(answer.hits[0].text, "needle next to malformed attachment");
         assert_eq!(
-            log.context()
-                .grep_transcript(&regex("=|Zg|Zm|https://|part-"), Some(&[1]))
+            ctx.grep_transcript(&regex("=|Zg|Zm|https://|part-"), Some(&[1]))
                 .unwrap()
                 .total,
             0
         );
     };
-    check(&log);
+    check(log.context());
     log.evict(Span::single(1), None, EditAuthority::Harness)
         .unwrap();
-    check(&log);
-    drop((mailbox, log));
-    let (log, ..) = AgentLog::reopen(
-        &sessions,
-        AgentId::new(0),
-        &Selected::for_test("m"),
-        false,
-        "sys",
-        1,
-    )
-    .unwrap();
-    check(&log);
-}
-
-#[test]
-fn a_recorded_eviction_reopens_rewinds_and_forks_with_the_same_index() {
-    let selected = Selected::for_test("m");
-    let (sessions, mut log, mailbox) = live_root("eviction-lineage", false, &selected);
-    for text in ["one", "two", "three"] {
-        complete_round(&mut log, text, text);
-    }
-    let original = format!(
-        "{:?}",
-        log.context().read_transcript(&[1, 2, 3, 4, 5, 6]).unwrap()
-    );
-    log.evict(
-        span(1, 2),
-        Some("first answer".into()),
-        EditAuthority::Model,
-    )
-    .unwrap();
-    assert!(records(&log).iter().any(|record| matches!(record,
-        Record::Transcript(Transcript::Evicted(eviction))
-            if eviction.span == span(1, 2) && eviction.note.as_deref() == Some("first answer"))));
-    let rows = log.context().transcript_index();
-    drop((mailbox, log));
-    let (mut log, ..) =
-        AgentLog::reopen(&sessions, AgentId::new(0), &selected, false, "sys", 1).unwrap();
-    assert_eq!(log.context().transcript_index(), rows);
-    log.rewind(3).unwrap();
-    let rows = log.context().transcript_index();
-    assert_eq!(
-        rows.iter()
-            .map(|row| (row.span, row.location))
-            .collect::<Vec<_>>(),
-        [
-            (span(1, 2), Location::Resident),
-            (Span::single(1), under(1, 2)),
-            (Span::single(2), under(1, 2)),
-            (Span::single(3), Location::Withdrawn),
-            (Span::single(4), Location::Withdrawn),
-            (Span::single(5), Location::Withdrawn),
-            (Span::single(6), Location::Withdrawn),
-        ]
-    );
-    drop(log);
-    let (log, ..) =
-        AgentLog::reopen(&sessions, AgentId::new(0), &selected, false, "sys", 2).unwrap();
-    assert_eq!(log.context().transcript_index(), rows);
-    let child = mnemon(&log, AgentId::new(1));
-    let inherited: Vec<_> = rows
-        .into_iter()
-        .map(|mut row| {
-            if row.kind != ItemKind::Eviction {
-                row.kind = ItemKind::Turn(TurnKind::Inherited);
-            }
-            row
-        })
-        .collect();
-    assert_eq!(child.context().transcript_index(), inherited);
-    assert_eq!(child.context().evictions(), log.context().evictions());
-    assert_eq!(
-        format!(
-            "{:?}",
-            child
-                .context()
-                .read_transcript(&[1, 2, 3, 4, 5, 6])
-                .unwrap()
-        ),
-        original
-    );
+    check(log.context());
+    check(&read_context(&log));
 }

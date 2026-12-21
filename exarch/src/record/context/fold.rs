@@ -1,17 +1,13 @@
-//! The one fold: [`Context::step`](crate::record::Fold::step) judges a record and applies it. An eviction
-//! or a withdrawal is what moves a turn from here to there — the eviction's
-//! rules and its planning live beside it.
+//! Transcript transitions, eviction and withdrawal.
 
-use super::state::{State, resting, transition};
-use super::table::{Item, holder};
-use super::transcript::read_seeds;
+use super::state::{State, admissible_prefix, resting, transition};
+use super::table::Item;
 use super::{
-    Context, ContextStepFailure, ForeignRecord, Location, Span, Turn, chat_messages,
-    checked_call_ids, message_bytes, message_label, message_role, not_recorded_refusal_turn,
-    opening_line, turn_identity,
+    Context, Seeds, Span, Turn, chat_messages, checked_call_ids, message_bytes, message_label,
+    message_role, not_recorded_refusal_turn, opening_line, turn_identity,
 };
 use crate::failure::{ContextFailure, ContextOperation, WithdrawalEvidence};
-use crate::record::{Record, Recorded, Role, Transcript, TurnKind};
+use crate::record::{Recorded, Refusal, Role, Transcript, TurnKind};
 
 impl Context {
     /// Whether an eviction may take the run `span`: the one place its rules
@@ -119,30 +115,59 @@ impl Context {
         Some(candidates[0].span().hull(candidates[through].span()))
     }
 
-    /// Replay/opening may read an inherited ancestor, before installing it.
-    pub(crate) fn step_transcript(
-        &mut self,
-        record: Recorded<Transcript>,
-    ) -> Result<(), ContextStepFailure> {
-        let state = self.judge(&record).map_err(ContextStepFailure::Foreign)?;
-        if let Transcript::Inherited { turns, evictions } = record.value() {
-            let seeds =
-                read_seeds(self.table.sessions(), turns).map_err(ContextStepFailure::ReadBack)?;
-            self.table.install(turns, evictions, seeds);
+    pub(in crate::record) fn fork_seeds(&self) -> Seeds {
+        self.resident()
+            .map(|turn| {
+                let records = turn.records();
+                let end = admissible_prefix(records, (turn.id, turn.role))
+                    .expect("resident records already passed the transcript fold");
+                records[..end].to_vec()
+            })
+            .collect()
+    }
+
+    pub(in crate::record) fn validate_transcripts(
+        &self,
+        rows: impl IntoIterator<Item = Recorded<Transcript>>,
+    ) -> Result<(), Refusal> {
+        let mut rows = rows.into_iter().peekable();
+        let Some(first) = rows.next() else {
+            return Ok(());
+        };
+        if rows.peek().is_none() {
+            return self
+                .judge(&first)
+                .map(drop)
+                .map_err(|why| Refusal::at(first.locus().seq(), why));
         }
-        self.apply_transcript(record, state);
+        let mut trial = self.clone();
+        for row in std::iter::once(first).chain(rows) {
+            let seq = row.locus().seq();
+            trial
+                .step_transcript(row, None)
+                .map_err(|why| Refusal::at(seq, why))?;
+        }
         Ok(())
     }
 
-    /// Live authorship cannot read an ancestor or install an inheritance.
-    pub(crate) fn step_live(&mut self, record: Recorded<Transcript>) -> Result<(), ForeignRecord> {
-        if matches!(record.value(), Transcript::Inherited { .. }) {
-            return Err(ForeignRecord {
-                record: Box::new(Record::Transcript(record.into_value())),
-                reason: "a live session cannot inherit another transcript".into(),
-            });
-        }
+    pub(in crate::record) fn step_transcript(
+        &mut self,
+        record: Recorded<Transcript>,
+        seeds: Option<Seeds>,
+    ) -> Result<(), String> {
         let state = self.judge(&record)?;
+        match (record.value(), seeds) {
+            (Transcript::Inherited { turns, evictions }, Some(seeds)) if self.len == 0 => {
+                self.table.install(turns, evictions, seeds);
+            }
+            (Transcript::Inherited { .. }, _) => {
+                return Err(
+                    "inheritance requires a witnessed birth and is the first transcript row".into(),
+                );
+            }
+            (_, None) => {}
+            (_, Some(_)) => return Err("inheritance seeds supplied to a non-inherited row".into()),
+        }
         self.apply_transcript(record, state);
         Ok(())
     }
@@ -184,13 +209,10 @@ impl Context {
     }
 
     /// What no live session could have written here.
-    fn judge(&self, record: &Recorded<Transcript>) -> Result<State, ForeignRecord> {
+    fn judge(&self, record: &Recorded<Transcript>) -> Result<State, String> {
         let n = self.len + 1;
         let protocol = record.value();
-        let foreign = |reason: String| ForeignRecord {
-            record: Box::new(Record::Transcript(protocol.clone())),
-            reason,
-        };
+        let foreign = |reason: String| reason;
         let state = transition(&self.state, record).ok_or_else(|| {
             if let Transcript::AssistantMessage { message, .. } = protocol
                 && let Err(cause) = checked_call_ids(message)
@@ -205,66 +227,6 @@ impl Context {
             return Err(foreign(format!(
                 "record {n} names turn {id}, which the log had already moved past; no live session records a stale id"
             )));
-        }
-        if let Transcript::Inherited { turns, evictions } = protocol {
-            // The position is the rule: a link stands as the first protocol
-            // record of a fork's log, and nowhere else.
-            if self.len != 0 {
-                return Err(foreign(format!(
-                    "record {n} links this log to an ancestor's transcript, which only a fork's opening may do; by here the log has a context of its own, and no live session inherits twice"
-                )));
-            }
-            if let Some(pair) = turns
-                .windows(2)
-                .find(|pair| pair[0].row.id >= pair[1].row.id)
-            {
-                return Err(foreign(format!(
-                    "record {n} links a transcript whose turn {} does not precede turn {} in id order; was this log's opening record hand-edited?",
-                    pair[0].row.id, pair[1].row.id
-                )));
-            }
-            let carried = |id: u64| turns.iter().any(|linked| linked.row.id == id);
-            if let Some(span) = evictions
-                .iter()
-                .map(|eviction| eviction.span)
-                .find(|span| !carried(span.from()) || !carried(span.to()))
-            {
-                return Err(foreign(format!(
-                    "record {n} links an eviction over {span}, whose ends are not a run of turns the link carries; was this log's opening record hand-edited?"
-                )));
-            }
-            let crossed = evictions.iter().enumerate().find_map(|(i, earlier)| {
-                evictions[i + 1..]
-                    .iter()
-                    .find(|later| {
-                        let (earlier, later) = (earlier.span, later.span);
-                        !(earlier.within(later)
-                            || earlier.to() < later.from()
-                            || later.to() < earlier.from())
-                    })
-                    .map(|later| (earlier.span, later.span))
-            });
-            if let Some((earlier, later)) = crossed {
-                return Err(foreign(format!(
-                    "record {n} links an eviction over {earlier} and a later one over {later}, which no sequence of evictions leaves: a later eviction covers an earlier one whole or lies apart from it; was this log's opening record hand-edited?"
-                )));
-            }
-            let contradicted = turns.iter().map(|linked| &linked.row).find(|row| {
-                row.location != Location::Withdrawn
-                    && row.location
-                        != holder(
-                            Span::single(row.id),
-                            evictions.iter().map(|eviction| eviction.span),
-                        )
-                        .map_or(Location::Resident, Location::Evicted)
-            });
-            if let Some(row) = contradicted {
-                return Err(foreign(format!(
-                    "record {n} links turn {} as {}, which its evictions contradict; was this log's opening record hand-edited?",
-                    row.id,
-                    row.location.as_str()
-                )));
-            }
         }
         if let Transcript::Rewound { anchor } = protocol
             && let Some(gone) = match self.turn(*anchor) {
@@ -300,9 +262,12 @@ impl Context {
                 "record {n} steers a turn, but no turn has been recorded; was record.jsonl hand-edited?"
             )));
         }
-        if let Some(turn) = self.extends(protocol).filter(|turn| !turn.is_resident()) {
+        if let Some(turn) = self
+            .extends(protocol)
+            .filter(|turn| !turn.is_resident() || turn.kind == TurnKind::Inherited)
+        {
             return Err(foreign(format!(
-                "record {n} extends turn {}, which has already left the context",
+                "record {n} extends turn {}, which is not an own resident turn",
                 turn.id
             )));
         }

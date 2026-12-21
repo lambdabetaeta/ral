@@ -1,10 +1,9 @@
 use super::*;
-use crate::record::{
-    Control, Forensic, RECORD, Record, ScheduleOrigin, Started, commits, read_records,
-};
-use ral_core::data::FOValue;
+use crate::bus::FleetBus;
+use crate::record::{Forensic, Lineage, RunLog, Started, commits};
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::process::SessionScope;
+use ral_core::protocol::RecordedGrants;
 use ral_core::test_helper::eventually;
 use std::sync::{Barrier, mpsc};
 
@@ -21,95 +20,142 @@ mod rest;
 mod sync;
 mod wakeups;
 
-const QUIET: bool = false;
 const WAIT: Duration = Duration::from_secs(5);
 
-fn mailbox(admission: Admission) -> AgentMailbox {
-    recorded_mailbox(admission, Recorder::none())
+fn started(name: &str, lineage: Lineage) -> Started {
+    Started {
+        lineage,
+        name: name.into(),
+        selected: Selected::for_test("test-model"),
+        grants: RecordedGrants::default(),
+    }
 }
 
-fn recorded_mailbox(admission: Admission, record: Recorder) -> AgentMailbox {
-    configured_mailbox(
-        admission,
-        record,
-        SessionScope::default().child(),
-        None,
-        matches!(admission, Admission::Parent { .. }),
-    )
+fn mailbox(admission: Admission) -> AgentMailbox {
+    let journal = Recorder::none();
+    let records = commits(&journal);
+    let state = ControlState::replay_for_test(records.iter().flat_map(Commit::records));
+    attach(journal, admission, SessionScope::default().child(), state)
 }
 
 fn journaled(admission: Admission, label: &str) -> (TestDir, Recorder, AgentMailbox) {
+    let (publisher, _feed) = FleetBus::session();
     let dir = OwnDir::for_test(label).unwrap();
-    let journal = Recorder::create(&dir).unwrap();
-    let mailbox = recorded_mailbox(admission, journal.clone());
+    let scope = SessionScope::default();
+    let (run, state, _) = RunLog::found(
+        &dir,
+        &scope,
+        publisher.sink(),
+        started("root", Lineage::Found { resumable: false }),
+        "system".into(),
+    )
+    .unwrap();
+    let journal = run.emitter(AgentId::new(0));
+    let mailbox = attach(journal.clone(), admission, scope.child(), state);
     (dir, journal, mailbox)
 }
 
-fn configured_mailbox(
+fn attach(
+    journal: Recorder,
     admission: Admission,
-    record: Recorder,
     home: ScopeNode,
-    parent: Option<AgentAddress>,
-    returns: bool,
+    state: ControlState,
 ) -> AgentMailbox {
-    record.bind(home.clone());
-    let helper = matches!(admission, Admission::Parent { .. });
-    let id = AgentId::new(if helper { 8 } else { 7 });
-    let name = if helper { "helper" } else { "parent" };
-    let log_dir = OwnDir::temp_for_test().unwrap();
-    let (control, _) = record
-        .begin(
-            Started {
-                session_id: id,
-                name: name.into(),
-                parent: helper.then_some(AgentId::new(7)),
-                returns,
-                selected: Selected::for_test("test-model"),
-                log_dir: std::path::PathBuf::default(),
-                at_unix_ms: 0,
-                grants: ral_core::protocol::RecordedGrants::default(),
-            },
-            Vec::new(),
-            Vec::new(),
-        )
-        .unwrap();
+    journal.attach("root".into(), None, None, &home).unwrap();
     AgentMailbox::new(
         AgentIdentity {
-            id,
-            name: name.into(),
-            log_dir,
+            id: AgentId::new(0),
+            name: "root".into(),
             started: Instant::now(),
-            parent,
+            parent: None,
             fuel: 0,
             home,
             admission,
-            journal: record,
+            returns: false,
+            journal,
             barrier: Arc::default(),
         },
-        control,
+        state,
+        None,
     )
 }
 
-fn helper() -> AgentMailbox {
-    mailbox(Admission::Parent {
-        idle: Duration::from_secs(60),
-    })
+fn rows(text: &str) -> NonEmpty<Record> {
+    NonEmpty::one(Forensic::SystemNote { text: text.into() }.into())
 }
 
-fn helper_of(parent: &AgentMailbox) -> AgentMailbox {
-    configured_mailbox(
-        Admission::Parent {
-            idle: Duration::from_secs(60),
-        },
-        Recorder::none(),
-        parent.address().home().child(),
-        Some(parent.address().clone()),
-        true,
-    )
+fn helper_of(parent: &AgentAddress, text: &str, idle: Duration) -> AgentMailbox {
+    let run = parent.0.journal.run();
+    let id = run.allocate().unwrap();
+    let journal = run.emitter(id);
+    let terms = AgentIdentity {
+        id,
+        name: "helper".into(),
+        started: Instant::now(),
+        parent: Some(parent.clone()),
+        fuel: 0,
+        home: parent.home().child(),
+        admission: Admission::Parent { idle },
+        returns: true,
+        journal: journal.clone(),
+        barrier: parent.0.barrier.clone(),
+    };
+    let task = AgentMessage {
+        from: parent.id(),
+        from_name: parent.name().into(),
+        text: text.into(),
+    };
+    let mut helper = None;
+    let commit = parent
+        .birth(
+            started(
+                "helper",
+                Lineage::Helper {
+                    parent: parent.id(),
+                },
+            ),
+            id,
+            Some(task),
+            None,
+            None,
+            rows("spawn").into_iter().collect(),
+            "system".into(),
+            |state, _, input| {
+                helper = Some(AgentMailbox::new(terms, state, input));
+            },
+        )
+        .unwrap();
+    let helper = helper.unwrap();
+    run.sync_through(commit.number()).unwrap();
+    journal
+        .attach(
+            "helper".into(),
+            Some(parent.id()),
+            None,
+            &helper.address().0.home,
+        )
+        .unwrap();
+    helper
 }
 
-fn publish(address: &AgentAddress, status: ChildStatus) {
-    address.deliver_report(status).unwrap();
+fn peer_message(target: &AgentAddress, text: &str) {
+    let peer = helper_of(target, "fixture task", WAIT);
+    peer.address()
+        .message(target, text.into(), |accepted| {
+            rows(if accepted { "posted" } else { "refused" })
+        })
+        .unwrap();
+}
+
+fn cut(address: &AgentAddress) {
+    let (root, home) = &address.0.root;
+    address.0.journal.run().seal_root(*root, Cause::Cancelled);
+    home.cancel(CancelCause::Cancelled);
+    address.0.notify();
+}
+
+fn next(mailbox: &mut AgentMailbox, owing: bool) -> Next<'_> {
+    mailbox.next_with(owing, |_| None)
 }
 
 fn combined(inputs: NonEmpty<(PostId, Input)>) -> Input {
@@ -118,7 +164,7 @@ fn combined(inputs: NonEmpty<(PostId, Input)>) -> Input {
         return input;
     }
     let Input::Human { mut text, preface } = input else {
-        panic!("only humans are grouped");
+        panic!("only humans are grouped")
     };
     for (_, fragment) in inputs.rest {
         let Input::Human {
@@ -126,7 +172,7 @@ fn combined(inputs: NonEmpty<(PostId, Input)>) -> Input {
             preface: None,
         } = fragment
         else {
-            panic!("only the head can carry a preface");
+            panic!("only the head carries a preface")
         };
         text.push('\n');
         text.push_str(&fragment);
@@ -136,15 +182,15 @@ fn combined(inputs: NonEmpty<(PostId, Input)>) -> Input {
 
 fn take_input(mut hand: Hand<'_>, then: Then) -> Input {
     let (_, Unit::Input(inputs)) = hand.take(then, Vec::new()).unwrap().unwrap() else {
-        panic!("expected an input unit");
+        panic!("expected input")
     };
     combined(inputs)
 }
 
 fn take_with(mailbox: &mut AgentMailbox, then: Then) -> (Input, Lease) {
-    match mailbox.next(QUIET) {
+    match next(mailbox, false) {
         Next::Take { hand, exchange } => (take_input(hand, then), exchange),
-        _ => panic!("expected an input and its exchange"),
+        _ => panic!("expected input and its exchange"),
     }
 }
 
@@ -153,21 +199,14 @@ fn take(mailbox: &mut AgentMailbox) -> (Input, Lease) {
 }
 
 fn next_command(mailbox: &mut AgentMailbox) -> Command {
-    let Next::Hand(mut hand) = mailbox.next(QUIET) else {
-        panic!("expected a command hand");
+    let Next::Hand(mut hand) = next(mailbox, false) else {
+        panic!("expected a command")
     };
     let (_, Unit::Command(_, command)) = hand.take(Then::Nothing, Vec::new()).unwrap().unwrap()
     else {
-        panic!("expected a command");
+        panic!("expected a command")
     };
     command
-}
-
-fn next_join(mailbox: &mut AgentMailbox) -> AgentId {
-    let Next::Hand(mut hand) = mailbox.next(QUIET) else {
-        panic!("expected a join hand");
-    };
-    hand.join().unwrap().expect("expected a join")
 }
 
 fn start(mailbox: &mut AgentMailbox) -> Lease {
@@ -200,54 +239,6 @@ fn drain(mailbox: &mut AgentMailbox) -> Vec<Taken> {
     taken
 }
 
-fn task(text: &str) -> Input {
-    Input::Task(AgentMessage {
-        from: AgentId::new(7),
-        from_name: "parent".into(),
-        text: text.into(),
-    })
-}
-
-fn message(text: &str, parent: bool) -> Input {
-    Input::Message(AgentMessage {
-        from: AgentId::new(if parent { 7 } else { 9 }),
-        from_name: "review".into(),
-        text: text.into(),
-    })
-}
-
-fn child(status: ChildStatus) -> Input {
-    Input::Child {
-        id: AgentId::new(8),
-        name: "helper".into(),
-        status,
-        elapsed: Duration::from_secs(2),
-    }
-}
-
-fn wakeup(booking: u64, text: &str) -> Input {
-    Input::Wakeup {
-        booking,
-        text: text.into(),
-    }
-}
-
-fn surface() -> Input {
-    Input::Surface { done: None }
-}
-
-fn fence(mailbox: &AgentMailbox) -> (Commit, u64) {
-    mailbox
-        .fence(NonEmpty::one(
-            Forensic::SystemNote {
-                text: "new engine".into(),
-            }
-            .into(),
-        ))
-        .unwrap()
-        .unwrap()
-}
-
 fn depth(mailbox: &AgentMailbox, source: Source) -> u64 {
     mailbox
         .address()
@@ -259,7 +250,7 @@ fn depth(mailbox: &AgentMailbox, source: Source) -> u64 {
 }
 
 fn settled(mailbox: &mut AgentMailbox, stopped: bool) {
-    assert!(matches!(mailbox.next(QUIET), Next::Settled { stopped: mark, .. } if mark == stopped));
+    assert!(matches!(next(mailbox, false), Next::Settled { stopped: mark, .. } if mark == stopped));
     mailbox
         .address()
         .inspect(|view| {

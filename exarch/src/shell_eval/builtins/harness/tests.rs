@@ -1,10 +1,11 @@
+use crate::agent::Agent;
 use crate::agent::testkit::{
     close_exchange, observe, ral_call, scripted, set_provider, single_input,
 };
-use crate::agent::{Agent, Prompt};
 use crate::bus::{FleetBus, Input, Then};
 use crate::provider::scripted::{Reply, Script};
-use crate::record::ChildStatus;
+use crate::record::Status;
+use ral_core::data::FOValue;
 use ral_core::process::SessionScope;
 
 fn run(session: &mut Agent, source: &str, budget: u64) -> String {
@@ -92,7 +93,7 @@ fn misspelled_start_field_errors_statically_naming_the_field() {
     no_children(&session);
 }
 
-fn start_child(session: &mut Agent, name: &str, prompt: &str, command: &str) -> ChildStatus {
+fn start_child(session: &mut Agent, name: &str, prompt: &str, command: &str) -> Status<FOValue> {
     set_provider(
         session,
         scripted(
@@ -125,15 +126,20 @@ fn start_child(session: &mut Agent, name: &str, prompt: &str, command: &str) -> 
                 .registry
                 .resolve(name)
                 .expect("the replying helper is live");
-            while helper.inspect(crate::bus::View::working).unwrap() {
+            loop {
+                let (live, working) = helper
+                    .inspect(|view| (view.is_live(), view.working()))
+                    .unwrap();
+                assert!(live, "the helper ended before resting");
+                if !working {
+                    return status;
+                }
                 assert!(
                     std::time::Instant::now() < deadline,
                     "the helper never rested"
                 );
-                assert!(helper.is_live(), "the helper ended before resting");
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
-            return status;
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -152,7 +158,7 @@ fn agent_full_stack_round_trip_answers_the_summary_and_parks_a_reply() {
         "say hi",
         "exarch-agents `reply 'say hi'",
     );
-    let notice = crate::bus::notice("helper", &item.settlement(), std::time::Duration::ZERO);
+    let notice = crate::record::notice("helper", &item, std::time::Duration::ZERO);
     assert!(notice.contains("exarch-agents `read 'helper'"), "{notice}");
     let read = eval(&mut session, "exarch-agents `read 'helper'");
     assert!(read.contains("say hi"), "{read}");
@@ -278,6 +284,8 @@ fn reply_refuses_a_non_first_order_value_and_does_not_terminate() {
         result.contains("T0074") && result.contains("data"),
         "{result}"
     );
+    session.seed("reply with a value".into());
+    let _exchange = session.take_exchange().expect("the seed was staged");
     let ok = eval(&mut session, "exarch-agents `reply 42");
     assert!(ok.contains("EXIT: 0"), "{ok}");
 }
@@ -295,22 +303,24 @@ fn double_reply_in_one_exchange_is_last_wins() {
             )])),
         ),
     );
-    let outcome = session
-        .deliberate_with_prompt(&SessionScope::default().child(), Prompt::human("go".into()));
-    match outcome {
-        Ok(crate::agent::outcome::Outcome::Replied) => {
-            assert!(
-                session
-                    .address()
-                    .inspect(|view| view.report()
-                        == Some(&ChildStatus::Replied(ral_core::data::FOValue::String {
-                            value: "second".into()
-                        })))
-                    .unwrap()
-            );
-        }
-        other => panic!("expected Replied, got {other:?}"),
-    }
+    session.seed("go".into());
+    session
+        .address()
+        .command(crate::bus::Command::Rewrite(crate::bus::Rewrite::Close))
+        .unwrap();
+    assert_eq!(session.run(), crate::record::Cause::Ended);
+    assert_eq!(session.teardown().failures, [] as [std::string::String; 0]);
+    assert!(
+        session
+            .address()
+            .inspect(|view| {
+                view.report()
+                    == Some(&Status::Replied(FOValue::String {
+                        value: "second".into(),
+                    }))
+            })
+            .unwrap()
+    );
 }
 
 #[test]
@@ -322,7 +332,7 @@ fn pin_read_full_stack_round_trip_returns_canonical_card_to_parent() {
         "pin and read back",
         r#"exarch-pins `set [key: "note", body: `card ["hi there"]]; exarch-agents `reply !{exarch-pins `read "note"}"#,
     );
-    assert!(matches!(item, ChildStatus::Replied(_)), "{item:?}");
+    assert!(matches!(item, Status::Replied(_)), "{item:?}");
     let read = eval(&mut session, "exarch-agents `read 'pinner'");
     assert!(
         read.contains("`card") && read.contains("`text [spans:"),
@@ -358,7 +368,7 @@ fn pin_read_full_stack_absent_key_replies_none() {
         "read an absent key",
         r#"exarch-agents `reply !{exarch-pins `read "nope"}"#,
     );
-    assert!(matches!(item, ChildStatus::Replied(_)), "{item:?}");
+    assert!(matches!(item, Status::Replied(_)), "{item:?}");
     let read = eval(&mut session, "exarch-agents `read 'reader'");
     assert!(read.contains("reply: `none"), "{read}");
 }

@@ -1,18 +1,17 @@
 # A commit is published under its append
 
-**A record reaches the bus only while its append to `record.jsonl` is held, so no consumer sees a fact the log does not already hold, and sees facts in log order.**
+**An append with attached participants publishes their slices as one event under the writer lock, in record order.**
 
 ## Why
 
-- The channel is a fast path, never the record: a consumer that falls behind or attaches late reads the file ([[internals/session-record|session-record]]), and what it reads must agree with what the channel carried.
-- Publishing after the append, inside the writer's lock, fixes channel order as log order without a second sequencing mechanism. A failed append publishes nothing.
-- The attached sink runs under the append lock; availability is observed without that lock.
+- A consumer sees one decision, not independently ordered notifications of its sides; catch-up reads the same slices with their original loci.
+- Attachment records a cursor and certification watermark under the same lock, so a consumer knows which prefix to read before following the feed.
 
 ## Where
 
-- The writer owns the per-agent sink (`Inner::sink`), not the fleet feed. `Log::append` calls `Publish::commit` before dropping its lock (`exarch/src/record/log.rs`). `Emitter::commit`, `commit_to` and `begin` all append through it (`exarch/src/record/seam.rs`).
-- Tests: `a_commit_is_published_as_one_signal` (published loci equal the returned commit's) and `availability_observation_does_not_wait_for_publication` (the publisher runs with the append lock held), both in `exarch/src/record/seam/tests.rs`; `log_encoding_failure_is_typed_latched_and_never_appended_or_published` (`exarch/src/record/log/tests.rs`).
+- `Log::{append_locked, attach}` (`exarch/src/record/log.rs`); `<Arc<Publisher> as Publish>::commit` (`exarch/src/bus/emitter.rs`).
+- Tests in `exarch/src/record/seam/tests.rs`: `a_line_publishes_once_with_ordered_participants_and_distinct_previous_touches`, `attachment_is_ordered_with_its_cursor_and_certificate_and_no_initial_synced_event`.
 
 ## See also
 
-[[decisions/260814_one-seam-one-log|one-seam-one-log]], [[invariants/a-failed-append-ends-the-session|a-failed-append-ends-the-session]], [[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]].
+[[internals/session-record|session-record]], [[one-judge-admits-every-line]], [[no-outside-action-outruns-its-sync]].

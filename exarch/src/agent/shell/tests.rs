@@ -68,11 +68,12 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
     assert_eq!(recorder.sync_count() - before, 1, "S2, not completion");
     let dispatched = recorder
         .reader()
-        .since(None)
+        .since(None, 0, None)
         .unwrap()
-        .2
-        .find_map(|commit| {
-            let commit = commit.unwrap();
+        .1
+        .find_map(|slice| {
+            let (_, commit) = slice.unwrap();
+            let commit = commit?;
             commit.records().iter().find_map(|record| {
                 matches!(record.value(), Record::Transcript(Transcript::ToolDispatched { id }) if id == "certified")
                     .then(|| record.locus().seq().commit())
@@ -113,6 +114,40 @@ fn dispatch_certifies_the_tool_call_and_refuses_on_sync_failure() {
     let context = session.body.log.context();
     assert_eq!(context.pending_calls().collect::<Vec<_>>(), ["uncertified"]);
     assert!(context.in_flight().is_some(), "the dispatch line survived");
+}
+
+#[test]
+fn a_cut_during_dispatch_certification_does_not_admit_the_shell_effect() {
+    use crate::record::{Cause, Unavailable, commits_after};
+
+    let mut session = Agent::for_test("system").unwrap();
+    let dir = ral_core::own::OwnDir::for_test("sealed-dispatch").unwrap();
+    let effect = ral_core::path::shown(dir.path().join("effect"));
+    let call = ral_call(
+        "cut-dispatch",
+        &format!(
+            "to-string dispatched > {}",
+            ral_core::syntax::quote_word(&effect)
+        ),
+    );
+    open_tool_batch(&mut session, vec![call.clone()]);
+    let seam = session.seam().clone();
+    let registry = session.fleet.registry.clone();
+    let root = session.id();
+    seam.before_sync(move || {
+        registry.exit_root(root, Cause::Cancelled);
+        Ok(())
+    });
+    assert!(matches!(
+        crate::agent::tools::dispatch(&mut session, &SessionScope::default().child(), call),
+        Err(Uncommitted::Unavailable(Unavailable::Ended))
+    ));
+    let dispatch = commits_after(&seam, None).pop().unwrap();
+    assert!(dispatch.values().iter().any(|row| matches!(row,
+        Record::Transcript(Transcript::ToolDispatched { id }) if id == "cut-dispatch"
+    )));
+    seam.assert_synced_through(dispatch.number());
+    assert!(dir.stat("effect").is_none());
 }
 
 #[test]
@@ -220,7 +255,9 @@ fn large_binding_install_warns_on_its_own_run_stderr() {
 #[cfg(unix)]
 #[test]
 fn a_non_zero_exit_carries_the_audit_of_what_already_stands() {
-    let mut session = Agent::for_test("system").unwrap();
+    let mut session = trunk(true);
+    session.seed("answer me".into());
+    let _exchange = session.take_exchange().expect("the root takes its seed");
     let result = session
         .ral(
             &SessionScope::default().child(),

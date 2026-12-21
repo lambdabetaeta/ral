@@ -52,6 +52,118 @@ fn open_update_reads_writes_and_syncs_without_creating_truncating_or_appending()
     assert!(dir.open_update("directory").is_err());
 }
 
+#[test]
+fn only_one_competing_exclusive_directory_create_succeeds() {
+    let dir = scratch("create-dir");
+    let start = std::sync::Barrier::new(2);
+    let create = || {
+        start.wait();
+        dir.create_dir("run").map_err(|e| e.kind())
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(create);
+        let b = scope.spawn(create);
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    let made = match (a, b) {
+        (Ok(made), Err(io::ErrorKind::AlreadyExists))
+        | (Err(io::ErrorKind::AlreadyExists), Ok(made)) => made,
+        results => panic!("one create must win and one must collide: {results:?}"),
+    };
+    assert!(dir.dir("run").unwrap().same_directory(&made));
+}
+
+#[test]
+fn try_stat_distinguishes_absence_from_an_invalid_name() {
+    let dir = scratch("try-stat");
+    assert!(dir.try_stat("absent").unwrap().is_none());
+    dir.append("file").unwrap();
+    assert_eq!(dir.try_stat("file").unwrap().unwrap().kind, Kind::File);
+    assert_eq!(
+        dir.try_stat("a/b").unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn publish_returns_the_installed_read_write_file_and_never_overwrites() {
+    use std::io::{Seek as _, SeekFrom};
+
+    let dir = scratch("publish");
+    let mut file = dir.publish("record", b"one", Visibility::Private).unwrap();
+    assert_eq!(file.stream_position().unwrap(), 3);
+    file.seek(SeekFrom::Start(0)).unwrap();
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"one");
+    file.write_all(b" two").unwrap();
+    assert_eq!(
+        dir.publish("record", b"other", Visibility::Private)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(dir.read("record").unwrap(), b"one two");
+    assert_eq!(dir.list().unwrap().len(), 1);
+}
+
+#[test]
+fn vacant_publish_refuses_a_name_taken_after_staging() {
+    let dir = scratch("publish-contended");
+    let name = dir.entry(OwnAct::Make, "record").unwrap();
+    let mut staged = dir
+        .find(OwnAct::Make, &name)
+        .unwrap()
+        .stage_vacant(Visibility::Private)
+        .unwrap();
+    staged.file().write_all(b"staged").unwrap();
+    dir.append("record").unwrap().write_all(b"other").unwrap();
+    assert_eq!(
+        staged.publish_vacant(|| {}).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(dir.read("record").unwrap(), b"other");
+    assert_eq!(
+        dir.list().unwrap().len(),
+        1,
+        "the refused sibling is discarded"
+    );
+}
+
+#[test]
+fn rename_dir_vacant_retains_the_source_on_collision() {
+    let dir = scratch("rename-dir-vacant");
+    dir.create_dir("run").unwrap().append("proof").unwrap();
+    dir.create_dir("occupied").unwrap();
+    for taken in ["occupied", "run"] {
+        assert_eq!(
+            dir.rename_dir_vacant("run", taken).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+    }
+    dir.rename_dir_vacant("run", "retired").unwrap();
+    assert!(dir.try_stat("run").unwrap().is_none());
+    assert!(
+        dir.dir("retired")
+            .unwrap()
+            .try_stat("proof")
+            .unwrap()
+            .is_some()
+    );
+    assert!(dir.dir("occupied").unwrap().list().unwrap().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn retiring_a_directory_respects_windows_delete_sharing() {
+    let dir = scratch("retire-held");
+    let old = dir.create_dir("run").unwrap();
+    assert!(dir.rename_dir_vacant("run", "retired").is_err());
+    assert!(dir.try_stat("retired").unwrap().is_none());
+    drop(old);
+    dir.rename_dir_vacant("run", "retired").unwrap();
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
@@ -134,7 +246,16 @@ mod unix {
             dir.store("l", &Structural(1u8), Visibility::Public),
             Err(OwnError::Linked(_))
         ));
-        assert_eq!(dir.stat("l").map(|s| s.kind), Some(Kind::Symlink));
+        assert_eq!(
+            dir.try_stat("l").unwrap().map(|s| s.kind),
+            Some(Kind::Symlink)
+        );
+        assert_eq!(
+            dir.publish("l", b"replacement", Visibility::Private)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("target")).unwrap(),
             "{}",
@@ -351,6 +472,61 @@ mod unix {
     }
 
     #[test]
+    fn xdg_existing_does_not_create_missing_components() {
+        let base = scratch("roots-existing-absent");
+        with_var(
+            "XDG_STATE_HOME",
+            Some(text(&base.path().join("absent/child"))),
+            || {
+                assert!(
+                    OwnDir::xdg_existing("own-test-existing", XdgKind::State)
+                        .unwrap()
+                        .is_none()
+                );
+                assert!(base.try_stat("absent").unwrap().is_none());
+            },
+        );
+    }
+
+    #[test]
+    fn xdg_existing_resolves_retargeted_spelling_without_using_the_cache() {
+        let base = scratch("roots-existing-retargeted");
+        let first = base.create_dir("first").unwrap();
+        let second = base.create_dir("second").unwrap();
+        let alias = base.path().join("alias");
+        symlink(first.path(), &alias).unwrap();
+        let app = "own-test-existing-retargeted";
+        with_var("XDG_STATE_HOME", Some(text(&alias)), || {
+            let first_app = first.create_dir(app).unwrap();
+            let second_app = second.create_dir(app).unwrap();
+            let existing = OwnDir::xdg_existing(app, XdgKind::State).unwrap().unwrap();
+            let cached = OwnDir::xdg(app, XdgKind::State).unwrap();
+            assert!(!Arc::ptr_eq(&existing.0, &cached.0));
+            assert_eq!(existing.position(), first_app.position());
+            let next = base.path().join("next");
+            symlink(second.path(), &next).unwrap();
+            std::fs::rename(next, &alias).unwrap();
+            let fresh = OwnDir::xdg_existing(app, XdgKind::State).unwrap().unwrap();
+            assert_eq!(cached.path(), fresh.path());
+            assert_eq!(cached.position(), first_app.position());
+            assert_eq!(fresh.position(), second_app.position());
+        });
+    }
+
+    #[test]
+    fn xdg_existing_refuses_a_dangling_app_link() {
+        let base = scratch("roots-existing-dangling");
+        symlink("missing", base.path().join("app")).unwrap();
+        with_var("XDG_STATE_HOME", Some(text(base.path())), || {
+            assert!(matches!(
+                OwnDir::xdg_existing("app", XdgKind::State),
+                Err(OwnError::Dangling { .. })
+            ));
+            assert!(base.try_stat("missing").unwrap().is_none());
+        });
+    }
+
+    #[test]
     fn xdg_synced_upgrades_the_cached_held_object_without_rewalking_its_spelling() {
         let base = scratch("roots-synced");
         with_var("XDG_STATE_HOME", Some(text(base.path())), || {
@@ -501,6 +677,51 @@ mod unix {
             IoLeaf::Os(os)
                 if os.kind == crate::fact::IoKind::PermissionDenied && os.raw == Some(libc::EACCES)
         ));
+    }
+
+    #[test]
+    fn publish_reports_directory_sync_failure_after_installing_the_file() {
+        if rustix::process::geteuid().is_root() {
+            eprintln!("skip: requires non-root credentials denied read access to a mode0300 gate");
+            return;
+        }
+        let base = scratch("publish-sync-unreadable");
+        let gate = base.create_dir("gate").unwrap();
+        let physical = std::fs::canonicalize(gate.path()).unwrap();
+        let _restore = RestorePermissions::restrict(gate.path(), 0o300);
+        let error = gate
+            .publish("file", b"contents", Visibility::Private)
+            .unwrap_err();
+        assert!(sync_refused_at(&error, &physical), "{error:?}");
+        assert_eq!(gate.read("file").unwrap(), b"contents");
+    }
+
+    #[test]
+    fn try_stat_does_not_hide_permission_failures() {
+        if rustix::process::geteuid().is_root() {
+            eprintln!("skip: requires non-root credentials denied search access");
+            return;
+        }
+        let dir = scratch("try-stat-unsearchable");
+        dir.append("file").unwrap();
+        let _restore = RestorePermissions::restrict(dir.path(), 0o600);
+        assert_eq!(
+            dir.try_stat("file").unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn retiring_a_directory_does_not_retarget_its_old_handle() {
+        let dir = scratch("retire-held");
+        let old = dir.create_dir("run").unwrap();
+        dir.rename_dir_vacant("run", "retired").unwrap();
+        let fresh = dir.create_dir("run").unwrap();
+        old.append("proof").unwrap();
+        assert!(fresh.try_stat("proof").unwrap().is_none());
+        let retired = dir.dir("retired").unwrap();
+        assert!(retired.same_directory(&old));
+        assert!(retired.try_stat("proof").unwrap().is_some());
     }
 
     #[test]

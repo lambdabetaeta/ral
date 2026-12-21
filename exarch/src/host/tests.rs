@@ -1,51 +1,49 @@
+mod crash;
 mod resume;
 
 use super::*;
 use crate::agent::nursery::{Joined, Teardown};
-use crate::agent::testkit::human_child;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider, trunk};
-use crate::agent::{Admission, TestLaunch};
-use crate::bus::Input;
+use crate::agent::{Admission, Agent, TestLaunch};
 use crate::bus::{Command, Read, Rewrite, Signal, WORKER_PANIC_PREFIX};
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{ChildStatus, Control, Forensic, Memory, Record, Transcript, Voice};
+use crate::record::{Control, Forensic, Memory, Record, Sender, Transcript, Voice};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(10);
 
-fn initial_children() -> Vec<(Agent, Option<Resumed>)> {
-    let first = trunk(false);
-    let second = human_child(&first, Memory::Amnemon, Some("second".into()))
-        .expect("another root in the same fleet");
-    vec![(first, None), (second, None)]
-}
-
 #[test]
-fn dropping_a_host_joins_every_root_without_end() {
-    let roots = initial_children();
-    let fleet = roots[0].0.fleet.clone();
-    let engines: Vec<_> = roots
-        .iter()
-        .map(|(root, _)| Arc::downgrade(root.engine().identity()))
-        .collect();
-    let host = Host::adopt(roots).expect("launch both roots");
-    let handles: Vec<_> = host
-        .children()
-        .iter()
-        .map(|id| fleet.registry.get(*id).expect("a live root"))
-        .collect();
+fn dropping_a_host_cuts_and_joins_every_root_without_closing_their_lives() {
+    let root = trunk(false);
+    let engine = Arc::downgrade(root.engine().identity());
+    let first = root.address().clone();
+    let fleet = root.fleet.clone();
+    let host = testkit::host(root);
+    let second = open_unnamed(&host, "agent-1");
 
     drop(host);
 
-    assert!(handles.iter().all(|handle| !handle.is_live()));
+    assert!(!first.is_live() && !second.is_live());
+    assert!(engine.upgrade().is_none());
     assert!(
-        fleet.registry.is_empty(),
-        "drop waits for every name to leave"
+        !fleet.registry.is_empty(),
+        "a cut does not release committed names"
     );
     assert_eq!(Arc::strong_count(&fleet), 1);
-    assert!(engines.iter().all(|engine| engine.upgrade().is_none()));
     assert!(fleet.join_children().is_empty(), "drop consumes every join");
+}
+
+/// A lent hand's activity clears only at its actor's next `next_with`, so idleness is awaited.
+fn idle_hold(host: &Host) -> crate::bus::Hold {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(hold) = host.try_hold() {
+            return hold;
+        }
+        assert!(Instant::now() < deadline, "the host never went idle");
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 fn open_unnamed(host: &Host, expected_name: &str) -> AgentAddress {
@@ -60,36 +58,22 @@ fn open_unnamed(host: &Host, expected_name: &str) -> AgentAddress {
         )
         .unwrap();
     let deadline = Instant::now() + WAIT;
-    let mut child = None;
     loop {
-        match host
+        if let Signal::Born(id, born) = host
             .feed()
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("the unnamed child is adopted and acknowledged")
+            && born.name == expected_name
         {
-            Signal::Born(id, born) if born.name == expected_name => {
-                assert!(born.parent.is_none());
-                child = Some(id);
-            }
-            Signal::Commit(id, commit) if id == main => {
-                if let Some(child) = child
-                    && commit.records().iter().any(|record| {
-                        matches!(record.value(),
-                        Record::Forensic(Forensic::SystemNote { text })
-                            if *text == format!("session {expected_name} opened (agent {child})"))
-                    })
-                {
-                    return host.fleet().registry.get(child).unwrap();
-                }
-            }
-            _ => {}
+            assert!(born.parent.is_none());
+            return host.fleet().registry.get(id).unwrap();
         }
     }
 }
 
 #[test]
 fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
-    let host = Host::adopt(vec![(trunk(false), None)]).unwrap();
+    let host = testkit::host(trunk(false));
     let fleet = host.fleet().clone();
     let main = fleet.registry.get(host.children()[0]).unwrap();
     assert_eq!(main.name(), "main");
@@ -119,21 +103,20 @@ fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
 
     assert!(failures.is_empty(), "{failures:?}");
     assert!([main, first, second].iter().all(|handle| !handle.is_live()));
-    assert!(fleet.registry.is_empty());
+    assert!(
+        !fleet.registry.is_empty(),
+        "the cut roots are still open on disk"
+    );
     assert_eq!(Arc::strong_count(&fleet), 1);
     assert!(fleet.join_children().is_empty(), "end consumes every join");
 }
 
 #[test]
 fn an_unnamed_human_child_skips_a_live_helpers_name() {
-    let main = trunk(false);
+    let mut main = trunk(false);
     let child = main.fresh_child_named("agent-1").unwrap();
-    let helper = child.address().clone();
-    let mut child = Some(child);
-    let host = Host::adopt_staged(vec![(main, None)], |root| {
-        testkit::launch_child(root, child.take().unwrap(), None);
-    })
-    .unwrap();
+    let helper = testkit::launch_child(&mut main, child, None);
+    let host = testkit::host(main);
     assert!(helper.is_live());
     let child = open_unnamed(&host, "agent-2");
     assert_eq!(host.children(), [host.children()[0], child.id()]);
@@ -168,7 +151,6 @@ fn end_preserves_join_failures() {
     release.send(()).expect("release the retained root thread");
     assert_eq!(host.end(), ["uncertified teardown"]);
     assert_eq!(Arc::strong_count(&fleet), 1);
-    assert!(fleet.registry.is_empty());
 }
 
 #[test]
@@ -178,7 +160,7 @@ fn a_job_settles_on_the_feed_without_ending_the_host() {
         &mut root,
         scripted("test-model", Script::new().then(Reply::text("done"))),
     );
-    let host = Host::adopt(vec![(root, None)]).expect("launch root");
+    let host = testkit::host(root);
     host.port()
         .submit(host.children()[0], "go".into(), None)
         .unwrap();
@@ -201,7 +183,7 @@ fn a_recovered_provider_panic_reaches_the_feed_as_a_forensic_error() {
         &mut root,
         scripted("test-model", Script::new().then(Reply::panicking())),
     );
-    let host = Host::adopt(vec![(root, None)]).expect("launch root");
+    let host = testkit::host(root);
     host.port()
         .submit(host.children()[0], "go".into(), None)
         .unwrap();
@@ -228,21 +210,21 @@ fn until_settled(host: &Host) -> Vec<Record> {
             .feed()
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("the root settles its job without disconnecting the bus");
-        if let Signal::Commit(_, commit) = signal {
-            let settled = commit.records().iter().any(|record| {
-                matches!(
-                    record.value(),
-                    Record::Control(crate::record::Control::JobSettled { .. })
-                )
-            });
-            records.extend(
-                commit
-                    .into_records()
-                    .into_iter()
-                    .map(crate::record::Recorded::into_value),
-            );
-            if settled {
-                return records;
+        if let Signal::Commit(commits) = signal {
+            let root = host.children()[0];
+            for commit in commits.into_iter().filter(|commit| commit.agent() == root) {
+                let settled = commit.records().iter().any(|record| {
+                    matches!(record.value(), Record::Control(Control::JobSettled { .. }))
+                });
+                records.extend(
+                    commit
+                        .into_records()
+                        .into_iter()
+                        .map(crate::record::Recorded::into_value),
+                );
+                if settled {
+                    return records;
+                }
             }
         }
     }
@@ -274,11 +256,16 @@ fn a_retained_port_does_not_retain_the_factory_after_end() {
 }
 
 #[test]
-fn host_end_returns_a_final_session_end_recording_failure() {
+fn host_end_returns_a_latched_recording_failure_without_appending_on_teardown() {
     let root = trunk(false);
     let recorder = root.seam().clone();
-    let host = Host::adopt(vec![(root, None)]).unwrap();
+    let host = testkit::host(root);
     recorder.fail_after(0);
+    assert!(
+        host.port()
+            .submit(host.children()[0], "cannot record".into(), None)
+            .is_err()
+    );
     let failures = host.end();
     assert_eq!(failures.len(), 1);
     assert!(failures[0].contains("injected record write failure"));
@@ -341,56 +328,70 @@ fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
         &mut root,
         scripted("test-model", Script::new().then(Reply::text("ok"))),
     );
-    let child = testkit::marshalled_child(&root, "helper", "`inherit");
-    let helper = child.address().clone();
-    let mut child = Some(child);
+    let mut child = testkit::marshalled_child(&root, "helper", "`inherit");
+    set_provider(
+        &mut child,
+        scripted(
+            "test-model",
+            Script::new()
+                .then(Reply::tool_calls(vec![ral_call(
+                    "report",
+                    "exarch-agents `reply 'done'",
+                )]))
+                .then(Reply::text("reported")),
+        ),
+    );
     root.address()
         .steer("human before clear".into(), None)
         .unwrap();
-    // Queued behind the Clear, ahead of the report: the gate holds the human text back.
-    let _posted = root.address().command(Command::Rewrite(Rewrite::Clear));
-    root.mailbox
-        .address()
-        .post(Input::Child {
-            id: helper.id(),
-            name: "helper".into(),
-            status: ChildStatus::Stopped,
-            elapsed: Duration::ZERO,
-        })
+    root.address()
+        .command(Command::Rewrite(Rewrite::Clear))
         .unwrap();
-    let host = Host::adopt_staged(vec![(root, None)], |root| {
-        testkit::launch_child(root, child.take().unwrap(), None);
-    })
-    .unwrap();
+    let helper = testkit::launch_child(&mut root, child, None);
+    let deadline = Instant::now() + WAIT;
+    while !root
+        .address()
+        .inspect(|view| {
+            view.mail().pending().any(
+                |(_, post)| matches!(post.sender, Sender::Report { child } if child == helper.id()),
+            )
+        })
+        .unwrap()
+    {
+        assert!(Instant::now() < deadline, "helper did not post its report");
+        std::thread::yield_now();
+    }
+    let host = testkit::host(root);
     let root = host
         .fleet()
         .registry
         .get(host.children()[0])
         .expect("a live root");
     let id = root.id();
-    // The fence records Cleared before teardown; report withdrawal follows the join.
-    let mut cleared = false;
     loop {
-        let Signal::Commit(agent, commit) =
-            host.feed().recv_timeout(WAIT).expect("the root clears")
+        let Signal::Commit(commits) = host.feed().recv_timeout(WAIT).expect("the root clears")
         else {
             continue;
         };
-        if agent != id {
-            continue;
-        }
-        let records = commit.records();
-        cleared |= records
-            .iter()
-            .any(|record| matches!(record.value(), Record::Transcript(Transcript::Cleared)));
-        if records
-            .iter()
-            .any(|record| matches!(record.value(), Record::Control(Control::Withdrawn { .. })))
-        {
+        if let Some(commit) = commits.iter().find(|commit| {
+            commit.agent() == id
+                && commit
+                    .records()
+                    .iter()
+                    .any(|record| matches!(record.value(), Record::Transcript(Transcript::Cleared)))
+        }) {
+            assert!(commit.records().iter().any(|record| matches!(
+                record.value(),
+                Record::Control(Control::Withdrawn { .. })
+            )));
+            assert_eq!(
+                commits.first.agent(),
+                helper.id(),
+                "descendants close before the epoch owner"
+            );
             break;
         }
     }
-    assert!(cleared);
     assert!(!helper.is_live());
     assert_eq!(root.queued(), ["human before clear"]);
     assert!(root.release());
@@ -470,23 +471,17 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
             ]))
             .then(Reply::text("turn two ok")),
     );
-    let host = Host::start(
+    let (host, _) = Host::start(
         cfg,
         format!("system\n{}", crate::prompt::GRANT_PLACEHOLDER),
         engine,
         provider,
         ral_core::protocol::RecordedGrants::default(),
+        None,
     )
     .unwrap();
     let root = host.children()[0];
-    let log_file = host
-        .fleet()
-        .registry
-        .get(root)
-        .unwrap()
-        .log_dir()
-        .path()
-        .join(crate::record::RECORD);
+    let log_file = host.run_dir().path().join(crate::record::RECORD);
 
     host.port().submit(root, "turn one".into(), None).unwrap();
     let first = until_settled(&host);
@@ -497,7 +492,7 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
 
     let updated_system = format!("rebound-system\n{}", crate::prompt::GRANT_PLACEHOLDER);
     let outcome = {
-        let mut hold = host.try_hold().expect("idle host can be held");
+        let mut hold = idle_hold(&host);
         host.rebind_engine(
             root,
             &mut hold,
@@ -594,7 +589,7 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
     let _ = until_settled(&host);
 
     {
-        let mut hold = host.try_hold().expect("idle host can be held");
+        let mut hold = idle_hold(&host);
         let busy = host
             .rebind_engine(
                 root_id,
@@ -624,17 +619,13 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
     assert_eq!(host.end(), Vec::<String>::new());
 
     // Helper case: unjoined helper triggers Busy; settled/joined helper is ignored.
-    let root = trunk(false);
+    let mut root = trunk(false);
     let child = testkit::marshalled_child(&root, "busy-helper", "`inherit");
-    let helper = child.address().clone();
-    let mut child = Some(child);
-    let host = Host::adopt_staged(vec![(root, None)], |root| {
-        testkit::launch_child(root, child.take().unwrap(), None);
-    })
-    .unwrap();
+    let helper = testkit::launch_child(&mut root, child, None);
+    let host = testkit::host(root);
     let root_id = host.children()[0];
     {
-        let mut hold = host.try_hold().expect("idle host can be held");
+        let mut hold = idle_hold(&host);
         let busy = host
             .rebind_engine(
                 root_id,
@@ -681,7 +672,7 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
 
 #[test]
 fn rebind_engine_on_ended_root_returns_ended() {
-    let host = Host::adopt(vec![(trunk(false), None)]).unwrap();
+    let host = testkit::host(trunk(false));
     let root_id = host.children()[0];
     let handle = host.fleet().registry.get(root_id).unwrap();
     host.port()
@@ -714,16 +705,12 @@ fn rebind_engine_on_ended_root_returns_ended() {
 
 #[test]
 fn rebind_engine_refuses_a_helper() {
-    let root = trunk(false);
+    let mut root = trunk(false);
     let child = testkit::marshalled_child(&root, "rebound-helper", "`inherit");
-    let helper = child.address().clone();
-    let mut child = Some(child);
-    let host = Host::adopt_staged(vec![(root, None)], |root| {
-        testkit::launch_child(root, child.take().unwrap(), None);
-    })
-    .unwrap();
+    let helper = testkit::launch_child(&mut root, child, None);
+    let host = testkit::host(root);
     let outcome = {
-        let mut hold = host.try_hold().expect("idle host can be held");
+        let mut hold = idle_hold(&host);
         host.rebind_engine(
             helper.id(),
             &mut hold,
@@ -746,11 +733,11 @@ fn rebind_engine_refuses_a_helper() {
 fn rebind_engine_ends_a_root_whose_log_refuses_the_new_prompt() {
     let root = trunk(false);
     let recorder = root.seam().clone();
-    let host = Host::adopt(vec![(root, None)]).unwrap();
+    let host = testkit::host(root);
     let root_id = host.children()[0];
     let handle = host.fleet().registry.get(root_id).unwrap();
     let outcome = {
-        let mut hold = host.try_hold().expect("idle host can be held");
+        let mut hold = idle_hold(&host);
         recorder.fail_after(0);
         host.rebind_engine(
             root_id,
@@ -782,7 +769,7 @@ fn rebind_engine_ends_a_root_whose_log_refuses_the_new_prompt() {
 fn rebind_engine_panics_on_foreign_hold() {
     let host_a = testkit::host(trunk(false));
     let host_b = testkit::host(trunk(false));
-    let mut foreign_hold = host_b.try_hold().expect("idle host_b can be held");
+    let mut foreign_hold = idle_hold(&host_b);
     let _ = host_a.rebind_engine(
         host_a.children()[0],
         &mut foreign_hold,
@@ -795,10 +782,11 @@ fn rebind_engine_panics_on_foreign_hold() {
 
 #[test]
 fn rebind_engine_refuses_multi_root_fleet() {
-    let host = Host::adopt(initial_children()).expect("launch two roots");
+    let host = testkit::host(trunk(false));
+    let _second = open_unnamed(&host, "agent-1");
     let first = host.children()[0];
     let outcome = {
-        let mut hold = host.try_hold().expect("idle host can be held");
+        let mut hold = idle_hold(&host);
         host.rebind_engine(
             first,
             &mut hold,

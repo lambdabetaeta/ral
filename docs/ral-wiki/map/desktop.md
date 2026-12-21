@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
-generated_at_date: 2026-12-20
+generated_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
+generated_at_date: 2026-12-21
 covers_paths: [desktop/]
 ---
 
@@ -29,9 +29,9 @@ The layers depend downward only: folder < wire < assistant < seam < window. `sit
 ## Assistant
 
 - `assistant/accounts.rs`: `wallet`, exarch's `Wallet` prepared once before any thread; `menu.rs`: cached model listings.
-- `assistant/conversation.rs`: `Conversation::begin`, `Tenure`, `Ledger::{ReadOnly, Kept, Void}`, `judge`, `Seat::{ready, change, settled, invalidate}`, `start_vm`. Startup passes the prompt from `host_prompt` or `vm_prompt` alongside immutable `LaunchConfig` ([[map/exarch|exarch]]); `exarch::vm::room_for` bounds the folder count.
-- `assistant/runtime.rs`: `Runtime::{Vm(Guest), Host}`, `Proof`, `Unmade`; `share` and `withdraw`; `apply_rebind_outcome`, a host rebind's `RebindOutcome` as an `Unmade`.
-- `assistant/gate.rs`: `run`, the job loop and ordered ingress; `Seat`, `Stage`, `Release`, `Rewinding`, `Shell`, `Note`, `told`.
+- `assistant/conversation.rs`: `Conversation::begin` and `start_vm` open a fresh run ([[map/exarch|exarch]]); `Tenure`, `Ledger` and the `Seat` implementation account for shared folders.
+- `assistant/runtime.rs`: `Runtime` and `HostRuntime` hold the guest with its `RunLock` or the host with its `Scratch`; `Runtime::end` orders shutdown. `Proof`, `Unmade` and `apply_rebind_outcome` project folder changes.
+- `assistant/gate.rs`: `run`, `Seat`, `Stage` and `Order` for ingress; `observe_watermark` supplies the run certification bound for settlements.
 - `assistant/prompt.rs`: `preface`, the harness note ahead of a human message.
 - `assistant/baseline.rs`: `Baseline`, one opening walk's thread; `take`.
 
@@ -39,13 +39,13 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 ## Seam
 
-- `seam/narration.rs`: `Narrator`, `Router`, `Role::{Trunk, Helper}`; `Sink::commit` projects the host feed into batches of `DesktopEvent`s.
+- `seam/narration.rs`: `Narrator`, `Router` and `Role`; `Sink::commit` projects an agent slice into a batch of `DesktopEvent`s, including the effect of a committed close.
 - `seam/ipc.rs`: the `desktop:*` event names (`CONVERSATION_EVENT`, `MODELS_REFRESHED`, `SIGN_IN_STEP`, `SIGN_IN_DONE`).
 
 ## Window
 
 - `window/app.rs`: `run`, `open_main_window`, `navigation_guard`, `is_own_page`, `is_live_frame`, `is_dev_server`; registers every command and the single close.
-- `window/state.rs`: `Running`, `Owner`, `Handle`, `Inlet`, `Root`, `Preface`, `Review`, `Accounts`.
+- `window/state.rs`: `Running`, `Owner`, `Handle`, `Review` and `Accounts`; `Inlet` holds `Preface` and routes submissions and root cuts through `Port` ([[map/exarch|exarch]]).
 - `window/conversation.rs`: the commands (`bootstrap`, `start_conversation`, `send_message`, `change_folder`, `rewind`, `stop_job`, ...) and `Emitter`, which publishes only while its generation owns the slot.
 - `window/files.rs`: `open_file`, `open_url`, `link_to_follow`.
 - `window/accounts.rs`: key, endpoint and sign-in commands; `window/highlight.rs`: ral highlighting in UTF-16 offsets.

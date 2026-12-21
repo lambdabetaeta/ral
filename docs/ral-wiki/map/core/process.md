@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
-generated_at_date: 2026-12-20
+generated_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
+generated_at_date: 2026-12-21
 covers_paths: [core/src/process/, core/src/process.rs]
 ---
 
@@ -36,7 +36,7 @@ covers_paths: [core/src/process/, core/src/process.rs]
 - `cancel.rs` — `Scope`, `ScopeNode`, `SessionScope`, `CancelCause`, `Cancellation`, `forward_ambient`. Constants: `POLL_SLICE` 10 ms, `TEARDOWN_GRACE` 500 ms, `DEFAULT_CLEANUP_GRACE` 5 s ([[invariants/cancellation-is-monotone|cancellation-is-monotone]]).
 - `signal.rs`, `signal/unix.rs`, `signal/windows.rs` — platform handlers that only raise ambient causes, the escalation ladder, and `signal_before_kill`, `signals_of` ([[internals/signals-and-gestures|signals-and-gestures]], [[invariants/a-signal-only-raises-a-cause|a-signal-only-raises-a-cause]]).
 - `deadline.rs` — one daemon over a heap of armed deadlines: `arm_lifetime`, `arm_callback`, `Deadline`.
-- `first_failure.rs` — `FirstFailure<T>`, a failure latched once and bound to the life it ends.
+- `first_failure.rs` — `FirstFailure<T>` latches once and cancels a bound `ScopeNode` (`bind`) or `SessionScope` (`bind_root`).
 
 ## Terminal
 

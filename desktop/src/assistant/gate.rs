@@ -8,7 +8,9 @@ use crate::product::Shared;
 use crate::wire::{FolderChange, FolderOutcome, JobId, RequestId, TenureDto};
 use exarch::host::{Gate, Hold};
 use exarch::port::{BusReceiver, Signal, Sink};
-use exarch::record::{AgentId, Control, Forensic, PostId, Record, Transcript, Transient, Voice};
+use exarch::record::{
+    AgentId, Cause, Control, Forensic, PostId, Record, Transcript, Transient, Voice,
+};
 use ral_core::carrier::Disconnect;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -228,19 +230,15 @@ pub(crate) fn run<S: Seat>(
         }
         let root_died =
             matches!(&sig, Signal::Transient(id, Transient::Died { .. }) if *id == root);
-        if let Signal::Synced { agent, through } = &sig
-            && *agent == root
-        {
-            synced = synced.max(*through);
-        }
+        observe_watermark(&sig, &mut synced);
         if let Signal::Transient(id, Transient::ExchangeEnded) = &sig
             && *id == root
             && note == Note::Heard
         {
             note = Note::Read;
         }
-        if let Signal::Commit(id, commit) = &sig
-            && *id == root
+        if let Signal::Commit(commits) = &sig
+            && let Some(commit) = commits.iter().find(|commit| commit.agent() == root)
         {
             for rec in commit.records() {
                 match rec.value() {
@@ -403,18 +401,35 @@ fn terminal_failure(
     engine_lost: impl Fn(&Disconnect) -> String,
 ) -> Option<String> {
     match sig {
-        Signal::Commit(id, commit) => commit.records().iter().find_map(|rec| match rec.value() {
-            Record::Forensic(Forensic::TeardownFailed { failure }) => Some(failure.clone()),
-            Record::Forensic(Forensic::EngineDisconnected { cause }) if *id == root => {
-                Some(engine_lost(cause))
-            }
-            _ => None,
+        Signal::Commit(commits) => commits.iter().find_map(|commit| {
+            commit.records().iter().find_map(|rec| match rec.value() {
+                Record::Forensic(Forensic::TeardownFailed { failure }) => Some(failure.clone()),
+                Record::Forensic(Forensic::EngineDisconnected { cause })
+                    if commit.agent() == root =>
+                {
+                    Some(engine_lost(cause))
+                }
+                _ => None,
+            })
         }),
-        Signal::Transient(_, Transient::Died { failures }) if !failures.is_empty() => {
+        Signal::Transient(_, Transient::Died { failures, .. }) if !failures.is_empty() => {
             Some(failures.join("\n"))
         }
+        Signal::Transient(id, Transient::Died { reason, .. }) if *id == root => match reason {
+            Cause::Ended | Cause::Cancelled => None,
+            other => Some(format!("The assistant ended: {other}")),
+        },
         _ => None,
     }
+}
+
+fn observe_watermark(signal: &Signal, synced: &mut u64) {
+    let through = match signal {
+        Signal::Synced { through } => *through,
+        Signal::Born(_, born) => born.through,
+        Signal::Commit(_) | Signal::Transient(..) => return,
+    };
+    *synced = (*synced).max(through);
 }
 
 fn drain_failures(
@@ -437,11 +452,7 @@ fn snapshot_failure(
 ) -> Option<String> {
     let mut failure = None;
     for signal in signals {
-        if let Signal::Synced { agent, through } = &signal
-            && *agent == root
-        {
-            *synced = (*synced).max(*through);
-        }
+        observe_watermark(&signal, synced);
         if failure.is_none() {
             failure = terminal_failure(&signal, root, &engine_lost);
             if failure.is_none()
@@ -480,6 +491,7 @@ mod tests {
         Signal::Transient(
             agent,
             Transient::Died {
+                reason: Cause::Ended,
                 failures: failures.iter().map(ToString::to_string).collect(),
             },
         )
@@ -942,9 +954,11 @@ mod tests {
         let prompter = port;
         // The second prompt arrives once the first job is reported; the second report ends the run.
         stage.after_done = Box::new(move |done| match done {
-            1 => prompter
-                .submit(root, "second".into(), None)
-                .expect("a settled root takes a prompt"),
+            1 => {
+                let _post = prompter
+                    .submit(root, "second".into(), None)
+                    .expect("a settled root takes a prompt");
+            }
             _ => current.set(false),
         });
 
@@ -976,13 +990,15 @@ mod tests {
         assert!(host.release(root));
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let settled = loop {
-            if let Signal::Commit(id, commit) = host
+            if let Signal::Commit(commits) = host
                 .feed()
                 .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
                 .unwrap()
-                && id == root
-                && commit.records().iter().any(|record| {
-                    matches!(record.value(), Record::Control(Control::JobSettled { .. }))
+                && let Some(commit) = commits.into_iter().find(|commit| {
+                    commit.agent() == root
+                        && commit.records().iter().any(|record| {
+                            matches!(record.value(), Record::Control(Control::JobSettled { .. }))
+                        })
                 })
             {
                 break commit;
@@ -993,7 +1009,7 @@ mod tests {
     }
 
     #[test]
-    fn settlement_waits_for_its_root_watermark_and_failed_sync_never_walks_or_releases() {
+    fn settlement_waits_for_the_run_watermark_and_failed_sync_never_walks_or_releases() {
         let (root, settled) = settlement();
         for certify in [None, Some(false), Some(true)] {
             let (tx, rx) = exarch::port::channel();
@@ -1003,22 +1019,17 @@ mod tests {
             let mut stage = FakeStage::new(&log);
             let current = stage.current.clone();
             stage.after_done = Box::new(move |_| current.set(false));
-            tx.send_signal(Signal::Commit(root, settled.clone()))
-                .unwrap();
-            tx.send_signal(Signal::Synced {
-                agent: root,
-                through: settled.number() - 1,
-            })
+            tx.send_signal(Signal::Commit(exarch::record::NonEmpty::one(
+                settled.clone(),
+            )))
             .unwrap();
             tx.send_signal(Signal::Synced {
-                agent: AgentId::new(root.get() + 1),
-                through: u64::MAX,
+                through: settled.number() - 1,
             })
             .unwrap();
             match certify {
                 Some(true) => tx
                     .send_signal(Signal::Synced {
-                        agent: root,
                         through: settled.number(),
                     })
                     .unwrap(),
@@ -1059,25 +1070,12 @@ mod tests {
     }
 
     #[test]
-    fn failure_drains_retain_the_root_watermark_without_confusing_agents_or_regressing() {
+    fn failure_drains_advance_the_run_watermark_monotonically() {
         let root = AgentId::new(1);
         let mut synced = 3;
         assert!(
             snapshot_failure(
-                vec![
-                    Signal::Synced {
-                        agent: root,
-                        through: 9
-                    },
-                    Signal::Synced {
-                        agent: AgentId::new(2),
-                        through: u64::MAX
-                    },
-                    Signal::Synced {
-                        agent: root,
-                        through: 4
-                    },
-                ],
+                vec![Signal::Synced { through: 9 }, Signal::Synced { through: 4 },],
                 root,
                 &mut Ignore,
                 &mut synced,
@@ -1111,11 +1109,7 @@ mod tests {
             let mut seat = FakeSeat::new(&rx, &log, || true);
             let stage = FakeStage::new(&log);
             stage.current.set(current);
-            tx.send_signal(Signal::Transient(
-                seat.root,
-                Transient::Died { failures: vec![] },
-            ))
-            .expect("feed is open");
+            tx.send_signal(died(seat.root, &[])).expect("feed is open");
             assert_eq!(run(&mut seat, &stage, &mut Ignore), expected);
             let voided: &[&str] = if current {
                 &["release", "invalidate", "folders"]
@@ -1222,7 +1216,7 @@ mod tests {
                     text: "presentation elided".into(),
                 },
             ),
-            Signal::Transient(helper, Transient::Died { failures: vec![] }),
+            died(helper, &[]),
         ];
         assert!(
             snapshot_failure(signals, root, &mut Ignore, &mut 0, |_| "engine".into()).is_none()

@@ -1,170 +1,97 @@
 use super::*;
-use crate::record::{ChildStatus, Control, Display, Forensic, Seq};
-use ral_core::fact::IoLeaf;
-use ral_core::own::TestDir;
+use crate::record::{Display, Status, Transcript};
 use ral_core::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
 
-fn temp_dir(name: &str) -> TestDir {
-    OwnDir::for_test(&format!("log-{name}")).expect("a test directory")
+fn row(text: &str) -> Record {
+    Record::Transcript(Transcript::System { text: text.into() })
 }
 
-fn read(path: &Path) -> io::Result<impl Iterator<Item = io::Result<Recorded<Record>>> + use<>> {
-    Log::read(File::open(path)?, path)
-}
-
-fn error(text: &str) -> Record {
-    Record::Forensic(Forensic::Error { text: text.into() })
-}
-
-fn several() -> NonEmpty<Record> {
-    NonEmpty {
-        first: error("alpha"),
-        rest: vec![error("bravo"), error("charlie")],
-    }
-}
-
-fn terminated(mut line: Vec<u8>) -> Vec<u8> {
-    line.push(b'\n');
-    line
-}
-
-fn changed(mut line: Vec<u8>) -> Vec<u8> {
-    let at = line.windows(5).position(|text| text == b"bravo").unwrap();
-    line[at] = b'B';
-    line
-}
-
-/// `line` with its sum's digits overwritten by a non-hex letter.
-fn unsummed(mut line: Vec<u8>) -> Vec<u8> {
-    let at = b"{\"sum\":\"".len();
-    line[at..at + 16].fill(b'g');
-    line
-}
-
-/// A well-formed line of a shape this exarch never wrote, sealed or not.
-fn foreign_lines() -> [Vec<u8>; 3] {
-    let records = serde_json::json!([error("x")]);
-    let body = serde_json::json!({"at_unix_ms": 0, "records": records}).to_string();
-    let positional = serde_json::json!([0, records]).to_string();
-    [
-        serde_json::json!({"at_unix_ms": 0, "record": error("old")}).to_string(),
-        format!(r#"["{}",{body}]"#, Sum::of(body.as_bytes())),
-        format!(
-            r#"{{"sum":"{}","commit":{positional}}}"#,
-            Sum::of(positional.as_bytes())
-        ),
-    ]
-    .map(String::into_bytes)
-}
-
-fn assert_refusal(error: &io::Error, path: &Path, number: u64, reason: &str) {
-    let text = error.to_string();
-    assert!(text.contains(&ral_core::path::shown(path)), "{text}");
-    assert!(text.contains(&format!("line {number}")), "{text}");
-    assert!(text.contains(reason), "{text}");
+fn encoded(at: u64, entries: &[(AgentId, Record)]) -> Vec<u8> {
+    let (_, mut bytes) = seal(at, entries.iter().map(|(agent, record)| (*agent, record))).unwrap();
+    bytes.push(b'\n');
+    bytes
 }
 
 #[test]
-fn a_commit_round_trips_through_its_line() {
-    let dir = temp_dir("round-trip");
-    let path = dir.path().join(RECORD);
-    let log = Log::create(&dir).unwrap();
-    let commit = log.append(NonEmpty::one(error("boom"))).unwrap();
-    let bytes = std::fs::read(&path).unwrap();
-    let line = std::str::from_utf8(&bytes).unwrap();
-    assert!(line.starts_with("{\"sum\":\""), "{line}");
-    assert!(line.contains(",\"commit\":{\"at_unix_ms\":"), "{line}");
-    assert!(line.contains("\"records\":["), "{line}");
-    assert!(line.ends_with("}\n"), "{line}");
-    let (sum, records) = parse_line(&bytes[..bytes.len() - 1]).unwrap();
-    assert_eq!(sum, commit.records().first.locus().sum());
-    assert_eq!(records.len(), 1);
-    assert!(matches!(&records[0], Record::Forensic(Forensic::Error { text }) if text == "boom"));
-    let back = read(&path)
-        .unwrap()
-        .collect::<io::Result<Vec<_>>>()
-        .unwrap();
-    assert_eq!(back.len(), 1);
-    assert_eq!(back[0].locus(), commit.records().first.locus());
-    assert!(
-        matches!(back[0].value(), Record::Forensic(Forensic::Error { text }) if text == "boom")
+fn projection_keeps_first_appearance_global_loci_and_the_previous_touch() {
+    let root = AgentId::new(0);
+    let child = AgentId::new(4);
+    let one = encoded(29, &[(root, row("root"))]);
+    let two = encoded(
+        11,
+        &[
+            (child, row("first")),
+            (root, row("second")),
+            (child, row("third")),
+        ],
     );
+    let bytes = [one.clone(), two].concat();
+    let mut lines = read_lines(
+        io::Cursor::new(&bytes),
+        Path::new(RECORD),
+        Cursor::start(),
+        bytes.len() as u64,
+    )
+    .unwrap();
+    let first = lines.next().unwrap().unwrap();
+    assert_eq!(
+        first.cursor(),
+        Cursor {
+            commit: 1,
+            end: one.len() as u64
+        }
+    );
+    let mut forest = Forest::default();
+    forest.install(BTreeMap::from([(
+        root,
+        super::super::forest::Node {
+            lineage: super::super::Lineage::Found { resumable: true },
+            root,
+            birth: 1,
+            last: 1,
+            epoch: 1,
+            end: End::Open,
+        },
+    )]));
+    let second = lines.next().unwrap().unwrap();
+    let end = second.cursor().end;
+    let slices = second.project(&forest);
+    assert_eq!((slices.first.agent(), slices.first.prev()), (child, 0));
+    assert_eq!((slices.rest[0].agent(), slices.rest[0].prev()), (root, 1));
+    assert_eq!(slices.first.records().rest[0].locus().seq(), Seq::new(2, 2));
+    assert_eq!(slices.rest[0].records().first.locus().seq(), Seq::new(2, 1));
+    assert_eq!(slices.first.bytes(), one.len() as u64..end);
+    assert_eq!(slices.first.at_unix_ms(), 11);
+    assert!(lines.next().is_none());
 }
 
 #[test]
-fn a_commit_of_several_records_round_trips() {
-    let dir = temp_dir("several");
-    let path = dir.path().join(RECORD);
-    let log = Log::create(&dir).unwrap();
-    let commit = log.append(several()).unwrap();
-    assert_eq!(commit.number(), 1);
-    let first = commit.records().first.locus();
-    for (index, recorded) in commit.records().iter().enumerate() {
-        assert_eq!(recorded.locus().seq(), Seq::new(1, index));
-        assert_eq!(recorded.locus().bytes(), first.bytes());
-        assert_eq!(recorded.locus().sum(), first.sum());
-    }
-    assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 1);
-    let back = read(&path)
-        .unwrap()
-        .collect::<io::Result<Vec<_>>>()
-        .unwrap();
-    assert_eq!(back.len(), 3);
-    for ((actual, expected), text) in back
-        .iter()
-        .zip(commit.records())
-        .zip(["alpha", "bravo", "charlie"])
-    {
-        assert_eq!(actual.locus(), expected.locus());
-        assert!(
-            matches!(actual.value(), Record::Forensic(Forensic::Error { text: got }) if got == text)
+fn a_deep_reply_round_trips_through_a_physical_line() {
+    on_a_small_stack(|| {
+        let reply = deep_list(DEPTH);
+        let bytes = encoded(
+            10,
+            &[(
+                AgentId::new(2),
+                Record::Control(Control::Status {
+                    status: Status::Replied(reply.clone()),
+                }),
+            )],
         );
-    }
-    let next = log.append(NonEmpty::one(error("next"))).unwrap();
-    assert_eq!(next.records().first.locus().seq(), Seq::new(2, 0));
+        let line =
+            Line::parse(5, 0..bytes.len() as u64, bytes.strip_suffix(b"\n").unwrap()).unwrap();
+        assert!(
+            matches!(line.records().first.value(), Record::Control(Control::Status { status: Status::Replied(back) }) if back == &reply)
+        );
+        assert_eq!(line.records().first.agent(), AgentId::new(2));
+    });
 }
 
 #[test]
-fn replay_and_locus_reads_keep_the_sealed_time_even_when_it_decreases() {
-    let dir = temp_dir("sealed-time");
-    let path = dir.path().join(RECORD);
-    let lines = [(u64::MAX, several()), (42, NonEmpty::one(error("delta")))];
-    let bytes: Vec<_> = lines
-        .iter()
-        .flat_map(|(at, records)| terminated(seal(*at, records).unwrap().1))
-        .collect();
-    std::fs::write(&path, bytes).unwrap();
-
-    let records = read(&path)
-        .unwrap()
-        .collect::<io::Result<Vec<_>>>()
-        .unwrap();
-    let mut reader = LocusReader::new(File::open(&path).unwrap());
-    assert_eq!(records.len(), 4);
-    for (recorded, (seq, at, expected)) in records.into_iter().zip([
-        (Seq::new(1, 0), u64::MAX, "alpha"),
-        (Seq::new(1, 1), u64::MAX, "bravo"),
-        (Seq::new(1, 2), u64::MAX, "charlie"),
-        (Seq::new(2, 0), 42, "delta"),
-    ]) {
-        let (locus, stamp, value) = recorded.into_parts();
-        assert_eq!(locus.seq(), seq);
-        assert_eq!(stamp, at);
-        assert!(matches!(value, Record::Forensic(Forensic::Error { text }) if text == expected));
-        let located = reader.record(&locus).unwrap();
-        assert_eq!(located.locus(), &locus);
-        assert_eq!(located.at_unix_ms(), at);
-    }
-}
-
-#[test]
-fn a_large_observation_replays_exactly_from_compact_bytes() {
+fn a_large_observation_round_trips_in_compact_wire_form() {
     use ral_core::data::datum::Datum as _;
     use ral_core::fact::{AuditIo, Command, CommandOrigin, Observation, Observed};
 
-    let dir = temp_dir("compact-observation");
-    let path = dir.path().join(RECORD);
-    let log = Log::create(&dir).unwrap();
     let bytes: Vec<u8> = (0..=255).cycle().take(1024 * 1024).collect();
     let observation = Observation::instant(
         ral_core::test_helper::site(),
@@ -176,660 +103,184 @@ fn a_large_observation_replays_exactly_from_compact_bytes() {
             CommandOrigin::External,
             AuditIo {
                 stdout: ral_core::Retained {
-                    bytes: bytes.clone(),
                     total: 2 * bytes.len() as u64,
+                    bytes,
                 },
                 ..AuditIo::default()
             },
             None,
         )),
     );
-    let _commit = log
-        .append(NonEmpty::one(Record::Display(Display::Observation {
-            value: observation.clone().encode(),
-            deferred: false,
-        })))
-        .unwrap();
-    assert!(std::fs::metadata(&path).unwrap().len() < 1_400_000);
-    let records = read(&path)
-        .unwrap()
-        .collect::<io::Result<Vec<_>>>()
-        .unwrap();
-    assert_eq!(records.len(), 1);
+    let bytes = encoded(
+        0,
+        &[(
+            AgentId::new(0),
+            Record::Display(Display::Observation {
+                value: observation.clone().encode(),
+                deferred: false,
+            }),
+        )],
+    );
+    assert!(bytes.len() < 1_400_000);
+    let line = Line::parse(1, 0..bytes.len() as u64, bytes.strip_suffix(b"\n").unwrap()).unwrap();
     let Record::Display(Display::Observation {
         value,
         deferred: false,
-    }) = records.into_iter().next().unwrap().into_value()
+    }) = line.records().first.value()
     else {
-        panic!("the observation replays as an observation")
+        panic!("expected the recorded observation");
     };
-    assert_eq!(Observation::decode(&value).unwrap(), observation);
+    assert_eq!(Observation::decode(value).unwrap(), observation);
 }
 
 #[test]
-fn a_deeply_nested_record_round_trips() {
-    on_a_small_stack(|| {
-        let dir = temp_dir("deep");
-        let path = dir.path().join(RECORD);
-        let record = Record::Control(Control::Status {
-            status: ChildStatus::Replied(deep_list(DEPTH)),
-        });
-        let commit = Log::create(&dir)
-            .unwrap()
-            .append(NonEmpty::one(record))
-            .unwrap();
-        let back = read(&path)
-            .unwrap()
-            .collect::<io::Result<Vec<_>>>()
-            .unwrap();
-        let mut reader = LocusReader::new(File::open(&path).unwrap());
-        let recorded = reader.record(commit.records().first.locus()).unwrap();
-        let replied = deep_list(DEPTH);
-        for record in [back[0].value(), recorded.value()] {
-            assert!(matches!(
-                record,
-                Record::Control(Control::Status { status: ChildStatus::Replied(got) }) if *got == replied
-            ));
-        }
-    });
-}
-
-#[test]
-fn a_line_of_an_older_exarch_is_refused_by_name() {
-    for (index, (line, interior)) in foreign_lines()
-        .into_iter()
-        .flat_map(|line| [(line.clone(), false), (line, true)])
-        .enumerate()
-    {
-        let dir = temp_dir(&format!("older-{index}"));
-        let path = dir.path().join(RECORD);
-        let mut bytes = terminated(line);
-        if interior {
-            bytes.extend(terminated(commit_line(&[error("next")])));
-        }
-        std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(
-            Log::complete_len(&mut File::open(&path).unwrap()).unwrap(),
-            bytes.len() as u64
-        );
-        assert_refusal(
-            &read(&path).unwrap().next().unwrap().unwrap_err(),
-            &path,
-            1,
-            "older exarch",
-        );
-    }
-}
-
-#[test]
-fn a_torn_last_line_is_never_read() {
-    let whole = terminated(commit_line(&several().into_iter().collect::<Vec<_>>()));
-    let tails = [
-        whole[..whole.len() / 2].to_vec(),
-        unsummed(whole.clone()),
-        changed(whole),
-        b"garbage\n".to_vec(),
-        b"{\"unexpected\":\n".to_vec(),
-    ];
-    for (index, tail) in tails.into_iter().enumerate() {
-        let dir = temp_dir(&format!("torn-{index}"));
-        let path = dir.path().join(RECORD);
-        let head = terminated(commit_line(&[error("head")]));
-        let mut bytes = head.clone();
-        bytes.extend(tail);
-        std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(
-            Log::complete_len(&mut File::open(&path).unwrap()).unwrap(),
-            head.len() as u64
-        );
-        let back = read(&path)
-            .unwrap()
-            .collect::<io::Result<Vec<_>>>()
-            .unwrap();
-        assert_eq!(back.len(), 1);
-        assert!(
-            matches!(back[0].value(), Record::Forensic(Forensic::Error { text }) if text == "head")
-        );
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    }
-    let dir = temp_dir("foreign-tail");
-    let path = dir.path().join(RECORD);
-    let mut bytes = terminated(commit_line(&[error("head")]));
-    bytes.extend(b"{\"not\":\"a commit\"}\n");
-    std::fs::write(&path, &bytes).unwrap();
-    assert_eq!(
-        Log::complete_len(&mut File::open(&path).unwrap()).unwrap(),
-        bytes.len() as u64
-    );
-    let mut back = read(&path).unwrap();
-    assert!(back.next().unwrap().is_ok());
-    assert_refusal(&back.next().unwrap().unwrap_err(), &path, 2, "older exarch");
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
-}
-
-#[test]
-fn live_catch_up_refuses_a_missing_or_unterminated_commit() {
-    for keep_body in [false, true] {
-        let dir = temp_dir("short-catch-up");
-        let path = dir.path().join(RECORD);
-        let log = Log::create(&dir).unwrap();
-        let first = log.append(NonEmpty::one(error("first"))).unwrap();
-        let second = log.append(NonEmpty::one(error("second"))).unwrap();
-        let length = if keep_body {
-            second.bytes().end - 1
-        } else {
-            first.bytes().end
-        };
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_len(length)
-            .unwrap();
-        let (_, _, mut commits) = log.since(None).unwrap();
-        assert_eq!(commits.next().unwrap().unwrap().bytes(), first.bytes());
-        let refusal = commits.next().unwrap().unwrap_err();
-        assert_eq!(refusal.kind(), io::ErrorKind::UnexpectedEof);
-        let text = refusal.to_string();
-        assert!(
-            text.contains(&format!("commit {}", second.number())),
-            "{text}"
-        );
-        assert!(commits.next().is_none());
-    }
-}
-
-#[test]
-fn every_byte_after_the_first_damage_is_torn() {
-    let faults = [
-        changed(terminated(commit_line(&[error("bravo")]))),
-        unsummed(terminated(commit_line(&[error("bravo")]))),
-        b"garbage\n".to_vec(),
-        b"{\"unexpected\":\n".to_vec(),
-        vec![0; 8192],
-    ];
-    for (index, fault) in faults.into_iter().enumerate() {
-        let dir = temp_dir(&format!("interior-{index}"));
-        let path = dir.path().join(RECORD);
-        let head = terminated(commit_line(&[error("head")]));
-        let mut bytes = head.clone();
-        bytes.extend(fault);
-        bytes.extend(terminated(commit_line(&[error("last")])));
-        bytes.extend(b"{\"not\":\"a commit\"}\n");
-        bytes.extend(b"more damage\n");
-        bytes.extend(terminated(commit_line(&[error("later")])));
-        std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(
-            Log::complete_len(&mut File::open(&path).unwrap()).unwrap(),
-            head.len() as u64
-        );
-        let back = read(&path)
-            .unwrap()
-            .collect::<io::Result<Vec<_>>>()
-            .unwrap();
-        assert_eq!(back.len(), 1);
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    }
-}
-
-#[test]
-fn a_foreign_line_before_damage_is_still_refused() {
-    let dir = temp_dir("foreign-before-damage");
-    let path = dir.path().join(RECORD);
-    let mut bytes = terminated(commit_line(&[error("head")]));
-    bytes.extend(b"{\"not\":\"a commit\"}\n");
-    bytes.extend(b"damaged\n");
-    bytes.extend(terminated(commit_line(&[error("last")])));
-    std::fs::write(&path, &bytes).unwrap();
-    let mut back = read(&path).unwrap();
-    assert!(back.next().unwrap().is_ok());
-    assert_refusal(&back.next().unwrap().unwrap_err(), &path, 2, "older exarch");
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
-}
-
-#[test]
-fn an_empty_commit_is_refused() {
-    for interior in [false, true] {
-        let dir = temp_dir(&format!("empty-{interior}"));
-        let path = dir.path().join(RECORD);
-        let mut bytes = terminated(commit_line(&[]));
-        if interior {
-            bytes.extend(terminated(commit_line(&[error("last")])));
-        }
-        std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(
-            Log::complete_len(&mut File::open(&path).unwrap()).unwrap(),
-            bytes.len() as u64
-        );
-        assert_refusal(
-            &read(&path).unwrap().next().unwrap().unwrap_err(),
-            &path,
-            1,
-            "expected a length of at least 1, got 0",
-        );
-    }
-}
-
-#[test]
-fn poison_is_latched_unless_a_failure_came_first() {
-    for failed in [false, true] {
-        let dir = temp_dir(&format!("poison-{failed}"));
-        let path = dir.path().join(RECORD);
-        let log = Log::create(&dir).unwrap();
-        let earlier = failed.then(|| {
-            log.fail_after(0);
-            let failure = log
-                .append(NonEmpty::one(Forensic::Cancelled.into()))
-                .unwrap_err();
-            assert_eq!(failure.kind(), io::ErrorKind::StorageFull);
-            assert!(!log.inner.is_poisoned());
-            failure
-        });
-        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = log.inner.lock_strict().unwrap();
-            panic!("a torn append critical section")
-        }));
-        assert!(panic.is_err());
-        let failure = log.check_available().unwrap_err();
-        if let Some(earlier) = earlier {
-            assert!(Arc::ptr_eq(&failure.0, &earlier.0));
-        } else {
-            assert!(matches!(
-                failure.failure(),
-                RecordingFailure::Recording { stage: RecordingStage::Append, cause, .. }
-                    if *cause.leaf == IoLeaf::Torn
-            ));
-        }
-        let later = log
-            .append(NonEmpty::one(Forensic::Cancelled.into()))
-            .unwrap_err();
-        assert!(Arc::ptr_eq(&failure.0, &later.0));
-        assert_eq!(std::fs::read(path).unwrap(), [] as [u8; 0]);
-    }
-}
-
-#[test]
-fn reopening_for_append_continues_the_commit_numbering() {
-    let dir = temp_dir("reopen");
-    let path = dir.path().join(RECORD);
-    let log = Log::create(&dir).unwrap();
-    let _first = log.append(NonEmpty::one(error("head"))).unwrap();
-    let _second = log.append(several()).unwrap();
-    drop(log);
-    let old_len = std::fs::metadata(&path).unwrap().len();
-    let log = Log::append_to(&dir).unwrap();
-    let next = log.append(NonEmpty::one(error("next"))).unwrap();
-    assert_eq!(next.number(), 3);
-    assert_eq!(next.records().first.locus().seq(), Seq::new(3, 0));
-    assert_eq!(next.bytes().start, old_len);
-    let seqs = read(&path)
-        .unwrap()
-        .map(|record| record.unwrap().locus().seq())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        seqs,
-        [(1, 0), (2, 0), (2, 1), (2, 2), (3, 0)].map(|(number, index)| Seq::new(number, index))
-    );
-}
-
-#[test]
-fn reopening_for_append_refuses_a_torn_tail() {
-    let whole = terminated(commit_line(&[error("bravo")]));
-    for (index, tail) in [whole[..whole.len() / 2].to_vec(), changed(whole)]
-        .into_iter()
-        .enumerate()
-    {
-        let dir = temp_dir(&format!("reopen-torn-{index}"));
-        let path = dir.path().join(RECORD);
-        let mut bytes = terminated(commit_line(&[error("head")]));
-        bytes.extend(tail);
-        std::fs::write(&path, &bytes).unwrap();
-        let refusal = Log::append_to(&dir).err().expect("a torn tail is refused");
-        let text = refusal.to_string();
-        assert!(text.contains(&ral_core::path::shown(&path)), "{text}");
-        assert!(text.contains("torn tail"), "{text}");
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    }
-    let dir = temp_dir("reopen-empty");
-    std::fs::write(dir.path().join(RECORD), b"").unwrap();
-    let log = Log::append_to(&dir).unwrap();
-    assert_eq!(
-        log.append(NonEmpty::one(error("first"))).unwrap().number(),
-        1
-    );
-}
-
-#[test]
-fn a_reader_reads_each_record_of_each_commit_and_refuses_a_stale_locus() {
-    let dir = temp_dir("reader");
-    let path = dir.path().join(RECORD);
-    let log = Log::create(&dir).unwrap();
-    let commit = log.append(several()).unwrap();
-    let next = log.append(NonEmpty::one(error("delta"))).unwrap();
-    drop(log);
-    let mut reader = LocusReader::new(File::open(&path).unwrap());
-    let loci = commit
-        .records()
-        .iter()
-        .chain(next.records())
-        .chain(commit.records().rest.iter().rev());
-    for (recorded, expected) in loci.zip(["alpha", "bravo", "charlie", "delta", "charlie", "bravo"])
-    {
-        assert!(
-            matches!(reader.record(recorded.locus()).unwrap().value(), Record::Forensic(Forensic::Error { text }) if text == expected)
-        );
-    }
-    let beyond = Locus {
-        seq: Seq::new(1, 3),
-        ..commit.records().first.locus().clone()
-    };
-    let refusal = reader.record(&beyond).unwrap_err();
-    assert_eq!(
-        refusal,
-        RecordReadFailure::MissingLocusRecord {
-            commit: 1u64.into(),
-            index: 3usize.into(),
-        }
-    );
-    let mut bytes = terminated(commit_line(&[error("prepended")]));
-    bytes.extend(std::fs::read(&path).unwrap());
-    std::fs::write(&path, bytes).unwrap();
-    let refusal = LocusReader::new(File::open(&path).unwrap())
-        .record(commit.records().rest[0].locus())
-        .unwrap_err();
-    assert_eq!(
-        refusal,
-        RecordReadFailure::LocusSealMismatch(commit.number().into())
-    );
-}
-
-#[test]
-fn a_reader_refuses_a_stale_range_before_parsing_its_records() {
-    let dir = temp_dir("reader-stale-unparsed");
-    let path = dir.path().join(RECORD);
-    let log = Log::create(&dir).unwrap();
-    let commit = log.append(several()).unwrap();
-    drop(log);
-    let line = raw::sealed_fixture(br#"{"at_unix_ms":0,"records":[{"alien":1}]}"#);
-    std::fs::write(&path, terminated(line)).unwrap();
-    let refusal = LocusReader::new(File::open(&path).unwrap())
-        .record(commit.records().first.locus())
-        .unwrap_err();
-    assert_eq!(
-        refusal,
-        RecordReadFailure::LocusSealMismatch(commit.number().into())
-    );
-}
-
-#[test]
-fn sync_does_not_hold_the_append_lock_and_certifies_only_its_noted_prefix() {
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    let dir = temp_dir("sync-prefix");
-    let log = Arc::new(Log::create(&dir).unwrap());
-    let first = log.append(NonEmpty::one(error("first"))).unwrap();
-    let (entered, syncing) = mpsc::channel();
-    let (release, wait) = mpsc::channel();
-    log.before_sync(move || {
-        entered.send(()).unwrap();
-        wait.recv_timeout(Duration::from_secs(5))
-            .expect("append is not blocked by sync");
-        Ok(())
-    });
-    let writer = Arc::clone(&log);
-    let thread = std::thread::spawn(move || writer.sync());
-    syncing.recv_timeout(Duration::from_secs(5)).unwrap();
-    let second = log.append(NonEmpty::one(error("second"))).unwrap();
-    log.publish_transient(Transient::Boundary);
-    assert_eq!(log.inner.lock_strict().unwrap().synced, 0);
-    release.send(()).unwrap();
-    thread.join().unwrap().unwrap();
-    log.assert_synced_through(first.number());
-    assert_eq!(log.inner.lock_strict().unwrap().synced, first.number());
-    log.sync().unwrap();
-    log.assert_synced_through(second.number());
-    log.before_sync(|| panic!("an adjacent sync of the same prefix must coalesce"));
-    log.sync().unwrap();
-}
-
-#[test]
-fn concurrent_syncs_share_the_first_failure_even_while_another_thread_appends() {
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    let dir = temp_dir("concurrent-sync-failure");
-    let log = Arc::new(Log::create(&dir).unwrap());
-    let _first = log.append(NonEmpty::one(error("first"))).unwrap();
-    let (entered, syncing) = mpsc::channel();
-    let (release, wait) = mpsc::channel();
-    log.before_sync(move || {
-        entered.send(()).unwrap();
-        wait.recv_timeout(Duration::from_secs(5)).unwrap();
-        Err(io::Error::other("injected one-shot write-back failure"))
-    });
-    let writer = Arc::clone(&log);
-    let first = std::thread::spawn(move || writer.sync());
-    syncing.recv_timeout(Duration::from_secs(5)).unwrap();
-    let writer = Arc::clone(&log);
-    let second = std::thread::spawn(move || writer.sync());
-    let writer = Arc::clone(&log);
-    let append = std::thread::spawn(move || writer.append(NonEmpty::one(error("during sync"))));
-    drop(append.join().unwrap().unwrap());
-    release.send(()).unwrap();
-    let failure = first.join().unwrap().unwrap_err();
-    let concurrent = second.join().unwrap().unwrap_err();
-    assert!(Arc::ptr_eq(&failure.0, &concurrent.0));
-    assert!(matches!(
-        failure.failure(),
-        RecordingFailure::Recording {
-            stage: RecordingStage::Sync,
-            ..
-        }
-    ));
-    assert!(
-        failure
-            .to_string()
-            .contains("injected one-shot write-back failure")
-    );
-    assert_eq!(log.inner.lock_strict().unwrap().synced, 0);
-    assert!(Arc::ptr_eq(&failure.0, &log.sync().unwrap_err().0));
-    assert!(Arc::ptr_eq(
-        &failure.0,
-        &log.append(NonEmpty::one(error("too late"))).unwrap_err().0
-    ));
-}
-
-#[test]
-fn a_write_failure_during_sync_prevents_watermark_publication() {
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    let dir = temp_dir("write-during-sync");
-    let log = Arc::new(Log::create(&dir).unwrap());
-    let _first = log.append(NonEmpty::one(error("first"))).unwrap();
-    let (entered, syncing) = mpsc::channel();
-    let (release, wait) = mpsc::channel();
-    log.before_sync(move || {
-        entered.send(()).unwrap();
-        wait.recv_timeout(Duration::from_secs(5)).unwrap();
-        Ok(())
-    });
-    let writer = Arc::clone(&log);
-    let sync = std::thread::spawn(move || writer.sync());
-    syncing.recv_timeout(Duration::from_secs(5)).unwrap();
-    log.fail_after(0);
-    let failed = log.append(NonEmpty::one(error("fails"))).unwrap_err();
-    release.send(()).unwrap();
-    assert!(Arc::ptr_eq(&failed.0, &sync.join().unwrap().unwrap_err().0));
-    assert_eq!(log.inner.lock_strict().unwrap().synced, 0);
-}
-
-fn line_fault(bytes: &[u8]) -> Unsealed {
-    match unseal(bytes) {
-        Err(fault) => fault,
-        Ok(line) => records_of(line.body()).unwrap_err(),
-    }
-}
-
-#[test]
-fn log_checksum_uses_original_commit_ranges_not_raw_reencoding() {
-    let body = br#" { "records" : [ {"Forensic":{"error":{"text":"\u0062ravo"}}} ], "at_unix_ms" : 18446744073709551615 } "#;
-    // Surrounding whitespace is outside the JSON value, hence outside its range.
-    let body = &body[1..body.len() - 1];
+fn the_seal_covers_original_body_bytes_not_a_reencoding() {
+    let body = br#"{ "records" : [ {"agent":0,"record":{"Forensic":{"error":{"text":"\u0062ravo"}}}} ], "at_unix_ms" : 18446744073709551615 }"#;
     let bytes = raw::sealed_fixture(body);
-    let line = unseal(&bytes).unwrap();
-    assert_eq!(line.body().source(), body);
-    assert_eq!(line.sum, Sum::of(body));
-    let (at_unix_ms, records) = records_of(line.body()).unwrap();
-    let raw = crate::record::json::RawBody::from_records(at_unix_ms, &records).unwrap();
-    let normalized = raw.encode(ral_core::data::json::JsonFormat::Compact);
-    assert_ne!(normalized, body);
-    assert_ne!(Sum::of(&normalized), line.sum);
-    assert!(
-        matches!(&records.first, Record::Forensic(Forensic::Error { text }) if text == "bravo")
-    );
+    let sealed = unseal(&bytes).unwrap();
+    assert_eq!(sealed.body().source(), body);
+    assert_eq!(sealed.sum, Sum::of(body));
+    let line = Line::decode(&sealed, 1, 0..bytes.len() as u64).unwrap();
+    let key = &line.records().first;
+    let (normalized, _) = seal(key.at_unix_ms(), [(key.agent(), key.value())]).unwrap();
+    assert_ne!(key.locus().sum(), normalized);
+    assert!(matches!(key.value(), Record::Forensic(Forensic::Error { text }) if text == "bravo"));
 }
 
 #[test]
-fn log_unsealed_projection_preserves_syntax_envelope_seal_records_precedence() {
-    use ral_core::fact::{DecodeCause, JsonShape, Projection};
+fn syntax_envelope_sum_and_records_refuse_in_that_order() {
+    let fault = |bytes: &[u8]| Line::parse(1, 0..0, bytes).unwrap_err();
+    assert!(matches!(
+        fault(br#"{"sum":false,"commit":[}"#),
+        Unsealed::Syntax(_)
+    ));
+    assert!(matches!(
+        fault(br#"{"sum":"wrong","commit":false,"extra":0}"#),
+        Unsealed::Shape(_)
+    ));
+    assert!(matches!(
+        fault(br#"{"sum":false,"commit":false}"#),
+        Unsealed::Shape(_)
+    ));
+    assert!(matches!(
+        fault(br#"{"sum":"wrong","commit":false}"#),
+        Unsealed::Sum { .. }
+    ));
+    assert!(matches!(
+        fault(&raw::sealed_fixture(b"false")),
+        Unsealed::Records(_)
+    ));
+    assert!(matches!(
+        fault(&raw::sealed_fixture(br#"{"at_unix_ms":0,"records":[]}"#)),
+        Unsealed::Records(_)
+    ));
+    assert!(matches!(
+        fault(&raw::sealed_fixture(
+            br#"{"at_unix_ms":0,"records":[{"Control":"job_opened"}]}"#
+        )),
+        Unsealed::Records(_)
+    ));
+}
 
-    let fault = line_fault(br#"{"sum":false,"commit":[}"#);
-    assert!(fault.damaged());
-    assert!(matches!(fault.failure(), RecordLineFailure::JsonSyntax(_)));
-
-    let fault = line_fault(br#"{"sum":"not-a-seal","commit":false,"extra":0}"#);
-    assert!(!fault.damaged());
-    assert!(
-        matches!(fault.failure(), RecordLineFailure::InvalidEnvelope(cause)
-        if matches!(cause.cause.as_ref(), DecodeCause::UnknownField { field, .. } if field == "extra"))
-    );
-
-    let fault = line_fault(br#"{"sum":false,"commit":false}"#);
-    assert!(!fault.damaged());
-    assert!(
-        matches!(fault.failure(), RecordLineFailure::InvalidEnvelope(cause)
-        if cause.path == vec![Projection::Field("sum".into())]
-        && matches!(cause.cause.as_ref(), DecodeCause::JsonShape { found: JsonShape::Bool, .. }))
-    );
-
-    for sealed in ["not-a-seal", "FFFFFFFFFFFFFFFF", "0000000000000000"] {
-        let bytes = format!(r#"{{"sum":"{sealed}","commit":false}}"#);
-        let fault = line_fault(bytes.as_bytes());
-        assert!(fault.damaged());
-        assert_eq!(
-            fault.failure(),
-            RecordLineFailure::SealMismatch {
-                sealed: sealed.into(),
-                actual: Sum::of(b"false").to_string(),
-            }
-        );
+#[test]
+fn only_a_fragment_at_the_measured_end_can_be_a_short_read_tear() {
+    let one = encoded(0, &[(AgentId::new(0), row("root"))]);
+    let mut bytes = one.clone();
+    bytes.extend_from_slice(br#"{"sum":"partial"#);
+    for (extra, tear) in [(0, true), (1, false)] {
+        let mut scan = read_lines(
+            io::Cursor::new(&bytes),
+            Path::new(RECORD),
+            Cursor::start(),
+            bytes.len() as u64 + extra,
+        )
+        .unwrap();
+        assert!(scan.next().unwrap().is_ok());
+        let refusal = scan.next().unwrap().unwrap_err();
+        assert_eq!(refusal.is_tear(), tear);
+        assert_eq!(refusal.bytes, one.len() as u64..bytes.len() as u64);
+        assert!(scan.next().is_none());
     }
-
-    let fault = line_fault(&raw::sealed_fixture(b"false"));
-    assert!(!fault.damaged());
-    assert!(
-        matches!(fault.failure(), RecordLineFailure::InvalidRecords(cause)
-        if cause.path.is_empty() && matches!(cause.cause.as_ref(), DecodeCause::JsonShape { .. }))
-    );
 }
 
 #[test]
-fn locus_reader_reports_typed_records_only_after_both_seals_agree() {
-    let dir = temp_dir("reader-typed-records");
+fn locus_reading_checks_the_global_slot_agent_kind_and_both_seals() {
+    let dir = OwnDir::for_test("locus-agents").unwrap();
     let path = dir.path().join(RECORD);
-    let bytes = raw::sealed_fixture(br#"{"at_unix_ms":0,"records":[]}"#);
+    let root = AgentId::new(0);
+    let helper = AgentId::new(1);
+    let bytes = encoded(
+        0,
+        &[
+            (root, row("root")),
+            (helper, row("helper")),
+            (root, Forensic::Cancelled.into()),
+        ],
+    );
+    let line = Line::parse(1, 0..bytes.len() as u64, bytes.strip_suffix(b"\n").unwrap()).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    let mut reader = LocusReader::new(File::open(&path).unwrap());
+    let [child, forensic] = line.records().rest.as_slice() else {
+        panic!("line fixture");
+    };
+    assert_eq!(
+        reader.record(helper, child.locus()).unwrap().locus(),
+        child.locus()
+    );
+    assert!(matches!(
+        reader.record(root, child.locus()),
+        Err(RecordReadFailure::LocusAgentMismatch { .. })
+    ));
+    assert!(matches!(
+        reader.record(root, forensic.locus()),
+        Err(RecordReadFailure::NonTranscriptRecord)
+    ));
+    let bad_index = Locus {
+        seq: Seq::new(1, 9),
+        ..child.locus().clone()
+    };
+    assert!(matches!(
+        reader.record(helper, &bad_index),
+        Err(RecordReadFailure::MissingLocusRecord { .. })
+    ));
+    let stale = Locus {
+        sum: Sum::of(b"different"),
+        ..child.locus().clone()
+    };
+    assert!(matches!(
+        reader.record(helper, &stale),
+        Err(RecordReadFailure::LocusSealMismatch(_))
+    ));
+}
+
+#[test]
+fn a_locus_cannot_report_a_body_refusal_for_another_seal() {
+    let dir = OwnDir::for_test("locus-foreign").unwrap();
+    let path = dir.path().join(RECORD);
+    let mut bytes = raw::sealed_fixture(br#"{"at_unix_ms":0,"records":[]}"#);
     let sum = unseal(&bytes).unwrap().sum;
-    let expected = line_fault(&bytes).failure();
-    let bytes = terminated(bytes);
+    bytes.push(b'\n');
     let locus = Locus {
-        seq: Seq::new(7, 0),
+        seq: Seq::new(1, 0),
         bytes: 0..bytes.len() as u64,
         sum,
     };
     std::fs::write(&path, bytes).unwrap();
     let mut reader = LocusReader::new(File::open(&path).unwrap());
-    assert_eq!(
-        reader.record(&locus).unwrap_err(),
-        RecordReadFailure::Line {
-            commit: 7u64.into(),
-            cause: expected,
-        }
-    );
+    let root = AgentId::new(0);
+    assert!(matches!(
+        reader.record(root, &locus),
+        Err(RecordReadFailure::Line {
+            cause: RecordLineFailure::InvalidRecords(_),
+            ..
+        })
+    ));
     let stale = Locus {
-        sum: Sum::of(b"stale"),
+        sum: Sum::of(b"different"),
         ..locus
     };
-    assert_eq!(
-        reader.record(&stale).unwrap_err(),
-        RecordReadFailure::LocusSealMismatch(7u64.into())
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn log_encoding_failure_is_typed_latched_and_never_appended_or_published() {
-    use crate::provider::Selected;
-    use crate::record::{AgentId, Started};
-    use ral_core::fact::{JsonEncodeCause, Projection};
-    use std::os::unix::ffi::OsStringExt;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct Sink(Arc<AtomicUsize>);
-    impl Publish for Sink {
-        fn commit(&self, _: Commit) {
-            let _ = self.0.fetch_add(1, Ordering::SeqCst);
-        }
-        fn synced(&self, _: u64) {}
-        fn transient(&self, _: Transient) {}
-    }
-    let dir = temp_dir("encoding-failure");
-    let path = dir.path().join(RECORD);
-    let log = Log::create(&dir).unwrap();
-    let published = Arc::new(AtomicUsize::new(0));
-    log.attach(Box::new(Sink(Arc::clone(&published))));
-    let first = log.append(NonEmpty::one(error("prefix"))).unwrap();
-    let prefix = std::fs::read(&path).unwrap();
-    let started = Started {
-        session_id: AgentId::new(1),
-        name: "agent".into(),
-        parent: None,
-        returns: false,
-        selected: Selected::for_test("fixture-model"),
-        log_dir: std::ffi::OsString::from_vec(vec![b'/', 0xff]).into(),
-        at_unix_ms: 0,
-        grants: ral_core::protocol::RecordedGrants::default(),
-    };
-    let failure = log
-        .append(NonEmpty::one(Record::Control(Control::SessionStarted(
-            started,
-        ))))
-        .unwrap_err();
-    let RecordingFailure::Recording { stage, cause, .. } = failure.failure() else {
-        panic!("append failure")
-    };
-    assert_eq!(stage, RecordingStage::Append);
-    let IoLeaf::JsonEncoding(cause) = cause.leaf.as_ref() else {
-        panic!("typed encoding cause")
-    };
-    assert_eq!(
-        cause.path,
-        vec![
-            Projection::Field("records".into()),
-            Projection::Index(0u64.into()),
-            Projection::Payload("Control".into()),
-            Projection::Payload("session_started".into()),
-            Projection::Field("log_dir".into())
-        ]
-    );
-    assert!(matches!(cause.cause, JsonEncodeCause::NonUnicodePath(_)));
-    assert_eq!(std::fs::read(&path).unwrap(), prefix);
-    assert_eq!(log.inner.lock_strict().unwrap().commits, first.number());
-    assert_eq!(published.load(Ordering::SeqCst), 1);
-    assert!(Arc::ptr_eq(
-        &failure.0,
-        &log.append(NonEmpty::one(error("later"))).unwrap_err().0
+    assert!(matches!(
+        reader.record(root, &stale),
+        Err(RecordReadFailure::LocusSealMismatch(_))
     ));
-    assert!(Arc::ptr_eq(&failure.0, &log.sync().unwrap_err().0));
 }

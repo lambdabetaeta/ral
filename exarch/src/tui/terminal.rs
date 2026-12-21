@@ -254,15 +254,11 @@ fn editor_result(
     }
 }
 
-/// RAII guard over the terminal modes and a redirect of fd 2.
-///
-/// While it is live, fd 2 goes to a per-process log so `dbg_trace!` cannot
-/// tear through the rendered frame. `Drop` undoes both, so unwinding cannot
-/// skip the cleanup.
+/// Restores terminal modes and, once redirected, the original stderr.
 pub struct TerminalGuard {
     term: Term,
     // After `term`: field order restores stderr last.
-    stderr: StderrRedirect,
+    stderr: Option<StderrRedirect>,
 }
 
 impl TerminalGuard {
@@ -272,7 +268,23 @@ impl TerminalGuard {
     /// If saving stderr, opening the log, redirecting to it, or entering
     /// terminal modes fails; nothing is left half-done.
     pub fn enter(run: &OwnDir) -> io::Result<Self> {
-        let stderr = redirect_stderr_to_file(|| run.append(STDERR_LOG).map_err(io::Error::from))?;
+        Self::open(Some(stderr_to_run(run)?))
+    }
+
+    /// Open for model selection without touching a run directory.
+    pub(crate) fn picker() -> io::Result<Self> {
+        Self::open(None)
+    }
+
+    pub(crate) fn redirect(&mut self, run: &OwnDir) -> io::Result<()> {
+        if self.stderr.is_some() {
+            return Err(io::Error::other("the terminal already holds a stderr log"));
+        }
+        self.stderr = Some(stderr_to_run(run)?);
+        Ok(())
+    }
+
+    fn open(stderr: Option<StderrRedirect>) -> io::Result<Self> {
         install_panic_restore_hook();
         TUI_ACTIVE.store(true, Ordering::Release);
         let term = enter_terminal_modes().inspect_err(|_| {
@@ -298,7 +310,8 @@ impl TerminalGuard {
         let drafts = draft_dir()?;
         let stderr = self
             .stderr
-            .editor_stderr()
+            .as_ref()
+            .map_or_else(|| Ok(Stdio::inherit()), StderrRedirect::editor_stderr)
             .map_err(|e| format!("could not prepare saved stderr for the external editor: {e}"))?;
         let draft = DraftFile::create(drafts, text)?;
         Ok((command, stderr, draft))
@@ -307,6 +320,10 @@ impl TerminalGuard {
     pub fn term(&mut self) -> &mut Term {
         &mut self.term
     }
+}
+
+fn stderr_to_run(run: &OwnDir) -> io::Result<StderrRedirect> {
+    redirect_stderr_to_file(|| run.append(STDERR_LOG).map_err(io::Error::from))
 }
 
 impl Drop for TerminalGuard {

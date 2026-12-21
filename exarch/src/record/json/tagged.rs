@@ -1,8 +1,8 @@
-//! Tagged cards and settlements select payloads without serde Content replay.
+//! Tagged cards select payloads without serde Content replay.
 use super::{
     Card, Count, CountRule, DecodeCause, DecodeFailure, Fields, JsonEncodeFailure, JsonRef,
-    JsonShape, Mirror, RawChildFailure, RawDiff, Row, Serialize, Settlement, decode_structural,
-    duplicate, length, missing, shape, unknown_tag,
+    JsonShape, Mirror, RawDiff, Row, Serialize, decode_structural, duplicate, length, missing,
+    shape, unknown_tag,
 };
 use crate::card::{Field, Mark, Measure, Readout, Seg};
 use ral_core::fact::Projection;
@@ -90,65 +90,6 @@ fn internal<'d, 'a>(
         Ok((tag, Fields::Sequence(items)))
     } else {
         Err(shape(v, &[JsonShape::Array, JsonShape::Object]))
-    }
-}
-
-fn internal_unit(fields: Fields<'_, '_>) -> Result<(), DecodeFailure> {
-    match fields {
-        Fields::Sequence(items) if !items.is_empty() => {
-            Err(length(CountRule::Exactly(0u64.into()), items.len()))
-        }
-        Fields::Object(_) | Fields::Sequence(_) => Ok(()),
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub(crate) enum RawSettlement {
-    Replied,
-    Failed { reason: RawChildFailure },
-    Stopped,
-}
-impl Mirror for RawSettlement {
-    type Value = Settlement;
-    fn read(v: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
-        let (tag, fields) = internal(v, "outcome", &["replied", "failed", "stopped"])?;
-        match tag {
-            // Pinned serde ignores object fields on an internal unit arm,
-            // even with deny_unknown_fields; its sequence stays nullary.
-            "replied" => internal_unit(fields).map(|()| Self::Replied).map_err(|e| e.payload(tag)),
-            "stopped" => internal_unit(fields).map(|()| Self::Stopped).map_err(|e| e.payload(tag)),
-            "failed" => (|| read_fields!(fields, true, Self::Failed, { reason: RawChildFailure => required }))()
-                .map_err(|e: DecodeFailure| e.payload(tag)),
-            _ => unreachable!("checked tag"),
-        }
-    }
-    fn check(&self) -> Result<(), DecodeFailure> {
-        match self {
-            Self::Failed { reason } => reason
-                .check()
-                .map_err(|e| e.field("reason").payload("failed")),
-            Self::Replied | Self::Stopped => Ok(()),
-        }
-    }
-    fn hydrate(&self) -> Settlement {
-        match self {
-            Self::Replied => Settlement::Replied,
-            Self::Stopped => Settlement::Stopped,
-            Self::Failed { reason } => Settlement::Failed {
-                reason: reason.hydrate(),
-            },
-        }
-    }
-    fn from_value(v: &Settlement) -> Result<Self, JsonEncodeFailure> {
-        Ok(match v {
-            Settlement::Replied => Self::Replied,
-            Settlement::Stopped => Self::Stopped,
-            Settlement::Failed { reason } => Self::Failed {
-                reason: RawChildFailure::from_value(reason)
-                    .map_err(|e| e.field("reason").payload("failed"))?,
-            },
-        })
     }
 }
 

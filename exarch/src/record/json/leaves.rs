@@ -1,34 +1,8 @@
 //! Pure domain leaves beneath the record mirrors.
 use super::{
-    Count, CountRule, DecodeCause, DecodeFailure, DecodeRefusal, Fields, JsonEncodeCause,
-    JsonEncodeFailure, JsonRef, Mirror, NonEmpty, PathBuf, Serialize, Span, Sum, Via, duplicate,
-    length, missing,
+    Count, CountRule, DecodeCause, DecodeFailure, DecodeRefusal, Fields, JsonEncodeFailure,
+    JsonRef, Mirror, NonEmpty, Serialize, Span, Sum, Via, duplicate, length, missing,
 };
-
-#[derive(Debug, Serialize)]
-#[serde(transparent)]
-pub(crate) struct RawPath(String);
-impl Mirror for RawPath {
-    type Value = PathBuf;
-    fn read(v: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
-        String::read(v).map(Self)
-    }
-    fn check(&self) -> Result<(), DecodeFailure> {
-        Ok(())
-    }
-    fn hydrate(&self) -> PathBuf {
-        self.0.clone().into()
-    }
-    fn from_value(v: &PathBuf) -> Result<Self, JsonEncodeFailure> {
-        ral_core::path::utf8(v)
-            .map(|s| Self(s.into()))
-            .map_err(|_| {
-                JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath(
-                    ral_core::text::quote_native(v.as_os_str()),
-                ))
-            })
-    }
-}
 
 #[derive(Debug, Serialize)]
 pub(crate) struct RawSpan {

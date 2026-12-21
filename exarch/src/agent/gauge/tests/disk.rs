@@ -39,7 +39,7 @@ fn the_disk_walk_is_throttled_to_its_interval() {
         !warned(&mut session),
         "a fresh session sits under the ceiling"
     );
-    std::fs::write(session.log_dir().path().join("big.bin"), vec![0u8; 2 * MIB]).unwrap();
+    std::fs::write(session.run_dir().path().join("big.bin"), vec![0u8; 2 * MIB]).unwrap();
     assert!(
         !warned(&mut session),
         "the second call within the interval walks nothing"
@@ -54,7 +54,7 @@ fn the_disk_walk_is_throttled_to_its_interval() {
 #[test]
 fn scratch_bytes_count_toward_the_disk_total() {
     let mut session = under_ceiling();
-    let log_bytes = ral_core::path::tree::bytes(session.log_dir().path());
+    let log_bytes = ral_core::path::tree::bytes(session.run_dir().path());
     let (scratch, _) = scratch_bytes(session.engine())
         .expect("an identity engine never disconnects")
         .expect("a test trunk names its scratch");

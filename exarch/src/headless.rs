@@ -1,27 +1,21 @@
-//! Headless frontend: a [`Sink`] projecting the bus onto a pair of writers.
+//! Headless frontend: wait for the staged seed's certified reply.
 //!
-//! Headless text and JSON both project the root's deliberate `reply` to `out`
-//! once the run finishes; progress, tool calls, cards, failures, and the run
-//! summary go to `err`.
-//! Recording is not this module's concern: every session writes its own
-//! record at the seam, through [`crate::record`].
+//! The reply goes to stdout; progress, failures, and the run summary go to stderr.
 
 use crate::SessionInfo;
 use crate::card::{self, Card, Landed, Mark, Row, observation_card};
 use crate::port::{BusReceiver, Port, Signal, Sink, WORKER_PANIC_PREFIX};
 use crate::provider::{Provider, Usage};
-use crate::record::AgentId;
 use crate::record::fault::Remedy;
 use crate::record::{
-    self, Blocks, ChildStatus, Control, Delta, Member, Record, Recorded, Settlement, Transient,
+    self, AgentId, Blocks, Cause, Control, Delta, Member, PostId, Record, Recorded, Status,
+    Transient,
 };
 use crate::shell_eval::user_json;
+use ral_core::{data::FOValue, own::OwnDir};
 use serde_json::value::RawValue;
 use std::io::{self, Write};
-use std::sync::mpsc::RecvTimeoutError;
-use std::time::{Duration, Instant};
-
-const POLL: Duration = Duration::from_millis(10);
+use std::time::Instant;
 
 /// What the root agent's output looks like on stdout in headless mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -52,11 +46,17 @@ pub struct Headless<'a> {
     panicked: bool,
     ended_with_newline: bool,
     fold: Blocks,
-    status: Option<(u64, ChildStatus)>,
+    seed: Option<Seed>,
     synced: u64,
-    ended: bool,
-    fault: Option<String>,
-    terminal_failures: Vec<String>,
+    death: Option<(Cause, Vec<String>)>,
+}
+
+#[derive(Debug)]
+enum Seed {
+    Pending(PostId),
+    Taken,
+    Settled(u64, Status<FOValue>),
+    Withdrawn,
 }
 
 impl<'a> Headless<'a> {
@@ -78,32 +78,31 @@ impl<'a> Headless<'a> {
             panicked: false,
             ended_with_newline: false,
             fold: Blocks::default(),
-            status: None,
+            seed: None,
             synced: 0,
-            ended: false,
-            fault: None,
-            terminal_failures: Vec::new(),
+            death: None,
         }
     }
 
-    /// Read the root's report in a one-shot headless run from `seed`, steered through `port`
-    /// and heard on `feed`.  Text and JSON both write the root's deliberate reply to `out`
-    /// once; all progress and operational output goes to `err`.
+    /// Follow the exact seed staged by the launcher, without submitting new input.
     ///
     /// # Errors
-    /// Returns `Err` if no launch prompt was supplied, the agent ends without a
-    /// reply, or writing the reply fails.
+    /// Returns `Err` unless the seed receives a certified reply that can be written.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "launch supplies distinct handles and the staged post's identity"
+    )]
     pub(crate) fn run(
         mut self,
         port: &Port,
         feed: &BusReceiver,
         info: &SessionInfo<'_>,
         p: &Provider,
-        seed: Option<String>,
+        run_dir: &OwnDir,
+        seed: PostId,
         format: OutputFormat,
     ) -> Result<(), String> {
-        let root = self.root_id;
-        let prompt = seed.ok_or("--headless requires a seed prompt: --prompt or --file")?;
+        self.seed = Some(Seed::Pending(seed));
         // The account id, not a label: a label is relative to a set this banner
         // does not have, and the id is what `--provider` takes to reproduce the run;
         // `via=` prints what `--via` takes.
@@ -115,34 +114,7 @@ impl<'a> Headless<'a> {
             p.model(),
             info.profile
         );
-        let log_dir = match feed.recv() {
-            Ok(Signal::Born(id, born)) if id == root => born.log_dir,
-            _ => return Err("the first signal of a run was not its root's birth".into()),
-        };
-        let refused = port.submit(root, prompt, None).err();
-        // A refused submit awaits the end, which reports the real fault.
-        let done = |h: &Self| {
-            if refused.is_some() {
-                h.ended
-            } else {
-                h.finished()
-            }
-        };
-        while !done(&self) {
-            match feed.recv_timeout(POLL) {
-                Ok(sig) => self.accept(sig),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-        }
-        if let Some(refused) = refused
-            && self.status.is_none()
-            && self.fault.is_none()
-            && self.terminal_failures.is_empty()
-        {
-            self.fault = Some(refused.to_string());
-        }
-        let mut r = self.verdict();
+        let mut r = self.attend(feed);
         self.usage = port.usage();
         let elapsed = self.started.elapsed();
         // A write failure here (e.g. a closed pipe) must not report as the clean
@@ -167,7 +139,7 @@ impl<'a> Headless<'a> {
         {
             r = Err(format!("writing reply: {e}"));
         }
-        let _ = writeln!(self.err, "Agent log: {log_dir}");
+        let _ = writeln!(self.err, "Run log: {run_dir}/{}", record::RECORD);
         let _ = writeln!(
             self.err,
             "[done] {} turns · {:.1}s · {}",
@@ -178,33 +150,59 @@ impl<'a> Headless<'a> {
         r
     }
 
+    fn attend(&mut self, feed: &BusReceiver) -> Result<(), String> {
+        let first = feed
+            .recv()
+            .map_err(|_| "the event feed closed before the root's birth")?;
+        match first {
+            Signal::Born(id, born) if id == self.root_id && born.parent.is_none() => {
+                self.synced(born.through);
+            }
+            _ => return Err("the first signal of a run was not its root's birth".into()),
+        }
+        while !self.finished() {
+            let signal = feed
+                .recv()
+                .map_err(|_| "the event feed closed before a certified reply")?;
+            self.accept(signal);
+        }
+        self.verdict()
+    }
+
     fn finished(&self) -> bool {
-        self.status
-            .as_ref()
-            .is_some_and(|(commit, _)| *commit <= self.synced)
-            || self.ended
+        matches!(&self.seed, Some(Seed::Settled(commit, _)) if *commit <= self.synced)
+            || matches!(self.seed, Some(Seed::Withdrawn))
+            || self.death.is_some()
     }
 
     fn verdict(&mut self) -> Result<(), String> {
-        if !self.terminal_failures.is_empty() {
-            return Err(self.terminal_failures.join("\n"));
-        }
-        match self
-            .status
-            .take()
-            .filter(|(commit, _)| *commit <= self.synced)
-            .map(|(_, status)| status)
-        {
-            Some(ChildStatus::Replied(value)) => {
-                self.reply = Some(value);
-                Ok(())
+        let result = match self.seed.take() {
+            Some(Seed::Settled(commit, status)) if commit <= self.synced => match status {
+                Status::Replied(value) => {
+                    self.reply = Some(value);
+                    Ok(())
+                }
+                Status::Failed(reason) => Err(reason.to_string()),
+                Status::Stopped => Err("the agent was stopped".into()),
+            },
+            Some(Seed::Withdrawn) => {
+                Err("the staged prompt was withdrawn before it was taken".into())
             }
-            Some(ChildStatus::Failed(reason)) => Err(reason.to_string()),
-            Some(ChildStatus::Stopped) => Err("the agent was stopped".into()),
-            None => Err(self
-                .fault
-                .take()
-                .unwrap_or_else(|| "the agent ended without a reply".into())),
+            _ => Err(self.death.as_ref().map_or_else(
+                || "the agent ended without a certified reply".into(),
+                |(reason, _)| reason.explain(),
+            )),
+        };
+        let Some((_, failures)) = &self.death else {
+            return result;
+        };
+        match result {
+            Ok(()) if failures.is_empty() => Ok(()),
+            Ok(()) => Err(failures.join("\n")),
+            Err(reason) => Err(std::iter::once(reason.as_str())
+                .chain(failures.iter().map(String::as_str).filter(|&f| f != reason))
+                .collect::<Vec<_>>()
+                .join("\n")),
         }
     }
 
@@ -338,15 +336,26 @@ impl Sink for Headless<'_> {
             return;
         }
         self.step(rec);
-        if let Record::Control(Control::Status { status }) = rec.value() {
-            self.status = Some((rec.locus().seq().commit(), status.clone()));
+        match (&self.seed, rec.value()) {
+            (Some(Seed::Pending(seed)), Record::Control(Control::Taken { posts }))
+                if posts.iter().any(|post| post == seed) =>
+            {
+                self.seed = Some(Seed::Taken);
+            }
+            (Some(Seed::Pending(seed)), Record::Control(Control::Withdrawn { posts }))
+                if posts.iter().any(|post| post == seed) =>
+            {
+                self.seed = Some(Seed::Withdrawn);
+            }
+            (Some(Seed::Taken), Record::Control(Control::Status { status })) => {
+                self.seed = Some(Seed::Settled(rec.locus().seq().commit(), status.clone()));
+            }
+            _ => {}
         }
     }
 
-    fn synced(&mut self, id: AgentId, through: u64) {
-        if id == self.root_id {
-            self.synced = self.synced.max(through);
-        }
+    fn synced(&mut self, through: u64) {
+        self.synced = self.synced.max(through);
     }
 
     fn transient(&mut self, id: AgentId, t: &Transient) {
@@ -363,20 +372,13 @@ impl Sink for Headless<'_> {
                 self.last_stop = Some(raw.clone());
                 let _ = writeln!(self.err, "[stop: {raw}]");
             }
-            Transient::Fault { text } => {
-                let _ = writeln!(self.err, "{text}");
-                self.fault = Some(text.clone());
-            }
-            Transient::Elided { text } => {
+            Transient::Fault { text } | Transient::Elided { text } => {
                 let _ = writeln!(self.err, "{text}");
             }
-            Transient::Died { failures } => {
-                self.panicked |= failures
-                    .iter()
-                    .any(|failure| failure.starts_with(WORKER_PANIC_PREFIX));
+            Transient::Died { reason, failures } => {
                 if id == self.root_id {
-                    self.terminal_failures.clone_from(failures);
-                    self.ended = true;
+                    self.panicked |= matches!(reason, Cause::Panicked(_));
+                    self.death = Some((reason.clone(), failures.clone()));
                 }
             }
             Transient::Resources { card, .. } => {
@@ -455,8 +457,7 @@ impl Headless<'_> {
                     let _ = writeln!(self.err, "  {line}");
                 }
             }
-            // Sub-agent tokens never reach `out`, so this breadcrumb is the
-            // only live sign of a child; its own log dir holds the rest.
+            // Sub-agent tokens never reach `out`.
             K::SubagentDone {
                 name,
                 outcome,
@@ -465,13 +466,13 @@ impl Headless<'_> {
                 let took =
                     crate::card::elapsed_phrase(std::time::Duration::from_millis(*elapsed_ms));
                 let _ = match outcome {
-                    Settlement::Replied => {
+                    Status::Replied(()) => {
                         writeln!(self.err, "[agent {name} replied after {took}]")
                     }
-                    Settlement::Failed { reason } => {
+                    Status::Failed(reason) => {
                         writeln!(self.err, "[agent {name} failed after {took}: {reason}]")
                     }
-                    Settlement::Stopped => {
+                    Status::Stopped => {
                         writeln!(self.err, "[agent {name} stopped after {took}]")
                     }
                 };

@@ -1,9 +1,9 @@
 //! Booked wakeups, independent of the timers made from them.
 
-use super::{Control, Recorded, Schedule};
+use super::{Control, Schedule};
 use std::collections::BTreeMap;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Schedules(BTreeMap<String, (u64, Schedule)>);
 
 impl Schedules {
@@ -22,12 +22,18 @@ impl Schedules {
             .iter()
             .map(|(label, (_, schedule))| (label.as_str(), schedule))
     }
+    pub(crate) fn bookings(&self) -> impl Iterator<Item = (&str, u64, &Schedule)> {
+        self.0
+            .iter()
+            .map(|(label, (booking, schedule))| (label.as_str(), *booking, schedule))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    pub(super) fn step(&mut self, record: &Recorded<&Control>) -> Result<(), String> {
-        match record.value() {
+    pub(super) fn step(&mut self, line: u64, control: &Control) -> Result<(), String> {
+        match control {
             Control::Scheduled { label, schedule } => {
                 if let Some((_, current)) = self.0.get_mut(label) {
                     if current.origin != schedule.origin {
@@ -44,10 +50,7 @@ impl Schedules {
                             schedule.fires
                         ));
                     }
-                    drop(self.0.insert(
-                        label.clone(),
-                        (record.locus().seq().commit(), schedule.clone()),
-                    ));
+                    drop(self.0.insert(label.clone(), (line, schedule.clone())));
                 }
             }
             Control::Unscheduled { label } => {
@@ -57,8 +60,38 @@ impl Schedules {
                         .ok_or_else(|| format!("no schedule bears label {label:?}"))?,
                 );
             }
+            Control::Fired {
+                label,
+                booking,
+                next_unix_ms,
+            } => {
+                let Some((current, schedule)) = self.0.get_mut(label) else {
+                    return Err(format!("no schedule bears label {label:?}"));
+                };
+                if current != booking {
+                    return Err(format!(
+                        "schedule {label:?} has booking {current}, not {booking}"
+                    ));
+                }
+                if let Some(next) = next_unix_ms {
+                    schedule.fires = schedule
+                        .fires
+                        .checked_add(1)
+                        .ok_or_else(|| format!("schedule {label:?} has too many fires"))?;
+                    schedule.next_unix_ms = *next;
+                } else {
+                    drop(self.0.remove(label));
+                }
+            }
+            Control::SessionClosed if !self.is_empty() => {
+                return Err("SessionClosed requires all scheduled wakeups retired".into());
+            }
             Control::SessionStarted(_)
             | Control::SessionResumed { .. }
+            | Control::SessionClosed
+            | Control::Cleared
+            | Control::Rebound
+            | Control::Dismissed { .. }
             | Control::JobOpened
             | Control::JobSettled { .. }
             | Control::Status { .. }

@@ -1,12 +1,10 @@
 use super::*;
-use crate::bus::{FleetBus, Signal};
 use crate::card::{Card, Change, Effect, Landed, Mark};
 use crate::failure::{RecordingFailure, RecordingStage};
-use crate::record::{BlockKind, Blocks, Burst, View, replay};
+use crate::record::{BlockKind, Blocks, Burst, Cursor};
 use genai::chat::ToolResponse;
 use ral_core::data::datum::Datum as _;
 use ral_core::fact::{Observation, Observed, Read, WriteOutcome};
-use ral_core::process::SessionScope;
 use serde_json::to_value;
 
 const IDS: [&str; 3] = ["a", "b", "c"];
@@ -16,38 +14,12 @@ fn assistant_batch() -> ChatMessage {
     ChatMessage::assistant(IDS.map(tool_call).to_vec())
 }
 
-fn batch(sessions: &OwnDir) -> AgentLog {
-    let (mut log, ..) = AgentLog::create(
-        sessions,
-        AgentId::new(0),
-        Opening {
-            parent: None,
-            name: "main",
-            returns: false,
-            selected: &Selected::for_test("model"),
-            system: "",
-            inherited: None,
-            grants: RecordedGrants::default(),
-        },
-    )
-    .unwrap();
+fn batch() -> AgentLog {
+    let mut log = fresh_root();
     log.append_user("run the batch".into(), None, Voice::Human, None)
         .unwrap();
     log.append_assistant(assistant_batch(), None).unwrap();
     log
-}
-
-fn reopen(sessions: &OwnDir, at_unix_ms: u64) -> AgentLog {
-    AgentLog::reopen(
-        sessions,
-        AgentId::new(0),
-        &Selected::for_test("model"),
-        false,
-        "",
-        at_unix_ms,
-    )
-    .unwrap()
-    .0
 }
 
 fn assert_line(commit: &Commit, expected: &[Record]) {
@@ -60,7 +32,7 @@ fn assert_line(commit: &Commit, expected: &[Record]) {
 }
 
 fn begin(log: &mut AgentLog, id: &str) -> BlockId {
-    log.begin_tool_call(id.into(), "pwd".into(), format!("run {id}"))
+    log.begin_for_test(id.into(), "pwd".into(), format!("run {id}"))
         .unwrap();
     let lines = commits(log.seam());
     let line = lines.last().unwrap();
@@ -164,7 +136,7 @@ fn assert_settled(log: &AgentLog, answers: [&str; 3]) {
     assert!(context.is_ready());
     assert!(context.in_flight().is_none());
     assert_eq!(context.pending_calls().count(), 0);
-    assert_eq!(survey(log), [(1, 1), (2, 2)]);
+    assert_eq!(&survey(context)[..2], [(1, 1), (2, 2)]);
     let expected = [ChatMessage::user("run the batch"), assistant_batch()]
         .into_iter()
         .chain(
@@ -174,20 +146,15 @@ fn assert_settled(log: &AgentLog, answers: [&str; 3]) {
         )
         .collect::<Vec<_>>();
     assert_eq!(
-        to_value(log.render_messages().unwrap()).unwrap(),
+        to_value(&context.rendered()[..expected.len()]).unwrap(),
         to_value(expected).unwrap()
     );
 }
 
-fn assert_resume_line(commit: &Commit, at_unix_ms: u64) {
-    assert_line(
-        commit,
-        &[Record::Control(Control::SessionResumed {
-            selected: Selected::for_test("model"),
-            returns: false,
-            at_unix_ms,
-        })],
-    );
+fn assert_resume_line(commit: &Commit) {
+    assert!(matches!(commit.values().as_slice(),
+        [Record::Control(Control::SessionResumed { interrupted: false, imported }),
+         Record::Transcript(Transcript::Import { .. })] if imported.is_empty()));
 }
 
 #[derive(Debug)]
@@ -223,8 +190,7 @@ fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_reco
         ),
     ];
     for &(steps, answers) in cases {
-        let sessions = sessions_root("batch-crash-cut");
-        let mut log = batch(&sessions);
+        let mut log = batch();
         let mut dispatched = None;
         let torn = matches!(steps.last(), Some(TearCompletionA));
         for step in steps {
@@ -252,13 +218,11 @@ fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_reco
         }
         let path = record_path(&log);
         let before = fs::read(&path).unwrap();
-        let lines = commits(log.seam());
-        let sealed_end = usize::try_from(lines.last().unwrap().bytes().end).unwrap();
+        let written = scanned(log.context().run_dir()).written;
+        let sealed_end = usize::try_from(written.end).unwrap();
         let (sealed, tail) = before.split_at(sealed_end);
         assert_eq!(tail.len(), if torn { TEAR_AT } else { 0 });
-        drop(log);
-
-        let log = reopen(&sessions, 1);
+        let resumed_log = recover_root(&log);
         let after = fs::read(&path).unwrap();
         assert!(
             after.starts_with(sealed),
@@ -266,12 +230,15 @@ fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_reco
         );
         let quarantine = path.with_extension("jsonl.crash");
         if torn {
-            assert_eq!(fs::read(quarantine).unwrap(), tail);
+            assert_eq!(
+                fs::read(quarantine.join(sealed_end.to_string())).unwrap(),
+                tail
+            );
         } else {
             assert!(!quarantine.exists());
         }
-        let resumed = commits(log.seam());
-        let [repair, resume] = &resumed[lines.len()..] else {
+        let resumed = commits(resumed_log.seam());
+        let [repair, resume] = &resumed[usize::try_from(written.commit).unwrap()..] else {
             panic!("cut {steps:?} must append one repair and one resume");
         };
         let already_answered = usize::from(steps.iter().any(|step| matches!(step, CompleteA)));
@@ -280,28 +247,19 @@ fn batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_reco
             IDS.into_iter().zip(answers).skip(already_answered),
             dispatched.map(|call| (call, true)),
         );
-        assert_resume_line(resume, 1);
-        assert_settled(&log, answers);
-        drop(log);
+        assert_resume_line(resume);
+        assert_settled(&resumed_log, answers);
 
-        let log = reopen(&sessions, 2);
-        assert!(fs::read(&path).unwrap().starts_with(&after));
-        let again = commits(log.seam());
-        let [resume] = &again[resumed.len()..] else {
-            panic!("cut {steps:?} must append only its second resume");
-        };
-        assert_resume_line(resume, 2);
-        assert_settled(&log, answers);
+        let again = recover_root(&resumed_log);
+        assert_eq!(fs::read(&path).unwrap(), after);
+        assert_eq!(commits(again.seam()).len(), resumed.len());
+        assert_settled(&again, answers);
     }
 }
 
 #[test]
 fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_changed() {
-    let sessions = sessions_root("live-and-restarted-batch");
-    let mut live = batch(&sessions);
-    let mut published = commits(live.seam());
-    let (publisher, feed) = FleetBus::session();
-    live.seam().attach(publisher.sink(live.id()));
+    let mut live = batch();
     let a = begin(&mut live, "a");
     drop(witness(&live, "a.txt"));
     live.complete_tool_call(result("a", FIRST_RESULT), false)
@@ -324,11 +282,11 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
         ],
     };
     drop(emitter.commit(worker.clone()).unwrap());
-    let (_, synced, lines) = emitter
+    let (synced, lines) = emitter
         .reader()
-        .since(Some(Cursor::before(seen.locus())))
+        .since(Some(Cursor::before(seen.locus())), 0, None)
         .unwrap();
-    let lines = lines.collect::<io::Result<Vec<_>>>().unwrap();
+    let lines: Vec<_> = lines.map(|line| line.unwrap().1.unwrap()).collect();
     let [foreground, background] = lines.as_slice() else {
         panic!("the worker batch is one line after the foreground read");
     };
@@ -353,24 +311,15 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
     let faulted = interrupted("the deliberation faulted", &witnesses);
     let live_answers = [FIRST_RESULT, &faulted, UNRUN_TOOL_CALL];
     assert_settled(&live, live_answers);
-    let rows = live.context().transcript_index();
-    published.extend(
-        feed.rx()
-            .drain_pending()
-            .into_iter()
-            .filter_map(|signal| match signal {
-                Signal::Commit(_, commit) => Some(commit),
-                _ => None,
-            }),
-    );
+    let published = commits(live.seam());
     assert_answers_line(
         published.last().unwrap(),
         [("b", faulted.as_str()), ("c", UNRUN_TOOL_CALL)],
         Some((b, true)),
     );
-    let mut blocks = Blocks::default();
+    let mut blocks = Blocks::<()>::default();
     for record in published.iter().flat_map(Commit::records) {
-        blocks.try_step(record).unwrap();
+        drop(blocks.try_step(record).unwrap());
     }
     let assert_display = |blocks: &Blocks, interrupted: &str| {
         let calls = blocks
@@ -443,46 +392,54 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
         );
     };
     assert_display(&blocks, &faulted);
-    drop(live);
-
-    let reopened = reopen(&sessions, 1);
-    assert_eq!(reopened.context().transcript_index(), rows);
-    assert_settled(&reopened, live_answers);
-    let replayed = commits(reopened.seam());
-    assert_eq!(replayed.len(), published.len() + 1);
-    for (live, disk) in published.iter().zip(&replayed) {
-        assert_eq!((live.number(), live.bytes()), (disk.number(), disk.bytes()));
-        assert_eq!(live.records().rest.len(), disk.records().rest.len());
-        for (live, disk) in live.records().iter().zip(disk.records()) {
-            assert_eq!(live.locus(), disk.locus());
-            assert_eq!(
-                to_value(live.value()).unwrap(),
-                to_value(disk.value()).unwrap()
-            );
+    let fold = |tree: &ValidatedTree, id| {
+        let snapshot = tree.snapshot(id).unwrap();
+        let mut blocks = Blocks::<()>::default();
+        for record in snapshot.records().unwrap() {
+            drop(blocks.try_step(&record.unwrap()).unwrap());
         }
-    }
-    let fold = |log: &AgentLog| {
-        replay::<View>(log.dir().open(RECORD).unwrap(), &path, Blocks::default()).unwrap()
+        blocks
     };
-    assert_display(&fold(&reopened), &faulted);
-    drop(reopened);
+    let tree = scanned(live.context().run_dir());
+    let live_rows = published
+        .iter()
+        .flat_map(Commit::records)
+        .map(|r| r.locus().clone())
+        .collect::<Vec<_>>();
+    let snapshot = tree.snapshot(live.id()).unwrap();
+    assert_eq!(
+        snapshot
+            .records()
+            .unwrap()
+            .map(|r| r.unwrap().locus().clone())
+            .collect::<Vec<_>>(),
+        live_rows
+    );
+    assert_display(&fold(&tree, live.id()), &faulted);
 
-    fs::write(&path, cut).unwrap();
-    let restarted = reopen(&sessions, 2);
+    let dir = fixture_dir("dispatch-cut-image");
+    drop(
+        dir.publish(RECORD, &cut, ral_core::path::Visibility::Private)
+            .unwrap(),
+    );
+    let mut tree = scanned(&dir);
+    let plan = admit(&mut tree, options(None)).unwrap();
+    let (run, mut agents) = reconcile_tree(&dir, tree, &plan, &BTreeMap::new());
+    let root = agents.remove(&live.id()).unwrap();
+    let restarted =
+        AgentLog::recovered(run.emitter(live.id()), &root.started, root.context.unwrap());
     let stopped = interrupted("exarch stopped", &witnesses);
     assert_settled(&restarted, [FIRST_RESULT, &stopped, UNRUN_TOOL_CALL]);
-    assert_display(&fold(&restarted), &stopped);
+    assert_display(&fold(&scanned(&dir), restarted.id()), &stopped);
 }
 
 #[test]
 fn a_live_evidence_read_failure_latches_the_writer_without_appending_repair() {
-    let sessions = sessions_root("unreadable-dispatch-evidence");
-    let mut log = batch(&sessions);
+    let mut log = batch();
     begin(&mut log, "a");
     drop(witness(&log, "first.txt"));
     drop(witness(&log, "unreadable.txt"));
-    let home = SessionScope::default().child();
-    log.seam().bind(home.clone());
+    let home = log.fixture.as_ref().unwrap().1.clone();
     let path = record_path(&log);
     let intact = fs::read(&path).unwrap();
     let mut corrupt = intact.clone();
@@ -500,7 +457,7 @@ fn a_live_evidence_read_failure_latches_the_writer_without_appending_repair() {
         }
     ));
     let error = failure.to_string();
-    assert!(error.contains("without the newline"), "{error}");
+    assert!(error.contains("terminating newline"), "{error}");
     assert!(home.is_cancelled());
     assert_eq!(log.seam().check_available().unwrap_err().to_string(), error);
     assert_eq!(log.context().pending_calls().collect::<Vec<_>>(), IDS);

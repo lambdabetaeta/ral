@@ -1,5 +1,4 @@
 use super::{cmd_export, lookup_command, unrecognized_command};
-use crate::record::{Born, Emitter as Recorder, Started, Transcript, Voice};
 use crate::tui::app::tests::{app_born, ctx};
 use ral_core::own::OwnDir;
 
@@ -30,40 +29,12 @@ fn unrecognized_command_flags_only_a_slash_typo() {
 #[test]
 fn export_refuses_to_overwrite() {
     let dir = OwnDir::for_test("export-overwrite").expect("a test directory");
-    let recorder = Recorder::create(&dir).unwrap();
-    let born = Born {
-        log_dir: OwnDir::clone(&dir),
-        name: "main".into(),
-        parent: None,
-        resumed: None,
-        reader: recorder.reader(),
-    };
-    let (mut app, _rx, root) = app_born(&born);
-    let _head = recorder
-        .begin(
-            Started {
-                session_id: root.id(),
-                name: "main".into(),
-                parent: None,
-                returns: false,
-                selected: crate::provider::Selected::for_test("test"),
-                log_dir: dir.path().to_path_buf(),
-                at_unix_ms: 0,
-                grants: ral_core::protocol::RecordedGrants::default(),
-            },
-            vec![],
-            vec![],
-        )
-        .unwrap();
-    let _ = recorder
-        .emit(Transcript::UserPrompt {
-            turn: 1,
-            text: "exportable prompt".into(),
-            voice: Voice::Human,
-            preface: None,
-        })
-        .unwrap();
+    let mut agent = crate::agent::testkit::trunk(false);
+    crate::agent::testkit::close_exchange(&mut agent, "exportable prompt", "reply");
+    let recorder = agent.seam();
     recorder.sync().unwrap();
+    let born = crate::tui::test_born(recorder, "main", None, None);
+    let (mut app, _rx, _root) = app_born(&born);
     let fresh = dir.path().join("fresh.txt");
     cmd_export(&mut app, &ral_core::path::shown(&fresh), ctx().info);
     assert!(

@@ -63,13 +63,16 @@ ANTHROPIC_API_KEY=…  cargo run -p exarch
 ```
 
 A REPL prompt (`▸`) opens. Each line is a new user message in the same
-conversation.  Every session is recorded under
-`$XDG_STATE_HOME/exarch/<project>/<run>/sessions/<id>/`, whose directory is
-printed at exit: `record.jsonl` is the full record, including unabridged
-stdout and stderr from every command (the TUI itself shows a head/tail
-digest for noisy commands).  `/export <path>` renders the screen's
-transcript from it, and `exarch export <dir>` does the same for any session
-directory afterwards.  Type `/quit` (or send EOF) to exit.
+conversation. All agents in a run share one `record.jsonl` under
+`$XDG_STATE_HOME/exarch/<project>/<run>/`; exarch prints its path at exit.
+`/export <path>` renders the focused agent's certified transcript without
+flushing the run. Type `/quit` (or send EOF) to exit.
+
+For an inactive run, `exarch export <run> [--agent <ID|NAME>] [--out <PATH>]`
+accepts either the run directory or its `record.jsonl`. The sole human root
+is the default. Use `--agent` to select another agent, including a closed
+one; `--agent id:3` selects ID 3 even if an agent is named `3`. With no
+`--out`, export writes to stdout; it never overwrites an existing file.
 
 Run one headless exchange with `--prompt`; it implies `--headless`, writes the
 final reply to standard output, and exits. A file can still seed the interactive
@@ -80,6 +83,14 @@ cargo run -p exarch -- --prompt "list the rust files"
 cargo run -p exarch -- --file task.md
 cargo run -p exarch -- --headless --file task.md
 ```
+
+Use `--resume [<run>]` to reopen a local run. With no path, exarch selects
+an eligible inactive run. Reopening does not replay commands or restart
+interrupted work. Use `--continue` to explicitly continue interrupted work,
+or `--prompt` or `--file` to give a new task. Headless resume requires one
+of these and waits for the staged task's certified reply. Programs left
+running by a crash are not stopped by resume; a process that reopens the
+scratch path may write into the fresh scratch directory.
 
 ## Providers and models
 
@@ -168,7 +179,7 @@ accounts added through exarch.
 Type `/model` in the REPL for a searchable picker over every available
 provider's live model list (fetched from the provider and cached); the
 selection persists per project under `$XDG_STATE_HOME/exarch/<project>/`
-(beside that project's session logs) and is restored on the next start.
+(beside that project's run logs) and is restored on the next start.
 Because it lives outside the working directory, the sandboxed agent cannot
 reach it. For headless or scripted runs, `--model <name>` sets the initial
 model (its provider is the one available provider whose list contains it).

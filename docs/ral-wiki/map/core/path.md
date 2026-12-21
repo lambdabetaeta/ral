@@ -1,6 +1,6 @@
 ---
-generated_at_commit: fc79cd2623f57b7918069defc2068ce8dae08a37
-generated_at_date: 2026-12-20
+generated_at_commit: 3c5f15b2ab7c7927404fcfb32f9ee3186ece26f9
+generated_at_date: 2026-12-21
 covers_paths: [core/src/path/, core/src/path.rs]
 ---
 
@@ -21,7 +21,7 @@ covers_paths: [core/src/path/, core/src/path.rs]
 ## Physical, through held objects
 
 - `handle.rs`, `handle/` — the physical resolver. `object.rs` defines `OpenDirectory`, `Dir`, `Located`, and the authority markers `Unjudged`, `Reading`, `Writing`, `Installing`; `object/{directory,read,write}.rs` define handle-relative operations; `resolve.rs` defines `walk`, `walk_dir`, `walk_lenient`, `walk_excluded`; `trace.rs` defines `Trace`, `RealPath` (`off_the_wire`), `ObjectId`, `ObjectStat`, `Step`; `exclusion.rs` defines `Excluded` (`evidence`), `ExclusionEvidence`, `Walked`; `names.rs` defines `EntryName`, `RootName` and the lossless `Datum` forms of `OsString` and `PathBuf`; `error.rs` defines `failure_trace`.
-- `handle/{linux,macos,windows,unix}.rs` — the per-host step primitive; Linux also provides `mutable_by` for a held object and `kinds` for directory entry types.
+- `handle/{linux,macos,windows,unix}.rs` — per-host walk steps and held-directory rename; `Rename::Vacant` uses native no-replace operations. Linux also provides `mutable_by` for a held object and `kinds` for directory entry types.
 - `identity.rs` — `RealPath::contains` (an allowance by position, names as stored), `contains_folded`, `same_folded`, `overlaps_folded`, `Excluded::matches` (an exclusion under `collision_key`, or `windows_collision_key` on Windows), `command_name_key`, `MatchedBy` ([[internals/name-identity|name-identity]]).
 - `canon.rs` — `twins`, the names one object answers to (firmlinks); `render.rs` — `render_real`, `render_objects`, `render_excluded`, `pinned_dirs`: the names a kernel sandbox rule may mention.
 - `tree.rs`, `tree/` — `Walk`, the one directory-tree enumeration, judging each entry as it goes; `glob.rs` (`Glob`, a `Filter` automaton) and `ignore.rs` (the ignore rules).
