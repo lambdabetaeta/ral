@@ -427,7 +427,7 @@ impl Run {
         let mut commits = draft
             .push(Line::Decision(founding))
             .expect("a founding line applies to the empty run");
-        let recovered = draft.publish(dir).map_err(|unwritten| {
+        let recovered = draft.publish().map_err(|unwritten| {
             let (Unwritten::Untouched(error) | Unwritten::Uncertain(error)) = unwritten;
             Unavailable::Failed(Arc::new(Failure::recording(
                 dir,

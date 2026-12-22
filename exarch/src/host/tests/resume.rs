@@ -220,7 +220,7 @@ fn stopped_resume_child() {
     let run = child_run();
     let _lock = RunLock::try_existing(&run).unwrap();
     let mut tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
-    assert!(tree.tear.is_some());
+    assert!(tree.tear().is_some());
     let options = recover::ResumeOptions {
         now: crate::app::now_unix_ms(),
         headless: false,

@@ -51,7 +51,8 @@ fn hand_off(sender: &SyncSender<Agent>, agent: Agent) {
 }
 
 /// Assembled but not started. Dropped without [`Self::abort`], as by an unwind,
-/// its mailbox cuts the root and its sender ends the thread.
+/// its agent cuts the root, unless its close is already written, and is torn
+/// down; then its sender ends the thread.
 pub(crate) struct PendingOwner {
     agent: Agent,
     engine: Engine,

@@ -970,11 +970,10 @@ fn record_json_every_decision_arm_keeps_its_spelling() {
                 closed: vec![id(2)],
                 taken: Some(PostId(3)),
                 withdrawn: vec![PostId(4)],
-                failed: Some(Cause::Ended),
-                report: report(),
+                report: report().map(|told| (Cause::Ended, told)),
             },
             format!(
-                r#"{{"act":"close","target":1,"closed":[2],"taken":3,"withdrawn":[4],"failed":{cause},"report":{told}}}"#
+                r#"{{"act":"close","target":1,"closed":[2],"taken":3,"withdrawn":[4],"report":{{"cause":{cause},"parent":0,"text":"report"}}}}"#
             ),
         ),
         (
@@ -983,7 +982,6 @@ fn record_json_every_decision_arm_keeps_its_spelling() {
                 closed: vec![],
                 taken: None,
                 withdrawn: vec![],
-                failed: None,
                 report: None,
             },
             r#"{"act":"close","target":1,"closed":[],"withdrawn":[]}"#.into(),

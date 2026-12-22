@@ -274,7 +274,7 @@ fn reopening_uses_the_scanned_handles_cursor_and_previous_touch() {
     let tree = crate::record::recover::scan(dir.open_update(RECORD).unwrap(), &dir).unwrap();
     let cursor = tree.replay.written();
     let draft = Draft::new(tree.replay, 0);
-    let log = draft.install(&dir, tree.file).log;
+    let log = draft.install(tree.file).log;
     let run = Run::new(log, &scope, capture.publisher);
     run.certify(cursor.commit).unwrap();
     let next = run
@@ -299,7 +299,6 @@ fn a_close_detaches_but_its_line_still_certifies() {
         closed: Vec::new(),
         taken: None,
         withdrawn: Vec::new(),
-        failed: None,
         report: None,
     };
     let close = run.write(close, None).unwrap().commits.pop().unwrap();

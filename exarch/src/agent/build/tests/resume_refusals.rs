@@ -19,7 +19,7 @@ fn chat_preflight_refuses_before_truncating_the_torn_tail() {
     }
     let before = dir.read(RECORD).unwrap();
     let (tree, admitted, options) = planned(&dir);
-    assert!(tree.tear.is_some());
+    assert!(tree.tear().is_some());
     let cfg = LaunchConfig {
         tools: Toolset::default(),
         ..launch_config(&dir, 0)

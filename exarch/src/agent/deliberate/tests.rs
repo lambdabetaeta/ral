@@ -166,7 +166,7 @@ fn a_completion_append_failure_stops_the_batch_and_the_next_model_request() {
     let dir = session.run_dir();
     let saved =
         crate::record::recover::scan(dir.open(crate::record::RECORD).unwrap(), dir).unwrap();
-    assert!(saved.tear.is_some(), "the failed completion left a tear");
+    assert!(saved.tear().is_some(), "the failed completion left a tear");
     let end = usize::try_from(saved.replay.written().end).unwrap();
     let bytes = dir.read(crate::record::RECORD).unwrap();
     let saved: Vec<Record> = bytes[..end]

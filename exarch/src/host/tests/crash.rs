@@ -186,7 +186,7 @@ fn power_loss_drops_or_tears_only_an_uncertified_post() {
     let prefix = copy_run(&fixture, "prefix", &run, &bytes[..kept]);
     let tear = copy_run(&fixture, "tear", &run, &bytes[..torn]);
     assert_eq!(scan(&prefix).replay.written(), end);
-    assert_eq!(scan(&tear).tear, Some((end.end, torn as u64)));
+    assert_eq!(scan(&tear).tear(), Some((end.end, torn as u64)));
     assert_eq!(scan(&tear).replay.written(), end);
     let mut held = tear.open(RECORD).unwrap();
     for name in ["prefix", "tear"] {
@@ -218,7 +218,7 @@ fn power_loss_drops_or_tears_only_an_uncertified_post() {
             .next()
             .is_none()
     );
-    assert_eq!(recovered.tear, None);
+    assert_eq!(recovered.tear(), None);
     assert!(tear.read(RECORD).unwrap().starts_with(&bytes[..kept]));
     assert_eq!(
         run.read(RECORD).unwrap(),
@@ -413,7 +413,7 @@ fn retries_at_truncation_and_after_the_sync_preserve_recovered_facts() {
             [(seed, post)],
             "{point:?}"
         );
-        assert_eq!(recovered.tear, None, "{point:?}");
+        assert_eq!(recovered.tear(), None, "{point:?}");
         assert!(
             run.read(RECORD).unwrap().starts_with(&bytes[..start]),
             "{point:?}"
@@ -555,11 +555,10 @@ fn cross_agent_decisions_survive_uncertified_cuts_as_whole_lines() {
                 Point::CloseCommitted,
                 Line::Decision(Decision::Close {
                     target,
-                    failed: Some(Cause::Ended),
-                    report,
+                    report: Some((Cause::Ended, (parent, _))),
                     ..
                 }),
-            ) => *target == first && reaches_root(report),
+            ) => *target == first && *parent == ROOT,
             (Point::DismissCommitted, Line::Decision(Decision::Dismiss { actor, helper, .. })) => {
                 *actor == ROOT && *helper == second
             }

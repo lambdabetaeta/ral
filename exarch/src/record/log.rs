@@ -4,8 +4,8 @@ use super::context::Context;
 use super::decision::{Pre, Stepped};
 use super::recover::{Recovered, Unwritten, failed};
 use super::{
-    AgentId, Birth, Cause, Commit, Control, ControlState, Cursor, Decision, Forest, Line, Locus,
-    Node, NonEmpty, Post, PostId, RECORD, Record, Recorded, Refusal, Seq, Started, Sum, Transcript,
+    AgentId, Cause, Commit, Control, ControlState, Cursor, Forest, Line, Locus, Node, NonEmpty,
+    Post, PostId, RECORD, Record, Recorded, Refusal, Seq, Started, Sum, Transcript,
     fold_transcripts, transcript_witness,
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
@@ -456,11 +456,7 @@ impl Replay {
         // its seeds are that transcript as it stood before the line.
         let seeds = newborn.and(writer).map(Context::fork_seeds);
         let commits = self.ledger.step(line.cursor(), line.records(), stepped);
-        if let Line::Decision(
-            Decision::Found { started, .. } | Decision::Birth(Birth { started, .. }),
-        ) = act
-            && let Some(id) = newborn
-        {
+        if let Some((id, started)) = newborn {
             let rows = commits.iter().filter(|commit| commit.agent() == id);
             let rows = rows.flat_map(Commit::records);
             let context = Context::born(id, self.run_dir.clone(), rows, seeds)?;
@@ -473,7 +469,7 @@ impl Replay {
         }
         for commit in &commits {
             let id = commit.agent();
-            if newborn != Some(id)
+            if newborn.is_none_or(|(born, _)| born != id)
                 && let Some(context) = self.contexts.get_mut(&id)
             {
                 fold_transcripts(context, commit.records(), None)?;
@@ -587,17 +583,24 @@ impl Draft {
 
     /// The log of `file`, which holds every line of this draft durably and is
     /// positioned at its end.
-    pub(crate) fn install(self, dir: &OwnDir, file: File) -> Recovered {
+    pub(crate) fn install(self, file: File) -> Recovered {
         let written = self.replay.written();
-        crate::crash::certified(dir, written.commit, written.end);
+        let Replay {
+            ledger,
+            contexts,
+            run_dir,
+            heads: _,
+        } = self.replay;
+        crate::crash::certified(&run_dir, written.commit, written.end);
         Recovered {
-            log: Log::new(dir.clone(), file, self.replay.ledger),
-            contexts: self.replay.contexts,
+            log: Log::new(run_dir, file, ledger),
+            contexts,
         }
     }
 
     /// Publish a founding draft as the run's record, whole or not at all.
-    pub(crate) fn publish(self, dir: &OwnDir) -> Result<Recovered, Unwritten> {
+    pub(crate) fn publish(self) -> Result<Recovered, Unwritten> {
+        let dir = self.replay.run_dir();
         #[cfg(not(any(test, feature = "test-util")))]
         let publication = dir.publish(RECORD, &self.bytes, Visibility::Private);
         #[cfg(any(test, feature = "test-util"))]
@@ -607,7 +610,7 @@ impl Draft {
             || dir.publish(RECORD, &self.bytes, Visibility::Private),
         );
         match publication {
-            Ok(file) => Ok(self.install(dir, file)),
+            Ok(file) => Ok(self.install(file)),
             Err(error) => {
                 let error = failed(dir, RecordingStage::Append, &error.into());
                 Err(match dir.try_stat(RECORD) {
@@ -678,7 +681,7 @@ impl Log {
         let (bytes, sealed) =
             seal_next(self.ledger.written, line, at).map_err(AppendError::Failed)?;
         let records = sealed.records();
-        let newborn = sealed.line.newborn();
+        let newborn = sealed.line.newborn().map(|(id, _)| id);
         let transcripts: Vec<_> = records
             .iter()
             .filter(|record| Some(record.agent()) != newborn)

@@ -15,60 +15,54 @@ impl Pre<'_> {
     /// A payment by `agent`; `report` is what a parent owed a reply is told.
     ///
     /// # Errors
-    /// The agent is closed, or a report is given and it has no parent.
+    /// The agent is closed.
     pub(crate) fn pay(
         &self,
         agent: AgentId,
         status: Status<FOValue>,
-        report: Option<String>,
+        report: String,
     ) -> Result<Decision, Refusal> {
-        let report = self.addressed(agent, report)?;
         Ok(Decision::Pay {
             agent,
             status,
-            report,
+            report: self.owed(agent, report)?,
         })
     }
 
-    /// The close of `target` and all below it, failing it with `cause` if it owes a reply.
+    /// The close of `target` and all below it. A reply it owes fails with `cause`,
+    /// and `report` tells its parent.
     ///
     /// # Errors
-    /// The agent is closed, or a report is given and it has no parent.
+    /// The agent is closed.
     pub(crate) fn close(
         &self,
         target: AgentId,
         taken: Option<PostId>,
         cause: Cause,
-        report: Option<String>,
+        report: String,
     ) -> Result<Decision, Refusal> {
-        let parent = self.node(target)?.lineage.parent();
-        let mail = self.state(target)?.mail();
+        let report = self.owed(target, report)?.map(|told| (cause, told));
         Ok(Decision::Close {
             target,
             closed: self.below(target),
             taken,
-            withdrawn: withdrawn_at_close(mail, taken),
-            failed: mail.owes(parent).then_some(cause),
-            report: self.addressed(target, report)?,
+            withdrawn: withdrawn_at_close(self.state(target)?.mail(), taken),
+            report,
         })
     }
 
-    /// # Errors
-    /// The actor or helper is closed.
     pub(crate) fn dismiss(
         &self,
         actor: AgentId,
         helper: AgentId,
         rows: Vec<Presentation>,
-    ) -> Result<Decision, Refusal> {
-        let _ = self.node(actor)?;
-        let _ = self.node(helper)?;
-        Ok(Decision::Dismiss {
+    ) -> Decision {
+        Decision::Dismiss {
             actor,
             helper,
             closed: self.below(helper),
             rows,
-        })
+        }
     }
 
     /// # Errors
@@ -117,15 +111,14 @@ impl Pre<'_> {
     /// The opening of a reopened `agent`, leaving `reserved` pending.
     ///
     /// # Errors
-    /// The agent is closed, its context is not given, or a report is given and
-    /// it has no parent.
+    /// The agent is closed, or its context is not given.
     pub(crate) fn open(
         &self,
         agent: AgentId,
         reserved: Option<PostId>,
         note: ChatMessage,
         rows: Vec<Presentation>,
-        report: Option<String>,
+        report: String,
     ) -> Result<Decision, Refusal> {
         let (interrupted, imported, discarded) = opening_mail(self.state(agent)?, reserved);
         Ok(Decision::Open {
@@ -137,23 +130,17 @@ impl Pre<'_> {
             reserved,
             note,
             rows,
-            report: self.addressed(agent, report)?,
+            report: self.owed(agent, report)?,
         })
     }
 
-    /// `text` addressed to `agent`'s parent.
-    fn addressed(
-        &self,
-        agent: AgentId,
-        text: Option<String>,
-    ) -> Result<Option<(AgentId, String)>, Refusal> {
+    /// `text` addressed to `agent`'s parent, if `agent` owes it a reply.
+    fn owed(&self, agent: AgentId, text: String) -> Result<Option<(AgentId, String)>, Refusal> {
         let parent = self.node(agent)?.lineage.parent();
-        text.map(|text| {
-            parent
-                .map(|parent| (parent, text))
-                .ok_or_else(|| self.refuse(format!("agent {agent} has no parent to report to")))
-        })
-        .transpose()
+        let mail = self.state(agent)?.mail();
+        Ok(parent
+            .filter(|_| mail.owes(parent))
+            .map(|parent| (parent, text)))
     }
 
     /// The pending posts a clear, or else a rebind, of `owner` withdraws: what

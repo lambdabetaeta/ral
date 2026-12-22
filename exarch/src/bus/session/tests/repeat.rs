@@ -60,7 +60,7 @@ fn resume(
     let recovery = plan(tree, admitted, options, outcomes).unwrap();
     assert_eq!(dir.read(RECORD).unwrap(), before, "planning does not write");
     let seeds = recovery.seeds().to_vec();
-    let recovered = recovery.commit(dir).unwrap();
+    let recovered = recovery.commit().unwrap();
     let run = Run::new(
         recovered.log,
         &SessionScope::default(),

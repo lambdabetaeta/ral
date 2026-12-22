@@ -446,7 +446,7 @@ impl AgentLog {
         let run = self.seam.run().clone();
         let at = crate::app::now_unix_ms();
         drop(run.write_built(id, Some(&mut self.context), at, |pre| {
-            pre.open(id, None, note, Vec::new(), None)
+            pre.open(id, None, note, Vec::new(), String::new())
         })?);
         Ok(())
     }

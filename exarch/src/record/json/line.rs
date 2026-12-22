@@ -326,10 +326,8 @@ internal! {
             taken: Option<PostId> => optional,
             withdrawn: Vec<PostId> => required,
             #[serde(skip_serializing_if = "Option::is_none")]
-            failed: Option<RawDatum<Cause>> => optional,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            report: Option<RawReport> => optional,
-        } = [Decision::Close { target, closed, taken, withdrawn, failed, report }],
+            report: Option<RawFailedReport> => optional,
+        } = [Decision::Close { target, closed, taken, withdrawn, report }],
         "dismiss" Dismiss {
             actor: AgentId => required,
             helper: AgentId => required,
@@ -393,6 +391,14 @@ product! {
 
 product! {
     RawReport<(AgentId, String)> = [(parent, text)] {
+        parent: AgentId,
+        text: String,
+    }
+}
+
+product! {
+    RawFailedReport<(Cause, (AgentId, String))> = [(cause, (parent, text))] {
+        cause: RawDatum<Cause>,
         parent: AgentId,
         text: String,
     }

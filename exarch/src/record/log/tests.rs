@@ -304,7 +304,7 @@ fn found_in(dir: &OwnDir) {
             resumable: true,
         }))
         .unwrap();
-    drop(draft.publish(dir).unwrap());
+    drop(draft.publish().unwrap());
 }
 
 /// A resume of [`found_in`]'s run with a prompt, planned and not committed.
@@ -338,11 +338,11 @@ fn a_short_write_is_uncertain_and_an_unopened_batch_is_not_staged() {
     let founded = dir.read(RECORD).unwrap();
     let mut short = planned(&dir);
     short.fail_after(5);
-    assert!(matches!(short.commit(&dir), Err(Unwritten::Uncertain(_))));
+    assert!(matches!(short.commit(), Err(Unwritten::Uncertain(_))));
     let torn = dir.read(RECORD).unwrap();
     assert_eq!(torn.len(), founded.len() + 5);
     assert_eq!(&torn[..founded.len()], founded);
-    drop(planned(&dir).commit(&dir).unwrap());
+    drop(planned(&dir).commit().unwrap());
 
     for (tag, resize) in [
         (
@@ -361,7 +361,7 @@ fn a_short_write_is_uncertain_and_an_unopened_batch_is_not_staged() {
         resize(&dir);
         let image = dir.read(RECORD).unwrap();
         assert!(
-            matches!(refused.commit(&dir), Err(Unwritten::Untouched(_))),
+            matches!(refused.commit(), Err(Unwritten::Untouched(_))),
             "{tag}"
         );
         assert_eq!(dir.read(RECORD).unwrap(), image, "{tag}");
@@ -475,7 +475,7 @@ impl Seeded {
             )))))[0],
         );
         let mut recovered = draft
-            .publish(&dir)
+            .publish()
             .unwrap_or_else(|_| panic!("the founding publishes"));
         let context = recovered.contexts.remove(&ROOT).unwrap();
         Self {
@@ -530,18 +530,11 @@ fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
     let mut run = Seeded::new();
     let (close_command, surface, human) = (run.close, run.surface, run.human);
     let pre = run.log.pre(AT, Some(&run.context));
-    let pay = pre
-        .pay(CHILD, Status::Stopped, Some("done".into()))
-        .unwrap();
+    let pay = pre.pay(CHILD, Status::Stopped, "done".into()).unwrap();
     let close = pre
-        .close(
-            CHILD,
-            Some(close_command),
-            Cause::Ended,
-            Some("closed".into()),
-        )
+        .close(CHILD, Some(close_command), Cause::Ended, "closed".into())
         .unwrap();
-    let dismiss = pre.dismiss(ROOT, CHILD, Vec::new()).unwrap();
+    let dismiss = pre.dismiss(ROOT, CHILD, Vec::new());
     let clear = pre.clear(ROOT, run.clear).unwrap();
     let rebind = pre.rebind(ROOT, "rebound".into()).unwrap();
     let fire = pre.fire(ROOT, "cron", Some(AT + 1), "wake".into()).unwrap();
@@ -551,7 +544,7 @@ fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
             Some(run.seed),
             ChatMessage::user("note"),
             Vec::new(),
-            None,
+            String::new(),
         )
         .unwrap();
     for base in [&pay, &close, &dismiss, &clear, &rebind, &fire, &open] {
@@ -565,7 +558,6 @@ fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
         forged!(close, Close.taken => |taken| *taken = Some(surface)),
         forged!(close, Close.withdrawn => |withdrawn| withdrawn.clear()),
         forged!(close, Close.withdrawn => |withdrawn| withdrawn.push(withdrawn[0])),
-        forged!(close, Close.failed => |failed| *failed = None),
         forged!(close, Close.report => |report| *report = None),
         forged!(dismiss, Dismiss.closed => |closed| closed.clear()),
         forged!(clear, Clear.command => |command| *command = surface),
@@ -747,8 +739,10 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
     // What is paid is not owed, a report is its sender's, and the closed are gone.
     let append = |run: &mut Seeded, line| run.log.append(line, None, AT).unwrap();
     let pay = |run: &Seeded| {
-        let report = Some("done".into());
-        let paid = run.log.pre(AT, None).pay(GRAND, Status::Stopped, report);
+        let paid = run
+            .log
+            .pre(AT, None)
+            .pay(GRAND, Status::Stopped, "done".into());
         Line::Decision(paid.unwrap())
     };
     let untaken = task(&run, GRAND, of_agent);
@@ -757,9 +751,8 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
     };
     drop(append(&mut run, local(GRAND, LocalRow::Control(taken))));
     let paid = pay(&run);
-    drop(append(&mut run, paid));
-    let again = pay(&run);
-    run.assert_refused(again, "field `report`");
+    drop(append(&mut run, paid.clone()));
+    run.assert_refused(paid, "field `report`");
     let clear = |agent| {
         let sender = LocalSender::Command(Verb::Clear);
         let text = "/clear".into();
@@ -785,7 +778,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
     let closed = run
         .log
         .pre(AT, None)
-        .close(GRAND, None, Cause::Ended, None)
+        .close(GRAND, None, Cause::Ended, "closed".into())
         .unwrap();
     drop(append(&mut run, Line::Decision(closed)));
     let late = Presentation::Forensic(Forensic::Cancelled);
@@ -800,7 +793,7 @@ fn opening(run: &Seeded, edit: impl FnOnce(&mut Decision)) -> Decision {
     let note = ChatMessage::user("note");
     let pre = run.log.pre(AT, Some(&run.context));
     let mut open = pre
-        .open(ROOT, Some(run.seed), note, Vec::new(), None)
+        .open(ROOT, Some(run.seed), note, Vec::new(), String::new())
         .unwrap();
     edit(&mut open);
     open
@@ -1015,7 +1008,7 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
         let pending = state.mail().pending().map(|(id, _)| id).collect();
         (pending, state.schedules().is_empty())
     };
-    let done = || Some("done".to_owned());
+    let done = || "done".to_owned();
     let everything = vec![
         run.surface,
         run.human,
@@ -1036,7 +1029,7 @@ fn what_an_epoch_a_payment_or_a_close_leaves_of_mail_and_bookings() {
         after(pre.clear(ROOT, run.clear).unwrap(), ROOT),
         (vec![run.human, run.new, staged], true)
     );
-    let paid = pre.pay(ROOT, Status::Stopped, None).unwrap();
+    let paid = pre.pay(ROOT, Status::Stopped, done()).unwrap();
     assert_eq!(after(paid, ROOT), (everything, false));
     let (pending, no_bookings) = after(pre.pay(CHILD, Status::Stopped, done()).unwrap(), CHILD);
     assert!(no_bookings && pending.contains(&run.close) && !pending.contains(&child_wakeup));
@@ -1114,7 +1107,7 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
         rows.map(|(agent, _)| agent).collect()
     };
     let close = pre
-        .close(CHILD, None, Cause::Ended, Some("closed".into()))
+        .close(CHILD, None, Cause::Ended, "closed".into())
         .unwrap();
     assert_eq!(owners(&close), [GRAND, CHILD, CHILD, CHILD, ROOT]);
     let clear = pre.clear(ROOT, run.clear).unwrap();
@@ -1141,9 +1134,9 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
         text: "hello".into(),
         rows,
     };
-    let dismiss = |rows| pre.dismiss(ROOT, CHILD, rows).unwrap();
+    let dismiss = |rows| pre.dismiss(ROOT, CHILD, rows);
     let open = |rows| {
-        pre.open(ROOT, None, ChatMessage::user("note"), rows, None)
+        pre.open(ROOT, None, ChatMessage::user("note"), rows, String::new())
             .unwrap()
     };
     let cases: [(Build<'_>, &[AgentId]); 5] = [

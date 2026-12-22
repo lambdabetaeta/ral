@@ -28,7 +28,6 @@ use std::time::Duration;
 pub(crate) struct ValidatedTree {
     pub(crate) file: File,
     pub(crate) measured_len: u64,
-    pub(crate) tear: Option<(u64, u64)>,
     pub(crate) usage: Usage,
     pub(crate) replay: Replay,
 }
@@ -38,7 +37,6 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
     let measured_len = file.metadata()?.len();
     let mut replay = Replay::new(run_dir.clone());
     let mut usage = Usage::default();
-    let mut tear = None;
     for line in read_lines(&mut file, &path, replay.written(), measured_len)? {
         let line = match line {
             Ok(line) => line,
@@ -47,7 +45,6 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
                     && error.bytes.end == measured_len
                     && replay.written().commit != 0 =>
             {
-                tear = Some((error.bytes.start, error.bytes.end));
                 break;
             }
             Err(error) => return Err(error.into()),
@@ -65,13 +62,22 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
     Ok(ValidatedTree {
         file,
         measured_len,
-        tear,
         usage,
         replay,
     })
 }
 
+/// The torn tail of a file of `len` bytes whose whole lines end at `scanned`.
+fn tear(scanned: Cursor, len: u64) -> Option<(u64, u64)> {
+    (scanned.end < len).then_some((scanned.end, len))
+}
+
 impl ValidatedTree {
+    #[cfg(test)]
+    pub(crate) fn tear(&self) -> Option<(u64, u64)> {
+        tear(self.replay.written(), self.measured_len)
+    }
+
     fn path(&self) -> PathBuf {
         self.replay.run_dir().path().join(RECORD)
     }
@@ -216,7 +222,6 @@ pub(crate) struct Recovery {
     measured_len: u64,
     /// The end of the scanned prefix.
     scanned: Cursor,
-    torn: bool,
     draft: Draft,
     seeds: Vec<(AgentId, PostId)>,
     #[cfg(test)]
@@ -234,7 +239,6 @@ pub(crate) fn plan(
     let ValidatedTree {
         file,
         measured_len,
-        tear,
         replay,
         ..
     } = tree;
@@ -318,7 +322,6 @@ pub(crate) fn plan(
         file,
         measured_len,
         scanned: written,
-        torn: tear.is_some(),
         draft,
         seeds,
         #[cfg(test)]
@@ -355,17 +358,17 @@ impl Recovery {
 
     /// Cut any torn tail from the scanned file and append the plan in one write,
     /// durable on return.
-    pub(crate) fn commit(self, dir: &OwnDir) -> Result<Recovered, Unwritten> {
+    pub(crate) fn commit(self) -> Result<Recovered, Unwritten> {
         let Self {
             mut file,
             measured_len,
             scanned,
-            torn,
             draft,
             seeds: _,
             #[cfg(test)]
             fail_after,
         } = self;
+        let dir = draft.replay.run_dir();
         let path = ral_core::path::shown(dir.path().join(RECORD));
         let found = file.metadata().map_err(Unwritten::Untouched)?.len();
         if found != measured_len {
@@ -377,7 +380,7 @@ impl Recovery {
         let untouched =
             |error: io::Error| Unwritten::Untouched(failed(dir, RecordingStage::Sync, &error));
         let uncertain = |stage, error: io::Error| Unwritten::Uncertain(failed(dir, stage, &error));
-        if torn {
+        if tear(scanned, measured_len).is_some() {
             file.set_len(scanned.end)
                 .and_then(|()| file.sync_data())
                 .map_err(untouched)?;
@@ -397,7 +400,7 @@ impl Recovery {
             .map_err(|error| uncertain(RecordingStage::Append, error))?;
         file.sync_data()
             .map_err(|error| uncertain(RecordingStage::Sync, error))?;
-        Ok(draft.install(dir, file))
+        Ok(draft.install(file))
     }
 }
 
@@ -419,14 +422,13 @@ fn parent_of(replay: &Replay, id: AgentId) -> Option<AgentId> {
 
 /// The close of a helper that cannot be reopened, telling a parent it owed why.
 fn closing(draft: &Draft, id: AgentId, now: u64, why: &str) -> io::Result<Line> {
-    let parent = parent_of(&draft.replay, id)
-        .ok_or_else(|| invalid(format!("cannot resume the human root {id}: {why}")))?;
-    let report = draft.replay.control(id).mail().owes(Some(parent)).then(|| {
-        format!(
-            "{}\n[EXARCH // It could not be reopened after a restart, and is closed: {why}]",
-            restarted_notice(draft.replay.head(id), now)
-        )
-    });
+    if parent_of(&draft.replay, id).is_none() {
+        return Err(invalid(format!("cannot resume the human root {id}: {why}")));
+    }
+    let report = format!(
+        "{}\n[EXARCH // It could not be reopened after a restart, and is closed: {why}]",
+        restarted_notice(draft.replay.head(id), now)
+    );
     draft
         .pre(id)
         .close(id, None, Cause::Restarted, report)
@@ -596,9 +598,7 @@ fn opening(
         })
         .into_iter()
         .collect();
-    let report = mail
-        .owes(parent)
-        .then(|| restarted_notice(replay.head(id), now));
+    let report = restarted_notice(replay.head(id), now);
     draft
         .pre(id)
         .open(id, reserved, ChatMessage::user(text), rows, report)

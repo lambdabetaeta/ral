@@ -75,27 +75,19 @@ impl Guard<'_> {
         units
     }
 
-    /// Unmark the lent posts still pending.
+    /// Give back what the hand holds, which is all that is marked lent.
     fn restore(&mut self, owner: AgentId, units: &mut VecDeque<Unit>) {
+        units.clear();
         let (Some(desk), Some(control)) = (self.desks.get(&owner), self.log.control(owner)) else {
-            units.clear();
             return;
         };
-        let given: Vec<_> = units
-            .iter()
-            .flat_map(Unit::posts)
-            .filter(|post| desk.lent.contains(post))
-            .collect();
-        units.clear();
         let over = desk.exchange.is_some() && control.mail().job().is_none();
         // Writing nothing wakes nobody.
-        if given.is_empty() && !over {
+        if desk.lent.is_empty() && !over {
             return;
         }
         let desk = self.desks.get_mut(&owner).expect("read above");
-        for post in &given {
-            let _ = desk.lent.remove(post);
-        }
+        desk.lent.clear();
         if over {
             desk.exchange = None;
         }

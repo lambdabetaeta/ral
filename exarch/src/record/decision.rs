@@ -148,8 +148,8 @@ pub(crate) enum Decision {
         closed: Vec<AgentId>,
         taken: Option<PostId>,
         withdrawn: Vec<PostId>,
-        failed: Option<Cause>,
-        report: Option<(AgentId, String)>,
+        /// The failure of an owed reply, and what tells the parent.
+        report: Option<(Cause, (AgentId, String))>,
     },
     Dismiss {
         actor: AgentId,
@@ -200,14 +200,15 @@ impl Line {
         }
     }
 
-    /// The agent born on this line, whose transcript rows open its context.
-    pub(crate) fn newborn(&self) -> Option<AgentId> {
+    /// The agent born on this line, whose transcript rows open its context, and
+    /// its start.
+    pub(crate) fn newborn(&self) -> Option<(AgentId, &Started)> {
         let Self::Decision(decision) = self else {
             return None;
         };
         match decision {
-            Decision::Found { .. } => Some(AgentId::new(0)),
-            Decision::Birth(birth) => Some(birth.child),
+            Decision::Found { started, .. } => Some((AgentId::new(0), started)),
+            Decision::Birth(birth) => Some((birth.child, &birth.started)),
             Decision::Message { .. }
             | Decision::Pay { .. }
             | Decision::Close { .. }
@@ -364,18 +365,17 @@ impl Decision {
                 closed,
                 taken: command,
                 withdrawn,
-                failed,
                 report,
             } => closed_rows(closed)
                 .chain(command.map(|command| (*target, taken(command))))
                 .chain(
-                    failed
+                    report
                         .as_ref()
-                        .map(|why| (*target, failed_row(why.clone()))),
+                        .map(|(why, _)| (*target, failed_row(why.clone()))),
                 )
                 .chain(withdrawn_row(*target, withdrawn))
                 .chain([(*target, Control::SessionClosed.into())])
-                .chain(report.as_ref().map(|report| report_row(*target, report)))
+                .chain(report.as_ref().map(|(_, told)| report_row(*target, told)))
                 .collect(),
             Self::Dismiss {
                 actor,
@@ -699,12 +699,22 @@ impl Stepped {
             .map_err(|why| pre.refuse(format!("agent {agent}: {why}")))
     }
 
+    /// Post `child`'s report: its parent is told exactly when it is owed a reply.
     fn report(
         &mut self,
         pre: &Pre<'_>,
+        act: &str,
         child: AgentId,
         report: Option<&(AgentId, String)>,
     ) -> Result<(), Refusal> {
+        let parent = pre.node(child)?.lineage.parent();
+        let owes = pre.state(child)?.mail().owes(parent);
+        pre.expect(
+            act,
+            "report",
+            &report.map(|(to, _)| *to),
+            &parent.filter(|_| owes),
+        )?;
         report.map_or(Ok(()), |(parent, text)| {
             self.post(pre, *parent, Sender::Report { child }, text.clone())
         })
@@ -886,28 +896,21 @@ impl Stepped {
                 if parent.is_none() && !mail.answering() {
                     return Err(pre.refuse("a root may reply only to a taken, unanswered seed"));
                 }
-                pre.expect(
-                    "payment",
-                    "report",
-                    &report.as_ref().map(|(to, _)| *to),
-                    &parent.filter(|_| mail.owes(parent)),
-                )?;
                 let (_, state) = self.touch(pre, *agent)?;
                 state.mail.pay(pre.number, parent, status.clone());
                 if parent.is_some() {
                     state.schedules.clear();
                 }
-                self.report(pre, *agent, report.as_ref())
+                self.report(pre, "payment", *agent, report.as_ref())
             }
             Decision::Close {
                 target,
                 closed,
                 taken,
                 withdrawn,
-                failed,
                 report,
             } => {
-                let parent = pre.node(*target)?.lineage.parent();
+                let _ = pre.node(*target)?;
                 let mail = pre.state(*target)?.mail();
                 pre.expect("close", "closed", closed, &pre.below(*target))?;
                 if taken.is_some_and(|id| {
@@ -929,16 +932,10 @@ impl Stepped {
                     mail,
                     taken.iter().chain(withdrawn).copied(),
                 )?;
-                pre.expect("close", "failed", &failed.is_some(), &mail.owes(parent))?;
-                pre.expect(
-                    "close",
-                    "report",
-                    &report.as_ref().map(|(to, _)| *to),
-                    &parent.filter(|_| mail.owes(parent)),
-                )?;
                 self.seal_ended(pre, closed)?;
-                self.seal(pre, *target, failed.clone())?;
-                self.report(pre, *target, report.as_ref())
+                self.seal(pre, *target, report.as_ref().map(|(why, _)| why.clone()))?;
+                let told = report.as_ref().map(|(_, told)| told);
+                self.report(pre, "close", *target, told)
             }
             Decision::Dismiss {
                 actor,
@@ -1009,7 +1006,7 @@ impl Stepped {
                 self.seal_ended(pre, closed)?;
                 let (node, state) = self.touch(pre, *owner)?;
                 node.epoch = pre.number;
-                state.mail.rebind_epoch(withdrawn).map_err(|why| {
+                state.mail.withdraw(withdrawn).map_err(|why| {
                     pre.refuse(format!("rebind: field `withdrawn`: agent {owner}: {why}"))
                 })
             }
@@ -1090,18 +1087,12 @@ impl Stepped {
                     imported.iter().chain(discarded).chain(reserved).copied(),
                 )?;
                 pre.expect("opening", "turn", turn, &pre.context_of(*agent)?.next_id())?;
-                pre.expect(
-                    "opening",
-                    "report",
-                    &report.as_ref().map(|(to, _)| *to),
-                    &parent.filter(|_| mail.owes(parent)),
-                )?;
                 let (_, state) = self.touch(pre, *agent)?;
                 state
                     .mail
                     .reopen(pre.number, parent, *interrupted, imported, discarded)
                     .map_err(|why| pre.refuse(format!("agent {agent}: {why}")))?;
-                self.report(pre, *agent, report.as_ref())
+                self.report(pre, "opening", *agent, report.as_ref())
             }
         }
     }

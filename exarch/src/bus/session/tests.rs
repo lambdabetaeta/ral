@@ -119,7 +119,7 @@ fn recover_with(
     adjust(&mut outcomes);
     let recovery = plan(tree, admitted, options, &outcomes).unwrap();
     let seeds = recovery.seeds().to_vec();
-    let recovered = recovery.commit(dir).unwrap();
+    let recovered = recovery.commit().unwrap();
     let run = Run::new(
         recovered.log,
         &SessionScope::default(),

@@ -137,13 +137,13 @@ fn scan_distinguishes_a_final_tear_from_foreign_or_interior_damage() {
         if is_tear {
             let offset = prefix.len();
             assert_eq!(
-                tree.unwrap().tear,
+                tree.unwrap().tear(),
                 Some((offset as u64, image.len() as u64))
             );
             drop(recover(dir, &options(None)));
             let recovered = dir.read(RECORD).unwrap();
             assert_eq!(&recovered[..offset], prefix);
-            assert!(scanned(dir).tear.is_none());
+            assert!(scanned(dir).tear().is_none());
             assert!(dir.stat("record.jsonl.crash").is_none(), "no tear is kept");
             raw_append(dir, tail);
             drop(recover(dir, &options(None)));
@@ -309,7 +309,7 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
         .seam()
         .run()
         .write_built(actor, None, crate::app::now_unix_ms(), |pre| {
-            pre.dismiss(actor, helper, vec![usage_row()])
+            Ok(pre.dismiss(actor, helper, vec![usage_row()]))
         })
         .unwrap();
     let [child_slice, root_slice] = slices.commits.as_slice() else {
@@ -545,7 +545,7 @@ impl Live {
             self.lines,
             "a step writes one line"
         );
-        assert!(tree.tear.is_none());
+        assert!(tree.tear().is_none());
         assert_eq!(self.run.written().unwrap(), tree.replay.written());
         for (id, node) in tree.replay.forest().iter() {
             let ended = match node.end {
@@ -728,25 +728,25 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
     live.take_first(h1);
     live.decide_by(
         h1,
-        |pre| pre.pay(h1, Status::Stopped, Some("done".into())),
+        |pre| pre.pay(h1, Status::Stopped, "done".into()),
         None,
         None,
     );
     live.decide_by(
         h1,
-        |pre| pre.close(h1, None, Cause::Ended, None),
+        |pre| pre.close(h1, None, Cause::Ended, "closed".into()),
         None,
         None,
     );
     live.decide_by(
         h6,
-        |pre| pre.close(h6, None, Cause::Ended, Some("closed".into())),
+        |pre| pre.close(h6, None, Cause::Ended, "closed".into()),
         None,
         None,
     );
     live.decide_by(
         root,
-        |pre| pre.dismiss(root, h2, vec![usage_row()]),
+        |pre| Ok(pre.dismiss(root, h2, vec![usage_row()])),
         None,
         None,
     );
@@ -807,11 +807,15 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
     });
     live.decide(stage, None, None);
     live.take_first(r2);
-    live.decide_by(r2, |pre| pre.pay(r2, Status::Stopped, None), None, None);
+    live.decide_by(
+        r2,
+        |pre| pre.pay(r2, Status::Stopped, "done".into()),
+        None,
+        None,
+    );
 
     live.take_first(h5);
-    let reopen = |live: &mut Live, agent, report: Option<&str>| {
-        let report = report.map(Into::into);
+    let reopen = |live: &mut Live, agent| {
         live.decide_by(
             agent,
             |pre| {
@@ -820,15 +824,15 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
                     None,
                     ChatMessage::user("resumed"),
                     Vec::new(),
-                    report,
+                    "restarted".into(),
                 )
             },
             Some(agent),
             None,
         );
     };
-    reopen(&mut live, h5, Some("restarted"));
-    reopen(&mut live, r1, None);
+    reopen(&mut live, h5);
+    reopen(&mut live, r1);
 
     live.decide_by(
         root,
@@ -848,7 +852,7 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
                 Some(seed),
                 ChatMessage::user("resumed"),
                 vec![usage_row()],
-                None,
+                "restarted".into(),
             )
         },
         Some(root),

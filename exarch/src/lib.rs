@@ -1041,7 +1041,6 @@ mod tests {
                         closed: Vec::new(),
                         taken: None,
                         withdrawn: Vec::new(),
-                        failed: None,
                         report: None,
                     }),
                 );

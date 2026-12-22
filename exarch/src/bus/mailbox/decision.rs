@@ -1,7 +1,6 @@
 //! Decisions that cross agents: each writes under one lock, then certifies and
 //! cancels outside it.
 
-use super::super::post::Source;
 use super::super::run::Guard;
 use super::super::seam::rows_of;
 use super::{Admission, AgentAddress, AgentIdentity, AgentMailbox, Extra, Refused};
@@ -31,23 +30,13 @@ fn presentation(rows: NonEmpty<Presentation>) -> NonEmpty<LocalRow> {
 }
 
 impl Guard<'_> {
-    /// Refuse unless `post` is a command of `agent`'s that its `Hand` holds.
-    fn lent_command(&self, agent: AgentId, post: PostId) -> Result<(), Unavailable> {
-        let command = self
-            .log
-            .control(agent)
-            .and_then(|control| control.mail().post(post))
-            .is_some_and(|post| {
-                matches!(
-                    Source::of(&post.sender),
-                    Source::Read | Source::Rewrite | Source::Model
-                )
-            });
+    /// Refuse unless `agent`'s `Hand` holds `post`.
+    fn in_hand(&self, agent: AgentId, post: PostId) -> Result<(), Unavailable> {
         let lent = self
             .desks
             .get(&agent)
             .is_some_and(|desk| desk.lent.contains(&post));
-        (command && lent).then_some(()).ok_or(Unavailable::Ended)
+        lent.then_some(()).ok_or(Unavailable::Ended)
     }
 
     /// The homes of those of `agents` whose owners live.
@@ -69,14 +58,11 @@ impl Guard<'_> {
         let id = actor.id();
         self.live(&actor.0)?;
         if let Some(take) = take {
-            self.lent_command(id, take)?;
+            self.in_hand(id, take)?;
         }
         let closed = self.log.subtree(id);
-        let owes = self.view(&actor.0)?.owes();
-        let (text, extra) = owes
-            .then(|| actor.report(Status::Failed(cause.clone())))
-            .unzip();
-        let arrival = actor.parent_id().zip(extra);
+        let (text, extra) = actor.report(Status::Failed(cause.clone()));
+        let arrival = actor.parent_id().map(|parent| (parent, extra));
         let line = self
             .decide(id, None, arrival, now_unix_ms(), |pre| {
                 pre.close(id, take, cause, text)
@@ -103,7 +89,7 @@ impl Guard<'_> {
         let shown = rows(true).into_iter().collect();
         let line = self
             .decide(id, None, None, now_unix_ms(), |pre| {
-                pre.dismiss(id, helper, shown)
+                Ok(pre.dismiss(id, helper, shown))
             })?
             .number;
         Ok(Some((line, self.homes(&closed))))
@@ -177,7 +163,7 @@ impl AgentAddress {
             let mut guard = self.run().lock()?;
             guard.live(&self.0)?;
             if let Some(command) = birth.command() {
-                guard.lent_command(self.id(), command)?;
+                guard.in_hand(self.id(), command)?;
             }
             let born = guard
                 .append(Line::Decision(Decision::Birth(birth)), context, None)?
@@ -278,16 +264,12 @@ impl AgentAddress {
         let line = {
             let mut guard = self.run().lock()?;
             guard.live(&self.0)?;
-            let view = guard.view(&self.0)?;
-            if self.parent().is_none() && !view.mail().answering() {
+            if self.parent().is_none() && !guard.view(&self.0)?.mail().answering() {
                 return Ok(());
             }
-            let (text, extra) = view.owes().then(|| self.report(status.clone())).unzip();
-            if let Some(parent) = self.parent().filter(|_| extra.is_some()) {
-                guard.live(&parent.0)?;
-            }
+            let (text, extra) = self.report(status.clone());
             let id = self.id();
-            let arrival = self.parent_id().zip(extra);
+            let arrival = self.parent_id().map(|parent| (parent, extra));
             guard
                 .decide(id, None, arrival, now_unix_ms(), |pre| {
                     pre.pay(id, status, text)
@@ -344,7 +326,7 @@ impl AgentAddress {
         let (line, generation, homes) = {
             let mut guard = self.run().lock()?;
             guard.live(&self.0)?;
-            guard.lent_command(self.id(), take)?;
+            guard.in_hand(self.id(), take)?;
             if self.parent().is_some() && guard.view(&self.0)?.mail().answering() {
                 let taken = LocalControl::Taken {
                     posts: NonEmpty::one(take),

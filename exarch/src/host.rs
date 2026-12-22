@@ -249,9 +249,7 @@ impl Launch {
         };
         let (prepared, signals, draft, seeds) =
             prepare().map_err(|error| launch_error(error, before, Vec::new()))?;
-        let recovered = draft
-            .publish(&dir)
-            .map_err(|error| unwritten(error, before))?;
+        let recovered = draft.publish().map_err(|error| unwritten(error, before))?;
         Ok(Self::assemble(prepared, signals, recovered, seeds))
     }
 
@@ -265,7 +263,6 @@ impl Launch {
         options: &recover::ResumeOptions,
     ) -> io::Result<Self> {
         let before = before_commit(options.seed.is_some(), admitted.reserved());
-        let dir = cfg.run_dir.clone();
         let prepare = || {
             let (prepared, outcomes) =
                 owners::preflight(cfg, system, engine, provider, &tree, options)?;
@@ -279,7 +276,7 @@ impl Launch {
             prepare().map_err(|error| launch_error(error, before, Vec::new()))?;
         let seeds = recovery.seeds().to_vec();
         let recovered = recovery
-            .commit(&dir)
+            .commit()
             .map_err(|error| unwritten(error, before))?;
         crate::crash::hit(crate::crash::Point::ResumeSynced);
         Ok(Self::assemble(prepared, signals, recovered, seeds))

@@ -67,7 +67,6 @@ pub(super) fn resume(dir: &OwnDir, tag: &str) -> crate::host::Host {
 
 /// Recover `tree` through assembly, returning what preflight found of each agent.
 fn recover(
-    dir: &OwnDir,
     tag: &str,
     cfg: LaunchConfig,
     tree: ValidatedTree,
@@ -84,7 +83,7 @@ fn recover(
     )
     .unwrap();
     let recovery = plan(tree, admitted, &options, &outcomes).unwrap();
-    let recovered = recovery.commit(dir).unwrap();
+    let recovered = recovery.commit().unwrap();
     let run = crate::bus::Run::new(
         recovered.log,
         prepared.root_scope(),
@@ -135,7 +134,7 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
         bureau: Arc::new(Bureau::offline_for_test(CredentialStore::default())),
         ..launch_config(&dir, 3)
     };
-    let (outcomes, assembled) = recover(&dir, "lost-helpers", cfg, tree, admitted);
+    let (outcomes, assembled) = recover("lost-helpers", cfg, tree, admitted);
     for (id, says) in ids
         .iter()
         .zip(["unusable recorded grants", "openrouter", "invalid cron"])
@@ -176,7 +175,7 @@ fn a_reopened_helper_keeps_its_recorded_model_without_a_listing() {
         bureau: bureau.clone(),
         ..launch_config(&dir, 3)
     };
-    let (outcomes, assembled) = recover(&dir, "kept-model", cfg, tree, admitted);
+    let (outcomes, assembled) = recover("kept-model", cfg, tree, admitted);
     assert!(matches!(
         &outcomes[&id],
         Outcome::Ready { selected, .. } if **selected == saved

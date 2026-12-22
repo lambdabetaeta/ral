@@ -162,15 +162,15 @@ impl Mail {
         withdrawn: &[PostId],
     ) -> Result<(), String> {
         let _ = self.withdraw_one(command)?;
-        self.rebind_epoch(withdrawn)?;
+        self.withdraw(withdrawn)?;
         self.answering = false;
         self.life = Life::Idle;
         self.opening_due = true;
         Ok(())
     }
 
-    pub(super) fn rebind_epoch(&mut self, withdrawn: &[PostId]) -> Result<(), String> {
-        withdrawn
+    pub(super) fn withdraw(&mut self, posts: &[PostId]) -> Result<(), String> {
+        posts
             .iter()
             .try_for_each(|&id| self.withdraw_one(id).map(drop))
     }
@@ -187,10 +187,8 @@ impl Mail {
         if self.owes(parent) {
             self.answer(line, Status::Failed(Cause::Restarted));
         }
-        imported
-            .iter()
-            .chain(discarded)
-            .try_for_each(|&id| self.withdraw_one(id).map(drop))?;
+        self.withdraw(imported)?;
+        self.withdraw(discarded)?;
         self.answering = false;
         self.life = if interrupted {
             Life::Interrupted
