@@ -1283,16 +1283,51 @@ fn record_json_every_presentation_arm_matches_successful_compact_and_pretty_serd
     ];
     for display in displays {
         round_trip(&display);
+        let wire = format!(r#"{{"display":{}}}"#, structural(&display));
+        spelled(&Presentation::Display(display.clone()), &wire);
         spelled(
-            &Presentation::Display(display.clone()),
-            &format!(r#"{{"display":{}}}"#, structural(&display)),
+            &LocalRow::Authored(Authored::Present(Presentation::Display(display))),
+            &wire,
         );
     }
     for forensic in forensics {
         round_trip(&forensic);
+        let wire = format!(r#"{{"forensic":{}}}"#, structural(&forensic));
+        spelled(&Presentation::Forensic(forensic.clone()), &wire);
         spelled(
-            &Presentation::Forensic(forensic.clone()),
-            &format!(r#"{{"forensic":{}}}"#, structural(&forensic)),
+            &LocalRow::Authored(Authored::Present(Presentation::Forensic(forensic))),
+            &wire,
+        );
+    }
+}
+
+#[test]
+fn record_json_unknown_tags_are_refused_at_every_level() {
+    fn refused<T: JsonDecode>(text: &str, unknown: &str) {
+        let error = failure::<T>(text);
+        assert!(
+            matches!(&*error.cause, DecodeCause::UnknownTag { tag, .. } if tag == unknown),
+            "{text}: {:?}",
+            error.cause
+        );
+    }
+    refused::<Line>(r#"{"kind":"commit"}"#, "commit");
+    refused::<Decision>(r#"{"act":"retire"}"#, "retire");
+    refused::<LocalRow>(r#"{"record":{}}"#, "record");
+    refused::<Presentation>(r#"{"control":{}}"#, "control");
+    refused::<Presentation>(r#"{"display":{"banner":{}}}"#, "banner");
+    refused::<Presentation>(r#"{"forensic":{"banner":{}}}"#, "banner");
+    // What only a decision writes has no local spelling.
+    for event in ["session_started", "session_closed", "cleared", "dismissed"] {
+        refused::<LocalControl>(&format!(r#"{{"event":"{event}"}}"#), event);
+    }
+    for kind in ["inherited", "import", "cleared"] {
+        refused::<LocalTranscript>(&format!(r#"{{"kind":"{kind}"}}"#), kind);
+    }
+    for kind in ["agent", "report", "wakeup", "seed"] {
+        refused::<LocalControl>(
+            &format!(r#"{{"event":"posted","sender":{{"kind":"{kind}"}},"text":""}}"#),
+            kind,
         );
     }
 }

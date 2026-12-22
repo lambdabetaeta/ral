@@ -1,4 +1,5 @@
 use super::*;
+use crate::bus::AgentLog;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -194,4 +195,82 @@ fn acquiring_and_releasing_during_an_existing_unwind_does_not_poison() {
         .is_err()
     );
     assert!(address.is_live());
+}
+
+/// A helper just born to `parent`, neither certified nor attached, under a home
+/// that no ancestor's cancellation reaches: only its desk leads there.
+fn newborn(parent: &AgentAddress) -> AgentMailbox {
+    let run = parent.0.journal.run();
+    let id = run.allocate().unwrap();
+    let identity = AgentIdentity {
+        id,
+        name: "newborn".into(),
+        started: Instant::now(),
+        parent: Some(parent.clone()),
+        fuel: 0,
+        home: SessionScope::default().child(),
+        admission: Admission::Parent { idle: WAIT },
+        returns: true,
+        journal: run.emitter(id),
+    };
+    let task = AgentMessage {
+        from: parent.id(),
+        from_name: parent.name().into(),
+        text: "task".into(),
+    };
+    let lineage = Lineage::Helper {
+        parent: parent.id(),
+    };
+    let (child, _) = parent
+        .birth(
+            identity,
+            started("newborn", lineage),
+            Some(task),
+            None,
+            None,
+            Vec::new(),
+            "system".into(),
+        )
+        .unwrap();
+    child
+}
+
+#[test]
+fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
+    type Act = fn(&mut AgentMailbox, &mut AgentLog) -> AgentMailbox;
+    let close: Act = |root, _| {
+        let child = newborn(root.address());
+        root.address().close(Cause::Ended, None).unwrap();
+        child
+    };
+    let clear: Act = |root, log| {
+        let address = root.address().clone();
+        let command = address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
+        let Next::Hand(_hand) = next(root, false) else {
+            panic!("expected a command")
+        };
+        let child = newborn(&address);
+        assert!(address.clear(command, log).unwrap().is_some());
+        child
+    };
+    let rebind: Act = |root, log| {
+        let child = newborn(root.address());
+        let _ = root.address().rebound("rebound".into(), log).unwrap();
+        child
+    };
+    for (label, act) in [("close", close), ("clear", clear), ("rebind", rebind)] {
+        let (dir, journal, mut root) = journaled(Admission::Free, label);
+        let mut log = AgentLog::born(
+            journal.clone(),
+            &dir,
+            &started("root", Lineage::Found { resumable: false }),
+            &commits(&journal)[0],
+            None,
+        );
+        let mut child = act(&mut root, &mut log);
+        let address = child.address().clone();
+        assert!(address.0.journal.closed_at().is_some(), "{label}");
+        assert!(address.home().is_cancelled(), "{label}");
+        assert!(matches!(next(&mut child, false), Next::Ended), "{label}");
+    }
 }

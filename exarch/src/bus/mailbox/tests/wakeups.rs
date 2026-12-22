@@ -1,6 +1,91 @@
 use super::*;
 use crate::record::{Schedule, ScheduleOrigin};
 
+/// How long parked owners are watched for a wake-up that should not come.
+const QUIET: Duration = Duration::from_millis(200);
+
+/// Run `next(owing)` on its own thread, and return once it has parked: the desk
+/// mark read here is written in the critical section that goes on to wait. The
+/// owner's own lines must already be certified. The result hands back the
+/// mailbox and what `then` made of the wake.
+pub(super) fn park<T: Send + 'static>(
+    mut mailbox: AgentMailbox,
+    owing: bool,
+    then: impl FnOnce(Next<'_>) -> T + Send + 'static,
+) -> impl FnOnce() -> (AgentMailbox, T) {
+    let address = mailbox.address().clone();
+    let marked = move || {
+        address
+            .inspect(|view| {
+                if owing {
+                    view.busy()
+                } else {
+                    view.waiting_for_input()
+                }
+            })
+            .unwrap()
+    };
+    assert!(!marked(), "the mark must be the parking owner's own");
+    let (send, woken) = mpsc::channel();
+    std::thread::spawn(move || {
+        let outcome = then(mailbox.next(owing));
+        let _ = send.send((mailbox, outcome));
+    });
+    assert!(wait_until(marked), "the owner did not park within {WAIT:?}");
+    move || {
+        woken
+            .recv_timeout(WAIT)
+            .expect("the parked owner was not woken, or its thread panicked")
+    }
+}
+
+#[test]
+fn a_cut_root_or_an_ended_run_wakes_a_parked_owner() {
+    let seal_run: fn(&AgentAddress) = |address| address.0.journal.run().seal_run();
+    for end in [cut, seal_run] {
+        let root = mailbox(Admission::Free);
+        let address = root.address().clone();
+        let woken = park(root, true, |next| matches!(next, Next::Ended));
+        end(&address);
+        assert!(woken().1);
+    }
+}
+
+#[test]
+fn a_failed_sync_wakes_a_parked_owner() {
+    let (_dir, journal, root) = journaled(Admission::Free, "wake-on-sync-failure");
+    let writer = helper_of(root.address(), "writer", WAIT);
+    let woken = park(root, true, |next| matches!(next, Next::Ended));
+    let sibling = &writer.address().0.journal;
+    let _ = sibling.emit(Forensic::Cancelled).unwrap();
+    journal.before_sync(|| Err(std::io::Error::other("injected sync failure")));
+    assert!(sibling.certify().is_err());
+    assert!(woken().1);
+}
+
+#[test]
+fn settled_owners_stay_parked_without_waking_each_other() {
+    let mut root = mailbox(Admission::Free);
+    let address = root.address().clone();
+    let mut helper = helper_of(&address, "task", Duration::from_secs(3600));
+    drop(start(&mut root));
+    settled(&mut root, false);
+    drop(take_with(&mut helper, Then::Job));
+    settled(&mut helper, false);
+    let root = park(root, false, |next| matches!(next, Next::Ended));
+    let helper = park(helper, false, |next| matches!(next, Next::Ended));
+    let run = address.0.journal.run();
+    let parked = run.notifications();
+    run.wake();
+    assert!(
+        eventually(QUIET, || (run.notifications() != parked + 1).then_some(())).is_none(),
+        "one wake must be the only notification"
+    );
+    cut(&address);
+    assert!(root().1);
+    assert!(helper().1);
+}
+
 fn book(address: &AgentAddress, label: &str) -> u64 {
     let schedule = Schedule {
         prompt: "wake".into(),

@@ -1,3 +1,4 @@
+use super::wakeups::park;
 use super::*;
 
 fn last(journal: &Recorder) -> u64 {
@@ -116,4 +117,65 @@ fn failed_payment_sync_neither_reverses_nor_duplicates_the_notice() {
     assert_eq!(parent.address().queued_posts().len(), 1);
     assert!(helper.address().deliver_report(Status::Stopped).is_err());
     assert_eq!(parent.address().queued_posts().len(), 1);
+}
+
+#[test]
+fn a_panic_during_a_sync_wakes_every_waiter_with_the_failure() {
+    let (_dir, journal, root) = journaled(Admission::Free, "sync-panic");
+    let mut helper = helper_of(root.address(), "parked", WAIT);
+    drop(take(&mut helper));
+    helper.address().0.journal.certify().unwrap();
+    let writer = helper_of(root.address(), "writer", WAIT);
+    let run = root.address().0.journal.run().clone();
+    let parked = [root, helper].map(|owner| park(owner, true, |next| matches!(next, Next::Ended)));
+
+    let line = writer
+        .address()
+        .0
+        .journal
+        .emit(Forensic::Cancelled)
+        .unwrap()
+        .locus()
+        .seq()
+        .commit();
+    let (enter, entered) = mpsc::channel();
+    let (leave, left) = mpsc::channel();
+    journal.before_sync(move || {
+        enter.send(()).unwrap();
+        left.recv_timeout(WAIT).expect("told to panic");
+        panic!("injected sync panic")
+    });
+    let certify = || {
+        let run = run.clone();
+        let (send, done) = mpsc::channel();
+        std::thread::spawn(move || send.send(run.certify(line)));
+        done
+    };
+    let syncing = certify();
+    entered.recv_timeout(WAIT).expect("the sync did not start");
+    // Each is either waiting on the sync or yet to arrive.
+    let waiting = [certify(), certify()];
+    leave.send(()).unwrap();
+
+    assert!(matches!(
+        syncing.recv_timeout(WAIT),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+    for waiter in waiting {
+        let Err(Unavailable::Failed(failure)) =
+            waiter.recv_timeout(WAIT).expect("a certify waiter hung")
+        else {
+            panic!("an unsynced line must not certify");
+        };
+        assert!(matches!(
+            failure.cause(),
+            Cause::Recording(RecordingFailure::Recording {
+                stage: RecordingStage::Sync,
+                ..
+            })
+        ));
+    }
+    for woken in parked {
+        assert!(woken().1);
+    }
 }

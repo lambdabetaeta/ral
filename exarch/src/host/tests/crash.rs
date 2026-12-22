@@ -13,6 +13,7 @@ use crate::record::{
 };
 use ral_core::own::OwnDir;
 use ral_core::path::{Kind, Visibility};
+use std::io::Read as _;
 
 const ROOT: AgentId = AgentId::new(0);
 const FRESH: &str = "run";
@@ -111,6 +112,40 @@ fn releases_a_staged_founder_and_recovers_a_published_founder_after_sigkill() {
 }
 
 #[test]
+fn a_founding_prompt_is_published_with_its_founding_line_or_not_at_all() {
+    let fixture = Fixture::new();
+    let staged = fixture.make_run(FRESH);
+    cut(
+        &fixture,
+        FRESH,
+        Action::RetrySource,
+        Point::FoundStaged,
+        false,
+    );
+    assert!(staged.try_stat(RECORD).unwrap().is_none());
+
+    let run = fixture.make_run("published");
+    cut(
+        &fixture,
+        "published",
+        Action::RetrySource,
+        Point::FoundPublished,
+        false,
+    );
+    let tree = scan(&run);
+    assert_eq!(tree.written.commit, 2);
+    assert_eq!(
+        tree.agents[&ROOT]
+            .control
+            .mail()
+            .pending()
+            .map(|(_, post)| (&post.sender, post.text.as_str()))
+            .collect::<Vec<_>>(),
+        [(&Sender::Seed(SeedKind::Prompt), POST)]
+    );
+}
+
+#[test]
 fn kill_during_scratch_binding_leaves_an_unpublished_run() {
     let fixture = Fixture::new();
     let run = fixture.make_run(FRESH);
@@ -150,9 +185,18 @@ fn power_loss_drops_or_tears_only_an_uncertified_post() {
     assert_eq!(scan(&prefix).written, end);
     assert_eq!(scan(&tear).tear, Some((end.end, torn as u64)));
     assert_eq!(scan(&tear).written, end);
+    let mut held = tear.open(RECORD).unwrap();
     for name in ["prefix", "tear"] {
         finish(&fixture, name, Action::Rest);
     }
+    let mut seen = Vec::new();
+    held.read_to_end(&mut seen).unwrap();
+    assert_eq!(
+        seen,
+        tear.read(RECORD).unwrap(),
+        "the tear is cut from the file itself, not from a replacement"
+    );
+    assert!(tear.try_stat("record.jsonl.crash").unwrap().is_none());
     let clean = scan(&prefix);
     let recovered = scan(&tear);
     assert_eq!(clean.written.commit, end.commit + 1, "one recovery opening");

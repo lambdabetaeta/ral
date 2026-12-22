@@ -1,7 +1,6 @@
+use super::wakeups::park;
 use super::*;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-
-const PARKED: Duration = Duration::from_millis(300);
 
 #[test]
 fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
@@ -14,22 +13,17 @@ fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
     settled(&mut mailbox, false);
     let hold = run.try_hold().expect("a resting owner holds no lease");
     address.steer("second".into(), None).unwrap();
-    std::thread::scope(|scope| {
-        let (send, recv) = mpsc::channel();
-        let mailbox = &mut mailbox;
-        scope.spawn(move || send.send(take(mailbox).0).unwrap());
-        assert!(matches!(
-            recv.recv_timeout(PARKED),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
-        address
-            .inspect(|view| assert!(!view.waiting_for_input()))
-            .unwrap();
-        drop(hold);
-        assert!(
-            matches!(recv.recv_timeout(WAIT).unwrap(), Input::Human { text, .. } if text == "second")
-        );
+    let woken = park(mailbox, true, |next| match next {
+        Next::Take { hand, .. } => take_input(hand, Then::Nothing),
+        _ => panic!("expected input"),
     });
+    assert_eq!(address.queued(), ["second"], "a held item is not lent");
+    address
+        .inspect(|view| assert!(!view.waiting_for_input()))
+        .unwrap();
+    drop(hold);
+    let (_mailbox, input) = woken();
+    assert!(matches!(input, Input::Human { text, .. } if text == "second"));
     assert!(run.try_hold().is_none(), "the next item is in hand");
 }
 

@@ -1,9 +1,11 @@
 use super::*;
 use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit, plan, scan};
 use crate::record::{
-    Control, Decision, Display, End, Forensic, Lineage, LocalRow, LocalTranscript, Presentation,
-    SeedKind, Selected, Started, Status,
+    Control, Decision, Display, End, Forensic, Lineage, LocalControl, LocalPost, LocalRow,
+    LocalSender, LocalTranscript, Presentation, Schedule, ScheduleOrigin, SeedKind, Selected,
+    SpanRow, Started, Status, Verb,
 };
+use genai::chat::ChatMessage;
 use ral_core::protocol::RecordedGrants;
 use ral_core::test_helper::deep::{DEPTH, deep_list, on_a_small_stack};
 
@@ -389,14 +391,253 @@ fn a_short_write_is_uncertain_and_an_unopened_batch_is_not_staged() {
     assert_eq!(&torn[..founded.len()], founded);
     drop(planned(&dir).commit(&dir).unwrap());
 
-    let grown = OwnDir::for_test("grown-batch").unwrap();
-    found_in(&grown);
-    let refused = planned(&grown);
-    grown.append(RECORD).unwrap().write_all(b"{").unwrap();
-    let image = grown.read(RECORD).unwrap();
-    assert!(matches!(
-        refused.commit(&grown),
-        Err(Unwritten::Untouched(_))
-    ));
-    assert_eq!(grown.read(RECORD).unwrap(), image);
+    for (tag, resize) in [
+        (
+            "grown-batch",
+            (|dir: &OwnDir| dir.append(RECORD).unwrap().write_all(b"{").unwrap()) as fn(&OwnDir),
+        ),
+        ("shrunk-batch", |dir| {
+            let file = dir.open_update(RECORD).unwrap();
+            let len = file.metadata().unwrap().len();
+            file.set_len(len - 1).unwrap();
+        }),
+    ] {
+        let dir = OwnDir::for_test(tag).unwrap();
+        found_in(&dir);
+        let refused = planned(&dir);
+        resize(&dir);
+        let image = dir.read(RECORD).unwrap();
+        assert!(
+            matches!(refused.commit(&dir), Err(Unwritten::Untouched(_))),
+            "{tag}"
+        );
+        assert_eq!(dir.read(RECORD).unwrap(), image, "{tag}");
+    }
+}
+
+const AT: u64 = 100;
+const ROOT: AgentId = AgentId::new(0);
+const CHILD: AgentId = AgentId::new(1);
+const GRAND: AgentId = AgentId::new(2);
+
+fn born(lineage: Lineage) -> Started {
+    Started {
+        lineage,
+        name: "agent".into(),
+        selected: Selected::for_test("model"),
+        grants: RecordedGrants::default(),
+    }
+}
+
+/// The file, the ledger of the three agents, and the root's context.
+type Facts = (
+    Vec<u8>,
+    Cursor,
+    [(Option<Node>, Option<ControlState>); 3],
+    Vec<SpanRow>,
+    String,
+);
+
+/// A run on disk with something for every decision to restate.
+struct Seeded {
+    dir: ral_core::own::TestDir,
+    log: Log,
+    /// The root's transcript.
+    context: Context,
+    close: PostId,
+    surface: PostId,
+    human: PostId,
+    clear: PostId,
+    seed: PostId,
+}
+
+impl Seeded {
+    /// The root over a helper and its helper, both owing their tasks; the
+    /// helper has a pending `/close`, the root a `/clear`, a seed and a cron.
+    fn new() -> Self {
+        let dir = OwnDir::for_test("seeded").unwrap();
+        let mut draft = Draft::founding(&dir, AT);
+        let mut push = |line| draft.push(line).unwrap();
+        let _ = push(Line::Decision(Decision::Found {
+            started: born(Lineage::Found { resumable: true }),
+            system: "system".into(),
+        }));
+        for (child, parent) in [(CHILD, ROOT), (GRAND, CHILD)] {
+            let _ = push(Line::Decision(Decision::Spawn {
+                child,
+                started: born(Lineage::Helper { parent }),
+                task: "task".into(),
+                inherited: None,
+                system: "system".into(),
+                rows: Vec::new(),
+            }));
+        }
+        let mut post = |agent, sender| {
+            let row = LocalControl::Posted(LocalPost {
+                sender,
+                text: "input".into(),
+            });
+            PostId::of(&push(local(agent, LocalRow::Control(row)))[0])
+        };
+        let close = post(CHILD, LocalSender::Command(Verb::Close));
+        let _ = post(CHILD, LocalSender::Surface);
+        let surface = post(ROOT, LocalSender::Surface);
+        let human = post(ROOT, LocalSender::Human { preface: None });
+        let clear = post(ROOT, LocalSender::Command(Verb::Clear));
+        let _ = push(local(
+            ROOT,
+            LocalRow::Control(LocalControl::Scheduled {
+                label: "cron".into(),
+                schedule: Schedule {
+                    prompt: "check".into(),
+                    trigger: "often".into(),
+                    cron: Some("* * * * *".into()),
+                    next_unix_ms: 1,
+                    fires: 0,
+                    origin: ScheduleOrigin::Agent,
+                },
+            }),
+        ));
+        let seed = PostId::of(
+            &push(Line::Decision(Decision::Stage(NonEmpty::one((
+                ROOT,
+                SeedKind::Prompt,
+                "go".into(),
+            )))))[0],
+        );
+        let mut recovered = draft
+            .publish(&dir)
+            .unwrap_or_else(|_| panic!("the founding publishes"));
+        let context = recovered.contexts.remove(&ROOT).unwrap();
+        Self {
+            dir,
+            log: recovered.log,
+            context,
+            close,
+            surface,
+            human,
+            clear,
+            seed,
+        }
+    }
+
+    /// Everything an accepted line could have moved.
+    fn facts(&self) -> Facts {
+        (
+            self.dir.read(RECORD).unwrap(),
+            self.log.written(),
+            [ROOT, CHILD, GRAND]
+                .map(|id| (self.log.node(id).copied(), self.log.control(id).cloned())),
+            self.context.transcript_index(),
+            format!("{:?}", self.context.rendered()),
+        )
+    }
+
+    fn assert_refused(&mut self, line: Line, reason: &str) {
+        let shown = format!("{line:?}");
+        let Err(AppendError::Refused(refusal)) = self.log.append(line, Some(&mut self.context), AT)
+        else {
+            panic!("not refused: {shown}");
+        };
+        assert!(refusal.reason.contains(reason), "{shown}: {refusal}");
+    }
+}
+
+/// `$base` with one of its fields rewritten, beside that field's name.
+macro_rules! forged {
+    ($base:expr, $variant:ident.$field:ident => |$value:ident| $edit:expr) => {{
+        let mut decision = $base.clone();
+        let Decision::$variant { $field: $value, .. } = &mut decision else {
+            unreachable!("the base is that variant")
+        };
+        $edit;
+        (stringify!($field), decision)
+    }};
+}
+
+#[test]
+fn every_field_that_restates_the_pre_state_is_checked_and_nothing_is_written() {
+    let mut run = Seeded::new();
+    let (close_command, surface, human) = (run.close, run.surface, run.human);
+    let pre = run.log.pre(AT, Some(&run.context));
+    let pay = pre
+        .pay(CHILD, Status::Stopped, Some("done".into()))
+        .unwrap();
+    let close = pre
+        .close(
+            CHILD,
+            Some(close_command),
+            Cause::Ended,
+            Some("closed".into()),
+        )
+        .unwrap();
+    let dismiss = pre.dismiss(ROOT, CHILD, Vec::new()).unwrap();
+    let clear = pre.clear(ROOT, run.clear).unwrap();
+    let rebind = pre.rebind(ROOT, "rebound".into()).unwrap();
+    let fire = pre.fire(ROOT, "cron", Some(AT + 1), "wake".into()).unwrap();
+    let open = pre
+        .open(
+            ROOT,
+            Some(run.seed),
+            ChatMessage::user("note"),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+    for base in [&pay, &close, &dismiss, &clear, &rebind, &fire, &open] {
+        let line = Line::Decision(base.clone());
+        assert!(line.apply(&pre).is_ok(), "{line:?}");
+    }
+    let forgeries = [
+        forged!(pay, Pay.report => |report| *report = None),
+        forged!(pay, Pay.report => |report| *report = Some((GRAND, "done".into()))),
+        forged!(close, Close.closed => |closed| closed.clear()),
+        forged!(close, Close.taken => |taken| *taken = Some(surface)),
+        forged!(close, Close.withdrawn => |withdrawn| withdrawn.clear()),
+        forged!(close, Close.failed => |failed| *failed = None),
+        forged!(close, Close.report => |report| *report = None),
+        forged!(dismiss, Dismiss.closed => |closed| closed.clear()),
+        forged!(clear, Clear.command => |command| *command = surface),
+        forged!(clear, Clear.closed => |closed| closed.reverse()),
+        forged!(clear, Clear.withdrawn => |withdrawn| withdrawn.clear()),
+        forged!(rebind, Rebind.closed => |closed| closed.clear()),
+        forged!(rebind, Rebind.withdrawn => |withdrawn| withdrawn.push(human)),
+        forged!(fire, Fire.booking => |booking| *booking -= 1),
+        forged!(fire, Fire.next_unix_ms => |next| *next = Some(AT)),
+        forged!(fire, Fire.wakeup => |wakeup| *wakeup = None),
+        forged!(open, Open.turn => |turn| *turn += 1),
+        forged!(open, Open.interrupted => |interrupted| *interrupted = false),
+        forged!(open, Open.imported => |imported| imported.clear()),
+        forged!(open, Open.discarded => |discarded| discarded.clear()),
+        forged!(open, Open.reserved => |reserved| *reserved = Some(human)),
+        forged!(open, Open.report => |report| *report = Some((CHILD, "lost".into()))),
+    ];
+    let before = run.facts();
+    for (field, decision) in forgeries {
+        run.assert_refused(Line::Decision(decision), &format!("field `{field}`"));
+        assert_eq!(run.facts(), before, "{field}");
+    }
+}
+
+#[test]
+fn a_refusal_after_encoding_leaves_the_context_ledger_and_file_unchanged() {
+    let mut run = Seeded::new();
+    let line = Line::Local {
+        agent: ROOT,
+        rows: NonEmpty {
+            first: LocalRow::Control(LocalControl::JobOpened),
+            rest: vec![LocalRow::Authored(
+                LocalTranscript::Rewound { anchor: 99 }.into(),
+            )],
+        },
+    };
+    assert!(
+        line.apply(&run.log.pre(AT, Some(&run.context))).is_ok(),
+        "only the context, which admits after encoding, refuses this line"
+    );
+    let before = run.facts();
+    run.assert_refused(line, "turn 99 is not recorded");
+    assert_eq!(run.facts(), before);
+    let job = local(ROOT, LocalRow::Control(LocalControl::JobOpened));
+    assert!(run.log.append(job, Some(&mut run.context), AT).is_ok());
 }

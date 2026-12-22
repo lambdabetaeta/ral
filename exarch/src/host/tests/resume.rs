@@ -48,16 +48,7 @@ fn crashed_run() -> (TestDir, OwnDir) {
         .unwrap()
         .create_dir(CHILD_RUN)
         .unwrap();
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "host::tests::resume::resume_child",
-            "--nocapture",
-        ])
-        .env("XDG_STATE_HOME", state.path())
-        .env(CHILD_VAR, "1")
-        .spawn()
-        .unwrap();
+    let mut child = child_test("resume_child", &state).spawn().unwrap();
 
     let deadline = Instant::now() + WAIT;
     let record = run.path().join(RECORD);
@@ -76,6 +67,27 @@ fn crashed_run() -> (TestDir, OwnDir) {
         "the child did not record its held prompt; kill: {killed:?}; exit: {status:?}"
     );
     (state, run)
+}
+
+/// This module's test `name` alone, in a process of its own over `state`.
+fn child_test(name: &str, state: &OwnDir) -> std::process::Command {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            &format!("host::tests::resume::{name}"),
+            "--nocapture",
+        ])
+        .env("XDG_STATE_HOME", state.path())
+        .env(CHILD_VAR, "1");
+    child
+}
+
+fn child_run() -> OwnDir {
+    EXARCH
+        .own(XdgKind::State)
+        .and_then(|app| app.dir(CHILD_RUN))
+        .unwrap()
 }
 
 #[test]
@@ -174,6 +186,60 @@ fn a_resume_whose_record_grew_after_the_scan_stages_nothing() {
         "{error}"
     );
     assert_eq!(run.read(RECORD).unwrap(), bytes);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_between_preflight_and_commit_leaves_the_record_unchanged() {
+    let (state, run) = crashed_run();
+    // A tear, so that even the truncation `commit` opens with would show.
+    run.append(RECORD).unwrap().write_all(b"{").unwrap();
+    let bytes = run.read(RECORD).unwrap();
+    let output = child_test("stopped_resume_child", &state).output().unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{output:?}"
+    );
+    assert_eq!(run.read(RECORD).unwrap(), bytes);
+}
+
+/// A delivered signal is process-wide, so only a child of its own may raise one.
+#[cfg(unix)]
+#[test]
+fn stopped_resume_child() {
+    if std::env::var_os(CHILD_VAR).is_none() {
+        return;
+    }
+    let run = child_run();
+    let _lock = RunLock::try_existing(&run).unwrap();
+    let mut tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
+    assert!(tree.tear.is_some());
+    let options = recover::ResumeOptions {
+        now: crate::app::now_unix_ms(),
+        headless: false,
+        resume_on_reset: false,
+        seed: Some((SeedKind::Prompt, "never staged".into())),
+    };
+    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
+    crate::boot::face_process_signals(&ral_core::io::terminal::TerminalState::default());
+    assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0, "raise SIGTERM");
+    let error = Host::resume(
+        launch_config(&run),
+        "system".into(),
+        identity("resume-stopped"),
+        &scripted(Script::new()),
+        tree,
+        admitted,
+        &options,
+    )
+    .err()
+    .expect("a stopped launch writes nothing");
+    let message = error.to_string();
+    assert!(
+        message.contains("a shutdown signal stopped the launch")
+            && message.contains("submission not staged"),
+        "{message}"
+    );
 }
 
 fn root_rows(run: &OwnDir) -> Vec<String> {
@@ -302,10 +368,7 @@ fn resume_child() {
     if std::env::var_os(CHILD_VAR).is_none() {
         return;
     }
-    let run = EXARCH
-        .own(XdgKind::State)
-        .and_then(|app| app.dir(CHILD_RUN))
-        .unwrap();
+    let run = child_run();
     let _lock = RunLock::try_acquire(&run).unwrap();
     let (host, _) = Host::start(
         launch_config(&run),
