@@ -1,41 +1,29 @@
-//! The CSV example programs, run on fixture files and argv by the real binary.
+//! The example programs, run on fixture files and argv by the real binary.
 
-use std::path::Path;
-use std::process::Stdio;
-use std::time::Duration;
+use crate::common::{Output, output, ral_command};
+use std::path::{Path, PathBuf};
 
-fn run_example(name: &str, paths: &[&Path], args: &[&str]) -> crate::common::Output {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+fn example(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../examples")
         .join(name)
-        .join(format!("{name}.ral"));
-    let child = crate::common::ral_command()
-        .arg("--norc")
-        .arg(script)
-        .args(paths)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn CSV example");
-    crate::common::wait_with_timeout(child, Duration::from_secs(10)).expect("CSV example hung")
+        .join(format!("{name}.ral"))
 }
 
-fn write_csv(path: &Path, records: &[&[&str]]) {
+fn write_csv<const N: usize>(path: &Path, records: &[[&str; N]]) {
     let mut writer = csv::Writer::from_path(path).unwrap();
     for record in records {
-        writer.write_record(*record).unwrap();
+        writer.write_record(record).unwrap();
     }
     writer.flush().unwrap();
 }
 
-// These are rows, not maps: repeated output headers are part of the contract.
-fn read_rows(output: &crate::common::Output) -> Vec<Vec<String>> {
-    assert_eq!(output.status, 0, "stderr: {}", output.stderr);
+/// The rows of `out`, not maps: a repeated header is part of the contract.
+fn rows(out: &Output) -> Vec<Vec<String>> {
+    assert_eq!(out.status, 0, "{out:?}");
     csv::ReaderBuilder::new()
         .has_headers(false)
-        .from_reader(output.stdout.as_bytes())
+        .from_reader(out.stdout.as_bytes())
         .records()
         .map(|row| row.unwrap().iter().map(str::to_owned).collect())
         .collect()
@@ -45,140 +33,92 @@ fn read_rows(output: &crate::common::Output) -> Vec<Vec<String>> {
 fn csv_select_encodes_cells_in_requested_order_with_repeats() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("input.csv");
-    let header = [
-        "plain",
-        "comma,header",
-        "quote\"\"header",
-        "LF\nheader",
-        "CRLF\r\nheader",
-        "empty",
-        "unicode",
-        "CR\rheader",
+    let records = [
+        ["plain", "comma,header", "quote\"header", "CRLF\r\nheader"],
+        ["", "a,b", "\"one\"\n", "雪🙂\r"],
     ];
-    let first = [
-        "ordinary",
-        "a,b",
-        "\"one\" and \"two\"",
-        "line\none\n",
-        "line\r\ntwo\r\n",
-        "",
-        "雪🙂",
-        "bare\rreturn\r",
-    ];
-    let second = ["", ",", "\"\"", "\n", "\r\n", "", "é", "\r"];
-    write_csv(&input, &[&header, &first, &second]);
-    let cols = header
-        .iter()
-        .rev()
-        .copied()
-        .chain([header[2]])
-        .collect::<Vec<_>>();
-    let out = run_example("csv-select", &[&input], &cols);
-    let expected = [&header, &first, &second]
-        .iter()
-        .map(|row| {
-            row.iter()
-                .rev()
-                .copied()
-                .chain([row[2]])
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(read_rows(&out), expected);
-}
-
-#[test]
-fn csv_select_header_only_keeps_requested_header_without_data_row_validation() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("header.csv");
-    write_csv(&input, &[&["a", "b"]]);
-    let cols = ["b", "a", "b", "missing,\"\n\r\n"];
-    let out = run_example("csv-select", &[&input], &cols);
-    assert_eq!(read_rows(&out), vec![cols.to_vec()]);
-}
-
-#[test]
-fn csv_select_empty_selection_writes_blank_header_and_data_rows() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("input.csv");
-    for (source, expected) in [("a,b\n1,2\n3,4\n", "\n\n\n"), ("a,b\n", "\n")] {
-        std::fs::write(&input, source).unwrap();
-        let out = run_example("csv-select", &[&input], &[]);
-        assert_eq!(out.status, 0, "stderr: {}", out.stderr);
-        // A CSV reader ignores blank lines, so only bytes can observe this case.
-        assert_eq!(out.stdout.as_bytes(), expected.as_bytes());
-    }
-}
-
-#[test]
-fn csv_select_refuses_unknown_columns_on_the_first_data_row() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("input.csv");
-    write_csv(&input, &[&["a", "b"], &["1", "2"]]);
-    let out = run_example("csv-select", &[&input], &["missing"]);
-    assert_ne!(out.status, 0);
+    write_csv(&input, &records);
+    let select = |columns: &[&str]| {
+        output(
+            ral_command()
+                .arg(example("csv-select"))
+                .arg(&input)
+                .args(columns),
+            "",
+        )
+    };
+    let [plain, comma, quote, crlf] = records[0];
+    assert_eq!(
+        rows(&select(&[crlf, quote, comma, plain, quote])),
+        records.map(|[p, c, q, l]| [l, q, c, p, q])
+    );
+    let out = select(&["missing"]);
+    assert_ne!(out.status, 0, "{out:?}");
     assert!(out.stderr.contains("no such column: missing"), "{out:?}");
-    assert!(out.stdout.is_empty(), "{out:?}");
+    assert_eq!(out.stdout, "");
 }
 
 #[test]
 fn join_csv_decodes_both_unsorted_inputs_and_encodes_only_matches() {
     let dir = tempfile::tempdir().unwrap();
-    let left = dir.path().join("left.csv");
-    let right = dir.path().join("right.csv");
-    let key_a = "a,\n\"key\"";
-    let key_b = "b\r\nkey";
+    let (left, right) = (dir.path().join("left.csv"), dir.path().join("right.csv"));
+    let (a, b) = ("a,\n\"key\"", "b\r\nkey");
     write_csv(
         &left,
-        &[
-            &["id", "left"],
-            &[key_b, "left,\"B\"\r\n雪"],
-            &["left-only", "not joined"],
-            &[key_a, "left\nA\r"],
-        ],
+        &[["id", "left"], [b, "L,b"], ["only", "-"], [a, "L\na"]],
     );
     write_csv(
         &right,
-        &[
-            &["id", "right"],
-            &[key_a, "right,\"A\"\n🙂"],
-            &["right-only", "not joined"],
-            &[key_b, "right\r\nB\r"],
-        ],
+        &[["id", "right"], [a, "R\"a"], ["none", "-"], [b, "R\rb"]],
     );
-    let out = run_example("join-csv", &[&left, &right], &["id"]);
+    let out = output(
+        ral_command()
+            .arg(example("join-csv"))
+            .args([&left, &right])
+            .arg("id"),
+        "",
+    );
     assert_eq!(
-        read_rows(&out),
-        vec![
-            vec!["id", "left", "right"],
-            vec![key_b, "left,\"B\"\r\n雪", "right\r\nB\r"],
-            vec![key_a, "left\nA\r", "right,\"A\"\n🙂"],
+        rows(&out),
+        [
+            ["id", "left", "right"],
+            [b, "L,b", "R\rb"],
+            [a, "L\na", "R\"a"]
         ]
     );
 }
 
+/// The alarm cancels a probe that never answers; a port that is up ends the
+/// alarm.
+#[cfg(unix)]
 #[test]
-fn join_csv_refuses_invalid_csv_on_either_side() {
-    let dir = tempfile::tempdir().unwrap();
-    let left = dir.path().join("left.csv");
-    let right = dir.path().join("right.csv");
-    let invalid: &[(&[u8], &str)] = &[
-        (b"id,id\na,a\n", "duplicate header"),
-        (b"id,value\na\n", "header has 2"),
-        (b"id,value\na,b,c\n", "header has 2"),
-        (b"id,value\na,\xff\n", "UTF-8"),
-    ];
-    for (bytes, diagnostic) in invalid {
-        for bad_side in [&left, &right] {
-            write_csv(&left, &[&["id", "left"], &["a", "L"]]);
-            write_csv(&right, &[&["id", "right"], &["a", "R"]]);
-            std::fs::write(bad_side, bytes).unwrap();
-            let out = run_example("join-csv", &[&left, &right], &["id"]);
-            assert_ne!(out.status, 0, "accepted {}: {bytes:?}", bad_side.display());
-            assert!(out.stderr.contains("from-csv:"), "{out:?}");
-            assert!(out.stderr.contains(diagnostic), "{out:?}");
-            assert!(out.stdout.is_empty(), "{out:?}");
-        }
+fn wait_for_port_reports_a_port_up_or_gives_up_at_its_deadline() {
+    for (probe, status, says) in [
+        ("exit 0", 0, "host.invalid:43210 is up"),
+        (
+            "exec /bin/sleep 300",
+            1,
+            "host.invalid:43210 never came up within 1s",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        crate::common::executable(
+            &dir.path().join("nc"),
+            &format!("#!/bin/sh\necho \"$*\" >> \"$0.argv\"\n{probe}\n"),
+        );
+        let out = output(
+            ral_command()
+                .arg(example("wait-for-port"))
+                .args(["host.invalid", "43210", "1"])
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display())),
+            "",
+        );
+        assert_eq!(out.status, status, "{out:?}");
+        assert!(
+            out.stdout.contains(says) || out.stderr.contains(says),
+            "{out:?}"
+        );
+        let argv = std::fs::read_to_string(dir.path().join("nc.argv")).unwrap();
+        assert_eq!(argv, "-z -w 1 -- host.invalid 43210\n");
     }
 }

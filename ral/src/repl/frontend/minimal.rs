@@ -153,45 +153,27 @@ impl Frontend for MinimalFrontend {
 mod tests {
     use super::{Continuation, join_continuation};
 
-    /// A complete first line is returned without reading any continuation.
+    /// A line asks for as many more as complete it: a trailing `?` continues
+    /// as a trailing `|` does.  An end abandons the buffer, and an interrupt
+    /// the prompt with it.
     #[test]
-    fn complete_input_reads_no_continuation() {
-        let mut calls = 0;
-        let out = join_continuation("echo hi".into(), || {
-            calls += 1;
-            Continuation::Discard
-        });
-        assert_eq!(out.as_deref(), Some("echo hi"));
-        assert_eq!(calls, 0, "a complete line must not prompt for more");
-    }
-
-    /// A trailing `?` is a continuation exactly as a trailing `|` is, and
-    /// the joined buffer must then parse.
-    #[test]
-    fn folds_a_line_after_a_trailing_chain_question() {
-        let mut rest = vec!["echo b"].into_iter();
-        let out = join_continuation("echo a ?".into(), || {
-            Continuation::Line(rest.next().unwrap().to_string())
-        });
-        assert_eq!(out.as_deref(), Some("echo a ?\necho b"));
-        assert!(ral_core::syntax::parser::parse(&out.unwrap()).is_ok());
-    }
-
-    /// Discard (EOF / read error) abandons the partial buffer.
-    #[test]
-    fn discard_yields_empty() {
-        let out = join_continuation("echo hi |".into(), || Continuation::Discard);
-        assert_eq!(out.as_deref(), Some(""));
-    }
-
-    #[test]
-    fn interrupt_abandons_the_entire_buffer_without_another_read() {
-        let mut calls = 0;
-        let out = join_continuation("echo hi |".into(), || {
-            calls += 1;
-            Continuation::Interrupt
-        });
-        assert_eq!(out, None);
-        assert_eq!(calls, 1);
+    fn a_line_is_continued_until_it_is_complete_or_abandoned() {
+        let line = |text: &str| Continuation::Line(text.into());
+        for (first, more, joined) in [
+            ("echo hi", vec![], Some("echo hi")),
+            ("echo a ?", vec![line("echo b")], Some("echo a ?\necho b")),
+            (
+                "{ echo a",
+                vec![line("echo b"), line("}")],
+                Some("{ echo a\necho b\n}"),
+            ),
+            ("echo hi |", vec![Continuation::Discard], Some("")),
+            ("echo hi |", vec![Continuation::Interrupt], None),
+        ] {
+            let mut more = more.into_iter();
+            let out = join_continuation(first.into(), || more.next().expect("asked for too much"));
+            assert_eq!(out.as_deref(), joined, "{first:?}");
+            assert!(more.next().is_none(), "{first:?}: asked for too little");
+        }
     }
 }

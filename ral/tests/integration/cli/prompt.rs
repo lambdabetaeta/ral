@@ -15,6 +15,8 @@ use tempfile::TempDir;
 const WAIT: Duration = Duration::from_secs(15);
 const PROMPT: &str = "P> ";
 
+/// A line-editing REPL under `rc`, at home in `dir` and `cols` wide, at its
+/// first prompt.
 fn session(dir: &TempDir, cols: usize, rc: &str) -> PtySession {
     std::fs::create_dir_all(dir.path().join("ral")).unwrap();
     std::fs::write(dir.path().join("ral/rc"), rc).unwrap();
@@ -40,36 +42,25 @@ fn session(dir: &TempDir, cols: usize, rc: &str) -> PtySession {
             command.env_remove(name);
         }
     }
-    let mut session = PtySession::spawn_command(command).unwrap();
-    prompt(&mut session, 1);
+    let mut session = PtySession::spawn_command(command);
+    let drawn = session.wait_until(WAIT, |text| text.contains(PROMPT));
+    assert!(drawn, "no first prompt: {:?}", session.text());
     session
 }
 
+/// Wait for the line editor to take the terminal for the `count`th time.
 fn prompt(session: &mut PtySession, count: usize) {
-    assert!(
-        session.wait_until(WAIT, |text| {
-            text.matches("\x1b[?2004h").count() >= count && text.contains(PROMPT)
-        }),
-        "readline did not reach prompt {count}: {:?}",
-        session.text()
-    );
+    let back = session.wait_until(WAIT, |text| text.matches("\x1b[?2004h").count() >= count);
+    assert!(back, "no prompt {count}: {:?}", session.text());
 }
 
-fn send(session: &mut PtySession, text: &str) {
-    for byte in text.bytes() {
-        session.send_byte(byte).unwrap();
-    }
-}
-
+/// Paste `text` and wait until it is drawn.
 fn paste(session: &mut PtySession, text: &str) {
-    send(session, &format!("\x1b[200~{text}\x1b[201~"));
-    assert!(
-        session.wait_until(WAIT, |output| {
-            ral_core::io::ansi::strip(output)
-                .replace("\r\n", "\n")
-                .contains(text)
-        }),
-        "paste was not drawn: {:?}",
-        session.text()
-    );
+    session.send(format!("\x1b[200~{text}\x1b[201~"));
+    let drawn = session.wait_until(WAIT, |output| {
+        ral_core::io::ansi::strip(output)
+            .replace("\r\n", "\n")
+            .contains(text)
+    });
+    assert!(drawn, "{text:?} was not drawn: {:?}", session.text());
 }

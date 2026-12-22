@@ -112,6 +112,9 @@ let baaah = { return other }
 assert_eq 'arm in hand' chosen !{if true $aaah else $baaah}
 let inert = if true $aaah else $baaah
 assert_eq 'arm in hand, bound' chosen $inert
+let h = { |e| echo "handled $e[message]" }
+let handled = try { fail 'boom' } { !$h }
+assert_eq 'handler under an unwritten arrow' 'handled boom' $handled
 let cmd_a = { echo a }
 let cmd_b = { echo b }
 let picked = if true $cmd_a else $cmd_b

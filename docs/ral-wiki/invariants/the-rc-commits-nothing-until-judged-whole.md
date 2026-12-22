@@ -10,7 +10,7 @@ An rc applied halfway leaves a session no file describes: a prompt from one key 
 
 - `apply_rc` (`ral/src/engine/rc/source.rs`): the rc's type refuses a mistyped key or manifest before any phrase runs (`stage_session` against `Form::Rc`); then `RcPlan::decode` judges the settings and `install::vet` the manifests; only then does `RcPlan::apply` set hooks, publish the staged `let`s, commit the settings and call `install::commit`.
 - The one refusal after the first commit is the host's admission of a manifest (`PluginRuntime::admit`, reached from `install::commit`), which re-checks what the engine cannot see; it skips that plugin and the ones after it, and the settings stay.
-- Pinned by `a_refused_manifest_refuses_the_rc_before_any_commit` and `rc_stopping_before_its_tail_propagates_without_decoding_or_applying` (`ral/src/engine/rc/source.rs`), `vet_refuses_each_judgement_naming_its_plugin` (`ral/src/engine/install.rs`), `refused_rc_registers_no_prompt` (`ral/src/engine/rc.rs`) and `a_mistyped_manifest_refuses_the_rc_before_anything_runs` (`ral/tests/integration/cli/plugins.rs`).
+- Pinned by `a_refused_rc_commits_no_let_setting_or_plugin` (`ral/src/engine/rc/source.rs`), `vet_refuses_each_judgement_naming_its_plugin` (`ral/src/engine/install.rs`) and `a_mistyped_manifest_refuses_the_rc_before_anything_runs` (`ral/tests/integration/cli/plugins.rs`).
 
 ## See also
 

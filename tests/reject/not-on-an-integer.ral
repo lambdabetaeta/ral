@@ -1,7 +1,6 @@
 # codes: T0010
 # status: 1
-# at: 7:8
-# contains: couldn't match
-# contains: Help:
+# at: 6:8
+# contains: `not` flips a Bool
 let x = 1
 return $[not $x]

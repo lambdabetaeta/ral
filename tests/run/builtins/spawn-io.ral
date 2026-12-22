@@ -8,6 +8,12 @@ await $h1
 echo marker-after
 # Expected: from-child, then marker-after
 
+# Replays follow the awaits, not the spawns
+let ha = spawn { echo spawned-first }
+let hb = spawn { echo spawned-second }
+await $hb
+await $ha
+
 # The result is claimed once: a second await replays nothing
 let h2 = spawn { echo just-once }
 await $h2

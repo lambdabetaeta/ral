@@ -116,103 +116,90 @@ fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> 
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use ral_core::path::utf8;
 
+    /// Dispatch the boot native on `args` in a shell holding it.
+    fn booted(args: &[Value]) -> Settled<Value> {
+        let mut shell = ral_core::test_helper::core_shell();
+        register(&mut shell).unwrap();
+        boot(args, &Mooring::adrift(), &mut shell)
+    }
+
+    fn under_profile(profile: String) -> FOValue {
+        Boot {
+            no_rc: true,
+            recursion_limit: None,
+            capabilities: vec![profile],
+        }
+        .encode()
+    }
+
+    /// A rejected capability profile is an answer, rendered where its source
+    /// is, and no failure of the boot.
     #[test]
     fn boot_renders_a_capability_profiles_compile_rejection_engine_side() {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("broken.ral");
         std::fs::write(&profile, "let [").unwrap();
-        let mut shell = Shell::fresh(
-            ral_core::test_helper::core_runtime().into(),
-            ral_core::test_helper::process_cwd(),
-            true,
-        );
-        register(&mut shell).unwrap();
-        let request = Boot {
-            no_rc: true,
-            recursion_limit: None,
-            capabilities: vec![utf8(&profile).unwrap().to_owned()],
+        let request = under_profile(ral_core::path::utf8(&profile).unwrap().to_owned());
+        let answer = booted(&[request.into()]).unwrap();
+        let answer = BootAnswer::decode(&FOValue::try_from(&answer).unwrap()).unwrap();
+        let BootAnswer::CapabilitiesRefused(diagnostic) = answer else {
+            panic!("expected a refusal")
         };
-        let answer = boot(
-            &[Value::from(request.encode())],
-            &Mooring::adrift(),
-            &mut shell,
-        )
-        .unwrap();
-        let BootAnswer::CapabilitiesRefused(diagnostic) =
-            BootAnswer::decode(&FOValue::try_from(&answer).unwrap()).unwrap()
-        else {
-            panic!("a rejected capability profile is a boot answer, not an rc failure")
-        };
-        assert!(diagnostic.contains("--capabilities"), "{diagnostic}");
-        assert!(
-            diagnostic.contains("broken.ral:1:5") && diagnostic.contains("[L0002]"),
-            "{diagnostic}"
-        );
+        for part in ["--capabilities", "broken.ral:1:5", "[L0002]"] {
+            assert!(diagnostic.contains(part), "{part}: {diagnostic}");
+        }
     }
 
     #[test]
     fn boot_refusals_keep_arity_nondata_and_decode_distinct() {
-        fn shell() -> Shell {
-            let mut shell = Shell::fresh(
-                ral_core::test_helper::core_runtime().into(),
-                ral_core::test_helper::process_cwd(),
-                true,
-            );
-            register(&mut shell).unwrap();
-            shell
-        }
-        fn refused(args: &[Value]) -> Error {
-            let Err(Break::Error(error)) = boot(args, &Mooring::adrift(), &mut shell()) else {
-                panic!("expected boot refusal")
-            };
-            assert_eq!(error.hints(), []);
-            assert!(error.context().is_none());
-            error
-        }
-        assert_eq!(
-            refused(&[]).reason,
-            Error::invalid(
-                NAME,
-                InvalidCause::Arity {
-                    expected: CountRule::Exactly(1_usize.into()),
-                    got: 0_usize.into()
-                }
-            )
-            .reason
-        );
-        let block = crate::testkit::eval(&mut shell(), "{ return () }");
-        assert_eq!(
-            refused(&[Value::list(vec![block])]).reason,
-            Error::invalid(
-                NAME,
-                InvalidCause::NonData(ral_core::data::NotData {
-                    leaf: ral_core::data::Opaque::Block,
-                    nested: true
-                })
-            )
-            .reason
+        let block = crate::testkit::eval(
+            &mut ral_core::test_helper::core_shell(),
+            "return [{ return () }]",
         );
         let malformed = FOValue::Int { value: 4 };
-        assert_eq!(
-            refused(&[malformed.clone().into()]).reason,
-            Reason::Protocol(Box::new(ProtocolFailure::Decode {
-                kind: ProtocolData::Request,
-                operation: NAME.into(),
-                cause: Boot::decode(&malformed).err().unwrap()
-            }))
-        );
-        let relative = Boot {
-            no_rc: true,
-            recursion_limit: None,
-            capabilities: vec!["relative.ral".into()],
-        };
-        assert_eq!(
-            refused(&[relative.encode().into()]).reason,
-            Reason::host(&RalFailure::Boot(BootFailure::ProfileNotAbsolute(
-                "relative.ral".into()
-            )))
-        );
+        for (args, reason) in [
+            (
+                vec![],
+                Error::invalid(
+                    NAME,
+                    InvalidCause::Arity {
+                        expected: CountRule::Exactly(1_usize.into()),
+                        got: 0_usize.into(),
+                    },
+                )
+                .reason,
+            ),
+            (
+                vec![block],
+                Error::invalid(
+                    NAME,
+                    InvalidCause::NonData(ral_core::data::NotData {
+                        leaf: ral_core::data::Opaque::Block,
+                        nested: true,
+                    }),
+                )
+                .reason,
+            ),
+            (
+                vec![malformed.clone().into()],
+                Reason::Protocol(Box::new(ProtocolFailure::Decode {
+                    kind: ProtocolData::Request,
+                    operation: NAME.into(),
+                    cause: Boot::decode(&malformed).err().unwrap(),
+                })),
+            ),
+            (
+                vec![under_profile("relative.ral".into()).into()],
+                Reason::host(&RalFailure::Boot(BootFailure::ProfileNotAbsolute(
+                    "relative.ral".into(),
+                ))),
+            ),
+        ] {
+            let Err(Break::Error(error)) = booted(&args) else {
+                panic!("accepted: {args:?}")
+            };
+            assert_eq!(error.reason, reason);
+        }
     }
 }

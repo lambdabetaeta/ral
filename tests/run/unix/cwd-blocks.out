@@ -20,6 +20,7 @@ true
 true
 true
 true
+true
 cd: a path must not be empty
 true
 cwd blocks done

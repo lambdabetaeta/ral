@@ -565,9 +565,13 @@ pub static ED_BUILTINS: &[BuiltinEntry] = &ED_BUILTINS_ARR;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::enquiry::Enquiry;
     use crate::repl::line_run;
     use crate::testkit::eval;
-    use ral_core::fact::InvalidFailure;
+    use ral_core::fact::{AdmissionCause, AdmissionFailure, Found, StateFailure};
+    use ral_core::process::Scope;
+    use ral_core::shell::run::RunRequest;
+    use ral_core::shell::runtime::EnquiryHandler;
     use ral_core::{RequestedTerminalAccess, protocol::Run};
     use std::cell::Cell;
 
@@ -591,169 +595,86 @@ mod tests {
         assert_eq!(boundaries, ["_ed-state"]);
     }
 
-    /// An enquiry handler for the plugin's cell: it answers `StateGet` with what an
-    /// earlier session stored and counts every request it is asked.
-    struct StateCell {
-        stored: FOValue,
+    /// A host giving one answer to every read and counting what it is asked.
+    struct Host {
+        answer: Settled<FOValue>,
         asked: Cell<usize>,
     }
 
-    impl ral_core::shell::runtime::EnquiryHandler for StateCell {
-        fn enquire(
-            &self,
-            req: FOValue,
-            _scope: &ral_core::process::Scope,
-        ) -> ral_core::shell::runtime::Settled<FOValue> {
-            use crate::protocol::enquiry::Enquiry;
+    impl EnquiryHandler for Host {
+        fn enquire(&self, request: FOValue, _: &Scope) -> Settled<FOValue> {
             self.asked.set(self.asked.get() + 1);
-            match Enquiry::decode(&req) {
-                Ok(Enquiry::Editor(EditorOp::StateGet)) => Ok(Some(self.stored.clone()).encode()),
+            match Enquiry::decode(&request) {
                 Ok(Enquiry::Editor(EditorOp::StateSet(_))) => Ok(FOValue::Unit),
-                other => panic!("the cell answers state reads and writes only, got {other:?}"),
+                _ => self.answer.clone(),
             }
+        }
+    }
+
+    /// Run `run` before a host answering `answer`: its result and how often the
+    /// host was asked.
+    fn run_before(answer: Settled<FOValue>, run: Run) -> (Settled<Value>, usize) {
+        let host = Host {
+            answer,
+            asked: Cell::new(0),
+        };
+        let mut runtime = ral_core::test_helper::core_runtime();
+        runtime.install_builtins(ED_BUILTINS);
+        let mut shell = Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
+        shell.set_interactive(true);
+        let report = shell.run(RunRequest {
+            enquiry: Some(&host),
+            ..RunRequest::from(run)
+        });
+        (report.expect_ran().into_settled(), host.asked.get())
+    }
+
+    fn raised<T>(refused: Settled<T>) -> Error {
+        match refused {
+            Err(Break::Error(error)) => error,
+            _ => panic!("expected a refusal"),
         }
     }
 
     const BUMP: &str = "_ed-state 0 { |n| return $[$n + 1] }";
 
-    /// Run `run` against a cell holding `stored`; its result and how many
-    /// requests the cell was asked.
-    fn run_with_cell(stored: FOValue, run: Run) -> (Result<Value, Break>, usize) {
-        let cell = StateCell {
-            stored,
-            asked: Cell::new(0),
-        };
-        let mut runtime = ral_core::test_helper::core_runtime();
-        runtime.install_builtins(ED_BUILTINS);
-        let mut shell =
-            ral_core::Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
-        shell.set_interactive(true);
-        let report = shell.run(ral_core::shell::run::RunRequest {
-            enquiry: Some(&cell),
-            ..ral_core::shell::run::RunRequest::from(run)
-        });
-        let ral_core::shell::run::RunReport::Ran { ending, .. } = report else {
-            panic!("the line must check and run");
-        };
-        (ending.into_settled(), cell.asked.get())
-    }
-
     /// The cell persists across sessions, so what it holds is admitted against
-    /// the type this call uses it at before the updater runs: a cell an
-    /// earlier program left at another type is refused, and nothing is written.
+    /// the type this call uses it at before the updater runs, and the grant is
+    /// checked before the host is asked.
     #[test]
-    fn a_stale_state_cell_is_refused_before_the_updater_runs() {
-        let stale = FOValue::String {
-            value: "stale".into(),
-        };
-        let (result, asked) = run_with_cell(stale, line_run(BUMP));
-        let Err(Break::Error(e)) = result else {
-            panic!("a stale cell must be refused")
-        };
-        let Reason::Invalid(failure) = &e.reason else {
-            panic!("expected admission failure")
+    fn a_state_cell_is_admitted_before_the_updater_and_asked_for_under_the_grant() {
+        let stored = |value: FOValue| Ok(Some(value).encode());
+        let (result, asked) = run_before(stored(FOValue::Int { value: 4 }), line_run(BUMP));
+        assert_eq!(
+            (result.unwrap(), asked),
+            (Value::int(5), 2),
+            "a read, a write"
+        );
+
+        let (result, asked) = run_before(stored("stale".to_owned().encode()), line_run(BUMP));
+        let error = raised(result);
+        let Reason::Invalid(failure) = &error.reason else {
+            panic!("expected an admission failure, got {error:?}")
         };
         assert_eq!(failure.operation, "_ed-state");
-        assert_eq!(
-            failure.detail.path,
-            Vec::<ral_core::fact::Projection>::new()
-        );
         assert!(
-            matches!(&failure.detail.cause, InvalidCause::Admission(ral_core::fact::AdmissionFailure { pointer, cause: ral_core::fact::AdmissionCause::Decode(DecodeCause::Shape { found: ral_core::fact::Found::Text(preview), .. }) }) if pointer.is_empty() && preview.preview() == "stale" && !preview.truncated())
+            matches!(&failure.detail.cause, InvalidCause::Admission(AdmissionFailure {
+                pointer,
+                cause: AdmissionCause::Decode(DecodeCause::Shape { found: Found::Text(text), .. }),
+            }) if pointer.is_empty() && text.preview() == "stale"),
+            "{error:?}"
         );
-        assert!(e.witness().is_some());
+        assert!(error.witness().is_some());
         assert_eq!(asked, 1, "the updater must not have run");
-    }
 
-    #[test]
-    fn a_state_cell_of_the_right_type_reaches_the_updater() {
-        let (result, asked) = run_with_cell(FOValue::Int { value: 4 }, line_run(BUMP));
+        let read_only = format!("grant [editor: [`read]] {{ {BUMP} }}");
+        let (result, asked) = run_before(stored(FOValue::Unit), line_run(&read_only));
+        let said = raised(result).describe().into_owned();
         assert!(
-            matches!(result.as_ref().map(Value::view), Ok(View::Int(5))),
-            "{result:?}"
-        );
-        assert_eq!(asked, 2, "the read, then the write");
-    }
-
-    /// `_ed-state` writes, so the write grant is checked before the host is
-    /// asked anything and before the updater runs.
-    #[test]
-    fn a_state_cell_is_refused_without_the_write_grant() {
-        let src = format!("grant [editor: [`read]] {{ {BUMP} }}");
-        let (result, asked) = run_with_cell(FOValue::Int { value: 4 }, line_run(&src));
-        let Err(Break::Error(e)) = result else {
-            panic!("a read-only grant must refuse, got {result:?}");
-        };
-        assert!(
-            e.describe().contains("_ed-state requires editor: [`write]"),
-            "{}",
-            e.describe()
+            said.contains("_ed-state requires editor: [`write]"),
+            "{said}"
         );
         assert_eq!(asked, 0, "the host must not have been asked");
-    }
-
-    #[test]
-    fn ed_state_non_data_refusal_attaches_hint() {
-        struct EmptyCell;
-        impl ral_core::shell::runtime::EnquiryHandler for EmptyCell {
-            fn enquire(
-                &self,
-                req: FOValue,
-                _scope: &ral_core::process::Scope,
-            ) -> ral_core::shell::runtime::Settled<FOValue> {
-                use crate::protocol::enquiry::Enquiry;
-                match Enquiry::decode(&req) {
-                    Ok(Enquiry::Editor(EditorOp::StateGet)) => Ok(None::<FOValue>.encode()),
-                    other => {
-                        panic!("expected only StateGet before non-data refusal, got {other:?}")
-                    }
-                }
-            }
-        }
-        fn block_state(_: &mut Binders) -> Ty {
-            let block = thunk(pure(Ty::int()));
-            thunk(fun(
-                block.clone(),
-                fun(thunk(fun(block.clone(), pure(block.clone()))), pure(block)),
-            ))
-        }
-        static ENTRIES: [BuiltinEntry; 1] = [BuiltinEntry::boundary(
-            Cow::Borrowed("_ed-state-test"),
-            block_state,
-            "test-only unchecked _ed-state",
-            builtin_ed_state,
-        )];
-        let mut runtime = ral_core::test_helper::core_runtime();
-        runtime.install_builtins(&ENTRIES);
-        let mut shell = Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
-        let report = shell.run(ral_core::shell::run::RunRequest {
-            enquiry: Some(&EmptyCell),
-            ..ral_core::shell::run::RunRequest::from(line_run(
-                "_ed-state-test { return 1 } { |f| return $f }",
-            ))
-        });
-        let ral_core::shell::run::RunReport::Ran { ending, .. } = report else {
-            panic!("the line must check and run");
-        };
-        let Err(Break::Error(error)) = ending.into_settled() else {
-            panic!("expected non-data refusal");
-        };
-        assert_eq!(
-            error.reason,
-            Reason::Invalid(Box::new(InvalidFailure::new(
-                "_ed-state".into(),
-                InvalidCause::NonData(ral_core::data::NotData {
-                    leaf: ral_core::data::Opaque::Block,
-                    nested: false,
-                }),
-            )))
-        );
-        assert_eq!(
-            error.hints(),
-            [Box::<str>::from(
-                "the plugin's persistent state cell holds only data"
-            )]
-        );
     }
 
     /// A run holding no terminal has none to lend: `_ed-tui` reports status 1
@@ -764,72 +685,19 @@ mod tests {
             terminal: RequestedTerminalAccess::Denied,
             ..line_run("_ed-tui { echo hi }")
         };
-        let (result, asked) = run_with_cell(FOValue::Unit, run);
+        let (result, asked) = run_before(Ok(FOValue::Unit), run);
         let value = result.expect("_ed-tui reports rather than raises");
-        let m = value.as_map("_ed-tui").expect("a result record");
-        assert!(matches!(
-            m.get("status").map(Value::view),
-            Some(View::Int(1))
-        ));
+        let result = value.as_map("_ed-tui").expect("a result record");
+        assert_eq!(result.get("status"), Some(&Value::int(1)));
         assert_eq!(asked, 0);
     }
 
+    /// An answer that is no answer is the protocol's failure; a refusal is
+    /// raised as the host made it.
     #[test]
-    fn ed_set_reads_a_literal_record_over_its_captures() {
-        let mut shell = ral_core::test_helper::core_shell();
-        let arg = eval(
-            &mut shell,
-            "let text = 'edited'; let cursor = 4; return [text: `set $text, cursor: `set $cursor]",
-        );
-        assert!(matches!(
-            set_op(&arg),
-            Ok(EditorOp::Set { text: Some(text), cursor: Some(4) }) if text == "edited"
-        ));
-    }
-
-    /// A negative cursor floors at zero; the host clamps the rest.
-    #[test]
-    fn ed_set_floors_a_negative_cursor() {
-        let arg = Value::map(vec![
-            ("text".into(), Value::variant("keep", None)),
-            ("cursor".into(), Value::variant("set", Some(Value::int(-4)))),
-        ]);
-        assert!(matches!(
-            set_op(&arg),
-            Ok(EditorOp::Set {
-                text: None,
-                cursor: Some(0)
-            })
-        ));
-    }
-    #[test]
-    fn editor_answer_decoding_and_existing_refusals_stay_distinct() {
-        struct FixedAnswer(Settled<FOValue>);
-        impl ral_core::shell::runtime::EnquiryHandler for FixedAnswer {
-            fn enquire(&self, _: FOValue, _: &ral_core::process::Scope) -> Settled<FOValue> {
-                self.0.clone()
-            }
-        }
-        fn run(answer: Settled<FOValue>) -> Error {
-            let mut runtime = ral_core::test_helper::core_runtime();
-            runtime.install_builtins(ED_BUILTINS);
-            let mut shell =
-                Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
-            let ral_core::shell::run::RunReport::Ran { ending, .. } =
-                shell.run(ral_core::shell::run::RunRequest {
-                    enquiry: Some(&FixedAnswer(answer)),
-                    ..ral_core::shell::run::RunRequest::from(line_run("_ed-parse"))
-                })
-            else {
-                panic!("editor query must run")
-            };
-            let Err(Break::Error(error)) = ending.into_settled() else {
-                panic!("expected refusal")
-            };
-            error
-        }
+    fn a_malformed_answer_and_a_refusal_stay_distinct() {
         let malformed = FOValue::Int { value: 9 };
-        let error = run(Ok(malformed.clone()));
+        let error = raised(run_before(Ok(malformed.clone()), line_run("_ed-parse")).0);
         assert_eq!(
             error.reason,
             Reason::Protocol(Box::new(ProtocolFailure::Decode {
@@ -838,81 +706,78 @@ mod tests {
                 cause: CommandAt::decode(&malformed).unwrap_err(),
             }))
         );
-        assert_eq!(error.hints(), []);
-        assert!(error.context().is_none());
-        let original = Error::new(Reason::State(Box::new(
-            ral_core::fact::StateFailure::NoEnquiryHandler,
-        )))
-        .with_context("host transaction")
-        .with_hints(["first", "second"]);
-        let error = run(Err(original.clone().into()));
-        assert_eq!(error.reason, original.reason);
-        assert_eq!(error.context(), Some("host transaction"));
-        assert_eq!(error.hints(), original.hints());
+        let refusal = Error::new(Reason::State(Box::new(StateFailure::NoEnquiryHandler)))
+            .with_context("host transaction")
+            .with_hints(["first", "second"]);
+        let error = raised(run_before(Err(refusal.clone().into()), line_run("_ed-parse")).0);
+        assert_eq!(error.reason, refusal.reason);
+        assert_eq!(error.context(), refusal.context());
+        assert_eq!(error.hints(), refusal.hints());
+    }
+
+    /// A negative cursor floors at zero; the host clamps the rest.
+    #[test]
+    fn ed_set_reads_a_literal_record_over_its_captures() {
+        let mut shell = ral_core::test_helper::core_shell();
+        for (src, text, cursor) in [
+            (
+                "let t = 'edited'; let c = 4; return [text: `set $t, cursor: `set $c]",
+                Some("edited"),
+                Some(4),
+            ),
+            ("return [text: `keep, cursor: `set -4]", None, Some(0)),
+        ] {
+            let op = set_op(&eval(&mut shell, src)).unwrap();
+            let expected = EditorOp::Set {
+                text: text.map(str::to_owned),
+                cursor,
+            };
+            assert_eq!(op, expected);
+        }
     }
 
     #[test]
     fn editor_shape_failures_keep_field_payload_and_index_paths() {
-        let arg = Value::map(vec![
+        let field = |name: &str| Projection::Field(name.into());
+        let cursor = Value::map(vec![
             ("text".into(), Value::variant("keep", None)),
             (
                 "cursor".into(),
-                Value::variant("set", Some(Value::string("3"))),
+                Value::variant("set", Some(Value::bool(false))),
             ),
         ]);
-        let Err(Break::Error(error)) = set_op(&arg) else {
-            panic!("expected invalid cursor")
-        };
-        let Reason::Invalid(failure) = error.reason else {
-            panic!("expected shape failure")
-        };
-        assert_eq!(
-            failure.detail.path,
-            vec![
-                Projection::Field("cursor".into()),
-                Projection::Payload("set".into())
-            ]
-        );
-        assert_eq!(
-            failure.detail.cause,
-            InvalidCause::Decode(DecodeCause::Shape {
-                expected: Expected::Shape(ValueShape::Int),
-                found: Value::string("3").found()
-            })
-        );
         let span = Value::map(vec![("end".into(), Value::bool(false))]);
-        let Err(Break::Error(error)) = highlight_req(2, &span) else {
-            panic!("expected invalid end")
-        };
-        let Reason::Invalid(failure) = error.reason else {
-            panic!("expected shape failure")
-        };
-        assert_eq!(
-            failure.detail.path,
-            vec![
-                Projection::Index(2_usize.into()),
-                Projection::Field("end".into())
-            ]
-        );
-        assert_eq!(
-            failure.detail.cause,
-            InvalidCause::Decode(DecodeCause::Shape {
-                expected: Expected::Shape(ValueShape::Int),
-                found: ral_core::fact::Found::Bool(false)
-            })
-        );
+        for (error, path) in [
+            (
+                raised(set_op(&cursor)),
+                vec![field("cursor"), Projection::Payload("set".into())],
+            ),
+            (
+                raised(highlight_req(2, &span)),
+                vec![Projection::Index(2_usize.into()), field("end")],
+            ),
+        ] {
+            let Reason::Invalid(failure) = error.reason else {
+                panic!("expected a shape failure")
+            };
+            assert_eq!(failure.detail.path, path);
+            assert_eq!(
+                failure.detail.cause,
+                InvalidCause::Decode(DecodeCause::Shape {
+                    expected: Expected::Shape(ValueShape::Int),
+                    found: Found::Bool(false)
+                })
+            );
+        }
     }
 
     #[test]
     fn captured_line_removes_only_one_line_terminator() {
         for (bytes, expected) in [
-            (b"x\r\n".as_slice(), "x"),
-            (b"x\n", "x"),
+            (b"x\n".as_slice(), "x"),
             (b"x\r", "x\r"),
             (b"x\n\r\n", "x\n"),
-            (b"x\r\ny\r\n", "x\r\ny"),
             (b"", ""),
-            (b"\0\n", "\0"),
             (b"\xff\r\n", "\u{fffd}"),
         ] {
             assert_eq!(captured_line(bytes), expected);

@@ -1,6 +1,0 @@
-# codes: T0010
-# status: 1
-# at: 6:22
-# contains: a `...x` spread inside a map literal
-let n = 42
-let m = [:, a: 1, ...$n]

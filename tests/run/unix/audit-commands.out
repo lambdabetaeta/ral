@@ -4,6 +4,8 @@ hi
 [cat `external]
 helper
 [/bin/echo]
+helper
+[/bin/echo]
 [printf `external 0]
 hi
 [/bin/echo]

@@ -174,86 +174,48 @@ mod tests {
         step(line, t, host, &OutputTheme::default());
     }
 
-    /// `post-exec` hands the handler one event record carrying the source
-    /// line under `src` and the line's status under `status`.
+    /// What `line` `record`s under the plugins `hooks` name.
+    fn recorded(hooks: &[(&str, HookEvent, &str)], line: &str) -> Vec<Value> {
+        let (t, host, sink) = dressed(hooks);
+        run(line, &t, &host);
+        sink.lock().unwrap().clone()
+    }
+
+    /// `post-exec` closes every line, run or refused, with the line as run and
+    /// its status.
     #[test]
-    fn post_exec_passes_src_and_status_in_one_event_record() {
-        let (t, host, sink) = dressed(&[(
+    fn post_exec_hears_every_line_and_its_status() {
+        let post = (
             "p",
             HookEvent::PostExec,
             "{ |ev| record $ev[src] $ev[status] }",
-        )]);
-        let line = "fail 'x'";
-        run(line, &t, &host);
+        );
+        for (line, status) in [("return ()", 0), ("fail 'x'", 1), ("if", 2)] {
+            assert_eq!(
+                recorded(&[post], line),
+                [Value::string(line), Value::int(status)]
+            );
+        }
+        // A hook refuses a line by rewriting it to a failing one.
+        let refuse = ("p", HookEvent::PreExec, "{ |_ev| return \"fail 'no'\" }");
         assert_eq!(
-            *sink.lock().unwrap(),
-            vec![Value::string(line), Value::int(1)]
+            recorded(&[refuse, post], "record never"),
+            [Value::string("fail 'no'"), Value::int(1)]
         );
     }
 
-    /// A static failure still closes its `pre-exec` with a `post-exec`.
-    #[test]
-    fn post_exec_fires_after_a_static_failure() {
-        let (t, host, sink) = dressed(&[("p", HookEvent::PostExec, "{ |ev| record $ev[status] }")]);
-        run("if", &t, &host);
-        assert_eq!(sink.lock().unwrap().len(), 1, "one post-exec per line");
-    }
-
-    /// The line a `pre-exec` hook returns is the line that runs.
-    #[test]
-    fn pre_exec_rewrite_is_what_runs() {
-        let (t, host, sink) = dressed(&[(
-            "p",
-            HookEvent::PreExec,
-            "{ |_ev| return 'record rewritten' }",
-        )]);
-        run("return ()", &t, &host);
-        assert_eq!(*sink.lock().unwrap(), vec![Value::string("rewritten")]);
-    }
-
-    /// Each `pre-exec` hook sees the line the one before it returned.
+    /// Each `pre-exec` hook sees the line the one before it returned, and one
+    /// that fails leaves it as it was.
     #[test]
     fn pre_exec_rewriters_compose_in_load_order() {
-        let (t, host, sink) = dressed(&[
+        let hooks = [
             ("p", HookEvent::PreExec, "{ |ev| return \"$ev[src] one\" }"),
-            ("q", HookEvent::PreExec, "{ |ev| return \"$ev[src] two\" }"),
-        ]);
-        run("record", &t, &host);
+            ("q", HookEvent::PreExec, "{ |_ev| fail 'boom' }"),
+            ("r", HookEvent::PreExec, "{ |ev| return \"$ev[src] two\" }"),
+        ];
         assert_eq!(
-            *sink.lock().unwrap(),
-            vec![Value::string("one"), Value::string("two")]
-        );
-    }
-
-    /// A failing `pre-exec` hook is reported, and the line runs as typed.
-    #[test]
-    fn failing_pre_exec_does_not_stop_the_line() {
-        let (t, host, sink) = dressed(&[("p", HookEvent::PreExec, "{ |_ev| fail 'boom' }")]);
-        run("record ran", &t, &host);
-        assert_eq!(*sink.lock().unwrap(), vec![Value::string("ran")]);
-    }
-
-    /// Refusing a line is rewriting it to a failing one, whose status reaches
-    /// `post-exec` through the ordinary run.
-    #[test]
-    fn pre_exec_refuses_by_rewriting_to_a_failing_line() {
-        let refusal = "fail 'refused'";
-        let (t, host, sink) = dressed(&[
-            (
-                "p",
-                HookEvent::PreExec,
-                &format!("{{ |_ev| return \"{refusal}\" }}"),
-            ),
-            (
-                "p",
-                HookEvent::PostExec,
-                "{ |ev| record $ev[src] $ev[status] }",
-            ),
-        ]);
-        run("record never", &t, &host);
-        assert_eq!(
-            *sink.lock().unwrap(),
-            vec![Value::string(refusal), Value::int(1)]
+            recorded(&hooks, "record"),
+            [Value::string("one"), Value::string("two")]
         );
     }
 

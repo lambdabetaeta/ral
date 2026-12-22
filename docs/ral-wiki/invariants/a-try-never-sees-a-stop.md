@@ -11,7 +11,7 @@
 ## Where
 
 - `Frame::Try` in `unwind` hands an error to the handler and returns any `Break::Escape` unchanged (`core/src/shell/evaluator/machine.rs`).
-- Pinned by `no_delimiter_sees_a_stop` (`core/src/shell/run/tests.rs`) and `sigint_is_not_caught_by_try`, `a_closed_stdout_is_not_caught_by_try` (`ral/tests/integration/cli/signals.rs`).
+- Pinned by `no_delimiter_sees_a_stop` (`core/src/shell/run/tests.rs`) and `sigint_is_not_caught_by_try`, `a_closed_stdout_is_a_stop_no_try_catches` (`ral/tests/integration/cli/signals.rs`).
 
 ## See also
 

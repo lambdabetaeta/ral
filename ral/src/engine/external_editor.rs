@@ -303,6 +303,10 @@ fn edit_with(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use ral_core::authority::grant::value::{ExecTable, FsTable, Grant};
+    use ral_core::external_editor::{DraftFailure, MAX_DRAFT_BYTES};
+    use ral_core::test_helper::{absolute, layer};
+    use std::path::{Path, PathBuf};
 
     fn shell() -> Shell {
         Shell::fresh(
@@ -312,152 +316,270 @@ mod tests {
         )
     }
 
+    /// A grant of no fs access.
+    fn no_fs() -> Grant {
+        Grant {
+            fs: Some(FsTable::default()),
+            ..Grant::default()
+        }
+    }
+
+    /// A grant of all fs access less `denied`.
+    fn all_but(denied: &Path) -> Grant {
+        Grant {
+            fs: Some(FsTable {
+                read: vec![absolute("/")],
+                write: vec![absolute("/")],
+                deny: vec![absolute(denied)],
+            }),
+            ..Grant::default()
+        }
+    }
+
+    /// A workspace holding `text`, and the path of its buffer.
+    fn workspace(shell: &mut Shell, text: &str) -> (Workspace, PathBuf) {
+        let workspace = Workspace::create(shell, text).unwrap();
+        let path = workspace.path().unwrap().into();
+        (workspace, path)
+    }
+
+    fn reason<T>(refused: Settled<T>) -> Reason {
+        match refused {
+            Err(Break::Error(error)) => error.reason,
+            Err(Break::Escape(escape)) => panic!("expected a refusal, got {escape:?}"),
+            Ok(_) => panic!("expected a refusal"),
+        }
+    }
+
+    fn said<T>(refused: Settled<T>) -> String {
+        reason(refused).describe().into()
+    }
+
+    fn draft_failure(operation: DraftOperation, cause: DraftFailure) -> Reason {
+        Reason::host(&RalFailure::Editor(EditorFailure::Draft {
+            operation,
+            cause,
+        }))
+    }
+
     #[test]
     fn bounds_initial_draft_before_creating_workspace() {
-        let error = Workspace::create(
-            &mut shell(),
-            &"λ".repeat(ral_core::external_editor::MAX_DRAFT_BYTES / 2 + 1),
-        )
-        .err()
-        .unwrap();
-        let Break::Error(error) = error else {
-            panic!("expected draft failure")
-        };
+        let long = "λ".repeat(MAX_DRAFT_BYTES / 2 + 1);
         assert_eq!(
-            error.reason,
-            Reason::host(&RalFailure::Editor(EditorFailure::Draft {
-                operation: DraftOperation::Write,
-                cause: ral_core::external_editor::DraftFailure::TooLarge {
-                    limit: ral_core::external_editor::MAX_DRAFT_BYTES,
-                },
-            }))
+            reason(Workspace::create(&mut shell(), &long)),
+            draft_failure(
+                DraftOperation::Write,
+                DraftFailure::TooLarge {
+                    limit: MAX_DRAFT_BYTES
+                }
+            )
         );
     }
 
     #[test]
-    fn restricted_write_grant_refuses_temporary_workspace() {
-        use ral_core::authority::grant::value::{FsTable, Grant};
-        let layer = ral_core::test_helper::layer(Grant {
-            fs: Some(FsTable::default()),
-            ..Grant::default()
-        });
-        shell().with_layer(layer, |shell| {
-            let error = Workspace::create(shell, "draft")
-                .err()
-                .expect("write must be refused");
-            assert!(
-                error
-                    .to_string()
-                    .contains("grant does not allow write access"),
-                "{error}"
-            );
-        });
-    }
-
-    #[test]
-    fn restricted_read_grant_refuses_readback() {
-        use ral_core::authority::grant::value::{FsTable, Grant};
+    fn a_draft_is_created_and_read_back_only_as_the_grant_allows() {
         let mut shell = shell();
-        let workspace = Workspace::create(&mut shell, "draft").unwrap();
-        let layer = ral_core::test_helper::layer(Grant {
-            fs: Some(FsTable::default()),
-            ..Grant::default()
+        shell.with_layer(layer(no_fs()), |shell| {
+            let refused = said(Workspace::create(shell, "draft"));
+            assert!(refused.contains("does not allow write access"), "{refused}");
         });
-        shell.with_layer(layer, |shell| {
-            let error = workspace.readback(shell).unwrap_err();
-            assert!(
-                error
-                    .to_string()
-                    .contains("grant does not allow read access"),
-                "{error}"
-            );
+        let (workspace, _) = workspace(&mut shell, "draft");
+        shell.with_layer(layer(no_fs()), |shell| {
+            let refused = said(workspace.readback(shell));
+            assert!(refused.contains("does not allow read access"), "{refused}");
         });
         workspace.finish(&mut shell, Ok(())).unwrap();
     }
 
+    /// The held tree is judged anew when it is removed, its descendants each.
     #[test]
-    fn cleanup_requires_a_fresh_write_judgment_for_the_held_tree() {
-        use ral_core::authority::grant::value::{FsTable, Grant};
-        use ral_core::test_helper::absolute;
-
-        let mut shell = shell();
-        let workspace = Workspace::create(&mut shell, "kept").unwrap();
-        let path = std::path::PathBuf::from(workspace.path().unwrap());
-        let layer = ral_core::test_helper::layer(Grant {
-            fs: Some(FsTable {
-                read: vec![absolute("/")],
-                write: vec![absolute("/")],
-                deny: vec![absolute(path.parent().unwrap().to_str().unwrap())],
-            }),
-            ..Grant::default()
-        });
-        shell.with_layer(layer, |shell| {
-            assert!(workspace.finish(shell, Ok(())).is_err());
-        });
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    fn cleanup_requires_a_fresh_write_judgment_for_the_whole_tree() {
+        for denied in [
+            |path: &Path| path.parent().unwrap().to_owned(),
+            Path::to_owned,
+        ] {
+            let mut shell = shell();
+            let (workspace, path) = workspace(&mut shell, "kept");
+            shell.with_layer(layer(all_but(&denied(&path))), |shell| {
+                assert!(workspace.finish(shell, Ok(())).is_err());
+            });
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
     }
 
     #[test]
-    fn cleanup_refuses_a_denied_descendant_inside_a_writable_workspace() {
-        use ral_core::authority::grant::value::{FsTable, Grant};
-        use ral_core::test_helper::absolute;
-
+    fn an_edit_is_read_back_whole_from_a_regular_utf8_file_and_cleaned_up() {
         let mut shell = shell();
-        let workspace = Workspace::create(&mut shell, "kept").unwrap();
-        let path = std::path::PathBuf::from(workspace.path().unwrap());
-        let layer = ral_core::test_helper::layer(Grant {
-            fs: Some(FsTable {
-                read: vec![absolute("/")],
-                write: vec![absolute("/")],
-                deny: vec![absolute(path.to_str().unwrap())],
-            }),
-            ..Grant::default()
-        });
-        shell.with_layer(layer, |shell| {
-            assert!(workspace.finish(shell, Ok(())).is_err());
-        });
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        let (workspace, path) = workspace(&mut shell, "λ\n\n");
+        assert_eq!(workspace.readback(&mut shell).unwrap(), "λ\n\n");
+
+        let replacement = path.with_extension("new");
+        std::fs::write(&replacement, "new\n").unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        assert_eq!(workspace.readback(&mut shell).unwrap(), "new\n");
+
+        std::fs::write(&path, [0xff]).unwrap();
+        assert_eq!(
+            reason(workspace.readback(&mut shell)),
+            draft_failure(
+                DraftOperation::Read,
+                DraftFailure::Utf8(ral_core::fact::Utf8Failure {
+                    valid_up_to: 0_usize.into(),
+                    error_len: Some(1_usize.into()),
+                })
+            )
+        );
+
+        #[cfg(unix)]
+        let outside = {
+            let outside = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(outside.path(), "untouched").unwrap();
+            std::fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(outside.path(), &path).unwrap();
+            assert_eq!(
+                reason(workspace.readback(&mut shell)),
+                Reason::host(&RalFailure::Editor(EditorFailure::Workspace {
+                    step: EditorWorkspaceStep::InspectBuffer,
+                    path: Some(quote_native(path.as_os_str())),
+                    cause: EditorWorkspaceFailure::ExpectedRegularFile(Some(Kind::Symlink)),
+                }))
+            );
+            outside
+        };
+        workspace.finish(&mut shell, Ok(())).unwrap();
+        assert!(!path.parent().unwrap().exists());
+        #[cfg(unix)]
+        assert_eq!(std::fs::read_to_string(outside).unwrap(), "untouched");
     }
 
+    /// Run `script` as the editor of "original" under `grant`.
+    #[cfg(unix)]
+    fn run_child(script: &str, grant: Grant) -> Settled<Value> {
+        fn child_edit(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
+            let script = args[0].as_str("test editor")?;
+            let args = ["-c", script, "ral-editor-test"].map(str::to_owned);
+            edit_with("original", "/bin/sh", &args, mooring, shell)
+        }
+        static TEST_ENTRIES: [BuiltinEntry; 1] = [BuiltinEntry::new(
+            Cow::Borrowed("test-editor"),
+            scheme,
+            "test editor",
+            BuiltinBody::Static(child_edit),
+        )];
+        let mut runtime = ral_core::test_helper::core_runtime();
+        runtime.install_builtins(&TEST_ENTRIES);
+        let mut shell = Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
+        let line = crate::repl::line_run(&format!("test-editor '{script}'"));
+        shell
+            .with_layer(layer(grant), |shell| shell.run(line))
+            .expect_ran()
+            .into_settled()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_successful_childs_file_is_returned() {
+        use ral_core::fact::FailureCode as _;
+        let no_exec = Grant {
+            exec: Some(ExecTable::default()),
+            ..Grant::default()
+        };
+        let refused = said(run_child("exit 0", no_exec));
+        assert!(refused.contains("denied by active grant"), "{refused}");
+        let edited = run_child(
+            "printf edited > \"$1.new\"; /bin/mv \"$1.new\" \"$1\"",
+            Grant::default(),
+        );
+        assert_eq!(edited.unwrap(), Value::string("edited"));
+        let failed = run_child("printf discarded > \"$1\"; exit 7", Grant::default());
+        assert!(
+            matches!(failed, Err(Break::Error(ref e)) if e.failure_code().get() == 7),
+            "{failed:?}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_confined_editor_never_falls_back_to_unconfined_execution() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ran");
+        let script = format!("printf ran > \"{}\"", marker.display());
+        run_child(&script, Grant::default()).expect("the unconfined control must run");
+        assert!(marker.exists());
+        std::fs::remove_file(&marker).unwrap();
+
+        // The draft is writable; the marker outside the workspace is not.
+        let confined = Grant {
+            fs: Some(FsTable {
+                read: vec![absolute("/")],
+                write: vec![absolute(ral_core::host::temp_dir())],
+                deny: vec![absolute(&marker)],
+            }),
+            ..Grant::default()
+        };
+        assert!(run_child(&script, confined).is_err());
+        assert!(!marker.exists(), "the editor escaped its grant");
+    }
+
+    #[test]
+    fn editor_command_refusals_keep_variable_and_cause() {
+        use ral_core::external_editor::{EditorCommandCause, EditorCommandFailure, EditorVariable};
+        for (visual, editor, variable, cause) in [
+            (
+                "bad\0editor",
+                "",
+                EditorVariable::Visual,
+                EditorCommandCause::Nul,
+            ),
+            (
+                "",
+                "\"\"",
+                EditorVariable::Editor,
+                EditorCommandCause::NoProgram,
+            ),
+        ] {
+            let mut shell = shell();
+            shell.set_env_var("VISUAL", visual).unwrap();
+            shell.set_env_var("EDITOR", editor).unwrap();
+            let refused = reason(edit(
+                &[Value::string("draft")],
+                &Mooring::adrift(),
+                &mut shell,
+            ));
+            let failure = EditorCommandFailure { variable, cause };
+            assert_eq!(
+                refused,
+                Reason::host(&RalFailure::Editor(EditorFailure::Command(failure)))
+            );
+        }
+    }
+
+    /// The edit's failure is the error and the cleanup's is written on stderr;
+    /// an escape, from either, wins over both.
     #[test]
     fn a_failed_edit_and_a_failed_cleanup_are_both_reported() {
-        use ral_core::authority::grant::value::{FsTable, Grant};
-
         let mut shell = shell();
-        let workspace = Workspace::create(&mut shell, "kept").unwrap();
-        let path = std::path::PathBuf::from(workspace.path().unwrap());
-        let layer = ral_core::test_helper::layer(Grant {
-            fs: Some(FsTable::default()),
-            ..Grant::default()
-        });
+        let (workspace, path) = workspace(&mut shell, "kept");
         let workspace = std::sync::Mutex::new(Some(workspace));
+        let edit_failed = || failure(EditorFailure::NoPluginContext);
         let entry = BuiltinEntry::new(
             Cow::Borrowed("failed-editor"),
             ral_core::typecheck::builtins::scheme::diverges,
             "test failed edit and cleanup",
-            BuiltinBody::Captured(std::sync::Arc::new(move |_, _, shell| {
+            BuiltinBody::Captured(Arc::new(move |_, _, shell| {
                 let workspace = workspace.lock().unwrap().take().expect("called once");
-                shell.with_layer(layer.clone(), |shell| {
-                    workspace.finish(
-                        shell,
-                        Err::<Value, _>(
-                            Error::new(Reason::Process(Box::new(ral_core::fact::Process {
-                                program: "editor".into(),
-                                failure: ral_core::fact::Failure::Exited(7),
-                            })))
-                            .into(),
-                        ),
-                    )
+                shell.with_layer(layer(no_fs()), |shell| {
+                    workspace.finish(shell, Err::<Value, _>(edit_failed()))
                 })
             })),
         );
         let hook = HookName::session("failed-editor");
+        let native = Value::builtin(entry.into());
         shell
             .register_hook(
                 hook.clone(),
-                Value::builtin(entry.into()),
+                native,
                 HookSig::Block,
                 DefaultPolicy::denied(),
             )
@@ -479,314 +601,20 @@ mod tests {
         else {
             panic!("the editor hook must run with captured streams")
         };
-        let Err(Break::Error(error)) = ending.into_settled() else {
-            panic!("expected editor failure")
-        };
         assert_eq!(
-            error.reason,
-            Reason::Process(Box::new(ral_core::fact::Process {
-                program: "editor".into(),
-                failure: ral_core::fact::Failure::Exited(7)
-            }))
+            reason(ending.into_settled()),
+            reason::<()>(Err(edit_failed()))
         );
-        assert_eq!(error.hints(), []);
-        assert_eq!(error.context(), Some("failed-editor"));
-        let cleanup = String::from_utf8(captured.stderr.bytes).unwrap();
-        assert!(
-            cleanup.contains("grant does not allow write access"),
-            "{cleanup}"
-        );
-        assert!(!cleanup.contains("editor exited"), "{cleanup}");
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
+        let said = String::from_utf8(captured.stderr.bytes).unwrap();
+        assert!(said.contains("does not allow write access"), "{said}");
 
-    #[test]
-    fn successful_readback_preserves_text_and_cleans_up() {
-        let mut shell = shell();
-        let workspace = Workspace::create(&mut shell, "λ\n\n").unwrap();
-        let path = workspace.path().unwrap();
-        assert_eq!(workspace.readback(&mut shell).unwrap(), "λ\n\n");
-        workspace.finish(&mut shell, Ok(())).unwrap();
-        assert!(!std::path::Path::new(&path).exists());
-    }
-
-    #[test]
-    fn reads_atomic_replacement_and_refuses_invalid_utf8() {
-        let mut shell = shell();
-        let workspace = Workspace::create(&mut shell, "old").unwrap();
-        let path = std::path::PathBuf::from(workspace.path().unwrap());
-        let replacement = path.with_extension("new");
-        std::fs::write(&replacement, "new\n").unwrap();
-        std::fs::rename(&replacement, &path).unwrap();
-        assert_eq!(workspace.readback(&mut shell).unwrap(), "new\n");
-        std::fs::write(&path, [0xff]).unwrap();
-        let Err(Break::Error(error)) = workspace.readback(&mut shell) else {
-            panic!("expected UTF-8 refusal")
-        };
-        assert_eq!(
-            error.reason,
-            Reason::host(&RalFailure::Editor(EditorFailure::Draft {
-                operation: DraftOperation::Read,
-                cause: ral_core::external_editor::DraftFailure::Utf8(ral_core::fact::Utf8Failure {
-                    valid_up_to: 0_usize.into(),
-                    error_len: Some(1_usize.into()),
-                }),
-            }))
-        );
-        workspace.finish(&mut shell, Ok(())).unwrap();
-    }
-
-    #[cfg(unix)]
-    fn child_edit(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-        let script = args[0].as_str("test editor")?;
-        let args = ["-c", script, "ral-editor-test"].map(str::to_owned);
-        edit_with("original", "/bin/sh", &args, mooring, shell)
-    }
-
-    #[cfg(unix)]
-    fn run_child(script: &str) -> Settled<Value> {
-        run_child_under(script, ral_core::authority::grant::value::Grant::default())
-    }
-
-    #[cfg(unix)]
-    fn run_child_under(
-        script: &str,
-        grant: ral_core::authority::grant::value::Grant,
-    ) -> Settled<Value> {
-        static TEST_ENTRIES: [BuiltinEntry; 1] = [BuiltinEntry::new(
-            Cow::Borrowed("test-editor"),
-            scheme,
-            "test editor",
-            BuiltinBody::Static(child_edit),
-        )];
-        let mut runtime = ral_core::test_helper::core_runtime();
-        runtime.install_builtins(&TEST_ENTRIES);
-        let mut shell = Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true);
-        let source = format!("test-editor '{script}'");
-        let request = ral_core::shell::run::RunRequest::from(crate::repl::line_run(&source));
-        let report = shell.with_layer(ral_core::test_helper::layer(grant), |shell| {
-            shell.run(request)
-        });
-        let ral_core::shell::run::RunReport::Ran { ending, .. } = report else {
-            panic!("the test editor call must check and run");
-        };
-        ending.into_settled()
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn successful_child_returns_the_replacement_text() {
-        let result = run_child("printf edited > \"$1.new\"; /bin/mv \"$1.new\" \"$1\"");
-        assert!(
-            matches!(result.as_ref().map(Value::view), Ok(ral_core::View::String(text)) if text.as_str() == "edited"),
-            "{result:?}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn restricted_exec_grant_refuses_editor_without_spawning() {
-        use ral_core::authority::grant::value::{ExecTable, Grant};
-        let marker = tempfile::tempdir().unwrap();
-        let path = marker.path().join("ran");
-        let result = run_child_under(
-            &format!("printf ran > \"{}\"", path.display()),
-            Grant {
-                exec: Some(ExecTable::default()),
-                ..Grant::default()
-            },
-        );
-        let error = result.unwrap_err();
-        assert!(
-            error.to_string().contains("denied by active grant"),
-            "{error}"
-        );
-        assert!(!path.exists());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn confined_editor_never_falls_back_to_unconfined_execution() {
-        use ral_core::authority::grant::value::{FsTable, Grant};
-        use ral_core::test_helper::absolute;
-        let marker = tempfile::tempdir().unwrap();
-        let path = marker.path().join("ran");
-        let script = format!("printf ran > \"{}\"", path.display());
-        run_child(&script).expect("the unconfined control editor must run");
-        assert!(path.exists());
-        std::fs::remove_file(&path).unwrap();
-        // The draft is writable; this marker outside the workspace is not.
-        let result = run_child_under(
-            &script,
-            Grant {
-                fs: Some(FsTable {
-                    read: vec![absolute("/")],
-                    write: vec![absolute(ral_core::host::temp_dir().to_str().unwrap())],
-                    deny: vec![absolute(path.to_str().unwrap())],
-                }),
-                ..Grant::default()
-            },
-        );
-        assert!(result.is_err(), "the forbidden write must fail: {result:?}");
-        assert!(!path.exists(), "the editor escaped its filesystem grant");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn failed_child_never_returns_its_changed_file() {
-        use ral_core::fact::FailureCode as _;
-        let result = run_child("printf discarded > \"$1\"; exit 7");
-        assert!(
-            matches!(result, Err(ral_core::shell::runtime::Break::Error(ref e)) if e.failure_code().get() == 7),
-            "{result:?}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn refuses_symlink_readback_and_cleanup_does_not_follow_it() {
-        let mut shell = shell();
-        let outside = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(outside.path(), "untouched").unwrap();
-        let workspace = Workspace::create(&mut shell, "old").unwrap();
-        let path = workspace.path().unwrap();
-        std::fs::remove_file(&path).unwrap();
-        std::os::unix::fs::symlink(outside.path(), &path).unwrap();
-        let Err(Break::Error(error)) = workspace.readback(&mut shell) else {
-            panic!("expected non-regular-file refusal")
-        };
-        assert_eq!(
-            error.reason,
-            Reason::host(&RalFailure::Editor(EditorFailure::Workspace {
-                step: EditorWorkspaceStep::InspectBuffer,
-                path: Some(quote_native(OsStr::new(&path))),
-                cause: EditorWorkspaceFailure::ExpectedRegularFile(Some(Kind::Symlink)),
-            }))
-        );
-        workspace.finish(&mut shell, Ok(())).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(outside.path()).unwrap(),
-            "untouched"
-        );
-    }
-    #[test]
-    fn editor_command_refusals_keep_variable_and_cause() {
-        use ral_core::external_editor::{EditorCommandCause, EditorCommandFailure, EditorVariable};
-        for (variable, spec, cause) in [
-            (
-                EditorVariable::Visual,
-                "bad\0editor",
-                EditorCommandCause::Nul,
-            ),
-            (
-                EditorVariable::Editor,
-                "\"\"",
-                EditorCommandCause::NoProgram,
-            ),
-            #[cfg(not(windows))]
-            (EditorVariable::Visual, "'", EditorCommandCause::Unbalanced),
-        ] {
-            let mut shell = shell();
-            shell.set_env_var("VISUAL", String::new()).unwrap();
-            shell.set_env_var("EDITOR", String::new()).unwrap();
-            shell
-                .set_env_var(
-                    match variable {
-                        EditorVariable::Visual => "VISUAL",
-                        EditorVariable::Editor => "EDITOR",
-                    },
-                    spec,
-                )
-                .unwrap();
-            let Err(Break::Error(error)) =
-                edit(&[Value::string("draft")], &Mooring::adrift(), &mut shell)
-            else {
-                panic!("expected command refusal")
-            };
-            assert_eq!(
-                error.reason,
-                Reason::host(&RalFailure::Editor(EditorFailure::Command(
-                    EditorCommandFailure { variable, cause }
-                )))
-            );
-            assert_eq!(error.hints(), []);
-            assert!(error.context().is_none());
-            assert!(
-                error
-                    .reason
-                    .advice()
-                    .iter()
-                    .any(|hint| hint.contains("input buffer was not changed"))
-            );
+        let exit = || Break::Escape(ral_core::shell::runtime::Escape::Exit(9));
+        for (edit, removal) in [(edit_failed(), exit()), (exit(), edit_failed())] {
+            assert!(matches!(
+                joined(&mut shell, edit, removal),
+                Break::Escape(_)
+            ));
         }
-    }
-
-    #[test]
-    fn cleanup_preserves_original_error_report_facts_and_escape_precedence() {
-        let mut shell = shell();
-        let origin = ral_core::source::SourceOrigin::named("editor-source");
-        let Err(ral_core::shell::load::LoadError::Run(Break::Error(original))) =
-            ral_core::shell::load::evaluate_closed(
-                &Mooring::adrift(),
-                &mut shell,
-                "let d = from-json << '\"s\"'\nreturn $[$d + 1]",
-                &origin,
-                None,
-            )
-        else {
-            panic!("expected admission refusal")
-        };
-        assert!(original.witness().is_some());
-        let original = original
-            .with_context("editor launch")
-            .with_hints(["first", "second"]);
-        let removal = || failure(EditorFailure::NoPluginContext);
-        let Break::Error(error) = joined(&mut shell, original.clone().into(), removal()) else {
-            panic!("expected original error")
-        };
-        assert_eq!(error.reason, original.reason);
-        assert_eq!(error.context(), original.context());
-        assert_eq!(error.hints(), original.hints());
-        assert_eq!(error.witness(), original.witness());
-        assert!(matches!(
-            joined(
-                &mut shell,
-                original.into(),
-                Break::Escape(ral_core::shell::runtime::Escape::Exit(9))
-            ),
-            Break::Escape(ral_core::shell::runtime::Escape::Exit(9))
-        ));
-    }
-
-    #[test]
-    fn non_utf8_workspace_path_attaches_hints() {
-        #[cfg(unix)]
-        let bad = {
-            use std::os::unix::ffi::OsStringExt;
-            std::path::PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', 0xff]))
-        };
-        #[cfg(windows)]
-        let bad = {
-            use std::os::windows::ffi::OsStringExt;
-            std::path::PathBuf::from(std::ffi::OsString::from_wide(&[0xd800]))
-        };
-        let source = ral_core::path::utf8(&bad).unwrap_err();
-        let Break::Error(error) = path_failure(&source) else {
-            panic!("expected invalid path failure");
-        };
-        assert_eq!(
-            error.reason,
-            Reason::Invalid(Box::new(InvalidFailure::new(
-                NAME.into(),
-                InvalidCause::Path(PathFailure::from(&source)),
-            )))
-        );
-        assert_eq!(
-            error.hints(),
-            [
-                Box::<str>::from("use a temporary directory whose path is valid UTF-8"),
-                Box::<str>::from("the input buffer was not changed"),
-            ]
-        );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

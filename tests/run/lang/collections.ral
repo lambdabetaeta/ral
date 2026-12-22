@@ -25,7 +25,7 @@ echo $custom[host]
 let xs = [1, 2]
 let ys = [3, 4]
 let spread = [...$xs, ...$ys, 5]
-echo !{length $spread}
+echo !{length $spread} $xs
 
 # Empty collections
 let empty_list = []

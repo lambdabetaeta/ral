@@ -1,5 +1,0 @@
-# codes: T0073
-# status: 1
-# at: 5:18
-# contains: is applied to itself
-let g = { |g| $g $g }

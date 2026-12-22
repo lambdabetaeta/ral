@@ -54,7 +54,7 @@ echo $decoded[1]
 # Every encoder takes its value as its one argument
 echo !{ints-to-bytes [104, 105]}
 let raw = !{echo hi | from-bytes}
-echo !{to-bytes $raw}
+echo !{to-bytes $raw} !{str $raw}
 echo !{to-string 'hi'}
 echo !{to-line 1}
 echo !{to-lines ['a', 'b']}

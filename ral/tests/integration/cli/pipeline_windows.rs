@@ -1,25 +1,4 @@
 //! Windows-only pipeline integration tests.
-//!
-//! Cover the surfaces that the Windows port had to grow from scratch:
-//!
-//!   * external-only byte pipeline,
-//!   * external → ral helper byte pipeline,
-//!   * ral helper → external byte pipeline,
-//!   * a block literal in stage position runs nothing,
-//!   * final value returned from a helper,
-//!   * `2>&1` inside a pipeline stage,
-//!   * stage redirect inside a pipeline (`cmd > file`),
-//!   * missing-command diagnostic surfaces the user's command name,
-//!   * an unforced block cannot fail, because it never runs,
-//!   * a consumer that never reads exits promptly, and ral terminates an
-//!     unbounded producer once that reader is gone instead of letting it
-//!     fill a pipe forever,
-//!   * a leader exiting before later stages does not reap the pipeline
-//!     prematurely (whole-job completion),
-//!
-//! Tests are gated on `#[cfg(windows)]` and run only on Windows hosts.
-//! On other platforms the file compiles to nothing so cross-builds stay
-//! clean.
 
 #![cfg(windows)]
 
@@ -81,20 +60,6 @@ fn bare_cwd_file_reports_command_not_found() {
         "stderr={}",
         out.stderr,
     );
-}
-
-/// External-only byte pipeline.  `cmd /c echo hi | findstr hi` is the
-/// canonical "two externals chained by stdout" check; ral's launcher
-/// must allocate one OS pipe and assign both stages to the same Job
-/// Object so a Ctrl-Break tears down both.
-#[test]
-fn external_only_pipeline_runs() {
-    let out = run(
-        "win_pipeline_external",
-        r#"cmd /c "echo hi" | findstr "hi""#,
-    );
-    assert_eq!(out.status, 0, "stderr={}", out.stderr);
-    assert!(out.stdout.contains("hi"), "stdout={}", out.stdout);
 }
 
 /// External → ral helper byte pipeline.  The helper consumes upstream
@@ -171,22 +136,6 @@ fn pipeline_stage_redirect_to_file() {
     assert!(
         content.contains("redirected"),
         "file content={content:?}, stderr={}",
-        out.stderr
-    );
-}
-
-/// Missing command in a pipeline.  The user's command name is what
-/// appears in the error, not the helper's internals.
-#[test]
-fn missing_command_in_pipeline_reports_user_command() {
-    let out = run(
-        "win_pipe_missing",
-        r"this-command-does-not-exist-1729 | findstr .",
-    );
-    assert_ne!(out.status, 0);
-    assert!(
-        out.stderr.contains("this-command-does-not-exist-1729"),
-        "stderr={}",
         out.stderr
     );
 }

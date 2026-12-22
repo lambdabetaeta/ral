@@ -15,7 +15,7 @@ A deny names a path. A confined `mv` or `rm` of an ancestor carries the denied o
 - macOS: `build_profile` (`core/src/authority/sandbox/macos.rs`) emits `(deny file-write-unlink (literal "<dir>"))` for each, after every allow; `literal`, never `subpath`, so entries stay mutable.
 - Linux: `Layer::Spine` (`core/src/authority/sandbox/linux/shown.rs`) binds each existing pinned directory, writable, onto its own name; a mountpoint refuses `rename` and `rmdir` with `EBUSY`. An absent pinned name gets no bind; one that resolves through a link refuses the launch.
 - Windows: `carve` (`core/src/authority/sandbox/carve.rs`) grants each directory on the way to an exclusion only `GrantKind::List`, which carries neither `DELETE` nor inheritance.
-- Tests: `a_denys_spine_cannot_be_moved_and_its_entries_stay_writable`, `rals_own_mv_and_rm_cannot_move_a_denys_spine` (`linux/tests/pin.rs`), `a_denys_spine_is_bound_onto_itself_between_the_binds_and_the_masks` (`linux/tests/render.rs`); `deny_pin_survives_ancestor_rename`, `deny_pin_leaves_directory_entries_mutable`, `deny_pin_survives_write_prefix_root_rename` (`ral/tests/integration/assurance/capabilities.rs`, Linux and macOS). No Windows test renames a carved directory.
+- Tests: `a_denys_spine_cannot_be_moved_and_its_entries_stay_writable`, `rals_own_mv_and_rm_cannot_move_a_denys_spine` (`linux/tests/pin.rs`), `a_denys_spine_is_bound_onto_itself_between_the_binds_and_the_masks` (`linux/tests/render.rs`); `a_denys_ancestors_cannot_be_renamed_and_their_entries_stay_mutable` (`ral/tests/integration/assurance/capabilities.rs`, Linux and macOS). No Windows test renames a carved directory.
 
 ## See also
 

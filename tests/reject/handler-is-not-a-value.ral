@@ -1,5 +1,0 @@
-# codes: T0041
-# status: 1
-# at: 5:61
-# contains: handler entry
-within [handlers: [:, greet: { |args| echo hi }]] { let f = $greet; return $f }

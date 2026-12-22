@@ -1,1 +1,0 @@
-grant [fs: [read: [`absolute /home/project], write: [`absolute /tmp/build]], net: `offline] { echo hi }

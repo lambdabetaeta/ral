@@ -7,3 +7,5 @@ let w = { |h| within [handler: $h] { () } }; w { |n a| echo caught }
 within [handler: { |n a| fail 'unhandled command' }] { zzz }
 let h = { |n a| fail 'unhandled command' }; within [handler: $h] { zzz }
 let w = { |h| within [handler: $h] { () } }; w { |n a| fail 'unhandled command' }
+within [handlers: [:, gohome: { |args| cd ~ }]] { gohome }
+within [handlers: [:, gohome: { |args| if !{is-empty $args} { cd ~ } else { cd ~ } }]] { gohome }

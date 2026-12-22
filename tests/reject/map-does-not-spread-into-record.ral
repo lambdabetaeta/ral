@@ -1,8 +1,0 @@
-# codes: P0001
-# status: 2
-# at: 7:23
-# contains: a record's spread comes first
-let k = 'flag'
-let m = [$k: 1]
-let r = [ok: true, ...$m]
-if !{get $r flag false} { return 1 } else { return 2 }

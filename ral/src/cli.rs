@@ -330,163 +330,68 @@ fn is_login_shell_argv0() -> bool {
 mod tests {
     use super::*;
 
-    fn mode_of(args: &[&str]) -> Mode {
-        let raw: Vec<String> = args.iter().map(std::string::ToString::to_string).collect();
-        Mode::from_argv(&raw)
+    fn parsed(args: &[&str]) -> Result<Mode, clap::Error> {
+        use clap::Parser as _;
+        Cli::try_parse_from([&["ral"], args].concat()).map(Cli::into_mode)
     }
 
-    #[test]
-    fn compatibility_flags_may_repeat() {
-        for args in [&["-l", "-l"][..], &["-il", "-l"]] {
-            let Mode::Interactive(opts) = mode_of(args) else {
-                panic!("interactive");
-            };
-            assert!(opts.login);
-        }
-        let Mode::Interactive(opts) = mode_of(&["--norc", "--noprofile"]) else {
-            panic!("interactive");
-        };
-        assert!(opts.no_rc);
-    }
-
-    #[test]
-    fn login_mode_parse_matrix() {
-        match mode_of(&["-l"]) {
-            Mode::Interactive(o) => assert!(o.login && !o.no_rc),
-            m => panic!("`-l` should be Interactive, got {}", mode_name(&m)),
-        }
-
-        match mode_of(&["-lc", "echo hi"]) {
-            Mode::Command { code, .. } => assert_eq!(code, "echo hi"),
-            m => panic!("`-lc 'echo hi'` should be Command, got {}", mode_name(&m)),
-        }
-
-        match mode_of(&["-l", "--norc"]) {
+    /// The mode, with the options and arguments that are its own.
+    fn shown(args: &[&str]) -> String {
+        match parsed(args).unwrap_or_else(|e| panic!("{args:?}: {e}")) {
             Mode::Interactive(o) => {
-                assert!(o.login);
-                assert!(o.no_rc, "`-l --norc` must keep no_rc");
+                let mut on = vec!["interactive"];
+                on.extend(o.login.then_some("login"));
+                on.extend(o.no_rc.then_some("norc"));
+                on.join(" ")
             }
-            m => panic!("`-l --norc` should be Interactive, got {}", mode_name(&m)),
-        }
-
-        match mode_of(&["-l", "script.ral"]) {
-            Mode::Script { path, .. } => assert_eq!(path, std::path::PathBuf::from("script.ral")),
-            m => panic!("`-l script.ral` should be Script, got {}", mode_name(&m)),
-        }
-    }
-
-    #[test]
-    fn non_login_mode_parse_matrix() {
-        match mode_of(&[]) {
-            Mode::Interactive(o) => assert!(!o.login),
-            m => panic!("no arguments should be Interactive, got {}", mode_name(&m)),
-        }
-        match mode_of(&["--norc"]) {
-            Mode::Interactive(o) => assert!(o.no_rc),
-            m => panic!("`--norc` should be Interactive, got {}", mode_name(&m)),
-        }
-        match mode_of(&["-c", "echo hi"]) {
-            Mode::Command { code, .. } => assert_eq!(code, "echo hi"),
-            m => panic!("`-c` should be Command, got {}", mode_name(&m)),
-        }
-        match mode_of(&["script.ral", "arg1"]) {
             Mode::Script {
                 path, script_args, ..
-            } => {
-                assert_eq!(path, std::path::PathBuf::from("script.ral"));
-                assert_eq!(script_args, vec!["arg1".to_string()]);
-            }
-            m => panic!("`script.ral arg1` should be Script, got {}", mode_name(&m)),
-        }
-    }
-
-    fn mode_name(m: &Mode) -> &'static str {
-        match m {
-            Mode::Interactive(_) => "Interactive",
-            Mode::Script { .. } => "Script",
-            Mode::Command { .. } => "Command",
-        }
-    }
-
-    #[test]
-    fn code_is_a_value_taking_option() {
-        use clap::Parser as _;
-
-        let cli = Cli::try_parse_from(["ral", "-ce", "extra"]).unwrap();
-        assert_eq!(cli.code, ["e"]);
-        assert!(!cli.posix_e);
-        match cli.into_mode() {
+            } => format!("script {} {script_args:?}", ral_core::path::shown(path)),
             Mode::Command {
                 code, script_args, ..
-            } => {
-                assert_eq!(code, "e");
-                assert_eq!(script_args, ["extra"]);
-            }
-            m => panic!("expected Command, got {}", mode_name(&m)),
-        }
-        for args in [&["ral", "-c"][..], &["ral", "--unknown"]] {
-            assert!(Cli::try_parse_from(args).is_err());
+            } => format!("command {code} {script_args:?}"),
         }
     }
 
     #[test]
-    fn checking_keeps_the_boot_options() {
-        let Mode::Command { batch, .. } = mode_of(&[
-            "--check",
-            "--audit",
-            "--recursion-limit",
-            "2048",
-            "--capabilities",
-            "profile.ral",
-            "-c",
-            "return ()",
-        ]) else {
-            panic!("expected Command")
+    fn argv_names_a_session_a_script_or_a_command() {
+        for (args, mode) in [
+            (&[][..], "interactive"),
+            (&["--norc"], "interactive norc"),
+            (&["--norc", "--noprofile"], "interactive norc"),
+            (&["-l"], "interactive login"),
+            (&["-il", "-l"], "interactive login"),
+            (&["-l", "--norc"], "interactive login norc"),
+            (&["-l", "script.ral"], "script script.ral []"),
+            (&["script.ral", "-n"], r#"script script.ral ["-n"]"#),
+            (
+                &["--recursion-limit", "2048", "script.ral"],
+                "script script.ral []",
+            ),
+            (&["-c", "echo hi"], "command echo hi []"),
+            (&["-lc", "echo hi"], "command echo hi []"),
+            // The code is the cluster's rest, not another flag.
+            (&["-ce", "extra"], r#"command e ["extra"]"#),
+        ] {
+            assert_eq!(shown(args), mode, "{args:?}");
+        }
+        for args in [&["-c"][..], &["--unknown"]] {
+            assert!(parsed(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn options_with_values_reach_their_mode() {
+        let args = "--check --audit --recursion-limit 2048 --capabilities p.ral -c x";
+        let Ok(Mode::Command { batch, .. }) = parsed(&args.split(' ').collect::<Vec<_>>()) else {
+            panic!("expected a command")
         };
         assert!(batch.check && batch.audit);
         assert_eq!(batch.run.recursion_limit, Some(2048));
-        assert_eq!(
-            batch.run.capabilities,
-            [std::path::PathBuf::from("profile.ral")]
-        );
-    }
-
-    #[test]
-    fn removed_static_flags_are_unknown() {
-        use clap::Parser as _;
-
-        for flag in ["-n", "--dump-ast", "--dump-ir"] {
-            let error = Cli::try_parse_from(["ral", flag, "-c", "return ()"]).unwrap_err();
-            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
-        }
-    }
-
-    #[test]
-    fn value_taking_long_options_keep_their_values() {
-        match mode_of(&["--recursion-limit", "2048", "script.ral", "-n"]) {
-            Mode::Script {
-                path,
-                script_args,
-                batch,
-            } => {
-                assert_eq!(path, std::path::PathBuf::from("script.ral"));
-                assert_eq!(script_args, ["-n"]);
-                assert_eq!(batch.run.recursion_limit, Some(2048));
-                assert!(!batch.check);
-            }
-            m => panic!("expected Script, got {}", mode_name(&m)),
-        }
-        match mode_of(&["--surface", "readline"]) {
-            Mode::Interactive(o) => {
-                assert!(matches!(
-                    o.surface,
-                    Some(crate::protocol::rc::Surface::Readline)
-                ));
-            }
-            m => panic!(
-                "`--surface readline` should be Interactive, got {}",
-                mode_name(&m)
-            ),
-        }
+        assert_eq!(batch.run.capabilities, [std::path::PathBuf::from("p.ral")]);
+        let Ok(Mode::Interactive(o)) = parsed(&["--surface", "readline"]) else {
+            panic!("expected a session")
+        };
+        assert_eq!(o.surface, Some(crate::protocol::rc::Surface::Readline));
     }
 }

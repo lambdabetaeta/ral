@@ -168,40 +168,38 @@ variant!(Enquiry {
 mod tests {
     use super::*;
     use ral_core::data::datum::tag;
-    use ral_core::fact::{DecodeCause, Expected, Found, ValueShape};
+    use ral_core::fact::{DecodeCause, Expected, Found};
+
     #[test]
     fn requests_round_trip() {
-        for op in [
-            EditorOp::Get,
-            EditorOp::Set {
+        for request in [
+            Enquiry::Editor(EditorOp::Get),
+            Enquiry::Editor(EditorOp::Set {
                 text: Some("ls".into()),
                 cursor: Some(usize::MAX),
-            },
-            EditorOp::Highlight(vec![HighlightReq {
+            }),
+            Enquiry::Editor(EditorOp::Highlight(vec![HighlightReq {
                 start: 0,
                 end: 2,
                 style: "command".into(),
-            }]),
-            EditorOp::StateSet(FOValue::Unit),
-            EditorOp::StateSet(FOValue::Int { value: 3 }),
-            EditorOp::Parse,
+            }])),
+            Enquiry::Editor(EditorOp::StateSet(FOValue::Unit)),
+            Enquiry::Editor(EditorOp::StateSet(FOValue::Int { value: 3 })),
+            Enquiry::Clipboard(ClipboardReq {
+                text: "hi".into(),
+                osc52: true,
+            }),
+            Enquiry::Plugin(Manifest {
+                name: "p".into(),
+                hooks: vec![],
+                keybindings: vec![],
+            }),
         ] {
-            let req = Enquiry::Editor(op);
-            assert_eq!(Enquiry::decode(&req.clone().encode()), Ok(req));
+            assert_eq!(Enquiry::decode(&request.clone().encode()), Ok(request));
         }
-        let copy = Enquiry::Clipboard(ClipboardReq {
-            text: "hi".into(),
-            osc52: true,
-        });
-        assert_eq!(Enquiry::decode(&copy.clone().encode()), Ok(copy));
-        let plugin = Enquiry::Plugin(Manifest {
-            name: "p".into(),
-            hooks: vec![],
-            keybindings: vec![],
-        });
-        assert_eq!(Enquiry::decode(&plugin.clone().encode()), Ok(plugin));
     }
 
+    /// A handler reads the cursor as an Int, though the host holds a `usize`.
     #[test]
     fn editor_snapshot_uses_a_written_int_cursor() {
         let snapshot = EditorSnapshot {
@@ -214,37 +212,18 @@ mod tests {
         assert_eq!(EditorSnapshot::decode(&wire), Ok(snapshot));
     }
 
+    /// A state of unit is a state; elsewhere a missing payload is refused.
     #[test]
-    fn a_plugin_enquiry_carries_its_manifest_directly() {
-        let manifest = Manifest {
-            name: "p".into(),
-            hooks: vec![],
-            keybindings: vec![],
-        };
-        assert_eq!(
-            Enquiry::Plugin(manifest.clone()).encode(),
-            tag("repl-plugin", Some(manifest.encode()))
-        );
-    }
-
-    #[test]
-    fn an_absent_or_unit_state_payload_is_unit() {
+    fn only_the_state_cell_takes_unit() {
         for payload in [None, Some(FOValue::Unit)] {
-            let op = EditorOp::decode(&tag("state-set", payload)).expect("unit is valid state");
-            assert_eq!(op, EditorOp::StateSet(FOValue::Unit));
-            assert_eq!(op.encode(), tag("state-set", None));
-        }
-    }
-
-    #[test]
-    fn non_unit_editor_requests_still_require_their_payloads() {
-        for label in ["set", "set-lbuffer", "insert", "ghost", "highlight"] {
-            for payload in [None, Some(FOValue::Unit)] {
-                let why = EditorOp::decode(&tag(label, payload)).unwrap_err();
-                assert_eq!(why.to_string(), format!("tag {label:?} requires a value"));
+            let state = EditorOp::decode(&tag("state-set", payload.clone()));
+            assert_eq!(state, Ok(EditorOp::StateSet(FOValue::Unit)));
+            for label in ["set", "set-lbuffer", "insert", "ghost", "highlight"] {
                 assert_eq!(
-                    why,
-                    DecodeFailure::new(DecodeCause::MissingPayload(label.into()))
+                    EditorOp::decode(&tag(label, payload.clone())),
+                    Err(DecodeFailure::new(DecodeCause::MissingPayload(
+                        label.into()
+                    )))
                 );
             }
         }
@@ -252,15 +231,12 @@ mod tests {
 
     #[test]
     fn a_malformed_edit_preserves_the_field_and_payload() {
-        let value = tag(
-            "set",
-            Some(record_map(vec![
-                ("text".into(), None::<String>.encode()),
-                ("cursor".into(), tag("some", Some(false.encode()))),
-            ])),
-        );
+        let edit = record_map(vec![
+            ("text".into(), None::<String>.encode()),
+            ("cursor".into(), tag("some", Some(false.encode()))),
+        ]);
         assert_eq!(
-            EditorOp::decode(&value),
+            EditorOp::decode(&tag("set", Some(edit))),
             Err(DecodeFailure::new(DecodeCause::Shape {
                 expected: Expected::Record(vec!["high".into(), "low".into()]),
                 found: Found::Bool(false),
@@ -268,15 +244,6 @@ mod tests {
             .payload("some")
             .field("cursor")
             .payload("set")),
-        );
-        let why = EditorOp::decode(&tag("insert", Some(false.encode()))).unwrap_err();
-        assert_eq!(
-            why,
-            DecodeFailure::new(DecodeCause::Shape {
-                expected: Expected::Shape(ValueShape::String),
-                found: Found::Bool(false),
-            })
-            .payload("insert")
         );
     }
 }

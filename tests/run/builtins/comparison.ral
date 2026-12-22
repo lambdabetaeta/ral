@@ -7,6 +7,10 @@ let other = !{ints-to-bytes [65, 67] | from-bytes}
 echo $[$bb == $bb] $[$bb == $other]
 # Expected: true false
 
+# ... and on lists, records and maps, empty ones included
+echo $[[a: [1, 2]] == [a: [1, 2]]] $[[1, 2] == [1, 3]] $[[a: 1] == [a: 2]] $[[] == []] $[[:] == [:]]
+# Expected: true false false true true
+
 # Bare-word variants take the next atom as payload, so bind each operand first
 let a1 = `ok
 let a2 = `ok

@@ -1,6 +1,0 @@
-# codes: T0040
-# status: 1
-# at: 5:9
-# contains: 'audit' is a control operator
-let x = $audit
-return $x

@@ -113,180 +113,114 @@ mod tests {
     use super::*;
     use crate::protocol::keys::parse_key_notation;
 
-    fn binding(key: &str, guard: Option<&str>) -> KeyBinding {
+    /// `key` bound under `guard`, an empty one being none.
+    fn binding(key: &str, guard: &str) -> KeyBinding {
         KeyBinding {
             key: key.into(),
-            chords: parse_key_notation(key).expect("test key parses"),
-            guard: guard.map(|g| regex::Regex::new(g).expect("test guard compiles")),
+            chords: parse_key_notation(key).unwrap(),
+            guard: (!guard.is_empty()).then(|| regex::Regex::new(guard).unwrap()),
         }
     }
 
-    fn entry(plugin: &str, bi: usize, key: &str, guard: Option<&str>) -> RouterEntry {
-        RouterEntry {
-            plugin: plugin.into(),
-            binding_idx: bi,
-            binding: binding(key, guard),
+    /// A router of plugins with one binding each: `(plugin, key, guard)`.
+    fn router(entries: &[(&str, &str, &str)]) -> KeyRouter {
+        let mut router = KeyRouter::default();
+        for &(plugin, key, guard) in entries {
+            router.admit(plugin, vec![binding(key, guard)]);
         }
-    }
-
-    /// The identity of the entry `key` resolves to.
-    fn claimant<'r>(
-        router: &'r KeyRouter,
-        key: &str,
-        line: &str,
-        pos: usize,
-    ) -> Option<(&'r str, usize)> {
         router
-            .resolve(&parse_key_notation(key).unwrap(), line, pos)
-            .map(|e| (e.plugin.as_str(), e.binding_idx))
     }
 
-    /// `guard_allows`: no guard always allows; a guard matches against the
-    /// text left of the cursor only, and an out-of-range offset declines
-    /// defensively rather than panicking.
+    /// A guard reads the text left of the cursor only, and declines an
+    /// out-of-range offset.
     #[test]
     fn guard_allows_matches_left_of_cursor() {
-        assert!(guard_allows(None, "anything", 0));
-
         let re = regex::Regex::new(r"\S\s+\S*\*\*$").unwrap();
-        assert!(guard_allows(Some(&re), "cd **", "cd **".len()));
-        assert!(!guard_allows(Some(&re), "**", "**".len()));
-        assert!(!guard_allows(Some(&re), "foo**", "foo**".len()));
-        assert!(!guard_allows(Some(&re), "cd ", "cd ".len()));
-
-        assert!(!guard_allows(Some(&re), "cd **", 100));
+        for (line, pos, allows) in [
+            ("cd **", 5, true),
+            ("cd **x", 5, true),
+            ("**", 2, false),
+            ("cd ", 3, false),
+            ("cd **", 100, false),
+        ] {
+            assert_eq!(guard_allows(Some(&re), line, pos), allows, "{line:?}");
+        }
+        assert!(guard_allows(None, "anything", 0));
     }
 
-    /// Plugins append in load order, and a plugin's bindings in manifest
-    /// order, each remembering its index within its own manifest.
+    /// The first plugin in load order whose whole sequence is the key's and
+    /// whose guard allows; failing any, the built-in tail.
     #[test]
-    fn admit_appends_across_plugins_in_load_order() {
-        let mut router = KeyRouter::default();
-        router.admit(
-            "a",
-            vec![binding("ctrl-t", None), binding("tab", Some("x"))],
-        );
-        router.admit("b", vec![binding("ctrl-r", None)]);
-        router.admit("c", vec![]);
-        router.admit("d", vec![binding("f5", None)]);
-        let table: Vec<(&str, usize, &str)> = router
-            .entries
-            .iter()
-            .map(|e| (e.plugin.as_str(), e.binding_idx, e.binding.key.as_str()))
-            .collect();
-        assert_eq!(
-            table,
-            [
-                ("a", 0, "ctrl-t"),
-                ("a", 1, "tab"),
-                ("b", 0, "ctrl-r"),
-                ("d", 0, "f5")
-            ]
-        );
-    }
-
-    /// Dispatch is the first entry whose chords match and whose guard
-    /// allows: guarded same-sequence entries compose as an ordered pattern
-    /// match, and no match leaves the key to the built-in tail.
-    #[test]
-    fn resolve_takes_the_first_allowing_entry_else_none() {
-        let router = KeyRouter {
-            entries: vec![
-                entry("a", 0, "tab", Some(r"^git ")),
-                entry("b", 0, "tab", Some(r"\*\*$")),
-            ],
-        };
-        assert_eq!(claimant(&router, "tab", "git st", 6), Some(("a", 0)));
-        assert_eq!(claimant(&router, "tab", "cd **", 5), Some(("b", 0)));
-        assert_eq!(claimant(&router, "tab", "ls ", 3), None);
-    }
-
-    /// A sequence resolves as a whole: neither its prefix nor a longer
-    /// sequence reaches its entry.
-    #[test]
-    fn resolve_matches_whole_sequences() {
-        let router = KeyRouter {
-            entries: vec![
-                entry("a", 0, "ctrl-x ctrl-t", None),
-                entry("b", 0, "ctrl-x ctrl-f", None),
-            ],
-        };
-        let at = |key| claimant(&router, key, "", 0);
-        assert_eq!(at("ctrl-x ctrl-t"), Some(("a", 0)));
-        assert_eq!(at("ctrl-x ctrl-f"), Some(("b", 0)));
-        assert_eq!(at("ctrl-x"), None);
-        assert_eq!(at("ctrl-x ctrl-t ctrl-f"), None);
-    }
-
-    /// `bound_keys` yields each sequence once, in first-appearance order —
-    /// rustyline registers exactly one handler per sequence.
-    #[test]
-    fn bound_keys_dedupes_in_order() {
-        let router = KeyRouter {
-            entries: vec![
-                entry("a", 0, "tab", Some("x")),
-                entry("b", 0, "ctrl-t", None),
-                entry("c", 0, "tab", Some("y")),
-                entry("d", 0, "ctrl-x ctrl-f", None),
-            ],
-        };
+    fn a_key_goes_to_the_first_plugin_whose_guard_allows() {
+        let router = router(&[
+            ("a", "tab", "^git "),
+            ("b", "tab", r"\*\*$"),
+            ("c", "ctrl-x ctrl-t", ""),
+        ]);
+        for (key, line, claimant) in [
+            ("tab", "git **", Some("a")),
+            ("tab", "cd **", Some("b")),
+            ("tab", "ls ", None),
+            ("ctrl-x ctrl-t", "", Some("c")),
+            ("ctrl-x", "", None),
+            ("ctrl-x ctrl-t ctrl-f", "", None),
+        ] {
+            let chords = parse_key_notation(key).unwrap();
+            let entry = router.resolve(&chords, line, line.len());
+            assert_eq!(entry.map(|e| e.plugin.as_str()), claimant, "{key} {line:?}");
+        }
+        // rustyline takes one handler a sequence.
         assert_eq!(
             router.bound_keys(),
-            ["tab", "ctrl-t", "ctrl-x ctrl-f"].map(|k| parse_key_notation(k).unwrap())
+            ["tab", "ctrl-x ctrl-t"].map(|key| parse_key_notation(key).unwrap())
         );
     }
 
-    /// A binding behind an earlier unguarded entry on the same sequence is
-    /// dead; guarded predecessors kill nothing.
     #[test]
-    fn dead_entries_flags_bindings_behind_unguarded() {
-        let router = KeyRouter {
-            entries: vec![
-                entry("a", 0, "ctrl-t", None),
-                entry("b", 0, "ctrl-t", Some("x")),
-                entry("c", 0, "tab", Some("y")),
-                entry("d", 0, "tab", Some("z")),
-            ],
-        };
-        let dead: Vec<(&str, &str)> = router
-            .dead_entries()
-            .into_iter()
-            .map(|(dead, blocker)| (dead.plugin.as_str(), blocker.plugin.as_str()))
+    fn a_plugins_bindings_are_numbered_within_its_manifest() {
+        let mut router = router(&[("a", "ctrl-t", "")]);
+        router.admit("b", vec![binding("tab", ""), binding("f5", "")]);
+        let numbered: Vec<_> = (router.entries.iter())
+            .map(|e| (e.plugin.as_str(), e.binding_idx))
             .collect();
-        assert_eq!(dead, vec![("b", "a")]);
+        assert_eq!(numbered, [("a", 0), ("b", 0), ("b", 1)]);
     }
 
-    /// An unguarded entry on a proper prefix kills every longer sequence,
-    /// whether it loads before or after; a guarded prefix kills nothing.
+    /// An unguarded entry kills what comes after it on its own sequence, and
+    /// whatever extends that sequence, loaded before it or after.
     #[test]
-    fn dead_entries_flags_sequences_behind_an_unguarded_prefix() {
-        let dead = |router: &KeyRouter| -> Vec<(String, String)> {
-            router
-                .dead_entries()
-                .into_iter()
-                .map(|(dead, blocker)| (dead.plugin.clone(), blocker.plugin.clone()))
-                .collect()
-        };
-        let router = KeyRouter {
-            entries: vec![
-                entry("a", 0, "ctrl-x ctrl-f ctrl-t", None),
-                entry("b", 0, "ctrl-x ctrl-f", None),
-                entry("c", 0, "ctrl-x ctrl-f ctrl-u", Some("y")),
-            ],
-        };
-        assert_eq!(
-            dead(&router),
-            vec![
-                ("a".to_string(), "b".to_string()),
-                ("c".to_string(), "b".to_string())
-            ]
-        );
-        let router = KeyRouter {
-            entries: vec![
-                entry("a", 0, "ctrl-x ctrl-f", Some("x")),
-                entry("b", 0, "ctrl-x ctrl-f ctrl-t", None),
-            ],
-        };
-        assert_eq!(dead(&router), vec![]);
+    fn dead_entries_are_those_an_unguarded_one_always_forestalls() {
+        for (entries, dead) in [
+            (
+                &[
+                    ("a", "ctrl-t", ""),
+                    ("b", "ctrl-t", "x"),
+                    ("c", "tab", "y"),
+                    ("d", "tab", "z"),
+                ][..],
+                &[("b", "a")][..],
+            ),
+            (
+                &[
+                    ("a", "ctrl-x ctrl-f ctrl-t", ""),
+                    ("b", "ctrl-x ctrl-f", ""),
+                    ("c", "ctrl-x ctrl-f ctrl-u", "y"),
+                ],
+                &[("a", "b"), ("c", "b")],
+            ),
+            (
+                &[
+                    ("a", "ctrl-x ctrl-f", "x"),
+                    ("b", "ctrl-x ctrl-f ctrl-t", ""),
+                ],
+                &[],
+            ),
+        ] {
+            let router = router(entries);
+            let found: Vec<_> = (router.dead_entries().into_iter())
+                .map(|(dead, by)| (dead.plugin.as_str(), by.plugin.as_str()))
+                .collect();
+            assert_eq!(found, dead);
+        }
     }
 }

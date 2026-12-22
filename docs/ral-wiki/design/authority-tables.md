@@ -112,7 +112,7 @@ On a case-sensitive volume, where `Tools` and `tools` are distinct. *Folded* mar
 | stack `a = {allow /a, exclude /a/b}`, `b = {allow /a/b/c}` | `/a/b/c/x` | refused | a deeper allowance in one layer cannot lift an exclusion another places above it |
 | allow dir `/x`, veto `sh` | `/x/SH`, `/x/ſh` | refused | a veto's key folds; `/x/shx` is allowed |
 
-Pinned by `a_stacked_one_sided_allow_denies_no_other_spelling` and its neighbours, and by the property tests `the_exec_meet_and_join_are_pointwise_on_evidence` and `the_fs_meet_and_join_are_pointwise_on_evidence`.
+Pinned by the property tests `the_exec_meet_and_join_are_pointwise_on_evidence` and `the_fs_meet_and_join_are_pointwise_on_evidence`.
 
 ## See also
 

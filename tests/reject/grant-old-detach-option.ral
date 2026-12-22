@@ -1,5 +1,0 @@
-# codes: T0076
-# status: 1
-# at: 5:16
-# contains: unknown key 'detach'
-grant [detach: false] { return 1 }

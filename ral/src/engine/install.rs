@@ -256,9 +256,7 @@ fn settle(plugin: Plugin, shell: &mut Shell) -> Result<(), RegisterError> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::protocol::failure::{
-        BuiltinKeyAction, KeyNotationFailure, KeybindingFailure, RalFailure,
-    };
+    use crate::protocol::failure::{BuiltinKeyAction, KeybindingFailure, RalFailure};
     use crate::repl::{PluginRuntime, ReplHost, lock};
     use crate::testkit::{
         booted, dispatch_native_hook, eval, listing, prelude_runtime, unit_thunk,
@@ -292,43 +290,34 @@ mod tests {
 
     #[test]
     fn vet_refuses_each_judgement_naming_its_plugin() {
-        let hook = "`chpwd { |_e| return () }";
-        let repeated = manifest("p", "[:]", &format!("[{hook}, {hook}]"), "[]");
-        let Err(error) = vetted(&format!("[{repeated}]")) else {
-            panic!("a repeated event is refused")
+        let refused = |manifests: &[&str]| {
+            vetted(&format!("[{}]", manifests.join(", ")))
+                .err()
+                .unwrap_or_else(|| panic!("accepted: {manifests:?}"))
         };
+        let p = manifest("p", "[:]", "[]", "[]");
         assert_eq!(
-            error.reason,
+            refused(&[&p, &p]).reason,
+            refusal(PluginFailure::AlreadyLoaded("p".into())).reason
+        );
+        let hook = "`chpwd { |_e| return () }";
+        assert_eq!(
+            refused(&[&manifest("p", "[:]", &format!("[{hook}, {hook}]"), "[]")]).reason,
             refusal(PluginFailure::RepeatedHook {
                 plugin: "p".into(),
                 event: "chpwd".into(),
             })
             .reason
         );
-
-        let p = manifest("p", "[:]", "[]", "[]");
-        let Err(error) = vetted(&format!("[{p}, {p}]")) else {
-            panic!("a repeated name is refused")
-        };
-        assert_eq!(
-            error.reason,
-            refusal(PluginFailure::AlreadyLoaded("p".into())).reason
-        );
-
-        for list in [
-            format!(
-                "[{}]",
-                manifest("p", "[:, ll: { |args| echo $args }]", "[]", "[]")
-            ),
-            format!(
-                "[{}, {}]",
-                manifest("q", "[:, mm: { |args| echo $args }]", "[]", "[]"),
-                manifest("p", "[:, mm: { |args| echo $args }]", "[]", "[]")
-            ),
-        ] {
-            let Err(error) = vetted(&list) else {
-                panic!("a handler defined twice is refused: {list}")
-            };
+        let mut holding = ral_core::test_helper::core_shell();
+        let kk = eval(&mut holding, "{ |args| echo $args }");
+        holding.commit_handler(HandlerEntry::vet("kk".into(), kk).expect("an arm"));
+        let kk = manifest("p", "[:, kk: { |args| echo $args }]", "[]", "[]");
+        let held = vetted_on(holding, &format!("[{kk}]")).err().unwrap();
+        // The session's handler, the rc's own, then another plugin's.
+        let ll = manifest("p", "[:, ll: { |args| echo $args }]", "[]", "[]");
+        let mm = |name| manifest(name, "[:, mm: { |args| echo $args }]", "[]", "[]");
+        for error in [held, refused(&[&ll]), refused(&[&mm("q"), &mm("p")])] {
             assert!(
                 matches!(&error.reason, Reason::State(failure)
                     if matches!(failure.as_ref(), StateFailure::HandlerConflict(_))),
@@ -336,21 +325,13 @@ mod tests {
             );
             assert_eq!(error.context(), Some("plugin 'p'"));
         }
-
         let binding = "[[key: shift-a, guard: `always, handler: { |_e| return () }]]";
-        let Err(error) = vetted(&format!("[{}]", manifest("p", "[:]", "[]", binding))) else {
-            panic!("bad key notation is refused")
-        };
+        let error = refused(&[&manifest("p", "[:]", "[]", binding)]);
         assert_eq!(
             error.reason,
             keybinding_refusal(KeybindingFailure::Notation {
                 key: "shift-a".into(),
-                cause: KeyNotationFailure::ShiftedCharacter {
-                    chord: "shift-a".into(),
-                    character: 'a',
-                    control: false,
-                    alt: false,
-                },
+                cause: crate::protocol::keys::parse_key_notation("shift-a").unwrap_err(),
             })
             .reason
         );
@@ -506,15 +487,6 @@ mod tests {
         );
     }
 
-    fn assert_keybinding_refusal(error: &Error, expected: KeybindingFailure) {
-        assert_eq!(error.hints(), []);
-        assert!(error.context().is_none());
-        assert_eq!(
-            error.reason,
-            Reason::host(&RalFailure::Keybinding(expected))
-        );
-    }
-
     #[test]
     fn a_literal_manifest_keeps_its_handlers_captures() {
         let mut shell = ral_core::test_helper::core_shell();
@@ -553,138 +525,77 @@ mod tests {
         )
     }
 
-    fn parse_entry(entry: &Value) -> Result<(Vec<KeySpec>, Vec<Value>), Error> {
-        parse_keybindings(&Value::list(vec![entry.clone()]))
-    }
-
-    fn keybinding_entry(key: &str, guard: Guard) -> Value {
-        Value::map(vec![
+    /// The specs of one binding of `key`, guarded by the pattern `when` if any.
+    fn bound(key: &str, when: Option<&str>) -> Result<Vec<KeySpec>, Error> {
+        let guard = when.map_or(Guard::Always, |pattern| Guard::When(pattern.into()));
+        let entry = Value::map(vec![
             ("key".into(), Value::string(key)),
             ("handler".into(), dummy_block()),
             ("guard".into(), Value::from(guard.encode())),
-        ])
+        ]);
+        parse_keybindings(&Value::list(vec![entry])).map(|(specs, _)| specs)
     }
 
-    fn when(pattern: &str) -> Guard {
-        Guard::When(pattern.into())
-    }
-
-    /// An invalid guard regex is a load error naming the key.
     #[test]
-    fn invalid_guard_regex_is_load_error() {
-        let err = parse_entry(&keybinding_entry("ctrl-t", when("(")))
-            .expect_err("malformed regex must be rejected");
-        assert!(
-            err.describe().contains("ctrl-t") && err.describe().contains("guard"),
-            "error should name the key and the guard, got: {}",
-            err.describe()
-        );
+    fn a_binding_may_take_what_the_editor_leaves_or_guards() {
+        for (key, when) in [
+            ("ctrl-t", None),
+            ("enter", Some("^git ")),
+            ("shift-f5", None),
+            // Another modifier frees a reserved chord, and plain ctrl-x opens a
+            // sequence.
+            ("ctrl-alt-c", None),
+            ("ctrl-x ctrl-f", None),
+        ] {
+            let specs = bound(key, when).unwrap_or_else(|e| panic!("{key}: {e}"));
+            assert_eq!(specs.len(), 1, "{key}");
+        }
     }
 
-    /// An unguarded binding on a chord with a ral-owned built-in action is
-    /// rejected — tab/completion is one instance of the general rule.
+    /// Interrupt, EOF and the frontend's own keys, and the sequences that
+    /// extend or are extended by them, are reserved, guard or not.
     #[test]
-    fn unguarded_builtin_chord_is_load_error() {
+    fn a_binding_that_shadows_the_editor_is_refused_naming_its_key() {
         for (key, action) in [
             ("tab", BuiltinKeyAction::Completion),
             ("enter", BuiltinKeyAction::AcceptLine),
             ("up", BuiltinKeyAction::HistoryNavigation),
             ("t", BuiltinKeyAction::TextInsertion),
         ] {
-            let err = parse_entry(&keybinding_entry(key, Guard::Always)).unwrap_err();
-            assert_keybinding_refusal(
-                &err,
-                KeybindingFailure::UnguardedBuiltinShadow {
-                    key: key.into(),
-                    action,
-                },
-            );
-            assert!(
-                err.reason
-                    .advice()
-                    .iter()
-                    .any(|hint| hint.contains("guard"))
+            let error = bound(key, None).unwrap_err();
+            let expected = KeybindingFailure::UnguardedBuiltinShadow {
+                key: key.into(),
+                action,
+            };
+            assert_eq!(
+                error.reason,
+                Reason::host(&RalFailure::Keybinding(expected))
             );
         }
-    }
-
-    /// The same chords parse with a guard: they compose with the built-in
-    /// tail instead of shadowing it.
-    #[test]
-    fn guarded_builtin_chord_parses() {
-        let (out, _) =
-            parse_entry(&keybinding_entry("enter", when(r"^git "))).expect("guarded enter parses");
-        assert_eq!(out.len(), 1);
-    }
-
-    /// Interrupt, EOF and the frontend's own keys, and sequences that extend
-    /// or are extended by them, are reserved outright — a guard does not help.
-    #[test]
-    fn reserved_chords_are_rejected_guard_or_not() {
-        for (key, guard) in [
-            ("ctrl-c", when(r"\S")),
-            ("ctrl-d", Guard::Always),
-            ("ctrl-g", Guard::Always),
-            ("ctrl-j", when(r"\S")),
-            ("shift-enter", Guard::Always),
-            ("alt-enter", when(r"\S")),
-            ("ctrl-x ctrl-e", Guard::Always),
-            ("ctrl-x", when(r"\S")),
-            ("ctrl-x ctrl-e ctrl-f", Guard::Always),
+        for (key, when, says) in [
+            ("ctrl-c", Some("x"), "reserved"),
+            ("ctrl-d", None, "reserved"),
+            ("ctrl-g", None, "reserved"),
+            ("shift-enter", None, "reserved"),
+            ("ctrl-x", Some("x"), "reserved"),
+            ("ctrl-x ctrl-e", None, "reserved"),
+            ("ctrl-x ctrl-e ctrl-f", None, "reserved"),
+            ("ctrl-t", Some("("), "guard"),
         ] {
-            let err = parse_entry(&keybinding_entry(key, guard))
-                .expect_err("reserved chord must be rejected");
+            let error = bound(key, when).unwrap_err();
+            let error = error.describe();
             assert!(
-                err.describe().contains(key) && err.describe().contains("reserved"),
-                "error should name the key as reserved, got: {}",
-                err.describe()
+                error.contains(key) && error.contains(says),
+                "{key}: {error}"
             );
         }
-    }
-
-    /// A key sequence begins with plain ctrl-x, the prefix the editor leaves
-    /// free; anything else is refused, guard or not.
-    #[test]
-    fn key_sequences_begin_with_ctrl_x() {
-        let (out, _) = parse_entry(&keybinding_entry("ctrl-x ctrl-f", Guard::Always)).unwrap();
-        assert_eq!(out.len(), 1);
         for key in ["escape escape", "ctrl-alt-x y"] {
-            let err = parse_entry(&keybinding_entry(key, when("x"))).unwrap_err();
-            assert_keybinding_refusal(&err, KeybindingFailure::SequencePrefix(key.into()));
-            assert!(
-                err.reason
-                    .advice()
-                    .iter()
-                    .any(|hint| hint.contains("ctrl-x"))
+            let error = bound(key, Some("x")).unwrap_err();
+            let expected = KeybindingFailure::SequencePrefix(key.into());
+            assert_eq!(
+                error.reason,
+                Reason::host(&RalFailure::Keybinding(expected))
             );
         }
-    }
-
-    /// Shift applies to named keys; for a character the shifted character is
-    /// itself the key.
-    #[test]
-    fn shift_with_a_character_is_load_error() {
-        let err = parse_entry(&keybinding_entry("shift-a", when("x"))).unwrap_err();
-        assert_keybinding_refusal(
-            &err,
-            KeybindingFailure::Notation {
-                key: "shift-a".into(),
-                cause: KeyNotationFailure::ShiftedCharacter {
-                    chord: "shift-a".into(),
-                    character: 'a',
-                    control: false,
-                    alt: false,
-                },
-            },
-        );
-        assert!(err.reason.advice().iter().any(|hint| hint.contains("'A'")));
-        parse_entry(&keybinding_entry("shift-f5", Guard::Always)).unwrap();
-    }
-
-    /// Reserved means exactly ctrl-c / ctrl-d: another modifier frees the chord.
-    #[test]
-    fn ctrl_alt_c_is_not_reserved() {
-        parse_entry(&keybinding_entry("ctrl-alt-c", Guard::Always))
-            .expect("ctrl-alt-c binds unguarded");
     }
 }

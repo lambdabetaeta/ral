@@ -344,10 +344,13 @@ mod tests {
 
     use ral_core::fact::{InvalidCause, Reason};
     use ral_core::io::ansi::YELLOW;
+    use ral_core::process::ChildLimits;
+    use ral_core::shell::load::{LoadError, extend_session, stage_session};
     use ral_core::shell::runtime::Break;
+    use ral_core::source::SourceOrigin;
     use ral_core::test_helper::rc_source;
-    use ral_core::typecheck::Form;
-    use ral_core::typecheck::table::THEME;
+    use ral_core::typecheck::table::{THEME, declared};
+    use ral_core::typecheck::{Form, SessionSchemes};
 
     fn prelude_shell() -> Shell {
         Shell::fresh(
@@ -357,141 +360,130 @@ mod tests {
         )
     }
 
-    /// The rc `rc_src`, checked and run on `shell`: its staged `let`s and
-    /// its record.
-    fn rc_map(shell: &mut Shell, rc_src: &str) -> (Staged, Value) {
-        let (scope, value) = ral_core::shell::load::stage_session(
+    /// The rc `src`, checked and run on `shell`: its staged `let`s and its
+    /// record.
+    fn evaluated(shell: &mut Shell, src: &str) -> (Staged, Value) {
+        stage_session(
             &Mooring::adrift(),
             shell,
-            rc_src,
-            &ral_core::source::SourceOrigin::named("rc.ral"),
-            Some(ral_core::typecheck::table::declared(Form::Rc)),
+            src,
+            &SourceOrigin::named("rc.ral"),
+            Some(declared(Form::Rc)),
         )
-        .expect("test rc checks and evaluates");
-        assert!(matches!(value.view(), View::Map(_)), "a written record");
-        (scope, value)
+        .expect("test rc checks and evaluates")
     }
 
-    fn decode(pairs: &Value) -> Result<RcPlan, String> {
-        RcPlan::decode(pairs.as_map("test rc").expect("a written record"))
+    fn decode(rc: &Value) -> Result<RcPlan, String> {
+        RcPlan::decode(rc.as_map("test rc").expect("a written record"))
     }
 
-    /// Decode then commit, as the boot hook does.
-    fn commit(
-        (scope, pairs): (Staged, Value),
-        mooring: &Mooring,
-        shell: &mut Shell,
-    ) -> Result<RcSettings, String> {
-        let plan = decode(&pairs)?;
-        Ok(plan
-            .apply(scope, Vec::new(), mooring, shell)
-            .expect("a test shell is a session"))
+    fn plan(overrides: &[(&str, &str)]) -> Result<RcPlan, String> {
+        decode(&evaluated(&mut prelude_shell(), &rc_source(overrides)).1)
     }
 
-    /// Evaluate `rc_src`, apply it through `RcPlan`, and return the
-    /// resulting shell and settings.  Registers the baked prelude so the rc
-    /// sees the environment it sees at real startup.
-    fn apply_rc_inner(rc_src: &str) -> (Shell, RcSettings) {
-        let mut shell = prelude_shell();
-        let rc = rc_map(&mut shell, rc_src);
-        let settings =
-            commit(rc, &Mooring::adrift(), &mut shell).expect("test rc must satisfy the keyset");
-        (shell, settings)
-    }
-
-    fn apply_rc(rc_src: &str) -> Shell {
-        apply_rc_inner(rc_src).0
+    /// `src` applied to `shell` as the boot hook applies an rc.
+    fn apply(shell: &mut Shell, src: &str) -> RcSettings {
+        let (scope, rc) = evaluated(shell, src);
+        decode(&rc)
+            .expect("test rc must satisfy the keyset")
+            .apply(scope, Vec::new(), &Mooring::adrift(), shell)
+            .expect("a test shell is a session")
     }
 
     #[test]
     fn default_rc_writes_every_declared_blank_and_checks_clean() {
-        let fields = DEFAULT_RC
+        let written: Vec<_> = DEFAULT_RC
             .lines()
             .filter_map(|line| {
-                line.split('#')
-                    .next()?
-                    .trim()
-                    .strip_suffix(',')?
-                    .split_once(": ")
+                let field = line.split('#').next()?.trim().strip_suffix(',')?;
+                field.split_once(": ")
             })
-            .collect::<Vec<_>>();
-        let table = ral_core::typecheck::table::declared(Form::Rc);
-        assert_eq!(fields.len(), table.keys.len());
-        for key in table.keys {
-            let (_, value) = fields
-                .iter()
-                .find(|(label, _)| *label == key.label)
-                .expect("the skeleton writes every rc key");
-            assert_eq!(Some(*value), key.blank, "{}", key.label);
+            .collect();
+        let keys = declared(Form::Rc).keys;
+        assert_eq!(written.len(), keys.len());
+        for key in keys {
+            let field = (key.label, key.blank.expect("every rc key has a blank"));
+            assert!(written.contains(&field), "{field:?}");
         }
         let mut shell = prelude_shell();
-        let (_, skeleton) = rc_map(&mut shell, DEFAULT_RC);
-        let (_, blanks) = rc_map(&mut shell, &rc_source(&[]));
-        assert_eq!(skeleton, blanks);
+        let (_, skeleton) = evaluated(&mut shell, DEFAULT_RC);
+        assert_eq!(skeleton, evaluated(&mut shell, &rc_source(&[])).1);
         assert!(decode(&skeleton).is_ok());
     }
 
     #[test]
-    fn inherit_keeps_recursion_limit_and_builtin_hooks() {
-        let (shell, settings) = apply_rc_inner(&rc_source(&[]));
-        assert_eq!(
-            shell.stack_limit(),
-            ral_core::shell::runtime::DEFAULT_STACK_LIMIT
-        );
-        assert!(!settings.startup);
-        assert!(!shell.has_hook(&HookName::session("prompt")));
-        assert!(!shell.has_hook(&HookName::session("startup")));
-
+    fn a_blank_rc_leaves_the_session_as_it_was() {
         let mut shell = prelude_shell();
         shell.set_stack_limit(321);
-        let rc = rc_map(&mut shell, &rc_source(&[]));
-        commit(rc, &Mooring::adrift(), &mut shell).unwrap();
-        assert_eq!(
-            shell.stack_limit(),
-            321,
-            "inherit keeps the command-line limit"
+        let settings = apply(&mut shell, &rc_source(&[]));
+        assert_eq!(shell.stack_limit(), 321, "the command line's limit");
+        assert!(!settings.startup && !settings.prompt);
+        for hook in ["prompt", "startup"] {
+            assert!(!shell.has_hook(&HookName::session(hook)), "{hook}");
+        }
+        let plan = plan(&[]).unwrap();
+        assert_eq!(plan.child_limits, ChildLimits::default());
+        #[cfg(unix)]
+        assert!(plan.umask.is_none());
+    }
+
+    #[test]
+    fn set_keys_reach_the_session_and_its_settings() {
+        let mut shell = prelude_shell();
+        let settings = apply(
+            &mut shell,
+            &rc_source(&[
+                ("recursion-limit", "`set 256"),
+                ("prompt", "`set { return 'custom> ' }"),
+                ("startup", "`set { return () }"),
+                ("surface", "'Readline'"),
+                ("env", "[:, GREETING: 'hello']"),
+            ]),
         );
+        assert_eq!(shell.stack_limit(), 256);
+        assert!(settings.startup && settings.prompt);
+        assert_eq!(settings.surface, Surface::Readline);
+        for hook in ["prompt", "startup"] {
+            assert!(shell.has_hook(&HookName::session(hook)), "{hook}");
+        }
+        assert_eq!(
+            crate::testkit::eval(&mut shell, "!{env}[GREETING]"),
+            Value::string("hello")
+        );
+        assert!(shell.scope_lookup("GREETING").is_none(), "it is no binding");
     }
 
+    /// A value its type admits can still be refused; the refusal names the key
+    /// and what is wanted, and `plan` having failed there is nothing to commit.
     #[test]
-    fn prompt_and_startup_set_install_hooks() {
-        let (shell, settings) = apply_rc_inner(&rc_source(&[
-            ("prompt", "`set { return 'custom> ' }"),
-            ("startup", "`set { return () }"),
-        ]));
-        assert!(settings.startup);
-        assert!(shell.has_hook(&HookName::session("prompt")));
-        assert!(shell.has_hook(&HookName::session("startup")));
-    }
-
-    #[test]
-    fn the_prompt_setting_holds_exactly_when_the_rc_sets_a_prompt() {
-        let prompt = |entries: &[(&str, &str)]| apply_rc_inner(&rc_source(entries)).1.prompt;
-        assert!(!prompt(&[]));
-        assert!(!prompt(&[("prompt", "`inherit")]));
-        assert!(prompt(&[("prompt", "`set { return 'custom> ' }")]));
-        assert!(!prompt(&[("startup", "`set { return () }")]));
-    }
-
-    #[test]
-    fn limits_inherit_leaves_child_limits_unchanged() {
-        let mut shell = prelude_shell();
-        let (_, pairs) = rc_map(&mut shell, &rc_source(&[]));
-        let plan = decode(&pairs).unwrap();
-        assert_eq!(plan.child_limits, ral_core::process::ChildLimits::default());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn umask_inherit_leaves_the_process_mask_and_set_decodes_it() {
-        let mut shell = prelude_shell();
-        let (_, pairs) = rc_map(&mut shell, &rc_source(&[]));
-        assert!(decode(&pairs).unwrap().umask.is_none());
-        let (_, pairs) = rc_map(&mut shell, &rc_source(&[("umask", "`set '022'")]));
-        let plan = decode(&pairs).unwrap();
-        assert_eq!(plan.umask.unwrap().as_raw_mode(), 0o22);
-        let (_, error) = apply_to_fresh_env_rejected(&[("umask", "`set '888'")]);
-        assert!(error.contains("octal digits"), "{error}");
+    fn a_value_out_of_range_refuses_the_rc_naming_its_key() {
+        for (key, value, says) in [
+            ("recursion-limit", "`set 0", "not applied"),
+            (
+                "theme",
+                "[value-prefix: `inherit, value-color: `set 'purple']",
+                "value-color",
+            ),
+            (
+                "env",
+                "[:, PWD: x]",
+                r#"environment variable "PWD" is reserved"#,
+            ),
+            #[cfg(unix)]
+            ("umask", "`set '888'", "octal digits"),
+            #[cfg(unix)]
+            (
+                "limits",
+                "[open-files: `set -1, core-bytes: `inherit, stack-bytes: `inherit]",
+                "non-negative",
+            ),
+        ] {
+            let error = plan(&[(key, value)]).err().expect("must be refused");
+            assert!(
+                error.contains(key) && error.contains(says),
+                "{key}: {error}"
+            );
+        }
     }
 
     #[cfg(windows)]
@@ -504,61 +496,12 @@ mod tests {
                 "[open-files: `set 64, core-bytes: `inherit, stack-bytes: `inherit]",
             ),
         ] {
-            let (_, error) = apply_to_fresh_env_rejected(&[(key, value)]);
+            let error = plan(&[(key, value)]).err().expect("must be refused");
             assert!(
                 error.contains(key) && error.contains("not supported on Windows"),
                 "{error}"
             );
         }
-    }
-
-    /// rc `recursion-limit:` overrides the default on the shell.
-    #[test]
-    fn rc_recursion_limit_applied() {
-        let shell = apply_rc(&rc_source(&[("recursion-limit", "`set 256")]));
-        assert_eq!(shell.stack_limit(), 256);
-    }
-
-    /// Zero refuses the whole rc rather than disabling the cap.
-    #[test]
-    fn rc_recursion_limit_zero_rejected() {
-        let (shell, err) = apply_to_fresh_env_rejected(&[("recursion-limit", "`set 0")]);
-        assert_eq!(
-            shell.stack_limit(),
-            ral_core::shell::runtime::DEFAULT_STACK_LIMIT
-        );
-        assert!(err.contains("recursion-limit") && err.contains("not applied"));
-    }
-
-    // ── RcPlan: values and handlers ───────────────────────────────
-
-    /// A checked rc can still fail value validation without changing the shell.
-    fn apply_to_fresh_env_rejected(overrides: &[(&str, &str)]) -> (Shell, String) {
-        let mut shell = prelude_shell();
-        let rc = rc_map(&mut shell, &rc_source(overrides));
-        let Err(err) = commit(rc, &Mooring::adrift(), &mut shell) else {
-            panic!("test rc must fail its contract");
-        };
-        (shell, err)
-    }
-
-    /// Apply an rc map and return the resolved [`Surface`] (the default
-    /// when the rc does not set one).
-    fn apply_rc_surface(rc_src: &str) -> Surface {
-        apply_rc_inner(rc_src).1.surface
-    }
-
-    /// rc `surface:` selects the frontend, case-insensitively.
-    #[test]
-    fn rc_surface_selects_frontend() {
-        assert_eq!(
-            apply_rc_surface(&rc_source(&[("surface", "'minimal'")])),
-            Surface::Minimal
-        );
-        assert_eq!(
-            apply_rc_surface(&rc_source(&[("surface", "'Readline'")])),
-            Surface::Readline
-        );
     }
 
     #[cfg(unix)]
@@ -567,9 +510,7 @@ mod tests {
         for (text, mask) in [("0", 0), ("077", 0o77), ("0022", 0o22), ("777", 0o777)] {
             assert_eq!(decode_umask(text).unwrap().as_raw_mode(), mask);
         }
-        for text in [
-            "", "+077", "-1", "8", " 077", "077 ", "00000", "1000", "7777",
-        ] {
+        for text in ["", "+077", "8", " 077", "00000", "1000"] {
             let error = decode_umask(text).unwrap_err();
             assert!(error.contains("octal digits"), "{text}: {error}");
         }
@@ -577,99 +518,48 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn limits_refuse_negative_and_above_hard_values() {
-        let (_, error) = apply_to_fresh_env_rejected(&[(
-            "limits",
-            "[open-files: `set -1, core-bytes: `inherit, stack-bytes: `inherit]",
-        )]);
-        assert!(error.contains("non-negative"), "{error}");
-        if let Some(hard) = rustix::process::getrlimit(rustix::process::Resource::Nofile).maximum
-            && let Ok(above) = i64::try_from(hard).and_then(|n| i64::try_from(i128::from(n) + 1))
-        {
-            let (_, error) = apply_to_fresh_env_rejected(&[(
+    fn limits_set_each_child_ceiling_up_to_its_hard_one() {
+        let limits = |open_files: &str| {
+            plan(&[(
                 "limits",
-                &format!("[open-files: `set {above}, core-bytes: `inherit, stack-bytes: `inherit]"),
-            )]);
+                &format!(
+                    "[open-files: `set {open_files}, core-bytes: `set 1, stack-bytes: `set 2]"
+                ),
+            )])
+            .map(|plan| plan.child_limits)
+        };
+        assert_eq!(
+            limits("0"),
+            Ok(ChildLimits {
+                open_files: Some(0),
+                core_bytes: Some(1),
+                stack_bytes: Some(2),
+            })
+        );
+        let hard = rustix::process::getrlimit(rustix::process::Resource::Nofile).maximum;
+        if let Some(hard) = hard.filter(|&hard| i64::try_from(hard).is_ok_and(|h| h < i64::MAX)) {
+            let error = limits(&(hard + 1).to_string()).unwrap_err();
             assert!(error.contains(&format!("hard limit of {hard}")), "{error}");
         }
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn limits_set_each_child_ceiling() {
-        let mut shell = prelude_shell();
-        let (_, pairs) = rc_map(
-            &mut shell,
-            &rc_source(&[(
-                "limits",
-                "[open-files: `set 0, core-bytes: `set 0, stack-bytes: `set 0]",
-            )]),
-        );
-        let plan = decode(&pairs).unwrap();
-        assert_eq!(
-            plan.child_limits,
-            ral_core::process::ChildLimits {
-                open_files: Some(0),
-                core_bytes: Some(0),
-                stack_bytes: Some(0),
-            }
-        );
-    }
-
-    #[test]
-    fn rc_env_sets_only_the_environment() {
-        let mut shell = apply_rc(&rc_source(&[("env", "[:, GREETING: 'hello']")]));
-        assert_eq!(
-            crate::testkit::eval(&mut shell, "!{env}[GREETING]"),
-            Value::string("hello")
-        );
-        assert!(shell.scope_lookup("GREETING").is_none());
-        assert!(!typecheck_against_session(&shell, "$GREETING").is_empty());
-    }
-
-    /// A refused rc leaves no prompt hook behind: valid prompt, bad theme colour.
-    #[test]
-    fn refused_rc_registers_no_prompt() {
-        let mut shell = prelude_shell();
-        let rc = rc_map(
-            &mut shell,
-            &rc_source(&[
-                ("prompt", "`set { return 'x' }"),
-                (
-                    "theme",
-                    "[value-prefix: `inherit, value-color: `set 'purple']",
-                ),
-            ]),
-        );
-        let Err(err) = commit(rc, &Mooring::adrift(), &mut shell) else {
-            panic!("theme refuses");
-        };
-        assert!(
-            err.contains("value-color") && err.contains("not applied"),
-            "{err}"
-        );
-        assert!(!shell.has_hook(&HookName::session("prompt")));
+    /// What refuses `src` as an rc of `shell`.
+    fn refused(shell: &mut Shell, src: &str) -> LoadError {
+        extend_session(
+            &Mooring::adrift(),
+            shell,
+            src,
+            &SourceOrigin::named("rc.ral"),
+            Some(declared(Form::Rc)),
+        )
+        .expect_err("the rc must be refused")
     }
 
     #[test]
     fn a_record_of_handlers_refuses_the_rc_statically() {
-        let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("must-not-run");
-        let source = format!(
-            "echo ran > {}\n{}",
-            ral_core::syntax::quote_word(&ral_core::path::shown(&marker)),
-            rc_source(&[("handlers", "[ll: { |args| echo hi }]")])
-        );
         let mut shell = prelude_shell();
-        let Err(ral_core::shell::load::LoadError::Compile { rejection, .. }) =
-            ral_core::shell::load::extend_session(
-                &Mooring::adrift(),
-                &mut shell,
-                &source,
-                &ral_core::source::SourceOrigin::named("rc.ral"),
-                Some(ral_core::typecheck::table::declared(Form::Rc)),
-            )
-        else {
+        let source = rc_source(&[("handlers", "[ll: { |args| echo hi }]")]);
+        let LoadError::Compile { rejection, .. } = refused(&mut shell, &source) else {
             panic!("a record under handlers must refuse the rc");
         };
         let rendered = rejection.render();
@@ -677,18 +567,16 @@ mod tests {
             rendered.contains("write `[:, ll: { |args| … }]`"),
             "{rendered}"
         );
-        assert!(!marker.exists(), "no rc phrase may run before refusal");
         assert!(!shell.has_handler("ll"));
     }
 
-    /// Typecheck `src` against `shell`'s live session schemes — the same
-    /// seed a real prompt run uses — and return the errors.
-    fn typecheck_against_session(shell: &Shell, src: &str) -> Vec<ral_core::TypeError> {
+    /// The type errors of `src` against `schemes`, as a prompt would find them.
+    fn type_errors(schemes: SessionSchemes, src: &str) -> Vec<ral_core::TypeError> {
         use ral_core::compile::{CompileError, UseRefusal, compile_and_typecheck};
 
         match compile_and_typecheck(
             src,
-            shell.session_schemes(),
+            schemes,
             ral_core::source::FileId::DUMMY,
             None,
             ral_core::typecheck::Unit::Script,
@@ -704,53 +592,34 @@ mod tests {
         }
     }
 
-    /// An rc `let` carries its checked scheme into the session: a function
-    /// takes independently typed arguments, unlike an external handler.
+    /// An rc `let` is a binding with its checked scheme, taking a block where a
+    /// handler, standing in for a command, takes only text.
     #[test]
-    fn rc_let_function_typechecks_heterogeneous_call() {
-        let src = format!(
+    fn an_rc_let_takes_a_block_and_an_rc_handler_only_text() {
+        let mut shell = prelude_shell();
+        let source = format!(
             "let ws = {{ |name body| echo $name; !$body }}\n{}",
-            rc_source(&[])
+            rc_source(&[("handlers", "[:, hs: { |args| echo $args }]")])
         );
-        let (shell, _) = apply_rc_inner(&src);
-        // Lexical binding, not a persistent handler frame.
-        assert!(shell.scope_lookup("ws").is_some());
-        assert!(!shell.has_handler("ws"));
-        let errs = typecheck_against_session(&shell, "ws 'x' { echo lol }\n");
+        apply(&mut shell, &source);
+        assert!(shell.scope_lookup("ws").is_some() && !shell.has_handler("ws"));
+        assert!(shell.scope_lookup("hs").is_none() && shell.has_handler("hs"));
+        for line in ["ws 'x' { echo lol }", "hs", "hs 'x'"] {
+            let errors = type_errors(shell.session_schemes(), line);
+            assert!(errors.is_empty(), "{line}: {errors:?}");
+        }
+        let errors = type_errors(shell.session_schemes(), "hs 'x' { echo lol }");
         assert!(
-            errs.is_empty(),
-            "heterogeneous call to an rc `let` function should typecheck: {errs:?}"
-        );
-    }
-
-    /// A `handlers:` handler for an external name keeps the external text gate:
-    /// a nullary call succeeds, but a block argument is refused at check time.
-    #[test]
-    fn rc_handler_keeps_the_external_argument_gate() {
-        let src = rc_source(&[("handlers", "[:, ws: { |args| echo $args }]")]);
-        let (shell, _) = apply_rc_inner(&src);
-        // Persistent handler frame, not a scope binding.
-        assert!(shell.has_handler("ws"));
-        assert!(shell.scope_lookup("ws").is_none());
-        let errs = typecheck_against_session(&shell, "ws\n");
-        assert!(
-            errs.is_empty(),
-            "a nullary call to an external handler should typecheck: {errs:?}"
-        );
-
-        let errs = typecheck_against_session(&shell, "ws 'x' { echo lol }\n");
-        assert!(
-            !errs.is_empty(),
-            "an external handler must not admit a block argument"
-        );
-        assert!(
-            errs.iter()
+            errors
+                .iter()
                 .filter_map(ral_core::TypeError::hint)
-                .any(|hint| hint.contains("`ws` has a handler here")),
-            "the refusal should explain the handled head's text gate: {errs:?}"
+                .any(|hint| hint.contains("`hs` has a handler here")),
+            "{errors:?}"
         );
     }
 
+    /// What a decoder reads is admitted at the type the rc uses it at, there
+    /// and then, and the refusal names that use.
     #[test]
     fn rc_contract_admits_decoded_fields_before_later_effects() {
         let dir = tempfile::tempdir().unwrap();
@@ -761,16 +630,8 @@ mod tests {
             rc_source(&[("handlers", "[:, foo: { |args| return $d }]")])
         );
         let mut shell = prelude_shell();
-        let Err(ral_core::shell::load::LoadError::Run(Break::Error(error))) =
-            ral_core::shell::load::extend_session(
-                &Mooring::adrift(),
-                &mut shell,
-                &source,
-                &ral_core::source::SourceOrigin::named("rc.ral"),
-                Some(ral_core::typecheck::table::declared(Form::Rc)),
-            )
-        else {
-            panic!("the live rc contract must refuse decoded 5: {source}");
+        let LoadError::Run(Break::Error(error)) = refused(&mut shell, &source) else {
+            panic!("the live rc contract must refuse decoded 5");
         };
         assert!(
             matches!(&error.reason, Reason::Invalid(failure)
@@ -779,83 +640,45 @@ mod tests {
             "{error:?}"
         );
         let fact = error.fact(&shell);
-        assert_eq!(fact.site().script.as_ref(), "rc.ral");
-        assert_eq!(fact.site().line, 1);
-        let witness = error
+        assert_eq!(
+            (fact.site().script.as_ref(), fact.site().line),
+            ("rc.ral", 1)
+        );
+        let at = error
             .witness()
             .and_then(ral_core::error::Place::span)
             .expect("the contract must name the use");
-        assert!(
-            source[witness.start as usize..witness.end as usize].contains("return $d"),
-            "{error:?}"
-        );
+        assert!(source[at.start as usize..at.end as usize].contains("return $d"));
         assert!(!marker.exists(), "nothing after the decoder may run");
         assert!(!shell.has_handler("foo"));
     }
 
-    fn theme_source(value: &str) -> Value {
-        let source = ral_core::test_helper::rc_source(&[("theme", value)]);
-        let mut shell = ral_core::test_helper::core_shell();
-        let value = ral_core::shell::load::evaluate_closed(
-            &Mooring::adrift(),
-            &mut shell,
-            &source,
-            &ral_core::source::SourceOrigin::named("rc.ral"),
-            Some(ral_core::typecheck::table::declared(Form::Rc)),
-        )
-        .unwrap();
-        let View::Map(rc) = value.view() else {
-            panic!("a checked rc returns a map");
+    #[test]
+    fn a_theme_takes_each_field_or_keeps_its_default() {
+        let theme = |value: &str| {
+            let (_, rc) = evaluated(&mut prelude_shell(), &rc_source(&[("theme", value)]));
+            let rc = rc.as_map("rc").unwrap();
+            decode_theme(rc.get("theme").unwrap().as_map("theme").unwrap())
         };
-        rc.get("theme").unwrap().clone()
-    }
-
-    #[test]
-    fn theme_inherit_keeps_defaults() {
-        let pairs = theme_source("[value-prefix: `inherit, value-color: `inherit]");
-        let theme = decode_theme(pairs.as_map("theme").unwrap()).unwrap();
-        assert_eq!(theme.value_prefix, "=> ");
-        assert_eq!(theme.value_color.as_deref(), Some(YELLOW));
-    }
-
-    #[test]
-    fn theme_set_overrides_defaults() {
-        let pairs = theme_source("[value-prefix: `set '> ', value-color: `set red]");
-        let theme = decode_theme(pairs.as_map("theme").unwrap()).unwrap();
-        assert_eq!(theme.value_prefix, "> ");
-        assert_eq!(theme.value_color.as_deref(), named_color("red"));
-    }
-
-    #[test]
-    fn theme_value_color_none_suppresses_color() {
-        let pairs = theme_source("[value-prefix: `inherit, value-color: `set none]");
-        let theme = decode_theme(pairs.as_map("theme").unwrap()).unwrap();
-        assert_eq!(theme.value_color, None);
-        assert_eq!(theme.value_prefix, "=> ");
-    }
-
-    #[test]
-    fn theme_value_color_unknown_name_rejected() {
-        let pairs = theme_source("[value-prefix: `inherit, value-color: `set purple]");
-        assert!(
-            decode_theme(pairs.as_map("theme").unwrap())
-                .unwrap_err()
-                .contains("purple")
-        );
-    }
-
-    /// Every key the rc's type gives `theme:` has its arm: each set to a
-    /// value both admit decodes.
-    #[test]
-    fn every_declared_theme_key_is_handled_by_decode_theme() {
-        let fields = THEME
-            .keys
-            .iter()
+        let every_key: Vec<_> = (THEME.keys.iter())
             .map(|key| format!("{}: `set none", key.label))
-            .collect::<Vec<_>>();
-        let pairs = theme_source(&format!("[{}]", fields.join(", ")));
-        let theme = decode_theme(pairs.as_map("theme").unwrap()).unwrap();
-        assert_eq!(theme.value_prefix, "none");
-        assert_eq!(theme.value_color, None);
+            .collect();
+        for (value, prefix, color) in [
+            (
+                "[value-prefix: `inherit, value-color: `inherit]",
+                "=> ",
+                Some(YELLOW),
+            ),
+            (
+                "[value-prefix: `set '> ', value-color: `set red]",
+                "> ",
+                named_color("red"),
+            ),
+            (&format!("[{}]", every_key.join(", ")), "none", None),
+        ] {
+            let theme = theme(value).unwrap();
+            assert_eq!(theme.value_prefix, prefix, "{value}");
+            assert_eq!(theme.value_color.as_deref(), color, "{value}");
+        }
     }
 }

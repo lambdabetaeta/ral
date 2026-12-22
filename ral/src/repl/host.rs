@@ -291,58 +291,32 @@ pub(crate) fn teardown_notice(workers: &[WorkerRow]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ral_core::shell::runtime::Done;
 
-    fn row_state(id: u64, title: &str, state: WorkerState) -> WorkerRow {
-        let settled = matches!(state, WorkerState::Ready(_)).then_some(0);
-        WorkerRow {
+    #[test]
+    fn teardown_notice_names_live_workers_only() {
+        let row = |id, title: &str, state| WorkerRow {
             id,
-            title: title.to_string(),
+            title: title.into(),
             owner: ral_core::shell::runtime::Owner::Session,
             state,
             started: 0,
             elapsed: ral_core::data::Finite::from(0),
-            settled,
+            settled: None,
             retention_left: None,
-        }
-    }
-
-    fn row(id: u64, title: &str, running: bool) -> WorkerRow {
-        row_state(
-            id,
-            title,
-            if running {
-                WorkerState::Running
-            } else {
-                WorkerState::Ready(ral_core::shell::runtime::Done::Ok(()))
-            },
-        )
-    }
-
-    /// `teardown_notice` names every still-live (`Running` or `Stopping`)
-    /// worker in one line and is `None` when the table holds none.
-    #[test]
-    fn teardown_notice_names_running_workers_only() {
+        };
+        let ready = row(1, "done", WorkerState::Ready(Done::Ok(())));
+        assert_eq!(teardown_notice(&[]), None);
+        assert_eq!(teardown_notice(std::slice::from_ref(&ready)), None);
         assert_eq!(
-            teardown_notice(&[]),
-            None,
-            "nothing running, nothing to announce"
+            teardown_notice(&[
+                row(2, "going", WorkerState::Running),
+                row(9, "serving", WorkerState::Stopping),
+                ready,
+            ])
+            .as_deref(),
+            Some("ral: taking down 2 workers still running: #2 (going), #9 (serving)")
         );
-        assert_eq!(
-            teardown_notice(&[row(1, "done", false)]),
-            None,
-            "a ready-but-unclaimed worker is nothing to take down"
-        );
-
-        let mixed = [
-            row(2, "still going", true),
-            row_state(9, "serving", WorkerState::Stopping),
-            row(1, "done", false),
-        ];
-        let notice = teardown_notice(&mixed).expect("live workers must be named");
-        assert!(notice.contains("2 workers still running"), "got: {notice}");
-        assert!(notice.contains("#2 (still going)"), "got: {notice}");
-        assert!(notice.contains("#9 (serving)"), "got: {notice}");
-        assert!(!notice.contains("#1"), "the ready worker is not named");
     }
 
     /// A prompt fault prints when it changes: once while it repeats, again
@@ -376,62 +350,45 @@ mod tests {
         );
     }
     #[test]
-    fn plugin_notifications_keep_lifecycle_and_keybinding_facts() {
+    fn a_refused_plugin_leaves_the_admitted_ones() {
         use crate::protocol::failure::{KeyNotationFailure, KeybindingFailure, PluginFailure};
         use crate::protocol::manifest::{KeySpec, Manifest};
-        use ral_core::shell::runtime::Guard;
         let host = ReplHost::new(Arc::default());
-        let mut call = ReplCall {
-            host: &host,
-            editor: None,
+        let admit = |name: &str, keys: &[&str]| {
+            let manifest = Manifest {
+                name: name.into(),
+                hooks: vec![],
+                keybindings: (keys.iter())
+                    .map(|key| KeySpec {
+                        key: (*key).into(),
+                        guard: ral_core::shell::runtime::Guard::Always,
+                    })
+                    .collect(),
+            };
+            let mut call = ReplCall {
+                host: &host,
+                editor: None,
+            };
+            call.enquire(Enquiry::Plugin(manifest).encode())
+                .map_err(|error| error.reason)
         };
-        let manifest = Manifest {
-            name: "p".into(),
-            hooks: vec![],
-            keybindings: vec![],
-        };
+        assert_eq!(admit("p", &[]), Ok(FOValue::Unit));
         assert_eq!(
-            call.enquire(Enquiry::Plugin(manifest.clone()).encode())
-                .unwrap(),
-            FOValue::Unit
-        );
-        let error = call
-            .enquire(Enquiry::Plugin(manifest).encode())
-            .unwrap_err();
-        assert_eq!(
-            error.reason,
-            Reason::host(&RalFailure::Plugin(PluginFailure::AlreadyLoaded(
-                "p".into()
+            admit("p", &[]),
+            Err(Reason::host(&RalFailure::Plugin(
+                PluginFailure::AlreadyLoaded("p".into())
             )))
         );
-        let error = call
-            .enquire(
-                Enquiry::Plugin(Manifest {
-                    name: "bad".into(),
-                    hooks: vec![],
-                    keybindings: vec![KeySpec {
-                        key: String::new(),
-                        guard: Guard::Always,
-                    }],
-                })
-                .encode(),
-            )
-            .unwrap_err();
         assert_eq!(
-            error.reason,
-            Reason::host(&RalFailure::Keybinding(KeybindingFailure::Notation {
-                key: String::new(),
-                cause: KeyNotationFailure::Empty,
-            }))
+            admit("bad", &[""]),
+            Err(Reason::host(&RalFailure::Keybinding(
+                KeybindingFailure::Notation {
+                    key: String::new(),
+                    cause: KeyNotationFailure::Empty,
+                }
+            )))
         );
-        assert_eq!(
-            super::super::plugin::lock(&host.runtime)
-                .plugins
-                .iter()
-                .map(|plugin| plugin.name.as_str())
-                .collect::<Vec<_>>(),
-            ["p"],
-            "rejected plugins must leave the successful registration intact"
-        );
+        let runtime = super::super::plugin::lock(&host.runtime);
+        assert_eq!(runtime.plugins.len(), 1);
     }
 }

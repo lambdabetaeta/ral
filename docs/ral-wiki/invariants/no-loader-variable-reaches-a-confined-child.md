@@ -13,7 +13,7 @@ A loader variable can make an admitted program load code the grant never admitte
 ## Where
 
 - `EnvVars::for_child` (`core/src/environ.rs`) drops every name `is_loader_var` accepts (`LOADER_VARS`, `LOADER_PREFIX`) when `restricted`, which `Command::prepare` (`core/src/shell/exec/command.rs`) takes from `GrantStack::is_restrictive`.
-- Tests: `a_restricted_child_receives_no_loader_variable_from_host_or_overlay` (`environ.rs`); `loader_overrides_never_reach_a_confined_child`, `within_overrides_never_reach_a_confined_child`, `a_withheld_verb_strips_loader_overrides` (`core/tests/integration/assurance/loader_env.rs`, the `DYLD_*` set on macOS and the `LD_*` set on Linux); the first two also in `ral/tests/integration/assurance/bundled.rs`.
+- Tests: `a_restricted_child_receives_no_loader_variable_from_host_or_overlay` (`environ.rs`); `loader_overrides_never_reach_a_confined_child`, `within_overrides_never_reach_a_confined_child`, `a_withheld_verb_strips_loader_overrides` (`core/tests/integration/assurance/loader_env.rs`, the `DYLD_*` set on macOS and the `LD_*` set on Linux); the first covers the `LD_*` set in `ral/tests/integration/assurance/bundled.rs`, by each of those routes.
 
 ## See also
 

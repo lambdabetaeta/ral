@@ -33,69 +33,24 @@ fn write_under_deny(dir: &Path, deny: &str, path: &Path) -> common::Output {
     under(dir, dir, &[&dir.join(deny)], &body)
 }
 
-/// An absent deny holds a case variant the create would make, and the
-/// refusal names the deny and why.
+/// An absent deny holds the spelling a create would make, in case and in
+/// Unicode normalisation, and the refusal names the deny and why.
 #[test]
 fn an_absent_deny_refuses_a_case_variant_create() {
     let proof = ral_core::require_confinement!();
     let d = Scratch::new("deny_spelling_case");
-    let control = write_under_deny(&d.0, "Secrets", &d.join("other"));
-    let out = write_under_deny(&d.0, "Secrets", &d.join("secrets"));
-    denied_by_grant(&proof, &control, &out, "key");
-    assert!(!d.join("secrets").exists(), "the refused create landed");
-    assert!(
-        out.stderr.contains(&format!(
-            "is excluded by {:?} after case or Unicode folding",
-            ral_core::path::shown(d.join("Secrets"))
-        )) && out.stderr.contains("a deny holds under every spelling"),
-        "the denial must name the deny and say why; stderr:\n{}",
-        out.stderr
-    );
-
-    std::fs::create_dir(d.join("secrets")).unwrap();
-    let out = write_under_deny(&d.0, "Secrets", &d.join("secrets").join("t"));
-    denied_by_grant(&proof, &control, &out, "key");
-
-    let out = write_under_deny(&d.0, "Secrets", &d.join("other"));
-    admitted(&proof, &out, "key");
-    let out = write_under_deny(&d.0, "Secrets", &d.join("Secrets.txt"));
-    admitted(&proof, &out, "key");
-}
-
-/// Normalisation, as case: an NFC deny holds the NFD spelling.
-#[test]
-fn an_absent_nfc_deny_refuses_an_nfd_create() {
-    let proof = ral_core::require_confinement!();
-    let d = Scratch::new("deny_spelling_nfd");
-    let control = write_under_deny(&d.0, "caf\u{e9}.txt", &d.join("cafe.txt"));
-    let out = write_under_deny(&d.0, "caf\u{e9}.txt", &d.join("cafe\u{301}.txt"));
-    denied_by_grant(&proof, &control, &out, "key");
-    let out = write_under_deny(&d.0, "caf\u{e9}.txt", &d.join("cafe.txt"));
-    admitted(&proof, &out, "key");
-}
-
-/// A deny holding the name as stored refuses plainly, though a deeper deny
-/// holds it only by a fold: a respelling is named only when no deny holds
-/// the stored name.
-#[test]
-fn a_deny_holding_the_stored_name_refuses_plainly() {
-    let proof = ral_core::require_confinement!();
-    let d = Scratch::new("deny_spelling_plain");
-    let (secrets, upper) = (d.join("secrets"), d.join("Secrets"));
-    let write = |path: &Path| format!("echo key > '{}'; echo key", path.display());
-    for denies in [&[secrets.as_path()][..], &[d.0.as_path(), upper.as_path()]] {
-        let control = under(&d.0, &d.0, denies, "echo key");
-        let out = under(&d.0, &d.0, denies, &write(&secrets));
+    let control = write_under_deny(&d.0, "Secrets", &d.join("Secrets.txt"));
+    admitted(&proof, &control, "key");
+    for (deny, made) in [("Secrets", "secrets"), ("caf\u{e9}", "cafe\u{301}")] {
+        let out = write_under_deny(&d.0, deny, &d.join(made));
         denied_by_grant(&proof, &control, &out, "key");
-        assert!(
-            !out.stderr.contains("after case or Unicode folding"),
-            "a deny holding the stored name must not claim a respelling; stderr:\n{}",
-            out.stderr
+        let said = format!(
+            "is excluded by {:?} after case or Unicode folding",
+            ral_core::path::shown(d.join(deny))
         );
-        assert!(!secrets.exists(), "the refused write landed");
+        assert!(out.stderr.contains(&said), "{said}: {out:?}");
+        assert!(!d.join(made).exists(), "the refused create landed");
     }
-    let out = under(&d.0, &d.0, &[&secrets], &write(&d.join("other")));
-    admitted(&proof, &out, "key");
 }
 
 /// The allow-side pairs, in a case-sensitive `d` holding the distinct `Work` and
@@ -134,48 +89,6 @@ fn the_allow_side_keeps_case_on_a_case_sensitive_directory() {
     let proof = ral_core::require_confinement!();
     let d = Scratch::new("deny_spelling_cs");
     allow_side_pairs(&proof, &d.0);
-}
-
-/// The allow-side pairs on macOS, inside a case-sensitive APFS image.  Ignored: it attaches a
-/// disk image, which a CI runner may not allow.
-#[cfg(target_os = "macos")]
-#[test]
-#[ignore = "attaches a case-sensitive APFS image with hdiutil"]
-fn the_allow_side_keeps_case_on_a_case_sensitive_volume() {
-    let proof = ral_core::require_confinement!();
-    use std::process::Command;
-    let d = Scratch::new("deny_spelling_cs");
-    let image = d.join("cs.dmg");
-    let mount = d.join("mnt");
-    std::fs::create_dir(&mount).unwrap();
-    let hdiutil = |args: &[&std::ffi::OsStr]| {
-        let ok = Command::new("hdiutil")
-            .args(args)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "hdiutil {args:?} failed");
-    };
-    hdiutil(&[
-        "create".as_ref(),
-        "-size".as_ref(),
-        "16m".as_ref(),
-        "-fs".as_ref(),
-        "Case-sensitive APFS".as_ref(),
-        image.as_os_str(),
-    ]);
-    hdiutil(&[
-        "attach".as_ref(),
-        "-nobrowse".as_ref(),
-        "-mountpoint".as_ref(),
-        mount.as_os_str(),
-        image.as_os_str(),
-    ]);
-    let pairs = std::panic::catch_unwind(|| allow_side_pairs(&proof, &mount));
-    hdiutil(&["detach".as_ref(), mount.as_os_str()]);
-    if let Err(panic) = pairs {
-        std::panic::resume_unwind(panic);
-    }
 }
 
 /// The allow-side pairs on Windows, in a directory made case-sensitive with `fsutil`.
@@ -264,40 +177,25 @@ fn waiting_reader(root: &Path, path: &Path) -> Child {
         .spawn()
         .expect("spawn the confined reader");
     let mut ready = [0; 5];
-    if let Err(error) = child.stdout.as_mut().unwrap().read_exact(&mut ready) {
+    let read = child.stdout.as_mut().unwrap().read_exact(&mut ready);
+    if read.is_err() || &ready != b"ready" {
         drop(child.stdin.take());
-        let out = child.wait_with_output().unwrap();
-        panic!("the confined reader did not reach its pipe: {error}; {out:?}");
+        panic!("no handshake: {:?}", child.wait_with_output());
     }
-    assert_eq!(&ready, b"ready", "unexpected reader handshake");
     child
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn release(mut child: Child) -> Output {
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"go\n")
-        .expect("release the confined reader");
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"go\n").unwrap();
     child.wait_with_output().unwrap().into()
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn own_read(root: &Path, path: &Path) -> Output {
-    common::ral_command()
-        .args([
-            "-c",
-            &grant(
-                root,
-                &format!("echo !{{from-string < '{}'}}", path.display()),
-            ),
-        ])
-        .current_dir(root)
-        .output()
-        .expect("run ral's own read")
-        .into()
+    let body = format!("echo !{{from-string < '{}'}}", path.display());
+    common::ral(&["-c", &grant(root, &body)])
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

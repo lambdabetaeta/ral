@@ -29,6 +29,12 @@ echo !{fold { |acc x| return $[$acc + $x] } 0 [1, 2, 3]}
 # data-last reduce
 echo !{reduce { |a b| return $[$a * $b] } [2, 3, 4]}
 
+try { reduce { |a b| return $[$a + $b] } []; return () } { |_| echo 'empty reduce refused' }
+
+# A native applied to a prefix of its arguments is a function of the rest
+let part = $round 1.4
+echo !{map $part [0, 2]}
+
 # Composition via substitution
 let doubled = map { |x| return $[$x * 2] } [1, 2, 3, 4, 5]
 let result = sum $doubled

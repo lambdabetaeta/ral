@@ -1,6 +1,7 @@
 item 0.2
 item 0.01
 0.2 0.01
+30 10 20 0
 par failed message= boom
 hi 42
 fast

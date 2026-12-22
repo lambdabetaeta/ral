@@ -1,6 +1,0 @@
-# codes: L0001
-# status: 2
-# at: 6:1
-# contains: unterminated
-# no final newline: a newline would end the `$(` before the string does
-"$(

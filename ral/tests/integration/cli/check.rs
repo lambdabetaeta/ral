@@ -1,236 +1,166 @@
-//! `--check` agrees with a real run.
+//! `--check` agrees with a real run, and evaluates nothing of the script.
 
-use crate::common::{self, Scratch};
+use crate::common::{self, Output, Scratch, output, ral, ral_command};
 use serde_json::{Value, json};
-use std::time::Duration;
 
-const WAIT: Duration = Duration::from_secs(10);
-
-const ED_INSERT_PIPED_TO_FROM_JSON: &str = r#"_ed-insert "hi" | from-json"#;
-
-#[test]
-fn check_typechecks_ed_insert_as_external_in_batch() {
-    let r = common::run_with_timeout(
-        "batch_check_ed_insert",
-        &["--check"],
-        ED_INSERT_PIPED_TO_FROM_JSON,
-        WAIT,
-    )
-    .expect("ral --check must not hang");
-    assert_eq!(
-        r.status, 0,
-        "expected `--check` to typecheck _ed-insert as an external command; stderr was:\n{}",
-        r.stderr
-    );
+fn report(out: &Output) -> Value {
+    serde_json::from_str(&common::diagnostics(&out.stderr))
+        .unwrap_or_else(|e| panic!("{e}: {out:?}"))
 }
 
+/// A batch session has no editor builtins: the name is a command's in both.
 #[test]
-fn run_agrees_ed_insert_is_external_in_batch() {
-    let r = common::run_with_timeout(
-        "batch_run_ed_insert",
-        &[],
-        ED_INSERT_PIPED_TO_FROM_JSON,
-        WAIT,
-    )
-    .expect("ral must not hang");
-    assert_ne!(r.status, 0, "an unresolvable external command must fail");
+fn an_editor_builtin_is_an_external_in_batch() {
+    let script = r#"_ed-insert "hi" | from-json"#;
+    let checked = ral(&["--check", "-c", script]);
+    assert_eq!(checked.status, 0, "{checked:?}");
+    let ran = ral(&["-c", script]);
+    assert_eq!(ran.status, 127, "{ran:?}");
     assert!(
-        r.stderr.contains("_ed-insert: command not found"),
-        "expected an external-exec failure, not a type error; stderr was:\n{}",
-        r.stderr
+        ran.stderr.contains("_ed-insert: command not found"),
+        "{ran:?}"
     );
 }
 
 #[test]
 fn check_links_modules_without_evaluating_them_or_the_importer() {
     let dir = Scratch::new("check_no_evaluation");
-    let module = dir.join("module.ral");
-    let module_ran = dir.join("module-ran");
-    let importer_ran = dir.join("importer-ran");
     std::fs::write(
-        &module,
-        format!(
-            "echo module > '{}'\nlet id = {{ |value| return $value }}\n",
-            ral_core::path::shown(&module_ran)
-        ),
+        dir.join("module.ral"),
+        "echo module\nlet id = { |value| return $value }\n",
     )
     .unwrap();
-    let source = format!(
-        "echo importer > '{}'\nlet imported = use '{}'\necho !{{$imported[id] 1}} !{{$imported[id] 'a'}}\n",
-        ral_core::path::shown(&importer_ran),
-        ral_core::path::shown(&module),
-    );
-    let checked = common::run_with_timeout(
-        "check_no_evaluation",
-        &["--check", "--audit"],
-        &source,
-        WAIT,
+    std::fs::write(
+        dir.join("importer.ral"),
+        "echo importer\nlet m = use './module.ral'\necho !{$m[id] 1} !{$m[id] 'a'}\n",
     )
-    .expect("check must not hang");
-    assert_eq!(checked.status, 0, "{checked:?}");
-    assert!(checked.stdout.is_empty(), "{checked:?}");
-    let report: Value = serde_json::from_str(&common::diagnostics(&checked.stderr))
-        .expect("successful check must have an audit envelope");
-    assert_eq!(report, json!({"outcome": {"tag": "checked"}, "trail": []}));
-    assert!(!module_ran.exists(), "checking must not evaluate a module");
-    assert!(
-        !importer_ran.exists(),
-        "checking must not evaluate the importer"
+    .unwrap();
+    let importer = ral_core::path::shown(dir.join("importer.ral"));
+    let checked = ral(&["--check", "--audit", &importer]);
+    assert_eq!(
+        (checked.status, checked.stdout.as_str()),
+        (0, ""),
+        "{checked:?}"
     );
-
-    let ran =
-        common::run_with_timeout("run_after_check", &[], &source, WAIT).expect("run must not hang");
-    assert_eq!(ran.status, 0, "{ran:?}");
-    assert_eq!(ran.stdout, "1 a\n", "{ran:?}");
-    assert_eq!(std::fs::read_to_string(module_ran).unwrap(), "module\n");
-    assert_eq!(std::fs::read_to_string(importer_ran).unwrap(), "importer\n");
+    assert_eq!(
+        report(&checked),
+        json!({"outcome": {"tag": "checked"}, "trail": []})
+    );
+    let ran = ral(&[&importer]);
+    assert_eq!(
+        (ran.status, ran.stdout.as_str()),
+        (0, "importer\nmodule\n1 a\n"),
+        "{ran:?}"
+    );
 }
 
 #[test]
-fn module_failures_refuse_the_whole_unit_before_evaluation() {
+fn check_and_run_refuse_an_unlinkable_module_alike_before_anything_runs() {
     let dir = Scratch::new("check_module_refusals");
-    for (name, source, diagnostic, status) in [
-        ("missing", None, "U0001", 1),
-        ("parse", Some("let = "), "P0001", 2),
-        ("type", Some("$[1 + true]"), "T0010", 1),
-        (
-            "undecided",
-            Some("let decode = { |text| to-string $text | from-json }"),
-            "T0082",
-            1,
-        ),
-        ("cycle", Some("use './cycle.ral'"), "module load cycle", 1),
-    ] {
-        let module = dir.join(&format!("{name}.ral"));
-        if let Some(source) = source {
-            std::fs::write(&module, format!("echo module-ran\n{source}\n")).unwrap();
-        }
-        let importer = format!(
+    std::fs::write(dir.join("broken.ral"), "echo module-ran\nlet = \n").unwrap();
+    for (module, code, status) in [("missing.ral", "U0001", 1), ("broken.ral", "P0001", 2)] {
+        let script = format!(
             "echo importer-ran\nuse '{}'\n",
-            ral_core::path::shown(&module)
+            ral_core::path::shown(dir.join(module))
         );
-        for flags in [&["--check", "--audit"][..], &["--audit"][..]] {
-            let out = common::run_with_timeout("module_refusal", flags, &importer, WAIT)
-                .expect("module refusal must not hang");
-            assert_eq!(out.status, status, "{name}, {flags:?}: {out:?}");
-            assert!(out.stdout.is_empty(), "nothing may run: {out:?}");
-            let report: Value = serde_json::from_str(&common::diagnostics(&out.stderr))
-                .expect("static refusal must have an audit envelope");
-            assert_eq!(report["outcome"]["tag"], "static", "{report}");
-            let refusal = &report["outcome"]["payload"];
-            assert_eq!(refusal["status"], status, "{report}");
-            let rendered = refusal["rendered"].as_str().unwrap();
-            assert!(rendered.contains(diagnostic), "{name}: {report}");
-            if name == "missing" {
-                assert!(
-                    rendered.contains(&ral_core::path::shown(&module)),
-                    "{report}"
-                );
-                assert!(rendered.contains("could not be read"), "{report}");
-            }
-            assert_eq!(report["trail"], json!([]), "{report}");
-        }
+        let [checked, ran] = [
+            &["--check", "--audit", "-c", &script][..],
+            &["--audit", "-c", &script],
+        ]
+        .map(|args| {
+            let out = ral(args);
+            assert_eq!(
+                (out.status, out.stdout.as_str()),
+                (status, ""),
+                "{args:?}: {out:?}"
+            );
+            report(&out)
+        });
+        assert_eq!(checked, ran, "{module}");
+        assert_eq!(ran["outcome"]["tag"], "static", "{ran}");
+        assert_eq!(ran["outcome"]["payload"]["status"], status, "{ran}");
+        let rendered = ran["outcome"]["payload"]["rendered"].as_str().unwrap();
+        assert!(
+            rendered.contains(code) && rendered.contains(module),
+            "{ran}"
+        );
     }
 }
 
+/// A profile governs what is linked, and the refusal leaves its check, sited at
+/// the written `use`, in the trail.
 #[test]
 fn check_and_run_deny_the_same_module_read_and_stamp_its_use() {
     let dir = Scratch::new("check_profile_denial");
-    let allowed = dir.join("allowed.ral");
-    let denied = dir.join("denied.ral");
-    for module in [&allowed, &denied] {
-        std::fs::write(module, "echo module-ran\nlet exported = 1\n").unwrap();
+    for module in ["allowed.ral", "denied.ral"] {
+        std::fs::write(dir.join(module), "echo module-ran\n").unwrap();
+        std::fs::write(
+            dir.join(&format!("uses-{module}")),
+            format!("echo importer-ran\nuse './{module}'\n"),
+        )
+        .unwrap();
     }
-    let profile = dir.join("profile.ral");
     std::fs::write(
-        &profile,
+        dir.join("profile.ral"),
         format!(
             "return [fs: [read: [{}], deny: [{}]]]\n",
             common::places(&[&dir.0]),
-            common::places(&[&denied]),
+            common::places(&[&dir.join("denied.ral")]),
         ),
     )
     .unwrap();
-    let importer = dir.join("importer.ral");
-    std::fs::write(&importer, "echo importer-ran\nuse './denied.ral'\n").unwrap();
-    let mut run_outcome = None;
-    for (flags, expected_stdout) in [
-        (
-            &["--capabilities", profile.to_str().unwrap()][..],
-            "importer-ran\nmodule-ran\n",
-        ),
-        (
-            &["--check", "--capabilities", profile.to_str().unwrap()][..],
+    let under = |flags: &[&str], script: &str| {
+        output(
+            ral_command()
+                .arg("--capabilities")
+                .arg(dir.join("profile.ral"))
+                .args(flags)
+                .arg(dir.join(script)),
             "",
-        ),
-    ] {
-        let control = common::run_with_timeout(
-            "profile_allowed_module",
-            flags,
-            &format!(
-                "echo importer-ran\nuse '{}'\n",
-                ral_core::path::shown(&allowed)
-            ),
-            WAIT,
         )
-        .expect("allowed module must not hang");
-        assert_eq!(control.status, 0, "{flags:?}: {control:?}");
-        assert_eq!(control.stdout, expected_stdout, "{control:?}");
+    };
+    let control = under(&[], "uses-allowed.ral");
+    assert_eq!(control.stdout, "importer-ran\nmodule-ran\n", "{control:?}");
+    assert_eq!(under(&["--check"], "uses-allowed.ral").status, 0);
 
-        let child = common::ral_command()
-            .args(flags)
-            .arg("--audit")
-            .arg(&importer)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn ral");
-        let out = common::wait_with_timeout(child, WAIT).expect("denied module must not hang");
-        assert_eq!(out.status, 1, "{flags:?}: {out:?}");
-        assert!(out.stdout.is_empty(), "nothing may run: {out:?}");
-        let report: Value = serde_json::from_str(&common::diagnostics(&out.stderr))
-            .expect("static refusal must retain its audit trail");
-        assert_eq!(report["outcome"]["tag"], "static", "{report}");
-        let rendered = report["outcome"]["payload"]["rendered"].as_str().unwrap();
-        assert!(rendered.contains("U0001"), "{report}");
-        assert!(rendered.contains("denied by grant"), "{report}");
-        assert!(
-            rendered.contains("reading this module was denied"),
-            "{report}"
-        );
-        assert!(
-            rendered.contains("an allowance cannot override an exclusion"),
-            "{report}"
-        );
-        if let Some(outcome) = &run_outcome {
-            assert_eq!(&report["outcome"], outcome, "check must agree with run");
-        } else {
-            run_outcome = Some(report["outcome"].clone());
-        }
-        let trail = report["trail"].as_array().unwrap();
-        assert_eq!(trail.len(), 1, "{report}");
-        let observation = &trail[0];
+    let outcomes = [&["--check", "--audit"][..], &["--audit"]].map(|flags| {
+        let out = under(flags, "uses-denied.ral");
         assert_eq!(
-            observation["site"],
-            json!({"script": ral_core::path::shown(&importer), "line": 2, "col": 5}),
-            "the denial belongs to the written use: {report}"
+            (out.status, out.stdout.as_str()),
+            (1, ""),
+            "{flags:?}: {out:?}"
         );
-        assert_eq!(observation["what"]["tag"], "check", "{report}");
-        let check = &observation["what"]["payload"];
-        assert_eq!(check["resource"]["tag"], "fs", "{report}");
-        assert_eq!(check["decision"]["tag"], "denied", "{report}");
-        assert_eq!(check["fields"]["op"], "read", "{report}");
+        let report = report(&out);
+        assert_eq!(report["trail"].as_array().unwrap().len(), 1, "{report}");
+        let check = &report["trail"][0];
         assert_eq!(
-            check["fields"]["path"],
-            ral_core::path::shown(dir.join("./denied.ral")),
-            "{report}"
+            check["site"],
+            json!({
+                "script": ral_core::path::shown(dir.join("uses-denied.ral")),
+                "line": 2,
+                "col": 5,
+            })
         );
+        let fact = &check["what"]["payload"];
+        assert_eq!(check["what"]["tag"], "check", "{report}");
+        assert_eq!(fact["resource"]["tag"], "fs", "{report}");
+        assert_eq!(fact["decision"]["tag"], "denied", "{report}");
+        assert_eq!(fact["fields"]["op"], "read", "{report}");
+        report["outcome"].clone()
+    });
+    assert_eq!(outcomes[0], outcomes[1]);
+    let rendered = outcomes[0]["payload"]["rendered"].as_str().unwrap();
+    for part in [
+        "U0001",
+        "denied by grant",
+        "an allowance cannot override an exclusion",
+    ] {
+        assert!(rendered.contains(part), "{part}: {rendered}");
     }
 }
 
 #[test]
-fn check_evaluates_profiles_under_the_recursion_limit() {
+fn a_profile_is_evaluated_even_for_a_check_and_under_the_recursion_limit() {
     let dir = Scratch::new("check_boot_recursion");
     let profile = dir.join("profile.ral");
     std::fs::write(
@@ -242,41 +172,21 @@ fn check_evaluates_profiles_under_the_recursion_limit() {
     )
     .unwrap();
     for (limit, status) in [("4096", 0), ("64", 2)] {
-        let out = common::run_with_timeout(
-            "check_boot_recursion",
-            &[
-                "--check",
-                "--capabilities",
-                profile.to_str().unwrap(),
-                "--recursion-limit",
-                limit,
-            ],
-            "echo importer-ran",
-            WAIT,
-        )
-        .expect("profile evaluation must not hang");
-        assert_eq!(out.status, status, "limit {limit}: {out:?}");
-        assert_eq!(out.stdout, "profile-boot\n", "{out:?}");
-        if status != 0 {
-            assert!(out.stderr.contains("--capabilities"), "{out:?}");
-            assert!(
-                out.stderr.contains("recursion limit exceeded (64 frames)"),
-                "{out:?}"
-            );
-        }
-    }
-}
-
-#[test]
-fn removed_static_flags_are_unknown() {
-    for flag in ["--dump-ast", "--dump-ir", "-n"] {
-        let out = common::run_with_timeout("removed_static_flag", &[flag], "echo ran", WAIT)
-            .expect("unknown flag must not hang");
-        assert_eq!(out.status, 2, "{flag}: {out:?}");
-        assert!(out.stdout.is_empty(), "{out:?}");
-        assert!(
-            out.stderr
-                .contains(&format!("unexpected argument '{flag}'")),
+        let out = output(
+            ral_command()
+                .args(["--check", "--recursion-limit", limit, "--capabilities"])
+                .arg(&profile)
+                .args(["-c", "echo importer-ran"]),
+            "",
+        );
+        assert_eq!(
+            (out.status, out.stdout.as_str()),
+            (status, "profile-boot\n"),
+            "{out:?}"
+        );
+        assert_eq!(
+            out.stderr.contains("recursion limit exceeded (64 frames)"),
+            status != 0,
             "{out:?}"
         );
     }

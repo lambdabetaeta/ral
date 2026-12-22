@@ -208,105 +208,67 @@ impl PluginContext {
 mod tests {
     use super::*;
     use crate::protocol::enquiry::HighlightReq;
-    use ral_core::fact::CommandAt;
 
-    fn with_text(text: &str) -> PluginContext {
-        let mut pc = PluginContext::default();
-        pc.editor_state.text = text.to_string();
-        pc
-    }
-
-    /// An over-long cursor clamps to the new text's character count.
-    #[test]
-    fn set_clamps_over_long_cursor_to_new_len() {
-        let mut pc = with_text("");
-        pc.apply(EditorOp::Set {
-            text: Some("abc".into()),
-            cursor: Some(99),
-        })
-        .expect("a set is always answered");
-        assert_eq!(pc.editor_state.cursor, 3);
-    }
-
-    /// A shorter text with `keep` cursor leaves no cursor past the end.
-    #[test]
-    fn set_shorter_text_clamps_kept_cursor() {
-        let mut pc = PluginContext {
-            editor_state: EditorState::new("hello world".into(), 11, Keymap::Emacs),
-            ..PluginContext::default()
-        };
-        pc.apply(EditorOp::Set {
-            text: Some("hi".into()),
-            cursor: None,
-        })
-        .expect("a set is always answered");
-        assert_eq!(pc.editor_state.cursor, 2);
-    }
-
-    #[test]
-    fn parse_answers_the_command_at_the_cursor() {
-        let mut pc = PluginContext {
-            editor_state: EditorState::new("git ch".into(), 6, Keymap::Emacs),
-            ..PluginContext::default()
-        };
-        let answer = pc.apply(EditorOp::Parse).expect("parse is always answered");
-        assert_eq!(
-            answer,
-            parse_at("git ch", 6).unwrap_or_default().encode(),
-            "the host answers what the completer would read"
-        );
-    }
-
-    #[test]
-    fn parse_answers_the_default_record_on_a_lexical_fault() {
-        let text = r#"ls "bad\q**"#;
-        let mut pc = PluginContext {
+    /// A context editing `text`, the cursor at its end.
+    fn editing(text: &str) -> PluginContext {
+        PluginContext {
             editor_state: EditorState::new(text.into(), text.chars().count(), Keymap::Emacs),
             ..PluginContext::default()
-        };
-        let answer = pc.apply(EditorOp::Parse).expect("parse is always answered");
-        let at = CommandAt::decode(&answer).expect("parse answers a CommandAt");
-        assert_eq!(at.words, [] as [String; 0]);
-        assert_eq!(at.current, 0);
-        assert_eq!(at.offset, 0);
-        assert_eq!(at.prefix, "");
-        assert_eq!(at.end, 0);
+        }
     }
 
-    fn highlight(style: &str) -> EditorOp {
-        EditorOp::Highlight(vec![HighlightReq {
-            start: 0,
-            end: 2,
-            style: style.into(),
-        }])
+    /// A cursor written or kept past the new text's end is brought to it.
+    #[test]
+    fn set_clamps_the_cursor_to_the_new_text() {
+        for (text, cursor, at) in [("abc", Some(99), 3), ("é", None, 1), ("abc", Some(1), 1)] {
+            let mut pc = editing("hello world");
+            pc.apply(EditorOp::Set {
+                text: Some(text.into()),
+                cursor,
+            })
+            .unwrap();
+            assert_eq!(pc.editor_state.cursor, at, "{text:?} at {cursor:?}");
+        }
+    }
+
+    /// The host answers what the completer would read, and nothing of a text
+    /// that does not lex.
+    #[test]
+    fn parse_answers_the_command_at_the_cursor() {
+        for (text, words) in [("git ch", &["git", "ch"][..]), (r#"ls "bad\q**"#, &[])] {
+            let answer = editing(text).apply(EditorOp::Parse).unwrap();
+            let at = parse_at(text, text.len()).unwrap_or_default();
+            assert_eq!(at.words, words);
+            assert_eq!(answer, at.encode(), "{text}");
+        }
     }
 
     #[test]
-    fn an_unknown_style_is_refused_naming_the_offered_styles() {
-        let mut pc = with_text("ls");
-        let error = pc.apply(highlight("mauve")).expect_err("no such style");
+    fn a_highlight_is_painted_in_a_known_style_or_refused_whole() {
+        let highlight = |style: &str| {
+            let mut pc = editing("ls");
+            let outcome = pc.apply(EditorOp::Highlight(vec![HighlightReq {
+                start: 0,
+                end: 2,
+                style: style.into(),
+            }]));
+            let spans = pc.outputs.highlight_spans;
+            let painted: Vec<_> = spans.iter().map(|s| (s.span.range(), s.ansi)).collect();
+            (outcome.map_err(|error| error.reason), painted)
+        };
+        let (outcome, painted) = highlight("command");
+        assert_eq!(outcome, Ok(FOValue::Unit));
+        assert_eq!(painted, [(0..2, style_ansi("command").unwrap())]);
+        let (outcome, painted) = highlight("mauve");
         assert_eq!(
-            error.reason,
-            Reason::host(&RalFailure::Editor(EditorFailure::UnknownStyle {
-                style: "mauve".into(),
-                offered: style_names().map(str::to_owned).collect(),
-            }))
+            outcome,
+            Err(Reason::host(&RalFailure::Editor(
+                EditorFailure::UnknownStyle {
+                    style: "mauve".into(),
+                    offered: style_names().map(str::to_owned).collect(),
+                }
+            )))
         );
-        assert!(
-            pc.outputs.highlight_spans.is_empty(),
-            "a refused request records nothing"
-        );
-    }
-
-    #[test]
-    fn a_known_style_resolves_to_its_escape() {
-        let mut pc = with_text("ls");
-        pc.apply(highlight("command"))
-            .expect("command is a known style");
-        let [span] = &pc.outputs.highlight_spans[..] else {
-            panic!("one span was asked for");
-        };
-        assert_eq!(Some(span.ansi), style_ansi("command"));
-        assert_eq!(span.span.range(), 0..2);
+        assert_eq!(painted, []);
     }
 }

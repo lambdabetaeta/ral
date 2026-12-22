@@ -1,5 +1,6 @@
 # codes: T0011
 # status: 1
-# at: 5:18
-# contains: couldn't match
+# at: 6:18
+# contains: stands in for every command
+# contains: String
 within [handler: { |n a| return 'x' }] { return () }

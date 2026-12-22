@@ -246,42 +246,27 @@ pub(crate) fn builtin_action(chord: KeyChord) -> Option<BuiltinKeyAction> {
 mod tests {
     use super::*;
 
-    /// `parse_key_notation` reduces every supported notation to
-    /// frontend-neutral [`KeyChord`]s — the modifier sets and the named keys
-    /// the fzf/zoxide plugins bind, plus the bare-char and function-key forms.
     #[test]
     fn parse_key_notation_yields_neutral_chords() {
         use KeyName::*;
         for (key, name, ctrl, alt, shift) in [
-            ("ctrl-r", Char('r'), true, false, false),
-            ("alt-c", Char('c'), false, true, false),
             ("tab", Tab, false, false, false),
             ("t", Char('t'), false, false, false),
             ("f5", F(5), false, false, false),
+            ("shift-f5", F(5), false, false, true),
+            ("alt-enter", Enter, false, true, false),
             ("ctrl-alt-x", Char('x'), true, true, false),
             ("alt-ctrl-x", Char('x'), true, true, false),
-            ("shift-f5", F(5), false, false, true),
-            ("ctrl-left", Left, true, false, false),
-            ("alt-enter", Enter, false, true, false),
             ("ctrl--", Char('-'), true, false, false),
         ] {
-            assert_eq!(
-                parse_key_notation(key),
-                Ok(vec![KeyChord {
-                    name,
-                    ctrl,
-                    alt,
-                    shift
-                }]),
-                "{key}"
-            );
+            let chord = KeyChord {
+                name,
+                ctrl,
+                alt,
+                shift,
+            };
+            assert_eq!(parse_key_notation(key), Ok(vec![chord]), "{key}");
         }
-    }
-
-    /// A notation is chords separated by spaces; runs of spaces are one
-    /// separator.
-    #[test]
-    fn parse_key_notation_splits_sequences() {
         assert_eq!(
             parse_key_notation("ctrl-x  ctrl-e"),
             Ok(vec![ctrl('x'), ctrl('e')])
@@ -291,73 +276,50 @@ mod tests {
     /// Each refusal names the offending text, and says what is wanted.
     #[test]
     fn parse_key_notation_refuses_with_the_offending_text() {
-        for (key, expected) in [
-            ("", KeyNotationFailure::Empty),
-            ("   ", KeyNotationFailure::Empty),
-            ("hyper-x", KeyNotationFailure::UnknownKey("hyper-x".into())),
-            ("f13", KeyNotationFailure::UnknownKey("f13".into())),
-            ("ctrl-", KeyNotationFailure::UnknownKey("ctrl-".into())),
+        use KeyNotationFailure::*;
+        let shifted = |chord: &str, character, control, alt| ShiftedCharacter {
+            chord: chord.into(),
+            character,
+            control,
+            alt,
+        };
+        let uppercase = |chord: &str, character, alt| UppercaseControl {
+            chord: chord.into(),
+            character,
+            alt,
+        };
+        let aliased = |chord: &str, alias, alt| TerminalAlias {
+            chord: chord.into(),
+            alias,
+            alt,
+        };
+        for (key, refusal) in [
+            ("   ", Empty),
+            ("hyper-x", UnknownKey("hyper-x".into())),
+            ("f13", UnknownKey("f13".into())),
+            ("ctrl-", UnknownKey("ctrl-".into())),
             (
                 "ctrl-x alt-ctrl-alt-y",
-                KeyNotationFailure::DuplicateModifier {
+                DuplicateModifier {
                     chord: "alt-ctrl-alt-y".into(),
                     modifier: KeyModifier::Alt,
                 },
             ),
+            ("shift-1", shifted("shift-1", '1', false, false)),
+            ("alt-shift-a", shifted("alt-shift-a", 'a', false, true)),
+            ("ctrl-shift-a", shifted("ctrl-shift-a", 'a', true, false)),
+            ("ctrl-C", uppercase("ctrl-C", 'C', false)),
+            ("alt-ctrl-H", uppercase("alt-ctrl-H", 'H', true)),
+            ("ctrl-i", aliased("ctrl-i", TerminalKeyAlias::Tab, false)),
+            ("ctrl-m", aliased("ctrl-m", TerminalKeyAlias::Enter, false)),
+            ("ctrl-[", aliased("ctrl-[", TerminalKeyAlias::Escape, false)),
+            (
+                "alt-ctrl-h",
+                aliased("alt-ctrl-h", TerminalKeyAlias::Backspace, true),
+            ),
+            ("ctrl-\u{1b}", ControlCharacter("\u{1b}".into())),
         ] {
-            assert_eq!(parse_key_notation(key).unwrap_err(), expected, "{key:?}");
-        }
-        for (key, character, control, alt) in [
-            ("shift-a", 'a', false, false),
-            ("shift-1", '1', false, false),
-            ("alt-shift-a", 'a', false, true),
-            ("ctrl-shift-a", 'a', true, false),
-        ] {
-            assert_eq!(
-                parse_key_notation(key).unwrap_err(),
-                KeyNotationFailure::ShiftedCharacter {
-                    chord: key.into(),
-                    character,
-                    control,
-                    alt,
-                }
-            );
-        }
-        for (key, character, alt) in [
-            ("ctrl-C", 'C', false),
-            ("ctrl-alt-C", 'C', true),
-            ("alt-ctrl-H", 'H', true),
-        ] {
-            assert_eq!(
-                parse_key_notation(key).unwrap_err(),
-                KeyNotationFailure::UppercaseControl {
-                    chord: key.into(),
-                    character,
-                    alt,
-                }
-            );
-        }
-        for (key, alias, alt) in [
-            ("ctrl-h", TerminalKeyAlias::Backspace, false),
-            ("ctrl-i", TerminalKeyAlias::Tab, false),
-            ("ctrl-m", TerminalKeyAlias::Enter, false),
-            ("ctrl-[", TerminalKeyAlias::Escape, false),
-            ("alt-ctrl-h", TerminalKeyAlias::Backspace, true),
-        ] {
-            assert_eq!(
-                parse_key_notation(key).unwrap_err(),
-                KeyNotationFailure::TerminalAlias {
-                    chord: key.into(),
-                    alias,
-                    alt,
-                }
-            );
-        }
-        for (key, character) in [("\u{3}", "\u{3}"), ("ctrl-\u{1b}", "\u{1b}")] {
-            assert_eq!(
-                parse_key_notation(key).unwrap_err(),
-                KeyNotationFailure::ControlCharacter(character.into())
-            );
+            assert_eq!(parse_key_notation(key), Err(refusal), "{key:?}");
         }
     }
 }

@@ -1,7 +1,6 @@
 # codes: T0010
 # status: 1
-# at: 7:12
-# contains: couldn't match
-# contains: Help:
+# at: 6:12
+# contains: a `...x` spread copies the elements of a list
 let n = 42
 return [...$n]

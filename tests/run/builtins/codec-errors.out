@@ -1,6 +1,7 @@
 from-string 1
 from-json 1
 fold-lines 1
+decode true
 a�b
 c
 from-jsonl true

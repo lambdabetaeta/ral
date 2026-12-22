@@ -1,261 +1,197 @@
-use super::{Output, ral_command};
-use std::time::Duration;
+use super::ral_command;
+use rustix::event::{PollFd, PollFlags, Timespec};
+use std::fs::File;
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, ExitStatus};
+use std::time::{Duration, Instant};
 
-mod pty_helper {
-    use std::io::Error;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-
-    pub struct Pty {
-        pub master: OwnedFd,
-        pub slave: OwnedFd,
+/// A pseudo-terminal: its nonblocking master and its slave.
+fn open() -> std::io::Result<(File, File)> {
+    let fd = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
     }
-
-    /// Both ends are opened before the fork; the slave name is never shared.
-    pub fn open() -> Result<Pty, String> {
-        let fail =
-            |step, e: Error| format!("Could not create a terminal for this test ({step}): {e}");
-        let fd = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
-        if fd < 0 {
-            let error = Error::last_os_error();
-            let hint = if error.kind() == std::io::ErrorKind::PermissionDenied {
-                "; a sandbox may be blocking terminal creation (these tests need PTY device access)"
-            } else {
-                ""
-            };
-            return Err(fail("posix_openpt", error) + hint);
-        }
-        let master = unsafe { OwnedFd::from_raw_fd(fd) };
-        let raw = master.as_raw_fd();
-        if unsafe { libc::grantpt(raw) } != 0 {
-            return Err(fail("grantpt", Error::last_os_error()));
-        }
-        if unsafe { libc::unlockpt(raw) } != 0 {
-            return Err(fail("unlockpt", Error::last_os_error()));
-        }
-        let name =
-            rustix::pty::ptsname(&master, Vec::new()).map_err(|e| fail("ptsname", e.into()))?;
-        let slave = rustix::fs::open(
-            name,
-            rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NOCTTY | rustix::fs::OFlags::CLOEXEC,
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(|e| fail("open slave", e.into()))?;
-        Ok(Pty { master, slave })
-    }
-
-    /// Make `fd` the controlling terminal of the calling session.  Must
-    /// be called from a fresh session (`setsid`) — typical post-fork
-    /// pre-exec discipline for "I am the new session leader".
-    ///
-    /// `TIOCSCTTY` is typed differently across platforms (`Ioctl` on
-    /// Linux, `c_uint` on Apple, `c_ulong` on the BSDs); the `as _`
-    /// cast lets the request argument coerce to whatever `ioctl`
-    /// expects on the target.  `.into()` would be `useless_conversion`
-    /// on Linux, so the cast lint is the one waived.
-    #[allow(clippy::cast_lossless, reason = "per-platform request type")]
-    pub unsafe fn become_controlling(fd: RawFd) -> std::io::Result<()> {
-        if unsafe { libc::ioctl(fd, libc::TIOCSCTTY as _, 0) } < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(())
-    }
+    let master = unsafe { OwnedFd::from_raw_fd(fd) };
+    rustix::pty::grantpt(&master)?;
+    rustix::pty::unlockpt(&master)?;
+    let slave = rustix::fs::open(
+        rustix::pty::ptsname(&master, Vec::new())?,
+        rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NOCTTY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )?;
+    let flags = rustix::fs::fcntl_getfl(&master)?;
+    rustix::fs::fcntl_setfl(&master, flags | rustix::fs::OFlags::NONBLOCK)?;
+    Ok((master.into(), slave.into()))
 }
 
-/// A live pty-backed `ral -i --norc` REPL, for tests that need more than one
-/// round of input (a line, then a signal, then more input, …).
-/// `run_pty_repl_until` is the single-shot case built on top of it.
+/// A program leading a session of its own on a pseudo-terminal, killed on drop.
 pub struct PtySession {
-    pub child: std::process::Child,
-    pub terminal: std::fs::File,
-    master: std::fs::File,
+    pub child: Child,
+    master: File,
+    /// Held so that the terminal outlives the child; `None` once drained.
+    slave: Option<File>,
     bytes: Vec<u8>,
 }
 
 impl PtySession {
-    pub fn spawn() -> Result<Self, String> {
+    /// A minimal-surface REPL without an rc.
+    pub fn spawn() -> Self {
         let mut cmd = ral_command();
-        cmd.arg("-i").arg("--norc");
-        cmd.env("RAL_INTERACTIVE_MODE", "minimal");
+        cmd.args(["-i", "--norc"])
+            .env("RAL_INTERACTIVE_MODE", "minimal");
         Self::spawn_command(cmd)
     }
 
-    pub fn spawn_command(mut cmd: std::process::Command) -> Result<Self, String> {
-        use std::os::unix::process::CommandExt;
-
-        let pty = pty_helper::open()?;
-        let terminal: std::fs::File = pty.slave.into();
-        let master: std::fs::File = pty.master.into();
-        let flags =
-            rustix::fs::fcntl_getfl(&master).map_err(|e| format!("read terminal flags: {e}"))?;
-        rustix::fs::fcntl_setfl(&master, flags | rustix::fs::OFlags::NONBLOCK)
-            .map_err(|e| format!("make terminal nonblocking: {e}"))?;
-        let stdio = || {
-            terminal
-                .try_clone()
-                .map_err(|e| format!("duplicate terminal: {e}"))
-        };
-        cmd.stdin(stdio()?).stdout(stdio()?).stderr(stdio()?);
+    pub fn spawn_command(mut cmd: Command) -> Self {
+        let (master, slave) =
+            open().unwrap_or_else(|e| panic!("no terminal; is a sandbox refusing /dev/ptmx? {e}"));
+        let stdio = || slave.try_clone().unwrap();
+        cmd.stdin(stdio()).stdout(stdio()).stderr(stdio());
         unsafe {
             cmd.pre_exec(|| {
-                if libc::setsid() < 0 {
+                #[allow(clippy::cast_lossless, reason = "per-platform request type")]
+                if libc::setsid() < 0
+                    || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0) < 0
+                {
                     return Err(std::io::Error::last_os_error());
                 }
-                pty_helper::become_controlling(libc::STDIN_FILENO)
+                Ok(())
             });
         }
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("could not start ral under a PTY: {e}"))?;
-
-        Ok(Self {
-            child,
-            terminal,
+        Self {
+            child: cmd.spawn().expect("spawn under a terminal"),
             master,
+            slave: Some(slave),
             bytes: Vec::new(),
-        })
+        }
     }
 
-    pub fn send_line(&mut self, s: &str) -> std::io::Result<()> {
-        use std::io::Write;
-        write!(self.master, "{s}\r")
+    pub fn send(&mut self, bytes: impl AsRef<[u8]>) {
+        self.master.write_all(bytes.as_ref()).unwrap();
+    }
+
+    pub fn send_line(&mut self, line: &str) {
+        self.send(format!("{line}\r"));
     }
 
     pub fn pid(&self) -> i32 {
         self.child.id().cast_signed()
     }
 
-    pub fn send_ctrl_c(&mut self) -> std::io::Result<()> {
-        self.send_byte(3)
+    pub fn signal(&self, signal: i32) {
+        assert_eq!(unsafe { libc::kill(self.pid(), signal) }, 0);
     }
 
-    /// One raw byte, as a key the line discipline may act on.
-    pub fn send_byte(&mut self, byte: u8) -> std::io::Result<()> {
-        use std::io::Write;
-        self.master.write_all(&[byte])
-    }
-
-    pub fn read_available(&mut self) {
-        use std::io::Read;
+    /// Read what is there; whether the terminal is at its end.
+    fn drain(&mut self) -> bool {
         let mut chunk = [0u8; 4096];
         // A continuously writing child must not starve the caller's deadline.
         for _ in 0..64 {
             match self.master.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => return true,
                 Ok(n) => self.bytes.extend_from_slice(&chunk[..n]),
+                Err(e) => return e.kind() != ErrorKind::WouldBlock,
             }
         }
+        false
+    }
+
+    /// Wait for output, but at most the tick at which anything else is looked at.
+    fn tick(&self) {
+        let tick = Timespec {
+            tv_sec: 0,
+            tv_nsec: 5_000_000,
+        };
+        let _ = rustix::event::poll(&mut [PollFd::new(&self.master, PollFlags::IN)], Some(&tick));
     }
 
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.bytes).into_owned()
     }
 
-    /// Poll until `ready`, the child exits, or `timeout` elapses, draining
-    /// the pty each round so the shell never blocks on a full one.  `true`
-    /// only on the `ready` case.
+    /// Whether `ready` came to hold before the child exited and `timeout` ran
+    /// out, the terminal drained throughout.
     pub fn poll_until(&mut self, timeout: Duration, mut ready: impl FnMut(&Self) -> bool) -> bool {
-        let start = std::time::Instant::now();
+        let deadline = Instant::now() + timeout;
         loop {
-            self.read_available();
+            let ended = matches!(self.child.try_wait(), Ok(Some(_)));
+            self.drain();
             if ready(self) {
                 return true;
             }
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
+            if ended || Instant::now() > deadline {
                 return false;
             }
-            if start.elapsed() > timeout {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(50));
+            self.tick();
         }
     }
 
-    /// Poll until `done` reads true on the accumulated output, the child
-    /// exits, or `timeout` elapses.  `true` only on the `done` case.
+    /// [`Self::poll_until`], over the output so far.
     pub fn wait_until(&mut self, timeout: Duration, done: impl Fn(&str) -> bool) -> bool {
         self.poll_until(timeout, |s| done(&s.text()))
     }
 
     pub fn termios(&self) -> rustix::termios::Termios {
-        rustix::termios::tcgetattr(&self.master).expect("read PTY terminal modes")
+        rustix::termios::tcgetattr(&self.master).expect("read the terminal's modes")
     }
 
-    /// The pty's foreground process group, read from the master this test
-    /// owns — `tcgetpgrp` answers on the master side even though the caller
-    /// belongs to another session.
+    /// The terminal's foreground group, which its master may ask for.
     pub fn foreground_pgid(&self) -> Option<i32> {
         rustix::termios::tcgetpgrp(&self.master)
             .ok()
             .map(|pgid| pgid.as_raw_nonzero().get())
     }
 
-    /// Poll until the shell hands the terminal to a pipeline group, and
-    /// answer that group — the only honest "the pipeline is up" signal a
-    /// test has.  An echoed command line is the *tty's* doing and says
-    /// nothing about the shell, which after a fresh link is the best part of
-    /// a second from its first prompt; a signal sent before the handover
-    /// kills the shell outright (its handlers are not installed until it
-    /// boots) or is spared as an idle interrupt at the prompt, but never
-    /// reaches the pipeline.
-    pub fn wait_for_lent_terminal(&mut self, timeout: Duration) -> Option<i32> {
-        // `spawn` gives the shell a session of its own, so its pgid is its pid.
+    /// Wait until the shell lends the terminal to a job, the one sign that the
+    /// job is up: the echoed line is the terminal's doing, not the shell's.
+    pub fn wait_for_lent_terminal(&mut self, timeout: Duration) {
+        // `setsid` made the shell's group its pid.
         let shell = self.pid();
-        let mut lent = None;
-        self.poll_until(timeout, |s| {
-            lent = s.foreground_pgid().filter(|&pgid| pgid != shell);
-            lent.is_some()
+        let lent = self.poll_until(timeout, |s| {
+            s.foreground_pgid().is_some_and(|pgid| pgid != shell)
         });
-        lent
+        assert!(lent, "the terminal was never lent: {}", self.text());
     }
 
-    pub fn wait_for_exit(
-        &mut self,
-        timeout: Duration,
-    ) -> std::io::Result<std::process::ExitStatus> {
-        let start = std::time::Instant::now();
+    /// The child's exit, the terminal drained meanwhile: on macOS, undrained
+    /// output can hold even a killed child.
+    #[track_caller]
+    pub fn wait_for_exit(&mut self, timeout: Duration) -> ExitStatus {
+        let deadline = Instant::now() + timeout;
         loop {
-            self.read_available();
-            if let Some(status) = self.child.try_wait()? {
-                self.read_available();
-                return Ok(status);
+            let status = self.child.try_wait().unwrap();
+            self.drain();
+            if let Some(status) = status {
+                return status;
             }
-            if start.elapsed() >= timeout {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    format!(
-                        "terminal child did not exit within {timeout:?}: {}",
-                        self.text()
-                    ),
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(10));
+            assert!(Instant::now() < deadline, "no exit: {}", self.text());
+            self.tick();
         }
     }
 
-    /// Drain during exit; on macOS, undrained output can hold even a killed child.
-    pub fn finish(mut self) -> Output {
+    /// Kill the child and return everything the terminal showed.
+    pub fn finish(mut self) -> String {
         let _ = self.child.kill();
-        let status = self
-            .wait_for_exit(Duration::from_secs(5))
-            .expect("reap terminal child")
-            .code()
-            .unwrap_or(1);
-        let drain_start = std::time::Instant::now();
-        while drain_start.elapsed() < Duration::from_millis(200) {
-            self.read_available();
-            std::thread::sleep(Duration::from_millis(20));
+        self.wait_for_exit(Duration::from_secs(5));
+        self.slave = None;
+        // A surviving job may hold the terminal open.
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while !self.drain() && Instant::now() < deadline {
+            self.tick();
         }
-        Output {
-            stdout: String::new(),
-            stderr: self.text(),
-            status,
-        }
+        self.text()
     }
 }
 
 impl Drop for PtySession {
     fn drop(&mut self) {
         let _ = self.child.kill();
-        let _ = self.wait_for_exit(Duration::from_secs(5));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            self.drain();
+            self.tick();
+        }
     }
 }

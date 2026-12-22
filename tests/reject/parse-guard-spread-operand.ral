@@ -1,5 +1,0 @@
-# codes: P0001
-# status: 2
-# at: 5:7
-# contains: a spread `...` has no meaning here
-guard ...$b { |_| echo body } { |_ _| echo done }

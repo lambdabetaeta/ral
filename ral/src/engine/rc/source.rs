@@ -118,133 +118,79 @@ fn rc_config(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::protocol::failure::PluginFailure;
+    use crate::protocol::STARTUP_HOOK;
+    use ral_core::shell::runtime::HookName;
     use ral_core::test_helper::rc_source;
 
-    /// Write `src` as a startup file, returning the tempdir (keeping the
-    /// file alive) and its path.
-    fn startup_file(src: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    /// The rc `src`, applied to a booted shell: the outcome, and what of the
+    /// rc's `rc-began`, its startup hook and its plugin `p` the shell holds.
+    fn applied(src: &str) -> (Result<RcSettings, Stop>, [bool; 3]) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("startup.ral");
-        std::fs::write(&path, src).unwrap();
-        (dir, path)
-    }
-
-    fn booted_shell() -> Shell {
-        ral_core::shell::boot::boot_shell(
+        let mut shell = ral_core::shell::boot::boot_shell(
             ral_core::io::terminal::TerminalState::default(),
             &crate::PRELUDE,
             &ral_core::HostSurface::default(),
             ral_core::test_helper::process_cwd(),
         )
-        .expect("a test host resolves its baseline")
-    }
-
-    /// The rc `src`, applied to a booted shell: the outcome, and the shell.
-    fn applied(src: &str) -> (Result<RcSettings, Stop>, Shell) {
-        let (_dir, path) = startup_file(src);
-        let mut shell = booted_shell();
+        .expect("a test host resolves its baseline");
+        let path = dir.path().join("startup.ral");
         let outcome = apply_rc(&path, src.to_owned(), &Mooring::adrift(), &mut shell);
-        (outcome, shell)
+        let held = [
+            shell.scope_lookup("rc-began").is_some(),
+            shell.has_hook(&HookName::session(STARTUP_HOOK)),
+            shell.has_hook(&HookName::plugin("p", "chpwd")),
+        ];
+        (outcome, held)
     }
 
-    fn startup() -> ral_core::shell::runtime::HookName {
-        ral_core::shell::runtime::HookName::session(crate::protocol::STARTUP_HOOK)
+    /// An rc of a `let`, the phrase `before` its tail, a startup hook and
+    /// `overrides`.
+    fn rc_with(before: &str, overrides: &[(&str, &str)]) -> String {
+        let keys = [&[("startup", "`set { return () }")], overrides].concat();
+        format!("let rc-began = true\n{before}\n{}", rc_source(&keys))
     }
 
-    /// A statically refused rc is reported before it runs.
+    /// Refused by its type, by its own run, by the value of a setting or by a
+    /// manifest, an rc commits nothing.
     #[test]
-    fn a_statically_refused_rc_is_reported() {
-        for src in ["", "let x = 1\n", &rc_source(&[("edit-mode", "42")])] {
-            let (outcome, _) = applied(src);
-            assert!(
-                matches!(
-                    &outcome,
-                    Err(Stop::Refused(e, _)) if matches!(e.as_ref(), LoadError::Compile { .. })
-                ),
-                "{src}: {:?}",
-                outcome.as_ref().err()
-            );
-        }
-    }
-
-    /// An rc stopping before its tail publishes none of its `let`s and
-    /// commits nothing.
-    #[test]
-    fn rc_stopping_before_its_tail_propagates_without_decoding_or_applying() {
-        for (head, exits) in [("exit 23", true), ("fail 'rc failed'", false)] {
-            let dir = tempfile::tempdir().unwrap();
-            let marker = dir.path().join("began");
-            let src = format!(
-                "let rc-began = true\necho ran > {}\n{head}\n{}",
-                ral_core::syntax::quote_word(&shown(&marker)),
-                rc_source(&[("startup", "`set { return () }")])
-            );
-            let (outcome, shell) = applied(&src);
-            assert!(
-                if exits {
-                    matches!(outcome, Err(Stop::Exit(23)))
-                } else {
-                    matches!(
-                        &outcome,
-                        Err(Stop::Refused(e, _))
-                            if matches!(
-                                e.as_ref(),
-                                LoadError::Run(Break::Error(err)) if err.describe().contains("rc failed")
-                            )
-                    )
-                },
-                "{:?}",
-                outcome.as_ref().err()
-            );
-            assert!(marker.exists(), "the rc ran before stopping");
-            assert!(shell.scope_lookup("rc-began").is_none());
-            assert!(!shell.has_hook(&startup()));
-        }
-    }
-
-    /// A manifest refused after the rc ran refuses the rc whole: its
-    /// settings and its `let`s alike.
-    #[test]
-    fn a_refused_manifest_refuses_the_rc_before_any_commit() {
+    fn a_refused_rc_commits_no_let_setting_or_plugin() {
         let hook = "`chpwd { |_e| return () }";
-        let manifest =
-            format!("[name: p, handlers: [:], hooks: [{hook}, {hook}], keybindings: []]");
-        let src = format!(
-            "let rc-began = true\n{}",
-            rc_source(&[
-                ("startup", "`set { return () }"),
-                ("plugins", &format!("[{manifest}]")),
-            ])
-        );
-        let (outcome, shell) = applied(&src);
-        let repeated = crate::protocol::manifest::refusal(PluginFailure::RepeatedHook {
-            plugin: "p".into(),
-            event: "chpwd".into(),
-        });
-        assert!(
-            matches!(
-                &outcome,
-                Err(Stop::Refused(e, NOT_APPLIED))
-                    if matches!(e.as_ref(), LoadError::Run(Break::Error(err)) if err.reason == repeated.reason)
+        let twice = format!("[[name: p, handlers: [:], hooks: [{hook}, {hook}], keybindings: []]]");
+        let purple = "[value-prefix: `inherit, value-color: `set 'purple']";
+        for (src, as_expected) in [
+            (
+                rc_with("", &[("edit-mode", "42")]),
+                (|stop| {
+                    matches!(stop, Stop::Refused(e, _)
+                        if matches!(**e, LoadError::Compile { .. }))
+                }) as fn(&Stop) -> bool,
             ),
-            "{:?}",
-            outcome.as_ref().err()
-        );
-        assert!(shell.scope_lookup("rc-began").is_none());
-        assert!(!shell.has_hook(&startup()));
-        assert!(!shell.has_hook(&ral_core::shell::runtime::HookName::plugin("p", "chpwd")));
+            (rc_with("exit 23", &[]), |stop| {
+                matches!(stop, Stop::Exit(23))
+            }),
+            (rc_with("fail 'rc failed'", &[]), |stop| {
+                matches!(stop, Stop::Refused(e, _)
+                    if matches!(&**e, LoadError::Run(Break::Error(e)) if e.describe().contains("rc failed")))
+            }),
+            (
+                rc_with("", &[("theme", purple)]),
+                |stop| matches!(stop, Stop::Failed(why) if why.contains("value-color")),
+            ),
+            (rc_with("", &[("plugins", &twice)]), |stop| {
+                matches!(stop, Stop::Refused(_, NOT_APPLIED))
+            }),
+        ] {
+            let (outcome, held) = applied(&src);
+            let stop = outcome.err().unwrap_or_else(|| panic!("accepted: {src}"));
+            assert!(as_expected(&stop), "{src}: {stop:?}");
+            assert_eq!(held, [false; 3], "{src}");
+        }
     }
 
-    /// An applied rc publishes its `let`s with its settings.
     #[test]
-    fn an_applied_rc_publishes_its_lets() {
-        let (outcome, shell) = applied(&format!(
-            "let rc-began = true\n{}",
-            rc_source(&[("startup", "`set { return () }")])
-        ));
+    fn an_applied_rc_publishes_its_lets_with_its_settings() {
+        let (outcome, held) = applied(&rc_with("", &[]));
         assert!(outcome.is_ok_and(|settings| settings.startup));
-        assert!(shell.scope_lookup("rc-began").is_some());
-        assert!(shell.has_hook(&startup()));
+        assert_eq!(held, [true, true, false]);
     }
 }

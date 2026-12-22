@@ -66,4 +66,4 @@ Which construct intercepts which halt is tabulated in [[design/control-operators
 - `core/src/process/cancel.rs`: `Scope::poll`, `ScopeId`, `POLL_SLICE`; `core/src/shell/runtime/state/mod.rs`: `Shell::poll`, `Shell::shield`; `core/src/shell/runtime/mooring.rs`: `Mooring::home`.
 - `core/src/shell/evaluator/machine.rs`: `Frame::Try`, `Frame::Acquire`, `Frame::Cleanup`.
 - `core/src/shell/concurrency/birth.rs`: `convert_own_stop`; `core/src/shell/exec/pipeline/collect.rs`: `StageObservation::names`.
-- Pinned by `no_delimiter_sees_a_stop` (core/src/shell/run/tests.rs), `a_collector_consumes_only_the_stops_that_name_its_stages` (collect/tests.rs), `sigint_is_not_caught_by_try`, `a_closed_stdout_is_a_stop` (ral/tests/integration/cli/signals.rs).
+- Pinned by `no_delimiter_sees_a_stop` (core/src/shell/run/tests.rs), `a_collector_consumes_only_the_stops_that_name_its_stages` (collect/tests.rs), `sigint_is_not_caught_by_try`, `a_closed_stdout_is_a_stop_no_try_catches` (ral/tests/integration/cli/signals.rs).

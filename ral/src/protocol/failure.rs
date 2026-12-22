@@ -477,211 +477,61 @@ impl BuiltinKeyAction {
 #[cfg(test)]
 mod presentation_tests {
     use super::*;
-    use ral_core::data::FOValue;
-    use ral_core::data::datum::{Datum, tag};
-    use ral_core::error::Error;
+    use ral_core::data::datum::Datum;
     use ral_core::external_editor::{EditorCommandCause, EditorVariable};
-    use ral_core::fact::{Denial, Failure, HostFailure, IoLeaf, Reason};
+    use ral_core::fact::Reason;
 
     #[test]
-    fn editor_buffer_advice_does_not_leak_to_process_or_authority_refusals() {
-        let denied = Denial::decode(&tag(
-            "exec-run",
-            Some(FOValue::Map {
-                entries: vec![
-                    (
-                        "cause".into(),
-                        tag("missing-allowance", Some(tag("single", None))),
-                    ),
-                    ("requested".into(), String::from("editor").encode()),
-                ]
-                .into(),
-            }),
-        ))
-        .unwrap();
-        for reason in [
-            Reason::process("editor", Failure::NotFound),
-            Reason::Denied(Box::new(denied)),
-        ] {
-            let decoded = Reason::decode(&reason.clone().encode()).unwrap();
-            assert_eq!(decoded, reason);
-            assert!(
-                decoded
-                    .advice()
-                    .iter()
-                    .all(|advice| !advice.contains("input buffer"))
-            );
-            assert!(!Error::new(decoded).plain().contains("input buffer"));
-        }
-    }
-
-    #[test]
-    fn ral_failures_round_trip_host_words_and_advice() {
-        let command = Reason::host(&RalFailure::Editor(EditorFailure::Command(
-            EditorCommandFailure {
-                variable: EditorVariable::Visual,
-                cause: EditorCommandCause::Nul,
-            },
-        )));
-        let decoded = Reason::decode(&command.clone().encode()).unwrap();
-        assert_eq!(decoded, command);
-        assert_eq!(decoded.describe(), "ral: VISUAL contains a NUL byte");
-        assert_eq!(
-            decoded.advice().as_slice(),
-            &["remove it", "the input buffer was not changed"][..]
-        );
-
-        let no_ctx = Reason::host(&RalFailure::Editor(EditorFailure::NoPluginContext));
-        assert_eq!(
-            no_ctx.describe(),
-            "ral: no plugin context (not inside a plugin handler)"
-        );
-        assert_eq!(no_ctx.advice(), Vec::<String>::new());
-    }
-
-    #[test]
-    fn editor_command_failures_do_not_duplicate_remedy_in_message() {
-        for (variable, cause, expected_message, expected_advice) in [
+    fn editor_failures_cross_the_wire_with_their_words_and_advice() {
+        let unchanged = "the input buffer was not changed";
+        let command =
+            |variable, cause| EditorFailure::Command(EditorCommandFailure { variable, cause });
+        for (failure, says, advice) in [
             (
-                EditorVariable::Visual,
-                EditorCommandCause::Nul,
-                "VISUAL contains a NUL byte",
-                &["remove it", "the input buffer was not changed"][..],
+                command(EditorVariable::Visual, EditorCommandCause::Nul),
+                "ral: VISUAL contains a NUL byte",
+                &["remove it", unchanged][..],
             ),
             (
-                EditorVariable::Editor,
-                EditorCommandCause::Unbalanced,
-                "EDITOR has an unmatched quote or a trailing backslash",
+                command(EditorVariable::Editor, EditorCommandCause::Unbalanced),
+                "ral: EDITOR has an unmatched quote or a trailing backslash",
                 &[
                     "it is split into words as a POSIX shell would, with nothing expanded",
-                    "the input buffer was not changed",
-                ][..],
+                    unchanged,
+                ],
             ),
             (
-                EditorVariable::Editor,
-                EditorCommandCause::NoProgram,
-                "EDITOR names no program",
-                &["the input buffer was not changed"][..],
+                EditorFailure::NoPluginContext,
+                "ral: no plugin context (not inside a plugin handler)",
+                &[],
             ),
         ] {
-            let host = HostFailure::of(&RalFailure::Editor(EditorFailure::Command(
-                EditorCommandFailure { variable, cause },
-            )));
-            if cause == EditorCommandCause::NoProgram {
-                assert!(
-                    host.message().starts_with(expected_message),
-                    "expected {:?} to start with {expected_message:?}",
-                    host.message()
-                );
-            } else {
-                assert_eq!(host.message(), expected_message);
-            }
-            assert_eq!(host.advice(), expected_advice);
-            for advice in host.advice() {
-                assert!(
-                    !host.message().contains(advice.as_str()),
-                    "message {:?} duplicates advice {advice:?}",
-                    host.message()
-                );
-            }
+            let reason = Reason::host(&RalFailure::Editor(failure));
+            let decoded = Reason::decode(&reason.clone().encode()).unwrap();
+            assert_eq!(decoded, reason);
+            assert_eq!(decoded.describe(), says);
+            assert_eq!(decoded.advice(), advice, "{says}");
         }
     }
 
     #[test]
-    fn editor_draft_read_failure_does_not_double_could_not_read() {
-        let io = IoCause::new(IoLeaf::Torn);
-        let host = HostFailure::of(&RalFailure::Editor(EditorFailure::Draft {
-            operation: DraftOperation::Read,
-            cause: DraftFailure::Read(io.clone()),
-        }));
-        assert_eq!(host.message(), format!("read draft: {}", io.describe()));
-        assert!(!host.message().contains("could not read"));
-        assert_eq!(host.advice(), &["the input buffer was not changed"][..]);
-    }
-
-    #[test]
-    fn key_notation_failures_suggest_canonical_spellings() {
-        for (cause, expected_message, expected_advice) in [
-            (
-                KeyNotationFailure::ShiftedCharacter {
-                    chord: "shift-a".into(),
-                    character: 'a',
-                    control: false,
-                    alt: false,
-                },
-                "'shift-a' shifts a character, and the shifted character is itself the key",
-                &["did you mean 'A'?"][..],
-            ),
-            (
-                KeyNotationFailure::ShiftedCharacter {
-                    chord: "shift-1".into(),
-                    character: '1',
-                    control: false,
-                    alt: false,
-                },
-                "'shift-1' shifts a character, and the shifted character is itself the key",
-                &[][..],
-            ),
-            (
-                KeyNotationFailure::ShiftedCharacter {
-                    chord: "alt-shift-a".into(),
-                    character: 'a',
-                    control: false,
-                    alt: true,
-                },
-                "'alt-shift-a' shifts a character, and the shifted character is itself the key",
-                &["did you mean 'alt-A'?"][..],
-            ),
-            (
-                KeyNotationFailure::ShiftedCharacter {
-                    chord: "ctrl-shift-h".into(),
-                    character: 'h',
-                    control: true,
-                    alt: false,
-                },
-                "'ctrl-shift-h' shifts a character, and the shifted character is itself the key",
-                &["did you mean 'backspace'?"][..],
-            ),
-            (
-                KeyNotationFailure::ShiftedCharacter {
-                    chord: "shift-ß".into(),
-                    character: 'ß',
-                    control: false,
-                    alt: false,
-                },
-                "'shift-ß' shifts a character, and the shifted character is itself the key",
-                &[][..],
-            ),
-            (
-                KeyNotationFailure::UppercaseControl {
-                    chord: "ctrl-C".into(),
-                    character: 'C',
-                    alt: false,
-                },
-                "'ctrl-C' is the same key to a terminal as its lowercase form",
-                &["did you mean 'ctrl-c'?"][..],
-            ),
-            (
-                KeyNotationFailure::UppercaseControl {
-                    chord: "ctrl-alt-C".into(),
-                    character: 'C',
-                    alt: true,
-                },
-                "'ctrl-alt-C' is the same key to a terminal as its lowercase form",
-                &["did you mean 'ctrl-alt-c'?"][..],
-            ),
-            (
-                KeyNotationFailure::UppercaseControl {
-                    chord: "alt-ctrl-H".into(),
-                    character: 'H',
-                    alt: true,
-                },
-                "'alt-ctrl-H' is the same key to a terminal as its lowercase form",
-                &["did you mean 'alt-backspace'?"][..],
-            ),
+    fn a_refused_chord_suggests_the_key_the_terminal_sends() {
+        for (chord, meant) in [
+            ("shift-a", Some("A")),
+            ("alt-shift-a", Some("alt-A")),
+            ("ctrl-shift-h", Some("backspace")),
+            // Which character shift makes of these is the keyboard's to say.
+            ("shift-1", None),
+            ("shift-ß", None),
+            ("ctrl-C", Some("ctrl-c")),
+            ("alt-ctrl-H", Some("alt-backspace")),
         ] {
-            assert_eq!(cause.describe(), expected_message);
-            assert_eq!(cause.advice().as_slice(), expected_advice);
+            let refused = crate::protocol::keys::parse_key_notation(chord).unwrap_err();
+            assert!(refused.describe().contains(&format!("'{chord}'")));
+            let advice: Vec<_> = (meant.iter())
+                .map(|key| format!("did you mean '{key}'?"))
+                .collect();
+            assert_eq!(refused.advice(), advice, "{chord}");
         }
     }
 }

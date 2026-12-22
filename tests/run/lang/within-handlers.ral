@@ -96,6 +96,9 @@ within [handlers: [:, spreader2: { |a| echo ...$a }]] {
     spreader2 ...$ys
 }
 
+# An arm may capture and re-emit its own output
+within [handlers: [:, cap: { |args| let u = echo hi; echo $u }]] { cap }
+
 # Handler maps may be bound, spread, or empty
 let h = [:, ll: { |args| echo 'bound' }]
 within [handlers: $h] { ll }

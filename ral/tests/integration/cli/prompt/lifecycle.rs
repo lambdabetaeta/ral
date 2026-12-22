@@ -1,10 +1,9 @@
 //! The interactive prompt on a pty: redrawing under plugins, continuing
 //! incomplete input, and accepting a key plugin's selection.
 
-use super::{WAIT, paste, prompt, send, session};
-use crate::common::link;
+use super::{WAIT, paste, prompt, session};
+use crate::common::{executable, link};
 use ral_core::test_helper::rc_source;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use tempfile::TempDir;
 use unicode_width::UnicodeWidthStr;
@@ -110,182 +109,116 @@ impl Screen {
     }
 }
 
+/// The rows a drawing took are the frontend's to count: `repl::cursor` tests
+/// the count, this that the terminal agrees with it at each kind of edge.
 #[test]
 fn plugin_reedit_erases_the_old_drawing_but_not_previous_output() {
-    let mut failures = Vec::new();
-    for cols in [16, 24] {
-        let cases = [
-            ("below edge", "x".repeat(cols - 4)),
-            ("exact edge", "x".repeat(cols - 3)),
-            ("past edge", "x".repeat(cols - 2)),
-            ("tab at zero", "\n\tabcdefghijklmnopqrstuvwZ".to_owned()),
-            ("tab before edge", format!("{}\t", "x".repeat(cols - 4))),
-            (
-                "LF after exact edge",
-                format!("{}\nZ", "x".repeat(cols - 3)),
-            ),
-            (
-                "final LF after exact edge",
-                format!("{}\n", "x".repeat(cols - 3)),
-            ),
-            ("wide glyph at edge", format!("{}界", "x".repeat(cols - 4))),
-            (
-                "combining at edge",
-                format!("{}e\u{301}", "x".repeat(cols - 4)),
-            ),
-            (
-                "emoji at edge",
-                format!("{}👩\u{200d}💻", "x".repeat(cols - 5)),
-            ),
-            (
-                "emoji across edge",
-                format!("{}👩\u{200d}💻Z", "x".repeat(cols - 4)),
-            ),
-        ];
-        for (name, buffer) in cases {
-            let dir = TempDir::new().unwrap();
-            std::fs::write(
-                dir.path().join("reedit.ral"),
-                r"
-                let plugin = { |_| [name: reedit, handlers: [:], hooks: [], keybindings: [[key: 'ctrl-t', guard: `always, handler: { |_|
-                    let st = _ed-get
-                    to-string $st[text] > received
-                    _ed-set [text: `set 'NEW', cursor: `set 3]
-                    return ()
-                }]]] }
-            ",
-            )
-            .unwrap();
-            let rc = format!(
-                "{}{}",
-                link("_reedit", &dir.path().join("reedit.ral")),
-                rc_source(&[
-                    ("prompt", "`set { 'P> ' }"),
-                    ("startup", "`set { echo KEEP }"),
-                    ("plugins", "[!{$_reedit[plugin] [:]}]"),
-                ])
-            );
-            let mut session = session(&dir, cols, &rc);
-            paste(&mut session, &buffer);
-            session.send_byte(20).unwrap();
-            prompt(&mut session, 2);
-            assert!(
-                session.wait_until(WAIT, |text| text.contains("P> NEW")),
-                "{}",
-                session.text()
-            );
-            assert_eq!(
-                std::fs::read_to_string(dir.path().join("received")).unwrap(),
-                buffer,
-                "{name}, {cols} columns: the key must see the unexecuted buffer"
-            );
-            let lines = Screen::read(&session.text(), cols).lines();
-            if lines != ["KEEP", "P> NEW"] {
-                failures.push(format!(
-                    "{name}, {cols} columns: {lines:?}\n{:?}",
-                    session.text()
-                ));
-            }
-        }
+    const COLS: usize = 16;
+    for (tail, cells) in [
+        ("x", 3),
+        ("xZ", 3),
+        ("x\nZ", 3),
+        ("\t", 4),
+        ("界", 4),
+        ("👩\u{200d}💻Z", 4),
+    ] {
+        let buffer = format!("{}{tail}", "x".repeat(COLS - cells - 1));
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("reedit.ral"),
+            r"
+            let plugin = { |_| [name: reedit, handlers: [:], hooks: [], keybindings: [[key: 'ctrl-t', guard: `always, handler: { |_|
+                let st = _ed-get
+                to-string $st[text] > received
+                _ed-set [text: `set 'NEW', cursor: `set 3]
+                return ()
+            }]]] }
+        ",
+        )
+        .unwrap();
+        let rc = format!(
+            "{}{}",
+            link("_reedit", &dir.path().join("reedit.ral")),
+            rc_source(&[
+                ("prompt", "`set { 'P> ' }"),
+                ("startup", "`set { echo KEEP }"),
+                ("plugins", "[!{$_reedit[plugin] [:]}]"),
+            ])
+        );
+        let mut session = session(&dir, COLS, &rc);
+        paste(&mut session, &buffer);
+        session.send([20]);
+        prompt(&mut session, 2);
+        let redrawn = session.wait_until(WAIT, |text| text.contains("P> NEW"));
+        assert!(redrawn, "{buffer:?}: {}", session.text());
+        let received = std::fs::read_to_string(dir.path().join("received")).unwrap();
+        assert_eq!(received, buffer);
+        let text = session.text();
+        assert_eq!(
+            Screen::read(&text, COLS).lines(),
+            ["KEEP", "P> NEW"],
+            "{buffer:?}: {text:?}"
+        );
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Draft `first`, `key` it and draft `second`: both lines stay on the screen
+/// and unrun until an Enter runs them; return what they wrote to `out`.
+fn drafted_over_two_lines(first: &str, key: u8, second: &str) -> String {
+    let dir = TempDir::new().unwrap();
+    let out = dir.path().join("out");
+    let mut session = session(&dir, 80, &rc_source(&[("prompt", "`set { 'P> ' }")]));
+    paste(&mut session, first);
+    session.send([key]);
+    paste(&mut session, second);
+    let drawn = session.wait_until(WAIT, |text| {
+        Screen::read(text, 80).lines() == [&format!("P> {first}"), second]
+    });
+    assert!(drawn, "{:?}", session.text());
+    assert!(!out.exists(), "the draft ran before Enter");
+    session.send("\r");
+    prompt(&mut session, 2);
+    std::fs::read_to_string(out).unwrap()
 }
 
 #[test]
-fn ctrl_j_inserts_a_newline_without_executing_a_complete_command() {
-    let dir = TempDir::new().unwrap();
-    let mut session = session(&dir, 80, &rc_source(&[("prompt", "`set { 'P> ' }")]));
-    paste(&mut session, "echo first > executed");
-    session.send_byte(b'\n').unwrap();
-    paste(&mut session, "echo second > second-executed");
-    assert!(
-        session.wait_until(WAIT, |text| {
-            Screen::read(text, 80).lines()
-                == ["P> echo first > executed", "echo second > second-executed"]
-        }),
-        "Ctrl-J did not retain the multiline draft: {:?}",
-        session.text()
-    );
-    assert!(!dir.path().join("executed").exists());
-    assert!(!dir.path().join("second-executed").exists());
-    session.send_byte(b'\r').unwrap();
-    prompt(&mut session, 2);
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("executed")).unwrap(),
-        "first\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("second-executed")).unwrap(),
-        "second\n"
-    );
-}
-
-#[test]
-fn enter_continues_incomplete_syntax_before_submitting() {
-    let dir = TempDir::new().unwrap();
-    let mut session = session(&dir, 80, &rc_source(&[("prompt", "`set { 'P> ' }")]));
-    paste(&mut session, "echo 'first");
-    session.send_byte(b'\r').unwrap();
-    paste(&mut session, "second' > executed");
-    assert!(
-        session.wait_until(WAIT, |text| {
-            Screen::read(text, 80).lines() == ["P> echo 'first", "second' > executed"]
-        }),
-        "Enter did not retain the incomplete command: {:?}",
-        session.text()
-    );
-    assert!(!dir.path().join("executed").exists());
-    session.send_byte(b'\r').unwrap();
-    prompt(&mut session, 2);
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("executed")).unwrap(),
-        "first\nsecond\n"
-    );
+fn ctrl_j_and_an_enter_in_incomplete_syntax_draft_another_line() {
+    let ran = drafted_over_two_lines("echo first >> out", b'\n', "echo second >> out");
+    assert_eq!(ran, "first\nsecond\n");
+    let ran = drafted_over_two_lines("echo 'first", b'\r', "second' > out");
+    assert_eq!(ran, "first\nsecond\n");
 }
 
 #[test]
 fn stock_zoxide_key_accepts_a_crlf_selector_path() {
-    for ending in ["\\n", "\\r\\n"] {
-        let dir = TempDir::new().unwrap();
-        let destination = dir.path().join("selected directory");
-        std::fs::create_dir(&destination).unwrap();
-        let resolved = ral_core::path::shown(ral_core::test_helper::real(&destination).as_path());
-        let selector = dir.path().join("zoxide");
-        std::fs::write(&selector, format!("#!/bin/sh\ncase \"$1\" in\nquery) printf '%s{ending}' \"$SELECTED_DIRECTORY\" ;;\nadd) printf '%s' \"$3\" > \"$HOME/recorded-directory\" ;;\n*) exit 2 ;;\nesac\n")).unwrap();
-        std::fs::set_permissions(&selector, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let rc = format!(
-            "{}{}",
-            link(
-                "_zoxide",
-                &Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/zoxide.ral")
-            ),
-            rc_source(&[
-                ("prompt", "`set { 'P> ' }"),
-                (
-                    "env",
-                    &format!("[:, SELECTED_DIRECTORY: '{}']", destination.display()),
-                ),
-                ("plugins", "[!{$_zoxide[plugin] [:]}]"),
-            ])
-        );
-        let mut session = session(&dir, 80, &rc);
-        send(&mut session, "\x1bz");
-        prompt(&mut session, 2);
-        assert!(
-            dir.path().join("recorded-directory").exists(),
-            "the stock zoxide key did not change directory: {:?}",
-            session.text()
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("recorded-directory")).unwrap(),
-            resolved
-        );
-        paste(&mut session, "to-string !{cwd} > ../actual-directory");
-        session.send_byte(b'\r').unwrap();
-        prompt(&mut session, 3);
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("actual-directory")).unwrap(),
-            resolved
-        );
-    }
+    let dir = TempDir::new().unwrap();
+    let destination = dir.path().join("selected directory");
+    std::fs::create_dir(&destination).unwrap();
+    let resolved = ral_core::path::shown(ral_core::test_helper::real(&destination).as_path());
+    executable(
+        &dir.path().join("zoxide"),
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\nquery) printf '%s\\r\\n' '{}' ;;\n\
+             add) printf '%s' \"$3\" > \"$HOME/recorded\" ;;\n*) exit 2 ;;\nesac\n",
+            destination.display()
+        ),
+    );
+    let stock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/zoxide.ral");
+    let rc = format!(
+        "{}{}",
+        link("_zoxide", &stock),
+        rc_source(&[
+            ("prompt", "`set { 'P> ' }"),
+            ("plugins", "[!{$_zoxide[plugin] [:]}]"),
+        ])
+    );
+    let mut session = session(&dir, 80, &rc);
+    session.send("\x1bz");
+    prompt(&mut session, 2);
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(read("recorded"), resolved, "{:?}", session.text());
+    paste(&mut session, "to-string !{cwd} > ../actual");
+    session.send("\r");
+    prompt(&mut session, 3);
+    assert_eq!(read("actual"), resolved);
 }

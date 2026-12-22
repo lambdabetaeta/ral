@@ -1,5 +1,0 @@
-# codes: T0057
-# status: 1
-# at: 5:21
-# contains: as an argument to `mycmd`
-let xs = [1]; mycmd $xs

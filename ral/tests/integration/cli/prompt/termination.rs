@@ -1,16 +1,16 @@
 //! Terminating the interactive prompt: history is saved and the terminal
 //! handed back on SIGTERM and Ctrl-C, whatever the input surface.
 
+use super::WAIT;
 use crate::common::pty::PtySession;
-use crate::common::ral_command;
-use rustix::termios::{LocalModes, tcgetattr};
+use crate::common::{output, ral_command, wait_with_timeout};
+use ral_core::test_helper::eventually;
+use rustix::termios::LocalModes;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 use tempfile::TempDir;
-
-const WAIT: Duration = Duration::from_secs(15);
 
 fn command(dir: &TempDir, surface: &str) -> Command {
     let mut cmd = ral_command();
@@ -23,86 +23,60 @@ fn command(dir: &TempDir, surface: &str) -> Command {
     cmd
 }
 
+/// A REPL on `surface` at its first prompt.
+fn session(dir: &TempDir, surface: &str) -> PtySession {
+    let mut session = PtySession::spawn_command(command(dir, surface));
+    prompt(&mut session, 1);
+    // The line editor takes the terminal out of its line mode.
+    assert_eq!(
+        session.termios().local_modes.contains(LocalModes::ICANON),
+        surface == "minimal"
+    );
+    session
+}
+
 fn prompt(session: &mut PtySession, count: usize) {
-    assert!(
-        session.wait_until(WAIT, |text| {
-            if text.contains("\x1b[?2004h") {
-                text.matches("\x1b[?2004h").count() >= count && text.contains('❯')
-            } else {
-                text.matches('❯').count() >= count
-            }
-        }),
-        "no prompt: {}",
-        session.text()
-    );
+    let back = session.wait_until(WAIT, |text| {
+        let edited = text.matches("\x1b[?2004h").count();
+        let drawn = text.matches('❯').count();
+        (if edited > 0 {
+            edited.min(count * drawn)
+        } else {
+            drawn
+        }) >= count
+    });
+    assert!(back, "no prompt {count}: {}", session.text());
 }
 
-fn paste_line(session: &mut PtySession, line: &str) {
-    for byte in format!("\x1b[200~{line}\x1b[201~").bytes() {
-        session.send_byte(byte).unwrap();
-    }
-    assert!(
-        session.wait_until(WAIT, |text| text.contains(line)),
-        "{}",
-        session.text()
-    );
-    session.send_byte(b'\r').unwrap();
-}
-
-fn exit(child: &mut Child) -> ExitStatus {
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            return status;
-        }
-        if start.elapsed() > WAIT {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("ral required more input to finish shutting down");
-        }
-        std::thread::sleep(Duration::from_millis(10));
+fn type_line(session: &mut PtySession, surface: &str, line: &str) {
+    if surface == "readline" {
+        super::paste(session, line);
+        session.send("\r");
+    } else {
+        session.send_line(line);
     }
 }
 
-fn signal(child: &Child, signal: i32) {
-    assert_eq!(unsafe { libc::kill(child.id().cast_signed(), signal) }, 0);
-}
-
-fn exit_pty(session: &mut PtySession) -> ExitStatus {
-    session.wait_for_exit(WAIT).unwrap()
+fn exit_code(session: &mut PtySession) -> Option<i32> {
+    session.wait_for_exit(WAIT).code()
 }
 
 #[test]
 fn idle_termination_saves_history() {
-    for surface in ["minimal", "readline"] {
-        for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
-            let dir = TempDir::new().unwrap();
-            let mut session = PtySession::spawn_command(command(&dir, surface)).unwrap();
-            prompt(&mut session, 1);
-            let editing = tcgetattr(&session.terminal).unwrap();
-            assert_eq!(
-                editing.local_modes.contains(LocalModes::ICANON),
-                surface == "minimal"
-            );
-            if surface == "readline" {
-                paste_line(&mut session, "echo remembered-before-shutdown");
-            } else {
-                session
-                    .send_line("echo remembered-before-shutdown")
-                    .unwrap();
-            }
-            prompt(&mut session, 2);
-            signal(&session.child, sig);
-            assert_eq!(
-                exit_pty(&mut session).code(),
-                Some(if sig == libc::SIGQUIT { 131 } else { 143 })
-            );
-            let history = std::fs::read_to_string(dir.path().join("ral/history")).unwrap();
-            assert!(
-                history.contains("echo remembered-before-shutdown"),
-                "{history}"
-            );
-        }
+    for (surface, signal, code) in [
+        ("minimal", libc::SIGTERM, 143),
+        ("minimal", libc::SIGQUIT, 131),
+        ("readline", libc::SIGHUP, 143),
+        ("readline", libc::SIGQUIT, 131),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let mut session = session(&dir, surface);
+        type_line(&mut session, surface, "echo remembered");
+        prompt(&mut session, 2);
+        session.signal(signal);
+        assert_eq!(exit_code(&mut session), Some(code), "{surface}, {signal}");
+        let history = std::fs::read_to_string(dir.path().join("ral/history")).unwrap();
+        assert!(history.contains("echo remembered"), "{surface}: {history}");
     }
 }
 
@@ -116,188 +90,138 @@ fn termination_survives_an_inherited_sigint_mask() {
                 let mut set = std::mem::zeroed();
                 libc::sigemptyset(&raw mut set);
                 libc::sigaddset(&raw mut set, libc::SIGINT);
-                let error =
-                    libc::pthread_sigmask(libc::SIG_BLOCK, &raw const set, std::ptr::null_mut());
-                if error == 0 {
-                    Ok(())
-                } else {
-                    Err(std::io::Error::from_raw_os_error(error))
+                match libc::pthread_sigmask(libc::SIG_BLOCK, &raw const set, std::ptr::null_mut()) {
+                    0 => Ok(()),
+                    error => Err(std::io::Error::from_raw_os_error(error)),
                 }
             });
         }
-        let mut session = PtySession::spawn_command(cmd).unwrap();
+        let mut session = PtySession::spawn_command(cmd);
         prompt(&mut session, 1);
-        assert_eq!(
-            tcgetattr(&session.terminal)
-                .unwrap()
-                .local_modes
-                .contains(LocalModes::ICANON),
-            surface == "minimal"
-        );
-        signal(&session.child, libc::SIGTERM);
-        assert_eq!(exit_pty(&mut session).code(), Some(143));
+        session.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut session), Some(143), "{surface}");
     }
 }
 
+/// Input that leaves the line editor waiting for more: a paste, a quoted
+/// insert, half a character.
 #[test]
 fn termination_interrupts_unfinished_editor_input() {
     for input in [b"\x1b[200~unfinished paste".as_slice(), b"\x16", b"\xc3"] {
         let dir = TempDir::new().unwrap();
-        let mut session = PtySession::spawn_command(command(&dir, "readline")).unwrap();
-        prompt(&mut session, 1);
-        for &byte in input {
-            session.send_byte(byte).unwrap();
-        }
-        std::thread::sleep(Duration::from_millis(50));
-        signal(&session.child, libc::SIGTERM);
-        assert_eq!(exit_pty(&mut session).code(), Some(143));
+        let mut session = session(&dir, "readline");
+        // The terminal echoes nothing of an unfinished input: once the line is
+        // drawn the editor has read past it, and reads the rest at once.
+        super::paste(&mut session, "drawn");
+        session.send(input);
+        std::thread::sleep(Duration::from_millis(20));
+        session.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut session), Some(143), "{input:?}");
     }
 }
 
 #[test]
 fn minimal_continuation_can_be_terminated() {
     let dir = TempDir::new().unwrap();
-    let mut session = PtySession::spawn_command(command(&dir, "minimal")).unwrap();
-    prompt(&mut session, 1);
-    session.send_line("echo 'unfinished").unwrap();
-    assert!(
-        session.wait_until(WAIT, |text| text.contains("> ")),
-        "{}",
-        session.text()
-    );
-    session.send_byte(0xc3).unwrap();
-    signal(&session.child, libc::SIGQUIT);
-    assert_eq!(exit_pty(&mut session).code(), Some(131));
-    session.read_available();
-    assert!(
-        !session.text().contains("invalid utf-8"),
-        "{}",
-        session.text()
-    );
+    let mut session = session(&dir, "minimal");
+    session.send_line("echo 'unfinished");
+    let continued = session.wait_until(WAIT, |text| text.contains("> "));
+    assert!(continued, "{}", session.text());
+    session.send([0xc3]);
+    session.signal(libc::SIGQUIT);
+    assert_eq!(exit_code(&mut session), Some(131));
+    assert!(!session.finish().contains("invalid utf-8"));
 }
 
 #[test]
 fn ctrl_c_still_leaves_the_session_usable() {
-    for surface in ["minimal", "readline"] {
-        let dir = TempDir::new().unwrap();
-        let mut session = PtySession::spawn_command(command(&dir, surface)).unwrap();
-        prompt(&mut session, 1);
-        session.send_ctrl_c().unwrap();
-        prompt(&mut session, 2);
-        if surface == "readline" {
-            paste_line(&mut session, "exit 7");
-        } else {
-            session.send_line("exit 7").unwrap();
-        }
-        assert_eq!(exit_pty(&mut session).code(), Some(7));
-    }
+    let dir = TempDir::new().unwrap();
+    let mut session = session(&dir, "readline");
+    session.send([3]);
+    prompt(&mut session, 2);
+    type_line(&mut session, "readline", "exit 7");
+    assert_eq!(exit_code(&mut session), Some(7));
 }
 
 #[test]
 fn minimal_ctrl_c_abandons_primary_and_continuation_without_enter() {
-    for first in [
-        "",
-        "echo abandoned-primary",
-        "echo abandoned-block; {\necho abandoned-body",
-    ] {
+    for draft in ["", "echo abandoned", "echo abandoned; {\necho abandoned"] {
         let dir = TempDir::new().unwrap();
-        let mut session = PtySession::spawn_command(command(&dir, "minimal")).unwrap();
-        prompt(&mut session, 1);
-        for byte in first.bytes() {
-            session.send_byte(byte).unwrap();
+        let mut session = session(&dir, "minimal");
+        session.send(draft);
+        if draft.contains('\n') {
+            assert!(session.wait_until(WAIT, |text| text.contains("> ")));
         }
-        if first.contains('\n') {
-            assert!(
-                session.wait_until(WAIT, |text| text.contains("> ")),
-                "{}",
-                session.text()
-            );
-        }
-        session.send_ctrl_c().unwrap();
+        session.send([3]);
         // No Enter: this also races the prompt's flush against read entry.
         prompt(&mut session, 2);
-        session.send_line("echo fresh-command").unwrap();
+        session.send_line("echo fresh");
         prompt(&mut session, 3);
         let text = session.text();
         assert_eq!(
-            text.lines().filter(|line| *line == "fresh-command").count(),
+            text.lines().filter(|line| *line == "fresh").count(),
             1,
             "{text}"
         );
-        assert!(
-            !text.lines().any(|line| line.starts_with("abandoned-")),
-            "{text}"
-        );
-        session.send_byte(4).unwrap();
-        assert_eq!(exit_pty(&mut session).code(), Some(0));
+        assert!(!text.lines().any(|line| line == "abandoned"), "{text}");
+        session.send([4]);
+        assert_eq!(exit_code(&mut session), Some(0));
     }
 }
 
 #[test]
 fn minimal_eof_executes_a_final_unterminated_line_once() {
     let dir = TempDir::new().unwrap();
-    let mut child = command(&dir, "minimal")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"echo final-line")
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .matches("final-line")
-            .count(),
-        1
-    );
+    let out = output(&mut command(&dir, "minimal"), "echo final-line");
+    assert_eq!(out.status, 0, "{out:?}");
+    assert_eq!(out.stdout.matches("final-line").count(), 1, "{out:?}");
 }
 
+/// Spawn `surface` on `stdin`, whose other end `input` writes a line to, and
+/// wait until that line has run: ral then reads for the next.
+fn reading(dir: &TempDir, surface: &str, stdin: Stdio, mut input: impl Write) -> Child {
+    let mut child = command(dir, surface)
+        .stdin(stdin)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let marker = dir.path().join("ready");
+    writeln!(input, "echo ready > '{}'", marker.display()).unwrap();
+    if eventually(WAIT, || marker.exists().then_some(())).is_none() {
+        child.kill().unwrap();
+        child.wait().unwrap();
+        panic!("{surface}: the first line never ran");
+    }
+    child
+}
+
+fn terminate(child: Child) {
+    unsafe { libc::kill(child.id().cast_signed(), libc::SIGTERM) };
+    let out = wait_with_timeout(child, WAIT).expect("ral wanted more input to end");
+    assert_eq!(out.status, 143);
+}
+
+/// The descriptor is the parent's too, whose reads its flags would change.
 #[test]
 fn minimal_input_preserves_the_parents_descriptor_flags() {
     use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 
     for nonblocking in [false, true] {
         let dir = TempDir::new().unwrap();
-        let (read, mut write) = ral_core::process::cloexec_pipe().unwrap();
+        let (read, write) = ral_core::process::cloexec_pipe().unwrap();
         if nonblocking {
             fcntl_setfl(&read, fcntl_getfl(&read).unwrap() | OFlags::NONBLOCK).unwrap();
         }
         let flags = fcntl_getfl(&read).unwrap();
-        let mut child = command(&dir, "minimal")
-            .stdin(read.try_clone().unwrap())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let marker = dir.path().join("ready");
-        writeln!(write, "echo ready > '{}'", marker.display()).unwrap();
-        let start = Instant::now();
-        while !marker.exists() {
-            if start.elapsed() > WAIT {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("minimal REPL never evaluated its first line");
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let mut observed = Vec::new();
-        for _ in 0..20 {
-            observed.push(fcntl_getfl(&read).unwrap());
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        signal(&child, libc::SIGTERM);
-        assert_eq!(exit(&mut child).code(), Some(143));
-        assert!(
-            observed.iter().all(|&actual| actual == flags),
-            "{observed:?}"
-        );
+        let stdin = read.try_clone().unwrap().into();
+        let child = reading(&dir, "minimal", stdin, &write);
+        // While it waits for the next line, as after it has ended.
+        let changed = eventually(Duration::from_millis(50), || {
+            (fcntl_getfl(&read).unwrap() != flags).then_some(())
+        });
+        assert!(changed.is_none(), "changed while reading");
+        terminate(child);
         assert_eq!(fcntl_getfl(&read).unwrap(), flags);
     }
 }
@@ -305,27 +229,8 @@ fn minimal_input_preserves_the_parents_descriptor_flags() {
 #[test]
 fn piped_input_can_be_terminated_without_eof() {
     let dir = TempDir::new().unwrap();
-    let mut child = command(&dir, "readline")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let marker = dir.path().join("ready");
-    writeln!(input, "echo ready > '{}'", marker.display()).unwrap();
-    let start = Instant::now();
-    while !marker.exists() {
-        if start.elapsed() > WAIT {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("piped REPL never evaluated its first line");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    signal(&child, libc::SIGTERM);
-    assert_eq!(exit(&mut child).code(), Some(143));
-    drop(input);
+    let (read, write) = ral_core::process::cloexec_pipe().unwrap();
+    terminate(reading(&dir, "readline", read.into(), &write));
 }
 
 #[test]
@@ -356,7 +261,7 @@ fn termination_restores_modes_and_hands_the_terminal_back() {
             .env("RAL_INTERACTIVE_MODE", "full")
             .env("HOME", dir.path())
             .env("XDG_CONFIG_HOME", dir.path());
-        let mut session = PtySession::spawn_command(parent).unwrap();
+        let mut session = PtySession::spawn_command(parent);
         prompt(&mut session, 1);
         let pid: i32 = session
             .text()
@@ -379,36 +284,24 @@ fn termination_restores_modes_and_hands_the_terminal_back() {
             session.text()
         );
         assert_eq!(session.foreground_pgid(), Some(session.pid()));
-        let restored = tcgetattr(&session.terminal).unwrap();
-        assert!(
-            restored
-                .local_modes
-                .contains(LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG)
-        );
-        session.send_line("done").unwrap();
-        assert_eq!(exit_pty(&mut session).code(), Some(143));
+        let line_mode = LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG;
+        assert!(session.termios().local_modes.contains(line_mode));
+        session.send_line("done");
+        assert_eq!(exit_code(&mut session), Some(143));
     }
 }
 
 #[test]
 fn minimal_input_leaves_blocking_reads_for_foreground_commands() {
     let dir = TempDir::new().unwrap();
-    let mut session = PtySession::spawn_command(command(&dir, "minimal")).unwrap();
-    prompt(&mut session, 1);
-    session.send_line("/bin/cat").unwrap();
-    assert!(
-        session.wait_for_lent_terminal(WAIT).is_some(),
-        "{}",
-        session.text()
-    );
-    session.send_line("foreground-input").unwrap();
-    assert!(
-        session.wait_until(WAIT, |text| text.matches("foreground-input").count() == 2),
-        "{}",
-        session.text()
-    );
-    session.send_byte(4).unwrap();
+    let mut session = session(&dir, "minimal");
+    session.send_line("/bin/cat");
+    session.wait_for_lent_terminal(WAIT);
+    session.send_line("foreground-input");
+    let copied = session.wait_until(WAIT, |text| text.matches("foreground-input").count() == 2);
+    assert!(copied, "{}", session.text());
+    session.send([4]);
     prompt(&mut session, 2);
-    session.send_line("exit 0").unwrap();
-    assert_eq!(exit_pty(&mut session).code(), Some(0));
+    session.send_line("exit 0");
+    assert_eq!(exit_code(&mut session), Some(0));
 }

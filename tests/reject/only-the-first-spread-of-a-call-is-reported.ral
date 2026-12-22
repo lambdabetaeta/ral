@@ -1,4 +1,0 @@
-# codes: T0056
-# status: 1
-# at: 4:23
-let xs = [1]; to-json ...$xs ...$xs

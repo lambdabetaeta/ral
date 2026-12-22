@@ -53,6 +53,10 @@ let hop = { |_| cd "$root/outer"; return () }
 hop ()
 cwd-is "$root/outer"
 
+# A pipeline stage is a shell of its own
+!{ echo x | !{ from-line; cd "$root/inner"; return () } }
+cwd-is "$root/outer"
+
 # `cd` is a native: a handler under its name sits shadowed, and it is a first-class value
 within [handlers: [:, cd: { |args| echo intercepted }]] { cd "$root/inner"; cwd-is "$root/inner" }
 let chdir-fn = $cd

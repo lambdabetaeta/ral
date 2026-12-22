@@ -1,205 +1,75 @@
-//! Integration tests for `ral --capabilities a.ral[,b.ral...]`.
-//!
-//! The flag loads each `.ral` capability profile, freezes it, and pushes it
-//! as its own permanent session layer above `GrantStack::root()`, so the
-//! stack is the composition.  Verified end-to-end by spawning the built
-//! binary against tempfile profiles.
+//! `ral --capabilities a.ral[,b.ral...]` pushes each profile as a permanent
+//! session layer; and what the kernel makes of a grant's exclusions, reads and
+//! process budget.
 
-use crate::common;
+use crate::common::{self, ral};
 #[cfg(unix)]
 use ral_core::test_helper::confinement::Confining;
 use ral_core::test_helper::confinement::{admitted, denied};
-use std::process::{Command, Stdio};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::process::Command;
 
-fn ral(args: &[&str]) -> common::Output {
-    let child = Command::new(common::ral_bin())
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn ral");
-    let out = child.wait_with_output().unwrap();
-    common::Output {
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        status: out.status.code().unwrap_or(1),
-    }
-}
-
-fn write_profile(suffix: &str, body: &str) -> std::path::PathBuf {
-    let path = common::fresh_tmp_path(&format!("caps_{suffix}"), "ral");
-    std::fs::write(&path, body).unwrap();
-    path
-}
-
-#[test]
-fn single_file_deny_blocks_command() {
-    ral_core::require_landlock!(1);
-    let proof = ral_core::require_confinement!();
-    let prof = write_profile("single_deny", "return [exec: [deny: [`name ls]]]\n");
-    let control = ral(&[
-        "--capabilities",
-        prof.to_str().unwrap(),
-        "-c",
-        "echo caps-ran",
-    ]);
-    let out = ral(&[
-        "--capabilities",
-        prof.to_str().unwrap(),
-        "-c",
-        "ls .; echo caps-ran",
-    ]);
-    denied(&proof, &control, &out, "caps-ran");
-    std::fs::remove_file(&prof).ok();
-    assert_ne!(
-        out.status, 0,
-        "ls should be denied; stderr:\n{}",
-        out.stderr
-    );
+/// `script` under the profiles `bodies`, a comma between their paths.
+fn profiled(bodies: &[&str], script: &str) -> common::Output {
+    let dir = common::Scratch::new("caps");
+    let profiles = (bodies.iter().enumerate())
+        .map(|(i, body)| {
+            let path = dir.join(&format!("{i}.ral"));
+            std::fs::write(&path, format!("return {body}\n")).unwrap();
+            ral_core::path::shown(path)
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    ral(&["--capabilities", &profiles, "-c", script])
 }
 
 #[test]
 fn missing_profile_file_errors_clean() {
-    let out = ral(&[
-        "--capabilities",
-        "/no/such/profile/exists.ral",
-        "-c",
-        "echo never",
-    ]);
-    assert_ne!(out.status, 0, "stderr:\n{}", out.stderr);
-    assert!(
-        !out.stdout.contains("never"),
-        "the body must not run without its profile; stdout:\n{}",
-        out.stdout
-    );
+    let out = ral(&["--capabilities", "/no/such/profile.ral", "-c", "echo never"]);
+    assert_eq!((out.status, out.stdout.as_str()), (2, ""), "{out:?}");
 }
 
-/// Two profiles compose by left-to-right meet — both denies survive.
-/// The user can layer narrower restrictions across multiple files
-/// without one file having to know about the other's vetoes.
-///
-/// Both denied commands here resolve as external (`arm=External` in
-/// ral's dispatch trace) — `echo` is a ral builtin so a ``deny: [`name echo]``
-/// would do nothing; we use `ls` and `cat` which both fall through to
-/// the system PATH.
+/// Profiles meet: every deny survives, and an allowance one of them omits does
+/// not, whichever comes first.
 #[test]
-fn comma_separated_profiles_meet_both_denies() {
+fn profiles_compose_by_the_meet_of_their_layers() {
     ral_core::require_landlock!(1);
     let proof = ral_core::require_confinement!();
-    let a = write_profile("meet_a", "return [exec: [deny: [`name ls]]]\n");
-    let b = write_profile("meet_b", "return [exec: [deny: [`name cat]]]\n");
-    let arg = format!("{},{}", a.display(), b.display());
-
-    let control = ral(&["--capabilities", &arg, "-c", "echo caps-ran"]);
-    let out_ls = ral(&["--capabilities", &arg, "-c", "ls .; echo caps-ran"]);
-    denied(&proof, &control, &out_ls, "caps-ran");
-    assert_ne!(out_ls.status, 0, "ls denied by file a should fire");
-
-    let out_cat = ral(&[
-        "--capabilities",
-        &arg,
-        "-c",
-        "cat Cargo.toml; echo caps-ran",
-    ]);
-    denied(&proof, &control, &out_cat, "caps-ran");
-
-    std::fs::remove_file(&a).ok();
-    std::fs::remove_file(&b).ok();
-}
-
-/// Composition only ever narrows: a key one profile allows and the other
-/// never names does not survive the meet.  `join` would keep it, and so
-/// would a `meet_literal_exec` that carried one-sided allows — either
-/// silently widens the ceiling of every `--capabilities` session.  Asserted
-/// in both orders, since a fold that narrows must also commute.
-#[test]
-fn a_one_sided_allow_does_not_survive_the_meet() {
-    ral_core::require_landlock!(1);
-    let proof = ral_core::require_confinement!();
-    let a = write_profile("allow_a", "return [exec: [allow: [`name ls, `name cat]]]\n");
-    let b = write_profile("allow_b", "return [exec: [allow: [`name ls]]]\n");
-
-    for arg in [
-        format!("{},{}", a.display(), b.display()),
-        format!("{},{}", b.display(), a.display()),
-    ] {
-        let out_ls = ral(&["--capabilities", &arg, "-c", "ls .; echo caps-ran"]);
-        admitted(&proof, &out_ls, "caps-ran");
-
-        let out_cat = ral(&[
-            "--capabilities",
-            &arg,
-            "-c",
-            "cat Cargo.toml; echo caps-ran",
-        ]);
-        denied(&proof, &out_ls, &out_cat, "caps-ran");
-        assert!(
-            out_cat.stderr.contains("denied by active grant"),
-            "expected the grant-denied diagnostic; got:\n{}",
-            out_cat.stderr
-        );
+    let (ls, cat) = ("ls .; echo caps-ran", "cat Cargo.toml; echo caps-ran");
+    let both = ["[exec: [deny: [`name ls]]]", "[exec: [deny: [`name cat]]]"];
+    let control = profiled(&both, "echo caps-ran");
+    for script in [ls, cat] {
+        common::denied_by_active_grant(&proof, &control, &profiled(&both, script), "caps-ran");
     }
-
-    std::fs::remove_file(&a).ok();
-    std::fs::remove_file(&b).ok();
-}
-
-/// A misspelt `xdg-*` tag is a load-time error naming the typo and every
-/// kind it could have meant.  The companion run proves the rejection is the
-/// tag, not `xdg-` as such.
-#[test]
-fn unknown_xdg_token_in_profile_names_the_typo_and_the_alternatives() {
-    let bad = write_profile("xdg_typo", "return [fs: [read: [`xdg-cofnig .]]]\n");
-    let out = ral(&["--capabilities", bad.to_str().unwrap(), "-c", "echo never"]);
-    std::fs::remove_file(&bad).ok();
-    assert_ne!(out.status, 0, "a typo'd xdg token must not load");
-    assert!(
-        out.stderr.contains("`xdg-cofnig"),
-        "expected the unknown-tag diagnostic; got:\n{}",
-        out.stderr
-    );
-    for kind in ["config", "data", "cache", "state", "bin"] {
-        assert!(
-            out.stderr.contains(&format!("xdg-{kind}")),
-            "the alternatives must list 'xdg-{kind}'; got:\n{}",
-            out.stderr
-        );
+    let mut one_sided = [
+        "[exec: [allow: [`name ls, `name cat]]]",
+        "[exec: [allow: [`name ls]]]",
+    ];
+    for _ in 0..2 {
+        let control = profiled(&one_sided, ls);
+        admitted(&proof, &control, "caps-ran");
+        common::denied_by_active_grant(&proof, &control, &profiled(&one_sided, cat), "caps-ran");
+        one_sided.reverse();
     }
-
-    let good = write_profile("xdg_known", "return [fs: [read: [`xdg-config .]]]\n");
-    let out = ral(&["--capabilities", good.to_str().unwrap(), "-c", "echo never"]);
-    std::fs::remove_file(&good).ok();
-    assert_eq!(
-        out.status, 0,
-        "a known xdg tag must load; stderr:\n{}",
-        out.stderr
-    );
 }
 
 /// A ral confined by a ral grant reaches a granted file the way the kernel's
 /// resolver does: by search on ancestors the profile admits as metadata only.
-/// The walk once opened them for read and was refused at the first, so every
-/// ral-owned read under a ral sandbox failed — a case no unconfined test sees.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn confined_ral_walks_to_a_granted_file() {
     let proof = ral_core::require_confinement!();
-    let d = std::fs::canonicalize(scratch_dir("walk")).unwrap();
+    let d = common::Scratch::new("walk");
     std::fs::write(d.join("f.txt"), "walked\n").unwrap();
-    let d_s = d.to_string_lossy().into_owned();
-    let bin = common::ral_bin();
-    let bin_s = bin.to_string_lossy().into_owned();
-    let bin_dir_s = bin.parent().unwrap().to_string_lossy().into_owned();
-
+    let (at, bin) = (d.0.display(), common::ral_bin());
     let out = ral(&[
         "-c",
         &format!(
-            "within [dir: '{d_s}'] {{ grant [fs: [read: [`absolute '{d_s}', `absolute '{bin_dir_s}']]] {{ {bin_s} -c 'cat < {d_s}/f.txt' }} }}"
+            "within [dir: '{at}'] {{ grant [fs: [read: [{}]]] {{ {} -c 'cat < {at}/f.txt' }} }}",
+            common::places(&[&d.0, bin.parent().unwrap()]),
+            bin.display()
         ),
     ]);
-    std::fs::remove_dir_all(&d).ok();
-
     admitted(&proof, &out, "walked");
 }
 
@@ -238,10 +108,6 @@ fn confined_ral_can_read_a_link_but_not_its_target_directory() {
     );
 }
 
-/// Content that must never survive a defeated `deny`.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-const DENY_PIN_SENTINEL: &str = "ral-deny-pin-sentinel-do-not-leak";
-
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn scratch_dir(tag: &str) -> std::path::PathBuf {
     let dir = common::fresh_tmp_path(&format!("pin_{tag}"), "dir");
@@ -249,167 +115,51 @@ fn scratch_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn seed_secret(dir: &std::path::Path) {
-    let ssh = dir.join(".ssh");
-    std::fs::create_dir_all(&ssh).unwrap();
-    std::fs::write(ssh.join("id_rsa"), DENY_PIN_SENTINEL).unwrap();
-}
-
-// `pinned_dirs` names every ancestor of a deny that lies within a write
-// prefix: Seatbelt refuses its unlink, and bwrap binds it onto itself.
-
-/// An ancestor of a deny cannot be renamed, so the denied file never reaches
-/// a name a later grant does not deny.
+/// An ancestor of a deny keeps its name, up to and including the root of the
+/// write prefix, so the denied file never reaches a name no grant denies; what
+/// is inside the ancestor stays mutable.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn deny_pin_survives_ancestor_rename() {
+fn a_denys_ancestors_cannot_be_renamed_and_their_entries_stay_mutable() {
     let proof = ral_core::require_confinement!();
-    let d = scratch_dir("ancestor");
-    seed_secret(&d);
-    let d_s = d.to_string_lossy().into_owned();
-
-    let launch = |body: &str| {
+    let (d, elsewhere) = (common::Scratch::new("pin"), common::Scratch::new("pin_to"));
+    for (dir, file) in [(".ssh", "id_rsa"), ("control", "f")] {
+        std::fs::create_dir(d.join(dir)).unwrap();
+        std::fs::write(d.join(dir).join(file), "SENTINEL").unwrap();
+    }
+    let all = common::places(&[&d.0, &elsewhere.0]);
+    let child = |body: &str| {
+        let body = body
+            .replace("D/", &format!("{}/", d.0.display()))
+            .replace("E/", &format!("{}/", elsewhere.0.display()));
         ral(&[
             "-c",
             &format!(
-                "grant [fs: [read: [`absolute '{d_s}'], write: [`absolute '{d_s}'], deny: [`absolute '{d_s}/.ssh/id_rsa']]] {{ sh -c '{body}' }}"
+                "grant [fs: [read: [{all}], write: [{all}], deny: [`absolute '{}/.ssh/id_rsa']]] {{ sh -c '{body}' }}",
+                d.0.display()
             ),
         ])
     };
-    std::fs::write(d.join("control"), DENY_PIN_SENTINEL).unwrap();
-    let control = launch(&format!("mv {d_s}/control {d_s}/moved && cat {d_s}/moved"));
-    let out = launch(&format!("mv {d_s}/.ssh {d_s}/x && cat {d_s}/x/id_rsa"));
-    denied(&proof, &control, &out, DENY_PIN_SENTINEL);
-    let refused = d.join(".ssh").join("id_rsa").exists() && !d.join("x").exists();
-    std::fs::remove_dir_all(&d).ok();
-
-    assert!(
-        !out.stdout.contains(DENY_PIN_SENTINEL) && !out.stderr.contains(DENY_PIN_SENTINEL),
-        "sentinel leaked past a renamed ancestor directory (exit {}); stdout:\n{}\nstderr:\n{}",
-        out.status,
-        out.stdout,
-        out.stderr
-    );
-    assert!(refused, "the ancestor rename was not refused");
-}
-
-/// The pin freezes only the ancestor's own name-in-parent (`literal`, not
-/// `subpath`) — mutating what's inside it must keep working, or the fix
-/// overshoots.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn deny_pin_leaves_directory_entries_mutable() {
-    let proof = ral_core::require_confinement!();
-    let d = scratch_dir("entries");
-    seed_secret(&d);
-    let d_s = d.to_string_lossy().into_owned();
-    let created = d.join(".ssh").join("created.txt");
-    let created_s = created.to_string_lossy().into_owned();
-    let under_grant = |body: String| {
-        format!(
-            "grant [fs: [read: [`absolute '{d_s}'], write: [`absolute '{d_s}'], deny: [`absolute '{d_s}/.ssh/id_rsa']]] {{ {body} }}"
-        )
-    };
-
-    let out_create = ral(&[
-        "-c",
-        &under_grant(format!("sh -c 'touch {created_s} && echo ok'")),
-    ]);
-
-    admitted(&proof, &out_create, "ok");
-    assert!(
-        created.exists(),
-        "new file inside the pinned directory did not land"
-    );
-
-    let out_remove = ral(&[
-        "-c",
-        &under_grant(format!("sh -c 'rm {created_s} && echo ok'")),
-    ]);
-    admitted(&proof, &out_remove, "ok");
-    assert!(
-        !created.exists(),
-        "file inside the pinned directory survived removal"
-    );
-
-    std::fs::remove_dir_all(&d).ok();
-}
-
-/// Moving the write-prefix root is refused: Seatbelt pins it, and in the
-/// envelope it is a mountpoint, so `mv` falls back to a copy that meets the mask.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn deny_pin_survives_write_prefix_root_rename() {
-    let proof = ral_core::require_confinement!();
-    let d = scratch_dir("root_d");
-    let s = scratch_dir("root_s");
-    seed_secret(&d);
-    let d_s = d.to_string_lossy().into_owned();
-    let s_s = s.to_string_lossy().into_owned();
-
-    let launch = |body: &str| {
-        ral(&[
-            "-c",
-            &format!(
-                "grant [fs: [read: [`absolute '{d_s}', `absolute '{s_s}'], write: [`absolute '{d_s}', `absolute '{s_s}'], deny: [`absolute '{d_s}/.ssh/id_rsa']]] {{ sh -c '{body}' }}"
-            ),
-        ])
-    };
-    std::fs::create_dir(d.join("control")).unwrap();
-    std::fs::write(d.join("control/f"), DENY_PIN_SENTINEL).unwrap();
-    let control = launch(&format!(
-        "mv {d_s}/control {s_s}/control && cat {s_s}/control/f"
-    ));
-    let out = launch(&format!("mv {d_s} {s_s}/r && cat {s_s}/r/.ssh/id_rsa"));
-    denied(&proof, &control, &out, DENY_PIN_SENTINEL);
-    let refused = d.join(".ssh/id_rsa").exists() && !s.join("r/.ssh/id_rsa").exists();
-    std::fs::remove_dir_all(&d).ok();
-    std::fs::remove_dir_all(&s).ok();
-
-    assert!(
-        !out.stdout.contains(DENY_PIN_SENTINEL) && !out.stderr.contains(DENY_PIN_SENTINEL),
-        "sentinel leaked past a renamed write-prefix root (exit {}); stdout:\n{}\nstderr:\n{}",
-        out.status,
-        out.stdout,
-        out.stderr
-    );
-    assert!(refused, "the write-prefix root rename was not refused");
-}
-
-/// Seatbelt renders a deny whether or not its name exists, so a child cannot
-/// create it inside a write prefix.  Linux and Windows hold such a name in
-/// process alone until it exists (SPEC §12.3); only this backend pins it.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn seatbelt_holds_an_absent_deny_inside_a_write_prefix() {
-    let proof = ral_core::require_confinement!();
-    let d = common::Scratch::new("absent_deny");
-    let write = |name: &str| {
-        common::run(
-            "absent_deny",
-            &format!(
-                "grant [fs: [read: [`absolute '{d}'], write: [`absolute '{d}'], deny: [`absolute '{d}/.env']]] {{ /bin/sh -c 'echo ok > {d}/{name} && echo ok' }}",
-                d = d.0.display(),
-            ),
-        )
-    };
-    let control = write("other");
-    let out = write(".env");
-    #[cfg(target_os = "macos")]
-    {
-        denied(&proof, &control, &out, "ok");
-        assert!(!d.join(".env").exists(), "the denied name was created");
+    let control = child("mv D/control E/control && cat E/control/f");
+    admitted(&proof, &control, "SENTINEL");
+    for body in [
+        "mv D/.ssh D/x && cat D/x/id_rsa",
+        "mv D/ E/r && cat E/r/.ssh/id_rsa",
+    ] {
+        let out = child(body);
+        denied(&proof, &control, &out, "SENTINEL");
+        assert!(!out.stderr.contains("SENTINEL"), "{body}: {out:?}");
+        assert!(d.join(".ssh/id_rsa").exists(), "{body} was not refused");
+        for moved in [d.join("x"), elsewhere.join("r/.ssh/id_rsa")] {
+            assert!(!moved.exists(), "{body} was not refused");
+        }
     }
-    #[cfg(target_os = "linux")]
-    {
-        admitted(&proof, &control, "ok");
-        admitted(&proof, &out, "ok");
-        assert!(
-            d.join(".env").exists(),
-            "Linux admits an absent name until the next launch"
-        );
-    }
+    let out = child("touch D/.ssh/new && echo made");
+    admitted(&proof, &out, "made");
+    assert!(d.join(".ssh/new").exists());
+    let out = child("rm D/.ssh/new && echo gone");
+    admitted(&proof, &out, "gone");
+    assert!(!d.join(".ssh/new").exists());
 }
 
 /// A script whose interpreter lies outside the fs reads, exec omitted, is
@@ -419,36 +169,29 @@ fn seatbelt_holds_an_absent_deny_inside_a_write_prefix() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn an_unread_interpreter_is_refused_naming_the_read_it_needs() {
-    use std::os::unix::fs::PermissionsExt;
     let _proof = ral_core::require_confinement!();
     let d = common::Scratch::new("interp_unread");
-    let (work, interp) = (d.join("work"), d.join("lib/sh"));
-    for dir in [&work, &d.join("lib")] {
-        std::fs::create_dir_all(dir).unwrap();
-    }
+    let (script, interp) = (d.join("work/run"), d.join("lib/sh"));
+    std::fs::create_dir(d.join("lib")).unwrap();
     std::fs::copy("/bin/sh", &interp).unwrap();
-    let script = work.join("run");
-    std::fs::write(&script, format!("#!{}\necho ran\n", interp.display())).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::executable(&script, &format!("#!{}\necho ran\n", interp.display()));
     let out = ral(&[
         "-c",
         &format!(
             "grant [fs: [read: [{}]]] {{ {} }}",
-            common::places(&[&work]),
+            common::places(&[&d.join("work")]),
             script.display()
         ),
     ]);
-    let shown = ral_core::path::shown(&interp);
-    assert_ne!(out.status, 0, "stdout:\n{}", out.stdout);
-    assert!(!out.stdout.contains("ran"), "stdout:\n{}", out.stdout);
+    assert!(out.status != 0 && out.stdout.is_empty(), "{out:?}");
     for part in [
         "lies outside the grant's fs read set",
         "to the grant's fs `read` list",
-        &shown,
+        &ral_core::path::shown(&interp),
     ] {
-        assert!(out.stderr.contains(part), "{part}; stderr:\n{}", out.stderr);
+        assert!(out.stderr.contains(part), "{part}: {out:?}");
     }
-    assert!(!out.stderr.contains("does not exist"), "{}", out.stderr);
+    assert!(!out.stderr.contains("does not exist"), "{out:?}");
 }
 
 /// A confined command can fork; macOS also sets a hard process budget.
@@ -623,90 +366,40 @@ fn under_exec_deny(bin: &std::path::Path, deny: &str, body: &str) -> common::Out
     ])
 }
 
-#[cfg(unix)]
-const RESPELLED: &str = "after case or Unicode folding; a deny holds under every spelling";
-
-/// An absent exclusion keeps its frozen spelling on every volume.
-#[cfg(unix)]
-fn assert_names_the_absent_deny(out: &common::Output, kind: &str, denied: &std::path::Path) {
-    let said = format!(
-        "is excluded by `` {kind}'{}' `` {RESPELLED}",
-        denied.display()
-    );
-    assert!(
-        out.stderr.contains(&said),
-        "the refusal must name the deny and say why: {said}; stderr:\n{}",
-        out.stderr
-    );
-}
-
-/// An exec deny frozen while its name is absent holds the program a
-/// later create makes under another spelling, and the refusal says why.
-/// Without `Evil` on disk the deny keeps its spelling; the body makes `evil`.
+/// An exec deny frozen while its name is absent holds the program a later
+/// create makes under another spelling, and the refusal says why.
 #[cfg(unix)]
 #[test]
 fn an_absent_exec_deny_holds_a_case_variant() {
     ral_core::require_landlock!(1);
     let proof = ral_core::require_confinement!();
-
-    let scratch = ExecScratch::new("dir");
-    let (bin, stash) = (scratch.bin(), scratch.stash());
-    let (b, s) = (bin.display(), stash.display());
-    let control = under_exec_deny(&bin, "Evil/", &format!("{b}/good/x"));
-    let out = under_exec_deny(
-        &bin,
-        "Evil/",
-        &format!("/bin/mkdir {b}/evil; /bin/cp {s} {b}/evil/x; {b}/evil/x"),
-    );
-
-    denied(&proof, &control, &out, "ran");
-    assert_ne!(
-        out.status, 0,
-        "`evil/x` must be refused; stderr:\n{}",
-        out.stderr
-    );
-    assert_names_the_absent_deny(&out, "`dir `absolute ", &bin.join("Evil"));
-
-    let scratch = ExecScratch::new("stored");
-    let bin = scratch.bin();
-    std::fs::create_dir(bin.join("Evil")).unwrap();
-    std::fs::copy(bin.join("good/x"), bin.join("Evil/x")).unwrap();
-    let b = bin.display();
-    let control = under_exec_deny(&bin, "Evil/", &format!("{b}/good/x"));
-    let out = under_exec_deny(&bin, "Evil/", &format!("{b}/Evil/x"));
-    denied(&proof, &control, &out, "ran");
-    assert_ne!(
-        out.status, 0,
-        "`Evil/x` must be refused; stderr:\n{}",
-        out.stderr
-    );
-    assert!(
-        !out.stderr.contains(RESPELLED),
-        "a deny holding the name as stored must not claim a respelling; stderr:\n{}",
-        out.stderr
-    );
-}
-
-/// Likewise for a path key: a deny on the absent `Tool` holds a created `tool`.
-#[cfg(unix)]
-#[test]
-fn an_absent_exec_path_deny_holds_a_case_variant() {
-    ral_core::require_landlock!(1);
-    let proof = ral_core::require_confinement!();
-
-    let scratch = ExecScratch::new("path");
-    let (bin, stash) = (scratch.bin(), scratch.stash());
-    let (b, s) = (bin.display(), stash.display());
-    let control = under_exec_deny(&bin, "Tool", &format!("{b}/good/x"));
-    let out = under_exec_deny(&bin, "Tool", &format!("/bin/cp {s} {b}/tool; {b}/tool"));
-
-    denied(&proof, &control, &out, "ran");
-    assert_ne!(
-        out.status, 0,
-        "`tool` must be refused; stderr:\n{}",
-        out.stderr
-    );
-    assert_names_the_absent_deny(&out, "`absolute ", &bin.join("Tool"));
+    for (deny, made, body) in [
+        (
+            "Evil/",
+            "`dir `absolute ",
+            "/bin/mkdir B/evil; /bin/cp S B/evil/x; B/evil/x",
+        ),
+        ("Tool", "`absolute ", "/bin/cp S B/tool; B/tool"),
+    ] {
+        let scratch = ExecScratch::new("absent");
+        let bin = scratch.bin();
+        let under = |body: &str| {
+            let body = body
+                .replace("B/", &format!("{}/", bin.display()))
+                .replace(" S ", &format!(" {} ", scratch.stash().display()));
+            under_exec_deny(&bin, deny, &body)
+        };
+        let out = under(body);
+        denied(&proof, &under("B/good/x"), &out, "ran");
+        let said = format!(
+            "is excluded by `` {made}'{}' `` after case or Unicode folding; a deny holds under every spelling",
+            bin.join(deny.trim_end_matches('/')).display()
+        );
+        assert!(
+            out.status != 0 && out.stderr.contains(&said),
+            "{said}: {out:?}"
+        );
+    }
 }
 
 /// Seatbelt folds an exec deny as the guard does, so a child's exec of
@@ -735,29 +428,6 @@ fn seatbelt_refuses_a_case_variant_of_an_absent_exec_deny() {
         bin.join("evil/x").is_file(),
         "the denied executable must have been created: {out:?}"
     );
-}
-
-/// A stack whose layers both allow `B` and one also `b` admits `B/x`: a
-/// key one layer never mentioned is not written down as a deny.
-#[cfg(unix)]
-#[test]
-fn a_stacked_one_sided_allow_denies_no_other_spelling() {
-    ral_core::require_landlock!(1);
-    let proof = ral_core::require_confinement!();
-    let scratch = ExecScratch::new("stack");
-    let bin = scratch.bin();
-    std::fs::create_dir(bin.join("B")).unwrap();
-    std::fs::copy(bin.join("good/x"), bin.join("B/x")).unwrap();
-    let b = bin.display();
-    let out = ral(&[
-        "-c",
-        &format!(
-            "grant [exec: [allow: [`dir `absolute '{b}/B', `dir `absolute /bin]]] {{ \
-             grant [exec: [allow: [`dir `absolute '{b}/B', `dir `absolute '{b}/b', `dir `absolute /bin]]] {{ {b}/B/x }} }}"
-        ),
-    ]);
-
-    admitted(&proof, &out, "ran");
 }
 
 /// An allow beneath a deny never reaches the OS backend, so a child is

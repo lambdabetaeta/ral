@@ -442,117 +442,62 @@ impl PluginRuntime {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::testkit::{booted, dressed, listing};
+    use crate::testkit::dressed;
     use ral_core::Value;
 
-    /// A `complete` hook claims the word: it sees the command at the cursor,
-    /// and its candidates replace from the word's start, each shown by its
-    /// display.
+    fn candidate(replacement: &str, display: &str) -> Candidate {
+        Candidate {
+            replacement: replacement.into(),
+            display: display.into(),
+        }
+    }
+
+    /// The first plugin in list order whose `complete` hook offers anything
+    /// claims the word: the hook sees the command at the cursor, and its
+    /// candidates replace from the word's start.
     #[test]
-    fn a_complete_hook_claims_the_word() {
-        let (t, host, sink) = dressed(&[(
-            "p",
-            HookEvent::Complete,
-            "{ |at| record $at[current] $at[offset] $at[prefix] $at[end] ...$at[words]; return [\
-             [replacement: 'main', display: 'main (current)'], \
-             [replacement: 'feature', display: 'feature']] }",
-        )]);
-        let claim = run_complete_hooks(&t, &host, "git checkout ma", 15);
+    fn a_complete_hook_claims_the_word_or_passes_it_on() {
+        let (t, host, sink) = dressed(&[
+            (
+                "p",
+                HookEvent::Complete,
+                "{ |at| if $[!{nth 0 $at[words]} == git] { \
+                 record $at[current] $at[offset] $at[prefix] $at[end] ...$at[words]; \
+                 return [[replacement: 'main', display: 'main (current)']] } else { return [] } }",
+            ),
+            (
+                "q",
+                HookEvent::Complete,
+                "{ |at| cd /; map { |w| return [replacement: $w, display: $w] } $at[words] }",
+            ),
+        ]);
+        let before = t.cwd().unwrap();
         assert_eq!(
-            claim,
-            Some((
-                13,
-                vec![
-                    Candidate {
-                        replacement: "main".into(),
-                        display: "main (current)".into(),
-                    },
-                    Candidate {
-                        replacement: "feature".into(),
-                        display: "feature".into(),
-                    },
-                ]
-            ))
+            run_complete_hooks(&t, &host, "git checkout ma", 15),
+            Some((13, vec![candidate("main", "main (current)")]))
         );
+        let (int, string) = (Value::int, |s: &str| Value::string(s));
         assert_eq!(
             *sink.lock().unwrap(),
-            vec![
-                Value::int(2),
-                Value::int(13),
-                Value::string("ma"),
-                Value::int(15),
-                Value::string("git"),
-                Value::string("checkout"),
-                Value::string("ma"),
+            [
+                int(2),
+                int(13),
+                string("ma"),
+                int(15),
+                string("git"),
+                string("checkout"),
+                string("ma"),
             ]
-        );
-    }
-
-    #[test]
-    fn a_full_buffer_lexical_fault_skips_the_complete_hook() {
-        let (t, host, sink) = dressed(&[(
-            "p",
-            HookEvent::Complete,
-            "{ |_at| record invoked; return [[replacement: x, display: x]] }",
-        )]);
-        let line = r#"ls ma "bad\q**"#;
-        assert_eq!(run_complete_hooks(&t, &host, line, 5), None);
-        assert!(sink.lock().unwrap().is_empty());
-        assert!(run_complete_hooks(&t, &host, "ls ma", 5).is_some());
-    }
-
-    /// Each event fixes its hook's result, so two plugins' `complete` hooks
-    /// share a list, and each claims, in list order, where the first passes.
-    #[test]
-    fn two_plugins_complete_hooks_claim_in_list_order() {
-        let dir = tempfile::tempdir().unwrap();
-        let module = |name: &str, hook: &str| {
-            let path = dir.path().join(format!("{name}.ral"));
-            let manifest = format!(
-                "[name: {name}, handlers: [:], hooks: [`complete {hook}], keybindings: []]"
-            );
-            std::fs::write(&path, format!("let plugin = {{ |_| {manifest} }}")).unwrap();
-            path
-        };
-        let branches = module(
-            "branches",
-            "{ |at| if $[!{nth 0 $at[words]} == git] { return [[replacement: main, \
-             display: 'main (branch)']] } else { return [] } }",
-        );
-        let words = module(
-            "words",
-            "{ |at| map { |w| return [replacement: $w, display: $w] } $at[words] }",
-        );
-        let (t, host, _) = booted(&listing(&[(&branches, "[:]"), (&words, "[:]")]));
-        let installed = lock(&host.runtime)
-            .plugins
-            .iter()
-            .map(|p| p.name.clone())
-            .collect::<Vec<_>>();
-        assert_eq!(installed, ["branches", "words"]);
-        let candidate = |word: &str, display: &str| Candidate {
-            replacement: word.into(),
-            display: display.into(),
-        };
-        assert_eq!(
-            run_complete_hooks(&t, &host, "git ", 4),
-            Some((4, vec![candidate("main", "main (branch)")]))
         );
         assert_eq!(
             run_complete_hooks(&t, &host, "cd x", 4),
             Some((3, vec![candidate("cd", "cd"), candidate("x", "x")]))
         );
-    }
-
-    /// An empty list claims nothing, silently: the engine answers.
-    #[test]
-    fn an_empty_complete_return_passes_silently() {
-        let (t, host, _) = dressed(&[("p", HookEvent::Complete, "{ |_at| return [] }")]);
-        assert_eq!(run_complete_hooks(&t, &host, "git ", 4), None);
-        assert_eq!(
-            lock(&host.runtime).diagnostics.messages,
-            Vec::<String>::new()
-        );
+        assert_eq!(t.cwd().unwrap(), before, "the hook runs aside");
+        // A lexical fault anywhere in the buffer leaves no command to see.
+        assert_eq!(run_complete_hooks(&t, &host, r#"cd x "bad\q**"#, 4), None);
+        let said = &lock(&host.runtime).diagnostics.messages;
+        assert!(said.is_empty(), "passing is silent: {said:?}");
     }
 
     /// A `complete` hook that always fails is disabled on its third Tab, with
@@ -560,17 +505,14 @@ mod tests {
     #[test]
     fn a_failing_complete_hook_trips_the_breaker_on_the_third_tab() {
         let (t, host, _) = dressed(&[("p", HookEvent::Complete, "{ |_at| fail 'boom' }")]);
-        for _ in 0..3 {
+        for _ in 0..4 {
             assert_eq!(run_complete_hooks(&t, &host, "git ", 4), None);
         }
         let seen = lock(&host.runtime).diagnostics.messages.clone();
         assert_eq!(seen.len(), 4, "three faults, then the notice: {seen:?}");
         assert!(
             seen[3].contains("hook 'complete' disabled for this session"),
-            "{}",
-            seen[3]
+            "{seen:?}"
         );
-        assert_eq!(run_complete_hooks(&t, &host, "git ", 4), None);
-        assert_eq!(lock(&host.runtime).diagnostics.messages, seen);
     }
 }

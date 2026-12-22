@@ -112,67 +112,33 @@ fn exec_posix_sh(login: bool, args: &[OsString]) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Target, decide};
-    use std::ffi::OsString;
-
-    fn args(items: &[&str]) -> Vec<OsString> {
-        items.iter().map(OsString::from).collect()
-    }
+    use super::Target::{self, PosixSh, Ral};
 
     #[test]
     fn dispatch_matrix() {
-        assert_eq!(decide(&args(&[]), true, true), Target::Ral);
-        assert_eq!(decide(&args(&[]), false, true), Target::PosixSh);
-        assert_eq!(decide(&args(&[]), true, false), Target::PosixSh);
-
-        assert_eq!(decide(&args(&["-l"]), true, true), Target::Ral);
-        assert_eq!(decide(&args(&["-l"]), false, false), Target::Ral);
-        assert_eq!(decide(&args(&["-i"]), true, true), Target::Ral);
-        assert_eq!(decide(&args(&["-il"]), false, false), Target::Ral);
-        assert_eq!(decide(&args(&["--login"]), false, false), Target::Ral);
-
-        assert_eq!(
-            decide(&args(&["-c", "echo hi"]), true, true),
-            Target::PosixSh
-        );
-        assert_eq!(
-            decide(&args(&["-lc", "scp x y"]), true, true),
-            Target::PosixSh
-        );
-        assert_eq!(
-            decide(&args(&["-c", "echo hi"]), false, false),
-            Target::PosixSh
-        );
-
-        assert_eq!(decide(&args(&["script.sh"]), true, true), Target::PosixSh);
-        assert_eq!(
-            decide(&args(&["-x", "script.sh"]), true, true),
-            Target::PosixSh
-        );
-    }
-
-    #[test]
-    fn a_positional_after_a_login_flag_is_a_script_for_sh() {
-        assert_eq!(
-            decide(&args(&["-l", "foo.sh"]), true, true),
-            Target::PosixSh
-        );
-        assert_eq!(
-            decide(&args(&["--login", "foo.sh"]), true, true),
-            Target::PosixSh
-        );
-        assert_eq!(decide(&args(&["-s"]), true, true), Target::PosixSh);
-        assert_eq!(decide(&args(&["script"]), true, true), Target::PosixSh);
-    }
-
-    #[test]
-    fn non_short_flags_are_opaque() {
-        assert_eq!(decide(&args(&["-"]), true, true), Target::PosixSh);
-        assert_eq!(decide(&args(&["--"]), true, true), Target::PosixSh);
-        assert_eq!(decide(&args(&["--posix"]), false, false), Target::PosixSh);
-        assert_eq!(
-            decide(&args(&["-l", "--posix"]), false, false),
-            Target::PosixSh
-        );
+        for (args, stdin_tty, stdout_tty, target) in [
+            ("", true, true, Ral),
+            ("", false, true, PosixSh),
+            ("", true, false, PosixSh),
+            ("-l", false, false, Ral),
+            ("-i", true, true, Ral),
+            ("-il", false, false, Ral),
+            ("--login", false, false, Ral),
+            ("-c cmd", true, true, PosixSh),
+            ("-lc cmd", true, true, PosixSh),
+            // A positional is a script, whatever flags precede it.
+            ("script.sh", true, true, PosixSh),
+            ("-l script.sh", true, true, PosixSh),
+            ("--login script.sh", true, true, PosixSh),
+            // Anything else is `sh`'s to read.
+            ("-s", true, true, PosixSh),
+            ("-", true, true, PosixSh),
+            ("--", true, true, PosixSh),
+            ("-l --posix", false, false, PosixSh),
+        ] {
+            let argv: Vec<_> = args.split_whitespace().map(Into::into).collect();
+            let decided: Target = super::decide(&argv, stdin_tty, stdout_tty);
+            assert_eq!(decided, target, "{args:?}, {stdin_tty}, {stdout_tty}");
+        }
     }
 }

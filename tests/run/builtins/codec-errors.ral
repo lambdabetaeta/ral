@@ -11,6 +11,7 @@ let refusal-at = { |where body|
 refusal { printf '\377\376A' | from-string; return () }
 refusal { printf '\377\376A' | from-json; return () }
 refusal { printf 'a\377b\n' | fold-lines { |acc _| return $[$acc + 1] } 0; return () }
+refusal-at 'not valid UTF-8' { let _ = printf '\377'; return () }
 let lossy = printf 'a\377b\nc\n' | from-lines
 echo $lossy[0]
 echo $lossy[1]

@@ -23,8 +23,9 @@ check 'dedent relative' "  let x = 1\nlet y = 2" !{dedent #'
 # a lone line has no peers to share a margin with
 check 'dedent single line' "  hello" !{dedent "  hello"}
 
-# words drops empties at both ends
-check 'words' [hello, world] !{words ' hello world '}
+# words splits on any run of whitespace and drops empties at both ends
+check 'words' [hello, world, foo] !{words " hello \tworld\nfoo "}
+check 're-split on a pattern' [a, b, c] !{re-split '[,;]+' 'a,b;;c'}
 
 # nub keeps the first sighting, in order
 check 'nub' [b, a, c] !{nub ['b', 'a', 'b', 'c', 'a']}

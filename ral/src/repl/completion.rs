@@ -492,80 +492,18 @@ pub(super) fn parse_at(text: &str, cursor: usize) -> Option<CommandAt> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use ral_core::environ::EnvVars;
-
     use ral_core::carrier::IdentityTransport;
+    use ral_core::environ::EnvVars;
     use ral_core::path::EnginePath;
-
-    /// Backing storage for a hand-built [`Sources`], which borrows its cache.
-    struct Fixture {
-        cache: SourceCache,
-        engine: IdentityTransport,
-        /// The engine's logical cwd: a fresh directory holding only what a test
-        /// plants in it, so path completion never lists the host's filesystem.
-        cwd: tempfile::TempDir,
-    }
-
-    impl Fixture {
-        fn view(&self) -> Sources<'_> {
-            self.cache.sources(&self.engine)
-        }
-    }
-
-    /// Backing store for the classification, ranking and path tests: every
-    /// name goes in the shell half, the `PATH` scan is empty, and the engine
-    /// sits in an empty directory of its own.
-    fn sources(commands: &[&str], variables: &[&str]) -> Fixture {
-        let cwd = tempfile::tempdir().unwrap();
-        Fixture {
-            cache: SourceCache {
-                shell_commands: commands.iter().map(ToString::to_string).collect(),
-                variables: variables.iter().map(ToString::to_string).collect(),
-                key: PathKey::default(),
-                scan: OnceCell::new(),
-            },
-            engine: engine_at("", cwd.path()),
-            cwd,
-        }
-    }
-
-    /// The names a command-position completion of `needle` offers.
-    fn command_completions(src: &Sources<'_>, needle: &str) -> Vec<String> {
-        complete(needle, needle.len(), src)
-            .1
-            .into_iter()
-            .map(|c| c.display)
-            .collect()
-    }
-
-    // ── Cache fixtures ──────────────────────────────────────────────────
-    //
-    // A real engine with a planted `PATH`, so the assertions run against the
-    // enumeration it would actually do rather than a stub of it.
-
-    /// Whatever the `path-entries` executable test demands: the `+x` bit on
-    /// Unix, nothing off it.
-    fn make_executable(p: &Path) {
-        std::fs::write(p, b"#!/bin/sh\nexit 0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(p).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(p, perms).unwrap();
-        }
-    }
+    use ral_core::protocol::{Attach, EngineSpec, FreshSession};
 
     /// An engine whose `PATH` is exactly `path` and whose logical cwd is `cwd`.
     fn engine_at(path: &str, cwd: &Path) -> IdentityTransport {
-        let attach = ral_core::protocol::Attach::fresh(
-            ral_core::protocol::EngineSpec::new(
-                crate::testkit::TEST_TAG,
-                EnginePath::Host(cwd.into()),
-            ),
-            ral_core::protocol::FreshSession {
+        let attach = Attach::fresh(
+            EngineSpec::new(crate::testkit::TEST_TAG, EnginePath::Host(cwd.into())),
+            FreshSession {
                 env: EnvVars::from_pairs([("PATH", path)]).unwrap(),
-                ..ral_core::protocol::FreshSession::new(EnginePath::Host(cwd.into()))
+                ..FreshSession::new(EnginePath::Host(cwd.into()))
             },
         );
         let runtime = ral_core::HostSurface::default()
@@ -574,501 +512,264 @@ mod tests {
         crate::testkit::engine_at(&attach, runtime, |_| {})
     }
 
-    fn as_path_value(dir: &Path) -> String {
-        dir.to_str().unwrap().to_owned()
+    fn displays(cands: &[Candidate]) -> Vec<&str> {
+        cands.iter().map(|c| c.display.as_str()).collect()
     }
 
     // ── The lazy PATH scan ──────────────────────────────────────────────
 
-    /// The regression test for the slow prompt: pre-prompt housekeeping must
-    /// not read a single directory, however many prompts it runs for.
-    #[test]
-    fn a_prompt_refresh_does_not_walk_path() {
-        let tmp = tempfile::tempdir().unwrap();
-        make_executable(&tmp.path().join("plantedone"));
-        let engine = engine_at(&as_path_value(tmp.path()), tmp.path());
-
-        let mut cache = SourceCache::new();
-        cache.refresh(&engine);
-        assert!(!cache.has_scanned(), "a prompt must not enumerate PATH");
-        cache.refresh(&engine);
-        assert!(!cache.has_scanned(), "nor must the next one");
-    }
-
-    #[test]
-    fn a_changed_path_override_is_not_answered_from_another_paths_scan() {
-        let a = tempfile::tempdir().unwrap();
-        let b = tempfile::tempdir().unwrap();
-        make_executable(&a.path().join("plantedone"));
-        make_executable(&b.path().join("plantedtwo"));
-
-        let mut cache = SourceCache::new();
-        let first = engine_at(&as_path_value(a.path()), a.path());
-        cache.refresh(&first);
-        assert!(
-            command_completions(&cache.sources(&first), "plantedone")
-                .contains(&"plantedone".into())
-        );
-
-        // A `within [shell: PATH=…]` block asks a different question and
-        // cannot be handed the enclosing scope's answer.
-        let second = engine_at(&as_path_value(b.path()), a.path());
-        cache.refresh(&second);
-        assert!(!cache.has_scanned(), "a changed PATH drops the scan");
-        let offered = command_completions(&cache.sources(&second), "planted");
-        assert!(offered.contains(&"plantedtwo".into()), "got {offered:?}");
-        assert!(!offered.contains(&"plantedone".into()), "got {offered:?}");
-    }
-
-    #[test]
-    fn a_changed_cwd_re_anchors_a_relative_entry() {
-        let a = tempfile::tempdir().unwrap();
-        let b = tempfile::tempdir().unwrap();
-        for root in [a.path(), b.path()] {
-            std::fs::create_dir(root.join("bin")).unwrap();
+    /// A program `name` in `dir`, made with it.
+    fn plant(dir: &Path, name: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        make_executable(&a.path().join("bin").join("plantedone"));
-        make_executable(&b.path().join("bin").join("plantedtwo"));
-
-        let mut cache = SourceCache::new();
-        let first = engine_at("./bin", a.path());
-        cache.refresh(&first);
-        assert!(
-            command_completions(&cache.sources(&first), "plantedone")
-                .contains(&"plantedone".into())
-        );
-
-        // Same `PATH` string; only the anchor differs.
-        let second = engine_at("./bin", b.path());
-        cache.refresh(&second);
-        assert!(!cache.has_scanned(), "a changed cwd drops the scan");
-        let offered = command_completions(&cache.sources(&second), "planted");
-        assert!(offered.contains(&"plantedtwo".into()), "got {offered:?}");
-        assert!(!offered.contains(&"plantedone".into()), "got {offered:?}");
     }
 
-    /// A `..` in a `PATH` entry is read as the launch reads it, lexically,
-    /// so the menu offers what `locate` runs and not what lies past a link.
-    #[cfg(unix)]
-    #[test]
-    fn a_dotdot_entry_is_folded_as_the_launch_folds_it() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (r, other) = (tmp.path().join("r"), tmp.path().join("other"));
-        for dir in [r.join("bin"), other.join("deep"), other.join("bin")] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        make_executable(&r.join("bin").join("plantedlexical"));
-        make_executable(&other.join("bin").join("plantedphysical"));
-        std::os::unix::fs::symlink(other.join("deep"), r.join("link")).unwrap();
-        let path = format!("{}/link/../bin", r.display());
-
-        let mut cache = SourceCache::new();
-        let engine = engine_at(&path, tmp.path());
-        cache.refresh(&engine);
-        let offered = command_completions(&cache.sources(&engine), "planted");
-        assert!(
-            offered.contains(&"plantedlexical".into()),
-            "got {offered:?}"
-        );
-        assert!(
-            !offered.contains(&"plantedphysical".into()),
-            "got {offered:?}"
-        );
-        assert!(ral_core::path::locate("plantedlexical", Some(&path), None).is_some());
-    }
-
-    /// The split, in one assertion: a binding defined on the previous line
-    /// completes on this one, and learning it cost no directory reads.
-    #[test]
-    fn a_new_binding_completes_without_walking_again() {
-        let tmp = tempfile::tempdir().unwrap();
-        make_executable(&tmp.path().join("plantedone"));
-        let engine = engine_at(&as_path_value(tmp.path()), tmp.path());
-
-        let mut cache = SourceCache::new();
-        cache.refresh(&engine);
-        assert!(
-            command_completions(&cache.sources(&engine), "plantedone")
-                .contains(&"plantedone".into())
-        );
-
-        crate::testkit::run_line(&engine, "let newname = ()");
-        cache.refresh(&engine);
-        assert!(
-            command_completions(&cache.sources(&engine), "newname").contains(&"newname".into())
-        );
-        assert!(
-            cache.has_scanned(),
-            "a binding change must not invalidate the PATH scan"
-        );
-    }
-
-    #[test]
-    fn an_aged_scan_is_dropped_at_the_next_prompt() {
-        let tmp = tempfile::tempdir().unwrap();
-        make_executable(&tmp.path().join("plantedone"));
-        let engine = engine_at(&as_path_value(tmp.path()), tmp.path());
-
-        let mut cache = SourceCache::new();
-        cache.refresh(&engine);
-        let _ = cache.sources(&engine).command_names();
-        assert!(cache.has_scanned());
-
-        // Only the *prompt's* clock is injected, so the TTL is exercised
-        // without sleeping through it; `taken` is no earlier than the scan's
-        // own stamp, which is all the assertions below need.
-        let taken = Instant::now();
-        cache.refresh_at(&engine, taken + SCAN_TTL / 2);
-        assert!(cache.has_scanned(), "inside the TTL the scan stands");
-        // Past it, `cargo install foo` becomes offerable without a restart.
-        cache.refresh_at(&engine, taken + SCAN_TTL);
+    /// The names a command-position completion of `planted` offers after a
+    /// prompt on `engine`.
+    fn planted(cache: &mut SourceCache, engine: &IdentityTransport) -> Vec<String> {
+        cache.refresh(engine);
         assert!(
             !cache.has_scanned(),
-            "past the TTL the next request re-walks"
+            "a prompt read PATH, or kept a stale scan"
         );
+        let found = complete("planted", 7, &cache.sources(engine)).1;
+        found.into_iter().map(|c| c.display).collect()
     }
 
-    /// The two halves dedup against each other, not merely within.
+    /// The scan is taken against the search list and the cwd its relative
+    /// entries are read from, and read as the launch reads it: `..` lexically.
     #[test]
-    fn a_name_in_both_halves_is_offered_once() {
-        let mut src = sources(&["dup"], &[]);
-        src.cache.scan = OnceCell::from(PathScan {
-            names: vec!["dup".into(), "dup".into()],
-            taken: Instant::now(),
-        });
-        let offered = command_completions(&src.view(), "dup");
-        assert_eq!(offered, vec!["dup".to_string()]);
+    fn a_scan_answers_only_for_its_own_path_and_cwd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+        plant(&a.join("bin"), "planted-a");
+        plant(&b.join("bin"), "planted-b");
+        let whole = a.join("bin").to_str().unwrap().to_owned();
+        let mut cache = SourceCache::new();
+        assert_eq!(planted(&mut cache, &engine_at(&whole, &b)), ["planted-a"]);
+        assert_eq!(planted(&mut cache, &engine_at("./bin", &b)), ["planted-b"]);
+        assert_eq!(planted(&mut cache, &engine_at("./bin", &a)), ["planted-a"]);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(b.join("bin"), a.join("link")).unwrap();
+            let engine = engine_at("./link/../bin", &a);
+            assert_eq!(planted(&mut cache, &engine), ["planted-a"]);
+        }
     }
 
-    /// `$var` and path completion read no directory of `PATH`.
+    #[test]
+    fn a_scan_outlives_a_new_binding_until_it_is_aged() {
+        let tmp = tempfile::tempdir().unwrap();
+        plant(tmp.path(), "planted");
+        let engine = engine_at(tmp.path().to_str().unwrap(), tmp.path());
+        let mut cache = SourceCache::new();
+        assert_eq!(planted(&mut cache, &engine), ["planted"]);
+        // No earlier than the scan's own stamp.
+        let taken = Instant::now();
+
+        crate::testkit::run_line(&engine, "let planted-too = ()\nlet planted = ()");
+        cache.refresh_at(&engine, taken + SCAN_TTL / 2);
+        assert!(cache.has_scanned());
+        let (_, both) = complete("planted", 7, &cache.sources(&engine));
+        assert_eq!(
+            displays(&both),
+            ["planted", "planted-too"],
+            "one of each name"
+        );
+
+        cache.refresh_at(&engine, taken + SCAN_TTL);
+        assert!(!cache.has_scanned());
+    }
+
     #[test]
     fn variable_and_path_completion_do_not_walk_path() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("alpha"), "").unwrap();
-        let engine = engine_at(&as_path_value(tmp.path()), tmp.path());
         let mut cache = SourceCache::new();
+        let engine = engine_at(tmp.path().to_str().unwrap(), tmp.path());
         cache.refresh(&engine);
         for line in ["echo $da", "ls al", "ls ./al", "ls 'al"] {
             complete(line, line.len(), &cache.sources(&engine));
             assert!(!cache.has_scanned(), "{line:?} walked PATH");
         }
-        complete("al", 2, &cache.sources(&engine));
-        assert!(cache.has_scanned());
     }
 
-    // ── complete: classification + matching ─────────────────────────────
+    // ── What is offered, and where it is spliced ────────────────────────
 
-    /// Command position is nothing before the atom, or a separator; anywhere
-    /// else the atom is a path, completed from the cwd and not from commands.
-    #[test]
-    fn complete_offers_commands_after_separators() {
-        let src = sources(&["git"], &[]);
-        std::fs::write(src.cwd.path().join("gizmo"), "").unwrap();
-        let offered = |line: &str| {
-            let (at, cands) = complete(line, line.len(), &src.view());
-            (at, cands.into_iter().map(|c| c.display).collect::<Vec<_>>())
-        };
-        for (line, start) in [("foo | gi", 6), ("if true { gi", 10), ("foo; gi", 5)] {
-            assert_eq!(offered(line), (start, vec!["git".into()]), "{line:?}");
+    /// Complete at the end of `line` where the commands are `commands`, the
+    /// variables `dirs` and `data`, and the cwd holds `files`, a directory
+    /// where the name ends in `/`.
+    fn completed(commands: &[&str], files: &[&str], line: &str) -> (usize, Vec<Candidate>) {
+        let cwd = tempfile::tempdir().unwrap();
+        for file in files {
+            let path = cwd.path().join(file);
+            if file.ends_with('/') {
+                std::fs::create_dir_all(path).unwrap();
+            } else {
+                std::fs::write(path, "").unwrap();
+            }
         }
-        assert_eq!(
-            offered("foo gi"),
-            (4, vec!["gizmo".into()]),
-            "an argument is a path"
-        );
-    }
-
-    /// The lexer refuses U+2003 outside a string, so nothing is offered; no
-    /// byte arithmetic may split the multibyte character on the way.
-    #[test]
-    fn complete_after_an_em_space_does_not_panic() {
-        let src = sources(&["git"], &[]);
-        let line = "\u{2003}gi";
-        assert_eq!(
-            complete(line, line.len(), &src.view()),
-            (line.len(), vec![])
-        );
-    }
-
-    #[test]
-    fn complete_offers_variables_after_dollar() {
-        let src = sources(&["echo"], &["dirs", "data"]);
-        let (start, cands) = complete("echo $da", 8, &src.view());
-        // The replacement starts after the `$`.
-        assert_eq!(start, 6);
-        let names: Vec<&str> = cands.iter().map(|c| c.display.as_str()).collect();
-        assert!(names.contains(&"data"));
-        // A `$`-completion never offers commands.
-        assert!(!names.contains(&"echo"));
-    }
-
-    fn displays(cands: &[Candidate]) -> Vec<&str> {
-        cands.iter().map(|c| c.display.as_str()).collect()
-    }
-
-    #[test]
-    fn complete_ignores_case_unless_the_needle_has_a_capital() {
-        let src = sources(&["Foobar", "foobaz"], &[]);
-        let lower = complete("foo", 3, &src.view()).1;
-        assert_eq!(displays(&lower), ["Foobar", "foobaz"]);
-        let capital = complete("Foo", 3, &src.view()).1;
-        assert_eq!(displays(&capital), ["Foobar"]);
-    }
-
-    #[test]
-    fn complete_falls_back_to_fuzzy_only_without_a_prefix_match() {
-        let src = sources(&["ripgrep", "grep", "ls"], &[]);
-        assert_eq!(displays(&complete("gr", 2, &src.view()).1), ["grep"]);
-        assert_eq!(displays(&complete("rgp", 3, &src.view()).1), ["ripgrep"]);
-    }
-
-    #[test]
-    fn a_prefix_match_anywhere_in_the_pool_suppresses_fuzzy() {
-        let src = sources(&["sorcery"], &[]);
-        assert_eq!(displays(&complete("src", 3, &src.view()).1), ["sorcery"]);
-        std::fs::create_dir(src.cwd.path().join("src")).unwrap();
-        let (_, cands) = complete("src", 3, &src.view());
-        assert_eq!(displays(&cands), ["src/"]);
-    }
-
-    #[test]
-    fn complete_offers_cwd_directories_at_command_position() {
-        let src = sources(&["sort"], &[]);
-        std::fs::create_dir(src.cwd.path().join("src")).unwrap();
-        std::fs::write(src.cwd.path().join("srcfile"), "").unwrap();
-        let (_, cands) = complete("s", 1, &src.view());
-        assert_eq!(displays(&cands), ["sort", "src/"]);
-        let (start, cands) = complete("sr", 2, &src.view());
-        assert_eq!(start, 0);
-        assert_eq!(cands.len(), 1);
-        assert_eq!(cands[0].display, "src/");
-        assert_eq!(cands[0].replacement, "src/");
-    }
-
-    // ── Engine cwd anchoring ────────────────────────────────────────────
-
-    #[test]
-    fn path_completion_lists_shell_cwd_subdir_for_relative_token() {
-        let src = sources(&[], &[]);
-        std::fs::create_dir(src.cwd.path().join("sub")).unwrap();
-        std::fs::write(src.cwd.path().join("sub").join("gamma"), "").unwrap();
-
-        let (start, cands) = complete("ls sub/", 7, &src.view());
-        assert_eq!(start, 3);
-        assert_eq!(cands.len(), 1);
-        assert_eq!(
-            (cands[0].display.as_str(), cands[0].replacement.as_str()),
-            ("gamma", "sub/gamma")
-        );
-    }
-
-    /// A path candidate's `replacement` is source-quoted exactly when the path
-    /// is not a bare ral word; its `display` never is, and a directory keeps
-    /// its trailing slash on both.
-    #[test]
-    fn path_completion_quotes_replacement_but_not_display() {
-        let src = sources(&[], &[]);
-        std::fs::write(src.cwd.path().join("a b.txt"), "").unwrap();
-        std::fs::write(src.cwd.path().join("plain.txt"), "").unwrap();
-        std::fs::create_dir(src.cwd.path().join("sub")).unwrap();
-
-        let (_, cands) = complete("ls ", 3, &src.view());
-        let replacement = |display: &str| {
-            cands
-                .iter()
-                .find(|c| c.display == display)
-                .unwrap_or_else(|| panic!("no candidate for {display}"))
-                .replacement
-                .as_str()
+        let line = line.replace("CWD", &ral_core::path::shown(cwd.path()));
+        let cache = SourceCache {
+            shell_commands: commands.iter().map(ToString::to_string).collect(),
+            variables: vec!["dirs".into(), "data".into()],
+            ..SourceCache::new()
         };
-        assert_eq!(replacement("a b.txt"), "'a b.txt'");
-        assert_eq!(replacement("plain.txt"), "plain.txt");
-        assert_eq!(replacement("sub/"), "sub/");
+        let engine = engine_at("", cwd.path());
+        complete(&line, line.len(), &cache.sources(&engine))
     }
 
-    /// Inside a subdirectory the replacement is one quoted atom from the
-    /// atom's start: `dir/'a b'` would not parse.
+    /// Command position is nothing before the atom, or a separator; there a
+    /// name is a command or a directory, and anywhere else a path.
     #[test]
-    fn path_completion_in_a_subdirectory_quotes_the_whole_atom() {
-        let src = sources(&[], &[]);
-        std::fs::create_dir(src.cwd.path().join("dir")).unwrap();
-        std::fs::write(src.cwd.path().join("dir").join("a b"), "").unwrap();
-
-        let (start, cands) = complete("ls dir/a", 8, &src.view());
-        assert_eq!(start, 3);
-        assert_eq!(cands[0].replacement, "'dir/a b'");
+    fn complete_classifies_the_atom_by_its_position() {
+        let files = ["gizmo", "gdir/", "sub/", "sub/gamma"];
+        for (line, start, offered) in [
+            ("g", 0, &["gdir/", "git"][..]),
+            ("foo | g", 6, &["gdir/", "git"]),
+            ("if true { g", 10, &["gdir/", "git"]),
+            ("foo; g", 5, &["gdir/", "git"]),
+            ("foo g", 4, &["gdir/", "gizmo"]),
+            ("ls sub/", 3, &["gamma"]),
+            ("ls CWD/sub/", 3, &["gamma"]),
+            // The splice is after the `$`.
+            ("echo $da", 6, &["data"]),
+            // The lexer refuses U+2003, and no offset may split it.
+            ("\u{2003}g", 4, &[]),
+        ] {
+            let (at, found) = completed(&["git"], &files, line);
+            assert_eq!(
+                (at, displays(&found)),
+                (start, offered.to_vec()),
+                "{line:?}"
+            );
+        }
     }
 
-    /// An open quote is one atom, spaces included; the replacement closes it.
+    /// A capital makes the match exact, and one prefix match anywhere in the
+    /// pool leaves the fuzzy ones out, which rank the whole pool as one.
     #[test]
-    fn path_completion_continues_an_open_single_quote() {
-        let src = sources(&[], &[]);
-        std::fs::create_dir(src.cwd.path().join("my dir")).unwrap();
-
-        let (start, cands) = complete("ls 'my di", 9, &src.view());
-        assert_eq!(start, 3);
-        assert_eq!(cands[0].replacement, "'my dir/'");
+    fn complete_prefers_prefixes_and_ranks_what_is_left() {
+        let commands = [
+            "Foobar", "aFoobar", "foobaz", "ripgrep", "grep", "carbonic", "sorcery",
+        ];
+        for (needle, files, offered) in [
+            ("foo", &[][..], &["Foobar", "foobaz"][..]),
+            ("Foo", &[], &["Foobar"]),
+            ("gr", &[], &["grep"]),
+            ("rgp", &[], &["ripgrep"]),
+            ("src", &[], &["sorcery"]),
+            ("src", &["src/"], &["src/"]),
+            ("rc", &["src/"], &["sorcery", "src/", "carbonic"]),
+        ] {
+            let (_, found) = completed(&commands, files, needle);
+            assert_eq!(displays(&found), offered, "{needle:?} beside {files:?}");
+        }
     }
 
+    /// A path replaces the whole atom, quoted when it is no bare word: `dir/'a
+    /// b'` would not parse.
     #[test]
-    fn path_completion_leaves_absolute_dir_unanchored() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("delta"), "").unwrap();
-
-        // The fixture's cwd is wholly unrelated; the absolute prefix should win.
-        let src = sources(&[], &[]);
-        let line = format!("ls {}/", ral_core::path::shown(tmp.path()));
-        let (_, cands) = complete(&line, line.len(), &src.view());
-        let names: Vec<&str> = cands.iter().map(|c| c.display.as_str()).collect();
-        assert_eq!(names, vec!["delta"]);
+    fn a_path_replaces_the_whole_atom_with_one_word() {
+        for (file, line, replacement) in [
+            ("a b.txt", "ls ", "'a b.txt'"),
+            ("plain.txt", "ls ", "plain.txt"),
+            ("sub/", "ls ", "sub/"),
+            ("my dir/", "ls 'my di", "'my dir/'"),
+        ] {
+            let (start, found) = completed(&[], &[file], line);
+            assert_eq!((start, displays(&found)), (3, vec![file]), "{line:?}");
+            assert_eq!(found[0].replacement, replacement, "{line:?}");
+        }
+        let (start, found) = completed(&[], &["dir/", "dir/a b"], "ls dir/a");
+        assert_eq!((start, displays(&found)), (3, vec!["a b"]));
+        assert_eq!(found[0].replacement, "'dir/a b'");
     }
 
+    // ── The command at the cursor ───────────────────────────────────────
+
+    /// [`parse_at`] the `▮` of `marked`.
     fn parse(marked: &str) -> Option<CommandAt> {
         let at = marked.find('▮').expect("a cursor mark");
         parse_at(&marked.replace('▮', ""), marked[..at].chars().count())
     }
 
-    fn assert_parse(
-        marked: &str,
-        words: &[&str],
-        current: usize,
-        offset: usize,
-        prefix: &str,
-        end: usize,
-    ) {
-        let at = parse(marked).unwrap_or_else(|| panic!("cannot lex {marked:?}"));
-        assert_eq!(at.words, words, "{marked:?}");
-        assert_eq!(
-            (at.current, at.offset, at.prefix.as_str(), at.end),
-            (current, offset, prefix, end),
-            "{marked:?}"
-        );
-    }
-
     #[test]
     fn parse_at_reads_the_simple_command_at_the_cursor() {
-        assert_parse("ssh me@h**▮", &["ssh", "me@h**"], 1, 4, "me@h**", 10);
-        assert_parse("ls -l | ssh h▮ ; cd x", &["ssh", "h"], 1, 12, "h", 13);
-        assert_parse("ls▮| wc", &["ls"], 0, 0, "ls", 2);
-        assert_parse("cat a▮bc d", &["cat", "abc", "d"], 1, 4, "a", 7);
-        assert_parse("cat ab▮'c'", &["cat", "ab", "c"], 1, 4, "ab", 6);
-        assert_parse("echo é▮", &["echo", "é"], 1, 5, "é", 6);
-        assert_parse("echo é漢🦀 z▮oo", &["echo", "é漢🦀", "zoo"], 2, 9, "z", 12);
-    }
-
-    #[test]
-    fn parse_at_splices_an_empty_word_into_a_gap() {
-        assert_parse("▮", &[""], 0, 0, "", 0);
-        assert_parse("ls | ssh ▮", &["ssh", ""], 1, 9, "", 9);
-        assert_parse("cp a ▮ b", &["cp", "a", "", "b"], 2, 5, "", 5);
-        assert_parse("ls #**▮", &["ls", ""], 1, 6, "", 6);
-    }
-
-    #[test]
-    fn parse_at_has_an_empty_prefix_at_the_opening_delimiter() {
-        for fence in ["'", "##'", "\""] {
-            assert_parse(
-                &format!("echo ▮{fence}tail"),
-                &["echo", "tail"],
+        for (marked, words, current, offset, prefix, end) in [
+            ("ssh me@h**▮", &["ssh", "me@h**"][..], 1, 4, "me@h**", 10),
+            ("ls -l | ssh h▮ ; cd x", &["ssh", "h"], 1, 12, "h", 13),
+            ("ls▮| wc", &["ls"], 0, 0, "ls", 2),
+            ("cat a▮bc d", &["cat", "abc", "d"], 1, 4, "a", 7),
+            ("cat ab▮'c'", &["cat", "ab", "c"], 1, 4, "ab", 6),
+            ("echo é漢🦀 z▮oo", &["echo", "é漢🦀", "zoo"], 2, 9, "z", 12),
+            // A gap takes an empty word.
+            ("▮", &[""], 0, 0, "", 0),
+            ("cp a ▮ b", &["cp", "a", "", "b"], 2, 5, "", 5),
+            ("ls | ssh ▮", &["ssh", ""], 1, 9, "", 9),
+            ("ls #**▮", &["ls", ""], 1, 6, "", 6),
+            // Open groups are read inside.
+            ("try { cd ~/pr▮", &["cd", "~/pr"], 1, 9, "~/pr", 13),
+            ("within [dir: a] {\n  ssh ▮", &["ssh", ""], 1, 24, "", 24),
+            ("echo $[1 +▮", &["echo", "$[1 +"], 1, 5, "$[1 +", 10),
+            ("{ # tail▮", &[""], 0, 8, "", 8),
+            // A word's text drops its fences, its extent keeps them.
+            ("echo ▮'tail", &["echo", "tail"], 1, 5, "", 10),
+            ("echo ▮\"tail", &["echo", "tail"], 1, 5, "", 10),
+            ("echo ##▮'猫'##", &["echo", "猫"], 1, 5, "", 12),
+            ("echo '▮", &["echo", ""], 1, 5, "", 6),
+            ("echo ##'é漢▮🦀", &["echo", "é漢🦀"], 1, 5, "é漢", 11),
+            ("echo ##'猫'#▮", &["echo", "猫'#"], 1, 5, "猫'#", 11),
+            ("echo ##'猫'##▮", &["echo", "猫"], 1, 5, "猫", 12),
+            ("echo \"ab▮\" | wc", &["echo", "ab"], 1, 5, "ab", 9),
+            ("echo \"ab\"▮ | wc", &["echo", "ab"], 1, 5, "ab", 9),
+            // Double quotes keep their escapes and splices as written.
+            (r#"echo "a\"▮"#, &["echo", r#"a\""#], 1, 5, r#"a\""#, 9),
+            (
+                r#"echo "é\n$n▮/m""#,
+                &["echo", r"é\n$n/m"],
                 1,
                 5,
-                "",
-                9 + fence.len(),
-            );
-        }
-        assert_parse("echo ##▮'猫'##", &["echo", "猫"], 1, 5, "", 12);
-    }
-
-    #[test]
-    fn parse_at_reads_inside_open_groups() {
-        assert_parse("try { cd ~/pr▮", &["cd", "~/pr"], 1, 9, "~/pr", 13);
-        assert_parse("within [dir: a] {\n  ssh ▮", &["ssh", ""], 1, 24, "", 24);
-        assert_parse("echo $[1 +▮", &["echo", "$[1 +"], 1, 5, "$[1 +", 10);
-    }
-
-    #[test]
-    fn parse_at_keeps_every_char_of_open_quoted_words() {
-        for fence in ["'", "##'", "\""] {
-            for body in ["abc", "é", "漢字", "🦀", ""] {
-                assert_parse(
-                    &format!("echo {fence}{body}▮"),
-                    &["echo", body],
-                    1,
-                    5,
-                    body,
-                    5 + fence.len() + body.chars().count(),
-                );
-            }
-            assert_parse(
-                &format!("echo {fence}é漢▮🦀"),
-                &["echo", "é漢🦀"],
+                r"é\n$n",
+                14,
+            ),
+            (
+                "echo \"!{cmd # t▮",
+                &["echo", "!{cmd # t"],
                 1,
                 5,
-                "é漢",
-                8 + fence.len(),
+                "!{cmd # t",
+                15,
+            ),
+            // Only the text left of the cursor fails to lex.
+            (r#"ls "a\x▮41""#, &["ls", r"a\x41"], 1, 3, "", 10),
+        ] {
+            let at = parse(marked).unwrap_or_else(|| panic!("cannot lex {marked:?}"));
+            assert_eq!(
+                (
+                    &at.words[..],
+                    at.current,
+                    at.offset,
+                    at.prefix.as_str(),
+                    at.end
+                ),
+                (
+                    &words.iter().map(ToString::to_string).collect::<Vec<_>>()[..],
+                    current,
+                    offset,
+                    prefix,
+                    end
+                ),
+                "{marked:?}"
             );
         }
-    }
-
-    #[test]
-    fn parse_at_keeps_double_quote_escapes_and_splices_raw() {
-        for body in [r#"a\""#, "a\\", r"é\n"] {
-            assert_parse(
-                &format!("echo \"{body}▮"),
-                &["echo", body],
-                1,
-                5,
-                body,
-                6 + body.chars().count(),
-            );
+        for marked in [r#"ls "bad\q**▮"#, "ls ▮$(name"] {
+            assert!(parse(marked).is_none(), "{marked:?}");
         }
-        assert_parse(
-            r#"echo "é\n$name▮/more""#,
-            &["echo", r"é\n$name/more"],
-            1,
-            5,
-            r"é\n$name",
-            20,
-        );
-    }
-
-    #[test]
-    fn parse_at_counts_the_written_closing_fence_in_end() {
-        assert_parse("echo \"ab▮\" | wc", &["echo", "ab"], 1, 5, "ab", 9);
-        assert_parse("echo \"ab\"▮ | wc", &["echo", "ab"], 1, 5, "ab", 9);
-        assert_parse("echo ##'猫'##▮", &["echo", "猫"], 1, 5, "猫", 12);
-    }
-
-    #[test]
-    fn parse_at_reaches_eof_after_a_comment_in_an_open_group() {
-        assert_parse("{ # tail▮", &[""], 0, 8, "", 8);
-        assert_parse(
-            "echo \"!{cmd # tail▮",
-            &["echo", "!{cmd # tail"],
-            1,
-            5,
-            "!{cmd # tail",
-            18,
-        );
-        assert_parse("echo ##'猫'#▮", &["echo", "猫'#"], 1, 5, "猫'#", 11);
-    }
-
-    #[test]
-    fn parse_at_refuses_full_buffer_lexical_faults() {
-        assert!(parse(r#"ls "bad\q**▮"#).is_none());
-        assert!(parse("ls ▮$(name").is_none());
-    }
-
-    #[test]
-    fn parse_at_keeps_the_word_when_only_the_left_slice_fails() {
-        assert_parse(r#"ls "a\x▮41""#, &["ls", r"a\x41"], 1, 3, "", 10);
-    }
-
-    #[test]
-    fn the_fuzzy_tier_ranks_the_whole_pool_as_one() {
-        let src = sources(&["carbonic"], &[]);
-        std::fs::create_dir(src.cwd.path().join("src")).unwrap();
-        let (_, cands) = complete("rc", 2, &src.view());
-        assert_eq!(displays(&cands), ["src/", "carbonic"]);
     }
 }

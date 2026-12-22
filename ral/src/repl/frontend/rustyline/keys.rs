@@ -158,30 +158,24 @@ mod tests {
     use super::*;
     use crate::protocol::keys::FRONTEND_KEYS;
 
-    /// The frontend binds exactly what it bound before `FRONTEND_KEYS`
-    /// existed, once rustyline normalizes the keys.
     #[test]
-    fn frontend_keys_bind_the_events_the_frontend_always_bound() {
+    fn frontend_keys_reach_rustyline_as_the_events_it_reads() {
+        let bound: Vec<Vec<KeyEvent>> = FRONTEND_KEYS
+            .iter()
+            .map(|(chords, _)| {
+                (chords.iter())
+                    .map(|&c| KeyEvent::normalize(chord_to_key_event(c)))
+                    .collect()
+            })
+            .collect();
         let expected = [
             vec![KeyEvent::ctrl('j')],
             vec![KeyEvent(KeyCode::Enter, Modifiers::SHIFT)],
             vec![KeyEvent(KeyCode::Enter, Modifiers::ALT)],
             vec![KeyEvent::ctrl('g')],
             vec![KeyEvent::ctrl('x'), KeyEvent::ctrl('e')],
-        ];
-        let bound: Vec<Vec<KeyEvent>> = FRONTEND_KEYS
-            .iter()
-            .map(|(chords, _)| {
-                chords
-                    .iter()
-                    .map(|&c| KeyEvent::normalize(chord_to_key_event(c)))
-                    .collect()
-            })
-            .collect();
-        let expected: Vec<Vec<KeyEvent>> = expected
-            .into_iter()
-            .map(|keys| keys.into_iter().map(KeyEvent::normalize).collect())
-            .collect();
-        assert_eq!(bound, expected);
+        ]
+        .map(|keys| keys.into_iter().map(KeyEvent::normalize).collect());
+        assert_eq!(bound, expected as [Vec<_>; 5]);
     }
 }
