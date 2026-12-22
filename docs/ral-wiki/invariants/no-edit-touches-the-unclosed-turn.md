@@ -15,7 +15,7 @@ The unclosed turn is the newest turn while the protocol is mid-turn; at `ReadyFo
 - `Context::resolve_cut` refuses a span containing `unclosed_turn()` with `ContextFailure::CurrentlyWritten` (`exarch/src/record/context/fold.rs`).
 - `plan_forced_eviction` never names the newest frontier item, so a forced eviction cannot take it either.
 - `readable` refuses the turn for `read` and a narrowed `grep`, and an unnarrowed `grep` skips it (`exarch/src/record/context/transcript.rs`).
-- Tests: `a_cut_refuses_the_unclosed_turn` (`exarch/src/record/context/tests.rs`); `evict_refuses_the_unclosed_turn_the_unknown_and_a_run_cutting_an_eviction`, `a_plan_never_takes_the_newest_turn` (`exarch/src/bus/session/tests.rs`).
+- Tests: `evict_refuses_the_unclosed_turn_the_unknown_and_a_run_cutting_an_eviction`, `a_transcript_read_answers_each_closed_turn_and_never_the_one_being_written` (`exarch/src/bus/session/tests.rs`); `a_plan_is_the_least_prefix_that_spares_the_newest_turn` (`exarch/src/record/context/tests.rs`).
 
 ## See also
 

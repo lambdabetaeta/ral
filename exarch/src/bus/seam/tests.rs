@@ -3,7 +3,7 @@ use crate::bus::{Publisher, Run, Signal};
 use crate::provider::{Selected, Usage};
 use crate::record::context::Context;
 use crate::record::{
-    Birth, BirthKind, Cause, Decision, Draft, Forensic, LocalControl, LocalTranscript,
+    Birth, BirthKind, Cause, Decision, Draft, Forensic, LocalControl, LocalTranscript, RECORD,
 };
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::protocol::RecordedGrants;
@@ -53,6 +53,12 @@ fn head(name: &str) -> Started {
     }
 }
 
+/// A founded run, its session scope and its feed.
+pub(in crate::bus) fn founded(name: &str) -> (TestDir, SessionScope, FleetBus, Arc<Run>) {
+    let (dir, scope, capture, run, _) = found(name);
+    (dir, scope, capture.feed, run)
+}
+
 fn found(name: &str) -> (TestDir, SessionScope, Capture, Arc<Run>, Commit) {
     let dir = OwnDir::for_test(name).unwrap();
     let scope = SessionScope::default();
@@ -91,20 +97,6 @@ fn helper(run: &Run) -> (AgentId, Commit) {
     });
     let commit = run.write(spawn, None).unwrap().commits.pop().unwrap();
     (id, commit)
-}
-
-#[test]
-fn a_writer_fault_announces_the_run_cut() {
-    let (_dir, scope, _capture, run, _) = found("failure-wake");
-    let root = run.emitter(ROOT);
-    root.fail_after(0);
-    let notified = run.notifications();
-    assert!(matches!(
-        root.emit(Forensic::Cancelled),
-        Err(Unavailable::Failed(_))
-    ));
-    assert!(scope.is_cancelled());
-    assert!(run.notifications() > notified, "parked owners are woken");
 }
 
 #[test]
@@ -209,6 +201,8 @@ fn bounded_catch_up_reports_sibling_tails_without_certifying_them() {
         )
         .unwrap();
     let steps = lines.collect::<io::Result<Vec<_>>>().unwrap();
+    let founding = root.reader().since(None, 0, Some(1)).unwrap();
+    assert_eq!(founding.count(), 1, "no line past the bound is read");
     assert_eq!(root.certified(), born.number());
     assert!(matches!(steps.as_slice(), [(cursor, None)] if cursor.end == row.locus().bytes().end));
     assert_eq!(capture.usage().input, 7);
@@ -234,15 +228,13 @@ fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree(
         Err(Unavailable::Ended)
     ));
     assert_eq!(before, run.control(ROOT));
-    assert_eq!(
-        dir.open(crate::record::RECORD)
-            .unwrap()
-            .metadata()
-            .unwrap()
-            .len(),
-        head.bytes().end
-    );
+    assert_eq!(dir.read(RECORD).unwrap().len() as u64, head.bytes().end);
     assert!(home.is_cancelled());
+    assert!(
+        root.emit(Forensic::Cancelled).is_err(),
+        "a cut root is mute"
+    );
+    assert_eq!(run.written().unwrap().commit, head.number());
     assert!(!scope.child().is_cancelled());
     assert!(matches!(root.fault().unwrap().cause(), Cause::Refused(_)));
     assert!(run.check_available().is_ok());
@@ -279,8 +271,7 @@ fn reopening_uses_the_scanned_handles_cursor_and_previous_touch() {
     let (child, born) = helper(&run);
     let later = run.emitter(child).emit(Forensic::Cancelled).unwrap();
     drop(run);
-    let tree = crate::record::recover::scan(dir.open_update(crate::record::RECORD).unwrap(), &dir)
-        .unwrap();
+    let tree = crate::record::recover::scan(dir.open_update(RECORD).unwrap(), &dir).unwrap();
     let cursor = tree.replay.written();
     let draft = Draft::new(tree.replay, 0);
     let log = draft.install(&dir, tree.file).log;
@@ -385,18 +376,13 @@ fn a_failed_sync_is_sticky_but_a_certified_line_stays_certified() {
 fn a_partial_write_sets_the_run_fault_and_poison_does_not_replace_it() {
     let (dir, scope, _capture, run, head) = found("partial-append");
     let root = run.emitter(ROOT);
+    let notified = run.notifications();
     root.fail_after(3);
     let Err(Unavailable::Failed(first)) = root.emit(Forensic::Cancelled) else {
         panic!("append must fail");
     };
-    assert_eq!(
-        dir.open(crate::record::RECORD)
-            .unwrap()
-            .metadata()
-            .unwrap()
-            .len(),
-        head.bytes().end + 3
-    );
+    assert!(run.notifications() > notified, "parked owners are woken");
+    assert_eq!(dir.read(RECORD).unwrap().len() as u64, head.bytes().end + 3);
     assert!(scope.child().is_cancelled());
     // A write now would succeed, so it is the run that refuses it.
     run.fail_after(usize::MAX);
@@ -404,14 +390,7 @@ fn a_partial_write_sets_the_run_fault_and_poison_does_not_replace_it() {
         panic!("a failed run takes no line");
     };
     assert!(Arc::ptr_eq(&first, &again));
-    assert_eq!(
-        dir.open(crate::record::RECORD)
-            .unwrap()
-            .metadata()
-            .unwrap()
-            .len(),
-        head.bytes().end + 3
-    );
+    assert_eq!(dir.read(RECORD).unwrap().len() as u64, head.bytes().end + 3);
     root.poison_append();
     let fault = root.fault().unwrap();
     assert!(Arc::ptr_eq(&first, &fault));

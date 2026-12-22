@@ -228,6 +228,11 @@ fn every_prefix_of_the_recovery_batch_converges() {
     };
     let mut outcomes = reconfigured(&dir, &options, root_id);
     lose(&mut outcomes, lost_id, &[below_id], "its account is gone");
+    // A helper keeps the model it was recorded with, whatever is offered.
+    let Some(Outcome::Ready { selected, .. }) = outcomes.get_mut(&child_id) else {
+        panic!("an open helper")
+    };
+    **selected = Selected::for_test("another model");
     dir.append(RECORD).unwrap().write_all(TAIL).unwrap();
     let torn = dir.read(RECORD).unwrap();
     drop((tree, child, lost, below, root));
@@ -263,6 +268,7 @@ fn every_prefix_of_the_recovery_batch_converges() {
         );
     }
     let child = tree.replay.control(child_id);
+    assert_eq!(child.model().name(), "model");
     assert!(child.schedules().is_empty());
     assert!(child.mail().pending().next().is_none());
     let root = tree.replay.control(root_id);
@@ -305,6 +311,10 @@ fn every_prefix_of_the_recovery_batch_converges() {
     assert_eq!(text.matches("already pending cron input").count(), 1);
     assert!(!text.contains("[scheduled 'cron'"));
     assert!(!text.contains("obsolete reset input"));
+    assert!(
+        text.contains("its account is gone"),
+        "why the helper is lost"
+    );
     let text = opening_text(tree.replay.context(child_id).unwrap());
     assert_eq!(text.matches("once input").count(), 1);
     assert!(text.contains("missed at"));
@@ -362,45 +372,4 @@ fn every_prefix_of_the_recovery_batch_converges() {
     }));
     drop(resume(&dir, &options, &outcomes));
     assert_eq!(dir.read(RECORD).unwrap(), reopened);
-}
-
-#[test]
-fn a_lost_helper_pays_its_debt_and_its_parent_imports_the_report() {
-    let dir = fixture_dir("lost-debtor");
-    let root = founding(&dir, "system", RecordedGrants::default());
-    let (root_id, lost_id) = (root.id(), AgentId::new(1));
-    let lost = mnemon(&root, lost_id);
-    take_task(&lost);
-    drop((root, lost));
-
-    let options = options(None);
-    let mut outcomes = ready(&scanned(&dir), &options);
-    lose(&mut outcomes, lost_id, &[], "its account is gone");
-    let (run, _) = resume(&dir, &options, &outcomes);
-
-    let [(report, text)] = &reports(&dir, root_id, lost_id)[..] else {
-        panic!("one report")
-    };
-    assert!(text.contains("failed after"), "{text}");
-    assert!(text.contains("its account is gone"), "{text}");
-    let state = run.control(lost_id);
-    assert_eq!(
-        state.mail().status(),
-        Some(&(*report, Status::Failed(Cause::Restarted))),
-        "the debt is paid on the line that reports it"
-    );
-    assert_eq!(
-        rows_in(&dir, lost_id)
-            .iter()
-            .filter(|row| matches!(row.value(), Record::Control(Control::SessionClosed)))
-            .count(),
-        1
-    );
-    assert!(run.control(root_id).mail().pending().next().is_none());
-    let tree = scanned(&dir);
-    let imported = opening_text(tree.replay.context(root_id).unwrap());
-    assert!(imported.contains("its account is gone"), "{imported}");
-    let written = dir.read(RECORD).unwrap();
-    drop(resume(&dir, &options, &outcomes));
-    assert_eq!(dir.read(RECORD).unwrap(), written, "the debt is paid once");
 }

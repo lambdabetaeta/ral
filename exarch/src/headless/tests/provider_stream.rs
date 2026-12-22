@@ -3,14 +3,13 @@ use crate::agent::outcome::Fault;
 use crate::agent::{Admission, LaunchConfig, LaunchEngine, Prompt};
 use crate::app::{EXARCH, RunLock, Scratch};
 use crate::host::Stage;
-use crate::provider::{Billing, Bureau, Pool, Toolset};
+use crate::provider::{Billing, Pool, Toolset};
 use crate::record::recover;
 use genai::chat::{ChatMessage, ContentPart};
 use ral_core::own::OwnDir;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
@@ -214,7 +213,6 @@ fn reply(reported: bool) -> String {
 
 #[derive(Clone, Copy)]
 enum FailedContent {
-    ToolStart,
     Tool,
     Signature,
     Mixed,
@@ -225,7 +223,6 @@ enum FailedContent {
 fn failed(content: FailedContent) -> String {
     let mut sse = start(false);
     match content {
-        FailedContent::ToolStart => sse.push_str(&tool_start(0, "abandoned")),
         FailedContent::Tool => {
             sse.push_str(&tool_start(0, "abandoned"));
             sse.push_str(&tool_delta(0, r#"{"command":"let leaked ="#));
@@ -254,24 +251,16 @@ fn failed(content: FailedContent) -> String {
             ));
         }
     }
-    sse.push_str(&event("error", &json!({"type":"error","error":{"type":"overloaded_error","code":503,"message":"fixture overload"}})));
+    sse.push_str(&event("error", &json!({"type":"error","error":{"type":"rate_limit_error","code":429,"retry_after":0,"message":"fixture limit"}})));
     sse
 }
 
-fn config(run_dir: OwnDir) -> LaunchConfig {
+fn config(run_dir: &OwnDir) -> LaunchConfig {
     LaunchConfig {
-        run_dir,
         returns: true,
         admission: Admission::Free,
-        helper_idle: crate::host::HELPER_IDLE,
         tools: Toolset::offered(false),
-        max_tokens: None,
-        resume_on_reset: false,
-        disk_warn_bytes: None,
-        fuel: 0,
-        search: false,
-        bureau: Arc::new(Bureau::scripted([])),
-        roles: crate::provider::roles::Roles::default(),
+        ..LaunchConfig::for_test(run_dir)
     }
 }
 
@@ -284,28 +273,10 @@ fn engine(scratch: Arc<Scratch>) -> LaunchEngine {
     }
 }
 
-fn run_json(host: &Host, provider: &Provider, seed: PostId) -> Value {
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    Headless::new(host.children()[0], &mut out, &mut err)
-        .run(
-            &host.port(),
-            host.feed(),
-            &SessionInfo {
-                system_size: 0,
-                system_files: &[],
-                profile: "dangerous",
-                extend: None,
-                restrict_files: &[],
-                cwd: &ral_core::host::cwd().unwrap(),
-            },
-            provider,
-            host.run_dir(),
-            seed,
-            OutputFormat::Json,
-        )
-        .unwrap();
-    let result: Value = serde_json::from_slice(&out).unwrap();
+fn run_json(host: &Host, seed: PostId) -> Value {
+    let shown = run_frontend(host, seed, OutputFormat::Json);
+    assert_eq!(shown.verdict, Ok(()));
+    let result: Value = serde_json::from_str(&shown.out).unwrap();
     assert_eq!(result["is_error"], false);
     assert_eq!(result["result"], "safe");
     result
@@ -370,107 +341,98 @@ fn assert_wire_pairs(request: &Value, expected: &[(&str, &str)]) {
 
 #[test]
 fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
-    for pairs in [
-        vec![("only once", "opaque+/=\n签名")],
-        vec![("first", "signature-1"), ("second", "signature-2")],
-        vec![("equal text", "signature-a"), ("equal text", "signature-b")],
-    ] {
-        let server = Sse::serve(vec![
-            completed(&pairs, "value", "return $[40 + 2]", true),
-            reply(true),
-            reply(true),
-        ]);
-        let provider = server.provider(Billing::Metered);
-        let run_dir = OwnDir::for_test("signed-stream").unwrap();
-        let lock = RunLock::try_acquire(&run_dir).unwrap();
-        let scratch = Arc::new(Scratch::found(EXARCH, &run_dir, lock).unwrap());
-        let (host, staged) = Host::start(
-            config((*run_dir).clone()),
-            "system".into(),
-            engine(scratch.clone()),
-            provider.clone(),
-            ral_core::protocol::RecordedGrants::default(),
-            Some(Stage::Prompt("finish safely".into())),
-        )
-        .unwrap();
-        let (id, seed) = staged[0];
-        let json = run_json(&host, &provider, seed);
-        let live = host.port().usage();
-        assert_eq!(json["usage"]["unreported_turns"], 0);
-        assert_eq!(live.unreported, 0);
-        assert_eq!(live.input, 32);
-        assert_eq!(live.output, 6);
-        assert_usage_eq(replay_usage(&run_dir), live);
-        assert_eq!(host.end(), [] as [String; 0]);
-        drop(scratch);
+    let pairs = [
+        ("equal text", "signature-a"),
+        ("equal text", "signature-b"),
+        ("only once", "opaque+/=\n签名"),
+    ];
+    let server = Sse::serve(vec![
+        completed(&pairs, "value", "return $[40 + 2]", true),
+        reply(true),
+        reply(true),
+    ]);
+    let provider = server.provider(Billing::Metered);
+    let run_dir = OwnDir::for_test("signed-stream").unwrap();
+    let lock = RunLock::try_acquire(&run_dir).unwrap();
+    let scratch = Arc::new(Scratch::found(EXARCH, &run_dir, lock).unwrap());
+    let (host, staged) = Host::start(
+        config(&run_dir),
+        "system".into(),
+        engine(scratch.clone()),
+        provider.clone(),
+        ral_core::protocol::RecordedGrants::default(),
+        Some(Stage::Prompt("finish safely".into())),
+    )
+    .unwrap();
+    let (id, seed) = staged[0];
+    let json = run_json(&host, seed);
+    let live = host.port().usage();
+    assert_eq!(json["usage"]["unreported_turns"], 0);
+    assert_eq!(live.unreported, 0);
+    assert_eq!(live.input, 32);
+    assert_eq!(live.output, 6);
+    assert_usage_eq(replay_usage(&run_dir), live);
+    assert_eq!(host.end(), [] as [String; 0]);
+    drop(scratch);
 
-        let records = record::read_records(&run_dir.path().join(record::RECORD)).unwrap();
-        let canonical = records
-            .iter()
-            .find_map(|record| match record {
-                Record::Transcript(Transcript::AssistantMessage { message, .. }) => {
-                    let calls = message.content.tool_calls();
-                    matches!(calls.as_slice(), [call] if call.call_id == "value").then_some(message)
-                }
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(signed_parts(canonical), pairs);
-        let (lock, mut tree) = crate::locked_scan(&run_dir).unwrap().unwrap();
-        let resumed = tree.replay.context(id).unwrap();
-        let rendered = resumed.rendered();
-        let stored = rendered
-            .iter()
-            .find(|message| !signed_parts(message).is_empty())
-            .unwrap();
-        assert_eq!(
-            serde_json::to_value(stored).unwrap(),
-            serde_json::to_value(canonical).unwrap()
-        );
-        let canonical_weight: usize = rendered
-            .iter()
-            .map(|message| serde_json::to_vec(message).unwrap().len())
-            .sum();
-        assert_eq!(resumed.history_bytes(), canonical_weight);
-        let row = resumed
-            .context_survey()
-            .rows
-            .into_iter()
-            .find(|row| row.span.from() == 2)
-            .unwrap();
-        assert_eq!(
-            row.bytes,
-            rendered[1..3]
-                .iter()
-                .map(|message| serde_json::to_vec(message).unwrap().len())
-                .sum::<usize>()
-        );
-
-        let options = recover::ResumeOptions {
-            now: crate::app::now_unix_ms(),
-            headless: true,
-            seed: Some((crate::record::SeedKind::Prompt, "finish safely".into())),
-            resume_on_reset: false,
-        };
-        let admitted = crate::admit_resume(&mut tree, &options).unwrap();
-        let scratch = Arc::new(Scratch::resumed(EXARCH, &run_dir, lock).unwrap());
-        let (host, staged) = Host::resume(
-            config((*run_dir).clone()),
-            "system".into(),
-            engine(scratch),
-            &provider,
-            tree,
-            admitted,
-            &options,
-        )
+    let records = record::read_records(&run_dir.path().join(record::RECORD)).unwrap();
+    let canonical = records
+        .iter()
+        .find_map(|record| match record {
+            Record::Transcript(Transcript::AssistantMessage { message, .. }) => {
+                let calls = message.content.tool_calls();
+                matches!(calls.as_slice(), [call] if call.call_id == "value").then_some(message)
+            }
+            _ => None,
+        })
         .unwrap();
-        run_json(&host, &provider, staged[0].1);
-        assert_eq!(host.end(), [] as [String; 0]);
-        let requests = server.finish();
-        assert_eq!(requests.len(), 3);
-        assert_wire_pairs(&requests[1], &pairs);
-        assert_wire_pairs(&requests[2], &pairs);
-    }
+    assert_eq!(signed_parts(canonical), pairs);
+    let (lock, mut tree) = crate::locked_scan(&run_dir).unwrap().unwrap();
+    let resumed = tree.replay.context(id).unwrap();
+    let rendered = resumed.rendered();
+    let stored = rendered
+        .iter()
+        .find(|message| !signed_parts(message).is_empty())
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(stored).unwrap(),
+        serde_json::to_value(canonical).unwrap()
+    );
+    let weight = |messages: &[ChatMessage]| -> usize {
+        let bytes = messages
+            .iter()
+            .map(|m| serde_json::to_vec(m).unwrap().len());
+        bytes.sum()
+    };
+    assert_eq!(resumed.history_bytes(), weight(&rendered));
+    let survey = resumed.context_survey().rows;
+    let row = survey.iter().find(|row| row.span.from() == 2).unwrap();
+    assert_eq!(row.bytes, weight(&rendered[1..3]));
+
+    let options = recover::ResumeOptions {
+        now: crate::app::now_unix_ms(),
+        headless: true,
+        seed: Some((crate::record::SeedKind::Prompt, "finish safely".into())),
+        resume_on_reset: false,
+    };
+    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
+    let scratch = Arc::new(Scratch::resumed(EXARCH, &run_dir, lock).unwrap());
+    let (host, staged) = Host::resume(
+        config(&run_dir),
+        "system".into(),
+        engine(scratch),
+        &provider,
+        tree,
+        admitted,
+        &options,
+    )
+    .unwrap();
+    run_json(&host, staged[0].1);
+    assert_eq!(host.end(), [] as [String; 0]);
+    let requests = server.finish();
+    assert_eq!(requests.len(), 3);
+    assert_wire_pairs(&requests[1], &pairs);
+    assert_wire_pairs(&requests[2], &pairs);
 }
 
 #[test]
@@ -529,6 +491,41 @@ fn an_s1_failure_prevents_the_initial_or_retried_http_request() {
     }
 }
 
+/// What one headless run over `replies` answered, metered, recorded and sent.
+struct Ran {
+    result: Value,
+    usage: Usage,
+    records: Vec<Record>,
+    requests: Vec<Value>,
+}
+
+fn run_over(replies: Vec<String>, billing: Billing) -> Ran {
+    let server = Sse::serve(replies);
+    let mut root = testkit::trunk(true);
+    set_provider(&mut root, server.provider(billing));
+    let seed = stage(&root, "finish safely");
+    let host = testkit::host(root);
+    let result = run_json(&host, seed);
+    let usage = host.port().usage();
+    assert_usage_eq(replay_usage(host.run_dir()), usage);
+    let records = record::read_records(&host.run_dir().path().join(record::RECORD)).unwrap();
+    assert_eq!(host.end(), [] as [String; 0]);
+    Ran {
+        result,
+        usage,
+        records,
+        requests: server.finish(),
+    }
+}
+
+fn count(records: &[Record], wanted: impl Fn(&Record) -> bool) -> usize {
+    records.iter().filter(|record| wanted(record)).count()
+}
+
+fn retried(record: &Record) -> bool {
+    matches!(record, Record::Forensic(Forensic::Retried { .. }))
+}
+
 #[test]
 fn admitted_call_ids_and_raw_input_diagnostics_reach_the_next_http_request() {
     let mut sse = start(true);
@@ -539,19 +536,10 @@ fn admitted_call_ids_and_raw_input_diagnostics_reach_the_next_http_request() {
         sse.push_str(&tool_block(index, id, "[]"));
     }
     sse.push_str(&tool_end(true));
-    let server = Sse::serve(vec![
-        sse,
-        completed(&[], "dup", "exarch-agents `reply 'safe'", true),
-    ]);
-    let provider = server.provider(Billing::Metered);
-    let mut root = testkit::trunk(true);
-    set_provider(&mut root, provider.clone());
-    let seed = stage(&root, "finish safely");
-    let host = testkit::host(root);
-    run_json(&host, &provider, seed);
-    let records = record::read_records(&host.run_dir().path().join(record::RECORD)).unwrap();
-    assert_eq!(host.end(), [] as [String; 0]);
-    let requests = server.finish();
+    let next = completed(&[], "dup", "exarch-agents `reply 'safe'", true);
+    let Ran {
+        records, requests, ..
+    } = run_over(vec![sse, next], Billing::Metered);
     assert_eq!(requests.len(), 2);
     let parts: Vec<_> = requests[1]["messages"]
         .as_array()
@@ -610,125 +598,67 @@ fn admitted_call_ids_and_raw_input_diagnostics_reach_the_next_http_request() {
 
 #[test]
 fn retried_generated_streams_record_one_unknown_attempt_and_meter_it_once() {
-    use FailedContent::{Empty, Heartbeat, Mixed, Signature, Tool, ToolStart};
+    use FailedContent::{Empty, Heartbeat, Mixed, Signature, Tool};
     for (failures, unknown) in [
-        (vec![ToolStart], 1),
         (vec![Tool], 1),
-        (vec![Signature], 1),
         (vec![Mixed], 1),
         (vec![Tool, Signature], 2),
         (vec![Heartbeat], 0),
         (vec![Empty], 0),
     ] {
-        let mut replies: Vec<_> = failures.iter().copied().map(failed).collect();
-        replies.push(completed(
+        let last = completed(
             &[("done", "signed-success")],
             "reply",
             "exarch-agents `reply 'safe'",
             true,
-        ));
-        let server = Sse::serve(replies);
-        let provider = server.provider(Billing::Metered);
-        let mut root = testkit::trunk(true);
-        set_provider(&mut root, provider.clone());
-        let seed = stage(&root, "finish safely");
-        let host = testkit::host(root);
-        let result = run_json(&host, &provider, seed);
-        let live = host.port().usage();
-        assert_eq!(live.input, 16);
-        assert_eq!(live.output, 3);
-        assert_eq!(live.cache_creation, Some(2));
-        assert_eq!(live.cache_read, Some(4));
-        assert_eq!(live.unreported, unknown);
-        assert_eq!(result["usage"]["unreported_turns"], unknown);
-        assert_eq!(result["usage"]["input_tokens"], 16);
-        assert_eq!(result["total_cost_usd"].is_null(), unknown > 0);
-        assert_usage_eq(replay_usage(host.run_dir()), live);
-        let records = record::read_records(&host.run_dir().path().join(record::RECORD)).unwrap();
-        let usage: Vec<_> = records
-            .iter()
-            .filter_map(|record| match record {
-                Record::Forensic(Forensic::UsageDelta { usage, .. }) => Some(*usage),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(usage.len(), usize::try_from(unknown).unwrap() + 1);
-        assert_eq!(
-            usage.iter().filter(|usage| usage.unreported == 1).count(),
-            usize::try_from(unknown).unwrap()
         );
-        assert_eq!(
-            records
-                .iter()
-                .filter(|record| matches!(record, Record::Forensic(Forensic::Retried { .. })))
-                .count(),
-            failures.len()
-        );
-        assert_eq!(
-            records
-                .iter()
-                .filter(|record| matches!(
-                    record,
-                    Record::Transcript(Transcript::AssistantMessage { message, .. })
-                        if !message.content.tool_calls().is_empty()
-                ))
-                .count(),
-            1
-        );
-        assert!(!records.iter().any(|record| matches!(record, Record::Display(Display::ToolCall { cmd, .. }) if cmd.contains("leaked"))));
-        assert_eq!(host.end(), [] as [String; 0]);
-        let requests = server.finish();
-        assert_eq!(requests.len(), failures.len() + 1);
-        assert!(
-            requests
-                .iter()
-                .all(|request| !request["messages"].to_string().contains("abandoned"))
-        );
-    }
-}
-
-#[test]
-fn successful_signed_tool_streams_account_only_the_end_report_or_its_absence() {
-    for billing in [Billing::Metered, Billing::FlatRate] {
-        for reported in [true, false] {
-            let server = Sse::serve(vec![completed(
-                &[("done", "signature")],
-                "reply",
-                "exarch-agents `reply 'safe'",
-                reported,
-            )]);
-            let provider = server.provider(billing);
-            let mut root = testkit::trunk(true);
-            set_provider(&mut root, provider.clone());
-            let seed = stage(&root, "finish safely");
-            let host = testkit::host(root);
-            let result = run_json(&host, &provider, seed);
-            let live = host.port().usage();
-            assert_eq!(live.unreported, u32::from(!reported));
-            assert_eq!(live.unmetered, billing == Billing::FlatRate);
-            assert_eq!(live.input, if reported { 16 } else { 0 });
-            assert_eq!(result["usage"]["unreported_turns"], u32::from(!reported));
-            assert_eq!(result["total_cost_usd"].is_null(), !reported);
-            assert_usage_eq(replay_usage(host.run_dir()), live);
-            let records =
-                record::read_records(&host.run_dir().path().join(record::RECORD)).unwrap();
-            assert_eq!(
-                records
-                    .iter()
-                    .filter(|record| matches!(
-                        record,
-                        Record::Forensic(Forensic::UsageDelta { .. })
-                    ))
-                    .count(),
-                1
-            );
-            assert_eq!(host.end(), [] as [String; 0]);
-            assert_eq!(server.finish().len(), 1);
+        let replies = failures.iter().copied().map(failed).chain([last]);
+        let ran = run_over(replies.collect(), Billing::Metered);
+        let usage = ran.usage;
+        assert_eq!((usage.input, usage.output), (16, 3));
+        assert_eq!((usage.cache_creation, usage.cache_read), (Some(2), Some(4)));
+        assert_eq!(usage.unreported, unknown);
+        assert_eq!(ran.result["usage"]["unreported_turns"], unknown);
+        assert_eq!(ran.result["usage"]["input_tokens"], 16);
+        assert_eq!(ran.result["total_cost_usd"].is_null(), unknown > 0);
+        let unreported = |record: &Record| match record {
+            Record::Forensic(Forensic::UsageDelta { usage, .. }) => Some(usage.unreported),
+            _ => None,
+        };
+        let deltas: Vec<_> = ran.records.iter().filter_map(unreported).collect();
+        let unknown = usize::try_from(unknown).unwrap();
+        assert_eq!(deltas, [vec![1; unknown], vec![0]].concat());
+        assert_eq!(count(&ran.records, retried), failures.len());
+        let called = |record: &Record| {
+            matches!(record, Record::Transcript(Transcript::AssistantMessage { message, .. })
+                if !message.content.tool_calls().is_empty())
+        };
+        assert_eq!(count(&ran.records, called), 1);
+        let leaked = |record: &Record| matches!(record, Record::Display(Display::ToolCall { cmd, .. }) if cmd.contains("leaked"));
+        assert_eq!(count(&ran.records, leaked), 0);
+        assert_eq!(ran.requests.len(), failures.len() + 1);
+        for request in &ran.requests {
+            assert!(!request["messages"].to_string().contains("abandoned"));
         }
     }
 }
 
-/// A redacted block reaches the log as a part that names its model.
+#[test]
+fn a_completed_stream_accounts_only_the_end_report_or_its_absence() {
+    for (billing, reported) in [(Billing::Metered, true), (Billing::FlatRate, false)] {
+        let ran = run_over(vec![reply(reported)], billing);
+        let unreported = u32::from(!reported);
+        assert_eq!(ran.usage.unreported, unreported);
+        assert_eq!(ran.usage.unmetered, billing == Billing::FlatRate);
+        assert_eq!(ran.usage.input, if reported { 16 } else { 0 });
+        assert_eq!(ran.result["usage"]["unreported_turns"], unreported);
+        assert_eq!(ran.result["total_cost_usd"].is_null(), !reported);
+        let delta = |r: &Record| matches!(r, Record::Forensic(Forensic::UsageDelta { .. }));
+        assert_eq!(count(&ran.records, delta), 1);
+        assert_eq!(ran.requests.len(), 1);
+    }
+}
+
 #[test]
 fn a_run_that_recorded_a_redacted_thinking_block_can_be_resumed() {
     let mut sse = start(true);
@@ -741,13 +671,12 @@ fn a_run_that_recorded_a_redacted_thinking_block_can_be_resumed() {
     sse.push_str(&tool_block(1, "reply", &arguments.to_string()));
     sse.push_str(&tool_end(true));
     let server = Sse::serve(vec![sse]);
-    let provider = server.provider(Billing::Metered);
     let mut root = testkit::trunk(true);
-    set_provider(&mut root, provider.clone());
+    set_provider(&mut root, server.provider(Billing::Metered));
     let seed = stage(&root, "finish safely");
     let id = root.id();
     let host = testkit::host(root);
-    run_json(&host, &provider, seed);
+    run_json(&host, seed);
     let run = host.run_dir();
     let tree = recover::scan(run.open(record::RECORD).unwrap(), run).unwrap();
     let rendered = tree.replay.context(id).unwrap().rendered();

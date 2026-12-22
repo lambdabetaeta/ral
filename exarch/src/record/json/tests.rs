@@ -6,16 +6,14 @@ use crate::failure::{
     CredentialCause, CredentialService, InvertedTurnSpan, ProviderStop, ServiceCause,
     ServiceOperation, StreamTimeoutKind, ViaFailure,
 };
+use crate::record::tests::{DEEP, on_a_tiny_stack};
 use crate::record::{Birth, BirthKind, ScheduleOrigin, SeedKind, Verb};
-use ral_core::data::datum::tag;
 use ral_core::data::json::{self, JsonDocument};
 use ral_core::fact::{
-    ConnectionClosed, ConnectionFailure, ConnectionFault, ErrorFact, JsonInputFailure, Projection,
-    ProtocolPeer, Reason, StateFailure,
+    ConnectionClosed, ConnectionFailure, ErrorFact, JsonInputFailure, Projection, ProtocolPeer,
+    Reason, StateFailure,
 };
 use ral_core::protocol::WireError;
-use ral_core::test_helper::deep::{DEPTH, on_a_small_stack};
-use std::time::Duration;
 
 /// A commit body holding `rows`, one agent's local line.
 fn body(rows: &[&str]) -> String {
@@ -409,31 +407,6 @@ fn card() -> Card {
 }
 
 #[test]
-fn record_json_card_tags_flattened_measures_and_adjacent_rows_preserve_bytes() {
-    round_trip(&card());
-    round_trip(&Display::Card { card: card() });
-    round_trip(&Change {
-        path: "file".into(),
-        outcome: WriteOutcome::Committed,
-        diff: Some(Diff {
-            hunks: vec![Hunk {
-                old: 0,
-                new: 1,
-                rows: vec![Row::Add(vec![])],
-            }],
-            added: 1,
-            removed: 0,
-        }),
-    });
-    let _: Card =
-        json::from_slice(br#"[["text",[]],["fields",[]],["diff","p",[[],0,0]],["raw",[0,255]]]"#)
-            .unwrap();
-    let row: Row = json::from_slice(br#"{"segs":[],"tag":"add","ignored":true}"#).unwrap();
-    assert!(matches!(row, Row::Add(v) if v.is_empty()));
-    let _: Row = json::from_slice(br#"["del",[]]"#).unwrap();
-}
-
-#[test]
 fn record_json_card_recognized_duplicates_and_missing_tag_content_are_typed() {
     for (text, field) in [
         (r#"[{"mark":"text","mark":"raw","spans":[]}]"#, "mark"),
@@ -486,11 +459,11 @@ fn record_json_card_selected_payload_paths_and_byte_ranges_are_structured() {
 
 #[test]
 fn record_json_deep_data_prefixes_are_not_hydrated_before_later_refusal() {
-    on_a_small_stack(|| {
+    on_a_tiny_stack(|| {
         let deep = format!(
             "{}\"unit\"{}",
-            r#"{"list":{"items":["#.repeat(DEPTH),
-            "]}}".repeat(DEPTH)
+            r#"{"list":{"items":["#.repeat(DEEP),
+            "]}}".repeat(DEEP)
         );
         let first =
             format!(r#"{{"display":{{"observation":{{"value":{deep},"deferred":false}}}}}}"#);
@@ -584,46 +557,6 @@ fn record_json_nonfinite_bits_and_base64_use_existing_pure_validators() {
 }
 
 #[test]
-fn record_json_disconnects_use_repeated_validation_and_later_checks() {
-    for cause in [
-        Disconnect::Refused(wire()),
-        Disconnect::Lost(ConnectionFailure::Closed(ConnectionClosed::Eof(
-            ProtocolPeer::Engine,
-        ))),
-        Disconnect::Lost(ConnectionFailure::Silent(Duration::new(
-            u64::MAX,
-            999_999_999,
-        ))),
-        Disconnect::Lost(ConnectionFailure::Faulted(
-            ConnectionFault::ReadingForDispatch,
-        )),
-    ] {
-        round_trip(&Forensic::EngineDisconnected {
-            cause: cause.clone(),
-        });
-        let raw = RawDatum::from_datum(cause.clone());
-        assert_eq!(raw.validate().unwrap(), cause);
-        assert_eq!(raw.validate().unwrap(), cause);
-    }
-    let first = format!(
-        r#"{{"forensic":{}}}"#,
-        structural(&Forensic::EngineDisconnected {
-            cause: Disconnect::Refused(wire()),
-        })
-    );
-    let text = body(&[&first, r#"{"control":{"event":"taken","posts":[]}}"#]);
-    let doc = JsonDocument::parse(text.as_bytes()).unwrap();
-    assert!(matches!(
-        *RawBody::read(doc.root())
-            .unwrap()
-            .validate()
-            .unwrap_err()
-            .cause,
-        DecodeCause::Length { .. }
-    ));
-}
-
-#[test]
 fn record_json_engine_loss_requires_the_lost_wrapper() {
     let closed = r#"{"variant":{"label":"closed","payload":{"variant":{"label":"transport-dropped","payload":null}}}}"#;
     for forensic in ["engine_disconnected", "engine_replacing"] {
@@ -643,40 +576,6 @@ fn record_json_engine_loss_requires_the_lost_wrapper() {
             text.as_bytes()
         );
     }
-}
-
-#[test]
-fn record_json_done_carries_the_small_error_record() {
-    let record = ErrorFact::new(
-        wire().reason,
-        "operation".into(),
-        ral_core::test_helper::site(),
-    )
-    .record();
-    let done = Display::Done {
-        id: Some(u64::MAX),
-        title: "work".into(),
-        elapsed_ms: None,
-        outcome: Done::Err(record.clone()),
-    };
-    round_trip(&done);
-    let text = json::to_vec(&done).unwrap();
-    let Display::Done {
-        outcome: Done::Err(back),
-        ..
-    } = json::from_slice(&text).unwrap()
-    else {
-        panic!("error ending")
-    };
-    assert_eq!(back, record);
-    let malformed = tag(
-        "err",
-        Some(FOValue::Map {
-            entries: vec![].into(),
-        }),
-    );
-    let raw = RawDatum::<Done>::new(RawFOValue::from_value(&malformed));
-    assert!(raw.validate().is_err());
 }
 
 #[test]
@@ -1208,7 +1107,15 @@ fn record_json_every_presentation_arm_matches_successful_compact_and_pretty_serd
             change: Change {
                 path: "file".into(),
                 outcome: WriteOutcome::Failed,
-                diff: None,
+                diff: Some(Diff {
+                    hunks: vec![Hunk {
+                        old: 0,
+                        new: 1,
+                        rows: vec![Row::Add(vec![])],
+                    }],
+                    added: 1,
+                    removed: 0,
+                }),
             },
             deferred: true,
         },
@@ -1218,6 +1125,19 @@ fn record_json_every_presentation_arm_matches_successful_compact_and_pretty_serd
             title: "done".into(),
             elapsed_ms: Some(1),
             outcome: Done::Ok(()),
+        },
+        Display::Done {
+            id: Some(u64::MAX),
+            title: "failed".into(),
+            elapsed_ms: None,
+            outcome: Done::Err(
+                ErrorFact::new(
+                    wire().reason,
+                    "operation".into(),
+                    ral_core::test_helper::site(),
+                )
+                .record(),
+            ),
         },
         Display::Context { rows: vec![] },
     ];
@@ -1372,27 +1292,6 @@ fn record_json_chat_all_content_arms_are_audited_structural_reuse() {
 }
 
 #[test]
-fn record_json_deep_malformed_disconnect_fails_alike_each_time() {
-    on_a_small_stack(|| {
-        let deep = format!(
-            "{}\"unit\"{}",
-            r#"{"list":{"items":["#.repeat(DEPTH),
-            "]}}".repeat(DEPTH)
-        );
-        let text = format!(
-            r#"{{"variant":{{"label":"refused","payload":{{"map":{{"entries":[["context",{{"variant":{{"label":"none","payload":null}}}}],["hints",{{"list":{{"items":[]}}}}],["reason",{deep}]]}}}}}}}}"#
-        );
-        let doc = JsonDocument::parse(text.as_bytes()).unwrap();
-        let raw: RawDatum<Disconnect> = decode_structural(doc.root()).unwrap();
-        let first = raw.validate().unwrap_err();
-        assert_eq!(first, raw.validate().unwrap_err());
-        assert!(
-            matches!(first.path.as_slice(), [Projection::Payload(tag), Projection::Field(field)] if tag == "refused" && field == "reason")
-        );
-    });
-}
-
-#[test]
 fn record_json_internal_numeric_buffering_keeps_streaming_tag_precedence() {
     for text in [
         r#"{"ignored":1e400,"mark":"text","spans":[]}"#,
@@ -1487,48 +1386,6 @@ fn record_json_foreign_objects_keep_insertion_order_and_replace_in_original_slot
             format!(r#"{{"model_iden":null,"data":{expected}}}"#).as_bytes()
         );
     }
-}
-
-#[test]
-fn record_json_optional_object_fields_are_required_positional_slots() {
-    for text in [
-        r#"["m",null,"l","s","a",null,{}]"#,
-        r#"["m",null,"l","s","a"]"#,
-    ] {
-        assert!(serde_json::from_str::<Selected>(text).is_err());
-        assert!(matches!(
-            failure::<Selected>(text).cause.as_ref(),
-            DecodeCause::Length { .. }
-        ));
-    }
-    let full = br#"["m",null,"l","s","a",null,{},null]"#;
-    let _: Selected = json::from_slice(full).unwrap();
-    let _: Selected = serde_json::from_slice(full).unwrap();
-    let _: Selected =
-        json::from_slice(br#"{"model":"m","label":"l","service":"s","account":"a","tuning":{}}"#)
-            .unwrap();
-
-    let document = JsonDocument::parse(br#"["User",[]]"#).unwrap();
-    let error = RawChatMessage::read(document.root()).unwrap_err();
-    assert_eq!(
-        error.cause.as_ref(),
-        &DecodeCause::Length {
-            expected: CountRule::Exactly(3u64.into()),
-            got: 2u64.into(),
-        }
-    );
-    let document = JsonDocument::parse(br#"["User",[],null]"#).unwrap();
-    assert!(RawChatMessage::read(document.root()).is_ok());
-    let document = JsonDocument::parse(br#"["c","f",{}]"#).unwrap();
-    assert!(matches!(
-        RawToolCall::read(document.root())
-            .unwrap_err()
-            .cause
-            .as_ref(),
-        DecodeCause::Length { .. }
-    ));
-    let document = JsonDocument::parse(br#"["c","f",{},null]"#).unwrap();
-    assert!(RawToolCall::read(document.root()).is_ok());
 }
 
 #[test]

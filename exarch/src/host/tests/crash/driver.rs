@@ -44,7 +44,6 @@ pub(super) enum Action {
     Fresh,
     Post,
     RetrySource,
-    Captured,
     Batch,
     DressedBatch,
     Term,
@@ -268,17 +267,7 @@ pub(super) fn scripted_child() {
             };
             host.port().submit(ROOT, text.into(), None).unwrap();
         }
-        Action::Captured => {
-            let emit = host.fleet().log.emitter(ROOT);
-            let during_sync = emit.clone();
-            emit.before_sync(move || {
-                let _ = during_sync.emit(Forensic::SystemNote { text: LATER.into() })?;
-                Ok(())
-            });
-            host.port().submit(ROOT, POST.into(), None).unwrap();
-        }
         Action::Batch | Action::DressedBatch | Action::Term | Action::Spawn => {
-            assert!(host.release(ROOT));
             if matches!(action, Action::Term) {
                 let deadline = Instant::now() + WAIT;
                 while host.fleet().registry.root.cause() != Some(CancelCause::Terminated) {

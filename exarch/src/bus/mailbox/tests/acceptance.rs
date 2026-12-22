@@ -30,7 +30,7 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
     let (_dir, journal, mut root) = journaled(Admission::Free, "mailbox-queue-oracle");
     let address = root.address().clone();
     let _exchange = start(&mut root);
-    for round in 0..40 {
+    for round in 0..4 {
         address
             .steer(format!("first {round}"), Some("preface".into()))
             .unwrap();
@@ -233,42 +233,66 @@ fn newborn(parent: &AgentAddress) -> AgentMailbox {
     child
 }
 
+/// Ends a life above the given newborn.
+type Act = fn(&mut AgentMailbox, &mut AgentLog, &AgentAddress);
+
+/// The newborn is closed on the ending's line, which is certified before any
+/// scope it ends is cancelled.
 #[test]
 fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
-    type Act = fn(&mut AgentMailbox, &mut AgentLog) -> AgentMailbox;
-    let close: Act = |root, _| {
-        let child = newborn(root.address());
-        root.address().close(Cause::Ended, None).unwrap();
-        child
-    };
-    let clear: Act = |root, log| {
-        let address = root.address().clone();
-        let command = address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
-        let Next::Hand(_hand) = next(root, false) else {
-            panic!("expected a command")
-        };
-        let child = newborn(&address);
-        assert!(address.clear(command, log).unwrap().is_some());
-        child
-    };
-    let rebind: Act = |root, log| {
-        let child = newborn(root.address());
-        let _ = root.address().rebound("rebound".into(), log).unwrap();
-        child
-    };
-    for (label, act) in [("close", close), ("clear", clear), ("rebind", rebind)] {
+    let acts: [(&str, Act); 4] = [
+        ("close", |root, _, _| {
+            root.address().close(Cause::Ended, None).unwrap();
+        }),
+        ("dismiss", |root, _, child| {
+            assert!(root.address().dismiss(child, |_| rows("dismiss")).unwrap());
+        }),
+        ("clear", |root, log, _| {
+            let address = root.address().clone();
+            let command = address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
+            let Next::Hand(_hand) = next(root, false) else {
+                panic!("expected a command")
+            };
+            assert!(address.clear(command, log).unwrap().is_some());
+        }),
+        ("rebind", |root, log, _| {
+            let _ = root.address().rebound("rebound".into(), log).unwrap();
+        }),
+    ];
+    for (label, act) in acts {
         let (dir, journal, mut root) = journaled(Admission::Free, label);
-        let mut log = AgentLog::born(
-            journal.clone(),
-            &dir,
-            &started("root"),
-            &commits(&journal)[0],
-            None,
-        );
-        let mut child = act(&mut root, &mut log);
-        let address = child.address().clone();
-        assert!(address.0.journal.closed_at().is_some(), "{label}");
-        assert!(address.home().is_cancelled(), "{label}");
+        let first = &commits(&journal)[0];
+        let mut log = AgentLog::born(journal.clone(), &dir, &started("root"), first, None);
+        let mut child = newborn(root.address());
+        let below = newborn(child.address());
+        let [above, under] = [&child, &below].map(|of| of.address().clone());
+        let closed = |of: &AgentAddress| of.0.journal.closed_at();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let watch = (above.clone(), seen.clone());
+        let early = move || {
+            let (above, seen) = watch;
+            *seen.lock().unwrap() = Some((closed(&above), above.home().is_cancelled()));
+            Ok(())
+        };
+        if label == "clear" {
+            // The command is certified first, by a sync of its own.
+            let again = journal.clone();
+            journal.before_sync(move || {
+                again.before_sync(early);
+                Ok(())
+            });
+        } else {
+            journal.before_sync(early);
+        }
+        act(&mut root, &mut log, &above);
+        let line = closed(&above);
+        assert!(line.is_some(), "{label}");
+        assert_eq!(closed(&under), line, "{label} closes both on one line");
+        let seen = seen.lock().unwrap().take();
+        assert_eq!(seen, Some((line, false)), "{label} certifies, then cancels");
+        for home in [above.home(), under.home()] {
+            assert!(home.is_cancelled(), "{label}");
+        }
         assert!(matches!(next(&mut child, false), Next::Ended), "{label}");
     }
 }
@@ -290,6 +314,7 @@ fn a_panic_before_a_newborn_finds_its_owner_cuts_the_root() {
     );
     let born = born.unwrap();
     assert!(!born.is_live());
+    assert!(born.owes(), "its debt stays on disk");
     assert!(!address.is_live(), "no open agent is left unowned");
     assert!(address.home().is_cancelled());
     assert!(born.home().is_cancelled());

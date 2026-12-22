@@ -256,23 +256,19 @@ fn the_window_bounds_the_fold_as_blocks_land() {
     );
 }
 
-/// The window counts blocks, never their members: neither a call's effects
-/// nor a burst's calls can crowd it out.
+/// The window counts blocks, never their members.
 #[test]
 fn a_burst_never_evicts_itself() {
     let mut memo = Blocks::default();
     let _ = step(&mut memo, 1, call("read everything"));
-    let mut seq = 2;
-    for i in 0..=BLOCKS_WINDOW {
-        let _ = step(&mut memo, seq, read(&format!("f{i}")));
-        let _ = step(&mut memo, seq + 1, started(seq));
-        let _ = step(&mut memo, seq + 2, call("and more"));
-        seq += 3;
+    let _ = step(&mut memo, 2, read("f"));
+    for seq in (3..).take(BLOCKS_WINDOW + 1) {
+        let _ = step(&mut memo, seq, call("and more"));
     }
     assert_eq!(memo.blocks().len(), 1);
     let first = burst(&memo.blocks()[0]).calls().next().unwrap();
     assert_eq!(first.id(), BlockId::new(Seq::new(1, 0)));
-    assert_eq!(reads(first).len(), 1, "each read joined the call made last");
+    assert_eq!(reads(first), ["f"]);
 }
 
 /// An effect belongs to the call it was made under, past whatever landed

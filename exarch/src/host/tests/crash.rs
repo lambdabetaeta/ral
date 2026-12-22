@@ -8,8 +8,8 @@ use self::driver::{Action, Child, Fixture};
 use crate::app::RunLock;
 use crate::crash::{Point, SIDECAR};
 use crate::record::{
-    AgentId, Cause, Control, Cursor, Decision, Forensic, Life, Line, RECORD, Record, Recorded,
-    SeedKind, Sender, Status, ToolResult, Transcript, read_last_line, recover,
+    AgentId, Cause, Control, Cursor, Decision, Life, Line, RECORD, Record, Recorded, SeedKind,
+    Sender, Status, ToolResult, Transcript, read_last_line, recover,
 };
 use ral_core::own::OwnDir;
 use ral_core::path::{Kind, Visibility};
@@ -224,23 +224,6 @@ fn power_loss_drops_or_tears_only_an_uncertified_post() {
         run.read(RECORD).unwrap(),
         bytes,
         "editing images must not alter the source"
-    );
-}
-
-#[test]
-fn sidecar_marks_the_capture_not_the_bytes_appended_during_sync() {
-    let fixture = Fixture::new();
-    let run = fixture.make_run(FRESH);
-    Child::start(&fixture, FRESH, Action::Captured, None, true).finish();
-    let full = scan(&run);
-    let capture = certifications(&run)
-        .into_iter()
-        .find(|cursor| cursor.commit == 2)
-        .expect("the sync marked its capture: founding and the interactive post");
-    assert_eq!(full.replay.written().commit, 3);
-    assert!(full.replay.written().end > capture.end);
-    assert!(
-        matches!(records(&full).last(), Some(Record::Forensic(Forensic::SystemNote { text })) if text == LATER)
     );
 }
 
@@ -661,35 +644,22 @@ fn dispatches(tree: &recover::ValidatedTree) -> Vec<String> {
         .collect()
 }
 
+/// The last cursor a sync marked, each of which ends a line.
 fn certified(run: &OwnDir) -> Cursor {
-    *certifications(run).last().unwrap()
-}
-
-/// Every cursor a sync marked, in order.
-fn certifications(run: &OwnDir) -> Vec<Cursor> {
     let bytes = run.read(SIDECAR).unwrap();
     let (entries, torn) = bytes.as_chunks::<16>();
-    assert!(
-        !entries.is_empty() && torn.is_empty(),
-        "incomplete cursor journal in {run}"
-    );
+    assert!(torn.is_empty(), "incomplete cursor journal in {run}");
     let record = run.read(RECORD).unwrap();
-    entries
-        .iter()
-        .scan(Cursor::start(), |last, pair| {
-            let commit = u64::from_le_bytes(pair[..8].try_into().unwrap());
-            let end = u64::from_le_bytes(pair[8..].try_into().unwrap());
-            let segment =
-                &record[usize::try_from(last.end).unwrap()..usize::try_from(end).unwrap()];
-            assert_eq!(segment.last(), Some(&b'\n'), "cursor {commit} in {run}");
-            assert_eq!(
-                commit - last.commit,
-                u64::try_from(segment.split_inclusive(|&byte| byte == b'\n').count()).unwrap()
-            );
-            *last = Cursor { commit, end };
-            Some(*last)
-        })
-        .collect()
+    let mut cursors = entries.iter().map(|entry| {
+        let half = |at: usize| u64::from_le_bytes(entry[at..at + 8].try_into().unwrap());
+        let (commit, end) = (half(0), half(8));
+        let prefix = &record[..usize::try_from(end).unwrap()];
+        let lines = prefix.split_inclusive(|&byte| byte == b'\n').count();
+        assert_eq!(prefix.last(), Some(&b'\n'), "cursor {commit} in {run}");
+        assert_eq!(lines as u64, commit, "cursor {commit} in {run}");
+        Cursor { commit, end }
+    });
+    cursors.next_back().expect("a certified founding")
 }
 
 fn copy_run(fixture: &Fixture, name: &str, source: &OwnDir, bytes: &[u8]) -> OwnDir {

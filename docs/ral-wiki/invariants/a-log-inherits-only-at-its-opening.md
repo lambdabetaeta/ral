@@ -10,7 +10,7 @@
 ## Where
 
 - `Stepped::birth` (`exarch/src/record/decision.rs`), `AgentLog::prepare_inheritance` (`exarch/src/bus/session.rs`), `Context::step_transcript` (`exarch/src/record/context/fold.rs`), `LocusReader::record` (`exarch/src/record/log.rs`) and `read_pointer` (`exarch/src/record/context/transcript.rs`).
-- Tests: `live_and_scan_refuse_forged_inheritance_of_departed_turns` (`exarch/src/record/context/tests.rs`), `locus_reading_checks_the_global_slot_agent_kind_and_both_seals` (`exarch/src/record/log/tests.rs`), `branch_is_an_independent_root_whose_inherited_context_survives_resume` (`exarch/src/agent/build/tests.rs`).
+- Tests: `live_and_scan_refuse_forged_inheritance_of_departed_turns` (`exarch/src/bus/session/tests/fork.rs`), `locus_reading_checks_the_global_slot_agent_kind_and_both_seals` (`exarch/src/record/log/tests.rs`), `branch_is_an_independent_root_whose_inherited_context_survives_resume` (`exarch/src/agent/build/tests.rs`).
 
 ## See also
 

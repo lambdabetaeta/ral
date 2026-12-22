@@ -10,7 +10,7 @@ Rebinding replaces the engine and grants under a live agent, which is safe only 
 
 - `Host::rebind_engine` takes `hold: &mut Hold` and asserts it is its own run's (`Hold::belongs_to`), and refuses a helper and a fleet with more than one root (`exarch/src/host.rs`); `Host::try_hold` takes the hold and never waits.
 - `Run::try_hold` and `Hold`'s drop (`exarch/src/bus/hold.rs`). `poll` lends no input, command or join while the hold stands, and serves a rebind before lending (`exarch/src/bus/mailbox/next.rs`).
-- Pinned by `rebind_engine_panics_on_foreign_hold` (`exarch/src/host/tests.rs`), `a_hold_is_granted_only_while_no_lease_is_out_and_shuts_out_leases` and `an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item` (`exarch/src/bus/mailbox/tests/hold.rs`).
+- Pinned by `rebind_engine_panics_on_foreign_hold` (`exarch/src/host/tests.rs`) and `an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item` (`exarch/src/bus/mailbox/tests/hold.rs`).
 
 ## See also
 

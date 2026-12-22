@@ -1,18 +1,7 @@
-use super::render::render_eviction;
 use super::table::holder;
 use super::*;
 use crate::failure::{ContextFailure, WithdrawalEvidence};
-use crate::record::{
-    AgentId, AppendError, Appended, Authored, Birth, BirthKind, Commit, Decision, Draft, Forensic,
-    GrepHit, Line, LocalRow, LocalTranscript, Log, NonEmpty, Presentation, RECORD, Record, Refusal,
-    Selected, Seq, Started, ToolResult, Voice, commit_line, completion, fixture_dir,
-    fold_transcripts, recover::scan, tests::assert_sealed_refusal,
-};
-use ral_core::own::TestDir;
-use ral_core::path::Visibility;
-use ral_core::protocol::RecordedGrants;
-use regex::Regex;
-use std::io::Write as _;
+use crate::record::{AgentId, Refusal, Seq, ToolResult, Voice, fixture_dir};
 
 /// A turn in the context. Its records are elided: every fold under test
 /// here reads `bytes`, never the material.
@@ -182,182 +171,6 @@ fn exchanges(n: u64) -> Context {
     context
 }
 
-/// A log on disk.
-struct Run {
-    log: Log,
-    dir: TestDir,
-}
-
-/// The founding agent of a [`Run`], for what reads records back through their
-/// pointers.
-struct Session {
-    run: Run,
-    context: Context,
-}
-
-impl Run {
-    fn append(
-        &mut self,
-        line: Line,
-        context: Option<&mut Context>,
-    ) -> Result<Appended, AppendError> {
-        self.log.append(line, context, 0)
-    }
-
-    /// A child of `actor`, inheriting its context.
-    fn fork(&mut self, actor: &Context, child: u64) -> Context {
-        let id = AgentId::new(child);
-        let started = Started {
-            name: format!("child-{child}"),
-            selected: Selected::for_test("model"),
-            grants: RecordedGrants::default(),
-        };
-        let spawn = Decision::Birth(Birth {
-            child: id,
-            actor: actor.agent(),
-            started,
-            kind: BirthKind::Helper {
-                task: "task".into(),
-                inherited: Some(inherited(actor)),
-            },
-            system: String::new(),
-            rows: vec![
-                Forensic::HarnessResult {
-                    text: "spawned in test".into(),
-                }
-                .into(),
-            ],
-        });
-        let birth = self
-            .append(Line::Decision(spawn), Some(&mut actor.clone()))
-            .unwrap()
-            .commits
-            .into_iter()
-            .find(|commit| commit.agent() == id)
-            .expect("a birth slice");
-        let mut context = Context::new(id, actor.run_dir().clone());
-        fold_transcripts(&mut context, birth.records(), Some(actor.fork_seeds())).unwrap();
-        context
-    }
-}
-
-fn inherited(context: &Context) -> crate::record::Inherited {
-    crate::record::Inherited {
-        turns: context.linked(),
-        evictions: context.evictions(),
-    }
-}
-
-impl Session {
-    fn line(&mut self, rows: NonEmpty<Authored>) {
-        let line = Line::Local {
-            agent: self.context.agent(),
-            rows: rows.map(LocalRow::Authored),
-        };
-        drop(self.run.append(line, Some(&mut self.context)).unwrap());
-    }
-
-    fn write(&mut self, row: LocalTranscript) {
-        self.line(NonEmpty::one(row.into()));
-    }
-
-    fn last_commit(&self) -> Commit {
-        self.run
-            .log
-            .since(self.context.agent(), None, 0, None)
-            .unwrap()
-            .filter_map(|step| step.unwrap().1)
-            .last()
-            .expect("the agent has a slice")
-    }
-
-    fn append_user(&mut self, text: &str) {
-        self.write(LocalTranscript::UserPrompt {
-            turn: self.context.next_id(),
-            text: text.into(),
-            voice: Voice::Human,
-            preface: None,
-        });
-    }
-
-    fn append_steering(&mut self, text: &str) {
-        self.write(LocalTranscript::Steering {
-            text: text.into(),
-            voice: Voice::Human,
-            preface: None,
-        });
-    }
-
-    fn append_assistant(&mut self, message: ChatMessage) {
-        self.write(LocalTranscript::AssistantMessage {
-            turn: self.context.next_id(),
-            message,
-            stop_reason: None,
-        });
-    }
-
-    fn rewind(&mut self, anchor: u64) {
-        self.write(LocalTranscript::Rewound { anchor });
-    }
-
-    fn dispatch(&mut self, id: &str) {
-        self.write(dispatched(id));
-    }
-
-    fn complete_tool_call(&mut self, result: ToolResult) {
-        let dispatch = self.context.in_flight().expect("a dispatched call");
-        self.line(completion(dispatch, result, false));
-    }
-
-    fn answer_call(&mut self, shown: Presentation, result: ToolResult) {
-        self.line(NonEmpty {
-            first: shown.into(),
-            rest: vec![LocalTranscript::ToolResult(result).into()],
-        });
-    }
-}
-
-fn log() -> Session {
-    let dir = OwnDir::for_test("context-log").expect("a test directory");
-    let found = Decision::Found {
-        started: Started {
-            name: "test".into(),
-            selected: Selected::for_test("model"),
-            grants: RecordedGrants::default(),
-        },
-        resumable: true,
-        system: String::new(),
-    };
-    let mut draft = Draft::founding(&dir, 0);
-    let _ = draft.push(Line::Decision(found)).unwrap();
-    let mut recovered = draft.publish(&dir).unwrap();
-    let context = recovered.contexts.remove(&AgentId::new(0)).unwrap();
-    let run = Run {
-        log: recovered.log,
-        dir,
-    };
-    Session { run, context }
-}
-
-fn cut(log: &mut Session, from: u64, to: u64, note: Option<&str>) {
-    log.write(LocalTranscript::Evicted(eviction(from, to, note)));
-}
-
-fn rounds(log: &mut Session, n: u64) {
-    for k in 1..=n {
-        log.append_user(&format!("prompt {k}"));
-        log.append_assistant(ChatMessage::assistant(format!("reply {k}")));
-    }
-}
-
-fn wire(context: &Context) -> Vec<u8> {
-    serde_json::to_vec(&context.rendered()).expect("messages serialise")
-}
-
-fn regex(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("a test pattern is a regex")
-}
-
 /// An item as a test spells it: a turn by its id, an eviction by its span.
 #[derive(Debug, PartialEq, Eq)]
 enum Shown {
@@ -425,349 +238,16 @@ fn called(desc: Option<&str>) -> ChatMessage {
     })])
 }
 
-const BATCH: [&str; 3] = ["a", "c", "b"];
-
-fn batch(ids: &[&str]) -> ChatMessage {
-    ChatMessage::assistant(
-        ids.iter()
-            .map(|&id| {
-                ContentPart::ToolCall(crate::provider::ToolCall {
-                    call_id: id.into(),
-                    fn_name: "ral".into(),
-                    fn_arguments: serde_json::json!({"command": "pwd", "description": "locate"}),
-                    thought_signatures: None,
-                })
-            })
-            .collect::<Vec<_>>(),
-    )
-}
-
-fn batch_turn(ids: &[&str]) -> LocalTranscript {
-    LocalTranscript::AssistantMessage {
-        turn: 2,
-        message: batch(ids),
-        stop_reason: None,
-    }
-}
-
-fn dispatched(id: &str) -> LocalTranscript {
-    LocalTranscript::ToolDispatched { id: id.into() }
-}
-
-fn result(id: &str) -> ToolResult {
-    ToolResult {
-        id: id.into(),
-        content: format!("result for {id}"),
-    }
-}
-
 #[test]
-fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
-    let mut log = log();
-    log.append_user("where?");
-    let turn = log.context.next_id();
-    log.append_assistant(batch(&BATCH));
-    let dir = log.context.run_dir().clone();
-    let id = log.context.agent();
-    let assert_replay = |live: &Context| {
-        let back = scanned(&dir, id);
-        assert_eq!(back.state, live.state);
-        assert_eq!(wire(&back), wire(live));
-        assert_eq!(back.transcript_index(), live.transcript_index());
-    };
-    let before_dispatch = wire(&log.context);
-    let rows = log.context.transcript_index();
-    assert_eq!(log.context.pending_calls().collect::<Vec<_>>(), BATCH);
-    assert_eq!(log.context.in_flight(), None);
-
-    log.dispatch("a");
-    let commit = log.last_commit();
-    assert!(
-        matches!(commit.records().first.value(), Record::Transcript(Transcript::ToolDispatched { id }) if id == "a")
-    );
-    assert_eq!(
-        log.context.in_flight(),
-        Some(commit.records().first.locus())
-    );
-    assert_eq!(log.context.pending_calls().collect::<Vec<_>>(), BATCH);
-    assert_eq!(wire(&log.context), before_dispatch);
-    assert_eq!(log.context.transcript_index(), rows);
-    assert_eq!(log.context.turn(turn).unwrap().records().len(), 1);
-    assert_replay(&log.context);
-    assert!(matches!(
-        log.context.rewindable(turn),
-        Err(ContextFailure::Mutation { .. })
-    ));
-
-    log.complete_tool_call(result("a"));
-    assert_eq!(log.context.in_flight(), None);
-    assert_eq!(log.context.pending_calls().collect::<Vec<_>>(), BATCH[1..]);
-    assert_replay(&log.context);
-    for id in &BATCH[1..] {
-        log.answer_call(
-            Forensic::Error {
-                text: "not dispatched".into(),
-            }
-            .into(),
-            result(id),
-        );
-    }
-    assert_eq!(log.context.state, State::AwaitingAssistantAfterToolResults);
-    assert_eq!(log.context.pending_calls().next(), None);
-    assert_eq!(log.context.in_flight(), None);
-    let complete = wire(&log.context);
-    let bytes = log.context.history_bytes();
-
-    let reply = log.context.next_id();
-    log.append_assistant(ChatMessage::assistant("here"));
-    assert_eq!(log.context.state, State::ReadyForUser);
-    log.rewind(reply);
-    assert_eq!(log.context.state, State::AwaitingAssistantAfterToolResults);
-    assert_eq!(wire(&log.context), complete);
-    assert_eq!(log.context.history_bytes(), bytes);
-    assert_replay(&log.context);
-    log.rewind(turn);
-    assert_eq!(log.context.state, State::AwaitingAssistantAfterUser);
-    assert_eq!(texts(&log.context), ["where?"]);
-    assert_replay(&log.context);
-}
-
-#[test]
-fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() {
-    let unexpected = "is foreign protocol data";
-    for (case, records, reason) in [
-        (
-            "empty id",
-            vec![batch_turn(&[""])],
-            "a tool call has an empty id",
-        ),
-        (
-            "repeated id",
-            vec![batch_turn(&["a", "c", "a"])],
-            "tool call id \"a\" is repeated",
-        ),
-        (
-            "result out of order",
-            vec![batch_turn(&BATCH), LocalTranscript::ToolResult(result("c"))],
-            unexpected,
-        ),
-        (
-            "result out of order while dispatched",
-            vec![
-                batch_turn(&BATCH),
-                dispatched("a"),
-                LocalTranscript::ToolResult(result("c")),
-            ],
-            unexpected,
-        ),
-        (
-            "dispatch while dispatched",
-            vec![batch_turn(&BATCH), dispatched("a"), dispatched("a")],
-            unexpected,
-        ),
-        (
-            "dispatch of a non-front call",
-            vec![batch_turn(&BATCH), dispatched("c")],
-            unexpected,
-        ),
-        (
-            "result after the last",
-            vec![
-                batch_turn(&["a"]),
-                LocalTranscript::ToolResult(result("a")),
-                LocalTranscript::ToolResult(result("a")),
-            ],
-            unexpected,
-        ),
+fn a_message_is_labelled_by_its_first_line_or_else_its_declared_intent() {
+    let prose = ChatMessage::assistant("now the write\nsecond line");
+    for (message, label) in [
+        (called(Some("sweep the tree")), "sweep the tree"),
+        (called(None), ""),
+        (prose, "now the write"),
     ] {
-        let mut log = log();
-        log.append_user("where?");
-        let dir = log.context.run_dir();
-        for record in records {
-            let mut file = dir.append(RECORD).unwrap();
-            let line = Line::Local {
-                agent: log.context.agent(),
-                rows: NonEmpty::one(LocalRow::Authored(record.into())),
-            };
-            file.write_all(&commit_line(&line)).unwrap();
-            file.write_all(b"\n").unwrap();
-        }
-        let mut bytes = dir.read(RECORD).unwrap();
-        let torn = b"{torn";
-        dir.append(RECORD).unwrap().write_all(torn).unwrap();
-        bytes.extend_from_slice(torn);
-
-        let error = scan(dir.open_update(RECORD).unwrap(), dir)
-            .err()
-            .expect(case)
-            .to_string();
-        assert!(error.contains("refused line"), "{case}: {error}");
-        assert!(error.contains(reason), "{case}: {error}");
-        assert_eq!(dir.read(RECORD).unwrap(), bytes, "{case}");
+        assert_eq!(message_label(&message), label);
     }
-}
-
-#[test]
-fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order_with_their_times() {
-    let mut source = log();
-    source.append_user("where?");
-    let expected_prompt = wire(&source.context);
-    let prompt_bytes = source.context.history_bytes();
-    source.append_assistant(batch(&BATCH));
-    source.dispatch("a");
-    source.complete_tool_call(result("a"));
-    let child = source.run.fork(&source.context, 1);
-    let grandchild = source.run.fork(&child, 3);
-    let original = &source.context.linked()[1].at;
-    for context in [&child, &grandchild] {
-        assert_eq!(wire(context), expected_prompt);
-        assert_eq!(context.history_bytes(), prompt_bytes);
-        assert_eq!(context.turn(2).unwrap().bytes, 0);
-        assert_eq!(context.pending_calls().next(), None);
-        assert_eq!(&context.linked()[1].at, original);
-    }
-
-    for id in &BATCH[1..] {
-        source.answer_call(Forensic::Cancelled.into(), result(id));
-    }
-    let child = source.run.fork(&source.context, 2);
-    let complete = &source.context;
-    assert_eq!(wire(&child), wire(complete));
-    assert_eq!(child.history_bytes(), complete.history_bytes());
-    let times = |ctx: &Context| {
-        ctx.turn(2)
-            .unwrap()
-            .records()
-            .iter()
-            .map(Recorded::at_unix_ms)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(times(&child), times(complete));
-
-    let mut turns = complete.linked();
-    turns[1].at.loci.swap(2, 3);
-    refuses_link(&source, turns);
-}
-
-/// The run of `source`, extended by a spawn that inherits `turns` in place of
-/// the actor's own linked rows, is refused.
-fn refuses_link(source: &Session, turns: Vec<Linked>) {
-    let line = Line::Decision(Decision::Birth(Birth {
-        child: AgentId::new(9),
-        actor: source.context.agent(),
-        started: Started {
-            name: "forger".into(),
-            selected: Selected::for_test("model"),
-            grants: RecordedGrants::default(),
-        },
-        kind: BirthKind::Helper {
-            task: "task".into(),
-            inherited: Some(crate::record::Inherited {
-                turns,
-                evictions: source.context.evictions(),
-            }),
-        },
-        system: String::new(),
-        rows: Vec::new(),
-    }));
-    let image = OwnDir::for_test("refused-link").unwrap();
-    drop(
-        image
-            .publish(
-                RECORD,
-                &source.run.dir.read(RECORD).unwrap(),
-                Visibility::Private,
-            )
-            .unwrap(),
-    );
-    assert_sealed_refusal(&image, 0, &line, "exact snapshot");
-}
-
-fn scanned(dir: &OwnDir, id: AgentId) -> Context {
-    scan(dir.open_update(RECORD).unwrap(), dir)
-        .unwrap()
-        .replay
-        .context(id)
-        .unwrap()
-        .clone()
-}
-
-#[test]
-fn an_inherited_resident_pointer_must_open_as_its_row() {
-    let mut source = log();
-    source.append_user("first prompt");
-    for text in ["first addition", "second addition"] {
-        source.append_steering(text);
-    }
-    source.append_assistant(ChatMessage::assistant("first reply"));
-    rounds(&mut source, 1);
-    let turns = source.context.linked();
-    let mut headless = turns.clone();
-    drop(headless[0].at.loci.remove(0));
-    let mut permuted = turns.clone();
-    permuted[0].at.loci.swap(1, 2);
-    let mut wrong_id = turns.clone();
-    wrong_id[0].at = turns[2].at.clone();
-    let mut wrong_role = turns.clone();
-    wrong_role[0].row.role = Role::Assistant;
-    let mut pointless = turns;
-    pointless[0].at.loci.clear();
-
-    for turns in [headless, permuted, wrong_id, wrong_role, pointless] {
-        refuses_link(&source, turns);
-    }
-
-    let mut wrong_source = source.context.linked();
-    wrong_source[0].at.source = AgentId::new(42);
-    refuses_link(&source, wrong_source.clone());
-    let mut departed = there(1, span(1, 1), Role::User, "one", 10);
-    departed.body = Body::Evicted {
-        at: wrong_source[0].at.clone(),
-        under: span(1, 1),
-    };
-    let reader = Context {
-        table: Table::seeded(
-            AgentId::new(0),
-            source.context.run_dir().clone(),
-            vec![departed],
-            vec![eviction(1, 1, None)],
-        ),
-        ..Context::new(AgentId::new(0), source.context.run_dir().clone())
-    };
-    let refusal = reader.read_transcript(&[1]).unwrap_err();
-    assert!(matches!(refusal, ContextFailure::ReadBack {
-        cause: crate::failure::RecordReadFailure::LocusAgentMismatch { expected, found }, ..
-    } if expected == 42u64.into() && found == source.context.agent().get().into()));
-}
-
-/// A span is never inverted: neither constructed nor read back so.
-#[test]
-fn an_inverted_span_is_refused() {
-    assert!(Span::new(4, 3).is_err());
-    assert_eq!(
-        serde_json::from_str::<Span>(r#"{"from":3,"to":4}"#).expect("a span"),
-        span(3, 4)
-    );
-    assert!(serde_json::from_str::<Span>(r#"{"from":4,"to":3}"#).is_err());
-}
-
-/// A call-first message still states what it is for: where no prose opened
-/// the turn, the declared intent is its label.
-#[test]
-fn a_call_first_message_takes_its_label_from_the_declared_intent() {
-    assert_eq!(
-        message_label(&called(Some("sweep the tree"))),
-        "sweep the tree"
-    );
-}
-
-/// Prose keeps precedence, and a call that declared nothing leaves the label
-/// exactly as empty as before.
-#[test]
-fn prose_beats_intent_and_an_undeclared_call_stays_unlabelled() {
-    assert_eq!(message_label(&called(None)), "");
-    let prose = ChatMessage::assistant("now the write\nsecond line".to_string());
-    assert_eq!(message_label(&prose), "now the write");
 }
 
 #[test]
@@ -905,49 +385,26 @@ fn under_a_note() -> Context {
     context(turns, vec![eviction(1, 40, Some("read the lexer"))])
 }
 
-#[test]
-fn plan_eviction_is_a_prefix_over_the_frontier() {
-    let context = under_a_note();
-    assert_eq!(context.current_prompt(), Some(41));
-    assert_eq!(
-        context.plan_forced_eviction(200),
-        Some(span(1, 41)),
-        "the live prompt is charged and taken"
-    );
-    assert_eq!(
-        context.plan_forced_eviction(0),
-        Some(span(1, 42)),
-        "never the newest"
-    );
-    assert_eq!(context.plan_forced_eviction(1000), None);
-    context
-        .resolve_cut(span(41, 41))
-        .expect("the model may evict the live prompt");
-}
-
 /// A prefix that is one eviction alone would rewrite it with no note, saving
 /// nothing: no plan.
 #[test]
-fn a_lone_eviction_is_never_planned() {
+fn a_plan_is_the_least_prefix_that_spares_the_newest_turn() {
     let context = under_a_note();
-    assert_eq!(context.plan_forced_eviction(249), Some(span(1, 41)));
-    assert_eq!(
-        context.plan_forced_eviction(250),
-        None,
-        "only the eviction overflows"
-    );
-}
-
-/// Pressure at the next boundary finds only the harness's own eviction old
-/// enough to shed, and appends no second one.
-#[test]
-fn a_forced_eviction_never_rewrites_its_own_eviction() {
+    assert_eq!(context.current_prompt(), Some(41));
+    for (keep, planned) in [
+        (0, Some(span(1, 42))),
+        (200, Some(span(1, 41))),
+        (249, Some(span(1, 41))),
+        (250, None),
+        (1000, None),
+    ] {
+        assert_eq!(context.plan_forced_eviction(keep), planned, "keep {keep}");
+    }
+    assert_eq!(context.resolve_cut(span(41, 41)), Ok(()), "the live prompt");
     let mut context = exchanges(2);
     assert_eq!(context.plan_forced_eviction(0), Some(span(1, 3)));
     evict(&mut context, 1, 3, None).expect("a forced eviction");
-    assert_eq!(frontier(&context), [R(1, 3), T(4)]);
     assert_eq!(context.plan_forced_eviction(0), None);
-    assert_eq!(context.evictions().len(), 1);
 }
 
 /// A withdrawal is by id, keeps every row and eviction, leaves no eviction
@@ -1007,6 +464,10 @@ fn rewind_withdraws_by_id_and_refuses_an_anchor_inside_an_eviction() {
             evidence: WithdrawalEvidence::EarliestRetained(1u64.into())
         }
     );
+    assert_eq!(
+        context.rewindable(6).unwrap_err().describe(),
+        "turn 6 was already rewound or cleared away; the earliest you can rewind to is turn 1"
+    );
     context
         .rewindable(1)
         .expect("an evicted anchor starting an eviction may be rewound to");
@@ -1056,143 +517,6 @@ fn a_span_may_cover_a_withdrawn_run() {
     assert_eq!(locations(&context)[4], (5, Location::Withdrawn));
 }
 
-#[test]
-fn an_inherited_table_keeps_evictions() {
-    let mut parent = log();
-    rounds(&mut parent, 3);
-    cut(&mut parent, 3, 4, Some("inner"));
-    cut(&mut parent, 2, 5, Some("outer"));
-    let child = parent.run.fork(&parent.context, 1);
-    assert_eq!(wire(&child), wire(&parent.context));
-    let located = |context: &Context| {
-        context
-            .transcript_index()
-            .into_iter()
-            .map(|row| (row.span, row.location))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(located(&child), located(&parent.context));
-    let back = scanned(&parent.run.dir, child.agent());
-    assert_eq!(back.linked(), child.linked());
-    assert_eq!(back.evictions(), child.evictions());
-}
-
-#[test]
-fn live_and_scan_refuse_forged_inheritance_of_departed_turns() {
-    let forgeries: [fn(&mut crate::record::Inherited); 3] = [
-        |link| link.evictions.push(eviction(4, 6, Some("forged eviction"))),
-        |link| link.turns[2].row.location = under(2, 5),
-        |link| {
-            link.turns
-                .retain(|row| row.row.location != Location::Withdrawn);
-        },
-    ];
-    for forge in forgeries {
-        let mut parent = log();
-        rounds(&mut parent, 4);
-        cut(&mut parent, 3, 4, Some("inner"));
-        cut(&mut parent, 2, 5, Some("outer"));
-        parent.rewind(7);
-        let actor = inherited(&parent.context);
-        assert_eq!(actor.turns[2].row.location, under(3, 4));
-        assert_eq!(actor.turns[6].row.location, Location::Withdrawn);
-        let mut forged = actor.clone();
-        forge(&mut forged);
-        assert_ne!(actor, forged);
-        let id = AgentId::new(1);
-        let started = Started {
-            name: "invalid".into(),
-            selected: Selected::for_test("model"),
-            grants: RecordedGrants::default(),
-        };
-        let spawn = Decision::Birth(Birth {
-            child: id,
-            actor: parent.context.agent(),
-            started,
-            kind: BirthKind::Helper {
-                task: "task".into(),
-                inherited: Some(forged),
-            },
-            system: String::new(),
-            rows: vec![
-                Forensic::HarnessResult {
-                    text: "attempted spawn".into(),
-                }
-                .into(),
-            ],
-        });
-        let before = parent.run.dir.read(RECORD).unwrap();
-        let mut actor_context = parent.context.clone();
-        let result = parent
-            .run
-            .append(Line::Decision(spawn.clone()), Some(&mut actor_context));
-        assert!(matches!(result, Err(AppendError::Refused(_))));
-        assert_eq!(parent.run.dir.read(RECORD).unwrap(), before);
-        assert!(parent.run.log.node(id).is_none());
-        assert_sealed_refusal(&parent.run.dir, 0, &Line::Decision(spawn), "exact snapshot");
-    }
-}
-
-#[test]
-fn fold_equals_memo_across_nested_evictions() {
-    let mut live = log();
-    rounds(&mut live, 4);
-    cut(&mut live, 3, 4, Some("inner"));
-    cut(&mut live, 2, 5, Some("outer"));
-    cut(&mut live, 1, 6, None);
-    rounds(&mut live, 1);
-    let memo = scanned(&live.run.dir, live.context.agent());
-    assert_eq!(wire(&memo), wire(&live.context));
-    assert_eq!(memo.history_bytes(), live.context.history_bytes());
-    assert_eq!(memo.transcript_index(), live.context.transcript_index());
-}
-
-#[test]
-fn the_eviction_text_is_a_function_of_the_record() {
-    let record = eviction(3, 4, Some("the lexer was a dead end"));
-    let rendered = |bytes: usize, label: &str| {
-        texts(&context(
-            vec![
-                there(3, span(3, 4), Role::User, label, bytes),
-                there(4, span(3, 4), Role::Assistant, label, bytes),
-            ],
-            vec![record.clone()],
-        ))
-    };
-    assert_eq!(rendered(10, "one"), rendered(90_000, "another"));
-    assert_eq!(rendered(10, "one"), [render_eviction(&record)]);
-}
-
-#[test]
-fn grep_finds_a_note_and_names_its_span() {
-    let mut log = log();
-    rounds(&mut log, 4);
-    cut(&mut log, 3, 4, Some("the parser holds the duplicate flag"));
-    cut(&mut log, 5, 6, None);
-    let hits = |pattern: &str, turns: Option<&[u64]>| {
-        log.context
-            .grep_transcript(&regex(pattern), turns)
-            .expect("a legal search")
-            .hits
-    };
-    let noted = |hits: Vec<GrepHit>| {
-        hits.into_iter()
-            .filter(|hit| hit.kind == ItemKind::Eviction)
-            .map(|hit| (hit.span.from(), hit.span.to(), hit.line, hit.text))
-            .collect::<Vec<_>>()
-    };
-    let note = || vec![(3, 4, 1, "the parser holds the duplicate flag".to_string())];
-    assert_eq!(noted(hits("parser", None)), note());
-    assert_eq!(hits("parser", None).len(), 1, "no turn says parser");
-    assert_eq!(noted(hits("parser", Some(&[3, 4]))), note());
-    assert_eq!(hits("parser", Some(&[3])), Vec::<GrepHit>::new());
-    assert_eq!(
-        noted(hits(".", None)),
-        note(),
-        "a forced eviction's eviction has no note to search"
-    );
-}
-
 /// The prompt a turn belongs to is read off role and order.
 #[test]
 fn a_prompt_is_read_off_role_and_order() {
@@ -1216,215 +540,20 @@ fn a_prompt_is_read_off_role_and_order() {
     assert_eq!(context.current_turn(), Some(6));
 }
 
-/// An imported message opens a fresh turn in its own voice: the message is
-/// the one datum that says whose it was.
 #[test]
-fn an_import_opens_a_turn_in_its_messages_voice() {
+fn a_system_prompt_replaces_the_last_and_leaves_an_open_batch_alone() {
     let mut context = Context::new(AgentId::new(0), fixture_dir());
-    step(
-        &mut context,
-        Transcript::Import {
-            turn: 1,
-            message: ChatMessage::user("the parent's prompt"),
-        },
-    )
-    .expect("an import at a ready boundary");
-    step(
-        &mut context,
-        Transcript::Import {
-            turn: 2,
-            message: ChatMessage::assistant("the parent's answer"),
-        },
-    )
-    .expect("an import at a ready boundary");
-    assert_eq!(
-        context
-            .transcript_index()
-            .iter()
-            .map(|row| (row.span.from(), row.role, row.kind))
-            .collect::<Vec<_>>(),
-        vec![
-            (1, Role::User, ItemKind::Turn(TurnKind::Import)),
-            (2, Role::Assistant, ItemKind::Turn(TurnKind::Import)),
-        ]
-    );
-    assert_eq!(context.current_prompt(), Some(1));
-    assert_eq!(context.current_turn(), Some(2));
-}
-
-/// The one turn no eviction takes is the one being written.
-#[test]
-fn a_cut_refuses_the_unclosed_turn() {
-    let mut context = context(
-        vec![
-            here(1, Role::User, "one", 10),
-            here(2, Role::Assistant, "", 10),
-        ],
-        Vec::new(),
-    );
-    context.state = State::AwaitingAssistantAfterUser;
-    assert_eq!(
-        context.resolve_cut(span(2, 2)).unwrap_err(),
-        ContextFailure::CurrentlyWritten(2u64.into())
-    );
-    assert_eq!(
-        context.resolve_cut(span(9, 9)).unwrap_err(),
-        super::not_recorded_refusal_turn(9, Some(2))
-    );
-}
-
-/// A detour inside the work in hand: the good work stands, the detour
-/// leaves under one eviction, and the turn in hand is untouched.
-#[test]
-fn a_cut_inside_the_work_in_hand_leaves_one_eviction() {
-    let mut context = context(
-        vec![
-            here(30, Role::User, "fix the parser", 10),
-            here(31, Role::Assistant, "", 10),
-            here(32, Role::Assistant, "", 10),
-            here(33, Role::Assistant, "", 10),
-            here(34, Role::Assistant, "", 20 * 1024),
-            here(35, Role::Assistant, "", 20 * 1024),
-            here(36, Role::Assistant, "", 20 * 1024),
-            here(37, Role::Assistant, "", 10),
-        ],
-        Vec::new(),
-    );
-    context.state = State::AwaitingAssistantAfterUser;
-    evict(&mut context, 34, 36, Some("that read was a dead end")).expect("a legal cut");
-    assert_eq!(
-        frontier(&context),
-        [T(30), T(31), T(32), T(33), R(34, 36), T(37)]
-    );
-}
-
-/// Two evictions with a resident turn between them render two messages, each
-/// at its own place, and both weigh and count.
-#[test]
-fn two_evictions_stand_in_place_and_weigh_and_count() {
-    let context = context(
-        vec![
-            here(1, Role::User, "one", 10),
-            there(2, span(2, 2), Role::Assistant, "", 4 * 1024),
-            here(3, Role::User, "three", 10),
-            there(4, span(4, 4), Role::Assistant, "", 8 * 1024),
-            here(5, Role::User, "five", 10),
-        ],
-        vec![eviction(2, 2, None), eviction(4, 4, None)],
-    );
-    assert_eq!(frontier(&context), [T(1), R(2, 2), T(3), R(4, 4), T(5)]);
-    assert_eq!(
-        context.event_count(),
-        2,
-        "no resident turn holds a record here, so the count is the two evictions"
-    );
-    let rendered = context.rendered();
-    assert_eq!(
-        rendered.len(),
-        2,
-        "the resident turns hold no records, so only the evictions render"
-    );
-    assert_eq!(
-        context.history_bytes(),
-        message_bytes(&rendered) + 30,
-        "each eviction weighs beside the resident turns' own bytes"
-    );
-}
-
-/// A cut at a ready boundary may take the whole context, and the eviction
-/// then stands alone.
-#[test]
-fn a_cut_may_take_the_whole_context() {
-    let mut context = context(
-        vec![
-            here(1, Role::User, "one", 10),
-            here(2, Role::Assistant, "", 10),
-            here(3, Role::User, "three", 10),
-        ],
-        Vec::new(),
-    );
-    evict(&mut context, 1, 3, None).expect("a cut at rest");
-    assert_eq!(frontier(&context), [R(1, 3)]);
-    assert_eq!(context.rendered().len(), 1, "the eviction stands alone");
-}
-
-/// A clear withdraws every turn, keeps the system prompt, and waits for the
-/// batch in flight.
-#[test]
-fn a_clear_withdraws_every_turn_and_keeps_the_system_prompt() {
-    let mut context = context(
-        vec![
-            there(1, span(1, 1), Role::User, "one", 10),
-            here(2, Role::Assistant, "", 10),
-            here(3, Role::User, "three", 10),
-        ],
-        vec![eviction(1, 1, None)],
-    );
-    step(
-        &mut context,
-        Transcript::System {
-            text: "be brief".into(),
-        },
-    )
-    .expect("a system prompt");
-    context.state = State::AwaitingToolResults {
+    let awaiting = || State::AwaitingToolResults {
         pending: ["call".into()].into(),
         dispatched: None,
     };
-    assert!(
-        matches!(step(&mut context, Transcript::Cleared), Err(Refusal { .. })),
-        "a clear is refused mid-batch"
-    );
-    context.state = State::default();
-    step(&mut context, Transcript::Cleared).expect("a clear at rest");
-    assert!(
-        index(&context)
-            .iter()
-            .all(|(_, location)| *location == Location::Withdrawn)
-    );
-    assert_eq!(&**context.system(), "be brief");
-    assert_eq!(context.state, State::default());
-    assert_eq!(context.rendered().len(), 0);
-    assert_eq!(context.next_id(), 4);
-}
-
-/// `System` is folded, and neither opens a turn nor moves the automaton.
-#[test]
-fn a_system_prompt_is_folded_and_sequencing_neutral() {
-    let mut context = Context::new(AgentId::new(0), fixture_dir());
-    assert_eq!(&**context.system(), "");
-    context.state = State::AwaitingToolResults {
-        pending: ["call".into()].into(),
-        dispatched: None,
-    };
-    step(
-        &mut context,
-        Transcript::System {
-            text: "first".into(),
-        },
-    )
-    .expect("mid-batch");
-    step(
-        &mut context,
-        Transcript::System {
-            text: "second".into(),
-        },
-    )
-    .expect("a later prompt");
+    context.state = awaiting();
+    for text in ["first", "second"] {
+        step(&mut context, Transcript::System { text: text.into() }).unwrap();
+    }
     assert_eq!(&**context.system(), "second");
-    assert_eq!(context.transcript_index(), Vec::<SpanRow>::new());
-    assert_eq!(
-        context.state,
-        State::AwaitingToolResults {
-            pending: ["call".into()].into(),
-            dispatched: None,
-        }
-    );
-    assert_eq!(
-        context.rendered().len(),
-        0,
-        "the prompt travels beside the transcript"
-    );
+    assert_eq!(context.transcript_index(), []);
+    assert_eq!(context.state, awaiting());
 }
 
 /// A stale import is refused; a fresh one opens a turn under its own id.
@@ -1450,37 +579,6 @@ fn an_import_must_be_fresh() {
     )
     .expect("a fresh import");
     assert_eq!(context.current_turn(), Some(3));
-}
-
-/// A turn whose source file will not read back is refused as unreadable, by
-/// the file's name.
-#[test]
-fn an_unreadable_source_refuses_the_read_back() {
-    let source = AgentId::new(7);
-    let run = OwnDir::for_test("unreadable-parent").expect("a test directory");
-    let mut departed = there(1, span(1, 1), Role::User, "one", 10);
-    departed.body = Body::Evicted {
-        at: Pointer {
-            source,
-            loci: vec![Locus::placeholder(Seq::new(1, 0))],
-        },
-        under: span(1, 1),
-    };
-    let context = Context {
-        table: Table::seeded(
-            AgentId::new(0),
-            run.clone(),
-            vec![departed],
-            vec![eviction(1, 1, None)],
-        ),
-        ..Context::new(AgentId::new(0), run.clone())
-    };
-    let error = context.read_transcript(&[1]).unwrap_err();
-    let named = run.path().join(RECORD);
-    assert!(matches!(error,
-        ContextFailure::ReadBack { turn, source: actual_source, record, cause: crate::failure::RecordReadFailure::Io(_) }
-        if turn == 1u64.into() && actual_source == source.get().into()
-            && record == ral_core::text::quote_native(named.as_os_str())));
 }
 
 #[test]

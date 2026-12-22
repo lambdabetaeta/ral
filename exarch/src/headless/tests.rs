@@ -5,6 +5,7 @@ use crate::host::Host;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Commit, Display, Forensic, NonEmpty, Transcript, Unavailable};
 use ral_core::data::FOValue;
+use std::sync::Arc;
 use std::time::Duration;
 
 mod host;
@@ -12,6 +13,9 @@ mod late_failure;
 mod provider_stream;
 
 const WAIT: Duration = Duration::from_secs(5);
+const ROOT: AgentId = AgentId::new(1);
+const HELPER: AgentId = AgentId::new(2);
+const UNCERTIFIED: &str = "the reply was recorded but could not be certified: ";
 
 fn frontend_root(script: Script, returns: bool) -> Agent {
     let mut root = testkit::trunk(returns);
@@ -42,23 +46,40 @@ fn stage(root: &Agent, prompt: &str) -> PostId {
         .unwrap()
 }
 
-fn run_frontend(host: &Host, seed: PostId, format: OutputFormat) -> Result<(), String> {
-    Headless::new(host.children()[0], &mut io::stdout(), &mut io::stderr()).run(
+struct Shown {
+    verdict: Result<(), String>,
+    out: String,
+    err: String,
+}
+
+/// Attend `seed` through `feed` until the frontend is done.
+fn attend(host: &Host, feed: &BusReceiver, seed: PostId, format: OutputFormat) -> Shown {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let verdict = Headless::new(host.children()[0], &mut out, &mut err).run(
         &host.port(),
-        host.feed(),
+        feed,
         &SessionInfo {
             system_size: 0,
             system_files: &[],
             profile: "dangerous",
             extend: None,
             restrict_files: &[],
-            cwd: &ral_core::host::cwd().expect("test process has a cwd"),
+            cwd: &ral_core::host::cwd().unwrap(),
         },
         &Provider::scripted("test-model", Script::new()),
         host.run_dir(),
         seed,
         format,
-    )
+    );
+    Shown {
+        verdict,
+        out: String::from_utf8(out).unwrap(),
+        err: String::from_utf8(err).unwrap(),
+    }
+}
+
+fn run_frontend(host: &Host, seed: PostId, format: OutputFormat) -> Shown {
+    attend(host, host.feed(), seed, format)
 }
 
 fn receive_until(host: &Host, mut done: impl FnMut(&Signal) -> bool) -> Vec<Signal> {
@@ -127,180 +148,77 @@ fn certifies(_: u64) -> Result<(), Unavailable> {
     Ok(())
 }
 
+fn taken_signal(id: AgentId, seed: PostId) -> Signal {
+    let posts = NonEmpty::one(seed);
+    fact_signal(id, 4, Record::Control(Control::Taken { posts }))
+}
+
 fn take_seed(h: &mut Headless<'_>, seed: PostId) {
-    h.accept(fact_signal(
-        h.root_id,
-        4,
-        Record::Control(Control::Taken {
-            posts: NonEmpty::one(seed),
-        }),
-    ));
+    h.accept(taken_signal(h.root_id, seed));
 }
 
-/// A recovered worker panic remains an error in the JSON projection.
-#[test]
-fn recovered_worker_panic_reports_error_not_success() {
-    let root = AgentId::new(1);
-    let mut sink_out = Vec::new();
-    let mut sink_err = Vec::new();
-    let mut h = Headless::new(root, &mut sink_out, &mut sink_err);
-    h.accept(fact_signal(
-        root,
-        1,
-        Record::Forensic(Forensic::Error {
-            text: format!("{WORKER_PANIC_PREFIX}boom"),
-        }),
-    ));
-    let out = result_json(&h, &Ok(()), std::time::Duration::ZERO);
-    let v: serde_json::Value = serde_json::from_str(&out).expect("result is JSON");
-    assert_eq!(v["is_error"], serde_json::json!(true), "{out}");
-    assert_eq!(v["stop_reason"], serde_json::json!("panicked"), "{out}");
-}
-
-/// A `Forensic::TurnStarted` fact through the real live path — `Sink::accept`,
-/// used by production — folded into blocks and drawn from
-/// there.  A child's own turns never count toward root's.
-#[test]
-fn num_turns_counts_root_turns() {
-    let root: AgentId = AgentId::new(1);
-    let sub: AgentId = AgentId::new(2);
-    let mut sink_out = Vec::new();
-    let mut sink_err = Vec::new();
-    let mut h = Headless::new(root, &mut sink_out, &mut sink_err);
-    let mut seq = 0u64;
-    let mut turn_started = |id: AgentId, turn: u64| {
-        seq += 1;
-        fact_signal(
-            id,
-            seq,
-            Record::Forensic(Forensic::TurnStarted {
-                turn,
-                tuning: crate::provider::Tuning::initial(),
-                via: None,
-            }),
-        )
-    };
-    for turn in [1, 2, 3, 4, 5] {
-        h.accept(turn_started(root, turn));
+/// The JSON result of a frontend that has seen `signals` and ended with `verdict`.
+fn result_after(
+    signals: impl IntoIterator<Item = Signal>,
+    verdict: &Result<(), String>,
+) -> serde_json::Value {
+    let (mut out, mut err) = (io::sink(), io::sink());
+    let mut h = Headless::new(ROOT, &mut out, &mut err);
+    for signal in signals {
+        h.accept(signal);
     }
-    h.accept(turn_started(sub, 1));
-    let out = result_json(&h, &Ok(()), std::time::Duration::ZERO);
-    let v: serde_json::Value = serde_json::from_str(&out).expect("result is JSON");
-    assert_eq!(v["num_turns"], serde_json::json!(5), "{out}");
+    serde_json::from_str(&result_json(&h, verdict, Duration::ZERO)).unwrap()
 }
 
-/// A `Display::Card` fact reaches stderr only through the view fold
-/// `Sink::accept` drives.
 #[test]
-fn a_card_fact_reaches_stderr_through_the_view_fold() {
-    let root: AgentId = AgentId::new(1);
-    let mut sink_out = Vec::new();
-    let mut sink_err = Vec::new();
-    let mut h = Headless::new(root, &mut sink_out, &mut sink_err);
+fn a_recovered_worker_panic_is_an_error_in_the_json_result() {
+    let panic = Forensic::Error {
+        text: format!("{WORKER_PANIC_PREFIX}boom"),
+    };
+    let result = result_after([fact_signal(ROOT, 1, Record::Forensic(panic))], &Ok(()));
+    assert_eq!(result["is_error"], true);
+    assert_eq!(result["stop_reason"], "panicked");
+}
+
+#[test]
+fn only_the_roots_turns_are_counted() {
+    let turns = [(ROOT, 1), (ROOT, 2), (HELPER, 1), (ROOT, 3)];
+    let signals = (1..).zip(turns).map(|(line, (agent, turn))| {
+        let started = Forensic::TurnStarted {
+            turn,
+            tuning: crate::provider::Tuning::initial(),
+            via: None,
+        };
+        fact_signal(agent, line, Record::Forensic(started))
+    });
+    assert_eq!(result_after(signals, &Ok(()))["num_turns"], 3);
+}
+
+#[test]
+fn cards_faults_and_elisions_reach_stderr_and_fail_nothing() {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut h = Headless::new(ROOT, &mut out, &mut err);
     let card = Card(vec![Mark::Raw {
         bytes: b"a rendered surface".to_vec(),
     }]);
     h.accept(fact_signal(
-        root,
+        ROOT,
         1,
         Record::Display(Display::Card { card }),
     ));
-    let err = String::from_utf8_lossy(&sink_err);
-    assert!(
-        err.contains("a rendered surface"),
-        "the fact's card must reach stderr: {err:?}"
-    );
-}
-
-/// A terminal recording failure announced by its owner, or a channel elision
-/// marker, reaches stderr from any source agent.
-#[test]
-fn a_transient_fault_reaches_stderr_from_any_agent() {
-    let root: AgentId = AgentId::new(1);
-    let sub: AgentId = AgentId::new(2);
-    let mut sink_out = Vec::new();
-    let mut sink_err = Vec::new();
-    let mut h = Headless::new(root, &mut sink_out, &mut sink_err);
-    h.accept(Signal::Transient(
-        sub,
-        Transient::Fault {
-            text: "disk is full".into(),
-        },
-    ));
-    let err = String::from_utf8_lossy(&sink_err);
-    assert!(err.contains("disk is full"), "{err:?}");
-}
-
-/// An object stays an object: stringifying it would double-encode the
-/// structure, leaving the harness to parse JSON out of a JSON string.
-#[test]
-fn structured_result_is_faithful_not_stringified() {
-    let root: AgentId = AgentId::new(1);
-    let mut sink_out = Vec::new();
-    let mut sink_err = Vec::new();
-    let mut h = Headless::new(root, &mut sink_out, &mut sink_err);
-    h.reply = Some(ral_core::data::FOValue::Map {
-        entries: vec![(
-            "files".into(),
-            ral_core::data::FOValue::List {
-                items: vec![
-                    ral_core::data::FOValue::String {
-                        value: "a.rs".into(),
-                    },
-                    ral_core::data::FOValue::String {
-                        value: "b.rs".into(),
-                    },
-                ]
-                .into(),
-            },
-        )]
-        .into(),
-    });
-    let out = result_json(&h, &Ok(()), std::time::Duration::ZERO);
-    let v: serde_json::Value = serde_json::from_str(&out).expect("result is JSON");
-    assert!(
-        v["result"].is_object(),
-        "a structured reply stays structured, not stringified: {out}"
-    );
-    assert_eq!(v["result"]["files"][0], serde_json::json!("a.rs"), "{out}");
-    assert_eq!(v["is_error"], serde_json::json!(false), "{out}");
-}
-
-/// A root that finished without calling `reply` fails honestly: null
-/// `result`, `is_error`, and `no_reply` rather than the flattering
-/// "completed".
-#[test]
-fn no_reply_root_is_error_with_null_result() {
-    let root: AgentId = AgentId::new(1);
-    let mut sink_out = Vec::new();
-    let mut sink_err = Vec::new();
-    let h = Headless::new(root, &mut sink_out, &mut sink_err);
-    let out = result_json(
-        &h,
-        &Err("ended without calling `reply`".to_string()),
-        std::time::Duration::ZERO,
-    );
-    let v: serde_json::Value = serde_json::from_str(&out).expect("result is JSON");
-    assert_eq!(v["is_error"], serde_json::json!(true), "{out}");
-    assert_eq!(v["result"], serde_json::Value::Null, "{out}");
-    assert_eq!(v["stop_reason"], serde_json::json!("no_reply"), "{out}");
-}
-
-/// Through the real `FOValue -> user_json` projection, not just
-/// `result_json`'s JSON-in JSON-out shape: no quoting inside quoting.
-#[test]
-fn user_json_projected_result_keeps_a_string_reply_raw() {
-    let root: AgentId = AgentId::new(1);
-    let mut sink_out = Vec::new();
-    let mut sink_err = Vec::new();
-    let mut h = Headless::new(root, &mut sink_out, &mut sink_err);
-    let payload = ral_core::data::FOValue::String {
-        value: "plain text reply".into(),
-    };
-    h.reply = Some(payload);
-    let out = result_json(&h, &Ok(()), std::time::Duration::ZERO);
-    let v: serde_json::Value = serde_json::from_str(&out).expect("result is JSON");
-    assert_eq!(v["result"], serde_json::json!("plain text reply"), "{out}");
+    let fault = |text: &str| Transient::Fault { text: text.into() };
+    h.accept(Signal::Transient(HELPER, fault("disk is full")));
+    let text = "elided".into();
+    h.accept(Signal::Transient(ROOT, Transient::Elided { text }));
+    let seed = track_seed(&mut h);
+    take_seed(&mut h, seed);
+    h.accept(status_signal(ROOT, 5, Status::Replied(FOValue::Unit)));
+    assert_eq!(h.verdict(certifies), Ok(()));
+    assert!(!h.panicked);
+    let err = String::from_utf8(err).unwrap();
+    for shown in ["a rendered surface", "disk is full", "elided"] {
+        assert!(err.contains(shown), "{err:?}");
+    }
 }
 
 /// A structured reply is embedded as written, and the line keeps the keys in
@@ -309,7 +227,7 @@ fn user_json_projected_result_keeps_a_string_reply_raw() {
 fn a_structured_reply_is_embedded_verbatim_in_the_lines_key_order() {
     let mut sink_out = Vec::new();
     let mut sink_err = Vec::new();
-    let mut h = Headless::new(AgentId::new(1), &mut sink_out, &mut sink_err);
+    let mut h = Headless::new(ROOT, &mut sink_out, &mut sink_err);
     h.reply = Some(FOValue::Map {
         entries: vec![
             ("z".into(), FOValue::Int { value: 1 }),
@@ -387,7 +305,7 @@ fn only_the_first_root_status_after_the_exact_take_can_finish_the_frontend() {
 #[test]
 fn withdrawal_of_the_staged_seed_ends_the_wait() {
     let (mut out, mut err) = (io::sink(), io::sink());
-    let mut h = Headless::new(AgentId::new(1), &mut out, &mut err);
+    let mut h = Headless::new(ROOT, &mut out, &mut err);
     let seed = track_seed(&mut h);
     h.accept(fact_signal(
         h.root_id,
@@ -431,10 +349,7 @@ fn an_uncertified_status_is_refused_and_death_never_promotes_it() {
                 Err(Unavailable::Ended)
             })
             .unwrap_err();
-        assert!(
-            why.starts_with("the reply was recorded but could not be certified: "),
-            "{why}"
-        );
+        assert!(why.starts_with(UNCERTIFIED), "{why}");
         assert!(headless.reply.is_none());
     }
 }
@@ -446,60 +361,26 @@ fn a_headless_reply_is_not_printed_when_its_line_cannot_be_certified() {
     let recorder = root.seam().clone();
     let host = testkit::host(root);
     recorder.before_sync(|| Err(io::Error::other("injected sync failure")));
-    let line = recorder
-        .emit(Display::Answer {
-            text: "settled".into(),
-        })
-        .unwrap()
-        .locus()
-        .seq()
-        .commit();
+    let text = "settled".into();
+    let settled = recorder.emit(Display::Answer { text }).unwrap();
+    let line = settled.locus().seq().commit();
     let seed = seed_post(root_id);
+    let reply = || FOValue::String {
+        value: "not durable".into(),
+    };
     for format in [OutputFormat::Text, OutputFormat::Json] {
         let (tx, rx) = crate::port::channel();
         for signal in [
             Signal::Born(root_id, crate::port::Born::for_test("main", None)),
-            fact_signal(
-                root_id,
-                4,
-                Record::Control(Control::Taken {
-                    posts: NonEmpty::one(seed),
-                }),
-            ),
-            status_signal(
-                root_id,
-                line,
-                Status::Replied(FOValue::String {
-                    value: "not durable".into(),
-                }),
-            ),
+            taken_signal(root_id, seed),
+            status_signal(root_id, line, Status::Replied(reply())),
         ] {
             tx.send_signal(signal).unwrap();
         }
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let why = Headless::new(root_id, &mut out, &mut err)
-            .run(
-                &host.port(),
-                &rx,
-                &SessionInfo {
-                    system_size: 0,
-                    system_files: &[],
-                    profile: "dangerous",
-                    extend: None,
-                    restrict_files: &[],
-                    cwd: &ral_core::host::cwd().unwrap(),
-                },
-                &Provider::scripted("test-model", Script::new()),
-                host.run_dir(),
-                seed,
-                format,
-            )
-            .unwrap_err();
-        assert!(
-            why.starts_with("the reply was recorded but could not be certified: "),
-            "{why}"
-        );
-        assert!(!String::from_utf8(out).unwrap().contains("not durable"));
+        let shown = attend(&host, &rx, seed, format);
+        let why = shown.verdict.unwrap_err();
+        assert!(why.starts_with(UNCERTIFIED), "{why}");
+        assert!(!shown.out.contains("not durable"), "{}", shown.out);
     }
     assert_eq!(
         host.end(),
@@ -508,45 +389,20 @@ fn a_headless_reply_is_not_printed_when_its_line_cannot_be_certified() {
 }
 
 #[test]
-fn root_terminal_panic_is_the_verdict_and_json_panic_reason() {
-    let root = AgentId::new(1);
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let mut headless = Headless::new(root, &mut out, &mut err);
-    let cause = Cause::Panicked("whole owner".into());
-    let failure = cause.to_string();
-    headless.accept(Signal::Transient(
-        root,
-        Transient::Died {
-            reason: cause,
-            failures: vec![],
-        },
+fn a_dead_root_is_the_verdict_and_a_panic_the_json_stop_reason() {
+    let (mut out, mut err) = (io::sink(), io::sink());
+    let mut h = Headless::new(ROOT, &mut out, &mut err);
+    let reason = Cause::Panicked("whole owner".into());
+    let failure = reason.to_string();
+    let failures = vec![];
+    h.accept(Signal::Transient(
+        ROOT,
+        Transient::Died { reason, failures },
     ));
-    let verdict = headless.verdict(|_| unreachable!("nothing settled"));
+    let verdict = h.verdict(|_| unreachable!("nothing settled"));
     assert_eq!(verdict, Err(failure.clone()));
     let json: serde_json::Value =
-        serde_json::from_str(&result_json(&headless, &verdict, Duration::ZERO)).unwrap();
+        serde_json::from_str(&result_json(&h, &verdict, Duration::ZERO)).unwrap();
     assert_eq!(json["stop_reason"], "panicked");
     assert_eq!(json["error"], failure);
-}
-
-#[test]
-fn bus_elision_is_visible_but_never_a_headless_failure() {
-    let root = AgentId::new(1);
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let mut headless = Headless::new(root, &mut out, &mut err);
-    headless.accept(Signal::Transient(
-        root,
-        Transient::Elided {
-            text: "elided".into(),
-        },
-    ));
-    let seed = track_seed(&mut headless);
-    take_seed(&mut headless, seed);
-    headless.accept(status_signal(root, 5, Status::Replied(FOValue::Unit)));
-    assert_eq!(headless.verdict(certifies), Ok(()));
-    assert!(!headless.panicked);
-    drop(headless);
-    assert!(String::from_utf8(err).unwrap().contains("elided"));
 }

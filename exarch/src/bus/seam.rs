@@ -304,4 +304,4 @@ impl Emitter {
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
-mod tests;
+pub(super) mod tests;

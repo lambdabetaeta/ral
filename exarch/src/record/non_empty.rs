@@ -78,5 +78,12 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for NonEmpty<T> {
 }
 
 #[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "test code")]
-mod tests;
+mod tests {
+    use super::NonEmpty;
+
+    #[test]
+    fn non_empty_refuses_an_empty_array() {
+        let error = serde_json::from_str::<NonEmpty<i32>>("[]").unwrap_err();
+        assert!(error.to_string().contains("at least one"));
+    }
+}

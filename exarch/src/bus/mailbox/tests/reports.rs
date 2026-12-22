@@ -82,6 +82,28 @@ fn a_second_parent_post_remains_owed_after_the_first_reply() {
 }
 
 #[test]
+fn one_report_answers_every_parent_post_taken_up() {
+    let parent = mailbox(Admission::Free);
+    let actor = parent.address();
+    let mut helper = helper_of(actor, "first", WAIT);
+    let address = helper.address().clone();
+    let _task = take_with(&mut helper, Then::Job);
+    actor
+        .message(&address, "second", |_| rows("message"))
+        .unwrap();
+    let _second = take(&mut helper);
+    let sibling = helper_of(actor, "other", WAIT);
+    address
+        .deliver_report(Status::Replied(FOValue::Unit))
+        .unwrap();
+    assert!(!address.owes());
+    assert_eq!(actor.queued_posts().len(), 1);
+    address.close(Cause::Ended, None).unwrap();
+    assert_eq!(actor.queued_posts().len(), 1, "nothing is owed");
+    assert!(actor.is_live() && sibling.address().is_live());
+}
+
+#[test]
 fn close_pays_a_taken_task_and_does_not_accept_an_extra_report() {
     let mut parent = mailbox(Admission::Free);
     let mut helper = helper_of(parent.address(), "owed", WAIT);

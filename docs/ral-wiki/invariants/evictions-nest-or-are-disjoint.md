@@ -12,7 +12,7 @@
 
 - `Context::resolve_cut` refuses a span whose `from` or `to + 1` lies strictly inside an eviction (`ContextFailure::StraddledEviction`), for the writer and, through `Context::check`, for replay (`exarch/src/record/context/fold.rs`).
 - `Context::check` also refuses a `Rewound` anchor inside an eviction (`Context::rewindable`). An inherited table is the actor's own, checked for equality at birth.
-- Tests: `a_run_cutting_an_eviction_is_refused`, `a_larger_run_nests_the_eviction`, `a_run_over_one_eviction_rewrites_its_note`, `rewind_withdraws_by_id_and_refuses_an_anchor_inside_an_eviction`, `an_inherited_table_keeps_evictions` (`exarch/src/record/context/tests.rs`); `evict_refuses_the_unclosed_turn_the_unknown_and_a_run_cutting_an_eviction` (`exarch/src/bus/session/tests.rs`).
+- Tests: `a_run_cutting_an_eviction_is_refused`, `a_larger_run_nests_the_eviction`, `a_run_over_one_eviction_rewrites_its_note`, `rewind_withdraws_by_id_and_refuses_an_anchor_inside_an_eviction` (`exarch/src/record/context/tests.rs`); `an_inherited_table_keeps_evictions` (`exarch/src/bus/session/tests/fork.rs`); `evict_refuses_the_unclosed_turn_the_unknown_and_a_run_cutting_an_eviction` (`exarch/src/bus/session/tests.rs`).
 
 ## See also
 

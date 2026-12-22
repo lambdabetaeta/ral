@@ -11,7 +11,7 @@
 
 - `Delta::Retry` in `exarch/src/provider/stream.rs` is emitted before each re-issued attempt; `Agent::round_trip` in `exarch/src/agent/deliberate.rs` seals the failed attempt's display lanes and records `Forensic::UsageDelta` and `Forensic::Retried` and nothing else.
 - `Forensic::Retried` is the log's alone: `exarch/src/record/view.rs` maps it to `Delta::Quiet`.
-- Pinned by `retried_generated_streams_record_one_unknown_attempt_and_meter_it_once` in `exarch/src/headless/tests/provider_stream.rs` (one `Retried` per failure, one assistant message, no abandoned text in later requests) and `a_retry_seals_the_failed_attempts_lanes` in `exarch/src/record/stream/tests.rs`.
+- Pinned by `retried_generated_streams_record_one_unknown_attempt_and_meter_it_once` in `exarch/src/headless/tests/provider_stream.rs` (one `Retried` per failure, one assistant message, no abandoned text in later requests) and `a_retry_seals_the_failed_attempts_lanes` in `exarch/src/bus/stream/tests.rs`.
 
 ## See also
 

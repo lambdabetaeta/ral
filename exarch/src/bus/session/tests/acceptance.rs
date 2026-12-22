@@ -4,7 +4,7 @@ use crate::provider::Usage;
 use crate::record::tests::{pending_post, sealed};
 use crate::record::{
     Authored, Birth, BirthKind, BlockKind, Blocks, Burst, Delta, End, Forest, Line, LocalControl,
-    LocalPost, LocalRow, LocalSender, LocalTranscript, Pre, Presentation, Refusal, Schedule,
+    LocalPost, LocalRow, LocalSender, LocalTranscript, Locus, Pre, Presentation, Refusal, Schedule,
     ScheduleOrigin,
 };
 use genai::chat::Binary;
@@ -12,20 +12,6 @@ use std::sync::Arc;
 
 fn raw_append(dir: &OwnDir, bytes: &[u8]) {
     dir.append(RECORD).unwrap().write_all(bytes).unwrap();
-}
-
-fn raw_record(dir: &OwnDir, line: &Line) {
-    let mut bytes = commit_line(line);
-    bytes.push(b'\n');
-    raw_append(dir, &bytes);
-}
-
-fn post_for(log: &AgentLog, sender: LocalSender, text: &str) -> PostId {
-    let post = LocalControl::Posted(LocalPost {
-        sender,
-        text: text.into(),
-    });
-    PostId::of(&control_line(log, post))
 }
 
 fn control_line(log: &AgentLog, control: LocalControl) -> Commit {
@@ -39,116 +25,107 @@ fn stage_prompt(run: &Arc<Run>, id: AgentId, text: &str) -> PostId {
     PostId::of(&appended.commits.pop().unwrap())
 }
 
+/// The writer refuses it live, which cuts its root; a seal does not make it
+/// valid, and a tear after it does not excuse it.
 #[test]
-fn live_slices_and_blocks_match_the_scanned_prefix() {
-    let dir = fixture_dir("scan-parity");
-    let mut root = founding(&dir, "sys", RecordedGrants::default());
-    let id = root.id();
-    let child = mnemon(&root, AgentId::new(1));
-    root.append_user(
-        "question".into(),
-        None,
-        Voice::Human,
-        Some("preface".into()),
-    )
-    .unwrap();
-    let post = post_for(&root, LocalSender::Human { preface: None }, "steer");
-    drop(control_line(
-        &root,
-        LocalControl::Taken {
-            posts: NonEmpty::one(post),
-        },
-    ));
-    root.append_steering("steer".into(), Voice::Human, None)
-        .unwrap();
-    root.append_assistant(ChatMessage::assistant("answer"), None)
-        .unwrap();
-    let mut live = Blocks::<()>::new();
-    let live_rows: Vec<_> = commits(root.seam())
-        .into_iter()
-        .flat_map(Commit::into_records)
-        .collect();
-    for row in &live_rows {
-        drop(live.try_step(row).unwrap());
-    }
-    let tree = scanned(&dir);
-    let snapshot = tree.snapshot(id).unwrap();
-    let disk = snapshot
-        .records()
-        .unwrap()
-        .collect::<io::Result<Vec<_>>>()
-        .unwrap();
-    assert_eq!(
-        disk.iter()
-            .map(|r| (r.agent(), r.locus()))
-            .collect::<Vec<_>>(),
-        live_rows
-            .iter()
-            .map(|r| (r.agent(), r.locus()))
-            .collect::<Vec<_>>()
-    );
-    assert!(disk.iter().all(|r| r.agent() != child.id()));
-    let mut folded = Blocks::<()>::new();
-    for row in &disk {
-        drop(folded.try_step(row).unwrap());
-    }
-    assert_eq!(folded.last_input(), live.last_input());
-    assert_eq!(
-        folded.prompts().collect::<Vec<_>>(),
-        live.prompts().collect::<Vec<_>>()
-    );
-    assert_eq!(*tree.replay.control(id), root.seam().run().control(id));
-    assert_eq!(
-        tree.replay.head(id).last_activity,
-        disk.last().unwrap().at_unix_ms()
-    );
-    assert_eq!(
-        tree.replay.context(id).unwrap().transcript_index(),
-        root.context().transcript_index()
-    );
-}
-
-#[test]
-fn invalid_transcript_is_refused_before_append_and_as_a_sealed_line_at_scan() {
-    let mut agent = fresh_root();
-    let path = agent.context().run_dir().clone();
-    let before = path.read(RECORD).unwrap();
-    let forbidden = LocalTranscript::ToolDispatched {
-        id: "unsolicited".into(),
+fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() {
+    let batch = |ids: &[&str]| LocalTranscript::AssistantMessage {
+        turn: 2,
+        message: ChatMessage::assistant(ids.iter().map(|id| tool_call(id)).collect::<Vec<_>>()),
+        stop_reason: None,
     };
-    assert!(matches!(
-        agent.record_line(NonEmpty::one(forbidden.clone().into())),
-        Err(Unavailable::Ended)
-    ));
-    assert_eq!(path.read(RECORD).unwrap(), before);
-    let refusal = agent
-        .seam()
-        .fault()
-        .expect("the refused line cuts its root");
-    assert!(matches!(refusal.cause(), Cause::Refused(_)));
+    let dispatched = |id: &str| LocalTranscript::ToolDispatched { id: id.into() };
+    let result = |id: &str| {
+        LocalTranscript::ToolResult(ToolResult {
+            id: id.into(),
+            content: "result".into(),
+        })
+    };
+    let abc = || batch(&["a", "b", "c"]);
+    let foreign = "is foreign protocol data";
+    for (case, rows, reason) in [
+        (
+            "empty id",
+            vec![batch(&[""])],
+            "a tool call has an empty id",
+        ),
+        (
+            "repeated id",
+            vec![batch(&["a", "c", "a"])],
+            "tool call id \"a\" is repeated",
+        ),
+        ("result out of order", vec![abc(), result("c")], foreign),
+        (
+            "result of another than the dispatched call",
+            vec![abc(), dispatched("a"), result("c")],
+            foreign,
+        ),
+        (
+            "dispatch while dispatched",
+            vec![abc(), dispatched("a"), dispatched("a")],
+            foreign,
+        ),
+        (
+            "dispatch out of order",
+            vec![abc(), dispatched("c")],
+            foreign,
+        ),
+        (
+            "result after the last",
+            vec![batch(&["a"]), result("a"), result("a")],
+            foreign,
+        ),
+    ] {
+        let mut log = fresh_root();
+        log.append_user("where?".into(), None, Voice::Human, None)
+            .unwrap();
+        let dir = log.context().run_dir().clone();
+        let (last, accepted) = rows.split_last().unwrap();
+        for row in accepted {
+            drop(log.record_line(NonEmpty::one(row.clone().into())).unwrap());
+        }
+        let before = dir.read(RECORD).unwrap();
+        let refused = log.record_line(NonEmpty::one(last.clone().into()));
+        assert!(matches!(refused, Err(Unavailable::Ended)), "{case}");
+        assert_eq!(dir.read(RECORD).unwrap(), before, "{case}");
+        let fault = log.seam().fault().expect("the refusal cuts the root");
+        assert!(matches!(fault.cause(), Cause::Refused(_)), "{case}");
 
-    raw_record(
-        &path,
-        &Line::Local {
-            agent: agent.id(),
-            rows: NonEmpty::one(LocalRow::Authored(forbidden.into())),
-        },
-    );
-    let malformed = path.read(RECORD).unwrap();
-    let error = scan(path.open_update(RECORD).unwrap(), &path)
-        .err()
-        .expect("a valid seal is not a valid decision");
-    assert!(error.to_string().contains("refused line 2"), "{error}");
-    assert_eq!(path.read(RECORD).unwrap(), malformed);
+        let line = Line::Local {
+            agent: log.id(),
+            rows: NonEmpty::one(LocalRow::Authored(last.clone().into())),
+        };
+        raw_append(&dir, &commit_line(&line));
+        raw_append(&dir, b"\n{torn");
+        let image = dir.read(RECORD).unwrap();
+        let error = scan(dir.open_update(RECORD).unwrap(), &dir).err();
+        let error = error.expect(case).to_string();
+        assert!(error.contains("refused line"), "{case}: {error}");
+        assert!(error.contains(reason), "{case}: {error}");
+        assert_eq!(dir.read(RECORD).unwrap(), image, "{case}");
+    }
 }
 
 #[test]
 fn scan_distinguishes_a_final_tear_from_foreign_or_interior_damage() {
+    let row = |text: &str| {
+        let row = Presentation::from(Forensic::SystemNote { text: text.into() });
+        commit_line(&Line::Local {
+            agent: AgentId::new(0),
+            rows: NonEmpty::one(LocalRow::Authored(row.into())),
+        })
+    };
+    // A sealed line of the right length whose bytes are not all on disk.
+    let whole = String::from_utf8(row("alpha")).unwrap();
+    let unsealed = whole.replace("alpha", "gamma") + "\n";
+    let interior = format!("{unsealed}{whole}\n");
     for (tail, is_tear) in [
         (b"{torn".as_slice(), true),
         (b"{torn}\n".as_slice(), true),
+        (unsealed.as_bytes(), true),
         (b"[1]\n".as_slice(), false),
         (b"{torn}\n[1]\n".as_slice(), false),
+        (interior.as_bytes(), false),
     ] {
         let log = fresh_root();
         let dir = log.context().run_dir();
@@ -196,65 +173,43 @@ fn an_empty_or_torn_published_head_and_an_old_sealed_body_refuse_read_only() {
 }
 
 #[test]
-fn recovery_pays_a_helper_once_and_imports_its_report_in_the_parent() {
+fn admission_refuses_two_roots_headless_and_one_name_twice() {
     let root = fresh_root();
-    let child = mnemon(&root, AgentId::new(1));
-    let dir = root.context().run_dir();
-    let tree = scanned(dir);
-    let control = &tree.replay.control(child.id());
-    let task = control.mail().pending().next().unwrap().0;
-    drop(control_line(
-        &child,
-        LocalControl::Taken {
-            posts: NonEmpty::one(task),
-        },
-    ));
-    let activity = scanned(dir).replay.head(child.id()).last_activity;
-    let mut request = options(Some((
-        SeedKind::Continue,
-        "Carry on where you left off.".into(),
-    )));
-    request.headless = true;
-    request.now = activity + 5;
-    let (run, contexts, seeds) = recover(dir, &request);
-    let [(seeded, seed)] = seeds[..] else {
-        panic!("one staged seed")
-    };
-    assert_eq!(seeded, root.id());
-    let parent_state = run.control(root.id());
-    assert_eq!(parent_state.mail().life(), Life::Interrupted);
-    assert_eq!(
-        parent_state
-            .mail()
-            .pending()
-            .map(|(id, _)| id)
-            .collect::<Vec<_>>(),
-        [seed]
-    );
-    assert!(matches!(
-        run.control(child.id()).mail().status(),
-        Some((_, Status::Failed(Cause::Restarted)))
-    ));
-    let parent = contexts[&root.id()].rendered();
-    assert!(parent.iter().any(|m| {
-        m.content
-            .first_text()
-            .is_some_and(|t| t.contains("report from agent 1"))
-    }));
-    let written = run.written().unwrap();
-    assert_eq!(scanned(dir).replay.head(child.id()).last_activity, activity);
-    let (run, _, reserved) = recover(dir, &request);
-    assert_eq!(reserved, seeds);
-    assert_eq!(
-        run.written().unwrap(),
-        written,
-        "a second opening owes no additional line"
-    );
+    let run = root.seam().run();
+    let new = LocalControl::Posted(LocalPost {
+        sender: LocalSender::Command(Verb::New { name: None }),
+        text: "/new".into(),
+    });
+    let command = PostId::of(&control_line(&root, new));
+    let started = scanned(root.context().run_dir())
+        .replay
+        .head(root.id())
+        .started
+        .clone();
+    let second = Decision::Birth(Birth {
+        child: AgentId::new(1),
+        actor: root.id(),
+        started,
+        kind: BirthKind::New { command },
+        system: String::new(),
+        rows: Vec::new(),
+    });
+    drop(run.write(second, None).unwrap());
+    for (headless, reason) in [
+        (true, "exactly one open human root, not 2"),
+        (false, "both hold the open name"),
+    ] {
+        let mut options = options(Some((SeedKind::Prompt, "go on".into())));
+        options.headless = headless;
+        let mut tree = scanned(root.context().run_dir());
+        let refused = admit(&mut tree, &options, |_, _| Ok(())).err().unwrap();
+        assert!(refused.to_string().contains(reason), "{refused}");
+    }
 }
 
 #[test]
 fn a_staged_prompt_is_reused_or_imported_once() {
-    let root = AgentLog::for_test(AgentId::new(0), "model").unwrap();
+    let root = fresh_root();
     let first = stage_prompt(root.seam().run(), root.id(), "old prompt");
     let dir = root.context().run_dir();
     let (run, _, seeds) = recover(dir, &options(Some((SeedKind::Prompt, "old prompt".into()))));
@@ -291,84 +246,34 @@ fn a_staged_prompt_is_reused_or_imported_once() {
 }
 
 #[test]
-fn read_only_admission_leaves_seed_and_booking_intact() {
-    let log = AgentLog::for_test(AgentId::new(0), "model").unwrap();
-    let _ = stage_prompt(log.seam().run(), log.id(), "do something");
-    let first = LocalControl::Scheduled {
-        label: "cron".into(),
+fn a_missed_booking_is_imported_once_and_interrupts_nothing() {
+    let root = fresh_root();
+    let id = root.id();
+    let missed = LocalControl::Scheduled {
+        label: "check".into(),
         schedule: Schedule {
-            prompt: "check".into(),
-            trigger: "soon".into(),
-            cron: Some("0 0 * * *".into()),
-            next_unix_ms: 5,
+            prompt: "check the meter".into(),
+            trigger: "once".into(),
+            cron: None,
+            next_unix_ms: 1,
             fires: 0,
             origin: ScheduleOrigin::Agent,
         },
     };
-    drop(control_line(&log, first));
-    let dir = log.context().run_dir();
-    let before = dir.read(RECORD).unwrap();
-    let mut tree = scanned(dir);
-    let mut no_seed = options(None);
-    no_seed.headless = true;
-    assert!(admit(&mut tree, &no_seed, |_, _| Ok(())).is_err());
-    assert_eq!(dir.read(RECORD).unwrap(), before);
-}
-
-#[test]
-fn recovery_discards_a_spent_reset_wakeup_but_imports_one_missed_booking() {
-    let root = AgentLog::for_test(AgentId::new(0), "model").unwrap();
-    let schedule = |origin, prompt: &str| Schedule {
-        prompt: prompt.into(),
-        trigger: "once".into(),
-        cron: None,
-        next_unix_ms: 1,
-        fires: 0,
-        origin,
-    };
-    for (label, booking) in [
-        (
-            "reset",
-            schedule(ScheduleOrigin::ProviderReset, "old reset notice"),
-        ),
-        ("check", schedule(ScheduleOrigin::Agent, "check the meter")),
-    ] {
-        drop(control_line(
-            &root,
-            LocalControl::Scheduled {
-                label: label.into(),
-                schedule: booking,
-            },
-        ));
-    }
-    let id = root.id();
-    let run = root.seam().run();
-    drop(
-        run.write_built(id, None, 2, |pre| {
-            pre.fire(id, "reset", None, "old reset notice".into())
-        })
-        .unwrap(),
-    );
-    let state = run.control(id);
-    assert!(state.schedules().booked("reset").is_none());
-    assert_eq!(state.mail().pending().count(), 1);
+    drop(control_line(&root, missed));
     let dir = root.context().run_dir();
-    let mut request = options(None);
-    request.now = 1000;
-    request.resume_on_reset = false;
-    let (run, contexts, _) = recover(dir, &request);
+    let (run, contexts, _) = recover(dir, &options(None));
     let state = run.control(id);
     assert!(state.schedules().is_empty());
     assert!(state.mail().pending().next().is_none());
     assert_eq!(state.mail().life(), Life::Idle);
     let context = contexts[&id].rendered();
     let note = context.last().unwrap().content.first_text().unwrap();
-    assert!(!note.contains("old reset notice"));
     assert_eq!(note.matches("check the meter").count(), 1);
     assert!(note.contains("missed at"));
-    let cursor = run.written().unwrap();
+    let written = run.written().unwrap();
     let (retry, _, _) = recover(dir, &options(None));
-    assert_eq!(retry.written().unwrap(), cursor);
+    assert_eq!(retry.written().unwrap(), written);
 }
 
 #[test]
@@ -564,6 +469,8 @@ struct Live {
     logs: BTreeMap<AgentId, AgentLog>,
     publisher: Arc<Publisher>,
     lines: u64,
+    /// The rows of every line but the founding, as published.
+    rows: Vec<(AgentId, Locus)>,
     /// The scanned forest after the last line.
     forest: Forest,
 }
@@ -598,26 +505,6 @@ fn posted(sender: LocalSender) -> LocalControl {
     })
 }
 
-fn assert_same_context(who: AgentId, live: &Context, scanned: &Context) {
-    assert_eq!(
-        live.transcript_index(),
-        scanned.transcript_index(),
-        "index of agent {who}"
-    );
-    assert_eq!(
-        live.evictions(),
-        scanned.evictions(),
-        "evictions of agent {who}"
-    );
-    assert_eq!(live.next_id(), scanned.next_id(), "next id of agent {who}");
-    assert_eq!(live.system(), scanned.system(), "system of agent {who}");
-    assert_eq!(
-        serde_json::to_value(live.rendered()).unwrap(),
-        serde_json::to_value(scanned.rendered()).unwrap(),
-        "rendering of agent {who}"
-    );
-}
-
 impl Live {
     fn found() -> Self {
         let dir = fixture_dir("scan-parity-every-variant");
@@ -641,6 +528,7 @@ impl Live {
             run,
             publisher,
             lines: 0,
+            rows: Vec::new(),
             forest: Forest::default(),
         };
         live.check();
@@ -680,7 +568,10 @@ impl Live {
                 self.lines
             );
             match tree.replay.context(id) {
-                Some(scanned) => assert_same_context(id, self.logs[&id].context(), scanned),
+                Some(scanned) => {
+                    let when = format!("of agent {id} after line {}", self.lines);
+                    assert_same_context(self.logs[&id].context(), scanned, &when);
+                }
                 None => assert!(!tree.replay.forest().get(id).unwrap().is_open()),
             }
         }
@@ -693,8 +584,8 @@ impl Live {
         self.forest = tree.replay.forest().clone();
     }
 
-    /// The slice names the agent's previous slice as the scan does.
-    fn assert_prev(&self, commit: &Commit) {
+    /// The slice names the agent's previous slice as the scan does. Keep its rows.
+    fn published(&mut self, commit: &Commit) {
         let last = self
             .forest
             .get(commit.agent())
@@ -706,6 +597,9 @@ impl Live {
             commit.agent(),
             commit.number()
         );
+        let rows = commit.records().iter();
+        self.rows
+            .extend(rows.map(|row| (row.agent(), row.locus().clone())));
     }
 
     fn pending(&self, agent: AgentId, wanted: impl Fn(&Sender) -> bool) -> PostId {
@@ -738,7 +632,7 @@ impl Live {
         };
         let written = self.run.write_built(agent, context, AT, build).unwrap();
         for commit in written.commits {
-            self.assert_prev(&commit);
+            self.published(&commit);
             let agent = commit.agent();
             if !self.logs.contains_key(&agent) {
                 let Record::Control(Control::SessionStarted { started, .. }) =
@@ -762,7 +656,7 @@ impl Live {
     fn local(&mut self, agent: AgentId, control: LocalControl) -> PostId {
         let rows = rows_of(NonEmpty::one(control), []);
         let commit = self.run.write_rows(agent, rows, None).unwrap();
-        self.assert_prev(&commit);
+        self.published(&commit);
         self.check();
         PostId::of(&commit)
     }
@@ -960,4 +854,19 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
         Some(root),
         None,
     );
+
+    let tree = scanned(&live.dir);
+    for id in [root, h1, h2, h3, h4, h5, h6, h7, r1, r2] {
+        let snapshot = tree.snapshot(id).unwrap();
+        let read: Vec<_> = snapshot
+            .records()
+            .unwrap()
+            .map(|row| row.unwrap())
+            .map(|row| (row.agent(), row.locus().clone()))
+            .collect();
+        assert!(read.iter().all(|(agent, _)| *agent == id));
+        for row in live.rows.iter().filter(|(agent, _)| *agent == id) {
+            assert!(read.contains(row), "agent {id} reads its row {row:?}");
+        }
+    }
 }

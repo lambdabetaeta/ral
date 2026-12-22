@@ -18,7 +18,6 @@ mod acceptance;
 mod admission;
 mod hands;
 mod hold;
-mod integration;
 mod jobs;
 mod preface;
 mod queue;

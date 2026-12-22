@@ -109,6 +109,14 @@ fn answer(lines: impl IntoIterator<Item = Line>, restarted: bool) -> String {
 
 #[test]
 fn interrupted_evidence_keeps_repeated_observations_and_names_each_write_outcome() {
+    let no_witness: [Presentation; 2] = [
+        Display::Observation {
+            value: FOValue::Unit,
+            deferred: false,
+        }
+        .into(),
+        Forensic::Cancelled.into(),
+    ];
     let records = [
         read("readme"),
         read("readme"),
@@ -123,7 +131,7 @@ fn interrupted_evidence_keeps_repeated_observations_and_names_each_write_outcome
         desk(EnquiryAction::Schedule, "paper", false),
         desk(EnquiryAction::Message, "private", true),
     ];
-    let answer = answer([rows(records)], false);
+    let answer = answer([rows(no_witness), rows(records)], false);
     assert_eq!(
         answer,
         concat!(
@@ -164,35 +172,6 @@ fn interrupted_evidence_caps_observations_and_changes_together_but_not_desk_rows
             "… and 1 more",
             "[EXARCH // nothing else of this call was recorded.]",
         ]
-    );
-}
-
-#[test]
-fn interrupted_evidence_without_witnesses_says_no_effect_was_recorded() {
-    let records: [Presentation; 3] = [
-        Display::Observation {
-            value: FOValue::Unit,
-            deferred: false,
-        }
-        .into(),
-        Display::ToolCall {
-            tool: "ral".into(),
-            cmd: "pwd".into(),
-            summary: Some("not evidence".into()),
-        }
-        .into(),
-        Forensic::Error {
-            text: "not a witness".into(),
-        }
-        .into(),
-    ];
-    let answer = answer([rows(records)], true);
-    assert_eq!(
-        answer,
-        concat!(
-            "[EXARCH // exarch stopped after this call was dispatched: it may have run in part, and processes it started may still be running.]\n",
-            "[EXARCH // it recorded no effect before the stop.]"
-        )
     );
 }
 

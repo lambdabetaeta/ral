@@ -12,6 +12,8 @@ fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
     drop(exchange);
     settled(&mut mailbox, false);
     let hold = run.try_hold().expect("a resting owner holds no lease");
+    assert!(run.is_held());
+    assert!(run.try_hold().is_none(), "one hold at a time");
     address.steer("second".into(), None).unwrap();
     let woken = park(mailbox, true, |next| match next {
         Next::Take { hand, .. } => take_input(hand, Then::Nothing),
@@ -22,6 +24,7 @@ fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
         .inspect(|view| assert!(!view.waiting_for_input()))
         .unwrap();
     drop(hold);
+    assert!(!run.is_held());
     let (_mailbox, input) = woken();
     assert!(matches!(input, (Post { sender: Sender::Human { .. }, text }, _) if text == "second"));
     assert!(run.try_hold().is_none(), "the next item is in hand");
@@ -142,20 +145,4 @@ fn only_an_input_in_hand_or_an_open_job_makes_a_gate_busy() {
     };
     assert!(matches!(hand.front(), Some(Unit::Command(..))));
     assert_eq!(address.revoke(), Some(Gate::Revoked));
-}
-
-#[test]
-fn a_hold_is_granted_only_while_no_lease_is_out_and_shuts_out_leases() {
-    let mut root = mailbox(Admission::Free);
-    let run = root.address().0.journal.run().clone();
-    let exchange = start(&mut root);
-    assert!(run.try_hold().is_none());
-    drop(exchange);
-    settled(&mut root, false);
-    let hold = run.try_hold().expect("no lease is out");
-    assert!(run.is_held());
-    assert!(run.try_hold().is_none());
-    drop(hold);
-    assert!(!run.is_held());
-    let _exchange = start(&mut root);
 }

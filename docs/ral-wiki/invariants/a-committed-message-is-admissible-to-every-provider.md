@@ -14,7 +14,7 @@
 
 - `admit_assistant` runs before `append_assistant` in `settle_turn` (`exarch/src/agent/deliberate.rs`).
 - `AgentLog::append_assistant`, `complete_tool_call` and `answer_call` refuse invalid ids or out-of-order answers before writing (`exarch/src/bus/session.rs`); `transition` checks ids and sequencing on replay (`exarch/src/record/context/state.rs`).
-- Tests: `admitted_call_ids_and_raw_input_diagnostics_reach_the_next_http_request` (`exarch/src/headless/tests/provider_stream.rs`); `empty_reply_commits_a_stub_not_empty_content` (`exarch/src/agent/deliberate/tests/scripted.rs`); `replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file` (`exarch/src/record/context/tests.rs`).
+- Tests: `admitted_call_ids_and_raw_input_diagnostics_reach_the_next_http_request` (`exarch/src/headless/tests/provider_stream.rs`); `empty_reply_commits_a_stub_not_empty_content` (`exarch/src/agent/deliberate/tests/scripted.rs`); `replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file` (`exarch/src/bus/session/tests/acceptance.rs`).
 
 ## See also
 

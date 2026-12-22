@@ -60,66 +60,37 @@ pub(crate) fn assert_sealed_refusal(dir: &OwnDir, stamp: u64, line: &Line, reaso
     assert_eq!(dir.read(RECORD).unwrap(), image);
 }
 
-/// The converse: a sealed line the state allows is accepted.
-pub(crate) fn assert_sealed_acceptance(dir: &OwnDir, stamp: u64, line: &Line) {
-    let (image, number) = append_sealed(dir, stamp, line);
-    let tree = recover::scan(dir.open_update(RECORD).unwrap(), dir)
-        .unwrap_or_else(|error| panic!("an allowed line must be accepted: {error}"));
-    assert_eq!(tree.replay.written().commit, number);
-    assert_eq!(dir.read(RECORD).unwrap(), image);
+/// Deeper than a recursion over a value survives on [`on_a_tiny_stack`], which
+/// leaves each level 52 bytes.
+pub(crate) const DEEP: usize = 10_000;
+
+pub(crate) fn on_a_tiny_stack(f: impl FnOnce() + Send) {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(512 << 10)
+            .spawn_scoped(scope, f)
+            .expect("a test thread spawns")
+            .join()
+            .expect("the work finishes");
+    });
 }
 
 #[test]
-fn status_preserves_refusals_panics_and_provider_stops_without_the_reply_value() {
-    let error = ral_core::error::Error::new(Reason::Protocol(Box::new(
+fn a_lost_or_refusing_engine_names_its_cause_and_a_reply_drops_its_value() {
+    let wire = WireError::from(ral_core::error::Error::new(Reason::Protocol(Box::new(
         ProtocolFailure::VersionMismatch {
             front: 43,
             engine: 44,
         },
-    )))
-    .with_context("helper attachment")
-    .with_hint("first")
-    .with_hint("second");
-    let wire = WireError::from(error.clone());
+    ))));
     assert_eq!(
         Cause::disconnected(&Disconnect::Refused(wire.clone())),
-        Cause::Refused(wire.clone())
+        Cause::Refused(wire)
     );
-    for cause in [
-        Cause::Refused(wire),
-        Cause::Panicked("host panic evidence".into()),
-        Cause::NoReply,
-        Cause::ProviderStopped(crate::failure::ProviderStop::ContentFilter(
-            "policy stop".into(),
-        )),
-    ] {
-        let status: Status<FOValue> = Status::Failed(cause.clone());
-        assert_eq!(status.as_ref().map(drop), Status::Failed(cause));
-        let line = commit_line(&Line::Decision(Decision::Pay {
-            agent: AgentId::new(0),
-            status: status.clone(),
-            report: None,
-        }));
-        let stored: serde_json::Value = serde_json::from_slice(&line).unwrap();
-        assert_eq!(stored["commit"]["line"]["act"]["agent"], 0);
-        assert!(stored["commit"]["line"]["act"]["status"]["failed"].is_object());
-        let (_, back) = parse_line(&line).expect("stored status must unseal");
-        let Line::Decision(Decision::Pay { status: back, .. }) = &back else {
-            panic!("stored status");
-        };
-        assert_eq!(back, &status);
-        if let Status::Failed(Cause::Refused(wire)) = back {
-            let restored = wire.clone().into_error();
-            assert_eq!(restored.reason, error.reason);
-            assert_eq!(restored.context(), error.context());
-            assert_eq!(restored.hints(), error.hints());
-        }
-    }
-    let disconnected = ConnectionFailure::Closed(ConnectionClosed::TransportDropped);
+    let dropped = ConnectionFailure::Closed(ConnectionClosed::TransportDropped);
     assert_eq!(
-        Cause::disconnected(&Disconnect::Lost(disconnected.clone())),
-        Cause::Connection(disconnected)
+        Cause::disconnected(&Disconnect::Lost(dropped.clone())),
+        Cause::Connection(dropped)
     );
     assert_eq!(Status::Replied(5).as_ref().map(drop), Status::Replied(()));
-    assert_eq!(Status::<FOValue>::Stopped.map(drop), Status::Stopped);
 }

@@ -11,7 +11,7 @@
 ## Where
 
 - `Mail::{owes, pay, close, reopen}` (`exarch/src/record/mail.rs`); `Decision::{Pay, Close, Open}`, their builders on `Pre` and the check in `Line::apply` (`exarch/src/record/decision.rs`); `closing` (`exarch/src/record/recover.rs`); `AgentAddress::deliver_report` (`exarch/src/bus/mailbox/decision.rs`) and `arrival::admit` (`exarch/src/agent/arrival.rs`).
-- Tests: `a_helper_pays_its_parent_in_the_same_line_and_syncs_once` (`exarch/src/bus/mailbox/tests/reports.rs`), `a_queued_report_survives_its_join_and_shares_the_payment_line` (`exarch/src/agent/attend/tests/lifecycle.rs`), `recovery_pays_a_helper_once_and_imports_its_report_in_the_parent` (`exarch/src/bus/session/tests/acceptance.rs`), `a_lost_helper_pays_its_debt_and_its_parent_imports_the_report` (`exarch/src/bus/session/tests/repeat.rs`), `a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable` (`exarch/src/host/tests/resume.rs`).
+- Tests: `a_helper_pays_its_parent_in_the_same_line_and_syncs_once` (`exarch/src/bus/mailbox/tests/reports.rs`), `a_queued_report_survives_its_join_and_shares_the_payment_line` (`exarch/src/agent/attend/tests/lifecycle.rs`), `one_report_answers_every_parent_post_taken_up` (same file), `every_prefix_of_the_recovery_batch_converges` (`exarch/src/bus/session/tests/repeat.rs`), for a reopened and a lost helper, `a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable` (`exarch/src/host/tests/resume.rs`).
 
 ## See also
 

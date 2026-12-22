@@ -47,4 +47,5 @@ fn recall_takes_back_human_text_without_its_preface() {
     address.steer("b".into(), Some("p".into())).unwrap();
     assert_eq!(address.recall().unwrap(), ["a", "b"]);
     assert_eq!(address.queued(), Vec::<String>::new());
+    assert!(address.inspect(|view| view.report().is_none()).unwrap());
 }

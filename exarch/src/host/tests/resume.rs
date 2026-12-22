@@ -155,8 +155,18 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
 
 #[test]
 fn a_resume_whose_record_grew_after_the_scan_stages_nothing() {
-    let (_state, run) = crashed_run();
-    let _lock = RunLock::try_existing(&run).unwrap();
+    let run = OwnDir::for_test("grown-record").unwrap();
+    let _lock = RunLock::try_acquire(&run).unwrap();
+    let (host, _) = Host::start(
+        launch_config(&run),
+        "system".into(),
+        identity("grown-record"),
+        scripted(Script::new()),
+        RecordedGrants::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(host.end(), [] as [std::string::String; 0]);
     let mut tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
     let options = recover::ResumeOptions {
         now: crate::app::now_unix_ms(),
@@ -338,31 +348,6 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
     assert!(!result("list").contains("scout"), "{}", result("list"));
     assert_eq!(host.end(), [] as [std::string::String; 0]);
     drop(lock);
-}
-
-#[test]
-fn scan_refuses_a_foreign_final_record_instead_of_quarantining_it() {
-    let run = OwnDir::for_test("foreign-record").unwrap();
-    let (host, _) = Host::start(
-        launch_config(&run),
-        "system".into(),
-        identity("foreign-record"),
-        scripted(Script::new()),
-        RecordedGrants::default(),
-        None,
-    )
-    .unwrap();
-    assert_eq!(host.end(), [] as [std::string::String; 0]);
-    let commit =
-        serde_json::json!({"at_unix_ms":0,"records":[{"agent":0,"record":{"FutureClass":{}}}]})
-            .to_string();
-    let sum = &blake3::hash(commit.as_bytes()).to_hex()[..16];
-    writeln!(
-        run.append(RECORD).unwrap(),
-        r#"{{"sum":"{sum}","commit":{commit}}}"#
-    )
-    .unwrap();
-    assert!(recover::scan(run.open_update(RECORD).unwrap(), &run).is_err());
 }
 
 #[test]

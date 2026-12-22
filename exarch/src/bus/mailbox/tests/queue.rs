@@ -113,21 +113,6 @@ fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
 }
 
 #[test]
-fn a_cut_refuses_pending_work_and_releases_a_parked_owner() {
-    let mut root = mailbox(Admission::Gated);
-    let address = root.address().clone();
-    address.steer("held".into(), None).unwrap();
-    let worker = std::thread::spawn(move || matches!(next(&mut root, false), Next::Ended));
-    cut(&address);
-    assert!(worker.join().unwrap());
-    assert!(matches!(
-        address.steer("too late".into(), None),
-        Err(Refused::Ended)
-    ));
-    assert!(!address.release());
-}
-
-#[test]
 fn a_cancelled_exchange_does_not_take_steering() {
     let mut root = mailbox(Admission::Free);
     let exchange = start(&mut root);

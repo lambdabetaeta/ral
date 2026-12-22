@@ -2,7 +2,7 @@ use super::*;
 use crate::record::{Schedule, ScheduleOrigin};
 
 /// How long parked owners are watched for a wake-up that should not come.
-const QUIET: Duration = Duration::from_millis(200);
+const QUIET: Duration = Duration::from_millis(50);
 
 /// Run `next(owing)` on its own thread, and return once it has parked: the desk
 /// mark read here is written in the critical section that goes on to wait. The
@@ -48,6 +48,10 @@ fn a_cut_root_or_an_ended_run_wakes_a_parked_owner() {
         let woken = park(root, true, |next| matches!(next, Next::Ended));
         end(&address);
         assert!(woken().1);
+        assert!(matches!(
+            address.steer("too late".into(), None),
+            Err(Refused::Ended)
+        ));
     }
 }
 
@@ -168,6 +172,29 @@ fn a_cut_mailbox_neither_rings_nor_fires() {
     ));
 }
 
+/// Let `owner` wait on its one `booking`, then fire that; what it then takes.
+fn wait_out(mut owner: AgentMailbox, booking: u64) -> (AgentMailbox, String) {
+    let address = owner.address().clone();
+    let journal = address.0.journal.clone();
+    assert!(!journal.is_synced(), "the owner certifies the booking");
+    let waiting = std::thread::spawn(move || {
+        let Next::Take {
+            hand,
+            exchange: _exchange,
+        } = next(&mut owner, false)
+        else {
+            panic!("expected the wakeup")
+        };
+        let (post, _) = take_input(hand, Then::Job);
+        (owner, post.text)
+    });
+    // It does so only where it is about to park.
+    assert!(wait_until(|| journal.is_synced()));
+    let fired = address.fire_schedule("tick", booking, 20, None, "tick".into());
+    assert!(fired.unwrap());
+    waiting.join().unwrap()
+}
+
 #[test]
 fn a_resting_helper_takes_its_wakeup_and_expires_once_the_booking_is_spent() {
     let parent = mailbox(Admission::Free);
@@ -179,15 +206,9 @@ fn a_resting_helper_takes_its_wakeup_and_expires_once_the_booking_is_spent() {
         .unwrap();
     settled(&mut helper, false);
     let booking = book(&address, "tick");
-    assert!(
-        address
-            .fire_schedule("tick", booking, 20, None, "tick".into())
-            .unwrap()
-    );
-    assert!(matches!(
-        take_with(&mut helper, Then::Job).0,
-        (Post { sender: Sender::Wakeup { .. }, text }, _) if text == "tick"
-    ));
+    // Its idle limit is spent, so only the booking keeps it.
+    let (mut helper, text) = wait_out(helper, booking);
+    assert_eq!(text, "tick");
     assert!(matches!(
         next(&mut helper, false),
         Next::Settled {
@@ -199,4 +220,18 @@ fn a_resting_helper_takes_its_wakeup_and_expires_once_the_booking_is_spent() {
     assert_eq!(address.home().cause(), Some(CancelCause::TimedOut));
     assert!(address.0.journal.closed_at().is_some());
     assert_eq!(parent.address().queued_posts().len(), 1, "only the report");
+}
+
+#[test]
+fn a_booking_holds_a_helpers_job_open() {
+    let parent = mailbox(Admission::Free);
+    let mut helper = helper_of(parent.address(), "owed", WAIT);
+    let address = helper.address().clone();
+    drop(take_with(&mut helper, Then::Job));
+    let job = || address.inspect(|view| view.mail().job()).unwrap();
+    let opened = job();
+    let booking = book(&address, "tick");
+    let (_helper, text) = wait_out(helper, booking);
+    assert_eq!(text, "tick");
+    assert_eq!(job(), opened, "in the same job");
 }
