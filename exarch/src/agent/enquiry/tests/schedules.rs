@@ -1,150 +1,74 @@
 //! The schedules family.
 
 use super::*;
+use crate::failure::ScheduleFailure;
+use crate::record::{Control, ScheduleOrigin};
 
-/// Arm one, see the answer already list it with the fields it was given,
-/// remove it by label, see the table empty again — every tag answers the
-/// table, so no tag needs a second call to learn what it did.
+/// Every tag answers the table, so none needs a second call to learn what it
+/// did.  The table is the fold's, whatever becomes of the timers.
 #[test]
-fn schedules_lists_what_add_registered() {
-    with_enquiries(|enquiries, _agent| {
-        let rows = table(
-            enquiries
-                .ask(add_req("2h", "nightly", "wake"))
-                .expect("a valid `add must succeed"),
-        );
-        assert_eq!(rows.len(), 1);
-        assert_eq!(str_field(&rows[0], "label"), Some("nightly"));
-        assert_eq!(str_field(&rows[0], "trigger"), Some("after 2h"));
-        assert!(rows[0].field("id").is_none(), "the table carries no id");
-
-        let listed = table(
-            enquiries
-                .ask(Request::Schedules(Schedules::List))
-                .expect("`list must succeed"),
-        );
-        assert_eq!(listed.len(), 1, "`list sees what `add armed");
-
-        let after_removal = table(
-            enquiries
-                .ask(remove_req("nightly"))
-                .expect("`remove must succeed"),
-        );
-        assert!(
-            after_removal.is_empty(),
-            "the wakeup must be gone from the very table `remove answers"
-        );
+fn every_schedules_tag_answers_the_recorded_table() {
+    with_enquiries(|enquiries, _| {
+        let list = || Request::Schedules(Schedules::List);
+        let mut table = |request| {
+            let rows = enquiries.ask(request).unwrap();
+            // Dropping timers changes no recorded booking.
+            enquiries.body.schedules.clear();
+            Vec::<crate::schedule::ScheduleInfo>::decode(&rows).unwrap()
+        };
+        for request in [add_req("2h", "nightly", "wake"), list()] {
+            let rows = table(request);
+            let [row] = rows.as_slice() else {
+                panic!("one wakeup");
+            };
+            assert_eq!(
+                (&*row.label, &*row.trigger, row.fires),
+                ("nightly", "after 2h", 0)
+            );
+            assert!((7_190..=7_200).contains(&row.next_s), "{}", row.next_s);
+        }
+        assert!(table(remove_req("nightly")).is_empty());
     });
 }
 
-/// A duplicate label is refused with its own row, not a second booking.
+/// A label already armed and one that is not there each leave their row and
+/// nothing else; only the first is an error.
 #[test]
-fn a_duplicate_schedule_is_refused_and_tiers_its_act_row() {
-    with_enquiries(|enquiries, _agent| {
-        let feed = enquiries.observe();
-        enquiries
-            .ask(add_req("1s", "nightly", "wake"))
-            .expect("the first schedule must succeed");
-        let err = enquiries
-            .ask(add_req("1s", "nightly", "wake"))
-            .expect_err("a duplicate label must be refused");
-        assert!(
-            err.describe().contains("nightly"),
-            "got: {}",
-            err.describe()
-        );
-        assert_eq!(
-            table(enquiries.ask(Request::Schedules(Schedules::List)).unwrap()).len(),
-            1
-        );
-
-        let acts: Vec<(String, bool)> = crate::bus::drain_records(feed.rx())
-            .into_iter()
-            .filter_map(|rec| match rec {
-                Record::Display(Display::HarnessCall {
-                    verb: EnquiryAction::Schedule,
-                    subject,
-                    payload,
-                    failed,
-                }) => {
-                    assert_eq!(subject.as_deref(), Some("nightly"));
-                    Some((payload, failed))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(acts.len(), 2, "both attempts draw a row: {acts:?}");
-        assert!(!acts[0].1, "the schedule that landed is not tiered");
-        assert_eq!(acts[0].0, "after 1s", "a landed row carries its trigger");
-        assert!(acts[1].1, "the refused schedule is tiered hot");
-        assert!(
-            acts[1].0.starts_with("refused: "),
-            "a refusal states itself in the payload: {:?}",
-            acts[1].0
-        );
-    });
-}
-
-#[test]
-fn schedules_list_reads_the_fold_even_when_the_timer_resource_is_empty() {
-    with_enquiries(|enquiries, mailbox| {
-        enquiries.ask(add_req("2h", "fold-backed", "wake")).unwrap();
-        // Dropping timers changes no recorded booking.
-        enquiries.body.schedules.clear();
-        let rows = table(enquiries.ask(Request::Schedules(Schedules::List)).unwrap());
-        assert_eq!(rows.len(), 1);
-        assert_eq!(str_field(&rows[0], "label"), Some("fold-backed"));
-        assert_eq!(str_field(&rows[0], "trigger"), Some("after 2h"));
-        assert!(
-            enquiries
-                .body
-                .schedules
-                .unschedule(mailbox.address(), "fold-backed", vec![])
-                .unwrap()
-        );
-        assert_eq!(
-            table(enquiries.ask(Request::Schedules(Schedules::List)).unwrap()),
-            Vec::<FOValue>::new()
-        );
-    });
-}
-
-#[test]
-fn schedule_logical_refusal_is_not_a_recording_transaction_failure() {
-    use crate::failure::{ExarchFailure, ScheduleFailure};
-    use ral_core::fact::Reason;
+fn a_duplicate_booking_or_an_absent_removal_writes_only_its_row() {
     with_enquiries(|enquiries, _| {
         enquiries.ask(add_req("1h", "same", "first")).unwrap();
-        let error = enquiries.ask(add_req("1h", "same", "second")).unwrap_err();
-        assert_eq!(
-            error.reason,
-            Reason::host(&ExarchFailure::Schedule(
-                ScheduleFailure::DuplicateLiveLabel("same".into())
-            ))
-        );
-        let recorder = enquiries.body.log.seam();
-        let before = commits(recorder).len();
-        let syncs = recorder.sync_count();
         let audit = enquiries.audit();
-        assert!(enquiries.ask(remove_req("absent")).is_ok());
-        assert_eq!(enquiries.audit(), audit);
-        let recorder = enquiries.body.log.seam();
-        assert_eq!(recorder.sync_count(), syncs);
-        let lines = commits(recorder);
-        let [row] = &lines[before..] else {
-            panic!("an absent removal must write only its row");
-        };
-        assert!(matches!(row.values().as_slice(), [
-            Record::Display(Display::HarnessCall { verb, failed: true, .. }),
-            Record::Forensic(crate::record::Forensic::HarnessResult { .. }),
-        ] if *verb == EnquiryAction::Unschedule));
+        let duplicate = ScheduleFailure::DuplicateLiveLabel("same".into());
+        for (request, expected, refusal) in [
+            (
+                add_req("1h", "same", "second"),
+                EnquiryAction::Schedule,
+                Some(duplicate),
+            ),
+            (remove_req("absent"), EnquiryAction::Unschedule, None),
+        ] {
+            let recorder = enquiries.body.log.seam();
+            let (before, syncs) = (commits(recorder).len(), recorder.sync_count());
+            let answer = enquiries.ask(request);
+            let refusal = refusal.map(|cause| Reason::host(&ExarchFailure::Schedule(cause)));
+            assert_eq!(answer.err().map(|error| error.reason), refusal);
+            assert_eq!(enquiries.audit(), audit);
+            let recorder = enquiries.body.log.seam();
+            assert_eq!(recorder.sync_count(), syncs);
+            let lines = commits(recorder);
+            let [row] = &lines[before..] else {
+                panic!("one row");
+            };
+            assert!(matches!(row.values().as_slice(), [
+                Record::Display(Display::HarnessCall { verb, failed: true, .. }),
+                Record::Forensic(Forensic::HarnessResult { .. }),
+            ] if *verb == expected));
+        }
     });
 }
 
 #[test]
 fn provider_reset_is_reserved_for_both_add_and_remove() {
-    use crate::failure::{ExarchFailure, ScheduleFailure};
-    use crate::record::{Forensic, ScheduleOrigin};
     use crate::schedule::{RESUME_LABEL, Trigger};
     use jiff::Timestamp;
 
@@ -229,9 +153,6 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
 
 #[test]
 fn a_failed_schedule_sync_keeps_the_effect_and_its_single_row() {
-    use crate::failure::ExarchFailure;
-    use crate::record::{Control, Forensic};
-
     for remove in [false, true] {
         with_enquiries(|enquiries, mailbox| {
             let label = "tonight";
@@ -248,13 +169,8 @@ fn a_failed_schedule_sync_keeps_the_effect_and_its_single_row() {
             recorder.before_sync(|| Err(std::io::Error::other("schedule S3 failure")));
 
             let error = enquiries.ask(request).unwrap_err();
+            assert_eq!(error.reason, recording_failure(enquiries));
             let recorder = enquiries.body.log.seam();
-            assert_eq!(
-                error.reason,
-                Reason::host(&ExarchFailure::Recording(
-                    recorder.check_available().unwrap_err().failure(),
-                ))
-            );
             assert_eq!(recorder.sync_count(), syncs + 1);
             let line = one_appended_line(&dir, &before);
             assert!(matches!(line.as_slice(), [

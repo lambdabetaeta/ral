@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::roster::summary;
 use crate::agent::testkit::{TestAgent, ral_call, single_input};
 use crate::agent::{Agent, TestLaunch};
-use crate::bus::{AgentLog, AgentMailbox, FleetBus, Next, Signal, Then, commits};
+use crate::bus::{AgentLog, AgentMailbox, Next, Signal, Then, commits};
 use crate::card::Card;
 use crate::enquiry::AgentInfo;
 use crate::enquiry::{
@@ -23,7 +23,7 @@ use ral_core::fact::{DecodeCause, DecodeFailure};
 use ral_core::protocol::Marshalled;
 use regex::Regex;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn with_fleet_enquiries<R>(
     fuel: u32,
@@ -105,12 +105,6 @@ impl Dispatch<'_> {
     pub(super) fn ask(&mut self, request: Request) -> Result<FOValue, Error> {
         self.enquire(request.encode())
     }
-
-    fn observe(&self) -> FleetBus {
-        self.fleet
-            .take_feed()
-            .expect("a test fleet's unclaimed feed")
-    }
 }
 
 fn context_evict_request(from: u64, to: u64, note: &str) -> Request {
@@ -141,10 +135,6 @@ fn str_field<'a>(row: &'a FOValue, key: &str) -> Option<&'a str> {
 
 fn text(value: &str) -> FOValue {
     value.to_string().encode()
-}
-
-fn family_req(family: &str, label: &str, payload: Option<FOValue>) -> FOValue {
-    tag(family, Some(tag(label, payload)))
 }
 
 /// The model's plainest spawn record: `` `amnemon ``, inheriting its model.
@@ -185,14 +175,6 @@ pub(super) fn listed(enquiries: &mut Dispatch<'_>) -> Vec<AgentInfo> {
     Vec::decode(&rows).expect("`list answers roster rows")
 }
 
-/// Unwrap a `` `exarch-schedules `` answer into its rows.
-fn table(answer: FOValue) -> Vec<FOValue> {
-    let FOValue::List { items } = answer else {
-        panic!("every `exarch-schedules tag answers the bare table")
-    };
-    Vec::from(items)
-}
-
 fn with_spawnable_enquiries<R>(
     fuel: u32,
     f: impl FnOnce(&mut Dispatch<'_>, Arc<Fleet>, &mut AgentMailbox) -> R,
@@ -222,19 +204,31 @@ fn next_input(mailbox: &mut AgentMailbox, fleet: &Fleet) -> (Post, Option<crate:
     single_input(hand.take(Then::Nothing, vec![], None).unwrap().unwrap().1)
 }
 
-fn wait_at_rest(helper: &AgentAddress) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let (live, working) = helper
-            .inspect(|view| (view.is_live(), view.working()))
-            .unwrap();
-        assert!(live, "the helper ended before resting");
-        if !working {
-            return;
-        }
-        assert!(Instant::now() < deadline, "the helper never rested");
-        std::thread::sleep(Duration::from_millis(2));
+fn next_report(mailbox: &mut AgentMailbox, fleet: &Fleet) -> Status<FOValue> {
+    match next_input(mailbox, fleet) {
+        (
+            Post {
+                sender: Sender::Report { .. },
+                ..
+            },
+            Some(crate::bus::Extra::Ended { outcome, .. }),
+        ) => outcome,
+        _ => panic!("expected a helper's report"),
     }
+}
+
+fn wait_at_rest(helper: &AgentAddress) {
+    let rests = || helper.inspect(|view| !view.working()).unwrap();
+    ral_core::test_helper::eventually(Duration::from_secs(10), || rests().then_some(()))
+        .expect("the helper rests");
+}
+
+/// What a call says once the run's writer has failed.
+fn recording_failure(enquiries: &Dispatch<'_>) -> Reason {
+    let recorder = enquiries.body.log.seam();
+    Reason::host(&ExarchFailure::Recording(
+        recorder.check_available().unwrap_err().failure(),
+    ))
 }
 
 /// Hands the parent bytes from a real run's `start` enquiry to `f`.
@@ -299,63 +293,58 @@ fn run_start<R>(
     (host.out, report)
 }
 
+/// An unknown tag is told the written ones, at its class, and a field no tag
+/// reads is refused rather than dropped.
 #[test]
-fn unknown_family_tags_offer_the_written_labels_at_the_class() {
-    for (class, tags) in [
+fn an_unknown_tag_or_field_is_refused_at_its_place_offering_the_written_ones() {
+    let int = |value| FOValue::Int { value };
+    let entries = |entries: &[(&str, FOValue)]| {
+        let entries = entries
+            .iter()
+            .map(|(key, value)| ((*key).into(), value.clone()));
+        Some(FOValue::Map {
+            entries: entries.collect::<Vec<_>>().into(),
+        })
+    };
+    let turn = entries(&[("pattern", text("x")), ("turn", int(1))]);
+    let through = entries(&[("from", int(1)), ("through", int(2))]);
+    for (class, label, payload, offered) in [
         (
             "agents",
-            [
-                "list", "start", "message", "stop", "dismiss", "reply", "read",
-            ]
-            .as_slice(),
+            "no-such-tag",
+            None,
+            "list start message stop dismiss reply read",
         ),
-        ("schedules", &["list", "add", "remove"]),
-        ("pins", &["set", "clear", "read", "list"]),
-        ("context", &["survey", "evict"]),
-        ("transcript", &["index", "read", "grep"]),
+        ("schedules", "no-such-tag", None, "list add remove"),
+        ("pins", "no-such-tag", None, "set clear read list"),
+        ("context", "no-such-tag", None, "survey evict"),
+        ("transcript", "no-such-tag", None, "index read grep"),
+        ("transcript", "grep", turn, "pattern turns"),
+        ("context", "evict", through, "from to note"),
     ] {
-        with_enquiries(|enquiries, _agent| {
-            let err = enquiries
-                .enquire(family_req(class, "no-such-tag", None))
-                .expect_err("an unrecognised tag must not answer Ok");
-            assert_eq!(
-                err.reason,
-                request_failure(
-                    DecodeFailure::new(DecodeCause::UnknownTag {
-                        tag: "no-such-tag".into(),
-                        offered: tags.iter().map(|s| (*s).into()).collect()
-                    })
-                    .payload(class)
-                )
-            );
-        });
+        let field = match label {
+            "grep" => Some("turn"),
+            "evict" => Some("through"),
+            _ => None,
+        };
+        let offered = offered.split(' ').map(Into::into).collect();
+        let cause = match field {
+            Some(field) => DecodeFailure::new(DecodeCause::UnknownField {
+                field: field.into(),
+                offered,
+            })
+            .payload(label),
+            None => DecodeFailure::new(DecodeCause::UnknownTag {
+                tag: label.into(),
+                offered,
+            }),
+        };
+        let word = tag(class, Some(tag(label, payload)));
+        let Err(why) = Request::decode(&word) else {
+            panic!("{class} {label} must be refused");
+        };
+        assert_eq!(why, cause.payload(class));
     }
-}
-
-#[test]
-fn the_fragment_keeps_committed_acts_in_the_order_they_landed() {
-    with_enquiries(|enquiries, mailbox| {
-        take_seed(mailbox, enquiries.fleet);
-        enquiries
-            .ask(add_req("2h", "nightly", "wake"))
-            .expect("a valid schedule must succeed");
-        enquiries
-            .ask(remove_req("nightly"))
-            .expect("unscheduling the label just armed must remove it");
-        enquiries
-            .ask(reply_req(FOValue::String {
-                value: "done".into(),
-            }))
-            .expect("a returning agent's reply must succeed");
-
-        assert_eq!(
-            enquiries.audit().as_deref(),
-            Some(
-                "audit: this call had already armed the wakeup 'nightly'; removed the wakeup \
-             'nightly'; staged your reply; that work stands; do not repeat it.\n"
-            )
-        );
-    });
 }
 
 #[test]
@@ -408,10 +397,12 @@ fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
         ] if label == "nightly" && *verb == EnquiryAction::Unschedule));
         recorder.assert_synced_through(removal.number());
 
-        let audit = enquiries.audit().expect("the bookings landed");
-        assert!(
-            !audit.contains("message"),
-            "refusals do not enter the audit"
+        assert_eq!(
+            enquiries.audit().as_deref(),
+            Some(
+                "audit: this call had already armed the wakeup 'nightly'; removed the wakeup \
+             'nightly'; that work stands; do not repeat it.\n"
+            )
         );
     });
 }
@@ -439,19 +430,6 @@ mod schedules;
 #[cfg(unix)]
 mod wire;
 
-#[test]
-fn foreground_enquiries_mutate_the_attending_body() {
-    let mut agent = crate::agent::Agent::for_test("system").unwrap();
-    take_seed(&mut agent.mailbox, &agent.fleet);
-    let result = agent.ral(
-        &ral_core::process::SessionScope::default().child(),
-        "exarch-agents `reply 'returned state'",
-        5,
-    );
-    assert!(!result.failed, "{}", result.text);
-    assert_eq!(agent.body.reply, Some(text("returned state")));
-}
-
 fn take_seed(mailbox: &mut AgentMailbox, fleet: &Fleet) {
     mailbox
         .address()
@@ -467,12 +445,4 @@ fn take_seed(mailbox: &mut AgentMailbox, fleet: &Fleet) {
             _
         )
     ));
-}
-
-fn request_failure(cause: DecodeFailure) -> Reason {
-    Reason::Protocol(Box::new(ProtocolFailure::Decode {
-        kind: ProtocolData::Request,
-        operation: "exarch enquiry".into(),
-        cause,
-    }))
 }

@@ -43,57 +43,32 @@ fn launched(tools: Toolset, returns: bool) -> Agent {
     Agent::for_test_with(launch).unwrap()
 }
 
-#[test]
-fn a_new_agents_prompt_carries_its_own_name_grant_and_scratch() {
-    let dir = tmp("startup-prompt");
-    let agent = Agent::born_for_test(
-        launch_config(&dir, 0),
-        template(),
-        identity_engine("startup-prompt"),
-        scripted("test-model", Script::new()),
-    )
-    .unwrap();
-    let system = system_of(&agent);
-    assert!(!system.contains(PLACEHOLDER_PREFIX), "{system}");
-    assert!(system.contains("'main'"), "{system}");
-    let scratch = agent
-        .engine()
-        .read(|t| t.env_var(crate::app::SCRATCH_VAR))
-        .unwrap()
-        .expect("an identity engine names its scratch");
-    assert!(system.contains(&scratch), "{system}");
-    let grants = agent.engine().read(|t| t.grants()).unwrap();
-    assert!(system.contains(&prompt::with_grant(GRANT_PLACEHOLDER, &grants)));
-}
-
+/// Each agent resolves the template under its own name, scratch and grants. The
+/// fuelled root teaches spawning only; its child is spawned and returns, and
+/// the return contract comes last. Chat, without tools, teaches no family.
 #[test]
 fn each_agent_resolves_the_template_under_its_own_name_and_grants() {
-    let parent = launched(Toolset::offered(false), false);
-    let child = parent.fresh_child_named("helper").unwrap();
-    let (parent_system, child_system) = (system_of(&parent), system_of(&child));
-    for system in [&parent_system, &child_system] {
-        assert!(!system.contains(PLACEHOLDER_PREFIX), "{system}");
-    }
-    assert!(parent_system.contains("'main'") && !parent_system.contains("'helper'"));
-    assert!(child_system.contains("'helper'") && !child_system.contains("'main'"));
-    // The fuelled root without a return teaches spawning only; its child is
-    // spawned and returns, and the return contract comes last.
-    assert_eq!(taught(&parent_system), ["Agents"]);
-    assert_eq!(taught(&child_system), ["Agents", "Spawned", "Reply"]);
-}
-
-/// Chat keeps the engine's grant and nothing else: no index, no family section.
-#[test]
-fn a_chat_prompt_resolves_the_grant_but_teaches_no_family() {
+    let root = launched(Toolset::offered(false), false);
+    let child = root.fresh_child_named("helper").unwrap();
     let chat = launched(Toolset::default(), true);
-    let system = system_of(&chat);
-    assert!(!system.contains(GRANT_PLACEHOLDER), "{system}");
-    assert!(taught(&system).is_empty(), "{system}");
-    assert_eq!(
-        taught(&system_of(&launched(Toolset::offered(false), true))),
-        ["Agents", "Reply"],
-        "the same grants teach sections once tools are offered"
-    );
+    let sections: [&[&str]; 3] = [&["Agents"], &["Agents", "Spawned", "Reply"], &[]];
+    for (agent, sections) in [&root, &child, &chat].into_iter().zip(sections) {
+        let system = system_of(agent);
+        assert_eq!(taught(&system), sections);
+        let grants = agent.engine().read(|t| t.grants()).unwrap();
+        assert!(system.contains(&prompt::with_grant(GRANT_PLACEHOLDER, &grants)));
+    }
+    for (agent, name, other) in [
+        (&root, "'main'", "'helper'"),
+        (&child, "'helper'", "'main'"),
+    ] {
+        let system = system_of(agent);
+        assert!(system.contains(name) && !system.contains(other), "{system}");
+        assert!(!system.contains(PLACEHOLDER_PREFIX), "{system}");
+        let scratch = agent.engine().read(|t| t.env_var(crate::app::SCRATCH_VAR));
+        let scratch = scratch.unwrap().expect("the engine names its scratch");
+        assert!(system.contains(&scratch), "{system}");
+    }
 }
 
 /// A guest root carries its ceiling unresolved in `FreshSession::host_config`, beside no

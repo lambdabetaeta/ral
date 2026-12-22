@@ -3,22 +3,27 @@
 
 use crate::agent::build::{Parent, PreparedAgent};
 use crate::agent::fleet::{Fleet, Name, Unborn};
+use crate::agent::nursery::{Joined, Teardown};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Admission, Agent, LaunchConfig, LaunchEngine, Prompt, TestLaunch, WireLaunch};
 use crate::bus::{
-    AgentAddress, AgentIdentity, AgentLog, AgentMailbox, Extra, FleetBus, Lease, Next, Then, Unit,
-    joined,
+    AgentAddress, AgentIdentity, AgentLog, AgentMailbox, Extra, FleetBus, Lease, Next, Signal,
+    Then, Unit, joined,
 };
 use crate::host::Host;
 use crate::provider::Toolset;
-use crate::provider::scripted::Script;
+use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, ToolCall};
-use crate::record::{BirthKind, Cause, Forensic, Memory, Post, Sender, Started, Voice};
+use crate::record::{
+    AgentId, BirthKind, Cause, Forensic, Memory, Post, Sender, Started, Transient, Voice,
+};
 use ral_core::Runtime;
 use ral_core::Shell;
 use ral_core::Value;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
+use ral_core::carrier::Disconnect;
 use ral_core::engine::EngineDefinition;
+use ral_core::fact::{ConnectionClosed, ConnectionFailure};
 use ral_core::own::{OwnDir, TestDir};
 use ral_core::process::{Scope, ScopeNode};
 use ral_core::protocol::RecordedGrants;
@@ -301,6 +306,52 @@ pub(crate) fn test_agent(fleet: &Arc<Fleet>, spec: TestAgentSpec) -> Result<Test
         fleet: fleet.clone(),
         _name: reserved,
     })
+}
+
+/// A synthetic helper of `parent`, its task still queued.
+pub(crate) fn helper_of(fleet: &Arc<Fleet>, parent: &AgentAddress, name: &str) -> TestAgent {
+    let spec = TestAgentSpec::child(name, parent, parent.home().child());
+    test_agent(fleet, spec).expect("a fresh child of a live parent")
+}
+
+/// The reason and failures `agent` died with, and all published before it.
+pub(crate) fn until_died(
+    rx: &crate::bus::BusReceiver,
+    agent: AgentId,
+) -> (Vec<Signal>, Cause, Vec<String>) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut before = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left).expect("the agent dies") {
+            Signal::Transient(id, Transient::Died { reason, failures }) if id == agent => {
+                return (before, reason, failures);
+            }
+            signal => before.push(signal),
+        }
+    }
+}
+
+/// A joined thread that has nothing left to do but tell `failures`.
+pub(crate) fn torn_down(failures: &[&str]) -> Joined<Teardown> {
+    let failures = failures.iter().map(ToString::to_string).collect();
+    Joined::new(std::thread::spawn(|| Teardown { failures }))
+}
+
+/// How an engine whose transport was dropped is lost.
+pub(crate) fn dropped() -> Disconnect {
+    Disconnect::Lost(ConnectionFailure::Closed(
+        ConnectionClosed::TransportDropped,
+    ))
+}
+
+/// A provider whose every turn is one reply, each a ral word.
+pub(crate) fn replying(replies: &[&str]) -> Arc<Provider> {
+    let script = replies.iter().fold(Script::new(), |script, reply| {
+        let source = format!("exarch-agents `reply {reply}");
+        script.then(Reply::tool_calls(vec![ral_call("reply", &source)]))
+    });
+    scripted("test-model", script)
 }
 
 /// How many grant layers `session`'s engine shows, read through a boundary
@@ -857,27 +908,11 @@ pub(crate) fn take_job(
     mailbox: &mut AgentMailbox,
     owing: bool,
 ) -> Option<((Post, Option<Extra>), Lease)> {
-    take_single(mailbox, owing, Then::Job)
-}
-
-/// Take a single queued input without opening a job or entering the context.
-pub(crate) fn take_input_without_job(
-    mailbox: &mut AgentMailbox,
-    owing: bool,
-) -> Option<(Post, Option<Extra>)> {
-    take_single(mailbox, owing, Then::Nothing).map(|(input, _)| input)
-}
-
-fn take_single(
-    mailbox: &mut AgentMailbox,
-    owing: bool,
-    then: Then,
-) -> Option<((Post, Option<Extra>), Lease)> {
     let Next::Take { mut hand, exchange } = mailbox.next(owing) else {
         return None;
     };
     let (_, unit) = hand
-        .take(then, vec![], None)
+        .take(Then::Job, vec![], None)
         .expect("fixture take-up records")?;
     Some((single_input(unit), exchange))
 }

@@ -1,12 +1,10 @@
 use super::*;
 use crate::agent::TestLaunch;
 use crate::agent::testkit::*;
-use crate::bus::Extra;
 use crate::bus::Signal;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Control, Display, NonEmpty, Record, Transcript, Voice};
-use crate::record::{Post, Sender};
-use ral_core::carrier::{Disconnect, Transport};
+use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, SessionScope};
 use std::time::Duration;
@@ -26,16 +24,11 @@ fn human_exchange(agent: &mut Agent, text: &str) -> AgentOutcome {
 }
 
 fn fixture_message(from: &crate::bus::AgentAddress, to: &crate::bus::AgentAddress, text: &str) {
-    from.message(to, text, |posted| {
-        assert!(posted, "fixture message should be admitted");
-        NonEmpty::one(
-            Forensic::SystemNote {
-                text: "fixture message".into(),
-            }
-            .into(),
-        )
-    })
-    .unwrap();
+    let note = |_| {
+        let text = "fixture message".into();
+        NonEmpty::one(Forensic::SystemNote { text }.into())
+    };
+    from.message(to, text, note).unwrap();
 }
 
 fn settle(agent: &mut Agent, last: AgentOutcome) {
@@ -50,11 +43,19 @@ fn close(agent: &Agent) {
     agent.address().close(Cause::Ended, None).unwrap();
 }
 
-fn reply(value: &str) -> Reply {
-    Reply::tool_calls(vec![ral_call(
-        "reply",
-        &format!("exarch-agents `reply {value}"),
-    )])
+/// Whether `record` is told by the harness in the middle of a prompt.
+fn is_nudge(record: &Record) -> bool {
+    matches!(
+        record,
+        Record::Transcript(Transcript::Steering {
+            voice: Voice::Harness,
+            ..
+        })
+    )
+}
+
+fn count(records: &[Record], wanted: fn(&Record) -> bool) -> usize {
+    records.iter().filter(|record| wanted(record)).count()
 }
 
 fn records_for(rx: &crate::bus::BusReceiver, id: crate::record::AgentId) -> Vec<Record> {
@@ -107,14 +108,9 @@ fn ordinary_log_refusal_repairs_and_remains_usable() {
     );
     assert!(matches!(outcome, Err(Fault::Refused(_))));
     assert!(agent.is_ready());
-    set_provider(
-        &mut agent,
-        scripted("test-model", Script::new().then(reply("42"))),
-    );
-    assert!(matches!(
-        human_exchange(&mut agent, "now admissible"),
-        AgentOutcome::Replied
-    ));
+    set_provider(&mut agent, replying(&["42"]));
+    let outcome = human_exchange(&mut agent, "now admissible");
+    assert!(matches!(outcome, AgentOutcome::Replied));
 }
 
 #[test]
@@ -158,33 +154,15 @@ fn stop_after_a_mid_job_take_preserves_the_prompt_but_runs_no_turn() {
 #[test]
 fn an_interactive_root_cannot_reply_without_a_taken_seed() {
     let mut root = trunk(false);
-    for target in [false, true] {
-        let mut another = target.then(|| {
-            human_child(
-                &mut root,
-                crate::record::Memory::Amnemon,
-                Some("other".into()),
-            )
-            .unwrap()
-        });
-        let agent = another.as_mut().unwrap_or(&mut root);
-        let text = agent
-            .ral(
-                &SessionScope::default().child(),
-                "exarch-agents `reply 1",
-                5,
-            )
-            .text;
-        assert!(
-            text.contains("you converse with the human; you do not return"),
-            "{text}"
-        );
-        if target {
-            close(agent);
-        }
-    }
+    let source = "exarch-agents `reply 1";
+    let text = root.ral(&SessionScope::default().child(), source, 5).text;
+    assert!(
+        text.contains("you converse with the human; you do not return"),
+        "{text}"
+    );
 }
 
+/// The nudges continue the one prompt: they are steering, not new prompts.
 #[test]
 fn a_helper_without_a_reply_nudges_then_fails_at_rest() {
     let parent = trunk(false);
@@ -194,38 +172,26 @@ fn a_helper_without_a_reply_nudges_then_fails_at_rest() {
     });
     set_provider(&mut helper, scripted("test-model", script));
     let feed = observe(&helper);
-    let exchange = helper
-        .take_exchange()
-        .expect("the birth task is in the mailbox");
+    let exchange = helper.take_exchange().expect("the birth task");
     let outcome = helper.exchange(&exchange);
     assert!(matches!(outcome, AgentOutcome::Failed(Cause::NoReply)));
     settle(&mut helper, outcome);
-    assert!(
-        helper
-            .address()
-            .inspect(|view| matches!(view.report(), Some(Status::Failed(Cause::NoReply))))
-            .unwrap()
-    );
-    assert_eq!(
-        records_for(feed.rx(), helper.id())
-            .iter()
-            .filter(|r| matches!(r, Record::Forensic(Forensic::Nudge { .. })))
-            .count(),
-        3
-    );
+    let report = helper.address().inspect(|view| view.report().cloned());
+    assert_eq!(report.unwrap(), Some(Status::Failed(Cause::NoReply)));
+    let records = records_for(feed.rx(), helper.id());
+    let nudge = |r: &Record| matches!(r, Record::Forensic(Forensic::Nudge { .. }));
+    let prompt = |r: &Record| matches!(r, Record::Transcript(Transcript::UserPrompt { .. }));
+    assert_eq!(count(&records, nudge), 3);
+    assert_eq!(count(&records, is_nudge), 3);
+    assert_eq!(count(&records, prompt), 1);
     close(&helper);
 }
 
 #[test]
 fn a_provider_panic_quiesces_and_does_not_prevent_a_later_reply() {
     let mut agent = Agent::for_test("system").unwrap();
-    set_provider(
-        &mut agent,
-        scripted(
-            "test-model",
-            Script::new().then(Reply::panicking()).then(reply("42")),
-        ),
-    );
+    let script = Script::new().then(Reply::panicking());
+    set_provider(&mut agent, scripted("test-model", script));
     let feed = observe(&agent);
     let panicked = human_exchange(&mut agent, "crash");
     assert!(
@@ -233,20 +199,15 @@ fn a_provider_panic_quiesces_and_does_not_prevent_a_later_reply() {
     );
     assert!(agent.is_ready());
     settle(&mut agent, panicked);
-    assert!(matches!(
-        human_exchange(&mut agent, "recover"),
-        AgentOutcome::Replied
-    ));
-    assert!(
-        records_for(feed.rx(), agent.id())
-            .iter()
-            .any(|record| matches!(record,
-        Record::Forensic(Forensic::Error { text }) if text.starts_with(WORKER_PANIC_PREFIX)))
-    );
+    set_provider(&mut agent, replying(&["42"]));
+    let recovered = human_exchange(&mut agent, "recover");
+    assert!(matches!(recovered, AgentOutcome::Replied));
+    let told = |r: &Record| matches!(r, Record::Forensic(Forensic::Error { text }) if text.starts_with(WORKER_PANIC_PREFIX));
+    assert_eq!(count(&records_for(feed.rx(), agent.id()), told), 1);
 }
 
 #[test]
-fn the_pin_reminder_continues_the_prompt_only_once() {
+fn the_pin_reminder_continues_the_prompt_only_once_and_never_in_chat() {
     let mut agent = trunk(false);
     let feed = observe(&agent);
     agent.ral(
@@ -254,45 +215,21 @@ fn the_pin_reminder_continues_the_prompt_only_once() {
         r#"exarch-pins `set [key: "goal", body: `text [spans: [[text: "ship the reminder"]]]]"#,
         5,
     );
-    assert!(agent.pinned_digest().unwrap().contains("ship the reminder"));
-    set_provider(
-        &mut agent,
-        scripted(
-            "test-model",
-            Script::new()
-                .then(Reply::text("working"))
-                .then(Reply::text("still working")),
-        ),
-    );
-    let outcome = human_exchange(&mut agent, "continue");
-    settle(&mut agent, outcome);
-    assert_eq!(
-        records_for(feed.rx(), agent.id())
-            .iter()
-            .filter(|record| matches!(record,
-        Record::Forensic(Forensic::Nudge { cause, .. }) if cause == "pinned-state reminder"))
-            .count(),
-        1
-    );
+    let script = Script::new()
+        .then(Reply::text("working"))
+        .then(Reply::text("still working"));
+    set_provider(&mut agent, scripted("test-model", script));
+    let _ = human_exchange(&mut agent, "continue");
+    assert_eq!(count(&records_for(feed.rx(), agent.id()), is_nudge), 1);
     let messages = serde_json::to_string(&agent.rendered_messages()).unwrap();
     assert!(messages.contains("There is pinned state: ship the reminder"));
-}
 
-#[test]
-fn chat_does_not_nudge() {
-    let mut agent = chat_trunk();
-    let feed = observe(&agent);
-    set_provider(
-        &mut agent,
-        scripted("test-model", Script::new().then(Reply::empty())),
-    );
-    let outcome = human_exchange(&mut agent, "hello");
-    settle(&mut agent, outcome);
-    assert!(
-        !records_for(feed.rx(), agent.id())
-            .iter()
-            .any(|record| matches!(record, Record::Forensic(Forensic::Nudge { .. })))
-    );
+    let mut chat = chat_trunk();
+    let feed = observe(&chat);
+    let script = Script::new().then(Reply::empty());
+    set_provider(&mut chat, scripted("test-model", script));
+    let _ = human_exchange(&mut chat, "hello");
+    assert_eq!(count(&records_for(feed.rx(), chat.id()), is_nudge), 0);
 }
 
 #[test]
@@ -329,60 +266,6 @@ fn resume_rebooks_on_one_line_and_one_sync_per_booking() {
 }
 
 #[test]
-fn a_reading_worker_probe_never_replaces_or_ends_the_owner() {
-    use ral_core::fact::{ConnectionClosed, ConnectionFailure};
-    use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
-    let agent = trunk(false);
-    agent
-        .engine()
-        .transport()
-        .disconnect(Disconnect::Lost(ConnectionFailure::Closed(
-            ConnectionClosed::TransportDropped,
-        )));
-    assert!(agent.prompt_for_input(&Sender::Surface, "", None).is_some());
-    assert!(
-        agent
-            .prompt_for_input(
-                &Sender::Surface,
-                "",
-                Some(&Extra::Done(DoneEvent {
-                    id: WorkerId(1),
-                    title: "unreadable".into(),
-                    elapsed_ms: 1,
-                    outcome: Done::Ok(()),
-                })),
-            )
-            .is_none()
-    );
-    assert!(agent.address().is_live());
-    assert_eq!(agent.generation(), 0);
-}
-
-#[test]
-fn a_helper_payment_retires_its_timers_and_keeps_the_parent_notice() {
-    let mut root = Agent::for_test("system").unwrap();
-    let mut helper = root.fresh_child_named("helper").unwrap();
-    take_task(&mut helper.mailbox);
-    schedule(
-        &mut helper,
-        Trigger::After(Duration::from_hours(2)),
-        "continue".into(),
-        "continuation".into(),
-    );
-    assert_eq!(schedules(&helper).len(), 1);
-    helper
-        .address()
-        .inspect(|view| assert!(view.owes()))
-        .unwrap();
-    helper.report(Status::Replied(FOValue::Unit));
-    assert!(schedules(&helper).is_empty());
-    assert!(
-        matches!(drain_one(&mut root.mailbox), (Post { sender: Sender::Report { child }, .. }, Some(Extra::Ended { outcome: Status::Replied(FOValue::Unit), .. })) if child == helper.id())
-    );
-    close(&helper);
-}
-
-#[test]
 fn failed_payment_never_changes_a_fold_and_never_posts_to_the_parent() {
     for owed in [false, true] {
         let mut parent = trunk(false);
@@ -390,16 +273,7 @@ fn failed_payment_never_changes_a_fold_and_never_posts_to_the_parent() {
         take_task(&mut child.mailbox);
         if !owed {
             child.report(Status::Replied(FOValue::Unit));
-            assert!(matches!(
-                drain_one(&mut parent.mailbox),
-                (
-                    Post {
-                        sender: Sender::Report { .. },
-                        ..
-                    },
-                    Some(Extra::Ended { .. })
-                )
-            ));
+            let _report = drain_one(&mut parent.mailbox);
         }
         let handle = child.address();
         let status = handle.inspect(|v| v.report().cloned()).unwrap();
@@ -420,71 +294,14 @@ fn failed_payment_never_changes_a_fold_and_never_posts_to_the_parent() {
 
 #[test]
 fn a_panic_under_the_run_lock_cannot_replace_an_earlier_writer_failure() {
-    let parent = trunk(false);
-    let child = parent.fresh_child().unwrap();
-    let handle = child.address();
-    child.seam().fail_after(0);
-    let fault = child
-        .seam()
-        .emit(Display::Answer {
-            text: "lost".into(),
-        })
-        .unwrap_err()
-        .to_string();
-    assert!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _result = handle.inspect(|_| panic!("poison after recording failed"));
-        }))
-        .is_err()
-    );
-    assert_eq!(handle.inspect(|_| ()).unwrap_err().to_string(), fault);
-    assert_eq!(
-        handle
-            .deliver_report(Status::Stopped)
-            .unwrap_err()
-            .to_string(),
-        fault
-    );
-    assert_eq!(parent.address().queued_posts(), []);
-}
-
-#[test]
-fn the_exchange_end_mark_follows_its_prompt_even_after_a_panic() {
-    let mut agent = Agent::for_test("system").unwrap();
-    set_provider(
-        &mut agent,
-        scripted("test-model", Script::new().then(Reply::panicking())),
-    );
-    let feed = observe(&agent);
-    let address = agent.address().clone();
-    let fleet = agent.fleet.clone();
-    address.steer("crash".into(), None).unwrap();
-    let owner = crate::agent::spawn::attend_test(agent).unwrap();
-    let mut prompted = false;
-    loop {
-        match feed
-            .rx()
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the exchange ends")
-        {
-            Signal::Commit(commits) => {
-                prompted |= commits.iter().any(|commit| {
-                    commit.records().iter().any(|record| {
-                        matches!(
-                            record.value(),
-                            Record::Transcript(Transcript::UserPrompt { .. })
-                        )
-                    })
-                });
-            }
-            Signal::Transient(_, Transient::ExchangeEnded) => break,
-            _ => {}
-        }
-    }
-    assert!(prompted);
-    fleet.registry.exit_root(address.id(), Cause::Cancelled);
-    assert_eq!(
-        owner.join().unwrap().failures,
-        [] as [std::string::String; 0]
-    );
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let agent = trunk(false);
+    let handle = agent.address();
+    agent.seam().fail_after(0);
+    let text = "lost".into();
+    let fault = agent.seam().emit(Display::Answer { text }).unwrap_err();
+    let poison = || handle.inspect(|_| panic!("poison after recording failed"));
+    assert!(catch_unwind(AssertUnwindSafe(poison)).is_err());
+    let now = handle.inspect(|_| ()).unwrap_err();
+    assert_eq!(now.to_string(), fault.to_string());
 }

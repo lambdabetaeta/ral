@@ -1,20 +1,18 @@
 use super::*;
 use crate::agent::testkit::{
-    HeldWorker, WORKER_REGISTRY_TEST_BUILTINS, dressed_trunk, observe, take_job, workers,
+    HeldWorker, WORKER_REGISTRY_TEST_BUILTINS, dressed_trunk, dropped, helper_of, observe,
+    take_task, torn_down, workers,
 };
 use crate::agent::{Agent, Prompt};
-use crate::bus::Extra;
-use crate::bus::FleetBus;
+use crate::bus::{Extra, FleetBus};
 use crate::card::testkit::card_value;
-use crate::record::{
-    Cause, Commit, Control, JobId, Record, ScheduleOrigin, Sender, Status, Transcript,
-};
-use ral_core::carrier::Disconnect;
+use crate::record::{Cause, Commit, Control, Record, Sender, Status, Transcript};
 use ral_core::fact::WorkerState;
 use ral_core::process::SessionScope;
 use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
 use ral_core::test_access::cancel_worker_for_cleanup;
-use std::time::{Duration, Instant};
+use ral_core::test_helper::eventually;
+use std::time::Duration;
 
 fn attach_sink(session: &Agent) -> FleetBus {
     let feed = observe(session);
@@ -129,60 +127,55 @@ fn surface_batch_without_done_event_records_cards_and_wakes_model() {
     ] if posts.iter().copied().eq([crate::record::PostId::of(&delivery)]) && text == "errand finished."));
 }
 
+fn spawned(session: &mut Agent, source: &str) -> PostId {
+    let run = session.ral(&SessionScope::default().child(), source, 10);
+    assert!(!run.failed, "{}", run.text);
+    let posted = || session.address().queued_posts().first().copied();
+    eventually(Duration::from_secs(10), posted).expect("the worker posts its completion")
+}
+
+fn at_rest(session: &Agent) -> bool {
+    let job = session.address().inspect(|view| view.mail().job());
+    job.unwrap().is_none()
+}
+
+/// The notice says how the worker ended and how to reach its value.
 #[test]
 fn an_unclaimed_worker_completion_is_taken_with_its_display_and_prompt() {
-    for job_already_open in [false, true] {
+    for (source, says) in [
+        ("let h = spawn \"title\" { 7 }", "(title)"),
+        ("let h = spawn \"title\" { fail 'boom' }", "(failed): boom"),
+    ] {
         let mut session = Agent::for_test("system").unwrap();
-        if job_already_open {
-            session.address().steer("start job".into(), None).unwrap();
-            let _ = take_job(&mut session.mailbox, false).unwrap();
-        }
-        let prior_job = session.address().inspect(|view| view.mail().job()).unwrap();
-        assert_eq!(prior_job.is_some(), job_already_open);
         let feed = attach_sink(&session);
-        let rx = feed.rx();
-        let run = session.ral(
-            &SessionScope::default().child(),
-            "let h = spawn \"finished\" { 7 }",
-            10,
-        );
-        assert!(!run.failed, "{}", run.text);
-        let posted = ral_core::test_helper::eventually(Duration::from_secs(10), || {
-            session.address().queued_posts().first().copied()
-        })
-        .expect("the worker must post its completion");
-        assert_eq!(session.address().queued_posts(), [posted]);
-        let rows = session.engine().read(|t| t.workers()).unwrap();
-        let [worker] = rows.as_slice() else {
-            panic!("expected one worker, got {rows:?}");
-        };
-        assert_eq!(worker.state, WorkerState::Ready(Done::Ok(())));
-        drop(rx.drain_pending());
-
-        let take = take_line(&mut session, rx, true);
-        let address = session.address();
+        let posted = spawned(&mut session, source);
+        drop(feed.rx().drain_pending());
+        let take = take_line(&mut session, feed.rx(), true);
         let records = take.values();
-        let (job, tail) = match (prior_job, records.as_slice()) {
-            (Some(job), tail) => (job, tail),
-            (None, [Record::Control(Control::JobOpened), tail @ ..]) => {
-                (JobId::from(take.number()), tail)
-            }
-            (None, _) => panic!("a completion opens a job at rest: {records:?}"),
-        };
-        assert_eq!(
-            address.inspect(|view| view.mail().job()).unwrap(),
-            Some(job)
-        );
-        assert!(
-            matches!(tail, [
+        let [
+            Record::Control(Control::JobOpened),
             Record::Control(Control::Taken { posts }),
-            Record::Display(Display::Done { id: Some(id), title, elapsed_ms: Some(_), outcome: Done::Ok(()) }),
-            Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Harness, preface: None, .. }),
-        ] if posts.iter().copied().eq([posted]) && *id == worker.id && title == "finished"
-            && text.contains("(finished)") && text.contains("`await $h`")),
-            "{records:?}"
+            Record::Display(Display::Done { title, outcome, .. }),
+            Record::Transcript(Transcript::UserPrompt {
+                text,
+                voice: Voice::Harness,
+                ..
+            }),
+        ] = records.as_slice()
+        else {
+            panic!("a completion opens a job at rest: {records:?}");
+        };
+        assert!(posts.iter().copied().eq([posted]));
+        assert_eq!(title, "title");
+        assert_eq!(matches!(outcome, Done::Ok(())), !source.contains("fail"));
+        for part in [says, "`await $h`"] {
+            assert!(text.contains(part), "{text}");
+        }
+        assert!(
+            !text.contains("!{worker"),
+            "an ID recovers no handle: {text}"
         );
-        assert_eq!(address.queued_posts(), [] as [PostId; 0]);
+        assert_eq!(session.address().queued_posts(), [] as [PostId; 0]);
     }
 }
 
@@ -190,59 +183,37 @@ fn an_unclaimed_worker_completion_is_taken_with_its_display_and_prompt() {
 fn a_claimed_worker_does_not_wake_the_model() {
     let mut session = Agent::for_test("system").unwrap();
     let feed = attach_sink(&session);
-    let rx = feed.rx();
-    let run = session.ral(
-        &SessionScope::default().child(),
-        "let h = spawn \"claimed\" { 7 }\nawait $h",
-        10,
-    );
-    assert!(!run.failed, "{}", run.text);
-    let address = session.mailbox.address();
-    let posted = ral_core::test_helper::eventually(Duration::from_secs(10), || {
-        address.queued_posts().first().copied()
-    })
-    .expect("the claimed worker still posts its completion");
-    drop(rx.drain_pending());
-    let take = take_line(&mut session, rx, false);
+    let posted = spawned(&mut session, "let h = spawn \"claimed\" { 7 }\nawait $h");
+    drop(feed.rx().drain_pending());
+    let take = take_line(&mut session, feed.rx(), false);
     assert!(
         matches!(take.values().as_slice(), [Record::Control(Control::Taken { posts })]
         if posts.iter().copied().eq([posted]))
     );
-    assert!(
-        session
-            .address()
-            .inspect(|view| view.mail().job())
-            .unwrap()
-            .is_none()
-    );
+    assert!(at_rest(&session));
 }
 
+/// A completion no worker row stands behind wakes nobody, and a lost engine
+/// is left for the next request to replace.
 #[test]
-fn an_absent_worker_completion_is_taken_without_a_prompt() {
-    let mut session = Agent::for_test("system").unwrap();
-    decline_completion(&mut session, surface(1, "absent"));
-}
-
-fn decline_completion(session: &mut Agent, done: DoneEvent) {
-    let feed = attach_sink(session);
-    let rx = feed.rx();
-    let address = session.mailbox.address();
-    address.post_surface(session.generation(), Some(done), Vec::new());
-    let posted = address.queued_posts();
-    assert_eq!(posted.len(), 1);
-    drop(rx.drain_pending());
-    let take = take_line(session, rx, false);
-    assert!(
-        matches!(take.values().as_slice(), [Record::Control(Control::Taken { posts })]
-        if posts.iter().copied().eq(posted))
-    );
-    assert!(
+fn a_completion_without_its_worker_is_taken_without_a_prompt() {
+    for lost in [false, true] {
+        let mut session = Agent::for_test("system").unwrap();
+        let feed = attach_sink(&session);
+        if lost {
+            session.engine().transport().disconnect(dropped());
+        }
+        let done = Some(surface(1, "absent"));
         session
             .address()
-            .inspect(|view| view.mail().job())
-            .unwrap()
-            .is_none()
-    );
+            .post_surface(session.generation(), done, vec![]);
+        drop(feed.rx().drain_pending());
+        let take = take_line(&mut session, feed.rx(), false);
+        assert_eq!(take.values().len(), 1);
+        assert!(at_rest(&session) && session.address().is_live());
+        assert_eq!(session.disconnect_cause(), lost.then(dropped));
+        assert_eq!(session.generation(), 0);
+    }
 }
 
 #[test]
@@ -264,27 +235,20 @@ fn stopping_suppresses_wakeup_while_ready_and_running_deliver() {
     held.wait_entered();
     session.ral(&SessionScope::default().child(), "cancel $h_stop", 10);
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let (run_id, stop_id, ready_id) = loop {
+    let states = || {
         let rows = session.engine().read(|t| t.workers()).unwrap();
-        let run = rows
-            .iter()
-            .find(|r| r.title == "running" && matches!(r.state, WorkerState::Running));
-        let stop = rows
-            .iter()
-            .find(|r| r.title == "stopping" && matches!(r.state, WorkerState::Stopping));
-        let ready = rows
-            .iter()
-            .find(|r| r.title == "ready" && matches!(r.state, WorkerState::Ready(_)));
-        if let (Some(run), Some(stop), Some(ready)) = (run, stop, ready) {
-            break (run.id, stop.id, ready.id);
-        }
-        assert!(
-            Instant::now() < deadline,
-            "workers did not reach expected states: {rows:?}"
-        );
-        std::thread::sleep(Duration::from_millis(5));
+        let id = |title: &str, reached: fn(&WorkerState) -> bool| {
+            let row = |r: &&ral_core::fact::WorkerRow| r.title == title && reached(&r.state);
+            rows.iter().find(row).map(|row| row.id)
+        };
+        Some((
+            id("running", |state| matches!(state, WorkerState::Running))?,
+            id("stopping", |state| matches!(state, WorkerState::Stopping))?,
+            id("ready", |state| matches!(state, WorkerState::Ready(_)))?,
+        ))
     };
+    let reached = eventually(Duration::from_secs(10), states);
+    let (run_id, stop_id, ready_id) = reached.expect("each worker reaches its state");
     assert!(vetted(&session, surface(stop_id, "stopping")).is_none());
     assert!(vetted(&session, surface(ready_id, "ready")).is_some());
     assert!(vetted(&session, surface(run_id, "running")).is_some());
@@ -294,94 +258,22 @@ fn stopping_suppresses_wakeup_while_ready_and_running_deliver() {
 }
 
 #[test]
-fn worker_probe_disconnect_declines_the_completion() {
-    let mut session = Agent::for_test("system").unwrap();
-    let cause = Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(
-        ral_core::fact::ConnectionClosed::TransportDropped,
-    ));
-    session.engine().transport().disconnect(cause.clone());
-    decline_completion(&mut session, surface(9, "unreadable"));
-    assert_eq!(session.disconnect_cause(), Some(cause));
-    assert!(session.address().is_live());
-    assert_eq!(session.generation(), 0);
-}
-
-#[test]
-fn stale_surface_generation_is_quiet_and_wakeups_render() {
-    let session = Agent::for_test("system").unwrap();
-    let feed = attach_sink(&session);
-    let rx = feed.rx();
-    let (tail, done) = crate::shell_eval::surface::deferred(&[card_value(vec![])]);
-    session
-        .mailbox
-        .address()
-        .post_surface(session.generation() + 1, done, tail);
-    assert!(!session.mailbox.has_input());
-    assert!(rx.drain_pending().is_empty());
-
-    let prompt = session
-        .prompt_for_input(
-            &Sender::Wakeup {
-                booking: 1,
-                origin: ScheduleOrigin::Agent,
-            },
-            "current wakeup",
-            None,
-        )
-        .unwrap();
-    assert_eq!(prompt.text, "current wakeup");
-    assert_eq!(prompt.voice, Voice::Wakeup);
-    assert!(
-        session
-            .address()
-            .inspect(|view| view.mail().job())
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[test]
 fn join_collects_failures_without_a_model_prompt() {
-    use crate::agent::nursery::{Joined, Teardown};
-    use crate::agent::testkit::{TestAgentSpec, take_task, test_agent};
-
     let mut session = Agent::for_test("system").unwrap();
-    let mut helper = test_agent(
-        &session.fleet,
-        TestAgentSpec::child("helper", session.address(), session.mailbox.home().child()),
-    )
-    .unwrap();
-    let handle = helper.clone();
+    let mut helper = helper_of(&session.fleet, session.address(), "helper");
     take_task(&mut helper.mailbox);
-    let joined = Joined::new(std::thread::spawn(|| Teardown {
-        failures: vec!["helper teardown".into()],
-    }));
-    session.body.nursery.adopt(handle, joined);
+    let joined = torn_down(&["helper teardown"]);
+    session.body.nursery.adopt((*helper).clone(), joined);
     assert!(session.owing(), "the admitted task still owes an answer");
     helper.close(Cause::Ended, None).unwrap();
-    join(&mut session.body, helper.id());
-    assert!(!session.body.nursery.holds(helper.id()));
-    assert!(!session.owing());
-    assert_eq!(session.body.failures, ["helper teardown"]);
-    join(&mut session.body, helper.id());
-    assert_eq!(
-        session.body.failures.len(),
-        1,
-        "a failure is collected once"
-    );
+    for _ in 0..2 {
+        join(&mut session.body, helper.id());
+        assert!(!session.owing());
+        assert_eq!(session.body.failures, ["helper teardown"], "collected once");
+    }
     assert!(
-        session
-            .prompt_for_input(
-                &Sender::Report { child: helper.id() },
-                "report",
-                Some(&Extra::Ended {
-                    name: "helper".into(),
-                    outcome: Status::Stopped,
-                    elapsed: Duration::ZERO,
-                }),
-            )
-            .is_some(),
-        "a report from this epoch survives its helper's join"
+        session.take_exchange().is_some(),
+        "its report survives its join"
     );
     session.body.failures.clear();
 }

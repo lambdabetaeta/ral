@@ -13,10 +13,6 @@ fn an_engine_lost_during_provider_streaming_cancels_nothing() {
     let feed = crate::agent::testkit::observe(&session);
     let rx = feed.rx();
     let transport = Arc::clone(session.engine().identity());
-    let cause = Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(
-        ral_core::fact::ConnectionClosed::TransportDropped,
-    ));
-    let lost = cause.clone();
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/v1/", listener.local_addr().unwrap());
@@ -37,7 +33,7 @@ fn an_engine_lost_during_provider_streaming_cancels_nothing() {
             }
         }
         request.read_exact(&mut vec![0; length]).unwrap();
-        ral_core::carrier::Transport::disconnect(&*transport, lost);
+        ral_core::carrier::Transport::disconnect(&*transport, dropped());
         let body = [
             json!({"type":"message_start","message":{"id":"m1","role":"assistant","content":[]}}),
             json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
@@ -70,7 +66,7 @@ fn an_engine_lost_during_provider_streaming_cancels_nothing() {
         0,
         "the post-exchange probe does not replace at rest"
     );
-    assert_eq!(session.disconnect_cause(), Some(cause));
+    assert_eq!(session.disconnect_cause(), Some(dropped()));
     assert!(crate::bus::drain_records(rx).iter().any(|r| matches!(
         r,
         Record::Display(crate::record::Display::Answer { text, .. }) if text == "done"

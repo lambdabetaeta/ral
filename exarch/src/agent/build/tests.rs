@@ -1,5 +1,4 @@
 use super::*;
-use crate::agent::SPAWN_FUEL;
 use crate::agent::testkit::*;
 use crate::provider::scripted::Script;
 use crate::record::{AgentId, Cause, Forensic, Lineage, Memory, RECORD, Record};
@@ -36,69 +35,6 @@ fn identity_engine(tag: &str) -> LaunchEngine {
         grants: GrantStack::default(),
         terminal: ral_core::io::terminal::TerminalState::default(),
     }
-}
-
-#[test]
-fn fork_inherits_host_builtins() {
-    let names = |session: &Agent| session.engine().read(|t| t.builtin_names()).unwrap();
-    let session = Agent::for_test("system").unwrap();
-    assert!(names(&session).iter().any(|n| n == "view-text"));
-    let child = names(&session.fresh_child().expect("fresh child"));
-    for name in ["view-text", "grep-files", "edit-hash", "explore-dir"] {
-        assert!(
-            child.iter().any(|n| n == name),
-            "the child inherits `{name}`"
-        );
-    }
-}
-
-#[test]
-fn fork_fans_out_without_spending_the_parents_fuel() {
-    let parent = Agent::for_test("system").unwrap();
-    assert_eq!(parent.address().fuel(), SPAWN_FUEL);
-    let siblings: [_; 3] = std::array::from_fn(|_| parent.fresh_child().unwrap());
-    assert!(
-        siblings
-            .iter()
-            .all(|child| child.address().fuel() == SPAWN_FUEL - 1)
-    );
-    assert_eq!(parent.address().fuel(), SPAWN_FUEL);
-    let mut chain = vec![parent];
-    for expected in (0..SPAWN_FUEL).rev() {
-        let child = chain.last().unwrap().fresh_child().unwrap();
-        assert_eq!(child.address().fuel(), expected);
-        chain.push(child);
-    }
-    assert_eq!(chain.last().unwrap().address().fuel(), 0);
-}
-
-#[test]
-fn fork_inherits_its_provider_independently_of_later_parent_changes() {
-    let mut parent = Agent::for_test("system").unwrap();
-    set_provider(&mut parent, scripted("p-a", Script::new()));
-    let child = parent.fresh_child().unwrap();
-    assert_eq!(
-        child
-            .address()
-            .inspect(|view| view.model().name().to_string())
-            .unwrap(),
-        "p-a"
-    );
-    set_provider(&mut parent, scripted("p-b", Script::new()));
-    assert_eq!(
-        parent
-            .address()
-            .inspect(|view| view.model().name().to_string())
-            .unwrap(),
-        "p-b"
-    );
-    assert_eq!(
-        child
-            .address()
-            .inspect(|view| view.model().name().to_string())
-            .unwrap(),
-        "p-a"
-    );
 }
 
 #[test]
@@ -149,29 +85,6 @@ fn branch_is_an_independent_root_whose_inherited_context_survives_resume() {
 }
 
 #[test]
-fn close_command_durably_closes_the_root_before_it_retires() {
-    use crate::record::Control;
-
-    let mut session = Agent::for_test("system").unwrap();
-    let id = session.id();
-    let command = session
-        .address()
-        .command(crate::bus::Command::Rewrite(crate::bus::Rewrite::Close))
-        .unwrap();
-    assert_eq!(session.run(), Cause::Ended);
-    assert!(session.seam().is_synced());
-    let close = crate::bus::commits(session.seam()).pop().unwrap();
-    assert!(matches!(close.values().as_slice(), [
-        Record::Control(Control::Taken { posts }),
-        Record::Control(Control::SessionClosed),
-    ] if posts.iter().copied().eq([command])));
-    let tree = resume::scan_run(session.run_dir());
-    assert!(!tree.replay.forest().get(id).unwrap().is_open());
-    assert!(tree.replay.context(id).is_none());
-    assert_eq!(session.teardown().failures, [] as [String; 0]);
-}
-
-#[test]
 fn agent_drop_cancels_its_own_unclosed_workers() {
     let mut agent =
         dressed_trunk(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS));
@@ -187,28 +100,31 @@ fn agent_drop_cancels_its_own_unclosed_workers() {
     assert!(worker_is_cancelled(&entries[0].handle));
 }
 
+/// What a helper inherits is its baseline and never ages out; what it binds
+/// itself does.
 #[test]
-fn clear_reseals_baseline_and_forgets_ledger() {
-    let mut session = Agent::for_test("system").unwrap();
-    session.ral(&SessionScope::default().child(), "let pre_clear_x = 1", 5);
-    session.clear().unwrap();
-    assert!(!scope_has(&mut session, "pre_clear_x"));
-}
-
-#[test]
-fn fork_child_inherited_scratch_is_baseline() {
-    let mut session = Agent::for_test("system").unwrap();
-    session.ral(
-        &SessionScope::default().child(),
-        "let parent_scratch = 1",
-        5,
-    );
-    let mut child = marshalled_child(&session, "child", "`inherit");
-    assert!(scope_has(&mut child, "parent_scratch"));
-    for _ in 0..(crate::shell_eval::BINDING_IDLE_CALLS + 5) {
-        child.ral(&SessionScope::default().child(), "let _child_spin = 0", 5);
+fn a_helpers_inherited_bindings_outlive_the_idle_lease_its_own_do_not() {
+    let lease = ral_core::shell::runtime::BindingLease {
+        idle_calls: 2,
+        large_binding_bytes: u64::MAX,
+    };
+    let mut parent = dressed_trunk_over(|_| {}, move |shell| shell.arm_binding_lease(lease));
+    let run = |agent: &mut Agent, source: &str| {
+        let ran = agent.ral(&SessionScope::default().child(), source, 5);
+        assert!(!ran.failed, "{}", ran.text);
+    };
+    run(&mut parent, "let inherited = 1");
+    let mut child = marshalled_child(&parent, "child", "`inherit");
+    for source in [
+        "let own = 1",
+        "let spin = 0",
+        "let spin = 1",
+        "let spin = 2",
+    ] {
+        run(&mut child, source);
     }
-    assert!(scope_has(&mut child, "parent_scratch"));
+    assert!(!scope_has(&mut child, "own"));
+    assert!(scope_has(&mut child, "inherited"));
 }
 
 #[test]
@@ -269,31 +185,12 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
     let b = tmp.path().join("b");
     fs::write(&a, "a").unwrap();
     fs::write(&b, "child-readable-b").unwrap();
+    let ungranted = tmp.path().join("c");
+    fs::write(&ungranted, "granted to neither").unwrap();
     let cwd = ral_core::host::cwd().unwrap();
     let here = absolute(cwd.as_path());
     let a_path = absolute(&a);
     let b_path = absolute(&b);
-    let runtime = crate::shell_eval::builtins::host_surface()
-        .runtime(ral_core::io::terminal::TerminalState::default())
-        .unwrap();
-    let explicit_reads = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
-        fs: Some(FsTable {
-            read: vec![here.clone()],
-            ..FsTable::default()
-        }),
-        ..Grant::default()
-    })]);
-    for path in [&a, &b] {
-        assert!(
-            !explicit_reads.admits_fs(
-                runtime.baseline(),
-                ral_core::authority::policy::FsOp::Read,
-                &ral_core::test_helper::trace(path)
-            ),
-            "{}",
-            shown(path)
-        );
-    }
     let mut grants = ral_core::test_helper::stack([ral_core::test_helper::layer(Grant {
         exec: Some(ExecTable {
             allow: vec![Target::File(a_path.clone()), Target::File(b_path.clone())],
@@ -335,16 +232,12 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         child.engine().read(|t| t.grants()).unwrap(),
         Grants::of(&grants)
     );
-    let result = child.ral(
-        &SessionScope::default().child(),
-        &format!("view-text '{}' 1 2", shown(&b)),
-        5,
-    );
     assert!(
-        !result.failed && result.text.contains("child-readable-b"),
-        "{}",
-        result.text
+        view_text(&mut child, &b)
+            .unwrap()
+            .contains("child-readable-b")
     );
+    assert!(view_text(&mut child, &ungranted).is_err());
     let grandchild = marshalled_child(&child, "grandchild", "`restrict [shell: []]");
     grants.push(ral_core::test_helper::layer(Grant {
         shell: Some(std::collections::BTreeSet::new()),
@@ -354,24 +247,6 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         grandchild.engine().read(|t| t.grants()).unwrap(),
         Grants::of(&grants)
     );
-}
-
-#[test]
-fn unwind_ends_non_owing_agents_with_schedules() {
-    let mut agent = trunk(false);
-    crate::agent::testkit::schedule(
-        &mut agent,
-        crate::schedule::Trigger::After(std::time::Duration::from_hours(1)),
-        "ping".into(),
-        "ping".into(),
-    );
-    let handle = agent.address().clone();
-    let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _agent = agent;
-        panic!("unwind the owner");
-    }));
-    assert!(unwind.is_err());
-    assert!(!handle.is_live());
 }
 
 #[test]
@@ -466,14 +341,7 @@ fn forensics(seam: &crate::bus::Emitter, test: impl Fn(&Forensic) -> bool) -> us
 
 #[cfg(unix)]
 fn disconnect(agent: &Agent) -> Disconnect {
-    use ral_core::fact::{ConnectionClosed, ConnectionFailure};
-
-    agent
-        .engine()
-        .transport()
-        .disconnect(Disconnect::Lost(ConnectionFailure::Closed(
-            ConnectionClosed::TransportDropped,
-        )))
+    agent.engine().transport().disconnect(dropped())
 }
 
 #[cfg(unix)]

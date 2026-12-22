@@ -4,15 +4,14 @@ use ral_core::data::Finite;
 use ral_core::data::datum::Datum as _;
 use ral_core::fact::{Failure, WorkerState};
 use ral_core::process::CancelCause;
-use ral_core::shell::runtime::{Done, Owner};
+use ral_core::shell::runtime::Owner;
 use ral_core::shell::runtime::{ErrorFact, Reason};
 
 fn born(ids: &[u64]) -> HashSet<u64> {
     ids.iter().copied().collect()
 }
 
-fn worker_row_state(id: u64, title: &str, state: WorkerState) -> WorkerRow {
-    let is_ready = matches!(state, WorkerState::Ready(_));
+fn worker_row(id: u64, title: &str, state: WorkerState) -> WorkerRow {
     WorkerRow {
         id,
         title: title.to_string(),
@@ -20,28 +19,16 @@ fn worker_row_state(id: u64, title: &str, state: WorkerState) -> WorkerRow {
         state,
         started: 0,
         elapsed: Finite::from(0),
-        settled: is_ready.then_some(0),
-        retention_left: is_ready.then_some(0),
+        settled: None,
+        retention_left: None,
     }
 }
 
-fn worker_row(id: u64, title: &str, running: bool) -> WorkerRow {
-    worker_row_state(
-        id,
-        title,
-        if running {
-            WorkerState::Running
-        } else {
-            WorkerState::Ready(Done::Ok(()))
-        },
-    )
+fn running(id: u64, title: &str) -> WorkerRow {
+    worker_row(id, title, WorkerState::Running)
 }
 
 const AUDIT: &str = "audit: this call had already replied; that work stands; do not repeat it.\n";
-
-fn settled_ending() -> Ending {
-    Ending::Ok(FOValue::Unit)
-}
 
 fn failure(message: &str) -> Ending {
     Ending::Err(ErrorFact::new(
@@ -61,29 +48,14 @@ fn ran(ending: Ending, rendered: &str) -> Ran {
     }
 }
 
-/// The status a walled run carries: its deadline cancellation's own.
 #[test]
 fn wall_composes_rendering_remedy_audit_and_orphan_in_order() {
-    let ending = Ending::Stopped(CancelCause::TimedOut);
-    let births = born(&[1]);
-    let workers = vec![worker_row(1, "sleep 20", true)];
-    let (out, exit) = render(
-        &ran(ending, "error: sleep 30\n"),
-        &births,
-        Some(AUDIT),
-        &workers,
-        5,
-    );
-
+    let walled = ran(Ending::Stopped(CancelCause::TimedOut), "error: sleep 30\n");
+    let workers = [running(1, "sleep 20")];
+    let (out, exit) = render(&walled, &born(&[1]), Some(AUDIT), &workers, 5);
     assert_eq!(exit, 124);
-    let rendered_at = out.find("error: sleep 30").expect("engine rendering");
-    let remedy_at = out.find("recovery:").expect("timeout remedy");
-    let audit_at = out.find("audit:").expect("audit sentence");
-    let orphan_at = out.find("sleep 20").expect("orphan sentence");
-    assert!(
-        rendered_at < remedy_at && remedy_at < audit_at && audit_at < orphan_at,
-        "composition order must be rendering, remedy, audit, orphan: {out:?}"
-    );
+    let at = ["error: sleep 30", "recovery:", "audit:", "sleep 20"].map(|part| out.find(part));
+    assert!(at[0].is_some() && at.is_sorted(), "{at:?}: {out:?}");
 }
 
 /// Only a deadline's stop earns the timeout tip; a reader-gone stop says nothing.
@@ -92,7 +64,7 @@ fn only_a_timed_out_stop_carries_the_tip() {
     let interrupted = Ending::Stopped(CancelCause::Interrupted);
     let (out, exit) = render(
         &ran(interrupted, "error: interrupted\n"),
-        &HashSet::new(),
+        &born(&[]),
         None,
         &[],
         5,
@@ -100,20 +72,8 @@ fn only_a_timed_out_stop_carries_the_tip() {
     assert_eq!((out.as_str(), exit), ("error: interrupted\n", 130));
 
     let gone = Ending::Stopped(CancelCause::ReaderGone);
-    let (out, exit) = render(&ran(gone, ""), &HashSet::new(), None, &[], 5);
+    let (out, exit) = render(&ran(gone, ""), &born(&[]), None, &[], 5);
     assert_eq!((out.as_str(), exit), ("", 141));
-}
-
-#[test]
-fn raise_without_command_exit_carries_no_remedy() {
-    let ending = failure("boom");
-    let (out, exit) = render(&ran(ending, "error: boom\n"), &HashSet::new(), None, &[], 5);
-    assert_eq!(exit, 1);
-    assert!(out.contains("error: boom"));
-    assert!(
-        !out.contains("recovery:"),
-        "a raise is not a command exit: {out:?}"
-    );
 }
 
 #[test]
@@ -126,7 +86,7 @@ fn a_consumed_worker_is_nobodys_orphan() {
         "absent from the probe means already claimed: {out:?}"
     );
 
-    let stopping = [worker_row_state(9, "stopping body", WorkerState::Stopping)];
+    let stopping = [worker_row(9, "stopping body", WorkerState::Stopping)];
     let (out, _) = render(&ran(ending, ""), &births, None, &stopping, 5);
     assert!(
         out.contains("#9 (stopping body)"),
@@ -140,62 +100,42 @@ fn a_consumed_worker_is_nobodys_orphan() {
 
 #[test]
 fn overflow_past_named_is_counted_not_dropped() {
-    let births: HashSet<u64> = (0..NAMED as u64 + 2).collect();
-    let workers: Vec<WorkerRow> = (0..NAMED as u64 + 2)
-        .map(|id| worker_row(id, "job", true))
-        .collect();
+    let births = (0..NAMED as u64 + 2).collect();
+    let workers: Vec<WorkerRow> = (0..NAMED as u64 + 2).map(|id| running(id, "job")).collect();
     let (out, _) = render(&ran(Ending::Exited(1), ""), &births, None, &workers, 5);
     assert!(out.contains("2 more not named here"), "{out:?}");
 }
 
-/// The full ending matrix: audit and orphan draw only on an ending whose
-/// transcript does not otherwise show what landed, and only when there is
-/// something to say.
+/// Audit and orphan draw only on an ending whose transcript does not
+/// otherwise show what landed, and only when there is something to say.
 #[test]
 fn ending_matrix_gates_audit_and_orphan_on_unshown_effects() {
-    let births = born(&[3]);
-    let live = vec![worker_row(3, "job", true)];
-    let committed = Some(AUDIT);
-    let refused = None;
-
-    let endings: [(&str, Ending, u8); 6] = [
-        ("ok", settled_ending(), 0),
-        ("raise", failure("boom"), 1),
-        ("wall", Ending::Stopped(CancelCause::TimedOut), 124),
-        ("non-data", failure("the result is a handle"), 1),
-        ("exit", Ending::Exited(3), 3),
-        (
-            "panic",
-            Ending::Panic("boom".into()),
-            ral_core::fact::PANIC_CODE,
-        ),
-    ];
-
-    for (name, ending, want_exit) in &endings {
-        let effects_unshown = !matches!(ending, Ending::Ok(_));
-        for (births_label, births) in [("present", births.clone()), ("absent", HashSet::new())] {
-            for (acts_label, audit) in [("committed", committed), ("refused", refused)] {
-                let (out, exit) = render(
-                    &ran(ending.clone(), "engine rendering\n"),
-                    &births,
-                    audit,
-                    &live,
-                    5,
-                );
-                assert_eq!(exit, *want_exit, "{name}/{births_label}/{acts_label}");
-                assert_eq!(
-                    out.contains("audit:"),
-                    effects_unshown && acts_label == "committed",
-                    "{name}/{births_label}/{acts_label} audit mismatch: {out:?}"
-                );
+    let live = [running(3, "job")];
+    for (ending, want_exit) in [
+        (Ending::Ok(FOValue::Unit), 0),
+        (failure("boom"), 1),
+        (Ending::Stopped(CancelCause::TimedOut), 124),
+        (Ending::Exited(3), 3),
+        (Ending::Panic("boom".into()), ral_core::fact::PANIC_CODE),
+    ] {
+        let unshown = !matches!(ending, Ending::Ok(_));
+        for births in [born(&[3]), born(&[])] {
+            for audit in [Some(AUDIT), None] {
+                let ran = ran(ending.clone(), "engine rendering\n");
+                let (out, exit) = render(&ran, &births, audit, &live, 5);
+                let case = format!("{ending:?} {births:?} {audit:?}: {out:?}");
+                assert_eq!(exit, want_exit, "{case}");
+                assert_eq!(out.contains("audit:"), unshown && audit.is_some(), "{case}");
                 assert_eq!(
                     out.contains("#3 (job)"),
-                    effects_unshown && births_label == "present",
-                    "{name}/{births_label}/{acts_label} orphan mismatch: {out:?}"
+                    unshown && !births.is_empty(),
+                    "{case}"
                 );
             }
         }
     }
+    let (raised, _) = render(&ran(failure("boom"), ""), &born(&[]), None, &[], 5);
+    assert!(!raised.contains("recovery:"), "{raised:?}");
 }
 
 #[test]
@@ -216,7 +156,7 @@ fn a_fault_puts_the_audit_after_the_tip() {
 fn a_panicked_run_reads_with_the_panic_tip() {
     let ending = Ending::Panic("boom".into());
     let births = born(&[9]);
-    let workers = [worker_row(9, "job", true)];
+    let workers = [running(9, "job")];
     let result = tool_result(
         Ran {
             single_command: false,
@@ -272,7 +212,7 @@ fn only_an_external_failure_carries_the_exit_tip() {
             single_command,
             ..ran(ending.clone(), "tool: exited with status 3\n")
         };
-        let (out, exit) = render(&ran, &HashSet::new(), None, &[], 5);
+        let (out, exit) = render(&ran, &born(&[]), None, &[], 5);
         assert_eq!(exit, 3);
         assert_eq!(
             out,
@@ -296,7 +236,7 @@ fn a_cut_stream_is_noted_in_rals_voice() {
         }),
         ..ran(failure("boom"), "error: boom\n")
     };
-    let result = tool_result(ran, &HashSet::new(), None, &[], 5);
+    let result = tool_result(ran, &born(&[]), None, &[], 5);
     assert_eq!(result.stdout, b"abcd");
     let stderr = String::from_utf8(result.stderr).unwrap();
     let note = "\nral: this call wrote 10 bytes to stdout; only the first 4 were kept.";

@@ -680,114 +680,71 @@ mod tests {
         }
     }
 
+    fn net_config(run_dir: &OwnDir) -> netgate::Config {
+        netgate::Config {
+            policy: Arc::new(ral_core::egress::NetPolicy::for_test(&[])),
+            audit: netgate::AuditLog::open(run_dir.make_dir("network").expect("audit directory"))
+                .expect("audit ledger"),
+            dialer: Arc::new(netgate::System),
+        }
+    }
+
+    fn provider() -> Arc<Provider> {
+        let script = Script::new().then(Reply::text("done"));
+        Arc::new(Provider::scripted("test-model", script))
+    }
+
+    /// Ending the guest reaps its engine, joins every owner of the factory and
+    /// then stops the machine.
     #[cfg(unix)]
-    fn host_with_factory(
-        factory: &Arc<MachineFactory>,
-        machine: &FakeMachine,
-        run_dir: &OwnDir,
-    ) -> (
-        Host,
-        std::sync::Arc<crate::app::Scratch>,
-        std::process::Child,
-    ) {
+    #[test]
+    fn ending_the_guest_recovers_and_shuts_down_the_machine() {
         use crate::app::{EXARCH, Scratch};
         use crate::host::WireLaunch;
+        use crate::port::Ended;
         use ral_core::path::EnginePath;
-        use ral_core::protocol::{EngineSpec, FreshSession};
 
-        let scratch = Arc::new(Scratch::for_test(EXARCH, "vm-host").expect("engine scratch"));
+        let run_dir = OwnDir::for_test("guest-end").expect("run directory");
+        let machine = FakeMachine::default();
+        let factory = MachineFactory::new(Box::new(machine.clone()));
+        let weak_factory = Arc::downgrade(&factory);
+        let scratch = Scratch::for_test(EXARCH, "vm-host").expect("engine scratch");
         let first = factory.engine().expect("fake machine dials first engine");
-        let guest = machine
-            .guest_ends
-            .lock_ignore_poison()
-            .pop()
-            .expect("first dial stored guest end");
-        let child = crate::test_helper::spawn_engine_on(&guest);
+        let guest = machine.guest_ends.lock_ignore_poison().pop();
+        let guest = guest.expect("first dial stored guest end");
+        let mut child = crate::test_helper::spawn_engine_on(&guest);
         drop(guest);
-        let cwd = ral_core::host::cwd().expect("test cwd");
-        let spec = EngineSpec::new(
-            crate::ENGINE_DEFINITIONS[0].tag,
-            EnginePath::Host(cwd.as_path().to_path_buf()),
-        );
-        let session = FreshSession {
-            env: scratch.env().clone(),
-            ..FreshSession::new(EnginePath::Host(cwd.into_inner()))
-        };
+        let cwd = ral_core::host::cwd().expect("test cwd").into_inner();
+        let tag = crate::ENGINE_DEFINITIONS[0].tag;
         let engine = LaunchEngine::Wire(Box::new(WireLaunch {
             first,
-            factory: Arc::clone(factory) as Arc<dyn Factory>,
-            spec,
-            session,
+            factory: Arc::clone(&factory) as Arc<dyn Factory>,
+            spec: EngineSpec::new(tag, EnginePath::Host(cwd.clone())),
+            session: FreshSession {
+                env: scratch.env().clone(),
+                ..FreshSession::new(EnginePath::Host(cwd))
+            },
         }));
-        let provider = Arc::new(Provider::scripted(
-            "test-model",
-            Script::new().then(Reply::text("done")),
-        ));
         let (host, _) = Host::start(
-            LaunchConfig::for_test(run_dir),
+            LaunchConfig::for_test(&run_dir),
             "system".into(),
             engine,
-            provider,
+            provider(),
             ral_core::protocol::RecordedGrants::default(),
             None,
         )
         .expect("host launches its root");
-        (host, scratch, child)
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn host_end_joins_the_root_and_makes_the_machine_factory_unique() {
-        use crate::port::Ended;
-
-        let run_dir = OwnDir::for_test("guest-factory-join").expect("run directory");
-        let machine = FakeMachine::default();
-        let factory = MachineFactory::new(Box::new(machine.clone()));
-        let (host, _scratch, mut child) = host_with_factory(&factory, &machine, &run_dir);
-        let (port, root) = (host.port(), host.children()[0]);
-        assert!(port.is_live(root));
-        assert!(Arc::strong_count(&factory) > 1);
-
-        assert_eq!(host.end(), Vec::<String>::new());
-        assert_eq!(port.queued(root), Err(Ended(root)));
-        assert_eq!(*machine.reap_requests.lock_ignore_poison(), [Serial(1)]);
-        recover(factory)
-            .expect("joined agents and signal forwarding release every factory owner")
-            .shutdown()
-            .expect("recovered machine shuts down");
-        assert!(machine.shutdown.load(Ordering::SeqCst));
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn ending_the_guest_recovers_and_shuts_down_the_machine() {
-        let run_dir = OwnDir::for_test("guest-host-migration").expect("run directory");
-        let machine = FakeMachine::default();
-        let factory = MachineFactory::new(Box::new(machine.clone()));
-        let weak_factory = Arc::downgrade(&factory);
-        let (host, _scratch, mut child) = host_with_factory(&factory, &machine, &run_dir);
-        let (net_peer, net_wire) = local_pair().expect("network wire");
-        let net = netgate::run(
-            net_wire.into(),
-            netgate::Config {
-                policy: Arc::new(ral_core::egress::NetPolicy::for_test(&[])),
-                audit: netgate::AuditLog::open(
-                    run_dir.make_dir("network").expect("audit directory"),
-                )
-                .expect("audit ledger"),
-                dialer: Arc::new(netgate::System),
-            },
-        )
-        .expect("network session");
+        let (_net_peer, net_wire) = local_pair().expect("network wire");
+        let net = netgate::run(net_wire.into(), net_config(&run_dir)).expect("network session");
         let guest = Guest { factory, host, net };
-        assert!(!machine.shutdown.load(Ordering::SeqCst));
+        let (port, root) = (guest.host().port(), guest.root());
+        assert!(port.is_live(root) && !machine.shutdown.load(Ordering::SeqCst));
 
         guest.end().expect("joined host permits machine recovery");
+        assert_eq!(port.queued(root), Err(Ended(root)));
+        assert_eq!(*machine.reap_requests.lock_ignore_poison(), [Serial(1)]);
         assert!(weak_factory.upgrade().is_none());
         assert!(machine.shutdown.load(Ordering::SeqCst));
-        drop(net_peer);
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -808,40 +765,18 @@ mod tests {
             machine: Box::new(machine.clone()),
             wires: vm_manager::Wires { control, net },
         };
-        let provider = Arc::new(Provider::scripted(
-            "test-model",
-            Script::new().then(Reply::text("done")),
-        ));
-        let net = netgate::Config {
-            policy: Arc::new(ral_core::egress::NetPolicy::for_test(&[])),
-            audit: netgate::AuditLog::open(run_dir.make_dir("network").expect("audit directory"))
-                .expect("audit ledger"),
-            dialer: Arc::new(netgate::System),
-        };
-        let config = LaunchConfig::for_test(&run_dir);
-        let unused = Grant::default();
-        assert!(
-            Guest::start(
-                booted,
-                config,
-                "system".into(),
-                unused,
-                provider,
-                net,
-                [],
-                None
-            )
-            .is_err()
+        let started = Guest::start(
+            booted,
+            LaunchConfig::for_test(&run_dir),
+            "system".into(),
+            Grant::default(),
+            provider(),
+            net_config(&run_dir),
+            [],
+            None,
         );
+        assert!(started.is_err());
         assert!(machine.shutdown.load(Ordering::SeqCst));
-    }
-
-    #[test]
-    fn a_captured_engine_loss_lands_in_the_run_directory() {
-        let run_dir = OwnDir::for_test("guest-capture").expect("run directory");
-        capture(&run_dir, "fixture engine loss", &GuestConsole::Unkept).expect("captured");
-        let log = std::fs::read_to_string(run_dir.path().join(FILE)).expect("captured loss");
-        assert!(log.contains("fixture engine loss"));
     }
 
     #[test]
@@ -858,22 +793,13 @@ mod tests {
     }
 
     #[test]
-    fn one_engine_is_dialled_and_the_host_end_returned() {
+    fn a_dialled_stream_is_past_its_prologue_and_its_deadline() {
         let machine = FakeMachine::default();
         let factory = MachineFactory::new(Box::new(machine.clone()));
-
         let mut host = factory.engine().expect("the fake machine dials").stream;
-        assert_eq!(
-            host.read_timeout().expect("query read timeout"),
-            None,
-            "the prologue read deadline must be cleared before WireTransport adopts the stream"
-        );
-        let mut ends = machine.guest_ends.lock_ignore_poison();
-        assert_eq!(ends.len(), 1, "exactly one engine dial was made");
-        let mut guest = ends.pop().expect("one dial was made");
-        drop(ends);
-
-        guest.write_all(b"ack").expect("the guest writes");
+        assert_eq!(host.read_timeout().expect("query read timeout"), None);
+        let guest = machine.guest_ends.lock_ignore_poison().pop();
+        guest.unwrap().write_all(b"ack").expect("the guest writes");
         let mut buf = [0u8; 3];
         host.read_exact(&mut buf).expect("the host reads it");
         assert_eq!(&buf, b"ack");

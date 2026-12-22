@@ -11,7 +11,7 @@
 ## Where
 
 - `builtin_edit_hash` in `exarch/src/shell_eval/builtins.rs`: it builds the witnesses of the snapshot it read, resolves each record to one index (absent and ambiguous hashes fail), rejects two records on one index, and only then rebuilds the text and calls `Shell::atomic_write`.
-- Tests in `exarch/src/shell_eval/tests.rs`: `edit_batch_is_atomic_and_non_interfering` (a stale hash writes nothing; a clean adjacent batch applies in one pass) and `edit_batch_rejects_two_edits_naming_one_line`.
+- Tests in `exarch/src/shell_eval/tests.rs`: `edit_batch_is_atomic_and_non_interfering` (a stale hash writes nothing; a clean adjacent batch applies in one pass). In `exarch/src/shell_eval/builtins/tests.rs`: `edit_hash_refuses_a_stale_or_repeated_target_before_writing`.
 
 ## See also
 

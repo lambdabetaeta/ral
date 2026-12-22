@@ -1,26 +1,17 @@
 //! The pins family, and the surfaces it records beside.
 
 use super::*;
-use crate::record::Commit;
 
-/// `` `exarch-pins `set ``: a one-span text card under `key`.
+fn pin_card(text: &str) -> Card {
+    Card(vec![crate::card::Mark::Text {
+        spans: vec![crate::card::Span::plain(text)],
+    }])
+}
+
 fn pin_set_req(key: &str, text: &str) -> Request {
-    let body = FOValue::Map {
-        entries: vec![(
-            "spans".into(),
-            FOValue::List {
-                items: vec![FOValue::Map {
-                    entries: vec![("text".into(), text.to_string().encode())].into(),
-                }]
-                .into(),
-            },
-        )]
-        .into(),
-    };
-    let body = Card::decode(&tag("text", Some(body))).expect("a one-span text card");
     Request::Pins(Pins::Set(Pin {
         key: key.to_string(),
-        body,
+        body: pin_card(text),
     }))
 }
 
@@ -32,58 +23,26 @@ fn pin_read_req(key: &str) -> Request {
     Request::Pins(Pins::Read(key.to_string()))
 }
 
-/// What a read answered: the card of a `some`, or `None` for a `none`.
-fn slot(answer: FOValue) -> Option<FOValue> {
-    match answer {
-        FOValue::Variant { label, payload } if label == "some" => {
-            payload.map(ral_core::data::Payload::into_inner)
-        }
-        FOValue::Variant {
-            label,
-            payload: None,
-        } if label == "none" => None,
-        other => panic!("a read answers `some or `none, got {other:?}"),
-    }
-}
-
 /// `` `set ``/`` `clear `` write and empty the register
 /// `` `read ``/`` `list `` answer from.
 #[test]
 fn pin_set_and_clear_round_trip_through_the_enquiries() {
-    use crate::record::Forensic;
-
     with_enquiries(|d, _agent| {
         let recorder = d.body.log.seam();
         let start = commits(recorder).len();
         let syncs = recorder.sync_count();
-        assert!(
-            slot(d.ask(pin_read_req("tasks")).expect("a read answers")).is_none(),
-            "an unset key must read `none"
+        let none = tag("none", None);
+        assert_eq!(d.ask(pin_read_req("tasks")).unwrap(), none);
+        d.ask(pin_set_req("tasks", "hi")).unwrap();
+        let card = pin_card("hi").encode();
+        assert_eq!(
+            d.ask(pin_read_req("tasks")).unwrap(),
+            tag("some", Some(card))
         );
-
-        d.ask(pin_set_req("tasks", "hi"))
-            .expect("`exarch-pins `set` must answer Ok");
-        let answer = slot(
-            d.ask(pin_read_req("tasks"))
-                .expect("a set key must read back"),
-        )
-        .expect("a set key reads `some");
-        let card = crate::card::value_to_card(&answer).expect("the readback must decode as a card");
-        assert!(
-            matches!(
-                card.marks(),
-                [crate::card::Mark::Text { spans }]
-                    if spans.len() == 1 && spans[0].text == "hi"
-            ),
-            "`set` must write the canonical card, got {card:?}"
-        );
-
-        d.ask(pin_clear_req("tasks"))
-            .expect("`exarch-pins `clear` must answer Ok");
-        assert!(
-            slot(d.ask(pin_read_req("tasks")).expect("a read answers")).is_none(),
-            "`clear` must empty the slot `set` wrote"
-        );
+        let keys = d.ask(Request::Pins(Pins::List)).unwrap();
+        assert_eq!(keys, vec!["tasks".to_string()].encode());
+        d.ask(pin_clear_req("tasks")).unwrap();
+        assert_eq!(d.ask(pin_read_req("tasks")).unwrap(), none);
         let recorder = d.body.log.seam();
         let lines = commits(recorder);
         let [set, clear] = &lines[start..] else {
@@ -121,13 +80,8 @@ fn a_failed_append_stages_nothing() {
                 reply_req(text("not recorded"))
             };
             let error = enquiries.ask(request).unwrap_err();
+            assert_eq!(error.reason, recording_failure(enquiries));
             let recorder = enquiries.body.log.seam();
-            assert_eq!(
-                error.reason,
-                Reason::host(&ExarchFailure::Recording(
-                    recorder.check_available().unwrap_err().failure(),
-                ))
-            );
             assert!(!enquiries.body.pins.contains_key("draft"));
             assert!(enquiries.body.reply.is_none());
             assert!(enquiries.audit().is_none());
@@ -137,109 +91,84 @@ fn a_failed_append_stages_nothing() {
     }
 }
 
-/// Every surface class the live applier renders also records through the
-/// seam — a `Display` record (or, for the pin register, `Forensic`) — in
-/// the order it arrived.  A pin/unpin additionally publishes a `Transient`
-/// beside its `Forensic` twin: the durable breadcrumb and the live
-/// register the process is holding, two records for one act.
+/// Every surface class records its row in the order it came, an unknown one
+/// as a note. A pin also publishes the register's live copy.
 #[test]
 fn live_surfaces_record_their_seam_twins() {
-    use crate::bus::Signal;
-    use crate::record::{Display, Forensic, Record, Transient};
+    use crate::card::testkit::card_value;
+    use ral_core::shell::runtime::{
+        Done, DoneEvent, Notice, Observation, Observed, Pruned, ReapCause, ReapNotice, WorkerId,
+    };
 
     with_enquiries(|d, _agent| {
-        let feed = d.observe();
-        let rx = feed.rx();
-        let read = ral_core::shell::runtime::Observation::instant(
-            ral_core::test_helper::site(),
-            None,
-            ral_core::shell::runtime::Observed::Read(ral_core::fact::Read {
-                path: "a.rs".into(),
-            }),
-        );
-        d.surface(&read.to_surface());
-        d.surface(&FOValue::Variant {
-            label: "card".into(),
-            payload: Some(
-                FOValue::List {
-                    items: vec![].into(),
-                }
-                .into(),
-            ),
+        let feed = d.fleet.take_feed().expect("the fleet's one feed");
+        let read = Observed::Read(ral_core::fact::Read {
+            path: "a.rs".into(),
         });
-        d.surface(
-            &ral_core::shell::runtime::DoneEvent {
-                id: ral_core::shell::runtime::WorkerId(7),
-                title: "<block>".into(),
-                elapsed_ms: 0,
-                outcome: ral_core::shell::runtime::Done::Ok(()),
-            }
-            .to_surface(),
-        );
-        d.surface(
-            &ral_core::shell::runtime::Notice::Reap(ral_core::shell::runtime::ReapNotice {
-                id: ral_core::shell::runtime::WorkerId(1),
-                title: "sleep 10".into(),
-                cause: ral_core::shell::runtime::ReapCause::Retention,
-            })
-            .to_surface(),
-        );
-        d.ask(pin_set_req("tasks", "hi"))
-            .expect("`exarch-pins `set` must answer Ok");
-        d.ask(pin_clear_req("tasks"))
-            .expect("`exarch-pins `clear` must answer Ok");
+        let done = DoneEvent {
+            id: WorkerId(7),
+            title: "<block>".into(),
+            elapsed_ms: 0,
+            outcome: Done::Ok(()),
+        };
+        let reap = Notice::Reap(ReapNotice {
+            id: WorkerId(1),
+            title: "sleep 10".into(),
+            cause: ReapCause::Retention,
+        });
+        let prune = Notice::Prune(vec![Pruned {
+            name: "x".into(),
+            idle_calls: 256,
+            kind: "Int".into(),
+        }]);
+        for value in [
+            Observation::instant(ral_core::test_helper::site(), None, read).to_surface(),
+            card_value(vec![]),
+            done.to_surface(),
+            reap.to_surface(),
+            prune.to_surface(),
+            text("nope"),
+        ] {
+            d.surface(&value);
+        }
+        d.ask(pin_set_req("tasks", "hi")).unwrap();
+        d.ask(pin_clear_req("tasks")).unwrap();
 
-        let mut facts: Vec<&'static str> = Vec::new();
-        let mut transients: Vec<&'static str> = Vec::new();
-        for signal in rx.drain_pending() {
+        let mut facts = Vec::new();
+        let mut transients = Vec::new();
+        for signal in feed.rx().drain_pending() {
             match signal {
-                Signal::Commit(commits) => {
-                    facts.extend(
-                        commits
-                            .iter()
-                            .filter(|commit| commit.agent() == d.address.id())
-                            .flat_map(Commit::records)
-                            .filter_map(|fact| {
-                                Some(match fact.value() {
-                                    Record::Display(Display::Observation { .. }) => "io",
-                                    Record::Display(Display::Card { .. }) => "card",
-                                    Record::Display(Display::Done {
-                                        outcome: ral_core::fact::Done::Ok(()),
-                                        ..
-                                    }) => "done",
-                                    Record::Forensic(Forensic::Reap { cause, .. })
-                                        if cause == "retention" =>
-                                    {
-                                        "notice"
-                                    }
-                                    Record::Forensic(Forensic::Pin { key }) if key == "tasks" => {
-                                        "pin"
-                                    }
-                                    Record::Forensic(Forensic::Unpin { key }) if key == "tasks" => {
-                                        "unpin"
-                                    }
-                                    _ => return None,
-                                })
-                            }),
-                    );
-                }
-                Signal::Transient(_, t) => transients.push(match t {
-                    Transient::Pin { key, .. } if key == "tasks" => "pin",
-                    Transient::Unpin { key } if key == "tasks" => "unpin",
-                    _ => continue,
-                }),
+                Signal::Commit(commits) => facts.extend(
+                    commits
+                        .into_iter()
+                        .flat_map(crate::record::Commit::into_records)
+                        .map(crate::record::Recorded::into_value),
+                ),
+                Signal::Transient(_, t) => transients.push(t),
                 Signal::Born(..) => {}
             }
         }
-        assert_eq!(
-            transients,
-            ["pin", "unpin"],
-            "the pin register's live copy also publishes as a Transient beside its Forensic twin"
+        assert!(
+            matches!(facts.as_slice(), [
+                Record::Display(Display::Observation { deferred: false, .. }),
+                Record::Display(Display::Card { .. }),
+                Record::Display(Display::Done { id: Some(7), outcome: Done::Ok(()), .. }),
+                Record::Forensic(Forensic::Reap { cause, .. }),
+                Record::Forensic(Forensic::Prune { names, idle_calls }),
+                Record::Forensic(Forensic::SystemNote { text }),
+                Record::Forensic(Forensic::Pin { key: pinned }),
+                Record::Display(Display::HarnessCall { .. }),
+                Record::Forensic(Forensic::HarnessResult { .. }),
+                Record::Forensic(Forensic::Unpin { key: unpinned }),
+                Record::Display(Display::HarnessCall { .. }),
+                Record::Forensic(Forensic::HarnessResult { .. }),
+            ] if cause == "retention" && names == &["x"] && idle_calls == &[256]
+                && text.contains("no rendering") && pinned == "tasks" && unpinned == "tasks"),
+            "{facts:?}"
         );
-        assert_eq!(
-            facts,
-            ["io", "card", "done", "notice", "pin", "unpin"],
-            "every class records its twin, in the order it surfaced"
-        );
+        assert!(matches!(transients.as_slice(), [
+                Transient::Pin { key: pinned, .. },
+                Transient::Unpin { key: unpinned },
+            ] if pinned == "tasks" && unpinned == "tasks"));
     });
 }

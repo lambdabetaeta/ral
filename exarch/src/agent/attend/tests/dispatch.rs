@@ -1,7 +1,6 @@
 use super::*;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::IdentityTransport;
-use ral_core::fact::{ConnectionClosed, ConnectionFailure};
 use ral_core::typecheck::builtins::{pure, thunk};
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -17,13 +16,7 @@ fn a_host_panic_after_dispatch_quiesces_aborted_and_never_runs_later_calls() {
             BuiltinBody::Captured(Arc::new(move |_, _, _| {
                 // Unwind in the host's replacement, not in the evaluator's catch.
                 dress_next_shell(|_| panic!("replacement boot fault"));
-                slot.get()
-                    .unwrap()
-                    .upgrade()
-                    .unwrap()
-                    .disconnect(Disconnect::Lost(ConnectionFailure::Closed(
-                        ConnectionClosed::TransportDropped,
-                    )));
+                slot.get().unwrap().upgrade().unwrap().disconnect(dropped());
                 Ok(ral_core::Value::UNIT)
             })),
         )]);

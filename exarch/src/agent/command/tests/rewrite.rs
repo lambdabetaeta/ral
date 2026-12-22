@@ -1,35 +1,21 @@
 //! The refusal arms of the session commands: each leaves the context as it
 //! was and says so once.
 
-use super::{clear_then_close, take};
+use super::take;
 use crate::agent::Agent;
 use crate::agent::testkit::{close_exchange, ral_call};
 use crate::bus::{Command, Read, Rewrite};
 use crate::record::{
     Commit, Control, Forensic, Memory, RECORD, Record, Transcript, Voice, recover,
 };
-use genai::chat::{ChatMessage, ContentPart};
+use genai::chat::ChatMessage;
 
 fn owe_a_tool_result(session: &mut Agent) {
     let log = &mut session.body.log;
     log.append_user("unfinished".into(), None, Voice::Human, None)
         .unwrap();
-    log.append_assistant(
-        ChatMessage::assistant(vec![ContentPart::ToolCall(ral_call("owed", "pwd"))]),
-        None,
-    )
-    .unwrap();
-}
-
-#[test]
-fn a_refused_clear_reports_on_its_take_line_without_its_own_sync() {
-    let mut session = Agent::for_test("system").unwrap();
-    owe_a_tool_result(&mut session);
-    let (refusal, syncs) = clear_then_close(session);
-    assert!(
-        matches!(&refusal.values()[1..], [Record::Forensic(Forensic::Error { text })] if text.starts_with("cannot clear:"))
-    );
-    assert_eq!(syncs, [refusal.number() + 1], "only the close pays S6");
+    let call = ChatMessage::assistant(vec![ral_call("owed", "pwd")]);
+    log.append_assistant(call, None).unwrap();
 }
 
 /// Returns /evict's single, unsynced take-and-outcome line.
@@ -48,7 +34,7 @@ fn evict_line(session: &mut Agent) -> Commit {
 }
 
 #[test]
-fn evict_sheds_the_older_context_once_the_session_is_ready() {
+fn evict_sheds_the_older_context_or_only_takes() {
     let mut session = Agent::for_test("system").unwrap();
     for n in 0..4 {
         close_exchange(
@@ -64,12 +50,8 @@ fn evict_sheds_the_older_context_once_the_session_is_ready() {
         [Record::Transcript(Transcript::Evicted(_))]
     ));
     assert!(session.body.log.context().history_bytes() < before);
-}
-
-#[test]
-fn evict_without_a_cut_only_takes() {
-    let mut session = Agent::for_test("system").unwrap();
-    assert_eq!(evict_line(&mut session).values().len(), 1);
+    let mut empty = Agent::for_test("system").unwrap();
+    assert_eq!(evict_line(&mut empty).values().len(), 1, "nothing to shed");
 }
 
 #[test]
@@ -82,12 +64,25 @@ fn evict_while_owing_a_result_is_refused() {
     ));
 }
 
+/// A rewind forgets what the model was told of the turns it withdraws; a
+/// refused one forgets nothing.
 #[test]
 fn rewind_takes_and_records_the_rewind_or_refusal_without_sync() {
     let mut session = Agent::for_test("system").unwrap();
     close_exchange(&mut session, "keep", "answer");
     close_exchange(&mut session, "rewind", "answer");
-    for anchor in [99, 3] {
+    let nudged = |session: &mut Agent| {
+        let facts = crate::agent::nudge::Facts {
+            must_reply: false,
+            pinned: Some("pin".into()),
+            quiet: true,
+        };
+        let body = &mut session.body;
+        let finished = Ok(&crate::agent::outcome::Outcome::Complete);
+        body.nudges.react(finished, &facts, &body.log).is_some()
+    };
+    assert!(nudged(&mut session));
+    for (anchor, rewinds) in [(99, false), (3, true)] {
         let (post, syncs, commits) = take(&mut session, Command::Rewrite(Rewrite::Rewind(anchor)));
         assert_eq!(syncs, 0);
         let [commit] = commits.as_slice() else {
@@ -98,17 +93,19 @@ fn rewind_takes_and_records_the_rewind_or_refusal_without_sync() {
             panic!("rewind takes with its outcome: {records:?}");
         };
         assert!(posts.iter().copied().eq([post]));
-        if anchor == 99 {
-            assert!(
-                matches!(outcome, Record::Forensic(Forensic::Error { text }) if text.contains("turn 99"))
-            );
-        } else {
-            assert!(matches!(
-                outcome,
-                Record::Transcript(Transcript::Rewound { anchor: 3 })
-            ));
-        }
+        assert!(
+            match outcome {
+                Record::Forensic(Forensic::Error { text }) =>
+                    !rewinds && text.contains("turn 99 is not recorded: the latest is 4"),
+                Record::Transcript(Transcript::Rewound { anchor: 3 }) => rewinds,
+                _ => false,
+            },
+            "{outcome:?}"
+        );
+        assert_eq!(nudged(&mut session), rewinds);
     }
+    let survey = session.body.log.context().context_survey();
+    assert!(survey.rows.iter().map(|row| row.span.from()).eq([1, 2]));
 }
 
 /// The human's own name is taken, so the session cannot open: it says so and

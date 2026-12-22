@@ -1,15 +1,13 @@
 use super::super::*;
 use crate::agent::enquiry::Dispatch;
 use crate::agent::{Agent, Factory as _};
-use crate::bus::Extra;
-use crate::bus::{Then, Unit};
 use crate::record::{Control, PostId, Record, Sender};
 use crate::test_helper::{FakeFactory, Guest};
 use ral_core::carrier::Host;
 use ral_core::error::Error;
 use ral_core::process::{CancelCause, SessionScope};
-use ral_core::protocol::{Ran, Report};
-use std::time::{Duration, Instant};
+use ral_core::protocol::{Ending, Ran, Report};
+use std::time::Duration;
 
 fn wire_engine() -> Engine {
     let (spec, session) = crate::boot::test_attach();
@@ -31,188 +29,104 @@ impl<F: FnMut(&FOValue)> Host for SurfaceHost<F> {
     }
 }
 
-#[test]
-fn wire_engine_run_round_trips_and_surfaces_a_value() {
-    let engine = wire_engine();
+const WAIT: Duration = Duration::from_secs(10);
 
-    let mut surfaced = Vec::new();
-    let mut host = SurfaceHost(|value: &FOValue| surfaced.push(value.clone()));
-    let report = ral_core::carrier::dispatch_to_report(
-        engine.transport(),
-        ral_core::protocol::Run::captured(
-            "exarch-surface `ping",
-            ral_core::source::SourceOrigin::named("<test>"),
-        ),
-        &mut host,
-        None,
-    )
-    .expect("the engine must answer the dispatch with a Report");
+fn report(
+    engine: &Engine,
+    source: &str,
+    host: &mut dyn Host,
+    within: Option<&ral_core::process::Scope>,
+) -> Report {
+    let origin = ral_core::source::SourceOrigin::named("<test>");
+    let run = ral_core::protocol::Run::captured(source, origin);
+    ral_core::carrier::dispatch_to_report(engine.transport(), run, host, within)
+        .expect("the engine answers the dispatch")
+}
 
+/// A run which must end well.
+fn dispatched(engine: &Engine, source: &str, host: &mut dyn Host) {
+    let report = report(engine, source, host, None);
     assert!(
         matches!(
             report,
             Report::Ran(Ran {
-                ending: ral_core::protocol::Ending::Ok(_),
+                ending: Ending::Ok(_),
                 ..
             })
         ),
-        "`surface \\`ping` must settle to Report::Ran {{ Ok }}, got {report:?}"
+        "{source}: {report:?}"
     );
-    assert!(
-        surfaced.contains(&ral_core::data::FOValue::Variant {
-            label: "ping".into(),
-            payload: None
-        }),
-        "the live surfaced value must reach on_surface before the Report, got {surfaced:?}"
-    );
+}
 
+#[test]
+fn wire_engine_run_round_trips_and_surfaces_a_value() {
+    let engine = wire_engine();
+    let mut surfaced = Vec::new();
+    let mut host = SurfaceHost(|value: &FOValue| surfaced.push(value.clone()));
+    dispatched(&engine, "exarch-surface `ping", &mut host);
+    let ping = ral_core::data::datum::tag("ping", None);
+    assert!(surfaced.contains(&ping), "{surfaced:?}");
     engine.end().expect("the reaper certifies retirement");
 }
 
-/// The binding is production's exactly: `Agent::ral` hands its
-/// enquiries straight to `shell_eval::run_shell`'s closure, not to the engine.
 #[test]
 fn wire_engine_enquiry_is_answered_through_the_drain_loop() {
     let engine = wire_engine();
     let mut parent = Agent::for_test("system").unwrap();
-    let mut dispatch = Dispatch::new(&mut parent.body, parent.mailbox.address(), &parent.fleet);
-    let report = crate::shell_eval::run_shell(
-        engine.transport(),
-        "<test>",
-        "exarch-agents `list",
-        10,
-        &mut dispatch,
-        None,
-    )
-    .expect("the engine must answer the dispatch with a Report");
-
-    match report {
-        Report::Ran(Ran {
-            ending: ral_core::protocol::Ending::Ok(_),
-            ..
-        }) => {}
-        other => {
-            panic!(
-                "`exarch-agents `list` must settle through the installed enquiries, got {other:?}"
-            )
-        }
-    }
-
+    let mut host = Dispatch::new(&mut parent.body, parent.mailbox.address(), &parent.fleet);
+    dispatched(&engine, "exarch-agents `list", &mut host);
     engine.end().expect("the reaper certifies retirement");
 }
 
-/// A deferred worker batch crosses the wire with no dispatch in flight.
+/// A deferred worker batch crosses the wire with no dispatch in flight: the
+/// worker waits for a file made only once its run has returned.
 #[test]
 fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
     let engine = wire_engine();
-    let mut owner = Agent::for_test("system").unwrap();
+    let owner = Agent::for_test("system").unwrap();
     engine.install(owner.address(), owner.generation());
-    let report = ral_core::carrier::dispatch_to_report(
-        engine.transport(),
-        ral_core::protocol::Run::captured(
-            "let h = spawn { /bin/sleep 1 }",
-            ral_core::source::SourceOrigin::named("<test>"),
-        ),
-        &mut (),
-        None,
-    )
-    .expect("the engine must answer the dispatch with a Report");
-    assert!(
-        matches!(
-            report,
-            Report::Ran(Ran {
-                ending: ral_core::protocol::Ending::Ok(_),
-                ..
-            })
-        ),
-        "the spawning statement itself must settle to Report::Ran {{ Ok }}, got {report:?}"
+    let dir = crate::agent::testkit::tmp("wire-deferred");
+    let gate = dir.path().join("gate");
+    let wait = format!(
+        "let h = spawn {{ /bin/sh -c 'n=0; while [ ! -e \"$0\" ] && [ $n -lt 500 ]; do n=$((n+1)); sleep 0.02; done' {} }}",
+        ral_core::syntax::quote_word(&ral_core::path::shown(&gate))
     );
-
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let completed = 'waiting: loop {
-        let mut hand = owner.mailbox.drain();
-        while let Some((_, unit)) = hand.take(Then::Nothing, Vec::new(), None).unwrap() {
-            let Unit::Input { posts, extra } = unit else {
-                panic!("only the wire worker can post here");
-            };
-            if matches!(posts.first.1.sender, Sender::Surface)
-                && matches!(extra, Some(Extra::Done(_)))
-            {
-                break 'waiting posts.first.0;
-            }
-        }
-        drop(hand);
-        assert!(
-            Instant::now() < deadline,
-            "the settled worker's batch never reached the mailbox"
-        );
-        std::thread::sleep(Duration::from_millis(20));
+    dispatched(&engine, &wait, &mut ());
+    assert_eq!(owner.address().queued_posts(), []);
+    std::fs::write(&gate, "").unwrap();
+    let posted = || owner.address().queued_posts().first().copied();
+    let posted = ral_core::test_helper::eventually(WAIT, posted).expect("the batch arrives");
+    let done = |slice: &crate::record::Commit| {
+        PostId::of(slice) == posted
+            && matches!(slice.records().first.value(),
+                Record::Control(Control::Posted(post)) if post.sender == Sender::Surface)
     };
-
-    assert!(crate::bus::commits(owner.seam()).iter().any(|slice| {
-        matches!(slice.records().first.value(), Record::Control(Control::Posted(post))
-            if post.sender == Sender::Surface && PostId::of(slice) == completed)
-    }));
+    assert!(crate::bus::commits(owner.seam()).iter().any(done));
     engine.end().expect("the reaper certifies retirement");
 }
 
 #[test]
 fn cancelled_within_settles_an_in_flight_wire_run_promptly() {
-    const WAIT: Duration = Duration::from_secs(20);
     let engine = wire_engine();
     let within = SessionScope::default().child();
-    let settled = std::thread::scope(|s| {
-        let (surface, values) = std::sync::mpsc::channel();
-        let dispatch = s.spawn(|| {
-            ral_core::carrier::dispatch_to_report(
-                engine.transport(),
-                ral_core::protocol::Run::captured(
-                    "exarch-surface `running\n/bin/sleep 30",
-                    ral_core::source::SourceOrigin::named("<test>"),
-                ),
-                &mut SurfaceHost(move |value: &FOValue| {
-                    let _ = surface.send(value.clone());
-                }),
-                Some(&within),
-            )
-        });
-        let deadline = Instant::now() + WAIT;
-        let running = ral_core::data::FOValue::Variant {
-            label: "running".into(),
-            payload: None,
-        };
-        loop {
-            let value = values
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("the wire dispatch never sent its start marker");
-            if value == running {
-                break;
-            }
+    let started = std::time::Instant::now();
+    let mut host = SurfaceHost(|value: &FOValue| {
+        if *value == ral_core::data::datum::tag("running", None) {
+            within.cancel(CancelCause::Cancelled);
         }
-        assert!(!dispatch.is_finished(), "the run must still be in flight");
-        let started = Instant::now();
-        within.cancel(CancelCause::Cancelled);
-        let report = dispatch.join().expect("dispatch thread");
-        (report, started.elapsed())
     });
-    let (report, elapsed) = settled;
-
-    assert!(report.is_ok(), "the engine must still answer with a Report");
+    let source = "exarch-surface `running\n/bin/sleep 30";
+    let report = report(&engine, source, &mut host, Some(&within));
     assert!(
         matches!(
             report,
-            Ok(Report::Ran(Ran {
-                ending: ral_core::protocol::Ending::Stopped(CancelCause::Cancelled),
+            Report::Ran(Ran {
+                ending: Ending::Stopped(CancelCause::Cancelled),
                 ..
-            }))
+            })
         ),
-        "the in-flight dispatch must report cancellation: {report:?}"
+        "{report:?}"
     );
-    assert!(
-        elapsed < WAIT,
-        "cancel must settle the run well inside {WAIT:?} rather than run `/bin/sleep 30` to \
-         term, took {elapsed:?}"
-    );
-
+    assert!(started.elapsed() < WAIT, "well before the sleep would end");
     engine.end().expect("the reaper certifies retirement");
 }

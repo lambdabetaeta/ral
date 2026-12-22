@@ -1,108 +1,66 @@
 use super::*;
-use crate::provider::allowance::Consumption;
+use crate::provider::allowance::{BudgetKind, BudgetReset, Consumption};
 use std::time::Duration;
 
-fn window(hours: u64, fraction: f64) -> Allowance {
+fn allowance(scope: Scope, fraction: f64) -> Allowance {
     Allowance {
-        scope: Scope::Window(Some(Duration::from_hours(hours))),
+        scope,
         used: Consumption::Fraction(fraction),
         resets_at: None,
     }
 }
 
-fn read(ration: &mut Ration, a: &[Allowance], resumes: bool) -> Vec<Warning> {
-    ration.climb(&Account::built_in("openrouter"), a, resumes)
+fn window(hours: u64, fraction: f64) -> Allowance {
+    allowance(Scope::Window(Some(Duration::from_hours(hours))), fraction)
 }
 
-fn ration(warning: &Warning) -> (u32, bool, bool) {
-    let Warning::Model(Reminder::Ration {
-        pct,
-        windowed,
-        resumes,
-        ..
-    }) = warning
-    else {
-        panic!("the model is reminded");
-    };
-    (*pct, *windowed, *resumes)
+fn budget(reset: Option<BudgetReset>) -> Allowance {
+    let kind = BudgetKind::Key;
+    allowance(Scope::Budget { kind, reset }, 0.96)
 }
 
-#[test]
-fn crossing_ninety_reminds_the_model_once_with_the_outcome_by_resumption() {
-    let mut ration_latches = Ration::default();
-    assert!(read(&mut ration_latches, &[window(5, 0.80)], true).is_empty());
-    let warnings = read(&mut ration_latches, &[window(5, 0.91)], true);
-    let [warning] = warnings.as_slice() else {
-        panic!("one reminder at 90");
-    };
-    assert_eq!(ration(warning), (91, true, true));
-    assert!(read(&mut ration_latches, &[window(5, 0.92)], true).is_empty());
-
-    let warnings = read(&mut Ration::default(), &[window(5, 0.91)], false);
-    assert_eq!(ration(&warnings[0]), (91, true, false));
+/// `(pct, windowed, resumes)` of each reminder.
+fn told_of(ration: &mut Ration, a: &[Allowance], resumes: bool) -> Vec<(u32, bool, bool)> {
+    let warnings = ration.climb(&Account::built_in("openrouter"), a, resumes);
+    let told = warnings.into_iter().map(|warning| match warning {
+        Warning::Model(Reminder::Ration {
+            pct,
+            windowed,
+            resumes,
+            ..
+        }) => (pct, windowed, resumes),
+        _ => panic!("the model is reminded"),
+    });
+    told.collect()
 }
 
 #[test]
-fn windows_latch_apart() {
-    let mut ration_latches = Ration::default();
-    assert_eq!(
-        read(
-            &mut ration_latches,
-            &[window(5, 0.91), window(168, 0.91)],
-            true
-        )
-        .len(),
-        2
-    );
-    assert!(
-        read(
-            &mut ration_latches,
-            &[window(5, 0.91), window(168, 0.91)],
-            true
-        )
-        .is_empty()
-    );
-    assert_eq!(
-        read(
-            &mut ration_latches,
-            &[window(5, 0.91), window(168, 0.96)],
-            true
-        )
-        .len(),
-        1,
-        "only the weekly window climbed"
-    );
+fn each_window_reminds_the_model_once_as_it_crosses_a_rung() {
+    let mut ration = Ration::default();
+    for (five_hours, week, told) in [
+        (0.80, 0.80, vec![]),
+        (0.91, 0.91, vec![(91, true, true); 2]),
+        (0.92, 0.91, vec![]),
+        (0.92, 0.96, vec![(96, true, true)]),
+    ] {
+        let windows = [window(5, five_hours), window(168, week)];
+        assert_eq!(told_of(&mut ration, &windows, true), told);
+    }
+    let paused = told_of(&mut Ration::default(), &[window(5, 0.91)], false);
+    assert_eq!(paused, [(91, true, false)]);
 }
 
+/// A purse renews never, a calendar budget as a window does, and each latches
+/// apart from the windows.
 #[test]
-fn a_purse_is_told_apart_from_a_window() {
-    let purse = Allowance {
-        scope: Scope::Budget {
-            kind: crate::provider::allowance::BudgetKind::Key,
-            reset: None,
-        },
-        used: Consumption::Fraction(0.96),
-        resets_at: None,
-    };
-    let warnings = read(&mut Ration::default(), &[purse], true);
-    assert_eq!(ration(&warnings[0]), (96, false, true));
-}
-
-#[test]
-fn calendar_budgets_renew_and_latch_apart_from_windows() {
-    let budget = Allowance {
-        scope: Scope::Budget {
-            kind: crate::provider::allowance::BudgetKind::Key,
-            reset: Some(crate::provider::allowance::BudgetReset::Monthly),
-        },
-        used: Consumption::Fraction(0.96),
-        resets_at: None,
-    };
-    let mut latches = Ration::default();
-    let warnings = read(&mut latches, &[budget.clone(), window(5, 0.96)], true);
-    assert_eq!(warnings.len(), 2);
-    assert_eq!(ration(&warnings[0]), (96, true, true));
-    assert!(read(&mut latches, &[budget, window(5, 0.96)], true).is_empty());
+fn a_purse_is_told_apart_from_what_renews() {
+    let mut ration = Ration::default();
+    let purse = told_of(&mut Ration::default(), &[budget(None)], true);
+    assert_eq!(purse, [(96, false, true)]);
+    let monthly = [budget(Some(BudgetReset::Monthly)), window(5, 0.96)];
+    let told = told_of(&mut ration, &monthly, true);
+    assert_eq!(told, [(96, true, true); 2]);
+    assert_eq!(told_of(&mut ration, &monthly, true), []);
 }
 
 #[test]
@@ -116,13 +74,7 @@ fn an_allowance_with_no_fraction_is_skipped() {
         },
         resets_at: None,
     };
-    assert!(
-        read(
-            &mut Ration::default(),
-            std::slice::from_ref(&uncapped),
-            true
-        )
-        .is_empty()
-    );
-    assert!(told(&Account::built_in("openrouter"), &[uncapped]).is_empty());
+    let given = std::slice::from_ref(&uncapped);
+    assert_eq!(told_of(&mut Ration::default(), given, true), []);
+    assert!(told(&Account::built_in("openrouter"), given).is_empty());
 }

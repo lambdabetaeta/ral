@@ -1,58 +1,29 @@
-//! The sentence is the product here: one sentence, a start told apart from a
-//! death, and both things a debugger needs.
+//! One sentence a user can act on, apart from what the log keeps.
 
 use super::EngineLost;
 use ral_core::carrier::Disconnect;
-use ral_core::own::{OwnDir, TestDir};
+use ral_core::own::OwnDir;
 
-fn closed() -> Disconnect {
+#[test]
+fn a_start_a_replacement_and_a_death_read_differently_as_a_place_to_look() {
     use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolPeer};
-
-    Disconnect::Lost(ConnectionFailure::Closed(ConnectionClosed::Eof(
-        ProtocolPeer::Engine,
-    )))
-}
-
-/// A run directory of this test's own, deleted with the guard.
-fn run_dir() -> TestDir {
-    OwnDir::for_test("engine-lost").expect("a run directory")
-}
-
-/// Starting, replacing, and terminal death must all read distinctly.
-#[test]
-fn a_start_failure_a_replacement_and_a_death_read_differently() {
-    let dir = run_dir();
-    let starting = EngineLost::starting(&closed(), &dir).to_string();
-    let replacing = EngineLost::replacing(&closed(), &dir).to_string();
-    let running = EngineLost::running(&closed(), &dir).to_string();
-    assert_ne!(starting, replacing);
-    assert_ne!(replacing, running);
-    assert_ne!(starting, running);
-}
-
-/// A user's line carries somewhere to go and nothing else: no code and no
-/// transport's restatement.
-#[test]
-fn the_sentence_carries_a_path_and_nothing_else() {
-    let root = run_dir();
-    let dir = root
-        .make_dir("2026-09-16-170235-26184")
-        .expect("a run directory");
-    let shown = EngineLost::starting(&closed(), &dir).to_string();
-    assert!(shown.contains("2026-09-16-170235-26184"), "{shown}");
-    assert!(
-        !shown.contains("engine-closed"),
-        "a code is for the log, not the window: {shown}"
-    );
-    assert!(
-        !shown.contains("the engine closed the connection"),
-        "the transport's own restatement is what this replaced: {shown}"
-    );
-    assert_eq!(
-        shown.lines().count(),
-        1,
-        "what the user is shown is one line: {shown}"
-    );
+    let eof = ConnectionClosed::Eof(ProtocolPeer::Engine);
+    let closed = Disconnect::Lost(ConnectionFailure::Closed(eof));
+    let root = OwnDir::for_test("engine-lost").expect("a run directory");
+    let dir = root.make_dir("2026-09-16-170235-26184").unwrap();
+    let told = [
+        EngineLost::starting(&closed, &dir),
+        EngineLost::replacing(&closed, &dir),
+        EngineLost::running(&closed, &dir),
+    ]
+    .map(|lost| lost.to_string());
+    assert!(told[0] != told[1] && told[1] != told[2] && told[0] != told[2]);
+    for told in told {
+        assert!(told.contains("2026-09-16-170235-26184"), "{told}");
+        for kept in ["engine-closed", "the engine closed the connection", "\n"] {
+            assert!(!told.contains(kept), "{told}");
+        }
+    }
 }
 
 /// What goes into a record keeps the engine's own account of itself; what
@@ -66,7 +37,8 @@ fn the_logged_form_keeps_what_the_sentence_drops() {
         },
     )))
     .with_hint("upgrade the engine");
-    let lost = EngineLost::running(&Disconnect::Refused(refused.clone().into()), &run_dir());
+    let dir = OwnDir::for_test("engine-lost").expect("a run directory");
+    let lost = EngineLost::running(&Disconnect::Refused(refused.clone().into()), &dir);
     let logged = lost.logged();
     assert!(logged.starts_with(&lost.to_string()), "{logged}");
     assert!(

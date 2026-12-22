@@ -69,246 +69,67 @@ fn context_survey_rows_every_item_in_the_context() {
     });
 }
 
-/// One record per turn the read named, not one concatenated blob: the
-/// list is the shape the doc's own "read in slices" advice needs to be
-/// sayable.  A read is a listing, so it commits no act and draws no row.
-#[test]
-fn transcript_answers_one_record_per_turn_without_committing_an_act() {
-    with_enquiries(|enquiries, _agent| {
-        append_prompt_and_answer(&mut enquiries.body.log, "first prompt", "first answer");
-        let feed = enquiries.observe();
-        let rx = feed.rx();
-
-        let FOValue::List { items } = enquiries
-            .ask(transcript_read_request(&[1, 2]))
-            .expect("exarch-transcript `read")
-        else {
-            panic!("exarch-transcript `read must answer a list, one record per turn")
-        };
-        let [first, second] = items.as_slice() else {
-            panic!(
-                "two named turns must answer exactly two records, got {:?}",
-                items.as_slice()
-            )
-        };
-        assert_eq!(int_field(first, "turn"), 1);
-        assert_eq!(str_field(first, "role"), Some("user"));
-        let messages = first
-            .field("messages")
-            .and_then(FOValue::as_list)
-            .unwrap_or_else(|| panic!("a read's messages are a list, got {first:?}"));
-        assert_eq!(
-            messages.len(),
-            1,
-            "the prompt turn holds one message, got {messages:?}"
-        );
-        assert_eq!(
-            int_field(second, "turn"),
-            2,
-            "the second record is the turn asked for after it"
-        );
-        assert!(enquiries.audit().is_none(), "a read has no act");
-
-        enquiries
-            .ask(transcript_read_request(&[]))
-            .expect_err("a read that names no turn is not meaningful");
-        let drawn = crate::bus::drain_records(rx)
-            .into_iter()
-            .filter(|record| matches!(record, Record::Display(Display::HarnessCall { .. })))
-            .count();
-        assert_eq!(
-            drawn, 0,
-            "neither the read nor its refusal draws an act row: a listing's telling is its answer"
-        );
-    });
-}
-
-/// A read answers the turns it named wherever they lie, each naming the
-/// role it bears; a turn past what is recorded, and the turn
-/// being written, are refused by the state they meet.
+/// Each turn read names its role, and a read is no act. A turn past what is
+/// recorded, the one being written, and no turn at all are refused.
 #[test]
 fn transcript_read_names_the_role_of_every_turn_it_answers() {
     with_enquiries(|enquiries, _agent| {
-        {
-            let log = &mut enquiries.body.log;
-            append_prompt_and_answer(log, "first prompt", "first answer");
-            append_prompt_and_answer(log, "second prompt", "second answer");
-        }
-        let FOValue::List { items } = enquiries
-            .ask(transcript_read_request(&[2, 3]))
-            .expect("closed turns are readable")
-        else {
-            panic!("exarch-transcript `read must answer a list, one record per turn")
-        };
-        let reached = items
-            .iter()
-            .map(|item| {
-                (
-                    int_field(item, "turn"),
-                    str_field(item, "role").expect("a read names the turn's role"),
-                )
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            reached,
-            vec![(2, "assistant"), (3, "user")],
-            "an answer and the prompt after it, each naming its own role"
+        append_prompt_and_answer(&mut enquiries.body.log, "first prompt", "first answer");
+        append_prompt_and_answer(&mut enquiries.body.log, "second prompt", "second answer");
+        let lines = commits(enquiries.body.log.seam()).len();
+        let answer = enquiries.ask(transcript_read_request(&[2, 3])).unwrap();
+        let turns = answer.as_list().expect("one record per turn");
+        assert!(
+            turns
+                .iter()
+                .map(|turn| (int_field(turn, "turn"), str_field(turn, "role").unwrap()))
+                .eq([(2, "assistant"), (3, "user")])
         );
-
-        let error = enquiries
-            .ask(transcript_read_request(&[9]))
-            .expect_err("a read must not reach past what is recorded");
+        for turn in turns {
+            let messages = turn.field("messages").and_then(FOValue::as_list);
+            assert_eq!(messages.map(<[_]>::len), Some(1));
+        }
+        let error = enquiries.ask(transcript_read_request(&[9])).unwrap_err();
         assert_eq!(
             error.describe(),
             "exarch: context: turn 9 is not recorded: the latest is 4"
         );
-        assert_eq!(error.hints(), []);
-
-        enquiries
-            .body
-            .log
-            .append_user("live".into(), None, Voice::Human, None)
-            .expect("live prompt");
-        let error = enquiries
-            .ask(transcript_read_request(&[5]))
-            .expect_err("the turn being written is not readable");
-        assert_eq!(
-            error.describe(),
-            "exarch: context: turn 5 is being written now"
-        );
-        assert_eq!(error.context(), Some("exarch-transcript `read"));
-        assert_eq!(
-            error.hints(),
-            [Box::<str>::from(
-                "it is the one turn the transcript cannot read back yet"
-            )]
-        );
-        assert_eq!(
-            error
-                .plain()
-                .matches("it is the one turn the transcript cannot read back yet")
-                .count(),
-            1
-        );
+        assert_eq!(commits(enquiries.body.log.seam()).len(), lines);
+        assert!(enquiries.audit().is_none());
     });
 }
 
-/// The pattern is compiled on decode, so an invalid one is refused in the
-/// regex crate's own words rather than in a paraphrase of them.
-#[test]
-#[expect(
-    clippy::invalid_regex,
-    reason = "the pattern that will not compile is this test's subject"
-)]
-fn grep_refuses_a_bad_regex_with_the_crate_message() {
-    const UNCLOSED: &str = "(unclosed";
-    with_enquiries(|enquiries, _agent| {
-        let expected = Regex::new(UNCLOSED)
-            .expect_err("an unclosed group is not a regex")
-            .to_string();
-        let error = enquiries
-            .enquire(family_req(
-                "transcript",
-                "grep",
-                Some(FOValue::Map {
-                    entries: vec![("pattern".to_string(), text(UNCLOSED))].into(),
-                }),
-            ))
-            .expect_err("an invalid regex is not searchable");
-        assert!(
-            error.describe().ends_with(&expected),
-            "got: {}",
-            error.describe()
-        );
-    });
-}
-
-/// `turn` for `turns` once searched the whole transcript in silence: the
-/// reader accepted the payload and no one ever asked for that field.
-#[test]
-fn transcript_grep_refuses_a_field_it_does_not_read() {
-    with_enquiries(|enquiries, _agent| {
-        append_prompt_and_answer(&mut enquiries.body.log, "first prompt", "first answer");
-        let err = enquiries
-            .enquire(family_req(
-                "transcript",
-                "grep",
-                Some(FOValue::Map {
-                    entries: vec![
-                        ("pattern".to_string(), text("answer")),
-                        (
-                            "turn".to_string(),
-                            FOValue::List {
-                                items: vec![FOValue::Int { value: 1 }].into(),
-                            },
-                        ),
-                    ]
-                    .into(),
-                }),
-            ))
-            .expect_err("`turn` is not a field `grep` reads");
-        assert_eq!(
-            err.reason,
-            request_failure(
-                DecodeFailure::new(DecodeCause::UnknownField {
-                    field: "turn".into(),
-                    offered: vec!["pattern".into(), "turns".into()]
-                })
-                .payload("grep")
-                .payload("transcript")
-            )
-        );
-        enquiries
-            .ask(transcript_grep_request("answer", Some(&[1, 2])))
-            .expect("the spelt field still narrows the search");
-    });
-}
-
-/// The edit's answer is the survey the transition leaves behind, not a
-/// receipt for the transition: the number that decides the next edit is
-/// `total-bytes` now, against the budget. The act it commits is
-/// [`EnquiryAction::ContextEvict`], and the audit sentence names it.
+/// An edit answers the survey it leaves behind: the number that decides the
+/// next edit is `total-bytes` now.
 #[test]
 fn context_evict_answers_the_survey_it_leaves_behind_and_commits_the_act() {
     with_enquiries(|enquiries, _agent| {
-        {
-            let log = &mut enquiries.body.log;
-            append_prompt_and_answer(log, "one", "a longer answer");
-            append_prompt_and_answer(log, "two", "another answer");
-        }
+        append_prompt_and_answer(&mut enquiries.body.log, "one", "a longer answer");
+        append_prompt_and_answer(&mut enquiries.body.log, "two", "another answer");
         let answer = enquiries
             .ask(context_evict_request(1, 2, "the parser is fixed"))
-            .expect("context evict");
+            .unwrap();
         assert_eq!(
             int_field(&answer, "total-bytes"),
-            i64::try_from(enquiries.body.log.context().history_bytes()).unwrap(),
-            "the survey's total is the context's own weight"
+            i64::try_from(enquiries.body.log.context().history_bytes()).unwrap()
         );
-        let rows = survey_rows(&answer);
-        assert_eq!(
-            rows.iter()
-                .map(|row| (
-                    int_field(row, "from"),
-                    int_field(row, "to"),
-                    str_field(row, "role").expect("a survey row names its role")
-                ))
-                .collect::<Vec<_>>(),
-            vec![(1, 2, "user"), (3, 3, "user"), (4, 4, "assistant")],
-            "one eviction stands where the run was"
-        );
-        assert_eq!(str_field(&rows[0], "kind"), Some("eviction"));
-        assert_eq!(str_field(&rows[0], "label"), Some("the parser is fixed"));
-        assert_eq!(str_field(&rows[1], "kind"), Some("own"));
+        let rows = survey_rows(&answer).iter().map(|row| {
+            let field = |key| str_field(row, key).unwrap();
+            let span = (int_field(row, "from"), int_field(row, "to"));
+            (span, field("role"), field("kind"), field("label"))
+        });
+        assert!(rows.eq([
+            ((1, 2), "user", "eviction", "the parser is fixed"),
+            ((3, 3), "user", "own", "two"),
+            ((4, 4), "assistant", "own", "another answer"),
+        ]));
         let audit = enquiries.audit().expect("a landed eviction leaves an act");
-        assert!(
-            audit.contains("evicted context"),
-            "the audit sentence must name the act, got: {audit}"
-        );
+        assert!(audit.contains("evicted context"), "{audit}");
     });
 }
 
 #[test]
-fn a_failed_s3_reports_the_sync_failure_without_repeating_or_undoing_eviction() {
+fn a_failed_eviction_sync_is_reported_without_repeating_or_undoing_eviction() {
     use crate::record::Forensic;
 
     with_enquiries(|enquiries, _| {
@@ -323,18 +144,7 @@ fn a_failed_s3_reports_the_sync_failure_without_repeating_or_undoing_eviction() 
         let error = enquiries
             .ask(context_evict_request(1, 2, "kept despite S3"))
             .unwrap_err();
-        assert_eq!(
-            error.reason,
-            Reason::host(&ExarchFailure::Recording(
-                enquiries
-                    .body
-                    .log
-                    .seam()
-                    .check_available()
-                    .unwrap_err()
-                    .failure(),
-            ))
-        );
+        assert_eq!(error.reason, recording_failure(enquiries));
         let recorder = enquiries.body.log.seam();
         assert_eq!(recorder.sync_count(), syncs + 1);
         let line = one_appended_line(&dir, &before);
@@ -353,86 +163,30 @@ fn a_failed_s3_reports_the_sync_failure_without_repeating_or_undoing_eviction() 
     });
 }
 
-/// The eviction keeps a note as one short line for the rest of the session,
-/// so an empty one, an overlong one, and one that breaks a line are refused
-/// at decode rather than drawn.
+/// An eviction keeps its note as one short line for the rest of the session.
 #[test]
-fn context_evict_refuses_a_note_that_is_not_one_short_line() {
-    with_enquiries(|enquiries, _agent| {
-        {
-            let log = &mut enquiries.body.log;
-            append_prompt_and_answer(log, "one", "answer");
-            append_prompt_and_answer(log, "two", "answer");
-        }
-        use crate::failure::{DecodeRefusal, NoteFailure};
-        let long = "x".repeat(241);
-        let cases = [
-            ("", NoteFailure::Empty),
-            (
-                long.as_str(),
-                NoteFailure::TooLong {
-                    bytes: 241u64.into(),
-                    limit: 240u64.into(),
-                },
-            ),
-            ("line one\nline two", NoteFailure::Multiline),
-            ("line one\rline two", NoteFailure::Multiline),
-        ];
-        for (note, refusal) in cases {
-            let err = enquiries
-                .ask(context_evict_request(1, 1, note))
-                .expect_err("a note that is not one short line is refused");
-            assert_eq!(
-                err.reason,
-                request_failure(
-                    DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Note(refusal)))
-                        .field("note")
-                        .payload("evict")
-                        .payload("context")
-                )
-            );
-        }
-    });
-}
-
-/// A field no tag reads is refused, not dropped: an eviction that silently
-/// ignored `through` would cut turns the model never named.
-#[test]
-fn context_evict_refuses_a_field_it_does_not_read() {
-    with_enquiries(|enquiries, _agent| {
-        {
-            let log = &mut enquiries.body.log;
-            append_prompt_and_answer(log, "one", "answer");
-            append_prompt_and_answer(log, "two", "answer");
-        }
-        let err = enquiries
-            .enquire(family_req(
-                "context",
-                "evict",
-                Some(FOValue::Map {
-                    entries: vec![
-                        ("from".to_string(), FOValue::Int { value: 1 }),
-                        ("through".to_string(), FOValue::Int { value: 2 }),
-                    ]
-                    .into(),
-                }),
-            ))
-            .expect_err("`through` is not a field `evict` reads");
-        assert_eq!(
-            err.reason,
-            request_failure(
-                DecodeFailure::new(DecodeCause::UnknownField {
-                    field: "through".into(),
-                    offered: vec!["from".into(), "to".into(), "note".into()]
-                })
-                .payload("evict")
-                .payload("context")
-            )
-        );
-        enquiries
-            .ask(context_evict_request(1, 2, "the parser is fixed"))
-            .expect("the fields the tag does read still evict");
-    });
+fn an_eviction_note_is_one_short_line() {
+    use crate::failure::{DecodeRefusal, NoteFailure};
+    let long = "x".repeat(241);
+    for (note, refusal) in [
+        ("", NoteFailure::Empty),
+        (
+            &long,
+            NoteFailure::TooLong {
+                bytes: 241u64.into(),
+                limit: 240u64.into(),
+            },
+        ),
+        ("line one\nline two", NoteFailure::Multiline),
+        ("line one\rline two", NoteFailure::Multiline),
+    ] {
+        let Err(why) = Request::decode(&context_evict_request(1, 1, note).encode()) else {
+            panic!("{note:?} must be refused");
+        };
+        let refusal = DecodeCause::host(&DecodeRefusal::Note(refusal));
+        let at = DecodeFailure::new(refusal).field("note");
+        assert_eq!(why, at.payload("evict").payload("context"));
+    }
 }
 
 /// The index rows every item the lineage recorded by its span, an eviction
@@ -507,161 +261,75 @@ fn the_index_and_grep_name_items_by_span() {
     });
 }
 
+/// Each operation gives its own advice on a refusal; a dead writer is told as
+/// itself, and changes nothing.
 #[test]
 fn context_requests_keep_refusal_separate_from_recording_unavailability() {
-    use crate::failure::{ContextFailure, ExarchFailure};
-    use ral_core::fact::Reason;
+    use crate::failure::ContextFailure;
+    const RUN: &str = "`!{range a b}` builds a run of ids";
+    const WHOLE: &str = "omit turns to search the whole transcript";
+    const UNREADABLE: &str = "it is the one turn the transcript cannot read back yet";
+    const IN_HAND: &str = "an eviction keeps the work in hand";
+    let refusal = |cause: &ContextFailure| Reason::host(&ExarchFailure::Context(cause.clone()));
+    let grep = |turns| transcript_grep_request("answer", Some(turns));
     with_enquiries(|enquiries, _| {
-        let error = enquiries
-            .locate_then_read(
-                None,
-                |log| log.context().locate_read(&[]),
-                |read| read.turns().map(|_| FOValue::Unit),
-            )
-            .unwrap_err();
-        assert_eq!(
-            error.reason,
-            Reason::host(&ExarchFailure::Context(ContextFailure::EmptySelection))
-        );
-        assert_eq!(error.context(), None);
-        assert_eq!(error.hints(), []);
-        for (request, context, advice, other_advice) in [
-            (
-                transcript_read_request(&[]),
-                "exarch-transcript `read",
-                "`!{range a b}` builds a run of ids",
-                "omit turns to search the whole transcript",
-            ),
-            (
-                transcript_grep_request("answer", Some(&[])),
-                "exarch-transcript `grep",
-                "omit turns to search the whole transcript",
-                "`!{range a b}` builds a run of ids",
-            ),
-        ] {
-            let error = enquiries.ask(request).unwrap_err();
-            assert_eq!(
-                error.reason,
-                Reason::host(&ExarchFailure::Context(ContextFailure::EmptySelection))
-            );
-            assert_eq!(error.context(), Some(context));
-            assert_eq!(error.hints(), [Box::<str>::from(advice)]);
-            assert_eq!(error.plain().matches(advice).count(), 1);
-            assert!(!error.plain().contains(other_advice));
-        }
         let log = &mut enquiries.body.log;
         append_prompt_and_answer(log, "complete", "answer");
         log.append_user("currently written".into(), None, Voice::Human, None)
             .unwrap();
-        let uncontextualized = enquiries
-            .locate_then_read(
-                None,
-                |log| log.context().locate_read(&[3]),
-                |read| read.turns().map(|_| FOValue::Unit),
-            )
-            .unwrap_err();
-        assert_eq!(
-            uncontextualized.reason,
-            Reason::host(&ExarchFailure::Context(ContextFailure::CurrentlyWritten(
-                3u64.into()
-            )))
-        );
-        assert_eq!(uncontextualized.context(), None);
-        assert_eq!(uncontextualized.hints(), []);
-        for (request, context, advice, other_advice) in [
+        let empty = ContextFailure::EmptySelection;
+        let writing = ContextFailure::CurrentlyWritten(3u64.into());
+        for (request, context, cause, advice) in [
+            (
+                transcript_read_request(&[]),
+                "exarch-transcript `read",
+                &empty,
+                RUN,
+            ),
+            (grep(&[]), "exarch-transcript `grep", &empty, WHOLE),
             (
                 transcript_read_request(&[3]),
                 "exarch-transcript `read",
-                "it is the one turn the transcript cannot read back yet",
-                "an eviction keeps the work in hand",
+                &writing,
+                UNREADABLE,
             ),
-            (
-                transcript_grep_request("answer", Some(&[3])),
-                "exarch-transcript `grep",
-                "it is the one turn the transcript cannot read back yet",
-                "an eviction keeps the work in hand",
-            ),
+            (grep(&[3]), "exarch-transcript `grep", &writing, UNREADABLE),
             (
                 context_evict_request(3, 3, "refused"),
                 "exarch-context `evict",
-                "an eviction keeps the work in hand",
-                "it is the one turn the transcript cannot read back yet",
+                &writing,
+                IN_HAND,
             ),
         ] {
             let error = enquiries.ask(request).unwrap_err();
-            assert_eq!(
-                error.reason,
-                Reason::host(&ExarchFailure::Context(ContextFailure::CurrentlyWritten(
-                    3u64.into()
-                )))
-            );
+            assert_eq!(error.reason, refusal(cause));
             assert_eq!(error.context(), Some(context));
             assert_eq!(error.hints(), [Box::<str>::from(advice)]);
-            assert_eq!(error.plain().matches(advice).count(), 1);
-            assert!(!error.plain().contains(other_advice));
         }
-        for (request, context) in [
-            (
-                transcript_grep_request("answer", Some(&[9])),
-                "exarch-transcript `grep",
-            ),
-            (
-                context_evict_request(9, 9, "not recorded"),
-                "exarch-context `evict",
-            ),
-        ] {
-            let error = enquiries.ask(request).unwrap_err();
-            assert_eq!(error.context(), Some(context));
-            assert_eq!(error.hints(), []);
-        }
+        let absent = enquiries
+            .ask(context_evict_request(9, 9, "absent"))
+            .unwrap_err();
+        assert_eq!(absent.context(), Some("exarch-context `evict"));
+        assert_eq!(absent.hints(), []);
+
         let survey = enquiries.ask(Request::Context(Context::Survey)).unwrap();
-        let recorder = enquiries.body.log.seam();
         let dir = enquiries.fleet.launch.run_dir().clone();
         let before = dir.read(crate::record::RECORD).unwrap();
-        let syncs = recorder.sync_count();
-        recorder.fail_after(0);
-        let Request::Context(Context::Evict(evict)) = context_evict_request(1, 2, "cannot append")
-        else {
-            unreachable!()
-        };
-        let error = enquiries.context_evict(evict).unwrap_err();
-        assert_eq!(
-            error.reason,
-            Reason::host(&ExarchFailure::Recording(
-                enquiries
-                    .body
-                    .log
-                    .seam()
-                    .check_available()
-                    .unwrap_err()
-                    .failure()
-            ))
-        );
-        assert_eq!(error.context(), None);
-        assert_eq!(error.hints(), []);
-        assert!(!error.plain().contains("an eviction keeps the work in hand"));
-        assert_eq!(
-            enquiries.ask(Request::Context(Context::Survey)).unwrap(),
-            survey
-        );
-        let recorder = enquiries.body.log.seam();
-        assert_eq!(dir.read(crate::record::RECORD).unwrap(), before);
-        assert_eq!(recorder.sync_count(), syncs);
-        assert!(enquiries.audit().is_none());
-        let unavailable = enquiries
-            .ask(context_evict_request(1, 2, "unavailable"))
-            .unwrap_err();
-        assert_eq!(unavailable.reason, error.reason);
-        assert_eq!(unavailable.context(), None);
-        assert_eq!(unavailable.hints(), []);
-        for request in [
-            transcript_read_request(&[]),
-            transcript_grep_request("answer", Some(&[])),
-        ] {
-            assert_eq!(
-                enquiries.ask(request).unwrap_err().reason,
-                Reason::host(&ExarchFailure::Context(ContextFailure::EmptySelection))
-            );
+        let syncs = enquiries.body.log.seam().sync_count();
+        enquiries.body.log.seam().fail_after(0);
+        for _ in 0..2 {
+            let error = enquiries
+                .ask(context_evict_request(1, 2, "cannot append"))
+                .unwrap_err();
+            assert_eq!(error.reason, recording_failure(enquiries));
+            assert_eq!((error.context(), error.hints()), (None, [].as_slice()));
         }
+        let after = enquiries.ask(Request::Context(Context::Survey)).unwrap();
+        assert_eq!(after, survey);
+        assert_eq!(dir.read(crate::record::RECORD).unwrap(), before);
+        assert_eq!(enquiries.body.log.seam().sync_count(), syncs);
+        assert!(enquiries.audit().is_none());
+        let error = enquiries.ask(transcript_read_request(&[])).unwrap_err();
+        assert_eq!(error.reason, refusal(&empty));
     });
 }

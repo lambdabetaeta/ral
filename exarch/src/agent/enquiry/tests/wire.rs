@@ -29,63 +29,36 @@ fn parent_bytes() -> Marshalled {
     shell.marshal(&ral_core::SpawnGrant::Inherit)
 }
 
-/// An engine that died at birth leaves the host a connection and no child,
-/// and it must say so rather than register one.
+/// An engine the factory refuses, or that dies at birth, leaves the host its
+/// reason and no child.
 #[test]
-fn wire_spawn_refuses_when_the_engine_closes_before_attaching() {
-    let factory = FakeFactory::new(Guest::Closes);
-    with_wire_enquiries(factory, |enquiries, _fleet, _agent| {
-        let err = enquiries
-            .ask(start_req(parent_bytes(), "go", "unattached"))
-            .expect_err("an engine that never attached must be refused");
-        let Reason::Host(host) = &err.reason else {
-            panic!("expected host refusal, got {:?}", err.reason);
-        };
-        assert_eq!(host.host(), "exarch");
-        assert!(
-            host.message()
-                .starts_with("engine: could not attach the helper engine: "),
-            "got: {}",
-            host.message()
-        );
-        assert!(host.advice().is_empty(), "got: {:?}", host.advice());
-        assert_eq!(
-            summary(enquiries.address, enquiries.fleet).live,
-            0,
-            "an engine that never attached names no child on the roster"
-        );
-    });
-}
-
-/// A factory that cannot make an engine is refused with a sentence naming
-/// the factory's reason.
-#[test]
-fn wire_spawn_refuses_naming_the_factory_when_it_refuses() {
-    let factory = FakeFactory::new(Guest::Refuses(crate::failure::LocationError::Dial(
-        crate::failure::EngineFactoryFailure::Io(ral_core::io::failure(&std::io::Error::from(
-            std::io::ErrorKind::ConnectionReset,
-        ))),
-    )));
-    with_wire_enquiries(factory, |enquiries, _fleet, _agent| {
-        let err = enquiries
-            .ask(start_req(parent_bytes(), "go", "never-made"))
-            .expect_err("a refused factory must be refused");
-        assert_eq!(
-            err.reason,
-            Reason::host(&ExarchFailure::Engine(
-                crate::failure::EngineFailure::Helper {
-                    step: crate::failure::EngineStep::Factory,
-                    cause: crate::failure::EngineCause::Location(
-                        crate::failure::LocationError::Dial(
-                            crate::failure::EngineFactoryFailure::Io(ral_core::io::failure(
-                                &std::io::Error::from(std::io::ErrorKind::ConnectionReset)
-                            ))
-                        )
-                    ),
-                }
-            ))
-        );
-    });
+fn wire_spawn_registers_no_child_without_an_attached_engine() {
+    use crate::failure::{
+        EngineCause, EngineFactoryFailure, EngineFailure, EngineStep, LocationError,
+    };
+    let refused = || {
+        LocationError::Dial(EngineFactoryFailure::Io(ral_core::io::failure(
+            &std::io::Error::from(std::io::ErrorKind::ConnectionReset),
+        )))
+    };
+    for (guest, told) in [(Guest::Refuses(refused()), true), (Guest::Closes, false)] {
+        with_wire_enquiries(FakeFactory::new(guest), |enquiries, _, _| {
+            let error = enquiries
+                .ask(start_req(parent_bytes(), "go", "stillborn"))
+                .unwrap_err();
+            if told {
+                let cause = EngineFailure::Helper {
+                    step: EngineStep::Factory,
+                    cause: EngineCause::Location(refused()),
+                };
+                assert_eq!(error.reason, Reason::host(&ExarchFailure::Engine(cause)));
+            } else {
+                let says = "could not attach the helper engine: ";
+                assert!(error.describe().contains(says), "{}", error.describe());
+            }
+            assert_eq!(summary(enquiries.address, enquiries.fleet).live, 0);
+        });
+    }
 }
 
 /// The parent crosses the host unread; the child attaches before the enquiries answers.

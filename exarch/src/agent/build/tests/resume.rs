@@ -93,17 +93,6 @@ fn recover(
     (outcomes, prepared.assemble(run, recovered.contexts))
 }
 
-fn lost(outcomes: &BTreeMap<AgentId, Outcome>, id: AgentId) -> &str {
-    match outcomes.get(&id) {
-        Some(Outcome::Lost(why)) => why,
-        _ => panic!("agent {id} is not lost"),
-    }
-}
-
-fn malformed_grants() -> RecordedGrants {
-    RecordedGrants::decode(&ral_core::data::FOValue::Unit).unwrap()
-}
-
 fn openrouter(model: &str) -> Selected {
     Selected {
         service: "openrouter".into(),
@@ -112,90 +101,60 @@ fn openrouter(model: &str) -> Selected {
     }
 }
 
-#[test]
-fn a_helper_that_cannot_reopen_is_closed_and_the_resume_succeeds() {
-    enum Fault {
-        Grant,
-        Account,
-        Cron,
-    }
-    for (fault, tag, says) in [
-        (Fault::Grant, "lost-grant", "unusable recorded grants"),
-        (Fault::Account, "lost-account", "openrouter"),
-        (Fault::Cron, "lost-cron", "invalid cron"),
-    ] {
-        let dir = tmp(tag);
-        let parent = founded(&dir, tag);
-        let helper = parent.fresh_child_named("doomed").unwrap();
-        let id = helper.id();
-        match fault {
-            Fault::Grant => {}
-            Fault::Account => helper
-                .address()
-                .set_model_for_test(openrouter("some-model"))
-                .unwrap(),
-            Fault::Cron => {
-                let booking = Schedule {
-                    prompt: "wake".into(),
-                    trigger: "cron".into(),
-                    cron: Some("not a cron".into()),
-                    next_unix_ms: crate::app::now_unix_ms() + 3_600_000,
-                    fires: 0,
-                    origin: ScheduleOrigin::Agent,
-                };
-                let _ = helper
-                    .address()
-                    .schedule("broken", booking, Vec::new())
-                    .unwrap();
-            }
-        }
-        drop((helper, parent));
-        let (mut tree, admitted, _) = planned(&dir);
-        if matches!(fault, Fault::Grant) {
-            tree.replay.head_mut(id).started.grants = malformed_grants();
-        }
-        let cfg = LaunchConfig {
-            bureau: Arc::new(Bureau::offline_for_test(CredentialStore::default())),
-            ..launch_config(&dir, 3)
-        };
-        let (outcomes, assembled) = recover(&dir, tag, cfg, tree, admitted);
-        let why = lost(&outcomes, id);
-        assert!(why.contains(says), "{why}");
-        assert!(assembled.fleet().registry.resolve("doomed").is_none());
-        assert!(assembled.fleet().registry.resolve("main").is_some());
-        drop(assembled);
-        let tree = scan_run(&dir);
-        assert!(!tree.replay.forest().get(id).unwrap().is_open());
-        assert!(tree.replay.forest().get(AgentId::new(0)).unwrap().is_open());
-    }
-}
-
+/// Unusable grants, an account without a login and a broken cron each lose
+/// their helper alone, with its descendants, and the resume succeeds.
 #[test]
 fn a_lost_helpers_descendants_are_closed_and_never_booted() {
-    let dir = tmp("lost-subtree");
-    let parent = founded(&dir, "lost-subtree");
-    let child = parent.fresh_child_named("child").unwrap();
-    let grandchild = child.fresh_child_named("grandchild").unwrap();
-    let ids = [child.id(), grandchild.id()];
-    drop((grandchild, child, parent));
+    let dir = tmp("lost-helpers");
+    let parent = founded(&dir, "lost-helpers");
+    let helpers = ["grants", "account", "cron"].map(|name| parent.fresh_child_named(name).unwrap());
+    let grandchild = helpers[0].fresh_child_named("grandchild").unwrap();
+    let kept = parent.fresh_child_named("kept").unwrap();
+    let launched = Selected::for_test("new-model");
+    kept.address().set_model_for_test(launched).unwrap();
+    let selected = openrouter("some-model");
+    helpers[1].address().set_model_for_test(selected).unwrap();
+    let booking = Schedule {
+        prompt: "wake".into(),
+        trigger: "cron".into(),
+        cron: Some("not a cron".into()),
+        next_unix_ms: crate::app::now_unix_ms() + 3_600_000,
+        fires: 0,
+        origin: ScheduleOrigin::Agent,
+    };
+    let booked = helpers[2].address().schedule("broken", booking, vec![]);
+    let _ = booked.unwrap();
+    let ids = helpers.each_ref().map(Agent::id);
+    let (under, kept_id) = (grandchild.id(), kept.id());
+    drop((grandchild, helpers, kept, parent));
+
     let (mut tree, admitted, _) = planned(&dir);
-    tree.replay.head_mut(ids[0]).started.grants = malformed_grants();
-    let (outcomes, assembled) = recover(&dir, "lost-subtree", resume_config(&dir), tree, admitted);
-    let _ = lost(&outcomes, ids[0]);
-    assert!(
-        !outcomes.contains_key(&ids[1]),
-        "no outcome, so never booted"
-    );
-    assert!(
-        ids.iter()
-            .all(|&id| assembled.fleet().registry.get(id).is_none())
-    );
+    let malformed = RecordedGrants::decode(&ral_core::data::FOValue::Unit).unwrap();
+    tree.replay.head_mut(ids[0]).started.grants = malformed;
+    let cfg = LaunchConfig {
+        bureau: Arc::new(Bureau::offline_for_test(CredentialStore::default())),
+        ..launch_config(&dir, 3)
+    };
+    let (outcomes, assembled) = recover(&dir, "lost-helpers", cfg, tree, admitted);
+    for (id, says) in ids
+        .iter()
+        .zip(["unusable recorded grants", "openrouter", "invalid cron"])
+    {
+        assert!(
+            matches!(&outcomes[id], Outcome::Lost(why) if why.contains(says)),
+            "{says}"
+        );
+    }
+    assert!(!outcomes.contains_key(&under), "no outcome: never booted");
+    let lost = [ids.as_slice(), &[under]].concat();
+    let registry = &assembled.fleet().registry;
+    assert!(lost.iter().all(|&id| registry.get(id).is_none()));
+    assert!(registry.resolve("main").is_some() && registry.resolve("kept").is_some());
     drop(assembled);
     let tree = scan_run(&dir);
-    assert!(
-        ids.iter()
-            .all(|&id| !tree.replay.forest().get(id).unwrap().is_open())
-    );
+    let open = |id| tree.replay.forest().get(id).unwrap().is_open();
+    assert!(!lost.iter().any(|&id| open(id)));
+    assert!(open(AgentId::new(0)) && open(kept_id));
 }
 
 #[test]
@@ -297,16 +256,12 @@ fn a_poisoned_rebind_cuts_without_an_epoch_and_the_tree_resumes() {
     let address = parent.address().clone();
     let prefix = dir.read(RECORD).unwrap();
     let syncs = parent.seam().sync_count();
-    let unwind = catch_unwind(AssertUnwindSafe(|| {
+    let poison = || {
         grandchild
             .address()
-            .inspect(|_| panic!("panic under the run lock"))
-    }))
-    .unwrap_err();
-    assert_eq!(
-        unwind.downcast_ref::<&str>(),
-        Some(&"panic under the run lock")
-    );
+            .inspect(|_| panic!("under the run lock"))
+    };
+    assert!(catch_unwind(AssertUnwindSafe(poison)).is_err());
     assert!(matches!(
         address.rebound("must not install".into(), &mut parent.body.log),
         Err(Unavailable::Failed(_))

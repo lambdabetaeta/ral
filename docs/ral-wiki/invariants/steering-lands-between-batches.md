@@ -10,7 +10,7 @@ A provider requires every tool call of an assistant message to be answered befor
 
 - `answer` in `exarch/src/agent/deliberate.rs` finishes the batch and stops on loss, cancellation or reply before draining. `AgentMailbox::drain` lends only the prefix before the first rewrite command (`exarch/src/bus/mailbox/next.rs`).
 - `Hand::take_steering` (`exarch/src/bus/mailbox/hand.rs`) prepares the records unlocked, then rechecks cancellation under the run lock and commits one line with the surviving posts and exactly their records.
-- Pinned by `a_read_queued_mid_exchange_runs_at_the_tool_boundary_ahead_of_the_next_step` (`exarch/src/agent/deliberate/tests.rs`), `a_cancelled_exchange_does_not_take_steering` (`exarch/src/bus/mailbox/tests/queue.rs`) and `recall_during_steering_preparation_leaves_only_the_peers_line` (`exarch/src/bus/mailbox/tests/hands.rs`).
+- Pinned by `steering_context_and_hatch_take_in_order_between_requests` (`exarch/src/agent/deliberate/tests.rs`), `a_cancelled_exchange_does_not_take_steering` (`exarch/src/bus/mailbox/tests/queue.rs`) and `recall_during_steering_preparation_leaves_only_the_peers_line` (`exarch/src/bus/mailbox/tests/hands.rs`).
 
 ## See also
 

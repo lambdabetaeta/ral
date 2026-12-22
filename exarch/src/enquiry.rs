@@ -1095,14 +1095,6 @@ mod tests {
     use super::*;
     use ral_core::environ::EnvVars;
 
-    fn round_trips(requests: impl IntoIterator<Item = Request>) {
-        for request in requests {
-            let wire = request.encode();
-            let back = Request::decode(&wire).unwrap_or_else(|why| panic!("{why}: {wire:?}"));
-            assert_eq!(back.encode(), wire);
-        }
-    }
-
     fn launch(memory: Memory, model: Selection) -> Launch {
         Launch {
             grant: Grant(SpawnGrant::Inherit),
@@ -1115,18 +1107,23 @@ mod tests {
         }
     }
 
-    fn spec(memory: Memory, model: Selection) -> Spec {
-        launch(memory, model).spec
+    fn restriction() -> FOValue {
+        record_map(vec![("net".into(), tag("offline", None))])
     }
 
-    fn restriction() -> FOValue {
-        FOValue::Map {
-            entries: vec![("net".into(), tag("offline", None))].into(),
+    fn text(text: &str) -> FOValue {
+        text.to_string().encode()
+    }
+
+    fn cause<T>(decoded: Result<T, DecodeFailure>) -> DecodeFailure {
+        match decoded {
+            Err(why) => why,
+            Ok(_) => panic!("a malformed value must be refused"),
         }
     }
 
     #[test]
-    fn every_agents_tag_round_trips() {
+    fn every_request_round_trips() {
         let parent = ral_core::HostSurface::default()
             .shell(
                 ral_core::io::terminal::TerminalState::default(),
@@ -1134,14 +1131,34 @@ mod tests {
             )
             .expect("a test host resolves its baseline")
             .marshal(&SpawnGrant::Inherit);
-        let start = |spec, parent| Request::Agents(Agents::Start(Start { spec, parent }));
-        round_trips([
+        let start = |memory, model| {
+            let (spec, parent) = (launch(memory, model).spec, parent.clone());
+            Request::Agents(Agents::Start(Start { spec, parent }))
+        };
+        let add = |trigger| {
+            Request::Schedules(Schedules::Add(Add {
+                trigger,
+                label: "nightly".into(),
+                prompt: "wake".into(),
+            }))
+        };
+        let grep = |turns| {
+            let pattern = Regex::new("first (prompt|answer)").unwrap();
+            Request::Transcript(Transcript::Grep(Grep { pattern, turns }))
+        };
+        let expr = "0 9 * * 1-5";
+        let cron = Asked::Cron {
+            schedule: CronSchedule::parse(expr).unwrap(),
+            expr: expr.into(),
+        };
+        let body = Card(vec![crate::card::Mark::Text {
+            spans: vec![crate::card::Span::plain("hi")],
+        }]);
+        let key = || "tasks".to_string();
+        for request in [
             Request::Agents(Agents::List),
-            start(spec(Memory::Amnemon, Selection::Inherit), parent.clone()),
-            start(
-                spec(Memory::Mnemon, Selection::Role("other-model".into())),
-                parent,
-            ),
+            start(Memory::Amnemon, Selection::Inherit),
+            start(Memory::Mnemon, Selection::Role("other-model".into())),
             Request::Agents(Agents::Message(Message {
                 to: "parent".into(),
                 text: "hi".into(),
@@ -1151,95 +1168,57 @@ mod tests {
             Request::Agents(Agents::Reply(FOValue::Unit)),
             Request::Agents(Agents::Reply(restriction())),
             Request::Agents(Agents::Read("scout".into())),
-        ]);
+            Request::Schedules(Schedules::List),
+            add(Asked::After(parse_duration("2h").unwrap())),
+            add(cron),
+            Request::Schedules(Schedules::Remove("nightly".into())),
+            Request::Pins(Pins::Set(Pin { key: key(), body })),
+            Request::Pins(Pins::Clear(key())),
+            Request::Pins(Pins::Read(key())),
+            Request::Pins(Pins::List),
+            Request::Transcript(Transcript::Index),
+            Request::Transcript(Transcript::Read(Reading { turns: vec![1, 2] })),
+            grep(Turns::All),
+            grep(Turns::Only(vec![2])),
+        ] {
+            let wire = request.encode();
+            let back = Request::decode(&wire).unwrap_or_else(|why| panic!("{why}: {wire:?}"));
+            assert_eq!(back.encode(), wire);
+        }
+        // Only the harness arms toward an instant.
+        let at = tag("at", Some(text(&jiff::Timestamp::now().to_string())));
+        assert!(Asked::decode(&at).is_err());
     }
 
+    /// A reply may be the unit value, so its payload alone may be left out; a
+    /// bare tag takes none.
     #[test]
-    fn an_absent_or_unit_reply_payload_is_unit() {
+    fn a_tag_takes_its_payload_or_none() {
         for payload in [None, Some(FOValue::Unit)] {
-            let word = tag("reply", payload);
             assert!(matches!(
-                Word::decode(&word),
+                Word::decode(&tag("reply", payload.clone())),
                 Ok(Word::Ask(Agents::Reply(FOValue::Unit)))
             ));
-            let reply = Agents::decode(&word).unwrap_or_else(|why| panic!("{why}"));
-            assert_eq!(reply.encode(), tag("reply", None));
-        }
-    }
-
-    #[test]
-    fn non_unit_agent_requests_still_require_their_payloads() {
-        for label in ["start", "message", "stop", "dismiss", "read"] {
-            for payload in [None, Some(FOValue::Unit)] {
-                let Err(why) = Agents::decode(&tag(label, payload)) else {
-                    panic!("{label} requires a payload");
-                };
+            for label in ["start", "message", "stop", "dismiss", "read"] {
                 assert_eq!(
-                    why,
+                    cause(Agents::decode(&tag(label, payload.clone()))),
                     DecodeFailure::new(DecodeCause::MissingPayload(label.into()))
                 );
             }
         }
-    }
-
-    #[test]
-    fn every_schedules_tag_round_trips() {
-        let add = |trigger| {
-            Request::Schedules(Schedules::Add(Add {
-                trigger,
-                label: "nightly".into(),
-                prompt: "wake".into(),
-            }))
+        let unexpected = DecodeCause::UnexpectedPayload {
+            tag: "list".into(),
+            found: Found::Int(1),
         };
-        let expr = "0 9 * * 1-5";
-        round_trips([
-            Request::Schedules(Schedules::List),
-            add(Asked::After(parse_duration("2h").unwrap())),
-            add(Asked::Cron {
-                schedule: CronSchedule::parse(expr).unwrap(),
-                expr: expr.into(),
-            }),
-            Request::Schedules(Schedules::Remove("nightly".into())),
-        ]);
-    }
-
-    #[test]
-    fn the_harness_only_at_trigger_has_no_wire_spelling() {
-        let at = tag("at", Some(jiff::Timestamp::now().to_string().encode()));
-        assert!(Asked::decode(&at).is_err());
-    }
-
-    #[test]
-    fn every_pins_tag_round_trips() {
-        let body = tag(
-            "text",
-            Some(FOValue::Map {
-                entries: vec![(
-                    "spans".into(),
-                    FOValue::List {
-                        items: vec![FOValue::Map {
-                            entries: vec![("text".into(), "hi".to_string().encode())].into(),
-                        }]
-                        .into(),
-                    },
-                )]
-                .into(),
-            }),
+        assert_eq!(
+            cause(Pins::decode(&tag("list", Some(1_i64.encode())))),
+            DecodeFailure::new(unexpected)
         );
-        round_trips([
-            Request::Pins(Pins::Set(Pin {
-                key: "tasks".into(),
-                body: Card::decode(&body).unwrap(),
-            })),
-            Request::Pins(Pins::Clear("tasks".into())),
-            Request::Pins(Pins::Read("tasks".into())),
-            Request::Pins(Pins::List),
-        ]);
     }
 
     #[test]
     fn every_request_owes_the_answer_of_its_own_shape() {
-        let text = |t: &str| t.to_string();
+        let text = str::to_string;
         let agent = AgentInfo {
             name: text("scout"),
             spawner: Spawner::Human,
@@ -1387,215 +1366,88 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn every_transcript_tag_round_trips() {
-        round_trips([
-            Request::Transcript(Transcript::Index),
-            Request::Transcript(Transcript::Read(Reading { turns: vec![1, 2] })),
-            Request::Transcript(Transcript::Grep(Grep {
-                pattern: Regex::new("first (prompt|answer)").unwrap(),
-                turns: Turns::All,
-            })),
-            Request::Transcript(Transcript::Grep(Grep {
-                pattern: Regex::new("first|second").unwrap(),
-                turns: Turns::Only(vec![2]),
-            })),
-        ]);
-    }
-
-    #[test]
-    fn a_models_start_word_is_the_spec_awaiting_its_parent() {
-        let launch = launch(Memory::Amnemon, Selection::Inherit).encode();
-        assert!(matches!(
-            Word::decode(&tag("start", Some(launch))),
-            Ok(Word::Spawn(_))
-        ));
-        assert!(matches!(
-            Word::decode(&tag("list", None)),
-            Ok(Word::Ask(Agents::List))
-        ));
-    }
-
     fn bare_grant_tags() -> impl Iterator<Item = &'static str> {
         std::iter::once("inherit").chain(crate::policy::spawn_profiles())
     }
 
     #[test]
-    fn a_grant_admits_every_bare_tag() {
+    fn a_grant_admits_each_spawn_profile_bare_and_a_restriction_as_written() {
         for label in bare_grant_tags() {
-            let grant = Grant::decode(&tag(label, None))
-                .unwrap_or_else(|e| panic!("must admit `{label}: {e}"));
-            let read_back = match (&grant.0, label) {
-                (SpawnGrant::Inherit, "inherit") => true,
-                (SpawnGrant::Profile(profile), _) => profile == label,
-                _ => false,
-            };
-            assert!(read_back, "`{label} must read back as its own grant");
-        }
-    }
-
-    #[test]
-    fn a_grant_reads_a_restrict_record() {
-        let grant = Grant::decode(&tag("restrict", Some(restriction())))
-            .unwrap_or_else(|e| panic!("must admit `restrict: {e}"));
-        let SpawnGrant::Restrict(record) = grant.0 else {
-            panic!("`restrict must read as a restriction");
-        };
-        assert_eq!(
-            record.encode(),
-            restriction(),
-            "the record must cross unchanged"
-        );
-    }
-
-    #[test]
-    fn a_grant_refuses_a_restriction_that_is_not_a_record() {
-        let Err(why) = Grant::decode(&tag(
-            "restrict",
-            Some(FOValue::String {
-                value: "everything".into(),
-            }),
-        )) else {
-            panic!("a `restrict carrying no record is no grant");
-        };
-        assert_eq!(
-            why,
-            DecodeFailure::new(DecodeCause::Shape {
-                expected: Expected::Record(
-                    ["exec", "fs", "net", "gpu", "editor", "shell"]
-                        .map(Into::into)
-                        .into()
-                ),
-                found: Found::of(&"everything".to_string().encode()),
-            })
-            .payload("restrict")
-        );
-    }
-
-    #[test]
-    fn a_grant_admits_profiles_only_as_spawnable_bare_tags() {
-        for label in ["profile", "dangerous", "minimal"] {
-            let Err(why) = Grant::decode(&tag(label, Some("confined".to_owned().encode()))) else {
-                panic!("`{label} is not a spawn profile");
-            };
-            assert_eq!(
-                why,
-                unknown_tag(
-                    label,
-                    &bare_grant_tags().chain(["restrict"]).collect::<Vec<_>>()
-                )
+            let grant = Grant::decode(&tag(label, None)).unwrap().0;
+            assert!(
+                match &grant {
+                    SpawnGrant::Inherit => label == "inherit",
+                    SpawnGrant::Profile(profile) => profile == label,
+                    SpawnGrant::Restrict(_) => false,
+                },
+                "`{label}"
             );
         }
-        let Err(why) = Grant::decode(&tag("confined", Some(1_i64.encode()))) else {
-            panic!("`confined takes no payload");
+        let restrict = tag("restrict", Some(restriction()));
+        let SpawnGrant::Restrict(record) = Grant::decode(&restrict).unwrap().0 else {
+            panic!("`restrict must read as a restriction");
         };
-        assert_eq!(
-            why,
-            DecodeFailure::new(DecodeCause::UnexpectedPayload {
-                tag: "confined".into(),
-                found: Found::Int(1),
-            })
-        );
-        let Err(why) = Grant::decode(&tag("restrict", None)) else {
-            panic!("`restrict requires a payload");
+        assert_eq!(record.encode(), restriction());
+    }
+
+    /// A profile a human alone may choose is no tag here, whatever it carries.
+    #[test]
+    fn a_grant_refuses_other_profiles_and_malformed_payloads() {
+        let offered: Vec<_> = bare_grant_tags().chain(["restrict"]).collect();
+        for label in ["profile", "dangerous", "minimal"] {
+            assert_eq!(
+                cause(Grant::decode(&tag(label, Some(text("confined"))))),
+                unknown_tag(label, &offered)
+            );
+        }
+        let keys = ["exec", "fs", "net", "gpu", "editor", "shell"];
+        let shape = DecodeCause::Shape {
+            expected: Expected::Record(keys.map(Into::into).into()),
+            found: Found::of(&text("everything")),
         };
-        assert_eq!(
-            why,
-            DecodeFailure::new(DecodeCause::MissingPayload("restrict".into()))
-        );
+        let unexpected = DecodeCause::UnexpectedPayload {
+            tag: "confined".into(),
+            found: Found::Int(1),
+        };
+        for (grant, why) in [
+            (
+                tag("confined", Some(1_i64.encode())),
+                DecodeFailure::new(unexpected),
+            ),
+            (
+                tag("restrict", None),
+                DecodeFailure::new(DecodeCause::MissingPayload("restrict".into())),
+            ),
+            (
+                tag("restrict", Some(text("everything"))),
+                DecodeFailure::new(shape).payload("restrict"),
+            ),
+        ] {
+            assert_eq!(cause(Grant::decode(&grant)), why);
+        }
     }
 
     #[test]
     fn every_grant_profile_resolves_to_a_bake_in_profile() {
-        let cwd = ral_core::path::CwdPath::new(std::env::current_dir().unwrap()).unwrap();
+        use strum::VariantArray as _;
+
+        let cwd = ral_core::test_helper::process_cwd();
         let resolver = ral_core::authority::grant::freeze::GrantResolver::at(EnvVars::new(), cwd)
             .with_scratch(Some(std::env::temp_dir().to_string_lossy()));
         for label in crate::policy::spawn_profiles() {
             crate::policy::resolve_profile(label, &resolver)
-                .unwrap_or_else(|e| panic!("grant `{label} must name a bake-in profile: {e}"));
+                .unwrap_or_else(|e| panic!("grant `{label}: {e}"));
         }
-        use strum::VariantArray as _;
-
-        let err = crate::policy::resolve_profile("bogus", &resolver)
-            .expect_err("an unknown profile must be refused");
-        let offered: Vec<String> = crate::policy::Profile::VARIANTS
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert_eq!(
-            err.reason,
-            ral_core::fact::Reason::host(&crate::failure::ExarchFailure::Policy(
-                crate::failure::PolicyFailure::UnknownProfile {
-                    name: "bogus".into(),
-                    offered: offered.clone(),
-                },
-            ))
-        );
-        assert!(
-            crate::policy::spawn_profiles()
-                .all(|label| offered.iter().any(|offered| offered == label))
-        );
-    }
-
-    fn evict_with(entries: &[(&str, FOValue)]) -> Result<Context, DecodeFailure> {
-        let entries = entries
-            .iter()
-            .map(|(key, value)| ((*key).to_string(), value.clone()))
-            .collect();
-        Context::decode(&tag("evict", Some(FOValue::Map { entries })))
-    }
-
-    #[test]
-    fn an_eviction_without_a_note_or_by_turns_is_refused() {
-        let int = |value| FOValue::Int { value };
-        let Err(why) = evict_with(&[("from", int(1)), ("to", int(2))]) else {
-            panic!("an eviction must carry its note");
+        let error = crate::policy::resolve_profile("bogus", &resolver).unwrap_err();
+        let offered = crate::policy::Profile::VARIANTS.iter();
+        let unknown = crate::failure::PolicyFailure::UnknownProfile {
+            name: "bogus".into(),
+            offered: offered.map(ToString::to_string).collect(),
         };
         assert_eq!(
-            why,
-            DecodeFailure::new(DecodeCause::MissingField("note".into())).payload("evict")
+            error.reason,
+            ral_core::fact::Reason::host(&crate::failure::ExarchFailure::Policy(unknown))
         );
-        let turns = FOValue::List {
-            items: vec![int(1), int(2)].into(),
-        };
-        let note = "the parser is fixed".to_string().encode();
-        assert!(
-            evict_with(&[("turns", turns), ("note", note)]).is_err(),
-            "a run is named by from and to, not by a list of turns"
-        );
-    }
-
-    #[test]
-    fn an_index_row_encodes_its_span_and_holder() {
-        let row = Indexed::from(SpanRow {
-            span: Span::single(3),
-            role: crate::record::Role::User,
-            kind: crate::record::ItemKind::Turn(crate::record::TurnKind::Own),
-            label: "first".into(),
-            bytes: 7,
-            location: Location::Evicted(Span::new(3, 4).unwrap()),
-        })
-        .encode();
-        let int = |value| FOValue::Int { value };
-        assert_eq!(row.field("from"), Some(&int(3)));
-        assert_eq!(row.field("to"), Some(&int(3)));
-        assert_eq!(
-            row.field("location"),
-            Some(&tag(
-                "evicted",
-                Some(FOValue::Map {
-                    entries: vec![("from".into(), int(3)), ("to".into(), int(4))].into()
-                })
-            ))
-        );
-        let [back] = <[Indexed; 1]>::try_from(
-            Vec::<Indexed>::decode(&FOValue::List {
-                items: vec![row.clone()].into(),
-            })
-            .unwrap(),
-        )
-        .unwrap_or_else(|_| panic!("one row in, one row out"));
-        assert_eq!(back.encode(), row);
     }
 
     #[test]
@@ -1664,113 +1516,58 @@ mod tests {
         }
     }
 
+    /// A refusal keeps its domain's own cause, at the path to what it refuses.
     #[test]
-    fn a_payload_on_a_bare_tag_is_refused() {
-        let Err(why) = Pins::decode(&tag("list", Some(FOValue::Int { value: 1 }))) else {
-            panic!("`list takes nothing");
+    fn a_domain_refusal_is_told_at_its_place() {
+        let trigger = |label: &str, given: &str| {
+            let add = record_map(vec![
+                ("trigger".into(), tag(label, Some(text(given)))),
+                ("label".into(), text("nightly")),
+                ("prompt".into(), text("wake")),
+            ]);
+            cause(Schedules::decode(&tag("add", Some(add))))
         };
-        assert_eq!(
-            why,
-            DecodeFailure::new(DecodeCause::UnexpectedPayload {
-                tag: "list".into(),
-                found: Found::Int(1),
-            })
-        );
-    }
-
-    #[test]
-    fn nested_schedule_requests_preserve_domain_causes_and_payload_paths() {
-        let request = |trigger| {
-            tag(
-                "schedules",
-                Some(tag(
-                    "add",
-                    Some(FOValue::Map {
-                        entries: vec![
-                            ("trigger".into(), trigger),
-                            ("label".into(), "nightly".to_string().encode()),
-                            ("prompt".into(), "wake".to_string().encode()),
-                        ]
-                        .into(),
-                    }),
-                )),
-            )
-        };
-        for (label, text, cause) in [
-            (
-                "cron",
-                "* * * *",
-                DecodeCause::host(&DecodeRefusal::Cron(
-                    CronSchedule::parse("* * * *").unwrap_err(),
-                )),
-            ),
-            (
-                "after",
-                "0m",
-                DecodeCause::host(&DecodeRefusal::Duration(parse_duration("0m").unwrap_err())),
-            ),
+        let cron = CronSchedule::parse("* * * *").unwrap_err();
+        let duration = parse_duration("0m").unwrap_err();
+        for (label, given, refusal) in [
+            ("cron", "* * * *", DecodeRefusal::Cron(cron)),
+            ("after", "0m", DecodeRefusal::Duration(duration)),
         ] {
-            let Err(error) = Request::decode(&request(tag(label, Some(text.to_string().encode()))))
-            else {
-                panic!("malformed trigger")
-            };
             assert_eq!(
-                error,
-                DecodeFailure::new(cause)
+                trigger(label, given),
+                DecodeFailure::new(DecodeCause::host(&refusal))
                     .payload(label)
                     .field("trigger")
                     .payload("add")
-                    .payload("schedules")
             );
         }
-    }
 
-    #[test]
-    fn name_note_and_regex_validation_keep_typed_causes_at_their_present_fields() {
         let mut start = launch(Memory::Amnemon, Selection::Inherit);
+        assert!(matches!(
+            Word::decode(&tag("start", Some(start.encode()))),
+            Ok(Word::Spawn(_))
+        ));
+        start = launch(Memory::Amnemon, Selection::Inherit);
         start.spec.name = Name("bad name".into());
-        let Err(error) = Word::decode(&tag("start", Some(start.encode()))) else {
-            panic!("invalid name")
-        };
+        let refusal = DecodeRefusal::AgentName("bad name".into());
         assert_eq!(
-            error,
-            DecodeFailure::new(DecodeCause::host(&DecodeRefusal::AgentName(
-                "bad name".into()
-            )))
-            .field("name")
-            .payload("start")
+            cause(Word::decode(&tag("start", Some(start.encode())))),
+            DecodeFailure::new(DecodeCause::host(&refusal))
+                .field("name")
+                .payload("start")
         );
-        let Err(error) = Evict::decode(&FOValue::Map {
-            entries: vec![
-                ("from".into(), 1_i64.encode()),
-                ("to".into(), 2_i64.encode()),
-                ("note".into(), String::new().encode()),
-            ]
-            .into(),
-        }) else {
-            panic!("empty note")
-        };
+
+        let grep = record_map(vec![
+            ("pattern".into(), text("[")),
+            ("turns".into(), tag("all", None)),
+        ]);
+        let why = cause(Grep::decode(&grep));
         assert_eq!(
-            error,
-            DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Note(NoteFailure::Empty)))
-                .field("note")
-        );
-        let value = FOValue::Map {
-            entries: vec![
-                ("pattern".into(), "[".to_string().encode()),
-                ("turns".into(), tag("all", None)),
-            ]
-            .into(),
-        };
-        let Err(error) = Grep::decode(&value) else {
-            panic!("invalid regex")
-        };
-        assert_eq!(
-            error.path,
+            why.path,
             [ral_core::fact::Projection::Field("pattern".into())]
         );
         assert!(
-            matches!(*error.cause, DecodeCause::Regex(RegexFailure { pattern, cause: RegexCause::Syntax(_) }) if pattern == "[")
+            matches!(*why.cause, DecodeCause::Regex(RegexFailure { pattern, cause: RegexCause::Syntax(_) }) if pattern == "[")
         );
     }
 }

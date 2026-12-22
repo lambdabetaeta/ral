@@ -1,7 +1,6 @@
 use super::*;
 
-/// A root over core, exarch's host surface, and the `extra` sets.
-fn dressed_shell(extra: &[&'static [BuiltinEntry]]) -> Shell {
+fn dressed_shell() -> Shell {
     let mut runtime = ral_core::test_helper::core_runtime();
     let surface = host_surface();
     for set in surface.statics {
@@ -9,9 +8,6 @@ fn dressed_shell(extra: &[&'static [BuiltinEntry]]) -> Shell {
     }
     for set in &surface.captured {
         runtime.install_captured_builtins(set);
-    }
-    for set in extra {
-        runtime.install_builtins(set);
     }
     Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true)
 }
@@ -58,66 +54,29 @@ fn line_run_names_the_first_long_line() {
     assert_eq!(past.0, 4);
 }
 
-/// Two identical lines sharing an offset within their floor windows are
-/// separated by folded context alone — what a bare line hash cannot do.
+/// Lines equal in themselves and at equal offsets witness apart by their
+/// surroundings, and those deep in a run by their index.
 #[test]
-fn window_hashes_distinguish_repeated_lines_by_context() {
-    let mut rows: Vec<String> = vec!["fn alpha() {".to_string()];
-    for k in 0..5 {
-        rows.push(format!("    a{k}"));
+fn window_hashes_are_unique_among_repeated_lines() {
+    let around = |name: &str| {
+        let lines = |n| (0..n).map(move |k| format!("    {name}{k}"));
+        let target = std::iter::once("    target".to_string());
+        lines(5).chain(target).chain(lines(6)).collect::<Vec<_>>()
+    };
+    let mut run = vec!["dup".to_string(); 200];
+    run[0] = "head".into();
+    for rows in [[around("a"), around("b")].concat(), run] {
+        let hashes = window_hashes(&rows);
+        let distinct: std::collections::HashSet<&String> = hashes.iter().collect();
+        assert_eq!(distinct.len(), rows.len());
     }
-    let t1 = rows.len();
-    rows.push("    target".to_string());
-    for k in 0..6 {
-        rows.push(format!("    a{k}"));
-    }
-    rows.push("}".to_string());
-    rows.push("fn beta() {".to_string());
-    for k in 0..5 {
-        rows.push(format!("    b{k}"));
-    }
-    let t2 = rows.len();
-    rows.push("    target".to_string());
-    for k in 0..6 {
-        rows.push(format!("    b{k}"));
-    }
-    rows.push("}".to_string());
-
-    let hashes = window_hashes(&rows);
-    assert_eq!(
-        line_hash(&rows[t1]),
-        line_hash(&rows[t2]),
-        "same line content"
-    );
-    assert_ne!(
-        hashes[t1], hashes[t2],
-        "distinct neighbourhoods must witness distinctly, even at equal offsets"
-    );
-}
-
-/// What adaptive context buys over a fixed window: even a run where every
-/// fixed-radius window repeats still witnesses distinctly, the interior
-/// falling back to its index.
-#[test]
-fn window_hashes_are_unique_across_a_long_identical_run() {
-    let mut rows: Vec<String> = vec!["head".to_string()];
-    rows.extend((0..200).map(|_| "dup".to_string()));
-    rows.push("tail".to_string());
-
-    let hashes = window_hashes(&rows);
-    let distinct: std::collections::HashSet<&String> = hashes.iter().collect();
-    assert_eq!(
-        distinct.len(),
-        rows.len(),
-        "every line, even deep in a 200-line identical run, must witness uniquely"
-    );
 }
 
 /// A family builtin serialises its argument, so a block anywhere in it is
 /// refused where it is written, and data of any shape is not.
 #[test]
 fn a_family_builtin_refuses_a_block_in_its_argument_statically() {
-    let shell = dressed_shell(&[]);
+    let shell = dressed_shell();
     let codes = |src: &str| -> Vec<&'static str> {
         match ral_core::compile::compile_and_typecheck(
             src,
@@ -185,7 +144,9 @@ fn a_result_only_variable_in_the_exarch_tables_is_a_boundary() {
 
 #[test]
 fn every_boundary_in_the_exarch_manifest_returns_data() {
-    let shell = dressed_shell(&[]);
+    let shell = dressed_shell();
+    // Only the engine's runtime sees whether a survivor is possible at all.
+    assert!(shell.lookup_builtin("detach").is_none());
     for name in shell.builtin_names() {
         let entry = shell
             .lookup_builtin(name)
@@ -201,86 +162,41 @@ fn every_boundary_in_the_exarch_manifest_returns_data() {
     }
 }
 
-/// The generic host surface omits `detach`; exarch's engine runtime installs it.
-#[test]
-fn detach_is_absent_from_the_host_surface() {
-    let shell = dressed_shell(&[]);
-    assert!(
-        shell.lookup_builtin("detach").is_none(),
-        "the host surface must not carry `detach`: it cannot see the capabilities that \
-         decide whether a survivor is possible at all"
-    );
-}
-
-/// `/clear` reboots through the same location and recipe, so the fresh engine
-/// re-gains the verb.
-#[cfg(unix)]
-#[test]
-fn clear_reboots_a_shell_that_still_carries_detach() {
-    let mut agent = crate::agent::Agent::for_test("system").expect("the recipe boots");
-    agent.clear().expect("an identity root reboots on /clear");
-    let names = agent
-        .engine()
-        .read(|t| t.builtin_names())
-        .expect("an identity engine never disconnects");
-    assert!(
-        names.iter().any(|n| n == "detach"),
-        "the shell `/clear` boots must carry the verb its predecessor had"
-    );
-}
-
 /// Sourcing the closures and installing their docs is one act, so `help`
 /// names the helpers on exactly the shells that have them.
 #[test]
 fn help_lists_a_library_section_only_on_a_shell_that_sourced_it() {
     use ral_core::protocol::Run;
+    use ral_core::shell::run::{RunReport, RunRequest};
     use ral_core::source::SourceOrigin;
 
-    use ral_core::shell::run::{RunReport, RunRequest};
-
-    let run_help = |shell: &mut Shell| -> String {
-        let req = RunRequest::from(Run::captured("help", SourceOrigin::named("<test>")));
-        match shell.run(req) {
-            RunReport::Ran {
-                ending, captured, ..
-            } => {
-                ending.into_settled().expect("`help` must run cleanly");
-                String::from_utf8(
-                    captured
-                        .expect("Capture io yields captured bytes")
-                        .stdout
-                        .bytes,
-                )
-                .expect("help output is UTF-8")
-            }
-            RunReport::Static { .. } => panic!("`help` must compile"),
-            RunReport::Checked { .. } => panic!("`help` must evaluate, not only check"),
-        }
+    let help = |mut shell: Shell| {
+        let run = Run::captured("help", SourceOrigin::named("<test>"));
+        let RunReport::Ran {
+            ending, captured, ..
+        } = shell.run(RunRequest::from(run))
+        else {
+            panic!("`help` must run")
+        };
+        ending.into_settled().expect("`help` must run cleanly");
+        String::from_utf8(captured.expect("a captured run").stdout.bytes).expect("UTF-8")
     };
-
-    let mut bare = ral_core::test_helper::core_shell();
-    let bare_out = run_help(&mut bare);
+    let bare = help(ral_core::test_helper::core_shell());
+    assert!(!bare.contains("Library:"), "{bare}");
+    let dressed = help(crate::boot::test_shell());
     assert!(
-        !bare_out.contains("Library:"),
-        "a shell that never sourced the agent library must list no Library section, got:\n{bare_out}"
-    );
-
-    let mut dressed = crate::boot::test_shell();
-    let dressed_out = run_help(&mut dressed);
-    assert!(
-        dressed_out.contains("Library:"),
-        "an exarch-dressed shell must list a Library section, got:\n{dressed_out}"
-    );
-    assert!(
-        dressed_out.contains("view-text-around"),
-        "the Library section must name the sourced helpers, got:\n{dressed_out}"
+        dressed.contains("Library:") && dressed.contains("view-text-around"),
+        "{dressed}"
     );
 }
 
-fn refusal<T>(result: Settled<T>) -> Error {
-    match result {
+type Builtin = fn(&[Value], &Mooring, &mut Shell) -> Settled<Value>;
+
+/// The refusal of a call which must fail and stay catchable.
+fn refusal(shell: &mut Shell, builtin: Builtin, args: &[Value]) -> Error {
+    match builtin(args, &Mooring::adrift(), shell) {
         Err(ral_core::shell::runtime::Break::Error(error)) => error,
-        _ => panic!("expected catchable refusal"),
+        _ => panic!("expected a catchable refusal"),
     }
 }
 
@@ -288,51 +204,51 @@ fn edit_reason(cause: EditFailure) -> Reason {
     Reason::host(&ExarchFailure::Edit(cause))
 }
 
+fn edit(hash: &str, line: &str) -> Value {
+    Value::map(vec![
+        ("hash".into(), Value::string(hash)),
+        ("line".into(), Value::string(line)),
+    ])
+}
+
+/// The hint is the call's own, read where the refusal is printed.
+fn assert_hint(error: &Error, hint: &str) {
+    assert_eq!(error.hints(), [Box::<str>::from(hint)]);
+    assert_eq!(error.reason.advice(), Vec::<String>::new());
+    let plain = error.plain();
+    assert!(plain.contains(&format!("\nhint: {hint}")), "{plain}");
+}
+
 #[test]
-fn edit_hash_absence_and_duplicate_targets_refuse_before_writing() {
+fn edit_hash_refuses_a_stale_or_repeated_target_before_writing() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("file");
     let path = ral_core::path::shown(&file);
     std::fs::write(&file, "body").unwrap();
-    let mut shell = dressed_shell(&[]);
-    let edit = |hash: &str| {
-        Value::map(vec![
-            ("hash".into(), Value::string(hash)),
-            ("line".into(), Value::string("changed")),
-        ])
-    };
-    let error = refusal(builtin_edit_hash(
-        &[
-            Value::string(path.as_str()),
-            Value::list(vec![edit("stale")]),
-        ],
-        &Mooring::adrift(),
-        &mut shell,
-    ));
-    assert_eq!(
-        error.reason,
-        edit_reason(EditFailure::HashAbsent {
-            path: path.clone(),
-            hash: "stale".into()
-        })
-    );
+    let mut shell = dressed_shell();
     let hash = window_hashes(&rows_of("body"))[0].clone();
-    let error = refusal(builtin_edit_hash(
-        &[
-            Value::string(path.as_str()),
-            Value::list(vec![edit(&hash), edit(&hash)]),
-        ],
-        &Mooring::adrift(),
-        &mut shell,
-    ));
-    assert_eq!(
-        error.reason,
-        edit_reason(EditFailure::DuplicateTargetLine {
-            path,
-            line: 1usize.into()
-        })
-    );
-    assert_eq!(std::fs::read_to_string(file).unwrap(), "body");
+    let good = || edit(&hash, "changed");
+    for (edits, cause) in [
+        (
+            vec![good(), edit("stale", "changed")],
+            EditFailure::HashAbsent {
+                path: path.clone(),
+                hash: "stale".into(),
+            },
+        ),
+        (
+            vec![good(), good()],
+            EditFailure::DuplicateTargetLine {
+                path: path.clone(),
+                line: 1usize.into(),
+            },
+        ),
+    ] {
+        let args = [Value::string(path.as_str()), Value::list(edits)];
+        let error = refusal(&mut shell, builtin_edit_hash, &args);
+        assert_eq!(error.reason, edit_reason(cause));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "body");
+    }
 }
 
 #[test]
@@ -349,12 +265,10 @@ fn literal_misses_keep_proven_evidence_and_distinct_match_counts() {
         let error = no_unique_match(body, from, "file", &[]);
         assert_eq!(error.hints(), []);
         assert_ne!(error.reason.advice(), Vec::<String>::new());
+        let path = "file".into();
         assert_eq!(
             error.reason,
-            edit_reason(EditFailure::NoLiteralMatch {
-                path: "file".into(),
-                evidence
-            })
+            edit_reason(EditFailure::NoLiteralMatch { path, evidence })
         );
     }
     let starts = ral_core::shell::builtins::strings::occurrence_starts("x x\nx", "x");
@@ -366,271 +280,145 @@ fn literal_misses_keep_proven_evidence_and_distinct_match_counts() {
             lines: vec![1usize.into(), 2usize.into()],
         })
     );
-    let mut shell = dressed_shell(&[]);
-    assert_eq!(
-        refusal(builtin_edit_replace(
-            &[
-                Value::string("unread"),
-                Value::string(""),
-                Value::string("new")
-            ],
-            &Mooring::adrift(),
-            &mut shell
-        ))
-        .reason,
-        edit_reason(EditFailure::EmptyFrom)
-    );
+    let args = ["unread", "", "new"].map(Value::string);
+    let empty = refusal(&mut dressed_shell(), builtin_edit_replace, &args);
+    assert_eq!(empty.reason, edit_reason(EditFailure::EmptyFrom));
 }
 
 #[test]
-fn read_text_file_attaches_not_found_and_non_utf8_hints() {
+fn text_tools_hint_at_a_missing_file_and_at_one_that_is_not_text() {
     let root = tempfile::tempdir().unwrap();
     let missing = ral_core::path::shown(root.path().join("missing.txt"));
-    let non_utf8_file = root.path().join("binary.bin");
-    std::fs::write(&non_utf8_file, [0xff, 0xfe]).unwrap();
-    let non_utf8 = ral_core::path::shown(&non_utf8_file);
-    let dir = ral_core::path::shown(root.path());
-    let mut shell = dressed_shell(&[]);
-
-    let dummy_edit = Value::list(vec![Value::map(vec![
-        ("hash".into(), Value::string("h000000")),
-        ("line".into(), Value::string("x")),
-    ])]);
-
-    let call = |tool: &str, path: &str, shell: &mut Shell| match tool {
-        "view-text" => builtin_view_text(
-            &[Value::string(path), Value::int(1), Value::int(2)],
-            &Mooring::adrift(),
-            shell,
+    let binary = root.path().join("binary.bin");
+    std::fs::write(&binary, [0xff, 0xfe]).unwrap();
+    let binary = ral_core::path::shown(&binary);
+    let mut shell = dressed_shell();
+    let window = || vec![Value::int(1), Value::int(2)];
+    let tools: [(&str, Builtin, Vec<Value>); 4] = [
+        ("view-text", builtin_view_text, window()),
+        ("view-hash", builtin_view_hash, window()),
+        (
+            "edit-hash",
+            builtin_edit_hash,
+            vec![Value::list(vec![edit("h000000", "x")])],
         ),
-        "view-hash" => builtin_view_hash(
-            &[Value::string(path), Value::int(1), Value::int(2)],
-            &Mooring::adrift(),
-            shell,
+        (
+            "edit-replace",
+            builtin_edit_replace,
+            ["old", "new"].map(Value::string).into(),
         ),
-        "edit-hash" => builtin_edit_hash(
-            &[Value::string(path), dummy_edit.clone()],
-            &Mooring::adrift(),
-            shell,
-        ),
-        "edit-replace" => builtin_edit_replace(
-            &[
-                Value::string(path),
-                Value::string("old"),
-                Value::string("new"),
-            ],
-            &Mooring::adrift(),
-            shell,
-        ),
-        _ => unreachable!(),
-    };
-
-    let shown_missing = quote_native(OsStr::new(&missing));
-    for tool in ["view-text", "view-hash", "edit-hash", "edit-replace"] {
-        let error = refusal(call(tool, &missing, &mut shell));
-        let expected_hint = format!(
-            "{shown_missing} does not exist; {tool} never creates a file; `to-string BODY > path` writes a new one"
-        );
+    ];
+    let quoted = quote_native(OsStr::new(&missing));
+    for (tool, builtin, rest) in tools {
+        let on = |path: &str| [vec![Value::string(path)], rest.clone()].concat();
+        let error = refusal(&mut shell, builtin, &on(&missing));
         assert_eq!(error.context(), Some(tool));
-        assert_eq!(error.hints(), [Box::<str>::from(expected_hint.as_str())]);
-        assert_eq!(error.reason.advice(), Vec::<String>::new());
-        let plain = error.plain();
-        assert!(
-            plain.contains(&format!("\nhint: {expected_hint}")),
-            "{plain}"
+        assert_hint(
+            &error,
+            &format!(
+                "{quoted} does not exist; {tool} never creates a file; `to-string BODY > path` writes a new one"
+            ),
         );
-
-        let error = refusal(call(tool, &non_utf8, &mut shell));
-        assert_eq!(
-            error.hints(),
-            [Box::<str>::from("these tools read and edit text only")]
-        );
-        assert_eq!(error.reason.advice(), Vec::<String>::new());
-        let plain = error.plain();
-        assert!(
-            plain.contains("\nhint: these tools read and edit text only"),
-            "{plain}"
-        );
+        let error = refusal(&mut shell, builtin, &on(&binary));
+        assert_hint(&error, "these tools read and edit text only");
     }
-
-    let dir_error = refusal(call("view-text", &dir, &mut shell));
-    assert_eq!(dir_error.context(), Some("view-text"));
-    assert_eq!(dir_error.hints(), []);
 }
 
 #[test]
 fn walkers_attach_not_found_hint_on_absent_root() {
     let root = tempfile::tempdir().unwrap();
     let missing = ral_core::path::shown(root.path().join("absent"));
-    let shown_missing = quote_native(OsStr::new(&missing));
-    let expected_hint = format!(
-        "{shown_missing} does not exist; the path is a file or directory, relative to the cwd or absolute"
-    );
-    let mut shell = dressed_shell(&[]);
-
-    let cases: [(&str, Settled<Value>); 4] = [
-        (
-            "grep-files",
-            builtin_grep_files(
-                &[Value::string("needle"), Value::string(missing.as_str())],
-                &Mooring::adrift(),
-                &mut shell,
-            ),
-        ),
-        (
-            "grep-hidden",
-            builtin_grep_hidden(
-                &[Value::string("needle"), Value::string(missing.as_str())],
-                &Mooring::adrift(),
-                &mut shell,
-            ),
-        ),
-        (
-            "explore-dir",
-            builtin_explore_dir(
-                &[Value::int(2), Value::string(missing.as_str())],
-                &Mooring::adrift(),
-                &mut shell,
-            ),
-        ),
-        (
-            "find-files",
-            builtin_find_files(
-                &[Value::string("q"), Value::string(missing.as_str())],
-                &Mooring::adrift(),
-                &mut shell,
-            ),
-        ),
+    let quoted = quote_native(OsStr::new(&missing));
+    let mut shell = dressed_shell();
+    let walkers: [(&str, Builtin, Value); 4] = [
+        ("grep-files", builtin_grep_files, Value::string("needle")),
+        ("grep-hidden", builtin_grep_hidden, Value::string("needle")),
+        ("explore-dir", builtin_explore_dir, Value::int(2)),
+        ("find-files", builtin_find_files, Value::string("q")),
     ];
-
-    for (tool, result) in cases {
-        let error = refusal(result);
+    for (tool, builtin, first) in walkers {
+        let args = [first, Value::string(missing.as_str())];
+        let error = refusal(&mut shell, builtin, &args);
         assert_eq!(error.context(), Some(tool));
         assert!(
             matches!(
                 &error.reason,
                 Reason::Io(io)
                     if io.operation == IoOperation::Walk
-                        && matches!(&io.subject, IoSubject::Path(path) if path == &shown_missing)
+                        && matches!(&io.subject, IoSubject::Path(path) if path == &quoted)
             ),
-            "{tool}: unexpected reason {:?}",
+            "{tool}: {:?}",
             error.reason
         );
-        assert_eq!(error.hints(), [Box::<str>::from(expected_hint.as_str())]);
-        assert_eq!(error.reason.advice(), Vec::<String>::new());
-        let plain = error.plain();
-        assert!(
-            plain.contains(&format!("\nhint: {expected_hint}")),
-            "{plain}"
+        assert_hint(
+            &error,
+            &format!(
+                "{quoted} does not exist; the path is a file or directory, relative to the cwd or absolute"
+            ),
         );
     }
 }
 
 #[test]
-fn edit_hash_attaches_missing_hash_and_line_hints() {
+fn edit_hash_hints_at_the_field_an_edit_lacks() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("file.txt");
-    let path = ral_core::path::shown(&file);
     std::fs::write(&file, "body").unwrap();
-    let mut shell = dressed_shell(&[]);
-
-    for (record, field, expected_hint) in [
+    let mut shell = dressed_shell();
+    let mut refuse = |edit: Value| {
+        let path = ral_core::path::shown(&file);
+        let args = [Value::string(path), Value::list(vec![edit])];
+        refusal(&mut shell, builtin_edit_hash, &args)
+    };
+    for (given, lacks, hint) in [
         (
-            Value::map(vec![("line".into(), Value::string("replacement"))]),
+            "line",
             "hash",
             "set hash to a witness from view-hash/view-hash-around",
         ),
-        (
-            Value::map(vec![("hash".into(), Value::string("h000000"))]),
-            "line",
-            "set line to the replacement text",
-        ),
+        ("hash", "line", "set line to the replacement text"),
     ] {
-        let error = refusal(builtin_edit_hash(
-            &[Value::string(path.as_str()), Value::list(vec![record])],
-            &Mooring::adrift(),
-            &mut shell,
-        ));
+        let error = refuse(Value::map(vec![(given.into(), Value::string("h000000"))]));
+        let missing =
+            InvalidFailure::new("edit-hash".into(), DecodeCause::MissingField(lacks.into()));
         assert_eq!(
             error.reason,
-            Reason::Invalid(Box::new(
-                InvalidFailure::new("edit-hash".into(), DecodeCause::MissingField(field.into()))
-                    .index(0usize.into())
-            ))
+            Reason::Invalid(Box::new(missing.index(0usize.into())))
         );
-        assert_eq!(error.hints(), [Box::<str>::from(expected_hint)]);
-        assert_eq!(error.reason.advice(), Vec::<String>::new());
-        let plain = error.plain();
-        assert!(
-            plain.contains(&format!("\nhint: {expected_hint}")),
-            "{plain}"
-        );
+        assert_hint(&error, hint);
     }
-
-    for malformed in [
-        Value::int(7),
-        Value::map(vec![
-            ("hash".into(), Value::int(7)),
-            ("line".into(), Value::string("x")),
-        ]),
-    ] {
-        let error = refusal(builtin_edit_hash(
-            &[Value::string(path.as_str()), Value::list(vec![malformed])],
-            &Mooring::adrift(),
-            &mut shell,
-        ));
-        assert_eq!(error.hints(), []);
-    }
+    assert_eq!(refuse(Value::int(7)).hints(), []);
 }
 
 #[test]
 fn range_refusals_use_generic_one_sided_and_half_open_wording() {
-    let mut shell = dressed_shell(&[]);
-
-    for tool in ["view-text", "view-hash"] {
-        let call = |start: i64, end: i64, shell: &mut Shell| {
-            let args = [Value::string("unused"), Value::int(start), Value::int(end)];
-            if tool == "view-text" {
-                builtin_view_text(&args, &Mooring::adrift(), shell)
-            } else {
-                builtin_view_hash(&args, &Mooring::adrift(), shell)
-            }
+    let mut shell = dressed_shell();
+    let tools: [(&str, Builtin); 2] = [
+        ("view-text", builtin_view_text),
+        ("view-hash", builtin_view_hash),
+    ];
+    for (tool, builtin) in tools {
+        let half_open = |end| {
+            format!(
+                "end must be greater than start (the range [start, end) is half-open), got start=5, end={end}"
+            )
         };
-
-        let low_start = refusal(call(0, 5, &mut shell));
-        assert_eq!(
-            low_start.describe(),
-            format!("{tool}: field \"start\": must be at least 1, got 0")
-        );
-        assert_eq!(low_start.hints(), []);
-
-        let low_end = refusal(call(1, -2, &mut shell));
-        assert_eq!(
-            low_end.describe(),
-            format!("{tool}: field \"end\": must be at least 1, got -2")
-        );
-        assert_eq!(low_end.hints(), []);
-
-        for (start, end) in [(5, 5), (5, 3)] {
-            let inverted = refusal(call(start, end, &mut shell));
-            assert_eq!(
-                inverted.describe(),
-                format!(
-                    "{tool}: end must be greater than start (the range [start, end) is half-open), got start={start}, end={end}"
-                )
-            );
-            assert_eq!(inverted.hints(), []);
+        for (start, end, says) in [
+            (0, 5, "field \"start\": must be at least 1, got 0".into()),
+            (1, -2, "field \"end\": must be at least 1, got -2".into()),
+            (5, 5, half_open(5)),
+            (5, 3, half_open(3)),
+        ] {
+            let args = [Value::string("unused"), Value::int(start), Value::int(end)];
+            let error = refusal(&mut shell, builtin, &args);
+            assert_eq!(error.describe(), format!("{tool}: {says}"));
+            assert_eq!(error.hints(), []);
         }
     }
-
-    let neg_depth = refusal(builtin_explore_dir(
-        &[Value::int(-1), Value::string(".")],
-        &Mooring::adrift(),
-        &mut shell,
-    ));
+    let args = [Value::int(-1), Value::string(".")];
+    let error = refusal(&mut shell, builtin_explore_dir, &args);
     assert_eq!(
-        neg_depth.describe(),
+        error.describe(),
         "explore-dir: field \"depth\": must be at least 0, got -1"
     );
-    assert_eq!(neg_depth.hints(), []);
 }
