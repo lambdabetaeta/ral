@@ -18,17 +18,18 @@
 
 use crate::provider::identity::{adapter_for_protocol, key_var, protocols};
 use crate::provider::{Auth, Service, ServiceName, built_in};
-use ral_core::Shell;
 use ral_core::authority::grant::value::Grant;
+use ral_core::data::FOValue;
+use ral_core::data::datum::Datum;
 use ral_core::own::UserFile;
 use ral_core::shell::load::LoadError;
 use ral_core::shell::runtime::{Break, Escape, Mooring};
 use ral_core::source::{SourceFile, SourceOrigin};
-use ral_core::{Value, View};
+use ral_core::{Value, View, record};
 
 pub(crate) const CONFIG_FILE: &str = "config.ral";
 
-/// Error-message prefix; `net_policy` passes its own to the shared helpers below.
+/// Error-message prefix.
 pub(crate) const LABEL: &str = "exarch config";
 
 /// The operator-set disk-warn ceiling in bytes, read once at boot — there is
@@ -49,11 +50,8 @@ pub fn disk_warn_bytes() -> Result<Option<u64>, String> {
 
 /// The service declarations in `file`, an absent file being the empty list.
 ///
-/// It evaluates in a throwaway shell, never the session shell: a value to
-/// compute, not bindings to leak into the agent's scope — as
-/// `crate::policy::base` does for the built-in capability profiles. `label`
-/// opens every complaint, so the file says what it is ("exarch config",
-/// "provider settings") before it says what is wrong.
+/// `label` opens every complaint, so the file says what it is ("exarch
+/// config", "provider settings") before it says what is wrong.
 ///
 /// # Errors
 /// A present file that is unreadable, whose path is not UTF-8, that raises,
@@ -63,16 +61,10 @@ pub(crate) fn load_declared(file: &UserFile, label: &str) -> Result<Vec<Service>
     let Some(source) = read_optional_file(file, label)? else {
         return Ok(Vec::new());
     };
-    let source = ral_core::source::normalize_source_text(source);
     let origin =
         SourceOrigin::File(SourceFile::new(file.path()).map_err(|e| format!("{label} {e}"))?);
-    let cwd = ral_core::host::cwd()
-        .ok_or_else(|| format!("{label} cannot load: the working directory is unavailable"))?;
-    let mut shell = ral_core::HostSurface::default()
-        .shell(ral_core::io::terminal::TerminalState::default(), cwd)
-        .map_err(|e| e.with_context(format!("{label} cannot load")).plain())?;
     decode(
-        &evaluate_no_authority(&mut shell, &source, &origin, label)?,
+        &evaluate_trusted(source, &origin, label)?,
         &origin.to_string(),
         label,
     )
@@ -166,23 +158,28 @@ pub(crate) fn read_optional_file(file: &UserFile, label: &str) -> Result<Option<
     file.read().map_err(|e| format!("{label}: {e}"))
 }
 
-/// Evaluate `source` under a [`Grant::deny_all`] layer, so the config can
-/// compute a value but reach no effect. Shared with [`crate::net_policy::load`].
-pub(crate) fn evaluate_no_authority(
-    shell: &mut Shell,
-    source: &str,
+/// What a trusted `source` returns, evaluated under a [`Grant::deny_all`] layer
+/// in a throwaway shell: a value to compute, with no effect to reach and no
+/// binding to leak. Shared with [`crate::net_policy::load`].
+pub(crate) fn evaluate_trusted(
+    source: String,
     origin: &SourceOrigin,
     label: &str,
 ) -> Result<Value, String> {
-    // No run is in hand — a throwaway shell computing a value — so nothing is
-    // installed: no surface, no enquiries.
+    let source = ral_core::source::normalize_source_text(source);
+    let cwd = ral_core::host::cwd()
+        .ok_or_else(|| format!("{label} cannot load: the working directory is unavailable"))?;
+    let mut shell = ral_core::HostSurface::default()
+        .shell(ral_core::io::terminal::TerminalState::default(), cwd)
+        .map_err(|e| e.with_context(format!("{label} cannot load")).plain())?;
+    // No run is in hand, so nothing is installed: no surface, no enquiries.
     let mooring = Mooring::adrift();
     let nothing = shell
         .resolve_grant(&Grant::deny_all(), "deny_all")
         .map_err(|e| e.with_context(format!("{label} {origin}")).plain())?;
     shell
         .with_layer(nothing, |sh| {
-            ral_core::shell::load::evaluate_closed(&mooring, sh, source, origin, None)
+            ral_core::shell::load::evaluate_closed(&mooring, sh, &source, origin, None)
         })
         .map_err(|e| match e {
             LoadError::Run(Break::Escape(Escape::Exit(code))) => format!(
@@ -195,6 +192,17 @@ pub(crate) fn evaluate_no_authority(
         })
 }
 
+/// `value` decoded from its first-order data; a refusal opens with `where_`.
+pub(crate) fn decode_data<T: Datum>(value: &Value, where_: &str) -> Result<T, String> {
+    let data = FOValue::try_from(value).map_err(|why| {
+        format!(
+            "{where_}: expected plain data, but the value holds {}",
+            why.leaf
+        )
+    })?;
+    T::decode(&data).map_err(|why| format!("{where_}: {why}"))
+}
+
 /// Decode the config's terminal map of `name → declaration` into [`Service`]s.
 fn decode(value: &Value, display: &str, label: &str) -> Result<Vec<Service>, String> {
     let View::Map(map) = value.view() else {
@@ -204,31 +212,38 @@ fn decode(value: &Value, display: &str, label: &str) -> Result<Vec<Service>, Str
             value.type_name()
         ));
     };
-    let mut services = Vec::with_capacity(map.len());
-    for (name, decl) in map.iter() {
-        services.push(decode_one(name, decl, display, label)?);
-    }
-    Ok(services)
+    map.iter()
+        .map(|(name, declaration)| decode_one(name, declaration, display, label))
+        .collect()
 }
 
-fn decode_one(name: &str, decl: &Value, display: &str, label: &str) -> Result<Service, String> {
+/// A provider as declared; `key`, checked beforehand, can only say there is none.
+struct Declaration {
+    endpoint: String,
+    protocol: String,
+    key: Option<FOValue>,
+}
+
+record!(Declaration {
+    endpoint: "endpoint",
+    protocol: "protocol",
+    key?: "key",
+});
+
+fn decode_one(
+    name: &str,
+    declaration: &Value,
+    display: &str,
+    label: &str,
+) -> Result<Service, String> {
     let where_ = format!("{label} {display}: provider '{name}'");
-    let View::Map(fields) = decl.view() else {
+    // Refused by type alone: what was written may be a key.
+    let View::Map(fields) = declaration.view() else {
         return Err(format!(
             "{where_}: expected a map [endpoint: ..., protocol: ...], got {}",
-            decl.type_name()
+            declaration.type_name()
         ));
     };
-    for key in fields.keys() {
-        if !matches!(key, "endpoint" | "key" | "protocol") {
-            return Err(format!(
-                "{where_}: unknown key '{key}'; expected endpoint, key, protocol"
-            ));
-        }
-    }
-    let endpoint = string_field(fields.get("endpoint"), "endpoint", &where_)?;
-    let protocol = string_field(fields.get("protocol"), "protocol", &where_)?;
-
     let name = ServiceName::declared(name).map_err(|e| format!("{label} {display}: {e}"))?;
     if built_in(&name).is_some() {
         return Err(format!(
@@ -236,12 +251,10 @@ fn decode_one(name: &str, decl: &Value, display: &str, label: &str) -> Result<Se
              provider cannot reuse its name."
         ));
     }
-    let auth = match fields.get("key").map(Value::view) {
-        None => Auth::Key(key_var(&name)),
-        Some(View::Variant { label, payload }) if &**label == "none" && payload.is_unit() => {
-            Auth::Keyless
-        }
-        // Never echoed: what was written may be the key itself.
+    // Before any decoding, and never echoed: what was written may be the key itself.
+    match fields.get("key").map(Value::view) {
+        None => {}
+        Some(View::Variant { label, payload }) if &**label == "none" && payload.is_unit() => {}
         Some(_) => {
             return Err(format!(
                 "{where_}: 'key' can only be `none, for a server that checks no key. \
@@ -250,27 +263,15 @@ fn decode_one(name: &str, decl: &Value, display: &str, label: &str) -> Result<Se
                 key_var(&name)
             ));
         }
-    };
-
-    Ok(Service::declared(
-        name,
-        endpoint,
-        adapter_for_protocol(&protocol, &where_)?,
-        auth,
-    ))
-}
-
-fn string_field(value: Option<&Value>, field: &str, where_: &str) -> Result<String, String> {
-    match value {
-        Some(value) => match value.view() {
-            View::String(s) => Ok(s.to_string()),
-            _ => Err(format!(
-                "{where_}: '{field}' must be a string, got {}",
-                value.type_name()
-            )),
-        },
-        None => Err(format!("{where_}: missing '{field}'")),
     }
+    let Declaration {
+        endpoint,
+        protocol,
+        key,
+    } = decode_data(declaration, &where_)?;
+    let adapter = adapter_for_protocol(&protocol, &where_)?;
+    let auth = key.map_or_else(|| Auth::Key(key_var(&name)), |_| Auth::Keyless);
+    Ok(Service::declared(name, endpoint, adapter, auth))
 }
 
 #[cfg(test)]
@@ -281,43 +282,12 @@ mod tests {
 
     /// Evaluate and decode a config source the way [`load_declared`] does.
     fn parse(source: &str) -> Result<Vec<Service>, String> {
-        let mut shell = ral_core::test_helper::core_shell();
-        let source = ral_core::source::normalize_source_text(source.to_string());
+        let origin = SourceOrigin::named("<test:config>");
         decode(
-            &evaluate_no_authority(
-                &mut shell,
-                &source,
-                &SourceOrigin::named("<test:config>"),
-                LABEL,
-            )?,
+            &evaluate_trusted(source.into(), &origin, LABEL)?,
             "<test:config>",
             LABEL,
         )
-    }
-
-    #[test]
-    fn a_config_neither_reads_nor_installs_session_bindings() {
-        let mut shell = ral_core::test_helper::core_shell();
-        let origin = SourceOrigin::named("<test:config-scope>");
-        ral_core::shell::load::extend_session(
-            &Mooring::adrift(),
-            &mut shell,
-            "let session_only = 7",
-            &origin,
-            None,
-        )
-        .expect("seed a checked session binding");
-        assert!(evaluate_no_authority(&mut shell, "return $session_only", &origin, LABEL).is_err());
-        let value = evaluate_no_authority(
-            &mut shell,
-            "let config_only = 'closed'\nreturn $config_only",
-            &origin,
-            LABEL,
-        )
-        .expect("a config sees its own bindings");
-        assert_eq!(value, Value::string("closed"));
-        assert!(shell.scope_lookup("session_only").is_some());
-        assert!(shell.scope_lookup("config_only").is_none());
     }
 
     /// What a window writes, the decoder reads back — the same three fields,
@@ -365,10 +335,11 @@ mod tests {
     #[test]
     fn a_declaration_names_its_protocol_and_whether_it_takes_a_key() {
         let services = parse(
-            "return [
+            "let c = 'https://c.example/v1/'
+             return [
                a: [endpoint: 'https://a.example/', protocol: 'anthropic'],
                b: [endpoint: 'https://b.example/v1/', protocol: 'completions', key: `none],
-               c: [endpoint: 'https://c.example/v1/', protocol: 'responses'],
+               c: [endpoint: $c, protocol: 'responses'],
              ]",
         );
         let key = |var: &str| Auth::Key(var.into());
@@ -410,7 +381,16 @@ mod tests {
             ),
             (
                 "x: [endpoint: 'https://x/', protocol: 'completions', model: 'm']",
-                "unknown key 'model'",
+                r#"provider 'x': unknown field "model""#,
+            ),
+            (
+                "x: [protocol: 'completions']",
+                r#"missing required field "endpoint""#,
+            ),
+            ("x: 'sk-secret'", "provider 'x': expected a map"),
+            (
+                "x: [endpoint: {|_| echo}, protocol: 'completions']",
+                "provider 'x': expected plain data",
             ),
             (
                 "x: [endpoint: 'https://x/', key: 'sk-secret', protocol: 'completions']",
@@ -418,6 +398,14 @@ mod tests {
             ),
             (
                 "x: [endpoint: 'https://x/', key: `some 'sk-secret', protocol: 'completions']",
+                "X_API_KEY",
+            ),
+            (
+                "x: [endpoint: 'https://x/', key: { echo 'sk-secret' }, protocol: 'completions']",
+                "X_API_KEY",
+            ),
+            (
+                "x: [endpoint: 'https://x/', key: [sk: [value: 'sk-secret']], protocol: 'completions']",
                 "X_API_KEY",
             ),
             (

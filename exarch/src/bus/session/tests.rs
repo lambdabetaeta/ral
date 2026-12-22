@@ -290,7 +290,7 @@ fn openings(read: &[TranscriptTurn]) -> Vec<&str> {
     read.iter()
         .flat_map(|turn| &turn.messages)
         .filter_map(|message| match message.parts.first() {
-            Some(TranscriptPart::Text(text)) => Some(text.as_str()),
+            Some(TranscriptPart::Text { content }) => Some(content.as_str()),
             _ => None,
         })
         .collect()
@@ -486,7 +486,7 @@ fn a_transcript_read_answers_each_closed_turn_and_never_the_one_being_written() 
             let [message] = turn.messages.as_slice() else {
                 panic!("one message a turn, got {:?}", turn.messages)
             };
-            let [TranscriptPart::Text(text)] = message.parts.as_slice() else {
+            let [TranscriptPart::Text { content: text }] = message.parts.as_slice() else {
                 panic!("one part, got {:?}", message.parts)
             };
             (turn.turn, turn.role, message.role.clone(), text.as_str())

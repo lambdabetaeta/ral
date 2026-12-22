@@ -4,6 +4,7 @@ use crate::agent::fleet::Fleet;
 use crate::bus::AgentAddress;
 use crate::enquiry::{AgentInfo, RosterState, Spawner, Summary};
 use crate::record::Status;
+use ral_core::data::datum::UnsignedInt;
 use std::time::Duration;
 
 impl AgentInfo {
@@ -36,9 +37,9 @@ impl AgentInfo {
             spawner: agent
                 .parent()
                 .map_or(Spawner::Human, |up| Spawner::Agent(up.name().to_owned())),
-            elapsed: agent.elapsed(),
+            elapsed_s: UnsignedInt(agent.elapsed().as_secs()),
             state,
-            idle,
+            idle_s: UnsignedInt(idle.as_secs()),
         })
     }
 }
@@ -73,12 +74,12 @@ pub(crate) fn summary(reader: &AgentAddress, fleet: &Fleet) -> Summary {
         })
         .fold(
             Summary {
-                live: 0,
-                replied: 0,
+                live: UnsignedInt(0),
+                replied: UnsignedInt(0),
             },
             |sum, replied| Summary {
-                live: sum.live + 1,
-                replied: sum.replied + usize::from(replied),
+                live: UnsignedInt(sum.live.0 + 1),
+                replied: UnsignedInt(sum.replied.0 + usize::from(replied)),
             },
         )
 }

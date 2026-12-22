@@ -4,10 +4,9 @@
 
 use crate::provider::allowance::{Allowance, Consumption, Scope};
 use crate::provider::credential::{Credential, Roster};
-use crate::provider::error::body_detail;
 use crate::provider::identity::Account;
 use crate::provider::models::blocking_runtime;
-use crate::provider::{Admission, Submission, admit};
+use crate::provider::{Admission, Submission, fetch_json};
 use jiff::Timestamp;
 use serde::Deserialize;
 use std::time::Duration;
@@ -41,24 +40,9 @@ pub(in crate::provider::allowance) fn read(
             crate::provider::tls::client().get(USAGE_URL),
             |r, (k, v)| r.header(k, v),
         );
-        admit(admission, Submission::Meter).map_err(|why| why.describe())?;
-        let response = request
-            .send()
+        let body: UsageResponse = fetch_json(request, admission, Submission::Meter)
             .await
             .map_err(|e| format!("read usage for {}: {e}", roster.label(account)))?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(format!(
-                "read usage for {}: Codex backend returned HTTP {status}: {}",
-                roster.label(account),
-                body_detail(&body)
-            ));
-        }
-        let body: UsageResponse = response
-            .json()
-            .await
-            .map_err(|e| format!("parse usage for {}: {e}", roster.label(account)))?;
         // An empty reading is not an unmetered service: that is the table's
         // answer, never the wire's.
         usage_to_allowances(&body).ok_or_else(|| {

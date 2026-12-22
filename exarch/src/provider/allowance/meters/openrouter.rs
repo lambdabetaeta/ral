@@ -2,10 +2,9 @@
 
 use crate::provider::allowance::{Allowance, BudgetKind, BudgetReset, Consumption, Scope, Unit};
 use crate::provider::credential::{Credential, Roster};
-use crate::provider::error::body_detail;
 use crate::provider::identity::Account;
 use crate::provider::models::blocking_runtime;
-use crate::provider::{Admission, Submission, admit};
+use crate::provider::{Admission, Submission, fetch_json};
 use jiff::Timestamp;
 use serde::Deserialize;
 
@@ -24,33 +23,12 @@ pub(in crate::provider::allowance) fn read(
             roster.label(account)
         ));
     };
-    let key = key.clone();
-    let runtime = blocking_runtime("openrouter budget")?;
-    runtime.block_on(async move {
-        let request = crate::provider::tls::client()
-            .get(KEY_URL)
-            .bearer_auth(&key);
-        admit(admission, Submission::Meter).map_err(|why| why.describe())?;
-        let response = request
-            .send()
-            .await
-            .map_err(|e| format!("read budget for {}: {e}", roster.label(account)))?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(format!(
-                "read budget for {}: OpenRouter returned HTTP {status}: {}",
-                roster.label(account),
-                body_detail(&body)
-            ));
-        }
-        let body: KeyResponse = response
-            .json()
-            .await
-            .map_err(|e| format!("parse budget for {}: {e}", roster.label(account)))?;
-        key_to_allowances(&body)
-            .map_err(|e| format!("read budget for {}: {e}", roster.label(account)))
-    })
+    let failed = |e| format!("read budget for {}: {e}", roster.label(account));
+    let request = crate::provider::tls::client().get(KEY_URL).bearer_auth(key);
+    let body: KeyResponse = blocking_runtime("openrouter budget")?
+        .block_on(fetch_json(request, admission, Submission::Meter))
+        .map_err(failed)?;
+    key_to_allowances(&body).map_err(failed)
 }
 
 #[derive(Deserialize)]

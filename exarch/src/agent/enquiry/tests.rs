@@ -165,7 +165,7 @@ pub(super) fn message_req(to: &str, text: &str) -> Request {
 /// Unwrap a summary answer into `(live, replied)`.
 pub(super) fn summary_counts(answer: &FOValue) -> (usize, usize) {
     let counts = crate::enquiry::Summary::decode(answer).expect("a summary answer");
-    (counts.live, counts.replied)
+    (counts.live.0, counts.replied.0)
 }
 
 pub(super) fn listed(enquiries: &mut Dispatch<'_>) -> Vec<AgentInfo> {

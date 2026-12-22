@@ -105,7 +105,7 @@ fn a_malformed_request_is_refused_where_it_is_written() {
             "{source}: {result}"
         );
     }
-    assert_eq!(roster::summary(session.address(), &session.fleet).live, 0);
+    assert_eq!(roster::summary(session.address(), &session.fleet).live.0, 0);
     assert!(schedules(&session).is_empty());
 }
 

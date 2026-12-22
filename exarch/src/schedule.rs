@@ -21,6 +21,7 @@ use crate::record::{Presentation, Schedule, ScheduleOrigin, Unavailable};
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
+use ral_core::data::datum::UnsignedInt;
 use ral_core::fact::{HostCause, NumberFault};
 use ral_core::process::{Deadline, arm_callback};
 use std::collections::HashMap;
@@ -398,8 +399,8 @@ pub struct ScheduleInfo {
     pub label: String,
     pub trigger: String,
     /// Seconds until the next fire; zero once overdue.
-    pub next_s: u64,
-    pub fires: u64,
+    pub next_s: UnsignedInt<u64>,
+    pub fires: UnsignedInt<u64>,
 }
 
 impl ScheduleInfo {
@@ -407,9 +408,10 @@ impl ScheduleInfo {
         Self {
             label: label.to_string(),
             trigger: schedule.trigger.clone(),
-            next_s: Duration::from_millis(schedule.next_unix_ms.saturating_sub(unix_ms(now)))
-                .as_secs(),
-            fires: schedule.fires,
+            next_s: UnsignedInt(
+                Duration::from_millis(schedule.next_unix_ms.saturating_sub(unix_ms(now))).as_secs(),
+            ),
+            fires: UnsignedInt(schedule.fires),
         }
     }
 }
@@ -875,7 +877,7 @@ mod tests {
         fire(&mut registry, &mailbox, Timestamp::now());
         assert!(mailbox.drain().front().is_none());
         let [later] = listed(&mailbox).try_into().ok().expect("one booking");
-        assert_eq!(later.fires, 0);
+        assert_eq!(later.fires.0, 0);
         assert!(registry.by_label.contains_key("later"));
         assert!(!remove(&mut registry, &mailbox, "no-such-label"));
         assert!(remove(&mut registry, &mailbox, "later"));
@@ -972,7 +974,7 @@ mod tests {
             address.ring("last".into(), ScheduleId::new(0));
             fire(&mut registry, &mailbox, next_fire(&mailbox));
             assert_eq!(commit_count(&log), booked);
-            assert_eq!(listed(&mailbox)[0].fires, 0);
+            assert_eq!(listed(&mailbox)[0].fires.0, 0);
             registry.ring("last", &address);
             fire(&mut registry, &mailbox, next_fire(&mailbox));
             assert!(take_wakeup(&mut mailbox).contains("wake for last"));
@@ -992,7 +994,7 @@ mod tests {
         for fires in [1, 2] {
             let due = next_fire(&mailbox);
             assert!(fire_at(&mailbox, due));
-            assert_eq!(listed(&mailbox)[0].fires, fires);
+            assert_eq!(listed(&mailbox)[0].fires.0, fires);
         }
         take_wakeup(&mut mailbox);
         let due = next_fire(&mailbox);

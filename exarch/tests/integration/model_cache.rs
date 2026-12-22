@@ -6,9 +6,7 @@
 
 use exarch::app::App;
 use exarch::provider::identity::{AccountId, ServiceName};
-use exarch::provider::models::{
-    ListFailure, Listed, ModelCatalog, ModelSource, ProviderEndpoint, listing_of,
-};
+use exarch::provider::models::{Listed, ModelCatalog, ModelSource, ProviderEndpoint, listing_of};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -22,7 +20,7 @@ fn account_id(name: &str) -> AccountId {
 struct FakeSource(Arc<AtomicUsize>);
 
 impl ModelSource for FakeSource {
-    fn list(&self, _account: &AccountId) -> Result<Vec<Listed>, ListFailure> {
+    fn list(&self, _account: &AccountId) -> Result<Vec<Listed>, String> {
         self.0.fetch_add(1, Ordering::Relaxed);
         Ok(listed())
     }

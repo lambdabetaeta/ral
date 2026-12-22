@@ -513,6 +513,7 @@ impl Datum for usize {
 
 /// A `u64` or `usize` at a written RAL `Int` boundary. Encoding clamps at
 /// `i64::MAX`; decoding requires a nonnegative integer that fits the host type.
+#[derive(Clone, Copy, Debug)]
 pub struct UnsignedInt<T>(pub T);
 
 macro_rules! unsigned_int {

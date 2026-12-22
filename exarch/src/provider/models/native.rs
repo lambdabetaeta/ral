@@ -2,9 +2,8 @@
 //! unlike genai's — report each model's context window.
 
 use super::Listed;
-use crate::provider::error::body_detail;
 use crate::provider::identity::Account;
-use crate::provider::{Admission, Submission, admit};
+use crate::provider::{Admission, Submission, fetch_json};
 use futures_util::{TryStreamExt, stream};
 use genai::adapter::AdapterKind;
 use reqwest::{Client, RequestBuilder};
@@ -106,17 +105,7 @@ impl Native {
             })
             .collect();
         let request = (self.authorise)(client.get(self.url(account, &params)?), key);
-        admit(admission, Submission::Catalog).map_err(|why| why.describe())?;
-        let response = request.send().await.map_err(|e| e.to_string())?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            return Err(format!("HTTP {status}: {}", body_detail(&body)));
-        }
-        let body: Value = response
-            .json()
-            .await
-            .map_err(|e| format!("unreadable listing: {e}"))?;
+        let body: Value = fetch_json(request, admission, Submission::Catalog).await?;
         (self.page)(&body)
     }
 

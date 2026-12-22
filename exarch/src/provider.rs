@@ -57,6 +57,7 @@ pub use genai::chat::{ReasoningEffort, StopReason, ToolCall};
 
 use crate::failure::RecordingFailure;
 use allowance::{Allowance, LiveMeters};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use transport::Transport;
@@ -73,6 +74,36 @@ pub(crate) type Admission = Arc<dyn Fn(Submission) -> Result<(), RecordingFailur
 
 fn admit(admission: Option<&Admission>, request: Submission) -> Result<(), RecordingFailure> {
     admission.map_or(Ok(()), |admit| admit(request))
+}
+
+/// Admit, send and decode one request for JSON.
+///
+/// # Errors
+/// A sentence saying what went wrong; the caller says what was asked, and for whom.
+async fn fetch_json<T: DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+    admission: Option<&Admission>,
+    submission: Submission,
+) -> Result<T, String> {
+    admit(admission, submission).map_err(|why| why.describe())?;
+    let response = request.send().await.map_err(|e| e.to_string())?;
+    json_body(response).await
+}
+
+/// The decoded body of a successful `response`.
+///
+/// # Errors
+/// The refusing status and what its body says, or why the body is unreadable.
+async fn json_body<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, String> {
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(format!("HTTP {status}: {}", error::body_detail(&body)));
+    }
+    response
+        .json()
+        .await
+        .map_err(|e| format!("unreadable response: {e}"))
 }
 
 /// Every file on this computer holding one of our own credentials, as

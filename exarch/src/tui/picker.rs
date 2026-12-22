@@ -339,7 +339,7 @@ impl Picker {
                 // A listed endpoint has a tag, so this refuses nothing.
                 via: self
                     .active_via()
-                    .and_then(|tag| Via::new(vec![tag.to_owned()]).ok()),
+                    .and_then(|tag| Via::try_from(vec![tag.to_owned()]).ok()),
             },
             tuning: self.tuning(),
         })

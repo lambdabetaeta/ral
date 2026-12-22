@@ -28,7 +28,6 @@ pub(crate) use credential::{
 pub(crate) use edit::{EditFailure, LiteralMiss};
 pub(crate) use engine::{EngineCause, EngineFailure, EngineStep};
 pub(crate) use policy::{EscapedLoad, PolicyFailure};
-pub(crate) use provider::ViaFailure;
 pub(crate) use record::{RecordLineFailure, RecordReadFailure};
 pub(crate) use recording::RecordingStage;
 pub(crate) use schedule::{
@@ -48,7 +47,6 @@ pub(crate) enum DecodeRefusal {
     EmptyProviderRole,
     Card(CardFailure),
     Note(NoteFailure),
-    Via(ViaFailure),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,7 +115,6 @@ impl HostCause for DecodeRefusal {
             Self::EmptyProviderRole => "provider role cannot be empty".into(),
             Self::Card(c) => c.describe(),
             Self::Note(c) => c.describe(),
-            Self::Via(c) => c.describe(),
         }
     }
 }
@@ -266,10 +263,6 @@ mod tests {
                     limit: 256u64.into(),
                 }),
                 "note has 300 bytes; limit is 256",
-            ),
-            (
-                DecodeRefusal::Via(ViaFailure::DuplicateTag("openrouter".into())),
-                "upstream \"openrouter\" is given twice",
             ),
         ] {
             let failure = DecodeFailure::new(DecodeCause::host(&refusal));

@@ -8,6 +8,7 @@ use crate::record::{
     ScheduleOrigin,
 };
 use genai::chat::Binary;
+use ral_core::data::datum::UnsignedInt;
 use std::sync::Arc;
 
 fn raw_append(dir: &OwnDir, bytes: &[u8]) {
@@ -438,11 +439,11 @@ fn imported_binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
         for (index, (_, expected)) in fixtures.iter().enumerate() {
             assert!(
                 matches!(&parts[index + 1], TranscriptPart::Binary { content_type, name, bytes }
-                if content_type == "application/octet-stream" && name == &format!("part-{index}") && bytes == expected)
+                if content_type == "application/octet-stream" && name == &format!("part-{index}") && bytes.0 == *expected)
             );
         }
         assert!(
-            matches!(parts.last(), Some(TranscriptPart::Binary { content_type, name, bytes: 0 })
+            matches!(parts.last(), Some(TranscriptPart::Binary { content_type, name, bytes: UnsignedInt(0) })
             if content_type == "image/png" && name == "remote.png")
         );
         let answer = ctx.grep_transcript(&regex("needle"), Some(&[1])).unwrap();

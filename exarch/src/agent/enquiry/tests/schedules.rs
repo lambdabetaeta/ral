@@ -22,10 +22,10 @@ fn every_schedules_tag_answers_the_recorded_table() {
                 panic!("one wakeup");
             };
             assert_eq!(
-                (&*row.label, &*row.trigger, row.fires),
+                (&*row.label, &*row.trigger, row.fires.0),
                 ("nightly", "after 2h", 0)
             );
-            assert!((7_190..=7_200).contains(&row.next_s), "{}", row.next_s);
+            assert!((7_190..=7_200).contains(&row.next_s.0), "{}", row.next_s.0);
         }
         assert!(table(remove_req("nightly")).is_empty());
     });

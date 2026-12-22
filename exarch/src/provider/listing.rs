@@ -6,7 +6,7 @@
 //! names the outcomes, [`Fetches`] pumps the threads, [`Listing`] joins them.
 
 use super::identity::AccountId;
-use super::models::{ListFailure, Listed, ModelCatalog, ModelSource, ProviderEndpoint, names};
+use super::models::{Listed, ModelCatalog, ModelSource, ProviderEndpoint, names};
 use std::collections::BTreeMap;
 
 /// One background fetch's state, over an account's model list
@@ -27,30 +27,29 @@ pub type EndpointsState = FetchState<Vec<ProviderEndpoint>>;
 
 /// A keyed background-fetch pump: one thread per key, all reporting through one
 /// channel, so [`Self::landed`] never blocks and results fold in arrival order.
-pub struct Fetches<K, T, E = String> {
-    tx: std::sync::mpsc::Sender<(K, Result<T, E>)>,
-    rx: std::sync::mpsc::Receiver<(K, Result<T, E>)>,
+pub struct Fetches<K, T> {
+    tx: std::sync::mpsc::Sender<(K, Result<T, String>)>,
+    rx: std::sync::mpsc::Receiver<(K, Result<T, String>)>,
 }
 
-impl<K, T, E> Default for Fetches<K, T, E> {
+impl<K, T> Default for Fetches<K, T> {
     fn default() -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         Self { tx, rx }
     }
 }
 
-impl<K, T, E> Fetches<K, T, E> {
+impl<K, T> Fetches<K, T> {
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Run `fetch` on its own thread and send `(key, fetch())` back. The send
     /// fails only when the pump is already dropped — nothing left to hand it to.
-    pub fn spawn(&self, key: K, fetch: impl FnOnce() -> Result<T, E> + Send + 'static)
+    pub fn spawn(&self, key: K, fetch: impl FnOnce() -> Result<T, String> + Send + 'static)
     where
         K: Send + 'static,
         T: Send + 'static,
-        E: Send + 'static,
     {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -60,7 +59,7 @@ impl<K, T, E> Fetches<K, T, E> {
     }
 
     /// Every fetch that has landed since the last call, without blocking.
-    pub fn landed(&mut self) -> Vec<(K, Result<T, E>)> {
+    pub fn landed(&mut self) -> Vec<(K, Result<T, String>)> {
         std::iter::from_fn(|| self.rx.try_recv().ok()).collect()
     }
 
@@ -70,7 +69,7 @@ impl<K, T, E> Fetches<K, T, E> {
     /// panicking thread's, which unwound past its send. Hence no fetch count
     /// and no timeout — the transport's per-read idle timeout makes a wedged
     /// fetch error and send of its own accord.
-    pub fn settle(self) -> Vec<(K, Result<T, E>)> {
+    pub fn settle(self) -> Vec<(K, Result<T, String>)> {
         drop(self.tx);
         std::iter::from_fn(|| self.rx.recv().ok()).collect()
     }
@@ -80,7 +79,7 @@ impl<K, T, E> Fetches<K, T, E> {
 /// seeded from the catalog's caches, completed by a [`Fetches`] pump.
 pub struct Listing {
     states: BTreeMap<AccountId, ModelsState>,
-    fetches: Fetches<AccountId, Vec<Listed>, ListFailure>,
+    fetches: Fetches<AccountId, Vec<Listed>>,
 }
 
 impl Listing {
@@ -117,7 +116,7 @@ impl Listing {
                     catalog.record(&account, listed);
                     ModelsState::Loaded(models)
                 }
-                Err(reason) => ModelsState::Failed(reason.to_string()),
+                Err(reason) => ModelsState::Failed(reason),
             };
             self.states.insert(account.clone(), state);
             changed.push(account);
@@ -129,7 +128,7 @@ impl Listing {
     /// Catalog-free by design: a caller holding the catalog behind a lock
     /// (synod's `refresh_menu`) folds the successes in afterward through
     /// [`ModelCatalog::record`], never holding it across the network.
-    pub fn settle(self) -> Vec<(AccountId, Result<Vec<Listed>, ListFailure>)> {
+    pub fn settle(self) -> Vec<(AccountId, Result<Vec<Listed>, String>)> {
         self.fetches.settle()
     }
 
@@ -159,11 +158,11 @@ mod tests {
     struct Anthropic;
 
     impl ModelSource for Anthropic {
-        fn list(&self, account: &AccountId) -> Result<Vec<Listed>, ListFailure> {
+        fn list(&self, account: &AccountId) -> Result<Vec<Listed>, String> {
             if account == &Account::built_in("anthropic").id {
                 Ok(vec![Listed::bare("fetched")])
             } else {
-                Err(ListFailure::NoCredential)
+                Err("no resolved credential".into())
             }
         }
 
@@ -202,7 +201,7 @@ mod tests {
         let settled = Listing::open(accounts, &mut catalog).settle();
         assert_eq!(settled.len(), 3);
         assert!(settled.contains(&(missed, Ok(vec![Listed::bare("fetched")]))));
-        assert!(settled.contains(&(refused, Err(ListFailure::NoCredential))));
+        assert!(settled.contains(&(refused, Err("no resolved credential".into()))));
     }
 
     #[test]

@@ -8,8 +8,7 @@ use crate::schedule::{Asked, CronSchedule, ScheduleInfo, fmt_duration, parse_dur
 use ral_core::SpawnGrant;
 use ral_core::data::FOValue;
 use ral_core::data::datum::{
-    self, Datum, UnsignedInt, bare, carried, exact_keys, field, record_map, tag, tagged,
-    unknown_tag, untag,
+    self, Datum, UnsignedInt, bare, exact_keys, field, tag, tagged, unknown_tag, untag,
 };
 use ral_core::fact::{
     DecodeCause, DecodeFailure, Expected, Found, RegexCause, RegexFailure, ValueShape,
@@ -18,7 +17,6 @@ use ral_core::protocol::Marshalled;
 use ral_core::ty::{Ty, Typed, closed_record};
 use ral_core::{label, memoized_ty, record, variant};
 use regex::Regex;
-use std::time::Duration;
 use strum::{IntoStaticStr, VariantArray};
 
 pub(crate) enum Request {
@@ -298,66 +296,33 @@ record!(Deposit {
 /// Agent counts after an enquiry other than `list` or `read`.
 pub struct Summary {
     /// Other live agents in the caller's tree.
-    pub live: usize,
+    pub live: UnsignedInt<usize>,
     /// Direct children holding a reply; reading does not consume it.
-    pub replied: usize,
+    pub replied: UnsignedInt<usize>,
 }
 
-impl Datum for Summary {
-    fn encode(self) -> FOValue {
-        record_map(vec![
-            ("live".into(), UnsignedInt(self.live).encode()),
-            ("replied".into(), UnsignedInt(self.replied).encode()),
-        ])
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["live", "replied"])?;
-        Ok(Self {
-            live: field::<UnsignedInt<_>>(v, "live")?.0,
-            replied: field::<UnsignedInt<_>>(v, "replied")?.0,
-        })
-    }
-}
+record!(Summary {
+    live: "live",
+    replied: "replied",
+});
 
 /// One live agent, for the `exarch-agents` listing.
 pub struct AgentInfo {
     pub name: String,
     pub spawner: Spawner,
-    pub elapsed: Duration,
+    pub elapsed_s: UnsignedInt<u64>,
     pub state: RosterState,
     /// How long it has been parked; zero while busy.
-    pub idle: Duration,
+    pub idle_s: UnsignedInt<u64>,
 }
 
-impl Datum for AgentInfo {
-    fn encode(self) -> FOValue {
-        FOValue::Map {
-            entries: vec![
-                ("name".into(), self.name.encode()),
-                ("spawner".into(), self.spawner.encode()),
-                ("state".into(), self.state.encode()),
-                ("idle-s".into(), UnsignedInt(self.idle.as_secs()).encode()),
-                (
-                    "elapsed-s".into(),
-                    UnsignedInt(self.elapsed.as_secs()).encode(),
-                ),
-            ]
-            .into(),
-        }
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["name", "spawner", "state", "idle-s", "elapsed-s"])?;
-        Ok(Self {
-            name: field(v, "name")?,
-            spawner: field(v, "spawner")?,
-            state: field(v, "state")?,
-            idle: Duration::from_secs(field::<UnsignedInt<_>>(v, "idle-s")?.0),
-            elapsed: Duration::from_secs(field::<UnsignedInt<_>>(v, "elapsed-s")?.0),
-        })
-    }
-}
+record!(AgentInfo {
+    name: "name",
+    spawner: "spawner",
+    elapsed_s: "elapsed-s",
+    state: "state",
+    idle_s: "idle-s",
+});
 
 /// Who started a listed agent.
 pub enum Spawner {
@@ -448,37 +413,12 @@ impl Datum for Asked {
     }
 }
 
-impl Typed for ScheduleInfo {
-    fn ty() -> Ty {
-        memoized_ty!(closed_record(&[
-            ("label", Ty::string()),
-            ("trigger", Ty::string()),
-            ("next-s", Ty::int()),
-            ("fires", Ty::int()),
-        ]))
-    }
-}
-
-impl Datum for ScheduleInfo {
-    fn encode(self) -> FOValue {
-        record_map(vec![
-            ("label".into(), self.label.encode()),
-            ("trigger".into(), self.trigger.encode()),
-            ("next-s".into(), UnsignedInt(self.next_s).encode()),
-            ("fires".into(), UnsignedInt(self.fires).encode()),
-        ])
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["label", "trigger", "next-s", "fires"])?;
-        Ok(Self {
-            label: field(v, "label")?,
-            trigger: field(v, "trigger")?,
-            next_s: field::<UnsignedInt<_>>(v, "next-s")?.0,
-            fires: field::<UnsignedInt<_>>(v, "fires")?.0,
-        })
-    }
-}
+record!(typed ScheduleInfo {
+    label: "label",
+    trigger: "trigger",
+    next_s: "next-s",
+    fires: "fires",
+});
 
 // ── `exarch-pins` ────────────────────────────────────────────────────────
 
@@ -695,80 +635,31 @@ impl Family for Transcript {
 }
 
 pub(crate) struct Reading {
-    pub(crate) turns: Vec<u64>,
+    pub(crate) turns: Vec<UnsignedInt<u64>>,
 }
 
-impl Typed for Reading {
-    fn ty() -> Ty {
-        memoized_ty!(closed_record(&[("turns", Ty::list(Ty::int()))]))
-    }
-}
+record!(typed Reading { turns: "turns" });
 
-impl Datum for Reading {
-    fn encode(self) -> FOValue {
-        record_map(vec![("turns".into(), encode_turn_ids(self.turns))])
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["turns"])?;
-        Ok(Self {
-            turns: turn_ids(field(v, "turns")?),
-        })
-    }
-}
-
-fn encode_turn_ids(turns: Vec<u64>) -> FOValue {
-    FOValue::List {
-        items: turns
-            .into_iter()
-            .map(|id| UnsignedInt(id).encode())
-            .collect(),
-    }
-}
-
-fn turn_ids(turns: Vec<UnsignedInt<u64>>) -> Vec<u64> {
-    turns.into_iter().map(|id| id.0).collect()
+pub(crate) fn turn_ids(turns: &[UnsignedInt<u64>]) -> Vec<u64> {
+    turns.iter().map(|id| id.0).collect()
 }
 
 /// Which turns a `` `grep `` covers.
 pub(crate) enum Turns {
     All,
-    Only(Vec<u64>),
+    Only(Vec<UnsignedInt<u64>>),
 }
 
-impl Typed for Turns {
-    fn ty() -> Ty {
-        memoized_ty!(ral_core::ty::closed_variant(&[
-            ("all", Ty::unit()),
-            ("only", Ty::list(Ty::int())),
-        ]))
-    }
-}
-
-impl Datum for Turns {
-    fn encode(self) -> FOValue {
-        match self {
-            Self::All => tag("all", None),
-            Self::Only(turns) => tag("only", Some(encode_turn_ids(turns))),
-        }
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        const TAGS: &[&str] = &["all", "only"];
-        let (label, payload) = tagged(v, TAGS)?;
-        match label {
-            "all" => bare(label, payload).map(|()| Self::All),
-            "only" => datum::payload(label, payload).map(|turns| Self::Only(turn_ids(turns))),
-            _ => Err(unknown_tag(label, TAGS)),
-        }
-    }
-}
+variant!(typed Turns {
+    All: "all",
+    Only(Vec<UnsignedInt<u64>>): "only",
+});
 
 impl Turns {
-    pub(crate) fn only(&self) -> Option<&[u64]> {
+    pub(crate) fn only(&self) -> Option<Vec<u64>> {
         match self {
             Self::All => None,
-            Self::Only(turns) => Some(turns),
+            Self::Only(turns) => Some(turn_ids(turns)),
         }
     }
 }
@@ -875,28 +766,6 @@ fn span_fields(v: &FOValue) -> Result<Span, DecodeFailure> {
         field::<UnsignedInt<_>>(v, "to")?.0,
     )
     .map_err(|e| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::TurnSpan(e))))
-}
-
-/// `` `resident ``, `` `evicted [from: Int, to: Int] `` naming the smallest
-/// later eviction over the item, or `` `withdrawn ``.
-impl Datum for Location {
-    fn encode(self) -> FOValue {
-        match self {
-            Self::Evicted(span) => tag("evicted", Some(span.encode())),
-            location => tag(location.as_str(), None),
-        }
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        const TAGS: &[&str] = &["resident", "withdrawn", "evicted"];
-        let (label, payload) = tagged(v, TAGS)?;
-        match label {
-            "resident" => bare(label, payload).map(|()| Self::Resident),
-            "withdrawn" => bare(label, payload).map(|()| Self::Withdrawn),
-            "evicted" => datum::payload(label, payload).map(Self::Evicted),
-            _ => Err(unknown_tag(label, TAGS)),
-        }
-    }
 }
 
 /// `` `grep ``'s hits, and how many there were in all.
@@ -1008,91 +877,28 @@ impl Datum for Bare {
     }
 }
 
-impl Datum for TranscriptPart {
-    fn encode(self) -> FOValue {
-        let (label, entries) = match self {
-            Self::Text(content) => ("text", vec![("content", content.encode())]),
-            Self::Program { tool, source, keys } => (
-                "program",
-                vec![
-                    ("tool", tool.encode()),
-                    ("source", source.encode()),
-                    ("keys", keys.encode()),
-                ],
-            ),
-            Self::Result(content) => ("result", vec![("content", content.encode())]),
-            Self::Reasoning(content) => ("reasoning", vec![("content", content.encode())]),
-            Self::Binary {
-                content_type,
-                name,
-                bytes,
-            } => (
-                "binary",
-                vec![
-                    ("content-type", content_type.encode()),
-                    ("name", name.encode()),
-                    ("bytes", UnsignedInt(bytes).encode()),
-                ],
-            ),
-            Self::Custom { provider, model } => (
-                "custom",
-                vec![("provider", provider.encode()), ("model", model.encode())],
-            ),
-        };
-        let entries = entries.into_iter().map(|(k, v)| (k.into(), v)).collect();
-        tag(label, Some(FOValue::Map { entries }))
-    }
+// `` `resident ``, `` `evicted [from: Int, to: Int] `` naming the smallest
+// later eviction over the item, or `` `withdrawn ``.
+variant!(Location {
+    Resident: "resident",
+    Withdrawn: "withdrawn",
+    Evicted(Span): "evicted",
+});
 
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        const TAGS: &[&str] = &["text", "program", "result", "reasoning", "binary", "custom"];
-        let (label, payload) = tagged(v, TAGS)?;
-        if !TAGS.contains(&label) {
-            return Err(unknown_tag(label, TAGS));
-        }
-        let r = carried(label, payload)?;
-        (|| match label {
-            "text" | "result" | "reasoning" => {
-                exact_keys(r, &["content"])?;
-                let content = field(r, "content")?;
-                Ok(match label {
-                    "text" => Self::Text(content),
-                    "result" => Self::Result(content),
-                    _ => Self::Reasoning(content),
-                })
-            }
-            "program" => {
-                exact_keys(r, &["tool", "source", "keys"])?;
-                Ok(Self::Program {
-                    tool: field(r, "tool")?,
-                    source: field(r, "source")?,
-                    keys: field(r, "keys")?,
-                })
-            }
-            "binary" => {
-                exact_keys(r, &["content-type", "name", "bytes"])?;
-                Ok(Self::Binary {
-                    content_type: field(r, "content-type")?,
-                    name: field(r, "name")?,
-                    bytes: field::<UnsignedInt<_>>(r, "bytes")?.0,
-                })
-            }
-            "custom" => {
-                exact_keys(r, &["provider", "model"])?;
-                Ok(Self::Custom {
-                    provider: field(r, "provider")?,
-                    model: field(r, "model")?,
-                })
-            }
-            _ => Err(unknown_tag(label, TAGS)),
-        })()
-        .map_err(|why: DecodeFailure| why.payload(label))
-    }
-}
+variant!(TranscriptPart {
+    Text { content: "content" }: "text",
+    Program { tool: "tool", source: "source", keys: "keys" }: "program",
+    Result { content: "content" }: "result",
+    Reasoning { content: "content" }: "reasoning",
+    Binary { content_type: "content-type", name: "name", bytes: "bytes" }: "binary",
+    Custom { provider: "provider", model: "model" }: "custom",
+});
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use ral_core::data::datum::record_map;
     use ral_core::environ::EnvVars;
 
     fn launch(memory: Memory, model: Selection) -> Launch {
@@ -1109,6 +915,10 @@ mod tests {
 
     fn restriction() -> FOValue {
         record_map(vec![("net".into(), tag("offline", None))])
+    }
+
+    fn ids<const N: usize>(turns: [u64; N]) -> Vec<UnsignedInt<u64>> {
+        turns.map(UnsignedInt).into()
     }
 
     fn text(text: &str) -> FOValue {
@@ -1177,9 +987,9 @@ mod tests {
             Request::Pins(Pins::Read(key())),
             Request::Pins(Pins::List),
             Request::Transcript(Transcript::Index),
-            Request::Transcript(Transcript::Read(Reading { turns: vec![1, 2] })),
+            Request::Transcript(Transcript::Read(Reading { turns: ids([1, 2]) })),
             grep(Turns::All),
-            grep(Turns::Only(vec![2])),
+            grep(Turns::Only(ids([2]))),
         ] {
             let wire = request.encode();
             let back = Request::decode(&wire).unwrap_or_else(|why| panic!("{why}: {wire:?}"));
@@ -1222,19 +1032,19 @@ mod tests {
         let agent = AgentInfo {
             name: text("scout"),
             spawner: Spawner::Human,
-            elapsed: Duration::from_secs(3),
+            elapsed_s: UnsignedInt(3),
             state: RosterState::Busy,
-            idle: Duration::ZERO,
+            idle_s: UnsignedInt(0),
         };
         let summary = Summary {
-            live: 1,
-            replied: 0,
+            live: UnsignedInt(1),
+            replied: UnsignedInt(0),
         };
         let schedule = ScheduleInfo {
             label: text("nightly"),
             trigger: text("after 2h"),
-            next_s: 7,
-            fires: 0,
+            next_s: UnsignedInt(7),
+            fires: UnsignedInt(0),
         };
         let card = Card(vec![crate::card::Mark::Text {
             spans: vec![crate::card::Span::plain("hi")],
@@ -1265,7 +1075,7 @@ mod tests {
             role: text("user"),
             messages: vec![Said {
                 role: Bare(text("user")),
-                parts: vec![TranscriptPart::Text(text("x"))],
+                parts: vec![TranscriptPart::Text { content: text("x") }],
             }],
         };
         let hits = Hits {
@@ -1312,7 +1122,7 @@ mod tests {
                 vec![indexed].encode(),
             ),
             (
-                Request::Transcript(Transcript::Read(Reading { turns: vec![1] })),
+                Request::Transcript(Transcript::Read(Reading { turns: ids([1]) })),
                 vec![material].encode(),
             ),
             (
@@ -1340,20 +1150,17 @@ mod tests {
     #[test]
     fn transcript_turns_and_binary_sizes_use_written_ints() {
         let turns = vec![1_i64, 2].encode();
-        let reading = Reading { turns: vec![1, 2] }.encode();
-        let only = Turns::Only(vec![1, 2]).encode();
+        let reading = Reading { turns: ids([1, 2]) }.encode();
+        let only = Turns::Only(ids([1, 2])).encode();
         assert_eq!(reading.field("turns"), Some(&turns));
         assert_eq!(only, tag("only", Some(turns)));
-        assert_eq!(Reading::decode(&reading).unwrap().turns, [1, 2]);
-        assert_eq!(
-            Turns::decode(&only).unwrap().only(),
-            Some([1_u64, 2].as_slice())
-        );
+        assert_eq!(turn_ids(&Reading::decode(&reading).unwrap().turns), [1, 2]);
+        assert_eq!(Turns::decode(&only).unwrap().only(), Some(vec![1, 2]));
 
         let part = TranscriptPart::Binary {
             content_type: "image/png".into(),
             name: "image".into(),
-            bytes: 23,
+            bytes: UnsignedInt(23),
         }
         .encode();
         let Some(("binary", Some(record))) = untag(&part) else {
@@ -1362,7 +1169,10 @@ mod tests {
         assert_eq!(record.field("bytes"), Some(&23_i64.encode()));
         assert!(matches!(
             TranscriptPart::decode(&part),
-            Ok(TranscriptPart::Binary { bytes: 23, .. })
+            Ok(TranscriptPart::Binary {
+                bytes: UnsignedInt(23),
+                ..
+            })
         ));
     }
 

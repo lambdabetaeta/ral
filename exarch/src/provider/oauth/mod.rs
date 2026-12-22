@@ -6,7 +6,6 @@
 mod chatgpt;
 pub(super) mod codex;
 mod grok;
-mod json;
 mod loopback;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
@@ -16,12 +15,12 @@ pub use session::CredentialHandle;
 pub(super) use session::PrepareError;
 
 use crate::failure::RefreshFailure;
-use crate::provider::error::{body_detail, error_object, worded};
+use crate::provider::error::{error_object, worded};
 use crate::provider::identity::{self, Account, AccountId, Login};
 use crate::site::{Silent, site};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use ral_core::data::json::{self as typed_json, JsonDecode};
+use ral_core::data::json::{self as typed_json, Structural};
 use ral_core::own::{OwnDir, OwnError};
 use ral_core::path::{Visibility, XdgKind};
 use serde::de::DeserializeOwned;
@@ -628,7 +627,7 @@ impl TryFrom<RawStoredToken> for OAuthToken {
 }
 
 fn read_at(state: &OwnDir) -> Result<(Option<String>, Vec<OAuthToken>), OwnError> {
-    let Some(store) = state.load::<RawStore>(TOKEN_FILE)? else {
+    let Some(Structural(store)) = state.load::<Structural<RawStore>>(TOKEN_FILE)? else {
         return Ok((None, Vec::new()));
     };
     let tokens = store
@@ -732,7 +731,7 @@ fn write_all_at(state: &OwnDir, host: Option<&str>, all: &[OAuthToken]) -> Resul
             .map(|token| (account_id(token).to_string(), RawStoredToken::from(token)))
             .collect(),
     };
-    state.store(TOKEN_FILE, &store, Visibility::Secret)
+    state.store(TOKEN_FILE, &Structural(store), Visibility::Secret)
 }
 
 /// Read and successfully delete under the same lock before returning a
@@ -800,7 +799,7 @@ fn refresh_call(current: &OAuthToken, operation: &str, cause: &str) -> String {
 }
 
 /// Submit one refresh request and decode its success body.
-async fn submit_refresh<T: JsonDecode>(
+async fn submit_refresh<T: DeserializeOwned>(
     request: reqwest::RequestBuilder,
     current: &OAuthToken,
 ) -> Result<T, RefreshError> {
@@ -832,7 +831,8 @@ async fn submit_refresh<T: JsonDecode>(
             &worded(&error).message,
         )))
     })?;
-    typed_json::from_slice(&bytes).map_err(|cause| {
+    let parsed = typed_json::from_slice::<Structural<T>>(&bytes);
+    parsed.map(|Structural(reply)| reply).map_err(|cause| {
         RefreshError::Ambiguous(RefreshFailure::Response {
             status: status.as_u16(),
             cause,
@@ -1034,17 +1034,8 @@ pub(super) async fn json_or_error<T: DeserializeOwned>(
     resp: reqwest::Response,
     action: &str,
 ) -> Result<T, String> {
-    let status = resp.status();
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!(
-            "{action} failed ({status}): {}",
-            body_detail(&body)
-        ));
-    }
-    resp.json()
-        .await
-        .map_err(|e| format!("could not parse {action} response: {e}"))
+    let body = crate::provider::json_body(resp).await;
+    body.map_err(|e| format!("{action} failed: {e}"))
 }
 
 pub(super) fn pkce() -> (String, String) {
@@ -1103,11 +1094,37 @@ pub(crate) fn token_path() -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::provider::fixture::{Peer, token};
+    use ral_core::fact::{DecodeCause, DecodeFailure, JsonInputFailure, Projection};
     use ral_core::own::TestDir;
     use serde_json::{Value, json};
 
     fn store() -> TestDir {
         OwnDir::for_test("oauth").unwrap()
+    }
+
+    #[test]
+    fn a_structural_failure_names_its_field_and_never_a_secret() {
+        fn refused<T: DeserializeOwned>(input: &str) -> DecodeFailure {
+            match typed_json::from_slice::<Structural<T>>(input.as_bytes()) {
+                Err(JsonInputFailure::Decode(failure)) => failure,
+                _ => panic!("{input} is a structural failure"),
+            }
+        }
+        let one = refused::<RefreshResponse>("{}");
+        assert_eq!(*one.cause, DecodeCause::MissingField("access_token".into()));
+        let twice = refused::<RefreshResponse>(r#"{"access_token":"a","access_token":"b"}"#);
+        let duplicate = DecodeCause::DuplicateField("access_token".into());
+        assert_eq!(*twice.cause, duplicate);
+
+        let shape = refused::<RefreshResponse>(r#"{"access_token":{"secret":"hidden"}}"#);
+        assert_eq!(shape.path, [Projection::Field("access_token".into())]);
+        assert!(!shape.describe().contains("hidden"));
+        let nested = refused::<RawStore>(
+            r#"{"accounts":{"a":{"service":"xai-grok","issued":"id","access_token":false}}}"#,
+        );
+        let path = ["accounts", "a", "access_token"];
+        assert_eq!(nested.path, path.map(|key| Projection::Field(key.into())));
+        assert!(matches!(*nested.cause, DecodeCause::JsonShape { .. }));
     }
 
     #[test]

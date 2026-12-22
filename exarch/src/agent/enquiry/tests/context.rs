@@ -1,19 +1,22 @@
 //! The context and transcript families.
 
 use super::*;
+use ral_core::data::datum::UnsignedInt;
 
 /// An empty address is well-typed, so a read naming no turn is the shape
 /// the fold refuses rather than one the encoder cannot build.
 fn transcript_read_request(turns: &[u64]) -> Request {
     Request::Transcript(Transcript::Read(Reading {
-        turns: turns.to_vec(),
+        turns: turns.iter().copied().map(UnsignedInt).collect(),
     }))
 }
 
 fn transcript_grep_request(pattern: &str, turns: Option<&[u64]>) -> Request {
     Request::Transcript(Transcript::Grep(Grep {
         pattern: Regex::new(pattern).expect("a test pattern compiles"),
-        turns: turns.map_or(Turns::All, |t| Turns::Only(t.to_vec())),
+        turns: turns.map_or(Turns::All, |t| {
+            Turns::Only(t.iter().copied().map(UnsignedInt).collect())
+        }),
     }))
 }
 

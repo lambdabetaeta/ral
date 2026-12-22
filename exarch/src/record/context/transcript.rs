@@ -13,6 +13,7 @@ use crate::provider::tools::{COMMAND, RAL_TOOL};
 use crate::record::log::LocusReader;
 use crate::record::{AgentId, RECORD, Recorded, Role, Transcript, TurnKind};
 use genai::chat::{Binary, BinarySource, ChatMessage, ChatRole, ContentPart, CustomPart, ToolCall};
+use ral_core::data::datum::UnsignedInt;
 use ral_core::own::OwnDir;
 use regex::Regex;
 use std::collections::BTreeSet;
@@ -74,7 +75,9 @@ pub struct TranscriptMessage {
 /// produces no part.
 #[derive(Clone, Debug)]
 pub enum TranscriptPart {
-    Text(String),
+    Text {
+        content: String,
+    },
     /// The ral tool call itself: `tool` is always `"ral"` and `source` the
     /// script that ran, when the call is exarch's one tool; for any other
     /// tool, `source` is empty and `keys` names its arguments instead of
@@ -84,14 +87,18 @@ pub enum TranscriptPart {
         source: String,
         keys: Vec<String>,
     },
-    Result(String),
-    Reasoning(String),
+    Result {
+        content: String,
+    },
+    Reasoning {
+        content: String,
+    },
     /// Metadata only — a base64 payload is never something a reader can
     /// narrow into, so it never crosses this boundary.
     Binary {
         content_type: String,
         name: String,
-        bytes: usize,
+        bytes: UnsignedInt<usize>,
     },
     Custom {
         provider: String,
@@ -446,9 +453,9 @@ fn searched_text(message: &ChatMessage) -> String {
         .parts
         .into_iter()
         .filter_map(|part| match part {
-            TranscriptPart::Text(text)
-            | TranscriptPart::Result(text)
-            | TranscriptPart::Reasoning(text)
+            TranscriptPart::Text { content: text }
+            | TranscriptPart::Result { content: text }
+            | TranscriptPart::Reasoning { content: text }
             | TranscriptPart::Program { source: text, .. } => Some(text),
             TranscriptPart::Binary { .. } | TranscriptPart::Custom { .. } => None,
         })
@@ -471,12 +478,16 @@ fn transcript_message(message: &ChatMessage) -> TranscriptMessage {
 /// later is a compile error here rather than a silent blob dump.
 fn transcript_part(part: &ContentPart) -> Option<TranscriptPart> {
     match part {
-        ContentPart::Text(text) => Some(TranscriptPart::Text(text.clone())),
+        ContentPart::Text(text) => Some(TranscriptPart::Text {
+            content: text.clone(),
+        }),
         ContentPart::ToolCall(call) => Some(transcript_program(call)),
-        ContentPart::ToolResponse(response) => {
-            Some(TranscriptPart::Result(response.content.clone()))
-        }
-        ContentPart::ReasoningContent(text) => Some(TranscriptPart::Reasoning(text.clone())),
+        ContentPart::ToolResponse(response) => Some(TranscriptPart::Result {
+            content: response.content.clone(),
+        }),
+        ContentPart::ReasoningContent(text) => Some(TranscriptPart::Reasoning {
+            content: text.clone(),
+        }),
         ContentPart::Binary(binary) => Some(transcript_binary(binary)),
         ContentPart::Custom(custom) => Some(transcript_custom(custom)),
         // An opaque provider continuation token, carrying no information of
@@ -512,7 +523,7 @@ fn transcript_binary(binary: &Binary) -> TranscriptPart {
     TranscriptPart::Binary {
         content_type: binary.content_type.clone(),
         name: binary.name.clone().unwrap_or_default(),
-        bytes: binary_payload_bytes(&binary.source),
+        bytes: UnsignedInt(binary_payload_bytes(&binary.source)),
     }
 }
 

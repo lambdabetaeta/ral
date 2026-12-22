@@ -66,7 +66,7 @@ fn cursor(enquiries: &Dispatch<'_>) -> (usize, u64) {
 }
 
 fn live(enquiries: &Dispatch<'_>) -> usize {
-    summary(enquiries.address, enquiries.fleet).live
+    summary(enquiries.address, enquiries.fleet).live.0
 }
 
 /// A synthetic helper of the asking agent, its task taken up.

@@ -6,16 +6,12 @@
 //! cwd, so the sandboxed agent has no path to it and needs no deny-list
 //! entry.
 
-use crate::failure::DecodeRefusal;
 use crate::provider::identity::{self, Account};
 use crate::provider::models::{
-    ListFailure, Listed, resolve_account, resolve_model_provider, resolve_pinned_provider,
+    Listed, resolve_account, resolve_model_provider, resolve_pinned_provider,
 };
 use crate::provider::{Choice, Provider, Via};
-use ral_core::data::json::{
-    JsonDecode, JsonEncode, JsonFormat, JsonRef, decode_structural, serialize_structural,
-};
-use ral_core::fact::{DecodeCause, DecodeFailure, JsonEncodeFailure};
+use ral_core::data::json::Structural;
 use ral_core::own::OwnDir;
 use ral_core::path::Visibility;
 use serde::{Deserialize, Serialize};
@@ -23,7 +19,8 @@ use serde::{Deserialize, Serialize};
 const STATE_FILE: &str = "state.json";
 
 /// The persisted choice — account, model and via; tuning is never replayed.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// Unknown keys are ignored, so a file written by another version still loads.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct State {
     /// The selected account's [`identity::AccountId::as_str`] rendering,
     /// which [`State::account`] matches against the live accounts. For a
@@ -33,50 +30,13 @@ pub struct State {
     /// The account's name at save time — a snapshot, defaulted empty for a
     /// file written before this field existed. The one thing a stale
     /// selection can still say about itself once its account is gone.
+    #[serde(default)]
     pub provider_name: String,
     pub model: String,
     /// The upstreams the model was served via, rechecked against its
     /// endpoints when restored.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<Via>,
-}
-
-/// `state.json` as it is spelled. Unknown keys are ignored, so a file written
-/// by another version of exarch still loads.
-#[derive(Serialize, Deserialize)]
-struct RawState {
-    provider: String,
-    #[serde(default)]
-    provider_name: String,
-    model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    via: Option<Vec<String>>,
-}
-
-impl JsonDecode for State {
-    fn decode_json(value: JsonRef<'_, '_>) -> Result<Self, DecodeFailure> {
-        let raw: RawState = decode_structural(value)?;
-        let via = (raw.via.map(Via::new).transpose()).map_err(|cause| {
-            DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Via(cause))).field("via")
-        })?;
-        Ok(Self {
-            provider: raw.provider,
-            provider_name: raw.provider_name,
-            model: raw.model,
-            via,
-        })
-    }
-}
-
-impl JsonEncode for State {
-    fn encode_json(&self, format: JsonFormat) -> Result<Vec<u8>, JsonEncodeFailure> {
-        let raw = RawState {
-            provider: self.provider.clone(),
-            provider_name: self.provider_name.clone(),
-            model: self.model.clone(),
-            via: self.via.as_ref().map(|via| via.tags().to_vec()),
-        };
-        Ok(serialize_structural(&raw, format))
-    }
 }
 
 impl State {
@@ -133,7 +93,7 @@ pub(crate) fn opening(
     via_flag: Option<&Via>,
     saved: Option<&State>,
     available: &[Account],
-    listing: impl FnMut(&Account) -> Result<Vec<Listed>, ListFailure>,
+    listing: impl FnMut(&Account) -> Result<Vec<Listed>, String>,
 ) -> Result<Opening, String> {
     if let Some(model) = model_flag {
         let remedy = "pass --provider to say which";
@@ -177,7 +137,7 @@ pub(crate) fn named(
     model: &str,
     via: Option<&Via>,
     available: &[Account],
-    listing: impl FnMut(&Account) -> Result<Vec<Listed>, ListFailure>,
+    listing: impl FnMut(&Account) -> Result<Vec<Listed>, String>,
     remedy: &str,
 ) -> Result<Choice, String> {
     let account = match provider {
@@ -196,7 +156,8 @@ pub(crate) fn named(
 pub fn load(project: &OwnDir) -> Option<State> {
     // A remembered choice: a corrupt file reads as no selection rather than
     // bricking startup.
-    project.load(STATE_FILE).ok().flatten()
+    let saved = project.load(STATE_FILE).ok().flatten();
+    saved.map(|Structural(state)| state)
 }
 
 /// Replace `project/state.json` with `state`. Failure is returned, not fatal:
@@ -206,7 +167,7 @@ pub fn load(project: &OwnDir) -> Option<State> {
 /// # Errors
 /// Returns `Err` if serialising or writing fails.
 pub fn save(project: &OwnDir, state: &State) -> Result<(), String> {
-    Ok(project.store(STATE_FILE, state, Visibility::Public)?)
+    Ok(project.store(STATE_FILE, &Structural(state), Visibility::Public)?)
 }
 
 #[cfg(test)]

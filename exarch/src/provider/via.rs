@@ -6,7 +6,6 @@
 //! off.
 
 use super::models::ProviderEndpoint;
-use crate::failure::ViaFailure;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -22,33 +21,6 @@ impl Via {
     /// As [`TryFrom`].
     pub fn parse(s: &str) -> Result<Self, String> {
         Self::try_from(s.split(',').map(str::to_owned).collect::<Vec<_>>())
-    }
-
-    /// `tags` as a via: the one constructor, so every via is checked.
-    ///
-    /// # Errors
-    /// As [`Self::check`].
-    pub(crate) fn new(tags: Vec<String>) -> Result<Self, ViaFailure> {
-        Self::check(&tags).map(|()| Self(tags))
-    }
-
-    /// Refuses no tags, an empty tag, and a tag given twice, the first that
-    /// applies. Tags are taken as given: one with spaces is simply not listed.
-    ///
-    /// # Errors
-    /// The rule `tags` breaks.
-    pub(crate) fn check(tags: &[String]) -> Result<(), ViaFailure> {
-        if tags.is_empty() {
-            return Err(ViaFailure::Empty);
-        }
-        if tags.iter().any(String::is_empty) {
-            return Err(ViaFailure::EmptyTag);
-        }
-        let mut seen = BTreeSet::new();
-        match tags.iter().find(|tag| !seen.insert(*tag)) {
-            Some(tag) => Err(ViaFailure::DuplicateTag(tag.clone())),
-            None => Ok(()),
-        }
     }
 
     /// The tags, most preferred first.
@@ -86,7 +58,7 @@ impl Via {
 }
 
 /// The refusal of `tag`, which `endpoints` does not list, naming those it
-/// does; every tag escaped, as [`ViaFailure`] shows one.
+/// does; every tag escaped.
 fn unlisted(tag: &str, endpoints: &[ProviderEndpoint]) -> String {
     if endpoints.is_empty() {
         return format!("{tag:?} is not a listed upstream; none are listed");
@@ -98,12 +70,23 @@ fn unlisted(tag: &str, endpoints: &[ProviderEndpoint]) -> String {
     )
 }
 
+/// The one constructor, so every via is checked.
 impl TryFrom<Vec<String>> for Via {
     type Error = String;
 
-    /// As [`Via::check`], in its words.
+    /// Tags are taken as given: one with spaces is simply not listed.
     fn try_from(tags: Vec<String>) -> Result<Self, String> {
-        Self::new(tags).map_err(|failure| failure.describe())
+        if tags.is_empty() {
+            return Err("a via names at least one upstream".into());
+        }
+        if tags.iter().any(String::is_empty) {
+            return Err("an upstream tag is empty".into());
+        }
+        let mut seen = BTreeSet::new();
+        match tags.iter().find(|tag| !seen.insert(*tag)) {
+            Some(tag) => Err(format!("upstream {tag:?} is given twice")),
+            None => Ok(Self(tags)),
+        }
     }
 }
 

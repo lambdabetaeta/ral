@@ -329,13 +329,6 @@ struct RefreshResponse {
     refresh_token: Option<String>,
     id_token: Option<String>,
 }
-impl ral_core::data::json::JsonDecode for RefreshResponse {
-    fn decode_json(
-        value: ral_core::data::json::JsonRef<'_, '_>,
-    ) -> Result<Self, ral_core::fact::DecodeFailure> {
-        ral_core::data::json::decode_structural(value)
-    }
-}
 
 fn refresh_request(
     client: &reqwest::Client,

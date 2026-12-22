@@ -12,7 +12,7 @@ use crate::policy::Profile;
 use ral_core::egress::{Host, NetPolicy};
 use ral_core::own::UserFile;
 use ral_core::source::{SourceFile, SourceOrigin};
-use ral_core::{Value, View};
+use ral_core::{Value, record};
 
 const DEFAULT_POLICY_RAL: &str = include_str!("net_policy/default-policy.ral");
 
@@ -44,14 +44,8 @@ pub fn load() -> Result<NetPolicy, String> {
             SourceOrigin::named("<built-in:net-policy>"),
         )
     });
-    let source = ral_core::source::normalize_source_text(source);
-    let cwd = ral_core::host::cwd()
-        .ok_or_else(|| format!("{LABEL} cannot load: the working directory is unavailable"))?;
-    let mut shell = ral_core::HostSurface::default()
-        .shell(ral_core::io::terminal::TerminalState::default(), cwd)
-        .map_err(|e| e.with_context(format!("{LABEL} cannot load")).plain())?;
     decode(
-        &crate::config::evaluate_no_authority(&mut shell, &source, &origin, LABEL)?,
+        &crate::config::evaluate_trusted(source, &origin, LABEL)?,
         &origin.to_string(),
     )
 }
@@ -80,102 +74,47 @@ fn machine_policy() -> Result<Option<(String, SourceOrigin)>, String> {
         .transpose()
 }
 
+/// The policy's terminal map as written.
+struct Written {
+    hosts: Vec<String>,
+    search: bool,
+}
+
+record!(Written {
+    hosts: "hosts",
+    search: "search",
+});
+
 /// Decode the policy's terminal map into a [`NetPolicy`]. An unrecognised key
 /// is a hard error naming itself, never ignored — a policy that half-parses
 /// binds nobody.
 fn decode(value: &Value, display: &str) -> Result<NetPolicy, String> {
-    let View::Map(map) = value.view() else {
-        return Err(format!(
-            "network policy {display}: expected a map [hosts: [...], search: ...], got {}",
-            value.type_name()
-        ));
-    };
-    for key in map.keys() {
-        match key {
-            "hosts" | "search" => {}
-            "read" | "write" => {
-                return Err(format!(
-                    "network policy {display}: '{key}' is retired; name every admitted host \
-                     in 'hosts'; this gate no longer judges HTTP methods"
-                ));
-            }
-            "max-bytes" => {
-                return Err(format!(
-                    "network policy {display}: 'max-bytes' is retired; this gate no longer \
-                     bounds response size"
-                ));
-            }
-            "rate-per-minute" => {
-                return Err(format!(
-                    "network policy {display}: 'rate-per-minute' is retired; this gate no \
-                     longer meters requests"
-                ));
-            }
-            _ => {
-                return Err(format!(
-                    "network policy {display}: unknown key '{key}'; expected hosts, search"
-                ));
-            }
-        }
-    }
-    let hosts_field = map.get("hosts");
-    let raw_hosts = match hosts_field {
-        Some(value) => match value.view() {
-            View::List(items) => items,
-            _ => {
-                return Err(format!(
-                    "network policy {display}: 'hosts' must be a list of strings, got {}",
-                    value.type_name()
-                ));
-            }
-        },
-        None => return Err(format!("network policy {display}: missing 'hosts'")),
-    };
-    let mut hosts = std::collections::HashSet::with_capacity(raw_hosts.len());
-    for v in raw_hosts.iter() {
-        let View::String(raw) = v.view() else {
+    let where_ = format!("{LABEL} {display}");
+    let Written { hosts, search } = crate::config::decode_data(value, &where_)?;
+    let mut admitted = std::collections::HashSet::with_capacity(hosts.len());
+    for raw in &hosts {
+        let host = Host::parse(raw).map_err(|e| format!("{where_}: {e}"))?;
+        if !admitted.insert(host) {
             return Err(format!(
-                "network policy {display}: 'hosts' entries must be strings, got {}",
-                v.type_name()
-            ));
-        };
-        let host = Host::parse(raw).map_err(|e| format!("network policy {display}: {e}"))?;
-        if !hosts.insert(host) {
-            return Err(format!(
-                "network policy {display}: '{raw}' is named twice in 'hosts' after lowercasing"
+                "{where_}: '{raw}' is named twice in 'hosts' after lowercasing"
             ));
         }
     }
-    let search = match map.get("search") {
-        Some(value) => match value.view() {
-            View::Bool(b) => b,
-            _ => {
-                return Err(format!(
-                    "network policy {display}: 'search' must be a Bool, got {}",
-                    value.type_name()
-                ));
-            }
-        },
-        None => return Err(format!("network policy {display}: missing 'search'")),
-    };
-    Ok(NetPolicy { hosts, search })
+    Ok(NetPolicy {
+        hosts: admitted,
+        search,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Evaluate and decode a policy the way [`load`] does; `config.rs` mirrors this.
+    /// Evaluate and decode a policy the way [`load`] does.
     fn parse(source: &str) -> Result<NetPolicy, String> {
-        let mut shell = ral_core::test_helper::core_shell();
-        let source = ral_core::source::normalize_source_text(source.to_string());
+        let origin = SourceOrigin::named("<test:net-policy>");
         decode(
-            &crate::config::evaluate_no_authority(
-                &mut shell,
-                &source,
-                &SourceOrigin::named("<test:net-policy>"),
-                LABEL,
-            )?,
+            &crate::config::evaluate_trusted(source.into(), &origin, LABEL)?,
             "<test:net-policy>",
         )
     }
@@ -209,7 +148,7 @@ mod tests {
             ("return [hosts: ['a.example']]".into(), "search"),
             (
                 "return [hosts: [], search: true, extra: 'x']".into(),
-                "unknown key 'extra'",
+                r#"unknown field "extra"; expected "hosts""#,
             ),
         ] {
             let error = parse(&source).unwrap_err();

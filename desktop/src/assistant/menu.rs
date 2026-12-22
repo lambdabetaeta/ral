@@ -60,7 +60,7 @@ where
         match result {
             Ok(models) => catalog.record(&id, models),
             Err(reason) => {
-                failed.insert(id, reason.to_string());
+                failed.insert(id, reason);
             }
         }
     }
@@ -128,18 +128,18 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exarch::provider::models::{ListFailure, Listed, ProviderEndpoint};
+    use exarch::provider::models::{Listed, ProviderEndpoint};
 
     /// Lists a model for `anthropic` alone.
     #[derive(Clone)]
     struct Anthropic;
 
     impl ModelSource for Anthropic {
-        fn list(&self, id: &AccountId) -> Result<Vec<Listed>, ListFailure> {
+        fn list(&self, id: &AccountId) -> Result<Vec<Listed>, String> {
             if id.as_str() == "anthropic" {
                 Ok(vec![Listed::bare("model-a")])
             } else {
-                Err(ListFailure::Request("network down".into()))
+                Err("network down".into())
             }
         }
 

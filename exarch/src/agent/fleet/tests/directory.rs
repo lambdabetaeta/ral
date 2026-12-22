@@ -170,7 +170,7 @@ fn the_summary_counts_only_resting_replies_to_the_reader() {
     let mut child = agent(&fleet, "child", Some(&mid));
     let counts = |reader: &TestAgent| {
         let summary = roster::summary(reader, &fleet);
-        (summary.live, summary.replied)
+        (summary.live.0, summary.replied.0)
     };
     assert_eq!(counts(&mid), (2, 0));
     take_task(&mut child.mailbox);

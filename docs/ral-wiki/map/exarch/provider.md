@@ -1,5 +1,5 @@
 ---
-generated_at_commit: ce5dc0b78
+generated_at_commit: 67d56186d
 generated_at_date: 2026-12-22
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
 ---
@@ -10,7 +10,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 ## Facade
 
-- `provider.rs`: `Provider`, `Backend`, `Selected`, `Admission` and `Submission`, shared by the attempt loop, credential refresh, catalog and meters; `admit_login` and `credential_files`.
+- `provider.rs`: `Provider`, `Backend`, `Selected`, `Admission` and `Submission`, shared by the attempt loop, credential refresh, catalog and meters; `fetch_json`, the one JSON request, admitted immediately before its send, and `json_body`, the status check and decode it shares with sign-in; `admit_login` and `credential_files`.
 - `bureau.rs`: `Bureau::{build, build_admitted}` mint providers from a `Choice` and `Bureau::reopen` rebuilds a recorded `Selected`, offline; `Holdings` bundles the credential store, model catalog and `Rations`, and `Holdings::change` edits the store.
 - `scripted.rs`: `Script`, canned replies for `Backend::Scripted`.
 
@@ -21,7 +21,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 - `keychain.rs`: `Keychain::for_app`, the platform credential manager behind one `keyring` entry per `(app, account id)`, with an owner-only `keys.json` fallback; `Vault` says where secrets land.
 - `accounts.rs`: the rows an accounts screen draws (`Entry`, `Source`), `declare_endpoint`, `declared_endpoints`, `withdrawable`, `checked_key`, `find`.
 - `../wallet.rs`: `Wallet` (`of`, `prepare`, `set_key`, `forget_key`, `add_endpoint`, `forget_endpoint`), the one route by which a product changes its keys and declarations.
-- `oauth/`: `mod.rs` (`OAuthToken`, `Grant`, `SignIn`, `Method`, `login_flow`, `token_path`, `Revocation`, the flat store schema, `RefreshError`); `chatgpt.rs`, `codex.rs`, `grok.rs` (issuer-specific flows); `session.rs` (`CredentialHandle`, `StoreLease`, the process-lived refresh executor, `DEADLINE`, `EXCHANGE_BUDGET`); `loopback.rs` (the browser-callback listener, `CALLBACK_PATH`); `json.rs`.
+- `oauth/`: `mod.rs` (`OAuthToken`, `Grant`, `SignIn`, `Method`, `login_flow`, `token_path`, `Revocation`, the flat store schema, `RefreshError`); `chatgpt.rs`, `codex.rs`, `grok.rs` (issuer-specific flows); `session.rs` (`CredentialHandle`, `StoreLease`, the process-lived refresh executor, `DEADLINE`, `EXCHANGE_BUDGET`); `loopback.rs` (the browser-callback listener, `CALLBACK_PATH`).
 
 ## Catalogs and selection
 
@@ -29,7 +29,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 - `listing.rs`: `FetchState`, `Fetches` and `Listing`, the picker-side background fetching shared by the TUI and the desktop window.
 - `state.rs`: `State` (account, model, via; tuning never persisted), `Opening` (`Named`, `Restored`, `Choose`), `named`.
 - `roles.rs`: `Roles`, models bound to names by `--role` for spawned agents, minted once at launch through `Bureau::build`.
-- `via.rs`: `Via`, the ordered upstream tags sent as `provider.order` with fallbacks off. `Via::new` is its one constructor, so the flag, the saved state, a record and the picker all meet `check`.
+- `via.rs`: `Via`, the ordered upstream tags sent as `provider.order` with fallbacks off. `TryFrom<Vec<String>>` is its one constructor, so the flag, the saved state, a record and the picker all meet its checks.
 - `request.rs`: `Request<'a>` borrows its inputs, including the system prompt; `Tuning`, `EFFORT_LADDER` and per-request `ChatOptions`; `tools.rs`: `ToolSpec`, `Toolset`, `RAL`, `THINKING`, `CALL_TIMEOUT_SECS` (60 s default) and `DESCRIPTION_MAX` (60 characters); dispatch is on [[map/exarch/tools|tools]].
 
 ## Allowances and cost

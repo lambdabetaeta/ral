@@ -1,4 +1,4 @@
-//! A service's failure, and an upstream routing refusal.
+//! A service's failure.
 
 use serde::{Deserialize, Serialize};
 
@@ -19,23 +19,6 @@ impl ServiceFailure {
             message: message.into(),
             status: None,
             body: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ViaFailure {
-    Empty,
-    EmptyTag,
-    DuplicateTag(String),
-}
-
-impl ViaFailure {
-    pub(crate) fn describe(&self) -> String {
-        match self {
-            Self::Empty => "a via names at least one upstream".into(),
-            Self::EmptyTag => "an upstream tag is empty".into(),
-            Self::DuplicateTag(tag) => format!("upstream {tag:?} is given twice"),
         }
     }
 }

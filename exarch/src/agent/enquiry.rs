@@ -5,7 +5,7 @@ use crate::agent::fleet::Fleet;
 use crate::agent::roster::listing;
 use crate::bus::{AgentAddress, AgentLog};
 use crate::enquiry::{
-    Agents, Context, Hits, Indexed, Material, Pins, Request, Schedules, Transcript,
+    Agents, Context, Hits, Indexed, Material, Pins, Request, Schedules, Transcript, turn_ids,
 };
 use crate::failure::ExarchFailure;
 use crate::record::{
@@ -172,7 +172,7 @@ impl Host for Dispatch<'_> {
             ),
             Request::Transcript(Transcript::Read(read)) => self.locate_then_read(
                 Some(context::TranscriptOp::Read),
-                |log| log.context().locate_read(&read.turns),
+                |log| log.context().locate_read(&turn_ids(&read.turns)),
                 |read| {
                     read.turns()
                         .map(|turns| Vec::from_iter(turns.into_iter().map(Material::from)).encode())
@@ -180,7 +180,7 @@ impl Host for Dispatch<'_> {
             ),
             Request::Transcript(Transcript::Grep(grep)) => self.locate_then_read(
                 Some(context::TranscriptOp::Grep),
-                |log| log.context().locate_grep(grep.turns.only()),
+                |log| log.context().locate_grep(grep.turns.only().as_deref()),
                 |read| {
                     read.grep(&grep.pattern)
                         .map(|hits| Hits::from(hits).encode())
