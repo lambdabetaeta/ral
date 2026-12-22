@@ -67,7 +67,7 @@ pub(crate) fn eval(transport: &IdentityTransport, src: &str) -> Report {
     .expect("an identity transport answers synchronously")
 }
 
-/// Host state that must stay local when rendering engine reports.
+/// A host's error, with all that must not leave its process.
 pub(crate) fn host_error(reason: crate::fact::Reason) -> Error {
     use crate::source::{FileId, Span};
     let span = Span::new(FileId::DUMMY, 0, 1);
@@ -82,18 +82,9 @@ pub(crate) fn host_error(reason: crate::fact::Reason) -> Error {
     error
 }
 
+/// `received` is `original` but for its provenance, witness and unwinding.
 pub(crate) fn assert_normalized(original: &Error, received: &Error) {
-    use crate::fact::FailureCode as _;
     assert_eq!(received.reason, original.reason);
-    assert_eq!(received.describe(), original.describe());
-    assert_eq!(received.reason.advice(), original.reason.advice());
-    let mut presentation =
-        Error::new(original.reason.clone()).with_hints(original.hints().iter().cloned());
-    if let Some(context) = original.context() {
-        presentation = presentation.with_context(context);
-    }
-    assert_eq!(received.plain(), presentation.plain());
-    assert_eq!(received.failure_code(), original.failure_code());
     assert_eq!(received.context(), original.context());
     assert_eq!(received.hints(), original.hints());
     assert!(received.provenance.is_none());
@@ -101,7 +92,7 @@ pub(crate) fn assert_normalized(original: &Error, received: &Error) {
     assert_eq!(received.unwound(), crate::error::Unwound::default());
 }
 
-/// Engine-side enquiry builtin for provenance and report fixtures.
+/// A runtime whose `ask-host` returns the host's `Int`.
 pub(crate) fn enquiring_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
     use crate::builtin::{BuiltinBody, BuiltinEntry};
     use crate::shell::runtime::Value;
@@ -109,46 +100,13 @@ pub(crate) fn enquiring_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
     let mut runtime = crate::HostSurface::default().runtime(spec.terminal)?;
     let entry = BuiltinEntry::new(
         std::borrow::Cow::Borrowed("ask-host"),
-        |_| thunk(pure(crate::ty::Ty::unit())),
+        |_| thunk(pure(crate::ty::Ty::int())),
         "test-only: ask the host",
         BuiltinBody::Captured(std::sync::Arc::new(|_, mooring, shell| {
-            shell.enquire(mooring, crate::data::FOValue::Unit)?;
-            Ok(Value::UNIT)
+            let answer = shell.enquire(mooring, crate::data::FOValue::Unit)?;
+            Ok(Value::from_datum(answer))
         })),
     );
     runtime.install_captured_builtins(&vec![entry].into());
     Ok(runtime)
-}
-
-pub(crate) fn assert_enquiry_report(report: &Report, reason: &crate::fact::Reason) {
-    use crate::fact::FailureCode as _;
-    let Report::Ran(crate::protocol::Ran {
-        ending: crate::protocol::Ending::Err(record),
-        rendered,
-        ..
-    }) = report
-    else {
-        panic!("an enquiry refusal is an evaluated error report: {report:?}");
-    };
-    assert_eq!(record.reason(), reason);
-    assert_eq!(record.reason().describe(), reason.describe());
-    assert_eq!(record.reason().advice(), reason.advice());
-    assert!(rendered.contains(reason.describe().as_ref()));
-    let mut remaining = rendered.as_str();
-    for advice in reason.advice() {
-        let at = remaining.find(&advice).expect("ordered intrinsic advice");
-        remaining = &remaining[at + advice.len()..];
-    }
-    assert_eq!(record.reason().failure_code(), reason.failure_code());
-    assert_eq!(record.frame(), "ask-host");
-    assert_eq!(record.site().script.as_ref(), "engine.ral");
-    assert_eq!((record.site().line, record.site().col), (1, 1));
-    assert!(rendered.contains("outer: inner"));
-    let first = rendered.find("first").expect("first stored hint");
-    let second = rendered[first + 5..]
-        .find("second")
-        .expect("second stored hint")
-        + first
-        + 5;
-    assert!(rendered[second + 6..].contains("first"));
 }

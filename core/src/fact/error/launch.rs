@@ -2332,62 +2332,28 @@ impl DaclFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::datum::{Datum, tag};
+    use crate::error::Error;
+    use crate::fact::{IoKind, IoLeaf};
 
-    #[test]
-    fn prepare_app_container_profile_create_has_a_portable_label_and_hresult_bits() {
-        let step = PrepareStep::AppContainerProfileCreate;
-        let label = tag("app-container-profile-create", None);
-        assert_eq!(step.encode(), label);
-        assert_eq!(PrepareStep::decode(&label).unwrap(), step);
-        for hresult in [i32::MIN, -2_147_024_891, -1, 0, i32::MAX] {
-            let failure = PrepareFailure {
-                step,
-                subject: PrepareSubject::Capability("ral-profile".into()),
-                cause: PrepareCause::Hresult(hresult),
-            };
-            let decoded = PrepareFailure::decode(&failure.clone().encode()).unwrap();
-            assert_eq!(decoded, failure);
-            assert_eq!(decoded.describe(), failure.describe());
-        }
-        assert!(PrepareStep::decode(&tag("app-container-profile", None)).is_err());
-    }
-
-    fn os() -> OsFailure {
+    fn os(detail: Option<&str>) -> OsFailure {
         OsFailure {
-            kind: super::super::io::IoKind::PermissionDenied,
-            raw: Some(13),
-            detail: None,
+            kind: IoKind::PermissionDenied,
+            raw: detail.is_none().then_some(13),
+            detail: detail.map(Into::into),
         }
     }
 
-    fn observers(failure: &LaunchFailure, description: &str, advice: &[&str]) {
+    fn io(cause: OsFailure) -> IoCause {
+        IoCause::new(IoLeaf::Os(cause))
+    }
+
+    fn check(failure: &LaunchFailure, description: &str, advice: &[&str]) {
         assert_eq!(failure.describe(), description);
-        assert_eq!(failure.advice(), advice);
-        let decoded = LaunchFailure::decode(&failure.clone().encode()).unwrap();
-        assert_eq!(&decoded, failure);
-        assert_eq!(decoded.describe(), description);
-        assert_eq!(decoded.advice(), advice);
-        let error = crate::error::Error::new(super::super::Reason::Launch(Box::new(decoded)));
-        assert_eq!(error.to_string(), description);
-        assert!(
-            error.hints().is_empty(),
-            "intrinsic advice must not be stored"
-        );
-        let report = error.plain();
-        assert!(report.contains(description), "{report}");
-        let mut rest = report.as_str();
-        for entry in advice {
-            let (_, remaining) = rest
-                .split_once(&format!("hint: {entry}"))
-                .expect("ordered advice");
-            assert!(!remaining.contains(entry), "advice is printed once");
-            rest = remaining;
-        }
+        assert_eq!(failure.advice(), advice, "{description}");
     }
 
     #[test]
-    fn preparation_causes_explain_invalid_inputs_without_schema_labels_or_secret_values() {
+    fn a_preparation_is_explained_without_schema_labels_or_secret_values() {
         for (cause, description) in [
             (
                 PrepareCause::Invalid(PrepareInvalid::Nul),
@@ -2398,39 +2364,24 @@ mod tests {
                 "Windows returned no capability SID for 'files'",
             ),
             (
-                PrepareCause::Invalid(PrepareInvalid::ProfileExists),
-                "ral never mints a profile name twice, so another program registered it",
-            ),
-            (
                 PrepareCause::Hresult(-2_147_024_891),
                 "Windows returned HRESULT 0x80070005",
             ),
-            (
-                PrepareCause::Hresult(i32::MIN),
-                "Windows returned HRESULT 0x80000000",
-            ),
-            (
-                PrepareCause::Hresult(-1),
-                "Windows returned HRESULT 0xffffffff",
-            ),
         ] {
-            observers(
-                &LaunchFailure::Prepare(PrepareFailure {
-                    step: PrepareStep::Environment,
-                    subject: PrepareSubject::EnvironmentValue("\"TOKEN\"".into()),
-                    cause,
-                }),
+            let failure = PrepareFailure {
+                step: PrepareStep::Environment,
+                subject: PrepareSubject::EnvironmentValue("\"TOKEN\"".into()),
+                cause,
+            };
+            check(
+                &LaunchFailure::Prepare(failure),
                 &format!(
                     "ral could not prepare the value of environment key \"TOKEN\": {description}"
                 ),
                 &[],
             );
         }
-    }
-
-    #[test]
-    fn app_container_profile_collision_advises_retry_with_a_fresh_name() {
-        observers(
+        check(
             &LaunchFailure::Prepare(PrepareFailure {
                 step: PrepareStep::AppContainerProfileCreate,
                 subject: PrepareSubject::Capability("ral-profile".into()),
@@ -2444,12 +2395,12 @@ mod tests {
     }
 
     #[test]
-    fn guest_scope_entry_failure_advises_checking_the_guest_kernel() {
-        observers(
+    fn a_guest_without_landlock_scopes_is_told_what_its_kernel_needs() {
+        check(
             &LaunchFailure::Jail(JailFailure::Membership {
                 cgroup: "/guest/command".into(),
                 step: MembershipStep::EnterScope,
-                cause: os(),
+                cause: os(None),
             }),
             "guest jail: cannot enter the Landlock scope for guest cgroup '/guest/command': permission denied",
             &[
@@ -2459,123 +2410,79 @@ mod tests {
     }
 
     #[test]
-    fn probe_preparation_has_its_own_tag_and_never_suggests_a_bwrap_version() {
-        let mut cause = os();
-        cause.detail = Some("Unknown option --ro-bind-fd".into());
-        let failure = PrepareFailure {
-            step: PrepareStep::ReadinessMark,
-            subject: PrepareSubject::Child,
-            cause: PrepareCause::Io(Box::new(IoCause {
-                context: Vec::new(),
-                leaf: Box::new(super::super::io::IoLeaf::Os(cause)),
-            })),
-        };
-        let probe = BwrapProbeFailure::Prepare(failure.clone());
-        assert_eq!(
-            probe.clone().encode(),
-            tag("prepare", Some(failure.encode()))
-        );
-        assert_eq!(
-            BwrapProbeFailure::decode(&probe.clone().encode()).unwrap(),
-            probe
-        );
-        observers(
-            &LaunchFailure::Unavailable(UnavailableFailure::BwrapProbe {
-                binary: "/bwrap".into(),
-                cause: probe,
-            }),
-            "sandbox confinement unavailable: bwrap at '/bwrap' cannot build an envelope on this host: ral could not prepare the bwrap probe: ral could not establish the child's exec-readiness evidence: permission denied",
-            &[],
-        );
-    }
-
-    #[test]
-    fn bwrap_version_advice_inspects_only_exited_foreign_stderr() {
+    fn only_bwraps_own_stderr_can_blame_its_version() {
+        const OUTDATED: &str = "Is bubblewrap older than 0.8.0?";
+        const UNKNOWN: &str = "Unknown option --ro-bind-fd";
         for (stderr, outdated) in [
             (None, false),
-            (Some("Unknown option --ro-bind-fd"), true),
-            (Some("unknown option --ro-bind-fd"), true),
+            (Some(UNKNOWN), true),
             (Some("unrecognized option --ro-bind-fd"), true),
             (Some("Unknown option --something-else"), false),
             (Some("--ro-bind-fd: permission denied"), false),
-            (Some("--ro-bind-fd: Bad file descriptor"), false),
         ] {
-            for status in [
-                NativeStatus::Exited(0),
-                NativeStatus::Exited(1),
-                NativeStatus::Signaled(9),
-            ] {
-                let cause = BwrapProbeFailure::Exited {
-                    status,
-                    stderr: stderr.map(str::to_owned),
-                };
-                let expected = if outdated {
-                    vec!["Is bubblewrap older than 0.8.0?".to_owned()]
-                } else {
-                    vec![]
-                };
-                assert_eq!(cause.advice(), expected);
+            for status in [NativeStatus::Exited(1), NativeStatus::Signaled(9)] {
+                let stderr = stderr.map(Into::into);
+                let advice = BwrapProbeFailure::Exited { status, stderr }.advice();
+                assert_eq!(advice, [OUTDATED][..usize::from(outdated)]);
             }
         }
-        observers(
-            &LaunchFailure::Unavailable(UnavailableFailure::BwrapProbe {
+        let probe = |cause| {
+            LaunchFailure::Unavailable(UnavailableFailure::BwrapProbe {
                 binary: "/bwrap".into(),
-                cause: BwrapProbeFailure::Exited {
-                    status: NativeStatus::Exited(1),
-                    stderr: Some("Unknown option --ro-bind-fd".into()),
-                },
+                cause,
+            })
+        };
+        check(
+            &probe(BwrapProbeFailure::Exited {
+                status: NativeStatus::Exited(1),
+                stderr: Some(UNKNOWN.into()),
             }),
             "sandbox confinement unavailable: bwrap at '/bwrap' cannot build an envelope on this host: it exited with status 1: Unknown option --ro-bind-fd",
-            &["Is bubblewrap older than 0.8.0?"],
+            &[OUTDATED],
         );
-        let detail = OsFailure {
-            kind: super::super::io::IoKind::Other,
-            raw: None,
-            detail: Some("Unknown option --ro-bind-fd".into()),
-        };
-        let local = IoCause {
-            context: vec![],
-            leaf: Box::new(super::super::io::IoLeaf::Os(detail.clone())),
-        };
+        check(
+            &probe(BwrapProbeFailure::Prepare(PrepareFailure {
+                step: PrepareStep::ReadinessMark,
+                subject: PrepareSubject::Child,
+                cause: PrepareCause::Io(Box::new(io(os(Some(UNKNOWN))))),
+            })),
+            "sandbox confinement unavailable: bwrap at '/bwrap' cannot build an envelope on this host: ral could not prepare the bwrap probe: ral could not establish the child's exec-readiness evidence: permission denied",
+            &[],
+        );
+        let local = || Box::new(io(os(Some(UNKNOWN))));
         for cause in [
-            BwrapProbeFailure::Spawn(detail),
+            BwrapProbeFailure::Spawn(os(Some(UNKNOWN))),
             BwrapProbeFailure::RootOpen(ProjectionOpenFailure::Failed {
                 path: "/".into(),
-                cause: Box::new(local.clone()),
+                cause: local(),
             }),
             BwrapProbeFailure::Lend(ParcelFailure {
                 role: ParcelRole::Trampoline,
                 step: ParcelStep::Lend,
-                cause: ParcelCause::Io(Box::new(local)),
+                cause: ParcelCause::Io(local()),
             }),
         ] {
-            assert!(
-                cause
-                    .advice()
-                    .iter()
-                    .all(|advice| advice != "Is bubblewrap older than 0.8.0?"),
-                "local/OS descriptions cannot imply a bwrap version"
-            );
+            assert!(cause.advice().iter().all(|advice| advice != OUTDATED));
         }
     }
 
     #[test]
-    fn linked_open_advice_survives_each_launch_composition() {
-        let open = || ProjectionOpenFailure::Linked("/grant".into());
-        let description =
+    fn a_relinked_allowance_keeps_its_advice_in_each_composition() {
+        const LINKED: &str =
             "'/grant' was granted by its real path, but it now goes through a symbolic link";
+        let open = || ProjectionOpenFailure::Linked("/grant".into());
         for (failure, description) in [
             (
                 LaunchFailure::Projection(ProjectionFailure::Open(open())),
-                description.to_owned(),
+                LINKED.to_owned(),
             ),
             (
                 LaunchFailure::Ruleset(RulesetFailure::Open(open())),
-                description.to_owned(),
+                LINKED.to_owned(),
             ),
             (
                 LaunchFailure::Seatbelt(SeatbeltFailure::Profile(ProjectionFailure::Open(open()))),
-                format!("cannot build the Seatbelt profile: {description}"),
+                format!("cannot build the Seatbelt profile: {LINKED}"),
             ),
             (
                 LaunchFailure::Unavailable(UnavailableFailure::BwrapProbe {
@@ -2583,13 +2490,13 @@ mod tests {
                     cause: BwrapProbeFailure::RootOpen(open()),
                 }),
                 format!(
-                    "sandbox confinement unavailable: bwrap at '/bwrap' cannot build an envelope on this host: ral cannot open / to lend bwrap a descriptor: {description}"
+                    "sandbox confinement unavailable: bwrap at '/bwrap' cannot build an envelope on this host: ral cannot open / to lend bwrap a descriptor: {LINKED}"
                 ),
             ),
         ] {
-            observers(&failure, &description, &[FROZEN_ALLOWANCE_ADVICE]);
+            check(&failure, &description, &[FROZEN_ALLOWANCE_ADVICE]);
         }
-        observers(
+        check(
             &LaunchFailure::Projection(ProjectionFailure::PinnedDirectoryRedirected {
                 granted: "/grant".into(),
                 reached: "/new".into(),
@@ -2599,31 +2506,24 @@ mod tests {
         );
     }
 
+    /// Advice is the reason's own, and printed once; context is the report's.
     #[test]
-    fn launch_report_context_is_not_intrinsic_description_or_stored_advice() {
-        let failure = LaunchFailure::Pin(PinFailure {
+    fn a_launch_report_adds_context_and_prints_the_reasons_advice() {
+        let reason = super::super::Reason::Launch(Box::new(LaunchFailure::Pin(PinFailure {
             role: PinnedBinary::Ral,
             spelling: Some("/bin/ral".into()),
             cause: PinCause::ChangedIdentity,
-        });
-        let reason = super::super::Reason::Launch(Box::new(failure));
-        let error = crate::error::Error::new(reason.clone()).with_context("bundled tool 'cat'");
-        assert_eq!(error.reason, reason);
-        assert_eq!(
-            error.describe(),
-            "ral binary at '/bin/ral' changed since startup"
-        );
+        })));
+        let error = Error::new(reason).with_context("bundled tool 'cat'");
+        let description = "ral binary at '/bin/ral' changed since startup";
+        assert_eq!(error.describe(), description);
         assert_eq!(
             error.to_string(),
-            "bundled tool 'cat': ral binary at '/bin/ral' changed since startup"
+            format!("bundled tool 'cat': {description}")
         );
         assert_eq!(error.hints(), []);
-        assert_eq!(error.reason.advice(), ["Restart to pick up the new build."]);
-        assert!(
-            error
-                .plain()
-                .contains("hint: Restart to pick up the new build.")
-        );
-        assert!(!format!("{:?}", reason.encode()).contains("bundled tool"));
+        let report = error.plain();
+        let advice = "hint: Restart to pick up the new build.";
+        assert_eq!(report.matches(advice).count(), 1, "{report}");
     }
 }

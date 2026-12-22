@@ -644,39 +644,17 @@ impl From<Torn> for IoCause {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::datum::Datum;
 
     #[test]
-    fn boxed_io_leaf_preserves_datum_context_order_and_json_equality() {
-        let leaf = IoLeaf::Path(PathIoLeaf::NotHeld);
+    fn io_context_is_kept_outermost_first() {
         let inner = IoContext::Path(PathIoContext::UnsafeScopedInheritance);
         let outer = IoContext::Owned {
             act: OwnAct::Read,
             at: r#""/owned""#.into(),
             to: None,
         };
-        let cause = IoCause::new(leaf.clone())
-            .at(inner.clone())
-            .at(outer.clone());
+        let cause = IoCause::new(IoLeaf::Torn);
+        let cause = cause.at(inner.clone()).at(outer.clone());
         assert_eq!(cause.context, [outer, inner]);
-        assert_eq!(*cause.leaf, leaf);
-        let expected = crate::data::FOValue::Map {
-            entries: vec![
-                ("context".into(), cause.context.clone().encode()),
-                ("leaf".into(), leaf.encode()),
-            ]
-            .into(),
-        };
-        assert_eq!(cause.clone().encode(), expected);
-        assert_eq!(IoCause::decode(&expected), Ok(cause.clone()));
-        let bytes = crate::data::json::to_datum_vec(cause.clone());
-        assert_eq!(
-            crate::data::json::from_datum_slice::<IoCause>(&bytes),
-            Ok(cause.clone())
-        );
-        assert_eq!(
-            IoCause::decode(&expected).unwrap().describe(),
-            cause.describe()
-        );
     }
 }

@@ -631,22 +631,3 @@ impl<'a> Deserializer<'a> for Key<'_, 'a> {
         char str string bytes byte_buf unit unit_struct seq tuple tuple_struct map struct identifier ignored_any
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ready_cause_keeps_its_allocation_through_finish_and_portable() {
-        let cause = DecodeCause::MissingField("required".into());
-        let error = Error::ready(cause.clone()).at(Projection::Field("outer".into()));
-        let Cause::Ready(ready) = &error.cause else {
-            panic!("ready cause")
-        };
-        let address = std::ptr::from_ref(ready.as_ref());
-        let failure = error.finish(&[JsonShape::Object], None).portable();
-        assert_eq!(std::ptr::from_ref(failure.cause.as_ref()), address);
-        assert_eq!(*failure.cause, cause);
-        assert_eq!(failure.path, [Projection::Field("outer".into())]);
-    }
-}

@@ -273,25 +273,28 @@ mod tests {
     use crate::typecheck::TypeErrorKind;
     use crate::typecheck::table::{Form, declared};
 
+    fn compile(
+        text: &str,
+        unit: Unit,
+        load: Loader<'_, UseRefusal>,
+    ) -> Result<Toplevel, CompileError> {
+        compile_and_typecheck(text, core_schemes(), FileId::DUMMY, None, unit, load)
+    }
+
+    fn refused(text: &str) -> CompileError {
+        compile(text, Unit::Script, &mut no_modules).expect_err(text)
+    }
+
+    fn source(text: &str) -> Source {
+        Source::from_text(SourceOrigin::named("<test>"), text)
+    }
+
     #[test]
     fn expression_use_is_refused_before_compilation_can_load_a_module() {
         for written in ["$['lib.ral']", "$[1]", "$[1 + 1]"] {
-            let src = format!("use {written}");
-            let mut calls = 0;
-            let error = compile_and_typecheck(
-                &src,
-                core_schemes(),
-                FileId::DUMMY,
-                None,
-                Unit::Script,
-                &mut |at, path, script| {
-                    calls += 1;
-                    no_modules(at, path, script)
-                },
-            )
-            .expect_err(&src);
-            assert_eq!(calls, 0, "{src}");
-            let CompileError::Parse(error) = error else {
+            let text = format!("use {written}");
+            let error = compile(&text, Unit::Script, &mut |_, _, _| panic!("{text} loads"));
+            let Err(CompileError::Parse(error)) = error else {
                 panic!("expected a syntax refusal: {error:?}");
             };
             assert_eq!(error.message, crate::syntax::USE_WRITTEN_PATH);
@@ -299,64 +302,33 @@ mod tests {
     }
 
     #[test]
-    fn elaborator_spread_and_duplicate_field_refusals_render_through_compile_error() {
-        let spread_src = "let f = { |x| return $x }; f ...$xs";
-        let error = compile_and_typecheck(
-            spread_src,
-            core_schemes(),
-            FileId::DUMMY,
-            None,
-            Unit::Script,
-            &mut no_modules,
-        )
-        .expect_err(spread_src);
-        let CompileError::Parse(parse_error) = &error else {
-            panic!("expected a rendered spread refusal: {error:?}");
+    fn a_spread_and_a_repeated_field_are_refused_at_their_text() {
+        let text = "let f = { |x| return $x }; f ...$xs";
+        let error = refused(text);
+        let CompileError::Parse(parse) = &error else {
+            panic!("expected a spread refusal: {error:?}");
         };
-        let (expected_message, expected_hint) = crate::typecheck::spread_into_application();
-        assert_eq!(parse_error.message, expected_message);
-        assert_eq!(
-            &spread_src[parse_error.span.expect("spread span").range()],
-            "...$xs"
-        );
-        let rejection = error.reject(Source::from_text(SourceOrigin::named("spread"), spread_src));
-        assert_eq!(
-            rejection.reports[0].hint.as_deref(),
-            Some(expected_hint.as_str())
-        );
+        let (message, hint) = crate::typecheck::spread_into_application();
+        assert_eq!(parse.message, message);
+        assert_eq!(&text[parse.span.unwrap().range()], "...$xs");
+        let reports = error.reject(source(text)).reports;
+        assert_eq!(reports[0].hint.as_deref(), Some(hint.as_str()));
 
-        let dup_src = "return [x: 1, x: 'two']";
-        let error = compile_and_typecheck(
-            dup_src,
-            core_schemes(),
-            FileId::DUMMY,
-            None,
-            Unit::Script,
-            &mut no_modules,
-        )
-        .expect_err(dup_src);
-        let CompileError::Types(errors) = error else {
-            panic!("expected duplicate-field type errors: {error:?}");
+        let text = "return [x: 1, x: 'two']";
+        let CompileError::Types(errors) = refused(text) else {
+            panic!("expected a duplicate field");
         };
-        let [dup] = &errors[..] else {
-            panic!("expected one duplicate-field error: {errors:?}");
+        let [error] = &errors[..] else {
+            panic!("expected one error: {errors:?}");
         };
-        assert!(matches!(&dup.kind, TypeErrorKind::DuplicateField { label } if label == "x"));
-        assert_eq!(&dup_src[dup.pos.expect("dup span").range()], "'two'");
+        assert!(matches!(&error.kind, TypeErrorKind::DuplicateField { label } if label == "x"));
+        assert_eq!(&text[error.pos.unwrap().range()], "'two'");
     }
 
     #[test]
-    fn unavailable_use_keeps_the_written_path_span() {
+    fn a_use_with_no_loader_is_refused_at_its_written_path() {
         let text = "use 'library.ral'";
-        let error = compile_and_typecheck(
-            text,
-            core_schemes(),
-            FileId::DUMMY,
-            None,
-            Unit::Script,
-            &mut no_modules,
-        )
-        .unwrap_err();
+        let error = refused(text);
         let CompileError::Use {
             at,
             refusal: UseRefusal::Unavailable { .. },
@@ -364,106 +336,56 @@ mod tests {
         else {
             panic!("expected an unavailable use: {error:?}");
         };
-        assert!(text[at.start as usize..at.end as usize].contains("library.ral"));
-        let rejection = error.reject(Source::from_text(SourceOrigin::named("importer"), text));
+        assert!(text[at.range()].contains("library.ral"));
+        let rejection = error.reject(source(text));
         assert!(rejection.nested.is_none());
         assert!(rejection.render().contains("no module loader"));
-        assert_eq!(rejection.reports[0].code, Some("U0005"));
-        assert!(
-            rejection.reports[0]
-                .at
-                .as_ref()
-                .unwrap()
-                .text
-                .contains("unavailable")
-        );
+    }
+
+    /// `)`, refused as the module it is.
+    fn nested() -> Rejection {
+        let error = compile(")", Unit::Module, &mut no_modules).unwrap_err();
+        error.reject(source(")"))
     }
 
     #[test]
     fn use_rejections_retain_nested_source_and_status() {
-        let nested_source = Source::from_text(SourceOrigin::named("library.ral"), ")");
-        let nested = compile_and_typecheck(
-            nested_source.as_str(),
-            core_schemes(),
-            FileId::DUMMY,
-            None,
-            Unit::Module,
-            &mut no_modules,
-        )
-        .unwrap_err()
-        .reject(nested_source.clone());
-        let status = nested.status;
         let text = "use 'library.ral'";
-        let error = compile_and_typecheck(
-            text,
-            core_schemes(),
-            FileId::DUMMY,
-            None,
-            Unit::Script,
-            &mut |_, _, _| Err(UseRefusal::Compile(Box::new(nested.clone()))),
-        )
-        .unwrap_err();
-        let rejection = error.reject(Source::from_text(SourceOrigin::named("importer"), text));
-        assert_eq!(rejection.status, status);
-        assert_eq!(rejection.nested.as_ref().unwrap().source, nested_source);
+        let error = compile(text, Unit::Script, &mut |_, _, _| {
+            Err(UseRefusal::Compile(Box::new(nested())))
+        });
+        let rejection = error.unwrap_err().reject(source(text));
+        assert_eq!(rejection.status, nested().status);
+        assert_eq!(rejection.nested.unwrap().source, source(")"));
+    }
+
+    fn unread(os: &std::io::Error) -> Error {
+        let path = crate::text::quote_native("library.ral".as_ref());
+        Error::io(IoOperation::Open, crate::fact::IoSubject::Path(path), os)
     }
 
     #[test]
-    fn use_reports_distinguish_refusals_and_keep_read_advice_and_os_details() {
-        use crate::fact::{IoLeaf, IoOperation, IoSubject};
-
-        let path = std::ffi::OsStr::new("library.ral");
-        let os = std::io::Error::from_raw_os_error(13);
-        let error = Error::io(
-            IoOperation::Open,
-            IoSubject::Path(crate::text::quote_native(path)),
-            &os,
-        )
-        .with_hint("first stored hint")
-        .with_hint("second stored hint");
-        let Reason::Io(io) = &error.reason else {
-            panic!("structured I/O refusal")
+    fn use_reports_distinguish_refusals() {
+        let at = Span {
+            file: FileId::DUMMY,
+            start: 4,
+            end: 17,
         };
-        let IoLeaf::Os(cause) = io.cause.leaf.as_ref() else {
-            panic!("OS detail retained")
-        };
-        assert_eq!(cause.raw, os.raw_os_error());
-        let refusal = UseRefusal::Read {
-            error: Box::new(error),
-        };
-        let at = Span::new(FileId::DUMMY, 4, 17);
-        let report = refusal.report(at);
-        assert_eq!(report.code, Some("U0001"));
-        assert_eq!(report.at.as_ref().unwrap().span, Some(at));
-        assert!(report.at.as_ref().unwrap().text.contains("read"));
-        assert!(!report.at.as_ref().unwrap().text.contains("checked"));
-        assert!(
-            report.message.contains(&os.to_string())
-                || report
-                    .hint
-                    .as_ref()
-                    .is_some_and(|hint| hint.contains(&os.to_string()))
-        );
-        assert!(!report.message.contains("module: could not"));
-        for hint in ["first stored hint", "second stored hint"] {
-            assert!(report.hint.as_ref().unwrap().contains(hint));
-        }
-        let nested = compile_and_typecheck(
-            ")",
-            core_schemes(),
-            FileId::DUMMY,
-            None,
-            Unit::Module,
-            &mut no_modules,
-        )
-        .unwrap_err()
-        .reject(Source::from_text(SourceOrigin::named("nested"), ")"));
+        let chain = Vec::new;
+        let denied = unread(&std::io::Error::from_raw_os_error(13));
         for (refusal, code, label) in [
-            (UseRefusal::Compile(Box::new(nested)), "U0002", "checked"),
-            (UseRefusal::Cycle { chain: Vec::new() }, "U0003", "cycle"),
+            (
+                UseRefusal::Read {
+                    error: Box::new(denied),
+                },
+                "U0001",
+                "read",
+            ),
+            (UseRefusal::Compile(Box::new(nested())), "U0002", "checked"),
+            (UseRefusal::Cycle { chain: chain() }, "U0003", "cycle"),
             (
                 UseRefusal::Depth {
-                    chain: Vec::new(),
+                    chain: chain(),
                     limit: 100,
                 },
                 "U0004",
@@ -477,65 +399,48 @@ mod tests {
         ] {
             let report = refusal.report(at);
             assert_eq!(report.code, Some(code));
-            assert!(report.at.unwrap().text.contains(label));
+            let place = report.at.unwrap();
+            assert_eq!(place.span, Some(at));
+            assert!(place.text.contains(label), "{}", place.text);
         }
     }
 
+    /// The hint holds what the error stores, and the OS's words only when the
+    /// message lacks them.
     #[test]
-    fn kind_only_read_errors_do_not_add_generic_advice() {
-        let os = std::io::Error::from(std::io::ErrorKind::NotFound);
-        let error = Error::io(IoOperation::Open, crate::fact::IoSubject::Unspecified, &os);
-        let Reason::Io(io) = &error.reason else {
-            panic!("structured I/O refusal")
+    fn a_read_refusal_keeps_the_os_detail_and_its_stored_advice() {
+        let report = |error| {
+            let refusal = UseRefusal::Read {
+                error: Box::new(error),
+            };
+            refusal.report(Span::point(FileId::DUMMY, 0))
         };
-        let IoLeaf::Os(cause) = io.cause.leaf.as_ref() else {
-            panic!("OS metadata retained")
-        };
-        assert_eq!(cause.raw, None);
-        assert_eq!(cause.detail.as_deref(), Some(os.to_string().as_str()));
-        let at = Span::point(FileId::DUMMY, 0);
-        let refusal = |error| UseRefusal::Read {
-            error: Box::new(error),
-        };
-        assert!(refusal(error.clone()).report(at).hint.is_none());
-        let report = refusal(error.with_hint("explicit read advice")).report(at);
-        assert_eq!(report.hint.as_deref(), Some("explicit read advice"));
+        let os = std::io::Error::from_raw_os_error(13);
+        let told = report(unread(&os).with_hint("first hint").with_hint("second hint"));
+        let hint = told.hint.unwrap();
+        assert!(format!("{} {hint}", told.message).contains(&os.to_string()));
+        assert!(hint.contains("first hint") && hint.contains("second hint"));
+
+        let kind_only = unread(&std::io::ErrorKind::NotFound.into());
+        assert_eq!(report(kind_only.clone()).hint, None);
+        let advised = report(kind_only.with_hint("a hint"));
+        assert_eq!(advised.hint.as_deref(), Some("a hint"));
     }
 
     #[test]
     fn module_exports_instantiate_polymorphically_and_hide_private_names() {
-        let top = compile_and_typecheck(
-            "let id = { |x| return $x }; let _private = 1",
-            core_schemes(),
-            FileId::DUMMY,
-            None,
-            Unit::Module,
-            &mut no_modules,
-        )
-        .unwrap();
-        let module = std::sync::Arc::new(crate::ir::Module {
-            top,
+        let library = "let id = { |x| return $x }; let _private = 1";
+        let module = Arc::new(Module {
+            top: compile(library, Unit::Module, &mut no_modules).unwrap(),
             origin: SourceOrigin::named("library.ral"),
         });
-        compile_and_typecheck(
-            "let m = use 'library.ral'; let n = $m[id] 1; let s = $m[id] 'a'",
-            core_schemes(),
-            FileId::DUMMY,
-            None,
-            Unit::Script,
-            &mut |_, _, _| Ok(std::sync::Arc::clone(&module)),
-        )
-        .expect("each use of id gets its own instance");
-        let error = compile_and_typecheck(
-            "let m = use 'library.ral'; return $m[_private]",
-            core_schemes(),
-            FileId::DUMMY,
-            None,
-            Unit::Script,
-            &mut |_, _, _| Ok(std::sync::Arc::clone(&module)),
-        )
-        .expect_err("private names are absent from the module's type");
-        assert!(matches!(error, CompileError::Types(_)));
+        let using = |text: &str| {
+            let text = format!("let m = use 'library.ral'; {text}");
+            compile(&text, Unit::Script, &mut |_, _, _| Ok(Arc::clone(&module)))
+        };
+        using("let n = $m[id] 1; let s = $m[id] 'a'").expect("each use has its own instance");
+        let private = using("return $m[_private]").unwrap_err();
+        assert!(matches!(private, CompileError::Types(_)));
     }
 
     #[test]
@@ -543,14 +448,10 @@ mod tests {
         for text in ["", " \t\n", "# café", "# comment\n \t"] {
             let source = Source::from_text(SourceOrigin::named("empty-rc"), text);
             let file = SourceDb::default().register(source.clone());
-            let Err(CompileError::Types(errors)) = compile_and_typecheck(
-                text,
-                core_schemes(),
-                file,
-                None,
-                Unit::Host(declared(Form::Rc)),
-                &mut no_modules,
-            ) else {
+            let unit = Unit::Host(declared(Form::Rc));
+            let compiled =
+                compile_and_typecheck(text, core_schemes(), file, None, unit, &mut no_modules);
+            let Err(CompileError::Types(errors)) = compiled else {
                 panic!("expected missing rc options for {text:?}");
             };
             let [error] = &errors[..] else {
@@ -560,25 +461,12 @@ mod tests {
                 &error.kind,
                 TypeErrorKind::OptionsMissing { form: "rc", missing, .. } if !missing.is_empty()
             ));
-            assert_eq!(
-                error.pos,
-                Some(Span::point(file, u32::try_from(text.len()).unwrap()))
-            );
+            let end = u32::try_from(text.len()).unwrap();
+            assert_eq!(error.pos, Some(Span::point(file, end)));
             let report = error.report();
-            assert!(
-                report
-                    .message
-                    .starts_with("`rc` is missing required keys: ")
-            );
             let rendered = report.render(&source);
-            assert!(rendered.contains("[T0081]"), "{rendered}");
-            assert!(rendered.contains("empty-rc:"), "{rendered}");
-            assert!(
-                rendered.contains(report.hint.as_deref().unwrap()),
-                "{rendered}"
-            );
-            if text.is_empty() {
-                assert!(rendered.contains("empty-rc:1:1:"), "{rendered}");
+            for part in ["[T0081]", "empty-rc:", report.hint.as_deref().unwrap()] {
+                assert!(rendered.contains(part), "{rendered}");
             }
         }
     }

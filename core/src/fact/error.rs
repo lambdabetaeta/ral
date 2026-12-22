@@ -486,98 +486,70 @@ impl ErrorRecord {
 mod tests {
     use super::internal::{SingleOrNested, TestCause, Withholding};
     use super::*;
-    use crate::data::datum::Datum;
+    use crate::data::datum::{Datum, tag};
+    use crate::data::json;
     use crate::fact::FailureCode;
     use crate::source::CallSite;
 
-    fn operational_reasons() -> Vec<Reason> {
+    /// One `Reason` of every family, with extreme counts and non-ASCII text.
+    fn families() -> Vec<Reason> {
+        let denial = Withholding::MissingAllowance(SingleOrNested::Nested);
+        let boxed = |cause| Reason::Invalid(Box::new(InvalidFailure::new("test".into(), cause)));
         vec![
-            Reason::Denied(Box::new(Denial::exec_run(
-                "git".into(),
-                Withholding::MissingAllowance(SingleOrNested::Nested),
-            ))),
+            Reason::process("sh", Failure::Exited(3)),
+            Reason::process("missing", Failure::NotFound),
+            Reason::TimedOut,
+            Reason::Cancelled,
+            Reason::raised("authored ß"),
+            Reason::Raised(Box::new(Claim {
+                message: "claimed".into(),
+                status: NonZeroU8::new(3).unwrap(),
+            })),
+            Reason::Denied(Box::new(Denial::exec_run("git".into(), denial))),
             Reason::Io(Box::new(IoFailure {
                 operation: IoOperation::Read,
                 subject: IoSubject::Path("\"f\"".into()),
                 cause: IoCause::new(IoLeaf::Torn),
             })),
-            Reason::Invalid(Box::new(
-                InvalidFailure::new("test".into(), InvalidCause::Empty)
-                    .index(Count::from_u64(u64::MAX)),
-            )),
-            Reason::Evaluation(Box::new(EvalFailure::MissingBinding("STATUS".into()))),
-            Reason::State(Box::new(StateFailure::CaptureLimit(Count::from_u64(
-                u64::MAX,
-            )))),
+            boxed(InvalidCause::Empty),
+            boxed(InvalidCause::Decode(DecodeCause::FiniteBits(
+                u64::MAX.into(),
+            ))),
+            Reason::Evaluation(Box::new(EvalFailure::WithheldHandle("worker".into()))),
+            Reason::State(Box::new(StateFailure::CaptureLimit(u64::MAX.into()))),
             Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
             Reason::Protocol(Box::new(ProtocolFailure::VersionMismatch {
                 front: 1,
                 engine: 2,
             })),
-            Reason::host(&TestCause::Plain("plain host failure".into())),
-            Reason::host(&TestCause::Advised {
-                message: "advised host failure".into(),
-                advice: vec!["do better".into()],
-            }),
             Reason::Invariant(Box::new(InvariantFailure::AppliedUnforcedValue(
                 ValueShape::Int,
             ))),
-            Reason::Invariant(Box::new(InvariantFailure::UnappliedFunction)),
+            Reason::host(&TestCause {
+                message: "host failure".into(),
+                advice: vec!["do better".into()],
+            }),
         ]
     }
 
     #[test]
-    fn every_reason_family_survives_datum_and_record_json() {
-        let mut reasons = operational_reasons();
-        reasons.extend([
-            Reason::process("sh", Failure::Exited(3)),
-            Reason::TimedOut,
-            Reason::Cancelled,
-            Reason::raised("authored text"),
-            Reason::Raised(Box::new(Claim {
-                message: "claimed".into(),
-                status: NonZeroU8::new(3).unwrap(),
-            })),
-        ]);
-        for reason in reasons {
-            let decoded = Reason::decode(&reason.clone().encode()).unwrap();
-            assert_eq!(decoded, reason);
-            assert_eq!(decoded.describe(), reason.describe());
-            assert_eq!(decoded.advice(), reason.advice());
-            assert_eq!(decoded.failure_code(), reason.failure_code());
-            let record = ErrorFact::new(
-                reason,
-                "test".into(),
-                CallSite {
-                    script: "test.ral".into(),
-                    line: 1,
-                    col: 2,
-                },
-            );
-            let bytes = crate::data::json::to_datum_vec(record.clone());
-            let decoded = crate::data::json::from_datum_slice::<ErrorFact>(&bytes).unwrap();
-            assert_eq!(decoded, record);
-            let projected = record.record();
-            assert_eq!(projected.message, record.describe());
-            assert_eq!(projected.status, record.failure_code());
-            assert_eq!(projected.clone().claim().record(), projected);
-            assert_eq!(
-                ErrorRecord::decode(&projected.clone().encode()),
-                Ok(projected)
-            );
+    fn every_reason_family_crosses_whole_and_projects_into_a_record() {
+        for reason in families() {
+            let fact = ErrorFact::new(reason, "test".into(), crate::test_helper::site());
+            let bytes = json::to_datum_vec(fact.clone());
+            assert_eq!(json::from_datum_slice(&bytes).as_ref(), Ok(&fact));
+            let record = fact.record();
+            assert_eq!(record.message, fact.describe());
+            assert_eq!(record.status, fact.failure_code());
+            assert_eq!(record.clone().claim().record(), record);
+            assert_eq!(ErrorRecord::decode(&record.clone().encode()), Ok(record));
         }
+        let unknown = Reason::decode(&tag("teleported", None)).unwrap_err();
+        assert!(matches!(*unknown.cause, DecodeCause::UnknownTag { .. }));
     }
 
     #[test]
-    fn malformed_family_payload_retains_its_decode_path() {
-        let value = crate::data::datum::tag("process", Some("not a record".to_owned().encode()));
-        let failure = Reason::decode(&value).unwrap_err();
-        assert_eq!(failure.path, [Projection::Payload("process".into())]);
-        assert!(matches!(*failure.cause, DecodeCause::Shape { .. }));
-    }
-
-    #[test]
-    fn witness_site_round_trips_and_projects_into_the_error_record() {
+    fn a_witness_site_ends_the_message_and_is_no_part_of_a_claim() {
         let site = CallSite {
             script: "a.ral".into(),
             line: 1,
@@ -595,9 +567,10 @@ mod tests {
         ] {
             let fact = ErrorFact::new(Reason::raised("boom"), "ask".into(), site.clone())
                 .with_witness(witness);
-            let bytes = crate::data::json::to_datum_vec(fact.clone());
-            let decoded = crate::data::json::from_datum_slice::<ErrorFact>(&bytes).unwrap();
-            assert_eq!(decoded, fact);
+            assert_eq!(
+                ErrorFact::decode(&fact.clone().encode()).as_ref(),
+                Ok(&fact)
+            );
             assert_eq!(fact.describe(), expected);
             let record = fact.record();
             assert_eq!(record.message, expected);

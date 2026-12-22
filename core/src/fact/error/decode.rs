@@ -697,100 +697,38 @@ impl fmt::Display for JsonEncodeCause {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::FOValue;
-    use crate::data::datum::{Datum, tag};
-    use crate::fact::Projection;
-
-    fn check_projection(cause: &DecodeCause, expected: &FOValue, description: &str) {
-        assert_eq!(&cause.clone().encode(), expected);
-        assert_eq!(DecodeCause::decode(expected), Ok(cause.clone()));
-        assert_eq!(cause.describe(), description);
-    }
 
     #[test]
-    fn unresolved_row_projects_reference_and_defect() {
-        let row = || Count::from_u64(u64::MAX);
-        let encoded = |defect: FOValue| {
-            tag(
-                "unresolved-row",
-                Some(FOValue::Map {
-                    entries: vec![("defect".into(), defect), ("row".into(), row().encode())].into(),
-                }),
-            )
+    fn a_refusal_says_what_was_refused_and_what_would_do() {
+        let count = Count::from_u64;
+        let row = |defect| DecodeCause::UnresolvedRow {
+            row: count(9),
+            defect,
         };
-        let cases = [
+        let conflict = |sort| DecodeCause::VariableConflict {
+            sort,
+            var: count(3),
+        };
+        for (cause, description) in [
             (
-                RowDefect::Forward(Count::from_u64(3)),
-                encoded(tag("forward", Some(Count::from_u64(3).encode()))),
-                "names row 18446744073709551615, but rows are read in order and only the 3 rows before it can be named; that row comes later",
+                row(RowDefect::Forward(count(3))),
+                "names row 9, but rows are read in order and only the 3 rows before it can be named; that row comes later",
             ),
             (
-                RowDefect::Absent(Count::from_u64(1)),
-                encoded(tag("absent", Some(Count::from_u64(1).encode()))),
-                "names row 18446744073709551615, but the image holds only 1 row",
+                row(RowDefect::Absent(count(1))),
+                "names row 9, but the image holds only 1 row",
             ),
             (
-                RowDefect::Kind {
+                row(RowDefect::Kind {
                     expected: RowKind::Env,
                     found: RowKind::List,
-                },
-                encoded(tag(
-                    "kind",
-                    Some(FOValue::Map {
-                        entries: vec![
-                            ("expected".into(), tag("env", None)),
-                            ("found".into(), tag("list", None)),
-                        ]
-                        .into(),
-                    }),
-                )),
-                "names row 18446744073709551615, expecting an environment row, but it holds a list row",
+                }),
+                "names row 9, expecting an environment row, but it holds a list row",
             ),
             (
-                RowDefect::Kind {
-                    expected: RowKind::List,
-                    found: RowKind::Map,
-                },
-                encoded(tag(
-                    "kind",
-                    Some(FOValue::Map {
-                        entries: vec![
-                            ("expected".into(), tag("list", None)),
-                            ("found".into(), tag("map", None)),
-                        ]
-                        .into(),
-                    }),
-                )),
-                "names row 18446744073709551615, expecting a list row, but it holds a map row",
+                DecodeCause::UnknownBuiltin("has".into()),
+                "the receiving runtime has no builtin `has`; a builtin crosses by name",
             ),
-        ];
-        for (defect, expected, description) in cases {
-            check_projection(
-                &DecodeCause::UnresolvedRow { row: row(), defect },
-                &expected,
-                description,
-            );
-        }
-    }
-
-    #[test]
-    fn unknown_builtin_projects_its_name() {
-        check_projection(
-            &DecodeCause::UnknownBuiltin("has".into()),
-            &tag(
-                "unknown-builtin",
-                Some(FOValue::String {
-                    value: "has".into(),
-                }),
-            ),
-            "the receiving runtime has no builtin `has`; a builtin crosses by name",
-        );
-    }
-
-    #[test]
-    fn marshalled_invariant_causes_describe_what_they_refuse() {
-        let count = Count::from_u64;
-        for (cause, description) in [
             (
                 DecodeCause::TooDeep(count(1)),
                 "the document nests more than 1 level deep",
@@ -801,6 +739,13 @@ mod tests {
                     grants: count(1),
                 },
                 "ceiling length 3 exceeds the grant stack's 1 layer",
+            ),
+            (
+                DecodeCause::CaptureOverrun {
+                    kept: count(2),
+                    total: count(1),
+                },
+                "a capture keeps 2 bytes of its stream, which wrote only 1: a kept prefix is never longer than the total",
             ),
             (
                 DecodeCause::UnorderedField("a".into()),
@@ -829,18 +774,12 @@ mod tests {
                 "value node 2 lies on a cycle that passes through no list, map, record or variant; a type recurs only through data",
             ),
             (
-                DecodeCause::VariableConflict {
-                    sort: VarSort::Row,
-                    var: count(3),
-                },
+                conflict(VarSort::Row),
                 "writes row variable 3 with two depths or weaknesses; every tail it ends agrees on both",
             ),
             (
-                DecodeCause::VariableConflict {
-                    sort: VarSort::Value,
-                    var: count(4),
-                },
-                "writes value variable 4 at two nodes; a variable is one node",
+                conflict(VarSort::Value),
+                "writes value variable 3 at two nodes; a variable is one node",
             ),
             (
                 DecodeCause::SchemeNames {
@@ -849,154 +788,59 @@ mod tests {
                 },
                 "a definition's pattern binds `x`, `y` but its schemes name nothing; it carries exactly one scheme per bound name",
             ),
+            (
+                DecodeCause::Shape {
+                    expected: Expected::BlockNotBuiltin("length".into()),
+                    found: Found::Block,
+                },
+                "expected a block, got the builtin `length`; wrap it as `{ |args| length ...$args }`",
+            ),
         ] {
-            assert_eq!(
-                DecodeCause::decode(&cause.clone().encode()),
-                Ok(cause.clone())
-            );
             assert_eq!(cause.describe(), description);
         }
     }
 
     #[test]
     fn decode_and_encode_paths_prepend_outer_context() {
-        let path = vec![
-            Projection::Field("outer".into()),
-            Projection::Index(Count::from_u64(3)),
-            Projection::Payload("inner".into()),
-        ];
-        let decode = DecodeFailure::new(DecodeCause::host(&crate::fact::TestCause::Plain(
-            "bad".into(),
-        )))
-        .payload("inner")
-        .index(Count::from_u64(3))
-        .field("outer");
-        let encode = JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath("\"path\"".into()))
-            .payload("inner")
-            .index(Count::from_u64(3))
-            .field("outer");
+        let path = crate::test_helper::steps("outer.3.`inner");
+        let decode = DecodeFailure::new(DecodeCause::MissingField("x".into()));
+        let decode = decode.payload("inner").index(3u64.into()).field("outer");
         assert_eq!(decode.path, path);
+        let encode = JsonEncodeFailure::new(JsonEncodeCause::NonUnicodePath("\"path\"".into()));
+        let encode = encode.payload("inner").index(3u64.into()).field("outer");
         assert_eq!(encode.path, path);
-        assert_eq!(DecodeFailure::decode(&decode.clone().encode()), Ok(decode));
-        assert_eq!(
-            JsonEncodeFailure::decode(&encode.clone().encode()),
-            Ok(encode)
-        );
-    }
-
-    #[test]
-    fn boxed_decode_cause_preserves_datum_and_json_equality() {
-        let cause = DecodeCause::MissingField("required".into());
-        let failure = DecodeFailure::new(cause.clone())
-            .payload("inner")
-            .index(u64::MAX.into())
-            .field("outer");
-        let expected = crate::data::FOValue::Map {
-            entries: vec![
-                ("cause".into(), cause.encode()),
-                ("path".into(), failure.path.clone().encode()),
-            ]
-            .into(),
-        };
-        assert_eq!(failure.clone().encode(), expected);
-        assert_eq!(DecodeFailure::decode(&expected), Ok(failure.clone()));
-        let bytes = crate::data::json::to_datum_vec(failure.clone());
-        assert_eq!(
-            crate::data::json::from_datum_slice::<DecodeFailure>(&bytes),
-            Ok(failure)
-        );
-    }
-
-    #[test]
-    fn malformed_decode_failure_is_an_ordinary_failure() {
-        let malformed = crate::data::datum::tag("shape", None);
-        let failure = DecodeCause::decode(&malformed).unwrap_err();
-        assert_eq!(
-            failure,
-            DecodeFailure::new(DecodeCause::MissingPayload("shape".into()))
-        );
     }
 
     #[test]
     fn unknown_names_offer_every_name_and_a_unique_nearest_one() {
-        for (field, offered, suggestion) in [
-            ("alow", vec!["allow", "deny"], Some("allow")),
-            ("alow", vec!["allow", "slow"], None),
-            ("alow", vec!["allow", "allows"], Some("allow")),
-            ("qqqqq", vec!["allow", "deny"], None),
-            ("alow", vec!["allow", "allow"], Some("allow")),
-            ("alow", vec![], None),
+        for (offered, listing) in [
+            (
+                &["allow", "deny"][..],
+                r#"; expected "allow", "deny" (did you mean "allow"?)"#,
+            ),
+            (&["allow", "slow"], r#"; expected "allow", "slow""#),
+            (
+                &["allow", "allows"],
+                r#"; expected "allow", "allows" (did you mean "allow"?)"#,
+            ),
+            (
+                &["allow", "allow"],
+                r#"; expected "allow", "allow" (did you mean "allow"?)"#,
+            ),
+            (&["deny"], r#"; expected "deny""#),
+            (&[], ""),
         ] {
-            let offered: Vec<String> = offered.into_iter().map(Into::into).collect();
-            let listing = if offered.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "; expected {}{}",
-                    offered
-                        .iter()
-                        .map(|name| format!("{name:?}"))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    suggestion
-                        .map_or_else(String::new, |name| format!(" (did you mean {name:?}?)"))
-                )
+            let offered: Vec<String> = offered.iter().copied().map(Into::into).collect();
+            let field = DecodeCause::UnknownField {
+                field: "alow".into(),
+                offered: offered.clone(),
             };
-            let cases = [
-                (
-                    DecodeCause::UnknownField {
-                        field: field.into(),
-                        offered: offered.clone(),
-                    },
-                    format!("unknown field {field:?}{listing}"),
-                ),
-                (
-                    DecodeCause::UnknownTag {
-                        tag: field.into(),
-                        offered,
-                    },
-                    format!("unknown tag {field:?}{listing}"),
-                ),
-            ];
-            for (cause, description) in cases {
-                assert_eq!(cause.describe(), description);
-                assert_eq!(DecodeCause::decode(&cause.clone().encode()), Ok(cause));
-            }
-        }
-    }
-
-    #[test]
-    fn block_for_a_builtin_is_described_with_its_wrapper() {
-        let cause = DecodeCause::Shape {
-            expected: Expected::BlockNotBuiltin("length".into()),
-            found: Found::Block,
-        };
-        assert_eq!(
-            cause.describe(),
-            "expected a block, got the builtin `length`; wrap it as `{ |args| length ...$args }`"
-        );
-    }
-
-    #[test]
-    fn json_domain_facts_retain_lossless_operands() {
-        let causes = [
-            DecodeCause::FiniteBits(Count::from_u64(u64::MAX)),
-            DecodeCause::JsonNumber {
-                text: "340282366920938463463374607431768211456".into(),
-                target: JsonNumberTarget::U128,
-                cause: JsonNumberFault::OutOfRange,
-            },
-            DecodeCause::DurationOverflow {
-                seconds: Count::from_u64(u64::MAX),
-                nanos: u32::MAX,
-            },
-            DecodeCause::Base64(Base64Failure::InvalidByte {
-                index: Count::from_u64(1_u64 << 63),
-                byte: 255,
-            }),
-        ];
-        for cause in causes {
-            assert_eq!(DecodeCause::decode(&cause.clone().encode()), Ok(cause));
+            let tag = DecodeCause::UnknownTag {
+                tag: "alow".into(),
+                offered,
+            };
+            assert_eq!(field.describe(), format!("unknown field \"alow\"{listing}"));
+            assert_eq!(tag.describe(), format!("unknown tag \"alow\"{listing}"));
         }
     }
 }

@@ -3,8 +3,6 @@ use crate::test_helper::deep::{
     DEPTH, deep_list, deep_map, deep_mixed, deep_spine, on_a_small_stack,
 };
 
-const BUILDERS: [fn(usize) -> FOValue; 4] = [deep_list, deep_map, deep_spine, deep_mixed];
-
 /// The last leaf a pre-order walk meets, reached in a loop.
 fn innermost(mut at: &mut FOValue) -> &mut FOValue {
     loop {
@@ -26,81 +24,28 @@ fn innermost(mut at: &mut FOValue) -> &mut FOValue {
     }
 }
 
-fn rebuilt(value: &FOValue) -> FOValue {
-    let Ok(value) = assemble(
-        value
-            .tokens()
-            .map(|token| Ok::<_, Infallible>(token.owned())),
-    );
-    value
-}
-
-/// One of every token kind.
-fn every_kind() -> FOValue {
-    FOValue::Map {
-        entries: vec![
-            ("unit".into(), FOValue::Unit),
-            (
-                "list".into(),
-                FOValue::List {
-                    items: vec![
-                        FOValue::Bool { value: false },
-                        FOValue::Int { value: -7 },
-                        FOValue::Float {
-                            value: Finite::new(0.5).expect("finite"),
-                        },
-                        FOValue::String { value: "s".into() },
-                        FOValue::Bytes { value: vec![1, 2] },
-                    ]
-                    .into(),
-                },
-            ),
-            (
-                "tag".into(),
-                FOValue::Variant {
-                    label: "outer".into(),
-                    payload: Some(
-                        FOValue::Variant {
-                            label: "bare".into(),
-                            payload: None,
-                        }
-                        .into(),
-                    ),
-                },
-            ),
-        ]
-        .into(),
-    }
-}
-
 #[test]
 fn deep_values_clone_compare_print_and_drop_in_constant_stack() {
     on_a_small_stack(|| {
-        for (build, head) in BUILDERS.into_iter().zip([
-            "[List(1), List(1), ",
-            "[Map(1), Key(\"a\"), Map(1), ",
-            "[Tag(\"t\"), Tag(\"t\"), ",
-            "[Map(2), Key(\"duplicate\"), Int(1), Key(\"duplicate\"), List(1), ",
-        ]) {
+        for (build, head) in [
+            (deep_list as fn(usize) -> FOValue, "[List(1), List(1), "),
+            (deep_map, "[Map(1), Key(\"a\"), Map(1), "),
+            (deep_spine, "[Tag(\"t\"), Tag(\"t\"), "),
+            (
+                deep_mixed,
+                "[Map(2), Key(\"duplicate\"), Int(1), Key(\"duplicate\"), List(1), ",
+            ),
+        ] {
             let value = build(DEPTH);
-            let mut other = build(DEPTH);
             assert!(value.clone() == value, "a deep clone is equal");
+            assert!(format!("{value:?}").starts_with(head));
+            let tokens = value
+                .tokens()
+                .map(|token| Ok::<_, Infallible>(token.owned()));
+            let Ok(mut other) = assemble(tokens);
+            assert!(other == value, "assemble inverts tokens");
             *innermost(&mut other) = FOValue::Int { value: 42 };
             assert!(value != other, "a difference at the foot is seen");
-            assert!(format!("{value:?}").starts_with(head));
-        }
-    });
-}
-
-#[test]
-fn assemble_inverts_tokens() {
-    on_a_small_stack(|| {
-        for value in BUILDERS
-            .map(|build| build(DEPTH))
-            .into_iter()
-            .chain([every_kind()])
-        {
-            assert!(rebuilt(&value) == value, "assemble inverts tokens");
         }
     });
 }

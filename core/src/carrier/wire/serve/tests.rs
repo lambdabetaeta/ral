@@ -1,0 +1,616 @@
+use super::*;
+use crate::carrier::testkit::{BARE, assert_normalized, definition, enquiring_runtime, host_error};
+use crate::carrier::{Host, IdentityTransport, Transport, WireTransport, dispatch_to_report};
+use crate::data::datum::untag;
+use crate::fact::{ExitCode as _, FrameTooLarge};
+use crate::host::test_support::env_guard;
+use crate::path::EnginePath;
+use crate::process::cancel::{REQUEST_SERIAL, clear_root_request};
+use crate::process::{CancelCause, SessionScope};
+use crate::protocol::channel::Liveness;
+use crate::protocol::{Control, Ending, PROTOCOL_VERSION, Ran};
+use crate::source::SourceOrigin;
+use crate::test_helper::eventually;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn captured(source: &str) -> Run {
+    Run::captured(source, SourceOrigin::named("<test>"))
+}
+
+fn cancelled() -> SessionScope {
+    let scope = SessionScope::default();
+    scope.cancel(RootCause::Cancelled);
+    scope
+}
+
+// ── Enquiries, with the answers supplied directly ─────────────────────
+
+fn enquiries(
+    send: impl Fn(&PendingEnquiries, EnquiryId) -> Result<(), WriteError> + Send + Sync + 'static,
+) -> WireEnquiries {
+    let pending = Arc::new(PendingEnquiries::default());
+    let sent = Arc::clone(&pending);
+    WireEnquiries {
+        id: DispatchId(1),
+        pending,
+        send_event: Arc::new(move |_, event| {
+            let Event::Enquiry { id, .. } = event else {
+                panic!("expected an enquiry, got {event:?}");
+            };
+            send(&sent, id)
+        }),
+    }
+}
+
+/// Every way out of an enquiry deregisters it.
+fn assert_drained(enquiries: &WireEnquiries) {
+    assert!(enquiries.pending.senders.lock_ignore_poison().is_empty());
+}
+
+#[test]
+fn an_enquiry_wakes_when_its_scope_is_cancelled_parked_or_not() {
+    use crate::shell::runtime::{Escape, Stop};
+    for parked in [true, false] {
+        let scope = SessionScope::default().child();
+        let enquiries = enquiries(|_, _| Ok(()));
+        let cancel = || scope.cancel(CancelCause::Cancelled);
+        let stop = std::thread::scope(|threads| {
+            if parked {
+                threads.spawn(|| {
+                    let sent = || !enquiries.pending.senders.lock_ignore_poison().is_empty();
+                    let sent = eventually(WAIT, || sent().then_some(()));
+                    cancel();
+                    assert!(sent.is_some());
+                });
+            } else {
+                cancel();
+            }
+            enquiries.enquire(FOValue::Unit, &scope)
+        });
+        assert!(
+            matches!(
+                stop,
+                Err(Break::Escape(Escape::Stopped(Stop {
+                    cause: CancelCause::Cancelled,
+                    ..
+                })))
+            ),
+            "parked={parked}"
+        );
+        assert_drained(&enquiries);
+        enquiries.pending.answer(EnquiryId(0), Ok(FOValue::Unit));
+        assert_drained(&enquiries);
+    }
+}
+
+#[test]
+fn an_answer_already_in_hand_outranks_cancellation() {
+    let answered = FOValue::Int { value: 42 };
+    let ready = enquiries(|pending, id| {
+        pending.answer(id, Ok(FOValue::Int { value: 42 }));
+        Ok(())
+    });
+    let answer = ready.enquire(FOValue::Unit, &cancelled().child());
+    assert_eq!(answer.unwrap(), answered);
+    assert_drained(&ready);
+
+    let refusal = || host_error(Reason::raised("no"));
+    let ready = enquiries(move |pending, id| {
+        pending.answer(id, Err(refusal().into()));
+        Ok(())
+    });
+    let Err(Break::Error(error)) = ready.enquire(FOValue::Unit, &cancelled().child()) else {
+        panic!("a ready refusal outranks the cancel");
+    };
+    assert_normalized(&host_error(Reason::raised("no")), &error);
+    assert_drained(&ready);
+}
+
+#[test]
+fn an_enquiry_that_cannot_be_sent_says_why() {
+    let too_large = FrameTooLarge {
+        actual: u64::MAX.into(),
+        limit: 256u64.into(),
+    };
+    let unencodable = ProtocolFailure::Unencodable {
+        operation: ProtocolOperation::Enquiry,
+        cause: too_large.clone(),
+    };
+    for (error, failure) in [
+        (None, ProtocolFailure::ConnectionLostDuringEnquiry),
+        (Some(too_large), unencodable),
+    ] {
+        let enquiries = enquiries(move |_, _| {
+            Err((error.clone()).map_or(WriteError::Disconnected, WriteError::Unencodable))
+        });
+        let scope = SessionScope::default().child();
+        let Err(Break::Error(refused)) = enquiries.enquire(FOValue::Unit, &scope) else {
+            panic!("a send failure is an error, not a stop");
+        };
+        assert_eq!(refused.reason, Reason::Protocol(Box::new(failure)));
+        assert_drained(&enquiries);
+    }
+}
+
+// ── The session, against a front end the test plays ───────────────────
+
+/// A session restores HOME and hears the process's signals: hold this from its
+/// attach through its join.
+fn alone() -> impl Drop {
+    struct Alone<A, B>(#[allow(dead_code)] A, #[allow(dead_code)] B);
+    impl<A, B> Drop for Alone<A, B> {
+        fn drop(&mut self) {}
+    }
+    Alone(REQUEST_SERIAL.lock(), env_guard())
+}
+
+type Session = std::thread::JoinHandle<i32>;
+
+/// A session of `definitions`, and the front end's side of its socket.
+fn session(
+    definitions: &'static [EngineDefinition],
+    write_stall: Duration,
+) -> (UnixStream, Session) {
+    let (front, back) = crate::process::cloexec_socketpair().unwrap();
+    let engine = std::thread::spawn(move || {
+        let channel = WireChannel::from_stream(back);
+        engine_session(channel, definitions, HOST_SILENCE_DEADLINE, write_stall)
+    });
+    (front, engine)
+}
+
+/// The test process's own cwd and HOME, so that attaching changes neither.
+fn attach(definition: &str) -> Attach {
+    let home = std::env::var_os("HOME").map_or_else(|| "/".into(), std::path::PathBuf::from);
+    Attach::new(
+        definition,
+        EnginePath::Host(std::env::current_dir().unwrap()),
+        EnginePath::Host(home),
+    )
+}
+
+struct Front {
+    channel: WireChannel,
+    /// Kept to half-close: the engine reads EOF while its reports still cross.
+    end: UnixStream,
+    /// Frames read past while awaiting another.
+    seen: Vec<Frame>,
+    engine: Session,
+}
+
+impl Front {
+    fn unattached(write_stall: Duration) -> Self {
+        static DEFINITIONS: [EngineDefinition; 1] = [definition(
+            "test",
+            |_| {
+                crate::shell::boot::boot_runtime(
+                    crate::io::terminal::TerminalState::default(),
+                    crate::shell::boot::BakedPrelude::runtime(),
+                    &crate::shell::boot::HostSurface::default(),
+                )
+            },
+            |_, _| Ok(None),
+        )];
+        let (front, engine) = session(&DEFINITIONS, write_stall);
+        Self {
+            end: front.try_clone().unwrap(),
+            channel: WireChannel::from_stream(front),
+            seen: Vec::new(),
+            engine,
+        }
+    }
+
+    fn attached(write_stall: Duration) -> Self {
+        let mut front = Self::unattached(write_stall);
+        front.send(Frame::Attach(attach("test")));
+        front
+    }
+
+    fn send(&mut self, frame: Frame) {
+        self.channel.write_frame(frame).unwrap();
+    }
+
+    fn dispatch(&mut self, id: u64, source: &str) {
+        self.send(Frame::Dispatch {
+            id: DispatchId(id),
+            run: Box::new(captured(source)),
+        });
+    }
+
+    fn expect<T>(&mut self, wanted: impl Fn(&Frame) -> Option<T>) -> T {
+        if let Some(found) = self.seen.iter().find_map(&wanted) {
+            return found;
+        }
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let readable = self.channel.poll_readable(Some(left)).unwrap();
+            assert!(readable, "no such frame in {WAIT:?}: {:?}", self.seen);
+            let frame = self.channel.read_frame().unwrap().expect("a living engine");
+            if let Some(found) = wanted(&frame) {
+                return found;
+            }
+            self.seen.push(frame);
+        }
+    }
+
+    fn report(&mut self, dispatch: u64) -> Report {
+        self.expect(|frame| match frame {
+            Frame::Event {
+                id,
+                event: Event::Report(report),
+            } if id.0 == dispatch => Some(report.clone()),
+            _ => None,
+        })
+    }
+
+    fn hang_up(self) -> i32 {
+        self.end.shutdown(std::net::Shutdown::Write).unwrap();
+        self.engine.join().unwrap()
+    }
+}
+
+fn is_two(report: &Report) -> bool {
+    matches!(
+        report,
+        Report::Ran(Ran {
+            ending: Ending::Ok(FOValue::Int { value: 2 }),
+            ..
+        })
+    )
+}
+
+#[test]
+fn detach_acknowledges_engine_and_loose_worker_teardown() {
+    let _alone = alone();
+    let mut front = Front::attached(HOST_SILENCE_DEADLINE);
+    front.dispatch(1, "let h = spawn { /bin/sleep 30 }");
+    front.report(1);
+    front.send(Frame::Detach);
+    front.expect(|f| matches!(f, Frame::Session(SessionEvent::Ended)).then_some(()));
+    assert_eq!(front.engine.join().unwrap(), 0);
+}
+
+#[test]
+fn a_session_never_attached_ends_with_its_status() {
+    let _alone = alone();
+    let unattached = || Front::unattached(HOST_SILENCE_DEADLINE);
+    assert_eq!(unattached().hang_up(), 0, "a hangup is an orderly close");
+    let mut early = unattached();
+    early.send(Frame::Ping(1));
+    assert_eq!(
+        early.engine.join().unwrap(),
+        1,
+        "only an attach comes first"
+    );
+
+    let unknown = attach("no-such-definition");
+    let mut skewed = unknown.clone();
+    skewed.engine.proto_version += 1;
+    let mismatch = ProtocolFailure::VersionMismatch {
+        front: PROTOCOL_VERSION + 1,
+        engine: PROTOCOL_VERSION,
+    };
+    // Another version's definitions cannot be judged.
+    for (attach, failure) in [
+        (skewed, mismatch),
+        (
+            unknown,
+            ProtocolFailure::UnknownDefinition("no-such-definition".into()),
+        ),
+    ] {
+        let mut front = unattached();
+        front.send(Frame::Attach(attach));
+        let refused = front.expect(|f| match f {
+            Frame::Session(SessionEvent::Refused(why)) => Some(why.reason.clone()),
+            _ => None,
+        });
+        assert_eq!(refused, Reason::Protocol(Box::new(failure)));
+        assert_eq!(front.engine.join().unwrap(), 1);
+    }
+}
+
+#[test]
+fn a_frame_out_of_protocol_ends_the_session_with_one() {
+    let _alone = alone();
+    let mut front = Front::attached(HOST_SILENCE_DEADLINE);
+    front.send(Frame::Pong(1));
+    assert_eq!(front.engine.join().unwrap(), 1);
+}
+
+#[test]
+fn a_busy_engine_refuses_a_dispatch_and_a_probe_and_hangup_ends_its_run() {
+    let _alone = alone();
+    let mut front = Front::attached(HOST_SILENCE_DEADLINE);
+    front.dispatch(1, "/bin/sleep 30");
+    front.dispatch(2, "$[1 + 1]");
+    let busy = Report::refused(Reason::Protocol(Box::new(ProtocolFailure::Busy)));
+    assert_eq!(front.report(2), busy);
+    front.send(Frame::Probe {
+        id: DispatchId(3),
+        probe: Probe::Cwd,
+    });
+    let reading = front.expect(|f| match f {
+        Frame::Event {
+            id: DispatchId(3),
+            event: Event::Reading(answer),
+        } => Some(answer.clone()),
+        _ => None,
+    });
+    assert_eq!(reading, Err(ProbeFailure::Busy));
+    assert_eq!(front.hang_up(), 0);
+}
+
+/// The strike follows its dispatch at once, before the worker has begun it.
+#[test]
+fn an_interrupt_unwinds_the_run_it_names_and_the_session_lives_on() {
+    let _alone = alone();
+    let mut front = Front::attached(HOST_SILENCE_DEADLINE);
+    front.dispatch(1, "/bin/sleep 30");
+    front.send(Frame::Control(Control::Strike {
+        dispatch: DispatchId(1),
+        cause: CancelCause::Interrupted,
+    }));
+    assert_eq!(front.report(1).code(), 130);
+    front.dispatch(2, "$[1 + 1]");
+    assert!(is_two(&front.report(2)));
+    assert_eq!(front.hang_up(), 0);
+}
+
+/// The root request latches: a run dispatched after it is cancelled too.
+#[test]
+fn a_process_terminate_ends_the_wire_engines_session() {
+    let _alone = alone();
+    let mut front = Front::attached(HOST_SILENCE_DEADLINE);
+    front.dispatch(1, "$[1 + 1]");
+    assert!(is_two(&front.report(1)));
+    crate::process::request_root_cancel(RootCause::Terminated);
+    front.dispatch(2, "/bin/sleep 30");
+    let report = front.report(2);
+    clear_root_request();
+    assert_eq!(report.code(), 143);
+    assert_eq!(front.hang_up(), 0);
+}
+
+#[test]
+fn a_worker_settled_after_its_dispatch_crosses_as_a_session_frame() {
+    let _alone = alone();
+    let tmp = tempfile::tempdir().unwrap();
+    let gate = tmp.path().join("gate");
+    let mut front = Front::attached(HOST_SILENCE_DEADLINE);
+    let wait = format!("until [ -e {} ]; do sleep 0.01; done", gate.display());
+    front.dispatch(1, &format!("let h = spawn {{ sh -c '{wait}' }}"));
+    front.report(1);
+    std::fs::write(gate, "").unwrap();
+    let batch = front.expect(|f| match f {
+        Frame::Session(SessionEvent::DeferredSurface(batch)) => Some(batch.clone()),
+        _ => None,
+    });
+    let last = batch.last().and_then(untag);
+    assert!(matches!(last, Some(("done", _))), "{batch:?}");
+    assert_eq!(front.hang_up(), 0);
+}
+
+/// The front end hangs up only on the engine's side: its socket stays open.
+#[test]
+fn a_front_end_that_stops_reading_is_treated_as_dead() {
+    let _alone = alone();
+    let mut front = Front::attached(Duration::from_millis(50));
+    let word = "x".repeat(1 << 16);
+    let big = "$w".repeat(16);
+    front.dispatch(1, &format!("let w = '{word}'; surface `data \"{big}\""));
+    let ended = eventually(WAIT, || front.engine.is_finished().then_some(()));
+    assert!(ended.is_some(), "a stalled surface write ends the session");
+    assert_eq!(front.engine.join().unwrap(), 1);
+}
+
+// ── The session, against the wire carrier ─────────────────────────────
+
+fn adopt(front: UnixStream, definition: &str) -> WireTransport {
+    let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
+    transport.attach(attach(definition));
+    transport.await_attached().unwrap();
+    transport
+}
+
+/// Answers enquiries with `answer`, once `surface-first` has surfaced.
+struct Answering {
+    surfaced: bool,
+    answer: Result<FOValue, Error>,
+}
+
+impl Host for Answering {
+    fn surface(&mut self, value: &FOValue) {
+        self.surfaced |= untag(value) == Some(("surface-first", None));
+    }
+
+    fn enquire(&mut self, _: FOValue) -> Result<FOValue, Error> {
+        assert!(
+            self.surfaced,
+            "a surface reaches the host before an enquiry"
+        );
+        self.answer.clone()
+    }
+}
+
+#[test]
+fn both_carriers_surface_before_they_ask_and_report_the_answer_or_refusal() {
+    static DEFINITIONS: [EngineDefinition; 1] = [definition(
+        "asking",
+        |spec| {
+            let mut runtime = enquiring_runtime(spec)?;
+            runtime.install_builtins(crate::shell::builtins::SURFACE_BUILTIN);
+            Ok(runtime)
+        },
+        |_, _| Ok(None),
+    )];
+    let ask = |transport: &dyn Transport, answer| {
+        let surfaced = false;
+        let run = captured("surface `surface-first; ask-host");
+        dispatch_to_report(transport, run, &mut Answering { surfaced, answer }, None).unwrap()
+    };
+    let exercise = |transport: &dyn Transport| {
+        assert!(is_two(&ask(transport, Ok(FOValue::Int { value: 2 }))));
+        let reason = Reason::host(&crate::fact::TestCause {
+            message: "refused".into(),
+            advice: vec!["host advice".into()],
+        });
+        let Report::Ran(Ran {
+            ending: Ending::Err(fact),
+            rendered,
+            ..
+        }) = ask(transport, Err(host_error(reason.clone())))
+        else {
+            panic!("a host refusal is an evaluated error");
+        };
+        // The host's own place in its source stays with the host.
+        assert_eq!(fact.reason(), &reason);
+        assert_eq!(fact.frame(), "ask-host");
+        assert_eq!(&*fact.site().script, "<test>");
+        let mut rest = rendered.as_str();
+        for word in ["outer: inner", "refused", "first", "second", "host advice"] {
+            let (_, after) = rest.split_once(word).expect(&rendered);
+            rest = after;
+        }
+    };
+
+    let _alone = alone();
+    exercise(&IdentityTransport::boot(&DEFINITIONS, attach("asking")).unwrap());
+    let (front, engine) = session(&DEFINITIONS, HOST_SILENCE_DEADLINE);
+    let wire = adopt(front, "asking");
+    exercise(&wire);
+    wire.end().unwrap();
+    assert_eq!(engine.join().unwrap(), 0);
+}
+
+/// `run` over a bare wire engine, and the frames the front end sent it. The
+/// relay records each before the engine can answer it.
+fn relayed<R>(run: impl FnOnce(&WireTransport) -> R) -> (R, Vec<Frame>) {
+    let _alone = alone();
+    let (front, relay_front) = crate::process::cloexec_socketpair().unwrap();
+    let (relay_back, engine) = session(&BARE, HOST_SILENCE_DEADLINE);
+    let end = relay_back.try_clone().unwrap();
+    let mut from_front = WireChannel::from_stream(relay_front);
+    let mut to_front = from_front.try_clone().unwrap();
+    let mut from_back = WireChannel::from_stream(relay_back);
+    let mut to_back = from_back.try_clone().unwrap();
+    let uplink = std::thread::spawn(move || {
+        let mut frames = Vec::new();
+        while let Ok(Some(frame)) = from_front.read_frame() {
+            frames.push(frame.clone());
+            if to_back.write_frame(frame).is_err() {
+                break;
+            }
+        }
+        end.shutdown(std::net::Shutdown::Write).unwrap();
+        frames
+    });
+    let downlink = std::thread::spawn(move || {
+        while let Ok(Some(frame)) = from_back.read_frame() {
+            // Hold a report across polls, to expose a second strike.
+            if matches!(
+                &frame,
+                Frame::Event {
+                    event: Event::Report(_),
+                    ..
+                }
+            ) {
+                std::thread::sleep(POLL_SLICE * 3);
+            }
+            if to_front.write_frame(frame).is_err() {
+                break;
+            }
+        }
+        to_front.shutdown();
+    });
+    let transport = adopt(front, "bare");
+    let result = run(&transport);
+    drop(transport);
+    let frames = uplink.join().unwrap();
+    downlink.join().unwrap();
+    assert_eq!(engine.join().unwrap(), 0);
+    let traffic = |f: &Frame| matches!(f, Frame::Dispatch { .. } | Frame::Control(_));
+    (result, frames.into_iter().filter(traffic).collect())
+}
+
+fn dispatch(transport: &WireTransport, source: &str, within: Option<&Scope>) -> Report {
+    dispatch_to_report(transport, captured(source), &mut (), within).unwrap()
+}
+
+#[test]
+fn cancelling_within_strikes_its_wire_dispatch_once_and_not_the_next() {
+    let tmp = tempfile::tempdir().unwrap();
+    let running = tmp.path().join("running");
+    let source = format!("sh -c 'touch {}; exec sleep 30'", running.display());
+    let within = SessionScope::default().child();
+    let ((first, next), frames) = relayed(|transport| {
+        let first = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                let started = eventually(WAIT, || running.exists().then_some(()));
+                within.cancel(CancelCause::Cancelled);
+                assert!(started.is_some());
+            });
+            dispatch(transport, &source, Some(&within))
+        });
+        (first, dispatch(transport, "$[1 + 1]", None))
+    });
+    assert_eq!(first.code(), Ending::Stopped(CancelCause::Cancelled).code());
+    assert!(is_two(&next));
+    let [
+        Frame::Dispatch { id, .. },
+        Frame::Control(Control::Strike {
+            dispatch,
+            cause: CancelCause::Cancelled,
+        }),
+        Frame::Dispatch { .. },
+    ] = &frames[..]
+    else {
+        panic!("one strike, before the next dispatch: {frames:?}")
+    };
+    assert_eq!(dispatch, id);
+}
+
+/// Even a cause that would end a session ends only the dispatch it struck.
+#[test]
+fn a_dispatch_under_a_cancelled_scope_is_struck_first_and_runs_no_effect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let effect = tmp.path().join("effect");
+    let causes = [
+        CancelCause::ReaderGone,
+        CancelCause::Interrupted,
+        CancelCause::Cancelled,
+        CancelCause::TimedOut,
+        CancelCause::Terminated,
+        CancelCause::Aborted,
+    ];
+    let ((), frames) = relayed(|transport| {
+        for cause in causes {
+            let within = SessionScope::default().child();
+            within.cancel(cause);
+            let source = format!("touch {}", effect.display());
+            let Report::Ran(Ran { ending, .. }) = dispatch(transport, &source, Some(&within))
+            else {
+                panic!("a struck run still reports its ending");
+            };
+            assert_eq!(ending, Ending::Stopped(cause));
+            assert_eq!(transport.session_ended(), Ok(None));
+        }
+        assert!(is_two(&dispatch(transport, "$[1 + 1]", None)));
+    });
+    assert!(!effect.exists());
+    for (pair, cause) in frames.chunks(2).zip(causes) {
+        let [
+            Frame::Control(Control::Strike {
+                dispatch,
+                cause: struck,
+            }),
+            Frame::Dispatch { id, .. },
+        ] = pair
+        else {
+            panic!("the strike goes ahead of its dispatch: {pair:?}")
+        };
+        assert_eq!((dispatch, *struck), (id, cause));
+    }
+    assert_eq!(frames.len(), 2 * causes.len() + 1);
+}

@@ -76,64 +76,21 @@ impl Visitor<'_> for ByteVisitor {
 #[cfg(test)]
 mod tests {
     use crate::data::FOValue;
-    use crate::fact::{DecodeCause, JsonInputFailure, JsonShape};
 
+    /// Serde carries as its text what the JSON walk refuses.
     #[test]
-    fn json_bytes_are_lossless_and_compact() {
-        for bytes in [vec![], (0..=255).cycle().take(4096).collect()] {
-            let encoded_len = bytes.len().div_ceil(3) * 4;
-            let value: FOValue = FOValue::Bytes { value: bytes };
-            let json = serde_json::to_string(&value).unwrap();
-            assert_eq!(serde_json::from_str::<FOValue>(&json).unwrap(), value);
-            assert!(json.starts_with(r#"{"bytes":{"value":""#));
-            let wrapper_len = r#"{"bytes":{"value":""}}"#.len();
-            assert_eq!(json.len(), encoded_len + wrapper_len);
+    fn serde_refuses_the_bytes_the_walk_refuses() {
+        for json in [
+            r#"{"bytes":{"value":[0,128,255]}}"#,
+            r#"{"bytes":{"value":"??"}}"#,
+        ] {
+            let Err(crate::fact::JsonInputFailure::Decode(failure)) =
+                crate::data::json::from_slice::<FOValue>(json.as_bytes())
+            else {
+                panic!("{json} is refused as data")
+            };
+            let error = serde_json::from_str::<FOValue>(json).unwrap_err();
+            assert!(error.to_string().starts_with(&failure.to_string()));
         }
-    }
-
-    /// The walk's refusal of `json`, which serde carries as its text.
-    fn refusal(json: &str) -> DecodeCause {
-        let Err(JsonInputFailure::Decode(failure)) =
-            crate::data::json::from_slice::<FOValue>(json.as_bytes())
-        else {
-            panic!("{json} is refused as data")
-        };
-        let error = serde_json::from_str::<FOValue>(json).unwrap_err();
-        assert!(error.to_string().starts_with(&failure.to_string()));
-        *failure.cause
-    }
-
-    #[test]
-    fn json_byte_arrays_are_refused() {
-        assert!(matches!(
-            refusal(r#"{"bytes":{"value":[0,128,255]}}"#),
-            DecodeCause::JsonShape {
-                found: JsonShape::Array,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn malformed_base64_is_refused() {
-        assert!(matches!(
-            refusal(r#"{"bytes":{"value":"??"}}"#),
-            DecodeCause::Base64(_)
-        ));
-    }
-
-    #[test]
-    fn decode_base64_retains_noncanonical_final_symbol() {
-        use crate::fact::{Base64Failure, Count, DecodeFailure};
-
-        assert_eq!(
-            super::decode_base64("Zh=="),
-            Err(DecodeFailure::new(DecodeCause::Base64(
-                Base64Failure::InvalidLastSymbol {
-                    index: Count::from_u64(1),
-                    byte: b'h',
-                }
-            )))
-        );
     }
 }

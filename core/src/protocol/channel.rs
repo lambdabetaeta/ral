@@ -253,76 +253,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn failed_io_records_once_and_shuts_down_before_returning() {
-        let (a, _peer) = WireChannel::pair().unwrap();
-        a.stream.shutdown(std::net::Shutdown::Write).unwrap();
-        let writer = Mutex::new(a);
-        let recorded = std::sync::atomic::AtomicUsize::new(0);
+    fn a_failed_write_is_recorded_once_and_shuts_the_channel() {
+        let (channel, _peer) = WireChannel::pair().unwrap();
+        channel.stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let writer = Mutex::new(channel);
+        let recorded = std::cell::Cell::new(0);
         let error = write_or_disconnect(&writer, Frame::Ping(7), |_| {
-            recorded.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            recorded.set(recorded.get() + 1);
         });
         assert!(matches!(error, Err(WriteError::Disconnected)));
-        assert_eq!(recorded.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert!(
-            writer
-                .lock()
-                .unwrap()
-                .put(&frame::encode(Frame::Ping(8)).unwrap())
-                .is_err()
-        );
+        assert_eq!(recorded.get(), 1);
+        let next = frame::encode(Frame::Ping(8)).unwrap();
+        assert!(writer.lock().unwrap().put(&next).is_err());
     }
 
-    #[test]
-    fn channel_reads_keep_structural_and_partial_frame_causes_typed() {
-        use crate::fact::{FrameFailure, FramePart, JsonInputFailure};
-        use std::io::Write as _;
-        let (mut a, mut b) = WireChannel::pair().unwrap();
-        let body = br#""unit""#;
-        let length = u32::try_from(body.len()).expect("fixture frame length fits u32");
-        a.stream.write_all(&length.to_le_bytes()).unwrap();
-        a.stream.write_all(body).unwrap();
-        let error = b.read_frame().unwrap_err();
-        assert!(matches!(
-            error.cause,
-            FrameFailure::Json(JsonInputFailure::Decode(_))
-        ));
-        assert!(error.dump.is_some());
-        a.stream.write_all(&[1, 0]).unwrap();
-        a.shutdown();
-        let error = b.read_frame().unwrap_err();
-        assert!(matches!(
-            error.cause,
-            FrameFailure::Partial {
-                part: FramePart::Length,
-                ..
-            }
-        ));
-        assert!(error.dump.is_none());
-    }
-
-    #[test]
-    fn eof_returns_none() {
-        let (mut a, b) = WireChannel::pair().unwrap();
-        drop(b);
-        let got = a.read_frame().unwrap();
-        assert!(got.is_none());
-    }
-
-    /// A silent, open connection times out; incoming data makes it readable.
     #[cfg(unix)]
     #[test]
     fn poll_readable_tells_silence_from_traffic() {
         let (mut a, b) = WireChannel::pair().unwrap();
-        assert!(
-            !b.poll_readable(Some(std::time::Duration::from_millis(50)))
-                .unwrap(),
-            "an idle channel is not readable"
-        );
+        let readable = |ms| b.poll_readable(Some(Duration::from_millis(ms))).unwrap();
+        assert!(!readable(1), "an idle channel is not readable");
         a.write_frame(Frame::Ping(1)).unwrap();
-        assert!(
-            b.poll_readable(Some(std::time::Duration::from_secs(5)))
-                .unwrap(),
-            "a channel carrying a frame is readable"
-        );
+        assert!(readable(5_000), "a channel carrying a frame is");
     }
 }

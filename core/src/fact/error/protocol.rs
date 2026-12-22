@@ -480,70 +480,21 @@ impl ConnectionFailure {
 }
 
 #[cfg(test)]
-mod payload_presentation_tests {
+mod tests {
     use super::super::decode::DecodeCause;
-    use super::super::shared::Projection;
     use super::*;
-    use crate::data::datum::Datum;
-    use crate::error::Error;
-    use crate::fact::Reason;
-    use std::fmt::Write as _;
-
-    fn check(value: &ProtocolFailure, description: &str, advice: &[&str]) {
-        let back = ProtocolFailure::decode(&value.clone().encode()).unwrap();
-        assert_eq!(&back, value);
-        for value in [value, &back] {
-            assert_eq!(value.describe(), description);
-            let reason = Reason::Protocol(Box::new(value.clone()));
-            assert_eq!(reason.advice(), advice);
-            let error = Error::new(reason);
-            assert_eq!(error.hints(), []);
-            let mut expected = description.to_owned();
-            for hint in advice {
-                let _ = write!(expected, "\nhint: {hint}");
-            }
-            assert_eq!(error.plain(), expected);
-        }
-    }
-
-    fn decode(
-        kind: ProtocolData,
-        operation: &str,
-        path: &[Projection],
-        cause: &DecodeCause,
-    ) -> ProtocolFailure {
-        ProtocolFailure::Decode {
-            kind,
-            operation: operation.into(),
-            cause: DecodeFailure {
-                path: path.to_vec(),
-                cause: Box::new(cause.clone()),
-            },
-        }
-    }
 
     #[test]
-    fn parent_projects_as_a_bare_label() {
-        let parent = crate::data::datum::tag("parent", None);
-        assert_eq!(ProtocolData::Parent.encode(), parent);
-        assert_eq!(ProtocolData::decode(&parent), Ok(ProtocolData::Parent));
-    }
-
-    #[test]
-    fn parent_decode_is_presented_as_malformed_parent_at_its_path() {
-        let value = decode(
-            ProtocolData::Parent,
-            "child",
-            &[
-                Projection::Field("rows".into()),
-                Projection::Index(Count::from_u64(0)),
-            ],
-            &DecodeCause::UnknownBuiltin("x".into()),
-        );
-        check(
-            &value,
-            "child: cannot read the image of the parent shell that ral itself wrote for this child: field \"rows\": element 0: the receiving runtime has no builtin `x`; a builtin crosses by name. A refusal here means the two engines differ in version, or ral has a bug; it is not caused by your program",
-            &[],
+    fn a_malformed_parent_is_presented_as_no_fault_of_the_program() {
+        let cause = DecodeFailure::new(DecodeCause::UnknownBuiltin("x".into()));
+        let failure = ProtocolFailure::Decode {
+            kind: ProtocolData::Parent,
+            operation: "child".into(),
+            cause: cause.index(0u64.into()).field("rows"),
+        };
+        assert_eq!(
+            failure.describe(),
+            "child: cannot read the image of the parent shell that ral itself wrote for this child: field \"rows\": element 0: the receiving runtime has no builtin `x`; a builtin crosses by name. A refusal here means the two engines differ in version, or ral has a bug; it is not caused by your program"
         );
     }
 }

@@ -13,7 +13,7 @@
 
 - `admit_val`, `admit_comp`, `admit_module` (`core/src/marshal/read/ir.rs`) call `Scheme::new` and `Site::new`; `IrData` is implemented by `RawData` (`core/src/marshal/wire.rs`) and `RuntimeData` (`core/src/ir.rs`).
 - The one reader is `marshal::read`, called by `Shell::child_of` for both carriers (`core/src/marshal.rs`, `core/src/shell/runtime/state/construct.rs`).
-- Pinned in `core/src/marshal/tests/ir.rs`, for example `malformed_schemes_in_linked_and_recursively_linked_modules_are_typed_refusals`.
+- Pinned in `core/src/marshal/tests/ir.rs`, for example `a_malformed_scheme_is_refused_wherever_a_parent_carries_one`.
 
 ## See also
 

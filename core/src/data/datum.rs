@@ -719,96 +719,105 @@ impl<A: Datum, B: Datum> Datum for (A, B) {
 mod tests {
     use super::*;
     use crate::data::Items;
+    use crate::fact::TextPreview;
+    use crate::test_helper::steps;
     use crate::ty::Typed;
 
-    #[test]
-    fn a_unit_payload_is_absent_in_tag_and_untag() {
-        let raw = |payload: Option<FOValue>| FOValue::Variant {
-            label: "ok".into(),
-            payload: payload.map(Payload::from),
-        };
-        assert_eq!(tag("ok", Some(FOValue::Unit)), raw(None));
-        assert_eq!(tag("ok", Some(1_i64.encode())), raw(Some(1_i64.encode())));
-        for absent in [None, Some(FOValue::Unit)] {
-            assert_eq!(untag(&raw(absent)), Some(("ok", None)));
+    fn map(entries: Vec<(&str, FOValue)>) -> FOValue {
+        FOValue::Map {
+            entries: entries.into_iter().map(|(k, v)| (k.into(), v)).collect(),
         }
-        let one = raw(Some(1_i64.encode()));
-        assert_eq!(untag(&one), Some(("ok", Some(&1_i64.encode()))));
+    }
+
+    /// `` `label () ``, its unit payload written out.
+    fn explicit(label: &str) -> FOValue {
+        FOValue::Variant {
+            label: label.into(),
+            payload: Some(FOValue::Unit.into()),
+        }
+    }
+
+    fn missing(label: &str) -> DecodeFailure {
+        DecodeFailure::new(DecodeCause::MissingPayload(label.into()))
+    }
+
+    fn mismatch(shape: ValueShape, found: &FOValue) -> DecodeCause {
+        *expected(shape, found).cause
     }
 
     #[test]
-    fn an_absent_payload_decodes_when_the_decoder_accepts_unit() {
-        #[derive(Debug, PartialEq, Eq)]
-        enum Carrier {
-            Carried(()),
-            Number(i64),
+    fn a_unit_payload_and_an_absent_one_are_the_same() {
+        assert_eq!(tag("ok", Some(FOValue::Unit)), tag("ok", None));
+        assert_ne!(tag("ok", None), explicit("ok"));
+        assert_eq!(untag(&explicit("ok")), Some(("ok", None)));
+        let one = tag("ok", Some(1_i64.encode()));
+        assert_eq!(untag(&one), Some(("ok", Some(&1_i64.encode()))));
+
+        for some in [tag("some", None), explicit("some")] {
+            assert_eq!(Option::<()>::decode(&some), Ok(Some(())));
+            assert_eq!(Option::<FOValue>::decode(&some), Ok(Some(FOValue::Unit)));
+            assert_eq!(Option::<i64>::decode(&some), Err(missing("some")));
         }
-        variant!(Carrier {
-            Carried(()): "carried",
-            Number(i64): "number",
-        });
-        for payload in [None, Some(FOValue::Unit)] {
-            assert_eq!(
-                Carrier::decode(&FOValue::Variant {
-                    label: "carried".into(),
-                    payload: payload.clone().map(Payload::from)
-                }),
-                Ok(Carrier::Carried(()))
-            );
-            assert_eq!(
-                Option::<()>::decode(&FOValue::Variant {
-                    label: "some".into(),
-                    payload: payload.map(Payload::from)
-                }),
-                Ok(Some(()))
-            );
-        }
-        for (why, label) in [
-            (Carrier::decode(&tag("number", None)).unwrap_err(), "number"),
-            (
-                Option::<i64>::decode(&tag("some", None)).unwrap_err(),
-                "some",
-            ),
-            (
-                Result::<(), i64>::decode(&tag("err", None)).unwrap_err(),
-                "err",
-            ),
-        ] {
-            assert_eq!(
-                why,
-                DecodeFailure::new(DecodeCause::MissingPayload(label.into()))
-            );
-        }
-        assert_eq!(
-            Option::<FOValue>::decode(&tag("some", None)),
-            Ok(Some(FOValue::Unit))
-        );
+        assert_eq!(Option::<()>::decode(&None::<()>.encode()), Ok(None));
         assert_eq!(Result::<(), i64>::decode(&tag("ok", None)), Ok(Ok(())));
         assert_eq!(
-            Result::<i64, FOValue>::decode(&tag("err", None)),
-            Ok(Err(FOValue::Unit))
+            Result::<(), i64>::decode(&tag("err", None)),
+            Err(missing("err"))
         );
     }
 
     #[test]
-    fn an_optional_unit_round_trips() {
-        for value in [None, Some(())] {
-            assert_eq!(Option::<()>::decode(&value.encode()), Ok(value));
+    fn an_integer_is_refused_beyond_its_type() {
+        fn check<T: Datum>(good: &[i64], bad: &[i64], target: DecodeIntegerTarget) {
+            for n in good {
+                assert!(T::decode(&n.encode()).is_ok_and(|x| x.encode() == n.encode()));
+            }
+            for &n in bad {
+                assert_eq!(T::decode(&n.encode()).err(), Some(integer_range(n, target)));
+            }
         }
-        assert_eq!(Option::<i64>::decode(&Some(1_i64).encode()), Ok(Some(1)));
+        use DecodeIntegerTarget as Target;
+        check::<u8>(&[0, 255], &[-1, 256], Target::Byte);
+        check::<NonZeroU8>(&[1, 255], &[0, 256], Target::FailureStatus);
+        check::<i32>(&[i32::MIN.into()], &[i64::MAX], Target::I32);
+        check::<u32>(&[u32::MAX.into()], &[-1], Target::U32);
+        check::<UnsignedInt<u64>>(&[1, i64::MAX], &[-1], Target::U64);
+        check::<UnsignedInt<usize>>(&[1], &[-1], Target::Usize);
+        assert!(u8::decode(&FOValue::Unit).is_err());
     }
 
     #[test]
-    fn a_byte_decodes_only_a_byte() {
-        assert_eq!(u8::decode(&255_i64.encode()), Ok(255));
-        assert_eq!(u8::decode(&0_i64.encode()), Ok(0));
-        for n in [-1_i64, 256] {
-            assert_eq!(
-                u8::decode(&n.encode()),
-                Err(integer_range(n, DecodeIntegerTarget::Byte))
-            );
+    fn wide_unsigned_datum_matches_count_at_full_width() {
+        for n in [0, u64::from(u32::MAX), 1_u64 << 63, u64::MAX] {
+            let wire = Count::from(n).encode();
+            assert_eq!(n.encode(), wire);
+            assert_eq!(u64::decode(&wire), Ok(n));
+            let host = usize::try_from(n)
+                .map_err(|_| DecodeFailure::new(DecodeCause::UsizeRange(Count::from(n))));
+            assert_eq!(usize::decode(&wire), host);
         }
-        assert!(u8::decode(&FOValue::Unit).is_err());
+        assert!(u64::decode(&1_i64.encode()).is_err());
+        assert_eq!(UnsignedInt(u64::MAX).encode(), i64::MAX.encode());
+    }
+
+    #[test]
+    fn a_duration_carries_its_nanos_and_is_refused_past_its_range() {
+        let duration = |seconds: u64, nanos: u32| {
+            map(vec![
+                ("seconds", seconds.encode()),
+                ("nanos", nanos.encode()),
+            ])
+        };
+        let carried = Duration::decode(&duration(1, 1_500_000_000));
+        assert_eq!(carried, Ok(Duration::new(2, 500_000_000)));
+        let overflow = DecodeCause::DurationOverflow {
+            seconds: u64::MAX.into(),
+            nanos: 1_000_000_000,
+        };
+        assert_eq!(
+            Duration::decode(&duration(u64::MAX, 1_000_000_000)),
+            Err(DecodeFailure::new(overflow))
+        );
     }
 
     #[test]
@@ -818,85 +827,27 @@ mod tests {
             values: Vec<Option<(i64, bool)>>,
         }
         record!(Envelope { values: "values" });
-        let value = FOValue::Map {
-            entries: vec![(
-                "values".into(),
-                FOValue::List {
-                    items: vec![tag(
-                        "some",
-                        Some(FOValue::List {
-                            items: vec![1_i64.encode(), "bad".to_string().encode()].into(),
-                        }),
-                    )]
-                    .into(),
-                },
-            )]
-            .into(),
+        let bad = "bad".to_owned().encode();
+        let pair = FOValue::List {
+            items: vec![1_i64.encode(), bad.clone()].into(),
         };
-        let failure = Envelope::decode(&value).unwrap_err();
+        let value = map(vec![("values", vec![tag("some", Some(pair))].encode())]);
         assert_eq!(
-            failure.path,
-            vec![
-                crate::fact::Projection::Field("values".into()),
-                crate::fact::Projection::Index(Count::from_u64(0)),
-                crate::fact::Projection::Payload("some".into()),
-                crate::fact::Projection::Index(Count::from_u64(1)),
-            ]
+            Envelope::decode(&value),
+            Err(DecodeFailure {
+                path: steps("values.0.`some.1"),
+                cause: Box::new(mismatch(ValueShape::Bool, &bad)),
+            })
         );
-        assert_eq!(
-            *failure.cause,
-            DecodeCause::Shape {
-                expected: Expected::Shape(ValueShape::Bool),
-                found: Found::Text(crate::fact::TextPreview::new("bad")),
-            }
-        );
-    }
-
-    #[test]
-    fn missing_duplicate_and_unknown_fields_stay_at_the_record() {
-        #[derive(Debug)]
-        struct Record {
-            value: bool,
-        }
-        record!(Record { value: "value" });
-        let cases = [
-            (vec![], DecodeCause::MissingField("value".into())),
-            (
-                vec![
-                    ("value".into(), true.encode()),
-                    ("value".into(), false.encode()),
-                ],
-                DecodeCause::DuplicateField("value".into()),
-            ),
-            (
-                vec![("other".into(), true.encode())],
-                DecodeCause::UnknownField {
-                    field: "other".into(),
-                    offered: vec!["value".into()],
-                },
-            ),
-        ];
-        for (entries, cause) in cases {
-            assert_eq!(
-                Record::decode(&FOValue::Map {
-                    entries: entries.into()
-                })
-                .unwrap_err(),
-                DecodeFailure::new(cause)
-            );
-        }
-        let duplicate = FOValue::Map {
-            entries: vec![
-                ("value".into(), true.encode()),
-                ("value".into(), false.encode()),
-            ]
-            .into(),
+        let empty = FOValue::List {
+            items: Items::default(),
         };
         assert_eq!(
-            field::<bool>(&duplicate, "value"),
-            Err(DecodeFailure::new(DecodeCause::DuplicateField(
-                "value".into()
-            )))
+            <(i64, bool)>::decode(&empty),
+            Err(DecodeFailure::new(DecodeCause::Length {
+                expected: CountRule::Exactly(2u64.into()),
+                got: 0u64.into(),
+            }))
         );
     }
 
@@ -909,26 +860,22 @@ mod tests {
             tagged: Option<T>,
         }
         record!(<T: Datum> Record<T> { value: "value", omitted?: "omitted", tagged: "tagged" });
-        let record = Record {
+        let record = |omitted, tagged| Record {
             value: true,
-            omitted: None,
-            tagged: None,
+            omitted,
+            tagged,
         };
-        let wire = record.clone().encode();
+        let wire = record(None, None).encode();
         assert_eq!(
             wire,
-            record_map(vec![
-                ("value".into(), true.encode()),
-                ("tagged".into(), tag("none", None))
+            map(vec![
+                ("tagged", tag("none", None)),
+                ("value", true.encode())
             ])
         );
-        assert_eq!(Record::decode(&wire), Ok(record));
-        let record = Record {
-            value: true,
-            omitted: Some(false),
-            tagged: Some(true),
-        };
-        assert_eq!(Record::decode(&record.clone().encode()), Ok(record));
+        for record in [record(None, None), record(Some(false), Some(true))] {
+            assert_eq!(Record::decode(&record.clone().encode()), Ok(record));
+        }
     }
 
     #[test]
@@ -936,349 +883,154 @@ mod tests {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr, strum::VariantArray)]
         #[strum(serialize_all = "kebab-case")]
         enum Label {
-            Known,
+            WellKnown,
         }
         label!(typed Label);
-        assert!(matches!(
-            *Label::decode(&true.encode()).unwrap_err().cause,
-            DecodeCause::Shape { .. }
-        ));
-        assert_eq!(
-            Label::decode(&tag("other", None)),
-            Err(DecodeFailure::new(DecodeCause::UnknownTag {
-                tag: "other".into(),
-                offered: vec!["known".into()],
-            }))
-        );
-        assert_eq!(
-            Label::decode(&tag("known", Some(true.encode()))),
-            Err(DecodeFailure::new(DecodeCause::UnexpectedPayload {
-                tag: "known".into(),
-                found: Found::Bool(true),
-            }))
-        );
-        assert_eq!(
-            Label::decode(&FOValue::Variant {
-                label: "known".into(),
-                payload: Some(FOValue::Unit.into())
-            }),
-            Ok(Label::Known)
-        );
         let _ = Label::ty();
-    }
-
-    #[test]
-    fn tuple_cardinality_and_integer_ranges_retain_the_operands() {
-        assert_eq!(
-            <(i64, bool)>::decode(&FOValue::List {
-                items: Items::default()
-            }),
-            Err(DecodeFailure::new(DecodeCause::Length {
-                expected: CountRule::Exactly(Count::from_u64(2)),
-                got: Count::from_u64(0),
-            }))
-        );
-        assert_eq!(
-            i32::decode(&i64::MAX.encode()),
-            Err(integer_range(i64::MAX, DecodeIntegerTarget::I32))
-        );
-        assert_eq!(
-            u32::decode(&(-1_i64).encode()),
-            Err(integer_range(-1, DecodeIntegerTarget::U32))
-        );
-        assert_eq!(
-            UnsignedInt::<u64>::decode(&(-1_i64).encode()).map(|n| n.0),
-            Err(integer_range(-1, DecodeIntegerTarget::U64))
-        );
-        assert_eq!(
-            UnsignedInt::<usize>::decode(&(-1_i64).encode()).map(|n| n.0),
-            Err(integer_range(-1, DecodeIntegerTarget::Usize))
-        );
-        assert_eq!(
-            NonZeroU8::decode(&0_i64.encode()),
-            Err(integer_range(0, DecodeIntegerTarget::FailureStatus))
-        );
-        assert!(matches!(
-            *u32::decode(&true.encode()).unwrap_err().cause,
-            DecodeCause::Shape { .. }
-        ));
-    }
-
-    #[test]
-    fn wide_unsigned_datum_matches_count_at_full_width() {
-        for n in [0, u64::from(u32::MAX), 1_u64 << 63, u64::MAX] {
-            let wire = Count::from(n).encode();
-            assert_eq!(n.encode(), wire);
-            assert_eq!(u64::decode(&wire), Ok(n));
-            assert_eq!(
-                usize::decode(&wire),
-                usize::try_from(n)
-                    .map_err(|_| { DecodeFailure::new(DecodeCause::UsizeRange(Count::from(n))) })
-            );
-        }
-        assert_eq!(usize::decode(&usize::MAX.encode()), Ok(usize::MAX));
-        assert_eq!(u32::MAX.encode(), i64::from(u32::MAX).encode());
-        assert!(u64::decode(&1_i64.encode()).is_err());
-        assert_eq!(
-            UnsignedInt::<u64>::decode(&1_i64.encode()).map(|n| n.0),
-            Ok(1)
-        );
-    }
-
-    #[test]
-    fn string_keyed_maps_reject_duplicate_keys_and_project_bad_values() {
-        let value = FOValue::Map {
-            entries: vec![
-                ("key".into(), 1_i64.encode()),
-                ("key".into(), 2_i64.encode()),
-            ]
-            .into(),
-        };
-        assert_eq!(
-            BTreeMap::<String, i64>::decode(&value),
-            Err(DecodeFailure::new(DecodeCause::DuplicateField(
-                "key".into()
-            )))
-        );
-        let failure =
-            BTreeMap::<String, bool>::decode(&record_map(vec![("key".into(), 1_i64.encode())]))
-                .unwrap_err();
-        assert_eq!(
-            failure.path,
-            vec![crate::fact::Projection::Field("key".into())]
-        );
-    }
-
-    #[test]
-    fn sets_reject_duplicate_decoded_elements_at_the_repeat_index() {
-        let explicit_unit = FOValue::Variant {
-            label: "some".into(),
-            payload: Some(Payload::from(FOValue::Unit)),
-        };
-        assert_eq!(
-            BTreeSet::<Option<()>>::decode(
-                &vec![tag("some", None), tag("none", None), explicit_unit].encode()
+        let offered = || vec!["well-known".into()];
+        for (value, cause) in [
+            (
+                true.encode(),
+                DecodeCause::Shape {
+                    expected: Expected::Tags(offered()),
+                    found: Found::Bool(true),
+                },
             ),
-            Err(DecodeFailure::new(DecodeCause::DuplicateElement).index(Count::from_u64(2))),
-        );
+            (
+                tag("other", None),
+                DecodeCause::UnknownTag {
+                    tag: "other".into(),
+                    offered: offered(),
+                },
+            ),
+            (
+                tag("well-known", Some(true.encode())),
+                DecodeCause::UnexpectedPayload {
+                    tag: "well-known".into(),
+                    found: Found::Bool(true),
+                },
+            ),
+        ] {
+            assert_eq!(Label::decode(&value), Err(DecodeFailure::new(cause)));
+        }
+        for known in [Label::WellKnown.encode(), explicit("well-known")] {
+            assert_eq!(Label::decode(&known), Ok(Label::WellKnown));
+        }
     }
 
     #[test]
-    fn variant_struct_arms_mix_with_unit_and_tuple_arms_and_match_record_wire_format() {
-        #[derive(Debug, PartialEq, Eq)]
-        struct Pair {
-            z: i64,
-            a: String,
-        }
-        record!(Pair { z: "z", a: "a" });
-
+    fn a_struct_arm_reads_and_refuses_as_a_record_in_a_tuple_arm_does() {
         #[derive(Debug, Clone, PartialEq, Eq)]
-        enum Mixed {
-            Struct { z: i64, a: String },
-            Unit,
-            Tuple(i64),
-            Single { payload: bool },
-        }
-        variant!(Mixed {
-            Struct {
-                z: "z",
-                a: "a",
-            }: "struct",
-            Unit: "unit",
-            Tuple(i64): "tuple",
-            Single { payload: "payload" }: "single",
-        });
-
-        #[derive(Debug, PartialEq, Eq)]
-        enum Reversed {
-            Struct { a: String, z: i64 },
-        }
-        variant!(Reversed {
-            Struct { a: "a", z: "z" }: "struct"
-        });
-
-        let samples = [
-            Mixed::Struct {
-                z: 7,
-                a: "hi".into(),
-            },
-            Mixed::Unit,
-            Mixed::Tuple(42),
-            Mixed::Single { payload: true },
-        ];
-        for sample in samples {
-            assert_eq!(Mixed::decode(&sample.clone().encode()), Ok(sample));
-        }
-
-        let pair = Pair {
-            z: 7,
-            a: "hi".into(),
-        };
-        let encoded = Mixed::Struct {
-            z: 7,
-            a: "hi".into(),
-        }
-        .encode();
-        assert_eq!(encoded, tag("struct", Some(pair.encode())));
-        assert_eq!(
-            encoded,
-            Reversed::Struct {
-                a: "hi".into(),
-                z: 7,
-            }
-            .encode()
-        );
-        assert_eq!(
-            encoded,
-            FOValue::Variant {
-                label: "struct".into(),
-                payload: Some(Payload::from(FOValue::Map {
-                    entries: vec![
-                        ("a".into(), String::from("hi").encode()),
-                        ("z".into(), 7_i64.encode()),
-                    ]
-                    .into(),
-                })),
-            }
-        );
-
-        let offered = vec![
-            "struct".into(),
-            "unit".into(),
-            "tuple".into(),
-            "single".into(),
-        ];
-        assert_eq!(
-            Mixed::decode(&tag("other", None)),
-            Err(DecodeFailure::new(DecodeCause::UnknownTag {
-                tag: "other".into(),
-                offered: offered.clone(),
-            }))
-        );
-        assert_eq!(
-            Mixed::decode(&true.encode()),
-            Err(DecodeFailure::new(DecodeCause::Shape {
-                expected: Expected::Tags(offered),
-                found: Found::Bool(true),
-            }))
-        );
-    }
-
-    #[test]
-    fn variant_struct_arm_decode_refusals_match_record_wrapped_in_tuple_arm() {
-        #[derive(Debug, PartialEq, Eq)]
         struct Fields {
             z: i64,
             a: String,
         }
         record!(Fields { z: "z", a: "a" });
-
         #[derive(Debug, PartialEq, Eq)]
         enum ViaTuple {
             Arm(Fields),
+            Unit,
         }
-        variant!(ViaTuple { Arm(Fields): "arm" });
-
+        variant!(ViaTuple { Arm(Fields): "arm", Unit: "unit" });
         #[derive(Debug, PartialEq, Eq)]
         enum ViaStruct {
             Arm { z: i64, a: String },
+            Unit,
         }
-        variant!(ViaStruct {
-            Arm { z: "z", a: "a" }: "arm",
-        });
+        variant!(ViaStruct { Arm { z: "z", a: "a" }: "arm", Unit: "unit" });
 
-        let ok_wire = ViaStruct::Arm {
-            z: 1,
-            a: "ok".into(),
-        }
-        .encode();
+        let ok = || "ok".to_owned();
+        let arm = |entries| tag("arm", Some(map(entries)));
+        let wire = arm(vec![("a", ok().encode()), ("z", 1_i64.encode())]);
+        assert_eq!(ViaTuple::Arm(Fields { z: 1, a: ok() }).encode(), wire);
+        assert_eq!(ViaStruct::Arm { z: 1, a: ok() }.encode(), wire);
         assert_eq!(
-            ViaTuple::decode(&ok_wire),
-            Ok(ViaTuple::Arm(Fields {
-                z: 1,
-                a: "ok".into(),
-            }))
+            ViaTuple::decode(&wire),
+            Ok(ViaTuple::Arm(Fields { z: 1, a: ok() }))
         );
         assert_eq!(
-            ViaStruct::decode(&ok_wire),
-            Ok(ViaStruct::Arm {
-                z: 1,
-                a: "ok".into(),
-            })
+            ViaStruct::decode(&wire),
+            Ok(ViaStruct::Arm { z: 1, a: ok() })
         );
 
-        let map_tag = |entries: Vec<(String, FOValue)>| {
-            tag(
-                "arm",
-                Some(FOValue::Map {
-                    entries: entries.into(),
-                }),
-            )
-        };
-        let offered = vec!["z".into(), "a".into()];
-        let cases = [
+        let z = |n: i64| ("z", n.encode());
+        let a = || ("a", ok().encode());
+        let in_arm = |cause| DecodeFailure::new(cause).payload("arm");
+        let offered = || vec!["z".into(), "a".into()];
+        let tags = || vec!["arm".into(), "unit".into()];
+        for (wire, refusal) in [
             (
-                map_tag(vec![("z".into(), 1_i64.encode())]),
-                DecodeFailure::new(DecodeCause::MissingField("a".into())).payload("arm"),
+                arm(vec![z(1)]),
+                in_arm(DecodeCause::MissingField("a".into())),
             ),
             (
-                map_tag(vec![
-                    ("z".into(), 1_i64.encode()),
-                    ("z".into(), 2_i64.encode()),
-                    ("a".into(), String::from("ok").encode()),
-                ]),
-                DecodeFailure::new(DecodeCause::DuplicateField("z".into())).payload("arm"),
+                arm(vec![z(1), z(2), a()]),
+                in_arm(DecodeCause::DuplicateField("z".into())),
             ),
             (
-                map_tag(vec![
-                    ("z".into(), 1_i64.encode()),
-                    ("a".into(), String::from("ok").encode()),
-                    ("extra".into(), true.encode()),
-                ]),
-                DecodeFailure::new(DecodeCause::UnknownField {
+                arm(vec![z(1), a(), ("extra", true.encode())]),
+                in_arm(DecodeCause::UnknownField {
                     field: "extra".into(),
-                    offered: offered.clone(),
-                })
-                .payload("arm"),
+                    offered: offered(),
+                }),
             ),
             (
-                tag("arm", None),
-                DecodeFailure::new(DecodeCause::MissingPayload("arm".into())),
-            ),
-            (
-                FOValue::Variant {
-                    label: "arm".into(),
-                    payload: Some(Payload::from(FOValue::Unit)),
-                },
-                DecodeFailure::new(DecodeCause::MissingPayload("arm".into())),
-            ),
-            (
-                tag("arm", Some(42_i64.encode())),
-                DecodeFailure::new(DecodeCause::Shape {
-                    expected: Expected::Record(offered),
-                    found: Found::Int(42),
-                })
-                .payload("arm"),
-            ),
-            (
-                map_tag(vec![
-                    ("z".into(), String::from("bad").encode()),
-                    ("a".into(), String::from("ok").encode()),
-                ]),
+                arm(vec![("z", "bad".to_owned().encode()), a()]),
                 DecodeFailure::new(DecodeCause::Shape {
                     expected: Expected::Shape(ValueShape::Int),
-                    found: Found::Text(crate::fact::TextPreview::new("bad")),
+                    found: Found::Text(TextPreview::new("bad")),
                 })
                 .field("z")
                 .payload("arm"),
             ),
-        ];
-
-        for (raw, expected) in cases {
-            let from_struct = ViaStruct::decode(&raw).unwrap_err();
-            let from_tuple = ViaTuple::decode(&raw).unwrap_err();
-            assert_eq!(from_struct, expected);
-            assert_eq!(from_struct, from_tuple);
+            (
+                tag("arm", Some(42_i64.encode())),
+                in_arm(DecodeCause::Shape {
+                    expected: Expected::Record(offered()),
+                    found: Found::Int(42),
+                }),
+            ),
+            (tag("arm", None), missing("arm")),
+            (explicit("arm"), missing("arm")),
+            (
+                tag("other", None),
+                DecodeFailure::new(DecodeCause::UnknownTag {
+                    tag: "other".into(),
+                    offered: tags(),
+                }),
+            ),
+            (
+                true.encode(),
+                DecodeFailure::new(DecodeCause::Shape {
+                    expected: Expected::Tags(tags()),
+                    found: Found::Bool(true),
+                }),
+            ),
+        ] {
+            assert_eq!(ViaTuple::decode(&wire), Err(refusal.clone()));
+            assert_eq!(ViaStruct::decode(&wire), Err(refusal));
         }
+    }
+
+    #[test]
+    fn maps_and_sets_refuse_a_repeat() {
+        let repeated = map(vec![("key", 1_i64.encode()), ("key", 2_i64.encode())]);
+        assert_eq!(
+            BTreeMap::<String, i64>::decode(&repeated),
+            Err(DecodeFailure::new(DecodeCause::DuplicateField(
+                "key".into()
+            )))
+        );
+        let one = 1_i64.encode();
+        assert_eq!(
+            BTreeMap::<String, bool>::decode(&map(vec![("key", one.clone())])),
+            Err(expected(ValueShape::Bool, &one).field("key"))
+        );
+        // Two spellings of one element repeat it.
+        let set = vec![tag("some", None), tag("none", None), explicit("some")];
+        assert_eq!(
+            BTreeSet::<Option<()>>::decode(&set.encode()),
+            Err(DecodeFailure::new(DecodeCause::DuplicateElement).index(2u64.into())),
+        );
     }
 }

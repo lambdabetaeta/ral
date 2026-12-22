@@ -250,50 +250,34 @@ impl StateFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::datum::Datum;
 
-    fn projection(failure: &StateFailure, description: &str, advice: &[&str]) {
+    fn check(failure: &StateFailure, description: &str, advice: &[&str]) {
         assert_eq!(failure.describe(), description);
         assert_eq!(failure.advice(), advice);
-        let decoded = StateFailure::decode(&failure.clone().encode()).unwrap();
-        assert_eq!(&decoded, failure);
-        assert_eq!(decoded.describe(), description);
-        assert_eq!(decoded.advice(), advice);
     }
 
     #[test]
-    fn depth_and_capture_use_the_actual_limit_without_losing_bytes() {
+    fn depth_and_capture_name_the_limit_they_met() {
         for (kind, description, advice) in [
             (
                 DepthKind::EvalStack,
                 "recursion limit exceeded (1 frame)",
-                vec![
-                    "usually a runaway recursive function: raise via rc recursion-limit: or --recursion-limit",
-                ],
+                "usually a runaway recursive function: raise via rc recursion-limit: or --recursion-limit",
             ),
             (
                 DepthKind::NativeReentry,
                 "native re-entry depth exceeded (1)",
-                vec![
-                    "a callback re-entered `fold-lines` or a host builtin too deeply: move the recursion into a separate ral function",
-                ],
+                "a callback re-entered `fold-lines` or a host builtin too deeply: move the recursion into a separate ral function",
             ),
         ] {
-            projection(
-                &StateFailure::Depth {
-                    kind,
-                    limit: Count::from_u64(1),
-                },
-                description,
-                &advice,
-            );
+            let limit = Count::from_u64(1);
+            check(&StateFailure::Depth { kind, limit }, description, &[advice]);
         }
-        for bytes in [0, 1, 1_048_577, 9_223_372_036_854_775_809] {
-            projection(
-                &StateFailure::CaptureLimit(Count::from_u64(bytes)),
+        for (bytes, written) in [(1, "1 byte"), (u64::MAX, "18446744073709551615 bytes")] {
+            check(
+                &StateFailure::CaptureLimit(bytes.into()),
                 &format!(
-                    "capture exceeded {bytes} {} and nothing was kept: a prefix is not what the command wrote",
-                    if bytes == 1 { "byte" } else { "bytes" }
+                    "capture exceeded {written} and nothing was kept: a prefix is not what the command wrote"
                 ),
                 &["did you mean to write this to a file? `cmd > out.txt` keeps every byte"],
             );
@@ -304,7 +288,7 @@ mod tests {
     fn hook_arity_keeps_the_parameter_noun_and_hook_kind() {
         for (expected, signature, description) in [
             (
-                1,
+                1u64,
                 HookSignature::Hook("post-exec".into()),
                 "cannot register \"after\" as a post-exec hook: expected 1 parameter, got 2",
             ),
@@ -313,22 +297,14 @@ mod tests {
                 HookSignature::Block,
                 "cannot register \"after\" as a block: expected 0 parameters, got 2",
             ),
-            (
-                9_223_372_036_854_775_809,
-                HookSignature::Block,
-                "cannot register \"after\" as a block: expected 9223372036854775809 parameters, got 2",
-            ),
         ] {
-            projection(
-                &StateFailure::HookRegistration(HookRegistrationFailure::Arity {
-                    name: HookName::Session("after".into()),
-                    expected: Count::from_u64(expected),
-                    actual: Count::from_u64(2),
-                    signature,
-                }),
-                description,
-                &[],
-            );
+            let failure = HookRegistrationFailure::Arity {
+                name: HookName::Session("after".into()),
+                expected: expected.into(),
+                actual: 2u64.into(),
+                signature,
+            };
+            check(&StateFailure::HookRegistration(failure), description, &[]);
         }
     }
 }

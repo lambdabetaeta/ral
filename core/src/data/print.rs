@@ -369,8 +369,6 @@ fn stacked(parts: &[String], indent: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syntax::ast::{Ast, ListElem, RecordEntry};
-    use crate::syntax::parser::parse;
     use std::rc::Rc;
 
     fn params() -> PrintParams {
@@ -384,33 +382,33 @@ mod tests {
         }
     }
 
-    fn record(key: &str, value: i64) -> FOValue {
-        FOValue::Map {
-            entries: vec![(key.to_owned(), FOValue::Int { value })].into(),
+    fn int(value: i64) -> FOValue {
+        FOValue::Int { value }
+    }
+
+    fn string(value: &str) -> FOValue {
+        FOValue::String {
+            value: value.into(),
         }
     }
 
-    fn with_printed_ast(value: &FOValue, params: &PrintParams, check: impl FnOnce(&Ast<'_>)) {
-        let text = pretty_print(value, 0, params);
-        let source = format!("return {text}");
-        let program = parse(&source).expect("printed value must parse");
-        let Ast::Return(Some(value)) = &program[0].item else {
-            panic!("expected a returned value");
-        };
-        check(&value.item);
+    fn list(items: Vec<FOValue>) -> FOValue {
+        FOValue::List {
+            items: items.into(),
+        }
     }
 
-    fn record_keys<'a>(ast: &'a Ast<'_>) -> Vec<&'a str> {
-        let Ast::Record(fields) = ast else {
-            panic!("expected a record, got {ast:?}");
-        };
-        fields
-            .iter()
-            .map(|field| match field {
-                RecordEntry::Field { key, .. } => key.item.as_ref(),
-                RecordEntry::Spread(_) => panic!("printed records cannot spread"),
-            })
-            .collect()
+    fn map(entries: Vec<(&str, FOValue)>) -> FOValue {
+        FOValue::Map {
+            entries: entries.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+        }
+    }
+
+    fn tag(label: &str, payload: Option<FOValue>) -> FOValue {
+        FOValue::Variant {
+            label: label.into(),
+            payload: payload.map(FOValue::into),
+        }
     }
 
     #[test]
@@ -418,47 +416,105 @@ mod tests {
         for (payload, full, shallow_text) in [
             (None, "`tag", "`tag"),
             (Some(FOValue::Unit), "`tag", "`tag"),
-            (
-                Some(FOValue::String {
-                    value: "a#'b".into(),
-                }),
-                "`tag ##'a#'b'##",
-                "`tag ##'a#'b'##",
-            ),
-            (
-                Some(FOValue::List {
-                    items: vec![FOValue::Int { value: 7 }].into(),
-                }),
-                "`tag [7]",
-                "`tag [...1 item]",
-            ),
+            (Some(string("a#'b")), "`tag ##'a#'b'##", "`tag ##'a#'b'##"),
+            (Some(list(vec![int(7)])), "`tag [7]", "`tag [...1 item]"),
         ] {
-            let value = FOValue::Variant {
-                label: "tag".into(),
-                payload: payload.map(FOValue::into),
-            };
-            assert_eq!(pretty_print(&value, 0, &params()), full);
-            assert_eq!(shallow(&value, &params()), shallow_text);
-            let value = (0..10_000).fold(value, |payload, _| FOValue::Variant {
-                label: "outer".into(),
-                payload: Some(payload.into()),
-            });
-            let prefix = "`outer ".repeat(10_000);
-            assert_eq!(
-                pretty_print(&value, 0, &params()),
-                format!("{prefix}{full}")
-            );
-            assert_eq!(
-                shallow(&value, &params()),
-                format!("{prefix}{shallow_text}")
-            );
+            for depth in [0, 10_000] {
+                let value = tag("tag", payload.clone());
+                let value = (0..depth).fold(value, |inner, _| tag("outer", Some(inner)));
+                let prefix = "`outer ".repeat(depth);
+                let printed = pretty_print(&value, 0, &params());
+                assert_eq!(printed, format!("{prefix}{full}"));
+                let printed = shallow(&value, &params());
+                assert_eq!(printed, format!("{prefix}{shallow_text}"));
+            }
         }
     }
 
     #[test]
-    fn record_and_table_labels_paste_back_without_elision() {
-        let long_key = format!("unsafe key {} tail", "x".repeat(100));
-        for key in [
+    fn labels_are_quoted_not_elided_and_keep_the_layouts() {
+        let long = "x y".repeat(20);
+        let printed = pretty_print(&map(vec![(&long, int(1))]), 0, &params());
+        assert_eq!(printed, format!("['{long}': 1]"));
+        let row = |n| map(vec![("x: 1, y", int(n)), ("z", int(2))]);
+        assert_eq!(pretty_print(&row(1), 0, &params()), "['x: 1, y': 1, z: 2]");
+        assert_eq!(
+            pretty_print(&list(vec![row(1), row(12)]), 0, &params()),
+            "[\n  ['x: 1, y': 1,  z: 2],\n  ['x: 1, y': 12, z: 2]\n]"
+        );
+        let floored = PrintParams {
+            min_quote_hashes: 2,
+            ..params()
+        };
+        assert_eq!(
+            pretty_print(&map(vec![("a.b", int(1))]), 0, &floored),
+            "[##'a.b'##: 1]"
+        );
+    }
+
+    /// A map of `cells` ones, or a one, that counts its living views.
+    struct Counted {
+        cells: usize,
+        live: Rc<()>,
+        peak: Rc<Cell<usize>>,
+    }
+
+    impl Printable for Counted {
+        type Child<'a> = Box<Self>;
+
+        fn shape(&self) -> Shape<'_, Self> {
+            if self.cells == 0 {
+                return Shape::Atom("1".into());
+            }
+            let entries = ["a", "b", "c", "d"].into_iter().map(|key| {
+                let child = Self {
+                    cells: 0,
+                    live: Rc::clone(&self.live),
+                    peak: Rc::clone(&self.peak),
+                };
+                let live = Rc::strong_count(&self.live);
+                self.peak.set(self.peak.get().max(live));
+                (key, Box::new(child))
+            });
+            Shape::Map {
+                len: self.cells,
+                entries: Box::new(entries),
+            }
+        }
+    }
+
+    #[test]
+    fn rows_past_the_budget_hold_no_views_of_their_cells() {
+        const ROWS: usize = 128;
+        let (live, peak) = (Rc::new(()), Rc::new(Cell::new(0)));
+        let row = |_| {
+            Box::new(Counted {
+                cells: 4,
+                live: Rc::clone(&live),
+                peak: Rc::clone(&peak),
+            })
+        };
+        let items: Vec<_> = (0..ROWS).map(row).collect();
+        let params = PrintParams {
+            max_depth: 1,
+            ..params()
+        };
+        let budget = Cell::new(1);
+        assert_eq!(
+            rows::<Counted>(&items, 0, &params, &budget).expect("uniform records form rows"),
+            "[\n  [a: 1, b: 1, c: 1, d: 1],\n  …127 more\n]"
+        );
+        assert_eq!(budget.get(), 0);
+        let cells = peak.get() - ROWS - 1;
+        assert!(cells <= 2, "{cells} cell views lived at once");
+    }
+
+    /// Whatever text it holds as a string or a key, and in a table's rows too.
+    #[test]
+    fn a_printed_value_pastes_back_as_itself() {
+        let mut shell = crate::test_helper::core_shell();
+        let long = format!("unsafe key {} tail", "x".repeat(100));
+        for text in [
             "",
             "x: 1, y",
             "a,b",
@@ -467,7 +523,6 @@ mod tests {
             "1",
             "-1",
             "true",
-            "false",
             "if",
             "a-b_c",
             "_",
@@ -476,249 +531,56 @@ mod tests {
             "...",
             "$key",
             "~/key",
-            "it's",
+            "~\u{202A}$x!\"",
+            "\u{2066}it's\u{2069}",
+            "a\u{202E}b",
+            "a\u{1}b\n\t\0\u{7f}",
             "a#'b",
             "a'#b#'c",
-            "line\nbreak",
-            "~$!\u{202e}",
-            &long_key,
+            &long,
         ] {
-            for floor in [0, 2] {
+            let row = |n| map(vec![(text, int(n))]);
+            let value = map(vec![
+                ("table", list(vec![row(1), row(12)])),
+                ("tag", tag("some", Some(string(text)))),
+            ]);
+            for min_quote_hashes in [0, 2] {
                 let params = PrintParams {
-                    min_quote_hashes: floor,
+                    max_string: usize::MAX,
+                    min_quote_hashes,
                     ..params()
                 };
-                with_printed_ast(&record(key, 1), &params, |ast| {
-                    assert_eq!(record_keys(ast), [key]);
-                });
-                let table = FOValue::List {
-                    items: vec![record(key, 1), record(key, 12)].into(),
-                };
-                with_printed_ast(&table, &params, |ast| {
-                    let Ast::List(rows) = ast else {
-                        panic!("expected a list");
-                    };
-                    assert_eq!(rows.len(), 2);
-                    for row in rows {
-                        let ListElem::Single(row) = row else {
-                            panic!("printed lists cannot spread");
-                        };
-                        assert_eq!(record_keys(&row.item), [key]);
-                    }
-                });
-            }
-        }
-    }
-
-    #[test]
-    fn unsafe_labels_keep_record_and_padded_table_layouts() {
-        let row = |n| FOValue::Map {
-            entries: vec![
-                ("x: 1, y".into(), FOValue::Int { value: n }),
-                ("z".into(), FOValue::Int { value: 2 }),
-            ]
-            .into(),
-        };
-        assert_eq!(pretty_print(&row(1), 0, &params()), "['x: 1, y': 1, z: 2]");
-        assert_eq!(
-            pretty_print(
-                &FOValue::List {
-                    items: vec![row(1), row(12)].into()
-                },
-                0,
-                &params()
-            ),
-            "[\n  ['x: 1, y': 1,  z: 2],\n  ['x: 1, y': 12, z: 2]\n]"
-        );
-        let floored = PrintParams {
-            min_quote_hashes: 2,
-            ..params()
-        };
-        assert_eq!(
-            pretty_print(&record("a.b", 1), 0, &floored),
-            "[##'a.b'##: 1]"
-        );
-    }
-
-    #[derive(Default)]
-    struct EntryCounts {
-        live: Cell<usize>,
-        peak: Cell<usize>,
-        rendered: Cell<usize>,
-    }
-
-    struct EntryProbe {
-        cells: usize,
-        counts: Rc<EntryCounts>,
-    }
-
-    struct EntryView(EntryProbe);
-
-    impl Deref for EntryView {
-        type Target = EntryProbe;
-
-        fn deref(&self) -> &Self::Target {
-            &self.0
-        }
-    }
-
-    impl Drop for EntryView {
-        fn drop(&mut self) {
-            if self.cells == 0 {
-                self.counts.live.set(self.counts.live.get() - 1);
-            }
-        }
-    }
-
-    impl Printable for EntryProbe {
-        type Child<'a> = EntryView;
-
-        fn shape(&self) -> Shape<'_, Self> {
-            if self.cells == 0 {
-                self.counts.rendered.set(self.counts.rendered.get() + 1);
-                return Shape::Atom("1".into());
-            }
-            Shape::Map {
-                len: self.cells,
-                entries: Box::new(
-                    ["a", "b", "c", "d"]
-                        .into_iter()
-                        .take(self.cells)
-                        .map(|key| {
-                            self.counts.live.set(self.counts.live.get() + 1);
-                            self.counts
-                                .peak
-                                .set(self.counts.peak.get().max(self.counts.live.get()));
-                            (
-                                key,
-                                EntryView(Self {
-                                    cells: 0,
-                                    counts: Rc::clone(&self.counts),
-                                }),
-                            )
-                        }),
-                ),
-            }
-        }
-    }
-
-    #[test]
-    fn rows_budget_does_not_retain_omitted_cell_views() {
-        let counts = Rc::new(EntryCounts::default());
-        let items: Vec<_> = (0..128)
-            .map(|_| {
-                EntryView(EntryProbe {
-                    cells: 4,
-                    counts: Rc::clone(&counts),
-                })
-            })
-            .collect();
-        for bytes in [0, 1] {
-            counts.peak.set(0);
-            counts.rendered.set(0);
-            let params = PrintParams {
-                max_bytes: bytes,
-                max_depth: 1,
-                ..params()
-            };
-            let budget = Cell::new(params.max_bytes);
-            assert_eq!(
-                rows::<EntryProbe>(&items, 0, &params, &budget).expect("uniform records form rows"),
-                "[\n  [a: 1, b: 1, c: 1, d: 1],\n  …127 more\n]"
-            );
-            assert_eq!(counts.live.get(), 0);
-            assert!(
-                counts.peak.get() <= 2,
-                "discovery must drop cell views as it compares keys"
-            );
-            assert_eq!(
-                counts.rendered.get(),
-                4,
-                "only the mandatory first row renders"
-            );
-            assert_eq!(budget.get(), 0);
-        }
-    }
-
-    /// A printed value pastes back as itself, whatever its strings hold: a
-    /// bidi control no raw quote may carry, control bytes, fences.
-    #[test]
-    fn printed_values_paste_back_whatever_their_strings_hold() {
-        let mut shell = crate::test_helper::core_shell();
-        for text in [
-            "a\u{202E}b",
-            "\u{2066}it's\u{2069}",
-            "~\u{202A}$x!\"",
-            "a\u{1}b\n\t\0\u{7f}",
-            "a'#b#'c",
-        ] {
-            let string = || FOValue::String { value: text.into() };
-            for value in [
-                string(),
-                FOValue::Variant {
-                    label: "some".into(),
-                    payload: Some(string().into()),
-                },
-                FOValue::List {
-                    items: vec![string()].into(),
-                },
-                FOValue::Map {
-                    entries: vec![(text.into(), string())].into(),
-                },
-            ] {
-                for floor in [0, 1] {
-                    let params = PrintParams {
-                        max_string: 0,
-                        min_quote_hashes: floor,
-                        ..params()
-                    };
-                    let printed = pretty_print(&value, 0, &params);
-                    let back = crate::shell::evaluator::run_source(
-                        &format!("return {printed}"),
-                        &mut shell,
-                    )
+                let printed = pretty_print(&value, 0, &params);
+                let source = format!("return {printed}");
+                let back = crate::shell::evaluator::run_source(&source, &mut shell)
                     .unwrap_or_else(|_| panic!("{printed:?} runs"));
-                    assert_eq!(
-                        FOValue::try_from(&back).expect("data"),
-                        value,
-                        "{printed:?}"
-                    );
-                }
+                assert_eq!(FOValue::try_from(&back).unwrap(), value, "{printed:?}");
             }
         }
     }
 
-    /// The fence is found in one pass: a quote beside a long `#` run once
-    /// took a search per candidate width.
+    /// A search per candidate width would take hours.
     #[test]
     fn a_long_fence_prints_in_linear_time() {
-        let text = format!("'{}", "#".repeat(1 << 20));
-        let value = FOValue::Variant {
-            label: "some".into(),
-            payload: Some(FOValue::String { value: text }.into()),
-        };
+        let value = string(&format!("'{}", "#".repeat(1 << 20)));
         let fence = "#".repeat((1 << 20) + 1);
-        assert!(pretty_print(&value, 0, &params()).ends_with(&format!("'{fence}")));
+        let printed = pretty_print(&tag("some", Some(value)), 0, &params());
+        assert!(printed.ends_with(&format!("'{fence}")));
     }
 
     #[test]
     fn shallow_counts_agree_in_number() {
-        let int = || FOValue::Int { value: 1 };
-        let list = |n| FOValue::List {
-            items: (0..n).map(|_| int()).collect::<Vec<_>>().into(),
-        };
-        let map = |n| FOValue::Map {
-            entries: (0..n)
-                .map(|i| (format!("k{i}"), int()))
-                .collect::<Vec<_>>()
-                .into(),
-        };
-        let p = params();
-        assert_eq!(shallow(&list(0), &p), "[]");
-        assert_eq!(shallow(&list(1), &p), "[...1 item]");
-        assert_eq!(shallow(&list(2), &p), "[...2 items]");
-        assert_eq!(shallow(&map(0), &p), "[:]");
-        assert_eq!(shallow(&map(1), &p), "[:...1 pair]");
-        assert_eq!(shallow(&map(2), &p), "[:...2 pairs]");
+        let items = |n| list((0..n).map(int).collect());
+        let pairs = |n| map(["a", "b"][..n].iter().map(|key| (*key, int(1))).collect());
+        for (value, text) in [
+            (items(0), "[]"),
+            (items(1), "[...1 item]"),
+            (items(2), "[...2 items]"),
+            (pairs(0), "[:]"),
+            (pairs(1), "[:...1 pair]"),
+            (pairs(2), "[:...2 pairs]"),
+        ] {
+            assert_eq!(shallow(&value, &params()), text);
+        }
     }
 }

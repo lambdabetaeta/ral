@@ -183,24 +183,19 @@ mod tests {
             prefix: "di".into(),
             end: 6,
         };
-        let record = at.clone().encode();
-        assert_eq!(record.field("words"), Some(&at.words.clone().encode()));
-        assert_eq!(record.field("current"), Some(&1_i64.encode()));
-        assert_eq!(record.field("offset"), Some(&3_i64.encode()));
-        assert_eq!(record.field("prefix"), Some(&"di".to_owned().encode()));
-        assert_eq!(record.field("end"), Some(&6_i64.encode()));
-        let decoded = CommandAt::decode(&record).unwrap();
-        assert_eq!(decoded.words, at.words);
-        assert_eq!(decoded.current, at.current);
-        assert_eq!(decoded.offset, at.offset);
-        assert_eq!(decoded.prefix, at.prefix);
-        assert_eq!(decoded.end, at.end);
-
-        let old_record = record_map(vec![
-            ("words".into(), at.words.encode()),
-            ("current".into(), 1_i64.encode()),
-            ("offset".into(), 3_i64.encode()),
-        ]);
-        assert!(CommandAt::decode(&old_record).is_err());
+        let record = |offset: FOValue| {
+            record_map(vec![
+                ("words".into(), at.words.clone().encode()),
+                ("current".into(), 1_i64.encode()),
+                ("offset".into(), offset),
+                ("prefix".into(), at.prefix.clone().encode()),
+                ("end".into(), 6_i64.encode()),
+            ])
+        };
+        assert_eq!(at.clone().encode(), record(3_i64.encode()));
+        let decoded = CommandAt::decode(&at.clone().encode()).unwrap();
+        assert_eq!(format!("{decoded:?}"), format!("{at:?}"));
+        let refused = CommandAt::decode(&record((-1_i64).encode())).unwrap_err();
+        assert_eq!(refused.path, crate::test_helper::steps("offset"));
     }
 }

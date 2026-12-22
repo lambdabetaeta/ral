@@ -280,19 +280,11 @@ mod tests {
     use crate::ty::TyNode;
     use strum::VariantArray as _;
 
-    fn failure() -> ErrorRecord {
-        ErrorFact::new(
-            Reason::raised("boom"),
-            "fail".into(),
-            crate::test_helper::site(),
-        )
-        .record()
-    }
-
     fn dones() -> [Done; 5] {
+        let site = crate::test_helper::site();
         [
             Done::Ok(()),
-            Done::Err(failure()),
+            Done::Err(ErrorFact::new(Reason::raised("boom"), "fail".into(), site).record()),
             Done::Exited(3),
             Done::Stopped(CancelCause::TimedOut),
             Done::Panic("kaput".into()),
@@ -303,45 +295,32 @@ mod tests {
     fn a_worker_converts_only_a_cancel_or_a_timeout() {
         for cause in CancelCause::VARIANTS.iter().copied() {
             let reason = Reason::stopped(cause);
-            match cause {
-                CancelCause::Cancelled | CancelCause::TimedOut => {
-                    let reason = reason.expect("a worker's own stop");
-                    assert_eq!(reason.failure_code(), cause.failure_code());
-                    assert_eq!(reason.describe(), cause.message());
-                }
-                _ => assert_eq!(reason, None, "{cause:?} is the host's"),
+            if matches!(cause, CancelCause::Cancelled | CancelCause::TimedOut) {
+                let reason = reason.expect("a worker's own stop");
+                assert_eq!(reason.failure_code(), cause.failure_code());
+                assert_eq!(reason.describe(), cause.message());
+            } else {
+                assert_eq!(reason, None, "{cause:?} is the host's");
             }
         }
     }
 
     #[test]
-    fn the_tags_are_one_table() {
-        for ending in dones() {
-            let label = ending.tag();
-            let encoded = ending.encode();
-            assert_eq!(datum::untag(&encoded).map(|(label, _)| label), Some(label));
+    fn a_done_crosses_under_the_tags_of_its_type() {
+        for done in dones() {
+            let encoded = done.clone().encode();
+            let label = datum::untag(&encoded).map(|(label, _)| label);
+            assert_eq!(label, Some(done.tag()));
+            assert_eq!(Done::decode(&encoded), Ok(done));
         }
         let ty = Done::ty();
         let TyNode::Variant(row) = ty.node() else {
             panic!("an ending has a variant type");
         };
-        assert_eq!(
-            row.fields()
-                .map(|(label, _)| label.name())
-                .collect::<Vec<_>>(),
-            tag::ALL
-        );
         assert!(!row.is_open());
-    }
+        assert!(row.fields().map(|(label, _)| label.name()).eq(tag::ALL));
 
-    #[test]
-    fn an_exit_case_is_done_without_panic() {
-        let done = Done::ty();
-        let TyNode::Variant(row) = done.node() else {
-            panic!("an ending has a variant type");
-        };
-        let arms: Vec<_> = row
-            .fields()
+        let arms: Vec<_> = (row.fields())
             .filter(|(label, _)| label.name() != tag::PANIC)
             .map(|(label, ty)| (label.name(), ty.clone()))
             .collect();
@@ -349,58 +328,38 @@ mod tests {
     }
 
     #[test]
-    fn dones_ok_is_payload_less() {
-        let encoded = Done::Ok(()).encode();
-        assert_eq!(encoded, datum::tag(tag::OK, None));
-        assert_eq!(Done::decode(&encoded), Ok(Done::Ok(())));
-        let explicit_unit = FOValue::Variant {
-            label: tag::OK.into(),
-            payload: Some(FOValue::Unit.into()),
+    fn an_exit_case_reads_and_refuses_payloads_as_an_ending_does() {
+        for case in [
+            ExitCase::Ok,
+            ExitCase::Err(7_i64),
+            ExitCase::Exited(3),
+            ExitCase::Stopped(CancelCause::TimedOut),
+        ] {
+            assert_eq!(ExitCase::decode(&case.clone().encode()), Ok(case));
+        }
+        let mismatch = |shape| {
+            DecodeFailure::new(DecodeCause::Shape {
+                expected: Expected::Shape(shape),
+                found: Found::Bool(false),
+            })
         };
-        assert_eq!(Done::decode(&explicit_unit), Ok(Done::Ok(())));
-    }
-
-    #[test]
-    fn exit_case_and_ending_project_the_same_payload_errors() {
-        for (wire, why) in [
+        let missing = DecodeFailure::new(DecodeCause::MissingPayload(tag::EXITED.into()));
+        for (label, payload, refusal) in [
+            (tag::EXITED, None, missing),
             (
-                datum::tag(tag::EXITED, None),
-                DecodeFailure::new(DecodeCause::MissingPayload(tag::EXITED.into())),
+                tag::EXITED,
+                Some(false.encode()),
+                mismatch(ValueShape::Int).payload(tag::EXITED),
             ),
             (
-                datum::tag(tag::EXITED, Some(false.encode())),
-                DecodeFailure::new(DecodeCause::Shape {
-                    expected: Expected::Shape(ValueShape::Int),
-                    found: Found::Bool(false),
-                })
-                .payload(tag::EXITED),
-            ),
-            (
-                datum::tag(tag::OK, Some(false.encode())),
-                DecodeFailure::new(DecodeCause::Shape {
-                    expected: Expected::Shape(ValueShape::Unit),
-                    found: Found::Bool(false),
-                })
-                .payload(tag::OK),
+                tag::OK,
+                Some(false.encode()),
+                mismatch(ValueShape::Unit).payload(tag::OK),
             ),
         ] {
-            assert_eq!(ExitCase::<()>::decode(&wire), Err(why.clone()));
-            assert_eq!(Ending::<(), (), CancelCause>::decode(&wire), Err(why));
-        }
-        assert_eq!(
-            ExitCase::<()>::decode(&datum::tag(tag::ERR, None)),
-            Ok(ExitCase::Err(()))
-        );
-        assert_eq!(
-            ExitCase::<()>::decode(&datum::tag(tag::OK, None)),
-            Ok(ExitCase::Ok)
-        );
-    }
-
-    #[test]
-    fn done_round_trips() {
-        for ending in dones() {
-            assert_eq!(Done::decode(&ending.clone().encode()), Ok(ending));
+            let wire = datum::tag(label, payload);
+            assert_eq!(ExitCase::<()>::decode(&wire), Err(refusal.clone()));
+            assert_eq!(Ending::<(), (), CancelCause>::decode(&wire), Err(refusal));
         }
     }
 }

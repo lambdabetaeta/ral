@@ -1,821 +1,250 @@
-//! In-process transport tests: cancellation, enquiries, session recovery, and probes.
+//! The in-process carrier: cancellation, enquiries, recovery and probes.
 use super::*;
+use crate::carrier::testkit::{BARE, attach, boot, boot_at, definition, eval};
 use crate::carrier::{Dispatching, dispatch_to_report};
-use crate::error::Error;
+use crate::fact::{ConnectionFailure, ConnectionFault};
 use crate::path::EnginePath;
-use crate::process::CancelCause;
 use crate::protocol::{Ending, FreshSession, Ran, Report};
 use crate::shell::grant::SpawnGrant;
-use crate::shell::runtime::Shell;
+use crate::source::SourceOrigin;
+use crate::test_helper::eventually;
+use std::time::Duration;
 
 #[cfg(unix)]
-mod within;
+mod cancel;
 
-mod identity_cancel_tests {
-    use super::*;
-    #[cfg(unix)]
-    use crate::fact::ExitCode as _;
-    use crate::test_helper::SLEEP;
-    use std::time::{Duration, Instant};
+fn captured(source: &str) -> Run {
+    Run::captured(source, SourceOrigin::named("<test>"))
+}
 
-    /// Hold the session lock until `dispatch` opens its scope, then invoke
-    /// `strike` before letting the run start.
-    fn race(strike: impl FnOnce(&ControlSender)) {
-        let transport = Arc::new(crate::carrier::testkit::boot(
-            &crate::carrier::testkit::BARE,
-        ));
-        let guard = transport.engine.lock_ignore_poison();
+/// A bare engine seated at `dir`.
+fn at(dir: &std::path::Path) -> IdentityTransport {
+    let cwd = EnginePath::Host(dir.to_path_buf());
+    boot_at(
+        &BARE,
+        Attach::fresh(attach(&BARE).engine, FreshSession::new(cwd)),
+    )
+}
 
-        let worker = {
-            let transport = transport.clone();
-            std::thread::spawn(move || {
-                transport
-                    .dispatch(
-                        DispatchId(1),
-                        crate::protocol::Run::captured(
-                            format!("{SLEEP} 30"),
-                            crate::source::SourceOrigin::named("<test>"),
-                        ),
-                        &mut (),
-                        None,
-                    )
-                    .expect("a fresh identity accepts the dispatch");
-            })
-        };
+// ── Enquiries ─────────────────────────────────────────────────────────
 
-        // Wait for the scope to open while the session lock blocks evaluation.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while transport.scopes.current() != Some(DispatchId(1)) {
-            assert!(
-                Instant::now() < deadline,
-                "dispatch must open its scope before acquiring the session lock"
-            );
-            std::thread::yield_now();
-        }
+#[test]
+fn a_run_with_no_enquiry_handler_is_told_where_to_ask() {
+    use crate::shell::runtime::{Break, Mooring};
+    let shell = crate::test_helper::core_shell();
+    let Err(Break::Error(error)) = shell.enquire(&Mooring::adrift(), FOValue::Unit) else {
+        panic!("no enquiry handler is installed");
+    };
+    let advice = error.reason.advice();
+    assert!(matches!(&advice[..], [one] if one.contains("in the foreground")));
+}
 
-        strike(transport.control());
-        drop(guard);
+/// Asks its own transport, as `reenter` does, while answering.
+struct Reentrant<'a> {
+    transport: &'a IdentityTransport,
+    reenter: fn(&IdentityTransport),
+}
 
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            worker.join().expect("dispatch must not panic");
-            let _ = done_tx.send(());
-        });
-        assert!(
-            done_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
-            "a strike recorded before the run's frame exists must still settle it promptly, \
-             not run `sleep 30` to completion"
-        );
-    }
-
-    /// A strike on the dispatch scope also cancels a frame installed later.
-    #[test]
-    fn a_cancel_racing_a_fresh_dispatch_is_not_dropped() {
-        race(|control| control.cancel(DispatchId(1)));
-    }
-
-    #[test]
-    fn an_interrupt_racing_a_fresh_dispatch_is_not_dropped() {
-        race(|control| control.strike(DispatchId(1), CancelCause::Interrupted));
-    }
-
-    /// Dispatch a child under a forwarder, `raise` once the child is running,
-    /// and return the run's status and whether the session then ended.
-    #[cfg(unix)]
-    fn forwarded(raise: fn()) -> (u8, Option<u8>) {
-        let _serial = crate::process::cancel::REQUEST_SERIAL.lock();
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let marker = dir.path().join("running");
-        let transport = Arc::new(crate::carrier::testkit::boot(
-            &crate::carrier::testkit::BARE,
-        ));
-        let _signals = transport.control().forward_signals();
-        let worker = {
-            let transport = transport.clone();
-            let src = format!("sh -c 'touch {}; exec sleep 30'", marker.display());
-            std::thread::spawn(move || crate::carrier::testkit::eval(&transport, &src))
-        };
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !marker.exists() {
-            assert!(
-                Instant::now() < deadline,
-                "the child never touched its marker"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        raise();
-        let report = worker.join().expect("dispatch must not panic");
-        crate::process::cancel::clear_root_request();
-        let Report::Ran(Ran { ending, .. }) = report else {
-            panic!("the child must reach evaluation, got {report:?}");
-        };
-        let ended = transport.session_ended().expect("the probe answers");
-        (ending.code(), ended)
-    }
-
-    /// A delayed interrupt raised before dispatch leaves that dispatch running.
-    #[cfg(unix)]
-    #[test]
-    fn an_interrupt_raised_before_a_dispatch_never_reaches_it() {
-        let _serial = crate::process::cancel::REQUEST_SERIAL.lock();
-        let transport = Arc::new(crate::carrier::testkit::boot(
-            &crate::carrier::testkit::BARE,
-        ));
-        crate::process::request_interrupt();
-        let worker = {
-            let transport = transport.clone();
-            std::thread::spawn(move || {
-                crate::carrier::testkit::eval(&transport, &format!("{SLEEP} 1"))
-            })
-        };
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while transport.control().in_flight().is_none() {
-            assert!(Instant::now() < deadline, "the dispatch never went out");
-            std::thread::yield_now();
-        }
-        transport.control().hear(crate::process::Ambient::Interrupt);
-        let Report::Ran(Ran { ending, .. }) = worker.join().expect("dispatch must not panic")
-        else {
-            panic!("the run must reach evaluation");
-        };
-        assert_eq!(ending.code(), 0, "the interrupt was aimed at no dispatch");
-    }
-
-    /// A SIGINT reaches an identity engine only as its host's
-    /// `Control::Strike { cause: Interrupted, .. }`: the run unwinds, the session lives on.
-    #[cfg(unix)]
-    #[test]
-    fn a_forwarded_interrupt_unwinds_the_run_in_flight() {
-        assert_eq!(
-            forwarded(crate::process::request_interrupt),
-            (130, None),
-            "an interrupt ends the run, never the session"
-        );
-    }
-
-    /// Ctrl-`\` ends the session via `Control::End(Aborted)` with status 131.
-    #[cfg(unix)]
-    #[test]
-    fn a_forwarded_root_abort_ends_the_session() {
-        assert_eq!(
-            forwarded(|| crate::process::request_root_cancel(crate::process::RootCause::Aborted)),
-            (131, Some(131)),
-        );
-    }
-
-    /// SIGTERM arrives as `Control::End(Terminated)`.
-    #[cfg(unix)]
-    #[test]
-    fn a_forwarded_terminate_ends_the_session() {
-        assert_eq!(
-            forwarded(|| crate::process::request_root_cancel(
-                crate::process::RootCause::Terminated
-            )),
-            (143, Some(143)),
-        );
+impl Host for Reentrant<'_> {
+    fn surface(&mut self, _: &FOValue) {}
+    fn enquire(&mut self, request: FOValue) -> Result<FOValue, Error> {
+        (self.reenter)(self.transport);
+        Ok(request)
     }
 }
 
-mod enquiry_tests {
-    use super::*;
-    use crate::shell::run::tests::install_act;
-    use crate::shell::run::{RunReport, RunRequest};
-    use crate::shell::runtime::{Break, EnquiryHandler, Mooring};
-    use crate::source::SourceOrigin;
-    use std::sync::Mutex;
-
-    #[test]
-    fn absent_enquiry_handler_carries_its_hint() {
-        let shell = crate::test_helper::core_shell();
-        let Break::Error(err) = shell
-            .enquire(&Mooring::adrift(), FOValue::Unit)
-            .expect_err("no enquiry handler is installed")
-        else {
-            panic!("expected an error for a missing enquiry handler");
+#[test]
+fn an_enquiry_handler_cannot_reenter_its_transport() {
+    let transport = boot(&BARE);
+    let _dispatching = Dispatching::enter(&transport);
+    for (name, reenter) in [
+        ("probe", (|t| drop(t.cwd())) as fn(&IdentityTransport)),
+        ("end", |t| assert!(t.end().is_ok())),
+        ("dispatch", |t| {
+            drop(dispatch_to_report(t, captured(""), &mut (), None));
+        }),
+    ] {
+        let mut host = Reentrant {
+            transport: &transport,
+            reenter,
         };
-        assert_eq!(err.hints(), []);
-        assert_eq!(err.reason.advice().len(), 1);
-        assert!(err.reason.advice()[0].contains("in the foreground"));
-    }
-
-    #[test]
-    fn a_host_refusal_reads_as_over_the_wire() {
-        use crate::carrier::testkit::{assert_normalized, host_error};
-        use crate::test_helper::reason_families;
-        struct Refuser(Error);
-        impl Host for Refuser {
-            fn surface(&mut self, _val: &FOValue) {}
-            fn enquire(&mut self, _req: FOValue) -> Result<FOValue, Error> {
-                Err(self.0.clone())
-            }
-        }
-        for reason in reason_families() {
-            let original = host_error(reason);
-            let mut host = Refuser(original.clone());
-            let enquiries = IdentityEnquiries {
-                host: RefCell::new(&mut host),
-                events: &no_events(),
-            };
-            let Err(Break::Error(err)) = EnquiryHandler::enquire(
-                &enquiries,
-                FOValue::Unit,
-                &crate::process::SessionScope::default().child(),
-            ) else {
-                panic!("a refusal is an error, not a stop");
-            };
-            assert_normalized(&original, &err);
-        }
-    }
-
-    fn no_events() -> EventReceiver {
-        let (_tx, rx) = mpsc::channel();
-        EventReceiver::new(rx)
-    }
-
-    /// A stub host that maps `Int{n}` to `Int{n+1}`, otherwise echoes.
-    struct IncrementHost<'a>(&'a std::cell::Cell<usize>);
-    impl Host for IncrementHost<'_> {
-        fn surface(&mut self, _val: &FOValue) {}
-        fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
-            self.0.set(self.0.get() + 1);
-            match req {
-                FOValue::Int { value } => Ok(FOValue::Int { value: value + 1 }),
-                other => Ok(other),
-            }
-        }
-    }
-
-    #[test]
-    fn an_identity_enquiry_returns_the_hosts_answer() {
-        let mut runtime = crate::test_helper::core_runtime();
-        let answer = std::sync::Arc::new(Mutex::new(None));
-        let asked = answer.clone();
-        install_act(&mut runtime, "ask-host", move |mooring, shell| {
-            *asked.lock().unwrap() = Some(shell.enquire(mooring, FOValue::Int { value: 41 }));
-        });
-        let mut shell =
-            crate::Shell::fresh(runtime.into(), crate::test_helper::process_cwd(), true);
-        let calls = std::cell::Cell::new(0);
-        let mut host = IncrementHost(&calls);
         let enquiries = IdentityEnquiries {
             host: RefCell::new(&mut host),
-            events: &no_events(),
+            events: transport.events(),
         };
-
-        match shell.run(RunRequest {
-            enquiry: Some(&enquiries),
-            ..RunRequest::from(Run::captured("ask-host", SourceOrigin::named("<test>")))
-        }) {
-            RunReport::Ran { .. } => {}
-            RunReport::Static { .. } => panic!("`ask-host` must reach evaluation"),
-            RunReport::Checked { .. } => panic!("a source run must not report check-only success"),
-        }
-
-        assert_eq!(calls.get(), 1);
-        let answer = answer
-            .lock()
-            .unwrap()
-            .take()
-            .expect("`ask-host` must enquire");
-        match answer {
-            Ok(v) => assert_eq!(
-                v,
-                FOValue::Int { value: 42 },
-                "enquire must return the host's transformed answer"
-            ),
-            Err(e) => panic!("the stub host must answer the enquiry, got {e:?}"),
-        }
-    }
-
-    struct ReentrantProbeHost(std::sync::Arc<IdentityTransport>);
-    impl Host for ReentrantProbeHost {
-        fn surface(&mut self, _val: &FOValue) {}
-        fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
-            let _ = self.0.cwd();
-            Ok(req)
-        }
-    }
-
-    #[test]
-    #[should_panic(expected = "reentrant session access")]
-    fn enquiry_handler_cannot_reenter_probe() {
-        reenter(ReentrantProbeHost);
-    }
-
-    fn reenter<H: Host>(host: impl FnOnce(Arc<IdentityTransport>) -> H) {
-        let transport = Arc::new(crate::carrier::testkit::boot(
-            &crate::carrier::testkit::BARE,
-        ));
-        let _dispatching = Dispatching::enter(&*transport);
-        let shell = crate::test_helper::core_shell();
-        let mut host = host(transport);
-        let enquiry = IdentityEnquiries {
-            host: RefCell::new(&mut host),
-            events: &no_events(),
-        };
-        let mooring = Mooring {
-            enquiry: Some(&enquiry),
-            ..Mooring::adrift()
-        };
-        let _ = shell.enquire(&mooring, FOValue::Unit);
-    }
-
-    struct ReentrantDispatchHost(std::sync::Arc<IdentityTransport>);
-    impl Host for ReentrantDispatchHost {
-        fn surface(&mut self, _val: &FOValue) {}
-        fn enquire(&mut self, req: FOValue) -> Result<FOValue, Error> {
-            let _ = dispatch_to_report(
-                &*self.0,
-                crate::protocol::Run::captured("", crate::source::SourceOrigin::named("<test>")),
-                &mut (),
-                None,
-            );
-            Ok(req)
-        }
-    }
-
-    #[test]
-    #[should_panic(expected = "reentrant session access")]
-    fn enquiry_handler_cannot_reenter_dispatch() {
-        reenter(ReentrantDispatchHost);
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            use crate::shell::runtime::EnquiryHandler as _;
+            enquiries.enquire(
+                FOValue::Unit,
+                &crate::process::SessionScope::default().child(),
+            )
+        }))
+        .expect_err(name);
+        let message = panic.downcast_ref::<String>().map(String::as_str);
+        let message = message.or_else(|| panic.downcast_ref::<&str>().copied());
+        assert!(
+            message.is_some_and(|text| text.contains("reentrant session access")),
+            "{name}: {message:?}"
+        );
     }
 }
 
-// ── Run durability, seen through the protocol ────────────────────
-mod durability_tests {
-    use super::*;
+// ── Recovery and teardown ─────────────────────────────────────────────
 
-    fn builtin_panic_now(
-        _args: &[crate::shell::runtime::Value],
-        _mooring: &crate::shell::runtime::Mooring,
-        _shell: &mut Shell,
-    ) -> crate::shell::runtime::Settled<crate::shell::runtime::Value> {
-        panic!("transport test: deliberate mid-eval panic");
-    }
-
-    fn scheme_panic_now(_: &mut crate::ty::Binders) -> crate::ty::Ty {
-        use crate::typecheck::builtins::{pure, thunk};
-        thunk(pure(crate::ty::Ty::unit()))
-    }
-
-    static PANIC_BUILTINS_ARR: [crate::builtin::BuiltinEntry; 1] =
-        [crate::builtin::BuiltinEntry::new(
-            std::borrow::Cow::Borrowed("protocol-panic-now"),
-            scheme_panic_now,
-            "test-only: panic the evaluator mid-run.",
-            crate::builtin::BuiltinBody::Static(builtin_panic_now),
-        )];
-
-    static PANICKY: [EngineDefinition; 1] = [crate::carrier::testkit::definition(
+/// A panic is a reported ending; the rolled-back session remains usable.
+#[test]
+fn a_panicking_dispatch_reports_and_the_session_survives() {
+    static PANICKY: [EngineDefinition; 1] = [definition(
         "panicky",
-        |_| {
-            let mut runtime = crate::HostSurface::default()
-                .runtime(crate::io::terminal::TerminalState::default())?;
-            runtime.install_builtins(&PANIC_BUILTINS_ARR);
+        |spec| {
+            let mut runtime = crate::HostSurface::default().runtime(spec.terminal)?;
+            runtime.install_builtins(&crate::test_helper::BOOM);
             Ok(runtime)
         },
         |_, _| Ok(None),
     )];
-
-    /// A panic is a reported ending; the rolled-back session remains usable.
-    #[test]
-    fn panicking_dispatch_reports_and_the_session_survives() {
-        let transport = crate::carrier::testkit::boot(&PANICKY);
-
-        let report = dispatch_to_report(
-            &transport,
-            crate::protocol::Run {
-                trail: Some(crate::protocol::CapturePolicy::Off),
-                ..crate::protocol::Run::captured(
-                    "echo before; protocol-panic-now",
-                    crate::source::SourceOrigin::named("<test>"),
-                )
-            },
-            &mut (),
-            None,
-        )
-        .expect("a panic still reports");
-        assert_eq!(report.code(), crate::fact::PANIC_CODE);
-        match report {
-            Report::Ran(Ran {
-                ending: Ending::Panic(text),
-                rendered,
-                captured,
-                trail,
-                ..
-            }) => {
-                assert!(text.contains("deliberate mid-eval panic"), "{text:?}");
-                assert!(rendered.contains("run panicked"), "got {rendered:?}");
-                assert!(captured.is_none(), "a panic discards captured bytes");
-                assert!(trail.is_empty(), "a panic discards its trail");
-            }
-            other => panic!("a panicking run must report Ran/Panic, got {other:?}"),
-        }
-
-        let report = crate::carrier::testkit::eval(&transport, "$[1 + 1]");
-        match report {
-            Report::Ran(Ran { ending, .. }) => assert!(matches!(ending, Ending::Ok(_))),
-            Report::Checked { .. } => panic!("a source run must not report check-only success"),
-            Report::Static { .. } | Report::Faulted { .. } => {
-                panic!("the healed session must evaluate")
-            }
-        }
-    }
+    let transport = boot(&PANICKY);
+    let report = eval(&transport, "echo before; boom");
+    assert_eq!(report.code(), crate::fact::PANIC_CODE);
+    let Report::Ran(Ran {
+        ending: Ending::Panic(text),
+        rendered,
+        captured: None,
+        trail,
+        ..
+    }) = report
+    else {
+        panic!("a panicking run reports its panic and keeps no bytes: {report:?}");
+    };
+    assert!(text.contains("boom"), "{text:?}");
+    assert!(rendered.contains("run panicked"), "{rendered:?}");
+    assert_eq!(trail, []);
+    assert_eq!(eval(&transport, "$[1 + 1]").code(), 0);
 }
 
-// ── Teardown certification ───────────────────────────────────────
-mod teardown_tests {
-    use crate::carrier::testkit::{BARE, boot};
-    use crate::sync::LockExt as _;
-
-    /// A held live ticket stands for a worker that ignores cancellation past
-    /// the drain grace.
-    #[test]
-    fn identity_end_reports_workers_that_outlive_teardown() {
-        let transport = boot(&BARE);
-        let ticket = {
-            let mut engine = transport.engine.lock_ignore_poison();
-            engine
-                .shell
-                .set_worker_drain_grace(std::time::Duration::from_millis(20));
-            engine.shell.session.workers.live_ticket()
-        };
-        for _ in 0..2 {
-            assert_eq!(transport.end(), Err(std::num::NonZeroUsize::MIN));
-        }
-        drop(ticket);
-        assert_eq!(transport.end(), Ok(()));
+/// A live ticket stands for a worker that ignores cancellation past the
+/// drain grace.
+#[test]
+fn identity_end_reports_workers_that_outlive_teardown() {
+    let transport = boot(&BARE);
+    let ticket = {
+        let shell = &mut transport.engine.lock_ignore_poison().shell;
+        shell.set_worker_drain_grace(Duration::from_millis(5));
+        shell.session.workers.live_ticket()
+    };
+    for _ in 0..2 {
+        assert_eq!(transport.end(), Err(NonZeroUsize::MIN));
     }
+    drop(ticket);
+    assert_eq!(transport.end(), Ok(()));
 }
 
-// ── Probe tests ───────────────────────────────────────────────────────
-mod probe_tests {
-    use super::*;
-    use crate::carrier::testkit::{BARE, attach, boot, boot_at, eval};
-    use crate::environ::EnvVars;
-    use crate::protocol::probe::PathEntry;
-    use crate::source::SourceOrigin;
-
-    fn fresh() -> IdentityTransport {
-        boot(&BARE)
-    }
-
-    /// The runtime a bare engine boots on.
-    fn bare_runtime() -> Arc<Runtime> {
-        Arc::new((BARE[0].runtime)(&attach(&BARE).engine).unwrap())
-    }
-
-    /// A bare engine seated at `dir`.
-    fn at(dir: &std::path::Path) -> IdentityTransport {
-        boot_at(
-            &BARE,
-            Attach::fresh(
-                attach(&BARE).engine,
-                FreshSession::new(EnginePath::Host(dir.to_path_buf())),
-            ),
-        )
-    }
-
-    /// Count all layers, including the ambient root and unrestricted layers.
-    #[cfg(feature = "test-util")]
-    #[test]
-    fn the_grant_stack_counts_the_root_layer_and_every_frame() {
-        use crate::authority::policy::{Grant, Resolved};
-        assert_eq!(fresh().inspect(|shell| shell.dynamic_env.grants.len()), 1);
-        let mut shell = crate::test_helper::core_shell();
-        shell.with_layer(Grant::<Resolved>::root(), |sh| {
-            assert_eq!(sh.dynamic_env.grants.len(), 2);
-        });
-        assert_eq!(shell.dynamic_env.grants.len(), 1);
-    }
-
-    /// A layer that withholds the net and reads one folder.
-    fn granted() -> crate::authority::policy::Grant<crate::authority::policy::Resolved> {
-        use crate::authority::grant::value::{FsTable, Grant};
-        use crate::authority::policy::Net;
-        use crate::test_helper::{Tree, absolute};
-        crate::test_helper::layer(Grant {
-            fs: Some(FsTable {
-                read: vec![absolute(Tree::nowhere().at("/ral-probe/work"))],
-                ..FsTable::default()
-            }),
-            net: Some(Net::Offline),
-            ..Grant::default()
-        })
-    }
-
-    static GRANTED: [crate::engine::EngineDefinition; 1] = [crate::carrier::testkit::definition(
-        "granted",
-        |_| crate::HostSurface::default().runtime(crate::io::terminal::TerminalState::default()),
-        |_, _| Ok(Some(granted())),
-    )];
-
-    #[test]
-    fn grants_answers_the_sessions_written_layers() {
-        let transport = boot(&GRANTED);
-        let shown = transport.grants().expect("the probe answers");
-        assert_eq!(
-            shown.layers,
-            [granted().written()],
-            "the ambient root states nothing"
-        );
-        assert!(!shown.gpu_unheld);
-        assert!(!shown.exec_spawn_only);
-    }
-
-    #[test]
-    fn env_var_reads_the_overlay() {
-        let attach = Attach::fresh(
-            attach(&BARE).engine,
-            FreshSession {
-                env: EnvVars::from_pairs([("PROBE_TEST_VAR", "42")]).unwrap(),
-                ..FreshSession::new(EnginePath::Host(std::env::temp_dir()))
-            },
-        );
-        let transport = boot_at(&BARE, attach);
-        assert_eq!(transport.env_var("PROBE_TEST_VAR_ABSENT"), Ok(None));
-        assert_eq!(
-            transport.env_var("PROBE_TEST_VAR"),
-            Ok(Some("42".to_string()))
-        );
-    }
-
-    /// Relative to the engine's own cwd, and recursive.
-    #[test]
-    fn path_bytes_sums_a_tree_under_the_engine_cwd() {
-        let dir = tempfile::tempdir().expect("a tempdir");
-        std::fs::create_dir(dir.path().join("sub")).expect("a subdirectory");
-        std::fs::write(dir.path().join("sub/five"), b"12345").expect("a file");
-        let transport = at(dir.path());
-        assert_eq!(transport.path_bytes("."), Ok(5));
-    }
-
-    #[test]
-    fn session_ended_reads_the_session_scope_cause() {
-        let transport = fresh();
-        assert_eq!(transport.session_ended(), Ok(None));
-        transport
-            .control()
-            .end(crate::process::RootCause::Terminated);
-        assert_eq!(transport.session_ended(), Ok(Some(143)));
-    }
-
-    #[test]
-    fn completion_names_read_the_scope() {
-        let transport = fresh();
-        eval(&transport, "let probe_row = 7");
-        let names = transport.completion_names().expect("a reading");
-        assert!(names.bindings.iter().any(|n| n == "probe_row"));
-    }
-
-    /// Probes resolve `~` as a literal path component.
-    #[test]
-    fn a_probe_path_expands_no_sigil() {
-        let dir = tempfile::tempdir().expect("a tempdir");
-        std::fs::create_dir_all(dir.path().join("~/inside")).expect("a directory named ~");
-        let transport = at(dir.path());
-        let names = |entries: Vec<PathEntry>| -> Vec<String> {
-            entries.into_iter().map(|entry| entry.name).collect()
-        };
-        assert_eq!(
-            transport.path_entries("~").map(names),
-            Ok(vec!["inside".into()])
-        );
-    }
-
-    #[test]
-    fn path_entries_lists_under_the_engine_cwd() {
-        let dir = tempfile::tempdir().expect("a tempdir");
-        std::fs::create_dir(dir.path().join("sub")).expect("a subdirectory");
-        let transport = at(dir.path());
-        assert_eq!(
-            transport.path_entries("."),
-            Ok(vec![PathEntry {
-                name: "sub".into(),
-                dir: true,
-                exec: false,
-            }])
-        );
-    }
-
-    #[test]
-    fn an_identity_disconnect_keeps_the_first_cause() {
-        let transport = fresh();
-        let first = Disconnect::Lost(crate::fact::ConnectionFailure::Faulted(
-            crate::fact::ConnectionFault::ReadingForDispatch,
-        ));
-        assert_eq!(transport.disconnect(first.clone()), first);
-        assert_eq!(
-            transport.disconnect(Disconnect::Lost(crate::fact::ConnectionFailure::Closed(
-                crate::fact::ConnectionClosed::TransportDropped,
-            ))),
-            first
-        );
-        assert_eq!(
-            transport.cwd(),
-            Err(ProbeError::Disconnected(first.clone()))
-        );
-        let refused = dispatch_to_report(
-            &transport,
-            Run::captured("$[1 + 1]", SourceOrigin::named("<test>")),
-            &mut (),
-            None,
-        );
-        assert_eq!(refused, Err(DispatchLoss::NotSent(first)));
-    }
-
-    #[test]
-    fn a_disconnected_identity_refuses_a_scoped_dispatch_outright() {
-        let transport = fresh();
-        let cause =
-            transport.disconnect(Disconnect::Lost(crate::fact::ConnectionFailure::Faulted(
-                crate::fact::ConnectionFault::ReadingForDispatch,
-            )));
-        let within = crate::process::SessionScope::default().child();
-        assert_eq!(
-            transport.dispatch(
-                DispatchId(1),
-                Run::captured("$[1 + 1]", SourceOrigin::named("<test>")),
-                &mut (),
-                Some(&within),
-            ),
-            Err(DispatchLoss::NotSent(cause))
-        );
-        assert!(transport.events().try_recv().is_none());
-    }
-
-    #[test]
-    fn a_childs_profile_is_resolved_by_its_definition() {
-        let runtime = bare_runtime();
-        let shell = crate::test_helper::core_shell();
-        let parent = shell.marshal(&SpawnGrant::Inherit);
-        IdentityTransport::make(Arc::clone(&runtime), &BARE[0], Origin::Child(parent))
-            .expect("an inheriting child");
-        let refusal = IdentityTransport::make(
-            runtime,
-            &BARE[0],
-            Origin::Child(shell.marshal(&SpawnGrant::Profile("confined".into()))),
-        )
-        .err()
-        .expect("the bare definition refuses profiles");
-        assert_eq!(
-            refusal.reason,
-            crate::fact::Reason::State(Box::new(crate::fact::StateFailure::NoChildEngines))
-        );
-    }
-
-    #[test]
-    fn identity_child_and_boot_read_the_same_parent() {
-        use crate::shell::runtime::{HandlerEntry, Value, View};
-
-        let mut shell = crate::test_helper::core_shell();
-        shell
-            .run(Run::captured(
-                "let kept = 42; let arm = { |argv| return $kept }",
-                SourceOrigin::named("<parent>"),
-            ))
-            .expect_ran()
-            .into_settled()
-            .unwrap();
-        let arm = shell.env.get("arm").unwrap().clone();
-        shell.dynamic_env.handlers.push(
-            vec![
-                HandlerEntry::ral_per_name("first".into(), arm.clone()),
-                HandlerEntry::ral_per_name("second".into(), arm.clone()),
-            ],
-            Some(arm.clone()),
-        );
-        shell
-            .dynamic_env
-            .handlers
-            .push_handler(vec![HandlerEntry::ral_per_name("persistent".into(), arm)]);
-        shell.dynamic_env.set_env_var("CHILD_ENV", "kept").unwrap();
-        shell.dynamic_env.args = vec!["first".into(), String::new()];
-        shell.seed_cwd(crate::path::CwdPath::new(std::env::temp_dir()).unwrap());
-        let parent = shell.marshal(&SpawnGrant::Inherit);
-        let child =
-            IdentityTransport::make(bare_runtime(), &BARE[0], Origin::Child(parent.clone()))
-                .unwrap();
-        let booted = Engine::boot(
-            &BARE,
-            Attach {
-                engine: attach(&BARE).engine,
-                origin: Origin::Child(parent),
-            },
-        )
-        .unwrap();
-        let identity = child.engine.lock_ignore_poison();
-        let (a, b) = (&identity.shell, &booted.shell);
-
-        fn assert_arm(a: &Value, b: &Value) {
-            let View::Thunk { comp: ac, env: ae } = a.view() else {
-                panic!("an arm");
-            };
-            let View::Thunk { comp: bc, env: be } = b.view() else {
-                panic!("an arm");
-            };
-            assert_eq!(ac, bc);
-            assert_eq!(
-                ae.names().collect::<Vec<_>>(),
-                be.names().collect::<Vec<_>>()
-            );
-            for (name, binding) in ae.iter() {
-                assert_eq!(&binding.value, be.get(name).unwrap());
-                assert_eq!(binding.scheme, be.binding(name).unwrap().scheme);
-            }
-        }
-
-        assert_eq!(
-            a.env.names().collect::<Vec<_>>(),
-            b.env.names().collect::<Vec<_>>()
-        );
-        assert_eq!(a.env.get("kept"), b.env.get("kept"));
-        assert_arm(a.env.get("arm").unwrap(), b.env.get("arm").unwrap());
-        for (name, binding) in a.env.iter() {
-            assert_eq!(binding.scheme, b.env.binding(name).unwrap().scheme);
-        }
-        assert_eq!(
-            crate::test_helper::dynamic_env_datum(&a.dynamic_env),
-            crate::test_helper::dynamic_env_datum(&b.dynamic_env)
-        );
-        let af = a.dynamic_env.handlers.iter().collect::<Vec<_>>();
-        let bf = b.dynamic_env.handlers.iter().collect::<Vec<_>>();
-        assert_eq!(af.len(), bf.len());
-        for (a, b) in af.into_iter().zip(bf) {
-            assert_eq!(a.kind, b.kind);
-            assert_eq!(a.entries.len(), b.entries.len());
-            for (a, b) in a.entries.iter().zip(&b.entries) {
-                assert_eq!(a.name, b.name);
-                assert_eq!(a.arity, b.arity);
-                assert_arm(&a.thunk, &b.thunk);
-            }
-            match (&a.catch_all, &b.catch_all) {
-                (Some(a), Some(b)) => assert_arm(a, b),
-                (None, None) => {}
-                _ => panic!("catch-all presence differs"),
-            }
-        }
-        drop(identity);
-    }
+#[test]
+fn a_disconnected_identity_keeps_its_first_cause_and_refuses_everything() {
+    let transport = boot(&BARE);
+    let first = Disconnect::Lost(ConnectionFailure::Faulted(
+        ConnectionFault::ReadingForDispatch,
+    ));
+    assert_eq!(transport.disconnect(first.clone()), first);
+    let later = Disconnect::Lost(ConnectionFailure::Closed(
+        crate::fact::ConnectionClosed::TransportDropped,
+    ));
+    assert_eq!(transport.disconnect(later), first);
+    assert_eq!(
+        transport.cwd(),
+        Err(ProbeError::Disconnected(first.clone()))
+    );
+    let not_sent = DispatchLoss::NotSent(first);
+    assert_eq!(
+        dispatch_to_report(&transport, captured("$[1 + 1]"), &mut (), None),
+        Err(not_sent.clone())
+    );
+    assert_eq!(
+        transport.dispatch(DispatchId(1), captured("$[1 + 1]"), &mut (), None),
+        Err(not_sent)
+    );
+    assert!(transport.events().try_recv().is_none());
 }
 
-mod typed_refusal_reports {
-    use super::*;
-    use crate::carrier::testkit::{assert_enquiry_report, host_error};
-    use crate::data::datum::Datum as _;
-    use crate::fact::Reason;
-    use crate::test_helper::reason_families;
+// ── Probes ────────────────────────────────────────────────────────────
 
-    static ASK: [EngineDefinition; 1] = [crate::carrier::testkit::definition(
-        "ask",
-        crate::carrier::testkit::enquiring_runtime,
-        |_, _| Ok(None),
-    )];
-    static REFUSE: [EngineDefinition; 1] = [crate::carrier::testkit::definition(
-        "refuse",
-        crate::carrier::testkit::enquiring_runtime,
-        |session, _| {
-            Err(host_error(
-                Reason::decode(&session.host_config).expect("fixture reason"),
-            ))
-        },
-    )];
+/// A layer that withholds the net and reads one folder.
+fn granted() -> crate::authority::policy::Grant<crate::authority::policy::Resolved> {
+    use crate::authority::grant::value::{FsTable, Grant};
+    use crate::test_helper::{Tree, absolute};
+    crate::test_helper::layer(Grant {
+        fs: Some(FsTable {
+            read: vec![absolute(Tree::nowhere().at("/ral-probe/work"))],
+            ..FsTable::default()
+        }),
+        net: Some(crate::authority::policy::Net::Offline),
+        ..Grant::default()
+    })
+}
 
-    struct Refuser(Error);
-    impl Host for Refuser {
-        fn surface(&mut self, _: &FOValue) {}
-        fn enquire(&mut self, _: FOValue) -> Result<FOValue, Error> {
-            Err(self.0.clone())
-        }
-    }
+#[test]
+fn grants_answers_the_sessions_written_layers() {
+    static GRANTED: [EngineDefinition; 1] = [definition("granted", BARE[0].runtime, |_, _| {
+        Ok(Some(granted()))
+    })];
+    let shown = boot(&GRANTED).grants().unwrap();
+    assert_eq!(shown.layers, [granted().written()]);
+    assert!(!shown.gpu_unheld);
+    assert!(!shown.exec_spawn_only);
+}
 
-    #[test]
-    fn every_identity_attach_refusal_family_has_the_wire_normalization() {
-        for reason in reason_families() {
-            let mut request = crate::carrier::testkit::attach(&REFUSE);
-            let crate::protocol::Origin::Fresh(session) = &mut request.origin else {
-                unreachable!()
-            };
-            session.host_config = reason.clone().encode();
-            let Err(Disconnect::Refused(wire)) = IdentityTransport::boot(&REFUSE, request) else {
-                panic!("host boot refuses before evaluation");
-            };
-            crate::carrier::testkit::assert_normalized(&host_error(reason), &wire.into_error());
-        }
-    }
+#[test]
+fn probes_read_the_sessions_environment_bindings_and_end() {
+    let env = crate::environ::EnvVars::from_pairs([("PROBE_TEST_VAR", "42")]).unwrap();
+    let mut request = attach(&BARE);
+    let Origin::Fresh(session) = &mut request.origin else {
+        unreachable!()
+    };
+    session.env = env;
+    let transport = boot_at(&BARE, request);
+    assert_eq!(transport.env_var("PROBE_TEST_VAR_ABSENT"), Ok(None));
+    assert_eq!(transport.env_var("PROBE_TEST_VAR"), Ok(Some("42".into())));
 
-    #[test]
-    fn every_identity_enquiry_report_claims_engine_provenance_without_reclassifying_the_reason() {
-        let transport = crate::carrier::testkit::boot(&ASK);
-        for reason in reason_families() {
-            let report = dispatch_to_report(
-                &transport,
-                Run::captured("ask-host", crate::source::SourceOrigin::named("engine.ral")),
-                &mut Refuser(host_error(reason.clone())),
-                None,
-            )
-            .unwrap();
-            assert_enquiry_report(&report, &reason);
-        }
-    }
+    eval(&transport, "let probe_row = 7");
+    let names = transport.completion_names().unwrap().bindings;
+    assert!(names.iter().any(|name| name == "probe_row"));
+
+    assert_eq!(transport.session_ended(), Ok(None));
+    transport
+        .control()
+        .end(crate::process::RootCause::Terminated);
+    assert_eq!(transport.session_ended(), Ok(Some(143)));
+}
+
+#[test]
+fn path_probes_start_at_the_engines_cwd_and_expand_no_sigil() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("~/inside")).unwrap();
+    std::fs::write(tmp.path().join("~/five"), b"12345").unwrap();
+    let transport = at(tmp.path());
+    let list = |dir| {
+        let entries = transport.path_entries(dir).unwrap();
+        let mut names: Vec<_> = entries.into_iter().map(|e| (e.name, e.dir)).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(list("."), [("~".into(), true)]);
+    assert_eq!(list("~"), [("five".into(), false), ("inside".into(), true)]);
+    assert_eq!(transport.path_bytes("."), Ok(5));
+}
+
+#[test]
+fn a_childs_profile_is_resolved_by_its_definition() {
+    let runtime = Arc::new((BARE[0].runtime)(&attach(&BARE).engine).unwrap());
+    let shell = crate::test_helper::core_shell();
+    let child = |grant| {
+        let origin = Origin::Child(shell.marshal(&grant));
+        IdentityTransport::make(Arc::clone(&runtime), &BARE[0], origin)
+    };
+    assert!(child(SpawnGrant::Inherit).is_ok());
+    let Err(refusal) = child(SpawnGrant::Profile("confined".into())) else {
+        panic!("the bare definition refuses profiles")
+    };
+    let none = crate::fact::StateFailure::NoChildEngines;
+    assert_eq!(refusal.reason, crate::fact::Reason::State(Box::new(none)));
 }

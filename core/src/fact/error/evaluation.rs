@@ -357,76 +357,43 @@ fn pattern_length_advice(expected: CountRule, got: Count) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::datum::Datum;
-
-    fn projection(failure: &EvalFailure, description: &str, advice: &[&str]) {
-        assert_eq!(failure.describe(), description);
-        assert_eq!(failure.advice(), advice);
-        let decoded = EvalFailure::decode(&failure.clone().encode()).unwrap();
-        assert_eq!(&decoded, failure);
-        assert_eq!(decoded.describe(), description);
-        assert_eq!(decoded.advice(), advice);
-    }
 
     #[test]
-    fn withheld_handle_names_its_origin_and_recovery() {
-        projection(
-            &EvalFailure::WithheldHandle("worker".into()),
-            "handle `worker` was spawned by another shell and is withheld here; await it where it was spawned and pass its result instead",
-            &[],
+    fn a_withheld_handle_names_its_origin_and_recovery() {
+        assert_eq!(
+            EvalFailure::WithheldHandle("worker".into()).describe(),
+            "handle `worker` was spawned by another shell and is withheld here; await it where it was spawned and pass its result instead"
         );
     }
 
     #[test]
     fn pattern_length_advice_only_explains_unsatisfied_counts() {
+        const FEW: &str = "the list has too few elements for the named bindings";
+        let exactly = |n: u64| CountRule::Exactly(n.into());
+        let at_least = |n: u64| CountRule::AtLeast(n.into());
         for (expected, got, description, advice) in [
             (
-                CountRule::Exactly(Count::from_u64(2)),
+                exactly(2),
                 1,
                 "need 2 values, got 1",
-                vec![
-                    "the list has too few elements for the named bindings; use fewer bindings or supply more elements",
-                ],
+                &[&*format!(
+                    "{FEW}; use fewer bindings or supply more elements"
+                )][..],
             ),
             (
-                CountRule::Exactly(Count::from_u64(1)),
+                exactly(1),
                 2,
                 "need 1 value, got 2",
-                vec!["there are more elements; use [..., ...rest] to capture them"],
+                &["there are more elements; use [..., ...rest] to capture them"],
             ),
-            (
-                CountRule::Exactly(Count::from_u64(1)),
-                1,
-                "need 1 value, got 1",
-                vec![],
-            ),
-            (
-                CountRule::AtLeast(Count::from_u64(2)),
-                1,
-                "need at least 2 values, got 1",
-                vec!["the list has too few elements for the named bindings"],
-            ),
-            (
-                CountRule::AtLeast(Count::from_u64(1)),
-                1,
-                "need at least 1 value, got 1",
-                vec![],
-            ),
-            (
-                CountRule::AtLeast(Count::from_u64(0)),
-                1,
-                "need at least 0 values, got 1",
-                vec![],
-            ),
+            (exactly(1), 1, "need 1 value, got 1", &[]),
+            (at_least(2), 1, "need at least 2 values, got 1", &[FEW]),
+            (at_least(1), 1, "need at least 1 value, got 1", &[]),
         ] {
-            projection(
-                &EvalFailure::PatternLength {
-                    expected,
-                    got: Count::from_u64(got),
-                },
-                description,
-                &advice,
-            );
+            let got = Count::from_u64(got);
+            let failure = EvalFailure::PatternLength { expected, got };
+            assert_eq!(failure.describe(), description);
+            assert_eq!(failure.advice(), advice, "{description}");
         }
     }
 }

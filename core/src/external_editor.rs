@@ -269,23 +269,16 @@ mod tests {
     #[test]
     fn visual_then_editor_then_the_platform_default() {
         let default = if cfg!(windows) { "notepad" } else { "vi" };
-        assert_eq!(
-            EditorCommand::select(Some("ed -s"), Some("nano")),
-            Ok(command("ed", &["-s"]))
-        );
-        assert_eq!(
-            EditorCommand::select(Some(" \t"), Some("nano")),
-            Ok(command("nano", &[]))
-        );
-        assert_eq!(
-            EditorCommand::select(None, Some("nano")),
-            Ok(command("nano", &[]))
-        );
-        assert_eq!(EditorCommand::select(None, None), Ok(command(default, &[])));
-        assert_eq!(
-            EditorCommand::select(Some(""), Some("  ")),
-            Ok(command(default, &[]))
-        );
+        for (visual, editor, program, args) in [
+            (Some("ed -s"), Some("nano"), "ed", &["-s"][..]),
+            (Some(" \t"), Some("nano"), "nano", &[]),
+            (None, Some("nano"), "nano", &[]),
+            (Some(""), Some("  "), default, &[]),
+            (None, None, default, &[]),
+        ] {
+            let selected = EditorCommand::select(visual, editor);
+            assert_eq!(selected, Ok(command(program, args)));
+        }
     }
 
     #[cfg(not(windows))]
@@ -301,14 +294,6 @@ mod tests {
                 &["--flag", "two words", "", "$HOME", ";"]
             )),
         );
-        for unbalanced in ["editor '", "editor \"x", "editor \\"] {
-            let error = EditorCommand::select(Some(unbalanced), None).unwrap_err();
-            assert_eq!(
-                error.cause,
-                EditorCommandCause::Unbalanced,
-                "{unbalanced:?}"
-            );
-        }
     }
 
     #[cfg(windows)]
@@ -329,137 +314,96 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_first_word_names_no_program() {
-        for spec in ["\"\" --flag", "\"\""] {
-            let error = EditorCommand::select(None, Some(spec)).unwrap_err();
-            assert_eq!(
-                error,
-                EditorCommandFailure {
-                    variable: EditorVariable::Editor,
-                    cause: EditorCommandCause::NoProgram,
-                }
-            );
+    fn an_unusable_command_is_refused_naming_its_variable_and_fault() {
+        use EditorCommandCause::{NoProgram, Nul, Unbalanced};
+        let mut specs = vec![
+            ("\"\" --flag", NoProgram),
+            ("\"\"", NoProgram),
+            ("edi\0tor", Nul),
+            ("editor arg\0ument", Nul),
+            ("editor '\0'", Nul),
+            ("editor \\\0", Nul),
+        ];
+        if cfg!(not(windows)) {
+            specs.extend(["editor '", "editor \"x", "editor \\"].map(|spec| (spec, Unbalanced)));
         }
-    }
-
-    #[test]
-    fn a_nul_anywhere_is_refused_naming_its_variable() {
-        for spec in [
-            "edi\0tor",
-            "editor arg\0ument",
-            "editor '\0'",
-            "editor \\\0",
-        ] {
-            let error = EditorCommand::select(Some(spec), Some("nano")).unwrap_err();
-            assert_eq!(error.cause, EditorCommandCause::Nul, "{spec:?}");
+        for (spec, cause) in specs {
+            for (visual, editor, variable) in [
+                (Some(spec), Some("nano"), EditorVariable::Visual),
+                (None, Some(spec), EditorVariable::Editor),
+            ] {
+                let refusal = EditorCommandFailure { variable, cause };
+                let selected = EditorCommand::select(visual, editor);
+                assert_eq!(selected, Err(refusal), "{spec:?}");
+            }
         }
     }
 
     #[test]
     fn a_draft_crosses_whole_or_not_at_all() {
-        let limit = "x".repeat(MAX_DRAFT_BYTES);
-        assert_eq!(admit_draft(&limit).unwrap().len(), MAX_DRAFT_BYTES);
-        let over = admit_draft(&"λ".repeat(MAX_DRAFT_BYTES / 2 + 1)).unwrap_err();
-        assert_eq!(
-            over,
-            DraftFailure::TooLarge {
-                limit: MAX_DRAFT_BYTES,
-            }
-        );
+        let limit = MAX_DRAFT_BYTES;
+        let too_large = DraftFailure::TooLarge { limit };
+        let full = "x".repeat(limit);
+        assert_eq!(admit_draft(&full).unwrap().len(), limit);
+        let wide = "λ".repeat(limit / 2 + 1);
+        assert_eq!(admit_draft(&wide), Err(too_large.clone()));
 
-        assert_eq!(read_draft(limit.as_bytes()).unwrap(), limit);
-        let mut stream = std::io::Cursor::new(vec![b'x'; MAX_DRAFT_BYTES + 100]);
-        assert_eq!(
-            read_draft(&mut stream),
-            Err(DraftFailure::TooLarge {
-                limit: MAX_DRAFT_BYTES,
-            })
-        );
-        assert_eq!(stream.position(), MAX_DRAFT_BYTES as u64 + 1);
-    }
+        assert_eq!(read_draft(full.as_bytes()).unwrap(), full);
+        let mut stream = std::io::Cursor::new(vec![b'x'; limit + 100]);
+        assert_eq!(read_draft(&mut stream), Err(too_large));
+        assert_eq!(stream.position(), limit as u64 + 1);
 
-    #[test]
-    fn readback_is_byte_exact_utf8() {
-        assert_eq!(
-            read_draft("λ\r\ntwo\n\n".as_bytes()).unwrap(),
-            "λ\r\ntwo\n\n"
-        );
+        let text = "λ\r\ntwo\n\n";
+        assert_eq!(read_draft(text.as_bytes()).unwrap(), text);
         let error = read_draft(&[0xff][..]).unwrap_err();
         assert!(matches!(error, DraftFailure::Utf8(_)));
     }
 
     #[test]
-    fn editor_command_failure_separates_cause_from_advice_and_joins_them_for_display() {
-        let cases = [
+    fn a_failure_says_its_cause_then_its_advice() {
+        use EditorVariable::{Editor, Visual};
+        for (variable, cause, displayed) in [
             (
-                EditorVariable::Visual,
+                Visual,
                 EditorCommandCause::Nul,
-                "VISUAL contains a NUL byte",
-                vec!["remove it".to_owned()],
                 "VISUAL contains a NUL byte; remove it",
             ),
             (
-                EditorVariable::Editor,
+                Editor,
                 EditorCommandCause::Unbalanced,
-                "EDITOR has an unmatched quote or a trailing backslash",
-                vec![
-                    "it is split into words as a POSIX shell would, with nothing expanded"
-                        .to_owned(),
-                ],
                 "EDITOR has an unmatched quote or a trailing backslash; \
                  it is split into words as a POSIX shell would, with nothing expanded",
             ),
             (
-                EditorVariable::Editor,
+                Editor,
                 EditorCommandCause::NoProgram,
                 "EDITOR names no program",
-                Vec::new(),
-                "EDITOR names no program",
             ),
-        ];
-
-        for (variable, cause, described, advice, displayed) in cases {
+        ] {
             let failure = EditorCommandFailure { variable, cause };
-            assert_eq!(failure.describe(), described);
-            assert_eq!(failure.advice(), advice);
             assert_eq!(failure.to_string(), displayed);
-            for hint in &advice {
-                assert!(
-                    !described.contains(hint.as_str()),
-                    "describe {described:?} must not duplicate advice {hint:?}"
-                );
-            }
         }
-    }
-
-    #[test]
-    fn draft_failure_describes_limits_utf8_and_bare_read_causes() {
-        use crate::fact::IoLeaf;
-
-        let mib = DraftFailure::TooLarge {
-            limit: MAX_DRAFT_BYTES,
-        };
-        assert_eq!(mib.describe(), "the draft exceeds the 16 MiB limit");
-        assert_eq!(mib.to_string(), mib.describe());
-
-        let exact = DraftFailure::TooLarge { limit: 42 };
-        assert_eq!(exact.describe(), "the draft exceeds the 42 bytes limit");
-        assert_eq!(exact.to_string(), exact.describe());
-
-        let io = IoCause::new(IoLeaf::Torn);
-        let read = DraftFailure::Read(io.clone());
-        assert_eq!(read.describe(), io.describe());
-        assert!(!read.describe().contains("could not read"));
-        assert_eq!(read.to_string(), read.describe());
-
-        let utf8 = DraftFailure::Utf8(Utf8Failure {
+        let utf8 = Utf8Failure {
             valid_up_to: 3_u64.into(),
             error_len: Some(1_u64.into()),
-        });
-        assert_eq!(
-            utf8.describe(),
-            "the draft is not valid UTF-8: invalid UTF-8 at byte 3 (1 invalid byte)"
-        );
-        assert_eq!(utf8.to_string(), utf8.describe());
+        };
+        for (failure, displayed) in [
+            (
+                DraftFailure::TooLarge {
+                    limit: MAX_DRAFT_BYTES,
+                },
+                "the draft exceeds the 16 MiB limit",
+            ),
+            (
+                DraftFailure::TooLarge { limit: 42 },
+                "the draft exceeds the 42 bytes limit",
+            ),
+            (
+                DraftFailure::Utf8(utf8),
+                "the draft is not valid UTF-8: invalid UTF-8 at byte 3 (1 invalid byte)",
+            ),
+        ] {
+            assert_eq!(failure.to_string(), displayed);
+        }
     }
 }

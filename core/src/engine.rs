@@ -253,58 +253,59 @@ impl Scopes {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::carrier::testkit::BARE;
-    use crate::protocol::Run;
+    use crate::authority::grant::value::Grant;
+    use crate::authority::policy::{Gpu, Net};
+    use crate::carrier::testkit::{BARE, attach, definition};
+    use crate::fact::ProtocolData;
+    use crate::path::EnginePath;
+    use crate::protocol::{Marshalled, RecordedGrants, Run};
+    use crate::test_helper::{layer, stack};
+
+    /// A bare engine's fresh session as `change` leaves it.
+    fn fresh(change: impl FnOnce(&mut FreshSession)) -> Attach {
+        let mut attach = attach(&BARE);
+        let Origin::Fresh(session) = &mut attach.origin else {
+            unreachable!("an attach is fresh")
+        };
+        change(session);
+        attach
+    }
+
+    fn refusal(attach: Attach) -> Reason {
+        match Engine::boot(&BARE, attach) {
+            Ok(_) => panic!("the attach must be refused"),
+            Err(error) => error.reason,
+        }
+    }
 
     #[cfg(unix)]
     #[test]
     fn a_fresh_sessions_ceiling_is_reheld() {
-        use crate::authority::grant::value::{FsTable, Grant};
-        use crate::authority::policy::GrantStack;
-        use crate::path::EnginePath;
+        use crate::authority::grant::value::FsTable;
+        use crate::data::json;
 
-        let tmp = tempfile::tempdir().unwrap();
-        let secret = crate::test_helper::real(tmp.path())
-            .as_path()
-            .join("secret");
-        std::fs::write(&secret, "s").unwrap();
-        let ceiling = crate::test_helper::stack([crate::test_helper::layer(Grant {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let ceiling = stack([layer(Grant {
             fs: Some(FsTable {
-                deny: vec![crate::test_helper::absolute(
-                    crate::path::utf8(&secret).unwrap(),
-                )],
+                deny: vec![crate::test_helper::absolute(tmp.path())],
                 ..FsTable::default()
             }),
             ..Grant::default()
         })]);
-        let received: GrantStack =
-            crate::data::json::from_datum_slice(&crate::data::json::to_datum_vec(ceiling)).unwrap();
+        let received: GrantStack = json::from_datum_slice(&json::to_datum_vec(ceiling)).unwrap();
         assert_eq!(received.held_ids(), [None]);
         let depth = 1 + received.len();
-        let engine = Engine::boot(
-            &BARE,
-            Attach::fresh(
-                EngineSpec::new("bare", EnginePath::Host(tmp.path().to_path_buf())),
-                FreshSession {
-                    ceiling: received,
-                    ..FreshSession::new(EnginePath::Host(tmp.path().to_path_buf()))
-                },
-            ),
-        )
-        .unwrap_or_else(|e| panic!("a fresh session boots: {e}"));
-        assert_eq!(
-            engine.shell.dynamic_env.grants.held_ids(),
-            [Some(crate::test_helper::trace(&secret).last_id())]
-        );
-        assert_eq!(engine.shell.dynamic_env.grants.len(), depth);
+        let engine = Engine::boot(&BARE, fresh(|session| session.ceiling = received)).unwrap();
+        let grants = &engine.shell.dynamic_env.grants;
+        let held = crate::test_helper::trace(tmp.path()).last_id();
+        assert_eq!(grants.held_ids(), [Some(held)]);
+        assert_eq!(grants.len(), depth);
     }
 
     #[test]
     fn fresh_session_console_gates_hooks_terminal_lease_and_inherited_stdin() {
         use crate::authority::policy::Baseline;
         use crate::io::{Source, SourceReader, terminal::TerminalState};
-        use crate::path::EnginePath;
-        use crate::shell::boot::HostSurface;
 
         let make = |console: bool| {
             let terminal = TerminalState {
@@ -312,18 +313,14 @@ mod tests {
                 ..TerminalState::default()
             };
             let stdin = SourceReader::from_bytes(b"hello\n".to_vec()).unwrap();
-            let runtime = HostSurface::default().install(Runtime::bare_on(
+            let runtime = crate::HostSurface::default().install(Runtime::bare_on(
                 Baseline::of_host().unwrap(),
                 terminal,
                 Source::Reader(stdin),
             ));
-            let session = FreshSession {
-                console,
-                ..FreshSession::new(EnginePath::Host(std::env::temp_dir()))
-            };
-            Engine::make(Arc::new(runtime), &BARE[0], Origin::Fresh(session))
-                .unwrap()
-                .shell
+            let origin = fresh(|session| session.console = console).origin;
+            let engine = Engine::make(Arc::new(runtime), &BARE[0], origin);
+            engine.unwrap().shell
         };
         let gates = |shell: &Shell| {
             let session = &shell.session;
@@ -337,10 +334,8 @@ mod tests {
             stdin: crate::io::RunStdin::Inherit,
             ..Run::captured("from-bytes", crate::source::SourceOrigin::named("<test>"))
         });
-        assert_eq!(
-            report.expect_ran().into_settled().unwrap(),
-            crate::shell::runtime::Value::bytes(Vec::new()),
-        );
+        let nothing = crate::shell::runtime::Value::bytes(Vec::new());
+        assert_eq!(report.expect_ran().into_settled().unwrap(), nothing);
         let console = make(true);
         assert_eq!(gates(&console), (true, true, true));
         #[cfg(unix)]
@@ -349,9 +344,6 @@ mod tests {
 
     #[test]
     fn only_narrowings_above_the_launch_ceiling_are_recorded() {
-        use crate::authority::grant::value::Grant;
-        use crate::authority::policy::{Gpu, Net};
-        use crate::test_helper::layer;
         let ceiling = layer(Grant {
             net: Some(Net::Offline),
             ..Grant::default()
@@ -360,125 +352,52 @@ mod tests {
             gpu: Some(Gpu::Withheld),
             ..Grant::default()
         });
-        let mut request = crate::carrier::testkit::attach(&BARE);
-        let Origin::Fresh(session) = &mut request.origin else {
-            unreachable!()
-        };
-        session.ceiling = crate::test_helper::stack([ceiling]);
+        let mut request = fresh(|session| session.ceiling = stack([ceiling]));
         let mut parent = Engine::boot(&BARE, request.clone()).unwrap().shell;
         assert!(parent.recorded_grants().is_empty());
-        let marshalled = parent.with_layer(narrowing.clone(), |sh| {
+        request.origin = Origin::Child(parent.with_layer(narrowing.clone(), |sh| {
             sh.marshal(&crate::SpawnGrant::Inherit)
-        });
-        request.origin = Origin::Child(marshalled);
+        }));
         let child = Engine::boot(&BARE, request).unwrap().shell;
         assert_eq!(child.recorded_grants().layers().next(), Some(&narrowing));
     }
 
     #[test]
-    fn malformed_recorded_grants_refuse_the_attach() {
-        use crate::fact::ProtocolData::RecordedGrants;
-        let mut request = crate::carrier::testkit::attach(&BARE);
-        let Origin::Fresh(session) = &mut request.origin else {
-            unreachable!()
-        };
-        session.recorded = crate::protocol::RecordedGrants(crate::data::FOValue::Unit);
-        let Err(err) = Engine::boot(&BARE, request) else {
-            panic!("malformed recorded grants must refuse the attach");
-        };
-        let Reason::Protocol(failure) = &err.reason else {
-            panic!("a protocol refusal: {err}");
-        };
-        let recorded = matches!(
-            **failure,
-            ProtocolFailure::Decode {
-                kind: RecordedGrants,
-                ..
-            }
-        );
-        assert!(recorded, "{err}");
-    }
-
-    #[test]
-    fn resolve_definition_refuses_protocol_mismatch_before_tag_lookup() {
-        match resolve_definition(
-            &crate::carrier::testkit::BARE,
-            PROTOCOL_VERSION + 1,
-            "no-such-definition",
-        ) {
-            Ok(_) => panic!("a mismatched protocol version must be refused"),
-            Err(msg) => assert_eq!(
-                msg.reason,
-                Reason::Protocol(Box::new(ProtocolFailure::VersionMismatch {
-                    front: PROTOCOL_VERSION + 1,
-                    engine: PROTOCOL_VERSION,
-                }))
-            ),
+    fn an_origin_that_will_not_read_refuses_the_attach() {
+        let mut child = attach(&BARE);
+        child.origin = Origin::Child(Marshalled(b"not JSON".to_vec().into()));
+        let recorded = fresh(|session| session.recorded = RecordedGrants(FOValue::Unit));
+        for (attach, expected) in [
+            (child, ProtocolData::Parent),
+            (recorded, ProtocolData::RecordedGrants),
+        ] {
+            let reason = refusal(attach);
+            assert!(
+                matches!(&reason, Reason::Protocol(failure)
+                    if matches!(&**failure, ProtocolFailure::Decode { kind, .. } if *kind == expected)),
+                "{reason:?}"
+            );
         }
+
+        let relative = std::path::PathBuf::from("relative");
+        let cause = PathFailure::from(&CwdPath::new(relative.clone()).unwrap_err());
+        let invalid = InvalidFailure::new("attach".into(), InvalidCause::Path(cause));
+        assert_eq!(
+            refusal(fresh(|session| session.cwd = EnginePath::Host(relative))),
+            Reason::Invalid(Box::new(invalid))
+        );
     }
 
     #[test]
     fn a_child_attach_does_not_run_host_boot() {
-        static PANICKY: [EngineDefinition; 1] = [crate::carrier::testkit::definition(
-            "panicky-root",
-            |_| {
-                crate::HostSurface::default().runtime(crate::io::terminal::TerminalState::default())
-            },
-            |_, _| panic!("host boot is reserved for a fresh session"),
-        )];
+        static PANICKY: [EngineDefinition; 1] =
+            [definition("panicky-root", BARE[0].runtime, |_, _| {
+                panic!("host boot is reserved for a fresh session")
+            })];
         let parent = crate::test_helper::core_shell().marshal(&crate::SpawnGrant::Inherit);
-        let mut attach = crate::carrier::testkit::attach(&PANICKY);
+        let mut attach = attach(&PANICKY);
         attach.origin = Origin::Child(parent);
-        let engine =
-            Engine::boot(&PANICKY, attach).unwrap_or_else(|e| panic!("a child attach boots: {e}"));
+        let engine = Engine::boot(&PANICKY, attach).unwrap();
         assert!(engine.shell.session.hooks.is_none());
-    }
-
-    #[test]
-    fn a_parent_that_will_not_read_refuses_the_attach() {
-        use crate::data::{Bytes, datum::Datum as _};
-        use crate::protocol::Marshalled;
-        let garbage = Bytes::from(&b"not JSON"[..]).encode();
-        let mut attach = crate::carrier::testkit::attach(&crate::carrier::testkit::BARE);
-        attach.origin = Origin::Child(Marshalled::decode(&garbage).expect("bytes are marshalled"));
-        let Err(why) = Engine::boot(&crate::carrier::testkit::BARE, attach.clone()) else {
-            panic!("a parent that is not JSON must refuse the attach");
-        };
-        let Origin::Child(parent) = &attach.origin else {
-            unreachable!()
-        };
-        let expected = Shell::child_of(
-            crate::test_helper::core_runtime().into(),
-            parent,
-            crate::carrier::testkit::BARE[0].resolve_profile,
-        )
-        .err()
-        .expect("the parent does not read");
-        assert_eq!(why.reason, expected.reason);
-    }
-}
-
-#[cfg(test)]
-mod typed_boot_tests {
-    use super::*;
-    use crate::carrier::testkit::{BARE, attach};
-
-    #[test]
-    fn relative_root_cwd_keeps_path_rules_and_semantic_attach_operation() {
-        let mut request = attach(&BARE);
-        let relative = std::path::PathBuf::from("relative");
-        let expected = PathFailure::from(&CwdPath::new(relative.clone()).unwrap_err());
-        let Origin::Fresh(session) = &mut request.origin else {
-            unreachable!()
-        };
-        session.cwd = crate::path::EnginePath::Host(relative);
-        let error = Engine::boot(&BARE, request).err().expect("relative cwd");
-        assert_eq!(
-            error.reason,
-            Reason::Invalid(Box::new(InvalidFailure::new(
-                "attach".into(),
-                InvalidCause::Path(expected),
-            )))
-        );
     }
 }

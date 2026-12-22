@@ -14,7 +14,7 @@ use crate::data::datum::Datum;
 use crate::data::{FOValue, json};
 use crate::environ::EnvVars;
 #[cfg(test)]
-use crate::fact::{DecodeFailure, JsonInputFailure};
+use crate::fact::{DecodeFailure, Projection};
 #[cfg(test)]
 use std::fmt::Debug;
 use std::path::Path;
@@ -50,12 +50,6 @@ pub fn site() -> crate::source::CallSite {
     }
 }
 
-/// Dynamic environment encoded without handler frames.
-#[cfg(test)]
-pub(crate) fn dynamic_env_datum<H>(dynamic_env: &crate::shell::runtime::DynamicEnv<H>) -> FOValue {
-    dynamic_env.with_handlers(()).encode()
-}
-
 #[cfg(test)]
 pub(crate) fn with_field(mut record: FOValue, key: &str, value: FOValue) -> FOValue {
     let FOValue::Map { entries } = &mut record else {
@@ -67,6 +61,20 @@ pub(crate) fn with_field(mut record: FOValue, key: &str, value: FOValue) -> FOVa
         .unwrap_or_else(|| panic!("missing fixture field {key:?}"))
         .1 = value;
     record
+}
+
+/// A decode path as ral would spell it: `` `tag `` steps into a payload, a number
+/// into an element, any other word into a field.
+#[cfg(test)]
+pub(crate) fn steps(path: &str) -> Vec<Projection> {
+    let steps = path.split('.').filter(|step| !step.is_empty());
+    steps
+        .map(|step| match (step.strip_prefix('`'), step.parse::<u64>()) {
+            (Some(tag), _) => Projection::Payload(tag.into()),
+            (None, Ok(index)) => Projection::Index(index.into()),
+            (None, Err(_)) => Projection::Field(step.into()),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -82,14 +90,6 @@ pub(crate) fn round_trip<T: Datum + Clone + PartialEq + Debug>(value: &T) -> T {
 #[cfg(test)]
 pub(crate) fn decode_error<T: Datum + Debug>(value: &FOValue) -> DecodeFailure {
     T::decode(value).unwrap_err()
-}
-
-#[cfg(test)]
-pub(crate) fn json_refusal<T: Datum + Debug>(bytes: &[u8]) -> DecodeFailure {
-    match json::from_datum_slice::<T>(bytes).unwrap_err() {
-        JsonInputFailure::Decode(error) => error,
-        JsonInputFailure::Syntax(error) => panic!("expected a decode refusal, got {error:?}"),
-    }
 }
 
 /// Core's schemes without host additions.
@@ -341,57 +341,4 @@ pub(crate) fn refusal(why: crate::process::Unstarted) -> crate::fact::LaunchFail
         },
         other => panic!("{other:?}, not a refusal"),
     }
-}
-
-/// One `Reason` of every family, with extreme counts and non-ASCII text.
-#[cfg(test)]
-pub(crate) fn reason_families() -> Vec<crate::fact::Reason> {
-    use crate::fact::*;
-    vec![
-        Reason::process("missing", Failure::NotFound),
-        Reason::process(
-            "denied",
-            Failure::not_runnable("denied", Unrunnable::PermissionDenied),
-        ),
-        Reason::TimedOut,
-        Reason::Cancelled,
-        Reason::raised("authored failure"),
-        Reason::Denied(Box::new(Denial::exec_run(
-            "git".into(),
-            Withholding::MissingAllowance(SingleOrNested::Nested),
-        ))),
-        Reason::Io(Box::new(IoFailure {
-            operation: IoOperation::Read,
-            subject: IoSubject::Path(crate::text::quote_native(std::ffi::OsStr::new("input"))),
-            cause: IoCause::new(IoLeaf::Torn),
-        })),
-        Reason::Invalid(Box::new(
-            InvalidFailure::new("test".into(), InvalidCause::Empty).index(u64::MAX.into()),
-        )),
-        Reason::Evaluation(Box::new(EvalFailure::MissingBinding("binding".into()))),
-        Reason::Evaluation(Box::new(EvalFailure::WithheldHandle(
-            "parent worker".into(),
-        ))),
-        Reason::State(Box::new(StateFailure::CaptureLimit(u64::MAX.into()))),
-        Reason::Launch(Box::new(LaunchFailure::BatchImage("build.cmd".into()))),
-        Reason::Protocol(Box::new(ProtocolFailure::UnknownDefinition(
-            "example".into(),
-        ))),
-        Reason::host(&TestCause::Plain("plain host failure".into())),
-        Reason::Invariant(Box::new(InvariantFailure::UnappliedFunction)),
-        Reason::host(&TestCause::Advised {
-            message: "host failure with unicode ß".into(),
-            advice: vec!["first host advice".into(), "second host advice".into()],
-        }),
-        Reason::Invalid(Box::new(
-            InvalidFailure::new(
-                "load-plugin".into(),
-                DecodeCause::Shape {
-                    expected: Expected::Shape(ValueShape::Map),
-                    found: Found::Int(7),
-                },
-            )
-            .field("zoxide"),
-        )),
-    ]
 }

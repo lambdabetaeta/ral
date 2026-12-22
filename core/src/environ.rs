@@ -414,43 +414,30 @@ impl Datum for EnvVars {
 #[cfg(test)]
 mod datum_tests {
     use super::*;
-    use crate::data::datum::Datum;
-
-    fn entries(pairs: &[(&str, &str)]) -> FOValue {
-        FOValue::Map {
-            entries: pairs
-                .iter()
-                .map(|&(k, v)| (k.to_owned(), v.to_owned().encode()))
-                .collect(),
-        }
-    }
 
     #[test]
-    fn env_rejects_duplicate_keys() {
-        assert_eq!(
-            EnvVars::decode(&entries(&[("A", "first"), ("A", "last")])),
-            Err(DecodeFailure::new(DecodeCause::DuplicateField("A".into())))
-        );
-    }
-
-    #[test]
-    fn env_datum_round_trips() {
+    fn an_environment_crosses_but_a_repeated_or_reserved_name_is_refused() {
+        let decode = |pairs: &[(&str, &str)]| {
+            let pair = |&(k, v): &(&str, &str)| (k.to_owned(), v.to_owned().encode());
+            EnvVars::decode(&FOValue::Map {
+                entries: pairs.iter().map(pair).collect(),
+            })
+        };
         let env = EnvVars::from_pairs([("A", "value"), ("EMPTY", "")]).unwrap();
         assert_eq!(EnvVars::decode(&env.clone().encode()), Ok(env));
-    }
-
-    #[test]
-    fn a_reserved_name_is_refused_at_its_key() {
-        for key in ["PWD", "OLDPWD"] {
-            let error = EnvVars::decode(&entries(&[(key, "x")])).unwrap_err();
-            assert_eq!(error.path, vec![crate::fact::Projection::Field(key.into())]);
-            assert!(
-                matches!(*error.cause, DecodeCause::ReservedEnvironment { name, .. } if name == key)
-            );
-        }
         assert_eq!(
-            EnvVars::decode(&entries(&[("pwd", "x")])).is_err(),
-            cfg!(windows)
+            decode(&[("A", "first"), ("A", "last")]),
+            Err(DecodeFailure::new(DecodeCause::DuplicateField("A".into())))
         );
+        for &reserved in Reserved::VARIANTS {
+            let name = reserved.name();
+            let cause = DecodeCause::ReservedEnvironment {
+                name: name.into(),
+                reserved,
+            };
+            let refusal = DecodeFailure::new(cause).field(name);
+            assert_eq!(decode(&[(name, "x")]), Err(refusal));
+        }
+        assert_eq!(decode(&[("pwd", "x")]).is_err(), cfg!(windows));
     }
 }

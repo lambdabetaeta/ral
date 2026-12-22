@@ -587,88 +587,43 @@ mod tests {
     #[test]
     fn count_retains_every_u64_bit() {
         for n in [0, i64::MAX.unsigned_abs(), 1_u64 << 63, u64::MAX] {
-            let count = Count::from_u64(n);
-            assert_eq!(count.to_u64(), n);
-            assert_eq!(Count::decode(&count.encode()).unwrap().to_u64(), n);
+            assert_eq!(Count::decode(&Count::from_u64(n).encode()), Ok(n.into()));
         }
-        assert_eq!(
-            Count::from_u64(1_u64 << 63).encode(),
-            record_map(vec![
-                ("high".into(), 0x8000_0000_u32.encode()),
-                ("low".into(), 0_u32.encode()),
-            ])
-        );
     }
 
     #[test]
-    fn shared_tags_keep_runtime_shapes_distinct_from_checker_heads() {
-        assert_eq!(Head::Thunk.encode(), crate::data::datum::tag("thunk", None));
+    fn a_kind_is_described_by_its_heads_and_depth() {
+        let kind = Expected::Kind {
+            heads: vec![Head::Map, Head::Record, Head::Thunk],
+            deep: true,
+        };
         assert_eq!(
-            ValueShape::String.encode(),
-            crate::data::datum::tag("string", None)
-        );
-        let text = Found::Text(TextPreview::new("text"));
-        assert_eq!(crate::data::datum::untag(&text.encode()).unwrap().0, "text");
-        let expectations = [
-            Expected::Shape(ValueShape::String),
-            Expected::AnyOf(vec![ValueShape::Int, ValueShape::Float]),
-            Expected::Record(vec!["field".into()]),
-            Expected::Tags(vec!["tag".into()]),
-            Expected::StringLiterals(vec!["minimal".into(), "readline".into()]),
-            Expected::Kind {
-                heads: vec![Head::Map, Head::Record, Head::Thunk],
-                deep: true,
-            },
-            Expected::BlockNotBuiltin("length".into()),
-        ];
-        for expected in expectations {
-            assert_eq!(Expected::decode(&expected.clone().encode()), Ok(expected));
-        }
-        assert_eq!(Head::Thunk.describe(), "a block");
-        assert_eq!(
-            Expected::Kind {
-                heads: vec![Head::Map, Head::Record, Head::Thunk],
-                deep: true,
-            }
-            .describe(),
+            kind.describe(),
             "a map, a record or a block, with no blocks or handles at any depth"
         );
     }
 
     #[test]
-    fn text_preview_counts_unicode_scalars_without_an_ellipsis() {
+    fn a_text_preview_keeps_twenty_four_characters_and_refuses_any_other_cut() {
         for n in [0, 23, 24, 25] {
             let preview = TextPreview::new(&"🦀".repeat(n));
             assert_eq!(preview.preview(), "🦀".repeat(n.min(24)));
             assert_eq!(preview.truncated(), n > 24);
             assert_eq!(TextPreview::decode(&preview.clone().encode()), Ok(preview));
         }
-    }
-
-    #[test]
-    fn text_preview_decode_refuses_what_new_never_builds() {
-        let encoded = |preview: String, truncated: bool| {
-            record_map(vec![
-                ("preview".into(), preview.encode()),
-                ("truncated".into(), truncated.encode()),
-            ])
-        };
-        for (preview, truncated, expected) in [
-            (
-                "x".repeat(25),
-                false,
-                CountRule::AtMost(Count::from_u64(24)),
-            ),
-            (
-                "x".repeat(23),
-                true,
-                CountRule::Exactly(Count::from_u64(24)),
-            ),
+        for (length, truncated, expected) in [
+            (25, false, CountRule::AtMost(24u64.into())),
+            (23, true, CountRule::Exactly(24u64.into())),
         ] {
-            let got = Count::from(preview.len());
-            let failure = TextPreview::decode(&encoded(preview, truncated)).unwrap_err();
-            assert_eq!(failure.path, [Projection::Field("preview".into())]);
-            assert_eq!(*failure.cause, DecodeCause::Length { expected, got });
+            let encoded = record_map(vec![
+                ("preview".into(), "x".repeat(length).encode()),
+                ("truncated".into(), truncated.encode()),
+            ]);
+            let got = length.into();
+            assert_eq!(
+                TextPreview::decode(&encoded),
+                Err(DecodeFailure::new(DecodeCause::Length { expected, got }).field("preview"))
+            );
         }
     }
 }

@@ -143,144 +143,84 @@ fn dump_frame(body: &[u8]) -> io::Result<PathBuf> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::data::FOValue;
-    use crate::test_helper::deep::{DEPTH, deep_list, deep_map, on_a_small_stack};
+    use crate::test_helper::deep::{DEPTH, deep_mixed, on_a_small_stack};
 
-    #[cfg(unix)]
-    use crate::host::test_support::with_var;
-
-    struct InterruptOnce {
-        bytes: std::io::Cursor<Vec<u8>>,
-        interrupted: bool,
+    fn framed<T: Datum>(value: T) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        put(&mut bytes, &encode(value).unwrap()).unwrap();
+        bytes
     }
 
-    impl Read for InterruptOnce {
+    /// Interrupts every other read, and gives one byte to the rest.
+    struct Halting {
+        bytes: io::Cursor<Vec<u8>>,
+        interrupt: bool,
+    }
+
+    impl Read for Halting {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if !self.interrupted {
-                self.interrupted = true;
-                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            self.interrupt = !self.interrupt;
+            if self.interrupt {
+                return Err(io::ErrorKind::Interrupted.into());
             }
-            self.bytes.read(buf)
+            self.bytes.read(&mut buf[..1])
         }
     }
 
     #[test]
-    fn read_frame_retries_a_signal_interrupted_length_read() {
-        let mut framed = Vec::new();
-        put(&mut framed, &encode("hello".to_owned()).unwrap()).unwrap();
-        let mut reader = InterruptOnce {
-            bytes: std::io::Cursor::new(framed),
-            interrupted: false,
+    fn a_frame_is_read_across_interrupted_and_short_reads() {
+        let mut reader = Halting {
+            bytes: io::Cursor::new(framed("hello".to_owned())),
+            interrupt: false,
         };
         let value: Option<String> = read_frame(&mut reader).unwrap();
         assert_eq!(value.as_deref(), Some("hello"));
     }
 
+    /// Only an end between frames is orderly; a length past the fuse is
+    /// refused before its body is allocated, as the sender refuses to send it.
     #[test]
-    fn read_frame_retries_a_signal_interrupted_body_read() {
-        let frame = encode("hello".to_owned()).unwrap();
-        let mut reader = io::Cursor::new(frame.len.to_le_bytes()).chain(InterruptOnce {
-            bytes: io::Cursor::new(frame.body),
-            interrupted: false,
-        });
-        let value: Option<String> = read_frame(&mut reader).unwrap();
-        assert_eq!(value.as_deref(), Some("hello"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_non_unicode_host_path_crosses_a_frame_losslessly() {
-        use crate::path::EnginePath;
-        use std::os::unix::ffi::OsStringExt;
-        let cwd = EnginePath::Host(std::ffi::OsString::from_vec(b"/bad\xff".to_vec()).into());
-        let attach = crate::protocol::Attach::new("test", cwd, EnginePath::Host("/".into()));
-        let mut framed = Vec::new();
-        put(&mut framed, &encode(attach.clone()).unwrap()).unwrap();
-        let back: Option<crate::protocol::Attach> =
-            read_frame(&mut io::Cursor::new(framed)).unwrap();
-        assert_eq!(back, Some(attach));
-    }
-
-    #[test]
-    fn an_oversized_length_is_refused_before_the_body_is_allocated() {
-        let mut reader = std::io::Cursor::new(vec![0xFF; 4]);
-        let err = read_frame::<_, String>(&mut reader).unwrap_err();
-        assert!(matches!(err.cause, FrameFailure::TooLarge(_)));
-    }
-
-    /// The sender and receiver enforce the same size limit.
-    #[test]
-    fn the_fuse_is_the_same_at_both_ends() {
-        assert_eq!(fuse(MAX_FRAME_LEN as usize).unwrap(), MAX_FRAME_LEN);
-        let FrameTooLarge { actual, limit } = fuse(MAX_FRAME_LEN as usize + 1).unwrap_err();
-        assert_eq!(actual.to_u64(), u64::from(MAX_FRAME_LEN) + 1);
-        assert_eq!(limit.to_u64(), u64::from(MAX_FRAME_LEN));
-    }
-
-    #[test]
-    fn a_truncated_length_is_not_a_clean_hangup() {
-        let mut empty = std::io::Cursor::new(Vec::new());
-        let value: Option<String> = read_frame(&mut empty).unwrap();
-        assert_eq!(value, None, "EOF at a frame boundary is an orderly close");
-
-        let mut partial = std::io::Cursor::new(vec![0x02, 0x00]);
-        let err = read_frame::<_, String>(&mut partial).unwrap_err();
-        assert_eq!(
-            err.cause,
-            FrameFailure::Partial {
-                part: FramePart::Length,
-                got: 2_usize.into(),
-                expected: 4_usize.into(),
-            }
-        );
-    }
-
-    #[test]
-    fn partial_body_retains_the_number_of_received_bytes() {
-        let mut bytes = 8_u32.to_le_bytes().to_vec();
-        bytes.extend_from_slice(b"abc");
-        let error = read_frame::<_, String>(&mut io::Cursor::new(bytes)).unwrap_err();
-        assert_eq!(
-            error.cause,
-            FrameFailure::Partial {
-                part: FramePart::Body,
-                got: 3_usize.into(),
-                expected: 8_usize.into(),
-            }
-        );
-        assert!(error.dump.is_none());
-    }
-
-    #[test]
-    fn a_deep_nest_round_trips_on_a_default_stack() {
-        let deep = deep_list(DEPTH);
-        let mut framed = Vec::new();
-        put(&mut framed, &encode(deep.clone()).unwrap()).unwrap();
-        let back: Option<FOValue> = read_frame(&mut io::Cursor::new(framed)).unwrap();
-        assert!(back == Some(deep), "a deep nest must cross intact");
+    fn a_cut_or_oversized_frame_is_refused() {
+        let read = |bytes: &[u8]| read_frame::<_, String>(&mut io::Cursor::new(bytes));
+        assert_eq!(read(b"").unwrap(), None);
+        let partial = |part, got: usize, expected: usize| FrameFailure::Partial {
+            part,
+            got: got.into(),
+            expected: expected.into(),
+        };
+        let too_large = fuse(MAX_FRAME_LEN as usize + 1).unwrap_err();
+        assert_eq!(fuse(MAX_FRAME_LEN as usize), Ok(MAX_FRAME_LEN));
+        for (bytes, cause) in [
+            (&b"\x02\0"[..], partial(FramePart::Length, 2, 4)),
+            (b"\x08\0\0\0abc", partial(FramePart::Body, 3, 8)),
+            (
+                &(MAX_FRAME_LEN + 1).to_le_bytes(),
+                FrameFailure::TooLarge(too_large),
+            ),
+        ] {
+            let refused = read(bytes).unwrap_err();
+            assert_eq!(refused.cause, cause);
+            assert!(refused.dump.is_none());
+        }
     }
 
     #[test]
     fn a_deep_result_crosses_in_a_report_frame() {
         use crate::protocol::{DispatchId, Ending, Event, Frame, Ran, Report};
-
         on_a_small_stack(|| {
-            for value in [deep_list(DEPTH), deep_map(DEPTH)] {
-                let frame = Frame::Event {
-                    id: DispatchId(1),
-                    event: Event::Report(Report::Ran(Ran {
-                        ending: Ending::Ok(value),
-                        rendered: String::new(),
-                        single_command: false,
-                        captured: None,
-                        trail: Vec::new(),
-                    })),
-                };
-                let mut framed = Vec::new();
-                put(&mut framed, &encode(frame.clone()).unwrap()).unwrap();
-                let decoded: Option<Frame> = read_frame(&mut io::Cursor::new(framed)).unwrap();
-                assert!(decoded == Some(frame), "a deep result must cross intact");
-            }
+            let frame = Frame::Event {
+                id: DispatchId(1),
+                event: Event::Report(Report::Ran(Ran {
+                    ending: Ending::Ok(deep_mixed(DEPTH)),
+                    rendered: String::new(),
+                    single_command: false,
+                    captured: None,
+                    trail: Vec::new(),
+                })),
+            };
+            let mut bytes = io::Cursor::new(framed(frame.clone()));
+            let back: Option<Frame> = read_frame(&mut bytes).unwrap();
+            assert!(back == Some(frame), "a deep result crosses intact");
         });
     }
 
@@ -291,19 +231,16 @@ mod tests {
 
         let state = OwnDir::for_test("frame-dump").unwrap();
         let base = crate::path::utf8(state.path()).unwrap();
-        let err = with_var("XDG_STATE_HOME", Some(base), || {
-            let mut framed = Vec::new();
-            put(&mut framed, &encode("not a number".to_owned()).unwrap()).unwrap();
-            let mut reader = std::io::Cursor::new(framed);
-            read_frame::<_, u32>(&mut reader).unwrap_err()
+        let bytes = framed("not a number".to_owned());
+        let refused = crate::host::test_support::with_var("XDG_STATE_HOME", Some(base), || {
+            read_frame::<_, u32>(&mut io::Cursor::new(bytes)).unwrap_err()
         });
-
-        assert!(matches!(err.cause, FrameFailure::Json(_)));
-        let Some(FrameDump::Written(path)) = err.dump else {
-            panic!("dump was not retained")
+        assert!(matches!(refused.cause, FrameFailure::Json(_)));
+        let Some(FrameDump::Written(path)) = refused.dump else {
+            panic!("the dump is kept")
         };
         assert!(path.starts_with(state.path()));
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "dump must not be group/world-readable");
+        assert_eq!(mode & 0o777, 0o600);
     }
 }

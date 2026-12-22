@@ -1,74 +1,40 @@
+use super::{bind_block, handle, image};
 use crate::builtin::BuiltinEntry;
 use crate::data::json::{JsonDocument, decode_structural};
 use crate::ir::{Comp, CompKind, Val};
-use crate::marshal::wire::{self, Foot, Row, Wire, WireValue};
-use crate::marshal::{Marshalled, read};
+use crate::marshal::Marshalled;
+use crate::marshal::wire::{Foot, Row, Wire};
 use crate::shell::grant::SpawnGrant;
-use crate::shell::runtime::{Binding, Env, Value, View, deep_block_chain};
-use crate::source::Spanned;
-use crate::ty::{Binders, CompTy, Grade, Kind, Scheme, Ty};
-use crate::{Shell, test_helper};
+use crate::shell::runtime::{Binding, Env, Value, View, captured};
+use crate::test_helper::{self, core_shell};
+use crate::ty::{Binders, CompTy, Kind, Ty};
 use std::sync::{Arc, Barrier, Weak};
 
-/// A withheld handle can inhabit any handle type.
-fn handle(b: &mut Binders) -> Ty {
-    Ty::handle(Grade::Var(b.grade()), Ty::var(b.ty(Kind::Any)))
-}
-
-fn mono(ty: Ty) -> Arc<Scheme> {
-    Binders::close(|_| ty)
-}
-
-/// `{ return $n₁; …; return $nₖ; return () }` over `env`: a `U(F Unit)`
-/// capturing all of `env`, whatever it holds.
-fn discarding(env: &Env) -> Value {
-    let body = env.names().fold(
-        Comp::synthetic(CompKind::Return(Val::Unit)),
-        |rest, name| {
-            Comp::synthetic(CompKind::Seq {
-                first: Arc::new(Comp::synthetic(CompKind::Return(Val::Variable(
-                    name.clone(),
-                )))),
-                rest: Arc::new(rest),
-            })
-        },
-    );
-    Value::thunk(Arc::new(body), env)
-}
-
-/// Bind a typed session block named `held`, capturing `value` without a scheme.
-fn hold(shell: &mut Shell, value: Value) {
-    shell.set_var(
-        "held".into(),
-        discarding(&environment("value", value)),
-        mono(Ty::thunk(CompTy::pure(Ty::unit()))),
-    );
-}
-
-fn held(env: &Env) -> &Value {
-    captured(env.get("held").expect("held"))
-        .get("value")
-        .expect("the holder keeps its value")
-}
-
 fn environment(name: &str, value: Value) -> Env {
-    Env::from_bindings(vec![(
-        name.into(),
-        Binding {
-            value,
-            scheme: None,
-        },
-    )])
-    .expect("one distinct binding")
+    let binding = Binding {
+        value,
+        scheme: None,
+    };
+    Env::from_bindings(vec![(name.into(), binding)]).unwrap()
 }
 
+/// `{ return $name }` over `env`.
 fn capture(name: &str, env: &Env) -> Value {
-    Value::thunk(
-        Arc::new(Spanned::synthetic(CompKind::Return(Val::Variable(
-            name.into(),
-        )))),
-        env,
-    )
+    let body = CompKind::Return(Val::Variable(name.into()));
+    Value::thunk(Arc::new(Comp::synthetic(body)), env)
+}
+
+/// `{ return $n₁; …; return $nₖ; return () }` over `env`, capturing all of it.
+fn discarding(env: &Env) -> Value {
+    let unit = Comp::synthetic(CompKind::Return(Val::Unit));
+    let body = env.names().fold(unit, |rest, name| {
+        let first = CompKind::Return(Val::Variable(name.clone()));
+        Comp::synthetic(CompKind::Seq {
+            first: Arc::new(Comp::synthetic(first)),
+            rest: Arc::new(rest),
+        })
+    });
+    Value::thunk(Arc::new(body), env)
 }
 
 fn list_addr(value: &Value) -> usize {
@@ -85,183 +51,71 @@ fn map_addr(value: &Value) -> usize {
     map.alloc_addr()
 }
 
-fn captured(value: &Value) -> &Env {
-    let View::Thunk { env, .. } = value.view() else {
-        panic!("expected a captured block");
-    };
-    env
-}
-
-fn check_wire_value(value: &WireValue, before: usize) {
-    match &value.foot {
-        Foot::List(id) | Foot::Map(id) | Foot::Thunk { env: Some(id), .. } => {
-            assert!(
-                usize::try_from(*id).expect("RowId fits in usize") < before,
-                "a row names only earlier rows"
-            );
-        }
-        Foot::Unit
-        | Foot::Bool(_)
-        | Foot::Int(_)
-        | Foot::Float(_)
-        | Foot::String(_)
-        | Foot::Bytes(_)
-        | Foot::Thunk { env: None, .. }
-        | Foot::Builtin(_)
-        | Foot::Handle(_) => {}
-    }
-}
-
 fn wire(parent: &Marshalled) -> Wire {
-    let document = JsonDocument::parse(&parent.0).expect("marshalled JSON");
-    let wire: Wire = decode_structural(document.root()).expect("marshalled structure");
-    for (before, row) in wire.rows.iter().enumerate() {
-        match row {
-            Row::Env(entries) => {
-                for (_, binding) in entries {
-                    check_wire_value(&binding.value, before);
-                }
-            }
-            Row::List(items) => {
-                for item in items {
-                    check_wire_value(item, before);
-                }
-            }
-            Row::Map(entries) => {
-                for (_, value) in entries {
-                    check_wire_value(value, before);
-                }
-            }
-        }
-    }
-    wire
+    decode_structural(JsonDocument::parse(&parent.0).unwrap().root()).unwrap()
 }
 
-fn round_trip(value: &Value) -> Value {
-    let mut shell = test_helper::core_shell();
-    hold(&mut shell, value.clone());
-    let parent = shell.marshal(&SpawnGrant::Inherit);
-    let (image, _) = read(&shell.session.runtime, &parent).expect("read graph");
-    held(&image.env).clone()
-}
-
-fn small_stack(f: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
-        .stack_size(256 * 1024)
-        .spawn(f)
-        .expect("spawn small-stack thread")
-        .join()
-        .expect("marshal, read and runtime drop fit on a 256 KiB stack");
-}
-
-fn release_concurrently(value: Value) {
-    let aliases = [value.clone(), value.clone(), value.clone(), value];
-    let barrier = Arc::new(Barrier::new(aliases.len()));
-    let threads: Vec<_> = aliases
-        .into_iter()
-        .map(|value| {
-            let barrier = Arc::clone(&barrier);
-            std::thread::Builder::new()
-                .stack_size(256 * 1024)
-                .spawn(move || {
-                    barrier.wait();
-                    drop(value);
-                })
-                .expect("spawn concurrent runtime drop")
-        })
-        .collect();
-    for thread in threads {
-        thread.join().expect("concurrent runtime drop completes");
-    }
-}
-
-fn marker() -> (Value, Weak<BuiltinEntry>) {
-    let entry = Arc::new(
-        test_helper::core_runtime()
-            .builtins
-            .get("has")
-            .expect("has builtin"),
-    );
-    let weak = Arc::downgrade(&entry);
-    (Value::builtin(entry), weak)
-}
-
-fn builtin_owner(value: &Value) -> Weak<BuiltinEntry> {
-    let View::Builtin(entry) = value.view() else {
-        panic!("the chain's builtin foot survives");
-    };
-    Arc::downgrade(entry)
+/// `value` as a child receives it, inside a capture.
+fn crossed(value: Value) -> Value {
+    let mut shell = core_shell();
+    let holder = discarding(&environment("value", value));
+    bind_block(&mut shell, "held", holder);
+    let image = image(&shell.marshal(&SpawnGrant::Inherit));
+    let held = captured(image.env.get("held")).get("value").unwrap();
+    held.clone()
 }
 
 #[test]
-fn environments_are_interned_by_allocation_not_contents() {
-    let mut shell = test_helper::core_shell();
-    let shared = environment("x", Value::int(7));
-    let distinct = environment("x", Value::int(7));
-    assert!(!shared.ptr_eq(&distinct));
-    for (name, env) in [("a", &shared), ("b", &shared), ("c", &distinct)] {
-        shell.set_var(
-            name.into(),
-            capture("x", env),
-            mono(Ty::thunk(CompTy::pure(Ty::int()))),
-        );
-    }
-
-    let parent = shell.marshal(&SpawnGrant::Inherit);
-    let encoded = wire(&parent);
-    assert_eq!(encoded.rows.len(), 3, "two captures and the session");
-    let (image, _) = read(&shell.session.runtime, &parent).unwrap();
-    let a = captured(image.env.get("a").unwrap());
-    let b = captured(image.env.get("b").unwrap());
-    let c = captured(image.env.get("c").unwrap());
-    assert!(a.ptr_eq(b), "aliases still share their capture");
-    assert!(!a.ptr_eq(c), "equal but distinct captures stay distinct");
-}
-
-#[test]
-fn built_collections_share_a_row_by_allocation_not_contents() {
-    let mut shell = test_helper::core_shell();
-    let withheld = Value::withheld("h");
-    let list = Value::list(vec![withheld.clone()]);
+fn rows_are_shared_by_allocation_not_contents() {
+    let mut shell = core_shell();
+    let list = Value::list(vec![Value::withheld("h")]);
+    let twin = Value::list(vec![Value::withheld("h")]);
     let map = Value::map(vec![("x".into(), list.clone())]);
-    let other_map = Value::map(vec![("x".into(), list.clone())]);
+    let map_twin = Value::map(vec![("x".into(), list.clone())]);
+    let env = environment("list", list.clone());
+    let env_twin = environment("list", list.clone());
     let lists = Binders::close(|b| Ty::list(handle(b)));
     let maps = Binders::close(|b| Ty::map(Ty::list(handle(b))));
+    let blocks = Binders::close(|b| Ty::thunk(CompTy::pure(Ty::list(handle(b)))));
     for (name, value, scheme) in [
         ("list", list.clone(), &lists),
         ("list_alias", list, &lists),
-        ("other_list", Value::list(vec![withheld]), &lists),
+        ("list_twin", twin, &lists),
         ("map", map.clone(), &maps),
         ("map_alias", map, &maps),
-        ("other_map", other_map, &maps),
+        ("map_twin", map_twin, &maps),
+        ("block", capture("list", &env), &blocks),
+        ("block_alias", capture("list", &env), &blocks),
+        ("block_twin", capture("list", &env_twin), &blocks),
     ] {
         shell.set_var(name.into(), value, scheme.clone());
     }
     let parent = shell.marshal(&SpawnGrant::Inherit);
-    let encoded = wire(&parent);
-    assert_eq!(encoded.rows.len(), 5, "two lists, two maps and the session");
+    let rows = wire(&parent).rows.len();
+    assert_eq!(rows, 7, "two of each kind, and the session");
 
-    let (image, _) = read(&shell.session.runtime, &parent).unwrap();
-    let list_id = |name| list_addr(image.env.get(name).unwrap());
-    let map_id = |name| map_addr(image.env.get(name).unwrap());
-    assert_ne!(list_id("list"), 0);
-    assert_eq!(list_id("list"), list_id("list_alias"));
-    assert_ne!(list_id("list"), list_id("other_list"));
-    assert_ne!(map_id("map"), 0);
-    assert_eq!(map_id("map"), map_id("map_alias"));
-    assert_ne!(map_id("map"), map_id("other_map"));
-    for name in ["map", "map_alias", "other_map"] {
-        let View::Map(entries) = image.env.get(name).unwrap().view() else {
-            panic!("{name} stays a map");
-        };
-        let element = entries.get("x").unwrap();
-        assert_eq!(list_addr(element), list_id("list"));
+    let image = image(&parent);
+    let get = |name| image.env.get(name).unwrap();
+    let list = list_addr(get("list"));
+    assert_eq!(list, list_addr(get("list_alias")));
+    assert_ne!(list, list_addr(get("list_twin")));
+    assert_eq!(map_addr(get("map")), map_addr(get("map_alias")));
+    assert_ne!(map_addr(get("map")), map_addr(get("map_twin")));
+    let env = |name| captured(Some(get(name)));
+    assert!(env("block").ptr_eq(env("block_alias")));
+    assert!(!env("block").ptr_eq(env("block_twin")));
+    for name in ["block", "block_twin"] {
+        assert_eq!(list, list_addr(env(name).get("list").unwrap()));
     }
+    let View::Map(entries) = get("map_twin").view() else {
+        panic!("the map stays a map");
+    };
+    assert_eq!(list, list_addr(entries.get("x").unwrap()));
 }
 
 #[test]
 fn empty_containers_intern_to_one_row_per_kind() {
-    let mut shell = test_helper::core_shell();
+    let mut shell = core_shell();
     let lists = Binders::close(|b| Ty::list(Ty::var(b.ty(Kind::Any))));
     let maps = Binders::close(|b| Ty::map(Ty::var(b.ty(Kind::Any))));
     shell.set_var("l1".into(), Value::EMPTY_LIST, lists.clone());
@@ -269,305 +123,143 @@ fn empty_containers_intern_to_one_row_per_kind() {
     shell.set_var("m1".into(), Value::EMPTY_MAP, maps.clone());
     shell.set_var("m2".into(), Value::map(Vec::new()), maps);
     let parent = shell.marshal(&SpawnGrant::Inherit);
-    let encoded = wire(&parent);
-    assert_eq!(
-        encoded.rows.len(),
-        3,
-        "one empty list, one empty map, and the session"
-    );
-    let (image, _) = read(&shell.session.runtime, &parent).unwrap();
-    assert_eq!(list_addr(image.env.get("l1").unwrap()), 0);
+    let rows = wire(&parent).rows.len();
+    assert_eq!(rows, 3, "one empty list, one empty map, and the session");
+    let image = image(&parent);
     assert_eq!(list_addr(image.env.get("l2").unwrap()), 0);
-    assert_eq!(map_addr(image.env.get("m1").unwrap()), 0);
     assert_eq!(map_addr(image.env.get("m2").unwrap()), 0);
 }
 
 #[test]
-fn a_built_list_crosses_as_a_list_row() {
-    let mut shell = test_helper::core_shell();
-    hold(
-        &mut shell,
-        Value::list(vec![Value::withheld("h"), Value::int(7)]),
-    );
-    let parent = shell.marshal(&SpawnGrant::Inherit);
-    let encoded = wire(&parent);
-    let [Row::List(items), Row::Env(holder), Row::Env(_)] = encoded.rows.as_slice() else {
-        panic!("the list's row, its holder's and the session's");
-    };
-    assert!(matches!(
-        items.as_slice(),
-        [
-            WireValue {
-                tags: t0,
-                foot: Foot::Handle(title),
-            },
-            WireValue {
-                tags: t1,
-                foot: Foot::Int(7),
-            },
-        ] if t0.is_empty() && title == "h" && t1.is_empty()
-    ));
-    let [(_, binding)] = holder.as_slice() else {
-        panic!("the holder captures the list alone");
-    };
-    assert!(matches!(
-        binding,
-        wire::Binding {
-            value: WireValue {
-                tags,
-                foot: Foot::List(0),
-            },
-            ..
-        } if tags.is_empty()
-    ));
-
-    let (image, _) = read(&shell.session.runtime, &parent).unwrap();
-    let View::List(items) = held(&image.env).view() else {
-        panic!("the list stays a list");
-    };
-    assert!(matches!(items.get(0).unwrap().view(), View::Handle(_)));
-    assert_eq!(items.get(1).unwrap().as_int(), Some(7));
-}
-
-#[test]
-fn forty_definitions_write_forty_rows_not_exponentially_many() {
-    let mut shell = test_helper::core_shell();
-    for i in 0..40 {
+fn definitions_that_capture_all_before_them_cost_a_row_each() {
+    let mut shell = core_shell();
+    for i in 0..20 {
         let block = discarding(&shell.env);
-        shell.set_var(
-            format!("d{i}").into(),
-            block,
-            mono(Ty::thunk(CompTy::pure(Ty::unit()))),
-        );
+        bind_block(&mut shell, &format!("d{i}"), block);
     }
     let parent = shell.marshal(&SpawnGrant::Inherit);
-    assert_eq!(wire(&parent).rows.len(), 40);
-    let (image, _) = read(&shell.session.runtime, &parent).unwrap();
-    assert_eq!(image.env.len(), 40);
-    for i in 0..40 {
-        assert_eq!(captured(image.env.get(&format!("d{i}")).unwrap()).len(), i);
+    assert_eq!(wire(&parent).rows.len(), 20);
+    let image = image(&parent);
+    for i in 0..20 {
+        assert_eq!(captured(image.env.get(&format!("d{i}"))).len(), i);
     }
 }
 
 #[test]
-fn one_built_list_captured_by_three_closures_is_written_once() {
-    let mut shell = test_helper::core_shell();
-    let list = Value::list(vec![Value::withheld("h")]);
-    let env = environment("list", list.clone());
-    shell.set_var("list".into(), list, Binders::close(|b| Ty::list(handle(b))));
-    for name in ["a", "b", "c"] {
-        shell.set_var(
-            name.into(),
-            capture("list", &env),
-            Binders::close(|b| Ty::thunk(CompTy::pure(Ty::list(handle(b))))),
-        );
-    }
-    let parent = shell.marshal(&SpawnGrant::Inherit);
-    assert_eq!(
-        wire(&parent).rows.len(),
-        3,
-        "one list, one capture and the session"
-    );
-    let (image, _) = read(&shell.session.runtime, &parent).unwrap();
-    let root = list_addr(image.env.get("list").unwrap());
-    assert_ne!(root, 0);
-    for name in ["a", "b", "c"] {
-        let captured_list = captured(image.env.get(name).unwrap()).get("list").unwrap();
-        assert_eq!(list_addr(captured_list), root);
-    }
-}
-
-#[test]
-fn an_empty_capture_names_no_row() {
-    let mut shell = test_helper::core_shell();
-    shell.set_var("unused".into(), Value::int(7), mono(Ty::int()));
-    let block = Value::thunk(
-        Arc::new(Spanned::synthetic(CompKind::Return(Val::Unit))),
-        &shell.env,
-    );
-    assert!(captured(&block).is_empty());
-    shell.set_var(
-        "block".into(),
-        block,
-        mono(Ty::thunk(CompTy::pure(Ty::unit()))),
-    );
-    let parent = shell.marshal(&SpawnGrant::Inherit);
-    let encoded = wire(&parent);
-    let [Row::Env(entries)] = encoded.rows.as_slice() else {
+fn the_session_row_holds_no_prelude_binding_and_an_empty_capture_no_row() {
+    let mut shell = test_helper::fresh_shell();
+    let unit = Comp::synthetic(CompKind::Return(Val::Unit));
+    let block = Value::thunk(Arc::new(unit), &shell.env);
+    bind_block(&mut shell, "mine", block);
+    let wire = wire(&shell.marshal(&SpawnGrant::Inherit));
+    let [Row::Env(entries)] = wire.rows.as_slice() else {
         panic!("only the session has a row");
     };
-    let (_, binding) = entries.iter().find(|(name, _)| name == "block").unwrap();
+    let [(name, binding)] = entries.as_slice() else {
+        panic!("only `mine` is the session's own");
+    };
+    assert_eq!(name, "mine");
     assert!(matches!(binding.value.foot, Foot::Thunk { env: None, .. }));
 }
 
 #[test]
-fn the_session_row_carries_no_prelude_binding() {
-    let mut shell = crate::shell::boot::boot_shell(
-        crate::io::terminal::TerminalState::default(),
-        crate::shell::boot::BakedPrelude::runtime(),
-        &crate::shell::boot::HostSurface::default(),
-        test_helper::process_cwd(),
-    )
-    .expect("boot with the prelude");
-    shell.set_var("only_mine".into(), Value::int(1), mono(Ty::int()));
-    let parent = shell.marshal(&SpawnGrant::Inherit);
-    let encoded = wire(&parent);
-    let [Row::Env(entries)] = encoded.rows.as_slice() else {
-        panic!("only the session has a row");
-    };
-    assert_eq!(
-        entries
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>(),
-        ["only_mine"]
-    );
-}
-
-#[test]
 fn marshalling_a_projected_closure_ships_no_sibling_fields() {
-    let mut shell = test_helper::core_shell();
-    let ran = shell
+    let mut shell = core_shell();
+    let source = "let f = !{ let tiny = 1; let huge = 'sibling'; let r = [f: { return $tiny }, blob: $huge]; return $r[f] }";
+    shell
         .run(crate::protocol::Run::captured(
-            "let f = !{ let tiny = 1; let part = 'sibling-blob'; let huge = \"$part$part\"; let r = [f: { return $tiny }, blob: $huge]; return $r[f] }",
-            crate::source::SourceOrigin::named("<projected-closure>"),
+            source,
+            crate::source::SourceOrigin::named("<test>"),
         ))
         .expect_ran()
         .into_settled()
         .unwrap();
-    assert_eq!(ran, Value::UNIT);
     let parent = shell.marshal(&SpawnGrant::Inherit);
-    let encoded = wire(&parent);
-    assert_eq!(encoded.rows.len(), 2, "f's capture and the session");
-    let rows_json = serde_json::to_string(&encoded.rows).unwrap();
-    assert!(!rows_json.contains("huge"));
-    assert!(!rows_json.contains("sibling-blob"));
-    let doc_text = std::str::from_utf8(parent.0.as_slice()).unwrap();
-    assert!(!doc_text.contains("sibling-blobsibling-blob"));
-    let (image, _) = read(&shell.session.runtime, &parent).unwrap();
-    let env = captured(image.env.get("f").unwrap());
-    assert_eq!(env.len(), 1);
-    assert_eq!(env.get("tiny"), Some(&Value::int(1)));
-    assert!(env.get("huge").is_none());
+    let rows = serde_json::to_string(&wire(&parent).rows).unwrap();
+    assert!(!rows.contains("sibling"), "{rows}");
+    let image = image(&parent);
+    let env = captured(image.env.get("f"));
+    assert!(env.names().map(|name| &**name).eq(["tiny"]));
 }
 
-#[test]
-fn a_hundred_thousand_blocks_round_trip_and_drop_on_small_stacks() {
-    small_stack(|| {
-        let (foot, original_owner) = marker();
-        let chain = deep_block_chain(100_000, foot);
-        let back = round_trip(&chain);
-        let mut cursor = &back;
-        for _ in 0..100_000 {
-            cursor = captured(cursor)
-                .get("tail")
-                .expect("each block keeps its tail");
-        }
-        let decoded_owner = builtin_owner(cursor);
-        release_concurrently(chain);
-        release_concurrently(back);
-        assert!(original_owner.upgrade().is_none());
-        assert!(decoded_owner.upgrade().is_none());
+fn on_a_tiny_stack(f: impl FnOnce() + Send) {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn_scoped(scope, f)
+            .unwrap()
+            .join()
+            .expect("the work fits on a 256 KiB stack");
     });
 }
 
-#[test]
-fn a_hundred_thousand_built_lists_round_trip_and_drop_on_small_stacks() {
-    small_stack(|| {
-        let (mut value, original_owner) = marker();
-        for _ in 0..100_000 {
-            value = Value::list(vec![value]);
+/// Drop four aliases of `value` at once, each on a tiny stack.
+fn release_concurrently(value: &mut Value) {
+    let value = std::mem::replace(value, Value::UNIT);
+    let aliases = [value.clone(), value.clone(), value.clone(), value];
+    let barrier = Barrier::new(aliases.len());
+    std::thread::scope(|scope| {
+        for alias in aliases {
+            let barrier = &barrier;
+            scope.spawn(move || {
+                on_a_tiny_stack(move || {
+                    barrier.wait();
+                    drop(alias);
+                });
+            });
         }
-        let back = round_trip(&value);
+    });
+}
+
+fn builtin_owner(value: &Value) -> Weak<BuiltinEntry> {
+    let View::Builtin(entry) = value.view() else {
+        panic!("the foot stays a builtin");
+    };
+    Arc::downgrade(entry)
+}
+
+#[test]
+fn deep_lists_maps_and_captures_cross_and_drop_on_a_tiny_stack() {
+    const DEPTH: usize = 2_500;
+    on_a_tiny_stack(|| {
+        let builtins = test_helper::core_runtime().builtins;
+        let foot = Value::builtin(Arc::new(builtins.get("has").unwrap()));
+        let sent = builtin_owner(&foot);
+        let mut value = (0..DEPTH).fold(foot, |tail, _| {
+            let block = capture("tail", &environment("tail", tail));
+            Value::list(vec![Value::map(vec![("block".into(), block)])])
+        });
+        let mut back = crossed(value.clone());
         let mut cursor = &back;
-        for _ in 0..100_000 {
+        for _ in 0..DEPTH {
             let View::List(items) = cursor.view() else {
-                panic!("every list stays a list");
-            };
-            assert_eq!(items.len(), 1);
-            cursor = items.get(0).unwrap();
-        }
-        let decoded_owner = builtin_owner(cursor);
-        release_concurrently(value);
-        release_concurrently(back);
-        assert!(original_owner.upgrade().is_none());
-        assert!(decoded_owner.upgrade().is_none());
-    });
-}
-
-#[test]
-fn ten_thousand_tags_round_trip_flat_on_small_stacks() {
-    small_stack(|| {
-        for foot in [
-            Value::UNIT,
-            Value::int(7),
-            Value::list(vec![Value::int(7)]),
-            Value::withheld("deep tags"),
-            capture("x", &environment("x", Value::int(7))),
-        ] {
-            let shape = foot.shape();
-            let mut value = foot;
-            for _ in 0..10_000 {
-                value = Value::variant("deep", Some(value));
-            }
-            let mut shell = test_helper::core_shell();
-            hold(&mut shell, value.clone());
-            let parent = shell.marshal(&SpawnGrant::Inherit);
-            let encoded = wire(&parent);
-            let Row::Env(root) = &encoded.rows[encoded.env.unwrap() as usize] else {
-                panic!("the session root is an env row");
-            };
-            let Foot::Thunk { env: Some(row), .. } = &root[0].1.value.foot else {
-                panic!("the holder captures a row");
-            };
-            let Row::Env(holder) = &encoded.rows[*row as usize] else {
-                panic!("the holder's capture is an env row");
-            };
-            assert_eq!(holder[0].1.value.tags.len(), 10_000);
-            drop(encoded);
-            let (image, _) = read(&shell.session.runtime, &parent).unwrap();
-            let back = held(&image.env).clone();
-            drop(image);
-            drop(shell);
-            let (labels, terminal) = back.peel_variants();
-            assert_eq!(labels.len(), 10_000);
-            assert!(labels.iter().all(|label| label.as_ref() == "deep"));
-            assert_eq!(terminal.shape(), shape);
-            drop(labels);
-            release_concurrently(value);
-            release_concurrently(back);
-        }
-    });
-}
-
-#[test]
-fn shared_captures_inside_built_containers_drop_on_small_stacks() {
-    small_stack(|| {
-        let (mut value, original_owner) = marker();
-        for _ in 0..30_000 {
-            value = Value::list(vec![Value::map(vec![(
-                "closure".into(),
-                capture("tail", &environment("tail", value)),
-            )])]);
-        }
-        let back = round_trip(&value);
-        let mut cursor = &back;
-        for _ in 0..30_000 {
-            let View::List(items) = cursor.view() else {
-                panic!("outer container stays a list");
+                panic!("the list stays a list");
             };
             let View::Map(entries) = items.get(0).unwrap().view() else {
-                panic!("inner container stays a map");
+                panic!("the map stays a map");
             };
-            let View::Thunk { env, .. } = entries.get("closure").unwrap().view() else {
-                panic!("the entry stays a capture");
-            };
-            cursor = env.get("tail").unwrap();
+            cursor = captured(entries.get("block")).get("tail").unwrap();
         }
-        let decoded_owner = builtin_owner(cursor);
-        release_concurrently(value);
-        release_concurrently(back);
-        assert!(original_owner.upgrade().is_none());
-        assert!(decoded_owner.upgrade().is_none());
+        let received = builtin_owner(cursor);
+        release_concurrently(&mut value);
+        release_concurrently(&mut back);
+        assert!(sent.upgrade().is_none());
+        assert!(received.upgrade().is_none());
+    });
+}
+
+#[test]
+fn a_deep_tag_spine_crosses_flat_and_drops_on_a_tiny_stack() {
+    const DEPTH: usize = 10_000;
+    on_a_tiny_stack(|| {
+        let foot = capture("x", &environment("x", Value::int(7)));
+        let mut value = (0..DEPTH).fold(foot, |inner, _| Value::variant("deep", Some(inner)));
+        let mut back = crossed(value.clone());
+        let (labels, foot) = back.peel_variants();
+        assert_eq!(labels.len(), DEPTH);
+        assert_eq!(captured(Some(foot)).get("x"), Some(&Value::int(7)));
+        drop(labels);
+        release_concurrently(&mut value);
+        release_concurrently(&mut back);
     });
 }

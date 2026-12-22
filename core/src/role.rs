@@ -133,10 +133,8 @@ mod tests {
     #[test]
     fn flags_are_distinct_and_each_names_a_role() {
         for (i, role) in Role::ALL.iter().enumerate() {
-            assert!(
-                Role::ALL[..i].iter().all(|r| r.flag() != role.flag()),
-                "{role:?} shares its flag"
-            );
+            let earlier = &Role::ALL[..i];
+            assert!(earlier.iter().all(|r| r.flag() != role.flag()), "{role:?}");
             let payload = argv(&[role.flag(), "a", "b"]);
             assert_ne!(classify(&payload), Invocation::Shell, "{role:?}");
         }

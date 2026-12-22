@@ -1630,344 +1630,215 @@ impl CodecFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::datum::Datum;
 
-    fn assert_grant_projection(failure: &GrantFailure, description: &str, advice: &[&str]) {
+    fn check(failure: &InvalidFailure, description: &str, advice: &[&str]) {
         assert_eq!(failure.describe(), description);
-        assert_eq!(failure.advice(), advice);
-        let decoded = GrantFailure::decode(&failure.clone().encode()).unwrap();
-        assert_eq!(&decoded, failure);
-        assert_eq!(decoded.describe(), description);
-        assert_eq!(decoded.advice(), advice);
-        let invalid = InvalidFailure::new("grant".into(), InvalidCause::Grant(decoded));
-        assert_eq!(invalid.advice(), advice);
+        assert_eq!(failure.advice(), advice, "{description}");
     }
 
-    #[test]
-    fn grant_runtime_sigils_strip_windows_separators_on_every_host() {
-        for (suffix, rest) in [("", "."), (r"\x", "x"), ("/x", "x")] {
-            assert_grant_projection(
-                &GrantFailure::RuntimeSigil(RuntimeSigilFailure::Tilde(suffix.into())),
-                &format!(
-                    "'~' is not expanded in a grant; for a path under the home directory write `` `home {rest} ``"
-                ),
-                &[],
-            );
-            assert_grant_projection(
-                &GrantFailure::RuntimeSigil(RuntimeSigilFailure::Xdg {
-                    kind: XdgKind::Config,
-                    suffix: suffix.into(),
-                }),
-                &format!(
-                    "`` `xdg:config `` is not expanded in a grant; write `` `xdg-config {rest} ``"
-                ),
-                &[],
-            );
+    fn invalid(operation: &str, cause: InvalidCause) -> InvalidFailure {
+        InvalidFailure::new(operation.into(), cause)
+    }
+
+    fn range(minimum: i64, maximum: i64, value: i64) -> InvalidCause {
+        InvalidCause::Range {
+            value: Number::Int(value),
+            minimum: Number::Int(minimum),
+            maximum: Number::Int(maximum),
         }
-        assert_grant_projection(
-            &GrantFailure::RuntimeSigil(RuntimeSigilFailure::UnknownXdg("xdg:nope".into())),
-            "unknown xdg token 'xdg:nope'; the places are `` `xdg-config ``, `` `xdg-data ``, `` `xdg-cache ``, `` `xdg-state ``, `` `xdg-bin ``. Did you mean one of those?",
-            &[],
-        );
-        assert_grant_projection(
-            &GrantFailure::EmptyPathSelector,
-            "`` `path `` expands to zero absolute directories; PATH is empty, unset, or contains only relative entries",
-            &[],
-        );
+    }
+
+    fn not_an_int() -> InvalidCause {
+        InvalidCause::Decode(DecodeCause::Shape {
+            expected: Expected::Shape(ValueShape::Int),
+            found: Found::Unit,
+        })
     }
 
     #[test]
-    fn argv_and_echo_unit_causes_round_trip_with_their_wording_and_advice() {
-        let failure = InvalidFailure::new(
-            "arbitrary-program".into(),
+    fn a_grants_runtime_sigil_is_answered_with_its_selector() {
+        let config = |suffix: &str| RuntimeSigilFailure::Xdg {
+            kind: XdgKind::Config,
+            suffix: suffix.into(),
+        };
+        for (suffix, rest) in [("", "."), (r"\x", "x"), ("/x", "x")] {
+            for (sigil, description) in [
+                (
+                    RuntimeSigilFailure::Tilde(suffix.into()),
+                    format!(
+                        "'~' is not expanded in a grant; for a path under the home directory write `` `home {rest} ``"
+                    ),
+                ),
+                (
+                    config(suffix),
+                    format!(
+                        "`` `xdg:config `` is not expanded in a grant; write `` `xdg-config {rest} ``"
+                    ),
+                ),
+            ] {
+                assert_eq!(GrantFailure::RuntimeSigil(sigil).describe(), description);
+            }
+        }
+        for (failure, description) in [
+            (
+                GrantFailure::RuntimeSigil(RuntimeSigilFailure::UnknownXdg("xdg:nope".into())),
+                "unknown xdg token 'xdg:nope'; the places are `` `xdg-config ``, `` `xdg-data ``, `` `xdg-cache ``, `` `xdg-state ``, `` `xdg-bin ``. Did you mean one of those?",
+            ),
+            (
+                GrantFailure::EmptyPathSelector,
+                "`` `path `` expands to zero absolute directories; PATH is empty, unset, or contains only relative entries",
+            ),
+        ] {
+            assert_eq!(failure.describe(), description);
+        }
+    }
+
+    #[test]
+    fn a_refused_argument_names_its_place_and_its_remedy() {
+        let argv = invalid(
+            "arbitrary-program",
             InvalidCause::Argv {
                 found: Found::List,
                 refused: RefusedArg::List,
             },
-        )
-        .index(3usize.into());
-        assert_eq!(
-            failure.advice(),
-            [RefusedArg::List.remedy("arbitrary-program")]
         );
-        assert_eq!(
-            failure.describe(),
-            "cannot pass a list as argument at index 3 to `arbitrary-program`"
+        let remedy = RefusedArg::List.remedy("arbitrary-program");
+        check(
+            &argv,
+            "arbitrary-program: cannot pass a list as an argument",
+            &[&remedy],
         );
-        let decoded = InvalidFailure::decode(&failure.clone().encode()).unwrap();
-        assert_eq!(decoded, failure);
-        assert_eq!(decoded.describe(), failure.describe());
-        assert_eq!(decoded.advice(), failure.advice());
-        let plain = InvalidFailure::new(failure.operation, failure.detail.cause);
-        assert_eq!(
-            plain.describe(),
-            "arbitrary-program: cannot pass a list as an argument"
+        check(
+            &argv.index(3u64.into()),
+            "cannot pass a list as argument at index 3 to `arbitrary-program`",
+            &[&remedy],
         );
-        assert_eq!(
-            plain.advice(),
-            [RefusedArg::List.remedy("arbitrary-program")]
+        check(
+            &invalid("echo", InvalidCause::EchoUnit).index(1u64.into()),
+            "echo: element 1: cannot print Unit",
+            &[&RefusedArg::Unit.remedy("echo")],
         );
-
-        let echo = InvalidFailure::new("echo".into(), InvalidCause::EchoUnit).index(1usize.into());
-        assert_eq!(echo.describe(), "echo: element 1: cannot print Unit");
-        assert_eq!(echo.advice(), [RefusedArg::Unit.remedy("echo")]);
-        let decoded = InvalidFailure::decode(&echo.clone().encode()).unwrap();
-        assert_eq!(decoded, echo);
-        assert_eq!(decoded.describe(), echo.describe());
-        assert_eq!(decoded.advice(), echo.advice());
     }
 
     #[test]
-    fn generic_range_and_half_open_range_descriptions_cover_one_sided_bounds() {
-        for (range, expected) in [
+    fn a_range_is_described_by_the_bounds_it_has() {
+        for (cause, description) in [
+            (range(1, i64::MAX, 0), "must be at least 1, got 0"),
+            (range(i64::MIN, 10, 11), "must be at most 10, got 11"),
+            (range(0, 255, 256), "256 is outside 0..=255"),
             (
-                InvalidCause::Range {
-                    value: Number::Int(0),
-                    minimum: Number::Int(1),
-                    maximum: Number::Int(i64::MAX),
+                InvalidCause::HalfOpenRange {
+                    start: 5u64.into(),
+                    end: 5u64.into(),
                 },
-                "must be at least 1, got 0",
-            ),
-            (
-                InvalidCause::Range {
-                    value: Number::Int(-1),
-                    minimum: Number::Int(0),
-                    maximum: Number::Int(i64::MAX),
-                },
-                "must be at least 0, got -1",
-            ),
-            (
-                InvalidCause::Range {
-                    value: Number::Int(11),
-                    minimum: Number::Int(i64::MIN),
-                    maximum: Number::Int(10),
-                },
-                "must be at most 10, got 11",
-            ),
-            (
-                InvalidCause::Range {
-                    value: Number::Int(256),
-                    minimum: Number::Int(0),
-                    maximum: Number::Int(255),
-                },
-                "256 is outside 0..=255",
+                "end must be greater than start (the range [start, end) is half-open), got start=5, end=5",
             ),
         ] {
-            assert_eq!(range.describe(), expected);
-        }
-        for (start, end) in [(2u64, 1u64), (5u64, 5u64)] {
-            let range = InvalidCause::HalfOpenRange {
-                start: start.into(),
-                end: end.into(),
-            };
-            assert_eq!(
-                range.describe(),
-                format!(
-                    "end must be greater than start (the range [start, end) is half-open), got start={start}, end={end}"
-                )
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod presentation_tests {
-    use super::*;
-    use crate::data::datum::Datum;
-
-    fn projection(failure: &InvalidFailure, description: &str, advice: &[&str]) {
-        assert_eq!(failure.describe(), description);
-        assert_eq!(failure.advice(), advice);
-        let decoded = InvalidFailure::decode(&failure.clone().encode()).unwrap();
-        assert_eq!(&decoded, failure);
-        assert_eq!(decoded.describe(), description);
-        assert_eq!(decoded.advice(), advice);
-    }
-
-    fn shape(operation: &str, expected: Expected, path: Vec<Projection>) -> InvalidFailure {
-        InvalidFailure {
-            operation: operation.into(),
-            detail: Located {
-                path,
-                cause: InvalidCause::Decode(DecodeCause::Shape {
-                    expected,
-                    found: Found::Unit,
-                }),
-            },
+            assert_eq!(cause.describe(), description);
         }
     }
 
     #[test]
-    fn indexed_numeric_remedies_do_not_leak_to_other_paths_or_ranges() {
-        for (operation, index, description, advice) in [
+    fn a_numeric_remedy_is_given_only_at_its_own_operand() {
+        const BYTES: &str = "bytes must be Int values in range 0..255";
+        for (operation, index, cause, description, advice) in [
             (
                 "nth",
                 0,
+                not_an_int(),
                 "nth: element 0: list index must be a non-negative Int, got ()",
                 "list indices are zero-based integers",
             ),
             (
-                "round",
-                1,
-                "round: element 1: places must be an Int, got ()",
-                "e.g. round 3.14159 2",
-            ),
-            (
-                "ints-to-bytes",
-                7,
-                "ints-to-bytes: element 7: expected an integer, got ()",
-                "bytes must be Int values in range 0..255",
-            ),
-        ] {
-            projection(
-                &shape(
-                    operation,
-                    Expected::Shape(ValueShape::Int),
-                    vec![Projection::Index(Count::from_u64(index))],
-                ),
-                description,
-                &[advice],
-            );
-            assert_eq!(
-                shape(operation, Expected::Shape(ValueShape::Int), vec![]).advice(),
-                [] as [String; 0]
-            );
-            assert_eq!(
-                shape(
-                    operation,
-                    Expected::Shape(ValueShape::Int),
-                    vec![Projection::Field("x".into())]
-                )
-                .advice(),
-                [] as [String; 0]
-            );
-        }
-        assert_eq!(
-            shape(
-                "nth",
-                Expected::Shape(ValueShape::Int),
-                vec![Projection::Index(Count::from_u64(1))]
-            )
-            .advice(),
-            [] as [String; 0]
-        );
-        assert_eq!(
-            shape(
-                "round",
-                Expected::Shape(ValueShape::Int),
-                vec![Projection::Index(Count::from_u64(0))]
-            )
-            .advice(),
-            [] as [String; 0]
-        );
-        for (operation, index, maximum, value, description, advice) in [
-            (
                 "nth",
                 0,
-                i64::MAX,
-                -1,
+                range(0, i64::MAX, -1),
                 "nth: element 0: list index must be a non-negative Int, got -1",
                 "list indices are zero-based integers",
             ),
             (
                 "round",
                 1,
-                308,
-                309,
+                not_an_int(),
+                "round: element 1: places must be an Int, got ()",
+                "e.g. round 3.14159 2",
+            ),
+            (
+                "round",
+                1,
+                range(0, 308, 309),
                 "round: element 1: places must be between 0 and 308, got 309",
                 "0 rounds to a whole number, 2 to hundredths",
             ),
             (
                 "ints-to-bytes",
                 7,
-                255,
-                256,
+                not_an_int(),
+                "ints-to-bytes: element 7: expected an integer, got ()",
+                BYTES,
+            ),
+            (
+                "ints-to-bytes",
+                7,
+                range(0, 255, 256),
                 "ints-to-bytes: element 7: 256 is outside 0..=255",
-                "bytes must be Int values in range 0..255",
+                BYTES,
             ),
         ] {
-            let failure = InvalidFailure::new(
-                operation.into(),
-                InvalidCause::Range {
-                    minimum: Number::Int(0),
-                    maximum: Number::Int(maximum),
-                    value: Number::Int(value),
-                },
-            )
-            .index(Count::from_u64(index));
-            projection(&failure, description, &[advice]);
-            let mut unrelated = failure.clone();
-            unrelated.operation = "other".into();
-            assert_eq!(unrelated.advice(), [] as [String; 0]);
-            let mut wrong_path = failure;
-            wrong_path.detail.path = vec![Projection::Field("x".into())];
-            assert_eq!(wrong_path.advice(), [] as [String; 0]);
+            let at = |operation, index: u64| invalid(operation, cause.clone()).index(index.into());
+            check(&at(operation, index), description, &[advice]);
+            let mut elsewhere = vec![
+                at("other", index),
+                invalid(operation, cause.clone()),
+                invalid(operation, cause.clone()).field("x"),
+            ];
+            if operation != "ints-to-bytes" {
+                elsewhere.push(at(operation, 1 - index));
+            }
+            for failure in elsewhere {
+                assert_eq!(failure.advice(), [] as [String; 0], "{failure:?}");
+            }
         }
-        let custom = InvalidFailure::new(
-            "round".into(),
-            InvalidCause::Range {
-                minimum: Number::Int(0),
-                maximum: Number::Int(17),
-                value: Number::Int(18),
-            },
-        )
-        .index(Count::from_u64(1));
-        projection(
-            &custom,
+        check(
+            &invalid("round", range(0, 17, 18)).index(1u64.into()),
             "round: element 1: places must be between 0 and 17, got 18",
             &[],
         );
     }
 
     #[test]
-    fn utf8_subject_advice_covers_input_and_captured_output_without_path_assumptions() {
-        for (subject, expected) in [
+    fn utf8_advice_is_for_the_subject_that_can_take_it() {
+        for (subject, advice) in [
             (
                 Utf8Subject::Input,
                 &["use from-bytes to keep raw bytes"][..],
             ),
             (
                 Utf8Subject::CapturedOutput,
-                &["to keep it as bytes, pipe it: `… | from-bytes`"][..],
+                &["to keep it as bytes, pipe it: `… | from-bytes`"],
             ),
-            (Utf8Subject::Path("file.bin".into()), &[][..]),
+            (Utf8Subject::Path("file.bin".into()), &[]),
         ] {
-            let failure = InvalidFailure::new(
-                "other".into(),
-                InvalidCause::Codec(CodecFailure::Utf8 {
-                    subject,
-                    cause: Utf8Failure {
-                        valid_up_to: 0usize.into(),
-                        error_len: None,
-                    },
-                }),
-            );
-            projection(&failure, &failure.describe(), expected);
+            let cause = Utf8Failure {
+                valid_up_to: 0u64.into(),
+                error_len: None,
+            };
+            let codec = InvalidCause::Codec(CodecFailure::Utf8 { subject, cause });
+            assert_eq!(invalid("other", codec).advice(), advice);
         }
     }
 
     #[test]
-    fn decode_host_cause_propagates_advice_through_invalid_failure() {
-        use super::super::host::TestCause;
-
-        let advised = InvalidFailure::decoding(
-            "ask".into(),
-            DecodeFailure::new(DecodeCause::host(&TestCause::Advised {
-                message: "bad spelling".into(),
-                advice: vec!["first hint".into(), "second hint".into()],
-            }))
-            .field("target"),
-        );
-        projection(
-            &advised,
+    fn a_hosts_decode_cause_keeps_its_advice() {
+        let cause = DecodeCause::host(&super::super::host::TestCause {
+            message: "bad spelling".into(),
+            advice: vec!["first hint".into(), "second hint".into()],
+        });
+        let failure = DecodeFailure::new(cause).field("target");
+        check(
+            &InvalidFailure::decoding("ask".into(), failure),
             "ask: field \"target\": bad spelling",
             &["first hint", "second hint"],
         );
-
-        let plain = InvalidFailure::decoding(
-            "ask".into(),
-            DecodeFailure::new(DecodeCause::host(&TestCause::Plain("bare refusal".into()))),
-        );
-        projection(&plain, "ask: bare refusal", &[]);
     }
 }

@@ -121,59 +121,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_exact_host_admits_itself_and_nothing_else() {
+    fn an_exact_host_admits_itself_in_any_case_and_nothing_else() {
         let policy = NetPolicy::for_test(&["example.com"]);
-        assert!(policy.admits(&Host::parse("example.com").unwrap()));
+        assert!(policy.admits(&Host::parse("Example.COM").unwrap()));
         assert!(!policy.admits(&Host::parse("evil.example.com").unwrap()));
     }
 
     #[test]
-    fn case_normalization_makes_pypi_org_and_pypi_org_uppercase_the_same_host() {
-        assert_eq!(
-            Host::parse("PyPI.ORG").unwrap(),
-            Host::parse("pypi.org").unwrap()
-        );
-    }
-
-    #[test]
-    fn a_wildcard_is_refused() {
-        let err = Host::parse("*.example.com").unwrap_err();
-        assert!(err.contains("wildcard"), "got: {err}");
-    }
-
-    #[test]
-    fn an_ipv4_literal_is_refused() {
-        let err = Host::parse("192.0.2.1").unwrap_err();
-        assert!(err.contains("IP literal"), "got: {err}");
-    }
-
-    #[test]
-    fn a_bracketed_ipv6_literal_is_refused() {
-        let err = Host::parse("[::1]").unwrap_err();
-        assert!(err.contains("IP literal"), "got: {err}");
-    }
-
-    #[test]
-    fn a_trailing_dot_is_refused() {
-        let err = Host::parse("example.com.").unwrap_err();
-        assert!(err.contains("trailing dot"), "got: {err}");
-    }
-
-    #[test]
-    fn an_underscore_is_refused() {
-        let err = Host::parse("_dmarc.example.com").unwrap_err();
-        assert!(err.contains("underscore"), "got: {err}");
-    }
-
-    #[test]
-    fn an_empty_label_is_refused() {
-        let err = Host::parse("example..com").unwrap_err();
-        assert!(err.contains("empty label"), "got: {err}");
-    }
-
-    #[test]
-    fn a_non_ascii_host_is_refused() {
-        let err = Host::parse("café.com").unwrap_err();
-        assert!(err.contains("ASCII"), "got: {err}");
+    fn what_is_no_plain_dns_name_is_refused_by_its_fault() {
+        for (host, fault) in [
+            ("*.example.com", "wildcard"),
+            ("192.0.2.1", "IP literal"),
+            ("[::1]", "IP literal"),
+            ("example.com.", "trailing dot"),
+            ("_dmarc.example.com", "underscore"),
+            ("example..com", "empty label"),
+            ("café.com", "ASCII"),
+        ] {
+            let error = Host::parse(host).unwrap_err();
+            assert!(error.contains(fault), "{host}: {error}");
+        }
     }
 }

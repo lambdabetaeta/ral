@@ -6,7 +6,7 @@ pub use env::{Binding, Env};
 mod value;
 pub use value::{ListRef, MapRef, Value, View};
 #[cfg(test)]
-pub(crate) use value::{block_over, captured, deep_block_chain};
+pub(crate) use value::{block_over, captured};
 
 pub(crate) mod signature;
 pub(crate) use signature::{PreludeMap, Signature, lookup};
