@@ -391,7 +391,8 @@ fn a_confined_payload_gets_its_grace_signal_not_the_monitors() {
     }
     let (says, stdout) = crate::process::cloexec_pipe().unwrap();
     let scope = SessionScope::default().child();
-    let script = "trap 'echo GRACE; exit 0' TERM; echo READY; sleep 30";
+    // `wait` hears a signal however early; a foreground `sleep` may miss it.
+    let script = "trap 'echo GRACE; exit 0' TERM; sleep 30 & echo READY; wait";
     let spawned = spawned(&sh(), &sh_args(script), &scope, |launch| {
         launch.stdout(StdioSpec::from_owned(stdout));
     });
@@ -459,42 +460,50 @@ fn reaped(child: crate::process::ChildHandle) -> WaitOutcome {
 /// ends the payload.  A fork elsewhere in ral, taken while the parent still
 /// holds the report's writer, keeps a copy of it; open when bwrap is reaped,
 /// it never writes, and the supervisor's death still reads as its signal.
+/// The strays are few and short-lived, and hold no other test's pipes.
 #[test]
 fn a_stray_writer_cannot_hide_a_supervisors_death() {
-    use crate::process::{Forked, fork, reap};
-    use std::sync::mpsc::{RecvTimeoutError, channel};
-    if live_wrapper().is_none() {
-        return;
-    }
-    let scope = SessionScope::default().child();
-    let (stop, stopped) = channel::<()>();
-    let (outcome, _) = std::thread::scope(|threads| {
-        threads.spawn(move || {
-            let mut strays = Vec::new();
-            while matches!(
-                stopped.recv_timeout(Duration::from_millis(2)),
-                Err(RecvTimeoutError::Timeout)
-            ) {
-                // SAFETY: only `pause` runs in the child, until it is killed.
-                match unsafe { fork() }.expect("fork a stray") {
-                    Forked::Child => loop {
-                        unsafe { libc::pause() };
-                    },
-                    Forked::Parent(pid) => strays.push(pid),
+    crate::isolated!(a_stray_writer_cannot_hide_a_supervisors_death, || {
+        use crate::process::{Forked, fork, reap};
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        if live_wrapper().is_none() {
+            return;
+        }
+        let scope = SessionScope::default().child();
+        let (stop, stopped) = channel::<()>();
+        let (outcome, _) = std::thread::scope(|threads| {
+            threads.spawn(move || {
+                let mut strays = Vec::new();
+                while strays.len() < 200
+                    && matches!(
+                        stopped.recv_timeout(Duration::from_millis(2)),
+                        Err(RecvTimeoutError::Timeout)
+                    )
+                {
+                    // SAFETY: only `usleep` and `_exit` run in the child.
+                    match unsafe { fork() }.expect("fork a stray") {
+                        Forked::Child => unsafe {
+                            libc::usleep(300_000);
+                            libc::_exit(0)
+                        },
+                        Forked::Parent(pid) => strays.push(pid),
+                    }
                 }
-            }
-            for pid in strays {
-                rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
-                reap(pid).expect("reap a stray");
-            }
+                let _ = stopped.recv();
+                for pid in strays {
+                    // Unreaped, so its id is still its own.
+                    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+                    reap(pid).expect("reap a stray");
+                }
+            });
+            let spawned = spawned(&sh(), &sh_args("sleep 30"), &scope, |_| ());
+            scope.cancel(CancelCause::Aborted);
+            let ended = waited(spawned, &scope);
+            drop(stop);
+            ended
         });
-        let spawned = spawned(&sh(), &sh_args("sleep 30"), &scope, |_| ());
-        scope.cancel(CancelCause::Aborted);
-        let ended = waited(spawned, &scope);
-        drop(stop);
-        ended
+        assert_eq!(outcome, signaled(libc::SIGKILL));
     });
-    assert_eq!(outcome, signaled(libc::SIGKILL));
 }
 
 /// A host program, and where the host can serve one, a bundled `env` that
